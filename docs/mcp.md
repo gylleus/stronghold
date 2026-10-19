@@ -75,6 +75,8 @@ Every tool returns a compact, chat-ready text block. Most also return `structure
 | `ask_user` | `question`, `context`, `severity` (`info` \| `warn` \| `urgent`), `url` | `ask` | not destructive |
 | `finish_session` | `summary`, `approval` (`user` \| `trivial`), `outcome` (`done` \| `handed_over` \| `abandoned`), `pr_url`, `force` | `finish` (a `dry_run` check, then the real one) | destructive |
 | `spawn_session` | `mode` (`worktree` \| `new_worktree` \| `worker`), `prompt`, plus `worktree`, `repo` + `name`, `base_branch`, `run_id`, `terminal`, `title`, `label`, `agent`, `model`, `effort`, `allow_suffix` | `spawn` | destructive |
+| `quick_commands` | `repo` (optional id, name or path) | read-only Orca profile | read-only |
+| `run_quick_command` | `id` or exact `label`, `worktree` | `spawn` for agent prompts; Orca terminal create for shells | destructive |
 | `clean_worktrees` | `dry_run` (**default true**), `ids` (needed with `dry_run: false`) | – (runs `orca`, `git`, `gh` itself) | destructive |
 | `automations` | – | – (reads Orca directly) | read-only |
 | `run_automation` | `id` | – (runs Orca directly) | destructive, not idempotent |
@@ -454,6 +456,32 @@ and ends at collection time. Today's finished work stays under Today. Empty/miss
 must not become a claim that nothing happened or that there are no blockers. The collector
 never sends messages, changes clan state, marks reviews or saves a report. `gh` has a 20-second
 timeout; source failures produce a partial briefing rather than an invented result.
+
+## Orca Quick Commands
+
+Define commands in Orca's terminal Quick Commands menu. Stronghold reads
+`settings.terminalQuickCommands` from the active profile selected by
+`~/Library/Application Support/orca/orca-profile-index.json`; it never writes either file.
+The profile index is reread on demand and the large profile file is cached by path and mtime.
+Malformed entries are skipped; unsupported agents remain visible with a disabled reason.
+
+Select a dwarf or terminal in Stronghold, press ⌘K and search `Quick command: <label>`.
+Global commands and commands scoped to that worktree's Orca repo are shown. Reopen the
+palette after editing commands in Orca. With no selection, global entries are disabled;
+with no commands, the palette explains where to add them.
+
+The King can call `quick_commands {"repo":"myrstack"}` and then
+`run_quick_command {"id":"<saved id>","worktree":"<worktree id or path>"}`.
+Omitting repo lists all scopes. Exact labels work too, but duplicate labels require an id;
+id takes precedence when both are supplied. Scope is checked against the resolved worktree
+again before launch. The run tool uses the King's normal action approval policy.
+
+Shell commands execute in a **new Orca terminal tab**, including entries with
+`appendEnter: false`; that setting is preserved in listings but does not stage editable
+text in Stronghold. No command is typed into an existing agent terminal. Agent prompts
+start a new Claude or Codex dwarf in the existing worktree through the regular spawn path,
+including configured model/effort defaults and Codex launch flags. Interrupted agent launches
+are recorded like `spawn_session`; list agents before retrying a cancelled call.
 
 ### Review in Orca
 
