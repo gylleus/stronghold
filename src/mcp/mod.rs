@@ -7,10 +7,12 @@
 //! `tools/*`, `prompts/*` and `resources/*` over newline-delimited JSON-RPC, and the app is synchronous, so
 //! an async runtime would add weight without buying anything. Tools and setup: `docs/mcp.md`.
 
+pub mod automations;
 pub mod backend;
 pub mod king_inbox;
 pub mod lifecycle;
 pub mod notify;
+pub mod open_in_orca;
 pub mod playbook;
 pub mod quick_commands;
 pub mod review;

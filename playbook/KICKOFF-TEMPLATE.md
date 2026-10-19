@@ -55,6 +55,8 @@ paths deleted, `merge_ready`), plus:
 
 - Verification evidence in the PR body: <what a working end-to-end path looks like here —
   the real request, the real data, the real page. Name it concretely.>
+  UI work includes console/network findings, screenshots opened and inspected, relevant
+  device/theme checks, and any sign-in or capture blocker (`_AGENT_PROTOCOL.md` _Evidence_).
 
 ## Notes
 

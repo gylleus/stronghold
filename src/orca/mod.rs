@@ -1,9 +1,11 @@
 //! Wrapper around the `orca` CLI: spawns `orca … --json` and parses the typed results.
 
 pub mod accounts;
+pub mod automations;
 pub mod client;
 pub mod commands;
 pub mod quick_commands;
+pub mod review;
 pub mod spawn;
 pub mod types;
 

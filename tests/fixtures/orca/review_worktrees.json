@@ -1,0 +1,61 @@
+{
+  "ok": true,
+  "result": {
+    "worktrees": [
+      {
+        "id": "ee8262ee-fdcd-4608-8522-7b9a25527b66::/Users/gylleus/orca/workspaces/myrstack/orca-review-in-orca",
+        "identity": {
+          "key": "wt2:local:ee52db94-0869-4b8a-8950-5b295ce2bffd",
+          "executionHostId": "local",
+          "instanceId": "ee52db94-0869-4b8a-8950-5b295ce2bffd"
+        },
+        "instanceId": "ee52db94-0869-4b8a-8950-5b295ce2bffd",
+        "repoId": "ee8262ee-fdcd-4608-8522-7b9a25527b66",
+        "projectId": "github:gylleus/stronghold",
+        "hostId": "local",
+        "projectHostSetupId": "ee8262ee-fdcd-4608-8522-7b9a25527b66",
+        "creatorProvenance": {
+          "kind": "host"
+        },
+        "path": "/Users/gylleus/orca/workspaces/myrstack/orca-review-in-orca",
+        "head": "f5d8593f249c52b769811f44951d5cdb7fd4215e",
+        "branch": "refs/heads/gylleus/orca-review-in-orca",
+        "isBare": false,
+        "isMainWorktree": false,
+        "displayName": "orca-review-in-orca",
+        "comment": "",
+        "linkedIssue": null,
+        "linkedPR": null,
+        "linkedLinearIssue": null,
+        "linkedLinearIssueWorkspaceId": null,
+        "linkedLinearIssueOrganizationUrlKey": null,
+        "linkedGitLabMR": null,
+        "linkedGitLabIssue": null,
+        "linkedBitbucketPR": null,
+        "linkedAzureDevOpsPR": null,
+        "linkedGiteaPR": null,
+        "linkedWorkItem": null,
+        "linkedTaskSourceContext": null,
+        "isArchived": false,
+        "isUnread": false,
+        "isPinned": false,
+        "sortOrder": 1792404688369,
+        "lastActivityAt": 1792404721354,
+        "createdAt": 1792404690206,
+        "createdWithAgent": "codex",
+        "baseRef": "refs/remotes/origin/main",
+        "workspaceStatus": "in-progress",
+        "parentWorktreeId": null,
+        "childWorktreeIds": [],
+        "lineage": null,
+        "git": {
+          "path": "/Users/gylleus/orca/workspaces/myrstack/orca-review-in-orca",
+          "head": "f5d8593f249c52b769811f44951d5cdb7fd4215e",
+          "branch": "refs/heads/gylleus/orca-review-in-orca",
+          "isBare": false,
+          "isMainWorktree": false
+        }
+      }
+    ]
+  }
+}

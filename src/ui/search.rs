@@ -1550,13 +1550,16 @@ mod tests {
         for text in [
             "Open King chat",
             "⌘J",
-            "Toggle whip dry-run (now on)",
             "Select a node first",
             "action",
             "Actions",
         ] {
             assert!(text_center(&output, text).is_some(), "{text:?} is drawn");
         }
+
+        palette.query = ">toggle whip".into();
+        let (_, output) = run_palette(&mut palette, &snapshot, &cx, vec![]);
+        assert!(text_center(&output, "Toggle whip dry-run (now on)").is_some());
 
         palette.query = "kin".into();
         let (_, output) = run_palette(&mut palette, &snapshot, &cx, vec![]);

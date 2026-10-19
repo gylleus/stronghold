@@ -98,12 +98,14 @@ pub fn tool_definitions() -> Vec<Value> {
     let mut all = tools::definitions();
     all.extend(playbook::tool_definitions());
     all.extend(review::definitions());
+    all.push(super::open_in_orca::definition());
     all.extend(notify::definitions());
     all.extend(crate::mcp::king_inbox::definitions());
     all.extend(lifecycle::definitions());
     all.extend(envoy::definitions());
     all.extend(worktrees::definitions());
     all.extend(super::quick_commands::definitions());
+    all.extend(super::automations::definitions());
     all.push(super::standup::definition());
     all
 }
@@ -360,6 +362,7 @@ impl<C: Control> McpServer<C> {
             })
             .or_else(|| envoy::call(&mut self.control, &self.review.origin, name, &args))
             .or_else(|| review::call(&mut self.control, &self.review, name, &args))
+            .or_else(|| super::open_in_orca::call(&mut self.control, name, &args))
             .or_else(|| crate::mcp::king_inbox::call(&self.review, name, &args))
             .or_else(|| notify::call(&mut self.control, &self.review, name, &args))
             .or_else(|| {
@@ -369,6 +372,7 @@ impl<C: Control> McpServer<C> {
             .or_else(|| crate::lorekeeper::mcp::call(&self.review.origin, name, &args))
             .or_else(|| worktrees::call(name, &args))
             .or_else(|| super::quick_commands::call(&mut self.control, name, &args))
+            .or_else(|| super::automations::call(name, &args))
             .or_else(|| super::standup::call(&mut self.control, &self.review, name, &args))
             .or_else(|| tools::call(&mut self.control, &self.review.origin, name, &args))
             .ok_or_else(|| (INVALID_PARAMS, format!("unknown tool: {name}")))?;
