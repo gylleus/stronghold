@@ -1,4 +1,5 @@
-//! Dwarf details and tooltip on a synthetic Orca card; --shot saves a frame and exits.
+//! Dwarf details and tooltip on a synthetic Orca card; --shot saves a frame and exits, --bare
+//! keeps only Orca's defaults, and --light or --dark picks the theme.
 
 use eframe::egui;
 use std::time::{Duration, Instant};
@@ -76,6 +77,13 @@ fn main() -> eframe::Result {
         "../tests/fixtures/orca/linear_issue.json"
     ))
     .unwrap();
+    if args.iter().any(|a| a == "--bare") {
+        card.comment = None;
+        card.workspace_status = Some("in-progress".into());
+        card.linked_pr = None;
+        card.linked_linear_issue = None;
+        card.linear_issue_details = None;
+    }
     let data = ClanData {
         worktrees: vec![card],
         terminals: vec![Terminal {
@@ -102,6 +110,8 @@ fn main() -> eframe::Result {
             stronghold::ui::theme::install(&cc.egui_ctx);
             if args.iter().any(|a| a == "--light") {
                 cc.egui_ctx.set_theme(egui::Theme::Light);
+            } else if args.iter().any(|a| a == "--dark") {
+                cc.egui_ctx.set_theme(egui::Theme::Dark);
             }
             Ok(Box::new(Demo {
                 snapshot,
