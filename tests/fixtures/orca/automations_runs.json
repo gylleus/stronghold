@@ -1,0 +1,39 @@
+{
+  "ok": true,
+  "result": {
+    "runs": [
+      {
+        "id": "run_failed",
+        "automationId": "b0cd5c8e-0d8f-4c50-9984-373b53551852",
+        "status": "dispatch_failed",
+        "createdAt": 1792400000000,
+        "error": "Agent unavailable",
+        "usage": null
+      },
+      {
+        "id": "run_done",
+        "automationId": "b0cd5c8e-0d8f-4c50-9984-373b53551852",
+        "status": "completed",
+        "createdAt": 1792401000000,
+        "dispatchedAt": 1792401001000,
+        "usage": {
+          "status": "known",
+          "inputTokens": 100,
+          "outputTokens": 50,
+          "totalTokens": 150,
+          "estimatedCostUsd": 0.012
+        }
+      },
+      {
+        "id": "run_live",
+        "automationId": "b0cd5c8e-0d8f-4c50-9984-373b53551852",
+        "status": "dispatched",
+        "createdAt": 1792402000000,
+        "workspaceId": "workspace",
+        "terminalPaneKey": "tab:leaf",
+        "terminalPtyId": "pty",
+        "usage": null
+      }
+    ]
+  }
+}

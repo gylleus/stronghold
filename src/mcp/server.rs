@@ -103,6 +103,7 @@ pub fn tool_definitions() -> Vec<Value> {
     all.extend(lifecycle::definitions());
     all.extend(envoy::definitions());
     all.extend(worktrees::definitions());
+    all.extend(super::automations::definitions());
     all.push(super::standup::definition());
     all
 }
@@ -367,6 +368,7 @@ impl<C: Control> McpServer<C> {
             })
             .or_else(|| crate::lorekeeper::mcp::call(&self.review.origin, name, &args))
             .or_else(|| worktrees::call(name, &args))
+            .or_else(|| super::automations::call(name, &args))
             .or_else(|| super::standup::call(&mut self.control, &self.review, name, &args))
             .or_else(|| tools::call(&mut self.control, &self.review.origin, name, &args))
             .ok_or_else(|| (INVALID_PARAMS, format!("unknown tool: {name}")))?;

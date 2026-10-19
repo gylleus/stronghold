@@ -1,0 +1,395 @@
+//! Scheduled agents, refreshed off the UI thread once a minute.
+
+use crate::orca::automations::{AutomationRun, AutomationSnapshot};
+use crate::orca::{OrcaClient, Terminal};
+use crossbeam_channel::{Receiver, TryRecvError};
+use eframe::egui::{self, RichText};
+use std::time::{Duration, Instant};
+
+const REFRESH_EVERY: Duration = Duration::from_secs(60);
+
+enum ResultMessage {
+    Read(Result<AutomationSnapshot, String>),
+    Run(Result<String, String>),
+}
+
+#[derive(Default)]
+pub struct AutomationsPanel {
+    pub open: bool,
+    pub snapshot: AutomationSnapshot,
+    pending: Option<Receiver<ResultMessage>>,
+    running_id: Option<String>,
+    next_refresh: Option<Instant>,
+    refreshed_at: Option<i64>,
+    read_error: Option<String>,
+    action_message: Option<String>,
+}
+
+impl AutomationsPanel {
+    pub fn top_bar(&mut self, ui: &mut egui::Ui) {
+        if ui
+            .button("Automations")
+            .on_hover_text("Scheduled Orca agents and recent runs")
+            .clicked()
+        {
+            self.open = !self.open;
+        }
+    }
+
+    pub fn tick(&mut self, ctx: &egui::Context, now_ms: i64) -> bool {
+        let mut changed = false;
+        if let Some(rx) = &self.pending {
+            match rx.try_recv() {
+                Ok(message) => {
+                    self.pending = None;
+                    self.running_id = None;
+                    match message {
+                        ResultMessage::Read(result) => {
+                            self.next_refresh = Some(Instant::now() + REFRESH_EVERY);
+                            match result {
+                                Ok(snapshot) => {
+                                    self.snapshot = snapshot;
+                                    self.read_error = None;
+                                    self.refreshed_at = Some(now_ms);
+                                    changed = true;
+                                }
+                                Err(error) => self.read_error = Some(error),
+                            }
+                        }
+                        ResultMessage::Run(result) => {
+                            self.action_message = Some(match result {
+                                Ok(message) => message,
+                                Err(error) => format!(
+                                    "{error}. Check recent runs before retrying; it may have started."
+                                ),
+                            });
+                            self.next_refresh = None;
+                        }
+                    }
+                }
+                Err(TryRecvError::Disconnected) => {
+                    self.pending = None;
+                    self.running_id = None;
+                    self.action_message = Some(
+                        "Automation request interrupted. Check recent runs before retrying.".into(),
+                    );
+                    self.next_refresh = Some(Instant::now() + REFRESH_EVERY);
+                }
+                Err(TryRecvError::Empty) => {}
+            }
+        }
+        if self.pending.is_none() && self.next_refresh.is_none_or(|at| Instant::now() >= at) {
+            self.start(ctx, None);
+        }
+        changed
+    }
+
+    fn start(&mut self, ctx: &egui::Context, run: Option<String>) {
+        if self.pending.is_some() {
+            return;
+        }
+        let (tx, rx) = crossbeam_channel::bounded(1);
+        let ctx = ctx.clone();
+        self.running_id = run.clone();
+        self.pending = Some(rx);
+        std::thread::spawn(move || {
+            let client = OrcaClient::new().without_sender_identity();
+            let message = match run {
+                Some(id) => ResultMessage::Run(
+                    client
+                        .run_automation(&id)
+                        .map(|run| format!("Run {}: {}", run.id, run.status))
+                        .map_err(|e| e.to_string()),
+                ),
+                None => {
+                    ResultMessage::Read(client.automation_snapshot().map_err(|e| e.to_string()))
+                }
+            };
+            let _ = tx.send(message);
+            ctx.request_repaint();
+        });
+    }
+
+    pub fn show(&mut self, ctx: &egui::Context, terminals: &[Terminal]) -> Option<String> {
+        let mut open = self.open;
+        let mut picked = None;
+        egui::Window::new("Orca automations")
+            .open(&mut open)
+            .default_width(620.0)
+            .default_height(500.0)
+            .resizable(true)
+            .show(ctx, |ui| {
+                ui.horizontal(|ui| {
+                    ui.weak("Orca runs these even when Stronghold is closed.");
+                    if ui
+                        .add_enabled(self.pending.is_none(), egui::Button::new("Refresh"))
+                        .clicked()
+                    {
+                        self.start(ctx, None);
+                    }
+                    if self.pending.is_some() {
+                        ui.spinner();
+                    }
+                });
+                if let Some(at) = self.refreshed_at {
+                    ui.weak(format!(
+                        "Updated {} · refreshes every minute",
+                        format_time(Some(at))
+                    ));
+                }
+                if let Some(error) = &self.read_error {
+                    ui.colored_label(
+                        ui.visuals().error_fg_color,
+                        format!("Could not refresh: {error}"),
+                    );
+                    ui.weak("Showing the last successful read, if any.");
+                }
+                if let Some(message) = &self.action_message {
+                    ui.label(message);
+                }
+                ui.separator();
+                let action = contents(
+                    ui,
+                    &self.snapshot,
+                    terminals,
+                    self.pending.is_some(),
+                    self.running_id.as_deref(),
+                );
+                match action {
+                    Some(PanelAction::Run(id)) => self.start(ctx, Some(id)),
+                    Some(PanelAction::Open(handle)) => picked = Some(handle),
+                    None => {}
+                }
+            });
+        self.open = open;
+        picked
+    }
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub enum PanelAction {
+    Run(String),
+    Open(String),
+}
+
+pub fn contents(
+    ui: &mut egui::Ui,
+    snapshot: &AutomationSnapshot,
+    terminals: &[Terminal],
+    busy: bool,
+    running_id: Option<&str>,
+) -> Option<PanelAction> {
+    let mut action = None;
+    if snapshot.list.orphan_count > 0 {
+        ui.colored_label(
+            ui.visuals().warn_fg_color,
+            format!(
+                "{} automation(s) have unresolved owners in Orca.",
+                snapshot.list.orphan_count
+            ),
+        );
+    }
+    if snapshot.list.automations.is_empty() {
+        ui.label("No Orca automations.");
+        ui.weak("Ask the King to create one, or use Orca’s Automations page.");
+        return None;
+    }
+    egui::ScrollArea::vertical().show(ui, |ui| {
+        for automation in &snapshot.list.automations {
+            ui.push_id(&automation.id, |ui| {
+                ui.horizontal_wrapped(|ui| {
+                    ui.label(RichText::new(&automation.name).strong());
+                    ui.weak(if automation.enabled {
+                        "Enabled"
+                    } else {
+                        "Disabled"
+                    });
+                    let label = if running_id == Some(&automation.id) {
+                        "Starting…"
+                    } else {
+                        "Run now"
+                    };
+                    if ui
+                        .add_enabled(
+                            !busy && snapshot.list.orphan_issue(&automation.id).is_none(),
+                            egui::Button::new(label),
+                        )
+                        .on_hover_text("Start a run now; the scheduled precheck is bypassed.")
+                        .clicked()
+                    {
+                        action = Some(PanelAction::Run(automation.id.clone()));
+                    }
+                });
+                ui.label(format!(
+                    "{} · {} · {}",
+                    automation.rrule,
+                    automation.timezone.as_deref().unwrap_or("Local time"),
+                    automation.agent_id
+                ));
+                ui.weak(automation.target());
+                ui.label(format!(
+                    "Next: {}",
+                    if automation.enabled {
+                        format_time(automation.next_run_at)
+                    } else {
+                        "Disabled".into()
+                    }
+                ));
+                if let Some(issue) = snapshot.list.orphan_issue(&automation.id) {
+                    ui.colored_label(
+                        ui.visuals().warn_fg_color,
+                        format!("Owner unresolved: {issue}"),
+                    );
+                }
+                let mut runs = snapshot.recent_runs(&automation.id).peekable();
+                if runs.peek().is_none() {
+                    ui.weak("No runs yet.");
+                }
+                for run in runs {
+                    ui.push_id(&run.id, |ui| {
+                        ui.horizontal_wrapped(|ui| {
+                            ui.label(format!(
+                                "{} · {}",
+                                run.status,
+                                format_time(Some(run.at_ms()))
+                            ));
+                            if let Some(t) = run.terminal(terminals) {
+                                if ui.link("Open terminal").clicked() {
+                                    action = Some(PanelAction::Open(t.handle.clone()));
+                                }
+                            } else if let Some(t) = run.workspace_terminal(terminals) {
+                                if ui.link("Open worktree").clicked() {
+                                    action = Some(PanelAction::Open(t.handle.clone()));
+                                }
+                            } else {
+                                ui.weak("No live terminal");
+                            }
+                        });
+                        ui.weak(usage_text(run));
+                        if let Some(error) = &run.error {
+                            ui.colored_label(ui.visuals().error_fg_color, error);
+                        }
+                    });
+                }
+                ui.separator();
+            });
+        }
+    });
+    action
+}
+
+pub fn format_time(at: Option<i64>) -> String {
+    at.and_then(|at| jiff::Timestamp::from_millisecond(at).ok())
+        .map(|t| {
+            t.to_zoned(jiff::tz::TimeZone::system())
+                .strftime("%b %d %H:%M %Z")
+                .to_string()
+        })
+        .unwrap_or_else(|| "Not reported".into())
+}
+
+pub fn usage_text(run: &AutomationRun) -> String {
+    let Some(usage) = run.usage.as_ref().filter(|u| u.status == "known") else {
+        return "Usage and cost not available".into();
+    };
+    let count = |v: Option<u64>| v.map(|v| v.to_string()).unwrap_or_else(|| "?".into());
+    let cost = usage
+        .estimated_cost_usd
+        .map(|v| format!("${v:.4} estimated"))
+        .unwrap_or_else(|| "cost not available".into());
+    format!(
+        "{} tokens ({} in / {} out) · {cost}",
+        count(usage.total_tokens),
+        count(usage.input_tokens),
+        count(usage.output_tokens)
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::orca::automations::{AutomationList, RunUsage, parse_automations_list};
+
+    #[test]
+    fn polling_waits_for_completion_and_backs_off_after_failure() {
+        let ctx = egui::Context::default();
+        let (tx, rx) = crossbeam_channel::bounded(1);
+        let mut panel = AutomationsPanel {
+            pending: Some(rx),
+            ..Default::default()
+        };
+        for _ in 0..100 {
+            assert!(!panel.tick(&ctx, 0));
+            assert!(panel.pending.is_some());
+            assert!(panel.next_refresh.is_none());
+        }
+        tx.send(ResultMessage::Read(Err("offline".into()))).unwrap();
+        assert!(!panel.tick(&ctx, 0));
+        assert_eq!(panel.read_error.as_deref(), Some("offline"));
+        assert!(panel.pending.is_none());
+        let next = panel.next_refresh.unwrap();
+        assert!(next.duration_since(Instant::now()) > Duration::from_secs(59));
+        for _ in 0..100 {
+            panel.tick(&ctx, 0);
+        }
+        assert_eq!(panel.next_refresh, Some(next));
+        assert!(panel.pending.is_none());
+    }
+
+    #[test]
+    fn failed_refresh_retains_data_and_success_clears_error() {
+        let ctx = egui::Context::default();
+        let list = parse_automations_list(include_bytes!(
+            "../../tests/fixtures/orca/automations_list.json"
+        ))
+        .unwrap();
+        let (tx, rx) = crossbeam_channel::bounded(1);
+        let mut panel = AutomationsPanel {
+            snapshot: AutomationSnapshot { list, runs: vec![] },
+            pending: Some(rx),
+            ..Default::default()
+        };
+        tx.send(ResultMessage::Read(Err("offline".into()))).unwrap();
+        panel.tick(&ctx, 0);
+        assert_eq!(panel.snapshot.list.automations.len(), 1);
+        let (tx, rx) = crossbeam_channel::bounded(1);
+        panel.pending = Some(rx);
+        tx.send(ResultMessage::Read(Ok(AutomationSnapshot::default())))
+            .unwrap();
+        assert!(panel.tick(&ctx, 10));
+        assert!(panel.read_error.is_none());
+        assert!(panel.snapshot.list.automations.is_empty());
+        assert_eq!(panel.refreshed_at, Some(10));
+    }
+
+    #[test]
+    fn unknown_cost_is_not_zero() {
+        let mut run = AutomationRun::default();
+        assert_eq!(usage_text(&run), "Usage and cost not available");
+        run.usage = Some(RunUsage {
+            status: "known".into(),
+            total_tokens: Some(12),
+            ..Default::default()
+        });
+        assert!(usage_text(&run).contains("cost not available"));
+        run.usage.as_mut().unwrap().estimated_cost_usd = Some(0.0);
+        assert!(usage_text(&run).contains("$0.0000 estimated"));
+    }
+
+    #[test]
+    fn run_button_emits_id_and_is_disabled_while_pending() {
+        let list: AutomationList = parse_automations_list(include_bytes!(
+            "../../tests/fixtures/orca/automations_list.json"
+        ))
+        .unwrap();
+        let id = list.automations[0].id.clone();
+        let snapshot = AutomationSnapshot { list, runs: vec![] };
+        let click = |busy| {
+            crate::ui::test_util::click_label("Run now", |ui| {
+                contents(ui, &snapshot, &[], busy, None)
+            })
+        };
+        assert_eq!(click(false), Some(PanelAction::Run(id)));
+        assert_eq!(click(true), None);
+    }
+}

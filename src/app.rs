@@ -141,6 +141,7 @@ pub struct StrongholdApp {
     close: ui::close::CloseDialog,
     /// Worktree count in the top bar, the cleanup panel and its hammer.
     worktrees: ui::worktrees::WorktreePanel,
+    automations: ui::automations::AutomationsPanel,
     /// The farm drew the rubble (and the hammer breaking it) this frame, so the hammer skips the
     /// window's bottom edge.
     cleanup_in_farm: bool,
@@ -257,6 +258,7 @@ impl StrongholdApp {
             frame_stats: ui::frame_stats::FrameStats::default(),
             close: ui::close::CloseDialog::default(),
             worktrees: ui::worktrees::WorktreePanel::new(ctx),
+            automations: ui::automations::AutomationsPanel::default(),
             cleanup_in_farm: false,
             playbook_watch: playbook::PlaybookWatch::spawn(repaint_once(ctx)),
             ledger: crate::ledger::ShelfWatch::spawn(
@@ -891,6 +893,7 @@ impl StrongholdApp {
             ui.separator();
             self.worktrees.top_bar(ui, &data.worktrees);
         }
+        self.automations.top_bar(ui);
         if let Some(freshness) = self.freshness(now_ms)
             && let Some(label) = crate::stale::age_label(freshness)
         {
@@ -1088,6 +1091,7 @@ impl eframe::App for StrongholdApp {
             hotkey.poll(ctx);
         }
         let mut rebuild = self.envoy_session.poll();
+        rebuild |= self.automations.tick(ctx, now_ms());
         if let Some(data) = self.poller.latest() {
             log::debug!(
                 "snapshot: {} terminals, {} runs, {} workers, {} errors",
@@ -1181,6 +1185,9 @@ impl eframe::App for StrongholdApp {
             snapshot.mark_envoy(self.envoy_session.handle(), self.envoy_status());
             let librarian = self.lorekeeper.session.observed_handle(&data.terminals);
             snapshot.mark_lorekeeper(librarian);
+            self.automations
+                .snapshot
+                .label_nodes(&mut snapshot, &data.terminals);
             snapshot.lorekeeper_activity = self
                 .claude_data
                 .as_ref()
@@ -1279,6 +1286,15 @@ impl eframe::App for StrongholdApp {
         self.notification_toasts(ui.ctx(), top_bar.response.rect.bottom());
         self.close_dialog(ui.ctx());
         self.worktree_cleanup(ui.ctx(), now_ms);
+        let terminals = self
+            .data
+            .as_ref()
+            .map_or(&[][..], |d| d.terminals.as_slice());
+        if let Some(handle) = self.automations.show(ui.ctx(), terminals) {
+            self.select_and_focus(NodeId::terminal(&handle));
+            self.actions
+                .submit(crate::actions::Action::Switch { handle });
+        }
         self.settings_window(ui.ctx(), now_ms);
         if self.whip_window.take_whip_stalled() {
             self.request_whip_stalled(None);

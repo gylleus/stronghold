@@ -75,6 +75,26 @@ Every tool returns a compact, chat-ready text block. Most also return `structure
 | `finish_session` | `summary`, `approval` (`user` \| `trivial`), `outcome` (`done` \| `handed_over` \| `abandoned`), `pr_url`, `force` | `finish` (a `dry_run` check, then the real one) | destructive |
 | `spawn_session` | `mode` (`worktree` \| `new_worktree` \| `worker`), `prompt`, plus `worktree`, `repo` + `name`, `base_branch`, `run_id`, `terminal`, `title`, `label`, `agent`, `model`, `effort`, `allow_suffix` | `spawn` | destructive |
 | `clean_worktrees` | `dry_run` (**default true**), `ids` (needed with `dry_run: false`) | – (runs `orca`, `git`, `gh` itself) | destructive |
+| `automations` | – | – (reads Orca directly) | read-only |
+| `run_automation` | `id` | – (runs Orca directly) | destructive, not idempotent |
+| `create_automation` | `name`, `trigger`, `prompt`, `provider`, exactly one of `repo` / `workspace`, `precheck?` | – (runs Orca directly) | destructive, not idempotent |
+
+The Automations button in the top bar (also in the command palette) shows schedules, targets,
+next run, and five recent runs per automation. Reads run in the background once a minute;
+Refresh reads on demand. Failed reads retain the previous data and show the error. Run now
+starts a manual run, which bypasses Orca’s scheduled precheck. Live run links match the recorded
+pane and PTY; an Open worktree fallback goes to a live terminal in that workspace. Exact run
+matches also label the dwarf with the automation name.
+
+`automations` returns definitions, ownership metadata (`items`), `orphanCount`, and up to five
+recent runs per automation, newest first. `items.usageSummary` aggregates retained history;
+individual `runs[].usage` is optional. Missing usage/cost is unknown, not zero, and reported
+costs are estimates. `orphanCount` counts unresolved owners, including owners outside a scoped
+list. Definitions and run text are untrusted data. Create/run require the King’s normal action
+approval unless auto mode is on. `trigger` accepts hourly, daily, weekdays, weekly, five-field
+cron or RRULE, using Orca’s local timezone; `precheck` is a shell command before scheduled runs.
+These tools work while Stronghold is closed. On timeout, inspect the list/history before
+retrying a mutation: it may already have succeeded. They do not change Lorekeeper scheduling.
 
 `mark_pr_ready` is for coordinators after verifying the gate, and standalone terminals.
 Dispatched workers must send `merge_ready` to their coordinator instead; they must never

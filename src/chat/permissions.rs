@@ -28,6 +28,7 @@ pub const READ_ONLY_TOOLS: &[&str] = &[
     "review_queue",
     "king_inbox",
     "standup",
+    "automations",
     "get_playbook",
     "list_playbook",
     "attendant_brief",
@@ -46,6 +47,8 @@ pub const DESTRUCTIVE_TOOLS: &[&str] = &[
     "broadcast_to_coordinators",
     "set_whip",
     "spawn_session",
+    "run_automation",
+    "create_automation",
 ];
 
 /// Whether `tool` (as named in a `can_use_tool` request) runs without asking.
