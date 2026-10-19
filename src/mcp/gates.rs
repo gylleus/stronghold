@@ -27,7 +27,12 @@ pub(super) fn definitions() -> Vec<Value> {
     ]
 }
 
-pub(super) fn call(control: &mut dyn Control, name: &str, p: &Params<'_>) -> ToolResult {
+pub(super) fn call(
+    control: &mut dyn Control,
+    origin: &crate::review::mark::Origin,
+    name: &str,
+    p: &Params<'_>,
+) -> ToolResult {
     let value = if name == "gates" {
         let mut params = json!({});
         if let Some(run) = p.str("run_id")? {
@@ -35,7 +40,7 @@ pub(super) fn call(control: &mut dyn Control, name: &str, p: &Params<'_>) -> Too
         }
         with_fallback(control, |c| c.call("gates", params.clone()))?.0
     } else {
-        control.call("resolve_gate", json!({"gate_id": p.required_str("gate_id")?, "resolution": p.required_str("resolution")?}))?
+        control.call("resolve_gate", json!({"origin": origin, "gate_id": p.required_str("gate_id")?, "resolution": p.required_str("resolution")?}))?
     };
     Ok(ToolOutput::ok(value.to_string(), value))
 }

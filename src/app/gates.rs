@@ -16,7 +16,7 @@ pub(super) struct AppGates {
     /// Confirmed resolutions override older snapshots still in flight.
     pub resolved: BTreeSet<String>,
     /// Control callers receive the same eventual result as UI clicks.
-    jobs: BTreeMap<String, (Receiver<GateReply>, Option<Reply>)>,
+    jobs: BTreeMap<String, (Receiver<GateReply>, Option<Reply>, bool)>,
 }
 
 impl StrongholdApp {
@@ -27,12 +27,17 @@ impl StrongholdApp {
             .as_ref()
             .and_then(|data| self.gates.panel.show(ui, data, run));
         if let Some(action) = action {
-            self.resolve_gate(action, None);
+            self.resolve_gate(action, None, true);
         }
     }
 
     /// Duplicate clicks share no mutation; a pending job rejects the second request.
-    pub(super) fn resolve_gate(&mut self, action: Resolution, reply: Option<Reply>) {
+    pub(super) fn resolve_gate(
+        &mut self,
+        action: Resolution,
+        reply: Option<Reply>,
+        attended: bool,
+    ) {
         let gate = self
             .data
             .as_ref()
@@ -74,7 +79,7 @@ impl StrongholdApp {
         }
         self.gates.panel.errors.remove(&id);
         self.gates.panel.busy.insert(id.clone());
-        self.gates.jobs.insert(id, (rx, reply));
+        self.gates.jobs.insert(id, (rx, reply, attended));
     }
 
     /// Applies only completed jobs, leaving the UI thread free while Orca responds.
@@ -83,7 +88,7 @@ impl StrongholdApp {
             .gates
             .jobs
             .iter()
-            .filter_map(|(id, (rx, _))| match rx.try_recv() {
+            .filter_map(|(id, (rx, _, _))| match rx.try_recv() {
                 Ok(result) => Some((id.clone(), result)),
                 Err(crossbeam_channel::TryRecvError::Disconnected) => {
                     Some((id.clone(), Err("Gate resolver stopped".into())))
@@ -92,10 +97,15 @@ impl StrongholdApp {
             })
             .collect();
         for (id, result) in finished {
-            let (_, reply) = self.gates.jobs.remove(&id).unwrap();
+            let (_, reply, attended) = self.gates.jobs.remove(&id).unwrap();
             self.gates.panel.busy.remove(&id);
             match result {
                 Ok(result) => {
+                    if attended && let Some(snapshot) = &self.snapshot {
+                        for id in super::attention::gate_targets(snapshot, &result.gate) {
+                            self.remove_attention(&id);
+                        }
+                    }
                     self.gates.panel.resolved(&result);
                     self.gates.resolved.insert(id.clone());
                     if let Some(data) = &mut self.data {

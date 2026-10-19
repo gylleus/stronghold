@@ -6,6 +6,7 @@
 pub mod actions;
 pub mod app;
 pub mod ask;
+pub mod attention;
 pub mod broadcast;
 pub mod chat;
 pub mod clan;

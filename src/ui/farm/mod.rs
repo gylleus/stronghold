@@ -5,6 +5,7 @@
 //! [`sprites`] draws them; this module ties them to egui and handles input.
 
 pub mod art;
+mod attention;
 mod beams;
 mod comms;
 pub mod death;
@@ -187,6 +188,7 @@ pub struct Placed {
 
 #[derive(Default)]
 pub struct FarmView {
+    attention: Vec<crate::attention::Entry>,
     sprites: Option<Sprites>,
     tracks: HashMap<NodeId, Track>,
     /// Dwarf whose context menu is open (the one right-clicked last).
@@ -407,8 +409,10 @@ impl FarmView {
         Self::default()
     }
 
-    /// Ripples a call of the King across the farm, from the next frame it is drawn. Calls
-    /// made while the farm is not shown are dropped then.
+    pub fn set_attention(&mut self, entries: &[crate::attention::Entry]) {
+        self.attention = entries.to_vec();
+    }
+
     /// How the farm's figures are drawn (the Settings window's Art section).
     pub fn set_art(&mut self, art: &ArtSettings) {
         if self.art != *art {
@@ -467,6 +471,7 @@ impl FarmView {
         self.reduce_motion.unwrap_or_else(death::reduce_motion)
     }
 
+    /// Starts the King’s ripple on the next visible frame; hidden calls are dropped.
     pub fn pulse(&mut self, pulse: Pulse) {
         self.pending.push(pulse);
     }
@@ -575,6 +580,7 @@ impl FarmView {
         self.navigate(ui, &response);
         let now_s = ui.input(|i| i.time);
         let input = FarmInput {
+            attention: &self.attention,
             snapshot,
             hidden: clan.hidden(),
             pr_ready: clan.pr_ready(),
@@ -692,6 +698,7 @@ impl FarmView {
             art: &self.art,
             dwarves: &mut self.dwarf_art,
         };
+        attention::paint_slots(&painter, &scene, &self.attention, palette);
         paint_dwarves(
             &painter,
             sprites,
@@ -704,6 +711,7 @@ impl FarmView {
             &effects,
             ui,
         );
+        attention::paint_badges(&painter, &scene, &placed, &self.attention, palette);
         for (dwarf, at) in scene.dwarves.iter().zip(&placed) {
             if let Some(badge) = clan.unread(&dwarf.id) {
                 let center = at.pos + vec2(dwarf.size * 0.45, -dwarf.size * 0.45);
@@ -1110,10 +1118,8 @@ impl FarmView {
                     walk: None,
                     body: None,
                 });
-            if dwarf.spot == Spot::Ledger {
-                track.spot = dwarf.spot.clone();
+            if dwarf.spot == Spot::Ledger && track.spot == Spot::Ledger && track.walk.is_none() {
                 track.at = motion::to_unit(dwarf.pos, scene.rect);
-                track.walk = None;
             } else if born {
                 let from = scene.throne_hall.center() + vec2(0.0, 0.3 * scene.cell());
                 let path = route(from, dwarf.pos, &Spot::King, &dwarf.spot, scene);

@@ -289,6 +289,7 @@ mod tests {
                         .push(node("envoy", NodeKind::Envoy, None, NodeState::Idle));
                 }
                 let input = FarmInput {
+                    attention: &[],
                     snapshot: &clan,
                     hidden: &BTreeSet::new(),
                     pr_ready: &HashSet::new(),

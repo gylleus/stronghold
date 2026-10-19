@@ -20,6 +20,12 @@ Resurrect 64 palette, native “Hold pixels”.*
 
 - **Watch the clan.** See coordinators, workers and subagents in the hold. Select a
   dwarf to read its terminal and send input; filter by repo or run to find your work.
+- **Line up your next conversations.** Select a dwarf, leave any text input (Esc),
+  then press **1–9** to put it in the attention queue (1 first), or **0** to take it out.
+  Numpad digits work too. Repeating its number keeps its place; another number moves
+  it behind the dwarves already in that slot. Only the primary selected dwarf moves.
+  The line survives restarts and clears a dwarf when you send input, park or close it,
+  or it finishes or fails. The empty room disappears from the layout after two minutes.
 - **Keep work moving.** The whip spots stalls, nudges agents and escalates when they
   need you. It starts in dry-run mode so you can inspect its decisions first.
 - **Talk to the King.** Use the built-in chat to inspect the clan, start dwarves and
