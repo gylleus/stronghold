@@ -491,7 +491,13 @@ impl StrongholdApp {
             ui::clan_view::coordinator_gone_note(ui);
         }
         let usage = self.claude_data.as_ref().and_then(|c| c.node_usage(node));
-        let response = ui::terminal::details_panel(ui, node, self.screen.as_ref(), usage, now_ms);
+        let card = self.snapshot.as_ref().and_then(|s| {
+            node.worktree_path
+                .as_ref()
+                .and_then(|p| s.worktree_cards.get(p))
+        });
+        let response =
+            ui::terminal::details_panel(ui, node, card, self.screen.as_ref(), usage, now_ms);
         let id = node.id.clone();
         self.apply_terminal_response(id, response);
     }

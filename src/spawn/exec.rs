@@ -435,6 +435,10 @@ impl PlanRun<'_> {
                     Err(e) => StepStatus::Warned(format!("could not name the worktree: {e}")),
                 })
             }
+            Step::LinkLinearIssue { issue, .. } => {
+                self.call(step, backend, TASK_CREATE_TIMEOUT)?;
+                Ok(StepStatus::Done(Some(issue.clone())))
+            }
             Step::StartWorker(req) => {
                 let timeout = Duration::from_millis(req.timeout_ms.unwrap_or(0))
                     + WORKER_START_GRACE

@@ -73,7 +73,7 @@ Every tool returns a compact, chat-ready text block. Most also return `structure
 | `king_inbox` | `limit` (default 20, max 100) | – (reads the durable inbox) | read-only |
 | `ask_user` | `question`, `context`, `severity` (`info` \| `warn` \| `urgent`), `url` | `ask` | not destructive |
 | `finish_session` | `summary`, `approval` (`user` \| `trivial`), `outcome` (`done` \| `handed_over` \| `abandoned`), `pr_url`, `force` | `finish` (a `dry_run` check, then the real one) | destructive |
-| `spawn_session` | `mode` (`worktree` \| `new_worktree` \| `worker`), `prompt`, plus `worktree`, `repo` + `name`, `base_branch`, `run_id`, `terminal`, `title`, `label`, `agent`, `model`, `effort`, `allow_suffix` | `spawn` | destructive |
+| `spawn_session` | `mode` (`worktree` \| `new_worktree` \| `worker`), `prompt`, plus `worktree`, `repo` + `name`, `base_branch`, `linear_issue`, `run_id`, `terminal`, `title`, `label`, `agent`, `model`, `effort`, `allow_suffix` | `spawn` | destructive |
 | `clean_worktrees` | `dry_run` (**default true**), `ids` (needed with `dry_run: false`) | – (runs `orca`, `git`, `gh` itself) | destructive |
 
 `mark_pr_ready` is for coordinators after verifying the gate, and standalone terminals.
@@ -433,3 +433,8 @@ and ends at collection time. Today's finished work stays under Today. Empty/miss
 must not become a claim that nothing happened or that there are no blockers. The collector
 never sends messages, changes clan state, marks reviews or saves a report. `gh` has a 20-second
 timeout; source failures produce a partial briefing rather than an invented result.
+
+`spawn_session.linear_issue` accepts a Linear key or issue URL. Existing worktrees are
+linked before launch; new worktrees link on creation. New run workers link just after
+`worker-start` returns, preserving Orca’s setup gate; the task brief includes the explicit
+issue reference so the worker can read it before `--current` resolves.

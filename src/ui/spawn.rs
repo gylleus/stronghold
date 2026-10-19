@@ -131,6 +131,7 @@ pub struct SpawnForm {
     pub worktree_id: Option<String>,
     pub name: String,
     pub base_branch: String,
+    pub linear_issue: String,
     pub run_id: Option<String>,
     pub place: WorkerPlace,
     pub terminal: Option<String>,
@@ -232,6 +233,7 @@ impl SpawnForm {
             effort,
             prompt: self.prompt.clone(),
             label: None,
+            linear_issue: Some(self.linear_issue.trim().to_owned()).filter(|s| !s.is_empty()),
         })
     }
 
@@ -548,6 +550,12 @@ impl SpawnDialog {
                         ui.end_row();
                     }
                 }
+                ui.label("Linear issue");
+                ui.add(
+                    egui::TextEdit::singleline(&mut form.linear_issue)
+                        .hint_text("optional: VROOM-123 or Linear URL"),
+                );
+                ui.end_row();
                 ui.label("Agent");
                 ui.horizontal(|ui| {
                     for agent in Agent::ALL {
@@ -873,6 +881,24 @@ mod tests {
             prompt: "Fix the flaky test".into(),
             ..SpawnForm::default()
         }
+    }
+
+    #[test]
+    fn form_includes_the_optional_linear_issue() {
+        let mut form = form(ModeName::NewWorktree);
+        let catalog = catalog();
+        form.repo_id = Some(catalog.repos[0].id.clone());
+        form.name = "linked-task".into();
+        form.linear_issue = " ENG-123 ".into();
+        let request = form.request(&catalog, &SpawnClan::default()).unwrap();
+        assert_eq!(request.linear_issue.as_deref(), Some("ENG-123"));
+        form.linear_issue.clear();
+        assert!(
+            form.request(&catalog, &SpawnClan::default())
+                .unwrap()
+                .linear_issue
+                .is_none()
+        );
     }
 
     #[test]

@@ -708,3 +708,10 @@ To script the API without the binary, use a raw socket:
 ```
 printf '{"v":1,"method":"status"}\n' | nc -U ~/Library/Application\ Support/Stronghold/control.sock
 ```
+
+### `spawn` Linear issue
+
+The optional `linear_issue` string accepts a key such as `VROOM-123` or a Linear issue URL.
+It links an existing worktree before launch or a new worktree on creation. A new run worker
+links just after `worker-start` returns; its task brief includes the explicit issue reference
+to cover that gap. A link failure returns an error with any already-started session context.

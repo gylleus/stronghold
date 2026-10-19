@@ -1144,3 +1144,62 @@ fn standalone_lorekeeper_is_not_whipped() {
         );
     }
 }
+
+#[test]
+fn dwarf_cards_follow_their_worktree_and_update_with_the_snapshot() {
+    let mut data = scenario();
+    let path = data
+        .terminals
+        .iter()
+        .find(|t| t.handle == LOOSE)
+        .unwrap()
+        .worktree_path
+        .clone()
+        .unwrap();
+    let mut card = crate::orca::spawn::parse_worktree_list(include_bytes!(
+        "../../tests/fixtures/orca/worktree_cards.json"
+    ))
+    .unwrap()
+    .worktrees
+    .remove(0);
+    card.path = path.clone();
+    data.worktrees = vec![card];
+    let snapshot = ClanSnapshot::build(&data, NOW);
+    assert_eq!(
+        snapshot.worktree_cards[&path].comment.as_deref(),
+        Some("Tests pass; checking the card.")
+    );
+    assert_eq!(
+        snapshot
+            .node(&NodeId::terminal(LOOSE))
+            .unwrap()
+            .worktree_path
+            .as_deref(),
+        Some(path.as_str())
+    );
+    data.worktrees.clear();
+    assert!(ClanSnapshot::build(&data, NOW).worktree_cards.is_empty());
+}
+
+#[test]
+fn retained_worker_resolves_its_card_without_a_live_terminal() {
+    let card = crate::orca::spawn::parse_worktree_list(include_bytes!(
+        "../../tests/fixtures/orca/worktree_cards.json"
+    ))
+    .unwrap()
+    .worktrees
+    .remove(0);
+    let mut worker = scenario().workers.remove(0);
+    worker.resource = Some(crate::orca::WorkerResource {
+        worktree_id: Some(card.id.clone()),
+        ..Default::default()
+    });
+    let data = ClanData {
+        worktrees: vec![card],
+        ..Default::default()
+    };
+    let node = worker_node(&data, &worker, None, NOW, &BTreeSet::new());
+    assert!(!node.live);
+    assert_eq!(node.worktree_path.as_deref(), Some("/wt/cards"));
+    assert_eq!(node.branch.as_deref(), Some("cards"));
+}

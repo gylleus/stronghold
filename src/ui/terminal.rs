@@ -299,6 +299,7 @@ pub fn watch_handle(node: &Node) -> Option<&str> {
 pub fn details_panel(
     ui: &mut egui::Ui,
     node: &Node,
+    card: Option<&crate::orca::spawn::Worktree>,
     screen: Option<&ScreenUpdate>,
     usage: Option<&Usage>,
     now_ms: i64,
@@ -330,6 +331,10 @@ pub fn details_panel(
         response.close_session = true;
     }
     ui.add_space(4.0);
+    if let Some(card) = card {
+        super::worktree_card::show(ui, card, false);
+        ui.separator();
+    }
     header(ui, node, screen, handle.is_some(), usage, now_ms);
     response
 }
@@ -1201,7 +1206,7 @@ mod tests {
         use crate::ui::test_util::text_center;
         let node = node(NodeKind::Worker, true, Some("t1"));
         let details = frame(|ui| {
-            details_panel(ui, &node, None, None, 0);
+            details_panel(ui, &node, None, None, None, 0);
         });
         for label in ["kind", "terminal", "Close…"] {
             assert!(text_center(&details, label).is_some(), "{label} in details");
