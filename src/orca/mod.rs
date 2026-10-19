@@ -3,6 +3,7 @@
 pub mod accounts;
 pub mod client;
 pub mod commands;
+pub mod gates;
 pub mod spawn;
 pub mod types;
 

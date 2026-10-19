@@ -8,6 +8,7 @@
 //! an async runtime would add weight without buying anything. Tools and setup: `docs/mcp.md`.
 
 pub mod backend;
+mod gates;
 pub mod king_inbox;
 pub mod lifecycle;
 pub mod notify;

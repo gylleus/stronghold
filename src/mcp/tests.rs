@@ -448,6 +448,8 @@ fn tools_list_has_every_tool_with_schemas_and_annotations() {
         "health",
         "lorekeeper_report",
         "lorekeeper_lookup",
+        "gates",
+        "resolve_gate",
         "get_playbook",
         "list_playbook",
         "attendant_brief",
@@ -486,6 +488,7 @@ fn tools_list_has_every_tool_with_schemas_and_annotations() {
         "quotas",
         "health",
         "lorekeeper_lookup",
+        "gates",
         "get_playbook",
         "list_playbook",
         "attendant_brief",
@@ -500,6 +503,7 @@ fn tools_list_has_every_tool_with_schemas_and_annotations() {
         "envoy_drafts",
     ];
     let destructive = [
+        "resolve_gate",
         "send_to_agent",
         "press_key",
         "close_agents",
@@ -2790,4 +2794,45 @@ fn every_reply_names_the_user_instead_of_the_placeholder() {
         json!({"name": "ask_karl", "arguments": {}}),
     );
     assert_eq!(r["result"]["isError"], true, "the old name still answers");
+}
+
+#[test]
+fn gate_tools_route_and_validate_actions_without_fallback() {
+    let mut control = FakeControl::default();
+    let origin = crate::review::mark::Origin::default();
+    let out =
+        super::tools::call(&mut control, &origin, "gates", &json!({"run_id":"run_1"})).unwrap();
+    assert!(!out.is_error);
+    assert_eq!(
+        control.calls[0],
+        ("gates".into(), json!({"run_id":"run_1"}))
+    );
+    let bad = super::tools::call(
+        &mut control,
+        &origin,
+        "resolve_gate",
+        &json!({"gate_id":"g", "resolution":"  "}),
+    )
+    .unwrap();
+    assert!(bad.is_error);
+    assert_eq!(control.calls.len(), 1);
+    control
+        .replies
+        .insert("resolve_gate".into(), Err(CallError::NotRunning));
+    let out = super::tools::call(
+        &mut control,
+        &origin,
+        "resolve_gate",
+        &json!({"gate_id":"g", "resolution":"Blue"}),
+    )
+    .unwrap();
+    assert!(out.is_error);
+    assert!(!control.fallback_used);
+    assert!(!crate::chat::permissions::is_auto_approved(
+        "mcp__stronghold__resolve_gate"
+    ));
+    assert!(crate::chat::permissions::is_auto_approved(
+        "mcp__stronghold__gates"
+    ));
+    assert!(crate::chat::permissions::session_settings().contains("mcp__stronghold__resolve_gate"));
 }

@@ -42,7 +42,7 @@ pub struct ToolOutput {
 }
 
 impl ToolOutput {
-    fn ok(text: String, structured: Value) -> Self {
+    pub(super) fn ok(text: String, structured: Value) -> Self {
         Self {
             text,
             structured: structured.is_object().then_some(structured),
@@ -59,7 +59,7 @@ impl ToolOutput {
     }
 }
 
-enum Error {
+pub(super) enum Error {
     Args(String),
     Call(CallError),
 }
@@ -76,18 +76,18 @@ impl From<ControlError> for Error {
     }
 }
 
-type ToolResult = Result<ToolOutput, Error>;
+pub(super) type ToolResult = Result<ToolOutput, Error>;
 
 // ---------------------------------------------------------------------------
 // Definitions
 
-struct Hints {
+pub(super) struct Hints {
     read_only: bool,
     destructive: bool,
     idempotent: bool,
 }
 
-const READ: Hints = Hints {
+pub(super) const READ: Hints = Hints {
     read_only: true,
     destructive: false,
     idempotent: true,
@@ -99,7 +99,7 @@ const DASHBOARD: Hints = Hints {
     idempotent: true,
 };
 /// Acts on agents: types input, kills sessions, messages coordinators.
-const ACTS: Hints = Hints {
+pub(super) const ACTS: Hints = Hints {
     read_only: false,
     destructive: true,
     idempotent: false,
@@ -110,7 +110,13 @@ const SETTINGS: Hints = Hints {
     idempotent: true,
 };
 
-fn tool(name: &str, title: &str, description: &str, input: Value, hints: Hints) -> Value {
+pub(super) fn tool(
+    name: &str,
+    title: &str,
+    description: &str,
+    input: Value,
+    hints: Hints,
+) -> Value {
     let mut annotations = json!({
         "title": title,
         "readOnlyHint": hints.read_only,
@@ -129,7 +135,7 @@ fn tool(name: &str, title: &str, description: &str, input: Value, hints: Hints) 
     })
 }
 
-fn object(properties: Value, required: &[&str]) -> Value {
+pub(super) fn object(properties: Value, required: &[&str]) -> Value {
     let mut schema = json!({ "type": "object", "properties": properties });
     if !required.is_empty() {
         schema["required"] = json!(required);
@@ -475,6 +481,7 @@ pub fn definitions() -> Vec<Value> {
         ),
     ];
     tools.extend(crate::lorekeeper::mcp::definitions());
+    tools.extend(super::gates::definitions());
     tools
 }
 
@@ -490,6 +497,7 @@ pub fn call(
 ) -> Option<ToolOutput> {
     let p = Params::new(args);
     let result = match name {
+        "gates" | "resolve_gate" => super::gates::call(control, name, &p),
         "clan_status" => clan_status(control),
         "list_agents" => list_agents(control, &p),
         "get_agent" => get_agent(control, &p),
@@ -540,7 +548,7 @@ fn error_text(e: Error) -> String {
 
 /// Runs `f` against the app, or against the headless fallback when the app isn't running.
 /// Returns whether the fallback answered.
-fn with_fallback<T>(
+pub(super) fn with_fallback<T>(
     control: &mut dyn Control,
     f: impl Fn(&mut dyn Control) -> Result<T, CallError>,
 ) -> Result<(T, bool), CallError> {

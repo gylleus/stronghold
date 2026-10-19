@@ -27,6 +27,7 @@ pub const READ_ONLY_TOOLS: &[&str] = &[
     "quotas",
     "review_queue",
     "king_inbox",
+    "gates",
     "standup",
     "get_playbook",
     "list_playbook",
@@ -44,6 +45,7 @@ pub const DESTRUCTIVE_TOOLS: &[&str] = &[
     "press_key",
     "close_agents",
     "broadcast_to_coordinators",
+    "resolve_gate",
     "set_whip",
     "spawn_session",
 ];

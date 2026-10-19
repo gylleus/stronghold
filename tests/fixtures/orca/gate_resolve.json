@@ -1,0 +1,24 @@
+{
+  "id": "a0201e8d-d736-4429-a5e5-ad2b5cb88e8f",
+  "ok": true,
+  "result": {
+    "gate": {
+      "id": "gate_6adf34656626",
+      "run_id": "run_1943f0e77066",
+      "task_id": "task_c69133f50b63",
+      "question": "Verify King identity",
+      "options": "[]",
+      "status": "resolved",
+      "resolution": "Verified",
+      "created_at": "2026-10-19 10:13:35",
+      "resolved_at": "2026-10-19 10:13:46"
+    },
+    "mutation": {
+      "requestId": "4c03e969-d4d9-46c9-a5c3-66ae16ea803b",
+      "replayed": false
+    }
+  },
+  "_meta": {
+    "runtimeId": "acf45931-f830-46f8-b295-0e77fbf02845"
+  }
+}

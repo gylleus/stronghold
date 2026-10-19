@@ -265,6 +265,19 @@ impl StrongholdApp {
                 };
                 return self.control_terminal_input(&agent, input, name, false, reply);
             }
+            ControlCommand::ResolveGate {
+                gate_id,
+                resolution,
+            } => {
+                self.resolve_gate(
+                    crate::ui::gates::Resolution {
+                        gate_id,
+                        resolution,
+                    },
+                    Some(reply),
+                );
+                return Ok(());
+            }
             ControlCommand::Broadcast { text, runs } => {
                 return self.control_broadcast(&text, runs, reply);
             }
