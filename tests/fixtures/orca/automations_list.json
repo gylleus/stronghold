@@ -1,0 +1,64 @@
+{
+  "id": "fixture",
+  "ok": true,
+  "result": {
+    "automations": [
+      {
+        "id": "b0cd5c8e-0d8f-4c50-9984-373b53551852",
+        "name": "Stronghold scratch myr-fkf.4",
+        "prompt": "Reply OK and stop.",
+        "precheck": null,
+        "agentId": "codex",
+        "runContext": {
+          "kind": "workspace-run",
+          "projectId": "github:gylleus/stronghold",
+          "hostId": "local",
+          "projectHostSetupId": "ee8262ee-fdcd-4608-8522-7b9a25527b66",
+          "repoId": "ee8262ee-fdcd-4608-8522-7b9a25527b66",
+          "path": "/Users/example/repo/saker/myrstack"
+        },
+        "sourceContext": {
+          "kind": "task-source",
+          "provider": "github",
+          "projectId": "github:gylleus/stronghold",
+          "hostId": "local",
+          "projectHostSetupId": "ee8262ee-fdcd-4608-8522-7b9a25527b66",
+          "repoId": "ee8262ee-fdcd-4608-8522-7b9a25527b66",
+          "providerIdentity": {
+            "provider": "github",
+            "owner": "gylleus",
+            "repo": "stronghold"
+          },
+          "accountLabel": null
+        },
+        "projectId": "ee8262ee-fdcd-4608-8522-7b9a25527b66",
+        "executionTargetType": "local",
+        "executionTargetId": "local",
+        "schedulerOwner": "local_host_service",
+        "workspaceMode": "existing",
+        "workspaceId": "ee8262ee-fdcd-4608-8522-7b9a25527b66::/Users/example/orca/workspaces/myrstack/orca-automations",
+        "baseBranch": null,
+        "reuseSession": false,
+        "timezone": "Europe/Stockholm",
+        "rrule": "0 0 1 1 *",
+        "dtstart": 1792404774195,
+        "enabled": true,
+        "nextRunAt": 1798758000000,
+        "missedRunPolicy": "run_once_within_grace",
+        "missedRunGraceMinutes": 720,
+        "createdAt": 1792404774203,
+        "updatedAt": 1792404774203
+      }
+    ],
+    "items": [
+      {
+        "automationId": "b0cd5c8e-0d8f-4c50-9984-373b53551852",
+        "selector": {
+          "kind": "self"
+        },
+        "usageSummary": null
+      }
+    ],
+    "orphanCount": 0
+  }
+}

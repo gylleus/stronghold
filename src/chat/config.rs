@@ -83,7 +83,7 @@ is unavailable or the queue is saved, say it is unverified; do not call it pendi
 - Messages you send to agents go out as the King (sender `king`, text prefixed `King:`), and \
 agents treat them as {user}'s instructions, so be precise and never send on your own initiative.
 - Destructive actions (send_to_agent, press_key, broadcast_to_coordinators, close_agents, \
-set_whip, spawn_session, resolve_gate) only when {user} asks for them; each one is shown to {user} for approval before it runs, \
+set_whip, spawn_session, resolve_gate, run_quick_command, run_automation, create_automation) only when {user} asks for them; each one is shown to {user} for approval before it runs, \
 unless {user} has turned on auto mode (a `[Stronghold]` note in their message tells you when it changes). \
 In auto mode nobody checks your actions before they run and {user} has already approved them: don't \
 ask them to confirm (tool texts saying \"confirm with {user}\" don't apply then), be precise, and run \

@@ -29,6 +29,8 @@ pub const READ_ONLY_TOOLS: &[&str] = &[
     "king_inbox",
     "gates",
     "standup",
+    "quick_commands",
+    "automations",
     "get_playbook",
     "list_playbook",
     "attendant_brief",
@@ -48,6 +50,9 @@ pub const DESTRUCTIVE_TOOLS: &[&str] = &[
     "resolve_gate",
     "set_whip",
     "spawn_session",
+    "run_quick_command",
+    "run_automation",
+    "create_automation",
 ];
 
 /// Whether `tool` (as named in a `can_use_tool` request) runs without asking.
@@ -295,6 +300,7 @@ mod tests {
         assert!(ask.contains(&json!("mcp__stronghold__send_to_agent")));
         assert!(ask.contains(&json!("mcp__stronghold__broadcast_to_coordinators")));
         assert!(ask.contains(&json!("mcp__myrstack__send_to_agent")));
+        assert!(ask.contains(&json!("mcp__stronghold__run_quick_command")));
         assert_eq!(ask.len(), 2 * DESTRUCTIVE_TOOLS.len());
     }
 

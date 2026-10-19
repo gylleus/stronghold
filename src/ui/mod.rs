@@ -1,6 +1,7 @@
 //! UI panels drawn by the app.
 
 pub mod art;
+pub mod automations;
 pub mod beam;
 pub mod broadcast;
 pub mod chat;

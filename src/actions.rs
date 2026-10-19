@@ -97,6 +97,10 @@ pub enum Action {
     },
     /// `orca terminal switch`, then bring Orca's window to the front.
     Switch { handle: String },
+    Review {
+        handle: String,
+        request: crate::orca::review::OpenRequest,
+    },
     /// `orca orchestration worker-stop`: fence the dispatch (and close its supervised terminal).
     WorkerStop {
         dispatch_id: String,
@@ -114,6 +118,7 @@ impl Action {
         match self {
             Action::Send { handle, .. }
             | Action::Switch { handle }
+            | Action::Review { handle, .. }
             | Action::CloseTerminal { handle, .. } => handle,
             Action::WorkerStop {
                 handle,
@@ -123,12 +128,13 @@ impl Action {
         }
     }
 
-    /// The `orca` arguments the [`OrcaExecutor`] runs for this action (without `--json`).
+    /// The first Orca command (without `--json`); review navigation resolves its target first.
     pub fn cli_args(&self) -> Vec<String> {
         use crate::orca::commands;
         match self {
             Action::Send { handle, input } => commands::terminal_send_args(handle, input),
             Action::Switch { handle } => commands::terminal_switch_args(handle),
+            Action::Review { .. } => commands::terminal_list_args(),
             Action::WorkerStop { dispatch_id, .. } => commands::worker_stop_args(dispatch_id),
             Action::CloseTerminal { handle, tab } => commands::terminal_close_args(handle, *tab),
         }
@@ -240,6 +246,11 @@ impl ActionExecutor for OrcaExecutor {
                 // `terminal switch` only selects the tab inside Orca; it doesn't raise the window.
                 activate_orca().map(|()| None)
             }
+            Action::Review { handle, request } => {
+                let note = self.client.open_review(handle, request)?;
+                activate_orca()?;
+                Ok(Some(note))
+            }
             Action::WorkerStop { dispatch_id, .. } => {
                 worker_stop_outcome(self.client.worker_stop(dispatch_id))
             }
@@ -251,7 +262,7 @@ impl ActionExecutor for OrcaExecutor {
 }
 
 /// Brings Orca.app to the front (`open -b`, which never starts a second instance).
-fn activate_orca() -> Result<(), String> {
+pub(crate) fn activate_orca() -> Result<(), String> {
     let status = Command::new("open")
         .args(["-b", ORCA_BUNDLE_ID])
         .status()

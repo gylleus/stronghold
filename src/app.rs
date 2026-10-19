@@ -21,6 +21,7 @@ mod palette;
 mod panes;
 mod park;
 mod playbook;
+mod quick_commands;
 mod review;
 mod settings;
 mod spawn;
@@ -101,6 +102,7 @@ pub struct StrongholdApp {
     input: ui::terminal::InputPanelState,
     /// Cmd+K node search.
     search: ui::search::SearchPalette,
+    quick_commands: quick_commands::AppQuickCommands,
     /// Keyboard shortcut overlay.
     help_open: bool,
     /// Runs the whip on its own thread against the newest data.
@@ -144,6 +146,7 @@ pub struct StrongholdApp {
     close: ui::close::CloseDialog,
     /// Worktree count in the top bar, the cleanup panel and its hammer.
     worktrees: ui::worktrees::WorktreePanel,
+    automations: ui::automations::AutomationsPanel,
     /// The farm drew the rubble (and the hammer breaking it) this frame, so the hammer skips the
     /// window's bottom edge.
     cleanup_in_farm: bool,
@@ -257,10 +260,12 @@ impl StrongholdApp {
             state_changes: Default::default(),
             notifications: notifications::AppNotifications::load(),
             search: ui::search::SearchPalette::default(),
+            quick_commands: quick_commands::AppQuickCommands::default(),
             help_open: false,
             frame_stats: ui::frame_stats::FrameStats::default(),
             close: ui::close::CloseDialog::default(),
             worktrees: ui::worktrees::WorktreePanel::new(ctx),
+            automations: ui::automations::AutomationsPanel::default(),
             cleanup_in_farm: false,
             playbook_watch: playbook::PlaybookWatch::spawn(repaint_once(ctx)),
             ledger: crate::ledger::ShelfWatch::spawn(
@@ -615,6 +620,7 @@ impl StrongholdApp {
     fn search_palette(&mut self, ctx: &egui::Context) {
         if ui::search::take_open_shortcut(ctx) {
             self.search.open();
+            self.load_quick_commands(ctx);
         }
         let cx = self.palette_context();
         let outcome = self.search.show(
@@ -631,6 +637,9 @@ impl StrongholdApp {
                 self.select_and_focus(id);
             }
             Some(ui::search::SearchOutcome::Run(action)) => self.run_palette_action(ctx, action),
+            Some(ui::search::SearchOutcome::RunQuickCommand { id, worktree }) => {
+                self.run_quick_command(ctx, id, worktree)
+            }
             None => {}
         }
     }
@@ -907,6 +916,7 @@ impl StrongholdApp {
             ui.separator();
             self.worktrees.top_bar(ui, &data.worktrees);
         }
+        self.automations.top_bar(ui);
         if let Some(freshness) = self.freshness(now_ms)
             && let Some(label) = crate::stale::age_label(freshness)
         {
@@ -1107,6 +1117,7 @@ impl eframe::App for StrongholdApp {
             hotkey.poll(ctx);
         }
         let mut rebuild = self.envoy_session.poll();
+        rebuild |= self.automations.tick(ctx, now_ms());
         if let Some(data) = self.poller.latest() {
             log::debug!(
                 "snapshot: {} terminals, {} runs, {} workers, {} errors",
@@ -1204,6 +1215,9 @@ impl eframe::App for StrongholdApp {
             snapshot.mark_envoy(self.envoy_session.handle(), self.envoy_status());
             let librarian = self.lorekeeper.session.observed_handle(&data.terminals);
             snapshot.mark_lorekeeper(librarian);
+            self.automations
+                .snapshot
+                .label_nodes(&mut snapshot, &data.terminals);
             snapshot.lorekeeper_activity = self
                 .claude_data
                 .as_ref()
@@ -1262,8 +1276,10 @@ impl eframe::App for StrongholdApp {
         self.overlays_changed |= envoy_before != self.envoy_status();
         self.poll_whip_now();
         self.poll_spawn();
+        self.poll_quick_commands();
         self.run_finish_closes();
         for result in self.actions.poll() {
+            self.orca_review_done(&result);
             self.control_action_done(&result);
             self.envoy_action_done(&result);
             if self.input.on_result(&result, now_ms()) {
@@ -1281,6 +1297,7 @@ impl eframe::App for StrongholdApp {
 
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         let now_ms = now_ms();
+        self.orca_link_dialog(ui.ctx());
         let ledger_open = self.ledger_panel.is_open();
         if !ledger_open {
             self.prepare_clicked_input(ui.ctx());
@@ -1303,6 +1320,15 @@ impl eframe::App for StrongholdApp {
         self.notification_toasts(ui.ctx(), top_bar.response.rect.bottom());
         self.close_dialog(ui.ctx());
         self.worktree_cleanup(ui.ctx(), now_ms);
+        let terminals = self
+            .data
+            .as_ref()
+            .map_or(&[][..], |d| d.terminals.as_slice());
+        if let Some(handle) = self.automations.show(ui.ctx(), terminals) {
+            self.select_and_focus(NodeId::terminal(&handle));
+            self.actions
+                .submit(crate::actions::Action::Switch { handle });
+        }
         self.settings_window(ui.ctx(), now_ms);
         if self.whip_window.take_whip_stalled() {
             self.request_whip_stalled(None);

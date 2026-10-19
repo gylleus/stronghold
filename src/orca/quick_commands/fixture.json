@@ -1,0 +1,13 @@
+{"settings":{"terminalQuickCommands":[
+  {"id":"hello","label":"Hello","scope":{"type":"global"},"action":"terminal-command","command":"echo 'hello world'","appendEnter":false},
+  {"id":"gates","label":"Gates","scope":{"type":"repo","repoId":"repo-a"},"action":"terminal-command","command":"cargo test","appendEnter":true},
+  {"id":"review","label":"Review","scope":{"type":"repo","repoId":"repo-a"},"action":"agent-prompt","agent":"codex","prompt":"Review the changes\nKeep both sides."},
+  {"id":"plan","label":"Plan","scope":{"type":"global"},"action":"agent-prompt","agent":"claude","prompt":"Plan the work"},
+  {"id":"other","label":"Other agent","scope":{"type":"global"},"action":"agent-prompt","agent":"opencode","prompt":"Inspect"},
+  null, 7, {},
+  {"id":"missing","scope":{"type":"global"},"action":"terminal-command","command":"echo hidden"},
+  {"id":"odd","label":"Odd","scope":{"type":"team"},"action":"terminal-command","command":"echo hidden"},
+  {"id":"empty","label":"Empty","scope":{"type":"global"},"action":"agent-prompt","agent":"codex","prompt":" "},
+  {"id":"bad-enter","label":"Bad Enter","scope":{"type":"global"},"action":"terminal-command","command":"echo hidden","appendEnter":"yes"},
+  {"id":"last","label":"Last valid","scope":{"type":"global"},"action":"terminal-command","command":"pwd"}
+]}}

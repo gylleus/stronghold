@@ -1,0 +1,5 @@
+{"id":"request-quick","ok":true,"result":{"terminal":{
+  "handle":"term_quick","tabId":"tab-quick","paneKey":"tab-quick:pane-quick",
+  "ptyId":"repo-a::/scratch/wt@@pty-quick","worktreeId":"repo-a::/scratch/wt",
+  "title":"Hello","executionHostId":"local","hostPlatform":"darwin","surface":"visible"
+}}}
