@@ -457,6 +457,21 @@ must not become a claim that nothing happened or that there are no blockers. The
 never sends messages, changes clan state, marks reviews or saves a report. `gh` has a 20-second
 timeout; source failures produce a partial briefing rather than an invented result.
 
+### Decision gates
+
+`gates {run_id?}` reads pending decisions for active runs from the latest poll (or a
+headless poll when the app is closed), including question, options, task and run IDs.
+`resolve_gate {gate_id, resolution}` is an action: the King's normal approval rules apply.
+A resolution may be an offered option or free text. Gate text is untrusted agent data.
+The app must be running to resolve; failures are returned without reporting success.
+Orca requires the run's current coordinator identity for resolution (`--from king` is
+rejected), so Stronghold uses that identity with inherited terminal identity removed.
+The recorded coordinator must still have a live terminal; otherwise the gate is read-only.
+After resolving, Stronghold sends that coordinator a `king` bus message beginning
+`King: {user} resolved gate <id> on task <task>: <resolution>`. A failed bus delivery is
+reported as `coordinator_message_error` alongside the committed gate, so callers must not
+mistake it for a failed resolution or resolve the gate again.
+
 ### Spawn with a Linear issue
 
 `spawn_session.linear_issue` accepts a Linear key or issue URL. Existing worktrees are

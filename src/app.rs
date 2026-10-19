@@ -11,6 +11,7 @@ mod dictation;
 pub mod envoy;
 mod envoy_session;
 mod envoy_visuals;
+mod gates;
 mod health;
 mod input_focus;
 mod lifecycle;
@@ -93,6 +94,8 @@ pub struct StrongholdApp {
     transcript: Option<ui::chat::TranscriptView>,
     /// The King's details: clan summary and the broadcast composer.
     king: ui::king::KingPanel,
+    /// Pending decisions and asynchronous resolution results.
+    gates: gates::AppGates,
     /// Runs terminal sends and tab switches off the UI thread.
     actions: ActionRunner,
     /// Input box drafts and send statuses, per terminal.
@@ -234,6 +237,7 @@ impl StrongholdApp {
             claude_data: None,
             transcript: None,
             king: ui::king::KingPanel::default(),
+            gates: gates::AppGates::default(),
             actions,
             input: ui::terminal::InputPanelState::default(),
             whip,
@@ -495,6 +499,14 @@ impl StrongholdApp {
         {
             ui::clan_view::coordinator_gone_note(ui);
         }
+        let runs: Vec<_> = self
+            .snapshot
+            .as_ref()
+            .into_iter()
+            .flat_map(|s| &s.runs)
+            .filter(|r| r.coordinator.as_ref() == Some(&node.id))
+            .map(|r| r.id.clone())
+            .collect();
         let usage = self.claude_data.as_ref().and_then(|c| c.node_usage(node));
         let card = self.snapshot.as_ref().and_then(|s| {
             node.worktree_path
@@ -505,6 +517,9 @@ impl StrongholdApp {
             ui::terminal::details_panel(ui, node, card, self.screen.as_ref(), usage, now_ms);
         let id = node.id.clone();
         self.apply_terminal_response(id, response);
+        for run in runs {
+            self.gate_section(ui, Some(&run));
+        }
     }
 
     /// Runs what the user did in the selected node's details or conversation.
@@ -548,6 +563,7 @@ impl StrongholdApp {
 
     /// The King's details: the review queue, his header and clan summary, and broadcast.
     fn king_details(&mut self, ui: &mut egui::Ui, now_ms: i64) {
+        self.gate_section(ui, None);
         let (review_rows, review_note, review_state) = self.review_view(now_ms);
         let playbook = self.playbook_status();
         let review_action = ui::review::review_section(
@@ -1068,6 +1084,7 @@ impl StrongholdApp {
             self.panes = panes;
         }
         self.panes.notifications = state.notifications_panel;
+        self.gates.seen = state.seen_gates;
         self.chat_hidden = state.chat_hidden;
         self.filter = state.filter;
         self.farm.set_rooms(state.farm_rooms);
@@ -1077,6 +1094,7 @@ impl StrongholdApp {
 
     fn persisted_state(&self) -> PersistedState {
         PersistedState {
+            seen_gates: self.gates.seen.clone(),
             chat_hidden: self.chat_hidden,
             filter: self.filter.clone(),
             recent_actions: self.search.recents().keys(),
@@ -1100,6 +1118,7 @@ impl eframe::App for StrongholdApp {
 
     fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         self.frame_stats.tick(ctx);
+        self.poll_gates();
         if let Some(hotkey) = &mut self.hotkey {
             hotkey.poll(ctx);
         }
@@ -1125,6 +1144,10 @@ impl eframe::App for StrongholdApp {
             self.claude.send_terminals(data.terminals.clone());
             self.claude.watch_forwards(data.declared_coordinators());
             let mut data = data;
+            // An in-flight poll can still contain a gate whose resolution just succeeded.
+            for gates in data.gates.values_mut() {
+                gates.retain(|g| !self.gates.resolved.contains(&g.id));
+            }
             if let Some(claude) = &self.claude_data {
                 data.forwards.clone_from(&claude.forwards);
             }
@@ -1238,6 +1261,7 @@ impl eframe::App for StrongholdApp {
             self.whip_log.snapshot_changed();
             self.feed_whip();
             self.notify_needs_input();
+            self.notify_gates();
             self.spawn_select_pending();
         }
         self.poll_notifications(ctx);

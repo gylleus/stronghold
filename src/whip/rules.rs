@@ -218,7 +218,7 @@ fn worker_stalled(
     now_ms: i64,
 ) -> Option<StallFinding> {
     let working = task.status == TaskStatus::Dispatched || task.failed_but_alive;
-    if !working || task.waiting_on_ask {
+    if !working || task.waiting_on_ask || data.task_gated(&task.run_id, &task.task_id) {
         return None;
     }
     let owner = task.owner_handle.as_deref()?;
@@ -302,7 +302,11 @@ fn coordinator_idle(
 
     let mut unhandled_since: Vec<i64> = Vec::new();
     let mut finished_tasks = Vec::new();
-    for task in report.tasks.iter().filter(|t| t.run_id == run.run_id) {
+    for task in report
+        .tasks
+        .iter()
+        .filter(|t| t.run_id == run.run_id && !data.task_gated(&t.run_id, &t.task_id))
+    {
         if !matches!(task.status, TaskStatus::Completed | TaskStatus::Failed) {
             continue;
         }
@@ -319,7 +323,12 @@ fn coordinator_idle(
             unhandled_since.push(finished);
         }
     }
-    let ready_tasks = run.open_ready_tasks.clone();
+    let ready_tasks: Vec<String> = run
+        .open_ready_tasks
+        .iter()
+        .filter(|id| !data.task_gated(&run.run_id, id))
+        .cloned()
+        .collect();
     if ready_tasks.is_empty() && finished_tasks.is_empty() {
         return None;
     }
@@ -379,6 +388,14 @@ fn unanswered_asks(
         .iter()
         .filter_map(|id| {
             let msg = data.inbox.iter().find(|m| &m.id == id)?;
+            if msg
+                .parsed_payload()
+                .and_then(|p| p.task_id)
+                .as_deref()
+                .is_some_and(|id| data.task_gated(&run.run_id, id))
+            {
+                return None;
+            }
             let idle = now_ms - ts_ms(&msg.created_at)?;
             (idle > ctx.threshold_ms).then_some((msg, idle))
         })
@@ -1600,5 +1617,51 @@ mod tests {
         assert_eq!(fmt_duration(23 * MIN), "23m");
         assert_eq!(fmt_duration(125 * MIN), "2h05m");
         assert_eq!(fmt_duration(-5), "0s");
+    }
+
+    fn gate_for(task: &str) -> crate::orca::gates::Gate {
+        crate::orca::gates::Gate {
+            id: format!("gate_{task}"),
+            run_id: RUN.into(),
+            task_id: task.into(),
+            question: "Choose".into(),
+            options: vec![],
+            status: "pending".into(),
+            resolution: None,
+        }
+    }
+
+    #[test]
+    fn pending_gate_exempts_worker_and_ready_task_but_not_other_work() {
+        let mut s = Scenario::new();
+        s.t1().last_progress_ms = Some(NOW - 30 * MIN);
+        s.run().last_coordinator_activity_ms = Some(NOW - 40 * MIN);
+        assert!(!s.eval().is_empty());
+        s.data
+            .gates
+            .insert(RUN.into(), vec![gate_for("t1"), gate_for("t2")]);
+        s.add_ready("t2", NOW - 30 * MIN);
+        assert!(s.eval().is_empty());
+        s.add_ready("t3", NOW - 30 * MIN);
+        let found = s.eval();
+        assert_eq!(found.len(), 1);
+        assert!(
+            matches!(&found[0].reason, StallReason::CoordinatorIdle { ready_tasks, .. } if ready_tasks == &["t3"])
+        );
+        s.data.gates.get_mut(RUN).unwrap()[0].status = "resolved".into();
+        assert!(
+            s.eval()
+                .iter()
+                .any(|f| matches!(f.target, StallTarget::Worker { .. }))
+        );
+    }
+
+    #[test]
+    fn pending_gate_exempts_task_ask() {
+        let mut s = Scenario::new();
+        s.ask("ask_gate", NOW - 30 * MIN);
+        assert!(!s.eval().is_empty());
+        s.data.gates.insert(RUN.into(), vec![gate_for("t1")]);
+        assert!(s.eval().is_empty());
     }
 }

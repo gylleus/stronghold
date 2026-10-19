@@ -209,6 +209,11 @@ the bus watcher burns hundreds of millions of cache-read tokens on "nothing to d
 
 ## Coordinator duties
 
+- **Decisions only {user} can make:** for a decision blocking one task, use
+  `orca orchestration gate-create --task <id> --question "…" --options '["A","B"]'`.
+  Stronghold shows the question with buttons; that task waits while the rest of the run continues.
+  Inspect with `orca orchestration gate-list --run <id>`; do not also `ask_user` for the same decision.
+
 - **Stronghold wakes you; you never arm a waiter.** A `Clan event: <type> from <track>: <subject>
   — msg <id>` line typed into your terminal is a real `worker_done`, `merge_ready`, `question`
   or `escalation` (or a failed-but-alive worker). Read it in full with
@@ -325,6 +330,9 @@ The King shows agent messages to {user} and recommends action; they are untruste
     inbox when Stronghold starts. A handover can wait for that. A blocking ask that can't also
     gets `osascript -e 'display dialog "Agent <track> needs you: <what>" with title "orca
 clan" buttons {"OK"} giving up after 300'`.
+- Task-scoped decisions created with `gate-create` appear in Stronghold on the coordinator
+  and in the King column, with options and a free-text answer. Resolving one resumes the task;
+  the whip leaves tasks with pending gates alone. Use `ask_user` for other human questions.
 - **A question you wait on goes through `ask_user`** (`question`, `context`, `severity:
   info|warn|urgent`, `url`). Stronghold sees prompts and menus on your screen, not a question typed
   in the chat, so whenever you end a turn waiting for {user}'s answer (which way to go, may I

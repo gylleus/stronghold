@@ -1,0 +1,31 @@
+{
+  "id": "912152f6-282f-483f-b7d4-faebf9dde40f",
+  "ok": true,
+  "result": {
+    "runId": "run_1943f0e77066",
+    "legacyReadOnly": false,
+    "tasks": [
+      {
+        "id": "task_c69133f50b63",
+        "run_id": "run_1943f0e77066",
+        "parent_id": null,
+        "created_by_terminal_handle": "term_31d2c70b-2b73-4d11-a732-3aa8b92b83c8",
+        "created_by_pane_key": "395f11e8-b63b-4ddb-95b6-4ff4e1acb6e4:76e2015f-d5a8-4772-b167-302308ac910c",
+        "created_by_process_incarnation": "ee8262ee-fdcd-4608-8522-7b9a25527b66::/Users/gylleus/orca/workspaces/myrstack/orca-decision-gates@@b4dbbb26:afb20c61-fbb0-4422-91d4-57431a32cb19",
+        "created_by_run_generation": 1,
+        "task_title": "Choose scratch colour",
+        "display_name": "Choose scratch colour",
+        "spec": "Scratch choice only",
+        "status": "blocked",
+        "deps": "[]",
+        "result": null,
+        "created_at": "2026-10-19 10:13:21",
+        "completed_at": null
+      }
+    ],
+    "count": 1
+  },
+  "_meta": {
+    "runtimeId": "acf45931-f830-46f8-b295-0e77fbf02845"
+  }
+}

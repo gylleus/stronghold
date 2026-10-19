@@ -20,6 +20,7 @@
 
 pub mod agent;
 pub mod dispatch;
+pub mod gates;
 pub mod history;
 #[cfg(target_os = "macos")]
 pub mod native;

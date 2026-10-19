@@ -36,6 +36,8 @@ pub struct StatusView {
     pub errors: Vec<String>,
     pub clan: ClanSummary,
     pub agents: Vec<AgentView>,
+    #[serde(default)]
+    pub gates: Vec<crate::orca::gates::Gate>,
     pub whip: WhipView,
     pub quotas: QuotasView,
     /// The notification inbox, newest first.
@@ -497,6 +499,14 @@ impl StatusView {
             polled_at_ms: inputs.data.map(|d| d.polled_at_ms),
             errors: inputs.data.map(|d| d.errors.clone()).unwrap_or_default(),
             clan,
+            gates: inputs
+                .data
+                .into_iter()
+                .flat_map(|d| d.gates.values())
+                .flatten()
+                .filter(|g| g.pending())
+                .cloned()
+                .collect(),
             agents,
             whip: whip_view(inputs),
             quotas: quotas_view(inputs.quotas),

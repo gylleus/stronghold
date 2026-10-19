@@ -713,6 +713,24 @@ To script the API without the binary, use a raw socket:
 printf '{"v":1,"method":"status"}\n' | nc -U ~/Library/Application\ Support/Stronghold/control.sock
 ```
 
+### Decision gates
+
+- Read `gates` with optional `run_id`: returns `gates`, `polled_at_ms` and polling `errors`.
+  Gates include `id`, `run_id`, `task_id`, `question`, decoded `options`, `status` and `resolution`.
+  A failed poll keeps the last good gates and reports its error.
+- Action `resolve_gate` requires nonempty `gate_id` and `resolution`. Returns `{gate}` on
+  confirmed success; concurrent resolution of the same gate is rejected. The app resolves
+  off the UI thread, using the current run coordinator as Orca requires, then refreshes.
+  This is a human decision: King MCP calls require the usual action approval.
+
+Pending gates are polled alongside tasks for active runs, shown on coordinator details
+and in the King column, and notified once per gate at warning severity. Notifications
+select the coordinator. Seen IDs persist with dashboard state across normal restarts.
+Without a live recorded coordinator, the decision controls are disabled and resolution is
+refused. A successful resolution sends the coordinator a `king` status message with the
+user's answer. Its response also includes `coordinator_message_error` (null on delivery
+success); a delivery failure leaves the gate resolved and displays a warning to the user.
+
 ### `spawn` Linear issue
 
 The optional `linear_issue` string accepts a key such as `VROOM-123` or a Linear issue URL.

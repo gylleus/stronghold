@@ -16,6 +16,8 @@ pub const FORMAT_VERSION: u32 = 1;
 #[serde(default)]
 pub struct PersistedState {
     pub version: u32,
+    /// Keeps resolved or temporarily absent gates from notifying again after restart.
+    pub seen_gates: std::collections::BTreeSet<String>,
     /// ⌘J hid the King's chat shown when nothing is selected.
     pub chat_hidden: bool,
     pub filter: ClanFilter,
@@ -34,6 +36,7 @@ impl Default for PersistedState {
     fn default() -> Self {
         Self {
             version: FORMAT_VERSION,
+            seen_gates: Default::default(),
             chat_hidden: false,
             filter: ClanFilter::default(),
             recent_actions: Vec::new(),
@@ -82,6 +85,7 @@ mod tests {
     fn sample() -> PersistedState {
         PersistedState {
             version: FORMAT_VERSION,
+            seen_gates: BTreeSet::from(["gate_seen".into()]),
             chat_hidden: true,
             filter: ClanFilter {
                 repos: BTreeSet::from(["stronghold".to_owned()]),

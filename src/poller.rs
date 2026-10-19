@@ -42,7 +42,7 @@ pub struct PollerConfig {
     pub terminals: Duration,
     /// `run-list` and `worker-list`.
     pub runs_workers: Duration,
-    /// `task-list` for each active run.
+    /// `task-list` and `gate-list` for each active run.
     pub tasks: Duration,
     pub inbox: Duration,
     pub inbox_limit: u64,
@@ -92,6 +92,10 @@ pub trait ClanSource: Send + 'static {
     fn workers(&self) -> Result<Vec<Worker>, OrcaError>;
     fn tasks(&self, run_id: &str) -> Result<Vec<Task>, OrcaError>;
     fn inbox(&self, limit: u64) -> Result<Vec<InboxMessage>, OrcaError>;
+    /// Pending decisions for one active run, fetched alongside its tasks.
+    fn gates(&self, _run_id: &str) -> Result<Vec<crate::orca::gates::Gate>, OrcaError> {
+        Ok(Vec::new())
+    }
     /// Orca's worktrees, for the names chosen for them; none by default.
     fn worktrees(&self) -> Result<Vec<Worktree>, OrcaError> {
         Ok(Vec::new())
@@ -109,6 +113,9 @@ pub trait ClanSource: Send + 'static {
 }
 
 impl ClanSource for OrcaClient {
+    fn gates(&self, run_id: &str) -> Result<Vec<crate::orca::gates::Gate>, OrcaError> {
+        self.gate_list(run_id)
+    }
     fn terminals(&self) -> Result<Vec<Terminal>, OrcaError> {
         self.terminal_list().map(|l| l.terminals)
     }
@@ -526,6 +533,7 @@ enum CallKey {
     Runs,
     Workers,
     Tasks(String),
+    Gates(String),
     Inbox,
     Worktrees,
 }
@@ -654,9 +662,19 @@ impl PollState {
             ACTIVE_RUN_WINDOW,
         );
         self.data.tasks.retain(|id, _| active.contains(id));
+        self.data.gates.retain(|id, _| active.contains(id));
         self.errors
-            .retain(|key, _| !matches!(key, CallKey::Tasks(id) if !active.contains(id)));
+            .retain(|key, _| !matches!(key, CallKey::Tasks(id) | CallKey::Gates(id) if !active.contains(id)));
         for run_id in active {
+            let gates = source.gates(&run_id);
+            self.apply(
+                CallKey::Gates(run_id.clone()),
+                &format!("gate list for {run_id}"),
+                gates,
+                |d, v| {
+                    d.gates.insert(run_id.clone(), v);
+                },
+            );
             match source.tasks(&run_id) {
                 Ok(tasks) => {
                     self.errors.remove(&CallKey::Tasks(run_id.clone()));
@@ -953,6 +971,7 @@ mod tests {
         runs: usize,
         workers: usize,
         tasks: Vec<String>,
+        gates: Vec<String>,
         inbox: usize,
         screens: Vec<String>,
     }
@@ -972,6 +991,8 @@ mod tests {
         fail_runs: bool,
         fail_tasks_for: Option<String>,
         fail_screen: bool,
+        fail_gates: bool,
+        gates: Vec<crate::orca::gates::Gate>,
         /// Screen rows per handle; others get a generic line.
         screen_rows: BTreeMap<String, Vec<String>>,
         calls: Calls,
@@ -984,6 +1005,16 @@ mod tests {
     }
 
     impl ClanSource for Fake {
+        fn gates(&self, run: &str) -> Result<Vec<crate::orca::gates::Gate>, OrcaError> {
+            self.with(|s| {
+                s.calls.gates.push(run.into());
+                if s.fail_gates {
+                    Err(api_error("gate list failed"))
+                } else {
+                    Ok(s.gates.clone())
+                }
+            })
+        }
         fn terminals(&self) -> Result<Vec<Terminal>, OrcaError> {
             self.with(|s| {
                 s.calls.terminals += 1;
@@ -1125,6 +1156,7 @@ mod tests {
             assert_eq!(s.calls.runs, 2);
             assert_eq!(s.calls.workers, 2);
             assert_eq!(s.calls.tasks, vec!["r1", "r1"]);
+            assert_eq!(s.calls.gates, vec!["r1", "r1"]);
             assert_eq!(s.calls.inbox, 4);
         });
         assert_eq!(snapshots, 12);
@@ -1733,5 +1765,34 @@ mod tests {
             slow.tick_with_screens(&fake, &fake, secs(10), NOW_MS + 10_000)
                 .is_some()
         );
+    }
+
+    #[test]
+    fn gates_keep_last_good_on_failure_then_prune_inactive_runs() {
+        let fake = Fake::default();
+        fake.with(|s| {
+            s.runs = vec![run("r1", None, Some(NOW_MS))];
+            s.gates = crate::orca::gates::parse_gate_list(include_bytes!(
+                "../tests/fixtures/orca/gate_list.json"
+            ))
+            .unwrap();
+        });
+        let mut state = PollState::new(PollerConfig::default());
+        let first = state.tick(&fake, secs(0), NOW_MS).unwrap();
+        assert_eq!(first.gates["r1"].len(), 1);
+        fake.with(|s| s.fail_gates = true);
+        let failed = state.tick(&fake, secs(10), NOW_MS).unwrap();
+        assert_eq!(first.gates, failed.gates);
+        assert!(failed.errors.iter().any(|e| e.contains("gate list for r1")));
+        fake.with(|s| {
+            s.fail_gates = false;
+            s.gates.clear();
+        });
+        let resolved = state.tick(&fake, secs(20), NOW_MS).unwrap();
+        assert!(resolved.gates["r1"].is_empty());
+        assert!(resolved.errors.is_empty());
+        fake.with(|s| s.runs.clear());
+        let inactive = state.tick(&fake, secs(30), NOW_MS).unwrap();
+        assert!(inactive.gates.is_empty());
     }
 }

@@ -79,6 +79,11 @@ impl FilterChange {
 /// labels, resolved by the app against its current snapshot.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ControlCommand {
+    /// Apply the user-approved decision through the run coordinator.
+    ResolveGate {
+        gate_id: String,
+        resolution: String,
+    },
     /// Inbox, drafting and relay requests, restricted to the persisted Envoy terminal.
     Envoy(crate::envoy::control::EnvoyCommand),
     /// Type `text` into the agent's terminal, then Enter when `enter`. `from` is the sender's
@@ -299,6 +304,12 @@ impl ControlCommand {
                     _ => Ok(Self::Whip { agents, stalled }),
                 }
             })(),
+            "resolve_gate" => (|| {
+                Ok(Self::ResolveGate {
+                    gate_id: p.required_str("gate_id")?.to_owned(),
+                    resolution: p.required_str("resolution")?.to_owned(),
+                })
+            })(),
             "spawn" => crate::spawn::SpawnArgs::parse(params).map(Self::Spawn),
             "notify" => crate::notify::agent::AgentNotice::from_params(params).map(Self::Notify),
             "ask" => crate::ask::AskRequest::from_params(params).map(Self::Ask),
@@ -319,7 +330,7 @@ impl ControlCommand {
             Self::Close { dry_run: false, .. } => CLOSE_REPLY_TIMEOUT,
             Self::Whip { .. } => WHIP_REPLY_TIMEOUT,
             Self::Spawn(_) => SPAWN_REPLY_TIMEOUT,
-            Self::Envoy(_) => ACTION_REPLY_TIMEOUT,
+            Self::Envoy(_) | Self::ResolveGate { .. } => ACTION_REPLY_TIMEOUT,
             _ => UI_REPLY_TIMEOUT,
         }
     }

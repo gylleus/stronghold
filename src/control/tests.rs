@@ -1110,3 +1110,34 @@ fn agent_message_is_an_action() {
     let missing = ControlCommand::parse("agent_message", &json!({"from": "term_e"}));
     assert!(missing.unwrap().is_err());
 }
+
+#[test]
+fn gates_filter_and_resolution_validation() {
+    let h = Harness::new();
+    let mut view = status_view();
+    view.gates = crate::orca::gates::parse_gate_list(include_bytes!(
+        "../../tests/fixtures/orca/gate_list.json"
+    ))
+    .unwrap();
+    let run = view.gates[0].run_id.clone();
+    h.status.publish(view);
+    assert_eq!(
+        h.ok("gates", json!({"run_id":run}))["gates"]
+            .as_array()
+            .unwrap()
+            .len(),
+        1
+    );
+    assert_eq!(
+        h.ok("gates", json!({"run_id":"elsewhere"}))["gates"],
+        json!([])
+    );
+    assert!(
+        !h.call("resolve_gate", json!({"gate_id":"g", "resolution":" "}))
+            .ok
+    );
+    h.ok("resolve_gate", json!({"gate_id":"g", "resolution":"Blue"}));
+    assert!(
+        matches!(&h.commands.log.lock().unwrap()[0], ControlCommand::ResolveGate { gate_id, resolution } if gate_id == "g" && resolution == "Blue")
+    );
+}

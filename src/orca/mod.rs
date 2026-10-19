@@ -5,6 +5,7 @@ pub mod automations;
 pub mod cards;
 pub mod client;
 pub mod commands;
+pub mod gates;
 pub mod quick_commands;
 pub mod review;
 pub mod spawn;

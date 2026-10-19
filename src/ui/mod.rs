@@ -18,6 +18,7 @@ pub mod envoy;
 pub mod envoy_receipt;
 pub mod farm;
 pub mod frame_stats;
+pub mod gates;
 pub mod health;
 pub mod history;
 pub mod icons;

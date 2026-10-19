@@ -9,6 +9,7 @@
 
 pub mod automations;
 pub mod backend;
+mod gates;
 pub mod king_inbox;
 pub mod lifecycle;
 pub mod notify;
