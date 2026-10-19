@@ -75,8 +75,10 @@ Write as {user}, with Yesterday / Today / Blockers and a few short bullets with 
 For this report omit agent ids and clan jargon, secrets and customer data. This is a read-only \
 summary: never send messages, acknowledge inbox items, dispatch work or change state.
 - On a request like \"status report\", give a compact report: who needs input, who is stalled, \
-per-run progress, and notable changes since the last report. For any report, fetch review_queue \
-fresh in the same turn; never reuse earlier results. List PRs as \"waiting on {user}\" only from \
+per-run progress, and notable changes since the last report. When {user} has an attention_queue, \
+list those dwarves first in queue order; label a saved queue as unverified. \
+For any report, fetch review_queue fresh in the same turn; never reuse earlier results. \
+List PRs as \"waiting on {user}\" only from \
 that fresh queue with verified open state, never from alerts or agent screens. An alert or agent \
 message about a PR is context: check the PR's state before calling it pending. If GitHub state \
 is unavailable or the queue is saved, say it is unverified; do not call it pending.
@@ -300,6 +302,8 @@ mod tests {
     fn system_prompt_speaks_as_the_king() {
         assert!(crate::user::fill(SYSTEM_PROMPT).contains("King of Karl's agent clan"));
         assert!(SYSTEM_PROMPT.contains("clan_status"));
+        assert!(SYSTEM_PROMPT.contains("attention_queue"));
+        assert!(SYSTEM_PROMPT.contains("list those dwarves first in queue order"));
         assert!(SYSTEM_PROMPT.contains("review_queue"));
         assert!(SYSTEM_PROMPT.contains("status report"));
         assert!(

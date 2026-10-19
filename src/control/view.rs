@@ -38,6 +38,9 @@ pub struct StatusView {
     pub agents: Vec<AgentView>,
     #[serde(default)]
     pub gates: Vec<crate::orca::gates::Gate>,
+    /// Front first; populated after [`StatusView::build`].
+    #[serde(default)]
+    pub attention_queue: Vec<AttentionEntryView>,
     pub whip: WhipView,
     pub quotas: QuotasView,
     /// The notification inbox, newest first.
@@ -56,6 +59,19 @@ pub struct StatusView {
     /// The raw poll data the `clan_data` method serves (for filled playbook templates).
     #[serde(skip)]
     pub clan_data: Option<Arc<ClanFacts>>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AttentionEntryView {
+    pub slot: u8,
+    pub position_in_slot: usize,
+    pub node_id: String,
+    pub handle: String,
+    pub label: String,
+    pub state: Option<String>,
+    pub run_id: Option<String>,
+    pub task_id: Option<String>,
+    pub queued_at_ms: i64,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
@@ -509,6 +525,7 @@ impl StatusView {
                 .cloned()
                 .collect(),
             agents,
+            attention_queue: Vec::new(),
             whip: whip_view(inputs),
             quotas: quotas_view(inputs.quotas),
             alerts: inputs
@@ -528,6 +545,34 @@ impl StatusView {
             health: Default::default(),
             clan_data: inputs.data.map(|d| Arc::new(ClanFacts::from_clan(d))),
         }
+    }
+
+    pub fn set_attention_queue(&mut self, queue: &crate::attention::AttentionQueue) {
+        let mut slot = 0;
+        let mut position = 0;
+        self.attention_queue = queue
+            .ordered_entries()
+            .iter()
+            .map(|entry| {
+                if entry.slot != slot {
+                    slot = entry.slot;
+                    position = 0;
+                }
+                position += 1;
+                let agent = self.agents.iter().find(|a| a.id == entry.node_id);
+                AttentionEntryView {
+                    slot,
+                    position_in_slot: position,
+                    node_id: entry.node_id.clone(),
+                    handle: entry.handle.clone(),
+                    label: agent.map_or_else(|| entry.label.clone(), |a| a.label.clone()),
+                    state: agent.map(|a| a.state.clone()),
+                    run_id: agent.and_then(|a| a.run_id.clone()),
+                    task_id: agent.and_then(|a| a.task_id.clone()),
+                    queued_at_ms: entry.queued_at_ms,
+                }
+            })
+            .collect();
     }
 
     /// An agent by node id (`term:…`), terminal handle, or case-insensitive label.

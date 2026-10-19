@@ -20,6 +20,7 @@ pub fn own_tool(tool: &str) -> Option<&str> {
 /// prompt. Everything else, including every tool that sends to agents, asks.
 pub const READ_ONLY_TOOLS: &[&str] = &[
     "clan_status",
+    "attention_queue",
     "list_agents",
     "get_agent",
     "whip_status",

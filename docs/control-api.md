@@ -137,6 +137,15 @@ now. `current` is `null` until the app has read the fetch log.
 `dashboard.selected` is the primary selected node (whose panel is shown); `dashboard.selection`
 lists every node selected in the hold, several after a box select or Shift/Cmd-click.
 
+### `attention_queue`
+
+Returns `{entries: [...]}` from the app's live queue, also included as `status.attention_queue`.
+Rows are ordered by slot then enqueue time, with `slot`, one-based `position_in_slot`,
+`node_id`, `handle`, `label`, `state`, `run_id`, `task_id`, and epoch-ms `queued_at_ms`.
+Missing agents retain their saved label and have null state/run/task. An empty queue returns
+`entries: []`; this read works before the first poll. Queue edits publish on the next app
+update without waiting for Orca. There is no queue mutation method.
+
 ### `agents`
 
 Lists agents. Every param is an optional filter, and filters combine with AND:

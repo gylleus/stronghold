@@ -7,7 +7,8 @@ use serde_json::{Map, Value, json};
 use crate::control::protocol::Params;
 use crate::control::server::now_ms;
 use crate::control::view::{
-    AgentView, AlertView, ClanSummary, PromptView, QuotasView, RunView, WhipLogView, WhipView,
+    AgentView, AlertView, AttentionEntryView, ClanSummary, PromptView, QuotasView, RunView,
+    WhipLogView, WhipView,
 };
 use crate::control::{ControlError, ErrorCode};
 use crate::health::HealthReport;
@@ -187,6 +188,14 @@ pub fn definitions() -> Vec<Value> {
             "The King's view of the whole clan: its state, agent counts, every run with its \
              objective, coordinator and task counts, who needs {user}'s input, stalled or \
              escalated agents, the whip and the plan quotas. Start here.",
+            object(json!({}), &[]),
+            READ,
+        ),
+        tool(
+            "attention_queue",
+            "Attention queue",
+            "Read {user}'s attention queue front first, with slot positions and agent state. \
+             When Stronghold is down this is the saved queue. Only {user} changes it, by keyboard.",
             object(json!({}), &[]),
             READ,
         ),
@@ -500,6 +509,7 @@ pub fn call(
     let result = match name {
         "gates" | "resolve_gate" => super::gates::call(control, origin, name, &p),
         "clan_status" => clan_status(control),
+        "attention_queue" => attention_queue(control),
         "list_agents" => list_agents(control, &p),
         "get_agent" => get_agent(control, &p),
         "send_to_agent" => send_to_agent(control, origin, &p),
@@ -615,6 +625,14 @@ fn clan_status(control: &mut dyn Control) -> ToolResult {
     })?;
     let now = now_ms();
     let mut text = clan_text(&s, fallback, now);
+    let attention = s
+        .status
+        .get("attention_queue")
+        .map(|queue| attention_output(queue, fallback, now))
+        .transpose()?;
+    if let Some(attention) = &attention {
+        text.push_str(&format!("\n{}", attention.text));
+    }
     if let Some(queue) = s.status.get("review_queue") {
         text.push_str(&format!("\n{}", review_summary_text(queue)));
     }
@@ -624,6 +642,7 @@ fn clan_status(control: &mut dyn Control) -> ToolResult {
         "polled_at_ms": s.status.get("polled_at_ms"),
         "errors": s.status.get("errors"),
         "clan": s.clan,
+        "attention_queue": attention.and_then(|a| a.structured),
         "needs_input": s.waiting.iter().map(compact).collect::<Vec<_>>(),
         "stalled": s.stalled.iter().map(compact).collect::<Vec<_>>(),
         "parked": s.parked.iter().map(compact).collect::<Vec<_>>(),
@@ -634,6 +653,39 @@ fn clan_status(control: &mut dyn Control) -> ToolResult {
         "quotas": s.quotas,
     });
     Ok(ToolOutput::ok(text, structured))
+}
+
+fn attention_queue(control: &mut dyn Control) -> ToolResult {
+    let (queue, fallback) = with_fallback(control, |c| c.call("attention_queue", Value::Null))?;
+    attention_output(&queue, fallback, now_ms())
+}
+
+fn attention_output(queue: &Value, fallback: bool, now: i64) -> ToolResult {
+    let entries: Vec<AttentionEntryView> = parse(queue.get("entries").unwrap_or(&Value::Null))?;
+    let mut lines = vec![if fallback {
+        "Attention queue (saved; Stronghold isn't running, membership may be stale):".to_owned()
+    } else {
+        "Attention queue:".to_owned()
+    }];
+    if entries.is_empty() {
+        lines.push("Empty.".into());
+    }
+    for e in &entries {
+        lines.push(format!(
+            "- {}.{} {} `{}` · {} · {} · queued {}",
+            e.slot,
+            e.position_in_slot,
+            truncate(&e.label, LABEL_CHARS),
+            e.node_id,
+            e.handle,
+            e.state.as_deref().unwrap_or("unknown"),
+            since(now, e.queued_at_ms),
+        ));
+    }
+    Ok(ToolOutput::ok(
+        lines.join("\n"),
+        json!({"source": if fallback { "saved" } else { "live" }, "fallback": fallback, "entries": entries}),
+    ))
 }
 
 /// Live review evidence embedded in a status report.
