@@ -333,7 +333,7 @@ pub fn details_panel(
     ui.add_space(4.0);
     if let Some(card) = card {
         super::worktree_card::show(ui, card, false);
-        ui.separator();
+        ui.add_space(4.0);
     }
     header(ui, node, screen, handle.is_some(), usage, now_ms);
     response
