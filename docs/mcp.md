@@ -46,6 +46,7 @@ Every tool returns a compact, chat-ready text block. Most also return `structure
 | Tool | Arguments | Control method | Hints |
 |---|---|---|---|
 | `clan_status` | – | `status`, `agents` ×4, `quotas` | read-only |
+| `attention_queue` | – | `attention_queue` (saved queue when the app is down) | read-only |
 | `list_agents` | `state`, `kind` (string or list), `run`, `repo`, `needs_input`, `live`, `parked`, `text`, `limit` (default 50, max 500) | `agents` | read-only |
 | `get_agent` | `id`, `lines` (default 40) | `agent` | read-only |
 | `send_to_agent` | `id`, `text`, `submit` (default true) | `send` | destructive |
@@ -81,6 +82,15 @@ Every tool returns a compact, chat-ready text block. Most also return `structure
 | `automations` | – | – (reads Orca directly) | read-only |
 | `run_automation` | `id` | – (runs Orca directly) | destructive, not idempotent |
 | `create_automation` | `name`, `trigger`, `prompt`, `provider`, exactly one of `repo` / `workspace`, `precheck?` | – (runs Orca directly) | destructive, not idempotent |
+
+`attention_queue` returns `{source: "live" | "saved", fallback, entries}`. The same object is
+included as `clan_status.attention_queue` (null if the running app predates this feature). Entries are front first: slots 1–9, then enqueue
+order within each slot. Each has `slot`, `position_in_slot` (one-based), `node_id`, `handle`,
+`label`, `state`, `run_id`, `task_id` and `queued_at_ms`; text shows the queued age. The label
+and state come from the current agent when known; missing agents retain their saved label
+and have null state/run/task. Empty queues have `entries: []`. Reads work before the first
+Orca poll, when agent state is unknown. Only the user's keyboard changes queue membership;
+there is no queue write tool. The King lists queued dwarves first in status reports.
 
 The Automations button in the top bar (also in the command palette) shows schedules, targets,
 next run, and five recent runs per automation. Reads run in the background once a minute;
@@ -234,8 +244,14 @@ When the app is not running, `clan_status` and `list_agents` still answer from o
 poll of Orca. That poll covers terminals, runs, workers, tasks, the inbox and quotas, and is
 reused for 15 s. The text starts with a note that it is a fallback. It has no whip, Claude
 subagent or dashboard data, and no screen-based prompt detection, so the needs-input list
-relies on Orca's previews only. `structuredContent.fallback` is `true`. Every other tool
-returns the "isn't running" error.
+relies on Orca's previews only. `structuredContent.fallback` is `true`.
+
+`attention_queue` and the queue section of `clan_status` load `attention-queue.json` from the
+same data directory as the app, using that 15 s cache. They label it `source: "saved"` in
+structured data and saved in text: membership is historical and may no longer match the
+clan. Reads never reconcile or rewrite the file. State/run/task metadata comes from the
+headless poll when available. Other disk-backed or direct-Orca tools are noted in the table;
+tools that require the running dashboard return the "isn't running" error.
 
 ## Playbook
 

@@ -70,6 +70,7 @@ struct Fingerprint {
     playbook: u64,
     king_auto: bool,
     health: u64,
+    attention: Vec<crate::attention::Entry>,
 }
 
 impl AppControl {
@@ -129,6 +130,7 @@ impl StrongholdApp {
             playbook: self.playbook_watch.generation,
             king_auto: self.chat.auto_mode(),
             health: self.health.generation,
+            attention: self.attention.ordered_entries().to_vec(),
         }
     }
 
@@ -156,6 +158,7 @@ impl StrongholdApp {
         if let Some(status) = self.playbook_status() {
             view.playbook = status.view();
         }
+        view.set_attention_queue(&self.attention);
         view.king_auto = self.chat.auto_mode();
         view.health = self.health.report.clone();
         self.control.status.publish(view);

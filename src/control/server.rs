@@ -48,6 +48,7 @@ pub const READ_METHODS: &[&str] = &[
     "clan_data",
     "review_queue",
     "gates",
+    "attention_queue",
 ];
 /// Action methods, in the order `ping` lists them.
 pub const ACTION_METHODS: &[&str] = &[
@@ -141,6 +142,7 @@ fn dispatch(backend: &Backend, method: &str, params: &Value) -> Result<Value, Co
             "methods": {"read": READ_METHODS, "action": ACTION_METHODS},
         })),
         "gates" => gates(&view, params),
+        "attention_queue" => Ok(json!({"entries": view.attention_queue})),
         "agents" => agents(&view, params, now),
         "agent" => agent(backend, &view, params, now),
         "whip" => whip(&view, params),
@@ -175,6 +177,7 @@ pub(super) fn status(view: &StatusView) -> Value {
         "polled_at_ms": view.polled_at_ms,
         "errors": view.errors,
         "clan": view.clan,
+        "attention_queue": {"entries": view.attention_queue},
         "whip": {
             "enabled": view.whip.enabled,
             "dry_run": view.whip.dry_run,
