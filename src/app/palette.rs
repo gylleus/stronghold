@@ -45,6 +45,7 @@ impl StrongholdApp {
         match commands::dispatch(id) {
             Dispatch::Key(command) => self.run_key_command(ctx, command),
             Dispatch::OpenChat => self.open_chat(),
+            Dispatch::Automations => self.automations.open = true,
             Dispatch::OpenLedger => self.ledger_panel.open_requested = true,
             Dispatch::Dictate => self.start_dictation(),
             Dispatch::TalkToKing => self.start_talk(),
@@ -57,6 +58,21 @@ impl StrongholdApp {
                 self.king.open_broadcast = true;
             }
             Dispatch::ReviewQueue => self.open_review_queue(),
+            Dispatch::DiffInOrca | Dispatch::PrInOrca => {
+                if let Some(node) = self.selected.clone() {
+                    let what = if id == ActionId::DiffInOrca {
+                        crate::orca::review::OpenWhat::Diff
+                    } else {
+                        crate::orca::review::OpenWhat::Pr
+                    };
+                    self.open_node_review(&node, what);
+                }
+            }
+            Dispatch::LinkInOrca => {
+                if let Some(node) = self.selected.clone() {
+                    self.apply_review_action(crate::ui::review::ReviewAction::LinkInOrca(node));
+                }
+            }
             Dispatch::WhipSettings => self.whip_window.open_window(),
             Dispatch::OpenSettings => self.open_settings(),
             Dispatch::ToggleDryRun => self.toggle_whip_dry_run(),

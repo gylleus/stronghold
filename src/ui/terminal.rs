@@ -435,7 +435,8 @@ pub fn terminal_panel(
                 .on_hover_text(&node.label);
                 if !actions_below {
                     response.review =
-                        crate::ui::review::agent_pr_buttons(ui, &node.id, review_rows);
+                        crate::ui::review::agent_pr_buttons(ui, &node.id, review_rows)
+                            .or(response.review.take());
                 }
             });
         });
@@ -446,7 +447,8 @@ pub fn terminal_panel(
             .any(|row| row.agent.as_ref().is_some_and(|agent| agent.id == node.id))
         {
             ui.horizontal(|ui| {
-                response.review = crate::ui::review::agent_pr_buttons(ui, &node.id, review_rows);
+                response.review = crate::ui::review::agent_pr_buttons(ui, &node.id, review_rows)
+                    .or(response.review.take());
             });
         }
         ui.horizontal(|ui| {
@@ -527,6 +529,11 @@ fn agent_actions(
     if matches!(node.kind, NodeKind::King | NodeKind::Subagent) {
         return;
     }
+    ui.add_enabled_ui(handle.is_some(), |ui| {
+        if let Some(action) = crate::ui::review::node_orca_menu(ui, &node.id) {
+            response.review = Some(action);
+        }
+    });
     let whippable = handle.is_some()
         && matches!(
             node.kind,
