@@ -8,7 +8,7 @@ use crate::clan::ClanData;
 use crate::model::{ClanSnapshot, Node, NodeId, NodeKind, NodeState};
 
 pub const FILE: &str = "attention-queue.json";
-pub const ROOM: &str = "Attention queue";
+pub const ROOM: &str = "Audience";
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Entry {

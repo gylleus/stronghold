@@ -242,6 +242,7 @@ pub struct FarmView {
     /// rect glides, a resize does not.
     shown_rect: Option<Rect>,
     advanced_rect: Option<Rect>,
+    advanced_audience: Option<(Pos2, f32)>,
     /// Reduce motion as set for tests; the system's setting otherwise.
     reduce_motion: Option<bool>,
     /// A heap per open worktree on the surface, and the hammer; see [`rubble`].
@@ -318,6 +319,8 @@ struct FrameShape {
     gallery: Rect,
     landing: Rect,
     throne_hall: Rect,
+    /// Court size, anchored left of the throne hall.
+    audience: Option<Vec2>,
     storage: Rect,
     comms: Option<layout::CommsRoom>,
     ledger: Option<Rect>,
@@ -331,6 +334,7 @@ impl FrameShape {
             gallery: scene.gallery,
             landing: scene.landing,
             throne_hall: scene.throne_hall,
+            audience: scene.audience.map(|room| room.size()),
             storage: scene.storage,
             comms: scene.comms,
             ledger: scene.ledger,
@@ -347,11 +351,14 @@ impl FrameShape {
             gallery: rect(self.gallery, to.gallery),
             landing: rect(self.landing, to.landing),
             throne_hall: rect(self.throne_hall, to.throne_hall),
+            audience: match (self.audience, to.audience) {
+                (Some(a), Some(b)) => Some(a + (b - a) * t),
+                (_, to) => to,
+            },
             storage: rect(self.storage, to.storage),
             comms: match (self.comms, to.comms) {
                 (Some(a), Some(b)) => Some(layout::CommsRoom {
                     chamber: rect(a.chamber, b.chamber),
-                    shaft: rect(a.shaft, b.shaft),
                     receiver: a.receiver.lerp(b.receiver, t),
                     px: num(a.px, b.px),
                 }),
@@ -362,6 +369,35 @@ impl FrameShape {
                 (_, to) => to,
             },
         }
+    }
+
+    fn court_stacked(self) -> bool {
+        self.throne_hall.top()
+            >= self
+                .storage
+                .bottom()
+                .max(self.comms.map_or(0.0, |room| room.chamber.bottom()))
+    }
+
+    fn relocate_from(self, at: Pos2, spot: &Spot, scene: &Scene) -> Pos2 {
+        if let (Some(old), Some(new)) = (self.audience_rect(), scene.audience)
+            && old.contains(at)
+        {
+            let moved = new.right_top() + (at - old.right_top()) * (scene.px / self.px);
+            if new.contains(moved) {
+                return moved;
+            }
+        }
+        if self.gallery.contains(at) {
+            return egui::emath::RectTransform::from_to(self.gallery, scene.gallery)
+                .transform_pos(at);
+        }
+        motion::spot_anchor(spot, scene)
+    }
+
+    fn audience_rect(self) -> Option<Rect> {
+        self.audience
+            .map(|size| Rect::from_min_size(self.throne_hall.left_top() - vec2(size.x, 0.0), size))
     }
 
     /// Draws `scene` with this scale and band, its dwarves resized to the scale.
@@ -375,6 +411,7 @@ impl FrameShape {
         scene.gallery = self.gallery;
         scene.landing = self.landing;
         scene.throne_hall = self.throne_hall;
+        scene.audience = self.audience_rect();
         scene.storage = self.storage;
         scene.comms = self.comms;
         scene.ledger = self.ledger;
@@ -961,17 +998,44 @@ impl FarmView {
     /// Glides rooms whose place changed while the view kept its size (a rearrange, or a room
     /// dug deeper) from where they were drawn, and the scale and surface band with them, and
     /// draws `scene` with them where they are on the way. A resize, a return to the farm or
-    /// Reduce motion moves them at once.
+    /// Reduce motion moves them at once. At a fixed view size, court arrival/departure or
+    /// switches between beside and stacked placement, or comms changes while a court is shown,
+    /// place rooms and occupants at once and cancel old walks. A dwarf changing spot starts
+    /// a new walk in the relocated layout.
     pub fn glide_rooms(&mut self, scene: &mut Scene, now_s: f64) {
         let rect = scene.rect;
-        let steady = !self.away && self.shown_rect == Some(rect);
+        let target = FrameShape::of(scene);
+        let court_moved = self.shown_rect == Some(rect)
+            && self.frame_shape.is_some_and(|last| {
+                (last.audience.is_some() || target.audience.is_some())
+                    && (last.audience.is_some() != target.audience.is_some()
+                        || last.court_stacked() != target.court_stacked()
+                        || last.comms.is_some() != target.comms.is_some())
+            });
+        let steady = !self.away && self.shown_rect == Some(rect) && !court_moved;
         self.shown_rect = Some(rect);
+        if court_moved && let Some(last) = self.frame_shape {
+            let previous = self.frame_glide.map_or(last, |glide| glide.at(last, now_s));
+            self.advanced_rect = None;
+            for (id, track) in &mut self.tracks {
+                if let Some(dwarf) = scene.dwarf(id)
+                    && track.spot != *scene.destination(dwarf)
+                {
+                    let from = track.walk.as_ref().map_or_else(
+                        || motion::from_unit(track.at, rect),
+                        |walk| walk.sample(rect, now_s).0,
+                    );
+                    let pos = previous.relocate_from(from, &track.spot, scene);
+                    track.at = motion::to_unit(pos, rect);
+                }
+                track.walk = None;
+            }
+        }
         if !steady {
             self.room_glides.clear();
             self.frame_glide = None;
         }
         let mut still = None;
-        let target = FrameShape::of(scene);
         if let Some(last) = self.frame_shape
             && steady
             && last != target
@@ -1079,26 +1143,74 @@ impl FarmView {
         let fresh = self.seen.is_empty() || self.away;
         let steady = !fresh && self.advanced_rect == Some(scene.rect);
         self.advanced_rect = Some(scene.rect);
+        let target_frame = (self.frame_glide.is_some() || !self.room_glides.is_empty())
+            .then_some(self.frame_shape)
+            .flatten();
+        let (audience_room, audience_cell) = target_frame
+            .map(|frame| (frame.audience_rect(), layout::cell_size(frame.px)))
+            .unwrap_or((scene.audience, scene.cell()));
+        let audience = audience_room.map(|room| (room.right_top(), audience_cell));
+        let audience_steady = self.advanced_audience == audience;
+        self.advanced_audience = audience;
+        // Depart through the drawn rooms and arrive through their destination layout.
+        let routing_scene = std::cell::OnceCell::new();
+        let room_shapes = &self.room_shapes;
+        let route_scene = || {
+            if let Some(frame) = target_frame {
+                routing_scene.get_or_init(|| {
+                    let mut target = scene.clone();
+                    frame.apply(&mut target);
+                    for tunnel in &mut target.tunnels {
+                        if let Some(shape) = room_shapes.get(&tunnel.key) {
+                            (tunnel.chamber, tunnel.label_top) = shape.screen(scene.rect);
+                        }
+                    }
+                    target
+                })
+            } else {
+                scene
+            }
+        };
+        let plan_route = |from, to, from_spot: &Spot, to_spot: &Spot| {
+            let target = route_scene();
+            if target_frame.is_none() {
+                route(from, to, from_spot, to_spot, scene)
+            } else {
+                motion::route_between(from, to, from_spot, to_spot, scene, target)
+            }
+        };
         let mut still = None;
         self.tracks
             .retain(|id, _| scene.dwarves.iter().any(|a| &a.id == id));
         let mut current: HashMap<&NodeId, Placed> = HashMap::new();
         let mut placed = Vec::with_capacity(scene.dwarves.len());
         for dwarf in &scene.dwarves {
-            // Subagents keep their place behind their parent wherever it walks.
+            let spot = scene.destination(dwarf);
+            // Place new apprentices with their parent; existing ones walk from their own spot.
             if let Spot::Trail(parent, _) = &dwarf.spot
                 && let (Some(p), Some(parent_dwarf)) = (current.get(parent), scene.dwarf(parent))
+                && (fresh || !self.seen.contains(&dwarf.id))
             {
                 let at = Placed {
-                    pos: p.pos + (dwarf.pos - parent_dwarf.pos),
+                    pos: if p.heading.is_some() {
+                        p.pos
+                    } else {
+                        p.pos + (dwarf.pos - parent_dwarf.pos)
+                    },
                     heading: p.heading,
                 };
                 self.tracks.insert(
                     dwarf.id.clone(),
                     Track {
-                        spot: dwarf.spot.clone(),
-                        at: motion::to_unit(dwarf.pos, scene.rect),
-                        walk: None,
+                        spot: spot.clone(),
+                        at: motion::to_unit(at.pos, scene.rect),
+                        walk: p.heading.map(|_| {
+                            Walk::new(
+                                &plan_route(at.pos, dwarf.pos, spot, spot),
+                                scene.rect,
+                                now_s,
+                            )
+                        }),
                         body: None,
                     },
                 );
@@ -1113,7 +1225,7 @@ impl FarmView {
                 .tracks
                 .entry(dwarf.id.clone())
                 .or_insert_with(|| Track {
-                    spot: dwarf.spot.clone(),
+                    spot: spot.clone(),
                     at: motion::to_unit(dwarf.pos, scene.rect),
                     walk: None,
                     body: None,
@@ -1121,19 +1233,19 @@ impl FarmView {
             if dwarf.spot == Spot::Ledger && track.spot == Spot::Ledger && track.walk.is_none() {
                 track.at = motion::to_unit(dwarf.pos, scene.rect);
             } else if born {
-                let from = scene.throne_hall.center() + vec2(0.0, 0.3 * scene.cell());
-                let path = route(from, dwarf.pos, &Spot::King, &dwarf.spot, scene);
+                let from = scene.hall_door();
+                let path = plan_route(from, dwarf.pos, &Spot::King, spot);
                 track.walk = Some(Walk::new(&path, scene.rect, now_s));
                 self.births.push(now_s);
             }
-            if track.spot != dwarf.spot {
+            if track.spot != *spot {
                 let from = match &track.walk {
                     Some(walk) => walk.sample(scene.rect, now_s).0,
                     None => motion::from_unit(track.at, scene.rect),
                 };
-                let path = route(from, dwarf.pos, &track.spot, &dwarf.spot, scene);
+                let path = plan_route(from, dwarf.pos, &track.spot, spot);
                 track.walk = Some(Walk::new(&path, scene.rect, now_s));
-                track.spot = dwarf.spot.clone();
+                track.spot = spot.clone();
             } else if steady && track.walk.is_none() && dwarf.spot != Spot::Ledger {
                 let from = motion::from_unit(track.at, scene.rect);
                 if (from - dwarf.pos).length() > 0.5
@@ -1141,7 +1253,21 @@ impl FarmView {
                         self.reduce_motion.unwrap_or_else(death::reduce_motion)
                     })
                 {
-                    track.walk = Some(Walk::glide(from, dwarf.pos, scene.rect, now_s, GLIDE_S));
+                    track.walk = Some(
+                        if audience_steady
+                            && (from.y - dwarf.pos.y).abs() > 0.5
+                            && audience_room
+                                .is_some_and(|room| room.contains(from) && room.contains(dwarf.pos))
+                        {
+                            Walk::new(
+                                &plan_route(from, dwarf.pos, &track.spot, spot),
+                                scene.rect,
+                                now_s,
+                            )
+                        } else {
+                            Walk::glide(from, dwarf.pos, scene.rect, now_s, GLIDE_S)
+                        },
+                    );
                 }
             }
             track.at = motion::to_unit(dwarf.pos, scene.rect);
@@ -1255,21 +1381,18 @@ fn paint_ground(
     rubble_view.paint_heaps(painter, sprites, scene, heaps, palette, now_s);
     let plants = scenery::surface(scene);
     // Shafts up from the gallery to the landing, the throne hall and storage.
-    let gy = scene.gallery.center().y;
-    let up = |x: f32, top: f32| {
-        Rect::from_min_max(egui::pos2(x - 0.6 * a, top), egui::pos2(x + 0.6 * a, gy))
-    };
-    for shaft in [
-        up(scene.entrance_x(), scene.surface_y - px),
-        up(
-            scene.throne_hall.center().x,
-            scene.throne_hall.bottom() - px,
-        ),
-        up(scene.storage.center().x, scene.storage.bottom() - px),
-    ] {
-        sprites.passage(painter, shaft, px);
-        sprites.ladder(painter, shaft, px);
+    let king_shaft = scene.king_shaft();
+    sprites.passage(painter, king_shaft, px);
+    sprites.ladder(painter, king_shaft, px);
+    for spot in [Spot::Landing(0), Spot::Storage(0), Spot::Comms] {
+        sprites.shaft_path(
+            painter,
+            &scene.upper_shaft(&spot),
+            scene.upper_shaft_half_width(&spot),
+            px,
+        );
     }
+    attention::paint_access(painter, sprites, scene);
     let ladder = scene.work_ladder();
     sprites.passage(painter, ladder, px);
     for gallery in scene
@@ -1313,6 +1436,7 @@ fn paint_ground(
     }
     ledger::paint(painter, sprites, scene, ledger_count);
     sprites.masonry(painter, scene.throne_hall);
+    attention::paint_room(painter, sprites, scene, palette);
     sprites.throne_hall(painter, scene.throne_hall, px);
     sprites.masonry(painter, scene.storage);
     for tunnel in &scene.tunnels {
