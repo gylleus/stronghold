@@ -11,6 +11,7 @@ pub mod backend;
 pub mod king_inbox;
 pub mod lifecycle;
 pub mod notify;
+pub mod open_in_orca;
 pub mod playbook;
 pub mod review;
 pub mod server;

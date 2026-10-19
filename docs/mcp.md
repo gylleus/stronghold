@@ -68,6 +68,7 @@ Every tool returns a compact, chat-ready text block. Most also return `structure
 | `kickoff` | `task_id` | `clan_data` (headless fallback) | read-only |
 | `mark_pr_ready` | `pr_url`, `title`, `summary` | `pr_ready` (queued in `pr-ready.jsonl` when the app is down) | not destructive, idempotent |
 | `review_queue` | – | `review_queue` (the saved queue when the app is down) | read-only |
+| `open_in_orca` | `id`, `what` (`diff`, `pr`, `url`), `url` (required for `url`, optional for `pr`) | `agent` (identity only), then Orca CLI | navigation |
 | `notify` | `title`, `message`, `severity` (`info` \| `warn` \| `urgent`), `url`, `agent` | `notify` (queued in `pending-notifications.jsonl` when the app is down) | not destructive |
 | `tell_king` | `message`, `kind` (`info` \| `question` \| `blocked`), `url` | – (durable `king-inbox.json`, online or offline) | not destructive |
 | `king_inbox` | `limit` (default 20, max 100) | – (reads the durable inbox) | read-only |
@@ -433,3 +434,20 @@ and ends at collection time. Today's finished work stays under Today. Empty/miss
 must not become a claim that nothing happened or that there are no blockers. The collector
 never sends messages, changes clan state, marks reviews or saves a report. `gh` has a 20-second
 timeout; source failures produce a partial briefing rather than an invented result.
+
+### Review in Orca
+
+`open_in_orca` opens review material in a dwarf’s Orca worktree and focuses its terminal.
+`what: "diff"` opens **uncommitted changes**, using Orca’s git-status file list; a clean
+worktree reports no files even when the branch has commits. `what: "pr"` opens the PR’s
+`/files` page, using an explicit GitHub PR `url` or the selected worktree’s linked PR.
+`what: "url"` requires an HTTP(S) `url` and opens it in the selected terminal’s worktree.
+
+PR worktrees must match the GitHub repository and linked PR, or the PR head branch read
+through `gh`. Fork PRs require an explicit Orca PR link; their branch names alone cannot
+identify a worktree. The marking coordinator’s worktree is not a fallback. Multiple matches,
+truncated listings, stale terminals, or multiple agent terminals in a different target
+worktree produce an error instead of selecting one. The UI offers the same navigation in
+the review queue, dwarf menu and command palette, alongside existing system-browser links.
+The tool resolves `id` through the read-only agent API (headless fallback supported), then
+runs the shared navigation in the MCP process; it does not add a control mutation.

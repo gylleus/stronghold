@@ -708,3 +708,10 @@ To script the API without the binary, use a raw socket:
 ```
 printf '{"v":1,"method":"status"}\n' | nc -U ~/Library/Application\ Support/Stronghold/control.sock
 ```
+
+### Orca review navigation
+
+The `open_in_orca` MCP tool uses `agent` with `screen: false` to resolve a node id, terminal
+handle or unique label. It then runs Orca navigation in the MCP process, so there is no new
+control mutation. See [Review in Orca](mcp.md#review-in-orca) for diff/PR/link behavior and
+worktree-resolution errors.

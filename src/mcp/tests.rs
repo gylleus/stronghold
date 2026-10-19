@@ -454,6 +454,7 @@ fn tools_list_has_every_tool_with_schemas_and_annotations() {
         "kickoff",
         "mark_pr_ready",
         "review_queue",
+        "open_in_orca",
         "notify",
         "tell_king",
         "king_inbox",
