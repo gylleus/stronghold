@@ -175,8 +175,11 @@ Lists agents. Every param is an optional filter, and filters combine with AND:
 ```
 
 `needs_input` is set while the agent waits on the user, for example
-`{"kind":"choice","options":["1. Yes","2. No"]}`. The possible kinds are `permission`,
-`choice`, `confirm`, `freeform_question`, and `unknown` (only the preview hinted at a prompt).
+`{"kind":"choice","options":["Yes","No"]}`. The possible kinds are `permission`,
+`choice`, `multi_select`, `confirm`, `freeform_question`, and `unknown` (waiting without a parsed screen prompt).
+Permission, choice and multi-select prompts retain their numbered option labels in order.
+An incomplete menu omits options rather than renumbering its visible suffix. The answer pane
+keeps the raw screen, numbered keys and navigation controls available when parsing fails.
 `idle_secs` is computed when the response is built. `parent` is a worker's coordinator, or a
 subagent's terminal or parent subagent.
 

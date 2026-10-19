@@ -1659,7 +1659,12 @@ mod tests {
             NOW_MS,
         );
         assert_eq!(fake.with(|s| s.calls.screens.len()), 5, "budget");
-        assert_eq!(verdicts.get("t1"), Some(&Some(PromptKind::Permission)));
+        assert_eq!(
+            verdicts.get("t1"),
+            Some(&Some(PromptKind::Permission {
+                options: vec!["Yes".into(), "No".into()]
+            }))
+        );
         assert_eq!(verdicts.get("t0"), Some(&None));
         assert_eq!(verdicts.len(), 5);
 

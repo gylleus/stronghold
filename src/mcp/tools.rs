@@ -1875,7 +1875,7 @@ fn reset_text(in_ms: i64) -> String {
 /// What a waiting agent's prompt is, e.g. "choice: 1. Yes | 2. No".
 fn prompt_text(p: &PromptView) -> String {
     let kind = match p.kind.as_str() {
-        "unknown" => "a prompt (seen in the preview only)".to_owned(),
+        "unknown" => "an answer (screen prompt not parsed)".to_owned(),
         other => other.replace('_', " "),
     };
     if p.options.is_empty() {
