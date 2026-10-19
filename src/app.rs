@@ -20,6 +20,7 @@ mod palette;
 mod panes;
 mod park;
 mod playbook;
+mod quick_commands;
 mod review;
 mod settings;
 mod spawn;
@@ -98,6 +99,7 @@ pub struct StrongholdApp {
     input: ui::terminal::InputPanelState,
     /// Cmd+K node search.
     search: ui::search::SearchPalette,
+    quick_commands: quick_commands::AppQuickCommands,
     /// Keyboard shortcut overlay.
     help_open: bool,
     /// Runs the whip on its own thread against the newest data.
@@ -253,6 +255,7 @@ impl StrongholdApp {
             state_changes: Default::default(),
             notifications: notifications::AppNotifications::load(),
             search: ui::search::SearchPalette::default(),
+            quick_commands: quick_commands::AppQuickCommands::default(),
             help_open: false,
             frame_stats: ui::frame_stats::FrameStats::default(),
             close: ui::close::CloseDialog::default(),
@@ -599,6 +602,7 @@ impl StrongholdApp {
     fn search_palette(&mut self, ctx: &egui::Context) {
         if ui::search::take_open_shortcut(ctx) {
             self.search.open();
+            self.load_quick_commands(ctx);
         }
         let cx = self.palette_context();
         let outcome = self.search.show(
@@ -615,6 +619,9 @@ impl StrongholdApp {
                 self.select_and_focus(id);
             }
             Some(ui::search::SearchOutcome::Run(action)) => self.run_palette_action(ctx, action),
+            Some(ui::search::SearchOutcome::RunQuickCommand { id, worktree }) => {
+                self.run_quick_command(ctx, id, worktree)
+            }
             None => {}
         }
     }
@@ -1238,6 +1245,7 @@ impl eframe::App for StrongholdApp {
         self.overlays_changed |= envoy_before != self.envoy_status();
         self.poll_whip_now();
         self.poll_spawn();
+        self.poll_quick_commands();
         self.run_finish_closes();
         for result in self.actions.poll() {
             self.control_action_done(&result);

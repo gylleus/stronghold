@@ -12,6 +12,7 @@ pub mod king_inbox;
 pub mod lifecycle;
 pub mod notify;
 pub mod playbook;
+pub mod quick_commands;
 pub mod review;
 pub mod server;
 pub mod standup;

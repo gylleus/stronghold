@@ -474,6 +474,8 @@ fn tools_list_has_every_tool_with_schemas_and_annotations() {
         "envoy_propose_task",
         "envoy_note",
         "clean_worktrees",
+        "quick_commands",
+        "run_quick_command",
         "standup",
     ];
     assert_eq!(names, expected);
@@ -493,6 +495,7 @@ fn tools_list_has_every_tool_with_schemas_and_annotations() {
         "review_queue",
         "king_inbox",
         "standup",
+        "quick_commands",
         "reach_out_status",
         "envoy_request",
         "envoy_inbox",
@@ -508,6 +511,7 @@ fn tools_list_has_every_tool_with_schemas_and_annotations() {
         "set_whip",
         "whip_agents",
         "spawn_session",
+        "run_quick_command",
         "finish_session",
         "clean_worktrees",
     ];

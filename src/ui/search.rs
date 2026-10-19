@@ -385,6 +385,7 @@ const SUGGESTED: [ActionId; 3] = [
 pub enum PaletteItem {
     Node(SearchHit),
     Action(ActionId),
+    QuickCommand(commands::QuickCommandEntry),
 }
 
 /// A palette row and the section title drawn above it, if it starts a section.
@@ -399,6 +400,43 @@ pub struct PaletteRow {
 /// Otherwise an "Dwarves" and an "Actions" section, the one with the better top match first
 /// (actions on a tie).
 pub fn palette_rows(
+    entries: &[SearchEntry],
+    query: &str,
+    recents: &Recents,
+    cx: &ActionContext,
+) -> Vec<PaletteRow> {
+    let mut rows = static_palette_rows(entries, query, recents, cx);
+    let query = query
+        .trim_start()
+        .strip_prefix('>')
+        .unwrap_or(query)
+        .trim()
+        .to_lowercase();
+    let mut commands: Vec<_> = cx
+        .quick_commands
+        .iter()
+        .filter_map(|command| {
+            let title = command.title().to_lowercase();
+            let score = query
+                .split_whitespace()
+                .try_fold(0, |sum, token| match_score(token, &title).map(|s| sum + s))?;
+            Some((score, command))
+        })
+        .collect();
+    commands.sort_by_key(|(score, c)| (std::cmp::Reverse(*score), c.reason().is_some()));
+    rows.extend(
+        commands
+            .into_iter()
+            .enumerate()
+            .map(|(i, (_, command))| PaletteRow {
+                item: PaletteItem::QuickCommand(command.clone()),
+                header: (i == 0).then_some("Quick Commands"),
+            }),
+    );
+    rows
+}
+
+fn static_palette_rows(
     entries: &[SearchEntry],
     query: &str,
     recents: &Recents,
@@ -516,6 +554,10 @@ pub enum SearchOutcome {
     ClearFiltersAndSelect(NodeId),
     /// Run the action.
     Run(ActionId),
+    RunQuickCommand {
+        id: String,
+        worktree: String,
+    },
 }
 
 /// What picking `item` does; `None` for a disabled action (it cannot run). `clear` is
@@ -528,6 +570,15 @@ pub fn activate(
     clear: bool,
 ) -> Option<SearchOutcome> {
     match item {
+        PaletteItem::QuickCommand(command) => {
+            command
+                .reason()
+                .is_none()
+                .then(|| SearchOutcome::RunQuickCommand {
+                    id: command.id.clone(),
+                    worktree: command.worktree.clone().expect("enabled target"),
+                })
+        }
         PaletteItem::Action(id) => commands::disabled_reason(*id, cx)
             .is_none()
             .then_some(SearchOutcome::Run(*id)),
@@ -637,6 +688,9 @@ impl SearchPalette {
                     self.cursor = 0;
                 }
                 ui.separator();
+                if let Some(hint) = &cx.quick_commands_hint {
+                    ui.weak(hint);
+                }
                 if rows.is_empty() {
                     ui.weak("No matching dwarves or actions");
                 }
@@ -656,6 +710,21 @@ impl SearchPalette {
                                     result_row(ui, entry, hit, is_hidden, highlighted)
                                 }
                                 PaletteItem::Action(id) => action_row(ui, *id, cx, highlighted),
+                                PaletteItem::QuickCommand(command) => {
+                                    let reason = command.reason();
+                                    row_frame(ui, highlighted)
+                                        .show(ui, |ui| {
+                                            ui.set_width(ui.available_width());
+                                            ui.add_enabled_ui(reason.is_none(), |ui| {
+                                                ui.label(command.title());
+                                                if let Some(reason) = reason {
+                                                    ui.weak(reason);
+                                                }
+                                            });
+                                        })
+                                        .response
+                                        .interact(egui::Sense::click())
+                                }
                             };
                             if highlighted && (up || down) {
                                 response.scroll_to_me(None);
@@ -1244,7 +1313,7 @@ mod tests {
         rows.iter()
             .filter_map(|r| match r.item {
                 PaletteItem::Action(id) => Some(id),
-                PaletteItem::Node(_) => None,
+                PaletteItem::Node(_) | PaletteItem::QuickCommand(_) => None,
             })
             .collect()
     }
@@ -1254,6 +1323,7 @@ mod tests {
             .map(|r| match &r.item {
                 PaletteItem::Action(id) => format!(">{}", id.def().key),
                 PaletteItem::Node(hit) => entries[hit.index].id.0.clone(),
+                PaletteItem::QuickCommand(c) => c.title(),
             })
             .collect()
     }
@@ -1262,6 +1332,49 @@ mod tests {
         ActionContext {
             has_data: true,
             ..ActionContext::default()
+        }
+    }
+
+    #[test]
+    fn quick_commands_match_and_activate_only_with_supported_target() {
+        let command = commands::QuickCommandEntry {
+            id: "gates".into(),
+            label: "Gates".into(),
+            worktree: Some("repo::/scratch/wt".into()),
+            disabled_reason: None,
+        };
+        let mut cx = ready();
+        cx.quick_commands = vec![command.clone()];
+        let rows = palette_rows(&[], "> quick gates", &Recents::default(), &cx);
+        assert_eq!(rows.len(), 1);
+        assert_eq!(
+            activate(&rows[0].item, &[], &cx, &BTreeSet::new(), false),
+            Some(SearchOutcome::RunQuickCommand {
+                id: "gates".into(),
+                worktree: "repo::/scratch/wt".into(),
+            })
+        );
+        assert!(palette_rows(&[], "> unrelated", &Recents::default(), &cx).is_empty());
+        for disabled in [
+            commands::QuickCommandEntry {
+                worktree: None,
+                ..command.clone()
+            },
+            commands::QuickCommandEntry {
+                disabled_reason: Some("Unsupported agent".into()),
+                ..command
+            },
+        ] {
+            assert!(
+                activate(
+                    &PaletteItem::QuickCommand(disabled),
+                    &[],
+                    &cx,
+                    &BTreeSet::new(),
+                    false
+                )
+                .is_none()
+            );
         }
     }
 
@@ -1476,5 +1589,50 @@ mod tests {
             palette.recents().ids().collect::<Vec<_>>(),
             [ActionId::FitFarm]
         );
+    }
+
+    #[test]
+    fn quick_command_keyboard_and_mouse_keep_target_without_recents() {
+        let snapshot = ClanSnapshot::default();
+        let mut cx = ready();
+        cx.quick_commands = vec![commands::QuickCommandEntry {
+            id: "hello".into(),
+            label: "Hello".into(),
+            worktree: Some("repo::/scratch/wt".into()),
+            disabled_reason: None,
+        }];
+        let expected = Some(SearchOutcome::RunQuickCommand {
+            id: "hello".into(),
+            worktree: "repo::/scratch/wt".into(),
+        });
+        let mut palette = SearchPalette::default();
+        palette.open();
+        palette.query = "> quick".into();
+        let (outcome, _) = run_palette(
+            &mut palette,
+            &snapshot,
+            &cx,
+            vec![key(Key::Enter, Modifiers::NONE)],
+        );
+        assert_eq!(outcome, expected);
+        assert_eq!(palette.recents().ids().count(), 0);
+        palette.open();
+        palette.query = "> quick".into();
+        let outcome = crate::ui::test_util::click_label("Quick command: Hello", |ui| {
+            palette.show(ui.ctx(), Some(&snapshot), None, &BTreeSet::new(), &cx)
+        });
+        assert_eq!(outcome, expected);
+        assert_eq!(palette.recents().ids().count(), 0);
+        cx.quick_commands[0].disabled_reason = Some("Unsupported agent".into());
+        palette.open();
+        palette.query = "> quick".into();
+        let (outcome, output) = run_palette(
+            &mut palette,
+            &snapshot,
+            &cx,
+            vec![key(Key::Enter, Modifiers::NONE)],
+        );
+        assert!(outcome.is_none());
+        assert!(crate::ui::test_util::text_center(&output, "Unsupported agent").is_some());
     }
 }
