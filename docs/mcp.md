@@ -84,8 +84,9 @@ Every tool returns a compact, chat-ready text block. Most also return `structure
 | `create_automation` | `name`, `trigger`, `prompt`, `provider`, exactly one of `repo` / `workspace`, `precheck?` | – (runs Orca directly) | destructive, not idempotent |
 
 `attention_queue` returns `{source: "live" | "saved", fallback, entries}`. The same object is
-included as `clan_status.attention_queue` (null if the running app predates this feature). Entries are front first: slots 1–9, then enqueue
-order within each slot. Each has `slot`, `position_in_slot` (one-based), `node_id`, `handle`,
+included as `clan_status.attention_queue` (null if the running app predates this feature).
+Entries are front first: slots 1–9, then enqueue order within each slot. Each has `slot`,
+`position_in_slot` (one-based), `node_id`, `handle`,
 `label`, `state`, `run_id`, `task_id` and `queued_at_ms`; text shows the queued age. The label
 and state come from the current agent when known; missing agents retain their saved label
 and have null state/run/task. Empty queues have `entries: []`. Reads work before the first
