@@ -389,6 +389,8 @@ impl ActionId {
 /// App state the actions' titles and enabled checks read.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ActionContext {
+    pub quick_commands: Vec<QuickCommandEntry>,
+    pub quick_commands_hint: Option<String>,
     /// The first poll has arrived.
     pub has_data: bool,
     /// Nodes a whip or close of the selection would cover.
@@ -417,6 +419,8 @@ pub struct ActionContext {
 impl Default for ActionContext {
     fn default() -> Self {
         Self {
+            quick_commands: Vec::new(),
+            quick_commands_hint: None,
             has_data: false,
             whip_targets: 0,
             close_targets: 0,
@@ -432,6 +436,29 @@ impl Default for ActionContext {
             can_back: false,
             can_forward: false,
         }
+    }
+}
+
+/// Dynamic commands keep their target even while the clan snapshot changes.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct QuickCommandEntry {
+    pub id: String,
+    pub label: String,
+    pub worktree: Option<String>,
+    pub disabled_reason: Option<String>,
+}
+
+impl QuickCommandEntry {
+    pub fn title(&self) -> String {
+        format!("Quick command: {}", self.label)
+    }
+
+    pub fn reason(&self) -> Option<&str> {
+        self.disabled_reason.as_deref().or_else(|| {
+            self.worktree
+                .is_none()
+                .then_some("Select a dwarf in a worktree")
+        })
     }
 }
 

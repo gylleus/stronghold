@@ -18,6 +18,8 @@ impl StrongholdApp {
             .and_then(crate::ui::terminal::watch_handle)
             .is_some();
         ActionContext {
+            quick_commands: self.quick_commands.entries.clone(),
+            quick_commands_hint: self.quick_commands.hint.clone(),
             has_data: self.snapshot.is_some(),
             whip_targets: whip_targets(current, &selection).len(),
             close_targets: close_targets(current, &selection).len(),

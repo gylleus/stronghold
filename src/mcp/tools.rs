@@ -1464,7 +1464,7 @@ fn spawn_session(control: &mut dyn Control, args: &Value) -> ToolResult {
     Ok(ToolOutput::ok(spawn_text(&parsed, &result), result))
 }
 
-fn spawn_text(args: &crate::spawn::SpawnArgs, result: &Value) -> String {
+pub(super) fn spawn_text(args: &crate::spawn::SpawnArgs, result: &Value) -> String {
     let s = |k: &str| result.get(k).and_then(Value::as_str);
     let agent = args.agent.label();
     let place = s("worktree_path").or(s("worktree_id")).unwrap_or("?");

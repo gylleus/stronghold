@@ -48,7 +48,7 @@ counts, its session and worktree kept; send_to_agent or park_agents wake=true wa
 
 Start with clan_status. Agent ids (term:…, dispatch:…, sub:…) come from list_agents or \
 clan_status; a terminal handle or an exact label also works. send_to_agent, press_key, \
-close_agents, park_agents, broadcast_to_coordinators, set_whip and spawn_session act on real agents, so confirm \
+close_agents, park_agents, broadcast_to_coordinators, set_whip, spawn_session and run_quick_command act on real agents, so confirm \
 with {user} first (the King in auto mode needn't: {user} approved the King's actions up front; nor does a \
 coordinator starting workers on its own run with spawn_session). close_agents \
 only shows the plan unless dry_run=false is passed. spawn_session \
@@ -104,6 +104,7 @@ pub fn tool_definitions() -> Vec<Value> {
     all.extend(lifecycle::definitions());
     all.extend(envoy::definitions());
     all.extend(worktrees::definitions());
+    all.extend(super::quick_commands::definitions());
     all.extend(super::automations::definitions());
     all.push(super::standup::definition());
     all
@@ -370,6 +371,7 @@ impl<C: Control> McpServer<C> {
             })
             .or_else(|| crate::lorekeeper::mcp::call(&self.review.origin, name, &args))
             .or_else(|| worktrees::call(name, &args))
+            .or_else(|| super::quick_commands::call(&mut self.control, name, &args))
             .or_else(|| super::automations::call(name, &args))
             .or_else(|| super::standup::call(&mut self.control, &self.review, name, &args))
             .or_else(|| tools::call(&mut self.control, &self.review.origin, name, &args))
@@ -382,6 +384,9 @@ impl<C: Control> McpServer<C> {
             }
         }
         match name {
+            "run_quick_command" => {
+                self.last_spawn = super::quick_commands::spawn_record(&output);
+            }
             "spawn_session" if !output.is_error => {
                 let result = output.structured.clone().unwrap_or_default();
                 self.last_spawn = Some((args.clone(), result));
