@@ -216,6 +216,7 @@ pub struct RunSummary {
 /// A point-in-time view of the whole clan.
 #[derive(Debug, Clone, Default)]
 pub struct ClanSnapshot {
+    pub worktree_cards: BTreeMap<String, crate::orca::spawn::Worktree>,
     /// Tool activity of the current Ledger maintenance session.
     pub lorekeeper_activity: Option<crate::traffic::ledger::lorekeeper::RecentActivity>,
     pub built_at_ms: i64,
@@ -372,6 +373,11 @@ impl ClanSnapshot {
         edges.extend(subagent_edges);
 
         let mut snapshot = Self {
+            worktree_cards: data
+                .worktrees
+                .iter()
+                .map(|w| (w.path.clone(), w.clone()))
+                .collect(),
             lorekeeper_activity: None,
             built_at_ms: now_ms,
             runs,
@@ -767,6 +773,16 @@ fn worker_node(
             parked_at_ms: None,
         },
     };
+    if node.worktree_path.is_none()
+        && let Some(worktree) = worker
+            .resource
+            .as_ref()
+            .and_then(|r| r.worktree_id.as_ref())
+            .and_then(|id| data.worktrees.iter().find(|w| &w.id == id))
+    {
+        node.worktree_path = Some(worktree.path.clone());
+        node.branch = worktree.branch_name().map(str::to_owned);
+    }
     node.kind = NodeKind::Worker;
     node.run_id = worker.run_id.clone();
     node.task_id = worker.task_id.clone();
@@ -774,7 +790,7 @@ fn worker_node(
     node.worker_state = worker.worker_state.clone();
     node.dispatch_status = worker.dispatch_status.clone();
     node.worker_terminal_state = worker.terminal_state.clone();
-    let worktree_name = data.worktree_name(terminal.and_then(|t| t.worktree_path.as_deref()));
+    let worktree_name = data.worktree_name(node.worktree_path.as_deref());
     node.label = label::worker_label(task, worktree_name, terminal, worker);
     node.state = derive_state(&StateInputs {
         needs_input: terminal.and_then(|t| data.screen_needs_input(&t.handle)),
