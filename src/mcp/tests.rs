@@ -947,13 +947,13 @@ fn clan_status_summarises_the_clan() {
 
 #[test]
 fn clan_status_does_not_claim_an_empty_queue_from_an_older_app() {
-    let control = FakeControl::default().reply(
-        "status",
-        Ok(json!({"ready": false, "clan": status_view().clan})),
-    );
+    let view = status_view();
+    let control = FakeControl::default()
+        .reply("status", Ok(json!({"ready": false, "clan": view.clan})))
+        .reply("quotas", Ok(json!(view.quotas)));
     let mut server = McpServer::new(control);
     let result = call(&mut server, "clan_status", json!({}));
-    assert!(!is_error(&result));
+    assert!(!is_error(&result), "{}", text(&result));
     assert!(!text(&result).contains("Attention queue"));
     assert_eq!(result["structuredContent"]["attention_queue"], Value::Null);
 }
