@@ -183,10 +183,10 @@ pub struct AgentView {
 /// What a waiting node asks for.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PromptView {
-    /// `permission`, `choice`, `confirm`, `freeform_question`, or `unknown` when only the
-    /// preview hinted at a prompt.
+    /// `permission`, `choice`, `multi_select`, `confirm`, `freeform_question`, or `unknown`
+    /// when the node is waiting without a parsed screen prompt.
     pub kind: String,
-    /// Menu options of a `choice` prompt.
+    /// Numbered options of a permission, choice or multi-select prompt.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub options: Vec<String>,
 }
@@ -194,7 +194,8 @@ pub struct PromptView {
 impl From<&PromptKind> for PromptView {
     fn from(kind: &PromptKind) -> Self {
         let (kind, options) = match kind {
-            PromptKind::Permission => ("permission", Vec::new()),
+            PromptKind::Permission { options } => ("permission", options.clone()),
+            PromptKind::MultiSelect { options } => ("multi_select", options.clone()),
             PromptKind::Choice { options } => ("choice", options.clone()),
             PromptKind::Confirm => ("confirm", Vec::new()),
             PromptKind::FreeformQuestion => ("freeform_question", Vec::new()),

@@ -1141,3 +1141,37 @@ fn gates_filter_and_resolution_validation() {
         matches!(&h.commands.log.lock().unwrap()[0], ControlCommand::ResolveGate { gate_id, resolution } if gate_id == "g" && resolution == "Blue")
     );
 }
+
+#[test]
+fn prompt_views_retain_captured_choice_and_permission_options() {
+    for (screen, kind, first, count) in [
+        (
+            include_str!("../../tests/fixtures/screens/claude_choice_preview_2026_10_19.txt"),
+            "choice",
+            "Create + launch",
+            3,
+        ),
+        (
+            include_str!("../../tests/fixtures/screens/claude_multiselect_synthetic.txt"),
+            "multi_select",
+            "[ ] Search",
+            4,
+        ),
+        (
+            include_str!("../../tests/fixtures/screens/claude_permission_bash_synthetic.txt"),
+            "permission",
+            "Yes",
+            3,
+        ),
+    ] {
+        let lines = screen.lines().map(String::from).collect::<Vec<_>>();
+        let prompt =
+            crate::detect::detect_prompt(&lines, Some(&crate::orca::AgentIdentity::Claude))
+                .unwrap();
+        let view = view::PromptView::from(&prompt);
+        let json = serde_json::to_value(&view).unwrap();
+        assert_eq!(json["kind"], kind);
+        assert_eq!(json["options"][0], first);
+        assert_eq!(json["options"].as_array().unwrap().len(), count);
+    }
+}
