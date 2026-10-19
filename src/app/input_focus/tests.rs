@@ -199,6 +199,7 @@ impl Harness {
     fn hold(&mut self, ui: &mut egui::Ui) {
         let scene = ui::farm::layout::layout(
             &ui::farm::layout::FarmInput {
+                attention: &[],
                 snapshot: &self.snapshot,
                 hidden: &Default::default(),
                 pr_ready: &Default::default(),
@@ -298,7 +299,18 @@ fn hold_click_types_into_dwarf_and_king_in_either_pane_order() {
             h.gesture(&id, Modifiers::NONE, PointerButton::Primary, false);
             assert_eq!(h.selected.as_ref(), Some(&id));
             h.frame(
-                vec![Event::Text("j".into()), Event::Text("hello".into())],
+                vec![
+                    Event::Text("j".into()),
+                    Event::Text("hello".into()),
+                    Event::Key {
+                        key: egui::Key::Num3,
+                        physical_key: None,
+                        pressed: true,
+                        repeat: false,
+                        modifiers: Modifiers::NONE,
+                    },
+                    Event::Text("30".into()),
+                ],
                 Modifiers::NONE,
             );
             assert_eq!(h.ctx.memory(|m| m.focused()), h.available());
@@ -308,7 +320,7 @@ fn hold_click_types_into_dwarf_and_king_in_either_pane_order() {
                 h.input.draft_mut("worker")
             };
             assert!(
-                draft.ends_with("jhello"),
+                draft.ends_with("jhello30"),
                 "typing reaches the clicked input"
             );
             // Reclicking an already selected dwarf restores focus too.

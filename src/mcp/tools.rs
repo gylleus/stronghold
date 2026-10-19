@@ -498,15 +498,15 @@ pub fn call(
 ) -> Option<ToolOutput> {
     let p = Params::new(args);
     let result = match name {
-        "gates" | "resolve_gate" => super::gates::call(control, name, &p),
+        "gates" | "resolve_gate" => super::gates::call(control, origin, name, &p),
         "clan_status" => clan_status(control),
         "list_agents" => list_agents(control, &p),
         "get_agent" => get_agent(control, &p),
         "send_to_agent" => send_to_agent(control, origin, &p),
-        "press_key" => press_key(control, &p),
+        "press_key" => press_key(control, origin, &p),
         "close_agents" => close_agents(control, origin, &p),
         "park_agents" => park_agents(control, &p),
-        "broadcast_to_coordinators" => broadcast(control, &p),
+        "broadcast_to_coordinators" => broadcast(control, origin, &p),
         "whip_status" => whip_status(control, &p),
         "set_whip" => set_whip(control, &p),
         "whip_agents" => whip_agents(control, &p),
@@ -1180,7 +1180,7 @@ fn send_to_agent(control: &mut dyn Control, origin: &Origin, p: &Params) -> Tool
     Ok(ToolOutput::ok(text, result))
 }
 
-fn press_key(control: &mut dyn Control, p: &Params) -> ToolResult {
+fn press_key(control: &mut dyn Control, origin: &Origin, p: &Params) -> ToolResult {
     let id = p.required_str("id")?;
     let key = p.required_str("key")?;
     let method = match key.to_ascii_lowercase().as_str() {
@@ -1193,7 +1193,7 @@ fn press_key(control: &mut dyn Control, p: &Params) -> ToolResult {
             )));
         }
     };
-    let result = control.call(method, json!({ "id": id }))?;
+    let result = control.call(method, json!({ "id": id, "origin": origin }))?;
     let agent = result.get("agent").and_then(Value::as_str).unwrap_or(id);
     Ok(ToolOutput::ok(
         format!("Pressed {method} in {agent}."),
@@ -1318,15 +1318,15 @@ fn park_agents(control: &mut dyn Control, p: &Params) -> ToolResult {
     Ok(ToolOutput::ok(out.join("\n"), result))
 }
 
-fn broadcast(control: &mut dyn Control, p: &Params) -> ToolResult {
+fn broadcast(control: &mut dyn Control, origin: &Origin, p: &Params) -> ToolResult {
     let text = p.required_str("text")?;
     let runs = p.strings("runs")?.filter(|r| !r.is_empty());
     let all = p.bool("all")?.unwrap_or(false);
     let params = match (runs, all) {
         (Some(_), true) => return Err(Error::Args("give either runs or all, not both".into())),
         (None, false) => return Err(Error::Args("give runs (run ids) or all=true".into())),
-        (Some(runs), false) => json!({ "text": text, "runs": runs }),
-        (None, true) => json!({ "text": text, "all": true }),
+        (Some(runs), false) => json!({ "text": text, "runs": runs, "origin": origin }),
+        (None, true) => json!({ "text": text, "all": true, "origin": origin }),
     };
     let result = control.call("broadcast", params)?;
     let n = |k: &str| result.get(k).and_then(Value::as_u64).unwrap_or(0);

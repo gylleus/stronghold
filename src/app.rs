@@ -5,6 +5,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use eframe::egui;
 
+mod attention;
 mod chat;
 mod control;
 mod dictation;
@@ -124,6 +125,8 @@ pub struct StrongholdApp {
     finished: crate::finish::FinishLog,
     /// Agents the user parked in the resting area ([`crate::park`]).
     parking: crate::park::Parking,
+    /// Dwarves the user lined up to attend to next.
+    attention: crate::attention::AttentionQueue,
     /// Self-finished terminals waiting to be closed, once the agent got its reply.
     finish_closes: Vec<lifecycle::PendingClose>,
     /// Asks or finished sessions changed: rebuild the snapshot.
@@ -253,6 +256,9 @@ impl StrongholdApp {
                 now_ms() - crate::model::RELEASED_FADE_MS,
             ),
             parking: crate::park::Parking::load(crate::park::Parking::default_path()),
+            attention: crate::attention::AttentionQueue::load(
+                crate::attention::AttentionQueue::default_path(),
+            ),
             finish_closes: Vec::new(),
             overlays_changed: true,
             traffic: Default::default(),
@@ -532,6 +538,7 @@ impl StrongholdApp {
             self.apply_review_action(action);
         }
         for request in &response.requests {
+            self.attention_input(&request.action);
             if let (crate::actions::Action::Send { handle, .. }, ui::terminal::InputKind::Text) =
                 (&request.action, request.kind)
             {
@@ -584,6 +591,9 @@ impl StrongholdApp {
             ui::king::king_details(ui, &mut self.king, inputs, || Box::new(OrcaClient::new()));
         if self.king.broadcast.take_sent() {
             self.farm.pulse(ui::farm::Pulse::Broadcast);
+            for handle in self.king.broadcast.take_sent_targets() {
+                self.remove_attention(&NodeId::terminal(&handle));
+            }
         }
         if response.whip_stalled {
             self.request_whip_stalled(None);
@@ -774,6 +784,17 @@ impl StrongholdApp {
                 let ids = ui::selection::close_targets(current, &self.clan.selection());
                 if !ids.is_empty() {
                     self.request_close(ids);
+                }
+                None
+            }
+            KeyCommand::QueueSlot(slot) => {
+                if let Some(node) = current.and_then(|id| snapshot.node(id)) {
+                    if slot == 0 {
+                        self.attention.remove(&node.id);
+                    } else {
+                        self.attention.enqueue(node, slot, now_ms());
+                    }
+                    self.farm.set_attention(self.attention.ordered_entries());
                 }
                 None
             }
@@ -1242,6 +1263,8 @@ impl eframe::App for StrongholdApp {
                 );
             }
             snapshot.mark_parked(self.parking.entries());
+            self.attention.reconcile(Some(data), &snapshot);
+            self.farm.set_attention(self.attention.ordered_entries());
             self.clan.set_hidden(&self.filter.hidden(&snapshot));
             self.clan.sync(&snapshot);
             if let Some(claude) = &self.claude_data {
@@ -1285,6 +1308,15 @@ impl eframe::App for StrongholdApp {
         self.poll_quick_commands();
         self.run_finish_closes();
         for result in self.actions.poll() {
+            if result.outcome.is_ok()
+                && matches!(
+                    result.action,
+                    crate::actions::Action::CloseTerminal { .. }
+                        | crate::actions::Action::WorkerStop { .. }
+                )
+            {
+                self.remove_attention(&NodeId::terminal(result.action.handle()));
+            }
             self.orca_review_done(&result);
             self.control_action_done(&result);
             self.envoy_action_done(&result);

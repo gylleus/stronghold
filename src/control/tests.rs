@@ -560,22 +560,27 @@ fn every_action_reaches_the_handler() {
             from: Some("term_c".into()),
         },
         ControlCommand::Key {
+            from: None,
             agent: "a".into(),
             key: TerminalKey::Enter,
         },
         ControlCommand::Key {
+            from: None,
             agent: "a".into(),
             key: TerminalKey::Escape,
         },
         ControlCommand::Key {
+            from: None,
             agent: "a".into(),
             key: TerminalKey::Interrupt,
         },
         ControlCommand::Broadcast {
+            from: None,
             text: "stop".into(),
             runs: Some(vec![RUN.into()]),
         },
         ControlCommand::Broadcast {
+            from: None,
             text: "all".into(),
             runs: None,
         },
@@ -1138,6 +1143,6 @@ fn gates_filter_and_resolution_validation() {
     );
     h.ok("resolve_gate", json!({"gate_id":"g", "resolution":"Blue"}));
     assert!(
-        matches!(&h.commands.log.lock().unwrap()[0], ControlCommand::ResolveGate { gate_id, resolution } if gate_id == "g" && resolution == "Blue")
+        matches!(&h.commands.log.lock().unwrap()[0], ControlCommand::ResolveGate { gate_id, resolution, .. } if gate_id == "g" && resolution == "Blue")
     );
 }

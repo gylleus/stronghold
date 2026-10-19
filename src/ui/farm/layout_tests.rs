@@ -84,6 +84,7 @@ pub(super) fn snapshot() -> ClanSnapshot {
 fn scene_with(snapshot: &ClanSnapshot, hidden: &BTreeSet<NodeId>, pr: &[&str]) -> Scene {
     let pr_ready: HashSet<NodeId> = pr.iter().map(|p| id(p)).collect();
     let input = FarmInput {
+        attention: &[],
         snapshot,
         hidden,
         pr_ready: &pr_ready,
@@ -504,6 +505,7 @@ fn task_progress_keeps_galleries_on_their_level() {
     // A view with height to spare under the rooms.
     let rect = Rect::from_min_size(Pos2::ZERO, vec2(1280.0, 1400.0));
     let input = FarmInput {
+        attention: &[],
         snapshot: &s,
         hidden: &BTreeSet::new(),
         pr_ready: &HashSet::new(),
@@ -522,6 +524,7 @@ fn task_progress_keeps_galleries_on_their_level() {
     s.runs[0].task_counts.as_mut().unwrap().completed = 2;
     let after = layout(
         &FarmInput {
+            attention: &[],
             snapshot: &s,
             hidden: &BTreeSet::new(),
             pr_ready: &HashSet::new(),
@@ -798,6 +801,7 @@ fn a_resize_moves_dwarves_without_walking() {
     let pr_ready = HashSet::new();
     let hidden = BTreeSet::new();
     let input = FarmInput {
+        attention: &[],
         snapshot: &s,
         hidden: &hidden,
         pr_ready: &pr_ready,
@@ -865,6 +869,7 @@ fn hovering_the_ledger_chamber_lists_its_newest_entries() {
     let pr_ready = HashSet::new();
     let hidden = BTreeSet::new();
     let input = FarmInput {
+        attention: &[],
         snapshot: &s,
         hidden: &hidden,
         pr_ready: &pr_ready,
@@ -934,6 +939,7 @@ fn clicking_the_ledger_chamber_requests_its_modal() {
     assert!(!panes.contains(Pane::Ledger));
     let scene = layout(
         &FarmInput {
+            attention: &[],
             snapshot: &snapshot,
             hidden: &BTreeSet::new(),
             pr_ready: &HashSet::new(),
@@ -994,6 +1000,7 @@ fn clicking_an_dwarf_reports_it() {
     let pr_ready = HashSet::new();
     let hidden = BTreeSet::new();
     let input = FarmInput {
+        attention: &[],
         snapshot: &s,
         hidden: &hidden,
         pr_ready: &pr_ready,
@@ -1051,6 +1058,7 @@ fn dragging_a_box_selects_the_dwarves_in_it() {
     let pr_ready = HashSet::new();
     let hidden = BTreeSet::new();
     let input = FarmInput {
+        attention: &[],
         snapshot: &s,
         hidden: &hidden,
         pr_ready: &pr_ready,
@@ -1210,6 +1218,7 @@ fn building_diggers_build() {
     let s = snapshot();
     let building: HashSet<NodeId> = ["working", "idle", "r1-coord"].map(id).into();
     let input = FarmInput {
+        attention: &[],
         snapshot: &s,
         hidden: &BTreeSet::new(),
         pr_ready: &HashSet::new(),
@@ -1351,6 +1360,7 @@ fn a_crowded_chamber_packs_side_by_side() {
     let pr_ready = HashSet::new();
     let hidden = BTreeSet::new();
     let input = FarmInput {
+        attention: &[],
         snapshot: &s,
         hidden: &hidden,
         pr_ready: &pr_ready,
@@ -1552,6 +1562,7 @@ fn rest_room_wraps_beds_clear_of_furniture_and_preserves_selection_and_waking() 
             let make_scene = |snapshot: &ClanSnapshot, plan: &mut super::rooms::RoomPlan| {
                 layout_in(
                     &FarmInput {
+                        attention: &[],
                         snapshot,
                         hidden: &BTreeSet::new(),
                         pr_ready: &HashSet::new(),
@@ -1659,6 +1670,7 @@ fn many_tunnels_keep_separate_bands_in_a_tall_view() {
     let size = vec2(800.0, 1400.0);
     let rect = Rect::from_min_size(Pos2::ZERO, size);
     let input = FarmInput {
+        attention: &[],
         snapshot: &s,
         hidden: &BTreeSet::new(),
         pr_ready: &HashSet::new(),
@@ -1749,6 +1761,7 @@ fn comms_room_fits_beside_entrance_at_small_and_large_clans() {
             }
             let scene = layout(
                 &FarmInput {
+                    attention: &[],
                     snapshot: &snapshot,
                     hidden: &BTreeSet::new(),
                     pr_ready: &HashSet::new(),
@@ -1844,6 +1857,7 @@ fn waiting_dwarves_keep_clear_of_the_comms_room() {
         }
         let scene = layout(
             &FarmInput {
+                attention: &[],
                 snapshot: &snapshot,
                 hidden: &BTreeSet::new(),
                 pr_ready: &HashSet::new(),
@@ -1931,6 +1945,7 @@ fn packed_groups_and_the_empty_rest_room_fit_the_view() {
         let s = typical_clan(n);
         let rect = Rect::from_min_size(Pos2::ZERO, size);
         let input = FarmInput {
+            attention: &[],
             snapshot: &s,
             hidden: &BTreeSet::new(),
             pr_ready: &HashSet::new(),
@@ -1967,6 +1982,7 @@ fn packed_groups_and_the_empty_rest_room_fit_the_view() {
 fn a_lone_dwarf_is_not_drawn_giant() {
     let s = typical_clan(2);
     let input = FarmInput {
+        attention: &[],
         snapshot: &s,
         hidden: &BTreeSet::new(),
         pr_ready: &HashSet::new(),
@@ -2127,6 +2143,7 @@ fn work_galleries_and_routes_use_connected_ladders_at_every_crowd_size() {
             });
         }
         let input = FarmInput {
+            attention: &[],
             snapshot: &s,
             hidden: &BTreeSet::new(),
             pr_ready: &HashSet::new(),
@@ -2250,6 +2267,7 @@ fn uneven_workspaces_never_share_an_excavated_row() {
     for size in [vec2(1280.0, 800.0), vec2(900.0, 650.0), vec2(600.0, 800.0)] {
         let scene = layout(
             &FarmInput {
+                attention: &[],
                 snapshot: &s,
                 hidden: &BTreeSet::new(),
                 pr_ready: &HashSet::new(),
@@ -2587,4 +2605,203 @@ fn side_by_side_groups_walk_around_walls_even_when_interrupted() {
             overlap.width() < 0.01 || overlap.height() < 0.01
         }));
     }
+}
+
+#[test]
+fn attention_line_orders_slots_without_gaps_and_keeps_special_rooms() {
+    let mut snapshot = snapshot();
+    snapshot
+        .nodes
+        .push(node("envoy", NodeKind::Envoy, None, NodeState::Working));
+    snapshot.nodes.push(node(
+        "librarian",
+        NodeKind::Lorekeeper,
+        None,
+        NodeState::Working,
+    ));
+    for n in &mut snapshot.nodes {
+        n.terminal_handle = Some(n.id.to_string());
+    }
+    snapshot.add_king();
+    let mut queue = crate::attention::AttentionQueue::default();
+    for (name, slot) in [("idle", 3), ("working", 1), ("envoy", 3), ("librarian", 9)] {
+        queue.enqueue(snapshot.node(&id(name)).unwrap(), slot, 1);
+    }
+    let input = FarmInput {
+        snapshot: &snapshot,
+        attention: queue.ordered_entries(),
+        hidden: &BTreeSet::new(),
+        pr_ready: &HashSet::new(),
+        building: &HashSet::new(),
+        now_ms: 0,
+    };
+    let scene = layout(&input, RECT);
+    assert!(scene.comms.is_some());
+    assert!(scene.ledger.is_some());
+    for (k, name) in ["working", "idle", "envoy", "librarian"].iter().enumerate() {
+        let dwarf = scene.dwarf(&id(name)).unwrap();
+        assert_eq!(dwarf.spot, Spot::Chamber(TunnelKey::AttentionQueue, k));
+        assert_eq!(dwarf.pose, Pose::Stand);
+        assert!(dwarf.tag.is_some());
+    }
+    assert_eq!(
+        scene
+            .dwarves
+            .iter()
+            .filter(|d| d.id == id("librarian"))
+            .count(),
+        1
+    );
+}
+
+#[test]
+fn attention_rooms_fit_small_and_large_clans_without_overlaps() {
+    for count in [1, 3, 12, 45, 100] {
+        for size in [
+            vec2(420.0, 650.0),
+            vec2(1280.0, 800.0),
+            vec2(2400.0, 1400.0),
+        ] {
+            let mut snapshot = ClanSnapshot::default();
+            snapshot.add_king();
+            let mut queue = crate::attention::AttentionQueue::default();
+            for i in 0..count {
+                let mut n = node(
+                    &format!("d{i}"),
+                    NodeKind::Worker,
+                    Some("r"),
+                    NodeState::Working,
+                );
+                n.terminal_handle = Some(n.id.to_string());
+                if i % 2 == 0 {
+                    queue.enqueue(&n, (i % 9 + 1) as u8, i as i64);
+                }
+                snapshot.nodes.push(n);
+            }
+            let scene = layout(
+                &FarmInput {
+                    snapshot: &snapshot,
+                    attention: queue.ordered_entries(),
+                    hidden: &BTreeSet::new(),
+                    pr_ready: &HashSet::new(),
+                    building: &HashSet::new(),
+                    now_ms: 0,
+                },
+                Rect::from_min_size(Pos2::ZERO, size),
+            );
+            let room = scene
+                .tunnels
+                .iter()
+                .find(|t| t.key == TunnelKey::AttentionQueue)
+                .unwrap();
+            for tunnel in &scene.tunnels {
+                if tunnel.key != room.key {
+                    assert!(!room.chamber.intersects(tunnel.chamber));
+                }
+            }
+            for upper in [scene.throne_hall, scene.storage, scene.ledger.unwrap()] {
+                assert!(!room.chamber.intersects(upper));
+            }
+            for d in scene
+                .dwarves
+                .iter()
+                .filter(|d| matches!(d.spot, Spot::Chamber(TunnelKey::AttentionQueue, _)))
+            {
+                assert!(
+                    room.chamber
+                        .contains_rect(Rect::from_center_size(d.pos, Vec2::splat(d.size))),
+                    "{count} {size:?} {:?}",
+                    d.pos
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn attention_walks_in_out_and_closes_the_gap_with_selection_intact() {
+    let mut snapshot = snapshot();
+    for n in &mut snapshot.nodes {
+        n.terminal_handle = Some(n.id.to_string());
+    }
+    snapshot.add_king();
+    let mut plan = super::rooms::RoomPlan::default();
+    let mut view = FarmView::new();
+    view.set_reduce_motion(false);
+    let mut queue = crate::attention::AttentionQueue::default();
+    let normal = attention_scene(&snapshot, &[], &mut plan);
+    view.advance(&normal, 0.0);
+    for (name, slot) in [("working", 1), ("idle", 1), ("waiting", 3)] {
+        queue.enqueue(snapshot.node(&id(name)).unwrap(), slot, 1);
+    }
+    let queued = attention_scene(&snapshot, queue.ordered_entries(), &mut plan);
+    let first = view.advance(&queued, 1.0);
+    let k = queued
+        .dwarves
+        .iter()
+        .position(|d| d.id == id("working"))
+        .unwrap();
+    assert!(
+        first[k]
+            .pos
+            .distance(normal.dwarf(&id("working")).unwrap().pos)
+            < 0.001
+    );
+    assert_ne!(first[k].pos, queued.dwarves[k].pos);
+    let settled = view.advance(&queued, 5.0);
+    assert_eq!(
+        super::hit(&queued, &settled, settled[k].pos),
+        Some(id("working"))
+    );
+    queue.remove(&id("working"));
+    let after = attention_scene(&snapshot, queue.ordered_entries(), &mut plan);
+    let first = view.advance(&after, 6.0);
+    for name in ["working", "idle", "waiting"] {
+        let k = after.dwarves.iter().position(|d| d.id == id(name)).unwrap();
+        assert!(first[k].pos.distance(queued.dwarf(&id(name)).unwrap().pos) < 0.001);
+        assert_ne!(first[k].pos, after.dwarves[k].pos, "{name} must move");
+    }
+    let done = view.advance(&after, 10.0);
+    for (d, p) in after.dwarves.iter().zip(done) {
+        assert_eq!(d.pos, p.pos);
+    }
+}
+
+#[test]
+fn librarian_walks_back_from_queue_instead_of_snapping() {
+    let mut snapshot = ClanSnapshot::default();
+    let mut n = node("librarian", NodeKind::Lorekeeper, None, NodeState::Working);
+    n.terminal_handle = Some("librarian".into());
+    snapshot.nodes.push(n);
+    let mut q = crate::attention::AttentionQueue::default();
+    q.enqueue(&snapshot.nodes[0], 1, 1);
+    let mut plan = super::rooms::RoomPlan::default();
+    let queued = attention_scene(&snapshot, q.ordered_entries(), &mut plan);
+    let mut view = FarmView::new();
+    view.advance(&queued, 0.0);
+    let normal = attention_scene(&snapshot, &[], &mut plan);
+    let first = view.advance(&normal, 1.0);
+    assert_eq!(first[0].pos, queued.dwarves[0].pos);
+    let middle = view.advance(&normal, 1.2);
+    assert_ne!(middle[0].pos, normal.dwarves[0].pos);
+    assert_eq!(view.advance(&normal, 5.0)[0].pos, normal.dwarves[0].pos);
+}
+
+fn attention_scene(
+    snapshot: &ClanSnapshot,
+    attention: &[crate::attention::Entry],
+    plan: &mut super::rooms::RoomPlan,
+) -> Scene {
+    layout_in(
+        &FarmInput {
+            snapshot,
+            attention,
+            hidden: &BTreeSet::new(),
+            pr_ready: &HashSet::new(),
+            building: &HashSet::new(),
+            now_ms: 0,
+        },
+        RECT,
+        plan,
+    )
 }

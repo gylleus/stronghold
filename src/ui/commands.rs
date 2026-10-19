@@ -664,7 +664,8 @@ mod tests {
         // Esc and Enter act on the palette itself while it is open.
         let palette_keys = [KeyCommand::Escape, KeyCommand::OpenPanel];
         for command in KeyCommand::ALL {
-            if palette_keys.contains(&command) {
+            // Queue slots act on the canvas; their parameter has no palette action.
+            if palette_keys.contains(&command) || matches!(command, KeyCommand::QueueSlot(_)) {
                 continue;
             }
             let action = ACTIONS.iter().find(|a| match dispatch(a.id) {
