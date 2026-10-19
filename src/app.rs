@@ -1240,6 +1240,7 @@ impl eframe::App for StrongholdApp {
         self.poll_spawn();
         self.run_finish_closes();
         for result in self.actions.poll() {
+            self.orca_review_done(&result);
             self.control_action_done(&result);
             self.envoy_action_done(&result);
             if self.input.on_result(&result, now_ms()) {
@@ -1257,6 +1258,7 @@ impl eframe::App for StrongholdApp {
 
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         let now_ms = now_ms();
+        self.orca_link_dialog(ui.ctx());
         let ledger_open = self.ledger_panel.is_open();
         if !ledger_open {
             self.prepare_clicked_input(ui.ctx());

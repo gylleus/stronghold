@@ -98,6 +98,7 @@ pub fn tool_definitions() -> Vec<Value> {
     let mut all = tools::definitions();
     all.extend(playbook::tool_definitions());
     all.extend(review::definitions());
+    all.push(super::open_in_orca::definition());
     all.extend(notify::definitions());
     all.extend(crate::mcp::king_inbox::definitions());
     all.extend(lifecycle::definitions());
@@ -359,6 +360,7 @@ impl<C: Control> McpServer<C> {
             })
             .or_else(|| envoy::call(&mut self.control, &self.review.origin, name, &args))
             .or_else(|| review::call(&mut self.control, &self.review, name, &args))
+            .or_else(|| super::open_in_orca::call(&mut self.control, name, &args))
             .or_else(|| crate::mcp::king_inbox::call(&self.review, name, &args))
             .or_else(|| notify::call(&mut self.control, &self.review, name, &args))
             .or_else(|| {

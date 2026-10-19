@@ -1,0 +1,11 @@
+{
+  "id": "f9f89aef-68dc-40ca-b521-c3afb17c51bb",
+  "ok": true,
+  "result": {
+    "worktree": "path:/Users/gylleus/orca/workspaces/myrstack/orca-review-in-orca",
+    "mode": "diff",
+    "opened": [],
+    "skipped": [],
+    "totalChanged": 0
+  }
+}

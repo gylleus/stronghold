@@ -12,6 +12,7 @@ use super::{StrongholdApp, now_ms, repaint_once};
 use crate::control::{ControlError, ErrorCode};
 use crate::model::NodeId;
 use crate::notify::{Incoming, Severity, Source};
+use crate::orca::review::{OpenRequest, OpenWhat};
 use crate::review::github::GhCli;
 use crate::review::mark::{self, Origin};
 use crate::review::poller::{GithubPoller, POLL_INTERVAL};
@@ -27,6 +28,8 @@ const PRUNE_EVERY_MS: i64 = 10_000;
 
 pub(super) struct AppReview {
     queue: ReviewQueue,
+    link_node: Option<NodeId>,
+    link_url: String,
     /// Where the queue is saved; `None` keeps it in memory.
     path: Option<PathBuf>,
     poller: GithubPoller,
@@ -66,6 +69,8 @@ impl AppReview {
     fn with(queue: ReviewQueue, path: Option<PathBuf>, poller: GithubPoller, dirty: bool) -> Self {
         Self {
             queue,
+            link_node: None,
+            link_url: String::new(),
             path,
             poller,
             dirty,
@@ -280,11 +285,123 @@ impl StrongholdApp {
         (self.review_rows(now_ms), note, state)
     }
 
+    pub(super) fn open_node_review(&mut self, id: &NodeId, what: OpenWhat) {
+        let handle = self
+            .snapshot
+            .as_ref()
+            .and_then(|s| s.node(id))
+            .and_then(|n| n.terminal_handle.clone());
+        let mut pr = None;
+        if what == OpenWhat::Pr {
+            let rows = self.review_rows(now_ms());
+            let matches: Vec<_> = rows
+                .iter()
+                .filter(|r| r.agent.as_ref().is_some_and(|a| &a.id == id))
+                .collect();
+            if matches.len() > 1 {
+                self.orca_review_feedback(Err(
+                    "Multiple PRs for this dwarf; choose one in the review queue".into(),
+                ));
+                return;
+            }
+            pr = matches
+                .first()
+                .and_then(|r| crate::review::PrRef::parse(&r.url));
+        }
+        self.submit_orca_review(handle, OpenRequest { what, pr });
+    }
+
+    fn submit_orca_review(&mut self, handle: Option<String>, request: OpenRequest) {
+        let Some(handle) = handle else {
+            self.orca_review_feedback(Err(
+                "No terminal for this review; select a live dwarf".into()
+            ));
+            return;
+        };
+        let request = crate::ui::terminal::ActionRequest {
+            action: crate::actions::Action::Review { handle, request },
+            kind: crate::ui::terminal::InputKind::Open,
+        };
+        let id = self.actions.submit(request.action.clone());
+        self.input.submitted(id, &request);
+    }
+
+    pub(super) fn orca_review_done(&mut self, result: &crate::actions::ActionResult) {
+        if matches!(result.action, crate::actions::Action::Review { .. }) {
+            self.orca_review_feedback(result.outcome.clone().map(|()| {
+                result
+                    .note
+                    .clone()
+                    .unwrap_or_else(|| "Opened in Orca".into())
+            }));
+        }
+    }
+
+    fn orca_review_feedback(&mut self, result: Result<String, String>) {
+        let (severity, message) = match result {
+            Ok(message) => (Severity::Info, message),
+            Err(message) => (Severity::Warn, message),
+        };
+        self.raise(Incoming::new(
+            Source::Review,
+            severity,
+            "Review in Orca",
+            &message,
+        ));
+    }
+
+    pub(super) fn orca_link_dialog(&mut self, ctx: &egui::Context) {
+        let Some(id) = self.review.link_node.clone() else {
+            return;
+        };
+        let mut open = true;
+        let mut submit = false;
+        egui::Window::new("Link in Orca")
+            .collapsible(false)
+            .open(&mut open)
+            .show(ctx, |ui| {
+                ui.label("Open a link beside this dwarf’s terminal");
+                ui.text_edit_singleline(&mut self.review.link_url);
+                let valid = crate::orca::review::validate_url(&self.review.link_url);
+                submit = ui
+                    .add_enabled(valid.is_ok(), egui::Button::new("Open in Orca"))
+                    .clicked();
+                if !self.review.link_url.is_empty()
+                    && let Err(error) = valid
+                {
+                    ui.label(error);
+                }
+            });
+        if submit {
+            self.open_node_review(&id, OpenWhat::Url(self.review.link_url.clone()));
+            self.review.link_url.clear();
+        }
+        if !open || submit {
+            self.review.link_node = None;
+        }
+    }
+
     /// Applies a click in the review section; returns a node to select.
     pub(super) fn apply_review_action(&mut self, action: ReviewAction) -> Option<NodeId> {
         let now = now_ms();
         match action {
             ReviewAction::Open(url) => open_in_browser(&url),
+            ReviewAction::InOrca { url, diff } => {
+                let handle = self.review.queue.get(&url).and_then(|entry| {
+                    self.review_agent(&entry.origin)
+                        .and_then(|a| self.snapshot.as_ref()?.node(&a.id)?.terminal_handle.clone())
+                        .or_else(|| entry.origin.terminal_handle.clone())
+                });
+                self.submit_orca_review(
+                    handle,
+                    OpenRequest {
+                        what: if diff { OpenWhat::Diff } else { OpenWhat::Pr },
+                        pr: crate::review::PrRef::parse(&url),
+                    },
+                );
+            }
+            ReviewAction::NodeInOrca { id, what } => self.open_node_review(&id, what),
+            ReviewAction::LinkInOrca(id) => self.review.link_node = Some(id),
             ReviewAction::Dismiss(url) => {
                 let _ = self.review_resolve(&url, false, now);
             }

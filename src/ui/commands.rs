@@ -43,6 +43,9 @@ pub enum ActionId {
     HistoryBack,
     HistoryForward,
     OpenInOrca,
+    DiffInOrca,
+    PrInOrca,
+    LinkInOrca,
     TypeIntoTerminal,
     KeyboardHelp,
     OpenLog,
@@ -318,6 +321,27 @@ pub const ACTIONS: &[Action] = &[
         Some("o"),
     ),
     action(
+        ActionId::DiffInOrca,
+        "diff_in_orca",
+        "Uncommitted changes in Orca",
+        "diff review changed files worktree",
+        None,
+    ),
+    action(
+        ActionId::PrInOrca,
+        "pr_in_orca",
+        "PR in Orca",
+        "pull request review files browser",
+        None,
+    ),
+    action(
+        ActionId::LinkInOrca,
+        "link_in_orca",
+        "Link in Orca…",
+        "url browser worktree",
+        None,
+    ),
+    action(
         ActionId::TypeIntoTerminal,
         "type_into_terminal",
         "Type into terminal",
@@ -430,7 +454,9 @@ pub fn disabled_reason(id: ActionId, cx: &ActionContext) -> Option<&'static str>
     let reason = match id {
         WhipSelected if cx.whip_targets == 0 => "Select a node first",
         CloseSelected if cx.close_targets == 0 => "Select a node other than the King first",
-        OpenInOrca | TypeIntoTerminal if !cx.selected_terminal => {
+        OpenInOrca | DiffInOrca | PrInOrca | LinkInOrca | TypeIntoTerminal
+            if !cx.selected_terminal =>
+        {
             "Select a node with a terminal first"
         }
         StatusReport if !cx.chat_ready => "The King's chat is busy or not ready",
@@ -453,6 +479,9 @@ pub fn disabled_reason(id: ActionId, cx: &ActionContext) -> Option<&'static str>
 /// their key.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Dispatch {
+    DiffInOrca,
+    PrInOrca,
+    LinkInOrca,
     Key(KeyCommand),
     /// Select the King and focus his chat (unlike ⌘J, never closes it).
     OpenChat,
@@ -526,6 +555,9 @@ pub fn dispatch(id: ActionId) -> Dispatch {
         A::HistoryBack => Dispatch::Key(KeyCommand::HistoryBack),
         A::HistoryForward => Dispatch::Key(KeyCommand::HistoryForward),
         A::OpenInOrca => Dispatch::Key(KeyCommand::OpenInOrca),
+        A::DiffInOrca => Dispatch::DiffInOrca,
+        A::PrInOrca => Dispatch::PrInOrca,
+        A::LinkInOrca => Dispatch::LinkInOrca,
         A::TypeIntoTerminal => Dispatch::Key(KeyCommand::FocusInput),
         A::KeyboardHelp => Dispatch::Key(KeyCommand::ToggleHelp),
         A::OpenLog => Dispatch::OpenLog,
@@ -674,6 +706,9 @@ mod tests {
             (A::HistoryBack, Dispatch::Key(KeyCommand::HistoryBack)),
             (A::HistoryForward, Dispatch::Key(KeyCommand::HistoryForward)),
             (A::OpenInOrca, Dispatch::Key(KeyCommand::OpenInOrca)),
+            (A::DiffInOrca, Dispatch::DiffInOrca),
+            (A::PrInOrca, Dispatch::PrInOrca),
+            (A::LinkInOrca, Dispatch::LinkInOrca),
             (A::TypeIntoTerminal, Dispatch::Key(KeyCommand::FocusInput)),
             (A::KeyboardHelp, Dispatch::Key(KeyCommand::ToggleHelp)),
             (A::OpenLog, Dispatch::OpenLog),
@@ -696,6 +731,13 @@ mod tests {
         );
         assert!(disabled_reason(ActionId::CloseSelected, &cx).is_some());
         assert!(disabled_reason(ActionId::OpenInOrca, &cx).is_some());
+        for id in [
+            ActionId::DiffInOrca,
+            ActionId::PrInOrca,
+            ActionId::LinkInOrca,
+        ] {
+            assert!(disabled_reason(id, &cx).is_some());
+        }
         assert!(disabled_reason(ActionId::StatusReport, &cx).is_some());
         assert!(disabled_reason(ActionId::ClearFilters, &cx).is_some());
         assert_eq!(disabled_reason(ActionId::OpenChat, &cx), None);
