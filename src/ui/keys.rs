@@ -39,11 +39,13 @@ pub enum KeyCommand {
     HistoryBack,
     /// Select the next node in the selection history (⌘], mouse forward).
     HistoryForward,
+    /// 1–9 joins or moves the selected dwarf in the queue; 0 removes it.
+    QueueSlot(u8),
 }
 
 impl KeyCommand {
     /// Every command, for checks that each one is reachable from the command palette.
-    pub const ALL: [KeyCommand; 18] = [
+    pub const ALL: [KeyCommand; 28] = [
         KeyCommand::NextNode,
         KeyCommand::PrevNode,
         KeyCommand::NextRun,
@@ -62,6 +64,16 @@ impl KeyCommand {
         KeyCommand::OpenSettings,
         KeyCommand::HistoryBack,
         KeyCommand::HistoryForward,
+        KeyCommand::QueueSlot(0),
+        KeyCommand::QueueSlot(1),
+        KeyCommand::QueueSlot(2),
+        KeyCommand::QueueSlot(3),
+        KeyCommand::QueueSlot(4),
+        KeyCommand::QueueSlot(5),
+        KeyCommand::QueueSlot(6),
+        KeyCommand::QueueSlot(7),
+        KeyCommand::QueueSlot(8),
+        KeyCommand::QueueSlot(9),
     ];
 }
 
@@ -90,6 +102,11 @@ pub const SHORTCUTS: &[(&str, &str)] = &[
     ("]  [", "Next / previous repo"),
     ("Enter", "Select node, open its panel"),
     ("i", "Type into the terminal's input box"),
+    (
+        "1–9",
+        "Selected dwarf: join / move in the attention queue (no input focused)",
+    ),
+    ("0", "Remove selected dwarf from the attention queue"),
     (
         "Esc",
         "Leave the input box, then clear the selection (several: keep one)",
@@ -145,6 +162,27 @@ pub fn command_for_event(event: &Event, text_focused: bool) -> Option<KeyCommand
             modifiers,
             ..
         } if modifiers.is_none() || modifiers.command_only() => Some(KeyCommand::CloseSession),
+        Event::Key {
+            key,
+            pressed: true,
+            modifiers,
+            ..
+        } if modifiers.is_none() => {
+            let slot = match key {
+                Key::Num0 => 0,
+                Key::Num1 => 1,
+                Key::Num2 => 2,
+                Key::Num3 => 3,
+                Key::Num4 => 4,
+                Key::Num5 => 5,
+                Key::Num6 => 6,
+                Key::Num7 => 7,
+                Key::Num8 => 8,
+                Key::Num9 => 9,
+                _ => return None,
+            };
+            Some(KeyCommand::QueueSlot(slot))
+        }
         Event::Text(text) => command_for_text(text),
         _ => None,
     }
@@ -600,6 +638,50 @@ mod tests {
             modifiers: Modifiers::NONE,
         };
         assert_eq!(command_for_event(&release, false), None);
+    }
+
+    #[test]
+    fn queue_digits_require_plain_pressed_keys_and_no_text_focus() {
+        let keys = [
+            Key::Num0,
+            Key::Num1,
+            Key::Num2,
+            Key::Num3,
+            Key::Num4,
+            Key::Num5,
+            Key::Num6,
+            Key::Num7,
+            Key::Num8,
+            Key::Num9,
+        ];
+        for (slot, k) in keys.into_iter().enumerate() {
+            let plain = key(k, Modifiers::NONE);
+            assert_eq!(
+                command_for_event(&plain, false),
+                Some(KeyCommand::QueueSlot(slot as u8))
+            );
+            assert_eq!(command_for_event(&plain, true), None);
+            for m in [
+                Modifiers::SHIFT,
+                Modifiers::ALT,
+                Modifiers::CTRL,
+                Modifiers::COMMAND,
+            ] {
+                assert_eq!(command_for_event(&key(k, m), false), None);
+            }
+            assert_eq!(
+                command_for_event(&Event::Text(slot.to_string()), false),
+                None
+            );
+            let release = Event::Key {
+                key: k,
+                physical_key: None,
+                pressed: false,
+                repeat: false,
+                modifiers: Modifiers::NONE,
+            };
+            assert_eq!(command_for_event(&release, false), None);
+        }
     }
 
     fn node(id: &str, kind: NodeKind, run: Option<&str>, label: &str) -> Node {

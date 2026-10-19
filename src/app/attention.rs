@@ -1,0 +1,141 @@
+//! User and King input removes dwarves from the attention queue.
+
+use super::StrongholdApp;
+use crate::{
+    actions::Action,
+    model::{ClanSnapshot, NodeId},
+};
+
+pub(super) fn user_sender(from: Option<&str>) -> bool {
+    matches!(from, None | Some("king" | "user"))
+}
+
+pub(super) fn gate_targets(
+    snapshot: &ClanSnapshot,
+    gate: &crate::orca::gates::Gate,
+) -> Vec<NodeId> {
+    let coordinator = snapshot
+        .runs
+        .iter()
+        .find(|r| r.id == gate.run_id)
+        .and_then(|r| r.coordinator.as_ref());
+    snapshot
+        .nodes
+        .iter()
+        .filter(|n| {
+            Some(&n.id) == coordinator
+                || (n.run_id.as_deref() == Some(&gate.run_id)
+                    && n.task_id.as_deref() == Some(&gate.task_id))
+        })
+        .map(|n| n.id.clone())
+        .collect()
+}
+
+impl StrongholdApp {
+    pub(super) fn remove_attention(&mut self, id: &NodeId) {
+        if self.attention.remove(id) {
+            self.farm.set_attention(self.attention.ordered_entries());
+        }
+    }
+
+    pub(super) fn attention_input(&mut self, action: &Action) {
+        if let Action::Send { handle, .. } = action {
+            self.remove_attention(&NodeId::terminal(handle));
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::control::commands::ControlCommand;
+    use serde_json::json;
+
+    #[test]
+    fn direct_and_king_inputs_count_but_agent_origins_do_not() {
+        for method in [
+            "send",
+            "enter",
+            "esc",
+            "interrupt",
+            "resolve_gate",
+            "broadcast",
+        ] {
+            for (origin, attended) in [
+                (json!({}), true),
+                (json!({"terminal_handle":"worker"}), false),
+            ] {
+                let command = ControlCommand::parse(method, &json!({"id":"term:a", "text":"answer", "gate_id":"g", "resolution":"yes", "origin":origin, "all":true})).unwrap().unwrap();
+                let from = match command {
+                    ControlCommand::Send { from, .. }
+                    | ControlCommand::Key { from, .. }
+                    | ControlCommand::ResolveGate { from, .. }
+                    | ControlCommand::Broadcast { from, .. } => from,
+                    _ => unreachable!(),
+                };
+                assert_eq!(user_sender(from.as_deref()), attended, "{method}");
+            }
+        }
+    }
+
+    #[test]
+    fn resolved_gate_targets_only_its_task_and_run_coordinator() {
+        use crate::model::{Node, NodeKind, NodeState, RunSummary};
+        let mut snapshot = ClanSnapshot::default();
+        snapshot.runs.push(RunSummary {
+            id: "run".into(),
+            objective: None,
+            coordinator: Some(NodeId::terminal("coordinator")),
+            task_counts: None,
+        });
+        let mut queue = crate::attention::AttentionQueue::default();
+        for (name, run, task) in [
+            ("coordinator", "run", None),
+            ("worker", "run", Some("task")),
+            ("other-task", "run", Some("another")),
+            ("other-run", "another", Some("task")),
+        ] {
+            let node = Node {
+                id: NodeId::terminal(name),
+                kind: NodeKind::Worker,
+                label: name.into(),
+                terminal_handle: Some(name.into()),
+                live: true,
+                run_id: Some(run.into()),
+                task_id: task.map(str::to_owned),
+                dispatch_id: None,
+                agent: None,
+                worktree_path: None,
+                branch: None,
+                last_output_ms: None,
+                preview: None,
+                state: NodeState::Working,
+                worker_state: None,
+                dispatch_status: None,
+                worker_terminal_state: None,
+                released_at_ms: None,
+                parked_at_ms: None,
+            };
+            queue.enqueue(&node, 1, 1);
+            snapshot.nodes.push(node);
+        }
+        let gate = crate::orca::gates::Gate {
+            id: "gate".into(),
+            run_id: "run".into(),
+            task_id: "task".into(),
+            question: "Which?".into(),
+            options: vec![],
+            status: "resolved".into(),
+            resolution: Some("yes".into()),
+        };
+        for id in gate_targets(&snapshot, &gate) {
+            queue.remove(&id);
+        }
+        let kept: Vec<_> = queue
+            .ordered_entries()
+            .iter()
+            .map(|e| e.label.as_str())
+            .collect();
+        assert_eq!(kept, ["other-task", "other-run"]);
+    }
+}

@@ -51,6 +51,7 @@ pub enum TunnelKey {
     Repo(String),
     /// Parked agents, asleep ([`crate::park`]).
     RestingArea,
+    AttentionQueue,
 }
 
 /// A logical place a dwarf occupies. A dwarf walks when its spot changes; a spot keeping its
@@ -395,6 +396,7 @@ impl Scene {
 /// What the farm is drawn from: the clan's snapshot and its filters.
 pub struct FarmInput<'a> {
     pub snapshot: &'a ClanSnapshot,
+    pub attention: &'a [crate::attention::Entry],
     /// Nodes filtered out; they are not drawn.
     pub hidden: &'a BTreeSet<NodeId>,
     pub pr_ready: &'a HashSet<NodeId>,
@@ -712,7 +714,10 @@ pub fn layout_in(input: &FarmInput, rect: Rect, plan: &mut RoomPlan) -> Scene {
         .nodes
         .iter()
         .filter(|n| {
-            n.kind == NodeKind::Lorekeeper && !input.hidden.contains(&n.id) && !is_history(n)
+            n.kind == NodeKind::Lorekeeper
+                && !input.hidden.contains(&n.id)
+                && !is_history(n)
+                && !input.attention.iter().any(|e| e.node_id == n.id.as_str())
         })
         .collect();
     if librarians.is_empty() {
@@ -784,6 +789,19 @@ fn layout_rooms(input: &FarmInput, rect: Rect, plan: &mut RoomPlan) -> Scene {
         })
         .collect();
     let repos = RepoIndex::new(snapshot).by_node;
+    let queued: HashMap<&str, usize> = input
+        .attention
+        .iter()
+        .enumerate()
+        .map(|(i, e)| (e.node_id.as_str(), i))
+        .collect();
+    let tunnel_key = |node: &Node, repos: &HashMap<NodeId, String>| {
+        if queued.contains_key(node.id.as_str()) {
+            TunnelKey::AttentionQueue
+        } else {
+            tunnel_key(node, repos)
+        }
+    };
     let parents: HashMap<&NodeId, &NodeId> = snapshot
         .edges
         .iter()
@@ -800,6 +818,9 @@ fn layout_rooms(input: &FarmInput, rect: Rect, plan: &mut RoomPlan) -> Scene {
                 home = Home::Chamber;
             }
             if home == Home::Trail && !parents.get(&n.id).is_some_and(|p| shown.contains(p)) {
+                home = Home::Chamber;
+            }
+            if queued.contains_key(n.id.as_str()) {
                 home = Home::Chamber;
             }
             (&n.id, home)
@@ -832,7 +853,8 @@ fn layout_rooms(input: &FarmInput, rect: Rect, plan: &mut RoomPlan) -> Scene {
             String::new(),
         ),
         TunnelKey::Repo(repo) => (1, 0, repo.clone()),
-        TunnelKey::RestingArea => (2, 0, String::new()),
+        TunnelKey::AttentionQueue => (2, 0, String::new()),
+        TunnelKey::RestingArea => (3, 0, String::new()),
     };
     keys.sort_by_key(run_order);
     let tunnel_of: HashMap<&TunnelKey, usize> =
@@ -871,11 +893,15 @@ fn layout_rooms(input: &FarmInput, rect: Rect, plan: &mut RoomPlan) -> Scene {
             }
         }
     }
-    for nodes in &mut chamber_nodes {
-        nodes.sort_by_key(|n| (homes[&n.id] == Home::Mouth, chamber_rank(n.state)));
+    for (key, nodes) in keys.iter().zip(&mut chamber_nodes) {
+        if *key == TunnelKey::AttentionQueue {
+            nodes.sort_by_key(|n| queued[n.id.as_str()]);
+        } else {
+            nodes.sort_by_key(|n| (homes[&n.id] == Home::Mouth, chamber_rank(n.state)));
+        }
     }
     let count = |home: Home| homes.values().filter(|h| **h == home).count();
-    let envoy = count(Home::Comms) > 0;
+    let envoy = visible.iter().any(|n| n.kind == NodeKind::Envoy);
     let demand = Demand {
         rooms: keys
             .iter()
@@ -1024,7 +1050,7 @@ fn layout_rooms(input: &FarmInput, rect: Rect, plan: &mut RoomPlan) -> Scene {
                     .and_then(|r| r.task_counts)
                     .filter(|c| c.total() > 0)
                     .map(|c| (c.completed, c.total())),
-                TunnelKey::Repo(_) | TunnelKey::RestingArea => None,
+                TunnelKey::Repo(_) | TunnelKey::RestingArea | TunnelKey::AttentionQueue => None,
             };
             let progress = tasks.map(|(done, total)| done as f32 / total as f32);
             let top = band_top(room.level);
@@ -1039,6 +1065,7 @@ fn layout_rooms(input: &FarmInput, rect: Rect, plan: &mut RoomPlan) -> Scene {
                     .unwrap_or(id),
                 TunnelKey::Repo(repo) => repo,
                 TunnelKey::RestingArea => crate::park::RESTING_AREA,
+                TunnelKey::AttentionQueue => crate::attention::ROOM,
             };
             Tunnel {
                 key: key.clone(),
@@ -1182,7 +1209,15 @@ fn layout_rooms(input: &FarmInput, rect: Rect, plan: &mut RoomPlan) -> Scene {
         .map(|n| &n.id)
         .collect();
     for dwarf in &mut dwarves {
-        if parked.contains(&dwarf.id) {
+        if queued.contains_key(dwarf.id.as_str()) {
+            dwarf.tag = visible
+                .iter()
+                .find(|n| n.id == dwarf.id)
+                .map(|n| n.label.clone());
+            dwarf.pose = Pose::Stand;
+            dwarf.mark = None;
+            dwarf.facing_right = true;
+        } else if parked.contains(&dwarf.id) {
             dwarf.pose = Pose::Sleep;
             dwarf.mark = Some(Mark::Sleep);
             dwarf.facing_right = false;

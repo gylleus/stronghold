@@ -81,6 +81,7 @@ impl FilterChange {
 pub enum ControlCommand {
     /// Apply the user-approved decision through the run coordinator.
     ResolveGate {
+        from: Option<String>,
         gate_id: String,
         resolution: String,
     },
@@ -95,11 +96,13 @@ pub enum ControlCommand {
         from: Option<String>,
     },
     Key {
+        from: Option<String>,
         agent: String,
         key: TerminalKey,
     },
     /// A bus message to the coordinators of `runs` (`None`: every run).
     Broadcast {
+        from: Option<String>,
         text: String,
         runs: Option<Vec<String>>,
     },
@@ -172,8 +175,15 @@ impl ControlCommand {
         }
         let p = Params::new(params);
         let agent = || p.required_str("id").map(str::to_owned);
+        let sender = || -> Result<Option<String>, ControlError> {
+            match p.str("from")? {
+                Some(from) => Ok(Some(from.to_owned())),
+                None => Ok(crate::finish::origin_of(params)?.terminal_handle),
+            }
+        };
         let key = |key| {
             Ok(Self::Key {
+                from: sender()?,
                 agent: agent()?,
                 key,
             })
@@ -189,10 +199,7 @@ impl ControlCommand {
                         "empty \"text\" without enter sends nothing",
                     ));
                 }
-                let from = match p.str("from")? {
-                    Some(from) => Some(from.to_owned()),
-                    None => crate::finish::origin_of(params)?.terminal_handle,
-                };
+                let from = sender()?;
                 Ok(Self::Send {
                     agent: agent()?,
                     text: text.to_owned(),
@@ -221,7 +228,11 @@ impl ControlCommand {
                         ));
                     }
                 };
-                Ok(Self::Broadcast { text, runs })
+                Ok(Self::Broadcast {
+                    text,
+                    runs,
+                    from: sender()?,
+                })
             })(),
             "whip_settings" => (|| {
                 let command = Self::WhipSettings {
@@ -306,6 +317,7 @@ impl ControlCommand {
             })(),
             "resolve_gate" => (|| {
                 Ok(Self::ResolveGate {
+                    from: sender()?,
                     gate_id: p.required_str("gate_id")?.to_owned(),
                     resolution: p.required_str("resolution")?.to_owned(),
                 })

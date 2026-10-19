@@ -610,17 +610,20 @@ fn each_tool_maps_to_its_control_request() {
         (
             "press_key",
             json!({"id": "term:a", "key": "enter"}),
-            vec![("enter", json!({"id": "term:a"}))],
+            vec![("enter", json!({"id": "term:a", "origin": agent_origin()}))],
         ),
         (
             "press_key",
             json!({"id": "term:a", "key": "esc"}),
-            vec![("esc", json!({"id": "term:a"}))],
+            vec![("esc", json!({"id": "term:a", "origin": agent_origin()}))],
         ),
         (
             "press_key",
             json!({"id": "term:a", "key": "interrupt"}),
-            vec![("interrupt", json!({"id": "term:a"}))],
+            vec![(
+                "interrupt",
+                json!({"id": "term:a", "origin": agent_origin()}),
+            )],
         ),
         (
             "close_agents",
@@ -633,12 +636,18 @@ fn each_tool_maps_to_its_control_request() {
         (
             "broadcast_to_coordinators",
             json!({"text": "wrap up", "runs": ["run_1"]}),
-            vec![("broadcast", json!({"text": "wrap up", "runs": ["run_1"]}))],
+            vec![(
+                "broadcast",
+                json!({"text": "wrap up", "runs": ["run_1"], "origin": agent_origin()}),
+            )],
         ),
         (
             "broadcast_to_coordinators",
             json!({"text": "wrap up", "all": true}),
-            vec![("broadcast", json!({"text": "wrap up", "all": true}))],
+            vec![(
+                "broadcast",
+                json!({"text": "wrap up", "all": true, "origin": agent_origin()}),
+            )],
         ),
         (
             "whip_status",
