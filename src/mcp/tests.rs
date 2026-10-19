@@ -475,6 +475,9 @@ fn tools_list_has_every_tool_with_schemas_and_annotations() {
         "envoy_propose_task",
         "envoy_note",
         "clean_worktrees",
+        "automations",
+        "run_automation",
+        "create_automation",
         "standup",
     ];
     assert_eq!(names, expected);
@@ -494,6 +497,7 @@ fn tools_list_has_every_tool_with_schemas_and_annotations() {
         "review_queue",
         "king_inbox",
         "standup",
+        "automations",
         "reach_out_status",
         "envoy_request",
         "envoy_inbox",
@@ -511,6 +515,8 @@ fn tools_list_has_every_tool_with_schemas_and_annotations() {
         "spawn_session",
         "finish_session",
         "clean_worktrees",
+        "run_automation",
+        "create_automation",
     ];
     for tool in tools {
         let name = tool["name"].as_str().unwrap();
@@ -1573,7 +1579,7 @@ fn clan_status_reports_king_auto_and_no_tool_sets_it() {
     let r = rpc(&mut server, "tools/list", json!({}));
     for tool in r["result"]["tools"].as_array().unwrap() {
         let name = tool["name"].as_str().unwrap();
-        assert!(!name.contains("auto"), "{name}");
+        assert!(!name.split('_').any(|part| part == "auto"), "{name}");
         let schema = tool["inputSchema"].to_string();
         assert!(
             !schema.contains("king_auto") && !schema.contains("auto_mode"),
