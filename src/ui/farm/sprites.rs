@@ -334,6 +334,17 @@ impl Sprites {
             IRON,
         );
     }
+
+    pub fn shaft_path(&self, painter: &Painter, path: &[Pos2], half_width: f32, px: f32) {
+        for pair in path.windows(2) {
+            let room = Rect::from_two_pos(pair[0], pair[1]).expand(half_width);
+            self.passage(painter, room, px);
+            if pair[0].x == pair[1].x {
+                self.ladder(painter, room, px);
+            }
+        }
+    }
+
     pub fn throne_hall(&self, painter: &Painter, rect: Rect, px: f32) {
         let floor = rect.bottom() - 2.0 * px;
         self.standing(

@@ -18,16 +18,21 @@ fn main() -> eframe::Result {
         .iter()
         .position(|a| a == "--shot")
         .map(|i| args[i + 1].clone());
+    let narrow = args.iter().any(|a| a == "--narrow");
     eframe::run_native(
-        "Attention queue",
+        "Audience",
         eframe::NativeOptions {
-            viewport: egui::ViewportBuilder::default().with_inner_size([1280.0, 800.0]),
+            viewport: egui::ViewportBuilder::default().with_inner_size(if narrow {
+                [420.0, 800.0]
+            } else {
+                [1280.0, 800.0]
+            }),
             persist_window: false,
             ..Default::default()
         },
         Box::new(move |cc| {
             stronghold::ui::theme::install(&cc.egui_ctx);
-            Ok(Box::new(Demo::new(shot)))
+            Ok(Box::new(Demo::new(shot, narrow)))
         }),
     )
 }
@@ -43,7 +48,7 @@ struct Demo {
 }
 
 impl Demo {
-    fn new(shot: Option<String>) -> Self {
+    fn new(shot: Option<String>, narrow: bool) -> Self {
         let mut snapshot = ClanSnapshot::default();
         for (name, state) in [
             ("Ash", NodeState::Working),
@@ -77,6 +82,13 @@ impl Demo {
         let mut queue = AttentionQueue::default();
         for (index, slot) in [(0, 1), (1, 1), (2, 3)] {
             queue.enqueue(&snapshot.nodes[index], slot, index as i64);
+        }
+        if narrow {
+            let mut envoy = snapshot.nodes[4].clone();
+            envoy.id = NodeId::terminal("Envoy");
+            envoy.kind = NodeKind::Envoy;
+            envoy.label = "Envoy".into();
+            snapshot.nodes.push(envoy);
         }
         snapshot.add_king();
         let mut clan = ClanView::new();
@@ -167,7 +179,7 @@ impl eframe::App for Demo {
         }
         egui::Panel::top("keys").show(ui, |ui| {
             ui.label(
-                "Attention queue · select a dwarf, 1–9 to queue, 0 to remove · front at right",
+                "Audience · select a dwarf, 1–9 to queue · § / ` (left of 1) to remove · front nearest King",
             );
         });
         egui::CentralPanel::default().show(ui, |ui| {

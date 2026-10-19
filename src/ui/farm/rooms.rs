@@ -73,6 +73,8 @@ pub struct Demand {
     pub landing: usize,
     pub storage: usize,
     pub envoy: bool,
+    /// Total court slots, including apprentices.
+    pub audience: usize,
 }
 
 impl Demand {
@@ -105,6 +107,8 @@ pub struct RoomPlan {
     /// Dwarves the surface band is sized for: it grows with them and shrinks on a rearrange.
     pub landing: usize,
     pub storage: usize,
+    pub audience: usize,
+    audience_empty_since_ms: Option<i64>,
     fit: Fit,
     /// Rearranges so far, for tests.
     #[serde(skip)]
@@ -279,6 +283,7 @@ fn fits(size: Vec2, crowd: Crowd, grid: &Grid) -> bool {
         + (grid.levels - 1) as f32 * (LABEL_GAP + ACCESS_GAP) * a;
     bottom <= size.y - 0.3 * a + 0.01
         && size.x >= (2.0 * LADDER_GAP + 3.6) * a
+        && (crowd.audience == 0 || size.x >= super::attention::MIN_COURT_WIDTH * a)
         && (!crowd.envoy
             || grid.px <= (size.x / (18.0 * CELL) / PX_STEP).floor().max(1.0) * PX_STEP)
 }
@@ -304,6 +309,7 @@ impl RoomPlan {
             landing: self.landing,
             storage: self.storage,
             envoy,
+            audience: self.audience,
         }
     }
 
@@ -314,6 +320,22 @@ impl RoomPlan {
 
     /// Brings the plan up to `demand` in a view of `size` at `now_ms`.
     pub fn update(&mut self, demand: &Demand, size: Vec2, now_ms: i64) -> Change {
+        let previous_audience = self.audience;
+        if demand.audience == 0 {
+            let since = self.audience_empty_since_ms.get_or_insert(now_ms);
+            if now_ms - *since >= GRACE_MS {
+                self.audience = 0;
+            }
+        } else {
+            self.audience_empty_since_ms = None;
+            // Keep capacity, apprentices included, until the empty-room grace expires.
+            self.audience = self.audience.max(demand.audience);
+        }
+        let legacy = self
+            .rooms
+            .iter()
+            .any(|r| r.key == TunnelKey::AttentionQueue);
+        self.rooms.retain(|r| r.key != TunnelKey::AttentionQueue);
         let mut change = Change::Kept;
         for room in &mut self.rooms {
             if demand.footprints(&room.key).is_some() {
@@ -344,7 +366,22 @@ impl RoomPlan {
                     && room_rows_height(r.rows, CELL * grid.px, r.key == TunnelKey::RestingArea)
                         <= grid.heights[r.level] + 0.01
             });
-        if filled_in || new_room || resized || rest_changed || !consistent {
+        if filled_in
+            || new_room
+            || resized
+            || rest_changed
+            || !consistent
+            || legacy
+            || (previous_audience != self.audience && {
+                let a = CELL * grid.px;
+                let crowd = self.crowd(demand.envoy);
+                let before = Crowd {
+                    audience: previous_audience,
+                    ..crowd
+                };
+                band(size, a, before).gallery_top(a) != band(size, a, crowd).gallery_top(a)
+            })
+        {
             return self.rearrange(demand, size);
         }
         // More dwarves on the landing or in storage: fine while the band keeps its height.
@@ -356,6 +393,7 @@ impl RoomPlan {
                 landing,
                 storage,
                 envoy: demand.envoy,
+                audience: self.audience,
             };
             let height = |crowd: Crowd| band(size, a, crowd).gallery_top(a);
             if height(crowd) > height(self.crowd(demand.envoy)) {

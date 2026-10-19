@@ -310,6 +310,14 @@ fn hold_click_types_into_dwarf_and_king_in_either_pane_order() {
                         modifiers: Modifiers::NONE,
                     },
                     Event::Text("30".into()),
+                    Event::Key {
+                        key: egui::Key::Backtick,
+                        physical_key: Some(egui::Key::Backtick),
+                        pressed: true,
+                        repeat: false,
+                        modifiers: Modifiers::NONE,
+                    },
+                    Event::Text("§°`~".into()),
                 ],
                 Modifiers::NONE,
             );
@@ -320,7 +328,7 @@ fn hold_click_types_into_dwarf_and_king_in_either_pane_order() {
                 h.input.draft_mut("worker")
             };
             assert!(
-                draft.ends_with("jhello30"),
+                draft.ends_with("jhello30§°`~"),
                 "typing reaches the clicked input"
             );
             // Reclicking an already selected dwarf restores focus too.
