@@ -394,6 +394,7 @@ pub fn definitions() -> Vec<Value> {
                     "worktree": { "type": "string", "description": "Existing worktree: id, path, <repo>/<name> or name." },
                     "name": { "type": "string", "description": "Name of the new worktree." },
                     "base_branch": { "type": "string", "description": "Base ref of the new worktree (default: the repo's)." },
+                    "linear_issue": { "type": "string", "description": "Optional Linear issue key (VROOM-123) or URL to link to the worktree. New run workers link just after start; their task spec includes the issue reference." },
                     "run_id": { "type": "string", "description": "Run to add a worker to (worker mode)." },
                     "terminal": { "type": "string", "description": "Worker mode: agent id, handle or label of a live agent terminal to run the task in." },
                     "title": { "type": "string", "description": "Worker task title (default: the prompt's first line)." },

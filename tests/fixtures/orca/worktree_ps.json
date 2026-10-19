@@ -1,0 +1,20 @@
+{
+  "ok": true,
+  "result": {
+    "worktrees": [
+      {
+        "worktreeId": "r::/wt/cards",
+        "path": "/wt/cards",
+        "branch": "refs/heads/cards",
+        "comment": "Tests pass; checking the card.",
+        "workspaceStatus": "in-review",
+        "unread": true,
+        "linkedPR": {
+          "number": 42,
+          "state": "merged"
+        },
+        "linkedLinearIssue": null
+      }
+    ]
+  }
+}

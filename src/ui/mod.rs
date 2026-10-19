@@ -47,4 +47,5 @@ pub mod theme;
 pub mod whip_log;
 pub mod whip_now;
 pub mod widgets;
+pub mod worktree_card;
 pub mod worktrees;

@@ -731,6 +731,13 @@ refused. A successful resolution sends the coordinator a `king` status message w
 user's answer. Its response also includes `coordinator_message_error` (null on delivery
 success); a delivery failure leaves the gate resolved and displays a warning to the user.
 
+### `spawn` Linear issue
+
+The optional `linear_issue` string accepts a key such as `VROOM-123` or a Linear issue URL.
+It links an existing worktree before launch or a new worktree on creation. A new run worker
+links just after `worker-start` returns; its task brief includes the explicit issue reference
+to cover that gap. A link failure returns an error with any already-started session context.
+
 ### Orca review navigation
 
 The `open_in_orca` MCP tool uses `agent` with `screen: false` to resolve a node id, terminal

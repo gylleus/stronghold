@@ -2847,3 +2847,31 @@ fn gate_tools_route_and_validate_actions_without_fallback() {
     ));
     assert!(crate::chat::permissions::session_settings().contains("mcp__stronghold__resolve_gate"));
 }
+
+#[test]
+fn spawn_session_forwards_optional_linear_issue() {
+    let r = rpc(
+        &mut McpServer::new(FakeControl::default()),
+        "tools/list",
+        json!({}),
+    );
+    let spawn = r["result"]["tools"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|t| t["name"] == "spawn_session")
+        .unwrap();
+    assert_eq!(
+        spawn["inputSchema"]["properties"]["linear_issue"]["type"],
+        "string"
+    );
+    let mut server =
+        McpServer::new(FakeControl::default().reply("spawn", Ok(json!({"handle":"term_new"}))));
+    let result = call(
+        &mut server,
+        "spawn_session",
+        json!({"mode":"new_worktree", "repo":"shop", "name":"x", "prompt":"go", "linear_issue":"ENG-123"}),
+    );
+    assert!(!is_error(&result));
+    assert_eq!(server.control().calls[0].1["linear_issue"], "ENG-123");
+}

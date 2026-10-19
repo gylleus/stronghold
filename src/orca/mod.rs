@@ -2,6 +2,7 @@
 
 pub mod accounts;
 pub mod automations;
+pub mod cards;
 pub mod client;
 pub mod commands;
 pub mod gates;

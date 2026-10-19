@@ -74,7 +74,7 @@ Every tool returns a compact, chat-ready text block. Most also return `structure
 | `king_inbox` | `limit` (default 20, max 100) | – (reads the durable inbox) | read-only |
 | `ask_user` | `question`, `context`, `severity` (`info` \| `warn` \| `urgent`), `url` | `ask` | not destructive |
 | `finish_session` | `summary`, `approval` (`user` \| `trivial`), `outcome` (`done` \| `handed_over` \| `abandoned`), `pr_url`, `force` | `finish` (a `dry_run` check, then the real one) | destructive |
-| `spawn_session` | `mode` (`worktree` \| `new_worktree` \| `worker`), `prompt`, plus `worktree`, `repo` + `name`, `base_branch`, `run_id`, `terminal`, `title`, `label`, `agent`, `model`, `effort`, `allow_suffix` | `spawn` | destructive |
+| `spawn_session` | `mode` (`worktree` \| `new_worktree` \| `worker`), `prompt`, plus `worktree`, `repo` + `name`, `base_branch`, `linear_issue`, `run_id`, `terminal`, `title`, `label`, `agent`, `model`, `effort`, `allow_suffix` | `spawn` | destructive |
 | `quick_commands` | `repo` (optional id, name or path) | read-only Orca profile | read-only |
 | `run_quick_command` | `id` or exact `label`, `worktree` | `spawn` for agent prompts; Orca terminal create for shells | destructive |
 | `clean_worktrees` | `dry_run` (**default true**), `ids` (needed with `dry_run: false`) | – (runs `orca`, `git`, `gh` itself) | destructive |
@@ -471,6 +471,13 @@ After resolving, Stronghold sends that coordinator a `king` bus message beginnin
 `King: {user} resolved gate <id> on task <task>: <resolution>`. A failed bus delivery is
 reported as `coordinator_message_error` alongside the committed gate, so callers must not
 mistake it for a failed resolution or resolve the gate again.
+
+### Spawn with a Linear issue
+
+`spawn_session.linear_issue` accepts a Linear key or issue URL. Existing worktrees are
+linked before launch; new worktrees link on creation. New run workers link just after
+`worker-start` returns, preserving Orca’s setup gate; the task brief includes the explicit
+issue reference so the worker can read it before `--current` resolves.
 
 ## Orca Quick Commands
 

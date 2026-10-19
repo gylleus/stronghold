@@ -45,8 +45,8 @@ Check live rather than trusting a table: `orca status --json` (runtime must be r
   head (`_Reviewed commit <sha>_` footer), plus inline `[high]/[medium]/[low]` threads per
   push. Advisory: its `gh pr checks` row shows a neutral `skipping`. The `claude` row next to
   it is a retired workflow; ignore it.
-- Tickets: Linear (team key in `ORG.md`) through the coordinator's Linear MCP. Orca's Linear integration is
-  not connected, so workers get ticket text only through their dispatch spec.
+- Tickets: Linear (team key in `ORG.md`). Orca's Linear integration is connected.
+  Coordinators pass `linear_issue` to `spawn_session` to link the worktree to its ticket.
 - **The Ledger** is the clan's shared knowledge store (the `ledger` MCP server). Search it
   before planning a run, and file what the run learned when it ends; the rules are in your
   global agent rules (`~/.claude/CLAUDE.md`).
@@ -446,6 +446,5 @@ leaves runs with an attendant alone.
 
 ## Human setup left ({user} only)
 
-1. Connect Linear to Orca (app → integrations) so workers can read tickets themselves.
-2. Optional: Settings → Artifacts → "Allow publishing public artifact links" for
+1. Optional: Settings → Artifacts → "Allow publishing public artifact links" for
    `orca artifacts share`.

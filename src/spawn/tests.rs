@@ -87,6 +87,7 @@ fn request(target: SpawnTarget) -> SpawnRequest {
         effort: None,
         prompt: PROMPT.into(),
         label: None,
+        linear_issue: None,
     }
 }
 
@@ -2100,4 +2101,122 @@ fn api_args_carry_effort() {
     let json = super::resolve::outcome_json(&outcome);
     assert_eq!(json["model"], "fable");
     assert_eq!(json["effort"], "high");
+}
+
+#[test]
+fn linear_issue_plans_link_before_launch_except_new_supervised_workers() {
+    let issue = "https://linear.app/example/issue/ENG-123/title";
+    for target in [
+        existing(),
+        new_worktree(),
+        worker(WorkerPlacement::Worktree {
+            worktree_id: WT_ID.into(),
+        }),
+        worker(WorkerPlacement::Terminal {
+            worktree_id: WT_ID.into(),
+            handle: "term_w".into(),
+        }),
+    ] {
+        let mut req = request(target);
+        req.linear_issue = Some(issue.into());
+        let plan = build_plan(&req).unwrap();
+        let first = plan.steps[0].orca_args(&plan.initial).unwrap().unwrap();
+        assert!(
+            first.contains(&format!("--linear-issue={issue}")),
+            "{first:?}"
+        );
+        assert_eq!(
+            &first[..2],
+            if matches!(req.target, SpawnTarget::NewWorktree { .. }) {
+                ["worktree", "create"]
+            } else {
+                ["worktree", "set"]
+            }
+        );
+    }
+    let mut req = request(worker(WorkerPlacement::NewWorktree {
+        repo_id: REPO_ID.into(),
+        name: "linked-worker".into(),
+    }));
+    let plain = build_plan(&req).unwrap();
+    req.linear_issue = Some("ENG-123".into());
+    let linked = build_plan(&req).unwrap();
+    assert!(matches!(linked.steps[0], Step::CreateTask { .. }));
+    assert!(matches!(linked.steps[1], Step::StartWorker(_)));
+    assert!(matches!(
+        linked.steps[2],
+        Step::LinkLinearIssue {
+            worktree_id: None,
+            ..
+        }
+    ));
+    assert_eq!(linked.steps[1], plain.steps[1]);
+    let Step::CreateTask { spec, .. } = &linked.steps[0] else {
+        unreachable!()
+    };
+    assert!(spec.contains("orca linear issue ENG-123 --full --json"));
+    assert!(!plain.display_lines().join("\n").contains("--linear-issue"));
+}
+
+#[test]
+fn linear_link_failure_blocks_existing_launch_and_preserves_started_worker_context() {
+    let mut req = request(existing());
+    req.linear_issue = Some("ENG-123".into());
+    let plan = build_plan(&req).unwrap();
+    let mut fake = Fake::default().reply(
+        "worktree set",
+        Err(api_error(orca_fixture!("error_invalid_argument.json"))),
+    );
+    assert!(run(&plan, &mut fake).0.is_err());
+    assert_eq!(fake.calls.len(), 1);
+
+    req.target = worker(WorkerPlacement::NewWorktree {
+        repo_id: REPO_ID.into(),
+        name: "linked-worker".into(),
+    });
+    let plan = build_plan(&req).unwrap();
+    let mut fake = Fake::default()
+        .reply(
+            "orchestration task-create",
+            Ok(result(orca_fixture!("task_create.json"))),
+        )
+        .reply(
+            "orchestration worker-start",
+            Ok(result(orca_fixture!("worker_start_ready.json"))),
+        )
+        .reply(
+            "worktree set",
+            Err(api_error(orca_fixture!("error_invalid_argument.json"))),
+        );
+    let failure = run(&plan, &mut fake).0.unwrap_err();
+    assert!(failure.context.handle.is_some());
+    assert_eq!(
+        failure.context.dispatch_id.as_deref(),
+        Some("dispatch_0a1b2c3d4e5f")
+    );
+    assert!(
+        fake.calls[2]
+            .iter()
+            .any(|arg| arg.starts_with("--worktree=id:") && arg.ends_with("/flaky-checkout"))
+    );
+    assert!(failure.message.starts_with("Link the Linear issue:"));
+}
+
+#[test]
+fn linear_issue_round_trips_api_args_and_blank_does_not_clear_a_link() {
+    let args = SpawnArgs::parse(&json!({"mode": "worktree", "worktree": WT_ID, "prompt": "go", "linear_issue": " ENG-123 "})).unwrap();
+    assert_eq!(args.to_params()["linear_issue"], "ENG-123");
+    let mut req = request(existing());
+    for issue in [None, Some("  ".into())] {
+        req.linear_issue = issue;
+        assert!(
+            !build_plan(&req)
+                .unwrap()
+                .display_lines()
+                .join("\n")
+                .contains("--linear-issue")
+        );
+    }
+    req.linear_issue = Some("null".into());
+    assert!(build_plan(&req).is_err());
 }

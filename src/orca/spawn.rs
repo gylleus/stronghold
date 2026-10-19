@@ -66,6 +66,7 @@ pub struct RepoList {
 #[serde(rename_all = "camelCase", default)]
 pub struct Worktree {
     /// `<repoId>::<path>`.
+    #[serde(alias = "worktreeId")]
     pub id: String,
     pub repo_id: Option<String>,
     pub path: String,
@@ -75,11 +76,19 @@ pub struct Worktree {
     pub is_main_worktree: bool,
     pub is_archived: bool,
     pub workspace_status: Option<String>,
+    pub comment: Option<String>,
+    #[serde(alias = "unread")]
+    pub is_unread: bool,
+    pub linked_linear_issue: Option<super::cards::LinearLink>,
+    pub linked_linear_issue_workspace_id: Option<String>,
+    pub linked_linear_issue_organization_url_key: Option<String>,
+    #[serde(skip)]
+    pub linear_issue_details: Option<super::cards::LinearIssue>,
     pub last_activity_at: Option<i64>,
     /// E.g. `github:owner/repo`; Orca's id for a repo without a remote is `repo:<id>`.
     pub project_id: Option<String>,
     pub is_pinned: bool,
-    /// The linked GitHub PR's number, as Orca sends it.
+    /// A PR number from `list`, or its number and state from `ps`.
     #[serde(rename = "linkedPR")]
     pub linked_pr: Option<Value>,
     /// Where the branch pushes to.
@@ -304,6 +313,7 @@ pub struct WorktreeCreate {
     pub agent: Option<String>,
     /// Initial prompt for `agent` (Orca passes it as the agent's argv prompt).
     pub prompt: Option<String>,
+    pub linear_issue: Option<String>,
 }
 
 /// `orca orchestration worker-start` placement.
@@ -353,6 +363,9 @@ pub fn worktree_create_args(req: &WorktreeCreate) -> Vec<String> {
     args.push("--no-parent".into());
     if let Some(base_branch) = &req.base_branch {
         args.push(flag("base-branch", base_branch));
+    }
+    if let Some(issue) = &req.linear_issue {
+        args.push(flag("linear-issue", issue));
     }
     if let Some(agent) = &req.agent {
         args.push(flag("agent", agent));

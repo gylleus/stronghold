@@ -61,6 +61,7 @@ pub struct SpawnArgs {
     /// Name of the new worktree.
     pub name: Option<String>,
     pub base_branch: Option<String>,
+    pub linear_issue: Option<String>,
     pub run_id: Option<String>,
     /// Terminal handle a worker reuses (the app maps agent ids and labels to handles).
     pub terminal: Option<String>,
@@ -107,6 +108,7 @@ impl SpawnArgs {
             worktree: opt("worktree")?,
             name: opt("name")?,
             base_branch: opt("base_branch")?,
+            linear_issue: opt("linear_issue")?,
             run_id: opt("run_id")?,
             terminal: opt("terminal")?,
             title: opt("title")?,
@@ -133,6 +135,7 @@ impl SpawnArgs {
             ("worktree", &self.worktree),
             ("name", &self.name),
             ("base_branch", &self.base_branch),
+            ("linear_issue", &self.linear_issue),
             ("run_id", &self.run_id),
             ("terminal", &self.terminal),
             ("title", &self.title),
@@ -267,6 +270,7 @@ impl SpawnArgs {
             effort: self.effort.clone(),
             prompt: self.prompt.clone(),
             label: self.label.clone(),
+            linear_issue: self.linear_issue.clone(),
         })
     }
 }

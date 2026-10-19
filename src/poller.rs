@@ -8,6 +8,8 @@
 //! thread and cadence, so slow clan calls never delay it; results arrive as [`ScreenUpdate`]s
 //! on a separate channel ([`Poller::latest_screen`]).
 
+mod cards;
+
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 use std::thread::JoinHandle;
@@ -98,6 +100,16 @@ pub trait ClanSource: Send + 'static {
     fn worktrees(&self) -> Result<Vec<Worktree>, OrcaError> {
         Ok(Vec::new())
     }
+    fn worktree_cards(&self) -> Result<Vec<Worktree>, OrcaError> {
+        Ok(Vec::new())
+    }
+    fn linear_issue(
+        &self,
+        _issue: &str,
+        _workspace: Option<&str>,
+    ) -> Result<Option<crate::orca::cards::LinearIssue>, OrcaError> {
+        Ok(None)
+    }
 }
 
 impl ClanSource for OrcaClient {
@@ -122,6 +134,22 @@ impl ClanSource for OrcaClient {
 
     fn worktrees(&self) -> Result<Vec<Worktree>, OrcaError> {
         self.worktree_list().map(|l| l.worktrees)
+    }
+
+    fn worktree_cards(&self) -> Result<Vec<Worktree>, OrcaError> {
+        self.clone()
+            .timeout(Duration::from_secs(5))
+            .worktree_ps()
+            .map(|l| l.worktrees)
+    }
+    fn linear_issue(
+        &self,
+        issue: &str,
+        workspace: Option<&str>,
+    ) -> Result<Option<crate::orca::cards::LinearIssue>, OrcaError> {
+        self.clone()
+            .timeout(Duration::from_secs(5))
+            .linear_issue(issue, workspace)
     }
 
     fn inbox(&self, limit: u64) -> Result<Vec<InboxMessage>, OrcaError> {
@@ -682,7 +710,7 @@ impl PollState {
 /// Callback that wakes the UI after a snapshot or screen update is sent.
 pub type Repaint = Box<dyn Fn() + Send + Sync>;
 
-/// Handle to the poller threads (clan and screen). Dropping it shuts both down and joins them.
+/// Handle to the clan, screen and card pollers. Dropping it shuts down and joins them.
 pub struct Poller {
     snapshots: Receiver<ClanData>,
     screens: Receiver<ScreenUpdate>,
@@ -720,6 +748,7 @@ impl Poller {
                 )
             })
             .expect("spawn screen poller thread");
+        let cards = cards::CardPoller::spawn(source.clone());
         let clan_thread = std::thread::Builder::new()
             .name("orca-poller".into())
             .spawn(move || {
@@ -730,6 +759,7 @@ impl Poller {
                     repaint.as_deref(),
                     &snap_tx,
                     &cmd_rx,
+                    cards,
                 )
             })
             .expect("spawn poller thread");
@@ -841,6 +871,7 @@ fn run_loop(
     repaint: Option<&Repaint>,
     snapshots: &Sender<ClanData>,
     commands: &Receiver<PollerCommand>,
+    mut cards: cards::CardPoller,
 ) {
     let start = Instant::now();
     let mut state = PollState::new(config);
@@ -849,15 +880,18 @@ fn run_loop(
             state.tick_with_screens(source, screens, start.elapsed(), wall_clock_ms())
         }));
         match result {
-            Ok(Some(snapshot)) => match snapshots.try_send(snapshot) {
-                Ok(()) => {
-                    if let Some(repaint) = repaint {
-                        repaint();
+            Ok(Some(mut snapshot)) => {
+                cards.enrich(&mut snapshot.worktrees);
+                match snapshots.try_send(snapshot) {
+                    Ok(()) => {
+                        if let Some(repaint) = repaint {
+                            repaint();
+                        }
                     }
+                    Err(TrySendError::Full(_)) => log::debug!("UI behind; dropped a clan snapshot"),
+                    Err(TrySendError::Disconnected(_)) => return,
                 }
-                Err(TrySendError::Full(_)) => log::debug!("UI behind; dropped a clan snapshot"),
-                Err(TrySendError::Disconnected(_)) => return,
-            },
+            }
             Ok(None) => {}
             Err(_) => log::error!("poll cycle panicked; continuing"),
         }
