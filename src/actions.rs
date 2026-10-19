@@ -30,6 +30,7 @@ pub enum Key {
     Left,
     Right,
     Tab,
+    Space,
     /// A digit key `0`–`9` (numbered choices in Claude/Codex prompts).
     Digit(u8),
 }
@@ -44,6 +45,7 @@ impl Key {
             Key::Right => "\x1b[C".into(),
             Key::Left => "\x1b[D".into(),
             Key::Tab => "\t".into(),
+            Key::Space => " ".into(),
             Key::Digit(d) => char::from(b'0' + d.min(9)).to_string(),
         }
     }
@@ -426,6 +428,7 @@ mod tests {
         assert_eq!(Key::Right.bytes(), "\u{1b}[C");
         assert_eq!(Key::Left.bytes(), "\u{1b}[D");
         assert_eq!(Key::Tab.bytes(), "\t");
+        assert_eq!(Key::Space.bytes(), " ");
         assert_eq!(Key::Digit(3).bytes(), "3");
         assert_eq!(Key::Digit(42).bytes(), "9");
     }
@@ -445,6 +448,7 @@ mod tests {
             vec!["--text=\u{1b}"]
         );
         assert_eq!(args(&TerminalInput::key(Key::Digit(1))), vec!["--text=1"]);
+        assert_eq!(args(&TerminalInput::key(Key::Space)), vec!["--text= "]);
     }
 
     #[test]
