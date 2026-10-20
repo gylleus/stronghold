@@ -151,7 +151,8 @@ has produced output 2 minutes after it), or the terminal goes. As a backstop, a 
 session whose last turn ended (`stop_reason: end_turn`) on a line ending in `?` within its
 last four lines also shows needs input, until the next prompt (`src/claude/turns.rs`,
 `src/ask.rs`). Waiting nodes are not nudged by the whip. `ask_user` also creates a question
-report on the caller's node; do not also call `report_to_karl` or `notify` for that question.
+report on the caller's node; it clears with the ask when the user answers. Do not also call
+`report_to_karl` or `notify` for that question.
 
 The Envoy is the exception: its questions still enter the user's inbox and notify them, with the
 same terminal target and thread link, but create no question report and never mark its node
@@ -161,7 +162,8 @@ Envoy's next event batch. The user can select the question's terminal from their
 their answer as a new input whenever they are ready. Real permission prompts, a busy terminal,
 and unsubmitted composer text still block automated delivery.
 
-`finish_session` lets an agent close its own terminal once the user said it can go. The user often
+`finish_session` clears the agent's open reports and closes its terminal once the user said go;
+it does not add a new done report. The user often
 has follow-ups, so an agent that thinks it's done calls `report_to_karl` with `kind: done`, a
 one-line summary and PR/report URL, then stays; `approval` (required) is `user` once they said go,
 or `trivial` for a tiny one-shot task with nothing to follow up. Without it the call is
@@ -417,12 +419,13 @@ or needed. Optional `url` is the PR, another HTTP(S) link or an absolute path to
 
 The hold shows the badge, summary and link; the dwarf floats to the top of the user's attention
 list and a notification pops. Reports work while Stronghold is down and never post into the
-King chat. A new report replaces the caller's previous report. The user acknowledges it to
-clear; question/blocked reports also clear when the agent resumes after the user's answer.
+King chat. Reports, including question/blocked, stay until the user acknowledges them or the
+same agent sends a newer report. `finish_session` clears open reports without adding a done report.
 
 Workers keep `worker_done`, `merge_ready`, questions and escalations on their coordinator's
 bus. The coordinator reports campaign completion, blockers and decisions not suited to a
-task-scoped `gate-create`; standalone sessions report themselves. `ask_user` remains the tool
+task-scoped `gate-create`; standalone sessions report themselves. A question/blocked report
+flags something the user must look at. `ask_user` remains the tool
 for a question the agent waits on and also creates its question report (except the Envoy, whose
 asks stay inbox-only and nonblocking). Do not report the same
 event with two tools. A done report replaces the old “Done … can I close?” ask; the agent stays
