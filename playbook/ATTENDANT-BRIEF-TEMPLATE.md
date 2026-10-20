@@ -48,9 +48,10 @@ path and branch name, `%`, `$`) means the coordinator session has EXITED, and `-
 there would execute your forward as a shell command. Then do NOT forward. Instead:
 
 1. Append `coordinator unreachable since <time>` to `SCRATCH/attendant-status.txt`.
-2. Summon {user} once, with Stronghold's `notify` tool: title `Coordinator COORD is dead`, message
-   `<event> from <track> is waiting`, `severity: urgent`. If Stronghold isn't running (`notify`
-   answers that it queued the notification), also summon {user} now:
+2. Report once with `report_to_karl {kind: blocked, summary: "Coordinator COORD is unreachable; <event> from <track> is waiting", url: "SCRATCH/attendant-status.txt"}`.
+   Expand SCRATCH to its absolute path. The report persists on your node and floats it to the
+   top of {user}'s attention list, even while Stronghold is down. No `notify` and no message to
+   the King. While Stronghold is down, also summon {user} now:
    `osascript -e 'display dialog "Clan attendant: coordinator COORD is dead; <event> from <track> is waiting" with title "orca clan" buttons {"OK"} giving up after 300'`
 3. Keep the loop running; queue further events one per line in `SCRATCH/attendant-queue.txt`.
    When a new coordinator handle is given to you (by {user} or a new session), replace COORD and

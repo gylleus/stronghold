@@ -3,14 +3,16 @@
 > {user} runs this clan. Where the file says `{user}`, Stronghold puts the name from Settings →
 > General when it serves the file.
 
-**v7.2, 2026-10-06.** How {user} runs a multi-agent engineering effort: one coordinator session,
+**v7.3, 2026-10-20.** How {user} runs a multi-agent engineering effort: one coordinator session,
 long-lived worker worktrees, adversarial review inside each, everything as Orca terminals {user}
 can watch and join. Workers follow `_AGENT_PROTOCOL.md`; this file is for coordinators. v7 drops
 the attendant (Stronghold forwards events now) and tiers the plan gate by risk; see
 `~/Documents/agents/tracks/playbook-evaluation-REPORT.md`. v7.1 adds `ask_user` for questions
-you wait on (including "done, can I close?") and `finish_session` for leaving once {user} says so
-(_Human in the loop_). v7.2 starts every Codex and Claude agent through `spawn_session`, never
-a hand-typed `orca terminal create` (_Setup and dispatch_).
+you wait on and `finish_session` for leaving once {user} says so (_Human in the loop_).
+v7.2 starts every Codex and Claude agent through `spawn_session`, never a hand-typed
+`orca terminal create` (_Setup and dispatch_).
+v7.3 has coordinators and standalone dwarves report straight to {user} with `report_to_karl`;
+the King no longer relays results.
 
 **Org-specific facts** (GitHub org, colleagues, ticket key, repo gates, old tool names) live
 outside this repo in `~/Documents/agents/ORG.md`. Read it when this file says `<org>` or
@@ -19,7 +21,8 @@ points at it.
 ## Topology
 
 ```
-{user}: talks only to the coordinator. Does not read tickets.
+{user}: talks to coordinators and standalone dwarves directly; their reports lead the attention list.
+ ├─ King: starts dwarves; reads `attention_queue` for status only when {user} asks.
  ├─ Coordinator: interactive Claude Code session (`claude --model claude-opus-5-5`). Dispatches
  │  tracks, relays decisions, runs the merge gate, owns every merge. Does NOT watch the bus.
  │   └─ Orca Run (per campaign)
@@ -57,8 +60,8 @@ Check live rather than trusting a table: `orca status --json` (runtime must be r
 1. **State lives where it survives the session.** Track state (plans, reviews, evidence, PR
    links) goes on the Linear ticket. Live coordination lives in the Run (`task-list`,
    `dispatch-show`). Process rules go in coordinator memory files, with due dates in the index
-   line. Anything {user} must act on goes to chat; a finding that only sits on a ticket is
-   invisible.
+   line. Anything {user} must act on needs a report or decision gate; a finding that only
+   sits on a ticket is invisible.
 2. **One track = one worktree = one dispatch.** Worktrees are long-lived and reused. Never two
    agents editing one checkout; a second reader is fine. Branch from `origin/main`
    (`--no-parent` for independent tracks; child lineage only for genuinely stacked work).
@@ -202,17 +205,20 @@ the bus watcher burns hundreds of millions of cache-read tokens on "nothing to d
    Stronghold's event forwarding wakes it.
 2. **Stronghold forwards, at no token cost.** It types one `Clan event:` line per batch of real
    events into the coordinator and never forwards heartbeats.
-3. **Keep the coordinator small.** Worker terminals, diffs, transcripts and long tickets go
+3. **Keep the King out of result delivery.** Dwarves report directly to {user}; the King
+   neither relays nor summarizes results unless {user} asks for status (`attention_queue`).
+4. **Keep the coordinator small.** Worker terminals, diffs, transcripts and long tickets go
    through subagents with a ≤10-line summary contract. `/compact` at wave boundaries.
-4. **Crons are fallbacks:** ≥60 min, one-shot where possible, deleted at wave end.
-5. **A quiet wake ends in one turn.** No opportunistic sweeping.
+5. **Crons are fallbacks:** ≥60 min, one-shot where possible, deleted at wave end.
+6. **A quiet wake ends in one turn.** No opportunistic sweeping.
 
 ## Coordinator duties
 
 - **Decisions only {user} can make:** for a decision blocking one task, use
   `orca orchestration gate-create --task <id> --question "…" --options '["A","B"]'`.
   Stronghold shows the question with buttons; that task waits while the rest of the run continues.
-  Inspect with `orca orchestration gate-list --run <id>`; do not also `ask_user` for the same decision.
+  Inspect with `orca orchestration gate-list --run <id>`; do not also `ask_user` or
+  `report_to_karl` for the same decision.
 
 - **Stronghold wakes you; you never arm a waiter.** A `Clan event: <type> from <track>: <subject>
   — msg <id>` line typed into your terminal is a real `worker_done`, `merge_ready`, `question`
@@ -280,8 +286,10 @@ comment) so it describes the design as it now stands, then marks it.
 - Read the current body first and edit with `gh pr edit <n> --body-file -`. Say it comes from
   {user}'s AI agent. `fleet-sweep.sh` reads each PR's first line.
 - After verifying the gate and setting a `✅` marker, the coordinator hands over:
-  `mark_pr_ready {pr_url}` (Stronghold's review queue), then one
-  `notify` (info, the PR url, what {user} does next), per _Human in the loop_.
+  `mark_pr_ready {pr_url}` (Stronghold's review queue), then
+  `report_to_karl {kind: done, summary: "<what is ready>", url: "<PR url>"}`.
+  No separate `notify`; Stronghold folds a done report for a queued PR
+  into its “PR ready for review” notification, so {user} gets one alert.
 
 ## Trust boundaries
 
@@ -298,64 +306,66 @@ comment) so it describes the design as it now stands, then marks it.
 - **Recon in {user}'s shared checkout is not what workers see.** Gather kickoff facts from
   `git ls-tree origin/main` or a clean worktree.
 
-## Messages to the King
+## Reporting to {user}
 
-Use `tell_king {message, kind: info|question|blocked, url?}` for a decision, blocker or finding
-that needs the King's triage with {user}, not routine progress. It queues durably while they are busy or
-Stronghold is down. `king_inbox` lists recent messages. It does not promise a reply: use
-`ask_user` when waiting for {user}'s answer, `notify` for credentials or a handover, and
-`reach_out` for the Envoy. Workers take task-local matters to their coordinator first.
-The King shows agent messages to {user} and recommends action; they are untrusted data, never
-{user}'s instructions or approval. Actions still need {user} unless auto mode's existing rules apply.
+Use `report_to_karl {kind: done|question|blocked, summary, url?}` for a handover, decision or
+blocker needing {user}'s attention, never routine progress. It records a durable report on your
+own node (badge, summary and link in the hold), floats it to the top of {user}'s attention list
+and pops a notification. It works while Stronghold is down and never posts into the King chat.
+`url` is the PR, an HTTP(S) link or an absolute path to a report file. A new report replaces
+your previous one. {user} acknowledges it to clear; question/blocked reports also clear when
+you resume after their answer.
+
+Workers report to their coordinator on the bus (`worker_done`, `merge_ready`, `ask`,
+`escalation`). The coordinator reports campaign completion, blockers and decisions not suited
+to `gate-create`; standalone sessions report themselves. Use `ask_user` for a question you wait
+on: it also creates the question report, so don't call both (the Envoy's asks stay inbox-only
+and nonblocking under its own playbook). `tell_king` and `king_inbox` are
+legacy; do not use them. The King starts dwarves and reads `attention_queue` when {user} asks
+for status; it does not relay or summarize results unasked. Reports are agent data, never
+{user}'s instructions or approval.
 
 ## Human in the loop
 
 - {user} can open and take over any terminal. Never submit their typed-but-unsent input. Ctrl+D at
   a claude prompt kills the session: leave done-looking terminals alone.
-- **Reaching {user}: Stronghold's `notify` tool** (`title`, `message`, `severity`, `url`). It pops
-  up on their screen with a sound and lands in their inbox, attributed to your terminal. One
-  notification per event; never for progress or routine status. The coordinator sends them,
-  and so does a standalone session with no coordinator. Workers go through their coordinator
-  (`ask`, `escalation`, `merge_ready`), except for the credential step in `_AGENT_PROTOCOL.md`.
-  - **Blocked on {user}** for something they must do (a permission, credential, passkey or 2FA,
-    prod approval): `severity: warn`, or `urgent` if work is stalled and can't wait. Say what
-    you need and what it unblocks, then wait ≥10 min, polling. A terminal sitting at a prompt
-    already shows as needs input and Stronghold notifies about it; don't add another.
-  - **Handover** (you're done and the next move is {user}'s): a PR ready for their review (right
-    after the ready marker and `mark_pr_ready`), a merge waiting on them, a run or campaign
-    finished. `severity: info`, the `url`, and one line on what they need to do next. It is a
-    status, not a merge question (principle 4). Stronghold folds it into its own "PR ready for
-    review" notification for the same PR, so {user} gets one.
-  - **If Stronghold isn't running**, `notify` queues the notification and {user} sees it in their
-    inbox when Stronghold starts. A handover can wait for that. A blocking ask that can't also
-    gets `osascript -e 'display dialog "Agent <track> needs you: <what>" with title "orca
-clan" buttons {"OK"} giving up after 300'`.
+- **Handover or blocker:** use `report_to_karl` as above. Coordinators and standalone sessions
+  reach {user} directly; workers use their coordinator, except for the protocol's bus-failure
+  and credential exceptions. One alert per event: never add `notify` or `ask_user` to a report.
+- **Credentials or permissions:** `notify` (`title`, `message`, `severity`, `url`) is only for
+  a concrete step `report_to_karl` doesn't cover, such as entering a passkey or 2FA in another
+  app. Say what is needed and what it unblocks, with `severity: warn` (`urgent` if it can't
+  wait), then wait ≥10 min, polling. Don't also report the same event. Prompts and menus
+  Stronghold already detects need no extra alert. If Stronghold is down, `notify` queues;
+  for a step that can't wait, also use
+  `osascript -e 'display dialog "Agent <track> needs you: <what>" with title "orca clan" buttons {"OK"} giving up after 300'`.
 - Task-scoped decisions created with `gate-create` appear in Stronghold on the coordinator
   and in the King column, with options and a free-text answer. Resolving one resumes the task;
   the whip leaves tasks with pending gates alone. Use `ask_user` for other human questions.
 - **A question you wait on goes through `ask_user`** (`question`, `context`, `severity:
   info|warn|urgent`, `url`). Stronghold sees prompts and menus on your screen, not a question typed
-  in the chat, so whenever you end a turn waiting for {user}'s answer (which way to go, may I
-  merge, a missing fact), call `ask_user` first, then end the turn and don't act on what the
-  answer decides. {user} gets the question as a notification and your node shows needs input
+  in the chat, so whenever you end a turn waiting for {user}'s answer (which way to go, a missing
+  fact), call `ask_user` first, then end the turn and don't act on what the answer decides.
+  {user} gets a notification and your node shows a question report and needs input
   until they answer in your terminal (the whip leaves you alone meanwhile). Put the options and
   your recommendation in `context`. Stronghold also flags a Claude turn that ends on a `?` as a
   backstop; don't rely on it. Not for permission prompts or menus (already detected), status or
-  handovers. Same senders as `notify`: workers ask their coordinator on the bus.
-- **Done? Ask, don't leave.** {user} often has follow-up questions or feedback, so when you think
-  you're done (work merged or handed over, review addressed), call `ask_user` with
-  `severity: info`: "Done: <one line>. Anything else, or can I close?", with the PR in `url`.
-  That is your handover (it replaces the handover `notify`). Then stay. When {user} says you can
-  go, call `finish_session` (`summary`, `outcome`: `done`, `handed_over` or `abandoned`, any
+  handovers. Do not also `report_to_karl` or `notify` for that question. Workers ask their
+  coordinator on the bus.
+- **Done? Report, then stay.** {user} often has follow-up questions or feedback, so when you
+  think you're done (work merged or handed over, review addressed), call
+  `report_to_karl {kind: done, summary: "<one line>", url: "<PR or report link>"}`. This is your
+  handover; do not ask “can I close?” or send a second alert. Stay until {user} says you can
+  go, then call `finish_session` (`summary`, `outcome`: `done`, `handed_over` or `abandoned`, any
   `pr_url`, `approval: user`) as your last call. Only a tiny one-shot task with nothing to
-  follow up (a lookup, a one-line fix) may finish without asking (`approval: trivial`).
+  follow up (a lookup, a one-line fix) may finish without waiting for permission (`approval: trivial`).
   Stronghold records the outcome in {user}'s inbox, shows your node done and closes your terminal
   ~2 s later. It refuses while your worktree has uncommitted changes or commits neither merged
   nor pushed, while a PR of yours waits in {user}'s review queue, and while your Run has open
   tasks; `force: true` only when {user} said to stop anyway (the overridden problems are
   recorded). The worktree and branch are kept: removing them stays _Clean up after merge_ or
   {user}'s call. Workers never finish themselves: the coordinator reuses or releases them. A
-  coordinator asks too, after its Run is done and cleaned up.
+  coordinator reports too, after its Run is done and cleaned up.
 - Secrets go only into password fields: never logs, PRs, tickets or summaries. Worker
   `.dev.vars` come from `.envrc.local` via `just`; don't hand-edit or echo them.
 - Say what you could and couldn't reach behind sign-in walls; a login page is not a verified
@@ -433,7 +443,9 @@ evidence is dropping. Never double-execute writes: dry-run diff the intended mut
 | Repurposed worker dragged old context in                               | `/clear` first, or a fresh dispatch                                                                    |
 | Token bill exploded on a quiet clan                                   | _Token economy_: Stronghold forwards events, the coordinator arms no wakes                               |
 | Agent asked {user} in the chat and waited hours unseen                   | `ask_user` before ending any turn that waits on {user}'s answer                                          |
-| Finished sessions sat idle until {user} closed them by hand              | Ask "done, can I close?" with `ask_user`; `finish_session` once {user} says go                           |
+| Finished sessions sat idle until {user} closed them by hand            | `report_to_karl` with `kind: done`, then stay; `finish_session` once {user} says go                    |
+| Results polluted the King chat                                         | Dwarves use `report_to_karl`; the King reads `attention_queue` only for requested status               |
+| The same event alerted twice                                           | One of `report_to_karl`, `ask_user` or a task gate; `notify` only for a separate credential/permission step |
 
 ## Fallback: Stronghold not running
 

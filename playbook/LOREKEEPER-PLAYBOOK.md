@@ -134,8 +134,9 @@ could not be deleted). Never claim an edit or deletion succeeded without confirm
 
 ## Finish
 
-Call `lorekeeper_report` exactly once, then `finish_session`. Never call `notify` or
-`ask_user`: the report is {user}'s only notification.
+Call `lorekeeper_report` exactly once, then `finish_session`. Never call `notify`,
+`ask_user` or `report_to_karl`: `lorekeeper_report` is this role's specialised
+reporting path and {user}'s only notification. Do not send results to the King for relay.
 
 `lorekeeper_report` takes integer counts `checked`, `kept`, `updated`, `superseded`, `merged`,
 `deleted`, `flagged`; boolean `dry_run`; and `items`. Counts describe completed actions in
