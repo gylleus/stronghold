@@ -572,6 +572,53 @@ mod tests {
     }
 
     #[test]
+    fn hooked_terminal_without_orca_metadata_gets_chat_and_agent_identity() {
+        let tree = Tree::new();
+        let terminal = Terminal {
+            handle: "term_worker".into(),
+            tab_id: Some("tab".into()),
+            leaf_id: Some("leaf".into()),
+            worktree_path: Some(CWD.into()),
+            connected: true,
+            writable: true,
+            ..Default::default()
+        };
+        let mut hooks = HookMappings::default();
+        hooks.by_pane_key.insert("tab:leaf".into(), SESSION.into());
+        let data = collect(
+            &SessionLocator::new(tree.root()),
+            &mut SubagentWatcher::new(),
+            &mut UsageTracker::new(),
+            &mut TurnTracker::new(),
+            std::slice::from_ref(&terminal),
+            &hooks,
+            wall_clock_ms(),
+        );
+        let expected = tree
+            .root()
+            .join(encode_project_dir(Path::new(CWD)))
+            .join(format!("{SESSION}.jsonl"));
+        assert_eq!(
+            data.conversation_path("term_worker"),
+            Some(expected.as_path())
+        );
+        assert_eq!(data.subagent_count(), 2);
+
+        let clan = crate::clan::ClanData {
+            terminals: vec![terminal],
+            ..Default::default()
+        };
+        let snapshot =
+            crate::model::ClanSnapshot::build_with_claude(&clan, Some(&data), wall_clock_ms());
+        let node = snapshot
+            .nodes
+            .iter()
+            .find(|n| n.terminal_handle.as_deref() == Some("term_worker"))
+            .unwrap();
+        assert_eq!(node.agent, Some(AgentIdentity::Claude));
+    }
+
+    #[test]
     fn collect_maps_terminals_and_scans_subagents() {
         let tree = Tree::new();
         let locator = SessionLocator::new(tree.root());

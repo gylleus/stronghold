@@ -276,7 +276,7 @@ impl ClanSnapshot {
         let mut nodes = Vec::new();
         for terminal in &data.terminals {
             let handle = terminal.handle.as_str();
-            let node = if let Some(run_id) = coordinator_run.get(handle) {
+            let mut node = if let Some(run_id) = coordinator_run.get(handle) {
                 let mut node =
                     terminal_node(terminal, NodeKind::Coordinator, now_ms, data, stalled);
                 node.run_id = Some((*run_id).to_string());
@@ -290,6 +290,14 @@ impl ClanSnapshot {
             } else {
                 terminal_node(terminal, NodeKind::Terminal, now_ms, data, stalled)
             };
+            if node.agent.is_none()
+                && claude
+                    .and_then(|c| c.session_by_handle.get(handle))
+                    .and_then(|m| m.session())
+                    .is_some()
+            {
+                node.agent = Some(AgentIdentity::Claude);
+            }
             nodes.push(node);
         }
 
