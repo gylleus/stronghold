@@ -206,57 +206,40 @@ impl AttentionQueue {
         data: &ClanData,
         snapshot: &ClanSnapshot,
         claude: Option<&crate::claude::ClaudeData>,
-    ) -> std::io::Result<Vec<String>> {
+    ) -> std::io::Result<()> {
         let Some(path) = self.reports_path() else {
-            return Ok(Vec::new());
+            return Ok(());
         };
         let mut store = crate::agent_reports::Store::open(&path)?;
         let mut changed = false;
-        let mut answered = Vec::new();
         for report in store.reports.iter_mut().filter(|r| !r.acknowledged) {
-            let Some(agent) =
+            if let Some(agent) =
                 crate::review::view::resolve_agent(&report.origin, snapshot, &data.terminals)
-            else {
-                continue;
-            };
-            let node = snapshot.node(&agent.id);
-            let handle = node.and_then(|n| n.terminal_handle.as_deref());
-            if report.node_id != agent.id.as_str() || report.label != agent.label {
+                && (report.node_id != agent.id.as_str() || report.label != agent.label)
+            {
                 report.node_id = agent.id.to_string();
                 report.label = agent.label;
                 changed = true;
             }
-            if report.needs_input()
-                && !report.waiting_observed
-                && node.is_some_and(|n| {
-                    n.live
-                        && (n.state == NodeState::NeedsInput
-                            || (n.state == NodeState::Idle
-                                && n.last_output_ms.is_some_and(|at| at >= report.at_ms)))
+            let handle = report
+                .origin
+                .terminal_handle
+                .as_deref()
+                .or_else(|| report.node_id.strip_prefix("term:"));
+            if report.from_ask
+                && handle.is_some_and(|h| {
+                    crate::ask::answered(
+                        h,
+                        &crate::ask::PendingAsk {
+                            question: report.summary.clone(),
+                            at_ms: report.at_ms,
+                        },
+                        data,
+                        claude,
+                    )
                 })
             {
-                report.waiting_observed = true;
-                changed = true;
-            }
-            if report.needs_input()
-                && node.is_some_and(|n| n.state == NodeState::Working)
-                && (report.waiting_observed
-                    || handle.is_some_and(|h| {
-                        crate::ask::answered(
-                            h,
-                            &crate::ask::PendingAsk {
-                                question: report.summary.clone(),
-                                at_ms: report.at_ms,
-                            },
-                            data,
-                            claude,
-                        )
-                    }))
-            {
                 report.acknowledged = true;
-                if let Some(handle) = handle {
-                    answered.push(handle.to_owned());
-                }
                 changed = true;
             }
         }
@@ -266,7 +249,7 @@ impl AttentionQueue {
         let reports = Self::report_entries(store.reports);
         self.reports = reports;
         self.reorder();
-        Ok(answered)
+        Ok(())
     }
 
     fn save_if_changed(&mut self, before: usize) -> bool {

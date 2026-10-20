@@ -83,7 +83,6 @@ pub struct ReportView {
     pub url: Option<String>,
     pub agent_label: String,
     pub age_ms: i64,
-    pub acknowledged: bool,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
@@ -588,7 +587,6 @@ impl StatusView {
                         url: r.url.clone(),
                         agent_label: r.label.clone(),
                         age_ms: (self.published_at_ms - r.at_ms).max(0),
-                        acknowledged: false,
                     }),
                 }
             })

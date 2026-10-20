@@ -509,7 +509,6 @@ impl ClanSnapshot {
                     node.state = NodeState::NeedsInput;
                 }
                 node.preview = Some(report.summary.clone());
-                node.parked_at_ms = None;
                 node.released_at_ms = None;
             } else {
                 self.nodes.push(Node {

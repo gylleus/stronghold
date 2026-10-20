@@ -195,8 +195,7 @@ pub fn definitions() -> Vec<Value> {
             "attention_queue",
             "Attention queue",
             "Read {user}'s attention queue: question/blocked reports first, then done reports, then \
-             their slot-ordered entries. Includes report kind, summary, url, agent label, node id, \
-             age and acknowledged=false. Closed agents stay until acknowledged. Works from saved \
+             their slot-ordered entries. Includes report summaries and links. Closed agents stay until acknowledged. Works from saved \
              reports while Stronghold is down.",
             object(json!({}), &[]),
             READ,
@@ -372,7 +371,7 @@ pub fn definitions() -> Vec<Value> {
             "Start a new dwarf",
             "Starts a new dwarf: a dedicated Claude or Codex agent session in Orca working on one \
              task, with an initial prompt (\"make a new dwarf for X\" means this). Include in the kickoff \
-             prompt: report done work and questions to Karl with report_to_karl, never tell_king, \
+             prompt: report done work and questions to {user} with report_to_karl, never tell_king, \
              and never message the King. Waits \
              until the prompt visibly started (answering the Bypass Permissions / folder trust \
              modals and submitting a parked prompt). Modes: \"worktree\" runs a fresh agent in \

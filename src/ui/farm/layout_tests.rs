@@ -3960,7 +3960,7 @@ fn a_scale_step_with_a_court_preserves_an_existing_walk() {
 #[test]
 fn a_closed_report_keeps_its_dwarf_in_the_audience_dimmed_until_acknowledged() {
     let mut snapshot = ClanSnapshot::default();
-    let mut closed = node("closed", NodeKind::Worker, None, NodeState::Done);
+    let mut closed = node("worker", NodeKind::Worker, None, NodeState::Done);
     closed.live = false;
     closed.dispatch_status = Some(DispatchStatus::Completed);
     snapshot.nodes.push(closed);
@@ -3968,16 +3968,16 @@ fn a_closed_report_keeps_its_dwarf_in_the_audience_dimmed_until_acknowledged() {
     let mut report = crate::agent_reports::Report::new(
         &serde_json::json!({"kind":"done","summary":"Finished", "url":"/tmp/report.md"}),
         crate::review::mark::Origin {
-            terminal_handle: Some("closed".into()),
+            terminal_handle: Some("worker".into()),
             ..Default::default()
         },
         1,
     )
     .unwrap();
-    report.node_id = "closed".into();
+    report.node_id = "worker".into();
     let entry = crate::attention::Entry {
-        node_id: "closed".into(),
-        handle: "closed".into(),
+        node_id: "worker".into(),
+        handle: "worker".into(),
         label: "Closed".into(),
         slot: 0,
         queued_at_ms: 1,
@@ -3985,13 +3985,13 @@ fn a_closed_report_keeps_its_dwarf_in_the_audience_dimmed_until_acknowledged() {
     };
     let mut plan = super::rooms::RoomPlan::default();
     let reports = attention_scene(&snapshot, &[entry], &mut plan);
-    let visible = dwarf(&reports, "closed");
+    let visible = dwarf(&reports, "worker");
     assert!(matches!(visible.spot, Spot::Audience(_)));
     assert_eq!(visible.alpha, 0.45);
-    assert_eq!(visible.tag.as_deref(), Some("closed · closed"));
+    assert_eq!(visible.tag.as_deref(), Some("worker · closed"));
     assert!(
         attention_scene(&snapshot, &[], &mut plan)
-            .dwarf(&id("closed"))
+            .dwarf(&id("worker"))
             .is_none()
     );
 }

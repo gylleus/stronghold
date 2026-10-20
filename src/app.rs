@@ -1253,16 +1253,11 @@ impl eframe::App for StrongholdApp {
                 .and_then(|c| c.lorekeeper_activity.as_ref())
                 .filter(|(handle, _)| Some(handle.as_str()) == librarian)
                 .map(|(_, activity)| *activity);
-            match self
-                .attention
-                .refresh_reports(data, &snapshot, self.claude_data.as_ref())
+            if let Err(error) =
+                self.attention
+                    .refresh_reports(data, &snapshot, self.claude_data.as_ref())
             {
-                Ok(answered) => {
-                    for handle in answered {
-                        self.asks.remove(&handle);
-                    }
-                }
-                Err(error) => log::warn!("agent reports: {error}"),
+                log::warn!("agent reports: {error}");
             }
             self.asks.prune(data, self.claude_data.as_ref());
             snapshot.mark_waiting(&self.asks.waiting(data, self.claude_data.as_ref()));

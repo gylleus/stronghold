@@ -193,7 +193,6 @@ fn collect(
     }
 }
 
-// Read the atomic snapshot without changing reports.
 fn reports_snapshot(path: &Path, since: i64, until: i64) -> Value {
     let (mut messages, incomplete) =
         match crate::envoy::inbox::load::<Vec<crate::agent_reports::Report>>(path) {

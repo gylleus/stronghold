@@ -1,4 +1,4 @@
-//! Read historical King and Queen agent-message frames. New reports never enter chat.
+//! Parses historical King/Queen agent-message frames.
 
 use crate::review::mark::Origin;
 use serde::{Deserialize, Serialize};

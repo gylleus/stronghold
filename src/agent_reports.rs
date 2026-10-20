@@ -11,7 +11,7 @@ use std::{
 };
 
 pub const FILE: &str = "agent-reports.json";
-pub const RULES: &str = "Report directly to Karl with report_to_karl {kind: done|question|blocked, summary, url?}. Your persisted report appears on your node at the top of Karl's attention list and notifies him, even if Stronghold is offline. It never messages the King. Use ask_user for a question you wait on. Karl acknowledges completed reports; questions clear when you resume working after his answer.";
+pub const RULES: &str = "Report directly to {user} with report_to_karl {kind: done|question|blocked, summary, url?}. Your persisted report appears on your node at the top of {user}'s attention list and notifies them, even if Stronghold is offline. It never messages the King. Use ask_user for a question you wait on. {user} acknowledges reports; reports made through ask_user clear when that ask ends. Other reports stay until acknowledged, replaced or the session finishes.";
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Report {
@@ -25,7 +25,7 @@ pub struct Report {
     pub label: String,
     pub acknowledged: bool,
     #[serde(default)]
-    pub waiting_observed: bool,
+    pub from_ask: bool,
 }
 
 impl Report {
@@ -40,11 +40,7 @@ impl Report {
             return Err("kind must be done, question or blocked".into());
         }
         let url = p.str("url").map_err(|e| e.message)?.map(str::trim);
-        if url.is_some_and(|u| {
-            u.chars().count() > 2000
-                || u.chars().any(char::is_control)
-                || !(crate::notify::agent::is_web_url(u) || Path::new(u).is_absolute())
-        }) {
+        if url.is_some_and(|u| !valid_url(u)) {
             return Err(
                 "url must be an http(s) link or absolute file path of at most 2000 characters"
                     .into(),
@@ -71,8 +67,33 @@ impl Report {
             node_id,
             label,
             acknowledged: false,
-            waiting_observed: false,
+            from_ask: false,
         })
+    }
+
+    pub fn for_node(
+        kind: &str,
+        summary: &str,
+        url: Option<&str>,
+        origin: Origin,
+        node: Option<&crate::model::Node>,
+        now: i64,
+    ) -> Option<Self> {
+        let mut report = Self::new(
+            &serde_json::json!({
+                "kind": kind,
+                "summary": summary.chars().take(500).collect::<String>(),
+                "url": url.map(str::trim).filter(|u| valid_url(u)),
+            }),
+            origin,
+            now,
+        )
+        .ok()?;
+        if let Some(node) = node {
+            report.node_id = node.id.to_string();
+            report.label = node.label.clone();
+        }
+        Some(report)
     }
 
     pub fn badge(&self) -> &'static str {
@@ -94,7 +115,7 @@ impl Report {
     }
     pub fn notice(&self) -> crate::notify::agent::AgentNotice {
         crate::notify::agent::AgentNotice::new(
-            &format!("{} Report: {}", self.badge(), self.kind),
+            &format!("{} {}", self.badge(), self.label),
             Some(&self.summary),
             Some(if self.needs_input() { "warn" } else { "info" }),
             self.url
@@ -105,6 +126,12 @@ impl Report {
         )
         .expect("validated report")
     }
+}
+
+fn valid_url(url: &str) -> bool {
+    url.chars().count() <= 2000
+        && !url.chars().any(char::is_control)
+        && (crate::notify::agent::is_web_url(url) || Path::new(url).is_absolute())
 }
 
 pub fn default_path() -> Option<PathBuf> {
@@ -146,6 +173,27 @@ impl Store {
         self.reports.push(report);
         self.save()
     }
+    pub fn acknowledge_agent(&mut self, node_id: &str, origin: &Origin) -> io::Result<()> {
+        let sender = origin
+            .terminal_handle
+            .as_deref()
+            .or(origin.pane_key.as_deref())
+            .or(origin.tab_id.as_deref());
+        let mut changed = false;
+        for report in &mut self.reports {
+            if !report.acknowledged
+                && (report.node_id == node_id || (sender.is_some() && sender == report.sender()))
+            {
+                report.acknowledged = true;
+                changed = true;
+            }
+        }
+        if changed {
+            self.save()?;
+        }
+        Ok(())
+    }
+
     pub fn acknowledge(&mut self, id: &str) -> io::Result<()> {
         if let Some(r) = self.reports.iter_mut().find(|r| r.id == id) {
             r.acknowledged = true;
