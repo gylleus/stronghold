@@ -29,6 +29,8 @@ pub enum Pane {
     Notifications,
     /// Pending Envoy drafts and delivery history.
     Envoy,
+    /// Assigned Linear issues.
+    Linear,
     /// Legacy saved tab, removed on load. The Ledger now opens as a modal.
     Ledger,
 }
@@ -217,6 +219,15 @@ impl PaneLayout {
         self.activate(Pane::Envoy);
     }
 
+    pub fn open_linear(&mut self) {
+        if !self.contains(Pane::Linear) {
+            self.dock
+                .main_surface_mut()
+                .split_right(NodeIndex::root(), 0.65, vec![Pane::Linear]);
+        }
+        self.activate(Pane::Linear);
+    }
+
     /// The conversation's tab was closed in the dock; `before` is the layout that had it.
     pub fn closed_conversation(&mut self, before: PaneLayout) {
         self.stashed = Some(before.dock);
@@ -329,6 +340,7 @@ fn valid(dock: &DockState<Pane>) -> bool {
         && count(Pane::Conversation) <= 1
         && count(Pane::Notifications) <= 1
         && count(Pane::Envoy) <= 1
+        && count(Pane::Linear) <= 1
         && count(Pane::Ledger) <= 1
 }
 
@@ -447,6 +459,21 @@ mod tests {
         let no_conversation = DockState::new(vec![Pane::Sidebar, Pane::Farm, Pane::Details]);
         let saved = ron::to_string(&no_conversation).unwrap();
         assert!(PaneLayout::decode(&saved).is_some());
+    }
+
+    #[test]
+    fn linear_pane_reopens_and_survives_saved_layouts() {
+        let mut layout = PaneLayout::default();
+        layout.open_linear();
+        layout.open_linear();
+        let saved = layout.encode().unwrap();
+        let mut layout = PaneLayout::decode(&saved).unwrap();
+        assert!(layout.is_visible(Pane::Linear));
+        let path = layout.dock.find_tab(&Pane::Linear).unwrap();
+        layout.dock.remove_tab(path);
+        layout.open_linear();
+        assert!(layout.is_visible(Pane::Linear));
+        assert!(layout.contains(Pane::Conversation));
     }
 
     #[test]

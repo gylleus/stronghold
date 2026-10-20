@@ -91,6 +91,7 @@ pub struct LedgerModal {
     scroll_to_cursor: bool,
     search_at: Option<f64>,
     pub tend_requested: bool,
+    pub linear_requested: bool,
     query: String,
     mode: Mode,
     worker: Option<Worker>,
@@ -135,6 +136,10 @@ impl LedgerModal {
             ui.set_height(size.y.max(200.0));
             ui.horizontal(|ui| {
                 ui.heading("Ledger");
+                if ui.button("Linear issues").clicked() {
+                    self.linear_requested = true;
+                    ui.close();
+                }
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     if ui.button("Close  Esc").clicked() {
                         ui.close();
@@ -292,6 +297,10 @@ impl LedgerModal {
                 i.consume_key(egui::Modifiers::NONE, egui::Key::Enter),
             )
         });
+        if up || down {
+            // egui schedules spatial focus moves before these navigation keys are consumed.
+            ui.memory_mut(|m| m.move_focus(egui::FocusDirection::None));
+        }
         if up {
             self.cursor = self.cursor.saturating_sub(1);
         }
@@ -574,6 +583,10 @@ mod tests {
             "reopening must not reset the search or entry"
         );
         frame(&ctx, &mut pane, vec![key(egui::Key::ArrowUp)], 1.6);
+        assert_eq!(
+            ctx.memory(|m| m.focused()),
+            Some(egui::Id::new("ledger-query"))
+        );
         assert_eq!(pane.cursor, 0);
         frame(
             &ctx,
@@ -656,6 +669,23 @@ mod tests {
 mod lorekeeper_tests {
     use super::*;
     use crate::ui::test_util::click_label;
+
+    #[test]
+    fn linear_button_requests_the_pane_and_closes_the_modal() {
+        let (tx, _jobs) = unbounded();
+        let (_results, rx) = unbounded();
+        let mut pane = LedgerModal {
+            open_requested: true,
+            worker: Some(Worker { tx, rx }),
+            shelf: Some(Shelf::default()),
+            ..Default::default()
+        };
+        click_label("Linear issues", |ui| {
+            pane.show_modal(ui.ctx(), &Shelf::default(), 0, Maintenance::default());
+        });
+        assert!(pane.linear_requested);
+        assert!(!pane.is_open());
+    }
 
     #[test]
     fn tend_button_raises_one_request_and_is_disabled_during_a_run() {

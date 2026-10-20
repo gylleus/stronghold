@@ -420,9 +420,7 @@ fn open_in_browser(url: &str) {
         log::warn!("review: not opening {url:?}");
         return;
     }
-    if let Err(e) = std::process::Command::new("open").arg(url).spawn() {
-        log::warn!("review: open {url}: {e}");
-    }
+    super::open_in_browser(url);
 }
 
 #[cfg(test)]

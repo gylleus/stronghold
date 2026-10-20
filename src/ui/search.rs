@@ -386,6 +386,7 @@ pub enum PaletteItem {
     Node(SearchHit),
     Action(ActionId),
     QuickCommand(commands::QuickCommandEntry),
+    LinearIssue { key: String, title: String },
 }
 
 /// A palette row and the section title drawn above it, if it starts a section.
@@ -404,8 +405,51 @@ pub fn palette_rows(
     query: &str,
     recents: &Recents,
     cx: &ActionContext,
+    issues: &[crate::linear::Issue],
 ) -> Vec<PaletteRow> {
     let mut rows = static_palette_rows(entries, query, recents, cx);
+    let lower = query.trim().to_lowercase();
+    if !lower.is_empty() && !lower.starts_with('>') {
+        let tokens: Vec<_> = lower.split_whitespace().collect();
+        let mut hits: Vec<_> = issues
+            .iter()
+            .filter_map(|issue| {
+                let key = issue.identifier.to_lowercase();
+                let title = issue.title.to_lowercase();
+                let project = issue
+                    .project
+                    .as_ref()
+                    .map_or("", |p| p.name.as_str())
+                    .to_lowercase();
+                let fields = [
+                    ((), 3, key.as_str()),
+                    ((), 3, title.as_str()),
+                    ((), 2, project.as_str()),
+                ];
+                let score = score_tokens(&tokens, &fields, MIN_STRONG_MATCH)?.score;
+                Some((score, issue))
+            })
+            .collect();
+        hits.sort_by_key(|(score, _)| std::cmp::Reverse(*score));
+        let issues: Vec<_> = hits
+            .into_iter()
+            .take(8)
+            .enumerate()
+            .map(|(i, (_, issue))| PaletteRow {
+                item: PaletteItem::LinearIssue {
+                    key: issue.identifier.clone(),
+                    title: issue.title.clone(),
+                },
+                header: (i == 0).then_some("Linear issues"),
+            })
+            .collect();
+        // An exact issue key should be reachable with Enter even if a dwarf uses it too.
+        if issues.iter().any(|row| matches!(&row.item, PaletteItem::LinearIssue { key, .. } if key.eq_ignore_ascii_case(&lower))) {
+            rows.splice(0..0, issues);
+        } else {
+            rows.extend(issues);
+        }
+    }
     let query = query
         .trim_start()
         .strip_prefix('>')
@@ -554,6 +598,7 @@ pub enum SearchOutcome {
     ClearFiltersAndSelect(NodeId),
     /// Run the action.
     Run(ActionId),
+    OpenLinear(String),
     RunQuickCommand {
         id: String,
         worktree: String,
@@ -579,6 +624,7 @@ pub fn activate(
                     worktree: command.worktree.clone().expect("enabled target"),
                 })
         }
+        PaletteItem::LinearIssue { key, .. } => Some(SearchOutcome::OpenLinear(key.clone())),
         PaletteItem::Action(id) => commands::disabled_reason(*id, cx)
             .is_none()
             .then_some(SearchOutcome::Run(*id)),
@@ -641,6 +687,7 @@ impl SearchPalette {
         data: Option<&ClanData>,
         hidden: &BTreeSet<NodeId>,
         cx: &ActionContext,
+        issues: &[crate::linear::Issue],
     ) -> Option<SearchOutcome> {
         if !self.open {
             return None;
@@ -648,7 +695,7 @@ impl SearchPalette {
         let entries = Rc::clone(self.entries.get_or_insert_with(|| {
             Rc::new(snapshot.map_or_else(Vec::new, |s| search_entries(s, data)))
         }));
-        let rows = palette_rows(&entries, &self.query, &self.recents, cx);
+        let rows = palette_rows(&entries, &self.query, &self.recents, cx, issues);
         self.cursor = self.cursor.min(rows.len().saturating_sub(1));
 
         let (up, down, enter, shift_enter) = ctx.input_mut(|i| {
@@ -678,7 +725,9 @@ impl SearchPalette {
                 ui.set_width(520.0_f32.min(ctx.content_rect().width() - 40.0));
                 let edit = ui.add(
                     egui::TextEdit::singleline(&mut self.query)
-                        .hint_text("Search dwarves and actions (> for actions only)…")
+                        .hint_text(
+                            "Search dwarves, Linear issues and actions (> for actions only)…",
+                        )
                         .desired_width(f32::INFINITY),
                 );
                 if std::mem::take(&mut self.focus_query) {
@@ -692,7 +741,7 @@ impl SearchPalette {
                     ui.weak(hint);
                 }
                 if rows.is_empty() {
-                    ui.weak("No matching dwarves or actions");
+                    ui.weak("No matching dwarves, issues or actions");
                 }
                 egui::ScrollArea::vertical()
                     .max_height(420.0)
@@ -708,6 +757,16 @@ impl SearchPalette {
                                     let entry = &entries[hit.index];
                                     let is_hidden = hidden.contains(&entry.id);
                                     result_row(ui, entry, hit, is_hidden, highlighted)
+                                }
+                                PaletteItem::LinearIssue { key, title } => {
+                                    row_frame(ui, highlighted)
+                                        .show(ui, |ui| {
+                                            ui.set_width(ui.available_width());
+                                            ui.label(egui::RichText::new(key).strong());
+                                            ui.label(title);
+                                        })
+                                        .response
+                                        .interact(egui::Sense::click())
                                 }
                                 PaletteItem::Action(id) => action_row(ui, *id, cx, highlighted),
                                 PaletteItem::QuickCommand(command) => {
@@ -1313,7 +1372,9 @@ mod tests {
         rows.iter()
             .filter_map(|r| match r.item {
                 PaletteItem::Action(id) => Some(id),
-                PaletteItem::Node(_) | PaletteItem::QuickCommand(_) => None,
+                PaletteItem::Node(_)
+                | PaletteItem::QuickCommand(_)
+                | PaletteItem::LinearIssue { .. } => None,
             })
             .collect()
     }
@@ -1324,6 +1385,7 @@ mod tests {
                 PaletteItem::Action(id) => format!(">{}", id.def().key),
                 PaletteItem::Node(hit) => entries[hit.index].id.0.clone(),
                 PaletteItem::QuickCommand(c) => c.title(),
+                PaletteItem::LinearIssue { key, .. } => key.clone(),
             })
             .collect()
     }
@@ -1345,7 +1407,7 @@ mod tests {
         };
         let mut cx = ready();
         cx.quick_commands = vec![command.clone()];
-        let rows = palette_rows(&[], "> quick gates", &Recents::default(), &cx);
+        let rows = palette_rows(&[], "> quick gates", &Recents::default(), &cx, &[]);
         assert_eq!(rows.len(), 1);
         assert_eq!(
             activate(&rows[0].item, &[], &cx, &BTreeSet::new(), false),
@@ -1354,7 +1416,7 @@ mod tests {
                 worktree: "repo::/scratch/wt".into(),
             })
         );
-        assert!(palette_rows(&[], "> unrelated", &Recents::default(), &cx).is_empty());
+        assert!(palette_rows(&[], "> unrelated", &Recents::default(), &cx, &[]).is_empty());
         for disabled in [
             commands::QuickCommandEntry {
                 worktree: None,
@@ -1392,27 +1454,27 @@ mod tests {
         let cx = ready();
         // "fit": the action's title prefix beats the node's worktree word match, so the
         // Actions section comes first.
-        let rows = palette_rows(&entries, "fit", &Recents::default(), &cx);
+        let rows = palette_rows(&entries, "fit", &Recents::default(), &cx, &[]);
         assert_eq!(row_names(&entries, &rows)[..2], [">fit_farm", "fits"]);
         // An exact node label outranks an action matching only by keyword.
-        let rows = palette_rows(&entries, "chat", &Recents::default(), &cx);
+        let rows = palette_rows(&entries, "chat", &Recents::default(), &cx, &[]);
         assert_eq!(row_names(&entries, &rows)[0], "chat-node");
         assert_eq!(rows[0].header, Some("Dwarves"));
         assert!(actions(&rows).contains(&ActionId::OpenChat));
         // Every token must match an action's title or keywords.
-        let rows = palette_rows(&entries, "whip stalled", &Recents::default(), &cx);
+        let rows = palette_rows(&entries, "whip stalled", &Recents::default(), &cx, &[]);
         assert_eq!(actions(&rows), [ActionId::WhipStalled]);
         // Equal scores list actions first, enabled before disabled.
-        let rows = palette_rows(&entries, "whip", &Recents::default(), &cx);
+        let rows = palette_rows(&entries, "whip", &Recents::default(), &cx, &[]);
         let names = row_names(&entries, &rows);
         assert_eq!(names[0], ">whip_stalled", "{names:?}");
         assert!(names.contains(&"whipper".to_string()));
         let headers: Vec<_> = rows.iter().filter_map(|r| r.header).collect();
         assert_eq!(headers, ["Actions", "Dwarves"]);
         // Dynamic titles are searchable, and so are the fixed ones.
-        let rows = palette_rows(&entries, "hide loose", &Recents::default(), &cx);
+        let rows = palette_rows(&entries, "hide loose", &Recents::default(), &cx, &[]);
         assert_eq!(actions(&rows), [ActionId::ToggleLoose]);
-        let rows = palette_rows(&entries, "toggle loose", &Recents::default(), &cx);
+        let rows = palette_rows(&entries, "toggle loose", &Recents::default(), &cx, &[]);
         assert_eq!(actions(&rows), [ActionId::ToggleLoose]);
     }
 
@@ -1426,7 +1488,7 @@ mod tests {
         let cx = ready();
         let mut recents = Recents::default();
         recents.push(ActionId::KeyboardHelp);
-        let rows = palette_rows(&entries, ">", &recents, &cx);
+        let rows = palette_rows(&entries, ">", &recents, &cx, &[]);
         assert_eq!(rows.len(), ACTIONS.len());
         assert_eq!(actions(&rows).len(), ACTIONS.len());
         assert_eq!(rows[0].item, PaletteItem::Action(ActionId::KeyboardHelp));
@@ -1434,10 +1496,10 @@ mod tests {
         assert_eq!(rows[1].header, Some("Actions"));
         assert_eq!(rows[1].item, PaletteItem::Action(ACTIONS[0].id));
 
-        let rows = palette_rows(&entries, " > fit", &recents, &cx);
+        let rows = palette_rows(&entries, " > fit", &recents, &cx, &[]);
         assert_eq!(actions(&rows), [ActionId::FitFarm]);
         assert_eq!(rows.len(), 1, "the node named fit is left out");
-        assert!(palette_rows(&entries, ">zzzz", &recents, &cx).is_empty());
+        assert!(palette_rows(&entries, ">zzzz", &recents, &cx, &[]).is_empty());
     }
 
     #[test]
@@ -1449,7 +1511,7 @@ mod tests {
             })
             .collect();
         let cx = ready();
-        let rows = palette_rows(&entries, "", &Recents::default(), &cx);
+        let rows = palette_rows(&entries, "", &Recents::default(), &cx, &[]);
         assert_eq!(rows[0].header, Some("Suggested actions"));
         assert_eq!(actions(&rows), SUGGESTED);
 
@@ -1457,7 +1519,7 @@ mod tests {
         for id in [ActionId::FitFarm, ActionId::OpenChat, ActionId::FitFarm] {
             recents.push(id);
         }
-        let rows = palette_rows(&entries, "  ", &recents, &cx);
+        let rows = palette_rows(&entries, "  ", &recents, &cx, &[]);
         assert_eq!(
             row_names(&entries, &rows),
             [
@@ -1528,7 +1590,8 @@ mod tests {
                 ..Default::default()
             };
             let mut out = ctx.run_ui(input, |ui| {
-                let picked = palette.show(ui.ctx(), Some(snapshot), None, &BTreeSet::new(), cx);
+                let picked =
+                    palette.show(ui.ctx(), Some(snapshot), None, &BTreeSet::new(), cx, &[]);
                 outcome = outcome.take().or(picked);
             });
             out.textures_delta.clear();
@@ -1622,7 +1685,7 @@ mod tests {
         palette.open();
         palette.query = "> quick".into();
         let outcome = crate::ui::test_util::click_label("Quick command: Hello", |ui| {
-            palette.show(ui.ctx(), Some(&snapshot), None, &BTreeSet::new(), &cx)
+            palette.show(ui.ctx(), Some(&snapshot), None, &BTreeSet::new(), &cx, &[])
         });
         assert_eq!(outcome, expected);
         assert_eq!(palette.recents().ids().count(), 0);
@@ -1639,3 +1702,6 @@ mod tests {
         assert!(crate::ui::test_util::text_center(&output, "Unsupported agent").is_some());
     }
 }
+
+#[cfg(test)]
+mod linear_tests;

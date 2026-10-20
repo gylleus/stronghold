@@ -16,6 +16,7 @@ mod gates;
 mod health;
 mod input_focus;
 mod lifecycle;
+mod linear;
 mod lorekeeper;
 mod notifications;
 mod palette;
@@ -104,6 +105,7 @@ pub struct StrongholdApp {
     /// Cmd+K node search.
     search: ui::search::SearchPalette,
     quick_commands: quick_commands::AppQuickCommands,
+    linear: linear::AppLinear,
     /// Keyboard shortcut overlay.
     help_open: bool,
     /// Runs the whip on its own thread against the newest data.
@@ -267,6 +269,7 @@ impl StrongholdApp {
             notifications: notifications::AppNotifications::load(),
             search: ui::search::SearchPalette::default(),
             quick_commands: quick_commands::AppQuickCommands::default(),
+            linear: linear::AppLinear::start(&cc.egui_ctx),
             help_open: false,
             frame_stats: ui::frame_stats::FrameStats::default(),
             close: ui::close::CloseDialog::default(),
@@ -645,6 +648,7 @@ impl StrongholdApp {
             self.data.as_ref(),
             self.clan.hidden(),
             &cx,
+            &self.linear.cache.issues,
         );
         match outcome {
             Some(ui::search::SearchOutcome::Select(id)) => self.select_and_focus(id),
@@ -652,6 +656,7 @@ impl StrongholdApp {
                 self.clear_filters();
                 self.select_and_focus(id);
             }
+            Some(ui::search::SearchOutcome::OpenLinear(key)) => self.open_linear(Some(key)),
             Some(ui::search::SearchOutcome::Run(action)) => self.run_palette_action(ctx, action),
             Some(ui::search::SearchOutcome::RunQuickCommand { id, worktree }) => {
                 self.run_quick_command(ctx, id, worktree)
@@ -1295,6 +1300,7 @@ impl eframe::App for StrongholdApp {
         self.poll_control(ctx);
         self.poll_review();
         self.poll_envoy();
+        self.linear.poll();
         self.poll_envoy_visuals(ctx);
         self.poll_lorekeeper(ctx);
         self.poll_health();
@@ -1385,4 +1391,19 @@ fn now_ms() -> i64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map_or(0, |d| i64::try_from(d.as_millis()).unwrap_or(i64::MAX))
+}
+
+fn open_in_browser(url: &str) {
+    if !crate::notify::agent::is_web_url(url) {
+        return;
+    }
+    let url = url.to_owned();
+    std::thread::spawn(move || {
+        if let Err(error) = std::process::Command::new("/usr/bin/open")
+            .arg(url)
+            .status()
+        {
+            log::warn!("browser: could not open link: {error}");
+        }
+    });
 }

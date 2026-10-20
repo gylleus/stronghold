@@ -128,6 +128,9 @@ impl StrongholdApp {
                 report: self.lorekeeper.reports.latest.as_ref(),
             },
         );
+        if std::mem::take(&mut self.ledger_panel.linear_requested) {
+            self.open_linear(None);
+        }
         if std::mem::take(&mut self.ledger_panel.tend_requested)
             && let Err(e) = self
                 .lorekeeper
