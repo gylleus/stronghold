@@ -79,12 +79,11 @@ pub enum Verdict {
 pub struct PermissionPolicy {
     always: HashSet<String>,
     auto: bool,
-    inbox_turn: bool,
 }
 
 impl PermissionPolicy {
     pub fn verdict(&self, tool: &str) -> Verdict {
-        if is_auto_approved(tool) || (!self.inbox_turn && self.always.contains(tool)) {
+        if is_auto_approved(tool) || self.always.contains(tool) {
             Verdict::Allow
         } else if self.auto {
             Verdict::Auto
@@ -105,10 +104,6 @@ impl PermissionPolicy {
         self.auto = on;
     }
 
-    pub fn set_ant_turn(&mut self, on: bool) {
-        self.inbox_turn = on;
-    }
-
     pub fn auto(&self) -> bool {
         self.auto
     }
@@ -116,7 +111,6 @@ impl PermissionPolicy {
     /// Forgets the "always allow" choices (a new chat); auto mode is a setting and stays.
     pub fn reset(&mut self) {
         self.always.clear();
-        self.inbox_turn = false;
     }
 }
 

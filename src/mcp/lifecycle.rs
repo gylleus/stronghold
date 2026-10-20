@@ -29,8 +29,7 @@ on a question, as a backstop). Don't use it for permission prompts or AskUserQue
 Envoy exception: ask_user puts the question in {user}'s inbox and notifies them, but never marks \
 the Envoy needs input. Keep taking batches while they decide; they can answer in your terminal. \
 Done: when you think you're done, don't close yourself: {user} often has follow-ups or feedback. \
-Call ask_user (severity info) with \"Done: <one line>. Anything else, or can I close?\" (that is \
-your handover; put the PR in url) and stay. Call finish_session only once {user} says you can go \
+Call report_to_karl with kind done, your summary and optional PR url, then stay. Call finish_session only once {user} says you can go \
 (approval user), or for a tiny one-shot task with nothing to follow up (approval trivial). It \
 records the outcome, shows you done and closes your terminal; your worktree and branch are kept. \
 It refuses while you have uncommitted changes, commits neither merged nor pushed, or a PR still \
@@ -59,10 +58,9 @@ pub fn definitions() -> Vec<Value> {
                  plain-text question (a decision, a go-ahead, a missing fact), then end your \
                  turn; don't keep working on anything that depends on the answer. Without it \
                  a question in the chat can sit unseen: Stronghold only detects permission \
-                 prompts and menus by itself. When you think you're done, ask it here too \
-                 (severity info): \"Done: <one line>. Anything else, or can I close?\", with \
-                 the PR in url; that is your handover, and {user} may have follow-ups, so stay \
-                 until they answer. Not for permission prompts or AskUserQuestion menus \
+                 prompts and menus by itself. This also records a persistent question report on your node \
+                 at the top of {user}'s attention list, except for the Envoy. For completed work, \
+                 use report_to_karl with kind done and stay for follow-ups. Not for permission prompts or AskUserQuestion menus \
                  (already detected) or progress. Workers under a \
                  coordinator ask the coordinator instead. If Stronghold isn't running it \
                  errors: ask in the chat and end your turn.", user = crate::user::name()),
@@ -81,7 +79,7 @@ pub fn definitions() -> Vec<Value> {
                         "type": "string",
                         "enum": ["info", "warn", "urgent"],
                         "default": "warn",
-                        "description": "info for \"I'm done, can I close?\"; warn when work waits on the answer; urgent only when it's stalled and can't wait (it gets through {user}'s quiet mode).",
+                        "description": "info for a nonblocking question; warn when work waits on the answer; urgent only when it's stalled and can't wait (it gets through {user}'s quiet mode).",
                     },
                     "url": {
                         "type": "string",
@@ -103,8 +101,8 @@ pub fn definitions() -> Vec<Value> {
             "title": "Finish this session",
             "description": "Ends your own session, once {user} said you can go. Don't close \
                 yourself just because you think you're done: {user} often has follow-up questions \
-                or feedback, so first ask them with ask_user (\"Done: <one line>. Anything else, \
-                or can I close?\") and stay; call this when they say go (approval: user). The \
+                or feedback, so first report_to_karl with kind done and stay; call this when they say \
+                go (approval: user). The \
                 only exception is a tiny one-shot task with nothing to follow up, such as a \
                 lookup or a one-line fix (approval: trivial). Stronghold records the outcome (shown to \
                 {user} in their inbox), shows your node as done and closes your terminal a couple of \

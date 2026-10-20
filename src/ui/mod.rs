@@ -1,5 +1,6 @@
 //! UI panels drawn by the app.
 
+pub mod agent_reports;
 pub mod art;
 pub mod automations;
 pub mod beam;

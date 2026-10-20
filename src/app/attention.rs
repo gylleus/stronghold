@@ -32,6 +32,33 @@ pub(super) fn gate_targets(
 }
 
 impl StrongholdApp {
+    pub(super) fn report_actions(&mut self, response: crate::ui::agent_reports::Response) {
+        if let Some(id) = response.acknowledge {
+            self.attention.acknowledge(&id);
+            self.farm.set_attention(self.attention.ordered_entries());
+            self.overlays_changed = true;
+        }
+        if let Some(id) = response.select {
+            self.select_and_focus(id.clone());
+            self.request_clicked_input(&id, eframe::egui::Modifiers::NONE);
+        }
+        if let Some(url) = response.open {
+            if crate::notify::agent::is_web_url(&url) {
+                super::open_in_browser(&url);
+            } else if std::path::Path::new(&url).is_absolute() {
+                std::thread::spawn(move || {
+                    if let Err(error) = std::process::Command::new("/usr/bin/open")
+                        .arg("--")
+                        .arg(url)
+                        .status()
+                    {
+                        log::warn!("opening agent report: {error}");
+                    }
+                });
+            }
+        }
+    }
+
     pub(super) fn remove_attention(&mut self, id: &NodeId) {
         if self.attention.remove(id) {
             self.farm.set_attention(self.attention.ordered_entries());

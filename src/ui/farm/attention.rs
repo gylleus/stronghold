@@ -123,7 +123,10 @@ pub(super) fn paint_slots(painter: &Painter, scene: &Scene, entries: &[Entry], p
         painter.text(
             center,
             Align2::CENTER_CENTER,
-            entry.slot.to_string(),
+            entry
+                .report
+                .as_ref()
+                .map_or_else(|| entry.slot.to_string(), |r| r.badge().to_owned()),
             FontId::monospace((dwarf.size * 0.24).max(11.0)),
             palette.label,
         );
@@ -141,6 +144,16 @@ pub(super) fn paint_badges(
         let Some(entry) = entries.iter().find(|e| e.node_id == dwarf.id.as_str()) else {
             continue;
         };
+        if let Some(report) = &entry.report {
+            let summary: String = report.summary.chars().take(45).collect();
+            painter.text(
+                at.pos + vec2(0.0, 0.95) * dwarf.size,
+                Align2::CENTER_TOP,
+                summary,
+                FontId::proportional(11.0),
+                palette.label,
+            );
+        }
         let center = at.pos + vec2(-0.42, -0.45) * dwarf.size;
         let radius = (dwarf.size * 0.22).max(8.0);
         painter.rect_filled(
@@ -151,7 +164,10 @@ pub(super) fn paint_badges(
         painter.text(
             center,
             Align2::CENTER_CENTER,
-            entry.slot.to_string(),
+            entry
+                .report
+                .as_ref()
+                .map_or_else(|| entry.slot.to_string(), |r| r.badge().to_owned()),
             FontId::monospace((radius * 1.5).max(12.0)),
             palette.label,
         );

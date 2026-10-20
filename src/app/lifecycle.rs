@@ -37,6 +37,16 @@ impl StrongholdApp {
     pub(super) fn control_ask(&mut self, ask: AskRequest) -> Result<Value, ControlError> {
         let now = now_ms();
         let node = self.caller(&ask.origin).cloned();
+        if let Some(path) = crate::agent_reports::default_path()
+            && let Some(report) = question_report(node.as_ref(), &ask, now)?
+        {
+            crate::agent_reports::Store::open(&path)
+                .and_then(|mut store| store.accept(report))
+                .map_err(|e| {
+                    ControlError::invalid_params(format!("Could not save question report: {e}"))
+                })?;
+            self.overlays_changed = true;
+        }
         let (incoming, waiting) = prepare_ask(&mut self.asks, node.as_ref(), &ask, now);
         let outcome = self.raise(incoming);
         if waiting {
@@ -133,6 +143,25 @@ impl StrongholdApp {
             req.outcome.name(),
             req.summary
         );
+        if let Some(path) = crate::agent_reports::default_path() {
+            let mut report = crate::agent_reports::Report::new(
+                &json!({
+                    "kind": "done",
+                    "summary": req.summary.chars().take(500).collect::<String>(),
+                    "url": req.pr_url,
+                }),
+                req.origin.clone(),
+                now,
+            )
+            .map_err(ControlError::invalid_params)?;
+            report.node_id = node.id.to_string();
+            report.label = node.label.clone();
+            crate::agent_reports::Store::open(&path)
+                .and_then(|mut store| store.accept(report))
+                .map_err(|e| {
+                    ControlError::invalid_params(format!("Could not save final report: {e}"))
+                })?;
+        }
         self.finished.record(record.clone());
         self.remove_attention(&node.id);
         if let Some(handle) = &node.terminal_handle {
@@ -235,6 +264,31 @@ fn lorekeeper_reported(
 
 /// Records the question separately from notification delivery so the inbox and node state
 /// share the same caller identity.
+fn question_report(
+    node: Option<&Node>,
+    ask: &AskRequest,
+    now: i64,
+) -> Result<Option<crate::agent_reports::Report>, ControlError> {
+    if node.is_some_and(|n| n.kind == NodeKind::Envoy) {
+        return Ok(None);
+    }
+    let mut report = crate::agent_reports::Report::new(
+        &json!({
+            "kind": "question",
+            "summary": ask.question.chars().take(500).collect::<String>(),
+            "url": ask.url,
+        }),
+        ask.origin.clone(),
+        now,
+    )
+    .map_err(ControlError::invalid_params)?;
+    if let Some(node) = node {
+        report.node_id = node.id.to_string();
+        report.label = node.label.clone();
+    }
+    Ok(Some(report))
+}
+
 pub(super) fn prepare_ask(
     asks: &mut crate::ask::Asks,
     node: Option<&Node>,
@@ -383,6 +437,10 @@ mod tests {
             let mut asks = Asks::new();
             let (_, waiting) = prepare_ask(&mut asks, Some(node), &request, 100);
             assert_eq!(waiting, kind != NodeKind::Envoy, "{kind:?}");
+            assert_eq!(
+                question_report(Some(node), &request, 1).unwrap().is_some(),
+                kind != NodeKind::Envoy
+            );
             snapshot.mark_waiting(&asks.waiting(&data, None));
             assert_eq!(
                 snapshot.node(&NodeId::terminal("t1")).unwrap().state,

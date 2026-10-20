@@ -884,7 +884,13 @@ fn layout_rooms(input: &FarmInput, rect: Rect, plan: &mut RoomPlan) -> Scene {
     let present: Vec<&Node> = snapshot
         .nodes
         .iter()
-        .filter(|n| !input.hidden.contains(&n.id) && !is_history(n))
+        .filter(|n| {
+            input
+                .attention
+                .iter()
+                .any(|e| e.node_id == n.id.as_str() && e.report.is_some())
+                || (!input.hidden.contains(&n.id) && !is_history(n))
+        })
         .collect();
     let finished = finished_runs(snapshot, &present);
     // A finished run's coordinator is just a terminal now: no tunnel of its own.
@@ -1318,7 +1324,7 @@ fn layout_rooms(input: &FarmInput, rect: Rect, plan: &mut RoomPlan) -> Scene {
         let per_row = super::attention::per_row(room.width(), a);
         let mut slot = 0;
         for (k, node) in audience_nodes.iter().enumerate() {
-            dwarves.push(dwarf(
+            let mut placed = dwarf(
                 node,
                 Spot::Audience(k),
                 super::attention::position(room, slot / per_row, slot % per_row, a),
@@ -1326,7 +1332,11 @@ fn layout_rooms(input: &FarmInput, rect: Rect, plan: &mut RoomPlan) -> Scene {
                 Home::Audience,
                 false,
                 input.now_ms,
-            ));
+            );
+            if !node.live {
+                placed.alpha = 0.45;
+            }
+            dwarves.push(placed);
             audience_slots.insert(node.id.clone(), slot);
             slot += 1 + trail_of(&node.id);
         }
@@ -1338,10 +1348,13 @@ fn layout_rooms(input: &FarmInput, rect: Rect, plan: &mut RoomPlan) -> Scene {
         .collect();
     for dwarf in &mut dwarves {
         if queued.contains_key(dwarf.id.as_str()) {
-            dwarf.tag = visible
-                .iter()
-                .find(|n| n.id == dwarf.id)
-                .map(|n| n.label.clone());
+            dwarf.tag = visible.iter().find(|n| n.id == dwarf.id).map(|n| {
+                if n.live {
+                    n.label.clone()
+                } else {
+                    format!("{} · closed", n.label)
+                }
+            });
             dwarf.pose = Pose::Stand;
             dwarf.mark = None;
             dwarf.facing_right = true;

@@ -156,7 +156,12 @@ impl Asks {
 
 /// Whether `ask` no longer stands: its terminal left, the user answered in the transcript, or (with
 /// no transcript to read) the terminal went on well after it.
-fn answered(handle: &str, ask: &PendingAsk, data: &ClanData, claude: Option<&ClaudeData>) -> bool {
+pub(crate) fn answered(
+    handle: &str,
+    ask: &PendingAsk,
+    data: &ClanData,
+    claude: Option<&ClaudeData>,
+) -> bool {
     let Some(terminal) = data.terminal(handle) else {
         return true;
     };

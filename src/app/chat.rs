@@ -17,8 +17,6 @@ pub(super) fn user_to_king() -> AgentMessage {
 pub(super) struct AppChat {
     session: ChatSession,
     panel: ChatPanelState,
-    inbox_polled: Option<std::time::Instant>,
-    inbox_error: Option<String>,
 }
 
 impl AppChat {
@@ -27,8 +25,6 @@ impl AppChat {
         Self {
             session: ChatSession::spawn(ChatConfig::from_env(king), Some(repaint_once(ctx))),
             panel: ChatPanelState::default(),
-            inbox_polled: None,
-            inbox_error: None,
         }
     }
 
@@ -121,30 +117,6 @@ impl StrongholdApp {
         self.chat.session.poll();
         for message in self.chat.session.take_ledger_calls() {
             self.traffic.push(message);
-        }
-        if self
-            .chat
-            .inbox_polled
-            .is_none_or(|at| at.elapsed().as_secs() >= 1)
-        {
-            self.chat.inbox_polled = Some(std::time::Instant::now());
-            if let Some(path) = crate::king_inbox::default_path() {
-                let terminals = self
-                    .data
-                    .as_ref()
-                    .map_or(&[][..], |d| d.terminals.as_slice());
-                let result =
-                    self.chat
-                        .session
-                        .poll_ant_messages(&path, self.snapshot.as_ref(), terminals);
-                let error = result.err().map(|e| format!("King's inbox: {e}"));
-                if error != self.chat.inbox_error {
-                    if let Some(error) = &error {
-                        self.chat.session.transcript.push_error(error);
-                    }
-                    self.chat.inbox_error = error;
-                }
-            }
         }
     }
 

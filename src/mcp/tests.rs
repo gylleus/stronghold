@@ -459,6 +459,7 @@ fn tools_list_has_every_tool_with_schemas_and_annotations() {
         "review_queue",
         "open_in_orca",
         "notify",
+        "report_to_karl",
         "tell_king",
         "king_inbox",
         "ask_user",
@@ -1885,7 +1886,7 @@ fn agent_server<C: Control>(control: C) -> McpServer<C> {
         pending: None,
         queue_file: None,
         notify_pending: None,
-        king_inbox: None,
+        agent_reports: None,
     })
 }
 
@@ -1905,7 +1906,7 @@ fn notify_is_listed_with_when_to_call_it() {
     let description = tool["description"].as_str().unwrap();
     for phrase in [
         "Blocked on Karl",
-        "Handover",
+        "report_to_karl",
         "one notification per event",
         "standalone session with no coordinator",
         "Karl sees it in their inbox when Stronghold starts",
@@ -2450,7 +2451,7 @@ fn ask_user_and_finish_session_are_listed_with_when_to_call_them() {
     let finish_text = finish["description"].as_str().unwrap();
     for phrase in [
         "once Karl said you can go",
-        "Anything else, or can I close?",
+        "report_to_karl",
         "trivial",
         "worktree and branch are kept",
         "force",
@@ -2469,7 +2470,7 @@ fn ask_user_and_finish_session_are_listed_with_when_to_call_them() {
         crate::user::fill(lifecycle::RULES)
             .contains("finish_session only once Karl says you can go")
     );
-    assert!(crate::user::fill(lifecycle::RULES).contains("Anything else, or can I close?"));
+    assert!(crate::user::fill(lifecycle::RULES).contains("report_to_karl"));
     // notify points plain questions at ask_user.
     assert!(crate::user::fill(notify::RULES).contains("ask_user"));
 }
@@ -2911,14 +2912,17 @@ fn ask_karl_tells_envoy_to_keep_taking_batches_and_preserves_unmatched_guidance(
 }
 
 #[test]
-fn king_inbox_tools_queue_offline_with_caller_identity_and_read_it_back() {
+fn reports_and_deprecated_alias_persist_offline_without_king_chat_delivery() {
     let dir = tempfile::tempdir().unwrap();
-    let path = dir.path().join(crate::king_inbox::FILE);
-    let mut server = McpServer::new(FakeControl::default()).with_review_env(review::ReviewEnv {
-        origin: agent_origin(),
-        king_inbox: Some(path),
-        ..Default::default()
-    });
+    let path = dir.path().join(crate::agent_reports::FILE);
+    let mut server =
+        McpServer::new(FakeControl::default().reply("notify", Err(CallError::NotRunning)))
+            .with_review_env(review::ReviewEnv {
+                origin: agent_origin(),
+                agent_reports: Some(path.clone()),
+                notify_pending: Some(dir.path().join("notify.jsonl")),
+                ..Default::default()
+            });
     let catalog = rpc(&mut server, "tools/list", json!({}));
     let names: Vec<_> = catalog["result"]["tools"]
         .as_array()
@@ -2927,6 +2931,7 @@ fn king_inbox_tools_queue_offline_with_caller_identity_and_read_it_back() {
         .map(|v| v["name"].as_str().unwrap())
         .collect();
     assert!(names.contains(&"tell_king"));
+    assert!(names.contains(&"report_to_karl"));
     assert!(names.contains(&"king_inbox"));
     let args = json!({"message":"Need shared schema decision", "kind":"question", "url":"https://example.com/issue", "origin":{"terminal_handle":"imposter"}});
     let result = call(&mut server, "tell_king", args.clone());
@@ -2935,11 +2940,26 @@ fn king_inbox_tools_queue_offline_with_caller_identity_and_read_it_back() {
     assert!(text(&read).contains("term_442fcb9f"));
     assert!(!text(&read).contains("imposter"));
     let repeat = call(&mut server, "tell_king", args.clone());
-    assert!(text(&repeat).contains("collapsed"));
+    assert!(text(&repeat).contains("report_to_karl"));
     // The Queen's names from before she became the King still answer, unlisted.
     assert!(!names.contains(&"tell_queen") && !names.contains(&"queen_inbox"));
-    assert!(text(&call(&mut server, "tell_queen", args)).contains("collapsed"));
+    assert!(text(&call(&mut server, "tell_queen", args)).contains("report_to_karl"));
     assert!(text(&call(&mut server, "queen_inbox", json!({}))).contains("term_442fcb9f"));
+    assert_eq!(
+        crate::agent_reports::Store::open(&path)
+            .unwrap()
+            .reports
+            .len(),
+        1
+    );
+    assert!(!dir.path().join("king-inbox.json").exists());
+    assert!(
+        server
+            .control()
+            .calls
+            .iter()
+            .all(|(method, _)| method == "notify")
+    );
     for args in [
         json!({}),
         json!({"message":"hi", "kind":"bad"}),
@@ -2951,6 +2971,29 @@ fn king_inbox_tools_queue_offline_with_caller_identity_and_read_it_back() {
         &mut server,
         "king_inbox",
         json!({"limit":0})
+    )));
+}
+
+#[test]
+fn report_tool_rejects_invalid_fields_and_supports_file_links() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut server = McpServer::new(FakeControl::default()).with_review_env(review::ReviewEnv {
+        origin: agent_origin(),
+        agent_reports: Some(dir.path().join(crate::agent_reports::FILE)),
+        ..Default::default()
+    });
+    for args in [
+        json!({"summary":"hi"}),
+        json!({"kind":"info","summary":"hi"}),
+        json!({"kind":"done","summary":"x".repeat(501)}),
+        json!({"kind":"done","summary":"hi","url":"javascript:bad"}),
+    ] {
+        assert!(is_error(&call(&mut server, "report_to_karl", args)));
+    }
+    assert!(!is_error(&call(
+        &mut server,
+        "report_to_karl",
+        json!({"kind":"done","summary":"Finished", "url":"/tmp/agent report.md"})
     )));
 }
 
@@ -3070,4 +3113,31 @@ fn spawn_session_forwards_optional_linear_issue() {
     );
     assert!(!is_error(&result));
     assert_eq!(server.control().calls[0].1["linear_issue"], "ENG-123");
+}
+
+#[test]
+fn headless_attention_lists_persisted_reports_before_manual_entries() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join(crate::attention::FILE);
+    saved_attention(&path);
+    let report = crate::agent_reports::Report::new(
+        &json!({"kind":"done","summary":"Completed while offline","url":"/tmp/result.md"}),
+        agent_origin(),
+        NOW,
+    )
+    .unwrap();
+    crate::agent_reports::Store::open(&dir.path().join(crate::agent_reports::FILE))
+        .unwrap()
+        .accept(report)
+        .unwrap();
+    let mut server = McpServer::new(HeadlessControl::from_saved_attention(
+        status_view(),
+        Arc::new(Screens),
+        path,
+    ));
+    let result = call(&mut server, "attention_queue", json!({}));
+    assert!(!is_error(&result));
+    assert_eq!(result["structuredContent"]["entries"][0]["kind"], "done");
+    assert!(text(&result).contains("Completed while offline"));
+    assert!(text(&result).contains("/tmp/result.md"));
 }

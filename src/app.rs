@@ -795,6 +795,7 @@ impl StrongholdApp {
             KeyCommand::QueueSlot(slot) => {
                 if let Some(node) = current.and_then(|id| snapshot.node(id)) {
                     self.attention.toggle_slot(node, slot, now_ms());
+                    self.overlays_changed = true;
                     self.farm.set_attention(self.attention.ordered_entries());
                 }
                 None
@@ -1252,6 +1253,17 @@ impl eframe::App for StrongholdApp {
                 .and_then(|c| c.lorekeeper_activity.as_ref())
                 .filter(|(handle, _)| Some(handle.as_str()) == librarian)
                 .map(|(_, activity)| *activity);
+            match self
+                .attention
+                .refresh_reports(data, &snapshot, self.claude_data.as_ref())
+            {
+                Ok(answered) => {
+                    for handle in answered {
+                        self.asks.remove(&handle);
+                    }
+                }
+                Err(error) => log::warn!("agent reports: {error}"),
+            }
             self.asks.prune(data, self.claude_data.as_ref());
             snapshot.mark_waiting(&self.asks.waiting(data, self.claude_data.as_ref()));
             self.finished.prune(now, crate::model::RELEASED_FADE_MS);
@@ -1265,6 +1277,7 @@ impl eframe::App for StrongholdApp {
             }
             snapshot.mark_parked(self.parking.entries());
             self.attention.reconcile(Some(data), &snapshot);
+            snapshot.apply_reports(self.attention.ordered_entries());
             self.farm.set_attention(self.attention.ordered_entries());
             self.clan.set_hidden(&self.filter.hidden(&snapshot));
             self.clan.sync(&snapshot);

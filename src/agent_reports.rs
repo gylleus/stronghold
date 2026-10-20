@@ -1,0 +1,242 @@
+//! Durable reports to Karl, shared by the app and offline MCP processes.
+
+use crate::{control::protocol::Params, review::mark::Origin};
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+use std::{
+    fs::{self, File, OpenOptions},
+    io,
+    os::unix::fs::OpenOptionsExt,
+    path::{Path, PathBuf},
+};
+
+pub const FILE: &str = "agent-reports.json";
+pub const RULES: &str = "Report directly to Karl with report_to_karl {kind: done|question|blocked, summary, url?}. Your persisted report appears on your node at the top of Karl's attention list and notifies him, even if Stronghold is offline. It never messages the King. Use ask_user for a question you wait on. Karl acknowledges completed reports; questions clear when you resume working after his answer.";
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Report {
+    pub id: String,
+    pub at_ms: i64,
+    pub kind: String,
+    pub summary: String,
+    pub url: Option<String>,
+    pub origin: Origin,
+    pub node_id: String,
+    pub label: String,
+    pub acknowledged: bool,
+    #[serde(default)]
+    pub waiting_observed: bool,
+}
+
+impl Report {
+    pub fn new(args: &Value, origin: Origin, now: i64) -> Result<Self, String> {
+        let p = Params::new(args);
+        let summary = p.required_str("summary").map_err(|e| e.message)?.trim();
+        if summary.is_empty() || summary.chars().count() > 500 {
+            return Err("summary must contain 1–500 characters".into());
+        }
+        let kind = p.required_str("kind").map_err(|e| e.message)?;
+        if !matches!(kind, "done" | "question" | "blocked") {
+            return Err("kind must be done, question or blocked".into());
+        }
+        let url = p.str("url").map_err(|e| e.message)?.map(str::trim);
+        if url.is_some_and(|u| {
+            u.chars().count() > 2000
+                || u.chars().any(char::is_control)
+                || !(crate::notify::agent::is_web_url(u) || Path::new(u).is_absolute())
+        }) {
+            return Err(
+                "url must be an http(s) link or absolute file path of at most 2000 characters"
+                    .into(),
+            );
+        }
+        let (node_id, label) = if let Some(h) = &origin.terminal_handle {
+            (format!("term:{h}"), h.clone())
+        } else if let Some(p) = &origin.pane_key {
+            (format!("report:pane:{p}"), p.clone())
+        } else if let Some(t) = &origin.tab_id {
+            (format!("report:tab:{t}"), t.clone())
+        } else {
+            return Err(
+                "report_to_karl needs the caller's Orca terminal, pane or tab identity".into(),
+            );
+        };
+        Ok(Self {
+            id: crate::chat::session::new_uuid(),
+            at_ms: now,
+            kind: kind.into(),
+            summary: summary.into(),
+            url: url.map(str::to_owned),
+            origin,
+            node_id,
+            label,
+            acknowledged: false,
+            waiting_observed: false,
+        })
+    }
+
+    pub fn badge(&self) -> &'static str {
+        match self.kind.as_str() {
+            "question" => "?",
+            "blocked" => "!",
+            _ => "✓",
+        }
+    }
+    pub fn needs_input(&self) -> bool {
+        self.kind != "done"
+    }
+    fn sender(&self) -> Option<&str> {
+        self.origin
+            .terminal_handle
+            .as_deref()
+            .or(self.origin.pane_key.as_deref())
+            .or(self.origin.tab_id.as_deref())
+    }
+    pub fn notice(&self) -> crate::notify::agent::AgentNotice {
+        crate::notify::agent::AgentNotice::new(
+            &format!("{} Report: {}", self.badge(), self.kind),
+            Some(&self.summary),
+            Some(if self.needs_input() { "warn" } else { "info" }),
+            self.url
+                .as_deref()
+                .filter(|u| crate::notify::agent::is_web_url(u)),
+            None,
+            self.origin.clone(),
+        )
+        .expect("validated report")
+    }
+}
+
+pub fn default_path() -> Option<PathBuf> {
+    (!cfg!(test)).then(|| crate::claude::hook::data_dir().join(FILE))
+}
+
+pub struct Store {
+    path: PathBuf,
+    _lock: File,
+    pub reports: Vec<Report>,
+}
+impl Store {
+    pub fn open(path: &Path) -> io::Result<Self> {
+        fs::create_dir_all(
+            path.parent()
+                .ok_or_else(|| io::Error::other("report store has no parent"))?,
+        )?;
+        let lock = OpenOptions::new()
+            .create(true)
+            .truncate(false)
+            .read(true)
+            .write(true)
+            .mode(0o600)
+            .open(path.with_extension("lock"))?;
+        lock.lock()?;
+        Ok(Self {
+            reports: crate::envoy::inbox::load(path)?,
+            path: path.into(),
+            _lock: lock,
+        })
+    }
+    pub fn save(&self) -> io::Result<()> {
+        crate::envoy::inbox::save(&self.path, &self.reports)?;
+        File::open(self.path.parent().expect("report parent"))?.sync_all()
+    }
+    pub fn accept(&mut self, report: Report) -> io::Result<()> {
+        self.reports
+            .retain(|r| r.sender() != report.sender() && r.node_id != report.node_id);
+        self.reports.push(report);
+        self.save()
+    }
+    pub fn acknowledge(&mut self, id: &str) -> io::Result<()> {
+        if let Some(r) = self.reports.iter_mut().find(|r| r.id == id) {
+            r.acknowledged = true;
+            self.save()?;
+        }
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+    fn report(text: &str) -> Report {
+        Report::new(
+            &json!({"kind":"done", "summary":text, "url":"/tmp/report file.md"}),
+            Origin {
+                terminal_handle: Some("a".into()),
+                ..Default::default()
+            },
+            10,
+        )
+        .unwrap()
+    }
+    #[test]
+    fn replacement_and_acknowledgement_survive_restarts() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join(FILE);
+        let first = report("one");
+        Store::open(&path).unwrap().accept(first.clone()).unwrap();
+        assert_eq!(Store::open(&path).unwrap().reports, [first]);
+        let second = report("two");
+        Store::open(&path).unwrap().accept(second.clone()).unwrap();
+        assert_eq!(
+            Store::open(&path).unwrap().reports,
+            std::slice::from_ref(&second)
+        );
+        Store::open(&path).unwrap().acknowledge(&second.id).unwrap();
+        assert!(Store::open(&path).unwrap().reports[0].acknowledged);
+    }
+    #[test]
+    fn validation_and_corruption_preserve_data() {
+        for args in [
+            json!({"kind":"oops","summary":"hi"}),
+            json!({"kind":"done","summary":"x".repeat(501)}),
+            json!({"kind":"done","summary":"hi","url":"file:///tmp/x"}),
+            json!({"kind":"done","summary":"hi","url":"relative.md"}),
+        ] {
+            assert!(Report::new(&args, report("ok").origin, 0).is_err());
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join(FILE);
+        fs::write(&path, "bad").unwrap();
+        assert!(Store::open(&path).is_err());
+        assert_eq!(fs::read_to_string(path).unwrap(), "bad");
+    }
+}
+
+#[cfg(test)]
+mod notification_tests {
+    use super::*;
+    use crate::notify::dispatch::{Incoming, Source};
+    use crate::notify::{NotificationCenter, NotifySettings, Outcome, Severity};
+    use serde_json::json;
+
+    #[test]
+    fn pr_done_reports_fold_into_review_alerts() {
+        let url = "https://github.com/a/b/pull/1";
+        let report = Report::new(
+            &json!({"kind":"done","summary":"Tests passed", "url":url}),
+            Origin {
+                terminal_handle: Some("agent".into()),
+                ..Default::default()
+            },
+            2,
+        )
+        .unwrap();
+        let mut center = NotificationCenter::default();
+        let settings = NotifySettings::default();
+        center.dispatch(
+            Incoming::new(Source::Review, Severity::Info, "Ready", "").with_target(url),
+            &settings,
+            1,
+        );
+        let outcome = center.dispatch(
+            report.notice().incoming(Some(("term:agent", "Agent"))),
+            &settings,
+            2,
+        );
+        assert!(matches!(outcome, Outcome::Folded { .. }));
+        assert_eq!(center.history.entries().len(), 1);
+        assert_eq!(center.history.entries()[0].message, "Tests passed");
+    }
+}
