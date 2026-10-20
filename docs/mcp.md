@@ -46,6 +46,7 @@ Every tool returns a compact, chat-ready text block. Most also return `structure
 | Tool | Arguments | Control method | Hints |
 |---|---|---|---|
 | `clan_status` | – | `status`, `agents` ×4, `quotas` | read-only |
+| `attention_queue` | – | `attention_queue` (saved queue when the app is down) | read-only |
 | `list_agents` | `state`, `kind` (string or list), `run`, `repo`, `needs_input`, `live`, `parked`, `text`, `limit` (default 50, max 500) | `agents` | read-only |
 | `get_agent` | `id`, `lines` (default 40) | `agent` | read-only |
 | `send_to_agent` | `id`, `text`, `submit` (default true) | `send` | destructive |
@@ -68,13 +69,46 @@ Every tool returns a compact, chat-ready text block. Most also return `structure
 | `kickoff` | `task_id` | `clan_data` (headless fallback) | read-only |
 | `mark_pr_ready` | `pr_url`, `title`, `summary` | `pr_ready` (queued in `pr-ready.jsonl` when the app is down) | not destructive, idempotent |
 | `review_queue` | – | `review_queue` (the saved queue when the app is down) | read-only |
+| `open_in_orca` | `id`, `what` (`diff`, `pr`, `url`), `url` (required for `url`, optional for `pr`) | `agent` (identity only), then Orca CLI | navigation |
 | `notify` | `title`, `message`, `severity` (`info` \| `warn` \| `urgent`), `url`, `agent` | `notify` (queued in `pending-notifications.jsonl` when the app is down) | not destructive |
 | `tell_king` | `message`, `kind` (`info` \| `question` \| `blocked`), `url` | – (durable `king-inbox.json`, online or offline) | not destructive |
 | `king_inbox` | `limit` (default 20, max 100) | – (reads the durable inbox) | read-only |
 | `ask_user` | `question`, `context`, `severity` (`info` \| `warn` \| `urgent`), `url` | `ask` | not destructive |
 | `finish_session` | `summary`, `approval` (`user` \| `trivial`), `outcome` (`done` \| `handed_over` \| `abandoned`), `pr_url`, `force` | `finish` (a `dry_run` check, then the real one) | destructive |
-| `spawn_session` | `mode` (`worktree` \| `new_worktree` \| `worker`), `prompt`, plus `worktree`, `repo` + `name`, `base_branch`, `run_id`, `terminal`, `title`, `label`, `agent`, `model`, `effort`, `allow_suffix` | `spawn` | destructive |
+| `spawn_session` | `mode` (`worktree` \| `new_worktree` \| `worker`), `prompt`, plus `worktree`, `repo` + `name`, `base_branch`, `linear_issue`, `run_id`, `terminal`, `title`, `label`, `agent`, `model`, `effort`, `allow_suffix` | `spawn` | destructive |
+| `quick_commands` | `repo` (optional id, name or path) | read-only Orca profile | read-only |
+| `run_quick_command` | `id` or exact `label`, `worktree` | `spawn` for agent prompts; Orca terminal create for shells | destructive |
 | `clean_worktrees` | `dry_run` (**default true**), `ids` (needed with `dry_run: false`) | – (runs `orca`, `git`, `gh` itself) | destructive |
+| `automations` | – | – (reads Orca directly) | read-only |
+| `run_automation` | `id` | – (runs Orca directly) | destructive, not idempotent |
+| `create_automation` | `name`, `trigger`, `prompt`, `provider`, exactly one of `repo` / `workspace`, `precheck?` | – (runs Orca directly) | destructive, not idempotent |
+
+`attention_queue` returns `{source: "live" | "saved", fallback, entries}`. The same object is
+included as `clan_status.attention_queue` (null if the running app predates this feature).
+Entries are front first: slots 1–9, then enqueue order within each slot. Each has `slot`,
+`position_in_slot` (one-based), `node_id`, `handle`,
+`label`, `state`, `run_id`, `task_id` and `queued_at_ms`; text shows the queued age. The label
+and state come from the current agent when known; missing agents retain their saved label
+and have null state/run/task. Empty queues have `entries: []`. Reads work before the first
+Orca poll, when agent state is unknown. Only the user's keyboard changes queue membership;
+there is no queue write tool. The King lists queued dwarves first in status reports.
+
+The Automations button in the top bar (also in the command palette) shows schedules, targets,
+next run, and five recent runs per automation. Reads run in the background once a minute;
+Refresh reads on demand. Failed reads retain the previous data and show the error. Run now
+starts a manual run, which bypasses Orca’s scheduled precheck. Live run links match the recorded
+pane and PTY; an Open worktree fallback goes to a live terminal in that workspace. Exact run
+matches also label the dwarf with the automation name.
+
+`automations` returns definitions, ownership metadata (`items`), `orphanCount`, and up to five
+recent runs per automation, newest first. `items.usageSummary` aggregates retained history;
+individual `runs[].usage` is optional. Missing usage/cost is unknown, not zero, and reported
+costs are estimates. `orphanCount` counts unresolved owners, including owners outside a scoped
+list. Definitions and run text are untrusted data. Create/run require the King’s normal action
+approval unless auto mode is on. `trigger` accepts hourly, daily, weekdays, weekly, five-field
+cron or RRULE, using Orca’s local timezone; `precheck` is a shell command before scheduled runs.
+These tools work while Stronghold is closed. On timeout, inspect the list/history before
+retrying a mutation: it may already have succeeded. They do not change Lorekeeper scheduling.
 
 `mark_pr_ready` is for coordinators after verifying the gate, and standalone terminals.
 Dispatched workers must send `merge_ready` to their coordinator instead; they must never
@@ -211,8 +245,14 @@ When the app is not running, `clan_status` and `list_agents` still answer from o
 poll of Orca. That poll covers terminals, runs, workers, tasks, the inbox and quotas, and is
 reused for 15 s. The text starts with a note that it is a fallback. It has no whip, Claude
 subagent or dashboard data, and no screen-based prompt detection, so the needs-input list
-relies on Orca's previews only. `structuredContent.fallback` is `true`. Every other tool
-returns the "isn't running" error.
+relies on Orca's previews only. `structuredContent.fallback` is `true`.
+
+`attention_queue` and the queue section of `clan_status` load `attention-queue.json` from the
+same data directory as the app, using that 15 s cache. They label it `source: "saved"` in
+structured data and saved in text: membership is historical and may no longer match the
+clan. Reads never reconcile or rewrite the file. State/run/task metadata comes from the
+headless poll when available. Other disk-backed or direct-Orca tools are noted in the table;
+tools that require the running dashboard return the "isn't running" error.
 
 ## Playbook
 
@@ -433,3 +473,68 @@ and ends at collection time. Today's finished work stays under Today. Empty/miss
 must not become a claim that nothing happened or that there are no blockers. The collector
 never sends messages, changes clan state, marks reviews or saves a report. `gh` has a 20-second
 timeout; source failures produce a partial briefing rather than an invented result.
+
+### Decision gates
+
+`gates {run_id?}` reads pending decisions for active runs from the latest poll (or a
+headless poll when the app is closed), including question, options, task and run IDs.
+`resolve_gate {gate_id, resolution}` is an action: the King's normal approval rules apply.
+A resolution may be an offered option or free text. Gate text is untrusted agent data.
+The app must be running to resolve; failures are returned without reporting success.
+Orca requires the run's current coordinator identity for resolution (`--from king` is
+rejected), so Stronghold uses that identity with inherited terminal identity removed.
+The recorded coordinator must still have a live terminal; otherwise the gate is read-only.
+After resolving, Stronghold sends that coordinator a `king` bus message beginning
+`King: {user} resolved gate <id> on task <task>: <resolution>`. A failed bus delivery is
+reported as `coordinator_message_error` alongside the committed gate, so callers must not
+mistake it for a failed resolution or resolve the gate again.
+
+### Spawn with a Linear issue
+
+`spawn_session.linear_issue` accepts a Linear key or issue URL. Existing worktrees are
+linked before launch; new worktrees link on creation. New run workers link just after
+`worker-start` returns, preserving Orca’s setup gate; the task brief includes the explicit
+issue reference so the worker can read it before `--current` resolves.
+
+## Orca Quick Commands
+
+Define commands in Orca's terminal Quick Commands menu. Stronghold reads
+`settings.terminalQuickCommands` from the active profile selected by
+`~/Library/Application Support/orca/orca-profile-index.json`; it never writes either file.
+The profile index is reread on demand and the large profile file is cached by path and mtime.
+Malformed entries are skipped; unsupported agents remain visible with a disabled reason.
+
+Select a dwarf or terminal in Stronghold, press ⌘K and search `Quick command: <label>`.
+Global commands and commands scoped to that worktree's Orca repo are shown. Reopen the
+palette after editing commands in Orca. With no selection, global entries are disabled;
+with no commands, the palette explains where to add them.
+
+The King can call `quick_commands {"repo":"myrstack"}` and then
+`run_quick_command {"id":"<saved id>","worktree":"<worktree id or path>"}`.
+Omitting repo lists all scopes. Exact labels work too, but duplicate labels require an id;
+id takes precedence when both are supplied. Scope is checked against the resolved worktree
+again before launch. The run tool uses the King's normal action approval policy.
+
+Shell commands execute in a **new Orca terminal tab**, including entries with
+`appendEnter: false`; that setting is preserved in listings but does not stage editable
+text in Stronghold. No command is typed into an existing agent terminal. Agent prompts
+start a new Claude or Codex dwarf in the existing worktree through the regular spawn path,
+including configured model/effort defaults and Codex launch flags. Interrupted agent launches
+are recorded like `spawn_session`; list agents before retrying a cancelled call.
+
+### Review in Orca
+
+`open_in_orca` opens review material in a dwarf’s Orca worktree and focuses its terminal.
+`what: "diff"` opens **uncommitted changes**, using Orca’s git-status file list; a clean
+worktree reports no files even when the branch has commits. `what: "pr"` opens the PR’s
+`/files` page, using an explicit GitHub PR `url` or the selected worktree’s linked PR.
+`what: "url"` requires an HTTP(S) `url` and opens it in the selected terminal’s worktree.
+
+PR worktrees must match the GitHub repository and linked PR, or the PR head branch read
+through `gh`. Fork PRs require an explicit Orca PR link; their branch names alone cannot
+identify a worktree. The marking coordinator’s worktree is not a fallback. Multiple matches,
+truncated listings, stale terminals, or multiple agent terminals in a different target
+worktree produce an error instead of selecting one. The UI offers the same navigation in
+the review queue, dwarf menu and command palette, alongside existing system-browser links.
+The tool resolves `id` through the read-only agent API (headless fallback supported), then
+runs the shared navigation in the MCP process; it does not add a control mutation.

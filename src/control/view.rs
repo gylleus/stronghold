@@ -36,6 +36,11 @@ pub struct StatusView {
     pub errors: Vec<String>,
     pub clan: ClanSummary,
     pub agents: Vec<AgentView>,
+    #[serde(default)]
+    pub gates: Vec<crate::orca::gates::Gate>,
+    /// Front first; populated after [`StatusView::build`].
+    #[serde(default)]
+    pub attention_queue: Vec<AttentionEntryView>,
     pub whip: WhipView,
     pub quotas: QuotasView,
     /// The notification inbox, newest first.
@@ -54,6 +59,19 @@ pub struct StatusView {
     /// The raw poll data the `clan_data` method serves (for filled playbook templates).
     #[serde(skip)]
     pub clan_data: Option<Arc<ClanFacts>>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AttentionEntryView {
+    pub slot: u8,
+    pub position_in_slot: usize,
+    pub node_id: String,
+    pub handle: String,
+    pub label: String,
+    pub state: Option<String>,
+    pub run_id: Option<String>,
+    pub task_id: Option<String>,
+    pub queued_at_ms: i64,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
@@ -181,10 +199,10 @@ pub struct AgentView {
 /// What a waiting node asks for.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PromptView {
-    /// `permission`, `choice`, `confirm`, `freeform_question`, or `unknown` when only the
-    /// preview hinted at a prompt.
+    /// `permission`, `choice`, `multi_select`, `confirm`, `freeform_question`, or `unknown`
+    /// when the node is waiting without a parsed screen prompt.
     pub kind: String,
-    /// Menu options of a `choice` prompt.
+    /// Numbered options of a permission, choice or multi-select prompt.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub options: Vec<String>,
 }
@@ -192,7 +210,8 @@ pub struct PromptView {
 impl From<&PromptKind> for PromptView {
     fn from(kind: &PromptKind) -> Self {
         let (kind, options) = match kind {
-            PromptKind::Permission => ("permission", Vec::new()),
+            PromptKind::Permission { options } => ("permission", options.clone()),
+            PromptKind::MultiSelect { options } => ("multi_select", options.clone()),
             PromptKind::Choice { options } => ("choice", options.clone()),
             PromptKind::Confirm => ("confirm", Vec::new()),
             PromptKind::FreeformQuestion => ("freeform_question", Vec::new()),
@@ -497,7 +516,16 @@ impl StatusView {
             polled_at_ms: inputs.data.map(|d| d.polled_at_ms),
             errors: inputs.data.map(|d| d.errors.clone()).unwrap_or_default(),
             clan,
+            gates: inputs
+                .data
+                .into_iter()
+                .flat_map(|d| d.gates.values())
+                .flatten()
+                .filter(|g| g.pending())
+                .cloned()
+                .collect(),
             agents,
+            attention_queue: Vec::new(),
             whip: whip_view(inputs),
             quotas: quotas_view(inputs.quotas),
             alerts: inputs
@@ -517,6 +545,34 @@ impl StatusView {
             health: Default::default(),
             clan_data: inputs.data.map(|d| Arc::new(ClanFacts::from_clan(d))),
         }
+    }
+
+    pub fn set_attention_queue(&mut self, queue: &crate::attention::AttentionQueue) {
+        let mut slot = 0;
+        let mut position = 0;
+        self.attention_queue = queue
+            .ordered_entries()
+            .iter()
+            .map(|entry| {
+                if entry.slot != slot {
+                    slot = entry.slot;
+                    position = 0;
+                }
+                position += 1;
+                let agent = self.agents.iter().find(|a| a.id == entry.node_id);
+                AttentionEntryView {
+                    slot,
+                    position_in_slot: position,
+                    node_id: entry.node_id.clone(),
+                    handle: entry.handle.clone(),
+                    label: agent.map_or_else(|| entry.label.clone(), |a| a.label.clone()),
+                    state: agent.map(|a| a.state.clone()),
+                    run_id: agent.and_then(|a| a.run_id.clone()),
+                    task_id: agent.and_then(|a| a.task_id.clone()),
+                    queued_at_ms: entry.queued_at_ms,
+                }
+            })
+            .collect();
     }
 
     /// An agent by node id (`term:…`), terminal handle, or case-insensitive label.

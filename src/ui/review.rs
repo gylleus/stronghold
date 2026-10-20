@@ -12,6 +12,15 @@ use crate::ui::clan_view::pr_color;
 pub enum ReviewAction {
     /// Open the PR in the browser.
     Open(String),
+    InOrca {
+        url: String,
+        diff: bool,
+    },
+    NodeInOrca {
+        id: NodeId,
+        what: crate::orca::review::OpenWhat,
+    },
+    LinkInOrca(NodeId),
     Dismiss(String),
     Reviewed(String),
     /// Select the agent's node.
@@ -65,6 +74,32 @@ pub fn agent_pr_buttons(ui: &mut Ui, node: &NodeId, rows: &[ReviewRow]) -> Optio
             if pr_button(ui, row, &label) {
                 action = Some(ReviewAction::Open(row.url.clone()));
             }
+        }
+    });
+    action
+}
+
+pub fn node_orca_menu(ui: &mut Ui, node: &NodeId) -> Option<ReviewAction> {
+    let mut action = None;
+    ui.menu_button("Review in Orca", |ui| {
+        for (label, what) in [
+            (
+                "Uncommitted changes in Orca",
+                crate::orca::review::OpenWhat::Diff,
+            ),
+            ("PR in Orca", crate::orca::review::OpenWhat::Pr),
+        ] {
+            if ui.button(label).clicked() {
+                action = Some(ReviewAction::NodeInOrca {
+                    id: node.clone(),
+                    what,
+                });
+                ui.close();
+            }
+        }
+        if ui.button("Link in Orca…").clicked() {
+            action = Some(ReviewAction::LinkInOrca(node.clone()));
+            ui.close();
         }
     });
     action
@@ -204,6 +239,24 @@ fn review_row(ui: &mut Ui, row: &ReviewRow, now_ms: i64) -> Option<ReviewAction>
                     .clicked()
                 {
                     action = Some(ReviewAction::Dismiss(row.url.clone()));
+                }
+            });
+            ui.horizontal_wrapped(|ui| {
+                if ui.small_button("Uncommitted changes in Orca").clicked() {
+                    action = Some(ReviewAction::InOrca {
+                        url: row.url.clone(),
+                        diff: true,
+                    });
+                }
+                if ui
+                    .small_button("PR in Orca")
+                    .on_hover_text("Open the PR’s changed files in Orca")
+                    .clicked()
+                {
+                    action = Some(ReviewAction::InOrca {
+                        url: row.url.clone(),
+                        diff: false,
+                    });
                 }
             });
             ui.horizontal_wrapped(|ui| {
@@ -385,6 +438,23 @@ mod tests {
                 scroll: false,
             },
         )
+    }
+
+    #[test]
+    fn queue_opens_diff_and_pr_in_orca_without_changing_browser_action() {
+        for (label, diff) in [("Uncommitted changes in Orca", true), ("PR in Orca", false)] {
+            assert_eq!(
+                click_label(label, |ui| draw(ui, &[row()])),
+                Some(ReviewAction::InOrca {
+                    url: row().url,
+                    diff
+                })
+            );
+        }
+        assert_eq!(
+            click_label("Open", |ui| draw(ui, &[row()])),
+            Some(ReviewAction::Open(row().url))
+        );
     }
 
     #[test]

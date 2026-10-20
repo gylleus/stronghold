@@ -70,6 +70,7 @@ struct Fingerprint {
     playbook: u64,
     king_auto: bool,
     health: u64,
+    attention: Vec<crate::attention::Entry>,
 }
 
 impl AppControl {
@@ -129,6 +130,7 @@ impl StrongholdApp {
             playbook: self.playbook_watch.generation,
             king_auto: self.chat.auto_mode(),
             health: self.health.generation,
+            attention: self.attention.ordered_entries().to_vec(),
         }
     }
 
@@ -156,6 +158,7 @@ impl StrongholdApp {
         if let Some(status) = self.playbook_status() {
             view.playbook = status.view();
         }
+        view.set_attention_queue(&self.attention);
         view.king_auto = self.chat.auto_mode();
         view.health = self.health.report.clone();
         self.control.status.publish(view);
@@ -240,6 +243,7 @@ impl StrongholdApp {
                 enter,
                 from,
             } => {
+                let attended = super::attention::user_sender(from.as_deref());
                 let woke = self.wake_for_message(&agent);
                 if !text.is_empty() {
                     let from = from.unwrap_or_else(|| "king".into());
@@ -255,18 +259,45 @@ impl StrongholdApp {
                     enter,
                     interrupt: false,
                 };
-                return self.control_terminal_input(&agent, input, "send", woke, reply);
+                return self.control_terminal_input(&agent, input, "send", woke, attended, reply);
             }
-            ControlCommand::Key { agent, key } => {
+            ControlCommand::Key { agent, key, from } => {
                 let (input, name) = match key {
                     TerminalKey::Enter => (TerminalInput::enter_key(), "enter"),
                     TerminalKey::Escape => (TerminalInput::key(Key::Escape), "esc"),
                     TerminalKey::Interrupt => (TerminalInput::interrupt_key(), "interrupt"),
                 };
-                return self.control_terminal_input(&agent, input, name, false, reply);
+                return self.control_terminal_input(
+                    &agent,
+                    input,
+                    name,
+                    false,
+                    super::attention::user_sender(from.as_deref()),
+                    reply,
+                );
             }
-            ControlCommand::Broadcast { text, runs } => {
-                return self.control_broadcast(&text, runs, reply);
+            ControlCommand::ResolveGate {
+                from,
+                gate_id,
+                resolution,
+            } => {
+                self.resolve_gate(
+                    crate::ui::gates::Resolution {
+                        gate_id,
+                        resolution,
+                    },
+                    Some(reply),
+                    super::attention::user_sender(from.as_deref()),
+                );
+                return Ok(());
+            }
+            ControlCommand::Broadcast { text, runs, from } => {
+                return self.control_broadcast(
+                    &text,
+                    runs,
+                    super::attention::user_sender(from.as_deref()),
+                    reply,
+                );
             }
             ControlCommand::WhipSettings {
                 enabled,
@@ -412,6 +443,7 @@ impl StrongholdApp {
         input: TerminalInput,
         what: &str,
         woke: bool,
+        attended: bool,
         reply: Reply,
     ) -> Result<(), ControlError> {
         let target = self.control_node(agent).and_then(|node| {
@@ -434,6 +466,9 @@ impl StrongholdApp {
             handle: handle.clone(),
             input,
         };
+        if attended {
+            self.attention_input(&action);
+        }
         let mut context = json!({ "agent": id, "handle": handle, "sent": what });
         if woke {
             context["woke"] = json!(true);
@@ -446,6 +481,7 @@ impl StrongholdApp {
         &mut self,
         text: &str,
         runs: Option<Vec<String>>,
+        attended: bool,
         reply: Reply,
     ) -> Result<(), ControlError> {
         let Some(snapshot) = &self.snapshot else {
@@ -471,6 +507,11 @@ impl StrongholdApp {
             ));
             reply.send(Err(e.clone()));
             return Err(e);
+        }
+        if attended {
+            for delivery in &plan.deliveries {
+                self.remove_attention(&NodeId::terminal(&delivery.coordinator_handle));
+            }
         }
         self.farm.pulse(crate::ui::farm::Pulse::Broadcast);
         let spawned = std::thread::Builder::new()

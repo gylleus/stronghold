@@ -1,0 +1,23 @@
+{
+  "ok": true,
+  "result": {
+    "terminals": [
+      {
+        "handle": "term_bcbe8c1c-fd05-4c4d-ac8a-15c8605d71dc",
+        "ptyId": "ee8262ee-fdcd-4608-8522-7b9a25527b66::/Users/gylleus/orca/workspaces/myrstack/orca-review-in-orca@@0ab8979d",
+        "incarnationId": "fbf5dada-caee-4eda-82f9-38af6da9c909",
+        "orphaned": false,
+        "worktreeId": "ee8262ee-fdcd-4608-8522-7b9a25527b66::/Users/gylleus/orca/workspaces/myrstack/orca-review-in-orca",
+        "worktreePath": "/Users/gylleus/orca/workspaces/myrstack/orca-review-in-orca",
+        "branch": "refs/heads/gylleus/orca-review-in-orca",
+        "tabId": "64617ea0-a1ac-49cb-87cb-0c8d2915a615",
+        "leafId": "fc14e75c-3e0f-4f9a-9ceb-f51d236e0f8d",
+        "connected": true,
+        "writable": true,
+        "lastOutputAt": 1792404747163,
+        "executionHostId": "local",
+        "agentIdentity": "codex"
+      }
+    ]
+  }
+}

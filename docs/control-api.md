@@ -4,6 +4,10 @@ A local API for reading the clan status and controlling the dashboard while Stro
 running. It is meant for the MCP server (which proxies to it) and for debugging with
 `stronghold ctl`.
 
+The MCP tools `automations`, `run_automation`, and `create_automation` call Orca directly
+and work without this socket or a running dashboard; see [MCP tools](mcp.md#tools).
+They add no control methods. The King still applies its normal action approval policy.
+
 ## Transport
 
 - **Unix domain socket** at `<data dir>/control.sock`. The data dir is
@@ -133,6 +137,15 @@ now. `current` is `null` until the app has read the fetch log.
 `dashboard.selected` is the primary selected node (whose panel is shown); `dashboard.selection`
 lists every node selected in the hold, several after a box select or Shift/Cmd-click.
 
+### `attention_queue`
+
+Returns `{entries: [...]}` from the app's live queue, also included as `status.attention_queue`.
+Rows are ordered by slot then enqueue time, with `slot`, one-based `position_in_slot`,
+`node_id`, `handle`, `label`, `state`, `run_id`, `task_id`, and epoch-ms `queued_at_ms`.
+Missing agents retain their saved label and have null state/run/task. An empty queue returns
+`entries: []`; this read works before the first poll. Queue edits publish on the next app
+update without waiting for Orca. There is no queue mutation method.
+
 ### `agents`
 
 Lists agents. Every param is an optional filter, and filters combine with AND:
@@ -162,8 +175,11 @@ Lists agents. Every param is an optional filter, and filters combine with AND:
 ```
 
 `needs_input` is set while the agent waits on the user, for example
-`{"kind":"choice","options":["1. Yes","2. No"]}`. The possible kinds are `permission`,
-`choice`, `confirm`, `freeform_question`, and `unknown` (only the preview hinted at a prompt).
+`{"kind":"choice","options":["Yes","No"]}`. The possible kinds are `permission`,
+`choice`, `multi_select`, `confirm`, `freeform_question`, and `unknown` (waiting without a parsed screen prompt).
+Permission, choice and multi-select prompts retain their numbered option labels in order.
+An incomplete menu omits options rather than renumbering its visible suffix. The answer pane
+keeps the raw screen, numbered keys and navigation controls available when parsing fails.
 `idle_secs` is computed when the response is built. `parent` is a worker's coordinator, or a
 subagent's terminal or parent subagent.
 
@@ -708,3 +724,35 @@ To script the API without the binary, use a raw socket:
 ```
 printf '{"v":1,"method":"status"}\n' | nc -U ~/Library/Application\ Support/Stronghold/control.sock
 ```
+
+### Decision gates
+
+- Read `gates` with optional `run_id`: returns `gates`, `polled_at_ms` and polling `errors`.
+  Gates include `id`, `run_id`, `task_id`, `question`, decoded `options`, `status` and `resolution`.
+  A failed poll keeps the last good gates and reports its error.
+- Action `resolve_gate` requires nonempty `gate_id` and `resolution`. Returns `{gate}` on
+  confirmed success; concurrent resolution of the same gate is rejected. The app resolves
+  off the UI thread, using the current run coordinator as Orca requires, then refreshes.
+  This is a human decision: King MCP calls require the usual action approval.
+
+Pending gates are polled alongside tasks for active runs, shown on coordinator details
+and in the King column, and notified once per gate at warning severity. Notifications
+select the coordinator. Seen IDs persist with dashboard state across normal restarts.
+Without a live recorded coordinator, the decision controls are disabled and resolution is
+refused. A successful resolution sends the coordinator a `king` status message with the
+user's answer. Its response also includes `coordinator_message_error` (null on delivery
+success); a delivery failure leaves the gate resolved and displays a warning to the user.
+
+### `spawn` Linear issue
+
+The optional `linear_issue` string accepts a key such as `VROOM-123` or a Linear issue URL.
+It links an existing worktree before launch or a new worktree on creation. A new run worker
+links just after `worker-start` returns; its task brief includes the explicit issue reference
+to cover that gap. A link failure returns an error with any already-started session context.
+
+### Orca review navigation
+
+The `open_in_orca` MCP tool uses `agent` with `screen: false` to resolve a node id, terminal
+handle or unique label. It then runs Orca navigation in the MCP process, so there is no new
+control mutation. See [Review in Orca](mcp.md#review-in-orca) for diff/PR/link behavior and
+worktree-resolution errors.

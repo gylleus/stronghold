@@ -261,7 +261,7 @@ fn lenient_u64<'de, D: Deserializer<'de>>(d: D) -> Result<Option<u64>, D::Error>
 }
 
 /// Accepts a string list either as a JSON array or as a string holding one.
-fn json_string_list<'de, D: Deserializer<'de>>(d: D) -> Result<Vec<String>, D::Error> {
+pub(super) fn json_string_list<'de, D: Deserializer<'de>>(d: D) -> Result<Vec<String>, D::Error> {
     let value = match Option::<Value>::deserialize(d)? {
         Some(Value::String(s)) => serde_json::from_str(&s).unwrap_or(Value::Null),
         Some(v) => v,

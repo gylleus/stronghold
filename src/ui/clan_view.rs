@@ -30,6 +30,7 @@ pub enum Focus {
 #[derive(Default)]
 pub struct ClanView {
     nodes: HashMap<NodeId, Node>,
+    worktree_cards: std::collections::BTreeMap<String, crate::orca::spawn::Worktree>,
     objectives: HashMap<String, String>,
     repos: HashMap<NodeId, String>,
     coordinator_gone: HashSet<NodeId>,
@@ -49,6 +50,7 @@ impl ClanView {
     }
 
     pub fn sync(&mut self, snapshot: &ClanSnapshot) {
+        self.worktree_cards = snapshot.worktree_cards.clone();
         self.nodes = snapshot
             .nodes
             .iter()
@@ -194,6 +196,13 @@ impl ClanView {
         let gone = self.coordinator_gone.contains(id);
         let repo = self.repos.get(&node.id).map(String::as_str);
         tooltip::node_tooltip(ui, node, objective, repo, usage, now_ms());
+        if let Some(card) = node
+            .worktree_path
+            .as_ref()
+            .and_then(|p| self.worktree_cards.get(p))
+        {
+            super::worktree_card::show(ui, card, true);
+        }
         if gone {
             tooltip::coordinator_gone_note(ui);
         }

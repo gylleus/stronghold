@@ -13,16 +13,29 @@ use crate::orca::AgentIdentity;
 pub enum PromptKind {
     /// A tool permission or approval: Claude Code's "Do you want to proceed?", plan approval,
     /// Codex's command and edit approvals.
-    Permission,
+    Permission { options: Vec<String> },
     /// A numbered menu that is not an approval (AskUserQuestion, Codex's model switch menu).
     Choice { options: Vec<String> },
+    /// A checkbox menu: selections are toggled before submitting with Enter.
+    MultiSelect { options: Vec<String> },
     /// A yes/no or press-enter confirmation (`[y/N]`, "Press enter to confirm").
     Confirm,
     /// A free-text prompt such as a password or passphrase request.
     FreeformQuestion,
 }
 
-/// Screen rows (after trailing blank rows are dropped) that [`detect_prompt`] looks at.
+impl PromptKind {
+    pub fn options(&self) -> &[String] {
+        match self {
+            Self::Permission { options }
+            | Self::Choice { options }
+            | Self::MultiSelect { options } => options,
+            _ => &[],
+        }
+    }
+}
+
+/// Default detection window after trailing blanks are dropped; live menu footers extend it.
 pub const SCREEN_WINDOW: usize = 30;
 
 /// Non-blank rows at the bottom searched for a prompt that has no numbered menu.
@@ -52,11 +65,19 @@ const PERMISSION_MARKERS: &[&str] = &[
 ];
 
 /// Lower-cased footer hints of a selection menu.
-const CHOICE_HINTS: &[&str] = &["enter to select", "↑/↓ to navigate"];
+const CHOICE_HINTS: &[&str] = &[
+    "enter to select",
+    "↑/↓ to navigate",
+    "space to select",
+    "space to toggle",
+];
+const MULTI_SELECT_HINTS: &[&str] = &["space to select", "space to toggle"];
 
 /// Lower-cased hints that make a numbered list a live menu even without a visible cursor.
 const MENU_HINTS: &[&str] = &[
     "enter to select",
+    "space to select",
+    "space to toggle",
     "↑/↓ to navigate",
     "press enter to confirm",
     "enter to confirm",
@@ -81,13 +102,29 @@ const CURSORS: &[char] = &['❯', '›', '▶', '>'];
 
 /// Does the bottom of this rendered screen show the agent waiting on a prompt?
 ///
-/// Looks at the last [`SCREEN_WINDOW`] non-blank-trailing rows, below the last input line of
+/// Looks at the last [`SCREEN_WINDOW`] rows (or the whole active dialog when a live menu
+/// footer is visible), below the last input line of
 /// `agent` (Claude `❯`, Codex `›`, either when unknown). The idle input box alone is never a
 /// prompt.
 pub fn detect_prompt(lines: &[String], agent: Option<&AgentIdentity>) -> Option<PromptKind> {
     let rows: Vec<&str> = lines.iter().map(|l| l.trim_end()).collect();
     let end = rows.iter().rposition(|l| !is_blank(l))? + 1;
-    let window = &rows[end.saturating_sub(SCREEN_WINDOW)..end];
+    // Tall AskUserQuestion previews can put every option above SCREEN_WINDOW. Only a
+    // live footer near the bottom permits looking further back; a later composer still
+    // cuts off answered dialogs and quoted menus.
+    let tail: Vec<String> = rows[..end]
+        .iter()
+        .rev()
+        .filter(|l| !is_blank(l))
+        .take(TAIL_ROWS)
+        .map(|l| l.to_lowercase())
+        .collect();
+    let start = if contains_any(&tail, MENU_HINTS) {
+        0
+    } else {
+        end.saturating_sub(SCREEN_WINDOW)
+    };
+    let window = &rows[start..end];
     let from = window
         .iter()
         .rposition(|l| is_input_line(l, agent))
@@ -178,12 +215,14 @@ fn parse_option(line: &str) -> Option<MenuOption<'_>> {
         cursor = true;
         rest = stripped.trim_start();
     }
+    // Accept checkbox prefixes as well as checkboxes in the numbered label.
+    rest = strip_checkbox(rest).unwrap_or(rest);
     let digits = rest.find(|c: char| !c.is_ascii_digit())?;
     if digits == 0 || digits > 2 {
         return None;
     }
     let number = rest[..digits].parse().ok()?;
-    let after = rest[digits..].strip_prefix('.')?;
+    let after = rest[digits..].strip_prefix(['.', ')'])?;
     if !after.starts_with(char::is_whitespace) {
         return None;
     }
@@ -197,6 +236,19 @@ fn parse_option(line: &str) -> Option<MenuOption<'_>> {
         number,
         label,
     })
+}
+
+fn strip_checkbox(text: &str) -> Option<&str> {
+    ["[ ]", "[x]", "[X]", "[✓]", "[✔]", "☐", "☑", "☒"]
+        .iter()
+        .find_map(|mark| text.strip_prefix(mark))
+        .map(str::trim_start)
+}
+
+fn has_checkbox(line: &str) -> bool {
+    let rest = line.trim_start().trim_start_matches(CURSORS).trim_start();
+    strip_checkbox(rest).is_some()
+        || parse_option(line).is_some_and(|o| strip_checkbox(o.label).is_some())
 }
 
 /// A numbered menu: options `1..n` in order, at most [`MAX_OPTION_GAP`] rows apart.
@@ -239,7 +291,17 @@ fn find_menu(rows: &[&str], lower: &[String]) -> Option<Menu> {
     let mut row = first_row;
     let mut next = 1;
     loop {
-        options.push(parsed[row].as_ref()?.label.to_string());
+        let label = parsed[row].as_ref()?.label;
+        let rest = rows[row]
+            .trim_start()
+            .trim_start_matches(CURSORS)
+            .trim_start();
+        let label = if let Some(without_box) = strip_checkbox(rest) {
+            format!("{} {label}", rest[..rest.len() - without_box.len()].trim())
+        } else {
+            label.to_string()
+        };
+        options.push(label);
         next += 1;
         let hi = (row + MAX_OPTION_GAP + 2).min(rows.len());
         match (row + 1..hi).find(|&r| number_at(r) == Some(next)) {
@@ -277,15 +339,27 @@ fn is_freeform(lower: &str) -> bool {
 fn classify(rows: &[&str]) -> Option<PromptKind> {
     let lower: Vec<String> = rows.iter().map(|l| l.to_lowercase()).collect();
     if let Some(menu) = find_menu(rows, &lower) {
-        let question = &lower[menu.first_row.saturating_sub(QUESTION_ROWS_ABOVE_MENU)..];
-        let approval = is_approval_menu(&menu.options) && !contains_any(&lower, CHOICE_HINTS);
-        return Some(if approval || contains_any(question, PERMISSION_MARKERS) {
-            PromptKind::Permission
-        } else {
-            PromptKind::Choice {
-                options: menu.options,
-            }
-        });
+        let question =
+            &lower[menu.first_row.saturating_sub(QUESTION_ROWS_ABOVE_MENU)..menu.first_row];
+        let menu_rows = &lower[menu.first_row..];
+        let approval = is_approval_menu(&menu.options) && !contains_any(menu_rows, CHOICE_HINTS);
+        return Some(
+            if contains_any(menu_rows, MULTI_SELECT_HINTS)
+                || rows[menu.first_row..].iter().any(|l| has_checkbox(l))
+            {
+                PromptKind::MultiSelect {
+                    options: menu.options,
+                }
+            } else if approval || contains_any(question, PERMISSION_MARKERS) {
+                PromptKind::Permission {
+                    options: menu.options,
+                }
+            } else {
+                PromptKind::Choice {
+                    options: menu.options,
+                }
+            },
+        );
     }
 
     let mut tail: Vec<String> = lower
@@ -297,15 +371,19 @@ fn classify(rows: &[&str]) -> Option<PromptKind> {
         .collect();
     tail.reverse();
     if contains_any(&tail, PERMISSION_MARKERS) {
-        return Some(PromptKind::Permission);
+        return Some(PromptKind::Permission {
+            options: Vec::new(),
+        });
     }
     if contains_any(&tail, CHOICE_HINTS) {
-        let options = rows
-            .iter()
-            .filter_map(|l| parse_option(l))
-            .map(|o| o.label.to_string())
-            .collect();
-        return Some(PromptKind::Choice { options });
+        // An incomplete menu must not renumber a visible suffix (e.g. 4/5) as 1/2.
+        // The UI keeps raw screen and key controls available when options are unknown.
+        let options = Vec::new();
+        return Some(if contains_any(&tail, MULTI_SELECT_HINTS) {
+            PromptKind::MultiSelect { options }
+        } else {
+            PromptKind::Choice { options }
+        });
     }
     let last_two = &tail[tail.len().saturating_sub(2)..];
     if last_two.iter().any(|l| ends_with_confirm(l)) || contains_any(&tail, CONFIRM_HINTS) {

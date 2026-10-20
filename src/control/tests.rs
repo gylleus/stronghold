@@ -560,22 +560,27 @@ fn every_action_reaches_the_handler() {
             from: Some("term_c".into()),
         },
         ControlCommand::Key {
+            from: None,
             agent: "a".into(),
             key: TerminalKey::Enter,
         },
         ControlCommand::Key {
+            from: None,
             agent: "a".into(),
             key: TerminalKey::Escape,
         },
         ControlCommand::Key {
+            from: None,
             agent: "a".into(),
             key: TerminalKey::Interrupt,
         },
         ControlCommand::Broadcast {
+            from: None,
             text: "stop".into(),
             runs: Some(vec![RUN.into()]),
         },
         ControlCommand::Broadcast {
+            from: None,
             text: "all".into(),
             runs: None,
         },
@@ -1109,4 +1114,69 @@ fn agent_message_is_an_action() {
     );
     let missing = ControlCommand::parse("agent_message", &json!({"from": "term_e"}));
     assert!(missing.unwrap().is_err());
+}
+
+#[test]
+fn gates_filter_and_resolution_validation() {
+    let h = Harness::new();
+    let mut view = status_view();
+    view.gates = crate::orca::gates::parse_gate_list(include_bytes!(
+        "../../tests/fixtures/orca/gate_list.json"
+    ))
+    .unwrap();
+    let run = view.gates[0].run_id.clone();
+    h.status.publish(view);
+    assert_eq!(
+        h.ok("gates", json!({"run_id":run}))["gates"]
+            .as_array()
+            .unwrap()
+            .len(),
+        1
+    );
+    assert_eq!(
+        h.ok("gates", json!({"run_id":"elsewhere"}))["gates"],
+        json!([])
+    );
+    assert!(
+        !h.call("resolve_gate", json!({"gate_id":"g", "resolution":" "}))
+            .ok
+    );
+    h.ok("resolve_gate", json!({"gate_id":"g", "resolution":"Blue"}));
+    assert!(
+        matches!(&h.commands.log.lock().unwrap()[0], ControlCommand::ResolveGate { gate_id, resolution, .. } if gate_id == "g" && resolution == "Blue")
+    );
+}
+
+#[test]
+fn prompt_views_retain_captured_choice_and_permission_options() {
+    for (screen, kind, first, count) in [
+        (
+            include_str!("../../tests/fixtures/screens/claude_choice_preview_2026_10_19.txt"),
+            "choice",
+            "Create + launch",
+            3,
+        ),
+        (
+            include_str!("../../tests/fixtures/screens/claude_multiselect_synthetic.txt"),
+            "multi_select",
+            "[ ] Search",
+            4,
+        ),
+        (
+            include_str!("../../tests/fixtures/screens/claude_permission_bash_synthetic.txt"),
+            "permission",
+            "Yes",
+            3,
+        ),
+    ] {
+        let lines = screen.lines().map(String::from).collect::<Vec<_>>();
+        let prompt =
+            crate::detect::detect_prompt(&lines, Some(&crate::orca::AgentIdentity::Claude))
+                .unwrap();
+        let view = view::PromptView::from(&prompt);
+        let json = serde_json::to_value(&view).unwrap();
+        assert_eq!(json["kind"], kind);
+        assert_eq!(json["options"][0], first);
+        assert_eq!(json["options"].as_array().unwrap().len(), count);
+    }
 }

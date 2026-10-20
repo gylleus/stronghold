@@ -8,6 +8,8 @@
 //! thread and cadence, so slow clan calls never delay it; results arrive as [`ScreenUpdate`]s
 //! on a separate channel ([`Poller::latest_screen`]).
 
+mod cards;
+
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 use std::thread::JoinHandle;
@@ -40,7 +42,7 @@ pub struct PollerConfig {
     pub terminals: Duration,
     /// `run-list` and `worker-list`.
     pub runs_workers: Duration,
-    /// `task-list` for each active run.
+    /// `task-list` and `gate-list` for each active run.
     pub tasks: Duration,
     pub inbox: Duration,
     pub inbox_limit: u64,
@@ -90,13 +92,30 @@ pub trait ClanSource: Send + 'static {
     fn workers(&self) -> Result<Vec<Worker>, OrcaError>;
     fn tasks(&self, run_id: &str) -> Result<Vec<Task>, OrcaError>;
     fn inbox(&self, limit: u64) -> Result<Vec<InboxMessage>, OrcaError>;
+    /// Pending decisions for one active run, fetched alongside its tasks.
+    fn gates(&self, _run_id: &str) -> Result<Vec<crate::orca::gates::Gate>, OrcaError> {
+        Ok(Vec::new())
+    }
     /// Orca's worktrees, for the names chosen for them; none by default.
     fn worktrees(&self) -> Result<Vec<Worktree>, OrcaError> {
         Ok(Vec::new())
     }
+    fn worktree_cards(&self) -> Result<Vec<Worktree>, OrcaError> {
+        Ok(Vec::new())
+    }
+    fn linear_issue(
+        &self,
+        _issue: &str,
+        _workspace: Option<&str>,
+    ) -> Result<Option<crate::orca::cards::LinearIssue>, OrcaError> {
+        Ok(None)
+    }
 }
 
 impl ClanSource for OrcaClient {
+    fn gates(&self, run_id: &str) -> Result<Vec<crate::orca::gates::Gate>, OrcaError> {
+        self.gate_list(run_id)
+    }
     fn terminals(&self) -> Result<Vec<Terminal>, OrcaError> {
         self.terminal_list().map(|l| l.terminals)
     }
@@ -115,6 +134,22 @@ impl ClanSource for OrcaClient {
 
     fn worktrees(&self) -> Result<Vec<Worktree>, OrcaError> {
         self.worktree_list().map(|l| l.worktrees)
+    }
+
+    fn worktree_cards(&self) -> Result<Vec<Worktree>, OrcaError> {
+        self.clone()
+            .timeout(Duration::from_secs(5))
+            .worktree_ps()
+            .map(|l| l.worktrees)
+    }
+    fn linear_issue(
+        &self,
+        issue: &str,
+        workspace: Option<&str>,
+    ) -> Result<Option<crate::orca::cards::LinearIssue>, OrcaError> {
+        self.clone()
+            .timeout(Duration::from_secs(5))
+            .linear_issue(issue, workspace)
     }
 
     fn inbox(&self, limit: u64) -> Result<Vec<InboxMessage>, OrcaError> {
@@ -498,6 +533,7 @@ enum CallKey {
     Runs,
     Workers,
     Tasks(String),
+    Gates(String),
     Inbox,
     Worktrees,
 }
@@ -626,9 +662,19 @@ impl PollState {
             ACTIVE_RUN_WINDOW,
         );
         self.data.tasks.retain(|id, _| active.contains(id));
+        self.data.gates.retain(|id, _| active.contains(id));
         self.errors
-            .retain(|key, _| !matches!(key, CallKey::Tasks(id) if !active.contains(id)));
+            .retain(|key, _| !matches!(key, CallKey::Tasks(id) | CallKey::Gates(id) if !active.contains(id)));
         for run_id in active {
+            let gates = source.gates(&run_id);
+            self.apply(
+                CallKey::Gates(run_id.clone()),
+                &format!("gate list for {run_id}"),
+                gates,
+                |d, v| {
+                    d.gates.insert(run_id.clone(), v);
+                },
+            );
             match source.tasks(&run_id) {
                 Ok(tasks) => {
                     self.errors.remove(&CallKey::Tasks(run_id.clone()));
@@ -664,7 +710,7 @@ impl PollState {
 /// Callback that wakes the UI after a snapshot or screen update is sent.
 pub type Repaint = Box<dyn Fn() + Send + Sync>;
 
-/// Handle to the poller threads (clan and screen). Dropping it shuts both down and joins them.
+/// Handle to the clan, screen and card pollers. Dropping it shuts down and joins them.
 pub struct Poller {
     snapshots: Receiver<ClanData>,
     screens: Receiver<ScreenUpdate>,
@@ -702,6 +748,7 @@ impl Poller {
                 )
             })
             .expect("spawn screen poller thread");
+        let cards = cards::CardPoller::spawn(source.clone());
         let clan_thread = std::thread::Builder::new()
             .name("orca-poller".into())
             .spawn(move || {
@@ -712,6 +759,7 @@ impl Poller {
                     repaint.as_deref(),
                     &snap_tx,
                     &cmd_rx,
+                    cards,
                 )
             })
             .expect("spawn poller thread");
@@ -823,6 +871,7 @@ fn run_loop(
     repaint: Option<&Repaint>,
     snapshots: &Sender<ClanData>,
     commands: &Receiver<PollerCommand>,
+    mut cards: cards::CardPoller,
 ) {
     let start = Instant::now();
     let mut state = PollState::new(config);
@@ -831,15 +880,18 @@ fn run_loop(
             state.tick_with_screens(source, screens, start.elapsed(), wall_clock_ms())
         }));
         match result {
-            Ok(Some(snapshot)) => match snapshots.try_send(snapshot) {
-                Ok(()) => {
-                    if let Some(repaint) = repaint {
-                        repaint();
+            Ok(Some(mut snapshot)) => {
+                cards.enrich(&mut snapshot.worktrees);
+                match snapshots.try_send(snapshot) {
+                    Ok(()) => {
+                        if let Some(repaint) = repaint {
+                            repaint();
+                        }
                     }
+                    Err(TrySendError::Full(_)) => log::debug!("UI behind; dropped a clan snapshot"),
+                    Err(TrySendError::Disconnected(_)) => return,
                 }
-                Err(TrySendError::Full(_)) => log::debug!("UI behind; dropped a clan snapshot"),
-                Err(TrySendError::Disconnected(_)) => return,
-            },
+            }
             Ok(None) => {}
             Err(_) => log::error!("poll cycle panicked; continuing"),
         }
@@ -919,6 +971,7 @@ mod tests {
         runs: usize,
         workers: usize,
         tasks: Vec<String>,
+        gates: Vec<String>,
         inbox: usize,
         screens: Vec<String>,
     }
@@ -938,6 +991,8 @@ mod tests {
         fail_runs: bool,
         fail_tasks_for: Option<String>,
         fail_screen: bool,
+        fail_gates: bool,
+        gates: Vec<crate::orca::gates::Gate>,
         /// Screen rows per handle; others get a generic line.
         screen_rows: BTreeMap<String, Vec<String>>,
         calls: Calls,
@@ -950,6 +1005,16 @@ mod tests {
     }
 
     impl ClanSource for Fake {
+        fn gates(&self, run: &str) -> Result<Vec<crate::orca::gates::Gate>, OrcaError> {
+            self.with(|s| {
+                s.calls.gates.push(run.into());
+                if s.fail_gates {
+                    Err(api_error("gate list failed"))
+                } else {
+                    Ok(s.gates.clone())
+                }
+            })
+        }
         fn terminals(&self) -> Result<Vec<Terminal>, OrcaError> {
             self.with(|s| {
                 s.calls.terminals += 1;
@@ -1091,6 +1156,7 @@ mod tests {
             assert_eq!(s.calls.runs, 2);
             assert_eq!(s.calls.workers, 2);
             assert_eq!(s.calls.tasks, vec!["r1", "r1"]);
+            assert_eq!(s.calls.gates, vec!["r1", "r1"]);
             assert_eq!(s.calls.inbox, 4);
         });
         assert_eq!(snapshots, 12);
@@ -1593,7 +1659,12 @@ mod tests {
             NOW_MS,
         );
         assert_eq!(fake.with(|s| s.calls.screens.len()), 5, "budget");
-        assert_eq!(verdicts.get("t1"), Some(&Some(PromptKind::Permission)));
+        assert_eq!(
+            verdicts.get("t1"),
+            Some(&Some(PromptKind::Permission {
+                options: vec!["Yes".into(), "No".into()]
+            }))
+        );
         assert_eq!(verdicts.get("t0"), Some(&None));
         assert_eq!(verdicts.len(), 5);
 
@@ -1699,5 +1770,34 @@ mod tests {
             slow.tick_with_screens(&fake, &fake, secs(10), NOW_MS + 10_000)
                 .is_some()
         );
+    }
+
+    #[test]
+    fn gates_keep_last_good_on_failure_then_prune_inactive_runs() {
+        let fake = Fake::default();
+        fake.with(|s| {
+            s.runs = vec![run("r1", None, Some(NOW_MS))];
+            s.gates = crate::orca::gates::parse_gate_list(include_bytes!(
+                "../tests/fixtures/orca/gate_list.json"
+            ))
+            .unwrap();
+        });
+        let mut state = PollState::new(PollerConfig::default());
+        let first = state.tick(&fake, secs(0), NOW_MS).unwrap();
+        assert_eq!(first.gates["r1"].len(), 1);
+        fake.with(|s| s.fail_gates = true);
+        let failed = state.tick(&fake, secs(10), NOW_MS).unwrap();
+        assert_eq!(first.gates, failed.gates);
+        assert!(failed.errors.iter().any(|e| e.contains("gate list for r1")));
+        fake.with(|s| {
+            s.fail_gates = false;
+            s.gates.clear();
+        });
+        let resolved = state.tick(&fake, secs(20), NOW_MS).unwrap();
+        assert!(resolved.gates["r1"].is_empty());
+        assert!(resolved.errors.is_empty());
+        fake.with(|s| s.runs.clear());
+        let inactive = state.tick(&fake, secs(30), NOW_MS).unwrap();
+        assert!(inactive.gates.is_empty());
     }
 }

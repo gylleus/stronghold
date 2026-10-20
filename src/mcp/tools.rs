@@ -7,7 +7,8 @@ use serde_json::{Map, Value, json};
 use crate::control::protocol::Params;
 use crate::control::server::now_ms;
 use crate::control::view::{
-    AgentView, AlertView, ClanSummary, PromptView, QuotasView, RunView, WhipLogView, WhipView,
+    AgentView, AlertView, AttentionEntryView, ClanSummary, PromptView, QuotasView, RunView,
+    WhipLogView, WhipView,
 };
 use crate::control::{ControlError, ErrorCode};
 use crate::health::HealthReport;
@@ -42,7 +43,7 @@ pub struct ToolOutput {
 }
 
 impl ToolOutput {
-    fn ok(text: String, structured: Value) -> Self {
+    pub(super) fn ok(text: String, structured: Value) -> Self {
         Self {
             text,
             structured: structured.is_object().then_some(structured),
@@ -59,7 +60,7 @@ impl ToolOutput {
     }
 }
 
-enum Error {
+pub(super) enum Error {
     Args(String),
     Call(CallError),
 }
@@ -76,18 +77,18 @@ impl From<ControlError> for Error {
     }
 }
 
-type ToolResult = Result<ToolOutput, Error>;
+pub(super) type ToolResult = Result<ToolOutput, Error>;
 
 // ---------------------------------------------------------------------------
 // Definitions
 
-struct Hints {
+pub(super) struct Hints {
     read_only: bool,
     destructive: bool,
     idempotent: bool,
 }
 
-const READ: Hints = Hints {
+pub(super) const READ: Hints = Hints {
     read_only: true,
     destructive: false,
     idempotent: true,
@@ -99,7 +100,7 @@ const DASHBOARD: Hints = Hints {
     idempotent: true,
 };
 /// Acts on agents: types input, kills sessions, messages coordinators.
-const ACTS: Hints = Hints {
+pub(super) const ACTS: Hints = Hints {
     read_only: false,
     destructive: true,
     idempotent: false,
@@ -110,7 +111,13 @@ const SETTINGS: Hints = Hints {
     idempotent: true,
 };
 
-fn tool(name: &str, title: &str, description: &str, input: Value, hints: Hints) -> Value {
+pub(super) fn tool(
+    name: &str,
+    title: &str,
+    description: &str,
+    input: Value,
+    hints: Hints,
+) -> Value {
     let mut annotations = json!({
         "title": title,
         "readOnlyHint": hints.read_only,
@@ -129,7 +136,7 @@ fn tool(name: &str, title: &str, description: &str, input: Value, hints: Hints) 
     })
 }
 
-fn object(properties: Value, required: &[&str]) -> Value {
+pub(super) fn object(properties: Value, required: &[&str]) -> Value {
     let mut schema = json!({ "type": "object", "properties": properties });
     if !required.is_empty() {
         schema["required"] = json!(required);
@@ -181,6 +188,14 @@ pub fn definitions() -> Vec<Value> {
             "The King's view of the whole clan: its state, agent counts, every run with its \
              objective, coordinator and task counts, who needs {user}'s input, stalled or \
              escalated agents, the whip and the plan quotas. Start here.",
+            object(json!({}), &[]),
+            READ,
+        ),
+        tool(
+            "attention_queue",
+            "Attention queue",
+            "Read {user}'s attention queue front first, with slot positions and agent state. \
+             When Stronghold is down this is the saved queue. Only {user} changes it, by keyboard.",
             object(json!({}), &[]),
             READ,
         ),
@@ -388,6 +403,7 @@ pub fn definitions() -> Vec<Value> {
                     "worktree": { "type": "string", "description": "Existing worktree: id, path, <repo>/<name> or name." },
                     "name": { "type": "string", "description": "Name of the new worktree." },
                     "base_branch": { "type": "string", "description": "Base ref of the new worktree (default: the repo's)." },
+                    "linear_issue": { "type": "string", "description": "Optional Linear issue key (VROOM-123) or URL to link to the worktree. New run workers link just after start; their task spec includes the issue reference." },
                     "run_id": { "type": "string", "description": "Run to add a worker to (worker mode)." },
                     "terminal": { "type": "string", "description": "Worker mode: agent id, handle or label of a live agent terminal to run the task in." },
                     "title": { "type": "string", "description": "Worker task title (default: the prompt's first line)." },
@@ -475,6 +491,7 @@ pub fn definitions() -> Vec<Value> {
         ),
     ];
     tools.extend(crate::lorekeeper::mcp::definitions());
+    tools.extend(super::gates::definitions());
     tools
 }
 
@@ -490,14 +507,16 @@ pub fn call(
 ) -> Option<ToolOutput> {
     let p = Params::new(args);
     let result = match name {
+        "gates" | "resolve_gate" => super::gates::call(control, origin, name, &p),
         "clan_status" => clan_status(control),
+        "attention_queue" => attention_queue(control),
         "list_agents" => list_agents(control, &p),
         "get_agent" => get_agent(control, &p),
         "send_to_agent" => send_to_agent(control, origin, &p),
-        "press_key" => press_key(control, &p),
+        "press_key" => press_key(control, origin, &p),
         "close_agents" => close_agents(control, origin, &p),
         "park_agents" => park_agents(control, &p),
-        "broadcast_to_coordinators" => broadcast(control, &p),
+        "broadcast_to_coordinators" => broadcast(control, origin, &p),
         "whip_status" => whip_status(control, &p),
         "set_whip" => set_whip(control, &p),
         "whip_agents" => whip_agents(control, &p),
@@ -540,7 +559,7 @@ fn error_text(e: Error) -> String {
 
 /// Runs `f` against the app, or against the headless fallback when the app isn't running.
 /// Returns whether the fallback answered.
-fn with_fallback<T>(
+pub(super) fn with_fallback<T>(
     control: &mut dyn Control,
     f: impl Fn(&mut dyn Control) -> Result<T, CallError>,
 ) -> Result<(T, bool), CallError> {
@@ -606,6 +625,14 @@ fn clan_status(control: &mut dyn Control) -> ToolResult {
     })?;
     let now = now_ms();
     let mut text = clan_text(&s, fallback, now);
+    let attention = s
+        .status
+        .get("attention_queue")
+        .map(|queue| attention_output(queue, fallback, now))
+        .transpose()?;
+    if let Some(attention) = &attention {
+        text.push_str(&format!("\n{}", attention.text));
+    }
     if let Some(queue) = s.status.get("review_queue") {
         text.push_str(&format!("\n{}", review_summary_text(queue)));
     }
@@ -615,6 +642,7 @@ fn clan_status(control: &mut dyn Control) -> ToolResult {
         "polled_at_ms": s.status.get("polled_at_ms"),
         "errors": s.status.get("errors"),
         "clan": s.clan,
+        "attention_queue": attention.and_then(|a| a.structured),
         "needs_input": s.waiting.iter().map(compact).collect::<Vec<_>>(),
         "stalled": s.stalled.iter().map(compact).collect::<Vec<_>>(),
         "parked": s.parked.iter().map(compact).collect::<Vec<_>>(),
@@ -625,6 +653,39 @@ fn clan_status(control: &mut dyn Control) -> ToolResult {
         "quotas": s.quotas,
     });
     Ok(ToolOutput::ok(text, structured))
+}
+
+fn attention_queue(control: &mut dyn Control) -> ToolResult {
+    let (queue, fallback) = with_fallback(control, |c| c.call("attention_queue", Value::Null))?;
+    attention_output(&queue, fallback, now_ms())
+}
+
+fn attention_output(queue: &Value, fallback: bool, now: i64) -> ToolResult {
+    let entries: Vec<AttentionEntryView> = parse(queue.get("entries").unwrap_or(&Value::Null))?;
+    let mut lines = vec![if fallback {
+        "Attention queue (saved; Stronghold isn't running, membership may be stale):".to_owned()
+    } else {
+        "Attention queue:".to_owned()
+    }];
+    if entries.is_empty() {
+        lines.push("Empty.".into());
+    }
+    for e in &entries {
+        lines.push(format!(
+            "- {}.{} {} `{}` · {} · {} · queued {}",
+            e.slot,
+            e.position_in_slot,
+            truncate(&e.label, LABEL_CHARS),
+            e.node_id,
+            e.handle,
+            e.state.as_deref().unwrap_or("unknown"),
+            since(now, e.queued_at_ms),
+        ));
+    }
+    Ok(ToolOutput::ok(
+        lines.join("\n"),
+        json!({"source": if fallback { "saved" } else { "live" }, "fallback": fallback, "entries": entries}),
+    ))
 }
 
 /// Live review evidence embedded in a status report.
@@ -1171,7 +1232,7 @@ fn send_to_agent(control: &mut dyn Control, origin: &Origin, p: &Params) -> Tool
     Ok(ToolOutput::ok(text, result))
 }
 
-fn press_key(control: &mut dyn Control, p: &Params) -> ToolResult {
+fn press_key(control: &mut dyn Control, origin: &Origin, p: &Params) -> ToolResult {
     let id = p.required_str("id")?;
     let key = p.required_str("key")?;
     let method = match key.to_ascii_lowercase().as_str() {
@@ -1184,7 +1245,7 @@ fn press_key(control: &mut dyn Control, p: &Params) -> ToolResult {
             )));
         }
     };
-    let result = control.call(method, json!({ "id": id }))?;
+    let result = control.call(method, json!({ "id": id, "origin": origin }))?;
     let agent = result.get("agent").and_then(Value::as_str).unwrap_or(id);
     Ok(ToolOutput::ok(
         format!("Pressed {method} in {agent}."),
@@ -1309,15 +1370,15 @@ fn park_agents(control: &mut dyn Control, p: &Params) -> ToolResult {
     Ok(ToolOutput::ok(out.join("\n"), result))
 }
 
-fn broadcast(control: &mut dyn Control, p: &Params) -> ToolResult {
+fn broadcast(control: &mut dyn Control, origin: &Origin, p: &Params) -> ToolResult {
     let text = p.required_str("text")?;
     let runs = p.strings("runs")?.filter(|r| !r.is_empty());
     let all = p.bool("all")?.unwrap_or(false);
     let params = match (runs, all) {
         (Some(_), true) => return Err(Error::Args("give either runs or all, not both".into())),
         (None, false) => return Err(Error::Args("give runs (run ids) or all=true".into())),
-        (Some(runs), false) => json!({ "text": text, "runs": runs }),
-        (None, true) => json!({ "text": text, "all": true }),
+        (Some(runs), false) => json!({ "text": text, "runs": runs, "origin": origin }),
+        (None, true) => json!({ "text": text, "all": true, "origin": origin }),
     };
     let result = control.call("broadcast", params)?;
     let n = |k: &str| result.get(k).and_then(Value::as_u64).unwrap_or(0);
@@ -1463,7 +1524,7 @@ fn spawn_session(control: &mut dyn Control, args: &Value) -> ToolResult {
     Ok(ToolOutput::ok(spawn_text(&parsed, &result), result))
 }
 
-fn spawn_text(args: &crate::spawn::SpawnArgs, result: &Value) -> String {
+pub(super) fn spawn_text(args: &crate::spawn::SpawnArgs, result: &Value) -> String {
     let s = |k: &str| result.get(k).and_then(Value::as_str);
     let agent = args.agent.label();
     let place = s("worktree_path").or(s("worktree_id")).unwrap_or("?");
@@ -1814,7 +1875,7 @@ fn reset_text(in_ms: i64) -> String {
 /// What a waiting agent's prompt is, e.g. "choice: 1. Yes | 2. No".
 fn prompt_text(p: &PromptView) -> String {
     let kind = match p.kind.as_str() {
-        "unknown" => "a prompt (seen in the preview only)".to_owned(),
+        "unknown" => "an answer (screen prompt not parsed)".to_owned(),
         other => other.replace('_', " "),
     };
     if p.options.is_empty() {

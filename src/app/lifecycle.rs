@@ -134,6 +134,7 @@ impl StrongholdApp {
             req.summary
         );
         self.finished.record(record.clone());
+        self.remove_attention(&node.id);
         if let Some(handle) = &node.terminal_handle {
             self.asks.remove(handle);
         }

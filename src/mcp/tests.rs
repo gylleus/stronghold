@@ -429,6 +429,7 @@ fn tools_list_has_every_tool_with_schemas_and_annotations() {
     let names: Vec<&str> = tools.iter().map(|t| t["name"].as_str().unwrap()).collect();
     let expected = [
         "clan_status",
+        "attention_queue",
         "list_agents",
         "get_agent",
         "send_to_agent",
@@ -448,12 +449,15 @@ fn tools_list_has_every_tool_with_schemas_and_annotations() {
         "health",
         "lorekeeper_report",
         "lorekeeper_lookup",
+        "gates",
+        "resolve_gate",
         "get_playbook",
         "list_playbook",
         "attendant_brief",
         "kickoff",
         "mark_pr_ready",
         "review_queue",
+        "open_in_orca",
         "notify",
         "tell_king",
         "king_inbox",
@@ -474,11 +478,17 @@ fn tools_list_has_every_tool_with_schemas_and_annotations() {
         "envoy_propose_task",
         "envoy_note",
         "clean_worktrees",
+        "quick_commands",
+        "run_quick_command",
+        "automations",
+        "run_automation",
+        "create_automation",
         "standup",
     ];
     assert_eq!(names, expected);
     let reads = [
         "clan_status",
+        "attention_queue",
         "list_agents",
         "get_agent",
         "whip_status",
@@ -486,6 +496,7 @@ fn tools_list_has_every_tool_with_schemas_and_annotations() {
         "quotas",
         "health",
         "lorekeeper_lookup",
+        "gates",
         "get_playbook",
         "list_playbook",
         "attendant_brief",
@@ -493,6 +504,8 @@ fn tools_list_has_every_tool_with_schemas_and_annotations() {
         "review_queue",
         "king_inbox",
         "standup",
+        "quick_commands",
+        "automations",
         "reach_out_status",
         "envoy_request",
         "envoy_inbox",
@@ -500,6 +513,7 @@ fn tools_list_has_every_tool_with_schemas_and_annotations() {
         "envoy_drafts",
     ];
     let destructive = [
+        "resolve_gate",
         "send_to_agent",
         "press_key",
         "close_agents",
@@ -508,8 +522,11 @@ fn tools_list_has_every_tool_with_schemas_and_annotations() {
         "set_whip",
         "whip_agents",
         "spawn_session",
+        "run_quick_command",
         "finish_session",
         "clean_worktrees",
+        "run_automation",
+        "create_automation",
     ];
     for tool in tools {
         let name = tool["name"].as_str().unwrap();
@@ -595,17 +612,20 @@ fn each_tool_maps_to_its_control_request() {
         (
             "press_key",
             json!({"id": "term:a", "key": "enter"}),
-            vec![("enter", json!({"id": "term:a"}))],
+            vec![("enter", json!({"id": "term:a", "origin": agent_origin()}))],
         ),
         (
             "press_key",
             json!({"id": "term:a", "key": "esc"}),
-            vec![("esc", json!({"id": "term:a"}))],
+            vec![("esc", json!({"id": "term:a", "origin": agent_origin()}))],
         ),
         (
             "press_key",
             json!({"id": "term:a", "key": "interrupt"}),
-            vec![("interrupt", json!({"id": "term:a"}))],
+            vec![(
+                "interrupt",
+                json!({"id": "term:a", "origin": agent_origin()}),
+            )],
         ),
         (
             "close_agents",
@@ -618,12 +638,18 @@ fn each_tool_maps_to_its_control_request() {
         (
             "broadcast_to_coordinators",
             json!({"text": "wrap up", "runs": ["run_1"]}),
-            vec![("broadcast", json!({"text": "wrap up", "runs": ["run_1"]}))],
+            vec![(
+                "broadcast",
+                json!({"text": "wrap up", "runs": ["run_1"], "origin": agent_origin()}),
+            )],
         ),
         (
             "broadcast_to_coordinators",
             json!({"text": "wrap up", "all": true}),
-            vec![("broadcast", json!({"text": "wrap up", "all": true}))],
+            vec![(
+                "broadcast",
+                json!({"text": "wrap up", "all": true, "origin": agent_origin()}),
+            )],
         ),
         (
             "whip_status",
@@ -920,6 +946,157 @@ fn clan_status_summarises_the_clan() {
 }
 
 #[test]
+fn clan_status_does_not_claim_an_empty_queue_from_an_older_app() {
+    let view = status_view();
+    let control = FakeControl::default()
+        .reply("status", Ok(json!({"ready": false, "clan": view.clan})))
+        .reply("quotas", Ok(json!(view.quotas)));
+    let mut server = McpServer::new(control);
+    let result = call(&mut server, "clan_status", json!({}));
+    assert!(!is_error(&result), "{}", text(&result));
+    assert!(!text(&result).contains("Attention queue"));
+    assert_eq!(result["structuredContent"]["attention_queue"], Value::Null);
+}
+
+#[test]
+fn attention_queue_is_empty_and_read_only_before_the_first_poll() {
+    let mut server = McpServer::new(HeadlessControl::from_view(
+        StatusView::default(),
+        Arc::new(Screens),
+    ));
+    for tool in ["attention_queue", "clan_status"] {
+        let result = call(&mut server, tool, json!({}));
+        assert!(!is_error(&result), "{}", text(&result));
+        let structured = &result["structuredContent"];
+        let queue = if tool == "clan_status" {
+            &structured["attention_queue"]
+        } else {
+            structured
+        };
+        assert_eq!(queue["entries"], json!([]));
+        assert_eq!(queue["source"], "live");
+        assert!(text(&result).contains("Attention queue:\nEmpty."));
+    }
+    assert!(crate::control::server::READ_METHODS.contains(&"attention_queue"));
+    assert!(!crate::control::server::ACTION_METHODS.contains(&"attention_queue"));
+    assert!(crate::chat::permissions::is_auto_approved(
+        "mcp__stronghold__attention_queue"
+    ));
+}
+
+fn saved_attention(path: &std::path::Path) -> Vec<u8> {
+    let bytes = serde_json::to_vec(&json!([
+        {"node_id": "term:gone", "handle": "gone", "label": "Saved dwarf",
+         "slot": 3, "queued_at_ms": NOW - 60_000},
+        {"node_id": format!("term:{CODEX}"), "handle": CODEX, "label": "Old worker label",
+         "slot": 1, "queued_at_ms": NOW - 120_000},
+        {"node_id": format!("term:{COORDINATOR}"), "handle": COORDINATOR, "label": "Old coordinator label",
+         "slot": 1, "queued_at_ms": NOW - 180_000}
+    ])).unwrap();
+    std::fs::write(path, &bytes).unwrap();
+    bytes
+}
+
+#[test]
+fn attention_queue_and_clan_status_share_order_positions_and_agent_metadata() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join(crate::attention::FILE);
+    saved_attention(&path);
+    let queue = crate::attention::AttentionQueue::load(path);
+    let mut view = status_view();
+    let worker = view.find_agent(CODEX).unwrap().clone();
+    view.set_attention_queue(&queue);
+    let mut server = McpServer::new(HeadlessControl::from_view(view, Arc::new(Screens)));
+    let result = call(&mut server, "attention_queue", json!({}));
+    let status = call(&mut server, "clan_status", json!({}));
+    assert!(!is_error(&result));
+    assert_eq!(
+        result["structuredContent"],
+        status["structuredContent"]["attention_queue"]
+    );
+    let entries = result["structuredContent"]["entries"].as_array().unwrap();
+    assert_eq!(entries.len(), 3);
+    assert_eq!(entries[0]["node_id"], format!("term:{COORDINATOR}"));
+    assert_eq!(entries[0]["position_in_slot"], 1);
+    assert_eq!(entries[1]["node_id"], worker.id);
+    assert_eq!(entries[1]["position_in_slot"], 2);
+    assert_eq!(entries[1]["slot"], 1);
+    assert_eq!(entries[1]["label"], worker.label);
+    assert_eq!(entries[1]["state"], "needs_input");
+    assert_eq!(entries[1]["handle"], CODEX);
+    assert_eq!(entries[1]["run_id"], RUN);
+    assert_eq!(entries[1]["task_id"], json!(worker.task_id));
+    assert_eq!(entries[1]["queued_at_ms"], NOW - 120_000);
+    assert_eq!(entries[2]["slot"], 3);
+    assert_eq!(entries[2]["position_in_slot"], 1);
+    assert_eq!(entries[2]["label"], "Saved dwarf");
+    assert_eq!(entries[2]["state"], Value::Null);
+    assert_eq!(entries[2]["run_id"], Value::Null);
+    assert_eq!(entries[2]["task_id"], Value::Null);
+    let t = text(&result);
+    assert!(t.find("- 1.1 ").unwrap() < t.find("- 1.2 ").unwrap());
+    assert!(t.find("- 1.2 ").unwrap() < t.find("- 3.1 ").unwrap());
+    assert!(t.contains("unknown · queued "));
+    assert!(text(&status).contains(t));
+}
+
+#[test]
+fn attention_queue_fallback_loads_saved_entries_without_reconciling_or_writing() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join(crate::attention::FILE);
+    let original = saved_attention(&path);
+    for tool in ["attention_queue", "clan_status"] {
+        let mut control = FakeControl::default()
+            .reply("status", Err(CallError::NotRunning))
+            .reply("attention_queue", Err(CallError::NotRunning));
+        control.fallback = Some(HeadlessControl::from_saved_attention(
+            StatusView::default(),
+            Arc::new(Screens),
+            path.clone(),
+        ));
+        let mut server = McpServer::new(control);
+        let result = call(&mut server, tool, json!({}));
+        assert!(!is_error(&result), "{}", text(&result));
+        assert!(server.control().fallback_used);
+        let structured = &result["structuredContent"];
+        let queue = if tool == "clan_status" {
+            &structured["attention_queue"]
+        } else {
+            structured
+        };
+        assert_eq!(queue["source"], "saved");
+        assert_eq!(queue["fallback"], true);
+        assert_eq!(queue["entries"].as_array().unwrap().len(), 3);
+        assert_eq!(queue["entries"][0]["handle"], COORDINATOR);
+        assert_eq!(queue["entries"][2]["handle"], "gone");
+        assert_eq!(queue["entries"][2]["state"], Value::Null);
+        assert!(text(&result).contains("saved; Stronghold isn't running"));
+        assert_eq!(std::fs::read(&path).unwrap(), original);
+    }
+    let mut server = McpServer::new(HeadlessControl::from_saved_attention(
+        StatusView::default(),
+        Arc::new(Screens),
+        dir.path().join("missing.json"),
+    ));
+    assert_eq!(
+        call(&mut server, "attention_queue", json!({}))["structuredContent"]["entries"],
+        json!([])
+    );
+}
+
+#[test]
+fn attention_queue_does_not_fall_back_on_transport_errors() {
+    let mut control = FakeControl::default().reply(
+        "attention_queue",
+        Err(CallError::Transport("broken socket".into())),
+    );
+    control.fallback = Some(app());
+    let mut server = McpServer::new(control);
+    assert!(is_error(&call(&mut server, "attention_queue", json!({}))));
+    assert!(!server.control().fallback_used);
+}
+
+#[test]
 fn clan_status_and_list_agents_fall_back_when_the_app_is_down() {
     for tool in ["clan_status", "list_agents"] {
         let mut control = FakeControl::default()
@@ -1004,14 +1181,19 @@ fn socket_control_talks_to_the_control_server() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("c.sock");
     let status = SharedStatus::new();
-    status.publish(status_view());
+    let queue_path = dir.path().join(crate::attention::FILE);
+    saved_attention(&queue_path);
+    let mut queue = crate::attention::AttentionQueue::load(queue_path);
+    let mut view = status_view();
+    view.set_attention_queue(&queue);
+    status.publish(view.clone());
     let server = ControlServer::start(
         &path,
         Backend {
             github: Arc::new(crate::review::github::GhCli {
                 binary: "/nonexistent/gh".into(),
             }),
-            status,
+            status: status.clone(),
             screens: Arc::new(Screens),
             commands: Arc::new(Refuse),
         },
@@ -1021,6 +1203,35 @@ fn socket_control_talks_to_the_control_server() {
     let r = call(&mut mcp, "clan_status", json!({}));
     assert!(!is_error(&r), "{}", text(&r));
     assert!(text(&r).starts_with("Clan: "));
+    let queued = call(&mut mcp, "attention_queue", json!({}));
+    assert_eq!(queued["structuredContent"]["source"], "live");
+    assert_eq!(
+        r["structuredContent"]["attention_queue"],
+        queued["structuredContent"]
+    );
+    assert_eq!(
+        queued["structuredContent"]["entries"]
+            .as_array()
+            .unwrap()
+            .len(),
+        3
+    );
+    queue.remove(&crate::model::NodeId::terminal(COORDINATOR));
+    view.set_attention_queue(&queue);
+    status.publish(view);
+    let updated = call(&mut mcp, "attention_queue", json!({}));
+    assert_eq!(
+        updated["structuredContent"]["entries"]
+            .as_array()
+            .unwrap()
+            .len(),
+        2
+    );
+    assert_eq!(updated["structuredContent"]["entries"][0]["handle"], CODEX);
+    assert_eq!(
+        updated["structuredContent"]["entries"][0]["position_in_slot"],
+        1
+    );
     let r = call(&mut mcp, "open_whip_settings", json!({}));
     assert_eq!(text(&r), "Opened the Whip settings window.");
     let r = call(&mut mcp, "focus_agent", json!({"id": "missing"}));
@@ -1572,7 +1783,7 @@ fn clan_status_reports_king_auto_and_no_tool_sets_it() {
     let r = rpc(&mut server, "tools/list", json!({}));
     for tool in r["result"]["tools"].as_array().unwrap() {
         let name = tool["name"].as_str().unwrap();
-        assert!(!name.contains("auto"), "{name}");
+        assert!(!name.split('_').any(|part| part == "auto"), "{name}");
         let schema = tool["inputSchema"].to_string();
         assert!(
             !schema.contains("king_auto") && !schema.contains("auto_mode"),
@@ -2790,4 +3001,73 @@ fn every_reply_names_the_user_instead_of_the_placeholder() {
         json!({"name": "ask_karl", "arguments": {}}),
     );
     assert_eq!(r["result"]["isError"], true, "the old name still answers");
+}
+
+#[test]
+fn gate_tools_route_and_validate_actions_without_fallback() {
+    let mut control = FakeControl::default();
+    let origin = crate::review::mark::Origin::default();
+    let out =
+        super::tools::call(&mut control, &origin, "gates", &json!({"run_id":"run_1"})).unwrap();
+    assert!(!out.is_error);
+    assert_eq!(
+        control.calls[0],
+        ("gates".into(), json!({"run_id":"run_1"}))
+    );
+    let bad = super::tools::call(
+        &mut control,
+        &origin,
+        "resolve_gate",
+        &json!({"gate_id":"g", "resolution":"  "}),
+    )
+    .unwrap();
+    assert!(bad.is_error);
+    assert_eq!(control.calls.len(), 1);
+    control
+        .replies
+        .insert("resolve_gate".into(), Err(CallError::NotRunning));
+    let out = super::tools::call(
+        &mut control,
+        &origin,
+        "resolve_gate",
+        &json!({"gate_id":"g", "resolution":"Blue"}),
+    )
+    .unwrap();
+    assert!(out.is_error);
+    assert!(!control.fallback_used);
+    assert!(!crate::chat::permissions::is_auto_approved(
+        "mcp__stronghold__resolve_gate"
+    ));
+    assert!(crate::chat::permissions::is_auto_approved(
+        "mcp__stronghold__gates"
+    ));
+    assert!(crate::chat::permissions::session_settings().contains("mcp__stronghold__resolve_gate"));
+}
+
+#[test]
+fn spawn_session_forwards_optional_linear_issue() {
+    let r = rpc(
+        &mut McpServer::new(FakeControl::default()),
+        "tools/list",
+        json!({}),
+    );
+    let spawn = r["result"]["tools"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|t| t["name"] == "spawn_session")
+        .unwrap();
+    assert_eq!(
+        spawn["inputSchema"]["properties"]["linear_issue"]["type"],
+        "string"
+    );
+    let mut server =
+        McpServer::new(FakeControl::default().reply("spawn", Ok(json!({"handle":"term_new"}))));
+    let result = call(
+        &mut server,
+        "spawn_session",
+        json!({"mode":"new_worktree", "repo":"shop", "name":"x", "prompt":"go", "linear_issue":"ENG-123"}),
+    );
+    assert!(!is_error(&result));
+    assert_eq!(server.control().calls[0].1["linear_issue"], "ENG-123");
 }

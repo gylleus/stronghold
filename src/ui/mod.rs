@@ -1,6 +1,7 @@
 //! UI panels drawn by the app.
 
 pub mod art;
+pub mod automations;
 pub mod beam;
 pub mod broadcast;
 pub mod chat;
@@ -17,6 +18,7 @@ pub mod envoy;
 pub mod envoy_receipt;
 pub mod farm;
 pub mod frame_stats;
+pub mod gates;
 pub mod health;
 pub mod history;
 pub mod icons;
@@ -45,4 +47,5 @@ pub mod theme;
 pub mod whip_log;
 pub mod whip_now;
 pub mod widgets;
+pub mod worktree_card;
 pub mod worktrees;

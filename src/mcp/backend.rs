@@ -155,7 +155,20 @@ impl HeadlessControl {
             whip_settings_open: false,
             now_ms: now,
         });
-        Self::from_view(view, Arc::new(orca))
+        Self::from_saved_attention(
+            view,
+            Arc::new(orca),
+            crate::attention::AttentionQueue::default_path(),
+        )
+    }
+
+    pub(super) fn from_saved_attention(
+        mut view: StatusView,
+        screens: Arc<dyn crate::control::ScreenReader>,
+        path: PathBuf,
+    ) -> Self {
+        view.set_attention_queue(&crate::attention::AttentionQueue::load(path));
+        Self::from_view(view, screens)
     }
 
     pub fn from_view(view: StatusView, screens: Arc<dyn crate::control::ScreenReader>) -> Self {

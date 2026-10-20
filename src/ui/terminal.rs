@@ -6,6 +6,7 @@ use eframe::egui;
 
 use crate::actions::{Action, ActionId, ActionResult, Key};
 use crate::claude::Usage;
+use crate::detect::{PromptKind, detect_prompt};
 use crate::model::{Node, NodeId, NodeKind, NodeState};
 use crate::orca::{Terminal, TerminalInput, TerminalStatus};
 use crate::poller::ScreenUpdate;
@@ -26,7 +27,7 @@ pub const INTERRUPT_CONFIRM_MS: i64 = 2_000;
 /// How long "sent ✓" stays visible.
 const OK_STATUS_MS: i64 = 4_000;
 /// Digit buttons shown while a node needs input.
-const CHOICE_DIGITS: [u8; 4] = [1, 2, 3, 4];
+const CHOICE_DIGITS: std::ops::RangeInclusive<u8> = 1..=9;
 
 /// What the user did in the panel this frame.
 #[derive(Debug, Clone, Default, PartialEq)]
@@ -54,6 +55,7 @@ pub enum InputKind {
     Enter,
     Escape,
     Digit(u8),
+    Navigation(Key),
     Interrupt,
     /// Open in Orca.
     Open,
@@ -66,6 +68,7 @@ impl InputKind {
             InputKind::Enter => "Enter sent ✓".into(),
             InputKind::Escape => "Esc sent ✓".into(),
             InputKind::Digit(d) => format!("{d} sent ✓"),
+            InputKind::Navigation(_) => "key sent ✓".into(),
             InputKind::Interrupt => "interrupt sent ✓".into(),
             InputKind::Open => "opened in Orca ✓".into(),
         }
@@ -299,6 +302,7 @@ pub fn watch_handle(node: &Node) -> Option<&str> {
 pub fn details_panel(
     ui: &mut egui::Ui,
     node: &Node,
+    card: Option<&crate::orca::spawn::Worktree>,
     screen: Option<&ScreenUpdate>,
     usage: Option<&Usage>,
     now_ms: i64,
@@ -330,6 +334,10 @@ pub fn details_panel(
         response.close_session = true;
     }
     ui.add_space(4.0);
+    if let Some(card) = card {
+        super::worktree_card::show(ui, card, false);
+        ui.add_space(4.0);
+    }
     header(ui, node, screen, handle.is_some(), usage, now_ms);
     response
 }
@@ -430,7 +438,8 @@ pub fn terminal_panel(
                 .on_hover_text(&node.label);
                 if !actions_below {
                     response.review =
-                        crate::ui::review::agent_pr_buttons(ui, &node.id, review_rows);
+                        crate::ui::review::agent_pr_buttons(ui, &node.id, review_rows)
+                            .or(response.review.take());
                 }
             });
         });
@@ -441,7 +450,8 @@ pub fn terminal_panel(
             .any(|row| row.agent.as_ref().is_some_and(|agent| agent.id == node.id))
         {
             ui.horizontal(|ui| {
-                response.review = crate::ui::review::agent_pr_buttons(ui, &node.id, review_rows);
+                response.review = crate::ui::review::agent_pr_buttons(ui, &node.id, review_rows)
+                    .or(response.review.take());
             });
         }
         ui.horizontal(|ui| {
@@ -471,32 +481,34 @@ pub fn terminal_panel(
         return response;
     };
     let blocked = input_block_reason(terminal, screen);
-    let needs_input = node.state == NodeState::NeedsInput;
+    let prompt = screen.and_then(|s| detect_prompt(&s.lines, node.agent.as_ref()));
+    let needs_input = node.state == NodeState::NeedsInput || prompt.is_some();
     egui::Panel::bottom("terminal_input")
         .resizable(false)
         .show(ui, |ui| {
-            input_area(
-                ui,
-                handle,
-                state,
-                blocked,
-                needs_input,
-                now_ms,
-                &mut response.requests,
-            );
+            if needs_input {
+                prompt_controls(
+                    ui,
+                    handle,
+                    prompt.as_ref(),
+                    blocked.is_none(),
+                    &mut response.requests,
+                );
+            }
+            input_area(ui, handle, state, blocked, now_ms, &mut response.requests);
         });
     let show_chat = conversation.is_some() && !state.show_screen;
     if !show_chat {
-        screen_view(ui, "terminal_screen", screen, agent);
+        screen_view(ui, "terminal_screen", screen, agent, needs_input);
         return response;
     }
-    if needs_input && screen.is_some() {
+    if needs_input {
         egui::Panel::bottom("terminal_live_screen")
             .resizable(true)
             .default_size(ui.available_height() * 0.4)
             .show(ui, |ui| {
                 ui.weak("Live screen: the agent is waiting for an answer");
-                screen_view(ui, "terminal_screen_live", screen, agent);
+                screen_view(ui, "terminal_screen_live", screen, agent, true);
             });
     }
     let working = node.state == NodeState::Working;
@@ -522,6 +534,11 @@ fn agent_actions(
     if matches!(node.kind, NodeKind::King | NodeKind::Subagent) {
         return;
     }
+    ui.add_enabled_ui(handle.is_some(), |ui| {
+        if let Some(action) = crate::ui::review::node_orca_menu(ui, &node.id) {
+            response.review = Some(action);
+        }
+    });
     let whippable = handle.is_some()
         && matches!(
             node.kind,
@@ -561,13 +578,86 @@ pub fn input_id(handle: &str) -> egui::Id {
     egui::Id::new(("terminal_input", handle))
 }
 
+/// Keep choices visible above tall screen previews; unknown layouts retain raw key controls.
+fn prompt_controls(
+    ui: &mut egui::Ui,
+    handle: &str,
+    prompt: Option<&PromptKind>,
+    enabled: bool,
+    requests: &mut Vec<ActionRequest>,
+) {
+    let options = prompt.map_or(&[][..], PromptKind::options);
+    if options.is_empty() {
+        ui.weak("Waiting for an answer — use the live screen and keys below.");
+    } else {
+        ui.strong(if matches!(prompt, Some(PromptKind::MultiSelect { .. })) {
+            "Select options, then press Enter to submit"
+        } else {
+            "Choose an answer"
+        });
+        egui::ScrollArea::vertical()
+            .id_salt(("prompt_options", handle))
+            .max_height(140.0)
+            .show(ui, |ui| {
+                for (index, option) in options.iter().enumerate() {
+                    let number = index + 1;
+                    let label = format!("{number}. {option}");
+                    // More than nine options require cursor navigation, not a multi-digit paste.
+                    if ui
+                        .add_enabled(enabled && number <= 9, egui::Button::new(label).wrap())
+                        .on_hover_text("Send this numbered key; use Enter to confirm if requested")
+                        .clicked()
+                    {
+                        let digit = number as u8;
+                        requests.push(ActionRequest::send(
+                            handle,
+                            InputKind::Digit(digit),
+                            TerminalInput::key(Key::Digit(digit)),
+                        ));
+                    }
+                }
+            });
+    }
+    ui.horizontal_wrapped(|ui| {
+        if options.is_empty() {
+            for digit in CHOICE_DIGITS {
+                if ui
+                    .add_enabled(enabled, egui::Button::new(digit.to_string()))
+                    .clicked()
+                {
+                    requests.push(ActionRequest::send(
+                        handle,
+                        InputKind::Digit(digit),
+                        TerminalInput::key(Key::Digit(digit)),
+                    ));
+                }
+            }
+        }
+        for (label, key) in [
+            ("↑", Key::Up),
+            ("↓", Key::Down),
+            ("←", Key::Left),
+            ("→", Key::Right),
+            ("Space", Key::Space),
+            ("Tab", Key::Tab),
+        ] {
+            if ui.add_enabled(enabled, egui::Button::new(label)).clicked() {
+                requests.push(ActionRequest::send(
+                    handle,
+                    InputKind::Navigation(key),
+                    TerminalInput::key(key),
+                ));
+            }
+        }
+    });
+}
+
 /// The input box, key buttons and last-action status for `handle`.
 fn input_area(
     ui: &mut egui::Ui,
     handle: &str,
     state: &mut InputPanelState,
     blocked: Option<&str>,
-    needs_input: bool,
     now_ms: i64,
     requests: &mut Vec<ActionRequest>,
 ) {
@@ -658,24 +748,6 @@ fn input_area(
                 InputKind::Interrupt,
                 TerminalInput::interrupt_key(),
             ));
-        }
-
-        if needs_input {
-            ui.separator();
-            for digit in CHOICE_DIGITS {
-                let label = digit.to_string();
-                if key_button(
-                    ui,
-                    &label,
-                    &format!("Pick choice {digit} (sends the digit key)"),
-                ) {
-                    requests.push(ActionRequest::send(
-                        handle,
-                        InputKind::Digit(digit),
-                        TerminalInput::key(Key::Digit(digit)),
-                    ));
-                }
-            }
         }
     });
 
@@ -830,10 +902,20 @@ fn header(
         });
 }
 
-fn screen_view(ui: &mut egui::Ui, id_salt: &str, screen: Option<&ScreenUpdate>, agent: AgentKind) {
+fn screen_view(
+    ui: &mut egui::Ui,
+    id_salt: &str,
+    screen: Option<&ScreenUpdate>,
+    agent: AgentKind,
+    raw: bool,
+) {
     let Some(screen) = screen else {
+        ui.weak("Waiting for the live screen…");
         return;
     };
+    if let Some(error) = &screen.error {
+        ui.colored_label(ui.visuals().warn_fg_color, error);
+    }
     let font_size = screen_font(ui, ui.available_width())
         .size
         .max(STYLED_MIN_FONT_SIZE);
@@ -841,7 +923,25 @@ fn screen_view(ui: &mut egui::Ui, id_salt: &str, screen: Option<&ScreenUpdate>, 
         .fill(ui.visuals().extreme_bg_color)
         .inner_margin(egui::Margin::symmetric(6, 4))
         .show(ui, |ui| {
-            styled_view(ui, id_salt, &screen.lines, agent, font_size);
+            if raw {
+                egui::ScrollArea::both()
+                    .id_salt((id_salt, &screen.handle, "raw"))
+                    .auto_shrink(false)
+                    .stick_to_bottom(true)
+                    .show(ui, |ui| {
+                        for line in &screen.lines {
+                            ui.add(
+                                egui::Label::new(
+                                    egui::RichText::new(line).monospace().size(font_size),
+                                )
+                                .wrap_mode(egui::TextWrapMode::Extend)
+                                .selectable(true),
+                            );
+                        }
+                    });
+            } else {
+                styled_view(ui, id_salt, &screen.lines, agent, font_size);
+            }
         });
 }
 
@@ -1152,6 +1252,172 @@ mod tests {
         assert!(texts.iter().any(|t| t == "answer 49"), "{texts:?}");
     }
 
+    fn click_prompt(text: &str, state: NodeState, label: &str) -> TerminalPanelResponse {
+        let mut node = node(NodeKind::Worker, true, Some("t1"));
+        node.state = state;
+        node.agent = Some(crate::orca::AgentIdentity::Claude);
+        let screen = ScreenUpdate {
+            handle: "t1".into(),
+            lines: text.lines().map(String::from).collect(),
+            status: None,
+            read_at_ms: 0,
+            error: None,
+        };
+        let terminal = Terminal {
+            handle: "t1".into(),
+            connected: true,
+            writable: true,
+            ..Default::default()
+        };
+        let mut state = InputPanelState::default();
+        let mut view = loaded_view(50);
+        let ctx = egui::Context::default();
+        let mut events = Vec::new();
+        let mut response = TerminalPanelResponse::default();
+        // Bottom panels settle their heights over the first frames. Locate the button
+        // after that layout, then send move/press/release on successive frames.
+        for i in 0..8 {
+            let input = egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(1200.0, 900.0),
+                )),
+                time: Some(i as f64 / 60.0),
+                events: std::mem::take(&mut events),
+                ..Default::default()
+            };
+            let mut output = ctx.run_ui(input, |ui| {
+                response = terminal_panel(
+                    ui,
+                    &node,
+                    Some(&screen),
+                    PanelInput {
+                        review_rows: &[],
+                        state: &mut state,
+                        terminal: Some(&terminal),
+                        conversation: Some(&mut view),
+                        is_node: &|_| false,
+                    },
+                    0,
+                );
+            });
+            output.textures_delta.clear();
+            if (4..7).contains(&i) {
+                let at = crate::ui::test_util::text_center(&output, label)
+                    .expect("prompt control is visible");
+                events = if i == 4 {
+                    vec![egui::Event::PointerMoved(at)]
+                } else {
+                    vec![egui::Event::PointerButton {
+                        pos: at,
+                        button: egui::PointerButton::Primary,
+                        pressed: i == 5,
+                        modifiers: egui::Modifiers::NONE,
+                    }]
+                };
+            }
+        }
+        response
+    }
+
+    #[test]
+    fn captured_tall_choice_is_visible_and_click_sends_only_its_digit() {
+        let text =
+            include_str!("../../tests/fixtures/screens/claude_choice_preview_2026_10_19.txt");
+        // The fresh screen must expose choices even before the sampled node state catches up.
+        let response = click_prompt(text, NodeState::Idle, "2. Ticket only");
+        assert_eq!(
+            response.requests,
+            vec![ActionRequest::send(
+                "t1",
+                InputKind::Digit(2),
+                TerminalInput::key(Key::Digit(2))
+            )]
+        );
+    }
+
+    #[test]
+    fn multiselect_can_toggle_navigate_and_submit_separately() {
+        let text = include_str!("../../tests/fixtures/screens/claude_multiselect_synthetic.txt");
+        for (label, kind, input) in [
+            (
+                "2. [✓] Export",
+                InputKind::Digit(2),
+                TerminalInput::key(Key::Digit(2)),
+            ),
+            (
+                "Space",
+                InputKind::Navigation(Key::Space),
+                TerminalInput::key(Key::Space),
+            ),
+            (
+                "↓",
+                InputKind::Navigation(Key::Down),
+                TerminalInput::key(Key::Down),
+            ),
+            (
+                "Tab",
+                InputKind::Navigation(Key::Tab),
+                TerminalInput::key(Key::Tab),
+            ),
+            ("⏎", InputKind::Enter, TerminalInput::enter_key()),
+        ] {
+            let response = click_prompt(text, NodeState::NeedsInput, label);
+            assert_eq!(
+                response.requests,
+                vec![ActionRequest::send("t1", kind, input)],
+                "{label}"
+            );
+        }
+    }
+
+    #[test]
+    fn unknown_prompt_keeps_raw_screen_and_numbered_keys() {
+        let mut node = node(NodeKind::Worker, true, Some("t1"));
+        node.state = NodeState::NeedsInput;
+        let texts = agent_pane(
+            &node,
+            &mut InputPanelState::default(),
+            &mut loaded_view(50),
+            None,
+        );
+        assert!(texts.iter().any(|t| t == "screen row"));
+        assert!(texts.iter().any(|t| t.contains("use the live screen")));
+        for digit in ["1", "4", "9"] {
+            let response = click_prompt(
+                "Unrecognized prompt rendering",
+                NodeState::NeedsInput,
+                digit,
+            );
+            let digit = digit.parse().unwrap();
+            assert_eq!(
+                response.requests,
+                vec![ActionRequest::send(
+                    "t1",
+                    InputKind::Digit(digit),
+                    TerminalInput::key(Key::Digit(digit))
+                )]
+            );
+        }
+    }
+
+    #[test]
+    fn permission_options_are_shown_and_do_not_submit_a_default() {
+        let response = click_prompt(
+            include_str!("../../tests/fixtures/screens/claude_permission_bash_synthetic.txt"),
+            NodeState::NeedsInput,
+            "3. No, and tell Claude what to do differently (esc)",
+        );
+        assert_eq!(
+            response.requests,
+            vec![ActionRequest::send(
+                "t1",
+                InputKind::Digit(3),
+                TerminalInput::key(Key::Digit(3))
+            )]
+        );
+    }
+
     #[test]
     fn transcript_view_takes_chunks_in_order_only() {
         use crate::chat::history::{HistoryChunk, HistoryRecord};
@@ -1201,7 +1467,7 @@ mod tests {
         use crate::ui::test_util::text_center;
         let node = node(NodeKind::Worker, true, Some("t1"));
         let details = frame(|ui| {
-            details_panel(ui, &node, None, None, 0);
+            details_panel(ui, &node, None, None, None, 0);
         });
         for label in ["kind", "terminal", "Close…"] {
             assert!(text_center(&details, label).is_some(), "{label} in details");

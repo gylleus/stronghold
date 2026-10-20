@@ -119,15 +119,20 @@ pub(super) fn librarian_pose(
     }
 }
 
+pub(super) fn shaft(room: Rect, scene: &Scene) -> Rect {
+    let px = room_px(room, scene.px);
+    Rect::from_min_max(
+        pos2(room.center().x - 8.0 * px, room.bottom() - px),
+        pos2(room.center().x + 8.0 * px, scene.gallery.center().y),
+    )
+}
+
 pub(super) fn paint(painter: &Painter, sprites: &Sprites, scene: &Scene, count: usize) {
     let Some(room) = scene.ledger else {
         return;
     };
     let px = room_px(room, scene.px);
-    let shaft = Rect::from_min_max(
-        pos2(room.center().x - 8.0 * px, room.bottom() - px),
-        pos2(room.center().x + 8.0 * px, scene.gallery.center().y),
-    );
+    let shaft = shaft(room, scene);
     sprites.passage(painter, shaft, px);
     sprites.ladder(painter, shaft, px);
     sprites.masonry(painter, room);
@@ -269,7 +274,7 @@ mod tests {
     use super::*;
     #[test]
     fn ledger_is_visible_without_overlapping_the_hold_at_every_pane_shape() {
-        use super::super::layout::{FarmInput, layout};
+        use super::super::layout::{FarmInput, Spot, layout};
         use super::super::layout_tests::node;
         use crate::model::{NodeKind, NodeState};
         use std::collections::{BTreeSet, HashSet};
@@ -289,6 +294,7 @@ mod tests {
                         .push(node("envoy", NodeKind::Envoy, None, NodeState::Idle));
                 }
                 let input = FarmInput {
+                    attention: &[],
                     snapshot: &clan,
                     hidden: &BTreeSet::new(),
                     pr_ready: &HashSet::new(),
@@ -348,12 +354,13 @@ mod tests {
                             others.push(hall);
                         }
                         others.extend(scene.comms.map(|c| c.chamber));
-                        others.extend(scene.comms.map(|c| c.shaft));
+                        for spot in [Spot::Landing(0), Spot::Storage(0), Spot::Comms] {
+                            others.extend(scene.upper_shaft(&spot).windows(2).map(|pair| {
+                                Rect::from_two_pos(pair[0], pair[1])
+                                    .expand(scene.upper_shaft_half_width(&spot))
+                            }));
+                        }
                         others.extend(scene.tunnels.iter().map(|t| t.chamber));
-                        others.push(Rect::from_min_max(
-                            pos2(scene.entrance_x() - 0.6 * scene.cell(), scene.surface_y),
-                            pos2(scene.entrance_x() + 0.6 * scene.cell(), scene.gallery.top()),
-                        ));
                         for r in others {
                             assert!(!route.intersects(r), "{at}: {r:?}");
                         }

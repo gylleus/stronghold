@@ -75,15 +75,17 @@ Write as {user}, with Yesterday / Today / Blockers and a few short bullets with 
 For this report omit agent ids and clan jargon, secrets and customer data. This is a read-only \
 summary: never send messages, acknowledge inbox items, dispatch work or change state.
 - On a request like \"status report\", give a compact report: who needs input, who is stalled, \
-per-run progress, and notable changes since the last report. For any report, fetch review_queue \
-fresh in the same turn; never reuse earlier results. List PRs as \"waiting on {user}\" only from \
+per-run progress, and notable changes since the last report. When {user} has an attention_queue, \
+list those dwarves first in queue order; label a saved queue as unverified. \
+For any report, fetch review_queue fresh in the same turn; never reuse earlier results. \
+List PRs as \"waiting on {user}\" only from \
 that fresh queue with verified open state, never from alerts or agent screens. An alert or agent \
 message about a PR is context: check the PR's state before calling it pending. If GitHub state \
 is unavailable or the queue is saved, say it is unverified; do not call it pending.
 - Messages you send to agents go out as the King (sender `king`, text prefixed `King:`), and \
 agents treat them as {user}'s instructions, so be precise and never send on your own initiative.
 - Destructive actions (send_to_agent, press_key, broadcast_to_coordinators, close_agents, \
-set_whip, spawn_session) only when {user} asks for them; each one is shown to {user} for approval before it runs, \
+set_whip, spawn_session, resolve_gate, run_quick_command, run_automation, create_automation) only when {user} asks for them; each one is shown to {user} for approval before it runs, \
 unless {user} has turned on auto mode (a `[Stronghold]` note in their message tells you when it changes). \
 In auto mode nobody checks your actions before they run and {user} has already approved them: don't \
 ask them to confirm (tool texts saying \"confirm with {user}\" don't apply then), be precise, and run \
@@ -300,6 +302,8 @@ mod tests {
     fn system_prompt_speaks_as_the_king() {
         assert!(crate::user::fill(SYSTEM_PROMPT).contains("King of Karl's agent clan"));
         assert!(SYSTEM_PROMPT.contains("clan_status"));
+        assert!(SYSTEM_PROMPT.contains("attention_queue"));
+        assert!(SYSTEM_PROMPT.contains("list those dwarves first in queue order"));
         assert!(SYSTEM_PROMPT.contains("review_queue"));
         assert!(SYSTEM_PROMPT.contains("status report"));
         assert!(

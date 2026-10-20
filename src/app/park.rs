@@ -33,6 +33,9 @@ impl StrongholdApp {
         } else {
             self.parking.unpark(id).is_some()
         };
+        if park {
+            self.remove_attention(id);
+        }
         if changed {
             log::info!("{} {id}", if park { "parked" } else { "woke" });
             self.overlays_changed = true;

@@ -1,0 +1,49 @@
+────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+ ☐ Launch
+│ Create this VROOM ticket and start one Codex worker (gpt-6-astra, high effort) on it in a new depict worktree, with me as its coordinator?
+❯ 1. Create + launch              ┌─────────────────────────────────────────────────────────────────────────────────┐
+  2. Ticket only                  │ Title: Recs editor: offer cart-seeded per-product steps on any-context surfaces │
+  3. Change the draft             │                                                                                 │
+                                  │ Context                                                                         │
+                                  │                                                                                 │
+                                  │ Hestra's checkout extension calls the v3 cart surface                           │
+                                  │ (context any). The engine and the worker already accept                         │
+                                  │ a cart-only seed on any surfaces (recs-core                                     │
+                                  │ config/surface.rs:223-235; depict schema.ts                                     │
+                                  │ stepNeedsProductContext). The editor can't build one:                           │
+                                  │ - the add-step menu hides Bought together / Viewed                              │
+                                  │   together / Similar products / Generative cross-sell                           │
+                                  │   off product context (algorithmCatalog.ts:72-76,                               │
+                                  │   StepChips.tsx:74-76, StepList.tsx:81-82)                                      │
+                                  │ - defaultStepForKind seeds product:1 (types.ts:51)                              │
+                                  │   Today only 'Order by similarity' can use the cart there.                      │
+                                  │                                                                                 │
+                                  │ Goal                                                                            │
+                                  │                                                                                 │
+                                  │ Staff and live-flagged merchants can add those four                             │
+                                  │ steps to an any surface, starting from the cart.                                │
+                                  │                                                                                 │
+                                  │ Scope                                                                           │
+                                  │                                                                                 │
+                                  │ - Offer the per-product kinds on any surfaces only when                         │
+                                  │   live authoring is enabled (useLiveRecommendationsEnabled)                     │
+                                  │ - New such step defaults to seed {cart:1}; 'product on                          │
+                                  │   page' stays disabled (SeedMix already does this)                              │
+                                  │ - Category surfaces too, only if recs-core composes a                           │
+                                  │   cart-only seed there (verify)                                                 │
+                                  │ - Hint that the preview uses an empty cart                                      │
+                                  │ - Tests + real browser pass on the dev store                                    │
+                                  │                                                                                 │
+                                  │ Out of scope                                                                    │
+                                  │                                                                                 │
+                                  │ - Removing the live_recommendations gate (decided: keep)                        │
+                                  │ - Cart-aware enable-time defaults                                               │
+                                  │ - Preview with a chosen cart                                                    │
+                                  │ - Cart-relative filters, realtime cart support                                  │
+                                  │                                                                                 │
+                                  │ Priority: Medium · Label: Feature · Unassigned                                  │
+                                  └─────────────────────────────────────────────────────────────────────────────────┘
+                                  Notes: press n to add notes
+────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+  Chat about this
+Enter to select · ↑/↓ to navigate · n to add notes · Esc to cancel
