@@ -60,6 +60,15 @@ impl AttentionQueue {
         self.entries.iter().find(|e| e.node_id == id.as_str())
     }
 
+    /// A slot shortcut toggles membership; zero is the explicit leave command.
+    pub fn toggle_slot(&mut self, node: &Node, slot: u8, now_ms: i64) -> bool {
+        if slot == 0 || self.get(&node.id).is_some_and(|e| e.slot == slot) {
+            self.remove(&node.id)
+        } else {
+            self.enqueue(node, slot, now_ms)
+        }
+    }
+
     pub fn enqueue(&mut self, node: &Node, slot: u8, now_ms: i64) -> bool {
         if !(1..=9).contains(&slot)
             || !eligible(node)

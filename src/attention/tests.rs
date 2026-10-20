@@ -49,6 +49,26 @@ fn priority_fifo_same_slot_and_move_to_back_even_when_clock_rolls_back() {
 }
 
 #[test]
+fn audience_removal_same_slot_toggles_and_persists_like_explicit_leave() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join(FILE);
+    let mut q = AttentionQueue::load(path.clone());
+    q.enqueue(&node("other"), 3, 1);
+    assert!(q.toggle_slot(&node("a"), 1, 2));
+    assert!(q.toggle_slot(&node("a"), 3, 3));
+    assert_eq!(order(&q), [("other", 3), ("a", 3)]);
+    assert!(q.toggle_slot(&node("a"), 3, 4));
+    assert_eq!(order(&q), [("other", 3)]);
+    assert_eq!(order(&AttentionQueue::load(path.clone())), [("other", 3)]);
+    assert!(q.toggle_slot(&node("a"), 3, 5));
+    assert_eq!(order(&q), [("other", 3), ("a", 3)]);
+    assert!(q.toggle_slot(&node("a"), 0, 6));
+    assert_eq!(order(&AttentionQueue::load(path)), [("other", 3)]);
+    assert!(!q.toggle_slot(&node("a"), 0, 7));
+    assert!(!q.toggle_slot(&node("a"), 10, 8));
+}
+
+#[test]
 fn persistence_startup_and_clean_poll_pruning() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("nested").join(FILE);

@@ -20,11 +20,13 @@ Resurrect 64 palette, native “Hold pixels”.*
 
 - **Watch the clan.** See coordinators, workers and subagents in the hold. Select a
   dwarf to read its terminal and send input; filter by repo or run to find your work.
-- **Line up your next conversations.** Select a dwarf, leave any text input (Esc),
-  then press **1–9** to join the Audience line beside the King (1 nearest the throne).
+- **Line up your next conversations.** Select a dwarf and press **⌘1–⌘9** to join
+  the Audience line beside the King (1 nearest the throne), even while typing in chat
+  or a terminal input. Pressing its current ⌘number again takes it out.
   The **key left of 1** (§/° on Swedish Mac, backtick/tilde on US) takes it out;
-  **0** is unbound.
-  Numpad digits work too. Repeating its number keeps its place; another number moves
+  this plain key requires leaving the text input first (Esc). Its ⌘ variant is
+  reserved for macOS window switching. Plain digits and **⌘0** are unbound.
+  Command with numpad digits works too. Another ⌘number moves
   it behind the dwarves already in that slot. Only the primary selected dwarf moves.
   The line survives restarts and clears a dwarf when you send input, park or close it,
   or it finishes or fails. The empty room disappears from the layout after two minutes.

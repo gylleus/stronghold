@@ -789,11 +789,7 @@ impl StrongholdApp {
             }
             KeyCommand::QueueSlot(slot) => {
                 if let Some(node) = current.and_then(|id| snapshot.node(id)) {
-                    if slot == 0 {
-                        self.attention.remove(&node.id);
-                    } else {
-                        self.attention.enqueue(node, slot, now_ms());
-                    }
+                    self.attention.toggle_slot(node, slot, now_ms());
                     self.farm.set_attention(self.attention.ordered_entries());
                 }
                 None
