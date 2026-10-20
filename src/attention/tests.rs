@@ -172,3 +172,301 @@ fn only_live_unparked_terminal_dwarves_and_slots_one_to_nine() {
         q.remove(&n.id);
     }
 }
+
+fn save_report(dir: &std::path::Path, handle: &str, kind: &str, at: i64) {
+    let report = crate::agent_reports::Report::new(
+        &serde_json::json!({"kind":kind,"summary":format!("{handle} report"),"url":"/tmp/result.md"}),
+        crate::review::mark::Origin { terminal_handle: Some(handle.into()), ..Default::default() }, at,
+    ).unwrap();
+    crate::agent_reports::Store::open(&dir.join(crate::agent_reports::FILE))
+        .unwrap()
+        .accept(report)
+        .unwrap();
+}
+
+#[test]
+fn reports_precede_slots_and_closed_reports_survive_restart_until_acknowledged() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join(FILE);
+    let data = ClanData {
+        terminals: vec![Terminal {
+            handle: "manual".into(),
+            connected: true,
+            ..Default::default()
+        }],
+        ..Default::default()
+    };
+    save_report(dir.path(), "done-old", "done", 10);
+    save_report(dir.path(), "done-new", "done", 30);
+    save_report(dir.path(), "question", "question", 20);
+    save_report(dir.path(), "blocked", "blocked", 40);
+    let mut snapshot = ClanSnapshot::build(&data, 50);
+    let mut q = AttentionQueue::load(path.clone());
+    q.enqueue(snapshot.node(&NodeId::terminal("manual")).unwrap(), 1, 1);
+    q.refresh_reports(&data, &snapshot, None).unwrap();
+    q.reconcile(Some(&data), &snapshot);
+    assert_eq!(
+        order(&q),
+        [
+            ("blocked", 0),
+            ("question", 0),
+            ("done-new", 0),
+            ("done-old", 0),
+            ("manual", 1)
+        ]
+    );
+    snapshot.apply_reports(q.ordered_entries());
+    let closed = snapshot.node(&NodeId::terminal("done-new")).unwrap();
+    assert!(!closed.live);
+    assert_eq!(closed.preview.as_deref(), Some("done-new report"));
+    let mut reloaded = AttentionQueue::load(path.clone());
+    reloaded.refresh_reports(&data, &snapshot, None).unwrap();
+    assert_eq!(order(&reloaded), order(&q));
+    reloaded.toggle_slot(closed, 0, 100);
+    let mut reloaded = AttentionQueue::load(path);
+    reloaded.refresh_reports(&data, &snapshot, None).unwrap();
+    assert!(
+        !reloaded
+            .ordered_entries()
+            .iter()
+            .any(|e| e.node_id == closed.id.as_str())
+    );
+    let mut view = crate::control::view::StatusView {
+        published_at_ms: 100,
+        ..Default::default()
+    };
+    view.set_attention_queue(&reloaded);
+    let value = serde_json::to_value(&view.attention_queue).unwrap();
+    assert_eq!(value[0]["kind"], "blocked");
+    assert_eq!(value[0]["summary"], "blocked report");
+    assert_eq!(value[0]["url"], "/tmp/result.md");
+    assert_eq!(value[0]["agent_label"], "blocked");
+    assert_eq!(value[0]["age_ms"], 60);
+    assert!(value[0].get("acknowledged").is_none());
+}
+
+#[test]
+fn direct_reports_stay_when_work_resumes() {
+    for kind in ["question", "blocked", "done"] {
+        let dir = tempfile::tempdir().unwrap();
+        save_report(dir.path(), "agent", kind, 10);
+        let mut data = ClanData {
+            terminals: vec![Terminal {
+                handle: "agent".into(),
+                connected: true,
+                last_output_at: Some(crate::orca::Timestamp::Millis(11)),
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+        let mut q = AttentionQueue::load(dir.path().join(FILE));
+        let mut snapshot = ClanSnapshot::build(&data, 11);
+        assert_eq!(
+            snapshot.node(&NodeId::terminal("agent")).unwrap().state,
+            NodeState::Working
+        );
+        q.refresh_reports(&data, &snapshot, None).unwrap();
+        snapshot.apply_reports(q.ordered_entries());
+        assert_eq!(
+            snapshot.node(&NodeId::terminal("agent")).unwrap().state,
+            if kind == "done" {
+                NodeState::Working
+            } else {
+                NodeState::NeedsInput
+            }
+        );
+        let later = 11 + crate::ask::ASK_SETTLE_MS;
+        data.terminals[0].last_output_at = Some(crate::orca::Timestamp::Millis(later));
+        let snapshot = ClanSnapshot::build(&data, later);
+        q.refresh_reports(&data, &snapshot, None).unwrap();
+        assert_eq!(q.ordered_entries().len(), 1);
+        let store = crate::agent_reports::Store::open(&dir.path().join(crate::agent_reports::FILE))
+            .unwrap();
+        assert!(!store.reports[0].acknowledged);
+    }
+}
+
+#[test]
+fn a_silent_build_resuming_does_not_clear_a_direct_report() {
+    let dir = tempfile::tempdir().unwrap();
+    save_report(dir.path(), "agent", "question", 10);
+    let mut data = ClanData {
+        terminals: vec![Terminal {
+            handle: "agent".into(),
+            connected: true,
+            last_output_at: Some(crate::orca::Timestamp::Millis(20)),
+            ..Default::default()
+        }],
+        ..Default::default()
+    };
+    let path = dir.path().join(FILE);
+    let mut queue = AttentionQueue::load(path.clone());
+    let now = 20 + crate::model::WORKING_WINDOW_MS + 1;
+    let snapshot = ClanSnapshot::build(&data, now);
+    assert_eq!(
+        snapshot.node(&NodeId::terminal("agent")).unwrap().state,
+        NodeState::Idle
+    );
+    queue.refresh_reports(&data, &snapshot, None).unwrap();
+    assert_eq!(queue.ordered_entries().len(), 1);
+    let mut queue = AttentionQueue::load(path);
+    data.terminals[0].last_output_at = Some(crate::orca::Timestamp::Millis(now + 1));
+    let snapshot = ClanSnapshot::build(&data, now + 1);
+    queue.refresh_reports(&data, &snapshot, None).unwrap();
+    assert_eq!(queue.ordered_entries().len(), 1);
+}
+
+#[test]
+fn resolving_a_pane_does_not_change_the_reporters_replacement_identity() {
+    let dir = tempfile::tempdir().unwrap();
+    let origin = crate::review::mark::Origin {
+        pane_key: Some("tab:leaf".into()),
+        ..Default::default()
+    };
+    let data = ClanData {
+        terminals: vec![Terminal {
+            handle: "agent".into(),
+            tab_id: Some("tab".into()),
+            leaf_id: Some("leaf".into()),
+            connected: true,
+            ..Default::default()
+        }],
+        ..Default::default()
+    };
+    let snapshot = ClanSnapshot::build(&data, 20);
+    let path = dir.path().join(crate::agent_reports::FILE);
+    let make = |summary| {
+        crate::agent_reports::Report::new(
+            &serde_json::json!({"kind":"done","summary":summary}),
+            origin.clone(),
+            10,
+        )
+        .unwrap()
+    };
+    crate::agent_reports::Store::open(&path)
+        .unwrap()
+        .accept(make("first"))
+        .unwrap();
+    let mut queue = AttentionQueue::load(dir.path().join(FILE));
+    queue.refresh_reports(&data, &snapshot, None).unwrap();
+    assert_eq!(queue.ordered_entries()[0].node_id, "term:agent");
+    assert_eq!(queue.ordered_entries()[0].handle, "agent");
+    crate::agent_reports::Store::open(&path)
+        .unwrap()
+        .accept(make("replacement"))
+        .unwrap();
+    queue.refresh_reports(&data, &snapshot, None).unwrap();
+    assert_eq!(queue.ordered_entries().len(), 1);
+    assert_eq!(
+        queue.ordered_entries()[0].report.as_ref().unwrap().summary,
+        "replacement"
+    );
+}
+
+#[test]
+fn unrelated_permission_prompts_do_not_clear_direct_question_or_blocked_reports() {
+    for kind in ["question", "blocked"] {
+        let dir = tempfile::tempdir().unwrap();
+        save_report(dir.path(), "agent", kind, 10);
+        let mut data = ClanData {
+            terminals: vec![Terminal {
+                handle: "agent".into(),
+                connected: true,
+                last_output_at: Some(crate::orca::Timestamp::Millis(20)),
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+        let mut snapshot = ClanSnapshot::build(&data, 20);
+        snapshot
+            .nodes
+            .iter_mut()
+            .find(|n| n.id == NodeId::terminal("agent"))
+            .unwrap()
+            .state = NodeState::NeedsInput;
+        let mut queue = AttentionQueue::load(dir.path().join(FILE));
+        queue.refresh_reports(&data, &snapshot, None).unwrap();
+        let now = 20 + crate::ask::ASK_SETTLE_MS;
+        data.terminals[0].last_output_at = Some(crate::orca::Timestamp::Millis(now));
+        let snapshot = ClanSnapshot::build(&data, now);
+        queue.refresh_reports(&data, &snapshot, None).unwrap();
+        assert_eq!(queue.ordered_entries().len(), 1);
+    }
+}
+
+#[test]
+fn ask_reports_clear_with_the_existing_ask_predicate_even_after_restart() {
+    let dir = tempfile::tempdir().unwrap();
+    let report_path = dir.path().join(crate::agent_reports::FILE);
+    save_report(dir.path(), "agent", "question", 10);
+    {
+        let mut store = crate::agent_reports::Store::open(&report_path).unwrap();
+        store.reports[0].from_ask = true;
+        store.save().unwrap();
+    }
+    let mut data = ClanData {
+        terminals: vec![Terminal {
+            handle: "agent".into(),
+            connected: true,
+            last_output_at: Some(crate::orca::Timestamp::Millis(20)),
+            ..Default::default()
+        }],
+        ..Default::default()
+    };
+    let mut asks = crate::ask::Asks::new();
+    asks.insert(
+        "agent",
+        crate::ask::PendingAsk {
+            question: "agent report".into(),
+            at_ms: 10,
+        },
+    );
+    for now in [20, 31_000, 31_001, 11 + crate::ask::ASK_SETTLE_MS] {
+        if now != 31_000 {
+            data.terminals[0].last_output_at = Some(crate::orca::Timestamp::Millis(now));
+        }
+        let mut queue = AttentionQueue::load(dir.path().join(FILE));
+        let snapshot = ClanSnapshot::build(&data, now);
+        queue.refresh_reports(&data, &snapshot, None).unwrap();
+        asks.prune(&data, None);
+        assert_eq!(queue.ordered_entries().is_empty(), asks.is_empty());
+    }
+    assert!(asks.is_empty());
+    assert!(
+        crate::agent_reports::Store::open(&report_path)
+            .unwrap()
+            .reports[0]
+            .acknowledged
+    );
+}
+
+#[test]
+fn reported_agents_keep_their_parked_state() {
+    let dir = tempfile::tempdir().unwrap();
+    save_report(dir.path(), "agent", "question", 10);
+    let data = ClanData {
+        terminals: vec![Terminal {
+            handle: "agent".into(),
+            connected: true,
+            ..Default::default()
+        }],
+        ..Default::default()
+    };
+    let mut snapshot = ClanSnapshot::build(&data, 20);
+    snapshot
+        .nodes
+        .iter_mut()
+        .find(|n| n.id == NodeId::terminal("agent"))
+        .unwrap()
+        .parked_at_ms = Some(5);
+    let queue = AttentionQueue::load(dir.path().join(FILE));
+    snapshot.apply_reports(queue.ordered_entries());
+    assert_eq!(
+        snapshot
+            .node(&NodeId::terminal("agent"))
+            .unwrap()
+            .parked_at_ms,
+        Some(5)
+    );
+    assert_eq!(queue.ordered_entries().len(), 1);
+}

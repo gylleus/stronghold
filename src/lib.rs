@@ -4,6 +4,7 @@
 #![allow(dead_code)]
 
 pub mod actions;
+pub mod agent_reports;
 pub mod app;
 pub mod ask;
 pub mod attention;

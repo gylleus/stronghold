@@ -194,8 +194,9 @@ pub fn definitions() -> Vec<Value> {
         tool(
             "attention_queue",
             "Attention queue",
-            "Read {user}'s attention queue front first, with slot positions and agent state. \
-             When Stronghold is down this is the saved queue. Only {user} changes it, by keyboard.",
+            "Read {user}'s attention queue: question/blocked reports first, then done reports, then \
+             their slot-ordered entries. Includes report summaries and links. Closed agents stay until acknowledged. Works from saved \
+             reports while Stronghold is down.",
             object(json!({}), &[]),
             READ,
         ),
@@ -369,7 +370,9 @@ pub fn definitions() -> Vec<Value> {
             "spawn_session",
             "Start a new dwarf",
             "Starts a new dwarf: a dedicated Claude or Codex agent session in Orca working on one \
-             task, with an initial prompt (\"make a new dwarf for X\" means this). Waits \
+             task, with an initial prompt (\"make a new dwarf for X\" means this). Include in the kickoff \
+             prompt: report done work and questions to {user} with report_to_karl, never tell_king, \
+             and never message the King. Waits \
              until the prompt visibly started (answering the Bypass Permissions / folder trust \
              modals and submitting a parked prompt). Modes: \"worktree\" runs a fresh agent in \
              an existing worktree (give worktree: id, path, <repo>/<name> or name); \
@@ -671,6 +674,22 @@ fn attention_output(queue: &Value, fallback: bool, now: i64) -> ToolResult {
         lines.push("Empty.".into());
     }
     for e in &entries {
+        if let Some(report) = &e.report {
+            lines.push(format!(
+                "- {} {} `{}` · {} · {}{}",
+                report.kind,
+                e.label,
+                e.node_id,
+                since(now, e.queued_at_ms),
+                report.summary,
+                report
+                    .url
+                    .as_ref()
+                    .map(|u| format!(" · {u}"))
+                    .unwrap_or_default()
+            ));
+            continue;
+        }
         lines.push(format!(
             "- {}.{} {} `{}` · {} · {} · queued {}",
             e.slot,

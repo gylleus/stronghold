@@ -37,6 +37,12 @@ impl StrongholdApp {
     pub(super) fn control_ask(&mut self, ask: AskRequest) -> Result<Value, ControlError> {
         let now = now_ms();
         let node = self.caller(&ask.origin).cloned();
+        record_question_report(
+            crate::agent_reports::default_path().as_deref(),
+            node.as_ref(),
+            &ask,
+            now,
+        );
         let (incoming, waiting) = prepare_ask(&mut self.asks, node.as_ref(), &ask, now);
         let outcome = self.raise(incoming);
         if waiting {
@@ -132,6 +138,11 @@ impl StrongholdApp {
             node.label,
             req.outcome.name(),
             req.summary
+        );
+        clear_finished_reports(
+            crate::agent_reports::default_path().as_deref(),
+            &node,
+            &req.origin,
         );
         self.finished.record(record.clone());
         self.remove_attention(&node.id);
@@ -231,6 +242,50 @@ fn lorekeeper_reported(
             )
             .is_ok_and(|r| r.run_id == s.run_id && Some(r.terminal.as_str()) == terminal)
     })
+}
+
+fn record_question_report(
+    path: Option<&std::path::Path>,
+    node: Option<&Node>,
+    ask: &AskRequest,
+    now: i64,
+) {
+    if let Some(path) = path
+        && let Some(report) = question_report(node, ask, now)
+        && let Err(error) =
+            crate::agent_reports::Store::open(path).and_then(|mut store| store.accept(report))
+    {
+        log::warn!("saving question report: {error}");
+    }
+}
+
+fn clear_finished_reports(path: Option<&std::path::Path>, node: &Node, origin: &Origin) {
+    if let Some(path) = path
+        && let Err(error) = crate::agent_reports::Store::open(path)
+            .and_then(|mut store| store.acknowledge_agent(node.id.as_str(), origin))
+    {
+        log::warn!("clearing finished agent reports: {error}");
+    }
+}
+
+fn question_report(
+    node: Option<&Node>,
+    ask: &AskRequest,
+    now: i64,
+) -> Option<crate::agent_reports::Report> {
+    if node.is_some_and(|n| n.kind == NodeKind::Envoy) {
+        return None;
+    }
+    let mut report = crate::agent_reports::Report::for_node(
+        "question",
+        &ask.question,
+        ask.url.as_deref(),
+        ask.origin.clone(),
+        node,
+        now,
+    )?;
+    report.from_ask = true;
+    Some(report)
 }
 
 /// Records the question separately from notification delivery so the inbox and node state
@@ -383,6 +438,10 @@ mod tests {
             let mut asks = Asks::new();
             let (_, waiting) = prepare_ask(&mut asks, Some(node), &request, 100);
             assert_eq!(waiting, kind != NodeKind::Envoy, "{kind:?}");
+            assert_eq!(
+                question_report(Some(node), &request, 1).is_some(),
+                kind != NodeKind::Envoy
+            );
             snapshot.mark_waiting(&asks.waiting(&data, None));
             assert_eq!(
                 snapshot.node(&NodeId::terminal("t1")).unwrap().state,
@@ -396,5 +455,116 @@ mod tests {
         }
         let (_, waiting) = prepare_ask(&mut Asks::new(), None, &request, 100);
         assert!(!waiting);
+    }
+}
+
+#[cfg(test)]
+mod report_tests {
+    use super::*;
+    use crate::agent_reports::{Report, Store};
+
+    fn request() -> AskRequest {
+        AskRequest {
+            question: "Which path?".into(),
+            context: String::new(),
+            severity: Severity::Warn,
+            url: None,
+            origin: Origin {
+                terminal_handle: Some("agent".into()),
+                ..Default::default()
+            },
+        }
+    }
+    fn node() -> Node {
+        let data = crate::clan::ClanData {
+            terminals: vec![crate::orca::Terminal {
+                handle: "agent".into(),
+                connected: true,
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+        crate::model::ClanSnapshot::build(&data, 0)
+            .node(&crate::model::NodeId::terminal("agent"))
+            .unwrap()
+            .clone()
+    }
+    #[test]
+    fn questions_still_notify_without_identity_or_with_invalid_report_urls() {
+        let mut ask = request();
+        ask.origin = Origin::default();
+        assert!(question_report(None, &ask, 1).is_none());
+        let mut asks = crate::ask::Asks::new();
+        assert_eq!(
+            prepare_ask(&mut asks, None, &ask, 1).0.message,
+            ask.question
+        );
+        for url in [
+            "https://",
+            "https://a b",
+            &format!("https://{}", "a".repeat(2000)),
+        ] {
+            let ask = AskRequest::from_params(
+                &json!({"question":"Which?","url":url,"origin":request().origin}),
+            )
+            .unwrap();
+            let report = question_report(Some(&node()), &ask, 1).unwrap();
+            assert_eq!(report.url, None);
+            assert!(report.from_ask);
+            assert_eq!(
+                prepare_ask(&mut asks, Some(&node()), &ask, 1)
+                    .0
+                    .url
+                    .as_deref(),
+                Some(url)
+            );
+        }
+    }
+    #[test]
+    fn report_storage_failure_does_not_prevent_asking_or_finishing() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("reports.json");
+        std::fs::write(&path, "corrupt").unwrap();
+        let ask = request();
+        record_question_report(Some(&path), Some(&node()), &ask, 1);
+        let mut asks = crate::ask::Asks::new();
+        assert!(prepare_ask(&mut asks, Some(&node()), &ask, 1).1);
+        clear_finished_reports(Some(&path), &node(), &ask.origin);
+        assert_eq!(std::fs::read_to_string(path).unwrap(), "corrupt");
+    }
+    #[test]
+    fn finishing_acknowledges_existing_reports_without_creating_a_new_one() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("reports.json");
+        let ask = request();
+        record_question_report(Some(&path), Some(&node()), &ask, 1);
+        let other = Report::new(
+            &json!({"kind":"done","summary":"Other agent"}),
+            Origin {
+                terminal_handle: Some("other".into()),
+                ..Default::default()
+            },
+            2,
+        )
+        .unwrap();
+        Store::open(&path).unwrap().accept(other).unwrap();
+        clear_finished_reports(Some(&path), &node(), &ask.origin);
+        let store = Store::open(&path).unwrap();
+        assert_eq!(store.reports.len(), 2);
+        assert!(store.reports[0].acknowledged);
+        assert_eq!(store.reports[0].kind, "question");
+        assert!(!store.reports[1].acknowledged);
+    }
+    #[test]
+    fn question_report_truncates_once_and_uses_the_resolved_node() {
+        let mut ask = request();
+        ask.question = "x".repeat(600);
+        let mut node = node();
+        node.label = "Worker".into();
+        let report = question_report(Some(&node), &ask, 1).unwrap();
+        assert_eq!(report.summary.chars().count(), 500);
+        assert_eq!(report.node_id, node.id.as_str());
+        assert_eq!(report.label, "Worker");
+        assert_eq!(report.notice().title, "? Worker");
     }
 }

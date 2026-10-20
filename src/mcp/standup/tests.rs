@@ -77,7 +77,7 @@ fn collects_recent_completions_without_screens_or_writes_and_reports_missing_sou
     let root = tempfile::tempdir().unwrap();
     let inbox_path = root.path().join("inbox.json");
     let env = ReviewEnv {
-        king_inbox: Some(inbox_path.clone()),
+        agent_reports: Some(inbox_path.clone()),
         ..Default::default()
     };
     let output = collect(
@@ -164,34 +164,30 @@ fn standup_rejects_arguments_before_any_io() {
 }
 
 #[test]
-fn inbox_snapshot_keeps_receipts_and_legacy_files_untouched() {
+fn reports_snapshot_includes_acknowledged_reports_without_writing() {
     let dir = tempfile::tempdir().unwrap();
-    let path = dir.path().join(crate::king_inbox::FILE);
-    let old = dir.path().join("queen-inbox.json");
-    let message = |id, at| {
+    let path = dir.path().join(crate::agent_reports::FILE);
+    let report = |id, at, acknowledged| {
         json!({
-            "id": id, "at_ms": at, "message": "A reported blocker", "kind": "blocked",
-            "url": null, "origin": {}, "node_id": null, "label": "worker",
-            "session_id": null, "delivered": false
+            "id":id, "at_ms":at, "summary":"Reported result", "kind":"done",
+            "url":null,"origin":{"terminal_handle":id},"node_id":format!("term:{id}"),"label":"worker","acknowledged":acknowledged
         })
     };
-    let current = json!([message("new", 20), message("old", 9)]).to_string();
-    let legacy = json!([
-        message("new", 20),
-        message("legacy", 10),
-        message("future", 31)
+    let current = json!([
+        report("new", 20, false),
+        report("ack", 10, true),
+        report("old", 9, true),
+        report("future", 31, false)
     ])
     .to_string();
     std::fs::write(&path, &current).unwrap();
-    std::fs::write(&old, &legacy).unwrap();
-    let result = inbox_snapshot(&path, 10, 30);
+    let result = reports_snapshot(&path, 10, 30);
     let messages = result["messages"].as_array().unwrap();
     assert_eq!(messages.len(), 2);
     assert_eq!(messages[0]["at_ms"], 20);
     assert_eq!(messages[1]["at_ms"], 10);
     assert_eq!(std::fs::read_to_string(&path).unwrap(), current);
-    assert_eq!(std::fs::read_to_string(&old).unwrap(), legacy);
-    assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 2);
-    std::fs::write(&old, "broken JSON").unwrap();
-    assert_eq!(inbox_snapshot(&path, 10, 30)["incomplete"], true);
+    assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 1);
+    std::fs::write(&path, "broken JSON").unwrap();
+    assert_eq!(reports_snapshot(&path, 10, 30)["incomplete"], true);
 }

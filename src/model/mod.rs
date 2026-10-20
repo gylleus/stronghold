@@ -497,6 +497,47 @@ impl ClanSnapshot {
         self.add_king();
     }
 
+    pub fn apply_reports(&mut self, entries: &[crate::attention::Entry]) {
+        for entry in entries {
+            let Some(report) = &entry.report else {
+                continue;
+            };
+            let id = NodeId(entry.node_id.clone());
+            if let Some(&i) = self.index.get(&id) {
+                let node = &mut self.nodes[i];
+                if report.needs_input() && node.kind != NodeKind::Envoy && node.live {
+                    node.state = NodeState::NeedsInput;
+                }
+                node.preview = Some(report.summary.clone());
+                node.released_at_ms = None;
+            } else {
+                self.nodes.push(Node {
+                    id: id.clone(),
+                    kind: NodeKind::Terminal,
+                    label: report.label.clone(),
+                    terminal_handle: report.origin.terminal_handle.clone(),
+                    live: false,
+                    state: NodeState::Done,
+                    preview: Some(report.summary.clone()),
+                    run_id: None,
+                    task_id: None,
+                    dispatch_id: None,
+                    agent: None,
+                    worktree_path: None,
+                    branch: None,
+                    last_output_ms: Some(report.at_ms),
+                    worker_state: None,
+                    dispatch_status: None,
+                    worker_terminal_state: None,
+                    released_at_ms: None,
+                    parked_at_ms: None,
+                });
+                self.index.insert(id, self.nodes.len() - 1);
+            }
+        }
+        self.add_king();
+    }
+
     /// Shows sessions that finished themselves ([`crate::finish`]) as done: a node still in
     /// the snapshot (its terminal not yet closed) turns Done; a closed one comes back as a
     /// fading Done terminal. Workers keep their run's own node. Updates the king.

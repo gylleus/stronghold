@@ -72,6 +72,17 @@ pub struct AttentionEntryView {
     pub run_id: Option<String>,
     pub task_id: Option<String>,
     pub queued_at_ms: i64,
+    #[serde(flatten)]
+    pub report: Option<ReportView>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ReportView {
+    pub kind: String,
+    pub summary: String,
+    pub url: Option<String>,
+    pub agent_label: String,
+    pub age_ms: i64,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
@@ -570,6 +581,13 @@ impl StatusView {
                     run_id: agent.and_then(|a| a.run_id.clone()),
                     task_id: agent.and_then(|a| a.task_id.clone()),
                     queued_at_ms: entry.queued_at_ms,
+                    report: entry.report.as_ref().map(|r| ReportView {
+                        kind: r.kind.clone(),
+                        summary: r.summary.clone(),
+                        url: r.url.clone(),
+                        agent_label: r.label.clone(),
+                        age_ms: (self.published_at_ms - r.at_ms).max(0),
+                    }),
                 }
             })
             .collect();

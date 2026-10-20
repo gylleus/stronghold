@@ -1,4 +1,4 @@
-//! The user's persisted priority line, independent of an agent's reported state.
+//! Outstanding agent reports followed by the user's saved priority slots.
 
 use std::{fs, io, path::PathBuf};
 
@@ -17,6 +17,8 @@ pub struct Entry {
     pub label: String,
     pub slot: u8,
     pub queued_at_ms: i64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub report: Option<crate::agent_reports::Report>,
 }
 
 pub fn eligible(node: &Node) -> bool {
@@ -31,6 +33,8 @@ pub fn eligible(node: &Node) -> bool {
 pub struct AttentionQueue {
     path: Option<PathBuf>,
     entries: Vec<Entry>,
+    reports: Vec<Entry>,
+    ordered: Vec<Entry>,
 }
 
 impl AttentionQueue {
@@ -45,15 +49,46 @@ impl AttentionQueue {
             .unwrap_or_default();
         entries.retain(|e| (1..=9).contains(&e.slot));
         entries.sort_by_key(|e| (e.slot, e.queued_at_ms));
-        Self {
+        let reports = crate::envoy::inbox::load::<Vec<crate::agent_reports::Report>>(
+            &path.with_file_name(crate::agent_reports::FILE),
+        )
+        .unwrap_or_else(|e| {
+            log::warn!("loading agent reports: {e}");
+            Vec::new()
+        });
+        let mut queue = Self {
             path: Some(path),
             entries,
-        }
+            reports: Self::report_entries(reports),
+            ordered: Vec::new(),
+        };
+        queue.reorder();
+        queue
     }
 
-    /// Front first; ties within a slot keep their enqueue order.
+    fn report_entries(reports: Vec<crate::agent_reports::Report>) -> Vec<Entry> {
+        reports
+            .into_iter()
+            .filter(|r| !r.acknowledged)
+            .map(|r| Entry {
+                node_id: r.node_id.clone(),
+                handle: r
+                    .origin
+                    .terminal_handle
+                    .clone()
+                    .or_else(|| r.node_id.strip_prefix("term:").map(str::to_owned))
+                    .unwrap_or_default(),
+                label: r.label.clone(),
+                slot: 0,
+                queued_at_ms: r.at_ms,
+                report: Some(r),
+            })
+            .collect()
+    }
+
+    /// Questions and blockers first, then done reports, then manual priority slots.
     pub fn ordered_entries(&self) -> &[Entry] {
-        &self.entries
+        &self.ordered
     }
 
     pub fn get(&self, id: &NodeId) -> Option<&Entry> {
@@ -62,7 +97,11 @@ impl AttentionQueue {
 
     /// A slot shortcut toggles membership; zero is the explicit leave command.
     pub fn toggle_slot(&mut self, node: &Node, slot: u8, now_ms: i64) -> bool {
-        if slot == 0 || self.get(&node.id).is_some_and(|e| e.slot == slot) {
+        if slot == 0 {
+            let acknowledged = self.acknowledge(&node.id);
+            return self.remove(&node.id) || acknowledged;
+        }
+        if self.get(&node.id).is_some_and(|e| e.slot == slot) {
             self.remove(&node.id)
         } else {
             self.enqueue(node, slot, now_ms)
@@ -90,8 +129,10 @@ impl AttentionQueue {
             label: node.label.clone(),
             slot,
             queued_at_ms,
+            report: None,
         });
         self.entries.sort_by_key(|e| (e.slot, e.queued_at_ms));
+        self.reorder();
         self.save();
         true
     }
@@ -117,9 +158,104 @@ impl AttentionQueue {
         self.save_if_changed(before)
     }
 
-    fn save_if_changed(&self, before: usize) -> bool {
+    fn reorder(&mut self) {
+        self.reports.sort_by_key(|e| {
+            let r = e.report.as_ref().expect("report entry");
+            (!r.needs_input(), std::cmp::Reverse(r.at_ms), r.id.clone())
+        });
+        self.ordered = self.reports.clone();
+        self.ordered.extend(
+            self.entries
+                .iter()
+                .filter(|e| !self.reports.iter().any(|r| r.node_id == e.node_id))
+                .cloned(),
+        );
+    }
+
+    fn reports_path(&self) -> Option<PathBuf> {
+        self.path
+            .as_ref()
+            .map(|p| p.with_file_name(crate::agent_reports::FILE))
+    }
+
+    pub fn acknowledge(&mut self, node: &NodeId) -> bool {
+        let Some(report) = self
+            .reports
+            .iter()
+            .find(|e| e.node_id == node.as_str())
+            .and_then(|e| e.report.as_ref())
+        else {
+            return false;
+        };
+        let Some(path) = self.reports_path() else {
+            return false;
+        };
+        if let Err(e) =
+            crate::agent_reports::Store::open(&path).and_then(|mut s| s.acknowledge(&report.id))
+        {
+            log::warn!("acknowledging agent report: {e}");
+            return false;
+        }
+        self.reports.retain(|e| e.node_id != node.as_str());
+        self.reorder();
+        true
+    }
+
+    pub fn refresh_reports(
+        &mut self,
+        data: &ClanData,
+        snapshot: &ClanSnapshot,
+        claude: Option<&crate::claude::ClaudeData>,
+    ) -> std::io::Result<()> {
+        let Some(path) = self.reports_path() else {
+            return Ok(());
+        };
+        let mut store = crate::agent_reports::Store::open(&path)?;
+        let mut changed = false;
+        for report in store.reports.iter_mut().filter(|r| !r.acknowledged) {
+            if let Some(agent) =
+                crate::review::view::resolve_agent(&report.origin, snapshot, &data.terminals)
+                && (report.node_id != agent.id.as_str() || report.label != agent.label)
+            {
+                report.node_id = agent.id.to_string();
+                report.label = agent.label;
+                changed = true;
+            }
+            let handle = report
+                .origin
+                .terminal_handle
+                .as_deref()
+                .or_else(|| report.node_id.strip_prefix("term:"));
+            if report.from_ask
+                && handle.is_some_and(|h| {
+                    crate::ask::answered(
+                        h,
+                        &crate::ask::PendingAsk {
+                            question: report.summary.clone(),
+                            at_ms: report.at_ms,
+                        },
+                        data,
+                        claude,
+                    )
+                })
+            {
+                report.acknowledged = true;
+                changed = true;
+            }
+        }
+        if changed {
+            store.save()?;
+        }
+        let reports = Self::report_entries(store.reports);
+        self.reports = reports;
+        self.reorder();
+        Ok(())
+    }
+
+    fn save_if_changed(&mut self, before: usize) -> bool {
         let changed = self.entries.len() != before;
         if changed {
+            self.reorder();
             self.save();
         }
         changed

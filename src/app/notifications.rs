@@ -255,6 +255,15 @@ impl StrongholdApp {
             return;
         }
         for request in requests {
+            if self.attention.ordered_entries().iter().any(|entry| {
+                entry.report.as_ref().is_some_and(|r| r.needs_input())
+                    && request
+                        .target
+                        .as_deref()
+                        .is_some_and(|target| target == entry.node_id || target == entry.handle)
+            }) {
+                continue;
+            }
             self.raise(request);
         }
     }
@@ -314,7 +323,19 @@ impl StrongholdApp {
             open_in_browser(url);
         }
         let target = entry.target.as_deref();
-        let node = target.and_then(|t| notify::resolve_target(self.snapshot.as_ref()?, t));
+        let node = target
+            .and_then(|t| notify::resolve_target(self.snapshot.as_ref()?, t))
+            .or_else(|| {
+                self.attention
+                    .ordered_entries()
+                    .iter()
+                    .find(|e| {
+                        e.report.as_ref().is_some_and(|r| {
+                            r.url.as_deref().is_some_and(|url| Some(url) == target)
+                        })
+                    })
+                    .map(|e| NodeId(e.node_id.clone()))
+            });
         match node {
             None if target.is_some_and(|t| t.starts_with(super::lorekeeper::TARGET)) => {
                 self.ledger_panel.open_requested = true;
