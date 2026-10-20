@@ -29,6 +29,7 @@ impl TabViewer for Panes<'_> {
             Pane::Conversation => self.app.conversation_title().into(),
             Pane::Notifications => self.app.notifications_title().into(),
             Pane::Envoy => "Envoy".into(),
+            Pane::Linear => "Linear issues".into(),
             Pane::Ledger => "Ledger".into(),
         }
     }
@@ -45,6 +46,7 @@ impl TabViewer for Panes<'_> {
             }
             Pane::Notifications => self.app.notifications_pane(ui, now_ms),
             Pane::Envoy => self.app.envoy_pane(ui),
+            Pane::Linear => self.app.linear_pane(ui, now_ms),
             Pane::Ledger => self.app.ledger_panel.open_requested = true,
         }
     }
@@ -52,7 +54,7 @@ impl TabViewer for Panes<'_> {
     fn is_closeable(&self, tab: &Pane) -> bool {
         matches!(
             tab,
-            Pane::Conversation | Pane::Notifications | Pane::Envoy | Pane::Ledger
+            Pane::Conversation | Pane::Notifications | Pane::Envoy | Pane::Ledger | Pane::Linear
         )
     }
 
@@ -83,6 +85,7 @@ impl StrongholdApp {
             self.envoy_panel.open(self.envoy_core.drafts());
             self.panes.open_envoy();
         }
+        self.sync_linear_pane();
         self.panes.set_conversation(self.has_conversation());
         self.panes.sync_notifications();
         self.notifications_strip(ui);

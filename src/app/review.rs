@@ -385,7 +385,7 @@ impl StrongholdApp {
     pub(super) fn apply_review_action(&mut self, action: ReviewAction) -> Option<NodeId> {
         let now = now_ms();
         match action {
-            ReviewAction::Open(url) => open_in_browser(&url),
+            ReviewAction::Open(url) => super::open_in_browser(&url),
             ReviewAction::InOrca { url, diff } => {
                 let handle = self.review.queue.get(&url).and_then(|entry| {
                     self.review_agent(&entry.origin)
@@ -411,17 +411,6 @@ impl StrongholdApp {
             ReviewAction::Select(id) => return Some(id),
         }
         None
-    }
-}
-
-/// `open <url>` for GitHub URLs only.
-fn open_in_browser(url: &str) {
-    if crate::review::PrRef::parse(url).is_none() {
-        log::warn!("review: not opening {url:?}");
-        return;
-    }
-    if let Err(e) = std::process::Command::new("open").arg(url).spawn() {
-        log::warn!("review: open {url}: {e}");
     }
 }
 

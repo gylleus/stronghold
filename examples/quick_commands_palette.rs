@@ -20,7 +20,7 @@ impl eframe::App for Demo {
         let ctx = ui.ctx().clone();
         ui.label("Quick Commands fixture — no commands are executed");
         self.palette
-            .show(&ctx, None, None, &BTreeSet::new(), &self.actions);
+            .show(&ctx, None, None, &BTreeSet::new(), &self.actions, &[]);
         let Some(path) = &self.shot else { return };
         ctx.request_repaint_after(Duration::from_millis(100));
         if !self.shooting && self.since.elapsed() > Duration::from_millis(1500) {

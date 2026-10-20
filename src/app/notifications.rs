@@ -11,10 +11,11 @@ use std::path::PathBuf;
 use eframe::egui;
 use serde_json::Value;
 
+use super::open_in_browser;
 use super::{StrongholdApp, now_ms};
 use crate::control::ControlError;
 use crate::model::NodeId;
-use crate::notify::agent::{self, AgentNotice, is_web_url};
+use crate::notify::agent::{self, AgentNotice};
 use crate::notify::history::{Entry, History};
 use crate::notify::{
     self, Incoming, NotificationCenter, NotifySettings, Outcome, Post, Severity, Sound, Source,
@@ -587,16 +588,5 @@ fn native_notifications() -> bool {
     #[cfg(not(target_os = "macos"))]
     {
         false
-    }
-}
-
-/// `open <url>` for http(s) links only: a notification's link comes from an agent.
-fn open_in_browser(url: &str) {
-    if !is_web_url(url) {
-        log::warn!("notifications: not opening {url:?}");
-        return;
-    }
-    if let Err(e) = std::process::Command::new("open").arg(url).spawn() {
-        log::warn!("notifications: open {url}: {e}");
     }
 }
