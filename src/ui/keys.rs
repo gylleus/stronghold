@@ -39,7 +39,7 @@ pub enum KeyCommand {
     HistoryBack,
     /// Select the next node in the selection history (⌘], mouse forward).
     HistoryForward,
-    /// 1–9 joins or moves the selected dwarf; slot 0 represents removal.
+    /// ⌘1–⌘9 joins, moves or toggles off the selected dwarf; slot 0 removes it.
     QueueSlot(u8),
 }
 
@@ -103,12 +103,12 @@ pub const SHORTCUTS: &[(&str, &str)] = &[
     ("Enter", "Select node, open its panel"),
     ("i", "Type into the terminal's input box"),
     (
-        "1–9",
-        "Selected dwarf: join / move in the Audience line (no input focused)",
+        "⌘1–⌘9",
+        "Audience: join / move; same slot leaves (works in text inputs)",
     ),
     (
         "§ / `",
-        "Leave the Audience line (key left of 1; no input focused)",
+        "Leave Audience (no input focused; ⌘ variant reserved for macOS windows)",
     ),
     (
         "Esc",
@@ -127,8 +127,8 @@ pub const SHORTCUTS: &[(&str, &str)] = &[
     ("?", "Toggle this help"),
 ];
 
-/// The command `event` triggers. Only Esc, ⌘J, ⌘, and back/forward work while a text field
-/// has focus; the letter commands come from text events so they follow the keyboard layout.
+/// The command `event` triggers. Esc, ⌘J, ⌘comma, ⌘digits and back/forward work while a text
+/// field has focus; letter commands come from text events to follow the keyboard layout.
 pub fn command_for_event(event: &Event, text_focused: bool) -> Option<KeyCommand> {
     if let Some(command) = history_command(event) {
         return Some(command);
@@ -152,6 +152,35 @@ pub fn command_for_event(event: &Event, text_focused: bool) -> Option<KeyCommand
             modifiers,
             ..
         } if modifiers.command_only() => Some(KeyCommand::OpenSettings),
+        Event::Key {
+            key:
+                key @ (Key::Num1
+                | Key::Num2
+                | Key::Num3
+                | Key::Num4
+                | Key::Num5
+                | Key::Num6
+                | Key::Num7
+                | Key::Num8
+                | Key::Num9),
+            pressed: true,
+            modifiers,
+            ..
+        } if modifiers.command_only() => {
+            let slot = match key {
+                Key::Num1 => 1,
+                Key::Num2 => 2,
+                Key::Num3 => 3,
+                Key::Num4 => 4,
+                Key::Num5 => 5,
+                Key::Num6 => 6,
+                Key::Num7 => 7,
+                Key::Num8 => 8,
+                Key::Num9 => 9,
+                _ => return None,
+            };
+            Some(KeyCommand::QueueSlot(slot))
+        }
         _ if text_focused => None,
         Event::Key {
             key: Key::Enter,
@@ -174,26 +203,11 @@ pub fn command_for_event(event: &Event, text_focused: bool) -> Option<KeyCommand
             ..
         } if modifiers.is_none() => Some(KeyCommand::QueueSlot(0)),
         Event::Key {
-            key,
+            key: Key::Backtick,
             pressed: true,
             modifiers,
             ..
-        } if modifiers.is_none() => {
-            let slot = match key {
-                Key::Backtick => 0,
-                Key::Num1 => 1,
-                Key::Num2 => 2,
-                Key::Num3 => 3,
-                Key::Num4 => 4,
-                Key::Num5 => 5,
-                Key::Num6 => 6,
-                Key::Num7 => 7,
-                Key::Num8 => 8,
-                Key::Num9 => 9,
-                _ => return None,
-            };
-            Some(KeyCommand::QueueSlot(slot))
-        }
+        } if modifiers.is_none() => Some(KeyCommand::QueueSlot(0)),
         Event::Text(text) => command_for_text(text),
         _ => None,
     }
@@ -293,9 +307,23 @@ pub fn take_commands(ctx: &egui::Context) -> Vec<KeyCommand> {
                 })
             })
             .collect();
-        for (event, command) in events.into_iter().zip(commands_by_event) {
+        for (index, event) in events.into_iter().enumerate() {
+            let command = commands_by_event[index];
             if let Some(command) = command {
-                commands.push(command);
+                // Consume auto-repeat without toggling the dwarf back into the line.
+                if !matches!(
+                    (&event, command),
+                    (Event::Key { repeat: true, .. }, KeyCommand::QueueSlot(_))
+                ) {
+                    commands.push(command);
+                }
+            } else if matches!(
+                (&event, index.checked_sub(1).and_then(|i| commands_by_event[i])),
+                (Event::Text(text), Some(KeyCommand::QueueSlot(slot)))
+                    if slot > 0 && *text == slot.to_string()
+            ) {
+                // egui-winit suppresses Command text; also consume a paired text event
+                // if another input backend supplies one.
             } else {
                 i.events.push(event);
             }
@@ -688,7 +716,7 @@ mod tests {
     }
 
     #[test]
-    fn queue_digits_require_plain_pressed_keys_and_no_text_focus() {
+    fn queue_digits_require_command_and_work_with_text_focus() {
         let keys = [
             Key::Num1,
             Key::Num2,
@@ -701,33 +729,40 @@ mod tests {
             Key::Num9,
         ];
         for (slot, k) in keys.into_iter().enumerate() {
-            let plain = key(k, Modifiers::NONE);
-            assert_eq!(
-                command_for_event(&plain, false),
-                Some(KeyCommand::QueueSlot(slot as u8 + 1))
-            );
-            assert_eq!(command_for_event(&plain, true), None);
-            for m in [
-                Modifiers::SHIFT,
-                Modifiers::ALT,
-                Modifiers::CTRL,
-                Modifiers::COMMAND,
-            ] {
-                assert_eq!(command_for_event(&key(k, m), false), None);
+            for focused in [false, true] {
+                assert_eq!(
+                    command_for_event(&key(k, Modifiers::COMMAND), focused),
+                    Some(KeyCommand::QueueSlot(slot as u8 + 1))
+                );
+                for m in [
+                    Modifiers::NONE,
+                    Modifiers::SHIFT,
+                    Modifiers::ALT,
+                    Modifiers::CTRL,
+                    Modifiers::COMMAND | Modifiers::SHIFT,
+                    Modifiers::COMMAND | Modifiers::ALT,
+                ] {
+                    assert_eq!(command_for_event(&key(k, m), focused), None);
+                }
+                assert_eq!(
+                    command_for_event(&Event::Text((slot + 1).to_string()), focused),
+                    None
+                );
             }
-            assert_eq!(
-                command_for_event(&Event::Text(slot.to_string()), false),
-                None
-            );
             let release = Event::Key {
                 key: k,
                 physical_key: None,
                 pressed: false,
                 repeat: false,
-                modifiers: Modifiers::NONE,
+                modifiers: Modifiers::COMMAND,
             };
             assert_eq!(command_for_event(&release, false), None);
+            assert_eq!(command_for_event(&release, true), None);
         }
+        assert_eq!(
+            command_for_event(&key(Key::Num0, Modifiers::COMMAND), true),
+            None
+        );
     }
 
     #[test]
@@ -769,6 +804,7 @@ mod tests {
                 Modifiers::COMMAND,
             ] {
                 assert_eq!(command_for_event(&event(true, modifiers), false), None);
+                assert_eq!(command_for_event(&event(true, modifiers), true), None);
             }
         }
         let physical = Event::Key {
@@ -782,6 +818,76 @@ mod tests {
             command_for_event(&physical, false),
             Some(KeyCommand::QueueSlot(0))
         );
+    }
+
+    #[test]
+    fn audience_shortcuts_are_consumed_before_focused_text_edits_and_do_not_repeat() {
+        for multiline in [false, true] {
+            for slot in 1..=9 {
+                let ctx = egui::Context::default();
+                let id = egui::Id::new("audience-input");
+                let mut draft = String::new();
+                let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
+                    ui.add(egui::TextEdit::singleline(&mut draft).id(id))
+                        .request_focus();
+                });
+                output.textures_delta.clear();
+                let k = [
+                    Key::Num1,
+                    Key::Num2,
+                    Key::Num3,
+                    Key::Num4,
+                    Key::Num5,
+                    Key::Num6,
+                    Key::Num7,
+                    Key::Num8,
+                    Key::Num9,
+                ][slot as usize - 1];
+                for (modifiers, repeat) in [
+                    (Modifiers::COMMAND, false),
+                    (Modifiers::COMMAND, true),
+                    (Modifiers::NONE, false),
+                ] {
+                    let mut event = key(k, modifiers);
+                    if let Event::Key { repeat: r, .. } = &mut event {
+                        *r = repeat;
+                    }
+                    let mut output = ctx.run_ui(
+                        egui::RawInput {
+                            events: vec![event, Event::Text(slot.to_string())],
+                            ..Default::default()
+                        },
+                        |ui| {
+                            assert!(ui.ctx().text_edit_focused());
+                            assert_eq!(
+                                take_commands(ui.ctx()),
+                                if modifiers.command && !repeat {
+                                    vec![KeyCommand::QueueSlot(slot)]
+                                } else {
+                                    vec![]
+                                }
+                            );
+                            let edit = if multiline {
+                                egui::TextEdit::multiline(&mut draft)
+                            } else {
+                                egui::TextEdit::singleline(&mut draft)
+                            };
+                            ui.add(edit.id(id));
+                        },
+                    );
+                    output.textures_delta.clear();
+                    assert_eq!(
+                        draft,
+                        if modifiers.command {
+                            String::new()
+                        } else {
+                            slot.to_string()
+                        }
+                    );
+                    assert_eq!(ctx.memory(|m| m.focused()), Some(id));
+                }
+            }
+        }
     }
 
     #[test]
