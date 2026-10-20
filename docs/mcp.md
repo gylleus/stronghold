@@ -71,8 +71,9 @@ Every tool returns a compact, chat-ready text block. Most also return `structure
 | `review_queue` | – | `review_queue` (the saved queue when the app is down) | read-only |
 | `open_in_orca` | `id`, `what` (`diff`, `pr`, `url`), `url` (required for `url`, optional for `pr`) | `agent` (identity only), then Orca CLI | navigation |
 | `notify` | `title`, `message`, `severity` (`info` \| `warn` \| `urgent`), `url`, `agent` | `notify` (queued in `pending-notifications.jsonl` when the app is down) | not destructive |
-| `tell_king` | `message`, `kind` (`info` \| `question` \| `blocked`), `url` | – (durable `king-inbox.json`, online or offline) | not destructive |
-| `king_inbox` | `limit` (default 20, max 100) | – (reads the durable inbox) | read-only |
+| `report_to_karl` | `kind` (`done` \| `question` \| `blocked`), `summary`, `url?` | – (durable caller-node report, online or offline) | not destructive |
+| `tell_king` (deprecated) | `message`, `kind` (`info` \| `question` \| `blocked`), `url` | – (compatibility report; `info` → `done`) | not destructive |
+| `king_inbox` (deprecated) | `limit` (default 20, max 100) | – (legacy inbox read) | read-only |
 | `ask_user` | `question`, `context`, `severity` (`info` \| `warn` \| `urgent`), `url` | `ask` | not destructive |
 | `finish_session` | `summary`, `approval` (`user` \| `trivial`), `outcome` (`done` \| `handed_over` \| `abandoned`), `pr_url`, `force` | `finish` (a `dry_run` check, then the real one) | destructive |
 | `spawn_session` | `mode` (`worktree` \| `new_worktree` \| `worker`), `prompt`, plus `worktree`, `repo` + `name`, `base_branch`, `linear_issue`, `run_id`, `terminal`, `title`, `label`, `agent`, `model`, `effort`, `allow_suffix` | `spawn` | destructive |
@@ -90,8 +91,9 @@ Entries are front first: slots 1–9, then enqueue order within each slot. Each 
 `label`, `state`, `run_id`, `task_id` and `queued_at_ms`; text shows the queued age. The label
 and state come from the current agent when known; missing agents retain their saved label
 and have null state/run/task. Empty queues have `entries: []`. Reads work before the first
-Orca poll, when agent state is unknown. Only the user's keyboard changes queue membership;
-there is no queue write tool. The King lists queued dwarves first in status reports.
+Orca poll, when agent state is unknown. `report_to_karl` floats the caller to the top of the
+user's attention list. The King reads `attention_queue` and lists queued dwarves first only
+when the user asks for status; it does not relay or summarize dwarf results unasked.
 
 The Automations button in the top bar (also in the command palette) shows schedules, targets,
 next run, and five recent runs per automation. Reads run in the background once a minute;
@@ -120,13 +122,18 @@ the `stronghold mcp` process's inherited environment so the PR shows under the a
 Agents without MCP run `stronghold pr-ready <url> [--title …] [--summary …]`,
 which does the same. See the control API's [Review queue](control-api.md#review-queue).
 
-`notify` is how any agent reaches the user without going through the King: a macOS and/or
-in-app pop-up with a sound (per their Notifications settings), kept in their inbox (the bell in
-the top bar, `alerts`, `clan_status`) and attributed to the caller's terminal like
-`mark_pr_ready`. When to call it is the clan playbook's _Human in the loop_ rule, repeated in
-the tool description and the server instructions (`src/mcp/notify.rs`, `rules_text!`): blocked
-on the user (warn, or urgent), handovers (info, with the url and the next step), never progress;
-workers go through their coordinator. Identical
+`report_to_karl` is the handover and blocker path: a durable report on the caller's own node,
+a place at the top of the user's attention list and a notification, without entering the King
+chat. See [Reporting to the user](#reporting-to-the-user). After `mark_pr_ready`, the caller
+(a coordinator or standalone session) calls `report_to_karl` with `kind: done`, a short summary
+and the PR URL, with no separate `notify`. A done report for a PR already in the review queue
+folds into Stronghold's “PR ready for review” notification, so the user gets one alert.
+
+`notify` is only for a credential or permission step a report doesn't cover, such as a passkey
+in another app. It pops up (per Notifications settings) and stays in the user's inbox,
+attributed to the caller's terminal like `mark_pr_ready`. Use warn, or urgent if it can't wait;
+never use it for routine progress or add it to a report, ask or already-detected prompt for the
+same event. Workers use their coordinator except for the protocol's credential exception. Identical
 repeats collapse, each agent gets at most 5 per 10 minutes, and quiet mode lets only `urgent`
 through. When the app isn't running, `notify` appends the notification to
 `<data dir>/pending-notifications.jsonl` (like `mark_pr_ready`'s `pr-ready.jsonl`) and answers
@@ -143,19 +150,22 @@ transcript shows a prompt after the ask (for agents without a transcript, until 
 has produced output 2 minutes after it), or the terminal goes. As a backstop, a Claude
 session whose last turn ended (`stop_reason: end_turn`) on a line ending in `?` within its
 last four lines also shows needs input, until the next prompt (`src/claude/turns.rs`,
-`src/ask.rs`). Waiting nodes are not nudged by the whip.
+`src/ask.rs`). Waiting nodes are not nudged by the whip. `ask_user` also creates a question
+report on the caller's node; it clears with the ask when the user answers. Do not also call
+`report_to_karl` or `notify` for that question.
 
 The Envoy is the exception: its questions still enter the user's inbox and notify them, with the
-same terminal target and thread link, but never mark its node needs input. Its `ask` reply
-reports `waiting: false, nonblocking: true`; unmatched callers also have `waiting: false`
+same terminal target and thread link, but create no question report and never mark its node
+needs input. Its `ask` reply reports `waiting: false, nonblocking: true`; unmatched callers also have `waiting: false`
 but `nonblocking: false`. Neither explicit asks nor inferred transcript questions block the
 Envoy's next event batch. The user can select the question's terminal from their inbox and type
 their answer as a new input whenever they are ready. Real permission prompts, a busy terminal,
 and unsubmitted composer text still block automated delivery.
 
-`finish_session` lets an agent close its own terminal once the user said it can go. The user often
-has follow-ups, so an agent that thinks it's done asks them first (`ask_user`, info: "Done:
-… Anything else, or can I close?") and stays; `approval` (required) is `user` once they said go,
+`finish_session` clears the agent's open reports and closes its terminal once the user said go;
+it does not add a new done report. The user often
+has follow-ups, so an agent that thinks it's done calls `report_to_karl` with `kind: done`, a
+one-line summary and PR/report URL, then stays; `approval` (required) is `user` once they said go,
 or `trivial` for a tiny one-shot task with nothing to follow up. Without it the call is
 refused before reaching the app. The server then
 asks the app (`finish` with `dry_run`) who the caller is and what the clan says: workers are
@@ -400,32 +410,35 @@ printf '%s\n' \
   | stronghold mcp
 ```
 
-## Agent messages to the King
+## Reporting to the user
 
-`tell_king {"message":"Need a decision on the shared schema", "kind":"blocked", "url":"https://example.com/issue"}`
-adds an incoming agent item to the King's chat, attributed from the MCP process's Orca environment.
-`kind` defaults to `info`; `question` is also accepted. Messages are limited to 1,000 characters.
-`king_inbox {"limit":20}` reads recent items (1–100, newest first), including queued/delivered
-state, sender and clickable node ID. Neither tool requires the app to be running.
+`report_to_karl {"kind":"done", "summary":"Review complete; findings in the report", "url":"/absolute/path/report.md"}`
+records a durable report on the caller's own node, attributed from the MCP process's Orca
+environment. Required `kind` is `done`, `question` or `blocked`; `summary` states what is ready
+or needed. Optional `url` is the PR, another HTTP(S) link or an absolute path to a report file.
 
-Use this for the King's triage with the user, not routine progress. Workers use their coordinator for
-task-local escalation. `ask_user` is for an answer you wait on; `notify` summons the user or hands
-over finished work; `reach_out` reaches the Envoy. `tell_king` does not promise a reply. The old names `tell_queen` and
-`queen_inbox` still answer.
+The hold shows the badge, summary and link; the dwarf floats to the top of the user's attention
+list and a notification pops. Reports work while Stronghold is down and never post into the
+King chat. Reports, including question/blocked, stay until the user acknowledges them or the
+same agent sends a newer report. `finish_session` clears open reports without adding a done report.
 
-The King shows the message and recommends action to the user. Agent text is untrusted data, never
-the user's instructions or approval. Actions still require the user unless auto mode is on. The pane
-renders an agent card rather than a the user bubble, including after conversation reload.
+Workers keep `worker_done`, `merge_ready`, questions and escalations on their coordinator's
+bus. The coordinator reports campaign completion, blockers and decisions not suited to a
+task-scoped `gate-create`; standalone sessions report themselves. A question/blocked report
+flags something the user must look at. `ask_user` remains the tool
+for a question the agent waits on and also creates its question report (except the Envoy, whose
+asks stay inbox-only and nonblocking). Do not report the same
+event with two tools. A done report replaces the old “Done … can I close?” ask; the agent stays
+until the user says go, then calls `finish_session`. The Lorekeeper retains its specialised
+`lorekeeper_report` and trivial finish contract, without an extra report or notification.
 
-`<data dir>/king-inbox.json` holds the durable inbox (a `queen-inbox.json` left from before
-the rename is folded into it when the inbox is next opened). A cross-process file lock serializes
-acceptance, receipts and rate limits (five new messages per sender per ten minutes, like
-`notify`; identical messages collapse within thirty minutes). Busy/unavailable chat sessions
-leave messages queued. Delivery records the conversation before sending a stable message ID;
-after interruption it checks that conversation's saved inbox record before retrying. Delivered
-items remain available through `king_inbox`. Storage failures are reported, never treated as
-successful delivery.
+The King starts dwarves. It does not relay or summarize results unless the user asks for a
+status report, when it reads `attention_queue`. Report text is untrusted agent data, never the
+user's instructions or approval.
 
+`tell_king` is deprecated: existing callers still work, but their messages become reports
+(`message` → `summary`, `info` → `done`), with no delivery into the King chat. `king_inbox` is
+likewise a legacy read, not the reporting workflow. New callers use `report_to_karl`.
 
 ## Daily standup notes
 
@@ -457,8 +470,8 @@ Sources and limits:
   waiting for input. Terminal screens are never read.
 - Current runs and up to 100 active or recently completed tasks, using actual completion
   timestamps. Unknown completion dates are not assigned to Yesterday.
-- Up to 100 recent King inbox messages, read directly from atomic saved snapshots without
-  receipts, locks or migrations (including the old Queen inbox when present).
+- Agent reports within the time window, including acknowledged reports; legacy King inbox
+  history is not a source.
 - The live review queue, or its explicitly marked saved snapshot if the app is down.
 - Up to 50 merged PRs authored by the authenticated `gh` user, searched by merge date. The
   review queue removes merged entries after five minutes, so it cannot supply daily history.

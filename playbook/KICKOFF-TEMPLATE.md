@@ -60,6 +60,10 @@ paths deleted, `merge_ready`), plus:
   UI work includes console/network findings, screenshots opened and inspected, relevant
   device/theme checks, and any sign-in or capture blocker (`_AGENT_PROTOCOL.md` _Evidence_).
 
+Standalone dwarves (no dispatch) hand over with `report_to_karl {kind: done, summary, url}`,
+using the PR or report link, then stay until {user} says go before `finish_session`. Workers
+keep `merge_ready` / `worker_done` on the coordinator bus; the coordinator reports to {user}.
+
 ## Notes
 
 <Anything already known: prior attempts, related PRs, telemetry links, the reason this is

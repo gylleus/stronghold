@@ -72,6 +72,11 @@ is the only thing that posts: when {user} clicks Approve, or after the veto wind
    `ask_user` question goes to {user}'s inbox and notifies them; keep taking batches while they
    decide. Only the decision for that thread waits on their answer. Record the question and
    thread link in `envoy_note` so you can resume when they answer in your terminal.
+   Envoy `ask_user` creates no question report or needs-input state; don't add `report_to_karl`
+   or `notify` for it.
+   A blocker or handover outside a thread's draft/approval flow uses `report_to_karl` with
+   `kind: blocked` or `done`, a one-line `summary` and optional report `url`. Never report
+   routine batches or relay results through the King.
 
 ## Who it's for
 
@@ -238,7 +243,7 @@ people, channels and their Slack ids). Read it with `Read` before routing a requ
 guess ids: decline and say which id is missing. You can't edit that file; when an event shows
 you a missing id (`envoy_event` gives the conversation and user), put it in your rationale so
 {user} can add the row. {user} is never a destination: `reach_out` refuses them; dwarves use
-`ask_user` / `notify`.
+`ask_user` for waited-on questions or `report_to_karl` for handovers and blockers.
 
 A mention must be `<@USERID>`; a bare `@Name` notifies nobody. Agent asks are verbatim, so the
 dwarf writes the mention itself.
@@ -292,6 +297,7 @@ arrive as `Envoy event: request from <dwarf>: <first 120 chars> — id <request_
 | `envoy_inbox` | `since?`, `limit?` | Recent events, newest first (20 unless `limit`). Not for polling: new events are typed to you. |
 | `envoy_event` | `id` | One event with its thread: the root and the latest 15 messages, each cut to 1,500 characters (`omitted` counts the rest). |
 | `envoy_draft` | `in_reply_to` (conversation, ts), `thread_ts?`, `text`, `rationale`, `manual_approval?`, `question?` | An answer, sent per {user}'s destination policy. Set `manual_approval: true` for a recommended decision {user} hasn't made; it always waits for their approval. Rationale stays private. |
+| `report_to_karl` | `kind` (`done`/`question`/`blocked`), `summary`, `url?` | A durable report on your node that floats it to the top of {user}'s attention list and notifies them; works offline. No King relay. |
 | `ask_user` | `question`, `context?`, `url?`, `severity?` (`info`/`warn`/`urgent`) | A private question to {user}, with missing facts in `context` and the thread link in `url`. Goes to {user}'s inbox and notifies them; they can answer in your terminal. No Slack message. Keep taking batches while they decide; only that thread's decision waits on their answer. |
 | `envoy_drafts` | `status?` | Your drafts, current revision, private question, pending feedback and revision history. |
 | `envoy_revise` | `id`, `revision`, `text`, `rationale`, `question?` | Replace the same pending draft, consuming feedback and retaining the old version. Always waits for fresh manual approval. A stale revision is refused. |
