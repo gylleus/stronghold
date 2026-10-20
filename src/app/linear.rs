@@ -63,7 +63,10 @@ impl StrongholdApp {
                 .pane
                 .show(ui, &self.linear.cache, self.linear.error.as_deref(), now_ms);
         match action {
-            Some(Action::Refresh) => self.linear.poller.refresh(),
+            Some(Action::Refresh) => {
+                self.linear.pane.notice = None;
+                self.linear.poller.refresh();
+            }
             Some(Action::Open(url)) => super::open_in_browser(&url),
             Some(Action::SendToKing(key)) => {
                 let Some(issue) = self

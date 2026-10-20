@@ -1395,6 +1395,7 @@ fn now_ms() -> i64 {
 
 fn open_in_browser(url: &str) {
     if !crate::notify::agent::is_web_url(url) {
+        log::warn!("browser: rejected a non-web link");
         return;
     }
     let url = url.to_owned();

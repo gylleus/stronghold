@@ -21,6 +21,7 @@ pub struct LinearPane {
 
 impl LinearPane {
     pub fn select(&mut self, key: String) {
+        self.notice = None;
         self.filter.clear();
         self.selected = Some(key);
         self.scroll_to_selected = true;

@@ -85,17 +85,17 @@ const fn action(
 /// Every action, in the order `>` lists them.
 pub const ACTIONS: &[Action] = &[
     action(
-        ActionId::OpenLinear,
-        "open_linear",
-        "Linear issues",
-        "assigned tickets tasks project",
-        None,
-    ),
-    action(
         ActionId::OpenLedger,
         "open_ledger",
         "Open Ledger",
         "knowledge notes memory search ledger",
+        None,
+    ),
+    action(
+        ActionId::OpenLinear,
+        "open_linear",
+        "Linear issues",
+        "assigned tickets tasks project",
         None,
     ),
     action(

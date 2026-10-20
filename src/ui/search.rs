@@ -444,7 +444,10 @@ pub fn palette_rows(
             })
             .collect();
         // An exact issue key should be reachable with Enter even if a dwarf uses it too.
-        if issues.iter().any(|row| matches!(&row.item, PaletteItem::LinearIssue { key, .. } if key.eq_ignore_ascii_case(&lower))) {
+        let exact = issues.iter().any(|row| {
+            matches!(&row.item, PaletteItem::LinearIssue { key, .. } if key.eq_ignore_ascii_case(&lower))
+        });
+        if exact {
             rows.splice(0..0, issues);
         } else {
             rows.extend(issues);

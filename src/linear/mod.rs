@@ -10,6 +10,8 @@ use serde::{Deserialize, Serialize};
 
 use crate::orca::{OrcaClient, client::OrcaError};
 
+const TIMEOUT: Duration = Duration::from_secs(30);
+
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Issue {
@@ -156,8 +158,6 @@ pub fn king_request(issue: &Issue) -> String {
         issue.identifier, issue.title, issue.url, issue.identifier, quoted
     )
 }
-
-const TIMEOUT: Duration = Duration::from_secs(30);
 
 #[cfg(test)]
 mod tests;
