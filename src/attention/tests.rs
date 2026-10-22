@@ -470,3 +470,21 @@ fn reported_agents_keep_their_parked_state() {
     );
     assert_eq!(queue.ordered_entries().len(), 1);
 }
+
+#[test]
+fn confirmed_plain_terminal_is_removed_from_saved_attention_slots() {
+    let mut q = AttentionQueue::default();
+    let object = node("shell");
+    q.enqueue(&object, 1, 0);
+    let data = ClanData {
+        terminals: vec![Terminal {
+            handle: "shell".into(),
+            ..Default::default()
+        }],
+        ..Default::default()
+    };
+    let mut snapshot = ClanSnapshot::default();
+    snapshot.objects.push(object);
+    assert!(q.reconcile(Some(&data), &snapshot));
+    assert!(q.ordered_entries().is_empty());
+}

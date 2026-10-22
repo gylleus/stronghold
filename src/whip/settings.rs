@@ -30,6 +30,8 @@ pub const SETTINGS_ENV: &str = "STRONGHOLD_SETTINGS";
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Settings {
+    /// Plain terminal lanterns stay visible by default, without counting as dwarves.
+    pub hide_plain_terminals: bool,
     pub whip: WhipSettings,
     /// The King's chat process: model and effort. Saved as `queen` before the dwarf theme.
     #[serde(alias = "queen")]
