@@ -709,7 +709,8 @@ pub fn home(kind: NodeKind, state: NodeState, pr_ready: bool) -> Home {
         | NodeKind::Attendant
         | NodeKind::Worker
         | NodeKind::Terminal
-        | NodeKind::Lorekeeper => {}
+        | NodeKind::Lorekeeper
+        | NodeKind::Inspector => {}
     }
     match state {
         NodeState::NeedsInput => Home::Landing,
@@ -825,6 +826,64 @@ pub fn layout(input: &FarmInput, rect: Rect) -> Scene {
 /// Lays the farm out in `rect`, keeping the rooms where `plan` has them and bringing it up
 /// to the clan (see [`super::rooms`]).
 pub fn layout_in(input: &FarmInput, rect: Rect, plan: &mut RoomPlan) -> Scene {
+    let inspectors: Vec<_> = input
+        .snapshot
+        .nodes
+        .iter()
+        .filter(|n| {
+            n.kind == NodeKind::Inspector && !input.hidden.contains(&n.id) && !is_history(n)
+        })
+        .collect();
+    let mut hidden = input.hidden.clone();
+    hidden.extend(inspectors.iter().map(|n| n.id.clone()));
+    let mut scene = layout_librarians(
+        &FarmInput {
+            hidden: &hidden,
+            ..*input
+        },
+        rect,
+        plan,
+    );
+    for node in inspectors {
+        let target = input
+            .snapshot
+            .inspector_target
+            .as_ref()
+            .and_then(|id| scene.dwarf(id));
+        let (spot, pos) = target.map_or_else(
+            || {
+                (
+                    Spot::Storage(usize::MAX),
+                    pos2(
+                        scene.storage.left() + scene.cell() * 0.6,
+                        scene.storage.bottom() - scene.cell() * 0.5,
+                    ),
+                )
+            },
+            |d| {
+                (
+                    Spot::Trail(d.id.clone(), 0),
+                    d.pos - vec2(scene.cell() * 0.65, 0.0),
+                )
+            },
+        );
+        let mut placed = dwarf(
+            node,
+            spot,
+            pos,
+            scene.cell(),
+            Home::Storage,
+            false,
+            input.now_ms,
+        );
+        placed.pose = Pose::Stand;
+        placed.mark = None;
+        scene.dwarves.push(placed);
+    }
+    scene
+}
+
+fn layout_librarians(input: &FarmInput, rect: Rect, plan: &mut RoomPlan) -> Scene {
     let librarians: Vec<&Node> = input
         .snapshot
         .nodes
@@ -1454,7 +1513,7 @@ fn dwarf(
         tag: match node.kind {
             _ if node.is_parked() => Some(node.label.clone()),
             NodeKind::Envoy => Some("Envoy".into()),
-            NodeKind::Worker | NodeKind::Terminal | NodeKind::Lorekeeper => {
+            NodeKind::Worker | NodeKind::Terminal | NodeKind::Lorekeeper | NodeKind::Inspector => {
                 Some(node.label.clone())
             }
             NodeKind::Coordinator | NodeKind::Attendant | NodeKind::Subagent | NodeKind::King => {

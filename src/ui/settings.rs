@@ -7,6 +7,7 @@
 pub mod art;
 pub mod envoy;
 pub mod general;
+pub mod inspector;
 pub mod king;
 pub mod lorekeeper;
 pub mod notifications;
@@ -36,6 +37,7 @@ pub enum Section {
     King,
     Envoy,
     Lorekeeper,
+    Inspector,
     Whip,
     Notifications,
     Voice,
@@ -45,10 +47,11 @@ pub enum Section {
 }
 
 impl Section {
-    pub const ALL: [Section; 9] = [
+    pub const ALL: [Section; 10] = [
         Section::King,
         Section::Envoy,
         Section::Lorekeeper,
+        Section::Inspector,
         Section::Whip,
         Section::Notifications,
         Section::Voice,
@@ -62,6 +65,7 @@ impl Section {
             Section::King => "King",
             Section::Envoy => "Envoy",
             Section::Lorekeeper => "Lorekeeper",
+            Section::Inspector => "Inspector",
             Section::Whip => "Whip",
             Section::Notifications => "Notifications",
             Section::Voice => "Voice",
@@ -133,6 +137,12 @@ pub struct SettingsPane {
     notify_draft: NotifySettings,
     envoy_draft: envoy::EnvoyDraft,
     lorekeeper_draft: lorekeeper::Draft,
+    inspector_draft: inspector::Draft,
+    pub inspect_now: bool,
+    pub inspector_undo: Option<String>,
+    pub inspector_corrections: Vec<serde_json::Value>,
+    pub inspector_status: String,
+    pub inspector_busy: bool,
     /// The General section's name field.
     user_draft: String,
     palette_editor: art::PaletteEditor,
@@ -163,6 +173,12 @@ impl SettingsPane {
             notify_draft: applied.notifications.clone(),
             envoy_draft: envoy::EnvoyDraft::new(&applied.envoy),
             lorekeeper_draft: lorekeeper::Draft::new(&applied.lorekeeper),
+            inspector_draft: inspector::Draft::new(&applied.inspector),
+            inspect_now: false,
+            inspector_undo: None,
+            inspector_corrections: vec![],
+            inspector_status: String::new(),
+            inspector_busy: false,
             user_draft: applied.user.name.clone().unwrap_or_default(),
             palette_editor: art::PaletteEditor::load(
                 path.as_ref().map(|p| p.with_file_name("palettes.json")),
@@ -182,6 +198,10 @@ impl SettingsPane {
     /// The saved King settings.
     pub fn king(&self) -> &KingSettings {
         &self.applied.king
+    }
+
+    pub fn inspector(&self) -> &crate::inspector::settings::Settings {
+        &self.applied.inspector
     }
 
     pub fn lorekeeper(&self) -> &crate::lorekeeper::Settings {
@@ -226,6 +246,7 @@ impl SettingsPane {
         self.notify_draft = self.applied.notifications.clone();
         self.envoy_draft = envoy::EnvoyDraft::new(&self.applied.envoy);
         self.lorekeeper_draft = lorekeeper::Draft::new(&self.applied.lorekeeper);
+        self.inspector_draft = inspector::Draft::new(&self.applied.inspector);
         self.section = section;
         self.open = true;
     }
@@ -323,6 +344,7 @@ impl SettingsPane {
             Section::King => king::section(self, ui, &cx.king, out),
             Section::Envoy => envoy::section(self, ui, out),
             Section::Lorekeeper => lorekeeper::section(self, ui),
+            Section::Inspector => inspector::section(self, ui),
             Section::Whip => {
                 out.whip = whip::form(self, ui);
                 ui.separator();

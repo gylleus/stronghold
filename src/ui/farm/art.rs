@@ -55,7 +55,7 @@ impl Pixels {
 /// Guild cloth, painted helmets and a shaped crest keep agent identity visible at farm
 /// size. The librarian keeps its ink robes; failed dwarves retain their guild.
 pub fn dress(look: &mut Look, coat: Coat) {
-    if look.role == dwarf::Role::Librarian {
+    if matches!(look.role, dwarf::Role::Librarian | dwarf::Role::Inspector) {
         return;
     }
     look.crest = match coat {

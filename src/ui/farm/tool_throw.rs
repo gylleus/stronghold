@@ -119,6 +119,7 @@ impl Throws {
                     NodeKind::Coordinator | NodeKind::Attendant => Role::Foreman,
                     NodeKind::Envoy => Role::RunePriest,
                     NodeKind::Lorekeeper => Role::Librarian,
+                    NodeKind::Inspector => Role::Inspector,
                     _ => Role::Miner,
                 };
                 let mut look = Look::for_role(role, t.body.seed);

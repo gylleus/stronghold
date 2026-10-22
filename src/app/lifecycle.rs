@@ -174,7 +174,8 @@ impl StrongholdApp {
             node.terminal_handle.as_deref(),
             &crate::claude::hook::data_dir(),
         );
-        let outcome = if reported && forced.is_empty() {
+        let inspector = node.kind == crate::model::NodeKind::Inspector;
+        let outcome = if (reported || inspector) && forced.is_empty() {
             crate::notify::Outcome::Cooldown
         } else {
             self.raise(Incoming {

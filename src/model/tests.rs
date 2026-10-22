@@ -1203,3 +1203,34 @@ fn retained_worker_resolves_its_card_without_a_live_terminal() {
     assert_eq!(node.worktree_path.as_deref(), Some("/wt/cards"));
     assert_eq!(node.branch.as_deref(), Some("cards"));
 }
+
+#[test]
+fn inspector_candidates_exclude_owned_special_and_parked_nodes() {
+    let data = scenario();
+    let snapshot = ClanSnapshot::build(&data, NOW);
+    let mut n = snapshot
+        .nodes
+        .iter()
+        .find(|n| n.kind == NodeKind::Terminal)
+        .unwrap()
+        .clone();
+    for kind in [
+        NodeKind::King,
+        NodeKind::Worker,
+        NodeKind::Subagent,
+        NodeKind::Envoy,
+        NodeKind::Lorekeeper,
+        NodeKind::Inspector,
+    ] {
+        n.kind = kind;
+        assert!(!crate::inspector::candidates::eligible(&n), "{kind:?}");
+    }
+    n.kind = NodeKind::Terminal;
+    n.live = true;
+    assert!(crate::inspector::candidates::eligible(&n));
+    n.parked_at_ms = Some(NOW);
+    assert!(!crate::inspector::candidates::eligible(&n));
+    n.parked_at_ms = None;
+    n.dispatch_id = Some("active-dispatch".into());
+    assert!(!crate::inspector::candidates::eligible(&n));
+}

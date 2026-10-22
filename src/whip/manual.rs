@@ -162,6 +162,7 @@ fn plan_node(
         NodeKind::Envoy => {
             return Err("the Envoy listens while idle; it does not need nudging".into());
         }
+        NodeKind::Inspector => return Err("the Inspector finishes its own inspection pass".into()),
         NodeKind::Lorekeeper => {
             return Err(
                 "the Lorekeeper finishes its own maintenance pass; it does not need nudging".into(),

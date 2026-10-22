@@ -549,6 +549,7 @@ fn agent_actions(
         .on_hover_text("Send this agent a Stronghold nudge now — w")
         .on_disabled_hover_text(match node.kind {
             NodeKind::Lorekeeper => "The Lorekeeper finishes its own maintenance pass.",
+            NodeKind::Inspector => "The Inspector finishes its own inspection pass.",
             NodeKind::Envoy => "The Envoy listens while idle.",
             _ => "No live terminal to nudge.",
         })
@@ -979,6 +980,7 @@ fn kind_label(kind: NodeKind) -> &'static str {
         NodeKind::Terminal => "terminal",
         NodeKind::Envoy => "envoy",
         NodeKind::Lorekeeper => "lorekeeper",
+        NodeKind::Inspector => "inspector",
         NodeKind::Subagent => "subagent",
         NodeKind::King => "king",
     }

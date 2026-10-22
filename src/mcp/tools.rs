@@ -159,7 +159,7 @@ const STATES: [&str; 6] = [
     "done",
     "failed",
 ];
-const KINDS: [&str; 7] = [
+const KINDS: [&str; 8] = [
     "coordinator",
     "attendant",
     "worker",
@@ -167,6 +167,7 @@ const KINDS: [&str; 7] = [
     "subagent",
     "envoy",
     "lorekeeper",
+    "inspector",
 ];
 
 fn one_or_many(values: &[&str], description: &str) -> Value {
@@ -494,6 +495,7 @@ pub fn definitions() -> Vec<Value> {
         ),
     ];
     tools.extend(crate::lorekeeper::mcp::definitions());
+    tools.extend(crate::inspector::mcp::definitions());
     tools.extend(super::gates::definitions());
     tools
 }

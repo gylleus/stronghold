@@ -3995,3 +3995,41 @@ fn a_closed_report_keeps_its_dwarf_in_the_audience_dimmed_until_acknowledged() {
             .is_none()
     );
 }
+
+#[test]
+fn inspector_has_own_post_and_walks_to_the_current_candidate() {
+    let mut snapshot = ClanSnapshot::default();
+    snapshot.nodes.push(node(
+        "builder",
+        NodeKind::Terminal,
+        None,
+        NodeState::Working,
+    ));
+    let before = scene(&snapshot);
+    snapshot.nodes.push(node(
+        "inspector",
+        NodeKind::Inspector,
+        None,
+        NodeState::Working,
+    ));
+    let posted = scene(&snapshot);
+    assert_eq!(dwarf(&before, "builder").pos, dwarf(&posted, "builder").pos);
+    assert_eq!(dwarf(&posted, "inspector").spot, Spot::Storage(usize::MAX));
+    assert_eq!(dwarf(&posted, "inspector").pose, Pose::Stand);
+    snapshot.inspector_target = Some(id("builder"));
+    let visiting = scene(&snapshot);
+    assert_eq!(
+        dwarf(&visiting, "inspector").spot,
+        Spot::Trail(id("builder"), 0)
+    );
+    assert!(
+        dwarf(&visiting, "inspector")
+            .pos
+            .distance(dwarf(&visiting, "builder").pos)
+            < visiting.cell()
+    );
+    assert_eq!(
+        crate::ui::dwarf::Look::for_role(crate::ui::dwarf::Role::Inspector, 0).tool,
+        crate::ui::dwarf::Tool::Lantern
+    );
+}

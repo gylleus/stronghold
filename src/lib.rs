@@ -52,3 +52,13 @@ pub const APP_NAME: &str = "Stronghold";
 
 pub mod lorekeeper;
 pub mod schedule;
+
+// Inline until the correction core supplies inspector/mod.rs.
+pub mod inspector {
+    pub mod candidates;
+    pub mod dossier;
+    pub mod mcp;
+    pub mod report;
+    pub mod session;
+    pub mod settings;
+}

@@ -456,15 +456,17 @@ pub fn kind_name(kind: NodeKind) -> &'static str {
         NodeKind::Terminal => "terminal",
         NodeKind::Envoy => "envoy",
         NodeKind::Lorekeeper => "lorekeeper",
+        NodeKind::Inspector => "inspector",
         NodeKind::Subagent => "subagent",
         NodeKind::King => "king",
     }
 }
 
 pub fn parse_kind(s: &str) -> Option<NodeKind> {
-    const ALL: [NodeKind; 8] = [
+    const ALL: [NodeKind; 9] = [
         NodeKind::Envoy,
         NodeKind::Lorekeeper,
+        NodeKind::Inspector,
         NodeKind::Coordinator,
         NodeKind::Attendant,
         NodeKind::Worker,
