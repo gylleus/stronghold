@@ -105,6 +105,8 @@ pub struct Draft {
     pub rationale: String,
     pub repo: Option<String>,
     pub slack_link: Option<String>,
+    #[serde(default)]
+    pub ledger_edit_applied: bool,
     pub created_ms: i64,
     pub updated_ms: i64,
     pub error: Option<String>,
@@ -189,6 +191,7 @@ impl Draft {
             feedback: None,
             history: Vec::new(),
             ledger: None,
+            ledger_edit_applied: false,
         }
     }
 
@@ -226,6 +229,7 @@ impl Draft {
             feedback: None,
             history: Vec::new(),
             ledger: None,
+            ledger_edit_applied: false,
         }
     }
 
@@ -660,6 +664,7 @@ impl DraftQueue {
             revised.ledger = Some(proposal);
             revised.slack_link = Some(link.into());
         }
+        revised.ledger_edit_applied = false;
         revised.approved_at = None;
         revised.approved_by = None;
         revised.text = text.into();
@@ -744,6 +749,11 @@ impl DraftQueue {
         if draft.kind != DraftKind::LedgerProposal || draft.revision != revision {
             return Err("Proposal changed; review the latest version first".into());
         }
+        if draft.ledger_edit_applied {
+            return Err(
+                "Edit already applied; check the Ledger and request a revised proposal".into(),
+            );
+        }
         self.approve(id, None, dry_run, now)
     }
 
@@ -783,6 +793,26 @@ impl DraftQueue {
     }
 
     pub fn finish(&mut self, id: &str, result: Result<(), String>, now: i64) -> Result<(), String> {
+        self.finish_result(id, result, false, now)
+    }
+
+    pub fn finish_ledger(
+        &mut self,
+        id: &str,
+        result: Result<(), super::ledger::DeliveryError>,
+        now: i64,
+    ) -> Result<(), String> {
+        let edit_applied = matches!(result, Err(super::ledger::DeliveryError::ProvenanceAppend));
+        self.finish_result(id, result.map_err(|e| e.to_string()), edit_applied, now)
+    }
+
+    fn finish_result(
+        &mut self,
+        id: &str,
+        result: Result<(), String>,
+        edit_applied: bool,
+        now: i64,
+    ) -> Result<(), String> {
         let old = self.saved.clone();
         let d = self
             .saved
@@ -800,10 +830,19 @@ impl DraftQueue {
         } else {
             DraftStatus::Failed
         };
+        d.ledger_edit_applied = edit_applied;
         d.error = result.err().map(|error| {
             if d.kind == DraftKind::LedgerProposal {
-                let advice = "Check the entry before approving again; the outcome may be unknown.";
-                format!("Ledger write not confirmed: {error}. {advice}")
+                let advice = if edit_applied {
+                    "Check the entry; give feedback for a revised proposal before approving."
+                } else {
+                    "Check the entry before approving again; the outcome may be unknown."
+                };
+                if edit_applied {
+                    format!("{error}. {advice}")
+                } else {
+                    format!("Ledger write not confirmed: {error}. {advice}")
+                }
             } else {
                 error
             }

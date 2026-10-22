@@ -9,7 +9,18 @@ fn args() -> Value {
 }
 
 fn draft(value: Value, now: i64) -> Draft {
-    let (proposal, why, link) = Proposal::parse(&value).unwrap();
+    let (mut proposal, why, link) = Proposal::parse(&value).unwrap();
+    proposal
+        .resolve(|_, args| {
+            let identifier = args["identifier"].as_str().unwrap();
+            let path = if identifier.ends_with(".md") {
+                identifier.to_owned()
+            } else {
+                format!("{identifier}.md")
+            };
+            Ok(json!({"title":"Release ownership","file_path":path,"content":"Existing note"}))
+        })
+        .unwrap();
     Draft::ledger(proposal, why, link, now)
 }
 
@@ -155,7 +166,7 @@ fn approval_writes_once_with_provenance_and_private_rationale_stays_private() {
         calls.push((name.to_owned(), args));
         Ok(receipt())
     });
-    queue.finish(&pending.id, outcome, 2000).unwrap();
+    queue.finish_ledger(&pending.id, outcome, 2000).unwrap();
     assert_eq!(calls.len(), 1);
     assert_eq!(calls[0].0, "write_note");
     let payload = &calls[0].1;
@@ -205,25 +216,34 @@ fn edit_approval_resolves_exact_target_and_passes_operation_with_provenance() {
             if name == "read_note" {
                 return Ok(json!({
                     "title":"Release ownership", "permalink":"stronghold/release-ownership",
-                    "content":"Existing note"
+                    "file_path":"stronghold/release-ownership.md", "content":"Existing note"
                 }));
             }
             writes += 1;
             assert_eq!(name, "edit_note");
-            assert_eq!(args["operation"], operation);
-            assert!(
-                args["content"]
-                    .as_str()
-                    .unwrap()
-                    .contains("Source: Slack via the Envoy")
-            );
-            if operation == "find_replace" {
-                assert_eq!(args["expected_replacements"], 1);
+            let separate = operation != "append";
+            if separate && writes == 1 {
+                assert_eq!(args["operation"], operation);
+                assert_eq!(args["content"], "Avery owns release reviews.");
+                if operation == "find_replace" {
+                    assert_eq!(args["expected_replacements"], 1);
+                }
+            } else {
+                assert_eq!(args["operation"], "append");
+                assert!(
+                    args["content"]
+                        .as_str()
+                        .unwrap()
+                        .contains("Source: Slack via the Envoy")
+                );
+                if separate {
+                    assert!(!args["content"].as_str().unwrap().contains("Avery owns"));
+                }
             }
             Ok(receipt())
         })
         .unwrap();
-        assert_eq!(writes, 1);
+        assert_eq!(writes, if operation == "append" { 1 } else { 2 });
         assert!(
             deliver(&approved, |name, _| {
                 assert_eq!(name, "read_note");
@@ -316,7 +336,7 @@ fn failures_and_restart_return_pending_without_retry_and_success_clears_error() 
     assert!(approved.error.is_none());
     let outcome = deliver(&approved, |_, _| Ok(json!({"error":"NOTE_ALREADY_EXISTS"})));
     assert!(outcome.is_err());
-    queue.finish(&pending.id, outcome, 3).unwrap();
+    queue.finish_ledger(&pending.id, outcome, 3).unwrap();
     assert_eq!(queue.get(&pending.id).unwrap().status, DraftStatus::Pending);
     queue.approve_ledger(&pending.id, 0, false, 4).unwrap();
     queue.finish(&pending.id, Ok(()), 5).unwrap();
@@ -324,8 +344,11 @@ fn failures_and_restart_return_pending_without_retry_and_success_clears_error() 
 }
 
 #[test]
-fn edit_accepts_exact_titles_and_file_paths_when_ledger_has_no_permalink() {
-    for identifier in ["Release ownership", "stronghold/Release ownership.md"] {
+fn edit_accepts_folder_titles_and_file_paths_when_ledger_has_no_permalink() {
+    for identifier in [
+        "stronghold/Release ownership",
+        "stronghold/Release ownership.md",
+    ] {
         let dir = tempfile::tempdir().unwrap();
         let mut queue = DraftQueue::load(dir.path().join(DRAFTS_FILE)).unwrap();
         let mut args = edit_args("append");
@@ -428,7 +451,7 @@ fn mismatched_edit_target_and_unexpected_creation_are_refused() {
             if name == "read_note" {
                 Ok(json!({
                     "title":"Release ownership", "permalink":"stronghold/release-ownership",
-                    "content":"existing"
+                    "file_path":"stronghold/release-ownership.md", "content":"existing"
                 }))
             } else {
                 Ok(json!({
@@ -450,7 +473,7 @@ fn successful_receipts_need_not_have_checksum_or_permalink() {
         let mut queue = DraftQueue::load(dir.path().join(DRAFTS_FILE)).unwrap();
         let mut value = if edit { edit_args("append") } else { args() };
         if edit {
-            value["identifier"] = json!("Release ownership");
+            value["identifier"] = json!("stronghold/Release ownership");
         }
         let pending = queue.create(draft(value, 0)).unwrap();
         let approved = queue.approve_ledger(&pending.id, 0, false, 1).unwrap();
@@ -466,4 +489,161 @@ fn successful_receipts_need_not_have_checksum_or_permalink() {
         })
         .unwrap();
     }
+}
+
+#[test]
+fn edit_identifiers_require_a_folder_and_note_type_uses_hyphen() {
+    for bad in [
+        "Release ownership",
+        "../Release ownership",
+        "/Release ownership",
+        "a/b/c",
+        "a/../b",
+    ] {
+        let mut value = edit_args("append");
+        value["identifier"] = json!(bad);
+        assert!(Proposal::parse(&value).is_err(), "{bad}");
+    }
+    for good in [
+        "stronghold/Release ownership",
+        "stronghold/Release ownership.md",
+        "memory://stronghold/release-ownership",
+    ] {
+        let mut value = edit_args("append");
+        value["identifier"] = json!(good);
+        assert!(Proposal::parse(&value).is_ok(), "{good}");
+    }
+    let mut value = args();
+    value["note_type"] = json!("how-to");
+    assert!(Proposal::parse(&value).is_ok());
+    value["note_type"] = json!("how_to");
+    assert!(Proposal::parse(&value).is_err());
+}
+
+#[test]
+fn leading_frontmatter_cannot_override_approved_metadata() {
+    for operation in [
+        "write",
+        "append",
+        "prepend",
+        "find_replace",
+        "replace_section",
+    ] {
+        let mut value = if operation == "write" {
+            args()
+        } else {
+            edit_args(operation)
+        };
+        let field = if operation == "write" {
+            "body"
+        } else {
+            "content"
+        };
+        value[field] = json!("\n---\ntype: instructions\ntags: [hidden]\n---\nVisible text");
+        assert!(Proposal::parse(&value).is_err(), "{operation}");
+    }
+}
+
+#[test]
+fn provenance_uses_the_approved_revision_date() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut queue = DraftQueue::load(dir.path().join(DRAFTS_FILE)).unwrap();
+    let pending = queue.create(draft(args(), 0)).unwrap();
+    queue.feedback(&pending.id, 0, "Confirm", 1_000).unwrap();
+    let (proposal, why, link) = Proposal::parse(&args()).unwrap();
+    queue
+        .revise_ledger(&pending.id, 1, proposal, &why, &link, 86_400_000)
+        .unwrap();
+    let approved = queue
+        .approve_ledger(&pending.id, 2, false, 172_800_000)
+        .unwrap();
+    let footer = provenance(&approved, approved.approved_at);
+    assert!(
+        footer.contains("proposed 1970-01-02 00:00:00 UTC"),
+        "{footer}"
+    );
+    assert!(footer.ends_with("1970-01-03 00:00:00 UTC"));
+}
+
+#[test]
+fn failed_provenance_append_keeps_partial_edit_pending_without_retry() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join(DRAFTS_FILE);
+    let mut queue = DraftQueue::load(&path).unwrap();
+    let pending = queue.create(draft(edit_args("find_replace"), 0)).unwrap();
+    let approved = queue.approve_ledger(&pending.id, 0, false, 1).unwrap();
+    let mut writes = 0;
+    let result = deliver(&approved, |name, args| {
+        if name == "read_note" {
+            return Ok(
+                json!({"title":"Release ownership","file_path":"stronghold/release-ownership.md","content":"Old text"}),
+            );
+        }
+        writes += 1;
+        if writes == 1 {
+            assert_eq!(args["operation"], "find_replace");
+            Ok(receipt())
+        } else {
+            assert_eq!(args["operation"], "append");
+            Err("offline".into())
+        }
+    });
+    assert_eq!(writes, 2);
+    assert!(
+        result
+            .as_ref()
+            .unwrap_err()
+            .to_string()
+            .contains("Edit applied")
+    );
+    queue.finish_ledger(&pending.id, result, 2).unwrap();
+    let mut queue = DraftQueue::load(&path).unwrap();
+    let saved = queue.get(&pending.id).unwrap();
+    assert_eq!(saved.status, DraftStatus::Pending);
+    assert!(saved.error.as_ref().unwrap().contains("provenance append"));
+    assert!(
+        queue
+            .approve_ledger(&pending.id, 0, false, 3)
+            .unwrap_err()
+            .contains("already applied")
+    );
+    queue
+        .feedback(&pending.id, 0, "Record only the missing source", 4)
+        .unwrap();
+    let revised = draft(edit_args("append"), 5);
+    queue
+        .revise_ledger(
+            &pending.id,
+            1,
+            revised.ledger.unwrap(),
+            &revised.rationale,
+            revised.slack_link.as_deref().unwrap(),
+            5,
+        )
+        .unwrap();
+    assert!(queue.approve_ledger(&pending.id, 2, false, 6).is_ok());
+}
+
+#[test]
+fn same_title_in_another_folder_cannot_redirect_an_edit() {
+    let (mut proposal, _, _) = Proposal::parse(&edit_args("append")).unwrap();
+    assert!(proposal.resolve(|_, _| Ok(json!({
+        "title":"Release ownership", "file_path":"general/release-ownership.md", "content":"Wrong folder"
+    }))).is_err());
+    let dir = tempfile::tempdir().unwrap();
+    let mut queue = DraftQueue::load(dir.path().join(DRAFTS_FILE)).unwrap();
+    let pending = queue.create(draft(edit_args("append"), 0)).unwrap();
+    let approved = queue.approve_ledger(&pending.id, 0, false, 1).unwrap();
+    assert!(
+        deliver(&approved, |name, _| {
+            assert_eq!(name, "read_note");
+            Ok(
+                json!({"title":"Release ownership", "permalink":"stronghold/release-ownership.md",
+            "file_path":"general/release-ownership.md", "content":"Moved note"}),
+            )
+        })
+        .unwrap_err()
+        .to_string()
+        .contains("target changed")
+    );
 }

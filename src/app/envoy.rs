@@ -47,6 +47,7 @@ pub struct AppEnvoy {
     cleanup_path: PathBuf,
     drafts: Option<DraftQueue>,
     ledger_jobs: Vec<ledger::WriteJob>,
+    ledger_resolutions: Vec<ledger::ResolveJob>,
     ledger_wake: Option<egui::Context>,
     requests: Option<Requests>,
     notes: Option<ThreadNotes>,
@@ -177,6 +178,7 @@ impl AppEnvoy {
             inbox,
             drafts: drafts.ok(),
             ledger_jobs: Vec::new(),
+            ledger_resolutions: Vec::new(),
             ledger_wake: None,
             requests: requests.ok(),
             notes: notes.ok(),
@@ -1373,6 +1375,15 @@ impl StrongholdApp {
             let error = ControlError::new(ErrorCode::Refused, e);
             reply.send(Err(error.clone()));
             return Err(error);
+        }
+        if matches!(
+            command.method.as_str(),
+            "envoy_propose_ledger" | "envoy_revise_ledger"
+        ) && command.args["action"] == "edit"
+        {
+            self.envoy_core
+                .resolve_ledger_with(command, reply, crate::ledger::search::call_tool);
+            return Ok(());
         }
         if command.method == "envoy_route" {
             match self.envoy_core.worker() {

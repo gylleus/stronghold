@@ -566,7 +566,7 @@ impl DraftsPanel {
             // Keyboard activation must never authorize an outbound message.
             let response = ui
                 .add_enabled(
-                    ready && draft.feedback.is_none(),
+                    ready && draft.feedback.is_none() && !draft.ledger_edit_applied,
                     egui::Button::new(approve),
                 )
                 .on_hover_text(if draft.kind == DraftKind::TaskProposal {
@@ -737,7 +737,10 @@ fn ledger_details(ui: &mut Ui, proposal: &crate::envoy::ledger::Proposal) {
         ));
         ui.label(proposal.text());
     } else {
-        ui.label(format!("Proposal title: {}", proposal.title));
+        ui.label(format!(
+            "Folder: {} · Title: {}",
+            proposal.directory, proposal.title
+        ));
         ui.strong(format!(
             "Edit existing entry: {}",
             proposal.identifier.as_deref().unwrap_or_default()
@@ -1021,7 +1024,7 @@ mod tests {
     #[test]
     fn ledger_card_displays_full_entry_and_revision_bound_approval() {
         let args = serde_json::json!({"action":"edit","title":"Release ownership","directory":"stronghold","note_type":"finding",
-            "identifier":"stronghold/release-ownership","operation":"find_replace","find_text":"Casey owns reviews.",
+            "identifier":"stronghold/release-ownership.md","operation":"find_replace","find_text":"Casey owns reviews.",
             "content":"Avery owns reviews.\nContact Avery in the release channel.","rationale":"Confirmed by Avery.",
             "slack_link":"https://example.slack.com/archives/C123/p1790000000000001"});
         let (proposal, why, link) = crate::envoy::ledger::Proposal::parse(&args).unwrap();
@@ -1030,7 +1033,8 @@ mod tests {
         draft.revision = 4;
         let mut h = Harness::new(vec![draft]);
         assert!(h.visible("Ledger proposal"));
-        assert!(h.visible("Proposal title: Release ownership"));
+        assert!(h.visible("Folder: stronghold · Title: Release ownership"));
+        assert!(h.visible("Edit existing entry: stronghold/release-ownership.md"));
         assert!(!h.visible("Folder: stronghold · Type: finding"));
         assert!(h.visible("Find:\nCasey owns reviews."));
         assert!(
@@ -1049,6 +1053,9 @@ mod tests {
         h.drafts[0].feedback = Some("Check the owner".into());
         assert!(h.click("Approve Ledger entry").is_none());
         h.drafts[0].feedback = None;
+        h.drafts[0].ledger_edit_applied = true;
+        assert!(h.click("Approve Ledger entry").is_none());
+        h.drafts[0].ledger_edit_applied = false;
         h.drafts[0].error = Some("Outcome unknown; check the Ledger".into());
         assert!(h.visible("Outcome unknown; check the Ledger"));
         assert_eq!(

@@ -1,9 +1,16 @@
 use super::*;
+use crate::envoy::ledger::{DeliveryError, LedgerAction, Proposal};
 use std::sync::mpsc::{self, Receiver, TryRecvError};
 
 pub(super) struct WriteJob {
     id: String,
-    result: Receiver<Result<(), String>>,
+    result: Receiver<Result<(), DeliveryError>>,
+}
+
+pub(super) struct ResolveJob {
+    command: EnvoyCommand,
+    reply: Reply,
+    result: Receiver<Result<Proposal, String>>,
 }
 
 impl AppEnvoy {
@@ -55,25 +62,54 @@ impl AppEnvoy {
 
     pub(super) fn poll_ledger(&mut self) -> Vec<Incoming> {
         let mut notices = Vec::new();
+        for job in std::mem::take(&mut self.ledger_resolutions) {
+            let result = match job.result.try_recv() {
+                Ok(result) => result,
+                Err(TryRecvError::Empty) => {
+                    self.ledger_resolutions.push(job);
+                    continue;
+                }
+                Err(TryRecvError::Disconnected) => Err("Ledger lookup stopped".into()),
+            };
+            let result = crate::envoy::authorize(self, &job.command.origin)
+                .and(result)
+                .and_then(|proposal| {
+                    self.store_ledger_request(&job.command.method, &job.command.args, proposal)
+                });
+            if let Ok(value) = &result {
+                notices.push(cleanup::draft_notice(&value["draft"]));
+            }
+            job.reply.send(result.map_err(ControlError::invalid_params));
+        }
         let mut completed = Vec::new();
         self.ledger_jobs.retain(|job| {
             let result = match job.result.try_recv() {
                 Ok(result) => result,
                 Err(TryRecvError::Empty) => return true,
-                Err(TryRecvError::Disconnected) => Err("Ledger writer stopped".into()),
+                Err(TryRecvError::Disconnected) => {
+                    Err(DeliveryError::Other("Ledger writer stopped".into()))
+                }
             };
             completed.push((job.id.clone(), result));
             false
         });
         for (id, result) in completed {
             let failed = result.is_err();
-            if let Err(error) = self.queue().and_then(|q| q.finish(&id, result, now_ms())) {
+            let edit_applied = matches!(result, Err(DeliveryError::ProvenanceAppend));
+            if let Err(error) = self
+                .queue()
+                .and_then(|q| q.finish_ledger(&id, result, now_ms()))
+            {
                 self.error = Some(error);
             } else if failed {
                 let mut notice = cleanup::draft_notice(&json!({"id":id}));
                 notice.severity = Severity::Warn;
-                notice.message =
-                    "Ledger write not confirmed. Check the entry before approving again.".into();
+                notice.message = if edit_applied {
+                    "Edit applied; source unconfirmed. Check the entry and request a revision."
+                } else {
+                    "Ledger write not confirmed. Check the entry before approving again."
+                }
+                .into();
                 notices.push(notice);
             }
         }
@@ -81,7 +117,58 @@ impl AppEnvoy {
     }
 
     pub(super) fn ledger_request(&mut self, method: &str, args: &Value) -> Result<Value, String> {
-        let (proposal, rationale, link) = crate::envoy::ledger::Proposal::parse(args)?;
+        let (proposal, _, _) = Proposal::parse(args)?;
+        if proposal.action == LedgerAction::Edit {
+            return Err("Ledger edit requires target resolution".into());
+        }
+        self.store_ledger_request(method, args, proposal)
+    }
+
+    pub(super) fn resolve_ledger_with(
+        &mut self,
+        command: EnvoyCommand,
+        reply: Reply,
+        client: impl FnMut(&str, Value) -> Result<Value, String> + Send + 'static,
+    ) {
+        let parsed = crate::envoy::authorize(self, &command.origin)
+            .and_then(|_| Proposal::parse(&command.args));
+        let (mut proposal, _, _) = match parsed {
+            Ok(parsed) => parsed,
+            Err(error) => {
+                reply.send(Err(ControlError::invalid_params(error)));
+                return;
+            }
+        };
+        let (send, result) = mpsc::channel();
+        let wake = self.ledger_wake.clone();
+        match std::thread::Builder::new()
+            .name("envoy-ledger-lookup".into())
+            .spawn(move || {
+                let result = proposal.resolve(client).map(|()| proposal);
+                let _ = send.send(result);
+                if let Some(wake) = wake {
+                    wake.request_repaint();
+                }
+            }) {
+            Ok(_) => self.ledger_resolutions.push(ResolveJob {
+                command,
+                reply,
+                result,
+            }),
+            Err(_) => reply.send(Err(ControlError::invalid_params(
+                "Cannot start Ledger lookup",
+            ))),
+        }
+    }
+
+    fn store_ledger_request(
+        &mut self,
+        method: &str,
+        args: &Value,
+        proposal: Proposal,
+    ) -> Result<Value, String> {
+        let (_, rationale, link) = Proposal::parse(args)?;
+        proposal.validate(&rationale, &link)?;
         let draft = if method == "envoy_revise_ledger" {
             let revision = args["revision"]
                 .as_u64()

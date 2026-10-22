@@ -224,7 +224,7 @@ fn main() -> eframe::Result {
         if args.iter().any(|a| a == "--ledger-edit") {
             value.as_object_mut().unwrap().remove("body");
             value["action"] = serde_json::json!("edit");
-            value["identifier"] = serde_json::json!("stronghold/release-review-ownership");
+            value["identifier"] = serde_json::json!("stronghold/release-review-ownership.md");
             value["operation"] = serde_json::json!("find_replace");
             value["find_text"] = serde_json::json!("Casey owns release reviews.");
             value["content"] = serde_json::json!(

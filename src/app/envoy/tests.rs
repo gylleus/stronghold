@@ -2317,3 +2317,100 @@ fn ledger_app_dry_run_rejection_and_failed_worker_never_retry() {
         }
     }
 }
+
+#[test]
+fn ledger_edit_resolution_precedes_inbox_and_revisions_resolve_again() {
+    use crate::control::{AppCommands, CommandHandler, ControlCommand};
+    use crate::review::mark::Origin;
+    fn resolve(
+        core: &mut AppEnvoy,
+        method: &str,
+        args: Value,
+        folder: &str,
+    ) -> Result<Value, ControlError> {
+        let command = EnvoyCommand {
+            method: method.into(),
+            args,
+            origin: Origin {
+                terminal_handle: Some("envoy".into()),
+                ..Default::default()
+            },
+        };
+        let (handler, receive) = AppCommands::channel(None);
+        let sent = command.clone();
+        let response = std::thread::spawn(move || handler.execute(ControlCommand::Envoy(sent)));
+        let pending = receive.recv().unwrap();
+        let folder = folder.to_owned();
+        core.resolve_ledger_with(command, pending.reply, move |name, args| {
+            assert_eq!(name, "read_note");
+            assert_eq!(args["identifier"], format!("{folder}/Release ownership"));
+            Ok(json!({"title":"Release ownership", "file_path":format!("{folder}/Release ownership.md"), "content":"Existing note", "permalink":null}))
+        });
+        let start = std::time::Instant::now();
+        while !response.is_finished() {
+            core.poll_ledger();
+            assert!(start.elapsed() < std::time::Duration::from_secs(5));
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        response.join().unwrap()
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let mut core = AppEnvoy::load(dir.path().into());
+    core.handle = Some("envoy".into());
+    let mut args = ledger_args();
+    args.as_object_mut().unwrap().remove("body");
+    args["action"] = json!("edit");
+    args["operation"] = json!("append");
+    args["content"] = json!("Confirmed owner");
+    args["identifier"] = json!("Release ownership");
+    assert!(
+        resolve(
+            &mut core,
+            "envoy_propose_ledger",
+            args.clone(),
+            "stronghold"
+        )
+        .is_err()
+    );
+    assert!(core.drafts().is_empty());
+    args["identifier"] = json!("stronghold/Release ownership");
+    args["title"] = json!("Model-supplied label");
+    let first = resolve(
+        &mut core,
+        "envoy_propose_ledger",
+        args.clone(),
+        "stronghold",
+    )
+    .unwrap();
+    assert_eq!(
+        first["draft"]["ledger"]["identifier"],
+        "stronghold/Release ownership.md"
+    );
+    assert_eq!(first["draft"]["ledger"]["title"], "Release ownership");
+    let id = first["draft"]["id"].as_str().unwrap();
+    core.queue()
+        .unwrap()
+        .feedback(id, 0, "Use the other folder", 10)
+        .unwrap();
+    args["id"] = json!(id);
+    args["revision"] = json!(1);
+    args["identifier"] = json!("general/Release ownership");
+    let revised = resolve(&mut core, "envoy_revise_ledger", args.clone(), "general").unwrap();
+    assert_eq!(
+        revised["draft"]["ledger"]["identifier"],
+        "general/Release ownership.md"
+    );
+    assert_eq!(revised["draft"]["ledger"]["directory"], "general");
+    assert_eq!(
+        revised["draft"]["history"][0]["ledger"]["directory"],
+        "stronghold"
+    );
+    assert!(
+        core.queue()
+            .unwrap()
+            .approve_ledger(id, 0, false, 20)
+            .is_err()
+    );
+    assert!(resolve(&mut core, "envoy_revise_ledger", args, "general").is_err());
+    assert_eq!(core.drafts()[0].revision, 2);
+}

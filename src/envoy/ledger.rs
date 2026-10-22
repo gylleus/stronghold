@@ -6,9 +6,7 @@ use serde_json::{Value, json};
 use super::drafts::{Draft, DraftKind, DraftStatus};
 use super::secrets;
 
-pub const NOTE_TYPES: &[&str] = &[
-    "finding", "decision", "how-to", "how_to", "contact", "context",
-];
+pub const NOTE_TYPES: &[&str] = &["finding", "decision", "how-to", "contact", "context"];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -46,6 +44,21 @@ fn bounded(text: &str, name: &str, max: usize) -> Result<(), String> {
         return Err(format!("{name} must contain 1–{max} bytes"));
     }
     Ok(())
+}
+
+fn entry_path(identifier: &str) -> Result<&str, String> {
+    let path = identifier.strip_prefix("memory://").unwrap_or(identifier);
+    let parts: Vec<_> = path.split('/').collect();
+    if parts.len() != 2
+        || parts
+            .iter()
+            .any(|p| p.trim().is_empty() || matches!(*p, "." | ".."))
+        || path.contains('\\')
+        || path.chars().any(char::is_control)
+    {
+        return Err("identifier must name a folder and entry".into());
+    }
+    Ok(path)
 }
 
 fn hidden(c: char) -> bool {
@@ -195,7 +208,60 @@ impl Proposal {
         if !valid {
             return Err("Fields do not match the Ledger action or edit operation".into());
         }
+        if let Some(identifier) = &self.identifier {
+            entry_path(identifier)?;
+        }
+        if self
+            .text()
+            .trim_start()
+            .lines()
+            .next()
+            .is_some_and(|s| s.trim_end() == "---")
+        {
+            return Err("Ledger content must not start with YAML frontmatter".into());
+        }
         Ok(())
+    }
+
+    // Append and prepend can create notes; bind an existing path before review.
+    pub fn resolve(
+        &mut self,
+        mut client: impl FnMut(&str, Value) -> Result<Value, String>,
+    ) -> Result<(), String> {
+        let Some(identifier) = &self.identifier else {
+            return Ok(());
+        };
+        let identifier = entry_path(identifier)?;
+        let note = client(
+            "read_note",
+            json!({"identifier":identifier,"project":"ledger","output_format":"json"}),
+        )?;
+        let path = note["file_path"]
+            .as_str()
+            .ok_or("Ledger edit target was not found")?;
+        entry_path(path)?;
+        let title = note["title"]
+            .as_str()
+            .ok_or("Ledger edit target has no title")?;
+        let (folder, _) = path
+            .split_once('/')
+            .ok_or("Ledger edit target has no folder")?;
+        if !note["content"].is_string()
+            || !(identifier == path
+                || Some(identifier) == path.strip_suffix(".md")
+                || Some(identifier) == note["permalink"].as_str()
+                || identifier == format!("{folder}/{title}"))
+        {
+            return Err("Ledger edit target did not resolve exactly".into());
+        }
+        self.identifier = Some(path.into());
+        self.directory = folder.into();
+        self.title = title.into();
+        Ok(())
+    }
+
+    fn separate_provenance(&self) -> bool {
+        self.action == LedgerAction::Edit && self.operation != Some(EditOperation::Append)
     }
 
     pub fn text(&self) -> &str {
@@ -206,7 +272,11 @@ impl Proposal {
     }
 
     pub fn call(&self, provenance: &str) -> (&'static str, Value) {
-        let content = format!("{}\n\n{provenance}", self.text());
+        let content = if self.separate_provenance() {
+            self.text().to_owned()
+        } else {
+            format!("{}\n\n{provenance}", self.text())
+        };
         match self.action {
             LedgerAction::Write => (
                 "write_note",
@@ -240,7 +310,12 @@ pub fn provenance(draft: &Draft, approved_at: Option<i64>) -> String {
     format!(
         "Source: Slack via the Envoy — {} · proposed {} · approved by {} {}",
         draft.slack_link.as_deref().unwrap_or_default(),
-        date(draft.created_ms),
+        date(
+            draft
+                .history
+                .last()
+                .map_or(draft.created_ms, |revision| revision.revised_ms)
+        ),
         draft.approved_by.clone().unwrap_or_else(crate::user::name),
         approved_at
             .map(date)
@@ -248,35 +323,62 @@ pub fn provenance(draft: &Draft, approved_at: Option<i64>) -> String {
     )
 }
 
+#[derive(Debug, thiserror::Error)]
+pub enum DeliveryError {
+    #[error("{0}")]
+    Other(String),
+    #[error("Edit applied, but provenance append was not confirmed")]
+    ProvenanceAppend,
+}
+
+impl From<String> for DeliveryError {
+    fn from(error: String) -> Self {
+        Self::Other(error)
+    }
+}
+
+impl From<&str> for DeliveryError {
+    fn from(error: &str) -> Self {
+        Self::Other(error.into())
+    }
+}
+
 pub fn deliver(
     draft: &Draft,
     mut client: impl FnMut(&str, Value) -> Result<Value, String>,
-) -> Result<(), String> {
+) -> Result<(), DeliveryError> {
     if draft.kind != DraftKind::LedgerProposal || draft.status != DraftStatus::Approved {
         return Err("Ledger write requires approval".into());
     }
     let proposal = draft.ledger.as_ref().ok_or("Missing Ledger proposal")?;
-    let (name, mut args) = proposal.call(&provenance(draft, draft.approved_at));
-    if let Some(identifier) = &proposal.identifier {
-        // Append and prepend otherwise create missing notes. Resolve an exact target first.
-        let note = client(
-            "read_note",
-            json!({"identifier":identifier,"project":"ledger","output_format":"json"}),
-        )?;
-        let target = note["permalink"]
-            .as_str()
-            .filter(|s| !s.is_empty())
-            .or_else(|| note["file_path"].as_str().filter(|s| !s.is_empty()))
-            .ok_or("Ledger edit target was not found")?;
-        let exact = note["title"].as_str() == Some(identifier.as_str())
-            || identifier.strip_prefix("memory://").unwrap_or(identifier) == target
-            || note["file_path"].as_str() == Some(identifier.as_str());
-        if !exact || !note["content"].is_string() {
-            return Err("Ledger edit target did not resolve exactly".into());
+    let footer = provenance(draft, draft.approved_at);
+    let (name, args) = proposal.call(&footer);
+    if proposal.action == LedgerAction::Edit {
+        // Refuse a target that moved or resolved differently since the user reviewed it.
+        let mut resolved = proposal.clone();
+        resolved.resolve(&mut client)?;
+        if resolved != *proposal {
+            return Err("Ledger edit target changed; request a revised proposal".into());
         }
-        args["identifier"] = json!(target);
     }
-    let result = client(name, args)?;
+    check_receipt(client(name, args)?)?;
+    if proposal.separate_provenance() {
+        let result = client(
+            "edit_note",
+            json!({
+                "identifier":proposal.identifier,"operation":"append","content":footer,
+                "project":"ledger","output_format":"json"
+            }),
+        )
+        .and_then(check_receipt);
+        if result.is_err() {
+            return Err(DeliveryError::ProvenanceAppend);
+        }
+    }
+    Ok(())
+}
+
+fn check_receipt(result: Value) -> Result<(), String> {
     if !result["error"].is_null()
         || result["fileCreated"] == true
         || !["title", "file_path"]
