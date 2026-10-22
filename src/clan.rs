@@ -32,6 +32,8 @@ pub struct ClanData {
     /// Start of the latest successful terminal-list poll.
     pub terminals_polled_at_ms: Option<i64>,
     pub terminals: Vec<Terminal>,
+    /// Positively verified foreground commands with no recorded agent session.
+    pub plain_commands: BTreeMap<String, String>,
     pub runs: Vec<Run>,
     pub workers: Vec<Worker>,
     /// Tasks per run ID. Only runs the poller considers active are fetched.
@@ -81,6 +83,21 @@ pub fn chosen_worktree_names(worktrees: &[Worktree]) -> BTreeMap<String, String>
 }
 
 impl ClanData {
+    /// Even historical run/task ownership is evidence that a terminal served as an agent.
+    pub fn terminal_has_assignment(&self, handle: &str) -> bool {
+        self.runs
+            .iter()
+            .any(|r| r.coordinator_handle.as_deref() == Some(handle))
+            || self
+                .workers
+                .iter()
+                .any(|w| w.agent_terminal_handle.as_deref() == Some(handle))
+            || self.tasks.values().flatten().any(|t| {
+                t.assignee_handle.as_deref() == Some(handle)
+                    || t.created_by_terminal_handle.as_deref() == Some(handle)
+            })
+    }
+
     /// Gate state wins over task status: Orca can report ready with another gate pending.
     pub fn task_gated(&self, run: &str, task: &str) -> bool {
         self.gates

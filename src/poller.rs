@@ -88,6 +88,9 @@ pub enum PollerCommand {
 /// The Orca calls the poller makes, abstracted for tests.
 pub trait ClanSource: Send + 'static {
     fn terminals(&self) -> Result<Vec<Terminal>, OrcaError>;
+    fn plain_commands(&self, _data: &ClanData) -> BTreeMap<String, String> {
+        BTreeMap::new()
+    }
     fn runs(&self) -> Result<Vec<Run>, OrcaError>;
     fn workers(&self) -> Result<Vec<Worker>, OrcaError>;
     fn tasks(&self, run_id: &str) -> Result<Vec<Task>, OrcaError>;
@@ -113,6 +116,9 @@ pub trait ClanSource: Send + 'static {
 }
 
 impl ClanSource for OrcaClient {
+    fn plain_commands(&self, data: &ClanData) -> BTreeMap<String, String> {
+        crate::plain_terminal::sample(self, data).unwrap_or_default()
+    }
     fn gates(&self, run_id: &str) -> Result<Vec<crate::orca::gates::Gate>, OrcaError> {
         self.gate_list(run_id)
     }
@@ -611,6 +617,7 @@ impl PollState {
                 d.terminals_polled_at_ms = Some(wall_ms);
             });
             if self.errors.contains_key(&CallKey::Terminals) {
+                self.data.plain_commands.clear();
                 self.data.failed_polls += 1;
             } else {
                 self.data.failed_polls = 0;
@@ -650,6 +657,9 @@ impl PollState {
         }
         self.data.polled_at_ms = wall_ms;
         self.data.errors = self.errors.values().cloned().collect();
+        if due.terminals && !self.errors.contains_key(&CallKey::Terminals) {
+            self.data.plain_commands = source.plain_commands(&self.data);
+        }
         Some(self.data.clone())
     }
 
