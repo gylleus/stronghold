@@ -274,3 +274,34 @@ mod clan {
         assert!(FinishRequest::from_params(&check).unwrap().dry_run);
     }
 }
+
+#[test]
+fn maintenance_finish_rows_are_suppression_receipts_not_history_after_restart() {
+    let dir = TempDir::new().unwrap();
+    let path = dir.path().join(LOG_FILE);
+    let mut log = FinishLog::load(path.clone(), 0);
+    log.record(finished(10));
+    for (i, kind) in [NodeKind::Inspector, NodeKind::Lorekeeper]
+        .into_iter()
+        .enumerate()
+    {
+        let mut row = finished(20 + i as i64);
+        row.kind = Some(kind);
+        row.node_id = format!("term:pass-{i}");
+        log.record(row);
+    }
+    // Older versions wrote only the dedicated home branch.
+    let mut legacy = finished(30);
+    legacy.branch = Some("gylleus/inspector-home".into());
+    log.record(legacy);
+    assert_eq!(log.recent(40, 100).count(), 1);
+    let bytes = std::fs::read(&path).unwrap();
+    let reloaded = FinishLog::load(path.clone(), 0);
+    assert_eq!(reloaded.recent(40, 100).count(), 1);
+    assert_eq!(reloaded.maintenance().count(), 3);
+    assert_eq!(
+        std::fs::read(path).unwrap(),
+        bytes,
+        "loading never rewrites the audit log"
+    );
+}

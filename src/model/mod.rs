@@ -220,6 +220,8 @@ pub struct RunSummary {
 pub struct ClanSnapshot {
     pub waiting_on_karl: crate::waiting::WaitingOnKarl,
     pub worktree_cards: BTreeMap<String, crate::orca::spawn::Worktree>,
+    /// Hold presence is driven by the setting, independent of a pass terminal.
+    pub inspector_enabled: bool,
     pub inspector_target: Option<NodeId>,
     /// Tool activity of the current Ledger maintenance session.
     pub lorekeeper_activity: Option<crate::traffic::ledger::lorekeeper::RecentActivity>,
@@ -406,6 +408,7 @@ impl ClanSnapshot {
                 .map(|w| (w.path.clone(), w.clone()))
                 .collect(),
             lorekeeper_activity: None,
+            inspector_enabled: false,
             inspector_target: None,
             built_at_ms: now_ms,
             runs,
@@ -424,7 +427,11 @@ impl ClanSnapshot {
     /// attendants whose run has no coordinator, replacing any earlier king, and reindexes. [`ClanSnapshot::build`] calls it; tests that assemble
     /// snapshots by hand can too.
     pub fn add_king(&mut self) {
-        self.nodes.retain(|n| n.kind != NodeKind::King);
+        self.nodes.retain(|n| {
+            n.kind != NodeKind::King
+                && !(matches!(n.kind, NodeKind::Inspector | NodeKind::Lorekeeper)
+                    && (!n.live || n.released_at_ms.is_some() || n.state == NodeState::Done))
+        });
         self.edges.retain(|e| e.kind != EdgeKind::King);
         let king = king::king_node(&self.nodes);
         let spokes: Vec<Edge> = self
@@ -632,6 +639,14 @@ impl ClanSnapshot {
         let mut changed = false;
         for f in finished {
             let id = NodeId(f.node_id.clone());
+            if f.is_maintenance_pass() {
+                self.nodes.retain(|n| n.id != id);
+                self.objects.retain(|n| n.id != id);
+                self.edges.retain(|e| e.from != id && e.to != id);
+                // Reindex before reading another finish row after removing a node.
+                self.add_king();
+                continue;
+            }
             let summary = format!("{}: {}", f.outcome.verb(), f.summary);
             if let Some(&i) = self.index.get(&id) {
                 let node = &mut self.nodes[i];
@@ -647,11 +662,7 @@ impl ClanSnapshot {
             }
             self.nodes.push(Node {
                 id: id.clone(),
-                kind: if matches!(f.kind, Some(NodeKind::Lorekeeper | NodeKind::Inspector)) {
-                    f.kind.unwrap()
-                } else {
-                    NodeKind::Terminal
-                },
+                kind: NodeKind::Terminal,
                 label: f.label.clone(),
                 terminal_handle: f.handle.clone(),
                 live: false,

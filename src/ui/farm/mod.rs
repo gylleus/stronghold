@@ -15,6 +15,7 @@ mod excavation;
 pub(crate) mod hammer;
 #[cfg(test)]
 mod hover_tests;
+mod inspector;
 pub mod layout;
 #[cfg(test)]
 mod layout_tests;
@@ -198,6 +199,7 @@ pub struct FarmView {
     ready_to_wrap: std::collections::BTreeSet<crate::model::NodeId>,
     sprites: Option<Sprites>,
     tracks: HashMap<NodeId, Track>,
+    inspector: inspector::Patrol,
     /// Dwarf whose context menu is open (the one right-clicked last).
     context_node: Option<NodeId>,
     /// Where a selection box being dragged started, in screen points.
@@ -767,11 +769,19 @@ impl FarmView {
             &effects,
             ui,
         );
-        let hovered = hovered.or_else(|| {
-            pointer
-                .filter(|_| !tray_hovered)
-                .and_then(|p| hit_tag(&tags, p))
-        });
+        let hovered = hovered
+            .clone()
+            .filter(|id| {
+                !scene
+                    .dwarf(id)
+                    .is_some_and(|d| d.kind == crate::model::NodeKind::Inspector)
+            })
+            .or_else(|| {
+                pointer
+                    .filter(|_| !tray_hovered)
+                    .and_then(|p| hit_tag(&tags, p))
+            })
+            .or(hovered);
         let heap_hovered = pointer
             .filter(|_| !tray_hovered && hovered.is_none())
             .and_then(|p| rubble::hit(&heaps, p))
@@ -1282,9 +1292,21 @@ impl FarmView {
         let mut still = None;
         self.tracks
             .retain(|id, _| scene.dwarves.iter().any(|a| &a.id == id));
+        if !scene
+            .dwarves
+            .iter()
+            .any(|d| d.kind == crate::model::NodeKind::Inspector)
+        {
+            self.inspector = inspector::Patrol::default();
+        }
         let mut current: HashMap<&NodeId, Placed> = HashMap::new();
         let mut placed = Vec::with_capacity(scene.dwarves.len());
         for dwarf in &scene.dwarves {
+            if dwarf.kind == crate::model::NodeKind::Inspector {
+                let still = self.reduce_motion.unwrap_or_else(death::reduce_motion);
+                placed.push(self.inspector.advance(scene, dwarf, now_s, still));
+                continue;
+            }
             let spot = scene.destination(dwarf);
             // Place new apprentices with their parent; existing ones walk from their own spot.
             if let Spot::Trail(parent, _) = &dwarf.spot
@@ -1417,7 +1439,8 @@ pub fn boxed_dwarves(scene: &Scene, placed: &[Placed], rect: Rect) -> Vec<NodeId
         .iter()
         .zip(placed)
         .filter(|(dwarf, at)| {
-            Rect::from_center_size(at.pos, Vec2::splat(dwarf.size)).intersects(rect)
+            dwarf.id.as_str() != inspector::IDLE_ID
+                && Rect::from_center_size(at.pos, Vec2::splat(dwarf.size)).intersects(rect)
         })
         .map(|(dwarf, _)| dwarf.id.clone())
         .collect()
@@ -1436,9 +1459,12 @@ fn hit(scene: &Scene, placed: &[Placed], pointer: Pos2) -> Option<NodeId> {
         .iter()
         .zip(placed)
         .rev()
-        .find(|(dwarf, at)| {
-            Rect::from_center_size(at.pos, Vec2::splat(dwarf.size)).contains(pointer)
+        .filter(|(dwarf, at)| {
+            dwarf.id.as_str() != inspector::IDLE_ID
+                && Rect::from_center_size(at.pos, Vec2::splat(dwarf.size)).contains(pointer)
         })
+        // Every other dwarf has priority over the visiting Inspector.
+        .min_by_key(|(dwarf, _)| dwarf.kind == crate::model::NodeKind::Inspector)
         .map(|(dwarf, _)| dwarf.id.clone())
 }
 
@@ -1835,7 +1861,10 @@ fn paint_dwarves(
                 selected.then_some(accent),
                 palette,
             );
-            tags.push((dwarf.id.clone(), rect));
+            // Inspector labels never cover another dwarf's clickable name.
+            if dwarf.kind != crate::model::NodeKind::Inspector {
+                tags.push((dwarf.id.clone(), rect));
+            }
         }
         let ring = cell.expand(px);
         if selection.contains(&dwarf.id) {

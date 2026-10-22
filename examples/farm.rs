@@ -15,6 +15,7 @@
 //! `--workspace-counts 1,3,9` previews uneven workspace groups; `--size 600x800` resizes the view.
 //! `--lorekeeper` adds the librarian; `--lorekeeper-activity reading|writing|idle`
 //! selects its activity.
+//! `--inspector` shows the idle patrol; `--inspector-target NODE_ID` previews a live visit.
 //! `--taskmasters` shows coordinators in every state, plus a parked coordinator and attendant.
 //! The surface carries a heap per worktree: the
 //! agents' own and a few with nobody in them, or `--heaps N` of them; `--hammer` runs the worktree
@@ -136,6 +137,8 @@ fn main() -> eframe::Result {
         .any(|a| a == "--palette-editor")
         .then(|| stronghold::ui::settings::art::PaletteEditor::load(Some(palette_path)));
     let librarian_activity = value("--lorekeeper-activity");
+    let inspector_target = value("--inspector-target");
+    let inspector_enabled = args.iter().any(|a| a == "--inspector") || inspector_target.is_some();
     let dwarves = args
         .iter()
         .position(|a| a == "--dwarves")
@@ -172,6 +175,18 @@ fn main() -> eframe::Result {
             } else {
                 clan()
             };
+            snapshot.inspector_enabled =
+                args.iter().any(|a| a == "--inspector") || value("--inspector-target").is_some();
+            if let Some(target) = value("--inspector-target") {
+                snapshot.inspector_target = Some(NodeId(target));
+                snapshot.nodes.push(node(
+                    "Inspector",
+                    NodeKind::Inspector,
+                    None,
+                    NodeState::Working,
+                    "stronghold",
+                ));
+            }
             if args.iter().any(|a| a == "--lorekeeper") {
                 let mut librarian = node(
                     "Lorekeeper",
