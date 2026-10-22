@@ -12,11 +12,33 @@ struct Demo {
     rows: Vec<ReviewRow>,
     dock: egui_dock::DockState<&'static str>,
     expand: bool,
+    click_stage: u8,
     shot: Option<String>,
     since: Instant,
 }
 
 impl eframe::App for Demo {
+    fn raw_input_hook(&mut self, _ctx: &egui::Context, input: &mut egui::RawInput) {
+        // Click the Not ready header in the fixed wide fixture before capture.
+        if self.expand && self.since.elapsed() > Duration::from_millis(400) {
+            let pos = egui::pos2(75.0, 454.0);
+            match self.click_stage {
+                0 => input.events.push(egui::Event::PointerMoved(pos)),
+                1 | 2 => input.events.push(egui::Event::PointerButton {
+                    pos,
+                    button: egui::PointerButton::Primary,
+                    pressed: self.click_stage == 1,
+                    modifiers: egui::Modifiers::NONE,
+                }),
+                3 => input
+                    .events
+                    .push(egui::Event::PointerMoved(egui::pos2(5.0, 5.0))),
+                _ => return,
+            }
+            self.click_stage += 1;
+        }
+    }
+
     fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
         // Complete GPU readbacks for the fixture screenshot.
         if let Some(render) = frame.wgpu_render_state() {
@@ -34,13 +56,8 @@ impl eframe::App for Demo {
             });
         });
         egui::CentralPanel::default().show(ui, |ui| {
-            egui_dock::DockArea::new(&mut self.dock).show_inside(
-                ui,
-                &mut Viewer {
-                    rows: &self.rows,
-                    expand: self.expand,
-                },
-            );
+            egui_dock::DockArea::new(&mut self.dock)
+                .show_inside(ui, &mut Viewer { rows: &self.rows });
         });
         let Some(path) = &self.shot else { return };
         ctx.request_repaint_after(Duration::from_millis(100));
@@ -65,7 +82,6 @@ impl eframe::App for Demo {
 
 struct Viewer<'a> {
     rows: &'a [ReviewRow],
-    expand: bool,
 }
 impl egui_dock::TabViewer for Viewer<'_> {
     type Tab = &'static str;
@@ -77,8 +93,6 @@ impl egui_dock::TabViewer for Viewer<'_> {
     }
     fn ui(&mut self, ui: &mut egui::Ui, tab: &mut Self::Tab) {
         if *tab == "Reviews" {
-            ui.ctx()
-                .memory_mut(|memory| memory.set_everything_is_visible(self.expand));
             let _ = reviews(ui, self.rows, None, 20 * 86_400_000);
         } else {
             ui.label("Select a dwarf to view its details.");
@@ -181,7 +195,8 @@ fn main() -> eframe::Result {
             Ok(Box::new(Demo {
                 rows,
                 dock,
-                expand,
+                expand: expand && !narrow,
+                click_stage: 0,
                 shot,
                 since: Instant::now(),
             }))

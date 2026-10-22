@@ -99,17 +99,18 @@ fn review_row(ui: &mut Ui, row: &ReviewRow, now_ms: i64) -> Option<ReviewAction>
                     let repo = row.repo.rsplit('/').next().unwrap_or(&row.repo);
                     let title = format!("{repo}#{} {}", row.number, row.title);
                     if ui
-                        .add_sized(
-                            [ui.available_width(), ui.spacing().interact_size.y],
-                            egui::Label::new(
-                                RichText::new(title)
-                                    .strong()
-                                    .color(crate::ui::clan_view::pr_color(ui.visuals().dark_mode)),
+                        .with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                            ui.add(
+                                egui::Label::new(
+                                    RichText::new(title).strong().color(
+                                        crate::ui::clan_view::pr_color(ui.visuals().dark_mode),
+                                    ),
+                                )
+                                .truncate()
+                                .sense(egui::Sense::click()),
                             )
-                            .truncate()
-                            .halign(egui::Align::LEFT)
-                            .sense(egui::Sense::click()),
-                        )
+                        })
+                        .inner
                         .on_hover_text(format!("{}\n{}", row.title, row.url))
                         .clicked()
                     {
@@ -187,7 +188,7 @@ fn review_row(ui: &mut Ui, row: &ReviewRow, now_ms: i64) -> Option<ReviewAction>
                 }
             });
             if !wide {
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                ui.horizontal_wrapped(|ui| {
                     if let Some(a) = row_actions(ui, row) {
                         action = Some(a);
                     }
@@ -206,28 +207,38 @@ fn review_row(ui: &mut Ui, row: &ReviewRow, now_ms: i64) -> Option<ReviewAction>
 
 fn row_actions(ui: &mut Ui, row: &ReviewRow) -> Option<ReviewAction> {
     let mut action = None;
-    if ui
-        .small_button("Dismiss")
-        .on_hover_text("Hide until marked again")
-        .clicked()
-    {
-        action = Some(ReviewAction::Dismiss(row.url.clone()));
+    let mut buttons = [
+        (
+            "Open",
+            ReviewAction::Open(row.url.clone()),
+            "Open in the browser",
+        ),
+        (
+            "PR in Orca",
+            ReviewAction::InOrca {
+                url: row.url.clone(),
+                diff: false,
+            },
+            "Open the PR's worktree in Orca",
+        ),
+        (
+            "Reviewed",
+            ReviewAction::Reviewed(row.url.clone()),
+            "Hide until pushed to or marked again",
+        ),
+        (
+            "Dismiss",
+            ReviewAction::Dismiss(row.url.clone()),
+            "Hide until marked again",
+        ),
+    ];
+    if ui.layout().main_dir() == egui::Direction::RightToLeft {
+        buttons.reverse();
     }
-    if ui
-        .small_button("Reviewed")
-        .on_hover_text("Hide until pushed to or marked again")
-        .clicked()
-    {
-        action = Some(ReviewAction::Reviewed(row.url.clone()));
-    }
-    if ui.small_button("PR in Orca").clicked() {
-        action = Some(ReviewAction::InOrca {
-            url: row.url.clone(),
-            diff: false,
-        });
-    }
-    if ui.small_button("Open").clicked() {
-        action = Some(ReviewAction::Open(row.url.clone()));
+    for (label, clicked, tooltip) in buttons {
+        if ui.small_button(label).on_hover_text(tooltip).clicked() {
+            action = Some(clicked);
+        }
     }
     action
 }

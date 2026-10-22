@@ -177,7 +177,7 @@ mod tests {
     }
 
     #[test]
-    fn queue_opens_diff_and_pr_in_orca_without_changing_browser_action() {
+    fn queue_opens_pr_in_orca_without_changing_browser_action() {
         assert_eq!(
             click_label("PR in Orca", |ui| draw(ui, &[row()])),
             Some(ReviewAction::InOrca {
@@ -296,6 +296,33 @@ mod tests {
             click_label("worker-a", |ui| draw(ui, &rows)),
             Some(ReviewAction::Select(NodeId::terminal("term_a")))
         );
+    }
+
+    #[test]
+    fn narrow_review_rows_keep_actions_and_later_sections_in_view() {
+        let ctx = egui::Context::default();
+        for _ in 0..3 {
+            let mut output = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(320.0, 850.0),
+                    )),
+                    ..Default::default()
+                },
+                |ui| {
+                    draw(ui, &[row()]);
+                },
+            );
+            output.textures_delta.clear();
+            for label in ["Open", "PR in Orca", "Reviewed", "Dismiss", "Not ready (0)"] {
+                let at = crate::ui::test_util::text_center(&output, label).expect(label);
+                assert!(
+                    at.x >= 0.0 && at.x < 320.0 && at.y < 400.0,
+                    "{label}: {at:?}"
+                );
+            }
+        }
     }
 
     #[test]
