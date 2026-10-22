@@ -797,3 +797,5 @@ use `stronghold --build-info`. To preview the pill states safely:
 ```sh
 STRONGHOLD_DATA_DIR=/tmp/stronghold-update-demo cargo run --example restart_to_update -- --shot /tmp/stronghold-updates.png
 ```
+
+![Update pill states with scratch data](assets/tests/restart-to-update.png)

@@ -9,7 +9,6 @@ use stronghold::{
 struct Demo {
     shot: String,
     started: Instant,
-    shooting: bool,
 }
 impl eframe::App for Demo {
     fn ui(&mut self, ui: &mut egui::Ui, _: &mut eframe::Frame) {
@@ -22,6 +21,7 @@ impl eframe::App for Demo {
                 for index in 0..4 {
                     ui.push_id(index, |ui| {
                         egui::Frame::group(ui.style()).show(ui, |ui| {
+                            ui.vertical(|ui| {
                             ui.set_width(470.0);
                             ui.set_min_height(285.0);
                             let state = Snapshot {
@@ -43,6 +43,7 @@ impl eframe::App for Demo {
                             let _ = pill(ui, &state, installing, log, error);
                             ui.separator();
                             details(ui, &state, installing, log, error, &mut None);
+                            });
                         });
                     });
                     if index % 2 == 1 { ui.end_row(); }
@@ -50,8 +51,7 @@ impl eframe::App for Demo {
             });
         });
         ctx.request_repaint_after(Duration::from_millis(100));
-        if !self.shooting && self.started.elapsed() > Duration::from_millis(1200) {
-            self.shooting = true;
+        if self.started.elapsed() > Duration::from_millis(1200) {
             ctx.send_viewport_cmd(egui::ViewportCommand::Screenshot(egui::UserData::default()));
         }
         if let Some(image) = ctx.input(|i| {
@@ -75,6 +75,7 @@ impl eframe::App for Demo {
     }
 }
 fn main() -> eframe::Result {
+    env_logger::init();
     assert!(
         std::env::var_os("STRONGHOLD_DATA_DIR").is_some(),
         "Set a scratch data directory"
@@ -88,6 +89,8 @@ fn main() -> eframe::Result {
     eframe::run_native(
         "Restart to update — scratch",
         eframe::NativeOptions {
+            persistence_path: std::env::var_os("STRONGHOLD_DATA_DIR")
+                .map(|dir| std::path::PathBuf::from(dir).join("update-example.ron")),
             viewport: egui::ViewportBuilder::default().with_inner_size([1020.0, 750.0]),
             ..Default::default()
         },
@@ -96,7 +99,6 @@ fn main() -> eframe::Result {
             Ok(Box::new(Demo {
                 shot,
                 started: Instant::now(),
-                shooting: false,
             }))
         }),
     )
