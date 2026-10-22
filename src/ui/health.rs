@@ -104,6 +104,7 @@ mod tests {
         HealthReport {
             level: levels.iter().copied().max().unwrap_or_default(),
             checked_at_ms: Some(0),
+            window_commit: "test".into(),
             checks: levels
                 .iter()
                 .map(|&level| Check {

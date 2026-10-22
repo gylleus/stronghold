@@ -775,7 +775,7 @@ impl FarmView {
             response
                 .clone()
                 .on_hover_cursor(egui::CursorIcon::PointingHand)
-                .on_hover_text_at_pointer("Open Reviews (⌘R)");
+                .on_hover_text_at_pointer("Open Reviews");
         }
         attention::paint_badges(&painter, &scene, &placed, &self.attention, palette);
         for (dwarf, at) in scene.dwarves.iter().zip(&placed) {

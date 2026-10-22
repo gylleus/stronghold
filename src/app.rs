@@ -180,6 +180,7 @@ pub struct StrongholdApp {
     lorekeeper: lorekeeper::AppLorekeeper,
     /// Health checks for silent misconfigurations, and the badge showing them.
     health: health::AppHealth,
+    updates: ui::update::UpdatePill,
 }
 
 impl StrongholdApp {
@@ -295,6 +296,7 @@ impl StrongholdApp {
             ledger_panel: ui::ledger::LedgerModal::default(),
             lorekeeper: lorekeeper::AppLorekeeper::new(&crate::claude::hook::data_dir()),
             health: health::AppHealth::start(ctx),
+            updates: ui::update::UpdatePill::new(ctx),
         };
         app.talk_startup();
         app.restore_state(cc.storage);
@@ -352,6 +354,7 @@ impl StrongholdApp {
             data: data.clone(),
             needs_input,
             parked: self.parking.handles(),
+            waiting_on_karl: snapshot.waiting_on_karl.clone(),
         });
     }
 
@@ -675,10 +678,16 @@ impl StrongholdApp {
             return;
         }
         self.worktrees.handle_escape(ctx);
-        for command in ui::keys::take_commands(ctx) {
+        for command in ui::keys::take_commands_with(ctx, self.whip_window.bindings()) {
             self.run_key_command(ctx, command);
         }
-        ui::keys::help_window(ctx, &mut self.help_open);
+        let talk_hotkey = self.talk_hotkey_label();
+        ui::keys::help_window(
+            ctx,
+            &mut self.help_open,
+            self.whip_window.bindings(),
+            &talk_hotkey,
+        );
     }
 
     fn run_key_command(&mut self, ctx: &egui::Context, command: ui::keys::KeyCommand) {
@@ -947,7 +956,12 @@ impl StrongholdApp {
         ui::widgets::app_title(ui);
         ui.separator();
         let can_back = self.history.can_back(self.selected.as_ref());
-        if let Some(step) = ui::history::history_buttons(ui, can_back, self.history.can_forward()) {
+        if let Some(step) = ui::history::history_buttons(
+            ui,
+            can_back,
+            self.history.can_forward(),
+            self.whip_window.bindings(),
+        ) {
             self.history_step(step);
         }
         if ui.button("Fit").clicked() {
@@ -988,6 +1002,7 @@ impl StrongholdApp {
         self.notifications_bell(ui);
         self.review_badge(ui);
         self.health_badge(ui, now_ms);
+        self.updates.show(ui);
         self.close.log_menu(ui, now_ms);
         if let Some(data) = &self.data
             && let Some(first) = data.errors.first()
@@ -1155,6 +1170,7 @@ impl eframe::App for StrongholdApp {
 
     fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         self.frame_stats.tick(ctx);
+        self.updates.poll(ctx);
         self.poll_gates();
         if let Some(hotkey) = &mut self.hotkey {
             hotkey.poll(ctx);
@@ -1287,6 +1303,17 @@ impl eframe::App for StrongholdApp {
             snapshot.mark_parked(self.parking.entries());
             self.attention.reconcile(Some(data), &snapshot);
             snapshot.apply_reports(self.attention.ordered_entries());
+            if let Some(previous) = &self.snapshot {
+                snapshot.waiting_on_karl = previous.waiting_on_karl.clone();
+            }
+            let waiting = crate::waiting::WaitingOnKarl::collect(
+                data,
+                &snapshot,
+                &self.review.queue,
+                self.attention.ordered_entries(),
+                now,
+            );
+            snapshot.apply_waiting_on_karl(waiting);
             self.farm.set_attention(self.attention.ordered_entries());
             self.clan.set_hidden(&self.filter.hidden(&snapshot));
             self.clan.sync(&snapshot);

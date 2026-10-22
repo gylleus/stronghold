@@ -268,7 +268,7 @@ pub fn review_badge(ui: &mut Ui, ready: usize, needs_look: usize) -> bool {
     }
     ui.button(text)
         .on_hover_text(format!(
-            "{ready} ready · {needs_look} need a look — Open Reviews (⌘R)"
+            "{ready} ready · {needs_look} need a look — Open Reviews"
         ))
         .clicked()
 }

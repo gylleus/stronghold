@@ -101,6 +101,7 @@ impl StrongholdApp {
         for (url, result) in self.review.poller.updates() {
             self.review.queue.apply_status(&url, result, now);
             self.review.dirty = true;
+            self.overlays_changed = true;
         }
         if now - self.review.last_prune_ms >= PRUNE_EVERY_MS {
             self.review.last_prune_ms = now;
@@ -114,6 +115,7 @@ impl StrongholdApp {
         let new = self.review.queue.take_new(now);
         if !new.is_empty() {
             self.review.dirty = true;
+            self.overlays_changed = true;
             if self.whip_window.whip().notify {
                 for entry in &new {
                     let notification = self.review_notification(entry);
@@ -194,6 +196,7 @@ impl StrongholdApp {
             mark.origin
         );
         self.review.dirty = true;
+        self.overlays_changed = true;
         let url = mark.pr.url();
         // A new PR is read when it joins the watch list; a known one is read again now.
         if outcome != AddOutcome::New {
@@ -233,6 +236,7 @@ impl StrongholdApp {
             ));
         }
         self.review.dirty = true;
+        self.overlays_changed = true;
         self.save_review();
         Ok(json!({ "url": url, "resolved": if reviewed { "reviewed" } else { "dismissed" } }))
     }
@@ -396,14 +400,7 @@ impl StrongholdApp {
 }
 
 fn held_review_nodes(queue: &ReviewQueue, rows: &[ReviewRow], now: i64) -> HashSet<NodeId> {
-    rows.iter()
-        .filter(|row| {
-            queue
-                .get(&row.url)
-                .is_some_and(|entry| queue.holds_review(entry, now))
-        })
-        .filter_map(|row| row.agent.as_ref().map(|agent| agent.id.clone()))
-        .collect()
+    crate::waiting::review_nodes(queue, rows, now)
 }
 
 #[cfg(test)]

@@ -1872,6 +1872,7 @@ fn health(control: &mut dyn Control) -> ToolResult {
             n => format!("{n} problems"),
         }
     )];
+    out.push(format!("Window build: {}", report.window_commit));
     for check in &report.checks {
         let mut line = format!(
             "- [{}] {}: {}",

@@ -1,5 +1,5 @@
 //! The Settings window: a section list on the left (King, Envoy, Whip, Notifications, Voice,
-//! Art, General) and the
+//! Keyboard, Art, General) and the
 //! chosen section's form. It owns the settings file: every save writes the whole file with the
 //! edited section replaced. Opened from the top bar's gear, the palette's "Settings…" and ⌘,;
 //! the "Whip…" button and "Whip settings…" open it on the Whip section.
@@ -7,6 +7,7 @@
 pub mod art;
 pub mod envoy;
 pub mod general;
+pub mod keyboard;
 pub mod king;
 pub mod lorekeeper;
 pub mod notifications;
@@ -39,19 +40,21 @@ pub enum Section {
     Whip,
     Notifications,
     Voice,
+    Keyboard,
     Art,
     Worktrees,
     General,
 }
 
 impl Section {
-    pub const ALL: [Section; 9] = [
+    pub const ALL: [Section; 10] = [
         Section::King,
         Section::Envoy,
         Section::Lorekeeper,
         Section::Whip,
         Section::Notifications,
         Section::Voice,
+        Section::Keyboard,
         Section::Art,
         Section::Worktrees,
         Section::General,
@@ -65,6 +68,7 @@ impl Section {
             Section::Whip => "Whip",
             Section::Notifications => "Notifications",
             Section::Voice => "Voice",
+            Section::Keyboard => "Keyboard",
             Section::Art => "Art",
             Section::Worktrees => "Worktrees",
             Section::General => "General",
@@ -130,6 +134,8 @@ pub struct SettingsPane {
     king_draft: king::KingDraft,
     dwarves_draft: king::KingDraft,
     voice_draft: VoiceSettings,
+    keyboard_draft: crate::ui::keys::bindings::Settings,
+    bindings: crate::ui::keys::bindings::Bindings,
     notify_draft: NotifySettings,
     envoy_draft: envoy::EnvoyDraft,
     lorekeeper_draft: lorekeeper::Draft,
@@ -160,6 +166,11 @@ impl SettingsPane {
             king_draft: king::KingDraft::new(&applied.king),
             dwarves_draft: king::KingDraft::new(&applied.dwarves.as_king()),
             voice_draft: applied.voice.clone(),
+            keyboard_draft: applied.keyboard.clone(),
+            bindings: applied
+                .keyboard
+                .compile(&applied.voice.talk_hotkey)
+                .unwrap_or_default(),
             notify_draft: applied.notifications.clone(),
             envoy_draft: envoy::EnvoyDraft::new(&applied.envoy),
             lorekeeper_draft: lorekeeper::Draft::new(&applied.lorekeeper),
@@ -196,6 +207,10 @@ impl SettingsPane {
         &self.applied.voice
     }
 
+    pub fn bindings(&self) -> &crate::ui::keys::bindings::Bindings {
+        &self.bindings
+    }
+
     pub fn spawn(&self) -> &SpawnSettings {
         &self.applied.spawn
     }
@@ -228,6 +243,7 @@ impl SettingsPane {
         self.king_draft = king::KingDraft::new(&self.applied.king);
         self.dwarves_draft = king::KingDraft::new(&self.applied.dwarves.as_king());
         self.voice_draft = self.applied.voice.clone();
+        self.keyboard_draft = self.applied.keyboard.clone();
         self.notify_draft = self.applied.notifications.clone();
         self.envoy_draft = envoy::EnvoyDraft::new(&self.applied.envoy);
         self.lorekeeper_draft = lorekeeper::Draft::new(&self.applied.lorekeeper);
@@ -273,7 +289,11 @@ impl SettingsPane {
     pub fn gear_button(&mut self, ui: &mut egui::Ui) {
         if ui
             .button("⚙")
-            .on_hover_text("Settings: King model, whip, voice, paths (⌘,)")
+            .on_hover_text(format!(
+                "Settings: King model, whip, voice, keyboard, paths ({})",
+                self.bindings
+                    .label(crate::ui::keys::KeyCommand::OpenSettings)
+            ))
             .clicked()
         {
             self.open_settings();
@@ -357,6 +377,7 @@ impl SettingsPane {
                     self.commit(settings);
                 }
             }
+            Section::Keyboard => keyboard::section(self, ui),
             Section::Worktrees => worktrees::section(self, ui, &cx.cleanup, out),
             Section::General => {
                 let mut show = !self.applied.hide_plain_terminals;
@@ -498,6 +519,10 @@ impl SettingsPane {
 
     fn save_voice(&mut self) -> Option<VoiceSettings> {
         if let Err(e) = self.voice_draft.validate() {
+            self.message = Some((true, e));
+            return None;
+        }
+        if let Err(e) = self.applied.keyboard.compile(&self.voice_draft.talk_hotkey) {
             self.message = Some((true, e));
             return None;
         }

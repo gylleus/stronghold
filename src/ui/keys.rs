@@ -1,5 +1,7 @@
 //! Keyboard navigation: key → command mapping, node/run order and the shortcut help overlay.
 
+pub mod bindings;
+
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 use eframe::egui::{self, Event, Key};
@@ -81,217 +83,50 @@ impl KeyCommand {
     ];
 }
 
-/// Shortcuts listed in the help overlay.
+/// Gestures and shortcuts handled outside the configurable command bindings.
 pub const SHORTCUTS: &[(&str, &str)] = &[
     (
-        "⌘K  /",
+        "⌘K /",
         "Command palette: nodes and actions (> for actions only)",
     ),
-    ("⌘R", "Open / close Reviews"),
-    ("⌘J", "Open / close the King's chat"),
-    ("⌘,", "Settings: King model, whip, voice, paths"),
     (
         "hold ⌘E",
-        "Dictate: speak, release to insert the text at the cursor (Esc cancels)",
+        "Dictate: speak, release to insert at the cursor (Esc cancels)",
     ),
-    (
-        "hold ⌘⇧E",
-        "Talk to the King from any app; he answers aloud (default key, see Settings › Voice)",
-    ),
-    (
-        "⌘⇧[  ⌘⇧]",
-        "Back / forward through the selected nodes (also the mouse's side buttons)",
-    ),
-    (
-        "⌘]  ⌘[  /  j  k",
-        "Next / previous dwarf in hold order (wraps; ⌘ keys also work in inputs)",
-    ),
-    ("J  K", "Next / previous run"),
-    ("]  [", "Next / previous repo"),
+    ("⌘O", "Open the terminal in Orca"),
     ("Enter", "Select node, open its panel"),
-    ("i", "Type into the terminal's input box"),
-    (
-        "⌘1–⌘9",
-        "Audience: join / move; same slot leaves (works in text inputs)",
-    ),
-    (
-        "§ / `",
-        "Leave Audience (no input focused; ⌘ variant reserved for macOS windows)",
-    ),
     (
         "Esc",
         "Leave the input box, then clear the selection (several: keep one)",
     ),
-    ("o", "Open the terminal in Orca"),
-    ("f", "Fit the hold to the screen"),
-    ("z", "Collapse / expand the resting area"),
-    ("x  ⌫  ⌦", "Close (kill) the selected sessions…"),
-    ("w", "Whip: nudge the selected agents now"),
+    (
+        "mouse side buttons",
+        "Back / forward through selection history",
+    ),
     ("drag", "Select the nodes in a box (⇧/⌘ adds)"),
     ("⇧/⌘ click", "Add or remove a node from the selection"),
     ("right-drag", "Pan the hold"),
     ("two-finger swipe", "Pan the hold (trackpad)"),
-    ("pinch  ⌘ scroll", "Zoom the hold (a mouse wheel zooms too)"),
+    (
+        "pinch / ⌘ scroll",
+        "Zoom the hold (a mouse wheel zooms too)",
+    ),
     ("← ↑ ↓ →", "Pan the hold"),
-    ("?", "Toggle this help"),
 ];
 
 /// The command `event` triggers. ⌘brackets, ⌘J, ⌘comma, ⌘digits, Esc and mouse back/forward
 /// work in text fields; letter commands come from text events to follow the keyboard layout.
 pub fn command_for_event(event: &Event, text_focused: bool) -> Option<KeyCommand> {
-    if let Some(command) = navigation_command(event) {
-        return Some(command);
-    }
-    match event {
-        Event::Key {
-            key: Key::Escape,
-            pressed: true,
-            modifiers,
-            ..
-        } if modifiers.is_none() => Some(KeyCommand::Escape),
-        Event::Key {
-            key: Key::R,
-            pressed: true,
-            modifiers,
-            ..
-        } if modifiers.command_only() => Some(KeyCommand::ToggleReviews),
-        Event::Key {
-            key: Key::J,
-            pressed: true,
-            modifiers,
-            ..
-        } if modifiers.command_only() => Some(KeyCommand::ToggleChat),
-        Event::Key {
-            key: Key::Comma,
-            pressed: true,
-            modifiers,
-            ..
-        } if modifiers.command_only() => Some(KeyCommand::OpenSettings),
-        Event::Key {
-            key:
-                key @ (Key::Num1
-                | Key::Num2
-                | Key::Num3
-                | Key::Num4
-                | Key::Num5
-                | Key::Num6
-                | Key::Num7
-                | Key::Num8
-                | Key::Num9),
-            pressed: true,
-            modifiers,
-            ..
-        } if modifiers.command_only() => {
-            let slot = match key {
-                Key::Num1 => 1,
-                Key::Num2 => 2,
-                Key::Num3 => 3,
-                Key::Num4 => 4,
-                Key::Num5 => 5,
-                Key::Num6 => 6,
-                Key::Num7 => 7,
-                Key::Num8 => 8,
-                Key::Num9 => 9,
-                _ => return None,
-            };
-            Some(KeyCommand::QueueSlot(slot))
-        }
-        _ if text_focused => None,
-        Event::Key {
-            key: Key::Enter,
-            pressed: true,
-            modifiers,
-            ..
-        } if modifiers.is_none() => Some(KeyCommand::OpenPanel),
-        Event::Key {
-            key: Key::Delete | Key::Backspace,
-            pressed: true,
-            modifiers,
-            ..
-        } if modifiers.is_none() || modifiers.command_only() => Some(KeyCommand::CloseSession),
-        // macOS 0x0a (ISO §) and 0x32 (US backtick; ISO key left of Z)
-        // both arrive as Backtick, including dead keys.
-        Event::Key {
-            physical_key: Some(Key::Backtick),
-            pressed: true,
-            modifiers,
-            ..
-        } if modifiers.is_none() => Some(KeyCommand::QueueSlot(0)),
-        Event::Key {
-            key: Key::Backtick,
-            pressed: true,
-            modifiers,
-            ..
-        } if modifiers.is_none() => Some(KeyCommand::QueueSlot(0)),
-        Event::Text(text) => command_for_text(text),
-        _ => None,
-    }
-}
-
-/// ⌘brackets cycle dwarves; Shift adds selection history. Match key or position so
-/// layouts where [ needs ⌥ work too. Mouse side buttons keep their history behavior.
-fn navigation_command(event: &Event) -> Option<KeyCommand> {
-    match event {
-        Event::Key {
-            key,
-            physical_key,
-            pressed: true,
-            modifiers,
-            ..
-        } if modifiers.command && !modifiers.ctrl => {
-            let is = |k: Key| *key == k || *physical_key == Some(k);
-            if is(Key::OpenBracket) {
-                Some(if modifiers.shift {
-                    KeyCommand::HistoryBack
-                } else {
-                    KeyCommand::PrevNode
-                })
-            } else if is(Key::CloseBracket) {
-                Some(if modifiers.shift {
-                    KeyCommand::HistoryForward
-                } else {
-                    KeyCommand::NextNode
-                })
-            } else {
-                None
-            }
-        }
-        Event::PointerButton {
-            button,
-            pressed: true,
-            ..
-        } => match button {
-            egui::PointerButton::Extra1 => Some(KeyCommand::HistoryBack),
-            egui::PointerButton::Extra2 => Some(KeyCommand::HistoryForward),
-            _ => None,
-        },
-        _ => None,
-    }
-}
-
-fn command_for_text(text: &str) -> Option<KeyCommand> {
-    Some(match text {
-        "§" | "°" | "`" | "~" => KeyCommand::QueueSlot(0),
-        "j" => KeyCommand::NextNode,
-        "k" => KeyCommand::PrevNode,
-        "J" => KeyCommand::NextRun,
-        "K" => KeyCommand::PrevRun,
-        "]" => KeyCommand::NextRepo,
-        "[" => KeyCommand::PrevRepo,
-        "i" => KeyCommand::FocusInput,
-        "o" => KeyCommand::OpenInOrca,
-        "f" => KeyCommand::Fit,
-        "z" => KeyCommand::ToggleRestingArea,
-        "?" => KeyCommand::ToggleHelp,
-        "x" => KeyCommand::CloseSession,
-        "w" => KeyCommand::Whip,
-        _ => return None,
-    })
+    bindings::Bindings::default().command_for_event(event, text_focused)
 }
 
 /// Takes this frame's command events out of the input queue (so no widget also sees them)
 /// and returns their commands in order.
 pub fn take_commands(ctx: &egui::Context) -> Vec<KeyCommand> {
+    take_commands_with(ctx, &bindings::Bindings::default())
+}
+
+pub fn take_commands_with(ctx: &egui::Context, bindings: &bindings::Bindings) -> Vec<KeyCommand> {
     let text_focused = ctx.text_edit_focused();
     let mut commands = Vec::new();
     ctx.input_mut(|i| {
@@ -300,38 +135,68 @@ pub fn take_commands(ctx: &egui::Context) -> Vec<KeyCommand> {
             .iter()
             .enumerate()
             .map(|(index, event)| {
-                command_for_event(event, text_focused).filter(|command| {
-                    if *command != KeyCommand::QueueSlot(0) {
-                        return true;
-                    }
-                    match event {
-                        Event::Text(_) => {
-                            let modifiers = match index.checked_sub(1).and_then(|j| events.get(j)) {
-                                Some(Event::Key {
-                                    key,
-                                    physical_key,
-                                    modifiers,
-                                    pressed: true,
-                                    ..
-                                }) => {
-                                    if *key != Key::Backtick && *physical_key != Some(Key::Backtick)
-                                    {
-                                        return false;
-                                    }
-                                    *modifiers
-                                }
-                                _ => i.modifiers,
-                            };
-                            !(modifiers.alt || modifiers.ctrl || modifiers.command)
+                bindings
+                    .command_for_event(event, text_focused)
+                    .filter(|command| {
+                        let iso_removal = match event {
+                            Event::Text(text) => matches!(text.as_str(), "§" | "°" | "`" | "~"),
+                            Event::Key {
+                                key,
+                                physical_key,
+                                modifiers,
+                                ..
+                            } => {
+                                modifiers.is_none()
+                                    && (*key == Key::Backtick
+                                        || *physical_key == Some(Key::Backtick))
+                            }
+                            _ => false,
+                        };
+                        if *command != KeyCommand::QueueSlot(0) || !iso_removal {
+                            return true;
                         }
-                        // Only text distinguishes § from the ISO key left of Z; dead keys send none.
-                        Event::Key { .. } => !matches!(events.get(index + 1), Some(Event::Text(_))),
-                        _ => true,
-                    }
-                })
+                        match event {
+                            Event::Text(_) => {
+                                let modifiers =
+                                    match index.checked_sub(1).and_then(|j| events.get(j)) {
+                                        Some(Event::Key {
+                                            key,
+                                            physical_key,
+                                            modifiers,
+                                            pressed: true,
+                                            ..
+                                        }) => {
+                                            if *key != Key::Backtick
+                                                && *physical_key != Some(Key::Backtick)
+                                            {
+                                                return false;
+                                            }
+                                            *modifiers
+                                        }
+                                        _ => i.modifiers,
+                                    };
+                                !(modifiers.alt || modifiers.ctrl || modifiers.command)
+                            }
+                            // Only text distinguishes § from the ISO key left of Z; dead keys send none.
+                            Event::Key { .. } => {
+                                !matches!(events.get(index + 1), Some(Event::Text(_)))
+                            }
+                            _ => true,
+                        }
+                    })
             })
             .collect();
+        let handled_keys: Vec<_> = events
+            .iter()
+            .zip(&commands_by_event)
+            .map(|(event, command)| matches!(event, Event::Key { .. }) && command.is_some())
+            .collect();
         for (index, event) in events.into_iter().enumerate() {
+            if matches!(event, Event::Text(_))
+                && index.checked_sub(1).is_some_and(|i| handled_keys[i])
+            {
+                continue;
+            }
             let command = commands_by_event[index];
             if let Some(command) = command {
                 // Consume auto-repeat without toggling the dwarf back into the line.
@@ -341,13 +206,6 @@ pub fn take_commands(ctx: &egui::Context) -> Vec<KeyCommand> {
                 ) {
                     commands.push(command);
                 }
-            } else if matches!(
-                (&event, index.checked_sub(1).and_then(|i| commands_by_event[i])),
-                (Event::Text(text), Some(KeyCommand::QueueSlot(slot)))
-                    if slot > 0 && *text == slot.to_string()
-            ) {
-                // egui-winit suppresses Command text; also consume a paired text event
-                // if another input backend supplies one.
             } else {
                 i.events.push(event);
             }
@@ -551,24 +409,40 @@ pub fn step_repo(
 }
 
 /// Draws the shortcut list while `open`; closes on its close button.
-pub fn help_window(ctx: &egui::Context, open: &mut bool) {
+pub fn help_window(
+    ctx: &egui::Context,
+    open: &mut bool,
+    bindings: &bindings::Bindings,
+    talk_hotkey: &str,
+) {
     egui::Window::new("Keyboard shortcuts")
         .open(open)
         .collapsible(false)
-        .resizable(false)
+        .resizable(true)
+        .default_height(500.0)
         .anchor(egui::Align2::RIGHT_BOTTOM, egui::vec2(-16.0, -48.0))
         .show(ctx, |ui| {
-            egui::Grid::new("shortcuts")
-                .num_columns(2)
-                .spacing([16.0, 4.0])
-                .show(ui, |ui| {
-                    for (keys, what) in SHORTCUTS {
-                        ui.monospace(*keys);
-                        ui.label(*what);
+            ui.weak("Change shortcuts in Settings → Keyboard. Cmd shortcuts work in inputs; other keys require leaving the input first. Close-session shortcuts never run in inputs.");
+            egui::ScrollArea::vertical().show(ui, |ui| {
+                egui::Grid::new("shortcuts")
+                    .num_columns(2)
+                    .spacing([16.0, 4.0])
+                    .show(ui, |ui| {
+                        for definition in bindings::DEFINITIONS {
+                            ui.monospace(bindings.label(definition.command));
+                            ui.label(definition.title);
+                            ui.end_row();
+                        }
+                        for (keys, what) in SHORTCUTS {
+                            ui.monospace(*keys);
+                            ui.label(*what);
+                            ui.end_row();
+                        }
+                        ui.monospace(format!("hold {talk_hotkey}"));
+                        ui.label("Talk to the King (Voice settings)");
                         ui.end_row();
-                    }
-                });
-            ui.weak("⌘[ / ⌘] also cycle from text inputs; j/k require leaving the input (Esc).");
+                    });
+            });
             ui.weak("Dwarf cycling: top to bottom, left to right; includes parked dwarves and subagents.");
         });
 }
@@ -745,18 +619,12 @@ mod tests {
             assert_eq!(command_for_event(&text(s), false), Some(command), "{s}");
             assert_eq!(command_for_event(&text(s), true), None, "{s}");
         }
-        assert!(SHORTCUTS.iter().any(|(k, _)| *k == "w"), "w is in the help");
-        assert!(
-            SHORTCUTS.iter().any(|(k, _)| k.contains('[')),
-            "[ ] are in the help"
-        );
+        let bindings = bindings::Bindings::default();
+        assert_eq!(bindings.label(Whip), "w");
+        assert!(bindings.label(NextNode).contains(']'));
         assert_eq!(command_for_event(&text("X"), false), None);
         assert_eq!(command_for_event(&text("jj"), false), None);
         for focused in [false, true] {
-            assert_eq!(
-                command_for_event(&key(Key::R, Modifiers::COMMAND), focused),
-                Some(ToggleReviews)
-            );
             assert_eq!(
                 command_for_event(&key(Key::J, Modifiers::COMMAND), focused),
                 Some(ToggleChat),

@@ -33,6 +33,7 @@ pub enum ProgressSource {
     },
     StatusChange,
     TerminalOutput,
+    ReportToKarl,
     None,
 }
 
@@ -105,6 +106,7 @@ struct SeenStatus {
 #[derive(Debug, Default)]
 pub struct ProgressTracker {
     seen: HashMap<String, SeenStatus>,
+    activity: HashMap<String, i64>,
     /// Time of the newest nudge sent to each terminal.
     nudged_at: HashMap<String, i64>,
     /// Newest output time per terminal that was not a nudge echo.
@@ -114,6 +116,16 @@ pub struct ProgressTracker {
 impl ProgressTracker {
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// Reports and PR marks are coordinator activity, not terminal-output echoes.
+    pub fn record_activity(&mut self, activity: &std::collections::BTreeMap<String, i64>) {
+        for (handle, at) in activity {
+            self.activity
+                .entry(handle.clone())
+                .and_modify(|old| *old = (*old).max(*at))
+                .or_insert(*at);
+        }
     }
 
     /// Records that a nudge was sent to `handle` at `at_ms`, so its echo in the terminal is not
@@ -212,6 +224,12 @@ impl ProgressTracker {
         let run_home = format!("run:{run_id}");
         let run_tasks = data.tasks.get(run_id).map(Vec::as_slice).unwrap_or(&[]);
         let mut latest = Latest::default();
+        for handle in &coordinators {
+            latest.offer(
+                self.activity.get(handle).copied(),
+                ProgressSource::ReportToKarl,
+            );
+        }
 
         // Answers to asks are sent from the Run home (`run:<id>`), not the coordinator terminal.
         let from_coordinator = |m: &InboxMessage| {
@@ -608,6 +626,44 @@ fn task_progress(
     progress.phase = newest_heartbeat.and_then(|(_, phase)| phase);
     progress.waiting_on_ask = !bus.open_asks(data, task, &progress).is_empty();
     progress
+}
+
+/// Current-dispatch merge reports, using the same ownership and rejection rules as progress.
+/// A released/reused worker cannot keep its old terminal waiting.
+pub fn merge_ready_messages(data: &ClanData) -> Vec<(String, &InboxMessage)> {
+    let bus = Bus::new(data);
+    let tracker = ProgressTracker::new();
+    let mut ready = Vec::new();
+    for (run, tasks) in &data.tasks {
+        for task in tasks {
+            if owning_worker(data, task).is_some_and(|w| {
+                w.terminal_state == Some(crate::orca::WorkerTerminalState::Released)
+            }) {
+                continue;
+            }
+            let progress = task_progress(data, &bus, run, task, None, &tracker);
+            let Some(handle) = &progress.owner_handle else {
+                continue;
+            };
+            let reused = data.workers.iter().any(|w| {
+                w.agent_terminal_handle.as_ref() == Some(handle)
+                    && w.dispatch_status == Some(DispatchStatus::Dispatched)
+                    && Some(&w.dispatch_id) != progress.dispatch_id.as_ref()
+            });
+            if reused {
+                continue;
+            }
+            for (msg, payload) in bus.owner_messages(task, &progress) {
+                if msg.message_type == Some(MessageType::MergeReady)
+                    && (payload.dispatch_id.is_none()
+                        || payload.dispatch_id == progress.dispatch_id)
+                {
+                    ready.push((handle.clone(), msg));
+                }
+            }
+        }
+    }
+    ready
 }
 
 /// The task's worker: the live dispatch if any, else the task's recorded dispatch, else the
