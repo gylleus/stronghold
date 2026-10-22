@@ -232,6 +232,8 @@ pub struct ClanSnapshot {
     /// forwarding to the real one; see [`crate::clan::RunRoles`].
     pub attendants: BTreeMap<String, NodeId>,
     index: HashMap<NodeId, usize>,
+    /// Pending report ids, used to dismiss closed report-only nodes.
+    pub pending_reports: HashMap<NodeId, String>,
 }
 
 impl ClanSnapshot {
@@ -407,6 +409,7 @@ impl ClanSnapshot {
             edges,
             attendants: run_attendants,
             index,
+            pending_reports: HashMap::new(),
         };
         snapshot.add_king();
         snapshot
@@ -527,7 +530,11 @@ impl ClanSnapshot {
     }
 
     pub fn apply_reports(&mut self, entries: &[crate::attention::Entry]) {
-        for entry in entries.iter().filter(|e| e.report.is_some()) {
+        self.pending_reports.clear();
+        for entry in entries
+            .iter()
+            .filter(|e| e.report.as_ref().is_some_and(|r| !r.acknowledged))
+        {
             self.restore_object(&entry.handle);
         }
         self.add_king();
@@ -535,7 +542,11 @@ impl ClanSnapshot {
             let Some(report) = &entry.report else {
                 continue;
             };
+            if report.acknowledged {
+                continue;
+            }
             let id = NodeId(entry.node_id.clone());
+            self.pending_reports.insert(id.clone(), report.id.clone());
             if let Some(&i) = self.index.get(&id) {
                 let node = &mut self.nodes[i];
                 if report.needs_input() && node.kind != NodeKind::Envoy && node.live {

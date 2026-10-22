@@ -89,9 +89,11 @@ impl TerminalInput {
     }
 }
 
-/// Something to do in Orca.
+/// A terminal operation or local report dismissal.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Action {
+    /// Dismiss an already-closed report-only agent locally.
+    AcknowledgeReport { node_id: String, report_id: String },
     /// One shell submission; its mode key and pasted command cannot interleave with another action.
     Shell {
         handle: String,
@@ -124,6 +126,7 @@ impl Action {
     /// The terminal the action is about (a worker-stop without one: its dispatch id).
     pub fn handle(&self) -> &str {
         match self {
+            Action::AcknowledgeReport { node_id, .. } => node_id,
             Action::Send { handle, .. }
             | Action::Shell { handle, .. }
             | Action::Switch { handle }
@@ -137,10 +140,21 @@ impl Action {
         }
     }
 
+    /// Description used in close plans and control API results.
+    pub fn command(&self) -> String {
+        match self {
+            Self::AcknowledgeReport { node_id, .. } => {
+                format!("Acknowledge report and dismiss closed agent {node_id}")
+            }
+            _ => format!("orca {}", self.cli_args().join(" ")),
+        }
+    }
+
     /// The first Orca command (without `--json`); review navigation resolves its target first.
     pub fn cli_args(&self) -> Vec<String> {
         use crate::orca::commands;
         match self {
+            Action::AcknowledgeReport { .. } => Vec::new(),
             Action::Shell {
                 handle,
                 agent,
@@ -222,11 +236,15 @@ pub fn worker_stop_outcome(
 #[derive(Debug, Clone)]
 pub struct OrcaExecutor {
     client: OrcaClient,
+    reports_path: std::path::PathBuf,
 }
 
 impl OrcaExecutor {
     pub fn new(client: OrcaClient) -> Self {
-        Self { client }
+        Self {
+            client,
+            reports_path: crate::claude::hook::data_dir().join(crate::agent_reports::FILE),
+        }
     }
 }
 
@@ -243,6 +261,12 @@ impl ActionExecutor for OrcaExecutor {
 
     fn execute_noted(&self, action: &Action) -> Result<Option<String>, String> {
         match action {
+            Action::AcknowledgeReport { report_id, .. } => {
+                crate::agent_reports::Store::open(&self.reports_path)
+                    .and_then(|mut store| store.acknowledge(report_id))
+                    .map_err(|error| error.to_string())?;
+                Ok(Some("Report acknowledged; closed agent dismissed".into()))
+            }
             Action::Shell {
                 handle,
                 agent,
@@ -681,5 +705,79 @@ printf '%s\n' '{{"ok":true,"result":{{"send":{{"accepted":{accepted}}}}}}}'
         runner.submit(send("t1", "two"));
         runner.join();
         assert_eq!(fake.log.lock().unwrap().len(), 2);
+    }
+
+    #[test]
+    fn closed_report_actions_persist_dismissal_without_contacting_orca() {
+        use crate::{
+            agent_reports::{Report, Store},
+            attention::AttentionQueue,
+            model::{ClanSnapshot, NodeId},
+        };
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join(crate::agent_reports::FILE);
+        for handle in ["ghost-a", "ghost-b", "live"] {
+            let mut report = Report::new(
+                &serde_json::json!({"kind":"done", "summary":"Finished"}),
+                crate::review::mark::Origin {
+                    terminal_handle: Some(handle.into()),
+                    ..Default::default()
+                },
+                1,
+            )
+            .unwrap();
+            report.label = format!("Last known {handle}");
+            Store::open(&path).unwrap().accept(report).unwrap();
+        }
+        let data = crate::clan::ClanData {
+            terminals: vec![crate::orca::Terminal {
+                handle: "live".into(),
+                connected: true,
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+        let mut queue = AttentionQueue::load(dir.path().join(crate::attention::FILE));
+        let mut snapshot = ClanSnapshot::build(&data, 10);
+        snapshot.apply_reports(queue.ordered_entries());
+        let ids = [NodeId::terminal("ghost-a"), NodeId::terminal("ghost-b")];
+        let plan = crate::close::plan_bulk_close(
+            ids.iter().map(|id| snapshot.node(id).unwrap()),
+            &snapshot,
+            &data.terminals,
+            Default::default(),
+        );
+        assert!(plan.can_run());
+        assert_eq!(plan.targets[0].label, "Last known ghost-a");
+        assert!(
+            Store::open(&path)
+                .unwrap()
+                .reports
+                .iter()
+                .all(|r| !r.acknowledged),
+            "planning must not acknowledge anything"
+        );
+        let executor = OrcaExecutor {
+            client: OrcaClient::with_binary(dir.path().join("orca-must-not-be-called")),
+            reports_path: path.clone(),
+        };
+        for action in plan.actions() {
+            assert!(action.command().contains("Acknowledge report"));
+            executor.execute(&action).unwrap();
+            executor.execute(&action).unwrap();
+        }
+        let mut after = ClanSnapshot::build(&data, 20);
+        queue.refresh_reports(&data, &after, None).unwrap();
+        after.apply_reports(queue.ordered_entries());
+        assert!(ids.iter().all(|id| after.node(id).is_none()));
+        assert!(after.node(&NodeId::terminal("live")).unwrap().live);
+        assert_eq!(queue.ordered_entries().len(), 1);
+        assert_eq!(queue.ordered_entries()[0].node_id, "term:live");
+        assert_eq!(
+            AttentionQueue::load(dir.path().join(crate::attention::FILE))
+                .ordered_entries()
+                .len(),
+            1
+        );
     }
 }

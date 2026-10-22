@@ -785,6 +785,10 @@ impl StrongholdApp {
                 self.farm.fit_to_screen();
                 None
             }
+            KeyCommand::ToggleRestingArea => {
+                self.farm.toggle_resting_area();
+                None
+            }
             KeyCommand::ToggleHelp => {
                 self.help_open = !self.help_open;
                 None
@@ -1336,6 +1340,14 @@ impl eframe::App for StrongholdApp {
                 )
             {
                 self.remove_attention(&NodeId::terminal(result.action.handle()));
+            }
+            if result.outcome.is_ok()
+                && matches!(
+                    result.action,
+                    crate::actions::Action::AcknowledgeReport { .. }
+                )
+            {
+                self.overlays_changed = true;
             }
             self.orca_review_done(&result);
             self.control_action_done(&result);
