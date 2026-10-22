@@ -92,10 +92,15 @@ pub(super) fn layout(
 ) -> Vec<Tag> {
     let tops: Vec<_> = captions.iter().map(|c| transform * c.top).collect();
     let bounds: Vec<_> = captions.iter().map(|c| transform * c.bounds).collect();
+    let pixels_per_point = painter.ctx().pixels_per_point();
     let heights: Vec<_> = painter.ctx().fonts_mut(|fonts| {
         captions
             .iter()
-            .map(|c| fonts.row_height(&FontId::proportional(c.font_size)))
+            .map(|c| {
+                // Match the physical-pixel rounding used when egui positions text rows.
+                (fonts.row_height(&FontId::proportional(c.font_size)) * pixels_per_point).round()
+                    / pixels_per_point
+            })
             .collect()
     });
     let widths = widths(&tops, &bounds, &heights);
