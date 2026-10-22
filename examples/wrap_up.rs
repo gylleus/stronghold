@@ -41,7 +41,6 @@ struct Demo {
     clan: ui::clan_view::ClanView,
     shot: String,
     since: Instant,
-    requested: bool,
 }
 impl Demo {
     fn new(shot: String) -> Self {
@@ -164,7 +163,6 @@ impl Demo {
             clan,
             shot,
             since: Instant::now(),
-            requested: false,
         }
     }
 }
@@ -213,10 +211,9 @@ impl eframe::App for Demo {
             .unwrap();
             println!("saved {}", self.shot);
             ui.ctx().send_viewport_cmd(ViewportCommand::Close);
-        } else if !self.requested && self.since.elapsed() > Duration::from_secs(3) {
+        } else if self.since.elapsed() > Duration::from_secs(3) {
             ui.ctx()
                 .send_viewport_cmd(ViewportCommand::Screenshot(egui::UserData::default()));
-            self.requested = true;
         }
         ui.ctx().request_repaint_after(Duration::from_millis(30));
     }

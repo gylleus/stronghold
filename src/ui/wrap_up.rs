@@ -71,7 +71,7 @@ mod tests {
     impl Harness {
         fn frame(&mut self, events: Vec<egui::Event>) -> egui::FullOutput {
             self.time += 0.1;
-            self.ctx.run_ui(
+            let mut output = self.ctx.run_ui(
                 egui::RawInput {
                     screen_rect: Some(egui::Rect::from_min_size(
                         egui::Pos2::ZERO,
@@ -86,7 +86,9 @@ mod tests {
                         self.response = plan(ui, &self.plan);
                     });
                 },
-            )
+            );
+            output.textures_delta.clear();
+            output
         }
         fn click(&mut self, text: &str) {
             self.frame(vec![]);

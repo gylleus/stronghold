@@ -167,6 +167,7 @@ pub(super) fn paint_badges(
 
 /// A separate green mark preserves the distinction between a done report and safe work.
 pub(super) fn paint_ready(
+    ui: &eframe::egui::Ui,
     painter: &Painter,
     scene: &Scene,
     placed: &[Placed],
@@ -179,15 +180,24 @@ pub(super) fn paint_ready(
         .zip(placed)
         .filter(|(d, _)| ids.contains(&d.id))
     {
-        let center = at.pos + vec2(0.0, -0.85) * dwarf.size;
-        let font = FontId::proportional(11.0);
-        let galley = painter.layout_no_wrap(
-            "Ready to wrap".into(),
-            font,
+        let center = at.pos + vec2(0.72, -0.45) * dwarf.size;
+        let radius = (dwarf.size * 0.22).max(8.0);
+        let rect = Rect::from_center_size(center, Vec2::splat(radius * 2.0));
+        painter.rect_filled(rect, 3.0, palette.label_shadow);
+        painter.text(
+            center,
+            Align2::CENTER_CENTER,
+            "↗",
+            FontId::monospace((radius * 1.5).max(12.0)),
             eframe::egui::Color32::from_rgb(155, 205, 140),
         );
-        let rect = Rect::from_center_size(center, galley.size() + vec2(8.0, 4.0));
-        painter.rect_filled(rect, 3.0, palette.label_shadow);
-        painter.galley(rect.min + vec2(4.0, 2.0), galley, palette.label);
+        ui.interact(
+            rect,
+            ui.id().with(("ready_to_wrap", &dwarf.id)),
+            eframe::egui::Sense::hover(),
+        )
+        .on_hover_text(
+            "Ready to wrap: idle, done, clean worktree; merged or pushed with no open PR",
+        );
     }
 }

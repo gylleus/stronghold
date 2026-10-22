@@ -742,7 +742,6 @@ impl FarmView {
             dwarves: &mut self.dwarf_art,
         };
         attention::paint_slots(&painter, &scene, &self.attention, palette);
-        attention::paint_ready(&painter, &scene, &placed, &self.ready_to_wrap, palette);
         let tags = paint_dwarves(
             &painter,
             sprites,
@@ -768,6 +767,7 @@ impl FarmView {
             .filter(|_| !tray_hovered && hovered.is_none() && heap_hovered.is_none())
             .is_some_and(|p| scene.ledger.is_some_and(|room| room.contains(p)));
         attention::paint_badges(&painter, &scene, &placed, &self.attention, palette);
+        attention::paint_ready(ui, &painter, &scene, &placed, &self.ready_to_wrap, palette);
         for (dwarf, at) in scene.dwarves.iter().zip(&placed) {
             if let Some(badge) = clan.unread(&dwarf.id) {
                 let center = at.pos + vec2(dwarf.size * 0.45, -dwarf.size * 0.45);
