@@ -99,13 +99,15 @@ fn review_row(ui: &mut Ui, row: &ReviewRow, now_ms: i64) -> Option<ReviewAction>
                     let repo = row.repo.rsplit('/').next().unwrap_or(&row.repo);
                     let title = format!("{repo}#{} {}", row.number, row.title);
                     if ui
-                        .add(
+                        .add_sized(
+                            [ui.available_width(), ui.spacing().interact_size.y],
                             egui::Label::new(
                                 RichText::new(title)
                                     .strong()
                                     .color(crate::ui::clan_view::pr_color(ui.visuals().dark_mode)),
                             )
                             .truncate()
+                            .halign(egui::Align::LEFT)
                             .sense(egui::Sense::click()),
                         )
                         .on_hover_text(format!("{}\n{}", row.title, row.url))

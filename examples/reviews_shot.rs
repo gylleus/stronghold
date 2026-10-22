@@ -17,8 +17,16 @@ struct Demo {
 }
 
 impl eframe::App for Demo {
-    fn ui(&mut self, ui: &mut egui::Ui, _: &mut eframe::Frame) {
+    fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
+        // Complete GPU readbacks for the fixture screenshot.
+        if let Some(render) = frame.wgpu_render_state() {
+            let _ = render.device.poll(eframe::wgpu::PollType::Poll);
+        }
         let ctx = ui.ctx().clone();
+        if self.since.elapsed() < Duration::from_secs(2) {
+            ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
+            ctx.send_viewport_cmd(egui::ViewportCommand::Visible(true));
+        }
         egui::Panel::top("badge").show(ui, |ui| {
             ui.horizontal(|ui| {
                 ui.heading("Review Bench");
@@ -69,16 +77,8 @@ impl egui_dock::TabViewer for Viewer<'_> {
     }
     fn ui(&mut self, ui: &mut egui::Ui, tab: &mut Self::Tab) {
         if *tab == "Reviews" {
-            if self.expand {
-                let id = ui.make_persistent_id(("reviews_section", "Not ready"));
-                let mut state = egui::collapsing_header::CollapsingState::load_with_default_open(
-                    ui.ctx(),
-                    id,
-                    true,
-                );
-                state.set_open(true);
-                state.store(ui.ctx());
-            }
+            ui.ctx()
+                .memory_mut(|memory| memory.set_everything_is_visible(self.expand));
             let _ = reviews(ui, self.rows, None, 20 * 86_400_000);
         } else {
             ui.label("Select a dwarf to view its details.");
@@ -87,6 +87,7 @@ impl egui_dock::TabViewer for Viewer<'_> {
 }
 
 fn main() -> eframe::Result {
+    env_logger::init();
     use stronghold::review::github::{Ankra, Ci, Marker, MarkerKind, PrState, PrStatus};
     let now = 20 * 86_400_000;
     let mut queue = ReviewQueue::default();
@@ -162,11 +163,14 @@ fn main() -> eframe::Result {
             persist_window: false,
             persistence_path: std::env::var_os("STRONGHOLD_DATA_DIR")
                 .map(|p| std::path::PathBuf::from(p).join("reviews-shot.ron")),
-            viewport: egui::ViewportBuilder::default().with_inner_size(if narrow {
-                [320.0, 850.0]
-            } else {
-                [880.0, 720.0]
-            }),
+            viewport: egui::ViewportBuilder::default()
+                .with_active(true)
+                .with_always_on_top()
+                .with_inner_size(if narrow {
+                    [320.0, 850.0]
+                } else {
+                    [880.0, 720.0]
+                }),
             ..Default::default()
         },
         Box::new(move |cc| {
