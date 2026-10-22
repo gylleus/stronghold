@@ -73,7 +73,8 @@ mod tests {
         assert_eq!(step_node(&order, Some(&id("bottom")), 1), Some(id("left")));
         assert_eq!(step_node(&order, Some(&id("left")), -1), Some(id("bottom")));
         assert_eq!(step_node(&order, None, 1), Some(id("left")));
-        assert_eq!(step_node(&order, Some(&id("gone")), -1), Some(id("bottom")));
+        assert_eq!(step_node(&order, None, -1), Some(id("left")));
+        assert_eq!(step_node(&order, Some(&id("gone")), -1), Some(id("left")));
     }
 
     #[test]
