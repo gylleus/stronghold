@@ -380,8 +380,7 @@ mod tests {
     use crate::model::NodeId;
 
     #[test]
-    fn clicked_input_drives_dictation_and_lightning_without_consuming_shortcuts() {
-        use crate::app::input_focus::Request;
+    fn focused_input_drives_dictation_and_lightning_without_consuming_shortcuts() {
         let dwarf = NodeId("term:worker".into());
         for (node, input) in [
             (dwarf.clone(), crate::ui::terminal::input_id("worker")),
@@ -390,10 +389,8 @@ mod tests {
             let ctx = egui::Context::default();
             let mut draft = String::new();
             let mut output = ctx.run_ui(Default::default(), |ui| {
-                ui.add(egui::TextEdit::singleline(&mut draft).id(input));
-                Request::from_click(&node, egui::Modifiers::NONE, Some(input))
-                    .unwrap()
-                    .apply(ui.ctx(), Some(&node), Some(input));
+                ui.add(egui::TextEdit::singleline(&mut draft).id(input))
+                    .request_focus();
             });
             output.textures_delta.clear();
             let focused = ctx.memory(|m| m.focused());

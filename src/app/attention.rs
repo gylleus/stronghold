@@ -59,8 +59,8 @@ impl StrongholdApp {
             self.overlays_changed = true;
         }
         if let Some(id) = response.select {
-            self.select_and_focus(id.clone());
-            self.request_clicked_input(&id, eframe::egui::Modifiers::NONE);
+            self.select_and_focus(id);
+            self.bring_forward = Some(crate::ui::dock::Pane::Conversation);
         }
         if let Some(url) = response.open {
             if crate::notify::agent::is_web_url(&url) {

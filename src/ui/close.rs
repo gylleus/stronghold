@@ -103,6 +103,7 @@ pub struct CloseLogEntry {
 struct Dialog {
     request: CloseRequest,
     include_coordinators: bool,
+    focus_confirmation: bool,
     /// The run this dialog confirmed, once confirmed.
     run: Option<u64>,
 }
@@ -124,6 +125,7 @@ impl CloseDialog {
         self.dialog = Some(Dialog {
             request,
             include_coordinators: false,
+            focus_confirmation: true,
             run: None,
         });
     }
@@ -209,9 +211,9 @@ impl CloseDialog {
         snapshot: Option<&ClanSnapshot>,
         terminals: &[Terminal],
         hidden: &BTreeSet<NodeId>,
+        worktrees: Option<&crate::worktrees::Plan>,
     ) -> Option<(ClosePlan, Vec<String>)> {
         let dialog = self.dialog.as_mut()?;
-        let mut open = true;
         let mut confirmed = None;
         let mut dismiss = false;
         let run = dialog.run.and_then(|id| self.runs.get(&id));
@@ -223,14 +225,20 @@ impl CloseDialog {
         }
         let plan_with = |whole_tab: bool| match (run, snapshot) {
             (Some(_), _) => None,
-            (None, Some(snapshot)) => Some(plan_request(
-                &dialog.request,
-                snapshot,
-                terminals,
-                hidden,
-                CloseOptions { whole_tab },
-                dialog.include_coordinators,
-            )),
+            (None, Some(snapshot)) => {
+                let mut plan = plan_request(
+                    &dialog.request,
+                    snapshot,
+                    terminals,
+                    hidden,
+                    CloseOptions { whole_tab },
+                    dialog.include_coordinators,
+                );
+                if let Some(worktrees) = worktrees {
+                    add_worktree_warnings(&mut plan, snapshot, worktrees);
+                }
+                Some(plan)
+            }
             (None, None) => Some(ClosePlan {
                 refused: Some("no clan data yet".into()),
                 ..ClosePlan::default()
@@ -248,14 +256,14 @@ impl CloseDialog {
             CloseRequest::Nodes(ids) if ids.len() == 1 => "Close session",
             _ => "Close sessions",
         };
-        egui::Window::new(title)
-            .open(&mut open)
-            .collapsible(false)
-            .resizable(false)
-            .default_width(460.0)
-            .anchor(egui::Align2::CENTER_CENTER, egui::Vec2::ZERO)
-            .show(ctx, |ui| match (run, &plan, &tab_plan) {
-                (Some(run), _, _) => run_view(ui, run),
+        let modal = egui::Modal::new(egui::Id::new("close_sessions")).show(ctx, |ui| {
+            ui.set_width(460.0);
+            ui.heading(title);
+            match (run, &plan, &tab_plan) {
+                (Some(run), _, _) => {
+                    run_view(ui, run);
+                    dismiss = ui.button("Close").clicked();
+                }
                 (None, Some(plan), Some(tab_plan)) => {
                     let labels = step_labels(plan, snapshot);
                     match confirm_view(ui, dialog, plan, tab_plan, &labels, &companions) {
@@ -268,8 +276,10 @@ impl CloseDialog {
                     }
                 }
                 _ => {}
-            });
-        if !open || dismiss {
+            }
+        });
+        if modal.should_close() || dismiss {
+            confirmed = None;
             self.dialog = None;
             self.forget_unshown_runs();
         }
@@ -336,6 +346,32 @@ pub fn plan_request(
             terminals,
             options,
         ),
+    }
+}
+
+/// Include the latest cached Git/PR warnings without running filesystem work on the UI thread.
+fn add_worktree_warnings(
+    plan: &mut ClosePlan,
+    snapshot: &ClanSnapshot,
+    worktrees: &crate::worktrees::Plan,
+) {
+    let paths: BTreeSet<_> = plan
+        .targets
+        .iter()
+        .filter_map(|target| snapshot.node(&target.id)?.worktree_path.as_deref())
+        .collect();
+    for entry in worktrees
+        .entries
+        .iter()
+        .filter(|entry| paths.contains(entry.path.as_str()))
+    {
+        plan.warnings.extend(
+            entry
+                .wrap_up
+                .warnings
+                .iter()
+                .map(|warning| format!("{}: {warning}", entry.path)),
+        );
     }
 }
 
@@ -418,13 +454,22 @@ fn confirm_view(
             .iter()
             .any(|s| matches!(s, CloseStep::WorkerStop { .. }))
         {
+            ui.colored_label(
+                warn,
+                "Active dispatch: it will be stopped before closing the terminal.",
+            );
             ui.weak(
                 "worker-stop fences the dispatch first and closes a supervised worker's pane \
                  itself; the close after it then reports \"already closed\".",
             );
         }
     }
-    for warning in &plan.warnings {
+    for warning in plan.warnings.iter().chain(
+        tab_plan
+            .warnings
+            .iter()
+            .filter(|warning| !plan.warnings.contains(warning)),
+    ) {
         ui.colored_label(warn, format!("⚠ {warning}"));
     }
     if let Some(reason) = &plan.refused {
@@ -467,7 +512,12 @@ fn confirm_view(
         };
         let kill =
             egui::Button::new(RichText::new(text).strong().color(egui::Color32::WHITE)).fill(red);
-        if ui.add_enabled(plan.can_run(), kill).clicked() {
+        let kill = ui.add_enabled(plan.can_run(), kill);
+        if dismiss_only && plan.can_run() && dialog.focus_confirmation {
+            kill.request_focus();
+            dialog.focus_confirmation = false;
+        }
+        if kill.clicked() {
             choice = Some(Choice::Kill);
         }
         if !dismiss_only {
@@ -477,15 +527,23 @@ fn confirm_view(
                     .color(egui::Color32::WHITE),
             )
             .fill(red);
-            if ui
+            let tab = ui
                 .add_enabled(tab_plan.can_run(), tab)
-                .on_hover_text("orca terminal close --tab: closes every pane in the Orca tab")
-                .clicked()
-            {
+                .on_hover_text("Closes every pane in the selected dwarf's Orca tab");
+            if tab_plan.can_run() && dialog.focus_confirmation {
+                tab.request_focus();
+                dialog.focus_confirmation = false;
+            }
+            if tab.clicked() {
                 choice = Some(Choice::KillTab);
             }
         }
-        if ui.button("Cancel").clicked() {
+        let cancel = ui.button("Cancel");
+        if !tab_plan.can_run() && dialog.focus_confirmation {
+            cancel.request_focus();
+            dialog.focus_confirmation = false;
+        }
+        if cancel.clicked() {
             choice = Some(Choice::Cancel);
         }
     });
@@ -493,7 +551,7 @@ fn confirm_view(
 }
 
 /// Progress of a confirmed close. A successful run hides the dialog on its own; a failed one
-/// stays open until the window's × is clicked.
+/// stays open until dismissed.
 fn run_view(ui: &mut egui::Ui, run: &CloseRun) {
     let error = ui.visuals().error_fg_color;
     for (label, status) in run.labels.iter().zip(&run.statuses) {
