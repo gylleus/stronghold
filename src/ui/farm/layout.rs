@@ -159,9 +159,8 @@ pub struct Dwarf {
     pub facing_right: bool,
     /// Opacity, for released workers and finished subagents.
     pub alpha: f32,
-    /// Name shown under the dwarf (its node label, or a coordinator's run away from its
-    /// tunnel); `None` for the King, coordinators at their tunnel's mouth (the tunnel is
-    /// labelled) and subagents.
+    /// Name shown under the dwarf (its node label); `None` for the King, subagents,
+    /// and coordinators at their labelled tunnel's mouth.
     pub tag: Option<String>,
     /// The coding agent it runs, when known.
     pub agent: Option<AgentIdentity>,
@@ -579,7 +578,7 @@ pub(super) fn band(size: Vec2, a: f32, crowd: Crowd) -> Band {
     } else {
         0.0
     };
-    let audience_w = super::attention::width(size, a);
+    let audience_w = super::attention::width(size, a, crowd.audience);
     let mut king_x = size.x * 0.5;
     let audience_h = if crowd.audience > 0 {
         let left = landing_left + 0.2 * a;
@@ -1250,18 +1249,7 @@ fn layout_rooms(input: &FarmInput, rect: Rect, plan: &mut RoomPlan) -> Scene {
         } else {
             a
         };
-        let mut placed = dwarf(node, spot, pos, size, home, is_pr, input.now_ms);
-        // A coordinator away from its tunnel's mouth is named by its run.
-        if matches!(node.kind, NodeKind::Coordinator | NodeKind::Attendant)
-            && matches!(home, Home::Landing | Home::Storage)
-        {
-            let objective = snapshot
-                .runs
-                .iter()
-                .find(|r| node.run_id.as_ref() == Some(&r.id))
-                .and_then(|r| r.objective.as_deref());
-            placed.tag = Some(objective.unwrap_or(&node.label).to_string());
-        }
+        let placed = dwarf(node, spot, pos, size, home, is_pr, input.now_ms);
         dwarves.push(placed);
     }
     let mut beds = Vec::new();
@@ -1453,6 +1441,11 @@ fn dwarf(
             _ if node.is_parked() => Some(node.label.clone()),
             NodeKind::Envoy => Some("Envoy".into()),
             NodeKind::Worker | NodeKind::Terminal | NodeKind::Lorekeeper => {
+                Some(node.label.clone())
+            }
+            NodeKind::Coordinator | NodeKind::Attendant
+                if matches!(home, Home::Landing | Home::Storage) =>
+            {
                 Some(node.label.clone())
             }
             NodeKind::Coordinator | NodeKind::Attendant | NodeKind::Subagent | NodeKind::King => {

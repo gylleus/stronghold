@@ -148,3 +148,73 @@ fn zoomed_dwarf_shows_its_full_name_at_its_screen_position() {
     h.frame(vec![]);
     h.assert_hover_and_click(h.farm.camera.transform(SCREEN) * body);
 }
+
+#[test]
+fn compact_hold_keeps_report_summaries_in_hover_and_only_paints_badges() {
+    for kind in ["done", "question", "blocked"] {
+        let mut h = Harness::new(NodeKind::Terminal, false);
+        h.farm.set_reduce_motion(true);
+        let summary = "Verdict: tuning is finished.";
+        let report = crate::agent_reports::Report::new(
+            &serde_json::json!({"kind": kind, "summary": summary}),
+            crate::review::mark::Origin {
+                terminal_handle: Some("subject".into()),
+                ..Default::default()
+            },
+            1,
+        )
+        .unwrap();
+        let badge = report.badge();
+        let entry = crate::attention::Entry {
+            node_id: "subject".into(),
+            handle: "subject".into(),
+            label: NAME.into(),
+            slot: 0,
+            queued_at_ms: 1,
+            report: Some(report),
+        };
+        h.snapshot.add_king();
+        h.snapshot.apply_reports(std::slice::from_ref(&entry));
+        h.clan.sync(&h.snapshot);
+        h.farm.set_attention(&[entry]);
+        h.frame(vec![]);
+        // Question/blocked reports can move the dwarf to the input landing.
+        h.time += 5.0;
+        let (output, _) = h.frame(vec![]);
+        assert!(
+            text_center(&output, summary).is_none(),
+            "summary must not be a permanent caption"
+        );
+        assert!(
+            text_center(&output, badge).is_some(),
+            "report badge remains visible"
+        );
+        let tag = text_center(&output, &crate::model::truncate_label(NAME)).unwrap();
+        h.frame(vec![Event::PointerMoved(tag)]);
+        assert!(
+            (0..7).any(|_| text_center(&h.frame(vec![]).0, summary).is_some()),
+            "{kind} report is still readable on hover"
+        );
+    }
+}
+
+#[test]
+fn compact_hold_name_tags_use_one_truncated_line() {
+    let mut h = Harness::new(NodeKind::Terminal, false);
+    let (output, _) = h.frame(vec![]);
+    fn check(shape: &egui::Shape) -> bool {
+        match shape {
+            egui::Shape::Text(text) if text.galley.text() == crate::model::truncate_label(NAME) => {
+                assert_eq!(
+                    text.galley.rows.len(),
+                    1,
+                    "name tags must not stack captions"
+                );
+                true
+            }
+            egui::Shape::Vec(shapes) => shapes.iter().any(check),
+            _ => false,
+        }
+    }
+    assert!(output.shapes.iter().any(|s| check(&s.shape)));
+}

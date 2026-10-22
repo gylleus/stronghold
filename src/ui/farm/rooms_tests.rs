@@ -510,7 +510,7 @@ fn small_groups_pack_side_by_side_and_keep_their_cells() {
 }
 
 #[test]
-fn audience_keeps_its_rows_until_empty_grace_expires() {
+fn audience_shrinks_with_occupants_and_keeps_only_a_small_empty_room_during_grace() {
     let mut s = clan(1, 4);
     let mut queue = crate::attention::AttentionQueue::default();
     for node in s.nodes.iter_mut().filter(|n| n.kind == NodeKind::Worker) {
@@ -535,9 +535,11 @@ fn audience_keeps_its_rows_until_empty_grace_expires() {
     assert!(draw(&[], 0).audience.is_none());
     let occupied = draw(queue.ordered_entries(), 1).audience.unwrap();
     queue.remove(&NodeId(queue.ordered_entries()[0].node_id.clone()));
-    assert_eq!(draw(queue.ordered_entries(), 2).audience, Some(occupied));
-    assert_eq!(draw(&[], 3).audience, Some(occupied));
-    assert_eq!(draw(&[], 3 + GRACE_MS - 1).audience, Some(occupied));
+    let smaller = draw(queue.ordered_entries(), 2).audience.unwrap();
+    assert!(smaller.height() < occupied.height());
+    let empty = draw(&[], 3).audience.unwrap();
+    assert!(empty.width() < smaller.width());
+    assert_eq!(draw(&[], 3 + GRACE_MS - 1).audience, Some(empty));
     assert!(draw(&[], 3 + GRACE_MS).audience.is_none());
 }
 
@@ -623,7 +625,7 @@ fn audience_remains_joined_to_the_throne() {
 }
 
 #[test]
-fn filling_existing_audience_slots_keeps_the_work_room_plan() {
+fn replacing_an_audience_occupant_keeps_the_work_room_plan() {
     let mut s = clan(1, 4);
     let mut queue = crate::attention::AttentionQueue::default();
     let workers: Vec<_> = s
@@ -639,6 +641,12 @@ fn filling_existing_audience_slots_keeps_the_work_room_plan() {
     let mut previous = None;
     for worker in workers.iter().take(3) {
         queue.enqueue(worker, 1, 0);
+    }
+    for replacement in [None, Some(&workers[3])] {
+        if let Some(worker) = replacement {
+            queue.remove(&workers[0].id);
+            queue.enqueue(worker, 1, 0);
+        }
         layout_in(
             &FarmInput {
                 snapshot: &s,
@@ -815,4 +823,96 @@ fn court_relocations_move_rooms_and_occupants_together() {
             }
         }
     }
+}
+
+#[test]
+fn compact_audience_tracks_current_slots_even_after_a_large_saved_crowd() {
+    let mut snapshot = clan(1, 18);
+    let mut queue = crate::attention::AttentionQueue::default();
+    let mut reports = Vec::new();
+    for node in snapshot
+        .nodes
+        .iter_mut()
+        .filter(|n| n.kind == NodeKind::Worker)
+    {
+        node.terminal_handle = Some(node.id.to_string());
+        let report = crate::agent_reports::Report::new(
+            &serde_json::json!({"kind":"done", "summary":"Finished"}),
+            crate::review::mark::Origin {
+                terminal_handle: node.terminal_handle.clone(),
+                ..Default::default()
+            },
+            1,
+        )
+        .unwrap();
+        reports.push(crate::attention::Entry {
+            node_id: node.id.to_string(),
+            handle: node.id.to_string(),
+            label: node.label.clone(),
+            slot: 0,
+            queued_at_ms: 1,
+            report: Some(report),
+        });
+    }
+    let workers: Vec<_> = snapshot
+        .nodes
+        .iter()
+        .filter(|n| n.kind == NodeKind::Worker)
+        .collect();
+    let mut plan = RoomPlan::default();
+    let draw = |queue: &crate::attention::AttentionQueue, plan: &mut RoomPlan, now_ms| {
+        let entries: Vec<_> = reports
+            .iter()
+            .chain(queue.ordered_entries())
+            .cloned()
+            .collect();
+        layout_in(
+            &FarmInput {
+                snapshot: &snapshot,
+                attention: &entries,
+                hidden: &BTreeSet::new(),
+                pr_ready: &HashSet::new(),
+                building: &HashSet::new(),
+                now_ms,
+            },
+            RECT,
+            plan,
+        )
+    };
+    assert!(
+        draw(&queue, &mut plan, 0).audience.is_none(),
+        "reports need no Audience room"
+    );
+    queue.toggle_slot(workers[0], 2, 1);
+    let one = draw(&queue, &mut plan, 1);
+    assert!(
+        one.audience.unwrap().width() <= 3.01 * one.cell(),
+        "one slot needs a compact room"
+    );
+    assert!(one.audience.unwrap().width() < RECT.width() * 0.25);
+    for node in &workers[1..] {
+        queue.enqueue(node, 2, 2);
+    }
+    let full = draw(&queue, &mut plan, 2);
+    assert!(
+        full.audience.unwrap().height() / full.cell() > one.audience.unwrap().height() / one.cell()
+    );
+    plan = serde_json::from_str(&serde_json::to_string(&plan).unwrap()).unwrap();
+    for node in &workers[1..] {
+        queue.remove(&node.id);
+    }
+    let small = draw(&queue, &mut plan, 3);
+    let room = small.audience.unwrap();
+    assert!(room.width() <= 3.01 * small.cell());
+    assert!(
+        room.height() <= 3.21 * small.cell(),
+        "old capacity must shrink with the occupied slots"
+    );
+    queue.remove(&workers[0].id);
+    let empty = draw(&queue, &mut plan, 4);
+    if let Some(room) = empty.audience {
+        assert!(room.width() <= 3.01 * empty.cell());
+        assert!(room.height() <= 3.21 * empty.cell());
+    }
+    assert!(draw(&queue, &mut plan, 4 + GRACE_MS).audience.is_none());
 }
