@@ -32,6 +32,7 @@ pub mod notifications;
 pub mod playbook;
 pub mod quota;
 pub mod review;
+pub mod reviews;
 pub mod search;
 pub mod selection;
 pub mod settings;
@@ -51,3 +52,5 @@ pub mod whip_now;
 pub mod widgets;
 pub mod worktree_card;
 pub mod worktrees;
+
+pub mod update;

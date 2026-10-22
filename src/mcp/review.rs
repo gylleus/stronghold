@@ -74,11 +74,11 @@ pub fn definitions() -> Vec<Value> {
             "name": "review_queue",
             "title": "Review queue",
             "description": "PRs agents marked ready for {user}'s review that they haven't reviewed \
-                yet, newest first: repo, number, title, the agent that marked it (with its node \
+                yet, oldest first: repo, number, title, the agent that marked it (with its node \
                 id), CI, the Ankra verdict (stale when it reviewed an older commit than the \
-                head), the ready marker, and age. While Stronghold runs, GitHub state is fetched for \
-                this call; merged, closed and draft PRs are excluded. Failed reads are unverified, \
-                never pending evidence. When the app is down, the saved queue is labeled historical.",
+                head), the ready marker, age and section (ready, needs_look or not_ready). Uses the \
+                same GitHub poller as the Reviews pane; drafts and explicit not-ready markers \
+                stay in not_ready and do not count in the badge. When the app is down, the saved queue is labeled historical.",
             "inputSchema": { "type": "object", "properties": {} },
             "annotations": {
                 "title": "Review queue",
@@ -257,6 +257,12 @@ fn entry_line(entry: &Value, now: i64) -> String {
     if let Some(d) = &r.review_decision {
         parts.push(format!("review: {}", d.to_lowercase().replace('_', " ")));
     }
+    if let Some(section) = &r.section {
+        parts.push(format!("section: {}", section.replace('_', " ")));
+    }
+    if let Some(reason) = &r.reason {
+        parts.push(reason.clone());
+    }
     if r.updated_since_review {
         parts.push("pushed to since {user}'s review".into());
     }
@@ -280,6 +286,8 @@ fn entry_line(entry: &Value, now: i64) -> String {
 /// The fields of a serialized [`crate::review::ReviewRow`] the text uses.
 #[derive(serde::Deserialize)]
 struct ReviewRowText {
+    section: Option<String>,
+    reason: Option<String>,
     url: String,
     repo: String,
     number: u64,
@@ -491,10 +499,9 @@ mod tests {
         let mut queue = ReviewQueue::default();
         queue.add(&taken[0]);
         assert_eq!(queue.visible(taken[0].at_ms).len(), 1);
-        assert_eq!(
-            queue.take_new(taken[0].at_ms).len(),
-            1,
-            "it notifies when the app starts"
+        assert!(
+            queue.take_new(taken[0].at_ms).is_empty(),
+            "wait for GitHub before notifying"
         );
 
         let mut no_dir =
@@ -505,6 +512,11 @@ mod tests {
 
     fn row(ci: Ci, ankra_on_head: Option<bool>) -> ReviewRow {
         ReviewRow {
+            section: crate::review::view::ReviewSection::Ready,
+            reason: None,
+            fetched_at_ms: Some(0),
+            ankra_sha: None,
+            marker_sha: None,
             url: URL.into(),
             repo: "acme/api".into(),
             number: 255,
@@ -542,7 +554,7 @@ mod tests {
         let r = call_tool(&mut server, "review_queue", json!({}));
         assert_eq!(server.control().calls[0].0, "review_queue");
         let t = text(&r);
-        assert!(t.starts_with("Review queue (1):\n- acme/api#255 recs: gate legacy config retirement — api-255 `term:term_a` · CI green (9 checks) · Ankra: comments (stale, not on head) · ✅ ready marker (stale) · review: review required · marked 2h"), "{t}");
+        assert!(t.starts_with("Review queue (1):\n- acme/api#255 recs: gate legacy config retirement — api-255 `term:term_a` · CI green (9 checks) · Ankra: comments (stale, not on head) · ✅ ready marker (stale) · review: review required · section: ready · marked 2h"), "{t}");
         assert!(t.contains(&format!("\n  {URL}")), "{t}");
         assert!(
             t.ends_with("GitHub status unavailable: gh auth login"),

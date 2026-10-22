@@ -201,10 +201,7 @@ pub fn execute(
         nudges.insert(c.handle.clone(), now);
         crate::lorekeeper::write_json(&path, &nudges)?;
         control
-            .call(
-                "send",
-                json!({"id":c.id,"text":text,"enter":true,"origin":origin}),
-            )
+            .send_nudge(&c.handle, &text)
             .map_err(|e| anyhow::anyhow!(e.to_string()))?;
     }
     append(
@@ -272,8 +269,17 @@ mod tests {
     struct Fake {
         agent: Value,
         calls: Vec<(String, Value)>,
+        refuse_nudge: bool,
     }
     impl Control for Fake {
+        fn send_nudge(&mut self, handle: &str, text: &str) -> std::result::Result<(), CallError> {
+            if self.refuse_nudge {
+                return Err(CallError::Transport("No live, empty composer".into()));
+            }
+            self.calls
+                .push(("send".into(), json!({"handle":handle, "text":text})));
+            Ok(())
+        }
         fn call(&mut self, method: &str, params: Value) -> std::result::Result<Value, CallError> {
             self.calls.push((method.into(), params.clone()));
             Ok(match method {
@@ -301,6 +307,7 @@ mod tests {
         let fake = Fake {
             agent: json!({"agent":{"id":"term:a","terminal_handle":"a","kind":"terminal","state":"idle","live":true,"parked":false,"needs_input":null,"task_id":null},"screen":{"lines":["Done.","❯ "]}}),
             calls: vec![],
+            refuse_nudge: false,
         };
         (saved, origin, fake)
     }
@@ -493,6 +500,26 @@ mod tests {
                 .unwrap()
                 .is_empty()
         );
+    }
+    #[test]
+    fn guard_refusal_records_no_applied_effect_and_never_falls_back_to_send() {
+        let dir = tempfile::tempdir().unwrap();
+        let (saved, origin, mut fake) = fixture(dir.path(), Mode::Live);
+        fake.refuse_nudge = true;
+        assert!(
+            execute(
+                &mut fake,
+                dir.path(),
+                &saved,
+                &origin,
+                "inspector_nudge",
+                &json!({"agent":"a","text":"Missing report_to_karl"}),
+                100
+            )
+            .is_err()
+        );
+        assert!(!fake.calls.iter().any(|(name, _)| name == "send"));
+        assert!(!dir.path().join("effects.jsonl").exists());
     }
     #[test]
     fn nudge_prefix_rate_limit_prompt_guards_and_live_notification() {

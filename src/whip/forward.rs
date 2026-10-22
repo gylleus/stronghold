@@ -16,7 +16,8 @@
 //! notification per Run. Forwarding is live even when the whip is in dry run: it only delivers
 //! facts. The forwarded set survives restarts ([`load_forwarded`] / [`save_forwarded`],
 //! `forwarded.json` next to `settings.json`), so events that arrived while Stronghold was down are
-//! forwarded on start, up to [`MAX_EVENT_AGE_MS`] old. Without that file the first tick counts
+//! forwarded on start. Pending events survive inbox eviction and age limits; newly discovered
+//! events are considered up to [`MAX_EVENT_AGE_MS`] old. Without that file the first tick counts
 //! events older than [`STARTUP_REPLAY_MS`] as already handled. Runs with an attendant (see
 //! [`crate::clan::RunRoles`]) are left to it.
 
@@ -62,7 +63,7 @@ const FORWARDED: &[MessageType] = &[
 ];
 
 /// One thing a coordinator must hear about.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Event {
     /// Dedupe key: the message id, `revived:<task id>` or `unreported:<task id>:<dispatch id>`.
     pub key: String,
@@ -95,6 +96,8 @@ struct Failures {
 #[derive(Debug, Default)]
 pub struct Forwarder {
     seeded: bool,
+    /// Unsent events retained even after they leave the inbox or age out.
+    pending: BTreeMap<String, Event>,
     /// Keys forwarded (or seeded) with their event time, pruned to events still visible or
     /// younger than [`MAX_EVENT_AGE_MS`].
     sent: BTreeMap<String, i64>,
@@ -127,11 +130,24 @@ impl Forwarder {
     }
 
     /// The forwarded set, when it changed since the last call; for [`save_forwarded`].
-    pub fn take_changed(&mut self) -> Option<BTreeMap<String, i64>> {
-        std::mem::take(&mut self.changed).then(|| self.sent.clone())
+    pub fn take_changed(&mut self) -> Option<ForwardedState> {
+        std::mem::take(&mut self.changed).then(|| ForwardedState {
+            sent: self.sent.clone(),
+            pending: self.pending.clone(),
+        })
+    }
+
+    pub fn from_state(state: ForwardedState) -> Self {
+        Self {
+            seeded: true,
+            sent: state.sent,
+            pending: state.pending,
+            ..Self::default()
+        }
     }
 
     fn mark_sent(&mut self, key: &str, at_ms: i64) {
+        self.changed |= self.pending.remove(key).is_some();
         if self.sent.insert(key.to_string(), at_ms).is_none() {
             self.changed = true;
         }
@@ -146,7 +162,12 @@ impl Forwarder {
         findings: &[StallFinding],
         now_ms: i64,
     ) -> Vec<WhipAction> {
-        let events = collect_events(data, report, findings, now_ms);
+        let mut events = collect_events(data, report, findings, now_ms);
+        for pending in self.pending.values() {
+            if !events.iter().any(|e| e.key == pending.key) {
+                events.push(pending.clone());
+            }
+        }
         let visible: BTreeSet<&str> = events.iter().map(|e| e.key.as_str()).collect();
         let before = self.sent.len();
         self.sent
@@ -162,6 +183,12 @@ impl Forwarder {
             }
         }
 
+        for e in events.iter().filter(|e| !self.sent.contains_key(&e.key)) {
+            if !self.pending.contains_key(&e.key) {
+                self.pending.insert(e.key.clone(), e.clone());
+                self.changed = true;
+            }
+        }
         let mut by_run: BTreeMap<String, Vec<&Event>> = BTreeMap::new();
         for e in events.iter().filter(|e| !self.sent.contains_key(&e.key)) {
             by_run.entry(e.run_id.clone()).or_default().push(e);
@@ -193,6 +220,7 @@ impl Forwarder {
             }
             let reachable = roles
                 .coordinator
+                .clone()
                 .filter(|h| data.terminal(h).is_some_and(claude_session_live));
             match reachable {
                 Some(handle) => {
@@ -221,7 +249,10 @@ impl Forwarder {
                     let since = *self.waiting.entry(run_id.clone()).or_insert(now_ms);
                     if now_ms - since >= UNREACHABLE_GRACE_MS && self.alerted.insert(run_id.clone())
                     {
+                        let reason =
+                            coordinator_unavailable_reason(data, roles.coordinator.as_deref());
                         actions.push(WhipAction::CoordinatorUnreachable {
+                            reason,
                             run_id,
                             waiting: run_events.len(),
                             first: run_events[0].line.clone(),
@@ -287,15 +318,38 @@ impl Forwarder {
     }
 }
 
-/// The saved forwarded set: event key → event time (ms since the Unix epoch).
-#[derive(Debug, Serialize, Deserialize)]
-struct ForwardedFile {
-    sent: BTreeMap<String, i64>,
+fn coordinator_unavailable_reason(data: &ClanData, handle: Option<&str>) -> String {
+    use crate::orca::processes::AgentProcess;
+    let Some(terminal) = handle.and_then(|h| data.terminal(h)) else {
+        return "coordinator terminal is missing".into();
+    };
+    match &terminal.agent_process {
+        AgentProcess::Absent => "no agent process found in the terminal",
+        AgentProcess::Running {
+            foreground: false, ..
+        } => "agent process is alive but is not in the foreground",
+        AgentProcess::Running { .. } => {
+            "agent process is alive but its terminal is not writable or is not Claude"
+        }
+        AgentProcess::Unknown if terminal.agent_identity.is_some() => {
+            "agent is reported but live input could not be verified"
+        }
+        AgentProcess::Unknown => "agent process detection is unresolved",
+    }
+    .into()
+}
+
+/// Durable delivery state. Older files contain only `sent`; missing `pending` defaults empty.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ForwardedState {
+    pub sent: BTreeMap<String, i64>,
+    #[serde(default)]
+    pending: BTreeMap<String, Event>,
 }
 
 /// Reads the forwarded set saved at `path`. `None` when there is none or it is unreadable
 /// (logged), so the forwarder falls back to the startup replay window.
-pub fn load_forwarded(path: &Path) -> Option<BTreeMap<String, i64>> {
+pub fn load_forwarded(path: &Path) -> Option<ForwardedState> {
     let text = match fs::read_to_string(path) {
         Ok(text) => text,
         Err(e) if e.kind() == io::ErrorKind::NotFound => return None,
@@ -304,18 +358,17 @@ pub fn load_forwarded(path: &Path) -> Option<BTreeMap<String, i64>> {
             return None;
         }
     };
-    serde_json::from_str::<ForwardedFile>(&text)
+    serde_json::from_str::<ForwardedState>(&text)
         .inspect_err(|e| log::warn!("whip: ignoring invalid {}: {e}", path.display()))
         .ok()
-        .map(|f| f.sent)
 }
 
 /// Writes the forwarded set to `path` atomically.
-pub fn save_forwarded(path: &Path, sent: &BTreeMap<String, i64>) -> io::Result<()> {
+pub fn save_forwarded(path: &Path, state: &ForwardedState) -> io::Result<()> {
     if let Some(dir) = path.parent() {
         fs::create_dir_all(dir)?;
     }
-    let json = serde_json::to_string(&ForwardedFile { sent: sent.clone() })?;
+    let json = serde_json::to_string(state)?;
     let tmp = path.with_extension("json.tmp");
     fs::write(&tmp, json)?;
     fs::rename(&tmp, path)
@@ -547,6 +600,54 @@ mod tests {
     }
 
     #[test]
+    fn pending_events_survive_detection_outage_restart_and_inbox_eviction() {
+        use crate::orca::processes::AgentProcess;
+        let mut data = clan(
+            "",
+            vec![msg("m1", WORKER, "question", NOW - MIN, "approval needed")],
+        );
+        data.terminals[0].orphaned = true;
+        data.terminals[0].agent_identity = None;
+        let mut f = Forwarder::new();
+        assert!(tick(&mut f, &data, NOW).is_empty());
+        let path = tempfile::tempdir().unwrap();
+        let file = path.path().join("forwarded.json");
+        save_forwarded(&file, &f.take_changed().unwrap()).unwrap();
+        let mut restarted = Forwarder::from_state(load_forwarded(&file).unwrap());
+        data.inbox.clear();
+        data.terminals[0].connected = true;
+        data.terminals[0].writable = true;
+        data.terminals[0].agent_process = AgentProcess::Running {
+            agent: AgentIdentity::Claude,
+            foreground: true,
+        };
+        let now = NOW + MAX_EVENT_AGE_MS + MIN;
+        let (handle, keys, runs) = forward_of(&tick(&mut restarted, &data, now));
+        assert_eq!(keys, ["m1"]);
+        restarted.record(&handle, &keys, &runs, Err("transient send failure"), now);
+        let (handle, keys, runs) = forward_of(&tick(&mut restarted, &data, now + MIN));
+        restarted.record(&handle, &keys, &runs, Ok(()), now + MIN);
+        let saved = restarted.take_changed().unwrap();
+        assert!(saved.pending.is_empty());
+        assert!(saved.sent.contains_key("m1"));
+        assert!(tick(&mut restarted, &data, now + 2 * MIN).is_empty());
+    }
+
+    #[test]
+    fn inspector_sparse_preview_is_reachable_with_foreground_claude() {
+        let mut data = clan(
+            "launch-script.sh\n8",
+            vec![msg("m1", WORKER, "worker_done", NOW - MIN, "done")],
+        );
+        data.terminals[0].writable = true;
+        data.terminals[0].agent_process = crate::orca::processes::AgentProcess::Running {
+            agent: AgentIdentity::Claude,
+            foreground: true,
+        };
+        assert_eq!(forwards(&tick(&mut Forwarder::new(), &data, NOW)).len(), 1);
+    }
+
+    #[test]
     fn forwards_real_events_once_and_skips_heartbeats() {
         let data = clan(
             CLAUDE_IDLE,
@@ -766,7 +867,7 @@ mod tests {
         // Handed out but not yet confirmed: not sent again meanwhile.
         assert!(tick(&mut f, &data, NOW + MIN).is_empty());
         f.record(&handle, &keys, &runs, Ok(()), NOW + MIN);
-        assert!(f.take_changed().is_some_and(|s| s.contains_key("m1")));
+        assert!(f.take_changed().is_some_and(|s| s.sent.contains_key("m1")));
         assert!(tick(&mut f, &data, NOW + 30 * MIN).is_empty());
     }
 
@@ -817,9 +918,13 @@ mod tests {
         assert!(tick(&mut f, &data, now + 4 * MIN - 1).is_empty());
         now += 4 * MIN;
         let (handle, keys, runs) = forward_of(&tick(&mut f, &data, now));
-        assert!(f.take_changed().is_none(), "nothing sent yet");
+        assert!(
+            f.take_changed()
+                .is_some_and(|s| s.pending.contains_key("m1")),
+            "pending event is durable before sending"
+        );
         f.record(&handle, &keys, &runs, Ok(()), now);
-        assert!(f.take_changed().is_some_and(|s| s.contains_key("m1")));
+        assert!(f.take_changed().is_some_and(|s| s.sent.contains_key("m1")));
         assert!(tick(&mut f, &data, now + MIN).is_empty());
     }
 
@@ -864,14 +969,21 @@ mod tests {
             ("gone".to_string(), NOW - 7 * 60 * MIN),
         ]
         .into();
-        save_forwarded(&path, &sent).unwrap();
-        assert_eq!(load_forwarded(&path), Some(sent.clone()));
+        save_forwarded(
+            &path,
+            &ForwardedState {
+                sent: sent.clone(),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        assert_eq!(load_forwarded(&path).unwrap().sent, sent.clone());
 
         // A key no longer visible and older than the event window is dropped.
         let mut f = Forwarder::restored(sent);
         tick(&mut f, &clan(CLAUDE_IDLE, vec![]), NOW);
         let kept = f.take_changed().expect("pruned");
-        assert_eq!(kept.keys().collect::<Vec<_>>(), vec!["m1"]);
+        assert_eq!(kept.sent.keys().collect::<Vec<_>>(), vec!["m1"]);
 
         fs::write(&path, "not json").unwrap();
         assert_eq!(load_forwarded(&path), None);

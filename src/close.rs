@@ -27,9 +27,11 @@ pub struct CloseOptions {
     pub whole_tab: bool,
 }
 
-/// One Orca call of a close.
+/// One terminal operation or local report acknowledgement.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum CloseStep {
+    /// Acknowledge the report retaining a closed agent, without contacting Orca.
+    AcknowledgeReport { node_id: NodeId, report_id: String },
     /// `orca orchestration worker-stop --dispatch <id>`.
     WorkerStop {
         dispatch_id: String,
@@ -42,6 +44,10 @@ pub enum CloseStep {
 impl CloseStep {
     pub fn action(&self) -> Action {
         match self {
+            CloseStep::AcknowledgeReport { node_id, report_id } => Action::AcknowledgeReport {
+                node_id: node_id.to_string(),
+                report_id: report_id.clone(),
+            },
             CloseStep::WorkerStop {
                 dispatch_id,
                 handle,
@@ -58,7 +64,7 @@ impl CloseStep {
 
     /// The command line, for the confirmation dialog.
     pub fn command(&self) -> String {
-        format!("orca {}", self.action().cli_args().join(" "))
+        self.action().command()
     }
 }
 
@@ -84,7 +90,7 @@ impl CloseTarget {
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct ClosePlan {
     pub targets: Vec<CloseTarget>,
-    /// Orca calls, in the order they must run.
+    /// Close operations, in the order they must run.
     pub steps: Vec<CloseStep>,
     /// Side effects the user should know about before confirming.
     pub warnings: Vec<String>,
@@ -147,6 +153,19 @@ pub fn plan_close(
     }
     let live_handle = node.terminal_handle.as_deref().filter(|_| node.live);
     let stop = node.kind == NodeKind::Worker && has_active_dispatch(node);
+    if !node.live
+        && !stop
+        && let Some(report_id) = snapshot.pending_reports.get(&node.id)
+    {
+        return ClosePlan {
+            targets: vec![CloseTarget::of(node)],
+            steps: vec![CloseStep::AcknowledgeReport {
+                node_id: node.id.clone(),
+                report_id: report_id.clone(),
+            }],
+            ..Default::default()
+        };
+    }
     if live_handle.is_none() && !stop {
         let reason = if node.released_at_ms.is_some() {
             "the worker's terminal was already released"
@@ -222,6 +241,7 @@ pub fn plan_bulk_close<'a>(
         .filter_map(|t| Some((t.handle.as_str(), t.tab_id.as_deref()?)))
         .collect();
     let mut merged = ClosePlan::default();
+    let mut acknowledgements = Vec::new();
     let mut stops = Vec::new();
     let mut closes: Vec<CloseStep> = Vec::new();
     let mut seen_nodes = HashSet::new();
@@ -243,6 +263,7 @@ pub fn plan_bulk_close<'a>(
         }
         for step in plan.steps {
             match step {
+                CloseStep::AcknowledgeReport { .. } => acknowledgements.push(step),
                 CloseStep::WorkerStop { .. } => {
                     if !stops.contains(&step) {
                         stops.push(step);
@@ -252,7 +273,8 @@ pub fn plan_bulk_close<'a>(
             }
         }
     }
-    merged.steps = stops;
+    merged.steps = acknowledgements;
+    merged.steps.extend(stops);
     merged.steps.extend(dedupe_closes(closes, &tab_of));
     if merged.steps.is_empty() {
         merged.refused = Some("nothing to close".into());
@@ -321,7 +343,8 @@ pub fn bulk_candidates<'a>(
             NodeKind::Subagent | NodeKind::King | NodeKind::Envoy => false,
         })
         .filter(|n| {
-            (n.live && n.terminal_handle.is_some())
+            (!n.live && snapshot.pending_reports.contains_key(&n.id))
+                || (n.live && n.terminal_handle.is_some())
                 || (n.kind == NodeKind::Worker && has_active_dispatch(n))
         })
         .collect()

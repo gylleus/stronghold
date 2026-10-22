@@ -180,6 +180,13 @@ Lists agents. Every param is an optional filter, and filters combine with AND:
     "released":false,"worker_state":null,"dispatch_status":null,"preview":"…"}]}}
 ```
 
+`agent_process` reports local PTY process evidence separately from session lookup:
+`{"state":"running","agent":"claude","foreground":true}`, `{"state":"absent"}`
+(no recognized agent process), or `{"state":"unknown"}` (not verified, including remote hosts).
+`session_status` is `resolved` or `unresolved` for Claude, and null for other agents.
+Null `tokens` or `last_output_ms` does not mean the agent is dead: Orca can retain a live
+PTY after losing its pane metadata. Process evidence is refreshed independently of that metadata.
+
 `needs_input` is set while the agent waits on the user, for example
 `{"kind":"choice","options":["Yes","No"]}`. The possible kinds are `permission`,
 `choice`, `multi_select`, `confirm`, `freeform_question`, and `unknown` (waiting without a parsed screen prompt).
@@ -299,23 +306,21 @@ templates (`stronghold playbook attendant-brief`, MCP `attendant_brief`/`kickoff
 
 ### `review_queue`
 
-The PRs waiting for the user's review, newest mark first (see [Review queue](#review-queue)).
-Each entry has the PR (`url`, `repo` as `owner/repo`, `number`, `title`), the agent that
-marked it (`agent: {id, label, live}` when its terminal is a node, else `agent_handle`), the
-mark (`source`: `tool` \| `cli` \| `bus`, `summary`, `marked_ms`) and GitHub's state fetched for
-this request: `state` (`open` \| `draft` \| `merged` \| `closed`, `null` when verification fails), `ci`,
-`head_sha`, `ankra_verdict` with `ankra_on_head` (`false`: Ankra reviewed an older commit),
-`marker` (`ready` \| `not_ready`, the description's first line) with `marker_on_head`,
-`review_decision`, `error` (this PR could not be read) and `updated_since_review`.
-`github.available` is `false` if any queue entry could not be verified. Each entry includes
-`fetched_at_ms`; failed reads clear the old state and check results. Merged, closed and draft
-PRs are excluded immediately, without the UI's grace period.
+Returns the same rows as the Reviews dock tab, oldest mark first. Each entry includes
+`repo`, `number`, `title`, `summary`, the marking agent, `marked_ms`, GitHub `state`, `ci`,
+`head_sha`, `ankra_verdict`, `ankra_sha`, `ankra_on_head`, `marker`, `marker_sha`,
+`marker_on_head`, `review_decision`, `updated_since_review`, and `fetched_at_ms`.
 
-`status` (MCP `clan_status`) embeds a compact `review_queue` with URL, title, state, CI, head,
-Ankra/marker on head, fetch time and errors. These reads use the same GitHub reader as the UI
-poller, on the control connection thread. Results are reused only within one request. A time
-budget bounds the report; remaining lookups are explicitly unverified. The MCP fallback when
-the app is down still labels its saved queue as historical.
+`section` is `ready`, `needs_look`, or `not_ready`; `reason` explains warnings. Drafts and
+explicit not-ready markers stay in the collapsed Not ready section. Ready requires passing
+CI and no stale marker/verdict, requested changes, or push since review. Pending or unknown
+CI belongs in Needs a look. `count` includes all listed rows; `ready_count` and
+`needs_look_count` are the two badge numbers. Resolved entries are hidden; merged/closed
+entries leave after the existing grace period.
+
+The queue uses the existing background GitHub poller, without fetching again for this call.
+`github.available` and `github.error` describe a poller outage. `status` embeds a compact copy
+including section and reason. Review alerts still receive live PR evidence when requested.
 
 ```json
 {"v":1,"method":"review_queue"}
@@ -697,8 +702,9 @@ PRs reach the queue only from `pr_ready`, called by a coordinator after verifyin
 by a standalone terminal. Worker `merge_ready` bus messages remain hand-offs to coordinators
 and never create marks. A mark made while the app is down waits in `<data dir>/pr-ready.jsonl`
 (0600) and is taken on start. The app reads each queued PR with `gh pr view --json …`
-(read-only) every 3 minutes and at once when it joins. Drafts never show. Merged or closed PRs
-leave after 5 minutes. The queue is saved in `<data dir>/review-queue.json` (0600).
+(read-only) every 3 minutes and at once when it joins. Drafts stay in Not ready. Merged or closed PRs
+leave after 5 minutes. A ready-for-review toast fires when a PR enters Ready, after its checks
+are known. The queue is saved in `<data dir>/review-queue.json` (0600).
 
 Legacy bus marks are ignored on load. Existing worker-made tool/CLI marks without task or
 dispatch IDs cannot reliably be identified once their worker node is gone. Dismiss those
@@ -762,3 +768,33 @@ The `open_in_orca` MCP tool uses `agent` with `screen: false` to resolve a node 
 handle or unique label. It then runs Orca navigation in the MCP process, so there is no new
 control mutation. See [Review in Orca](mcp.md#review-in-orca) for diff/PR/link behavior and
 worktree-resolution errors.
+
+### Window build freshness
+
+`ping.window_commit` is the commit compiled into the serving window, even when the MCP
+process uses a newer binary. `health.window_commit` reports the same identity; its
+`window_build` check warns when a newer commit is already installed. MCP `health` includes
+this in both its text and structured result.
+
+The window's update pill probes once a minute and when focused, off the UI thread. It reads
+`Contents/Resources/build.json` and the installed executable's mtime, then compares local
+main in the build's repository. The build records the main checkout path so deleting a
+feature worktree does not lose the source location. No repository is fetched automatically.
+The merge list excludes commits in a newer installed build; direct commits to main are
+also detected when there are no merge subjects.
+
+Only the window buttons install or restart; there is no control/MCP update action.
+**Restart** closes normally, saving the layout, then reopens the exact installed app bundle.
+**Install & restart** runs the main checkout's `scripts/install.sh` in a background worker,
+shows its log tail, and checks the installed commit before closing. Uncommitted source
+changes on main prevent installation (`.beads` exports are ignored). Failures keep the
+window open. Builds without a manifest cannot be identified as a newer installed commit.
+
+To inspect the compiled metadata without starting services or touching the data directory,
+use `stronghold --build-info`. To preview the pill states safely:
+
+```sh
+STRONGHOLD_DATA_DIR=/tmp/stronghold-update-demo cargo run --example restart_to_update -- --shot /tmp/stronghold-updates.png
+```
+
+![Update pill states with scratch data](assets/tests/restart-to-update.png)

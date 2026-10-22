@@ -522,6 +522,9 @@ pub fn terminal_panel(
     route_shell_requests(node, needs_input, state, &mut response.requests);
     let show_chat = conversation.is_some() && !state.show_screen;
     if !show_chat {
+        if conversation.is_none() && node.agent == Some(crate::orca::AgentIdentity::Claude) {
+            ui.weak("Claude detected; session transcript unresolved. Showing live screen.");
+        }
         screen_view(ui, "terminal_screen", screen, agent, needs_input);
         return response;
     }

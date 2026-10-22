@@ -72,7 +72,16 @@ fn each_section_renders_headless() {
         running_model: Some("claude-fable-5"),
         env_model: None,
     };
-    let cases: [(Section, &[&str]); 7] = [
+    let cases: [(Section, &[&str]); 8] = [
+        (
+            Section::Keyboard,
+            &[
+                "Save keybindings",
+                "Restore all defaults",
+                "Next dwarf",
+                "Cmd+]; j",
+            ],
+        ),
         (
             Section::King,
             &[

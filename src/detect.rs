@@ -421,6 +421,17 @@ const CLAUDE_SPINNERS: &[char] = &['✻', '✢', '✳', '✶', '✽', '·', '*']
 /// agent's composer? `false` for anything else, notably a bare shell left behind when the
 /// session exited, where typed text would run as a command. Errs towards `false`.
 pub fn claude_session_live(terminal: &crate::orca::Terminal) -> bool {
+    use crate::orca::processes::AgentProcess;
+    match &terminal.agent_process {
+        AgentProcess::Running { agent, foreground } => {
+            return terminal.connected
+                && terminal.writable
+                && *foreground
+                && *agent == AgentIdentity::Claude;
+        }
+        AgentProcess::Absent => return false,
+        AgentProcess::Unknown => {}
+    }
     if terminal.orphaned || terminal.agent_identity != Some(AgentIdentity::Claude) {
         return false;
     }

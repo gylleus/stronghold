@@ -30,24 +30,25 @@ impl Finding {
     }
 }
 
-fn terminal_state(data: &ClanData, handle: &str) -> Option<&'static str> {
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Liveness {
+    Live,
+    Dead(&'static str),
+    Unknown,
+}
+
+fn terminal_state(data: &ClanData, handle: &str) -> Liveness {
+    use crate::orca::processes::AgentProcess;
     let Some(terminal) = data.terminal(handle) else {
-        return Some("gone");
+        return Liveness::Dead("gone");
     };
-    if terminal.orphaned {
-        return Some("orphaned");
+    match terminal.agent_process {
+        AgentProcess::Running { .. } => Liveness::Live,
+        AgentProcess::Absent => Liveness::Dead("without an agent process"),
+        // Metadata and preview can outlive an agent or disappear while it runs. They
+        // cannot prove death; process evidence also handles multiline/powerlevel prompts.
+        AgentProcess::Unknown => Liveness::Unknown,
     }
-    // Orca can temporarily omit agentIdentity for a running agent. Missing identity or
-    // preview alone is not proof of death. Require a rendered shell prompt instead.
-    let last = terminal
-        .preview
-        .as_deref()?
-        .lines()
-        .rev()
-        .find(|l| !l.trim().is_empty())?;
-    // A bare ❯ is also Claude's composer; without a shell-specific prompt it is ambiguous.
-    (last.trim() != "❯" && crate::detect::looks_like_shell_prompt(last))
-        .then_some("at a bare shell")
 }
 
 type History = BTreeMap<String, Finding>;
@@ -86,13 +87,18 @@ fn evaluate(data: &ClanData, previous: &History, now: i64) -> (Vec<Finding>, His
         let Some(tasks) = data.tasks.get(&run.id) else {
             continue;
         };
-        next.remove(&run.id);
         let Some(handle) = run.coordinator_handle.as_deref() else {
             continue;
         };
-        let Some(state) = terminal_state(data, handle) else {
-            continue;
+        let state = match terminal_state(data, handle) {
+            Liveness::Unknown => continue,
+            Liveness::Live => {
+                next.remove(&run.id);
+                continue;
+            }
+            Liveness::Dead(state) => state,
         };
+        next.remove(&run.id);
         let mut finding = Finding {
             run_id: run.id.clone(),
             objective: run.objective.clone().unwrap_or_default(),
@@ -104,9 +110,12 @@ fn evaluate(data: &ClanData, previous: &History, now: i64) -> (Vec<Finding>, His
         };
         for task in tasks {
             match task.status {
-                TaskStatus::Completed => {}
+                TaskStatus::Completed | TaskStatus::Other(_) => {}
                 TaskStatus::Failed => finding.failed_tasks.push(task.id.clone()),
-                _ => finding
+                TaskStatus::Pending
+                | TaskStatus::Ready
+                | TaskStatus::Dispatched
+                | TaskStatus::Blocked => finding
                     .open_tasks
                     .push((task.id.clone(), task.status.to_string())),
             }
@@ -163,13 +172,13 @@ pub fn inspect(root: &Path, data: &ClanData, now: i64) -> Result<Vec<Finding>> {
         warnings,
     };
     super::report::append(&root.join("runs.jsonl"), &report)?;
-    crate::lorekeeper::write_json(
-        &root
-            .join("reports")
-            .join(format!("{}.json", report.pass_id)),
-        &report,
-    )?;
-    crate::lorekeeper::write_json(&path, &next)?;
+    // The log records every pass, but only new findings need a UI receipt.
+    if !report.warnings.is_empty() {
+        crate::lorekeeper::write_json(&super::report::path(root, &report.pass_id), &report)?;
+    }
+    if next != previous {
+        crate::lorekeeper::write_json(&path, &next)?;
+    }
     Ok(findings)
 }
 
@@ -203,13 +212,83 @@ mod tests {
         d.terminals[0].preview = Some("Context left until auto-compact: 13%".into());
         assert!(evaluate(&d, &History::new(), 100).0.is_empty());
         d.terminals[0].preview = Some("user@host repo %".into());
+        d.terminals[0].agent_process = crate::orca::processes::AgentProcess::Absent;
         assert_eq!(evaluate(&d, &History::new(), 100).0.len(), 1);
         d.terminals[0].agent_identity = None;
         d.terminals[0].preview = None;
+        d.terminals[0].agent_process = crate::orca::processes::AgentProcess::Unknown;
         assert!(
             evaluate(&d, &History::new(), 100).0.is_empty(),
             "missing metadata is not proof"
         );
+    }
+    #[test]
+    fn long_powerlevel_and_multiline_prompts_with_no_agent_are_dead() {
+        for preview in [
+            "~/repo main ✔  2h13m",
+            "~/repo main ✔  7d1h",
+            "~/repo main ✔  2h13m\n❯",
+        ] {
+            let mut d = data();
+            d.terminals.push(Terminal {
+                handle: "c".into(),
+                preview: Some(preview.into()),
+                agent_process: crate::orca::processes::AgentProcess::Absent,
+                ..Default::default()
+            });
+            assert_eq!(evaluate(&d, &History::new(), 100).0.len(), 1, "{preview}");
+        }
+    }
+
+    #[test]
+    fn unknown_liveness_keeps_dedupe_until_evidence_returns() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut d = data();
+        inspect(dir.path(), &d, 100).unwrap();
+        let mut watch = super::super::report::Watch::new(dir.path().into());
+        assert_eq!(watch.poll().unwrap().len(), 1);
+        d.terminals.push(Terminal {
+            handle: "c".into(),
+            ..Default::default()
+        });
+        inspect(dir.path(), &d, 101).unwrap();
+        assert!(watch.poll().unwrap().is_empty());
+        d.terminals.clear();
+        inspect(dir.path(), &d, 102).unwrap();
+        assert!(watch.poll().unwrap().is_empty());
+    }
+
+    #[test]
+    fn archived_tasks_are_not_open_and_quiet_checks_create_no_report_files() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut d = data();
+        d.tasks.get_mut("r").unwrap()[0].status = TaskStatus::Other("archived".into());
+        for now in [100, 101] {
+            assert!(inspect(dir.path(), &d, now).unwrap().is_empty());
+        }
+        assert!(!dir.path().join("reports").exists());
+        assert!(dir.path().join("runs.jsonl").exists());
+    }
+
+    #[test]
+    fn process_evidence_overrides_stale_preview_and_identity() {
+        use crate::orca::processes::AgentProcess;
+        let mut d = data();
+        d.terminals.push(Terminal {
+            handle: "c".into(),
+            preview: Some("user@host %".into()),
+            orphaned: true,
+            agent_process: AgentProcess::Running {
+                agent: AgentIdentity::Codex,
+                foreground: false,
+            },
+            ..Default::default()
+        });
+        assert!(evaluate(&d, &History::new(), 100).0.is_empty());
+        d.terminals[0].agent_process = AgentProcess::Absent;
+        d.terminals[0].preview = Some("›".into());
+        d.terminals[0].agent_identity = Some(AgentIdentity::Codex);
+        assert_eq!(evaluate(&d, &History::new(), 100).0.len(), 1);
     }
     #[test]
     fn done_tasks_without_messages_are_quiet_but_failed_tasks_or_waiting_messages_flag() {

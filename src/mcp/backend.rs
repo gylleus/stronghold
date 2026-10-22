@@ -50,6 +50,15 @@ pub const NOT_RUNNING: &str = "Stronghold isn't running — start it with `stron
 pub trait Control {
     fn call(&mut self, method: &str, params: Value) -> Result<Value, CallError>;
 
+    /// Automatic terminal text must use the whip's last-moment process/composer guards.
+    /// Backends without a guarded sender refuse rather than fall back to generic send.
+    fn send_nudge(&mut self, _handle: &str, _text: &str) -> Result<(), CallError> {
+        Err(CallError::Control(ControlError::new(
+            ErrorCode::Refused,
+            "Guarded terminal nudges are unavailable",
+        )))
+    }
+
     /// A read-only stand-in for when the app is not running, if this control has one.
     fn fallback(&mut self) -> Result<&mut dyn Control, String> {
         Err("no fallback".into())
@@ -86,6 +95,13 @@ impl Control for SocketControl {
             .call(&Request::new(method, params))
             .map_err(|e| CallError::Transport(e.to_string()))?;
         response.into_result().map_err(CallError::Control)
+    }
+
+    fn send_nudge(&mut self, handle: &str, text: &str) -> Result<(), CallError> {
+        use crate::whip::WhipExecutor;
+        crate::whip::OrcaExecutor::default()
+            .send_terminal(handle, text)
+            .map_err(|e| CallError::Control(ControlError::new(ErrorCode::Refused, e.to_string())))
     }
 
     fn emit(&mut self, method: &str, params: Value) {

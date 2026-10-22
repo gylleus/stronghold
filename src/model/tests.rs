@@ -1164,6 +1164,13 @@ fn lorekeeper_identity_keeps_terminal_actions_and_king_edge() {
         .live = false;
     fresh.mark_lorekeeper(Some(LOOSE));
     assert_eq!(fresh.node(&term(LOOSE)).unwrap().kind, NodeKind::Terminal);
+    let mut snapshot = ClanSnapshot::build(&data, NOW);
+    snapshot.mark_inspector(Some(LOOSE));
+    assert!(snapshot.objects.is_empty());
+    assert_eq!(
+        snapshot.node(&NodeId::terminal(LOOSE)).unwrap().kind,
+        NodeKind::Inspector
+    );
 }
 
 #[test]
@@ -1282,4 +1289,100 @@ fn inspector_candidates_exclude_owned_special_and_parked_nodes() {
     n.parked_at_ms = None;
     n.dispatch_id = Some("active-dispatch".into());
     assert!(!crate::inspector::candidates::eligible(&n));
+}
+
+#[test]
+fn plain_terminals_leave_every_dwarf_flow_but_null_agent_roles_stay() {
+    let mut data = scenario();
+    for t in &mut data.terminals {
+        t.agent_identity = None;
+        data.plain_commands
+            .insert(t.handle.clone(), "cloudflared".into());
+    }
+    let snapshot = ClanSnapshot::build(&data, NOW);
+    assert_eq!(snapshot.objects.len(), 1);
+    assert_eq!(snapshot.objects[0].id, NodeId::terminal(LOOSE));
+    assert_eq!(snapshot.objects[0].label, "cloudflared");
+    assert!(snapshot.node(&NodeId::terminal(LOOSE)).is_none());
+    assert_eq!(
+        snapshot.node(&NodeId::terminal(COORDINATOR)).unwrap().kind,
+        NodeKind::Coordinator
+    );
+    assert_eq!(
+        snapshot.node(&NodeId::terminal(LIVE_WORKER)).unwrap().kind,
+        NodeKind::Worker
+    );
+    assert!(
+        !snapshot
+            .agent_nodes()
+            .any(|n| n.id == NodeId::terminal(LOOSE))
+    );
+    assert!(
+        !snapshot
+            .edges
+            .iter()
+            .any(|e| e.to == NodeId::terminal(LOOSE))
+    );
+    let plans =
+        crate::whip::manual::plan_manual_whip(&[NodeId::terminal(LOOSE)], &data, &snapshot, NOW);
+    assert!(crate::whip::manual::nudges(&plans).is_empty());
+}
+
+#[test]
+fn missing_process_evidence_and_current_agent_always_keep_dwarves() {
+    let mut data = scenario();
+    assert!(ClanSnapshot::build(&data, NOW).objects.is_empty());
+    data.plain_commands.insert(LOOSE.into(), "zsh".into());
+    data.terminals
+        .iter_mut()
+        .find(|t| t.handle == LOOSE)
+        .unwrap()
+        .agent_identity = Some(AgentIdentity::Claude);
+    assert!(ClanSnapshot::build(&data, NOW).objects.is_empty());
+}
+
+#[test]
+fn special_roles_override_plain_process_evidence() {
+    let mut data = scenario();
+    data.plain_commands.insert(LOOSE.into(), "zsh".into());
+    let mut snapshot = ClanSnapshot::build(&data, NOW);
+    snapshot.mark_envoy(
+        Some(LOOSE),
+        crate::envoy::EnvoyStatus {
+            session: crate::envoy::SessionState::Running,
+            bridge: crate::envoy::BridgeStatus::Ok,
+            pending_drafts: 0,
+            dry_run: false,
+            stuck_events: 0,
+            poll_stale: false,
+        },
+    );
+    assert!(snapshot.objects.is_empty());
+    assert_eq!(
+        snapshot.node(&NodeId::terminal(LOOSE)).unwrap().kind,
+        NodeKind::Envoy
+    );
+    let mut snapshot = ClanSnapshot::build(&data, NOW);
+    snapshot.mark_lorekeeper(Some(LOOSE));
+    assert!(snapshot.objects.is_empty());
+    assert_eq!(
+        snapshot.node(&NodeId::terminal(LOOSE)).unwrap().kind,
+        NodeKind::Lorekeeper
+    );
+}
+
+#[test]
+fn a_task_without_a_worker_record_still_protects_its_agent() {
+    let mut data = scenario();
+    data.plain_commands.insert(LOOSE.into(), "zsh".into());
+    data.tasks.values_mut().next().unwrap()[0].assignee_handle = Some(LOOSE.into());
+    assert!(ClanSnapshot::build(&data, NOW).objects.is_empty());
+}
+
+#[test]
+fn incomplete_orchestration_data_never_proves_a_terminal_plain() {
+    let mut data = scenario();
+    data.plain_commands.insert(LOOSE.into(), "zsh".into());
+    data.errors.push("worker list failed".into());
+    assert!(ClanSnapshot::build(&data, NOW).objects.is_empty());
 }

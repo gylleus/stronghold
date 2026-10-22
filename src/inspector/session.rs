@@ -55,10 +55,7 @@ fn identity(root: &Path, run: Option<&str>, terminal: Option<&str>) -> Result<Sa
 pub fn authenticate(root: &Path, run: Option<&str>, terminal: Option<&str>) -> Result<Saved> {
     let saved = identity(root, run, terminal)?;
     ensure!(
-        !root
-            .join("reports")
-            .join(format!("{}.json", saved.run_id))
-            .exists(),
+        !super::report::exists(root, &saved.run_id),
         "Inspector pass already reported"
     );
     Ok(saved)
@@ -66,7 +63,7 @@ pub fn authenticate(root: &Path, run: Option<&str>, terminal: Option<&str>) -> R
 
 pub fn authorize_finish(root: &Path, run: Option<&str>, terminal: Option<&str>) -> Result<()> {
     let saved = identity(root, run, terminal)?;
-    let path = root.join("reports").join(format!("{}.json", saved.run_id));
+    let path = super::report::path(root, &saved.run_id);
     let report: super::report::Report = serde_json::from_slice(
         &std::fs::read(path).context("File inspector_report before finishing")?,
     )?;

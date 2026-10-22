@@ -591,7 +591,7 @@ impl ActionGroup {
             .iter()
             .flatten()
             .map(|(action, outcome)| {
-                let command = format!("orca {}", action.cli_args().join(" "));
+                let command = action.command();
                 match outcome {
                     Ok(note) => json!({ "command": command, "ok": true, "note": note }),
                     Err(error) => json!({ "command": command, "ok": false, "error": error }),

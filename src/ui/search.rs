@@ -834,7 +834,6 @@ fn action_row(
     cx: &ActionContext,
     highlighted: bool,
 ) -> egui::Response {
-    let def = id.def();
     let reason = commands::disabled_reason(id, cx);
     let inner = row_frame(ui, highlighted).show(ui, |ui| {
         ui.set_width(ui.available_width());
@@ -845,7 +844,7 @@ fn action_row(
                 .fill(ui.visuals().faint_bg_color)
                 .show(ui, |ui| ui.label(RichText::new("action").small().weak()));
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                if let Some(shortcut) = def.shortcut {
+                if let Some(shortcut) = commands::shortcut(id, cx) {
                     ui.label(RichText::new(shortcut).monospace().weak());
                 }
                 ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
@@ -870,7 +869,7 @@ fn action_row(
     };
     ui.interact(
         inner.response.rect,
-        ui.id().with(("palette_action", def.key)),
+        ui.id().with(("palette_action", id.def().key)),
         sense,
     )
 }

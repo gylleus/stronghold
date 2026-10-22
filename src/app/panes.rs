@@ -29,6 +29,7 @@ impl TabViewer for Panes<'_> {
             Pane::Conversation => self.app.conversation_title().into(),
             Pane::Notifications => self.app.notifications_title().into(),
             Pane::Envoy => "Envoy".into(),
+            Pane::Reviews => "Reviews".into(),
             Pane::Linear => "Linear issues".into(),
             Pane::Ledger => "Ledger".into(),
         }
@@ -46,6 +47,7 @@ impl TabViewer for Panes<'_> {
             }
             Pane::Notifications => self.app.notifications_pane(ui, now_ms),
             Pane::Envoy => self.app.envoy_pane(ui),
+            Pane::Reviews => self.app.reviews_pane(ui, now_ms),
             Pane::Linear => self.app.linear_pane(ui, now_ms),
             Pane::Ledger => self.app.ledger_panel.open_requested = true,
         }
@@ -54,7 +56,12 @@ impl TabViewer for Panes<'_> {
     fn is_closeable(&self, tab: &Pane) -> bool {
         matches!(
             tab,
-            Pane::Conversation | Pane::Notifications | Pane::Envoy | Pane::Ledger | Pane::Linear
+            Pane::Conversation
+                | Pane::Notifications
+                | Pane::Envoy
+                | Pane::Ledger
+                | Pane::Linear
+                | Pane::Reviews
         )
     }
 
@@ -84,6 +91,9 @@ impl StrongholdApp {
             self.envoy_panel.set_requests(self.envoy_core.requests());
             self.envoy_panel.open(self.envoy_core.drafts());
             self.panes.open_envoy();
+        }
+        if std::mem::take(&mut self.review_open_requested) {
+            self.panes.open_reviews();
         }
         self.sync_linear_pane();
         self.panes.set_conversation(self.has_conversation());
@@ -210,23 +220,6 @@ impl StrongholdApp {
     fn farm_pane(&mut self, ui: &mut egui::Ui, now_ms: i64) {
         self.stale_banner(ui, now_ms);
         self.hidden_selection_notice(ui);
-        if let Some(snapshot) = &self.snapshot {
-            let selected: Vec<_> = self
-                .attention
-                .ordered_entries()
-                .iter()
-                .filter(|e| {
-                    e.report.is_some()
-                        && self
-                            .selected
-                            .as_ref()
-                            .is_some_and(|id| id.as_str() == e.node_id)
-                })
-                .cloned()
-                .collect();
-            let response = crate::ui::agent_reports::rows(ui, &selected, snapshot);
-            self.report_actions(response);
-        }
         let receipt = ui::envoy_receipt::ReceiptCue::at(
             self.envoy_core.shake_started_ms,
             now_ms,
@@ -249,6 +242,7 @@ impl StrongholdApp {
                 let Some(snapshot) = &self.snapshot else {
                     return;
                 };
+                self.farm.hide_plain_terminals = self.whip_window.hide_plain_terminals();
                 self.farm.set_art(self.whip_window.art());
                 self.farm.set_king_busy(self.king_thinking());
                 self.farm.set_king_focused(self.shows_chat());
@@ -270,6 +264,9 @@ impl StrongholdApp {
                 }
                 if response.bonk {
                     self.bonk_sound();
+                }
+                if response.open_reviews {
+                    self.open_review_queue();
                 }
                 if response.open_envoy {
                     self.envoy_core.open_request = true;
@@ -322,7 +319,7 @@ impl StrongholdApp {
         }
     }
 
-    /// The selected node's attributes and actions, or the King's review queue, clan
+    /// The selected node's attributes and actions, or the King's Reviews link, clan
     /// summary and broadcast.
     fn details_pane(&mut self, ui: &mut egui::Ui, now_ms: i64) {
         if !self.has_details() {

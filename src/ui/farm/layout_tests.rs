@@ -4049,6 +4049,34 @@ fn inspector_has_own_post_and_walks_to_the_current_candidate() {
 }
 
 #[test]
+fn inspector_post_survives_collapsed_resting_area_without_showing_hidden_target() {
+    let mut snapshot = ClanSnapshot::default();
+    let mut sleeper = node("sleeper", NodeKind::Terminal, None, NodeState::Idle);
+    sleeper.parked_at_ms = Some(1);
+    snapshot.nodes.push(sleeper);
+    snapshot.nodes.push(node(
+        "inspector",
+        NodeKind::Inspector,
+        None,
+        NodeState::Working,
+    ));
+    snapshot.inspector_target = Some(id("sleeper"));
+    let input = FarmInput {
+        attention: &[],
+        snapshot: &snapshot,
+        hidden: &BTreeSet::new(),
+        pr_ready: &HashSet::new(),
+        building: &HashSet::new(),
+        now_ms: 2,
+    };
+    let mut plan = super::rooms::RoomPlan::default();
+    plan.resting_collapsed = true;
+    let scene = layout_in(&input, RECT, &mut plan);
+    assert!(scene.dwarf(&id("sleeper")).is_none());
+    assert_eq!(dwarf(&scene, "inspector").spot, Spot::Storage(usize::MAX));
+}
+
+#[test]
 fn a_side_conversation_keeps_a_ready_dwarf_in_storage_until_hold_release() {
     use crate::review::{MarkSource, Origin, ReadyMark, ReviewQueue};
     let url = "https://github.com/o/r/pull/1";

@@ -218,7 +218,11 @@ pub enum KingQuickAction {
 
 /// The top bar's King and Status report buttons. `status_disabled` is why a status report
 /// cannot be asked for now (the chat is busy or not ready), if so.
-pub fn quick_actions(ui: &mut Ui, status_disabled: Option<&str>) -> Option<KingQuickAction> {
+pub fn quick_actions(
+    ui: &mut Ui,
+    status_disabled: Option<&str>,
+    chat_shortcut: &str,
+) -> Option<KingQuickAction> {
     let mut action = None;
     let dark = ui.visuals().dark_mode;
     let avatar = crate::ui::art::king_avatar(
@@ -234,7 +238,9 @@ pub fn quick_actions(ui: &mut Ui, status_disabled: Option<&str>) -> Option<KingQ
     .fill(king_color(dark));
     if ui
         .add(king)
-        .on_hover_text("Open the King's chat and put the cursor in it (⌘J toggles it)")
+        .on_hover_text(format!(
+            "Open the King's chat and put the cursor in it. Toggle shortcut: {chat_shortcut}"
+        ))
         .clicked()
     {
         action = Some(KingQuickAction::OpenChat);
@@ -430,7 +436,7 @@ mod tests {
     #[test]
     fn quick_actions_open_the_chat_and_ask_for_a_report() {
         let clicked =
-            |label| crate::ui::test_util::click_label(label, |ui| quick_actions(ui, None));
+            |label| crate::ui::test_util::click_label(label, |ui| quick_actions(ui, None, "⌘J"));
         assert_eq!(clicked("King"), Some(KingQuickAction::OpenChat));
         assert_eq!(
             clicked("Status report"),
@@ -441,7 +447,7 @@ mod tests {
     #[test]
     fn status_report_is_disabled_while_the_chat_is_busy() {
         let action = crate::ui::test_util::click_label("Status report", |ui| {
-            quick_actions(ui, Some("The King's chat is busy or not ready"))
+            quick_actions(ui, Some("The King's chat is busy or not ready"), "⌘J")
         });
         assert_eq!(action, None);
     }

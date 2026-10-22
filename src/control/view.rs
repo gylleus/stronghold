@@ -182,6 +182,12 @@ pub struct AgentView {
     pub task_id: Option<String>,
     /// `claude` or `codex`.
     pub agent: Option<String>,
+    /// Process evidence is independent of transcript resolution.
+    #[serde(default)]
+    pub agent_process: crate::orca::processes::AgentProcess,
+    /// `resolved` or `unresolved` for Claude; null for other agents.
+    #[serde(default)]
+    pub session_status: Option<String>,
     pub branch: Option<String>,
     pub worktree: Option<String>,
     pub repo: String,
@@ -686,6 +692,24 @@ fn agent_view(node: &Node, snapshot: &ClanSnapshot, inputs: &ViewInputs<'_>) -> 
         run_objective,
         task_id: node.task_id.clone(),
         agent: node.agent.as_ref().map(|a| a.to_string()),
+        agent_process: node
+            .terminal_handle
+            .as_deref()
+            .and_then(|h| inputs.data.and_then(|d| d.terminal(h)))
+            .map(|t| t.agent_process.clone())
+            .unwrap_or_default(),
+        session_status: (node.agent == Some(crate::orca::AgentIdentity::Claude)).then(|| {
+            if node
+                .terminal_handle
+                .as_deref()
+                .and_then(|h| inputs.claude?.session_by_handle.get(h)?.session())
+                .is_some()
+            {
+                "resolved".into()
+            } else {
+                "unresolved".into()
+            }
+        }),
         branch: node.branch.clone(),
         worktree: node.worktree_path.clone(),
         repo: node_repo(node, snapshot),

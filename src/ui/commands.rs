@@ -28,6 +28,7 @@ pub enum ActionId {
     Settings,
     ToggleDryRun,
     FitFarm,
+    ToggleRestingArea,
     ResetPanes,
     ToggleNotifications,
     ClearFilters,
@@ -171,9 +172,9 @@ pub const ACTIONS: &[Action] = &[
     action(
         ActionId::ReviewQueue,
         "review_queue",
-        "Review queue",
+        "Reviews",
         "pr pull request ready review github merge ankra queue",
-        None,
+        Some("⌘R"),
     ),
     action(
         ActionId::WhipSettings,
@@ -216,6 +217,13 @@ pub const ACTIONS: &[Action] = &[
         "Fit hold",
         "zoom screen view all center",
         Some("f"),
+    ),
+    action(
+        ActionId::ToggleRestingArea,
+        "toggle_resting_area",
+        "Collapse / expand resting area",
+        "parked dwarves sleep beds hide show rest",
+        Some("z"),
     ),
     action(
         ActionId::ResetPanes,
@@ -397,6 +405,7 @@ impl ActionId {
 /// App state the actions' titles and enabled checks read.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ActionContext {
+    pub bindings: crate::ui::keys::bindings::Bindings,
     pub quick_commands: Vec<QuickCommandEntry>,
     pub quick_commands_hint: Option<String>,
     /// The first poll has arrived.
@@ -427,6 +436,7 @@ pub struct ActionContext {
 impl Default for ActionContext {
     fn default() -> Self {
         Self {
+            bindings: crate::ui::keys::bindings::Bindings::default(),
             quick_commands: Vec::new(),
             quick_commands_hint: None,
             has_data: false,
@@ -445,6 +455,21 @@ impl Default for ActionContext {
             can_forward: false,
         }
     }
+}
+
+/// The currently applied shortcut label, including an explicitly disabled action.
+pub fn shortcut(id: ActionId, cx: &ActionContext) -> Option<String> {
+    let command = match dispatch(id) {
+        Dispatch::Key(command) => Some(command),
+        Dispatch::OpenChat => Some(KeyCommand::ToggleChat),
+        Dispatch::ReviewQueue => Some(KeyCommand::ToggleReviews),
+        Dispatch::OpenSettings => Some(KeyCommand::OpenSettings),
+        _ => None,
+    };
+    if let Some(command) = command {
+        return Some(cx.bindings.label(command));
+    }
+    id.def().shortcut.map(str::to_owned)
 }
 
 /// Dynamic commands keep their target even while the clan snapshot changes.
@@ -585,6 +610,7 @@ pub fn dispatch(id: ActionId) -> Dispatch {
         A::Settings => Dispatch::OpenSettings,
         A::ToggleDryRun => Dispatch::ToggleDryRun,
         A::FitFarm => Dispatch::Key(KeyCommand::Fit),
+        A::ToggleRestingArea => Dispatch::Key(KeyCommand::ToggleRestingArea),
         A::ResetPanes => Dispatch::ResetPanes,
         A::ToggleNotifications => Dispatch::ToggleNotifications,
         A::ClearFilters => Dispatch::ClearFilters,
@@ -681,6 +707,7 @@ mod tests {
             let action = ACTIONS.iter().find(|a| match dispatch(a.id) {
                 Dispatch::Key(c) => c == command,
                 Dispatch::OpenChat => command == KeyCommand::ToggleChat,
+                Dispatch::ReviewQueue => command == KeyCommand::ToggleReviews,
                 Dispatch::OpenSettings => command == KeyCommand::OpenSettings,
                 _ => false,
             });
@@ -745,6 +772,10 @@ mod tests {
             (A::Settings, Dispatch::OpenSettings),
             (A::ToggleDryRun, Dispatch::ToggleDryRun),
             (A::FitFarm, Dispatch::Key(KeyCommand::Fit)),
+            (
+                A::ToggleRestingArea,
+                Dispatch::Key(KeyCommand::ToggleRestingArea),
+            ),
             (A::ResetPanes, Dispatch::ResetPanes),
             (A::ToggleNotifications, Dispatch::ToggleNotifications),
             (A::ClearFilters, Dispatch::ClearFilters),

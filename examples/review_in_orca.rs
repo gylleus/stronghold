@@ -6,7 +6,8 @@ use stronghold::model::NodeId;
 use stronghold::review::mark::{MarkSource, Origin, ReadyMark};
 use stronghold::review::queue::ReviewQueue;
 use stronghold::review::view::{AgentRef, ReviewRow};
-use stronghold::ui::review::{SectionState, node_orca_menu, review_section};
+use stronghold::ui::review::node_orca_menu;
+use stronghold::ui::reviews::reviews;
 
 struct Demo {
     rows: Vec<ReviewRow>,
@@ -28,16 +29,7 @@ impl eframe::App for Demo {
                 }
             });
             ui.separator();
-            if let Some(action) = review_section(
-                ui,
-                &self.rows,
-                None,
-                1000,
-                SectionState {
-                    open: true,
-                    scroll: false,
-                },
-            ) {
+            if let Some(action) = reviews(ui, &self.rows, None, 1000) {
                 self.last = format!("{action:?}");
             }
             ui.separator();

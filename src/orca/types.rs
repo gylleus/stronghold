@@ -300,6 +300,11 @@ pub struct Terminal {
     pub handle: String,
     pub pty_id: Option<String>,
     pub incarnation_id: Option<String>,
+    /// Original pane identity when Orca retains a PTY without its pane.
+    pub recorded_pane_key: Option<String>,
+    /// Host process evidence, populated by the poller, never trusted from JSON.
+    #[serde(skip)]
+    pub agent_process: super::processes::AgentProcess,
     pub worktree_id: Option<String>,
     pub worktree_path: Option<String>,
     /// Full ref, e.g. `refs/heads/main`.

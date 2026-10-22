@@ -9,6 +9,14 @@ use super::{ClanSnapshot, Node, NodeId};
 /// Repo bucket for nodes without a worktree.
 pub const NO_REPO: &str = "(no repo)";
 
+fn closed_fallback(node: &Node, repo: String) -> String {
+    if !node.live && repo == NO_REPO {
+        "closed".into()
+    } else {
+        repo
+    }
+}
+
 /// The repo of a worktree path: the component after `workspaces/` in Orca paths
 /// (`…/orca/workspaces/<repo>/<worktree>`), the parent directory without its `-worktrees`
 /// suffix for sibling worktrees (`…/<repo>-worktrees/<name>`), else the directory's own name
@@ -72,12 +80,15 @@ pub fn run_repo(snapshot: &ClanSnapshot, run_id: &str) -> String {
 }
 
 /// The repo a node is grouped under: its run's for run members (so a run stays in one
-/// repo), else its own worktree's, else [`NO_REPO`].
+/// repo), else its own worktree's, else `closed` for non-live nodes or [`NO_REPO`].
 pub fn node_repo(node: &Node, snapshot: &ClanSnapshot) -> String {
-    match node.run_id.as_deref() {
-        Some(run) if snapshot.run(run).is_some() => run_repo(snapshot, run),
-        _ => own_repo(node).unwrap_or_else(|| NO_REPO.to_string()),
-    }
+    closed_fallback(
+        node,
+        match node.run_id.as_deref() {
+            Some(run) if snapshot.run(run).is_some() => run_repo(snapshot, run),
+            _ => own_repo(node).unwrap_or_else(|| NO_REPO.to_string()),
+        },
+    )
 }
 
 /// [`node_repo`] of every node, computing each run's repo once.
@@ -104,7 +115,7 @@ impl RepoIndex {
                     .and_then(|r| by_run.get(r).cloned())
                     .or_else(|| own_repo(n))
                     .unwrap_or_else(|| NO_REPO.to_string());
-                (n.id.clone(), repo)
+                (n.id.clone(), closed_fallback(n, repo))
             })
             .collect();
         Self { by_node, by_run }

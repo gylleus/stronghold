@@ -140,6 +140,8 @@ pub enum Mark {
     Failed,
     /// Done with a PR ready for review.
     PrReady,
+    /// A report or gate is waiting for Karl.
+    WaitingOnKarl,
 }
 
 /// One dwarf to draw.
@@ -827,6 +829,23 @@ pub fn layout(input: &FarmInput, rect: Rect) -> Scene {
 /// Lays the farm out in `rect`, keeping the rooms where `plan` has them and bringing it up
 /// to the clan (see [`super::rooms`]).
 pub fn layout_in(input: &FarmInput, rect: Rect, plan: &mut RoomPlan) -> Scene {
+    if plan.resting_collapsed {
+        // Visibility is local to the hold: the snapshot and API still contain every sleeper.
+        let mut hidden = input.hidden.clone();
+        hidden.extend(input.snapshot.parked_nodes().map(|n| n.id.clone()));
+        return layout_inspectors(
+            &FarmInput {
+                hidden: &hidden,
+                ..*input
+            },
+            rect,
+            plan,
+        );
+    }
+    layout_inspectors(input, rect, plan)
+}
+
+fn layout_inspectors(input: &FarmInput, rect: Rect, plan: &mut RoomPlan) -> Scene {
     let inspectors: Vec<_> = input
         .snapshot
         .nodes
@@ -1015,7 +1034,7 @@ fn layout_rooms(input: &FarmInput, rect: Rect, plan: &mut RoomPlan) -> Scene {
             keys.push(key);
         }
     }
-    if !keys.contains(&TunnelKey::RestingArea) {
+    if !plan.resting_collapsed && !keys.contains(&TunnelKey::RestingArea) {
         keys.push(TunnelKey::RestingArea);
     }
     let run_order = |key: &TunnelKey| match key {
@@ -1446,6 +1465,13 @@ fn layout_rooms(input: &FarmInput, rect: Rect, plan: &mut RoomPlan) -> Scene {
         dwarves.push(trail);
     }
 
+    for dwarf in &mut dwarves {
+        if input.snapshot.waiting_on_karl.nodes.contains(&dwarf.id)
+            && !matches!(dwarf.mark, Some(Mark::Alert | Mark::PrReady))
+        {
+            dwarf.mark = Some(Mark::WaitingOnKarl);
+        }
+    }
     Scene {
         rect,
         px,

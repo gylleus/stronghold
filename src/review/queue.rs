@@ -15,7 +15,7 @@ use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
-use crate::review::github::{GhError, PrState, PrStatus, same_sha};
+use crate::review::github::{GhError, PrStatus, same_sha};
 use crate::review::mark::{MarkSource, Origin, ReadyMark};
 use crate::review::pr::PrRef;
 
@@ -182,6 +182,7 @@ impl ReviewQueue {
     /// A gone PR may remain listed during its grace period, but no longer holds its agent.
     pub fn holds_review(&self, entry: &Entry, now_ms: i64) -> bool {
         self.is_visible(entry, now_ms)
+            && crate::review::view::section(entry).0 != crate::review::view::ReviewSection::NotReady
             && !entry.review_hold_released
             && !entry.status.as_ref().is_some_and(|s| s.state.is_gone())
     }
@@ -277,6 +278,8 @@ impl ReviewQueue {
                 let Some(entry) = self.entries.get_mut(&canonical(url)) else {
                     return;
                 };
+                let was_ready = crate::review::view::section(entry).0
+                    == crate::review::view::ReviewSection::Ready;
                 let first = entry.status.is_none();
                 if !status.state.is_gone() {
                     entry.gone_since_ms = None;
@@ -293,26 +296,29 @@ impl ReviewQueue {
                 }
                 entry.status = Some(status);
                 entry.error = None;
+                if !was_ready
+                    && crate::review::view::section(entry).0
+                        == crate::review::view::ReviewSection::Ready
+                {
+                    entry.notified = false;
+                }
             }
         }
     }
 
-    /// Whether `entry` is listed: not resolved, not gone for long, and not a draft.
+    /// Whether `entry` is listed: not resolved, not gone for long. Drafts remain in Not ready.
     pub fn is_visible(&self, entry: &Entry, now_ms: i64) -> bool {
-        let status = entry.status.as_ref();
-        !entry.is_resolved()
-            && !entry.gone_past_grace(now_ms)
-            && !status.is_some_and(|s| s.state == PrState::Draft)
+        !entry.is_resolved() && !entry.gone_past_grace(now_ms)
     }
 
-    /// The listed entries, newest mark first.
+    /// The listed entries, oldest mark first.
     pub fn visible(&self, now_ms: i64) -> Vec<&Entry> {
         let mut list: Vec<&Entry> = self
             .entries
             .values()
             .filter(|e| self.is_visible(e, now_ms))
             .collect();
-        list.sort_by(|a, b| b.marked_ms.cmp(&a.marked_ms).then(a.pr.cmp(&b.pr)));
+        list.sort_by(|a, b| a.marked_ms.cmp(&b.marked_ms).then(a.pr.cmp(&b.pr)));
         list
     }
 
@@ -321,7 +327,11 @@ impl ReviewQueue {
         let urls: Vec<String> = self
             .visible(now_ms)
             .into_iter()
-            .filter(|e| !e.notified)
+            .filter(|e| {
+                !e.notified
+                    && crate::review::view::section(e).0
+                        == crate::review::view::ReviewSection::Ready
+            })
             .map(Entry::url)
             .collect();
         urls.iter()
@@ -489,7 +499,7 @@ fn canonical(url: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::review::github::{Ci, Marker, MarkerKind};
+    use crate::review::github::{Ci, Marker, MarkerKind, PrState};
 
     const URL: &str = "https://github.com/acme/api/pull/255";
 
@@ -546,11 +556,13 @@ mod tests {
     }
 
     #[test]
-    fn tool_mark_shows_at_once_and_notifies_once() {
+    fn tool_mark_shows_at_once_but_notifies_only_once_ready() {
         let mut q = ReviewQueue::default();
         assert_eq!(q.add(&mark(MarkSource::Tool, 10)), AddOutcome::New);
         assert_eq!(urls(&q, 10), [URL]);
         assert_eq!(q.get(URL).unwrap().title(), "gate legacy config retirement");
+        assert!(q.take_new(10).is_empty(), "mark alone is not ready");
+        q.apply_status(URL, Ok(status(PrState::Open, "abcdef1234")), 10);
         let new = q.take_new(10);
         assert_eq!(new.len(), 1);
         assert!(q.take_new(11).is_empty());
@@ -577,6 +589,51 @@ mod tests {
             }),
             ..status(state, head)
         }
+    }
+
+    #[test]
+    fn ready_notifications_follow_section_transitions_and_survive_reload() {
+        let mut q = ReviewQueue::default();
+        q.add(&mark(MarkSource::Tool, 1));
+        for ci in [
+            Ci::Pending {
+                pending: 1,
+                total: 3,
+            },
+            Ci::Failing {
+                failed: 1,
+                total: 3,
+            },
+        ] {
+            let mut pending = status(PrState::Open, "aaaaaaa");
+            pending.ci = ci;
+            q.apply_status(URL, Ok(pending), 2);
+            assert!(q.take_new(2).is_empty());
+        }
+        q.apply_status(URL, Ok(status(PrState::Open, "aaaaaaa")), 3);
+        assert_eq!(q.take_new(3).len(), 1);
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("queue.json");
+        q.save(&path).unwrap();
+        let mut q = ReviewQueue::load(&path);
+        q.apply_status(URL, Ok(status(PrState::Open, "aaaaaaa")), 4);
+        assert!(
+            q.take_new(4).is_empty(),
+            "reloading Ready is not a transition"
+        );
+        q.apply_status(
+            URL,
+            Ok(with_marker(
+                PrState::Open,
+                "aaaaaaa",
+                MarkerKind::NotReady,
+                "aaaaaaa",
+            )),
+            5,
+        );
+        assert!(q.take_new(5).is_empty());
+        q.apply_status(URL, Ok(status(PrState::Open, "aaaaaaa")), 6);
+        assert_eq!(q.take_new(6).len(), 1, "entering Ready again is news");
     }
 
     #[test]
@@ -607,13 +664,18 @@ mod tests {
     }
 
     #[test]
-    fn drafts_never_show() {
+    fn drafts_show_in_not_ready() {
         let draft = with_marker(PrState::Draft, "bbbbbbb222", MarkerKind::Ready, "bbbbbbb");
         let mut q = ReviewQueue::default();
         q.add(&mark(MarkSource::Tool, 10));
         assert_eq!(urls(&q, 10), [URL], "before the first read");
         q.apply_status(URL, Ok(draft), 20);
-        assert!(urls(&q, 20).is_empty(), "not even from mark_pr_ready");
+        assert_eq!(urls(&q, 20), [URL]);
+        assert_eq!(
+            crate::review::view::section(q.get(URL).unwrap()).0,
+            crate::review::view::ReviewSection::NotReady
+        );
+        assert!(q.take_new(20).is_empty());
         q.apply_status(URL, Ok(status(PrState::Open, "bbbbbbb222")), 30);
         assert_eq!(urls(&q, 30), [URL], "shown once out of draft");
     }
@@ -664,7 +726,13 @@ mod tests {
         );
         assert_eq!(q.add(&mark(MarkSource::Tool, 30)), AddOutcome::Updated);
         assert_eq!(urls(&q, 30), [URL]);
-        assert_eq!(q.take_new(30).len(), 1, "marked again: news again");
+        assert!(q.take_new(30).is_empty());
+        q.apply_status(URL, Ok(status(PrState::Open, "abcdef1234")), 30);
+        assert_eq!(
+            q.take_new(30).len(),
+            1,
+            "marked again and ready: news again"
+        );
         assert!(!q.dismiss("https://github.com/o/r/pull/1", 40));
     }
 
@@ -754,7 +822,7 @@ mod tests {
 #[cfg(test)]
 mod hold_tests {
     use super::*;
-    use crate::review::github::{Ci, PrStatus};
+    use crate::review::github::{Ci, PrState, PrStatus};
 
     const URL: &str = "https://github.com/o/r/pull/1";
     fn queue() -> ReviewQueue {

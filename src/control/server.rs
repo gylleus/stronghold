@@ -140,6 +140,7 @@ fn dispatch(backend: &Backend, method: &str, params: &Value) -> Result<Value, Co
         "ping" => Ok(json!({
             "protocol": PROTOCOL_VERSION,
             "version": env!("CARGO_PKG_VERSION"),
+            "window_commit": env!("STRONGHOLD_GIT_COMMIT"),
             "ready": view.polled_at_ms.is_some(),
             "methods": {"read": READ_METHODS, "action": ACTION_METHODS},
         })),

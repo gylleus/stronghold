@@ -16,10 +16,14 @@ pub(super) fn read(backend: &Backend, method: &str) -> Result<Value, ControlErro
     let queue = backend
         .commands
         .execute(ControlCommand::Review(ReviewCommand::Queue));
-    if method == "review_queue" && queue.is_err() {
+    // Reviews uses the same polled rows and section as the pane.
+    if method == "review_queue" {
         return queue;
     }
     let mut queue = queue.unwrap_or_else(|e| json!({"entries": [], "error": e.message}));
+    if !queue["entries"].is_array() {
+        queue["entries"] = json!([]);
+    }
     let mut view = (*backend.status.current()).clone();
     let entries = queue["entries"].as_array().cloned().unwrap_or_default();
     let known: BTreeSet<_> = entries
@@ -32,31 +36,7 @@ pub(super) fn read(backend: &Backend, method: &str) -> Result<Value, ControlErro
         )
         .collect();
     let mut live = Live::new(backend.github.as_ref());
-    let mut refreshed = Vec::new();
-    if method != "alerts" {
-        for mut entry in entries {
-            let evidence = live.get(entry["url"].as_str().and_then(PrRef::parse));
-            if matches!(
-                evidence["state"].as_str(),
-                Some("merged" | "closed" | "draft")
-            ) {
-                continue;
-            }
-            entry
-                .as_object_mut()
-                .expect("review row")
-                .extend(evidence.as_object().unwrap().clone());
-            refreshed.push(entry);
-        }
-    }
-    queue["count"] = json!(refreshed.len());
-    queue["entries"] = json!(refreshed);
-    queue["checked_at_ms"] = json!(now_ms());
-    queue["github"] = json!({
-        "available": live.error.is_none() && queue["error"].is_null(),
-        "error": live.error.as_deref().map(Value::from).unwrap_or_else(|| queue["error"].clone()),
-    });
-    if method != "review_queue" {
+    {
         let mut unread = 0;
         for alert in &mut view.alerts {
             if method == "status" {
@@ -91,6 +71,8 @@ pub(super) fn read(backend: &Backend, method: &str) -> Result<Value, ControlErro
                             | "marker_on_head"
                             | "fetched_at_ms"
                             | "error"
+                            | "section"
+                            | "reason"
                     )
                 });
             }
@@ -271,7 +253,7 @@ mod tests {
     }
 
     #[test]
-    fn reports_and_alerts_use_live_state_on_every_call() {
+    fn queue_uses_the_poller_while_alerts_get_live_evidence() {
         let github = Arc::new(Github(Mutex::new(Ok("OPEN"))));
         let status = SharedStatus::new();
         status.publish(StatusView {
@@ -302,23 +284,15 @@ mod tests {
                 .unwrap()
         };
         let first = call("status");
-        assert_eq!(first["review_queue"]["entries"][0]["head_sha"], "abcdef123");
+        assert_eq!(first["review_queue"]["entries"][0]["head_sha"], "123456789");
         assert_eq!(
             first["review_queue"]["entries"][0]["ci"]["state"],
-            "pending"
-        );
-        assert_eq!(first["review_queue"]["entries"][0]["ankra_on_head"], false);
-        assert_eq!(first["review_queue"]["entries"][0]["marker_on_head"], true);
-        assert!(
-            first["review_queue"]["entries"][0]["fetched_at_ms"]
-                .as_i64()
-                .unwrap()
-                > 0
+            "passing"
         );
         for state in ["MERGED", "CLOSED"] {
             *github.0.lock().unwrap() = Ok(state);
             let report = call("status");
-            assert_eq!(report["review_queue"]["count"], 0);
+            assert_eq!(report["review_queue"]["count"], 1);
             for alert in report["notifications"]["latest_unread"].as_array().unwrap() {
                 assert_eq!(alert["pr"]["state"], state.to_lowercase());
             }
@@ -326,12 +300,15 @@ mod tests {
                 call("alerts")["alerts"][0]["pr"]["state"],
                 state.to_lowercase()
             );
-            assert_eq!(call("review_queue")["count"], 0);
+            assert_eq!(call("review_queue")["count"], 1);
         }
         *github.0.lock().unwrap() = Err(GhError::Failed("offline".into()));
         let report = call("status");
-        assert!(report["review_queue"]["entries"][0]["state"].is_null());
-        assert!(report["review_queue"]["entries"][0]["ci"].is_null());
+        assert_eq!(report["review_queue"]["entries"][0]["state"], "open");
+        assert_eq!(
+            report["review_queue"]["entries"][0]["ci"]["state"],
+            "passing"
+        );
         assert!(report["notifications"]["latest_unread"][0]["pr"]["state"].is_null());
     }
 }

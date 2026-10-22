@@ -7,6 +7,38 @@ use crate::ui::{clan_view::ClanView, test_util::text_center};
 const SCREEN: Rect = Rect::from_min_max(Pos2::ZERO, Pos2::new(1280.0, 800.0));
 const NAME: &str = "A dwarf with a very long name beyond forty characters · åäö 🛠 complete";
 
+#[test]
+fn resting_header_collapses_to_a_count_chip_and_expands_again() {
+    let mut h = Harness::new(NodeKind::Terminal, true);
+    h.farm.set_reduce_motion(true);
+    for (label, collapsed) in [("▾ Resting area · 1", true), ("▸ 💤 1", false)] {
+        let output = h.frame(vec![]).0;
+        let at = text_center(&output, label).expect("rest toggle is visible");
+        let button = |pressed| Event::PointerButton {
+            pos: at,
+            button: PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        };
+        h.frame(vec![Event::PointerMoved(at)]);
+        h.frame(vec![button(true)]);
+        let (_, response) = h.frame(vec![button(false)]);
+        assert_eq!(h.farm.rooms().resting_collapsed, collapsed);
+        assert!(
+            !response.clicked_empty,
+            "toggle must not clear the selection"
+        );
+        assert!(response.clicked.is_none());
+        h.frame(vec![]);
+        assert_eq!(
+            h.farm
+                .dwarf_order(&h.snapshot, &h.clan)
+                .contains(&NodeId("subject".into())),
+            !collapsed
+        );
+    }
+}
+
 fn full_name_visible(output: &egui::FullOutput) -> bool {
     fn contains(shape: &egui::Shape) -> bool {
         match shape {
@@ -195,6 +227,16 @@ fn compact_hold_keeps_report_summaries_in_hover_and_only_paints_badges() {
             (0..7).any(|_| text_center(&h.frame(vec![]).0, summary).is_some()),
             "{kind} report is still readable on hover"
         );
+        h.assert_hover_and_click(tag);
+        let (output, _) = h.frame(vec![]);
+        assert!(
+            text_center(&output, summary).is_none(),
+            "selecting a dwarf must not leave its report visible after hover ends"
+        );
+        assert!(
+            text_center(&output, badge).is_some(),
+            "selecting a dwarf must preserve its report badge"
+        );
     }
 }
 
@@ -217,4 +259,22 @@ fn compact_hold_name_tags_use_one_truncated_line() {
         }
     }
     assert!(output.shapes.iter().any(|s| check(&s.shape)));
+}
+
+#[test]
+fn plain_lanterns_have_command_labels_can_be_hidden_and_never_enter_cycling() {
+    let mut h = Harness::new(NodeKind::Terminal, false);
+    let mut object = layout_tests::node("plain", NodeKind::Terminal, None, NodeState::Idle);
+    object.label = "cloudflared".into();
+    h.snapshot.objects.push(object);
+    let (output, _) = h.frame(vec![]);
+    assert!(text_center(&output, "cloudflared").is_some());
+    assert!(
+        !h.farm
+            .dwarf_order(&h.snapshot, &h.clan)
+            .contains(&NodeId("plain".into()))
+    );
+    h.farm.hide_plain_terminals = true;
+    let (output, _) = h.frame(vec![]);
+    assert!(text_center(&output, "cloudflared").is_none());
 }

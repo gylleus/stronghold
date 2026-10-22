@@ -92,7 +92,7 @@ mod tests {
             to: id("child"),
             kind: EdgeKind::Subagent,
         }];
-        let farm = FarmView {
+        let mut farm = FarmView {
             shown_rect: Some(Rect::from_min_size(pos2(0.0, 0.0), vec2(1280.0, 800.0))),
             ..Default::default()
         };
@@ -104,6 +104,18 @@ mod tests {
         for name in ["parent", "child", "parked"] {
             assert!(order.contains(&id(name)), "{name}");
         }
+        farm.toggle_resting_area();
+        let collapsed = farm.dwarf_order(&snapshot, &clan);
+        assert_eq!(collapsed.len(), 2);
+        assert!(!collapsed.contains(&id("parked")));
+        for delta in [-1, 1] {
+            assert_ne!(
+                step_node(&collapsed, Some(&id("parked")), delta),
+                Some(id("parked"))
+            );
+        }
+        farm.toggle_resting_area();
+        assert_eq!(farm.dwarf_order(&snapshot, &clan), order);
         // Filter changes and disappearing dwarves apply before the next hold repaint.
         clan.set_hidden(&[id("hidden"), id("child"), id("parent")].into());
         assert_eq!(farm.dwarf_order(&snapshot, &clan), [id("parked")]);

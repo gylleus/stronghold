@@ -218,6 +218,7 @@ pub struct RunSummary {
 /// A point-in-time view of the whole clan.
 #[derive(Debug, Clone, Default)]
 pub struct ClanSnapshot {
+    pub waiting_on_karl: crate::waiting::WaitingOnKarl,
     pub worktree_cards: BTreeMap<String, crate::orca::spawn::Worktree>,
     pub inspector_target: Option<NodeId>,
     /// Tool activity of the current Ledger maintenance session.
@@ -227,11 +228,15 @@ pub struct ClanSnapshot {
     pub runs: Vec<RunSummary>,
     /// Live terminals in `terminal list` order, then non-live workers.
     pub nodes: Vec<Node>,
+    /// Confirmed plain terminals, separate from every dwarf workflow.
+    pub objects: Vec<Node>,
     pub edges: Vec<Edge>,
     /// Attendant node per run id, for runs whose recorded coordinator is an attendant
     /// forwarding to the real one; see [`crate::clan::RunRoles`].
     pub attendants: BTreeMap<String, NodeId>,
     index: HashMap<NodeId, usize>,
+    /// Pending report ids, used to dismiss closed report-only nodes.
+    pub pending_reports: HashMap<NodeId, String>,
 }
 
 impl ClanSnapshot {
@@ -277,6 +282,7 @@ impl ClanSnapshot {
         let worker_for_terminal = pick_worker_per_terminal(data);
 
         let mut nodes = Vec::new();
+        let mut objects = Vec::new();
         for terminal in &data.terminals {
             let handle = terminal.handle.as_str();
             let mut node = if let Some(run_id) = coordinator_run.get(handle) {
@@ -294,6 +300,7 @@ impl ClanSnapshot {
                 terminal_node(terminal, NodeKind::Terminal, now_ms, data, stalled)
             };
             if node.agent.is_none()
+                && terminal.agent_process != crate::orca::processes::AgentProcess::Absent
                 && claude
                     .and_then(|c| c.session_by_handle.get(handle))
                     .and_then(|m| m.session())
@@ -301,7 +308,15 @@ impl ClanSnapshot {
             {
                 node.agent = Some(AgentIdentity::Claude);
             }
-            nodes.push(node);
+            let has_session = claude
+                .and_then(|c| c.session_by_handle.get(handle))
+                .is_some_and(|m| !matches!(m, crate::claude::sessions::SessionMatch::None));
+            if !has_session && plain_terminal(&node, terminal, data) {
+                node.label = data.plain_commands[handle].clone();
+                objects.push(node);
+            } else {
+                nodes.push(node);
+            }
         }
 
         let live_runs: BTreeSet<String> = nodes.iter().filter_map(|n| n.run_id.clone()).collect();
@@ -384,6 +399,7 @@ impl ClanSnapshot {
         edges.extend(subagent_edges);
 
         let mut snapshot = Self {
+            waiting_on_karl: Default::default(),
             worktree_cards: data
                 .worktrees
                 .iter()
@@ -394,9 +410,11 @@ impl ClanSnapshot {
             built_at_ms: now_ms,
             runs,
             nodes,
+            objects,
             edges,
             attendants: run_attendants,
             index,
+            pending_reports: HashMap::new(),
         };
         snapshot.add_king();
         snapshot
@@ -439,6 +457,23 @@ impl ClanSnapshot {
             .collect();
     }
 
+    /// Waiting is calm even when an older whip tick still calls the terminal stalled.
+    pub fn apply_waiting_on_karl(&mut self, waiting: crate::waiting::WaitingOnKarl) {
+        for node in &mut self.nodes {
+            if waiting.nodes.contains(&node.id) {
+                node.state = king::waiting_state(node.state);
+                if node.state != NodeState::NeedsInput {
+                    node.preview = Some(match node.preview.take() {
+                        Some(text) => format!("Waiting on Karl · {text}"),
+                        None => "Waiting on Karl".into(),
+                    });
+                }
+            }
+        }
+        self.waiting_on_karl = waiting;
+        self.add_king();
+    }
+
     /// Marks the live agent terminals in `waiting` (by handle: the question they wait on the user
     /// to answer) as NeedsInput, with the question as their preview. Done, failed and
     /// non-live nodes keep their state. Envoy questions never block intake; call
@@ -447,6 +482,9 @@ impl ClanSnapshot {
     pub fn mark_waiting(&mut self, waiting: &BTreeMap<String, String>) {
         if waiting.is_empty() {
             return;
+        }
+        for handle in waiting.keys() {
+            self.restore_object(handle);
         }
         for node in &mut self.nodes {
             let Some(question) = node
@@ -468,11 +506,22 @@ impl ClanSnapshot {
         self.add_king();
     }
 
+    fn restore_object(&mut self, handle: &str) {
+        if let Some(i) = self
+            .objects
+            .iter()
+            .position(|n| n.terminal_handle.as_deref() == Some(handle))
+        {
+            self.nodes.push(self.objects.remove(i));
+        }
+    }
+
     /// Identity follows the handle even when the agent rewrites its terminal title.
     pub fn mark_envoy(&mut self, handle: Option<&str>, status: crate::envoy::EnvoyStatus) {
         let Some(handle) = handle else {
             return;
         };
+        self.restore_object(handle);
         for node in &mut self.nodes {
             if node.live
                 && node.kind != NodeKind::Subagent
@@ -490,6 +539,7 @@ impl ClanSnapshot {
         let Some(handle) = handle else {
             return;
         };
+        self.restore_object(handle);
         for node in &mut self.nodes {
             if node.live
                 && node.kind != NodeKind::Subagent
@@ -506,6 +556,7 @@ impl ClanSnapshot {
         let Some(handle) = handle else {
             return;
         };
+        self.restore_object(handle);
         for node in &mut self.nodes {
             if node.live
                 && node.kind != NodeKind::Subagent
@@ -519,11 +570,23 @@ impl ClanSnapshot {
     }
 
     pub fn apply_reports(&mut self, entries: &[crate::attention::Entry]) {
+        self.pending_reports.clear();
+        for entry in entries
+            .iter()
+            .filter(|e| e.report.as_ref().is_some_and(|r| !r.acknowledged))
+        {
+            self.restore_object(&entry.handle);
+        }
+        self.add_king();
         for entry in entries {
             let Some(report) = &entry.report else {
                 continue;
             };
+            if report.acknowledged {
+                continue;
+            }
             let id = NodeId(entry.node_id.clone());
+            self.pending_reports.insert(id.clone(), report.id.clone());
             if let Some(&i) = self.index.get(&id) {
                 let node = &mut self.nodes[i];
                 if report.needs_input() && node.kind != NodeKind::Envoy && node.live {
@@ -877,4 +940,18 @@ fn worker_node(
         ..StateInputs::new(terminal, Some(worker), now_ms)
     });
     node
+}
+
+/// Unknown detection never removes a dwarf. A role, task, dispatch, current agent or any
+/// historical run/worker association overrides the process sampler's positive evidence.
+fn plain_terminal(node: &Node, terminal: &Terminal, data: &ClanData) -> bool {
+    data.errors.is_empty()
+        && node.kind == NodeKind::Terminal
+        && node.agent.is_none()
+        && !data.agent_history.contains(&terminal.handle)
+        && node.run_id.is_none()
+        && node.task_id.is_none()
+        && node.dispatch_id.is_none()
+        && data.plain_commands.contains_key(&terminal.handle)
+        && !data.terminal_has_assignment(&terminal.handle)
 }
