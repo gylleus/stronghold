@@ -92,6 +92,12 @@ impl TerminalInput {
 /// Something to do in Orca.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Action {
+    /// One shell submission; its mode key and pasted command cannot interleave with another action.
+    Shell {
+        handle: String,
+        command: String,
+        agent: crate::orca::AgentIdentity,
+    },
     /// `orca terminal send`.
     Send {
         handle: String,
@@ -119,6 +125,7 @@ impl Action {
     pub fn handle(&self) -> &str {
         match self {
             Action::Send { handle, .. }
+            | Action::Shell { handle, .. }
             | Action::Switch { handle }
             | Action::Review { handle, .. }
             | Action::CloseTerminal { handle, .. } => handle,
@@ -134,6 +141,16 @@ impl Action {
     pub fn cli_args(&self) -> Vec<String> {
         use crate::orca::commands;
         match self {
+            Action::Shell {
+                handle,
+                agent,
+                command,
+            } => crate::agent_input::shell_inputs(agent, command)
+                .ok()
+                .and_then(|inputs| inputs.into_iter().next())
+                .map_or_else(Vec::new, |input| {
+                    commands::terminal_send_args(handle, &input)
+                }),
             Action::Send { handle, input } => commands::terminal_send_args(handle, input),
             Action::Switch { handle } => commands::terminal_switch_args(handle),
             Action::Review { .. } => commands::terminal_list_args(),
@@ -226,6 +243,19 @@ impl ActionExecutor for OrcaExecutor {
 
     fn execute_noted(&self, action: &Action) -> Result<Option<String>, String> {
         match action {
+            Action::Shell {
+                handle,
+                agent,
+                command,
+            } => {
+                for input in crate::agent_input::shell_inputs(agent, command)? {
+                    self.execute(&Action::Send {
+                        handle: handle.clone(),
+                        input,
+                    }).map_err(|error| format!("{error}. Check Screen before retrying: shell input may already have reached the CLI."))?;
+                }
+                Ok(None)
+            }
             Action::Send { handle, input } => {
                 let send = self
                     .client
@@ -381,6 +411,42 @@ mod tests {
 
     use super::*;
     use crate::orca::commands::terminal_send_args;
+
+    #[cfg(unix)]
+    #[test]
+    fn shell_executor_orders_mode_key_before_command_and_stops_on_refusal() {
+        use std::os::unix::fs::PermissionsExt;
+        for accepted in [true, false] {
+            let dir = tempfile::tempdir().unwrap();
+            let binary = dir.path().join("orca");
+            std::fs::write(
+                &binary,
+                format!(
+                    r#"#!/bin/sh
+printf '%s\n' "$*" >> "$0.log"
+printf '%s\n' '{{"ok":true,"result":{{"send":{{"accepted":{accepted}}}}}}}'
+"#
+                ),
+            )
+            .unwrap();
+            std::fs::set_permissions(&binary, std::fs::Permissions::from_mode(0o755)).unwrap();
+            let executor = OrcaExecutor::new(OrcaClient::with_binary(&binary));
+            let result = executor.execute(&Action::Shell {
+                handle: "test-terminal".into(),
+                command: "printf hi".into(),
+                agent: crate::orca::AgentIdentity::Claude,
+            });
+            assert_eq!(result.is_ok(), accepted);
+            let log = std::fs::read_to_string(dir.path().join("orca.log")).unwrap();
+            let calls: Vec<_> = log.lines().collect();
+            assert_eq!(calls.len(), if accepted { 2 } else { 1 });
+            assert!(calls[0].contains("--text=!"));
+            assert!(!calls[0].contains("--enter"));
+            if accepted {
+                assert!(calls[1].contains("--text=printf hi --enter"));
+            }
+        }
+    }
 
     #[derive(Clone, Default)]
     struct Fake {

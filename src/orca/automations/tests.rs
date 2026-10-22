@@ -178,6 +178,7 @@ fn terminal_identity_never_matches_a_replacement_process() {
 
 #[test]
 fn automation_names_only_label_exact_terminals() {
+    const NAME: &str = "Stronghold scheduled dwarf with a name beyond forty characters";
     let mut snapshot = AutomationSnapshot {
         list: parse_automations_list(include_bytes!(
             "../../../tests/fixtures/orca/automations_list.json"
@@ -185,6 +186,7 @@ fn automation_names_only_label_exact_terminals() {
         .unwrap(),
         runs: vec![],
     };
+    snapshot.list.automations[0].name = NAME.into();
     let a = &snapshot.list.automations[0];
     snapshot.runs.push(AutomationRun {
         automation_id: a.id.clone(),
@@ -216,7 +218,7 @@ fn automation_names_only_label_exact_terminals() {
         clan.node(&crate::model::NodeId::terminal("term_a"))
             .unwrap()
             .label,
-        "Stronghold scratch myr-fkf.4"
+        NAME
     );
     assert_eq!(clan.node(&b).unwrap().label, original);
 }

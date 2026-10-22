@@ -140,17 +140,8 @@ impl StrongholdApp {
             self.review.open_request = true;
         }
         self.review.last_count = rows.len();
-        let nodes: HashSet<NodeId> = rows
-            .iter()
-            .filter(|r| {
-                self.review
-                    .queue
-                    .get(&r.url)
-                    .is_some_and(|e| self.review.queue.holds_review(e, now))
-            })
-            .filter_map(|r| r.agent.as_ref().map(|a| a.id.clone()))
-            .collect();
-        self.clan.set_pr_ready(nodes);
+        self.clan
+            .set_pr_ready(held_review_nodes(&self.review.queue, &rows, now));
         self.save_review();
     }
 
@@ -420,6 +411,17 @@ impl StrongholdApp {
     }
 }
 
+fn held_review_nodes(queue: &ReviewQueue, rows: &[ReviewRow], now: i64) -> HashSet<NodeId> {
+    rows.iter()
+        .filter(|row| {
+            queue
+                .get(&row.url)
+                .is_some_and(|entry| queue.holds_review(entry, now))
+        })
+        .filter_map(|row| row.agent.as_ref().map(|agent| agent.id.clone()))
+        .collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -460,5 +462,37 @@ mod tests {
         );
         assert_eq!(review.queue.visible(2).len(), 1);
         assert!(!pending.exists());
+    }
+    #[test]
+    fn released_review_rows_stay_listed_without_marking_their_node_ready() {
+        let url = "https://github.com/o/r/pull/1";
+        let id = NodeId::terminal("reviewer");
+        let mut queue = ReviewQueue::default();
+        queue
+            .add(&ReadyMark::new(url, None, None, Origin::default(), MarkSource::Tool, 1).unwrap());
+        let rows_for = |queue: &ReviewQueue| {
+            rows(queue, 2, |_| {
+                Some(AgentRef {
+                    id: id.clone(),
+                    label: "Reviewer".into(),
+                    live: true,
+                })
+            })
+        };
+        assert_eq!(
+            held_review_nodes(&queue, &rows_for(&queue), 2),
+            HashSet::from([id.clone()])
+        );
+        queue.set_review_hold(url, true);
+        let listed = rows_for(&queue);
+        assert_eq!(listed.len(), 1);
+        assert!(held_review_nodes(&queue, &listed, 2).is_empty());
+        queue.set_review_hold(url, false);
+        assert_eq!(
+            held_review_nodes(&queue, &rows_for(&queue), 2),
+            HashSet::from([id])
+        );
+        queue.dismiss(url, 2);
+        assert!(held_review_nodes(&queue, &listed, 2).is_empty());
     }
 }

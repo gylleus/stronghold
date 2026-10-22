@@ -543,8 +543,11 @@ impl StrongholdApp {
         }
         for request in &response.requests {
             self.attention_input(&request.action);
-            if let (crate::actions::Action::Send { handle, .. }, ui::terminal::InputKind::Text) =
-                (&request.action, request.kind)
+            if let (
+                crate::actions::Action::Send { handle, .. }
+                | crate::actions::Action::Shell { handle, .. },
+                ui::terminal::InputKind::Text | ui::terminal::InputKind::SuggestedCommand,
+            ) = (&request.action, request.kind)
             {
                 // Typing to a parked agent wakes it.
                 self.wake_for_message(&id.0);
@@ -708,7 +711,7 @@ impl StrongholdApp {
                 } else {
                     -1
                 };
-                ui::keys::step_node(&ui::keys::nav_order(snapshot, hidden), current, delta)
+                ui::keys::step_node(&self.farm.dwarf_order(snapshot, &self.clan), current, delta)
             }
             KeyCommand::NextRun | KeyCommand::PrevRun => {
                 let delta = if command == KeyCommand::NextRun {
@@ -810,9 +813,10 @@ impl StrongholdApp {
             }
         };
         if let Some(id) = target {
-            self.clan.set_selected(Some(&id));
-            self.clan.center_on(&id);
-            self.selected = Some(id);
+            self.select_and_focus(id);
+            if matches!(command, KeyCommand::NextNode | KeyCommand::PrevNode) {
+                self.bring_forward = Some(ui::dock::Pane::Conversation);
+            }
         }
     }
 

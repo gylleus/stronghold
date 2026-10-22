@@ -98,6 +98,7 @@ impl eframe::App for Demo {
                     }
                     ChatAction::NewChat => self.transcript = scripted_transcript(),
                     ChatAction::Interrupt
+                    | ChatAction::ReviewCommand(_)
                     | ChatAction::Compact
                     | ChatAction::Retry
                     | ChatAction::SelectNode(_) => {}

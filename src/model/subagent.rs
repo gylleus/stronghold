@@ -4,7 +4,7 @@ use std::collections::{BTreeMap, HashSet};
 
 use crate::claude::{ClaudeData, SessionMatch, SubagentInfo, SubagentParent, SubagentState};
 
-use super::{Edge, EdgeKind, Node, NodeId, NodeKind, NodeState, RELEASED_FADE_MS, label};
+use super::{Edge, EdgeKind, Node, NodeId, NodeKind, NodeState, RELEASED_FADE_MS};
 
 /// Adds a node per subagent whose session belongs to a terminal node in `nodes`, and an edge
 /// from its parent subagent (if shown) or else from that terminal. Finished subagents stay
@@ -86,7 +86,7 @@ fn subagent_node(info: &SubagentInfo, owner: Option<&Node>, now_ms: i64) -> Opti
     Some(Node {
         id: NodeId::subagent(&info.session_id, &info.agent_id),
         kind: NodeKind::Subagent,
-        label: label::truncate_label(text),
+        label: text.trim().to_string(),
         // Subagents take no input; the owning terminal is reached through the edge.
         terminal_handle: None,
         live: true,

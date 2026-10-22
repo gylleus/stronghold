@@ -66,7 +66,7 @@ impl StrongholdApp {
     }
 
     pub(super) fn attention_input(&mut self, action: &Action) {
-        if let Action::Send { handle, .. } = action {
+        if let Action::Send { handle, .. } | Action::Shell { handle, .. } = action {
             self.remove_attention(&NodeId::terminal(handle));
         }
     }

@@ -116,6 +116,8 @@ enum Undo {
     },
     Question {
         report_id: String,
+        #[serde(default)]
+        replaced: Vec<Report>,
     },
     Ask {
         ask: PendingAsk,
@@ -160,13 +162,47 @@ impl Corrections {
             .open(path)?;
         file.lock()?;
         let mut records = BTreeMap::new();
-        for line in BufReader::new(&mut file).lines() {
-            let line = line?;
-            if !line.trim().is_empty() {
-                let record: Record =
-                    serde_json::from_str(&line).context("invalid corrections journal")?;
-                records.insert(record.correction.id.clone(), record);
+        let len = file.metadata()?.len();
+        let mut truncate_at = None;
+        let mut needs_newline = false;
+        {
+            let mut reader = BufReader::new(&mut file);
+            let mut offset = 0;
+            let mut line = Vec::new();
+            loop {
+                line.clear();
+                let start = offset;
+                let read = reader.read_until(b'\n', &mut line)?;
+                if read == 0 {
+                    break;
+                }
+                offset += read as u64;
+                needs_newline = !line.ends_with(b"\n");
+                if line.iter().all(u8::is_ascii_whitespace) {
+                    continue;
+                }
+                match serde_json::from_slice::<Record>(&line) {
+                    Ok(record) => {
+                        records.insert(record.correction.id.clone(), record);
+                    }
+                    Err(error) if offset == len => {
+                        log::warn!(
+                            "discarding torn trailing correction in {}: {error}",
+                            path.display()
+                        );
+                        truncate_at = Some(start);
+                        break;
+                    }
+                    Err(error) => return Err(error).context("invalid corrections journal"),
+                }
             }
+        }
+        if let Some(offset) = truncate_at {
+            file.set_len(offset)?;
+            file.sync_data()?;
+        } else if needs_newline {
+            file.write_all(b"\n")?;
+            file.sync_data()?;
         }
         Ok(Self { file, records })
     }
@@ -407,9 +443,19 @@ fn apply_action(c: &Correction, stores: &mut Stores<'_>) -> Result<Undo> {
             report.node_id = agent.node_id.to_string();
             report.label = agent.label.clone();
             let report_id = report.id.clone();
+            let replaced = stores
+                .reports
+                .reports
+                .iter()
+                .filter(|r| agent.owns(r))
+                .cloned()
+                .collect();
             stores.reports.reports.retain(|r| !agent.owns(r));
             stores.reports.reports.push(report);
-            Undo::Question { report_id }
+            Undo::Question {
+                report_id,
+                replaced,
+            }
         }
         Action::ClearStaleAsk => {
             let ask = stores
@@ -467,7 +513,10 @@ fn undo_action(record: &Record, stores: &mut Stores<'_>) -> Result<()> {
     match &record.undo {
         Undo::None => bail!("correction changed nothing"),
         Undo::AddedReview { pr_url } => {
-            stores.review.remove_inspector(pr_url, &c.id);
+            ensure!(
+                stores.review.remove_inspector(pr_url, &c.id),
+                "review entry is no longer owned by this correction; refusing undo"
+            );
         }
         Undo::Hold {
             pr_url,
@@ -486,7 +535,7 @@ fn undo_action(record: &Record, stores: &mut Stores<'_>) -> Result<()> {
             );
             stores.review.set_review_hold(pr_url, *released);
         }
-        Undo::Report { report_id } | Undo::Question { report_id } => {
+        Undo::Report { report_id } | Undo::Question { report_id, .. } => {
             let report = stores
                 .reports
                 .reports
@@ -494,6 +543,9 @@ fn undo_action(record: &Record, stores: &mut Stores<'_>) -> Result<()> {
                 .find(|r| &r.id == report_id)
                 .context("report no longer exists")?;
             report.acknowledged = matches!(record.undo, Undo::Question { .. });
+            if let Undo::Question { replaced, .. } = &record.undo {
+                stores.reports.reports.extend(replaced.iter().cloned());
+            }
         }
         Undo::Ask { ask, report_ids } => {
             ensure!(
@@ -649,7 +701,11 @@ mod tests {
         for which in 0..6 {
             let mut f = Fixture::new();
             f.review.add(&ready(1));
-            let report = report();
+            let mut report = report();
+            if which == 4 {
+                report.kind = "done".into();
+                report.from_ask = false;
+            }
             f.reports.accept(report.clone()).unwrap();
             let ask = PendingAsk {
                 question: "Which branch?".into(),
@@ -702,6 +758,12 @@ mod tests {
             assert_eq!(f.asks, before_asks, "{action:?}");
             if which == 4 {
                 assert!(f.reports.reports[0].acknowledged);
+                assert_eq!(f.reports.reports[1], report);
+                let saved: Vec<Report> =
+                    serde_json::from_slice(&fs::read(f.dir.path().join("reports.json")).unwrap())
+                        .unwrap();
+                assert_eq!(saved[1], report);
+                assert!(!saved[1].acknowledged);
             } else {
                 assert!(!f.reports.reports[0].acknowledged);
             }
@@ -794,8 +856,12 @@ mod tests {
             .unwrap();
         f.review.add(&ready(11));
         let remarked = f.review.clone();
-        f.undo(&mut journal, &c.id).unwrap();
+        let error = f.undo(&mut journal, &c.id).unwrap_err();
+        assert!(error.to_string().contains("no longer owned"));
         assert_eq!(f.review, remarked);
+        assert_eq!(journal.get(&c.id).unwrap().undone_at_ms, None);
+        drop(journal);
+        assert_eq!(f.journal().get(&c.id).unwrap().undone_at_ms, None);
     }
 
     #[test]
@@ -1012,12 +1078,87 @@ mod tests {
     }
 
     #[test]
-    fn invalid_journal_is_preserved_and_refused() {
+    fn torn_trailing_record_is_removed_and_journal_remains_appendable() {
+        for tail in [b"{unfinished".as_slice(), b"{bad}\n", b"{\xff"] {
+            let mut f = Fixture::new();
+            let mut journal = f.journal();
+            let first = f
+                .apply(
+                    &mut journal,
+                    Action::RaiseQuestion {
+                        question: "Why?".into(),
+                    },
+                    Mode::DryRun,
+                )
+                .unwrap();
+            drop(journal);
+            let path = f.dir.path().join("inspector/corrections.jsonl");
+            let original = fs::read(&path).unwrap();
+            OpenOptions::new()
+                .append(true)
+                .open(&path)
+                .unwrap()
+                .write_all(tail)
+                .unwrap();
+            let mut journal = f.journal();
+            assert_eq!(journal.history(), std::slice::from_ref(&first));
+            assert_eq!(fs::read(&path).unwrap(), original);
+            let second = f
+                .apply(
+                    &mut journal,
+                    Action::RaiseQuestion {
+                        question: "What?".into(),
+                    },
+                    Mode::DryRun,
+                )
+                .unwrap();
+            drop(journal);
+            let journal = f.journal();
+            assert_eq!(journal.get(&first.id), Some(&first));
+            assert_eq!(journal.get(&second.id), Some(&second));
+            assert_eq!(fs::read_to_string(&path).unwrap().lines().count(), 2);
+        }
+    }
+
+    #[test]
+    fn interior_corruption_is_preserved_and_refused() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("corrections.jsonl");
-        fs::write(&path, "{unfinished").unwrap();
+        fs::write(&path, "{unfinished\n{}\n").unwrap();
         assert!(Corrections::open(&path).is_err());
-        assert_eq!(fs::read_to_string(&path).unwrap(), "{unfinished");
+        assert_eq!(fs::read_to_string(&path).unwrap(), "{unfinished\n{}\n");
+    }
+
+    #[test]
+    fn valid_trailing_record_without_newline_is_kept_separate_from_next_append() {
+        let mut f = Fixture::new();
+        let mut journal = f.journal();
+        let first = f
+            .apply(
+                &mut journal,
+                Action::RaiseQuestion {
+                    question: "Why?".into(),
+                },
+                Mode::DryRun,
+            )
+            .unwrap();
+        drop(journal);
+        let path = f.dir.path().join("inspector/corrections.jsonl");
+        let mut bytes = fs::read(&path).unwrap();
+        assert_eq!(bytes.pop(), Some(b'\n'));
+        fs::write(&path, bytes).unwrap();
+        let mut journal = f.journal();
+        assert_eq!(journal.get(&first.id), Some(&first));
+        f.apply(
+            &mut journal,
+            Action::RaiseQuestion {
+                question: "What?".into(),
+            },
+            Mode::DryRun,
+        )
+        .unwrap();
+        drop(journal);
+        assert_eq!(f.journal().history().len(), 2);
     }
     #[test]
     fn repeated_inferred_clear_is_a_noop_and_newer_clears_prevent_old_undo() {

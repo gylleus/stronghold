@@ -166,7 +166,7 @@ impl AutomationSnapshot {
                         .find(|a| a.id == run.automation_id)
                 })
             {
-                node.label = crate::model::truncate_label(&automation.name);
+                node.label = automation.name.trim().to_string();
             }
         }
     }
