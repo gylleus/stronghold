@@ -1122,6 +1122,7 @@ impl FarmView {
     /// place rooms and occupants at once and cancel old walks. A dwarf changing spot starts
     /// a new walk in the relocated layout.
     pub fn glide_rooms(&mut self, scene: &mut Scene, now_s: f64) {
+        self.inspector.prepare(scene);
         let rect = scene.rect;
         let target = FrameShape::of(scene);
         let court_moved = self.shown_rect == Some(rect)

@@ -29,7 +29,7 @@ impl FarmView {
     }
 }
 
-/// Inspector patrols are excluded, so their progress cannot reorder navigation. Order other dwarves by
+/// The live Inspector has a fixed last slot; the idle sprite is not selectable. Order other dwarves by
 /// destination rather than animation position, with the id breaking coincident ties.
 fn scene_order(scene: &Scene) -> Vec<NodeId> {
     let mut dwarves: Vec<_> = scene
@@ -44,7 +44,14 @@ fn scene_order(scene: &Scene) -> Vec<NodeId> {
             .then_with(|| a.pos.x.total_cmp(&b.pos.x))
             .then_with(|| a.id.cmp(&b.id))
     });
-    dwarves.into_iter().map(|d| d.id.clone()).collect()
+    dwarves
+        .into_iter()
+        .chain(scene.dwarves.iter().filter(|d| {
+            d.kind == crate::model::NodeKind::Inspector
+                && d.id.as_str() != super::inspector::IDLE_ID
+        }))
+        .map(|d| d.id.clone())
+        .collect()
 }
 
 #[cfg(test)]
@@ -68,7 +75,15 @@ mod tests {
         ];
         let mut s = scene(&snapshot);
         let order = scene_order(&s);
-        assert!(!order.contains(&id("pass")));
+        assert_eq!(order.last(), Some(&id("pass")));
+        assert_eq!(
+            step_node(&order, Some(&id("pass")), 1),
+            order.first().cloned()
+        );
+        assert_eq!(
+            step_node(&order, Some(&id("pass")), -1),
+            order.get(order.len() - 2).cloned()
+        );
         for pos in [pos2(-500.0, -500.0), pos2(9000.0, 9000.0)] {
             s.dwarves
                 .iter_mut()
@@ -78,6 +93,7 @@ mod tests {
             assert_eq!(scene_order(&s), order);
         }
         snapshot.nodes.pop();
+        let order = &order[..order.len() - 1];
         assert_eq!(scene_order(&scene(&snapshot)), order);
         snapshot.inspector_enabled = false;
         assert_eq!(scene_order(&scene(&snapshot)), order);

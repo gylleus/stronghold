@@ -70,19 +70,42 @@ impl Leg {
         f64::from(self.length / speed).max(0.1)
     }
     fn sample(&self, since: f64, speed: f32) -> Placed {
+        self.sample_mapped(since, speed, |p| p)
+    }
+    fn sample_mapped(&self, since: f64, speed: f32, map: impl Fn(Pos2) -> Pos2) -> Placed {
         let t = (since / self.duration(speed)) as f32;
-        let (pos, heading) = motion::along(&self.path, motion::ease(t));
+        if t >= 1.0 || self.length <= f32::EPSILON {
+            return Placed {
+                pos: map(*self.path.last().unwrap_or(&Pos2::ZERO)),
+                heading: None,
+            };
+        }
+        let mut left = self.length * motion::ease(t);
+        for pair in self.path.windows(2) {
+            let length = pair[0].distance(pair[1]);
+            if left <= length && length > f32::EPSILON {
+                let from = map(pair[0]);
+                let to = map(pair[1]);
+                return Placed {
+                    pos: from.lerp(to, left / length),
+                    heading: (t < 1.0).then_some(to - from),
+                };
+            }
+            left -= length;
+        }
         Placed {
-            pos,
-            heading: (t < 1.0).then_some(heading),
+            pos: map(*self.path.last().unwrap_or(&Pos2::ZERO)),
+            heading: None,
         }
     }
 }
 
 /// Geometry, stops and all patrol legs are rebuilt only when the hold layout changes.
-/// A visit/interruption builds one connecting route; sampling never allocates or pathfinds.
+/// A visit/interruption builds one connecting route; animation reuses its segments.
 #[derive(Default)]
 pub(super) struct Patrol {
+    /// Captured before room animation; only replaced when the destination layout changes.
+    settled: Option<(u64, Scene)>,
     geometry: Option<u64>,
     scene: Option<Scene>,
     stops: Vec<Stop>,
@@ -95,15 +118,64 @@ pub(super) struct Patrol {
 }
 
 impl Patrol {
+    pub(super) fn prepare(&mut self, scene: &Scene) {
+        if !scene
+            .dwarves
+            .iter()
+            .any(|d| d.kind == crate::model::NodeKind::Inspector)
+        {
+            *self = Self::default();
+            return;
+        }
+        let key = geometry(scene);
+        if self
+            .settled
+            .as_ref()
+            .is_none_or(|(before, _)| *before != key)
+        {
+            self.settled = Some((key, scene.clone()));
+        }
+    }
+
     pub(super) fn advance(
         &mut self,
-        scene: &Scene,
+        drawn: &Scene,
         dwarf: &Dwarf,
         now: f64,
         still: bool,
     ) -> Placed {
+        let Some((key, settled)) = self.settled.take() else {
+            return self.advance_settled(drawn, dwarf, drawn.destination(dwarf), now, still);
+        };
+        // Dwarf destinations still belong to layout, even though room frames now interpolate.
+        let at = self.advance_settled(&settled, dwarf, drawn.destination(dwarf), now, still);
+        let placed = if geometry(drawn) == key {
+            at
+        } else if still {
+            Placed {
+                pos: project(at.pos, &settled, drawn),
+                ..at
+            }
+        } else {
+            self.leg()
+                .sample_mapped(now - self.start_s, self.speed(), |p| {
+                    project(p, &settled, drawn)
+                })
+        };
+        self.settled = Some((key, settled));
+        placed
+    }
+
+    fn advance_settled(
+        &mut self,
+        scene: &Scene,
+        dwarf: &Dwarf,
+        destination: &Spot,
+        now: f64,
+        still: bool,
+    ) -> Placed {
         let target = matches!(dwarf.spot, Spot::Trail(..)).then(|| Stop {
-            spot: scene.destination(dwarf).clone(),
+            spot: destination.clone(),
             pos: dwarf.pos,
         });
         let key = geometry(scene);
@@ -131,12 +203,11 @@ impl Patrol {
             let destination = target.as_ref().unwrap_or(&self.stops[self.next]);
             let from = old.map_or(post(scene), |p| p.pos);
             let path = if changed && let Some(before) = &self.scene {
-                motion::route_between(
-                    from,
+                motion::route(
+                    project(from, before, scene),
                     destination.pos,
                     &old_spot,
                     &destination.spot,
-                    before,
                     scene,
                 )
             } else {
@@ -185,12 +256,97 @@ impl Patrol {
     fn leg(&self) -> &Leg {
         self.connection.as_ref().unwrap_or(&self.legs[self.next])
     }
-    fn sample(&self, now: f64) -> Placed {
-        self.leg().sample(
-            now - self.start_s,
-            motion::SPEED * if self.target.is_some() { 1.0 } else { 0.5 },
-        )
+    fn speed(&self) -> f32 {
+        motion::SPEED * if self.target.is_some() { 1.0 } else { 0.5 }
     }
+    fn sample(&self, now: f64) -> Placed {
+        self.leg().sample(now - self.start_s, self.speed())
+    }
+}
+
+/// Map route vertices onto the same passages in the drawn layout. Interpolate between
+/// mapped vertices, rather than mapping the sampled point (which could jump at a junction).
+/// This only scans room landmarks; it never constructs a route or clones the scene.
+fn project(at: Pos2, from: &Scene, to: &Scene) -> Pos2 {
+    let rect = |old: Rect, new: Rect| {
+        eframe::egui::emath::RectTransform::from_to(old, new).transform_pos(at)
+    };
+    let near = |a: f32, b: f32| (a - b).abs() < 0.01;
+    let main_x = from.work_ladder().center().x;
+    if near(at.x, main_x) && near(at.y, from.gallery.center().y) {
+        return pos2(to.work_ladder().center().x, to.gallery.center().y);
+    }
+    for old in &from.tunnels {
+        let Some(new) = to.tunnels.iter().find(|t| t.key == old.key) else {
+            continue;
+        };
+        let old_ladder = from.tunnel_ladder(old);
+        let new_ladder = to.tunnel_ladder(new);
+        if near(at.y, from.access_y(old)) && near(at.x, main_x) {
+            return pos2(to.work_ladder().center().x, to.access_y(new));
+        }
+        if near(at.x, old_ladder.center().x) {
+            let y = if at.y < old.chamber.top() {
+                let t = (at.y - from.access_y(old)) / (old.chamber.top() - from.access_y(old));
+                to.access_y(new) + t * (new.chamber.top() - to.access_y(new))
+            } else {
+                new.chamber.top() + (at.y - old.chamber.top()) * to.cell() / from.cell()
+            };
+            if old_ladder.contains(at) {
+                return pos2(new_ladder.center().x, y);
+            }
+        }
+        let row = Rect::from_min_max(pos2(old_ladder.left(), old.chamber.top()), old.chamber.max);
+        if row.contains(at) {
+            let x = if at.x < old.chamber.left() {
+                let t =
+                    (at.x - old_ladder.center().x) / (old.chamber.left() - old_ladder.center().x);
+                new_ladder.center().x + t * (new.chamber.left() - new_ladder.center().x)
+            } else {
+                new.chamber.right() + (at.x - old.chamber.right()) * to.cell() / from.cell()
+            };
+            return pos2(
+                x,
+                new.chamber.top() + (at.y - old.chamber.top()) * to.cell() / from.cell(),
+            );
+        }
+    }
+    for spot in [Spot::Landing(0), Spot::Storage(0), Spot::Comms] {
+        let old = from.upper_shaft(&spot);
+        let new = to.upper_shaft(&spot);
+        if old.len() == new.len() {
+            for (a, b) in old.windows(2).zip(new.windows(2)) {
+                if Rect::from_two_pos(a[0], a[1]).expand(0.01).contains(at) {
+                    let length = a[0].distance(a[1]);
+                    if length > f32::EPSILON {
+                        return b[0].lerp(b[1], a[0].distance(at) / length);
+                    }
+                }
+            }
+        }
+    }
+    for (old, new) in [
+        (Some(from.storage), Some(to.storage)),
+        (Some(from.landing), Some(to.landing)),
+        (Some(from.throne_hall), Some(to.throne_hall)),
+        (from.audience, to.audience),
+        (from.ledger, to.ledger),
+        (from.comms.map(|r| r.chamber), to.comms.map(|r| r.chamber)),
+        (Some(from.king_shaft()), Some(to.king_shaft())),
+        (from.audience_shaft(), to.audience_shaft()),
+        (
+            from.ledger.map(|r| super::ledger::shaft(r, from)),
+            to.ledger.map(|r| super::ledger::shaft(r, to)),
+        ),
+        (Some(from.gallery), Some(to.gallery)),
+    ] {
+        if let (Some(old), Some(new)) = (old, new)
+            && old.contains(at)
+        {
+            return rect(old, new);
+        }
+    }
+    rect(from.rect, to.rect)
 }
 
 fn stops(scene: &Scene) -> Vec<Stop> {
@@ -341,7 +497,11 @@ mod tests {
     fn assert_path(scene: &Scene, path: &[Pos2]) {
         let cells = walkable(scene);
         for segment in path.windows(2) {
-            assert!(segment[0].x == segment[1].x || segment[0].y == segment[1].y);
+            assert!(
+                (segment[0].x - segment[1].x).abs() < 0.01
+                    || (segment[0].y - segment[1].y).abs() < 0.01,
+                "diagonal {segment:?}, path {path:?}"
+            );
             for i in 0..=100 {
                 let p = segment[0].lerp(segment[1], i as f32 / 100.0);
                 assert!(
@@ -349,6 +509,65 @@ mod tests {
                     "route crosses rock at {p:?}, segment {segment:?}, path {path:?}, cells {cells:?}"
                 );
             }
+        }
+    }
+
+    #[test]
+    fn patrol_cache_and_clock_follow_settled_layout_through_room_and_frame_glides() {
+        for frame_glide in [false, true] {
+            let before = scene(&snapshot());
+            let mut farm = FarmView::default();
+            farm.set_reduce_motion(false);
+            farm.glide_rooms(&mut before.clone(), 0.0);
+            farm.advance(&before, 0.0);
+            let old_paths = farm.inspector.legs.as_ptr();
+            let mut settled = before.clone();
+            if frame_glide {
+                settled.storage = settled.storage.translate(vec2(-30.0, 10.0));
+            } else {
+                settled.tunnels[0].chamber = settled.tunnels[0].chamber.translate(vec2(20.0, 10.0));
+                settled.tunnels[0].label_top += vec2(20.0, 10.0);
+            }
+            let mut drawn = settled.clone();
+            farm.glide_rooms(&mut drawn, 1.0);
+            farm.advance(&drawn, 1.0);
+            assert_eq!(farm.inspector.geometry, Some(geometry(&settled)));
+            let paths = farm.inspector.legs.as_ptr();
+            assert_ne!(
+                old_paths, paths,
+                "a changed settled layout rebuilds the routes"
+            );
+            let start = farm.inspector.start_s;
+            let mut positions = Vec::new();
+            for tick in 1..=30 {
+                let now = 1.0 + tick as f64 * 0.033;
+                let mut drawn = settled.clone();
+                farm.glide_rooms(&mut drawn, now);
+                let placed = farm.advance(&drawn, now);
+                positions.push(placed.last().unwrap().pos);
+                assert_eq!(farm.inspector.geometry, Some(geometry(&settled)));
+                assert_eq!(
+                    farm.inspector.legs.as_ptr(),
+                    paths,
+                    "cached legs survive animation frames"
+                );
+                assert_eq!(
+                    farm.inspector.start_s, start,
+                    "the walk clock must not restart"
+                );
+                for leg in &farm.inspector.legs {
+                    let path: Vec<_> = leg
+                        .path
+                        .iter()
+                        .map(|p| project(*p, &settled, &drawn))
+                        .collect();
+                    assert_path(&drawn, &path);
+                }
+            }
+            assert!(
+                positions.windows(2).all(|p| p[0] != p[1]),
+                "patrol keeps walking during the glide"
+            );
         }
     }
 
