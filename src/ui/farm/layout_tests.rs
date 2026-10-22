@@ -303,8 +303,8 @@ fn everyone_waiting_on_karl_shares_the_landing() {
     let scene = scene(&s);
     assert_eq!(
         dwarf(&scene, "a-coord").tag.as_deref(),
-        Some("Objective a"),
-        "a coordinator away from its tunnel is named by its run"
+        Some("a-coord"),
+        "a coordinator keeps its name; the objective belongs in its tooltip"
     );
     assert_eq!(dwarf(&scene, "b1").tag.as_deref(), Some("b1"));
     let spots: Vec<Spot> = ["a-coord", "b1", "t"]
@@ -3363,7 +3363,7 @@ fn audience_row_changes_use_the_ladder_but_court_relocations_glide_everyone_toge
 }
 
 #[test]
-fn finishing_apprentices_retains_court_capacity_and_routes_the_next_parent_up_a_row() {
+fn finishing_apprentices_shrinks_the_court_and_moves_the_next_parent_up_a_row() {
     let mut s = apprentice_snapshot("working");
     s.nodes.push(node(
         "apprentice-2",
@@ -3385,26 +3385,38 @@ fn finishing_apprentices_retains_court_capacity_and_routes_the_next_parent_up_a_
     let before = attention_scene(&s, queue.ordered_entries(), &mut plan);
     let mut view = FarmView::new();
     view.set_reduce_motion(false);
+    view.glide_rooms(&mut before.clone(), 0.0);
     view.advance(&before, 0.0);
     s.nodes.retain(|n| n.kind != NodeKind::Subagent);
     s.edges.clear();
     s.add_king();
     let after = attention_scene(&s, queue.ordered_entries(), &mut plan);
-    assert_eq!(before.audience, after.audience);
+    assert!(before.audience.unwrap().height() > after.audience.unwrap().height());
+    assert!(before.audience.unwrap().width() > after.audience.unwrap().width());
     let old = dwarf(&before, "waiting");
     let new = dwarf(&after, "waiting");
     assert_eq!(old.spot, new.spot);
     assert!(old.pos.y - new.pos.y > after.cell());
-    view.advance(&after, 1.0);
-    let walk = view.tracks[&id("waiting")].walk.as_ref().unwrap();
-    let x = super::attention::entrance_x(after.audience.unwrap(), after.cell());
-    let path: Vec<_> = walk
-        .path
+    let mut frame = after.clone();
+    view.glide_rooms(&mut frame, 1.0);
+    let placed = view.advance(&frame, 1.0);
+    let index = frame
+        .dwarves
         .iter()
-        .map(|p| super::motion::from_unit(*p, after.rect))
-        .collect();
-    assert!(path.iter().any(|p| p.distance(pos2(x, old.pos.y)) < 0.01));
-    assert!(path.iter().any(|p| p.distance(pos2(x, new.pos.y)) < 0.01));
+        .position(|d| d.id == id("waiting"))
+        .unwrap();
+    assert!(
+        placed[index].pos.distance(old.pos) < 0.01,
+        "no jump when shrinking starts"
+    );
+    let mut placed = placed;
+    for tick in 1..=80 {
+        let time = 1.0 + tick as f64 * 0.05;
+        let mut frame = after.clone();
+        view.glide_rooms(&mut frame, time);
+        placed = view.advance(&frame, time);
+    }
+    assert!(placed[index].pos.distance(new.pos) < 0.01);
 }
 
 #[test]
@@ -3825,6 +3837,10 @@ fn a_gap_closes_from_its_old_physical_slot_when_the_court_relocates() {
     let mut queue = crate::attention::AttentionQueue::default();
     assert!(queue.enqueue(s.node(&id("working")).unwrap(), 1, 0));
     assert!(queue.enqueue(s.node(&id("idle")).unwrap(), 2, 0));
+    // Leave three occupants so the old physical slot remains inside the resized room.
+    for name in ["waiting", "stalled"] {
+        assert!(queue.enqueue(s.node(&id(name)).unwrap(), 3, 0));
+    }
     let mut plan = super::rooms::RoomPlan::default();
     let before = attention_scene(&s, queue.ordered_entries(), &mut plan);
     let mut view = FarmView::new();

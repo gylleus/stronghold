@@ -1873,8 +1873,8 @@ fn paint_falls(
     }
 }
 
-/// Lines a name tag wraps onto before it is cut.
-const TAG_ROWS: usize = 2;
+/// Keep name tags on one line; full names and details belong in the tooltip.
+const TAG_ROWS: usize = 1;
 
 /// Opacity of the plate behind a room's label.
 const LABEL_PLATE_ALPHA: f32 = 0.78;

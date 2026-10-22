@@ -10,15 +10,16 @@ use super::{
 };
 use crate::attention::Entry;
 
-pub(super) const WIDTH: f32 = 7.2;
 pub(super) const FIRST_ROW_Y: f32 = 1.8;
 pub(super) const PER_ROW: usize = 3;
 const THRONE_AND_SHAFTS: f32 = 7.2;
 const MIN_WIDTH: f32 = 3.0;
 pub(super) const MIN_COURT_WIDTH: f32 = THRONE_AND_SHAFTS + MIN_WIDTH;
 
-pub(super) fn width(size: Vec2, a: f32) -> f32 {
-    (WIDTH * a).min((size.x - THRONE_AND_SHAFTS * a).max(MIN_WIDTH * a))
+pub(super) fn width(size: Vec2, a: f32, occupants: usize) -> f32 {
+    let columns = occupants.clamp(1, PER_ROW);
+    let wanted = MIN_WIDTH + (columns - 1) as f32 * super::layout::SLOT;
+    (wanted * a).min((size.x - THRONE_AND_SHAFTS * a).max(MIN_WIDTH * a))
 }
 
 pub(super) fn per_row(width: f32, a: f32) -> usize {
@@ -144,16 +145,6 @@ pub(super) fn paint_badges(
         let Some(entry) = entries.iter().find(|e| e.node_id == dwarf.id.as_str()) else {
             continue;
         };
-        if let Some(report) = &entry.report {
-            let summary: String = report.summary.chars().take(45).collect();
-            painter.text(
-                at.pos + vec2(0.0, 0.95) * dwarf.size,
-                Align2::CENTER_TOP,
-                summary,
-                FontId::proportional(11.0),
-                palette.label,
-            );
-        }
         let center = at.pos + vec2(-0.42, -0.45) * dwarf.size;
         let radius = (dwarf.size * 0.22).max(8.0);
         painter.rect_filled(
