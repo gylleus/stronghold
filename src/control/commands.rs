@@ -148,6 +148,10 @@ pub enum ControlCommand {
     },
     /// Review queue methods (`pr_ready`, `review_queue`, …), answered by the app.
     Review(crate::review::ReviewCommand),
+    InspectorFix(crate::inspector::FixRequest),
+    InspectorUndo {
+        correction_id: String,
+    },
     /// Start a new agent session (existing worktree, new worktree, or a run's worker).
     Spawn(crate::spawn::SpawnArgs),
     /// A notification from an agent to the user, through the app's dispatcher.
@@ -189,6 +193,14 @@ impl ControlCommand {
             })
         };
         let result = match method {
+            "inspector_fix" => serde_json::from_value(params.clone())
+                .map(Self::InspectorFix)
+                .map_err(|e| ControlError::invalid_params(e.to_string())),
+            "inspector_undo" => p
+                .required_str("correction_id")
+                .map(|id| Self::InspectorUndo {
+                    correction_id: id.to_owned(),
+                }),
             "send" => (|| {
                 let text = p
                     .str("text")?

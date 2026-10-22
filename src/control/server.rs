@@ -74,6 +74,8 @@ pub const ACTION_METHODS: &[&str] = &[
     "whip",
     "spawn",
     "pr_ready",
+    "inspector_fix",
+    "inspector_undo",
     "notify",
     "ask",
     "finish",

@@ -194,6 +194,14 @@ impl Store {
         Ok(())
     }
 
+    pub fn unacknowledge(&mut self, id: &str) -> io::Result<()> {
+        if let Some(r) = self.reports.iter_mut().find(|r| r.id == id) {
+            r.acknowledged = false;
+            self.save()?;
+        }
+        Ok(())
+    }
+
     pub fn acknowledge(&mut self, id: &str) -> io::Result<()> {
         if let Some(r) = self.reports.iter_mut().find(|r| r.id == id) {
             r.acknowledged = true;
@@ -233,6 +241,11 @@ mod tests {
         );
         Store::open(&path).unwrap().acknowledge(&second.id).unwrap();
         assert!(Store::open(&path).unwrap().reports[0].acknowledged);
+        Store::open(&path)
+            .unwrap()
+            .unacknowledge(&second.id)
+            .unwrap();
+        assert!(!Store::open(&path).unwrap().reports[0].acknowledged);
     }
     #[test]
     fn validation_and_corruption_preserve_data() {

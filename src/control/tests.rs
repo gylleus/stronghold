@@ -1180,3 +1180,41 @@ fn prompt_views_retain_captured_choice_and_permission_options() {
         assert_eq!(json["options"].as_array().unwrap().len(), count);
     }
 }
+
+#[test]
+fn inspector_commands_preserve_the_action_contract() {
+    let params = json!({
+        "agent": "term:t1", "action": {"kind":"release_review_hold", "pr_url":"https://github.com/o/r/pull/1"},
+        "evidence":"Screen: answering a side question", "pass_id":"pass-1", "mode":"dry_run"
+    });
+    let command = ControlCommand::parse("inspector_fix", &params)
+        .unwrap()
+        .unwrap();
+    let ControlCommand::InspectorFix(request) = command else {
+        panic!("wrong command")
+    };
+    assert_eq!(serde_json::to_value(request).unwrap(), params);
+    assert_eq!(
+        ControlCommand::parse("inspector_undo", &json!({"correction_id":"fix-1"}))
+            .unwrap()
+            .unwrap(),
+        ControlCommand::InspectorUndo {
+            correction_id: "fix-1".into()
+        }
+    );
+    for params in [json!({}), json!({"action":{"kind":"merge_pr"}})] {
+        assert!(
+            ControlCommand::parse("inspector_fix", &params)
+                .unwrap()
+                .is_err()
+        );
+    }
+    assert!(
+        ControlCommand::parse("inspector_undo", &json!({}))
+            .unwrap()
+            .is_err()
+    );
+    for method in ["inspector_fix", "inspector_undo"] {
+        assert!(super::server::ACTION_METHODS.contains(&method));
+    }
+}

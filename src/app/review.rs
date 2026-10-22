@@ -27,11 +27,11 @@ use crate::ui::review::{ReviewAction, SectionState};
 const PRUNE_EVERY_MS: i64 = 10_000;
 
 pub(super) struct AppReview {
-    queue: ReviewQueue,
+    pub(super) queue: ReviewQueue,
     link_node: Option<NodeId>,
     link_url: String,
     /// Where the queue is saved; `None` keeps it in memory.
-    path: Option<PathBuf>,
+    pub(super) path: Option<PathBuf>,
     poller: GithubPoller,
     /// The queue changed since it was last saved.
     dirty: bool,
@@ -142,6 +142,12 @@ impl StrongholdApp {
         self.review.last_count = rows.len();
         let nodes: HashSet<NodeId> = rows
             .iter()
+            .filter(|r| {
+                self.review
+                    .queue
+                    .get(&r.url)
+                    .is_some_and(|e| self.review.queue.holds_review(e, now))
+            })
             .filter_map(|r| r.agent.as_ref().map(|a| a.id.clone()))
             .collect();
         self.clan.set_pr_ready(nodes);

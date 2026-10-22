@@ -518,6 +518,7 @@ mod tests {
             agent_handle: None,
             source: "bus",
             marked_ms: crate::control::server::now_ms() - 2 * 3_600_000,
+            review_hold_released: false,
             state: Some(PrState::Open),
             ci: Some(ci),
             head_sha: Some("92b1c94".into()),
