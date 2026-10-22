@@ -370,7 +370,8 @@ for status; it does not relay or summarize results unasked. Reports are agent da
   `.dev.vars` come from `.envrc.local` via `just`; don't hand-edit or echo them.
 - Say what you could and couldn't reach behind sign-in walls; a login page is not a verified
   UI.
-- Every message an agent sends to a human says it comes from {user}'s AI agent.
+- Every message an agent sends to a human says it comes from {user}'s AI agent. For
+  `reach_out`, supply the body only: Stronghold adds this disclosure and approval status.
 - **Reaching anyone outside the clan but {user}**: `reach_out`, never `slackmsg send` or
   `slack-sub add` (`_AGENT_PROTOCOL.md` _Reaching people outside the clan_). An `Envoy:`
   reply or decline for a request that isn't yours (`reach_out_status`) is for a worker that

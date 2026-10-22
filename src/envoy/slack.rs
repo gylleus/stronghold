@@ -193,27 +193,63 @@ impl SlackIo for SlackCli {
     }
 }
 
+/// Pure rendering seam shared by every Slack send, including dry-run tests.
+fn post_message_params(message: &OutboundMessage) -> Result<Vec<(&'static str, String)>, String> {
+    use super::message::Attribution;
+    validate_conversation(&message.conversation)?;
+    super::secrets::scan(&message.text)?;
+    let attribution = [
+        Attribution::Approved,
+        Attribution::Automatic,
+        Attribution::Unapproved,
+    ]
+    .into_iter()
+    .find(|a| {
+        let footer = a.footer();
+        message.text == footer || message.text.ends_with(&format!("\n{footer}"))
+    })
+    .ok_or("Outbound attribution is required")?;
+    let footer = attribution.footer();
+    let mut remaining = message.text.strip_suffix(&footer).unwrap().trim_end();
+    let mut blocks = Vec::new();
+    // Section text is limited to 3000 characters. Keep every byte, preferring line breaks.
+    while !remaining.is_empty() {
+        let limit = remaining
+            .char_indices()
+            .nth(3000)
+            .map_or(remaining.len(), |(i, _)| i);
+        let end = if limit < remaining.len() {
+            remaining[..limit].rfind('\n').map_or(limit, |i| i + 1)
+        } else {
+            limit
+        };
+        let (chunk, rest) = remaining.split_at(end);
+        blocks.push(serde_json::json!({
+            "type": "section", "text": {"type": "mrkdwn", "text": chunk}
+        }));
+        remaining = rest;
+    }
+    blocks.push(serde_json::json!({
+        "type": "context", "elements": [{"type": "mrkdwn", "text": attribution.footer()}]
+    }));
+    let mut params = vec![
+        ("channel", message.conversation.clone()),
+        ("text", message.text.clone()),
+        (
+            "blocks",
+            serde_json::to_string(&blocks).map_err(|e| e.to_string())?,
+        ),
+    ];
+    if let Some(thread) = &message.thread_ts {
+        validate_ts(thread)?;
+        params.push(("thread_ts", thread.clone()));
+    }
+    Ok(params)
+}
+
 impl SlackSender for SlackCli {
     fn send(&mut self, message: &OutboundMessage) -> Result<SendReceipt, String> {
-        validate_conversation(&message.conversation)?;
-        super::secrets::scan(&message.text)?;
-        if ![
-            super::drafts::attribution(),
-            super::drafts::auto_attribution(),
-        ]
-        .iter()
-        .any(|a| message.text.ends_with(a))
-        {
-            return Err("Outbound attribution is required".into());
-        }
-        let mut params = vec![
-            ("channel", message.conversation.clone()),
-            ("text", message.text.clone()),
-        ];
-        if let Some(thread) = &message.thread_ts {
-            validate_ts(thread)?;
-            params.push(("thread_ts", thread.clone()));
-        }
+        let params = post_message_params(message)?;
         let value = self.api("chat.postMessage", &params)?;
         let receipt = SendReceipt {
             conversation: string(&value, "channel"),

@@ -7,18 +7,15 @@ use super::channel::{OutboundMessage, SendReceipt};
 use super::{inbox, secrets};
 
 pub const DRAFTS_FILE: &str = "envoy-drafts.json";
-const AUTO_ATTRIBUTION: &str =
-    "— {user}'s AI agent (the Envoy), authorized by {user}'s approval policy.";
-const ATTRIBUTION: &str = "— {user}'s AI agent (the Envoy), approved by {user}.";
 
 /// The footer of a draft the user approved.
 pub fn attribution() -> String {
-    crate::user::fill(ATTRIBUTION)
+    super::message::Attribution::Approved.footer()
 }
 
 /// The footer of a draft sent under an automatic approval policy.
 pub fn auto_attribution() -> String {
-    crate::user::fill(AUTO_ATTRIBUTION)
+    super::message::Attribution::Automatic.footer()
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -59,12 +56,8 @@ pub struct RequestLink {
 }
 impl RequestLink {
     pub fn verbatim(&self) -> String {
-        self.with_header("")
-    }
-
-    fn with_header(&self, instruction: &str) -> String {
         format!(
-            "Request from {}{instruction}:\n\n{}",
+            "Request from {}:\n\n{}",
             self.requester
                 .chars()
                 .map(|c| if c.is_control() { ' ' } else { c })
@@ -258,40 +251,19 @@ impl Draft {
     pub fn outbound(&self) -> Result<OutboundMessage, String> {
         self.validate()?;
         let conversation = self.destination().ok_or("Draft is a task proposal")?;
-        let mut text = self.text.clone();
-        let footer = if self.automatic {
-            auto_attribution()
+        let attribution = if self.automatic {
+            super::message::Attribution::Automatic
+        } else if self.approved_at.is_some() && self.approved_by.is_some() {
+            super::message::Attribution::Approved
         } else {
-            attribution()
+            super::message::Attribution::Unapproved
         };
-        let original_payload = self
+        let text = self
             .request
             .as_ref()
-            .is_some_and(|r| self.text == r.verbatim() || self.text == r.original_ask);
-        if let Some(link) = &self.request
-            && link.agent
-            && link.karl_asked.is_some()
-            && self.approved_at.is_some()
-            && let Some(approved_by) = &self.approved_by
-        {
-            text = link.with_header(&format!(" (on {approved_by}'s instruction)"));
-        }
-        // Source ask bytes are opaque; only normalize a composed draft's footer.
-        if !original_payload {
-            loop {
-                let trimmed = text.trim_end();
-                if let Some(body) = [attribution(), auto_attribution()]
-                    .iter()
-                    .find_map(|line| trimmed.strip_suffix(line))
-                {
-                    text = body.trim_end_matches('\n').to_owned();
-                } else {
-                    break;
-                }
-            }
-        }
-        text.push_str("\n\n");
-        text.push_str(&footer);
+            .filter(|r| r.agent)
+            .map_or(self.text.as_str(), |r| r.original_ask.as_str());
+        let text = super::message::render(text, attribution);
         Ok(OutboundMessage {
             conversation: conversation.into(),
             thread_ts: self.thread_ts.clone(),
@@ -725,7 +697,38 @@ impl DraftQueue {
 mod tests {
     use super::*;
     #[test]
-    fn instruction_header_and_approval_trail_require_a_durable_manual_click() {
+    fn approved_request_removes_dwarf_header_and_handwritten_signature() {
+        let ask = crate::user::fill("Review #209.\n\n— {user}'s AI agent");
+        let link = RequestLink {
+            id: "request".into(),
+            turn_id: 1,
+            original_ask: ask,
+            requester: "PR 209 Osprey review".into(),
+            why: "Review".into(),
+            agent: true,
+            karl_asked: Some("Send this review".into()),
+        };
+        let dir = tempfile::tempdir().unwrap();
+        let mut queue = DraftQueue::load(dir.path().join(DRAFTS_FILE)).unwrap();
+        let draft = queue
+            .create(Draft::outgoing(
+                "C123".into(),
+                None,
+                link.verbatim(),
+                "Review".into(),
+                link,
+                1,
+            ))
+            .unwrap();
+        let approved = queue.begin_approval(&draft.id, None, false, 2).unwrap();
+        assert_eq!(
+            approved.outbound().unwrap().text,
+            format!("Review #209.\n\n{}", attribution())
+        );
+    }
+
+    #[test]
+    fn approval_trail_requires_a_durable_manual_click_and_stays_private() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join(DRAFTS_FILE);
         let mut queue = DraftQueue::load(&path).unwrap();
@@ -755,7 +758,10 @@ mod tests {
         assert!(queue.schedule(&draft.id, Some(2)).is_err());
         assert_eq!(
             draft.outbound().unwrap().text,
-            format!("Request from Build dwarf:\n\n{ask}\n\n{}", attribution())
+            format!(
+                "sha abc012def\n```rust\nlet n = 42;\n```\n\n{}",
+                super::super::message::Attribution::Unapproved.footer()
+            )
         );
         let mut forged = draft.clone();
         forged.automatic = true;
@@ -771,8 +777,7 @@ mod tests {
         assert_eq!(
             outbound.text,
             format!(
-                "Request from Build dwarf (on {}'s instruction):\n\n{ask}\n\n{}",
-                crate::user::name(),
+                "sha abc012def\n```rust\nlet n = 42;\n```\n\n{}",
                 attribution()
             )
         );
@@ -1036,10 +1041,10 @@ mod tests {
         );
     }
     #[test]
-    fn attribution_inside_original_ask_remains_byte_identical() {
+    fn original_ask_is_retained_but_its_public_envelope_is_normalized() {
         for automatic in [false, true] {
             for footer in [attribution(), auto_attribution()] {
-                let ask = format!("Quote these literal bytes\n\n{footer}\n\n{footer}\n  ");
+                let ask = format!("Review abc012def\n\n{footer}\n\n{footer}\n  ");
                 let link = RequestLink {
                     id: "r".into(),
                     turn_id: 1,
@@ -1059,6 +1064,10 @@ mod tests {
                     0,
                 );
                 draft.automatic = automatic;
+                if !automatic {
+                    draft.approved_at = Some(1);
+                    draft.approved_by = Some(crate::user::name());
+                }
                 let footer = if automatic {
                     auto_attribution()
                 } else {
@@ -1066,8 +1075,10 @@ mod tests {
                 };
                 assert_eq!(
                     draft.outbound().unwrap().text,
-                    format!("{original}\n\n{footer}")
+                    format!("Review abc012def\n\n{footer}")
                 );
+                assert_eq!(draft.text, original);
+                assert_eq!(draft.request.as_ref().unwrap().verbatim(), original);
             }
         }
     }
@@ -1079,6 +1090,10 @@ mod tests {
                 let mut draft = reply();
                 draft.text = format!("Fixture body\n\n{footer}\n\n{footer}\n");
                 draft.automatic = automatic;
+                if !automatic {
+                    draft.approved_at = Some(1);
+                    draft.approved_by = Some(crate::user::name());
+                }
                 let expected = if automatic {
                     auto_attribution()
                 } else {

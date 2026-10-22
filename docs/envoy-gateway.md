@@ -41,9 +41,11 @@ pick up the new launch tools after installing the app.
 | `envoy_link_reply` | `request_id`; at least one of `event_id`, `requester`; `reason` required for a new owner proposal | Updated `request` with the retained event linked or a pending `binding_proposal` |
 
 For an agent destination, `draft_text` is forbidden. The app constructs the draft from the
-requester's header and exact ask bytes, then appends attribution. Editing/approval cannot
-replace the ask. Rewriting is allowed only for a verified human DM: the app checks conversations.info and
-users.info and rejects bot/app recipients. Channels and channel threads always require
+requester's header and exact ask bytes for the private approval view. Outbound rendering
+removes leading request preambles and trailing agent signatures, then adds one attribution;
+the remaining body is unchanged. Editing/approval cannot replace the ask. Rewriting is
+allowed only for a verified human DM: the app checks conversations.info and users.info and
+rejects bot/app recipients. Channels and channel threads always require
 `destination_kind: "agent"`; a caller's person label cannot override that. For a verified
 person, `draft_text` is required and the original ask remains beside the editable draft.
 Rewritten asks always require manual approval, regardless of policy. The user is refused by
@@ -78,9 +80,18 @@ approval without using `karl_asked`, rather than declining solely for that claim
 
 Manual clicks persist `approved_at` (Unix milliseconds) and `approved_by` on the draft;
 automatic sends do not. Request cards and the outbox show the quote and approval trail.
-After approval, agent asks with `karl_asked` gain `(on <user>'s instruction)` in the header;
-the ask bytes and person messages remain unchanged. Old saved requests and drafts load
-without claiming prior approval.
+Requester labels and `karl_asked` remain private; no `Request from` header is posted.
+Old saved requests and drafts load without claiming prior approval.
+
+Every Slack send (channel, thread reply, agent relay outward, human DM) passes through the
+same draft renderer and `chat.postMessage` adapter. The visible signature is a Block Kit
+context block: `🤖 <user>'s AI agent · approved by <user>` after a durable manual click,
+`🤖 <user>'s AI agent · authorized by <user>'s policy` for automatic sends, or simply
+`🤖 <user>'s AI agent` without approval evidence. The top-level `text` fallback carries the
+same signature once, italicized, for notifications and accessibility; it is not also included
+in the body blocks. Existing drafts and original asks remain stored for audit.
+`envoy_relay` goes inward to clan agents, not Slack, and retains its outside-data warning.
+`slackmsg` is not used to send Envoy messages.
 
 Automatic draft cards show a countdown and Cancel. Editing pauses their automatic approval.
 The app checks secrets at creation and approval; dry-run prevents sending in either mode.
