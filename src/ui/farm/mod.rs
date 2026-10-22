@@ -22,6 +22,7 @@ mod layout_tests;
 mod ledger;
 pub mod mail;
 pub mod motion;
+mod name_tags;
 pub mod nature;
 pub mod nav;
 mod objects;
@@ -735,9 +736,11 @@ impl FarmView {
             still,
         );
 
-        if !self.hide_plain_terminals {
-            objects::paint(ui, &painter, sprites, &scene, snapshot, pointer);
-        }
+        let mut captions = if self.hide_plain_terminals {
+            Vec::new()
+        } else {
+            objects::paint(ui, &painter, sprites, &scene, snapshot, pointer)
+        };
         self.envoy_receipt.repaint(ui.ctx());
         comms::paint(
             &painter,
@@ -757,7 +760,7 @@ impl FarmView {
             dwarves: &mut self.dwarf_art,
         };
         attention::paint_slots(&painter, &scene, &self.attention, palette);
-        let tags = paint_dwarves(
+        captions.extend(paint_dwarves(
             &painter,
             sprites,
             &mut figures,
@@ -768,20 +771,20 @@ impl FarmView {
             hovered.as_ref(),
             &effects,
             ui,
-        );
-        let hovered = hovered
-            .clone()
-            .filter(|id| {
-                !scene
-                    .dwarf(id)
-                    .is_some_and(|d| d.kind == crate::model::NodeKind::Inspector)
+        ));
+        let captions = name_tags::layout(&painter, captions, camera_transform);
+        let tags: Vec<_> = captions
+            .iter()
+            .filter(|tag| {
+                !tag.object
+                    && !scene
+                        .dwarf(&tag.id)
+                        .is_some_and(|d| d.kind == crate::model::NodeKind::Inspector)
             })
-            .or_else(|| {
-                pointer
-                    .filter(|_| !tray_hovered)
-                    .and_then(|p| hit_tag(&tags, p))
-            })
-            .or(hovered);
+            .map(|tag| (tag.id.clone(), camera_transform.inverse() * tag.rect))
+            .collect();
+        let hovered = hover_with_tags(&scene, hovered, &tags, pointer.filter(|_| !tray_hovered));
+
         let heap_hovered = pointer
             .filter(|_| !tray_hovered && hovered.is_none())
             .and_then(|p| rubble::hit(&heaps, p))
@@ -870,10 +873,6 @@ impl FarmView {
             tray_hovered,
             self.envoy_receipt.offset,
         );
-        sprites
-            .world
-            .borrow_mut()
-            .map_scene(ui.ctx(), painter.layer_id(), first_shape);
         zoom::apply(
             ui.ctx(),
             painter.layer_id(),
@@ -881,6 +880,16 @@ impl FarmView {
             camera_transform,
             painter.clip_rect(),
         );
+        for tag in &captions {
+            tag.paint(&painter);
+            if tag.object && response.hover_pos().is_some_and(|p| tag.rect.contains(p)) {
+                response.clone().on_hover_text_at_pointer(tag.name());
+            }
+        }
+        sprites
+            .world
+            .borrow_mut()
+            .map_scene(ui.ctx(), painter.layer_id(), first_shape);
         let resting_toggle = self.resting_toggle(ui, &scene, camera_transform, snapshot);
         if response.double_clicked()
             && hovered.is_none()
@@ -1468,6 +1477,24 @@ fn hit(scene: &Scene, placed: &[Placed], pointer: Pos2) -> Option<NodeId> {
         .map(|(dwarf, _)| dwarf.id.clone())
 }
 
+/// Other dwarves' name tags also win over the Inspector's moving body.
+fn hover_with_tags(
+    scene: &Scene,
+    body: Option<NodeId>,
+    tags: &[(NodeId, Rect)],
+    pointer: Option<Pos2>,
+) -> Option<NodeId> {
+    if body.as_ref().is_some_and(|id| {
+        scene
+            .dwarf(id)
+            .is_none_or(|d| d.kind != crate::model::NodeKind::Inspector)
+    }) {
+        body
+    } else {
+        pointer.and_then(|p| hit_tag(tags, p)).or(body)
+    }
+}
+
 fn hit_tag(tags: &[(NodeId, Rect)], pointer: Pos2) -> Option<NodeId> {
     tags.iter()
         .rev()
@@ -1689,7 +1716,7 @@ fn paint_dwarves(
     hovered: Option<&NodeId>,
     effects: &Effects,
     ui: &Ui,
-) -> Vec<(NodeId, Rect)> {
+) -> Vec<name_tags::Caption> {
     let mut tags = Vec::new();
     let px = scene.px;
     let origin = king_center(scene);
@@ -1851,20 +1878,21 @@ fn paint_dwarves(
         }
         if let Some(name) = &dwarf.tag {
             let selected = selection.contains(&dwarf.id);
-            let width = 2.0 * scene.cell() - 2.0 * px;
-            let rect = tag(
-                painter,
-                tag_at,
-                name,
-                px,
-                width,
-                selected.then_some(accent),
-                palette,
-            );
-            // Inspector labels never cover another dwarf's clickable name.
-            if dwarf.kind != crate::model::NodeKind::Inspector {
-                tags.push((dwarf.id.clone(), rect));
-            }
+            tags.push(name_tags::Caption {
+                id: dwarf.id.clone(),
+                object: false,
+                name: name.clone(),
+                top: tag_at,
+                bounds: name_tags::room_bounds(scene, at.pos),
+                font_size: 8.0 + 1.5 * px,
+                padding: px,
+                color: palette.label,
+                fill: Some(if selected {
+                    accent
+                } else {
+                    palette.label_shadow.gamma_multiply(0.75)
+                }),
+            });
         }
         let ring = cell.expand(px);
         if selection.contains(&dwarf.id) {
@@ -1989,9 +2017,6 @@ fn paint_falls(
         figures.body(painter, &figure, cell, scene.px, now_s);
     }
 }
-
-/// Keep name tags on one line; full names and details belong in the tooltip.
-const TAG_ROWS: usize = 1;
 
 /// Opacity of the plate behind a room's label.
 const LABEL_PLATE_ALPHA: f32 = 0.78;
@@ -2148,38 +2173,6 @@ fn label(
     );
     painter.galley(rect.min, galley, palette.label);
     rect
-}
-
-/// A dwarf's name tag under `top`: light text on a dark chip, or on `highlight` when the dwarf is
-/// selected.
-fn tag(
-    painter: &egui::Painter,
-    top: Pos2,
-    name: &str,
-    px: f32,
-    width: f32,
-    highlight: Option<egui::Color32>,
-    palette: Palette,
-) -> Rect {
-    let font = FontId::proportional(8.0 + 1.5 * px);
-    let mut job =
-        egui::text::LayoutJob::simple(crate::model::truncate_label(name), font, palette.label, 0.0);
-    job.wrap = egui::text::TextWrapping {
-        max_width: (width - 2.0 * px).max(8.0),
-        max_rows: TAG_ROWS,
-        break_anywhere: false,
-        overflow_character: Some('…'),
-    };
-    job.halign = egui::Align::Center;
-    let galley = painter.layout_job(job);
-    // Centered lines sit around x = 0 in the galley; place its rect's middle under `top`.
-    let text = galley.rect;
-    let origin = top - vec2(text.center().x, text.top());
-    let chip = text.translate(origin.to_vec2()).expand2(vec2(px, 0.0));
-    let fill = highlight.unwrap_or(palette.label_shadow.gamma_multiply(0.75));
-    painter.rect_filled(chip, 0.0, fill);
-    painter.galley(origin, galley, palette.label);
-    chip
 }
 
 fn now_ms() -> i64 {

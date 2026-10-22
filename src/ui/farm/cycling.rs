@@ -29,7 +29,7 @@ impl FarmView {
     }
 }
 
-/// Every rendered dwarf is clickable, including parked dwarves and subagents. Order by
+/// Inspector patrols are excluded, so their progress cannot reorder navigation. Order other dwarves by
 /// destination rather than animation position, with the id breaking coincident ties.
 fn scene_order(scene: &Scene) -> Vec<NodeId> {
     let mut dwarves: Vec<_> = scene
@@ -103,7 +103,8 @@ mod tests {
         assert_eq!(step_node(&order, Some(&id("bottom")), 1), Some(id("left")));
         assert_eq!(step_node(&order, Some(&id("left")), -1), Some(id("bottom")));
         assert_eq!(step_node(&order, None, 1), Some(id("left")));
-        assert_eq!(step_node(&order, Some(&id("gone")), -1), Some(id("bottom")));
+        assert_eq!(step_node(&order, None, -1), Some(id("left")));
+        assert_eq!(step_node(&order, Some(&id("gone")), -1), Some(id("left")));
     }
 
     #[test]

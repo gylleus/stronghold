@@ -366,7 +366,7 @@ pub fn nav_order(snapshot: &ClanSnapshot, hidden: &BTreeSet<NodeId>) -> Vec<Node
 }
 
 /// The node `delta` steps from `current` in `order`, wrapping; from no (or an unlisted)
-/// node, the first node going forward and the last going back.
+/// node, both directions select the first node.
 pub fn step_node(order: &[NodeId], current: Option<&NodeId>, delta: isize) -> Option<NodeId> {
     if order.is_empty() {
         return None;
@@ -374,8 +374,7 @@ pub fn step_node(order: &[NodeId], current: Option<&NodeId>, delta: isize) -> Op
     let len = order.len() as isize;
     let target = match current.and_then(|c| order.iter().position(|id| id == c)) {
         Some(i) => (i as isize + delta).rem_euclid(len),
-        None if delta >= 0 => 0,
-        None => len - 1,
+        None => 0,
     };
     Some(order[target as usize].clone())
 }
@@ -1184,11 +1183,12 @@ mod tests {
     fn step_node_wraps() {
         let order = [id("a"), id("b"), id("c")];
         assert_eq!(step_node(&order, None, 1), Some(id("a")));
-        assert_eq!(step_node(&order, None, -1), Some(id("c")));
+        assert_eq!(step_node(&order, None, -1), Some(id("a")));
         assert_eq!(step_node(&order, Some(&id("a")), 1), Some(id("b")));
         assert_eq!(step_node(&order, Some(&id("c")), 1), Some(id("a")));
         assert_eq!(step_node(&order, Some(&id("a")), -1), Some(id("c")));
         assert_eq!(step_node(&order, Some(&id("zz")), 1), Some(id("a")));
+        assert_eq!(step_node(&order, Some(&id("zz")), -1), Some(id("a")));
     }
 
     #[test]
