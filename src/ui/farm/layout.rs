@@ -899,7 +899,7 @@ fn layout_inspectors(input: &FarmInput, rect: Rect, plan: &mut RoomPlan) -> Scen
         mark: None,
         facing_right: false,
         alpha: 1.0,
-        tag: Some("Inspector".into()),
+        tag: Some(live.map_or_else(|| "Inspector".into(), |n| n.label.clone())),
         agent: None,
     });
     scene

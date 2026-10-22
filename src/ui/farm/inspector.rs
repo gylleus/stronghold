@@ -174,6 +174,9 @@ impl Patrol {
                 self.start_s += duration;
                 self.connection = None;
                 self.next = (self.next + 1) % self.stops.len();
+                if now - self.start_s > cycle {
+                    self.start_s += ((now - self.start_s) / cycle).floor() * cycle;
+                }
             }
         }
         self.sample(now)
@@ -224,7 +227,7 @@ fn stops(scene: &Scene) -> Vec<Stop> {
         });
     }
     for tunnel in &scene.tunnels {
-        let mut y = tunnel.chamber.top() + scene.cell() * 0.6;
+        let mut y = tunnel.chamber.top() + scene.cell() * 0.9;
         let mut row = 0;
         while y + scene.cell() * 0.4 < tunnel.chamber.bottom() {
             stops.push(Stop {
@@ -350,6 +353,82 @@ mod tests {
     }
 
     #[test]
+    fn target_filtering_and_restart_keep_only_the_setting_owned_presence() {
+        use super::super::layout::{FarmInput, layout};
+        use std::collections::{BTreeSet, HashSet};
+        let mut snapshot = snapshot();
+        snapshot.inspector_target = Some(id("miner-0"));
+        let hidden = [id("miner-0")].into_iter().collect::<BTreeSet<_>>();
+        let visible = |snapshot: &ClanSnapshot| {
+            layout(
+                &FarmInput {
+                    snapshot,
+                    hidden: &hidden,
+                    attention: &[],
+                    pr_ready: &HashSet::new(),
+                    building: &HashSet::new(),
+                    now_ms: 10,
+                },
+                Rect::from_min_size(Pos2::ZERO, vec2(1280.0, 800.0)),
+            )
+        };
+        assert!(!matches!(
+            inspector(&visible(&snapshot)).spot,
+            Spot::Trail(..)
+        ));
+        // A visible parked target has a real bedside point; collapsed sleepers patrol instead.
+        snapshot.nodes[0].parked_at_ms = Some(1);
+        let parked = scene(&snapshot);
+        let bed = parked.dwarf(&id("miner-0")).unwrap();
+        assert!(inspector(&parked).pos.distance(bed.pos) < parked.cell());
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("finished.jsonl");
+        let row = serde_json::json!({"kind":"Inspector", "node_id":"pass", "label":"Inspector",
+            "outcome":"done", "summary":"Finished", "at_ms":1});
+        std::fs::write(&path, format!("{row}\n")).unwrap();
+        let log = crate::finish::FinishLog::load(path, 0);
+        assert_eq!(log.recent(10, 100).count(), 0);
+        snapshot.add_finished(log.maintenance());
+        snapshot.add_finished(log.recent(10, 100));
+        assert!(!snapshot.nodes.iter().any(|n| n.kind == NodeKind::Inspector));
+        let restarted = scene(&snapshot);
+        assert_eq!(inspector(&restarted).id, idle_id());
+        assert_eq!(
+            restarted
+                .dwarves
+                .iter()
+                .filter(|d| d.kind == NodeKind::Inspector)
+                .count(),
+            1
+        );
+        snapshot.inspector_enabled = false;
+        assert!(
+            !scene(&snapshot)
+                .dwarves
+                .iter()
+                .any(|d| d.kind == NodeKind::Inspector)
+        );
+    }
+
+    #[test]
+    fn other_dwarves_name_tags_win_over_the_inspector_body() {
+        let s = scene(&snapshot());
+        let point = pos2(50.0, 50.0);
+        let tags = vec![(
+            id("miner-0"),
+            Rect::from_center_size(point, vec2(40.0, 20.0)),
+        )];
+        assert_eq!(
+            super::super::hover_with_tags(&s, Some(id("pass")), &tags, Some(point)),
+            Some(id("miner-0"))
+        );
+        assert_eq!(
+            super::super::hover_with_tags(&s, Some(id("pass")), &tags, Some(Pos2::ZERO)),
+            Some(id("pass"))
+        );
+    }
+
+    #[test]
     fn patrol_covers_real_rooms_and_rows_without_crossing_rock() {
         let s = scene(&snapshot());
         let mut patrol = Patrol::default();
@@ -384,6 +463,56 @@ mod tests {
                         beside(&s, target),
                         &Spot::Storage(0),
                         &target.spot,
+                        &s,
+                    ),
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn patrol_uses_upper_room_shafts_at_narrow_and_wide_sizes() {
+        use super::super::layout::{FarmInput, layout};
+        use std::collections::{BTreeSet, HashSet};
+        let mut snapshot = snapshot();
+        snapshot
+            .nodes
+            .push(node("envoy", NodeKind::Envoy, None, NodeState::Idle));
+        for n in &mut snapshot.nodes {
+            n.terminal_handle = Some(n.id.to_string());
+        }
+        snapshot.add_king();
+        let mut audience = crate::attention::AttentionQueue::default();
+        audience.enqueue(snapshot.node(&id("miner-0")).unwrap(), 1, 0);
+        for size in [vec2(1280.0, 800.0), vec2(600.0, 800.0), vec2(800.0, 600.0)] {
+            let s = layout(
+                &FarmInput {
+                    snapshot: &snapshot,
+                    hidden: &BTreeSet::new(),
+                    attention: audience.ordered_entries(),
+                    pr_ready: &HashSet::new(),
+                    building: &HashSet::new(),
+                    now_ms: 10,
+                },
+                Rect::from_min_size(Pos2::ZERO, size),
+            );
+            assert!(s.comms.is_some() && s.audience.is_some());
+            let mut patrol = Patrol::default();
+            patrol.advance(&s, inspector(&s), 0.0, false);
+            for leg in &patrol.legs {
+                assert_path(&s, &leg.path);
+            }
+            for d in &s.dwarves {
+                if d.kind == NodeKind::Inspector {
+                    continue;
+                }
+                assert_path(
+                    &s,
+                    &motion::route(
+                        post(&s),
+                        beside(&s, d),
+                        &Spot::Storage(0),
+                        s.destination(d),
                         &s,
                     ),
                 );

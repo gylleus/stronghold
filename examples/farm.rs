@@ -175,9 +175,8 @@ fn main() -> eframe::Result {
             } else {
                 clan()
             };
-            snapshot.inspector_enabled =
-                args.iter().any(|a| a == "--inspector") || value("--inspector-target").is_some();
-            if let Some(target) = value("--inspector-target") {
+            snapshot.inspector_enabled = inspector_enabled;
+            if let Some(target) = inspector_target {
                 snapshot.inspector_target = Some(NodeId(target));
                 snapshot.nodes.push(node(
                     "Inspector",

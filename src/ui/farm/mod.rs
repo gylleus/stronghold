@@ -777,9 +777,9 @@ impl FarmView {
             .iter()
             .filter(|tag| {
                 !tag.object
-                    && !scene
+                    && scene
                         .dwarf(&tag.id)
-                        .is_some_and(|d| d.kind == crate::model::NodeKind::Inspector)
+                        .is_none_or(|d| d.kind != crate::model::NodeKind::Inspector)
             })
             .map(|tag| (tag.id.clone(), camera_transform.inverse() * tag.rect))
             .collect();
