@@ -86,9 +86,9 @@ fn identity(command: &str) -> Option<AgentIdentity> {
 }
 
 fn presence(root: u32, processes: &[Process]) -> AgentProcess {
-    if !processes.iter().any(|p| p.pid == root) {
+    let Some(root_process) = processes.iter().find(|p| p.pid == root) else {
         return AgentProcess::Unknown;
-    }
+    };
     let mut descendants = BTreeSet::from([root]);
     loop {
         let before = descendants.len();
@@ -105,7 +105,14 @@ fn presence(root: u32, processes: &[Process]) -> AgentProcess {
         .iter()
         .filter(|p| descendants.contains(&p.pid))
         .filter_map(|p| {
-            identity(&p.command).map(|agent| (agent, p.group > 0 && p.group == p.foreground_group))
+            identity(&p.command).map(|agent| {
+                (
+                    agent,
+                    p.group > 0
+                        && p.group == root_process.foreground_group
+                        && p.foreground_group == root_process.foreground_group,
+                )
+            })
         })
         .max_by_key(|(_, foreground)| *foreground)
         .map_or(AgentProcess::Absent, |(agent, foreground)| {
@@ -169,6 +176,18 @@ mod tests {
         }
         assert_eq!(identity("/tmp/2.1.300"), None);
         assert_eq!(identity("claude-helper"), None);
+    }
+
+    #[test]
+    fn child_with_its_own_foreground_tty_cannot_receive_parent_input() {
+        let ps = parse_processes("1 0 1 2 /usr/bin/login\n2 1 2 2 /bin/zsh\n3 2 3 3 claude");
+        assert_eq!(
+            presence(1, &ps),
+            AgentProcess::Running {
+                agent: AgentIdentity::Claude,
+                foreground: false
+            }
+        );
     }
 
     #[test]
