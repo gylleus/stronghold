@@ -31,6 +31,7 @@ mod spawn;
 mod talk;
 mod traffic;
 mod whip_now;
+mod wrap_up;
 use crate::actions::{ActionRunner, OrcaExecutor};
 use crate::clan::ClanData;
 use crate::claude::{ClaudeData, ClaudeWorker, SubagentInfo};
@@ -152,6 +153,7 @@ pub struct StrongholdApp {
     close: ui::close::CloseDialog,
     /// Worktree count in the top bar, the cleanup panel and its hammer.
     worktrees: ui::worktrees::WorktreePanel,
+    wrap_up: wrap_up::WrapUp,
     automations: ui::automations::AutomationsPanel,
     /// The farm drew the rubble (and the hammer breaking it) this frame, so the hammer skips the
     /// window's bottom edge.
@@ -277,6 +279,7 @@ impl StrongholdApp {
             frame_stats: ui::frame_stats::FrameStats::default(),
             close: ui::close::CloseDialog::default(),
             worktrees: ui::worktrees::WorktreePanel::new(ctx),
+            wrap_up: wrap_up::WrapUp::default(),
             automations: ui::automations::AutomationsPanel::default(),
             cleanup_in_farm: false,
             playbook_watch: playbook::PlaybookWatch::spawn(repaint_once(ctx)),
@@ -1097,6 +1100,26 @@ impl StrongholdApp {
         if self.worktrees.tick(worktrees, now_ms) {
             self.poller.send(PollerCommand::RefreshNow);
         }
+        let ready = self
+            .snapshot
+            .as_ref()
+            .map(|s| {
+                s.nodes
+                    .iter()
+                    .filter(|n| {
+                        crate::wrap_up::ready_to_wrap(
+                            n,
+                            self.attention.ordered_entries(),
+                            s,
+                            self.worktrees.stale_plan(),
+                            now_ms,
+                        )
+                    })
+                    .map(|n| n.id.clone())
+                    .collect()
+            })
+            .unwrap_or_default();
+        self.farm.set_ready_to_wrap(ready);
         self.worktrees
             .tick_auto(*self.whip_window.worktree_settings(), now_ms);
         if !std::mem::take(&mut self.cleanup_in_farm) {
@@ -1368,6 +1391,7 @@ impl eframe::App for StrongholdApp {
             {
                 self.remove_attention(&NodeId::terminal(result.action.handle()));
             }
+            self.wrap_up_result(&result);
             if result.outcome.is_ok()
                 && matches!(
                     result.action,
@@ -1417,6 +1441,7 @@ impl eframe::App for StrongholdApp {
         self.notification_toasts(ui.ctx(), top_bar.response.rect.bottom());
         self.close_dialog(ui.ctx());
         self.worktree_cleanup(ui.ctx(), now_ms);
+        self.wrap_up_ui(ui.ctx());
         let terminals = self
             .data
             .as_ref()

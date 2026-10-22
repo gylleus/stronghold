@@ -195,6 +195,7 @@ pub struct Placed {
 pub struct FarmView {
     pub hide_plain_terminals: bool,
     attention: Vec<crate::attention::Entry>,
+    ready_to_wrap: std::collections::BTreeSet<crate::model::NodeId>,
     sprites: Option<Sprites>,
     tracks: HashMap<NodeId, Track>,
     /// Dwarf whose context menu is open (the one right-clicked last).
@@ -454,6 +455,10 @@ impl FarmView {
 
     pub fn new() -> Self {
         Self::default()
+    }
+
+    pub fn set_ready_to_wrap(&mut self, ids: std::collections::BTreeSet<crate::model::NodeId>) {
+        self.ready_to_wrap = ids;
     }
 
     pub fn set_attention(&mut self, entries: &[crate::attention::Entry]) {
@@ -778,6 +783,7 @@ impl FarmView {
                 .on_hover_text_at_pointer("Open Reviews");
         }
         attention::paint_badges(&painter, &scene, &placed, &self.attention, palette);
+        attention::paint_ready(ui, &painter, &scene, &placed, &self.ready_to_wrap, palette);
         for (dwarf, at) in scene.dwarves.iter().zip(&placed) {
             if let Some(badge) = clan.unread(&dwarf.id) {
                 let center = at.pos + vec2(dwarf.size * 0.45, -dwarf.size * 0.45);

@@ -33,6 +33,26 @@ pub(super) fn gate_targets(
 
 impl StrongholdApp {
     pub(super) fn report_actions(&mut self, response: crate::ui::agent_reports::Response) {
+        if !response.wrap.is_empty() {
+            self.request_wrap_up(&response.wrap);
+        }
+        if let Some(id) = response.park {
+            self.park_from_menu(vec![id], vec![]);
+        }
+        if response.acknowledge_old {
+            let old: Vec<_> = self
+                .attention
+                .ordered_entries()
+                .iter()
+                .filter(|e| crate::wrap_up::old_done(e, super::now_ms()))
+                .map(|e| NodeId(e.node_id.clone()))
+                .collect();
+            for id in old {
+                self.attention.acknowledge(&id);
+            }
+            self.farm.set_attention(self.attention.ordered_entries());
+            self.overlays_changed = true;
+        }
         for id in response.acknowledge {
             self.attention.acknowledge(&id);
             self.farm.set_attention(self.attention.ordered_entries());

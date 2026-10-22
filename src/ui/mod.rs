@@ -54,3 +54,4 @@ pub mod worktree_card;
 pub mod worktrees;
 
 pub mod update;
+pub mod wrap_up;

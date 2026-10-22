@@ -136,6 +136,21 @@ chat. See [Reporting to the user](#reporting-to-the-user). After `mark_pr_ready`
 and the PR URL, with no separate `notify`. A done report for a PR already in the review queue
 folds into Stronghold's “PR ready for review” notification, so the user gets one alert.
 
+Done cards in the Clan sidebar offer **Acknowledge**, **Wrap up**, and **Park** (closed
+reports label acknowledgement **Dismiss**). Wrap up previews the plan, then rechecks it on
+confirmation: live terminals receive `Karl says you can go: call finish_session with approval
+user`; proven exited terminals close. The existing `finish_session` guards still apply.
+Protected clan roles and coordinators with open or unknown tasks are skipped. Dirty, unpushed,
+or unknown work is shown before any close. Merged worktree paths queue in
+`<data dir>/wrap-up-worktrees.json`; only the cleanup planner's merged, removable verdict can
+remove them, after another safety check. Wrap-up uses `git worktree remove` to keep branches;
+Orca's ordinary removal also attempts branch deletion. Park uses the usual parking path.
+
+The sidebar also offers **Wrap up all done (n)** and **Acknowledge older than 24 h** (done
+reports only). Older done cards fold under **Waiting to wrap**; questions and blockers stay
+above them. A green ↗ badge in the hold means **Ready to wrap**: idle with a done report and
+fresh evidence of a clean worktree that is merged, or pushed with no open PR.
+
 `notify` is only for a credential or permission step a report doesn't cover, such as a passkey
 in another app. It pops up (per Notifications settings) and stays in the user's inbox,
 attributed to the caller's terminal like `mark_pr_ready`. Use warn, or urgent if it can't wait;
