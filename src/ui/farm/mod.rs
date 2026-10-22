@@ -154,6 +154,7 @@ pub struct FarmResponse {
     /// Empty ground was clicked (clears the selection, as in the clan).
     pub clicked_empty: bool,
     pub open_envoy: bool,
+    pub open_reviews: bool,
     /// Open the read-only Ledger pane.
     pub open_ledger: bool,
     /// A thrown tool hit this frame.
@@ -765,6 +766,17 @@ impl FarmView {
         let ledger_hovered = pointer
             .filter(|_| !tray_hovered && hovered.is_none() && heap_hovered.is_none())
             .is_some_and(|p| scene.ledger.is_some_and(|room| room.contains(p)));
+        let reviews_hovered = pointer
+            .filter(|_| {
+                !tray_hovered && hovered.is_none() && heap_hovered.is_none() && !ledger_hovered
+            })
+            .is_some_and(|p| scene.storage.contains(p));
+        if reviews_hovered {
+            response
+                .clone()
+                .on_hover_cursor(egui::CursorIcon::PointingHand)
+                .on_hover_text_at_pointer("Open Reviews");
+        }
         attention::paint_badges(&painter, &scene, &placed, &self.attention, palette);
         for (dwarf, at) in scene.dwarves.iter().zip(&placed) {
             if let Some(badge) = clan.unread(&dwarf.id) {
@@ -850,6 +862,7 @@ impl FarmView {
             && hovered.is_none()
             && !tray_hovered
             && !ledger_hovered
+            && !reviews_hovered
             && !resting_toggle
         {
             self.camera = Camera::default();
@@ -927,8 +940,10 @@ impl FarmView {
                 && hovered.is_none()
                 && !tray_hovered
                 && !ledger_hovered
+                && !reviews_hovered
                 && !resting_toggle
                 && heap_hovered.is_none(),
+            open_reviews: response.clicked() && reviews_hovered,
             open_envoy: response.clicked() && tray_hovered,
             open_ledger: response.clicked() && ledger_hovered,
             hovered,

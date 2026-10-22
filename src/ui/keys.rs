@@ -34,6 +34,7 @@ pub enum KeyCommand {
     CloseSession,
     /// Open (or close) the King's chat.
     ToggleChat,
+    ToggleReviews,
     /// Nudge the selected agents now (manual whip).
     Whip,
     /// Open the Settings window (⌘,).
@@ -48,7 +49,7 @@ pub enum KeyCommand {
 
 impl KeyCommand {
     /// Every command, for checks that each one is reachable from the command palette.
-    pub const ALL: [KeyCommand; 29] = [
+    pub const ALL: [KeyCommand; 30] = [
         KeyCommand::NextNode,
         KeyCommand::PrevNode,
         KeyCommand::NextRun,
@@ -64,6 +65,7 @@ impl KeyCommand {
         KeyCommand::ToggleRestingArea,
         KeyCommand::CloseSession,
         KeyCommand::ToggleChat,
+        KeyCommand::ToggleReviews,
         KeyCommand::Whip,
         KeyCommand::OpenSettings,
         KeyCommand::HistoryBack,

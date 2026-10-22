@@ -20,8 +20,9 @@ pub enum Pane {
     Sidebar,
     /// The farm.
     Farm,
-    /// The selected node's attributes and actions, or the King's review queue and summary.
+    /// The selected node's attributes and actions, or the King's summary.
     Details,
+    Reviews,
     /// The King's chat, the selected agent's screen and input, a subagent's transcript or the
     /// multi-selection.
     Conversation,
@@ -115,7 +116,11 @@ pub fn default_dock() -> DockState<Pane> {
         vec![Pane::Conversation],
     );
     let [farm, _] = tree.split_left(rest, SIDEBAR_SHARE_OF_REST, vec![Pane::Sidebar]);
-    tree.split_right(farm, 1.0 - DETAILS_SHARE_OF_MIDDLE, vec![Pane::Details]);
+    tree.split_right(
+        farm,
+        1.0 - DETAILS_SHARE_OF_MIDDLE,
+        vec![Pane::Details, Pane::Reviews],
+    );
     dock
 }
 
@@ -217,6 +222,35 @@ impl PaneLayout {
                 .split_right(NodeIndex::root(), 0.65, vec![Pane::Envoy]);
         }
         self.activate(Pane::Envoy);
+    }
+
+    fn ensure_reviews(&mut self) {
+        if !self.contains(Pane::Reviews) {
+            let details = self
+                .dock
+                .find_tab(&Pane::Details)
+                .expect("fixed Details pane");
+            self.dock
+                .leaf_mut(details.node_path())
+                .expect("Details leaf")
+                .tabs
+                .push(Pane::Reviews);
+        }
+    }
+
+    pub fn open_reviews(&mut self) {
+        self.ensure_reviews();
+        self.activate(Pane::Reviews);
+    }
+
+    pub fn toggle_reviews(&mut self) {
+        if self.is_visible(Pane::Reviews) {
+            if let Some(path) = self.dock.find_tab(&Pane::Reviews) {
+                self.dock.remove_tab(path);
+            }
+        } else {
+            self.open_reviews();
+        }
     }
 
     pub fn open_linear(&mut self) {
@@ -341,6 +375,7 @@ fn valid(dock: &DockState<Pane>) -> bool {
         && count(Pane::Notifications) <= 1
         && count(Pane::Envoy) <= 1
         && count(Pane::Linear) <= 1
+        && count(Pane::Reviews) <= 1
         && count(Pane::Ledger) <= 1
 }
 
@@ -459,6 +494,42 @@ mod tests {
         let no_conversation = DockState::new(vec![Pane::Sidebar, Pane::Farm, Pane::Details]);
         let saved = ron::to_string(&no_conversation).unwrap();
         assert!(PaneLayout::decode(&saved).is_some());
+    }
+
+    #[test]
+    fn reviews_tabs_with_details_reopens_and_preserves_dragged_layout() {
+        let mut layout = PaneLayout::default();
+        let details = layout.dock.find_tab(&Pane::Details).unwrap();
+        assert_eq!(
+            layout.dock.find_tab(&Pane::Reviews).unwrap().node_path(),
+            details.node_path()
+        );
+        assert!(!layout.is_visible(Pane::Reviews));
+        layout.open_reviews();
+        assert!(layout.is_visible(Pane::Reviews));
+        let review = layout.dock.find_tab(&Pane::Reviews).unwrap();
+        let farm = layout.dock.find_tab(&Pane::Farm).unwrap();
+        layout
+            .dock
+            .move_tab(review, (farm.node_path(), egui_dock::TabInsert::Append));
+        let mut restored = PaneLayout::decode(&layout.encode().unwrap()).unwrap();
+        restored.open_reviews();
+        assert_eq!(
+            restored.dock.find_tab(&Pane::Reviews).unwrap().node_path(),
+            restored.dock.find_tab(&Pane::Farm).unwrap().node_path()
+        );
+        restored.toggle_reviews();
+        let mut restored = PaneLayout::decode(&restored.encode().unwrap()).unwrap();
+        assert!(
+            !restored.contains(Pane::Reviews),
+            "closed tab stays closed after restart"
+        );
+        restored.open_reviews();
+        assert!(restored.is_visible(Pane::Reviews));
+        assert_eq!(
+            restored.dock.find_tab(&Pane::Reviews).unwrap().node_path(),
+            restored.dock.find_tab(&Pane::Details).unwrap().node_path()
+        );
     }
 
     #[test]

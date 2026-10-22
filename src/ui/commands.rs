@@ -172,9 +172,9 @@ pub const ACTIONS: &[Action] = &[
     action(
         ActionId::ReviewQueue,
         "review_queue",
-        "Review queue",
+        "Reviews",
         "pr pull request ready review github merge ankra queue",
-        None,
+        Some("⌘R"),
     ),
     action(
         ActionId::WhipSettings,
@@ -462,6 +462,7 @@ pub fn shortcut(id: ActionId, cx: &ActionContext) -> Option<String> {
     let command = match dispatch(id) {
         Dispatch::Key(command) => Some(command),
         Dispatch::OpenChat => Some(KeyCommand::ToggleChat),
+        Dispatch::ReviewQueue => Some(KeyCommand::ToggleReviews),
         Dispatch::OpenSettings => Some(KeyCommand::OpenSettings),
         _ => None,
     };
@@ -706,6 +707,7 @@ mod tests {
             let action = ACTIONS.iter().find(|a| match dispatch(a.id) {
                 Dispatch::Key(c) => c == command,
                 Dispatch::OpenChat => command == KeyCommand::ToggleChat,
+                Dispatch::ReviewQueue => command == KeyCommand::ToggleReviews,
                 Dispatch::OpenSettings => command == KeyCommand::OpenSettings,
                 _ => false,
             });

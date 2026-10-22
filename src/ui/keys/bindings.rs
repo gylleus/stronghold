@@ -59,6 +59,7 @@ definitions![
         "x; Backspace; Delete; Cmd+Backspace; Cmd+Delete"
     ),
     ("chat", "Open / close King chat", ToggleChat, "Cmd+J"),
+    ("reviews", "Open / close Reviews", ToggleReviews, "Cmd+R"),
     ("whip", "Whip selected dwarves", Whip, "w"),
     ("settings", "Open Settings", OpenSettings, "Cmd+Comma"),
     ("audience_1", "Audience slot 1", QueueSlot(1), "Cmd+1"),
