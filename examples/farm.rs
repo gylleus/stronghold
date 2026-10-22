@@ -10,6 +10,7 @@
 //! `--scrying` shows the working rune priest; `--stopped` darkens the rune stone.
 //! `--bridge-down` and `--approval` show the Envoy receiver health; `--parked` parks three
 //! terminals in the resting area; `--parked-count N` sets an exact sleeping crowd.
+//! `--resting-collapsed` previews the compact sleeping-count chip.
 //! `--dwarves N` keeps only the first N agents.
 //! `--workspace-counts 1,3,9` previews uneven workspace groups; `--size 600x800` resizes the view.
 //! `--lorekeeper` adds the librarian; `--lorekeeper-activity reading|writing|idle`
@@ -253,6 +254,9 @@ fn main() -> eframe::Result {
                 farm: {
                     // As in the app with the King's chat showing.
                     let mut farm = FarmView::new();
+                    if args.iter().any(|a| a == "--resting-collapsed") {
+                        farm.toggle_resting_area();
+                    }
                     farm.set_art(&art);
                     farm.set_reduce_motion(reduced_motion);
                     farm.set_king_focused(true);
