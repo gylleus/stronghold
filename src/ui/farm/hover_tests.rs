@@ -195,6 +195,16 @@ fn compact_hold_keeps_report_summaries_in_hover_and_only_paints_badges() {
             (0..7).any(|_| text_center(&h.frame(vec![]).0, summary).is_some()),
             "{kind} report is still readable on hover"
         );
+        h.assert_hover_and_click(tag);
+        let (output, _) = h.frame(vec![]);
+        assert!(
+            text_center(&output, summary).is_none(),
+            "selecting a dwarf must not leave its report visible after hover ends"
+        );
+        assert!(
+            text_center(&output, badge).is_some(),
+            "selecting a dwarf must preserve its report badge"
+        );
     }
 }
 

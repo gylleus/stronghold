@@ -349,6 +349,12 @@ pub fn step_labels(plan: &ClosePlan, snapshot: Option<&ClanSnapshot>) -> Vec<Str
     plan.steps
         .iter()
         .map(|step| match step {
+            CloseStep::AcknowledgeReport { node_id, .. } => {
+                let label = snapshot
+                    .and_then(|s| s.node(node_id))
+                    .map_or(node_id.as_str(), |n| n.label.as_str());
+                format!("Acknowledge report and dismiss {label}")
+            }
             CloseStep::WorkerStop {
                 dispatch_id,
                 handle,
@@ -428,43 +434,56 @@ fn confirm_view(
         ui.add_space(6.0);
         ui.checkbox(&mut dialog.include_coordinators, "Include coordinators");
     }
+    let dismiss_only = !plan.steps.is_empty()
+        && plan
+            .steps
+            .iter()
+            .all(|s| matches!(s, CloseStep::AcknowledgeReport { .. }));
     ui.add_space(6.0);
-    egui::Frame::group(ui.style()).show(ui, |ui| {
-        ui.label(RichText::new("Close whole tab").strong());
-        if companions.is_empty() {
-            ui.weak("Nothing else is in the tab; only the session above closes.");
-        } else {
-            ui.label(format!("Also closes {}:", companions.len()));
-            for name in companions {
-                ui.label(format!("• {name}"));
+    if !dismiss_only {
+        egui::Frame::group(ui.style()).show(ui, |ui| {
+            ui.label(RichText::new("Close whole tab").strong());
+            if companions.is_empty() {
+                ui.weak("Nothing else is in the tab; only the session above closes.");
+            } else {
+                ui.label(format!("Also closes {}:", companions.len()));
+                for name in companions {
+                    ui.label(format!("• {name}"));
+                }
             }
-        }
-    });
-    ui.add_space(6.0);
+        });
+        ui.add_space(6.0);
+    }
     let mut choice = None;
     ui.horizontal(|ui| {
         let red = egui::Color32::from_rgb(190, 40, 40);
-        let text = match plan.targets.len() {
-            1 => "Kill session".to_string(),
-            n => format!("Kill {n} sessions"),
+        let text = if dismiss_only {
+            format!("Dismiss {} closed", plan.targets.len())
+        } else {
+            match plan.targets.len() {
+                1 => "Kill session".to_string(),
+                n => format!("Close {n} agents"),
+            }
         };
         let kill =
             egui::Button::new(RichText::new(text).strong().color(egui::Color32::WHITE)).fill(red);
         if ui.add_enabled(plan.can_run(), kill).clicked() {
             choice = Some(Choice::Kill);
         }
-        let tab = egui::Button::new(
-            RichText::new("Close whole tab")
-                .strong()
-                .color(egui::Color32::WHITE),
-        )
-        .fill(red);
-        if ui
-            .add_enabled(tab_plan.can_run(), tab)
-            .on_hover_text("orca terminal close --tab: closes every pane in the Orca tab")
-            .clicked()
-        {
-            choice = Some(Choice::KillTab);
+        if !dismiss_only {
+            let tab = egui::Button::new(
+                RichText::new("Close whole tab")
+                    .strong()
+                    .color(egui::Color32::WHITE),
+            )
+            .fill(red);
+            if ui
+                .add_enabled(tab_plan.can_run(), tab)
+                .on_hover_text("orca terminal close --tab: closes every pane in the Orca tab")
+                .clicked()
+            {
+                choice = Some(Choice::KillTab);
+            }
         }
         if ui.button("Cancel").clicked() {
             choice = Some(Choice::Cancel);
