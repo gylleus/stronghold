@@ -95,6 +95,9 @@ pub trait ClanSource: Send + 'static {
         Ok(BTreeMap::new())
     }
     fn terminals(&self) -> Result<Vec<Terminal>, OrcaError>;
+    fn plain_commands(&self, _data: &ClanData) -> BTreeMap<String, String> {
+        BTreeMap::new()
+    }
     fn runs(&self) -> Result<Vec<Run>, OrcaError>;
     fn workers(&self) -> Result<Vec<Worker>, OrcaError>;
     fn tasks(&self, run_id: &str) -> Result<Vec<Task>, OrcaError>;
@@ -120,6 +123,9 @@ pub trait ClanSource: Send + 'static {
 }
 
 impl ClanSource for OrcaClient {
+    fn plain_commands(&self, data: &ClanData) -> BTreeMap<String, String> {
+        crate::plain_terminal::sample(self, data).unwrap_or_default()
+    }
     fn gates(&self, run_id: &str) -> Result<Vec<crate::orca::gates::Gate>, OrcaError> {
         self.gate_list(run_id)
     }
@@ -626,10 +632,16 @@ impl PollState {
         if due.terminals {
             let result = source.terminals();
             self.apply(CallKey::Terminals, "terminal list", result, |d, v| {
+                d.agent_history.extend(
+                    v.iter()
+                        .filter(|t| t.agent_identity.is_some())
+                        .map(|t| t.handle.clone()),
+                );
                 d.terminals = v;
                 d.terminals_polled_at_ms = Some(wall_ms);
             });
             if self.errors.contains_key(&CallKey::Terminals) {
+                self.data.plain_commands.clear();
                 self.data.failed_polls += 1;
             } else {
                 self.data.failed_polls = 0;
@@ -692,6 +704,13 @@ impl PollState {
                 }
             }
         }
+        self.data.agent_history.extend(
+            self.data
+                .terminals
+                .iter()
+                .filter(|t| t.agent_identity.is_some())
+                .map(|t| t.handle.clone()),
+        );
         if due.tasks {
             self.poll_tasks(source, wall_ms);
         }
@@ -712,6 +731,9 @@ impl PollState {
         }
         self.data.polled_at_ms = wall_ms;
         self.data.errors = self.errors.values().cloned().collect();
+        if due.terminals && !self.errors.contains_key(&CallKey::Terminals) {
+            self.data.plain_commands = source.plain_commands(&self.data);
+        }
         Some(self.data.clone())
     }
 
@@ -1231,6 +1253,10 @@ mod tests {
         });
         let exited = poll.tick(&fake, Duration::from_secs(20), 20_000).unwrap();
         assert_eq!(exited.terminals[0].agent_identity, None);
+        assert!(
+            exited.agent_history.contains("coord"),
+            "exited agents must never become objects"
+        );
     }
 
     #[test]
