@@ -97,7 +97,10 @@ pub const SHORTCUTS: &[(&str, &str)] = &[
         "⌘[  ⌘]",
         "Back / forward through the selected nodes (also the mouse's side buttons)",
     ),
-    ("j  k", "Next / previous node"),
+    (
+        "⌥↓  ⌥↑  /  j  k",
+        "Next / previous dwarf in hold order (wraps)",
+    ),
     ("J  K", "Next / previous run"),
     ("]  [", "Next / previous repo"),
     ("Enter", "Select node, open its panel"),
@@ -182,6 +185,16 @@ pub fn command_for_event(event: &Event, text_focused: bool) -> Option<KeyCommand
             Some(KeyCommand::QueueSlot(slot))
         }
         _ if text_focused => None,
+        Event::Key {
+            key: key @ (Key::ArrowDown | Key::ArrowUp),
+            pressed: true,
+            modifiers,
+            ..
+        } if *modifiers == egui::Modifiers::ALT => Some(if *key == Key::ArrowDown {
+            KeyCommand::NextNode
+        } else {
+            KeyCommand::PrevNode
+        }),
         Event::Key {
             key: Key::Enter,
             pressed: true,
@@ -544,7 +557,8 @@ pub fn help_window(ctx: &egui::Context, open: &mut bool) {
                         ui.end_row();
                     }
                 });
-            ui.weak("Letter keys work while no text field has focus.");
+            ui.weak("Letter keys and ⌥↑/⌥↓ work while no text field has focus (Esc to leave).");
+            ui.weak("Dwarf cycling: top to bottom, left to right; includes parked dwarves and subagents.");
         });
 }
 
@@ -566,6 +580,86 @@ mod tests {
 
     fn text(s: &str) -> Event {
         Event::Text(s.to_string())
+    }
+
+    #[test]
+    fn dwarf_cycling_requires_option_only_and_a_key_press() {
+        for (key_code, command) in [
+            (Key::ArrowDown, KeyCommand::NextNode),
+            (Key::ArrowUp, KeyCommand::PrevNode),
+        ] {
+            let event = key(key_code, Modifiers::ALT);
+            assert_eq!(command_for_event(&event, false), Some(command));
+            assert_eq!(command_for_event(&event, true), None);
+            for modifiers in [
+                Modifiers::NONE,
+                Modifiers::COMMAND,
+                Modifiers::ALT | Modifiers::SHIFT,
+                Modifiers::ALT | Modifiers::COMMAND,
+                Modifiers::ALT | Modifiers::CTRL,
+            ] {
+                assert_eq!(command_for_event(&key(key_code, modifiers), false), None);
+            }
+            let mut release = event;
+            if let Event::Key { pressed, .. } = &mut release {
+                *pressed = false;
+            }
+            assert_eq!(command_for_event(&release, false), None);
+        }
+    }
+
+    #[test]
+    fn dwarf_cycling_leaves_events_for_focused_singleline_and_chat_inputs() {
+        fn edit(draft: &mut String, multiline: bool, id: egui::Id) -> egui::TextEdit<'_> {
+            if multiline {
+                egui::TextEdit::multiline(draft)
+            } else {
+                egui::TextEdit::singleline(draft)
+            }
+            .id(id)
+        }
+        for multiline in [false, true] {
+            let ctx = egui::Context::default();
+            let id = egui::Id::new("cycling-input");
+            let mut draft = String::from("draft");
+            let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
+                ui.add(edit(&mut draft, multiline, id)).request_focus();
+            });
+            output.textures_delta.clear();
+            for event in [
+                key(Key::ArrowDown, Modifiers::ALT),
+                key(Key::ArrowUp, Modifiers::ALT),
+                text("j"),
+                text("k"),
+            ] {
+                let mut output = ctx.run_ui(
+                    egui::RawInput {
+                        events: vec![event.clone()],
+                        ..Default::default()
+                    },
+                    |ui| {
+                        assert!(ui.ctx().text_edit_focused());
+                        assert!(take_commands(ui.ctx()).is_empty());
+                        assert!(ui.input(|i| i.events.contains(&event)));
+                        ui.add(edit(&mut draft, multiline, id));
+                    },
+                );
+                output.textures_delta.clear();
+            }
+            assert!(draft.contains('j') && draft.contains('k'));
+            ctx.memory_mut(|m| m.surrender_focus(id));
+            let mut output = ctx.run_ui(
+                egui::RawInput {
+                    events: vec![key(Key::ArrowDown, Modifiers::ALT)],
+                    ..Default::default()
+                },
+                |ui| {
+                    assert_eq!(take_commands(ui.ctx()), [KeyCommand::NextNode]);
+                    assert!(ui.input(|i| i.events.is_empty()));
+                },
+            );
+            output.textures_delta.clear();
+        }
     }
 
     #[test]

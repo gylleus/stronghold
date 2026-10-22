@@ -710,7 +710,7 @@ impl StrongholdApp {
                 } else {
                     -1
                 };
-                ui::keys::step_node(&ui::keys::nav_order(snapshot, hidden), current, delta)
+                ui::keys::step_node(&self.farm.dwarf_order(snapshot, &self.clan), current, delta)
             }
             KeyCommand::NextRun | KeyCommand::PrevRun => {
                 let delta = if command == KeyCommand::NextRun {
@@ -812,9 +812,10 @@ impl StrongholdApp {
             }
         };
         if let Some(id) = target {
-            self.clan.set_selected(Some(&id));
-            self.clan.center_on(&id);
-            self.selected = Some(id);
+            self.select_and_focus(id);
+            if matches!(command, KeyCommand::NextNode | KeyCommand::PrevNode) {
+                self.bring_forward = Some(ui::dock::Pane::Conversation);
+            }
         }
     }
 
