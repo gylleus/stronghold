@@ -93,6 +93,7 @@ pub struct ReviewRow {
     /// `tool`, `cli` or `bus`.
     pub source: &'static str,
     pub marked_ms: i64,
+    pub review_hold_released: bool,
     /// `None` until GitHub was read.
     pub state: Option<PrState>,
     pub ci: Option<Ci>,
@@ -127,6 +128,7 @@ impl ReviewRow {
             agent_handle,
             source: entry.source.name(),
             marked_ms: entry.marked_ms,
+            review_hold_released: entry.review_hold_released,
             state: status.map(|s| s.state),
             ci: status.map(|s| s.ci),
             head_sha: status.map(|s| s.head_sha.clone()).filter(|h| !h.is_empty()),

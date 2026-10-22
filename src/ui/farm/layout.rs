@@ -695,10 +695,8 @@ pub enum Home {
     Trail,
 }
 
-/// The state → place rule: waiting on the user goes to the landing, done or idle with a PR
-/// ready for review goes to storage (never workers), all else stays at its post (a coordinator
-/// at the mouth, a worker in the chamber). Finished dwarves without review work sleep there;
-/// failed ones turn red. Subagents trail their parent whatever their state.
+/// Waiting goes to the landing; an active review hold keeps non-workers in storage.
+/// Subagents trail their parent; other dwarves stay at their post.
 pub fn home(kind: NodeKind, state: NodeState, pr_ready: bool) -> Home {
     match kind {
         NodeKind::King => return Home::King,
@@ -712,7 +710,11 @@ pub fn home(kind: NodeKind, state: NodeState, pr_ready: bool) -> Home {
     }
     match state {
         NodeState::NeedsInput => Home::Landing,
-        NodeState::Done | NodeState::Idle if pr_ready && kind != NodeKind::Worker => Home::Storage,
+        NodeState::Working | NodeState::Done | NodeState::Idle
+            if pr_ready && kind != NodeKind::Worker =>
+        {
+            Home::Storage
+        }
         NodeState::Working
         | NodeState::Idle
         | NodeState::Stalled

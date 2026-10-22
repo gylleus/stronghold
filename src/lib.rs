@@ -21,6 +21,7 @@ pub mod envoy;
 pub mod finish;
 pub mod health;
 pub mod hotkey;
+pub mod inspector;
 pub mod king_inbox;
 pub mod ledger;
 pub mod legacy;

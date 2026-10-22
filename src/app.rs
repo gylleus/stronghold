@@ -15,6 +15,7 @@ mod envoy_visuals;
 mod gates;
 mod health;
 mod input_focus;
+mod inspector;
 mod lifecycle;
 mod linear;
 mod lorekeeper;
@@ -252,7 +253,7 @@ impl StrongholdApp {
             whip_window,
             notifier,
             needs_input_detector: NeedsInputDetector::new(),
-            asks: crate::ask::Asks::new(),
+            asks: inspector::restored_asks(),
             finished: crate::finish::FinishLog::load(
                 crate::finish::FinishLog::default_path(),
                 now_ms() - crate::model::RELEASED_FADE_MS,
