@@ -974,9 +974,10 @@ fn attention_queue_is_empty_and_read_only_before_the_first_poll() {
         } else {
             structured
         };
-        assert_eq!(queue["entries"], json!([]));
+        assert_eq!(queue["slots"], json!([]));
         assert_eq!(queue["source"], "live");
-        assert!(text(&result).contains("Attention queue:\nEmpty."));
+        assert_eq!(queue["reports"], json!([]));
+        assert!(text(&result).contains("Reports (do not assign Audience slots):\nEmpty."));
     }
     assert!(crate::control::server::READ_METHODS.contains(&"attention_queue"));
     assert!(!crate::control::server::ACTION_METHODS.contains(&"attention_queue"));
@@ -1015,7 +1016,7 @@ fn attention_queue_and_clan_status_share_order_positions_and_agent_metadata() {
         result["structuredContent"],
         status["structuredContent"]["attention_queue"]
     );
-    let entries = result["structuredContent"]["entries"].as_array().unwrap();
+    let entries = result["structuredContent"]["slots"].as_array().unwrap();
     assert_eq!(entries.len(), 3);
     assert_eq!(entries[0]["node_id"], format!("term:{COORDINATOR}"));
     assert_eq!(entries[0]["position_in_slot"], 1);
@@ -1067,10 +1068,10 @@ fn attention_queue_fallback_loads_saved_entries_without_reconciling_or_writing()
         };
         assert_eq!(queue["source"], "saved");
         assert_eq!(queue["fallback"], true);
-        assert_eq!(queue["entries"].as_array().unwrap().len(), 3);
-        assert_eq!(queue["entries"][0]["handle"], COORDINATOR);
-        assert_eq!(queue["entries"][2]["handle"], "gone");
-        assert_eq!(queue["entries"][2]["state"], Value::Null);
+        assert_eq!(queue["slots"].as_array().unwrap().len(), 3);
+        assert_eq!(queue["slots"][0]["handle"], COORDINATOR);
+        assert_eq!(queue["slots"][2]["handle"], "gone");
+        assert_eq!(queue["slots"][2]["state"], Value::Null);
         assert!(text(&result).contains("saved; Stronghold isn't running"));
         assert_eq!(std::fs::read(&path).unwrap(), original);
     }
@@ -1080,7 +1081,7 @@ fn attention_queue_fallback_loads_saved_entries_without_reconciling_or_writing()
         dir.path().join("missing.json"),
     ));
     assert_eq!(
-        call(&mut server, "attention_queue", json!({}))["structuredContent"]["entries"],
+        call(&mut server, "attention_queue", json!({}))["structuredContent"]["slots"],
         json!([])
     );
 }
@@ -1211,7 +1212,7 @@ fn socket_control_talks_to_the_control_server() {
         queued["structuredContent"]
     );
     assert_eq!(
-        queued["structuredContent"]["entries"]
+        queued["structuredContent"]["slots"]
             .as_array()
             .unwrap()
             .len(),
@@ -1222,15 +1223,15 @@ fn socket_control_talks_to_the_control_server() {
     status.publish(view);
     let updated = call(&mut mcp, "attention_queue", json!({}));
     assert_eq!(
-        updated["structuredContent"]["entries"]
+        updated["structuredContent"]["slots"]
             .as_array()
             .unwrap()
             .len(),
         2
     );
-    assert_eq!(updated["structuredContent"]["entries"][0]["handle"], CODEX);
+    assert_eq!(updated["structuredContent"]["slots"][0]["handle"], CODEX);
     assert_eq!(
-        updated["structuredContent"]["entries"][0]["position_in_slot"],
+        updated["structuredContent"]["slots"][0]["position_in_slot"],
         1
     );
     let r = call(&mut mcp, "open_whip_settings", json!({}));
@@ -3116,13 +3117,16 @@ fn spawn_session_forwards_optional_linear_issue() {
 }
 
 #[test]
-fn headless_attention_lists_persisted_reports_before_manual_entries() {
+fn headless_attention_separates_persisted_reports_from_manual_slots() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join(crate::attention::FILE);
     saved_attention(&path);
     let report = crate::agent_reports::Report::new(
         &json!({"kind":"done","summary":"Completed while offline","url":"/tmp/result.md"}),
-        agent_origin(),
+        crate::review::mark::Origin {
+            terminal_handle: Some(CODEX.into()),
+            ..Default::default()
+        },
         NOW,
     )
     .unwrap();
@@ -3137,7 +3141,46 @@ fn headless_attention_lists_persisted_reports_before_manual_entries() {
     ));
     let result = call(&mut server, "attention_queue", json!({}));
     assert!(!is_error(&result));
-    assert_eq!(result["structuredContent"]["entries"][0]["kind"], "done");
+    assert_eq!(result["structuredContent"]["reports"][0]["kind"], "done");
     assert!(text(&result).contains("Completed while offline"));
     assert!(text(&result).contains("/tmp/result.md"));
+    let output = &result["structuredContent"];
+    assert_eq!(output["slots"].as_array().unwrap().len(), 3);
+    assert_eq!(output["reports"].as_array().unwrap().len(), 1);
+    assert_eq!(
+        output["slots"][1]["node_id"],
+        output["reports"][0]["node_id"]
+    );
+    assert_eq!(output["slots"][1]["slot"], 1);
+    assert!(output.get("entries").is_none());
+    let status = call(&mut server, "clan_status", json!({}));
+    assert_eq!(&status["structuredContent"]["attention_queue"], output);
+}
+
+#[test]
+fn attention_output_separates_reports_from_an_older_running_window() {
+    let row = json!({"slot": 0, "position_in_slot": 1, "node_id": "term:reporter",
+        "handle": "reporter", "label": "Reporter", "state": "working", "run_id": null,
+        "task_id": null, "queued_at_ms": NOW, "kind": "blocked", "summary": "Need input",
+        "url": null, "agent_label": "Reporter", "age_ms": 0});
+    let mut slot = row.clone();
+    for key in ["kind", "summary", "url", "agent_label", "age_ms"] {
+        slot.as_object_mut().unwrap().remove(key);
+    }
+    slot["slot"] = json!(2);
+    slot["node_id"] = json!("term:manual");
+    let mut server = McpServer::new(
+        FakeControl::default().reply("attention_queue", Ok(json!({"entries": [row, slot]}))),
+    );
+    let result = call(&mut server, "attention_queue", json!({}));
+    assert!(!is_error(&result), "{}", text(&result));
+    let output = &result["structuredContent"];
+    assert_eq!(output["slots"].as_array().unwrap().len(), 1);
+    assert_eq!(output["slots"][0]["slot"], 2);
+    assert_eq!(output["reports"].as_array().unwrap().len(), 1);
+    assert_eq!(output["reports"][0]["kind"], "blocked");
+    assert!(output.get("entries").is_none());
+    let text = text(&result);
+    assert!(text.find("Slots (").unwrap() < text.find("term:manual").unwrap());
+    assert!(text.find("Reports (").unwrap() < text.find("Need input").unwrap());
 }
