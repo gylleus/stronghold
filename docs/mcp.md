@@ -84,16 +84,23 @@ Every tool returns a compact, chat-ready text block. Most also return `structure
 | `run_automation` | `id` | – (runs Orca directly) | destructive, not idempotent |
 | `create_automation` | `name`, `trigger`, `prompt`, `provider`, exactly one of `repo` / `workspace`, `precheck?` | – (runs Orca directly) | destructive, not idempotent |
 
-`attention_queue` returns `{source: "live" | "saved", fallback, entries}`. The same object is
-included as `clan_status.attention_queue` (null if the running app predates this feature).
-Entries are front first: slots 1–9, then enqueue order within each slot. Each has `slot`,
-`position_in_slot` (one-based), `node_id`, `handle`,
-`label`, `state`, `run_id`, `task_id` and `queued_at_ms`; text shows the queued age. The label
-and state come from the current agent when known; missing agents retain their saved label
-and have null state/run/task. Empty queues have `entries: []`. Reads work before the first
-Orca poll, when agent state is unknown. `report_to_karl` floats the caller to the top of the
-user's attention list. The King reads `attention_queue` and lists queued dwarves first only
-when the user asks for status; it does not relay or summarize dwarf results unasked.
+`attention_queue` returns `{source: "live" | "saved", fallback, slots, reports}`. The same
+object is included as `clan_status.attention_queue` (null if the running app predates this
+feature). `slots` contains only the user's keybind assignments and decides who stands in
+the Audience room. Slots are ordered 1–9, then by enqueue time within each slot. Each has
+`slot`, one-based `position_in_slot`, `node_id`, `handle`, `label`, `state`, `run_id`, `task_id`
+and `queued_at_ms`. Labels and state come from current agents when known; missing agents
+retain their saved label and have null state/run/task.
+
+`reports` is independent: question/blocked reports first, then done reports, newest first
+within each group. Reports include `kind`, `summary`, `url`, `agent_label` and `age_ms`.
+Their legacy `slot: 0` is not an Audience assignment. A dwarf with both a report and a
+manual slot appears in both sections; the report never replaces its slot. Empty sections
+are `[]`. Reports remain available until acknowledged, replaced or cleared by their
+lifecycle, but do not move dwarves into the Audience room or override PR review placement.
+Reads work before the first Orca poll and from saved files while the app is down. A newer
+MCP process also separates an older window's combined entries into these sections.
+The King reads this tool when the user asks for status; it does not relay results unasked.
 
 The Automations button in the top bar (also in the command palette) shows schedules, targets,
 next run, and five recent runs per automation. Reads run in the background once a minute;

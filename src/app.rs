@@ -254,7 +254,7 @@ impl StrongholdApp {
             whip_window,
             notifier,
             needs_input_detector: NeedsInputDetector::new(),
-            asks: crate::ask::Asks::new(),
+            asks: inspector::restored_asks(),
             finished: crate::finish::FinishLog::load(
                 crate::finish::FinishLog::default_path(),
                 now_ms() - crate::model::RELEASED_FADE_MS,
@@ -545,8 +545,11 @@ impl StrongholdApp {
         }
         for request in &response.requests {
             self.attention_input(&request.action);
-            if let (crate::actions::Action::Send { handle, .. }, ui::terminal::InputKind::Text) =
-                (&request.action, request.kind)
+            if let (
+                crate::actions::Action::Send { handle, .. }
+                | crate::actions::Action::Shell { handle, .. },
+                ui::terminal::InputKind::Text | ui::terminal::InputKind::SuggestedCommand,
+            ) = (&request.action, request.kind)
             {
                 // Typing to a parked agent wakes it.
                 self.wake_for_message(&id.0);
@@ -710,7 +713,7 @@ impl StrongholdApp {
                 } else {
                     -1
                 };
-                ui::keys::step_node(&ui::keys::nav_order(snapshot, hidden), current, delta)
+                ui::keys::step_node(&self.farm.dwarf_order(snapshot, &self.clan), current, delta)
             }
             KeyCommand::NextRun | KeyCommand::PrevRun => {
                 let delta = if command == KeyCommand::NextRun {
@@ -812,9 +815,10 @@ impl StrongholdApp {
             }
         };
         if let Some(id) = target {
-            self.clan.set_selected(Some(&id));
-            self.clan.center_on(&id);
-            self.selected = Some(id);
+            self.select_and_focus(id);
+            if matches!(command, KeyCommand::NextNode | KeyCommand::PrevNode) {
+                self.bring_forward = Some(ui::dock::Pane::Conversation);
+            }
         }
     }
 
@@ -1250,7 +1254,7 @@ impl eframe::App for StrongholdApp {
             snapshot.mark_envoy(self.envoy_session.handle(), self.envoy_status());
             let librarian = self.lorekeeper.session.observed_handle(&data.terminals);
             snapshot.mark_lorekeeper(librarian);
-            snapshot.mark_inspector(self.inspector.session.handle());
+            snapshot.mark_inspector(self.inspector.session.observed_handle(&data.terminals));
             snapshot.inspector_target = self
                 .snapshot
                 .as_ref()

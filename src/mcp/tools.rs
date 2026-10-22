@@ -7,8 +7,8 @@ use serde_json::{Map, Value, json};
 use crate::control::protocol::Params;
 use crate::control::server::now_ms;
 use crate::control::view::{
-    AgentView, AlertView, AttentionEntryView, ClanSummary, PromptView, QuotasView, RunView,
-    WhipLogView, WhipView,
+    AgentView, AlertView, AttentionEntryView, AttentionQueueView, ClanSummary, PromptView,
+    QuotasView, RunView, WhipLogView, WhipView,
 };
 use crate::control::{ControlError, ErrorCode};
 use crate::health::HealthReport;
@@ -195,9 +195,10 @@ pub fn definitions() -> Vec<Value> {
         tool(
             "attention_queue",
             "Attention queue",
-            "Read {user}'s attention queue: question/blocked reports first, then done reports, then \
-             their slot-ordered entries. Includes report summaries and links. Closed agents stay until acknowledged. Works from saved \
-             reports while Stronghold is down.",
+            "Read separate slots and reports sections: slots are {user}'s keybind-assigned Audience \
+             entries; reports never assign Audience membership. Reports include summaries and links, \
+             with questions/blockers first, then done. Closed reports stay until acknowledged. \
+             Works from saved data while Stronghold is down.",
             object(json!({}), &[]),
             READ,
         ),
@@ -666,16 +667,42 @@ fn attention_queue(control: &mut dyn Control) -> ToolResult {
 }
 
 fn attention_output(queue: &Value, fallback: bool, now: i64) -> ToolResult {
-    let entries: Vec<AttentionEntryView> = parse(queue.get("entries").unwrap_or(&Value::Null))?;
+    // An open window may still serve the old combined queue after the MCP binary updates.
+    let sections: AttentionQueueView = if let Some(entries) = queue.get("entries") {
+        let entries: Vec<AttentionEntryView> = parse(entries)?;
+        let (reports, slots) = entries.into_iter().partition(|e| e.report.is_some());
+        AttentionQueueView { slots, reports }
+    } else {
+        parse(queue)?
+    };
     let mut lines = vec![if fallback {
         "Attention queue (saved; Stronghold isn't running, membership may be stale):".to_owned()
     } else {
         "Attention queue:".to_owned()
     }];
-    if entries.is_empty() {
+    lines.push(crate::user::fill(
+        "Slots ({user}'s keybind assignments; Audience room):",
+    ));
+    if sections.slots.is_empty() {
         lines.push("Empty.".into());
     }
-    for e in &entries {
+    for e in &sections.slots {
+        lines.push(format!(
+            "- {}.{} {} `{}` · {} · {} · queued {}",
+            e.slot,
+            e.position_in_slot,
+            truncate(&e.label, LABEL_CHARS),
+            e.node_id,
+            e.handle,
+            e.state.as_deref().unwrap_or("unknown"),
+            since(now, e.queued_at_ms),
+        ));
+    }
+    lines.push("Reports (do not assign Audience slots):".into());
+    if sections.reports.is_empty() {
+        lines.push("Empty.".into());
+    }
+    for e in &sections.reports {
         if let Some(report) = &e.report {
             lines.push(format!(
                 "- {} {} `{}` · {} · {}{}",
@@ -690,22 +717,12 @@ fn attention_output(queue: &Value, fallback: bool, now: i64) -> ToolResult {
                     .map(|u| format!(" · {u}"))
                     .unwrap_or_default()
             ));
-            continue;
         }
-        lines.push(format!(
-            "- {}.{} {} `{}` · {} · {} · queued {}",
-            e.slot,
-            e.position_in_slot,
-            truncate(&e.label, LABEL_CHARS),
-            e.node_id,
-            e.handle,
-            e.state.as_deref().unwrap_or("unknown"),
-            since(now, e.queued_at_ms),
-        ));
     }
     Ok(ToolOutput::ok(
         lines.join("\n"),
-        json!({"source": if fallback { "saved" } else { "live" }, "fallback": fallback, "entries": entries}),
+        json!({"source": if fallback { "saved" } else { "live" }, "fallback": fallback,
+            "slots": sections.slots, "reports": sections.reports}),
     ))
 }
 

@@ -39,6 +39,8 @@ pub struct Report {
     pub at_ms: i64,
     pub summary: String,
     pub applied: usize,
+    #[serde(default)]
+    pub warnings: Vec<String>,
 }
 
 pub fn persist(root: &Path, saved: &Saved, summary: &str) -> Result<Report> {
@@ -56,11 +58,23 @@ pub fn persist(root: &Path, saved: &Saved, summary: &str) -> Result<Report> {
         .filter_map(|l| serde_json::from_str::<Effect>(l).ok())
         .filter(|e| e.pass_id == saved.run_id && e.applied)
         .count();
+    let findings_path = saved.pass_dir.join("coordinators.json");
+    let findings: Vec<super::coordinators::Finding> = match std::fs::read(findings_path) {
+        Ok(bytes) => serde_json::from_slice(&bytes)?,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => vec![],
+        Err(e) => return Err(e.into()),
+    };
+    let mut summary = summary.to_owned();
+    for finding in findings {
+        summary.push('\n');
+        summary.push_str(&finding.summary());
+    }
     let report = Report {
         pass_id: saved.run_id.clone(),
         at_ms: crate::control::server::now_ms(),
-        summary: summary.into(),
+        summary,
         applied,
+        warnings: vec![],
     };
     super::session::record_fingerprints(root, saved, report.at_ms)?;
     append(&root.join("runs.jsonl"), &report)?;
@@ -104,7 +118,7 @@ impl Watch {
                     continue;
                 }
             };
-            if seen.insert(r.pass_id.clone()) && r.applied > 0 {
+            if seen.insert(r.pass_id.clone()) && (r.applied > 0 || !r.warnings.is_empty()) {
                 reports.push(r);
             }
         }

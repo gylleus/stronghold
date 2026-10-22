@@ -190,10 +190,10 @@ fn state_picks_the_place() {
             } else {
                 post
             };
-            for state in [Done, Idle] {
+            for state in [Working, Done, Idle] {
                 assert_eq!(home(kind, state, pr), resting, "{kind:?} {state:?}");
             }
-            for state in [Working, Stalled, Failed] {
+            for state in [Stalled, Failed] {
                 assert_eq!(home(kind, state, pr), post, "{kind:?} {state:?}");
             }
         }
@@ -303,8 +303,8 @@ fn everyone_waiting_on_karl_shares_the_landing() {
     let scene = scene(&s);
     assert_eq!(
         dwarf(&scene, "a-coord").tag.as_deref(),
-        Some("Objective a"),
-        "a coordinator away from its tunnel is named by its run"
+        Some("a-coord"),
+        "a coordinator keeps its name; the objective belongs in its tooltip"
     );
     assert_eq!(dwarf(&scene, "b1").tag.as_deref(), Some("b1"));
     let spots: Vec<Spot> = ["a-coord", "b1", "t"]
@@ -3363,7 +3363,7 @@ fn audience_row_changes_use_the_ladder_but_court_relocations_glide_everyone_toge
 }
 
 #[test]
-fn finishing_apprentices_retains_court_capacity_and_routes_the_next_parent_up_a_row() {
+fn finishing_apprentices_shrinks_the_court_and_moves_the_next_parent_up_a_row() {
     let mut s = apprentice_snapshot("working");
     s.nodes.push(node(
         "apprentice-2",
@@ -3385,26 +3385,38 @@ fn finishing_apprentices_retains_court_capacity_and_routes_the_next_parent_up_a_
     let before = attention_scene(&s, queue.ordered_entries(), &mut plan);
     let mut view = FarmView::new();
     view.set_reduce_motion(false);
+    view.glide_rooms(&mut before.clone(), 0.0);
     view.advance(&before, 0.0);
     s.nodes.retain(|n| n.kind != NodeKind::Subagent);
     s.edges.clear();
     s.add_king();
     let after = attention_scene(&s, queue.ordered_entries(), &mut plan);
-    assert_eq!(before.audience, after.audience);
+    assert!(before.audience.unwrap().height() > after.audience.unwrap().height());
+    assert!(before.audience.unwrap().width() > after.audience.unwrap().width());
     let old = dwarf(&before, "waiting");
     let new = dwarf(&after, "waiting");
     assert_eq!(old.spot, new.spot);
     assert!(old.pos.y - new.pos.y > after.cell());
-    view.advance(&after, 1.0);
-    let walk = view.tracks[&id("waiting")].walk.as_ref().unwrap();
-    let x = super::attention::entrance_x(after.audience.unwrap(), after.cell());
-    let path: Vec<_> = walk
-        .path
+    let mut frame = after.clone();
+    view.glide_rooms(&mut frame, 1.0);
+    let placed = view.advance(&frame, 1.0);
+    let index = frame
+        .dwarves
         .iter()
-        .map(|p| super::motion::from_unit(*p, after.rect))
-        .collect();
-    assert!(path.iter().any(|p| p.distance(pos2(x, old.pos.y)) < 0.01));
-    assert!(path.iter().any(|p| p.distance(pos2(x, new.pos.y)) < 0.01));
+        .position(|d| d.id == id("waiting"))
+        .unwrap();
+    assert!(
+        placed[index].pos.distance(old.pos) < 0.01,
+        "no jump when shrinking starts"
+    );
+    let mut placed = placed;
+    for tick in 1..=80 {
+        let time = 1.0 + tick as f64 * 0.05;
+        let mut frame = after.clone();
+        view.glide_rooms(&mut frame, time);
+        placed = view.advance(&frame, time);
+    }
+    assert!(placed[index].pos.distance(new.pos) < 0.01);
 }
 
 #[test]
@@ -3825,6 +3837,10 @@ fn a_gap_closes_from_its_old_physical_slot_when_the_court_relocates() {
     let mut queue = crate::attention::AttentionQueue::default();
     assert!(queue.enqueue(s.node(&id("working")).unwrap(), 1, 0));
     assert!(queue.enqueue(s.node(&id("idle")).unwrap(), 2, 0));
+    // Leave three occupants so the old physical slot remains inside the resized room.
+    for name in ["waiting", "stalled"] {
+        assert!(queue.enqueue(s.node(&id(name)).unwrap(), 3, 0));
+    }
     let mut plan = super::rooms::RoomPlan::default();
     let before = attention_scene(&s, queue.ordered_entries(), &mut plan);
     let mut view = FarmView::new();
@@ -3958,7 +3974,7 @@ fn a_scale_step_with_a_court_preserves_an_existing_walk() {
 }
 
 #[test]
-fn a_closed_report_keeps_its_dwarf_in_the_audience_dimmed_until_acknowledged() {
+fn a_closed_report_does_not_restore_its_dwarf_to_the_audience() {
     let mut snapshot = ClanSnapshot::default();
     let mut closed = node("worker", NodeKind::Worker, None, NodeState::Done);
     closed.live = false;
@@ -3985,10 +4001,8 @@ fn a_closed_report_keeps_its_dwarf_in_the_audience_dimmed_until_acknowledged() {
     };
     let mut plan = super::rooms::RoomPlan::default();
     let reports = attention_scene(&snapshot, &[entry], &mut plan);
-    let visible = dwarf(&reports, "worker");
-    assert!(matches!(visible.spot, Spot::Audience(_)));
-    assert_eq!(visible.alpha, 0.45);
-    assert_eq!(visible.tag.as_deref(), Some("worker · closed"));
+    assert!(reports.dwarf(&id("worker")).is_none());
+    assert!(reports.audience.is_none());
     assert!(
         attention_scene(&snapshot, &[], &mut plan)
             .dwarf(&id("worker"))
@@ -4032,4 +4046,145 @@ fn inspector_has_own_post_and_walks_to_the_current_candidate() {
         crate::ui::dwarf::Look::for_role(crate::ui::dwarf::Role::Inspector, 0).tool,
         crate::ui::dwarf::Tool::Lantern
     );
+}
+
+#[test]
+fn a_side_conversation_keeps_a_ready_dwarf_in_storage_until_hold_release() {
+    use crate::review::{MarkSource, Origin, ReadyMark, ReviewQueue};
+    let url = "https://github.com/o/r/pull/1";
+    let mut queue = ReviewQueue::default();
+    queue.add(&ReadyMark::new(url, None, None, Origin::default(), MarkSource::Tool, 1).unwrap());
+    let mut snapshot = ClanSnapshot::default();
+    snapshot
+        .nodes
+        .push(node("reviewer", NodeKind::Terminal, None, NodeState::Idle));
+    let make_scene = |queue: &ReviewQueue, snapshot: &ClanSnapshot| {
+        let held = queue.holds_review(queue.get(url).unwrap(), 2);
+        scene_with(
+            snapshot,
+            &BTreeSet::new(),
+            if held { &["reviewer"] } else { &[] },
+        )
+    };
+    assert!(matches!(
+        dwarf(&make_scene(&queue, &snapshot), "reviewer").spot,
+        Spot::Storage(_)
+    ));
+    snapshot.nodes[0].state = NodeState::Working;
+    assert!(matches!(
+        dwarf(&make_scene(&queue, &snapshot), "reviewer").spot,
+        Spot::Storage(_)
+    ));
+    snapshot.nodes[0].state = NodeState::NeedsInput;
+    assert!(matches!(
+        dwarf(&make_scene(&queue, &snapshot), "reviewer").spot,
+        Spot::Landing(_)
+    ));
+    snapshot.nodes[0].state = NodeState::Working;
+    queue.set_review_hold(url, true);
+    assert!(matches!(
+        dwarf(&make_scene(&queue, &snapshot), "reviewer").spot,
+        Spot::Chamber(..)
+    ));
+    queue.set_review_hold(url, false);
+    assert!(matches!(
+        dwarf(&make_scene(&queue, &snapshot), "reviewer").spot,
+        Spot::Storage(_)
+    ));
+    let attention = [crate::attention::Entry {
+        node_id: "reviewer".into(),
+        handle: "reviewer".into(),
+        label: "reviewer".into(),
+        slot: 1,
+        queued_at_ms: 1,
+        report: None,
+    }];
+    let held = HashSet::from([id("reviewer")]);
+    let input = FarmInput {
+        attention: &attention,
+        snapshot: &snapshot,
+        hidden: &BTreeSet::new(),
+        pr_ready: &held,
+        building: &HashSet::new(),
+        now_ms: 2,
+    };
+    assert!(matches!(
+        dwarf(&layout(&input, RECT), "reviewer").spot,
+        Spot::Audience(_)
+    ));
+}
+
+#[test]
+fn unacknowledged_reports_never_assign_audience_but_keybind_slots_do() {
+    for kind in ["done", "question", "blocked"] {
+        for role in [NodeKind::Terminal, NodeKind::Lorekeeper, NodeKind::Envoy] {
+            let dir = tempfile::tempdir().unwrap();
+            let mut reporter = node("term:reporter", role, None, NodeState::Working);
+            reporter.terminal_handle = Some("reporter".into());
+            let mut snapshot = ClanSnapshot::default();
+            snapshot.nodes.push(reporter.clone());
+            snapshot.add_king();
+            let report = crate::agent_reports::Report::new(
+                &serde_json::json!({"kind":kind,"summary":"Still unacknowledged"}),
+                crate::review::mark::Origin {
+                    terminal_handle: Some("reporter".into()),
+                    ..Default::default()
+                },
+                1,
+            )
+            .unwrap();
+            crate::agent_reports::Store::open(&dir.path().join(crate::agent_reports::FILE))
+                .unwrap()
+                .accept(report)
+                .unwrap();
+            let mut queue =
+                crate::attention::AttentionQueue::load(dir.path().join(crate::attention::FILE));
+            for reviewing in [false, true] {
+                let ready = if reviewing {
+                    HashSet::from([reporter.id.clone()])
+                } else {
+                    HashSet::new()
+                };
+                let hidden = BTreeSet::new();
+                let building = HashSet::new();
+                let input = FarmInput {
+                    snapshot: &snapshot,
+                    attention: &[],
+                    hidden: &hidden,
+                    pr_ready: &ready,
+                    building: &building,
+                    now_ms: 2,
+                };
+                let before = layout(&input, RECT);
+                let after = layout(
+                    &FarmInput {
+                        attention: queue.ordered_entries(),
+                        ..input
+                    },
+                    RECT,
+                );
+                assert!(after.audience.is_none(), "{kind} {role:?}");
+                assert_eq!(
+                    after.dwarf(&reporter.id).unwrap().spot,
+                    before.dwarf(&reporter.id).unwrap().spot,
+                    "report must preserve review and role routing"
+                );
+            }
+            assert!(queue.toggle_slot(&reporter, 2, 3));
+            let placed =
+                attention_scene(&snapshot, queue.ordered_entries(), &mut Default::default());
+            assert!(matches!(
+                placed.dwarf(&reporter.id).unwrap().spot,
+                Spot::Audience(_)
+            ));
+            assert!(queue.toggle_slot(&reporter, 2, 4));
+            let removed =
+                attention_scene(&snapshot, queue.ordered_entries(), &mut Default::default());
+            assert!(
+                removed.audience.is_none(),
+                "report must not keep a dwarf after slot removal"
+            );
+            assert_eq!(queue.ordered_entries().len(), 1, "report remains available");
+        }
+    }
 }

@@ -38,9 +38,9 @@ pub struct StatusView {
     pub agents: Vec<AgentView>,
     #[serde(default)]
     pub gates: Vec<crate::orca::gates::Gate>,
-    /// Front first; populated after [`StatusView::build`].
+    /// Manual audience slots and independent reports; populated after [`StatusView::build`].
     #[serde(default)]
-    pub attention_queue: Vec<AttentionEntryView>,
+    pub attention_queue: AttentionQueueView,
     pub whip: WhipView,
     pub quotas: QuotasView,
     /// The notification inbox, newest first.
@@ -59,6 +59,12 @@ pub struct StatusView {
     /// The raw poll data the `clan_data` method serves (for filled playbook templates).
     #[serde(skip)]
     pub clan_data: Option<Arc<ClanFacts>>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AttentionQueueView {
+    pub slots: Vec<AttentionEntryView>,
+    pub reports: Vec<AttentionEntryView>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -538,7 +544,7 @@ impl StatusView {
                 .cloned()
                 .collect(),
             agents,
-            attention_queue: Vec::new(),
+            attention_queue: AttentionQueueView::default(),
             whip: whip_view(inputs),
             quotas: quotas_view(inputs.quotas),
             alerts: inputs
@@ -563,7 +569,7 @@ impl StatusView {
     pub fn set_attention_queue(&mut self, queue: &crate::attention::AttentionQueue) {
         let mut slot = 0;
         let mut position = 0;
-        self.attention_queue = queue
+        let (reports, slots) = queue
             .ordered_entries()
             .iter()
             .map(|entry| {
@@ -592,7 +598,8 @@ impl StatusView {
                     }),
                 }
             })
-            .collect();
+            .partition(|entry| entry.report.is_some());
+        self.attention_queue = AttentionQueueView { slots, reports };
     }
 
     /// An agent by node id (`term:…`), terminal handle, or case-insensitive label.

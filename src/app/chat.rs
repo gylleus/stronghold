@@ -46,6 +46,14 @@ impl AppChat {
         let mut select = None;
         for action in chat_ui(ui, &mut self.panel, view) {
             match action {
+                // The King has no interactive terminal: review by editing his draft.
+                ChatAction::ReviewCommand(command) => {
+                    if !self.panel.draft.is_empty() {
+                        self.panel.draft.push('\n');
+                    }
+                    self.panel.draft.push_str(&format!("! {command}"));
+                    self.panel.focus_input = true;
+                }
                 ChatAction::Send(text) => {
                     if self.session.send(&text) {
                         traffic.push(user_to_king());

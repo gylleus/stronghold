@@ -371,6 +371,10 @@ impl StrongholdApp {
             }
             ControlCommand::Envoy(command) => return self.control_envoy(ctx, command, reply),
             ControlCommand::Review(command) => self.control_review(command),
+            ControlCommand::InspectorFix(request) => self.control_inspector_fix(request),
+            ControlCommand::InspectorUndo { correction_id } => {
+                self.control_inspector_undo(&correction_id)
+            }
             ControlCommand::Spawn(args) => return self.control_spawn(args, reply),
             ControlCommand::Notify(notice) => {
                 let kind = match notice.severity {

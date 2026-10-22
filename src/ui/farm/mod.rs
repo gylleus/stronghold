@@ -8,10 +8,13 @@ pub mod art;
 mod attention;
 mod beams;
 mod comms;
+mod cycling;
 pub mod death;
 mod envoy_effects;
 mod excavation;
 pub(crate) mod hammer;
+#[cfg(test)]
+mod hover_tests;
 pub mod layout;
 #[cfg(test)]
 mod layout_tests;
@@ -691,13 +694,6 @@ impl FarmView {
         let hovered = pointer
             .filter(|_| !tray_hovered)
             .and_then(|p| hit(&scene, &placed, p));
-        let heap_hovered = pointer
-            .filter(|_| !tray_hovered && hovered.is_none())
-            .and_then(|p| rubble::hit(&heaps, p))
-            .cloned();
-        let ledger_hovered = pointer
-            .filter(|_| !tray_hovered && hovered.is_none() && heap_hovered.is_none())
-            .is_some_and(|p| scene.ledger.is_some_and(|room| room.contains(p)));
         let portal_frame = world::portal_frame(
             now_s,
             mail::portal_flare(self.mail.tick(now_s), now_s),
@@ -736,7 +732,7 @@ impl FarmView {
             dwarves: &mut self.dwarf_art,
         };
         attention::paint_slots(&painter, &scene, &self.attention, palette);
-        paint_dwarves(
+        let tags = paint_dwarves(
             &painter,
             sprites,
             &mut figures,
@@ -748,6 +744,18 @@ impl FarmView {
             &effects,
             ui,
         );
+        let hovered = hovered.or_else(|| {
+            pointer
+                .filter(|_| !tray_hovered)
+                .and_then(|p| hit_tag(&tags, p))
+        });
+        let heap_hovered = pointer
+            .filter(|_| !tray_hovered && hovered.is_none())
+            .and_then(|p| rubble::hit(&heaps, p))
+            .cloned();
+        let ledger_hovered = pointer
+            .filter(|_| !tray_hovered && hovered.is_none() && heap_hovered.is_none())
+            .is_some_and(|p| scene.ledger.is_some_and(|room| room.contains(p)));
         attention::paint_badges(&painter, &scene, &placed, &self.attention, palette);
         for (dwarf, at) in scene.dwarves.iter().zip(&placed) {
             if let Some(badge) = clan.unread(&dwarf.id) {
@@ -892,7 +900,7 @@ impl FarmView {
         if response.secondary_clicked() {
             self.context_node = hovered.clone();
         }
-        let boxed = self.box_select(ui, &response, &scene, &placed, camera_transform);
+        let boxed = self.box_select(ui, &response, &scene, &placed, &tags, camera_transform);
         let menu = match &self.context_node {
             Some(id) => clan.node_menu(&response, id),
             None => Default::default(),
@@ -924,6 +932,7 @@ impl FarmView {
         response: &egui::Response,
         scene: &Scene,
         placed: &[Placed],
+        tags: &[(NodeId, Rect)],
         transform: egui::emath::TSTransform,
     ) -> Option<(Vec<NodeId>, bool)> {
         let pointer = ui.input(|i| i.pointer.latest_pos());
@@ -931,7 +940,7 @@ impl FarmView {
             let origin = ui.input(|i| i.pointer.press_origin()).or(pointer);
             self.box_origin = origin.filter(|o| {
                 let p = transform.inverse() * *o;
-                !tray_hit(scene, p) && hit(scene, placed, p).is_none()
+                !tray_hit(scene, p) && hit(scene, placed, p).is_none() && hit_tag(tags, p).is_none()
             });
         }
         let origin = self.box_origin?;
@@ -1342,6 +1351,13 @@ fn hit(scene: &Scene, placed: &[Placed], pointer: Pos2) -> Option<NodeId> {
         .map(|(dwarf, _)| dwarf.id.clone())
 }
 
+fn hit_tag(tags: &[(NodeId, Rect)], pointer: Pos2) -> Option<NodeId> {
+    tags.iter()
+        .rev()
+        .find(|(_, rect)| rect.contains(pointer))
+        .map(|(id, _)| id.clone())
+}
+
 #[allow(clippy::too_many_arguments)]
 fn paint_ground(
     painter: &egui::Painter,
@@ -1561,7 +1577,8 @@ fn paint_dwarves(
     hovered: Option<&NodeId>,
     effects: &Effects,
     ui: &Ui,
-) {
+) -> Vec<(NodeId, Rect)> {
+    let mut tags = Vec::new();
     let px = scene.px;
     let origin = king_center(scene);
     let max_r = farthest(scene, origin);
@@ -1723,7 +1740,7 @@ fn paint_dwarves(
         if let Some(name) = &dwarf.tag {
             let selected = selection.contains(&dwarf.id);
             let width = 2.0 * scene.cell() - 2.0 * px;
-            tag(
+            let rect = tag(
                 painter,
                 tag_at,
                 name,
@@ -1732,6 +1749,7 @@ fn paint_dwarves(
                 selected.then_some(accent),
                 palette,
             );
+            tags.push((dwarf.id.clone(), rect));
         }
         let ring = cell.expand(px);
         if selection.contains(&dwarf.id) {
@@ -1740,6 +1758,7 @@ fn paint_dwarves(
             painter.rect_stroke(ring, 0.0, Stroke::new(1.0, hover), StrokeKind::Outside);
         }
     }
+    tags
 }
 
 /// Pixel rendering settings and cache for this frame's dwarves.
@@ -1856,8 +1875,8 @@ fn paint_falls(
     }
 }
 
-/// Lines a name tag wraps onto before it is cut.
-const TAG_ROWS: usize = 2;
+/// Keep name tags on one line; full names and details belong in the tooltip.
+const TAG_ROWS: usize = 1;
 
 /// Opacity of the plate behind a room's label.
 const LABEL_PLATE_ALPHA: f32 = 0.78;
@@ -2026,9 +2045,10 @@ fn tag(
     width: f32,
     highlight: Option<egui::Color32>,
     palette: Palette,
-) {
+) -> Rect {
     let font = FontId::proportional(8.0 + 1.5 * px);
-    let mut job = egui::text::LayoutJob::simple(name.to_string(), font, palette.label, 0.0);
+    let mut job =
+        egui::text::LayoutJob::simple(crate::model::truncate_label(name), font, palette.label, 0.0);
     job.wrap = egui::text::TextWrapping {
         max_width: (width - 2.0 * px).max(8.0),
         max_rows: TAG_ROWS,
@@ -2044,6 +2064,7 @@ fn tag(
     let fill = highlight.unwrap_or(palette.label_shadow.gamma_multiply(0.75));
     painter.rect_filled(chip, 0.0, fill);
     painter.galley(origin, galley, palette.label);
+    chip
 }
 
 fn now_ms() -> i64 {

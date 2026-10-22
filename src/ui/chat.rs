@@ -47,6 +47,8 @@ pub struct TranscriptView {
     read_to: u64,
     /// The first chunk (the whole file as it was) arrived.
     pub loaded: bool,
+    /// A suggestion clicked in this transcript; the terminal pane asks before sending it.
+    pub suggested_command: Option<String>,
 }
 
 impl TranscriptView {
@@ -57,6 +59,7 @@ impl TranscriptView {
             list: MessageList::default(),
             read_to: 0,
             loaded: false,
+            suggested_command: None,
         }
     }
 
@@ -68,6 +71,7 @@ impl TranscriptView {
         if chunk.reset {
             self.transcript = Transcript::default();
             self.list.reset();
+            self.suggested_command = None;
         } else if chunk.start != self.read_to {
             return false;
         }
@@ -83,6 +87,7 @@ impl TranscriptView {
 /// What the user did in the pane this frame.
 #[derive(Debug, Clone, PartialEq)]
 pub enum ChatAction {
+    ReviewCommand(String),
     Send(String),
     Interrupt,
     Decide {
@@ -235,7 +240,7 @@ pub fn transcript_conversation(
         return None;
     }
     let mut actions = Vec::new();
-    conversation(
+    let selected = conversation(
         ui,
         id_salt,
         &mut view.list,
@@ -243,7 +248,13 @@ pub fn transcript_conversation(
         running,
         is_node,
         &mut actions,
-    )
+    );
+    for action in actions {
+        if let ChatAction::ReviewCommand(command) = action {
+            view.suggested_command = Some(command);
+        }
+    }
+    selected
 }
 
 /// The same muted model label in every conversation header.
@@ -331,7 +342,11 @@ fn estimate_height(item: &ChatItem, width: f32, m: &TextMetrics) -> f32 {
             m.text_height(&shown, width * 0.8 - 24.0) + 14.0
         }
         ChatItem::Inbox(message) => m.text_height(&message.message, width) + m.row * 3.0,
-        ChatItem::Assistant { text, .. } => m.text_height(text, width) + m.row * 0.5,
+        ChatItem::Assistant { text, .. } => {
+            // Only a height estimate: avoid parsing every off-screen message each frame.
+            m.text_height(text, width) + m.row * (0.5 + 3.0 * text.matches('!').count() as f32)
+        }
+        ChatItem::CommandOutput(text) => m.text_height(text, width) + 20.0,
         ChatItem::Permission(card) if card.decision.is_none() => m.row * 8.0,
         ChatItem::Error(text) => m.text_height(text, width),
         ChatItem::Tool(_) | ChatItem::Permission(_) | ChatItem::Notice(_) | ChatItem::System(_) => {
@@ -617,10 +632,13 @@ fn item_ui(
                 }
             }
             if split.say.is_none() || !split.rest.trim().is_empty() {
-                return markdown(ui, &split.rest, is_node);
+                let selected = markdown(ui, &split.rest, is_node);
+                shell_suggestions::show(ui, &split.rest, actions);
+                return selected;
             }
         }
         ChatItem::Tool(call) => tool_row(ui, call),
+        ChatItem::CommandOutput(text) => code_block(ui, text),
         ChatItem::Permission(card) => permission_card(ui, card, actions),
         ChatItem::Notice(text) => {
             ui.weak(RichText::new(text).italics());
@@ -968,6 +986,7 @@ fn code_block(ui: &mut Ui, text: &str) {
 }
 
 mod markdown;
+mod shell_suggestions;
 #[cfg(test)]
 use markdown::{Block, parse_blocks, parse_spans};
 use markdown::{Span, link_ui, push_plain};

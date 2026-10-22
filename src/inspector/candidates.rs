@@ -60,7 +60,13 @@ impl Candidate {
         }
         vec![
             digest((&self.state, &self.room)),
-            digest(&self.screen),
+            // Working tails contain spinners, token counters and elapsed timers.
+            // State transitions still trigger inspection; preserve the raw tail in dossiers.
+            digest(if self.state == "Working" {
+                &[][..]
+            } else {
+                &self.screen
+            }),
             digest((&self.branch, &self.head_sha, &reviews)),
             digest((&self.reports, &self.ask)),
         ]
@@ -121,6 +127,25 @@ mod tests {
             screen: vec![],
             transcript: None,
         }
+    }
+    #[test]
+    fn working_spinner_and_elapsed_churn_do_not_start_another_pass() {
+        let mut c = candidate("a");
+        c.state = "Working".into();
+        c.screen = vec!["✢ Brewing… 12s · 300 tokens".into()];
+        let fingerprint = c.fingerprint();
+        let history = History::from([(
+            c.id.clone(),
+            Inspected {
+                fingerprint: fingerprint.clone(),
+                at_ms: 10,
+            },
+        )]);
+        c.screen = vec!["✻ Brewing… 22s · 450 tokens".into()];
+        assert_eq!(c.fingerprint(), fingerprint);
+        assert!(select(vec![c.clone()], &history, 8).is_empty());
+        c.state = "Idle".into();
+        assert_eq!(select(vec![c], &history, 8).len(), 1);
     }
     #[test]
     fn unchanged_skipped_changed_ranked_and_capped() {

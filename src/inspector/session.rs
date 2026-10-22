@@ -168,7 +168,12 @@ fn in_home(t: &crate::orca::Terminal) -> bool {
         .is_some_and(|p| Path::new(p).file_name().is_some_and(|n| n == HOME))
 }
 
-fn launch(data: &Path, settings: &Settings, candidates: Vec<Candidate>) -> Result<Option<Saved>> {
+fn launch(
+    data: &Path,
+    settings: &Settings,
+    candidates: Vec<Candidate>,
+    clan: &crate::clan::ClanData,
+) -> Result<Option<Saved>> {
     ensure!(
         (1..=100).contains(&settings.max_per_pass),
         "Candidate cap must be 1..100"
@@ -181,6 +186,24 @@ fn launch(data: &Path, settings: &Settings, candidates: Vec<Candidate>) -> Resul
     let guard = lock(&root, "launch.lock")?;
     guard.try_lock().context("Inspector is already starting")?;
     let now = crate::control::server::now_ms();
+    let coordinator_findings = super::coordinators::inspect(&root, clan, now)?;
+    // Deterministic warnings above never require an agent or even another Orca call.
+    let candidates: Vec<_> = candidates
+        .into_iter()
+        .filter(|c| {
+            !coordinator_findings
+                .iter()
+                .any(|f| f.coordinator == c.handle)
+        })
+        .collect();
+    if candidates.is_empty() {
+        crate::schedule::Run {
+            at_ms: now,
+            summary: "Inspector selected 0 changed dwarves".into(),
+        }
+        .append(&root.join("runs.jsonl"))?;
+        return Ok(None);
+    }
     let mut backend = OrcaBackend::default();
     let list: crate::orca::TerminalList = serde_json::from_value(backend.orca(
         &crate::orca::commands::terminal_list_args(),
@@ -228,6 +251,7 @@ fn launch(data: &Path, settings: &Settings, candidates: Vec<Candidate>) -> Resul
     let run_id = crate::chat::session::new_uuid();
     let pass_dir = root.join("passes").join(&run_id);
     super::dossier::write(&pass_dir, &selected)?;
+    crate::lorekeeper::write_json(&pass_dir.join("coordinators.json"), &coordinator_findings)?;
     let mut saved = Saved {
         run_id,
         handle: None,
@@ -311,10 +335,23 @@ impl Session {
     pub fn handle(&self) -> Option<&str> {
         self.saved.as_ref()?.handle.as_deref()
     }
+    pub fn observed_handle<'a>(
+        &'a self,
+        terminals: &'a [crate::orca::Terminal],
+    ) -> Option<&'a str> {
+        let saved = self.saved.as_ref()?;
+        saved.handle.as_deref().or_else(|| {
+            terminals
+                .iter()
+                .find(|t| in_home(t))
+                .map(|t| t.handle.as_str())
+        })
+    }
     pub fn start(
         &mut self,
         settings: &Settings,
         candidates: Vec<Candidate>,
+        clan: crate::clan::ClanData,
         wake: crate::actions::Wake,
     ) -> Result<()> {
         ensure!(!self.busy(), "Inspector already running");
@@ -328,7 +365,8 @@ impl Session {
         std::thread::Builder::new()
             .name("inspector-start".into())
             .spawn(move || {
-                let result = launch(&data, &settings, candidates).map_err(|e| format!("{e:#}"));
+                let result =
+                    launch(&data, &settings, candidates, &clan).map_err(|e| format!("{e:#}"));
                 if let Err(error) = &result {
                     let _ = crate::schedule::Run {
                         at_ms: crate::control::server::now_ms(),
@@ -403,6 +441,66 @@ impl Session {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn no_candidate_pass_flags_dead_coordinators_without_launching_in_either_mode() {
+        for mode in [Mode::DryRun, Mode::Live] {
+            let dir = tempfile::tempdir().unwrap();
+            let now = crate::control::server::now_ms();
+            let clan = crate::clan::ClanData {
+                terminals_polled_at_ms: Some(now),
+                runs: vec![serde_json::from_value(serde_json::json!({"id":"r", "objective":"Build", "coordinator_handle":"gone", "updated_at":now})).unwrap()],
+                tasks: std::collections::BTreeMap::from([("r".into(), vec![serde_json::from_value(serde_json::json!({"id":"t", "status":"ready"})).unwrap()])]),
+                ..Default::default()
+            };
+            assert!(
+                launch(
+                    dir.path(),
+                    &Settings {
+                        mode,
+                        ..Default::default()
+                    },
+                    vec![],
+                    &clan
+                )
+                .unwrap()
+                .is_none()
+            );
+            let root = dir.path().join("inspector");
+            assert!(!root.join("session.json").exists());
+            assert!(!root.join("passes").exists());
+            let reports = super::super::report::Watch::new(root.clone())
+                .poll()
+                .unwrap();
+            assert_eq!(reports.len(), 1);
+            assert_eq!(reports[0].warnings.len(), 1);
+            let log = std::fs::read_to_string(root.join("runs.jsonl")).unwrap();
+            assert!(log.contains("Dead coordinator"));
+        }
+    }
+    #[test]
+    fn observed_handle_uses_inspector_home_while_launch_registration_is_pending() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut session = Session::new(dir.path());
+        let mut terminals = vec![crate::orca::Terminal {
+            handle: "new".into(),
+            worktree_path: Some("/repo/inspector-home".into()),
+            ..Default::default()
+        }];
+        assert_eq!(session.observed_handle(&terminals), None);
+        session.saved = Some(Saved {
+            run_id: "pass".into(),
+            handle: None,
+            mode: Mode::DryRun,
+            pass_dir: dir.path().join("pass"),
+            started_ms: 1,
+            candidates: vec![],
+        });
+        assert_eq!(session.observed_handle(&terminals), Some("new"));
+        terminals[0].worktree_path = Some("/repo/other".into());
+        assert_eq!(session.observed_handle(&terminals), None);
+        session.saved.as_mut().unwrap().handle = Some("registered".into());
+        assert_eq!(session.observed_handle(&terminals), Some("registered"));
+    }
     #[test]
     fn command_confines_reads_and_denies_every_non_inspector_tool() {
         let saved = Saved {

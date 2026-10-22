@@ -80,6 +80,11 @@ pub struct Entry {
     /// A notification went out (or was deliberately skipped) for the current mark.
     #[serde(default)]
     pub notified: bool,
+    #[serde(default)]
+    pub review_hold_released: bool,
+    /// A later ordinary mark takes ownership away from the Inspector.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub inspector_correction_id: Option<String>,
 }
 
 impl Entry {
@@ -97,6 +102,8 @@ impl Entry {
             resolution: None,
             gone_since_ms: None,
             notified: false,
+            review_hold_released: false,
+            inspector_correction_id: None,
         }
     }
 
@@ -172,6 +179,47 @@ impl ReviewQueue {
         self.entries.get(&canonical(url))
     }
 
+    /// A gone PR may remain listed during its grace period, but no longer holds its agent.
+    pub fn holds_review(&self, entry: &Entry, now_ms: i64) -> bool {
+        self.is_visible(entry, now_ms)
+            && !entry.review_hold_released
+            && !entry.status.as_ref().is_some_and(|s| s.state.is_gone())
+    }
+
+    pub fn set_review_hold(&mut self, url: &str, released: bool) -> bool {
+        let Some(entry) = self.entries.get_mut(&canonical(url)) else {
+            return false;
+        };
+        let changed = entry.review_hold_released != released;
+        entry.review_hold_released = released;
+        changed
+    }
+
+    pub fn add_inspector(&mut self, mark: &ReadyMark, correction_id: &str) -> bool {
+        if self.get(&mark.pr.url()).is_some() || self.add(mark) != AddOutcome::New {
+            return false;
+        }
+        self.entries
+            .get_mut(&mark.pr.url())
+            .unwrap()
+            .inspector_correction_id = Some(correction_id.to_owned());
+        true
+    }
+
+    pub fn remove_inspector(&mut self, url: &str, correction_id: &str) -> bool {
+        let key = canonical(url);
+        if self
+            .entries
+            .get(&key)
+            .is_some_and(|e| e.inspector_correction_id.as_deref() == Some(correction_id))
+        {
+            self.entries.remove(&key);
+            true
+        } else {
+            false
+        }
+    }
+
     pub fn github_unavailable(&self) -> Option<&str> {
         self.github_unavailable.as_deref()
     }
@@ -197,6 +245,8 @@ impl ReviewQueue {
         }
         let was_resolved = entry.is_resolved();
         entry.marked_ms = mark.at_ms;
+        entry.review_hold_released = false;
+        entry.inspector_correction_id = None;
         entry.source = mark.source.clone();
         if !mark.origin.is_empty() {
             entry.origin = mark.origin.clone();
@@ -698,5 +748,79 @@ mod tests {
         );
         fs::write(&path, "{not json").unwrap();
         assert_eq!(ReviewQueue::load(&path), ReviewQueue::default());
+    }
+}
+
+#[cfg(test)]
+mod hold_tests {
+    use super::*;
+    use crate::review::github::{Ci, PrStatus};
+
+    const URL: &str = "https://github.com/o/r/pull/1";
+    fn queue() -> ReviewQueue {
+        let mut queue = ReviewQueue::default();
+        queue
+            .add(&ReadyMark::new(URL, None, None, Origin::default(), MarkSource::Tool, 1).unwrap());
+        queue
+    }
+
+    #[test]
+    fn holds_persist_but_do_not_change_queue_visibility() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join(QUEUE_FILE);
+        let mut q = queue();
+        assert!(q.holds_review(q.get(URL).unwrap(), 2));
+        assert!(q.set_review_hold(URL, true));
+        assert_eq!(q.visible(2).len(), 1);
+        assert!(!q.holds_review(q.get(URL).unwrap(), 2));
+        q.save(&path).unwrap();
+        let mut loaded = ReviewQueue::load(&path);
+        assert_eq!(loaded, q);
+        loaded.set_review_hold(URL, false);
+        assert!(loaded.holds_review(loaded.get(URL).unwrap(), 3));
+        let mut legacy: serde_json::Value =
+            serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+        legacy["entries"][0]
+            .as_object_mut()
+            .unwrap()
+            .remove("review_hold_released");
+        fs::write(&path, serde_json::to_vec(&legacy).unwrap()).unwrap();
+        let legacy = ReviewQueue::load(&path);
+        assert!(legacy.holds_review(legacy.get(URL).unwrap(), 3));
+    }
+
+    #[test]
+    fn resolved_draft_and_gone_entries_release_the_room() {
+        for state in [PrState::Draft, PrState::Merged, PrState::Closed] {
+            let mut q = queue();
+            let status = |state| PrStatus {
+                number: 1,
+                title: "PR".into(),
+                url: URL.into(),
+                state,
+                head_sha: "abcdef".into(),
+                ci: Ci::Passing { total: 1 },
+                ankra: None,
+                marker: None,
+                review_decision: None,
+                merged_at: None,
+                fetched_at_ms: 2,
+            };
+            q.apply_status(URL, Ok(status(PrState::Open)), 2);
+            q.apply_status(URL, Ok(status(state)), 3);
+            assert!(!q.holds_review(q.get(URL).unwrap(), 3), "{state:?}");
+            if state.is_gone() {
+                assert_eq!(q.visible(3).len(), 1, "grace remains in the list");
+            }
+        }
+        for reviewed in [false, true] {
+            let mut q = queue();
+            if reviewed {
+                q.mark_reviewed(URL, 2);
+            } else {
+                q.dismiss(URL, 2);
+            }
+            assert!(!q.holds_review(q.get(URL).unwrap(), 3));
+        }
     }
 }

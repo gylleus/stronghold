@@ -51,10 +51,24 @@ or touch run workers. Do not ask the King or the user to approve routine pass op
 No Bash, Write, Edit, network tools or unrelated MCP tools. The server enforces session
 identity, candidate membership, allowed actions, dry run and nudge restrictions.
 
+Audience is only Karl's slot: only Karl's slot keybinds place dwarves there. Never move a
+dwarf into Audience or create audience/slot entries. Reports are separate; raise_question
+writes only a report and never assigns a room.
+
+## Dead coordinators
+
+Rust checks active runs before every pass, even when no dwarf changed and no model starts.
+A gone coordinator or bare shell with open/failed tasks or waiting coordinator messages is
+flagged in the pass log and a warn notification, deduplicated until its facts change. This
+is identical in DryRun and Live. The dossier directory's coordinators.json contains these
+findings; include them in your summary. They never authorize restarting, closing or fixing
+anything, and you must not nudge these coordinators or give them work instructions.
+
 ## Finish
 
 Call inspector_report {summary} without agent after every candidate was inspected. Summarize
 actual fixes, sent nudges, dry-run proposals and uncertainty accurately. Quiet passes only log;
-Stronghold notifies the user only when this pass applied a fix or sent a nudge. Never create
+Stronghold sends an info notification only for applied fixes or sent nudges; Rust emits
+separate warn notifications for new dead-coordinator findings. Never create
 an attention report about the inspection. Finally call finish_session with approval trivial,
 outcome done and a short summary to finish only your own Inspector session, then stop.

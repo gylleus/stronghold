@@ -414,6 +414,7 @@ mod tests {
             agent_handle: None,
             source: "tool",
             marked_ms: 0,
+            review_hold_released: false,
             state: Some(PrState::Open),
             ci: Some(Ci::Passing { total: 9 }),
             head_sha: Some("92b1c94".into()),

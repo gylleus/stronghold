@@ -52,6 +52,8 @@ pub struct TerminalPanelResponse {
 pub enum InputKind {
     /// The draft, with Enter.
     Text,
+    /// A reviewed agent suggestion; it must not clear an unrelated draft.
+    SuggestedCommand,
     Enter,
     Escape,
     Digit(u8),
@@ -64,7 +66,7 @@ pub enum InputKind {
 impl InputKind {
     fn done_label(self) -> String {
         match self {
-            InputKind::Text => "sent ✓".into(),
+            InputKind::Text | InputKind::SuggestedCommand => "sent ✓".into(),
             InputKind::Enter => "Enter sent ✓".into(),
             InputKind::Escape => "Esc sent ✓".into(),
             InputKind::Digit(d) => format!("{d} sent ✓"),
@@ -162,6 +164,8 @@ pub struct InputPanelState {
     pub interrupt: InterruptGuard,
     /// Show the terminal's live screen instead of the conversation.
     pub show_screen: bool,
+    /// Bound to the terminal selected when the suggestion was clicked.
+    command_review: Option<(String, String)>,
 }
 
 impl InputPanelState {
@@ -179,16 +183,18 @@ impl InputPanelState {
 
     /// Whether a text send for `handle` is still in flight.
     pub fn text_pending(&self, handle: &str) -> bool {
-        self.pending
-            .values()
-            .any(|p| p.handle == handle && p.kind == InputKind::Text)
+        self.pending.values().any(|p| {
+            p.handle == handle && matches!(p.kind, InputKind::Text | InputKind::SuggestedCommand)
+        })
     }
 
     /// Records that `request` was queued as `id`.
     pub fn submitted(&mut self, id: ActionId, request: &ActionRequest) {
         let handle = request.action.handle().to_owned();
         let sent_draft = match (&request.action, request.kind) {
-            (Action::Send { .. }, InputKind::Text) => Some(self.draft(&handle).to_owned()),
+            (Action::Send { .. } | Action::Shell { .. }, InputKind::Text) => {
+                Some(self.draft(&handle).to_owned())
+            }
             _ => None,
         };
         self.statuses
@@ -232,7 +238,8 @@ impl InputPanelState {
         if !newer_pending {
             self.statuses.insert(pending.handle.clone(), status);
         }
-        result.outcome.is_ok() && matches!(result.action, Action::Send { .. })
+        result.outcome.is_ok()
+            && matches!(result.action, Action::Send { .. } | Action::Shell { .. })
     }
 }
 
@@ -483,6 +490,13 @@ pub fn terminal_panel(
     let blocked = input_block_reason(terminal, screen);
     let prompt = screen.and_then(|s| detect_prompt(&s.lines, node.agent.as_ref()));
     let needs_input = node.state == NodeState::NeedsInput || prompt.is_some();
+    if state
+        .command_review
+        .as_ref()
+        .is_some_and(|(target, _)| target != handle)
+    {
+        state.command_review = None;
+    }
     egui::Panel::bottom("terminal_input")
         .resizable(false)
         .show(ui, |ui| {
@@ -497,6 +511,15 @@ pub fn terminal_panel(
             }
             input_area(ui, handle, state, blocked, now_ms, &mut response.requests);
         });
+    command_review(
+        ui,
+        handle,
+        &node.label,
+        state,
+        blocked.is_none() && !needs_input && node.state != NodeState::Working,
+        &mut response.requests,
+    );
+    route_shell_requests(node, needs_input, state, &mut response.requests);
     let show_chat = conversation.is_some() && !state.show_screen;
     if !show_chat {
         screen_view(ui, "terminal_screen", screen, agent, needs_input);
@@ -515,11 +538,112 @@ pub fn terminal_panel(
     response.select = crate::ui::chat::transcript_conversation(
         ui,
         ("agent_conversation", &node.id),
-        conversation.take(),
+        conversation.as_deref_mut(),
         working,
         is_node,
     );
+    if let Some(command) = conversation.and_then(|view| view.suggested_command.take()) {
+        state.command_review = Some((handle.to_owned(), command));
+        ui.ctx().request_repaint();
+    }
     response
+}
+
+/// Transform only explicit user shell submissions; replies and slash commands stay verbatim.
+fn route_shell_requests(
+    node: &Node,
+    needs_input: bool,
+    state: &mut InputPanelState,
+    requests: &mut Vec<ActionRequest>,
+) {
+    requests.retain_mut(|request| {
+        if !matches!(request.kind, InputKind::Text | InputKind::SuggestedCommand) {
+            return true;
+        }
+        let Action::Send { handle, input } = &request.action else {
+            return true;
+        };
+        let text = input.text.as_deref().unwrap_or_default();
+        let result = crate::agent_input::bang_command(text).and_then(|command| {
+            let Some(command) = command else {
+                return Ok(None);
+            };
+            if needs_input || node.state == NodeState::Working {
+                return Err("Wait for the agent's prompt before running a shell command. Use Esc to interrupt.");
+            }
+            let unknown = "Agent type is unknown. Open this terminal in Orca to run the command.";
+            let agent = node.agent.as_ref().ok_or(unknown)?;
+            crate::agent_input::shell_inputs(agent, command)?;
+            Ok(Some(Action::Shell {
+                handle: handle.clone(),
+                command: command.into(),
+                agent: agent.clone(),
+            }))
+        });
+        match result {
+            Ok(Some(action)) => {
+                request.action = action;
+                true
+            }
+            Ok(None) => true,
+            Err(message) => {
+                state.statuses.insert(handle.clone(), InputStatus::Err {
+                    kind: request.kind,
+                    message: message.into(),
+                });
+                false
+            }
+        }
+    });
+}
+
+fn command_review(
+    ui: &mut egui::Ui,
+    handle: &str,
+    label: &str,
+    state: &mut InputPanelState,
+    enabled: bool,
+    requests: &mut Vec<ActionRequest>,
+) {
+    let Some((target, command)) = &state.command_review else {
+        return;
+    };
+    if target != handle {
+        return;
+    }
+    let mut run = false;
+    let mut cancel = false;
+    let modal =
+        egui::Modal::new(egui::Id::new(("shell_command_review", handle))).show(ui.ctx(), |ui| {
+            ui.set_max_width(560.0);
+            ui.heading(format!("Run in {label}?"));
+            ui.label("This command came from agent text. Review it before running.");
+            ui.add(
+                egui::Label::new(egui::RichText::new(format!("! {command}")).monospace()).wrap(),
+            );
+            ui.horizontal(|ui| {
+                run = ui
+                    .add_enabled(
+                        enabled && !state.text_pending(handle),
+                        egui::Button::new("Run command"),
+                    )
+                    .clicked();
+                cancel = ui.button("Cancel").clicked();
+            });
+            if !enabled {
+                ui.weak("Wait for the agent's prompt and a writable terminal.");
+            }
+        });
+    if run {
+        requests.push(ActionRequest::send(
+            handle,
+            InputKind::SuggestedCommand,
+            TerminalInput::line(format!("! {command}")),
+        ));
+    }
+    if run || cancel || modal.should_close() {
+        state.command_review = None;
+    }
 }
 
 /// Open in Orca and Whip for `node`, in a right-to-left header (Whip is added first so it ends
@@ -680,7 +804,9 @@ fn input_area(
             .add(
                 egui::TextEdit::multiline(state.draft_mut(handle))
                     .id(edit_id)
-                    .hint_text("Type a reply…  Enter sends, Shift+Enter adds a line")
+                    .hint_text(
+                        "Reply, ! command or /command…  Enter sends, Shift+Enter adds a line",
+                    )
                     .font(egui::TextStyle::Monospace)
                     .desired_rows(2)
                     .desired_width(f32::INFINITY),
@@ -1001,6 +1127,131 @@ fn state_label(state: NodeState) -> &'static str {
 mod tests {
     use super::*;
     use crate::model::NodeId;
+
+    #[test]
+    fn bang_routing_uses_native_agent_and_preserves_normal_slash_input() {
+        for agent in [
+            crate::orca::AgentIdentity::Claude,
+            crate::orca::AgentIdentity::Codex,
+        ] {
+            let mut node = node(NodeKind::Worker, true, Some("t1"));
+            node.agent = Some(agent.clone());
+            for text in ["!pwd", "! pwd", "/model", "hello"] {
+                let mut state = InputPanelState::default();
+                let original =
+                    ActionRequest::send("t1", InputKind::Text, TerminalInput::line(text));
+                let mut requests = vec![original.clone()];
+                route_shell_requests(&node, false, &mut state, &mut requests);
+                if text.starts_with('!') {
+                    assert_eq!(
+                        requests[0].action,
+                        Action::Shell {
+                            handle: "t1".into(),
+                            command: "pwd".into(),
+                            agent: agent.clone()
+                        }
+                    );
+                } else {
+                    assert_eq!(requests, vec![original]);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn shell_does_not_enter_menus_busy_agents_or_unknown_terminals() {
+        for (agent, busy, needs_input, text) in [
+            (None, false, false, "! pwd"),
+            (
+                Some(crate::orca::AgentIdentity::Claude),
+                true,
+                false,
+                "! pwd",
+            ),
+            (
+                Some(crate::orca::AgentIdentity::Claude),
+                false,
+                true,
+                "! pwd",
+            ),
+            (Some(crate::orca::AgentIdentity::Codex), false, false, "!"),
+        ] {
+            let mut node = node(NodeKind::Worker, true, Some("t1"));
+            node.agent = agent;
+            if busy {
+                node.state = NodeState::Working;
+            }
+            let mut state = InputPanelState::default();
+            *state.draft_mut("t1") = text.into();
+            let mut requests = vec![ActionRequest::send(
+                "t1",
+                InputKind::Text,
+                TerminalInput::line(text),
+            )];
+            route_shell_requests(&node, needs_input, &mut state, &mut requests);
+            assert!(requests.is_empty());
+            assert!(matches!(state.status("t1"), Some(InputStatus::Err { .. })));
+            assert_eq!(state.draft("t1"), text);
+        }
+    }
+
+    #[test]
+    fn suggestion_requires_confirmation_and_keeps_the_draft() {
+        let mut state = InputPanelState::default();
+        *state.draft_mut("t1") = "unfinished reply".into();
+        state.command_review = Some(("t1".into(), "pwd".into()));
+        let mut requests = Vec::new();
+        let ctx = egui::Context::default();
+        let mut output = ctx.run_ui(Default::default(), |ui| {
+            command_review(ui, "t1", "Dwarf", &mut state, true, &mut requests)
+        });
+        output.textures_delta.clear();
+        assert!(requests.is_empty(), "rendering a suggestion never sends it");
+        crate::ui::test_util::click_label("Cancel", |ui| {
+            command_review(ui, "t1", "Dwarf", &mut state, true, &mut requests)
+        });
+        assert!(requests.is_empty());
+        assert!(state.command_review.is_none());
+        state.command_review = Some(("t1".into(), "pwd".into()));
+        crate::ui::test_util::click_label("Run command", |ui| {
+            command_review(ui, "t1", "Dwarf", &mut state, true, &mut requests)
+        });
+        assert_eq!(requests.len(), 1);
+        let mut node = node(NodeKind::Worker, true, Some("t1"));
+        node.agent = Some(crate::orca::AgentIdentity::Claude);
+        route_shell_requests(&node, false, &mut state, &mut requests);
+        state.submitted(1, &requests[0]);
+        assert!(state.text_pending("t1"));
+        assert!(state.on_result(
+            &ActionResult {
+                id: 1,
+                action: requests[0].action.clone(),
+                outcome: Ok(()),
+                note: None
+            },
+            0
+        ));
+        assert_eq!(state.draft("t1"), "unfinished reply");
+    }
+
+    #[test]
+    fn confirmation_cannot_send_to_a_different_or_disabled_terminal() {
+        let mut state = InputPanelState {
+            command_review: Some(("t1".into(), "pwd".into())),
+            ..Default::default()
+        };
+        let mut requests = Vec::new();
+        let ctx = egui::Context::default();
+        let mut output = ctx.run_ui(Default::default(), |ui| {
+            command_review(ui, "t2", "Other", &mut state, true, &mut requests)
+        });
+        output.textures_delta.clear();
+        assert!(requests.is_empty());
+        crate::ui::test_util::click_label("Run command", |ui| {
+            command_review(ui, "t1", "Dwarf", &mut state, false, &mut requests)
+        });
+        assert!(requests.is_empty());
+    }
 
     fn node(kind: NodeKind, live: bool, handle: Option<&str>) -> Node {
         Node {

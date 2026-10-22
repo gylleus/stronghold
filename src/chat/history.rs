@@ -36,6 +36,7 @@ pub enum HistoryRecord {
     Notice(String),
     /// A slash command, background task note or shell escape.
     System(String),
+    CommandOutput(String),
 }
 
 /// The records of one transcript `line`; empty for records a pane does not show (meta,
@@ -137,11 +138,28 @@ fn user_records(record: &Value) -> Vec<HistoryRecord> {
 /// become short system lines, Stronghold's notes to the King are taken off.
 fn prompt_record(text: &str) -> Option<HistoryRecord> {
     let text = text.trim();
+    if text.starts_with("<bash-stdout>") || text.starts_with("<bash-stderr>") {
+        let stdout = raw_tag(text, "bash-stdout").unwrap_or_default();
+        let stderr = raw_tag(text, "bash-stderr").unwrap_or_default();
+        let output = [stdout, stderr]
+            .into_iter()
+            .filter(|s| !s.is_empty())
+            .collect::<Vec<_>>()
+            .join("\n");
+        return Some(HistoryRecord::CommandOutput(cut(if output.is_empty() {
+            "(no output)".into()
+        } else {
+            output
+        })));
+    }
+    if text.starts_with("<local-command-stdout>") {
+        return tag(text, "local-command-stdout")
+            .filter(|s| !s.is_empty())
+            .map(|s| HistoryRecord::CommandOutput(cut(s.to_owned())));
+    }
     if text.is_empty()
         || text.starts_with("<system-reminder>")
         || text.starts_with("<local-command-")
-        || text.starts_with("<bash-stdout>")
-        || text.starts_with("<bash-stderr>")
     {
         return None;
     }
@@ -200,12 +218,16 @@ fn strip_notes(mut text: &str) -> (bool, &str) {
 }
 
 /// The text between `<name>` and `</name>` in `text`, trimmed.
-fn tag<'a>(text: &'a str, name: &str) -> Option<&'a str> {
+pub(crate) fn tag<'a>(text: &'a str, name: &str) -> Option<&'a str> {
+    raw_tag(text, name).map(str::trim)
+}
+
+fn raw_tag<'a>(text: &'a str, name: &str) -> Option<&'a str> {
     let open = format!("<{name}>");
     let close = format!("</{name}>");
     let start = text.find(&open)? + open.len();
     let end = text[start..].find(&close)? + start;
-    Some(text[start..end].trim())
+    Some(&text[start..end])
 }
 
 /// `block` with long tool results and input strings cut to [`MAX_KEPT_CHARS`].
@@ -241,7 +263,7 @@ fn shrink_value(value: &mut Value) {
     }
 }
 
-fn cut(text: String) -> String {
+pub(crate) fn cut(text: String) -> String {
     match text.char_indices().nth(MAX_KEPT_CHARS) {
         Some((at, _)) => format!("{}…", &text[..at]),
         None => text,
@@ -270,6 +292,9 @@ impl Transcript {
             HistoryRecord::Notice(text) if text == COMPACTED_NOTICE => self.compacted(),
             HistoryRecord::Notice(text) => self.push_notice(text.clone()),
             HistoryRecord::System(text) => self.push_system(text.clone()),
+            HistoryRecord::CommandOutput(text) => self
+                .items
+                .push(super::ChatItem::CommandOutput(text.clone())),
         }
         // Legacy history must never acquire the time at which it was loaded.
         self.set_timestamps(start, None);
@@ -371,6 +396,25 @@ mod tests {
     use super::*;
     use crate::chat::ChatItem;
     use crate::chat::transcript::ToolOutcome;
+
+    #[test]
+    fn native_claude_shell_records_keep_command_stdout_stderr_and_empty_output() {
+        let t = transcript_of(&jsonl(&[
+            prompt("<bash-input>printf hi</bash-input>"),
+            prompt("<bash-stdout>  hi</bash-stdout><bash-stderr>warning</bash-stderr>"),
+            prompt("<bash-input>true</bash-input>"),
+            prompt("<bash-stdout></bash-stdout><bash-stderr></bash-stderr>"),
+        ]));
+        assert_eq!(
+            t.items,
+            vec![
+                ChatItem::System("! printf hi".into()),
+                ChatItem::CommandOutput("  hi\nwarning".into()),
+                ChatItem::System("! true".into()),
+                ChatItem::CommandOutput("(no output)".into()),
+            ]
+        );
+    }
 
     fn jsonl(records: &[Value]) -> String {
         records.iter().map(|r| format!("{r}\n")).collect()
@@ -576,6 +620,7 @@ mod tests {
                     auto: false,
                 }),
                 ChatItem::System("/model opus".into()),
+                ChatItem::CommandOutput("Set model".into()),
                 ChatItem::System("! ls".into()),
                 ChatItem::System("Agent \"Map\" finished".into()),
                 ChatItem::Notice(COMPACTED_NOTICE.into()),

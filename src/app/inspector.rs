@@ -2,8 +2,12 @@
 
 use super::{StrongholdApp, now_ms, repaint_once};
 use crate::{
+    agent_reports::Store,
+    control::{ControlError, ErrorCode},
     inspector::{
+        Agent, Corrections, FixRequest,
         candidates::{Candidate, eligible},
+        corrections::Stores,
         report::Watch,
         session::Session,
     },
@@ -74,20 +78,13 @@ impl StrongholdApp {
                     .map(|r| serde_json::to_value(r).expect("report"))
                     .collect();
                 let ready = self.clan.pr_ready().contains(&node.id);
-                let room = if self
-                    .attention
-                    .ordered_entries()
-                    .iter()
-                    .any(|e| e.node_id == node.id.as_str())
-                    && node.state != crate::model::NodeState::NeedsInput
-                {
-                    "Audience".into()
-                } else {
-                    format!(
-                        "{:?}",
-                        crate::ui::farm::layout::home(node.kind, node.state, ready)
-                    )
-                };
+                let room = dossier_room(
+                    node.kind,
+                    node.state,
+                    ready,
+                    node.id.as_str(),
+                    self.attention.ordered_entries(),
+                );
                 Candidate {
                     id: node.id.to_string(),
                     handle: handle.into(),
@@ -180,6 +177,17 @@ impl StrongholdApp {
         match self.inspector.reports.poll() {
             Ok(reports) => {
                 for report in reports {
+                    for warning in &report.warnings {
+                        self.raise(crate::notify::Incoming::new(
+                            crate::notify::Source::Inspector,
+                            crate::notify::Severity::Warn,
+                            "Inspector: dead coordinator",
+                            warning,
+                        ));
+                    }
+                    if report.applied == 0 {
+                        continue;
+                    }
                     self.raise(crate::notify::Incoming::new(
                         crate::notify::Source::Inspector,
                         crate::notify::Severity::Info,
@@ -202,14 +210,182 @@ impl StrongholdApp {
             self.inspector.session.busy(),
             manual,
         ) {
+            let Some(clan) = self.data.clone() else {
+                return;
+            };
             let candidates = self.inspector_candidates();
-            if let Err(e) = self
-                .inspector
-                .session
-                .start(&settings, candidates, repaint_once(ctx))
+            if let Err(e) =
+                self.inspector
+                    .session
+                    .start(&settings, candidates, clan, repaint_once(ctx))
             {
                 self.inspector.session.error = Some(e.to_string());
             }
         }
+    }
+}
+
+fn dossier_room(
+    kind: crate::model::NodeKind,
+    state: crate::model::NodeState,
+    ready: bool,
+    id: &str,
+    entries: &[crate::attention::Entry],
+) -> String {
+    if entries.iter().any(|e| e.is_slot() && e.node_id == id)
+        && state != crate::model::NodeState::NeedsInput
+    {
+        "Audience (Karl's slot)".into()
+    } else {
+        format!("{:?}", crate::ui::farm::layout::home(kind, state, ready))
+    }
+}
+
+fn failed(error: impl std::fmt::Display) -> ControlError {
+    ControlError::new(ErrorCode::Failed, error.to_string())
+}
+
+pub(super) fn restored_asks() -> crate::ask::Asks {
+    let mut asks = crate::ask::Asks::new();
+    let path = Corrections::default_path();
+    if path.exists() {
+        match Corrections::open(&path) {
+            Ok(journal) => journal.restore_ask_suppressions(&mut asks),
+            Err(error) => log::warn!("restoring Inspector asks: {error}"),
+        }
+    }
+    asks
+}
+
+impl StrongholdApp {
+    pub(super) fn control_inspector_fix(
+        &mut self,
+        request: FixRequest,
+    ) -> Result<Value, ControlError> {
+        let node = self.control_node(&request.agent)?.clone();
+        Agent::from_node(&node)
+            .map_err(|e| ControlError::new(ErrorCode::Refused, e.to_string()))?;
+        let inferred_ask = self
+            .claude_data
+            .as_ref()
+            .and_then(|data| data.turn(node.terminal_handle.as_deref()?))
+            .and_then(|turn| turn.question.as_ref())
+            .map(|q| crate::ask::PendingAsk {
+                question: q.text.clone(),
+                at_ms: q.at_ms,
+            });
+        let now = now_ms();
+        let correction = {
+            let mut journal = Corrections::open(&Corrections::default_path()).map_err(failed)?;
+            let mut reports =
+                Store::open(&crate::claude::hook::data_dir().join(crate::agent_reports::FILE))
+                    .map_err(failed)?;
+            let mut stores = Stores {
+                review: &mut self.review.queue,
+                review_path: self.review.path.as_deref(),
+                reports: &mut reports,
+                asks: &mut self.asks,
+                inferred_ask,
+            };
+            journal
+                .apply(&node, request, &mut stores, now)
+                .map_err(failed)?
+        };
+        if correction.applied {
+            self.overlays_changed = true;
+        }
+        serde_json::to_value(correction).map_err(failed)
+    }
+
+    pub(super) fn control_inspector_undo(&mut self, id: &str) -> Result<Value, ControlError> {
+        let correction = {
+            let mut journal = Corrections::open(&Corrections::default_path()).map_err(failed)?;
+            let correction = journal
+                .get(id)
+                .ok_or_else(|| ControlError::not_found("correction not found"))?;
+            match self.control_node(&correction.agent.terminal_handle) {
+                Ok(node) => {
+                    Agent::from_node(node)
+                        .map_err(|e| ControlError::new(ErrorCode::Refused, e.to_string()))?;
+                }
+                Err(error) if error.code == ErrorCode::NotFound => {}
+                Err(error) => return Err(error),
+            }
+            let inferred_ask = self
+                .claude_data
+                .as_ref()
+                .and_then(|data| data.turn(&correction.agent.terminal_handle))
+                .and_then(|turn| turn.question.as_ref())
+                .map(|q| crate::ask::PendingAsk {
+                    question: q.text.clone(),
+                    at_ms: q.at_ms,
+                });
+            let mut reports =
+                Store::open(&crate::claude::hook::data_dir().join(crate::agent_reports::FILE))
+                    .map_err(failed)?;
+            journal
+                .undo(
+                    id,
+                    &mut Stores {
+                        review: &mut self.review.queue,
+                        review_path: self.review.path.as_deref(),
+                        reports: &mut reports,
+                        asks: &mut self.asks,
+                        inferred_ask,
+                    },
+                    now_ms(),
+                )
+                .map_err(failed)?
+        };
+        self.overlays_changed = true;
+        serde_json::to_value(correction).map_err(failed)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::model::{NodeKind, NodeState};
+    #[test]
+    fn dossier_room_only_calls_a_saved_slot_audience() {
+        let mut entry = crate::attention::Entry {
+            node_id: "a".into(),
+            handle: "a".into(),
+            label: "A".into(),
+            slot: 0,
+            queued_at_ms: 1,
+            report: None,
+        };
+        assert_eq!(
+            dossier_room(
+                NodeKind::Terminal,
+                NodeState::Working,
+                true,
+                "a",
+                &[entry.clone()]
+            ),
+            "Storage"
+        );
+        entry.slot = 2;
+        assert_eq!(
+            dossier_room(
+                NodeKind::Terminal,
+                NodeState::Working,
+                true,
+                "a",
+                &[entry.clone()]
+            ),
+            "Audience (Karl's slot)"
+        );
+        assert_eq!(
+            dossier_room(
+                NodeKind::Terminal,
+                NodeState::NeedsInput,
+                true,
+                "a",
+                &[entry]
+            ),
+            "Landing"
+        );
     }
 }

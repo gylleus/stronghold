@@ -159,9 +159,8 @@ pub struct Dwarf {
     pub facing_right: bool,
     /// Opacity, for released workers and finished subagents.
     pub alpha: f32,
-    /// Name shown under the dwarf (its node label, or a coordinator's run away from its
-    /// tunnel); `None` for the King, coordinators at their tunnel's mouth (the tunnel is
-    /// labelled) and subagents.
+    /// Name shown under the dwarf (its node label); `None` for the King, subagents,
+    /// and coordinators at their labelled tunnel's mouth.
     pub tag: Option<String>,
     /// The coding agent it runs, when known.
     pub agent: Option<AgentIdentity>,
@@ -579,7 +578,7 @@ pub(super) fn band(size: Vec2, a: f32, crowd: Crowd) -> Band {
     } else {
         0.0
     };
-    let audience_w = super::attention::width(size, a);
+    let audience_w = super::attention::width(size, a, crowd.audience);
     let mut king_x = size.x * 0.5;
     let audience_h = if crowd.audience > 0 {
         let left = landing_left + 0.2 * a;
@@ -696,10 +695,8 @@ pub enum Home {
     Trail,
 }
 
-/// The state → place rule: waiting on the user goes to the landing, done or idle with a PR
-/// ready for review goes to storage (never workers), all else stays at its post (a coordinator
-/// at the mouth, a worker in the chamber). Finished dwarves without review work sleep there;
-/// failed ones turn red. Subagents trail their parent whatever their state.
+/// Waiting goes to the landing; an active review hold keeps non-workers in storage.
+/// Subagents trail their parent; other dwarves stay at their post.
 pub fn home(kind: NodeKind, state: NodeState, pr_ready: bool) -> Home {
     match kind {
         NodeKind::King => return Home::King,
@@ -714,7 +711,11 @@ pub fn home(kind: NodeKind, state: NodeState, pr_ready: bool) -> Home {
     }
     match state {
         NodeState::NeedsInput => Home::Landing,
-        NodeState::Done | NodeState::Idle if pr_ready && kind != NodeKind::Worker => Home::Storage,
+        NodeState::Working | NodeState::Done | NodeState::Idle
+            if pr_ready && kind != NodeKind::Worker =>
+        {
+            Home::Storage
+        }
         NodeState::Working
         | NodeState::Idle
         | NodeState::Stalled
@@ -892,7 +893,10 @@ fn layout_librarians(input: &FarmInput, rect: Rect, plan: &mut RoomPlan) -> Scen
             n.kind == NodeKind::Lorekeeper
                 && !input.hidden.contains(&n.id)
                 && !is_history(n)
-                && !input.attention.iter().any(|e| e.node_id == n.id.as_str())
+                && !input
+                    .attention
+                    .iter()
+                    .any(|e| e.is_slot() && e.node_id == n.id.as_str())
         })
         .collect();
     if librarians.is_empty() {
@@ -943,13 +947,7 @@ fn layout_rooms(input: &FarmInput, rect: Rect, plan: &mut RoomPlan) -> Scene {
     let present: Vec<&Node> = snapshot
         .nodes
         .iter()
-        .filter(|n| {
-            input
-                .attention
-                .iter()
-                .any(|e| e.node_id == n.id.as_str() && e.report.is_some())
-                || (!input.hidden.contains(&n.id) && !is_history(n))
-        })
+        .filter(|n| !input.hidden.contains(&n.id) && !is_history(n))
         .collect();
     let finished = finished_runs(snapshot, &present);
     // A finished run's coordinator is just a terminal now: no tunnel of its own.
@@ -973,6 +971,7 @@ fn layout_rooms(input: &FarmInput, rect: Rect, plan: &mut RoomPlan) -> Scene {
     let queued: HashMap<&str, usize> = input
         .attention
         .iter()
+        .filter(|e| e.is_slot())
         .enumerate()
         .map(|(i, e)| (e.node_id.as_str(), i))
         .collect();
@@ -1311,18 +1310,7 @@ fn layout_rooms(input: &FarmInput, rect: Rect, plan: &mut RoomPlan) -> Scene {
         } else {
             a
         };
-        let mut placed = dwarf(node, spot, pos, size, home, is_pr, input.now_ms);
-        // A coordinator away from its tunnel's mouth is named by its run.
-        if matches!(node.kind, NodeKind::Coordinator | NodeKind::Attendant)
-            && matches!(home, Home::Landing | Home::Storage)
-        {
-            let objective = snapshot
-                .runs
-                .iter()
-                .find(|r| node.run_id.as_ref() == Some(&r.id))
-                .and_then(|r| r.objective.as_deref());
-            placed.tag = Some(objective.unwrap_or(&node.label).to_string());
-        }
+        let placed = dwarf(node, spot, pos, size, home, is_pr, input.now_ms);
         dwarves.push(placed);
     }
     let mut beds = Vec::new();
@@ -1514,6 +1502,11 @@ fn dwarf(
             _ if node.is_parked() => Some(node.label.clone()),
             NodeKind::Envoy => Some("Envoy".into()),
             NodeKind::Worker | NodeKind::Terminal | NodeKind::Lorekeeper | NodeKind::Inspector => {
+                Some(node.label.clone())
+            }
+            NodeKind::Coordinator | NodeKind::Attendant
+                if matches!(home, Home::Landing | Home::Storage) =>
+            {
                 Some(node.label.clone())
             }
             NodeKind::Coordinator | NodeKind::Attendant | NodeKind::Subagent | NodeKind::King => {

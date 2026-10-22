@@ -304,30 +304,30 @@ pub const ACTIONS: &[Action] = &[
     action(
         ActionId::NextNode,
         "next_node",
-        "Next node",
-        "navigate go",
-        Some("j"),
+        "Next dwarf",
+        "navigate go node hold",
+        Some("⌘] / j"),
     ),
     action(
         ActionId::PrevNode,
         "prev_node",
-        "Previous node",
-        "navigate go back",
-        Some("k"),
+        "Previous dwarf",
+        "navigate go back node hold",
+        Some("⌘[ / k"),
     ),
     action(
         ActionId::HistoryBack,
         "history_back",
         "Back",
         "history previous last return selection navigate go",
-        Some("⌘["),
+        Some("⌘⇧["),
     ),
     action(
         ActionId::HistoryForward,
         "history_forward",
         "Forward",
         "history next selection navigate go",
-        Some("⌘]"),
+        Some("⌘⇧]"),
     ),
     action(
         ActionId::OpenInOrca,
@@ -702,13 +702,19 @@ mod tests {
                 continue;
             };
             let key = label.split_whitespace().next().unwrap();
-            let event = match key.strip_prefix('⌘') {
-                Some(name) => Event::Key {
+            let modified = key.strip_prefix('⌘').map(|name| {
+                name.strip_prefix('⇧')
+                    .map_or((name, Modifiers::COMMAND), |name| {
+                        (name, Modifiers::COMMAND | Modifiers::SHIFT)
+                    })
+            });
+            let event = match modified {
+                Some((name, modifiers)) => Event::Key {
                     key: Key::from_name(name).unwrap_or_else(|| panic!("{label}")),
                     physical_key: None,
                     pressed: true,
                     repeat: false,
-                    modifiers: Modifiers::COMMAND,
+                    modifiers,
                 },
                 None => Event::Text(key.to_string()),
             };

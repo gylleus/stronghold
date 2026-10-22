@@ -10,23 +10,13 @@ use crate::{
     review::mark::Origin,
 };
 use anyhow::{Context, Result, ensure};
-use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::{collections::BTreeMap, path::Path};
 
 pub const PREFIX: &str = "Stronghold inspector:";
 pub const NUDGE_INTERVAL_MS: i64 = 2 * 60 * 60_000;
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
-pub enum Action {
-    MarkPrReady { pr_url: String },
-    ReleaseReviewHold { pr_url: String },
-    RestoreReviewHold { pr_url: String },
-    AckReport { report_id: String },
-    RaiseQuestion { question: String },
-    ClearStaleAsk,
-}
+use crate::inspector::Action;
 
 pub fn definitions() -> Vec<Value> {
     let action = json!({"type":"object","oneOf":[
@@ -99,6 +89,14 @@ fn check_target(
             .iter()
             .filter_map(|v| v.as_str().map(str::to_owned))
             .collect::<Vec<_>>();
+        ensure!(
+            !lines
+                .iter()
+                .rev()
+                .find(|l| !l.trim().is_empty())
+                .is_some_and(|l| l.trim() != "❯" && crate::detect::looks_like_shell_prompt(l)),
+            "Never nudge a dwarf at a bare shell"
+        );
         ensure!(
             crate::detect::composer_state(&lines, None) != crate::detect::ComposerState::Text,
             "Never overwrite unsubmitted composer text"
@@ -468,6 +466,35 @@ mod tests {
         );
     }
     #[test]
+    fn final_report_keeps_deterministic_findings_even_if_the_model_omits_them() {
+        let dir = tempfile::tempdir().unwrap();
+        let (saved, _, _) = fixture(dir.path(), Mode::DryRun);
+        let finding = super::super::coordinators::Finding {
+            run_id: "r".into(),
+            objective: "Build".into(),
+            coordinator: "gone".into(),
+            terminal_state: "gone".into(),
+            open_tasks: vec![("t".into(), "ready".into())],
+            failed_tasks: vec![],
+            waiting_messages: vec![],
+        };
+        crate::lorekeeper::write_json(&saved.pass_dir.join("coordinators.json"), &[finding])
+            .unwrap();
+        let report =
+            super::super::report::persist(dir.path(), &saved, "No corrections needed.").unwrap();
+        assert!(report.summary.contains("Dead coordinator: run r"));
+        assert!(
+            report.warnings.is_empty(),
+            "the preflight already notified this finding"
+        );
+        assert!(
+            super::super::report::Watch::new(dir.path().into())
+                .poll()
+                .unwrap()
+                .is_empty()
+        );
+    }
+    #[test]
     fn nudge_prefix_rate_limit_prompt_guards_and_live_notification() {
         let dir = tempfile::tempdir().unwrap();
         let (saved, origin, mut fake) = fixture(dir.path(), Mode::Live);
@@ -504,6 +531,20 @@ mod tests {
             )
             .is_err()
         );
+        fake.agent["screen"]["lines"] = json!(["Session ended", "user@host repo %"]);
+        assert!(
+            execute(
+                &mut fake,
+                dir.path(),
+                &saved,
+                &origin,
+                "inspector_nudge",
+                &args,
+                100
+            )
+            .is_err()
+        );
+        assert!(!fake.calls.iter().any(|(method, _)| method == "send"));
         fake.agent["screen"]["lines"] = json!(["Done.", "❯ "]);
         execute(
             &mut fake,
