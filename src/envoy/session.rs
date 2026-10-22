@@ -111,6 +111,7 @@ fn allowed_tools() -> Vec<String> {
                 "list_agents",
                 "get_agent",
                 "ask_user",
+                "report_to_karl",
             ]
             .into_iter()
             .chain(super::control::METHODS.iter().copied())
@@ -677,6 +678,7 @@ mod tests {
                 "list_agents",
                 "get_agent",
                 "ask_user",
+                "report_to_karl",
             ]
             .map(|n| format!("mcp__stronghold__{n}")),
         );

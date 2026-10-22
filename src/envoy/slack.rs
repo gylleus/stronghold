@@ -393,6 +393,7 @@ pub struct SlackChannel<I: SlackIo> {
     deadline: Option<Instant>,
     last_tick_ms: Option<i64>,
     api_backoff: BTreeMap<String, Instant>,
+    dm_lookup_errors: BTreeMap<&'static str, String>,
     groups_unavailable: bool,
     groups_error_logged: bool,
     needs_save: bool,
@@ -432,6 +433,7 @@ impl<I: SlackIo> SlackChannel<I> {
             deadline: None,
             last_tick_ms: None,
             api_backoff: BTreeMap::new(),
+            dm_lookup_errors: BTreeMap::new(),
             groups_unavailable: false,
             groups_error_logged: false,
             needs_save: false,
@@ -472,6 +474,7 @@ impl<I: SlackIo> SlackChannel<I> {
         }
         self.settings = settings;
         self.next_jobs.clear();
+        self.dm_lookup_errors.clear();
         self.groups_unavailable = false;
         self.groups_error_logged = false;
     }
