@@ -74,7 +74,7 @@ pub fn node_tooltip(
     now_ms: i64,
 ) {
     ui.set_max_width(420.0);
-    ui.label(RichText::new(&node.label).strong());
+    ui.add(eframe::egui::Label::new(RichText::new(&node.label).strong()).wrap());
     if node.kind == NodeKind::King {
         ui.label(format!("clan · {}", state_label(node.state)));
         if let Some(counts) = &node.preview {

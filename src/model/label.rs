@@ -2,7 +2,7 @@
 
 use crate::orca::{Task, Terminal, Worker};
 
-/// Labels longer than this are cut and end in `…`.
+/// Compact name tags longer than this are cut and end in `…`.
 pub const MAX_LABEL_CHARS: usize = 40;
 
 /// Drops leading status glyphs Claude and Codex put in terminal titles (`✳ `, `⠂ `, `· `).
@@ -31,7 +31,7 @@ pub fn terminal_label(terminal: &Terminal) -> String {
         .filter(|t| !t.is_empty())
         .or(terminal.branch_name().filter(|b| !b.is_empty()))
         .unwrap_or(&terminal.handle);
-    truncate_label(text)
+    text.trim().to_string()
 }
 
 /// The task's display name or title, else the worktree's chosen name, else the terminal's
@@ -49,8 +49,13 @@ pub fn worker_label(
             .filter(|s| !s.trim().is_empty())
     });
     match (task_text.or(worktree_name), terminal) {
-        (Some(text), _) => truncate_label(text),
+        (Some(text), _) => text.trim().to_string(),
         (None, Some(t)) => terminal_label(t),
-        (None, None) => truncate_label(worker.task_id.as_deref().unwrap_or(&worker.dispatch_id)),
+        (None, None) => worker
+            .task_id
+            .as_deref()
+            .unwrap_or(&worker.dispatch_id)
+            .trim()
+            .to_string(),
     }
 }

@@ -112,6 +112,7 @@ pub enum NodeState {
 pub struct Node {
     pub id: NodeId,
     pub kind: NodeKind,
+    /// Full display name. Renderers shorten it to fit; hover details retain the original.
     pub label: String,
     /// Set for live terminals and for workers (their last known terminal).
     pub terminal_handle: Option<String>,
@@ -770,7 +771,10 @@ fn terminal_node(
         kind,
         label: data
             .worktree_name(terminal.worktree_path.as_deref())
-            .map_or_else(|| label::terminal_label(terminal), label::truncate_label),
+            .map_or_else(
+                || label::terminal_label(terminal),
+                |name| name.trim().to_string(),
+            ),
         terminal_handle: Some(terminal.handle.clone()),
         live: true,
         run_id: None,
