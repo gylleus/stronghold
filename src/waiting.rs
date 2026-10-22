@@ -103,3 +103,100 @@ impl WaitingOnKarl {
             .or_insert(at);
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{
+        orca::{InboxMessage, WorkerTerminalState},
+        review::{MarkSource, Origin, ReadyMark},
+    };
+    use serde_json::json;
+
+    fn worker_data() -> ClanData {
+        ClanData {
+            terminals: vec![crate::orca::Terminal { handle: "worker".into(), ..Default::default() }],
+            tasks: [("run".into(), vec![serde_json::from_value(json!({
+                "id":"task", "run_id":"run", "status":"dispatched", "dispatch_id":"dispatch"
+            })).unwrap()])].into(),
+            workers: vec![serde_json::from_value(json!({
+                "dispatchId":"dispatch", "taskId":"task", "runId":"run", "dispatchStatus":"dispatched",
+                "agentTerminalHandle":"worker", "terminalState":"active"
+            })).unwrap()],
+            inbox: vec![serde_json::from_value::<InboxMessage>(json!({
+                "id":"ready", "run_id":"run", "from_handle":"worker", "type":"merge_ready",
+                "created_at":1, "body":"https://github.com/o/r/pull/1",
+                "payload":{"taskId":"task","dispatchId":"dispatch"}
+            })).unwrap()],
+            ..Default::default()
+        }
+    }
+
+    fn waits(data: &ClanData, queue: &ReviewQueue) -> bool {
+        let snapshot = ClanSnapshot::build(data, 100);
+        WaitingOnKarl::collect(data, &snapshot, queue, &[], 100)
+            .handles
+            .contains("worker")
+    }
+
+    #[test]
+    fn merge_wait_ends_on_merge_release_or_redispatch() {
+        let mut data = worker_data();
+        let mut queue = ReviewQueue::default();
+        assert!(waits(&data, &queue));
+        data.workers[0].terminal_state = Some(WorkerTerminalState::Released);
+        assert!(!waits(&data, &queue));
+        data = worker_data();
+        data.workers[0].dispatch_id = "next_dispatch".into();
+        data.tasks.get_mut("run").unwrap()[0].dispatch_id = Some("next_dispatch".into());
+        assert!(!waits(&data, &queue));
+        data = worker_data();
+        queue.add(
+            &ReadyMark::new(
+                "https://github.com/o/r/pull/1",
+                None,
+                None,
+                Origin::default(),
+                MarkSource::Tool,
+                1,
+            )
+            .unwrap(),
+        );
+        queue.apply_status(
+            "https://github.com/o/r/pull/1",
+            Ok(serde_json::from_value(json!({
+                "number":1,"title":"done","url":"https://github.com/o/r/pull/1", "state":"merged",
+                "head_sha":"abc", "ci":{"state":"none"}, "ankra":null,"marker":null,
+                "review_decision":null,"merged_at":null,"fetched_at_ms":2
+            }))
+            .unwrap()),
+            2,
+        );
+        assert!(!waits(&data, &queue));
+    }
+
+    #[test]
+    fn rejected_merge_report_is_not_a_wait_and_pending_gate_is() {
+        let mut data = worker_data();
+        data.inbox[0].payload = Some(
+            json!({
+                "taskId":"task", "dispatchId":"dispatch", "_orcaLifecycleRejection":{"code":"bad"}
+            })
+            .to_string(),
+        );
+        assert!(!waits(&data, &ReviewQueue::default()));
+        data.gates.insert(
+            "run".into(),
+            vec![crate::orca::gates::Gate {
+                id: "gate".into(),
+                run_id: "run".into(),
+                task_id: "task".into(),
+                question: "Choose".into(),
+                options: vec![],
+                status: "pending".into(),
+                resolution: None,
+            }],
+        );
+        assert!(waits(&data, &ReviewQueue::default()));
+    }
+}
