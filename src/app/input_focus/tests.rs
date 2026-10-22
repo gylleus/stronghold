@@ -92,24 +92,12 @@ fn only_live_writable_unparked_terminal_inputs_are_eligible() {
 }
 
 #[test]
-fn delayed_focus_is_cancelled_when_selection_or_input_changes() {
+fn delayed_focus_is_cancelled_when_selection_changes() {
     let ctx = egui::Context::default();
     let previous = egui::Id::new("previous field");
-    let node = dwarf();
-    let input = ui::terminal::input_id("worker");
-    for (selected, available) in [
-        (None, Some(input)),
-        (Some(NodeId::king()), Some(input)),
-        (Some(node.id.clone()), None),
-        (
-            Some(node.id.clone()),
-            Some(ui::terminal::input_id("replacement")),
-        ),
-    ] {
+    for selected in [None, Some(NodeId::king())] {
         ctx.memory_mut(|m| m.request_focus(previous));
-        Request::from_click(&node.id, Modifiers::NONE, Some(input))
-            .unwrap()
-            .apply(&ctx, selected.as_ref(), available);
+        Request::new(Some(dwarf().id)).apply(&ctx, selected.as_ref());
         assert_eq!(ctx.memory(|m| m.focused()), Some(previous));
     }
 }
@@ -128,6 +116,7 @@ struct Harness {
     conversation_first: bool,
     positions: Vec<(NodeId, Pos2)>,
     time: f64,
+    commands: Vec<ui::keys::KeyCommand>,
 }
 
 impl Harness {
@@ -150,6 +139,7 @@ impl Harness {
             conversation_first,
             positions: vec![],
             time: 0.0,
+            commands: vec![],
         }
     }
 
@@ -191,9 +181,6 @@ impl Harness {
                 0,
             );
         }
-        if let Some(request) = self.pending.take() {
-            request.apply(ui.ctx(), self.selected.as_ref(), self.available());
-        }
     }
 
     fn hold(&mut self, ui: &mut egui::Ui) {
@@ -219,7 +206,7 @@ impl Harness {
             self.clan
                 .click_node(&id, ui::clan_view::is_additive(modifiers));
             self.selected = self.clan.selected();
-            self.pending = Request::from_click(&id, modifiers, self.available());
+            self.pending = Some(Request::new(self.selected.clone()));
         }
     }
 
@@ -235,9 +222,9 @@ impl Harness {
             },
             |ui| {
                 if let Some(request) = &self.pending {
-                    request.apply(ui.ctx(), self.selected.as_ref(), self.available());
+                    request.apply(ui.ctx(), self.selected.as_ref());
                 }
-                assert!(ui::keys::take_commands(ui.ctx()).is_empty());
+                self.commands = ui::keys::take_commands(ui.ctx());
                 ui.input_mut(|i| i.modifiers = modifiers);
                 ui.columns(2, |columns| {
                     if self.conversation_first {
@@ -248,6 +235,9 @@ impl Harness {
                         self.conversation(&mut columns[1]);
                     }
                 });
+                if let Some(request) = self.pending.take() {
+                    request.apply(ui.ctx(), self.selected.as_ref());
+                }
             },
         );
         output.textures_delta.clear();
@@ -292,89 +282,86 @@ impl Harness {
 }
 
 #[test]
-fn hold_click_types_into_dwarf_and_king_in_either_pane_order() {
+fn selecting_a_dwarf_leaves_delete_available() {
     for conversation_first in [false, true] {
         let mut h = Harness::new(conversation_first);
         for id in [dwarf().id, NodeId::king(), dwarf().id] {
             h.gesture(&id, Modifiers::NONE, PointerButton::Primary, false);
+            h.frame(vec![], Modifiers::NONE);
             assert_eq!(h.selected.as_ref(), Some(&id));
-            h.frame(
-                vec![
-                    Event::Text("j".into()),
-                    Event::Text("hello".into()),
-                    Event::Key {
-                        key: egui::Key::Num3,
-                        physical_key: None,
-                        pressed: true,
-                        repeat: false,
-                        modifiers: Modifiers::NONE,
-                    },
-                    Event::Text("30".into()),
-                    Event::Key {
-                        key: egui::Key::Backtick,
-                        physical_key: Some(egui::Key::Backtick),
-                        pressed: true,
-                        repeat: false,
-                        modifiers: Modifiers::NONE,
-                    },
-                    Event::Text("§°`~".into()),
-                ],
-                Modifiers::NONE,
-            );
-            assert_eq!(h.ctx.memory(|m| m.focused()), h.available());
-            let draft = if id == NodeId::king() {
-                &h.chat.draft
-            } else {
-                h.input.draft_mut("worker")
-            };
             assert!(
-                draft.ends_with("jhello30§°`~"),
-                "typing reaches the clicked input"
+                !h.ctx.text_edit_focused(),
+                "selecting a dwarf must not start editing"
             );
-            // Reclicking an already selected dwarf restores focus too.
+            assert_eq!(
+                h.ctx.memory(|m| m.focused()),
+                Some(ui::keys::hold_focus_id())
+            );
+            // Starting to edit is explicit; selecting again must leave that editor.
             h.ctx
-                .memory_mut(|m| m.surrender_focus(h.available().unwrap()));
+                .memory_mut(|m| m.request_focus(h.available().unwrap()));
+            h.frame(vec![Event::Text("draft".into())], Modifiers::NONE);
+            assert!(h.ctx.text_edit_focused());
             h.gesture(&id, Modifiers::NONE, PointerButton::Primary, false);
             h.frame(vec![], Modifiers::NONE);
-            assert_eq!(h.ctx.memory(|m| m.focused()), h.available());
+            assert!(!h.ctx.text_edit_focused());
         }
     }
 }
 
 #[test]
-fn modifiers_drags_and_non_click_selection_do_not_focus_input() {
-    for modifiers in [
-        Modifiers::SHIFT,
-        Modifiers::COMMAND,
-        Modifiers::CTRL,
-        Modifiers::ALT,
-        Modifiers::MAC_CMD,
-    ] {
+fn additive_selection_returns_to_hold_without_editing() {
+    for modifiers in [Modifiers::SHIFT, Modifiers::COMMAND] {
         let mut h = Harness::new(false);
-        h.gesture(&dwarf().id, modifiers, PointerButton::Primary, false);
-        assert_ne!(
+        h.gesture(&dwarf().id, Modifiers::NONE, PointerButton::Primary, false);
+        h.ctx
+            .memory_mut(|m| m.request_focus(h.available().unwrap()));
+        h.frame(vec![], Modifiers::NONE);
+        h.gesture(&NodeId::king(), modifiers, PointerButton::Primary, false);
+        h.frame(vec![], Modifiers::NONE);
+        assert_eq!(h.clan.selection().len(), 2);
+        assert!(!h.ctx.text_edit_focused());
+        assert_eq!(
             h.ctx.memory(|m| m.focused()),
-            Some(ui::terminal::input_id("worker"))
-        );
-        assert!(h.pending.is_none());
-    }
-    for button in [
-        PointerButton::Primary,
-        PointerButton::Secondary,
-        PointerButton::Middle,
-    ] {
-        let mut h = Harness::new(false);
-        h.gesture(&dwarf().id, Modifiers::NONE, button, true);
-        assert!(h.pending.is_none());
-        assert_ne!(
-            h.ctx.memory(|m| m.focused()),
-            Some(ui::terminal::input_id("worker"))
+            Some(ui::keys::hold_focus_id())
         );
     }
-    let mut h = Harness::new(false);
-    h.clan.set_selected(Some(&dwarf().id));
-    h.selected = Some(dwarf().id);
-    h.frame(vec![], Modifiers::NONE);
-    assert!(h.pending.is_none());
-    assert_ne!(h.ctx.memory(|m| m.focused()), h.available());
+}
+
+#[test]
+fn selection_request_leaves_old_chat_and_terminal_inputs_and_enables_delete() {
+    for conversation_first in [false, true] {
+        for previous in [NodeId::king(), dwarf().id] {
+            let mut h = Harness::new(conversation_first);
+            h.gesture(&previous, Modifiers::NONE, PointerButton::Primary, false);
+            h.ctx
+                .memory_mut(|m| m.request_focus(h.available().unwrap()));
+            h.frame(vec![Event::Text("unfinished".into())], Modifiers::NONE);
+            assert!(h.ctx.text_edit_focused());
+            // Navigation, palette and attention selection enqueue the same request.
+            h.selected = Some(dwarf().id);
+            h.clan.set_selected(h.selected.as_ref());
+            h.pending = Some(Request::new(h.selected.clone()));
+            h.frame(vec![], Modifiers::NONE);
+            for modifiers in [Modifiers::NONE, Modifiers::MAC_CMD] {
+                h.frame(
+                    vec![Event::Key {
+                        key: egui::Key::Backspace,
+                        physical_key: None,
+                        pressed: true,
+                        repeat: false,
+                        modifiers,
+                    }],
+                    modifiers,
+                );
+                assert_eq!(h.commands, [ui::keys::KeyCommand::CloseSession]);
+            }
+            let draft = if previous == NodeId::king() {
+                &h.chat.draft
+            } else {
+                h.input.draft_mut("worker")
+            };
+            assert_eq!(draft, "unfinished");
+        }
+    }
 }

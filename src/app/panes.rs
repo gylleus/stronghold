@@ -203,6 +203,7 @@ impl StrongholdApp {
         if let Some(id) = response.select {
             self.clan.set_selected(Some(&id));
             self.selected = Some(id);
+            self.request_hold_focus();
         }
         if response.close_shown {
             self.close.request(ui::close::CloseRequest::Shown);
@@ -276,13 +277,15 @@ impl StrongholdApp {
                     let additive = ui::clan_view::is_additive(modifiers);
                     self.clan.click_node(id, additive);
                     self.selected = self.clan.selected();
-                    self.request_clicked_input(id, modifiers);
+                    self.request_hold_focus();
+                    self.bring_forward = Some(Pane::Conversation);
                     ui.ctx().request_repaint();
                 } else if response.clicked_empty
                     && !ui.input(|i| ui::clan_view::is_additive(i.modifiers))
                 {
                     self.clan.set_selected(None);
                     self.selected = None;
+                    self.request_hold_focus();
                 }
                 if let Some((hits, additive)) = response.boxed {
                     let mut selection = if additive {
@@ -298,6 +301,7 @@ impl StrongholdApp {
                         .or_else(|| hits.first().cloned());
                     self.clan.set_selection(&selection, primary.as_ref());
                     self.selected = self.clan.selected();
+                    self.request_hold_focus();
                 }
                 if !response.close_requested.is_empty() {
                     self.close
