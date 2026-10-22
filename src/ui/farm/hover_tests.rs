@@ -263,19 +263,24 @@ fn compact_hold_name_tags_use_one_truncated_line() {
 }
 
 fn name_galley(output: &egui::FullOutput, name: &str) -> std::sync::Arc<egui::Galley> {
+    fn find(shape: &egui::Shape, name: &str) -> Option<std::sync::Arc<egui::Galley>> {
+        match shape {
+            egui::Shape::Text(text) if text.galley.text() == name => Some(text.galley.clone()),
+            egui::Shape::Vec(shapes) => shapes.iter().find_map(|shape| find(shape, name)),
+            _ => None,
+        }
+    }
     output
         .shapes
         .iter()
-        .find_map(|shape| match &shape.shape {
-            egui::Shape::Text(text) if text.galley.text() == name => Some(text.galley.clone()),
-            _ => None,
-        })
+        .find_map(|shape| find(&shape.shape, name))
         .expect("name tag is visible")
 }
 
 #[test]
 fn screen_space_name_tags_keep_the_holds_custom_palette() {
     let mut h = Harness::new(NodeKind::Terminal, false);
+    h.farm.set_reduce_motion(true);
     h.farm.set_art(&super::ArtSettings {
         palette: "hex:264653-2a9d8f-e9c46a".into(),
         ..Default::default()
