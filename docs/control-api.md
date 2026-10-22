@@ -139,12 +139,18 @@ lists every node selected in the hold, several after a box select or Shift/Cmd-c
 
 ### `attention_queue`
 
-Returns `{entries: [...]}` from the app's live queue, also included as `status.attention_queue`.
-Rows are ordered by slot then enqueue time, with `slot`, one-based `position_in_slot`,
-`node_id`, `handle`, `label`, `state`, `run_id`, `task_id`, and epoch-ms `queued_at_ms`.
-Missing agents retain their saved label and have null state/run/task. An empty queue returns
-`entries: []`; this read works before the first poll. Queue edits publish on the next app
-update without waiting for Orca. There is no queue mutation method.
+Returns `{slots: [...], reports: [...]}` from the app's live queue, also included as
+`status.attention_queue`. Only `slots`, assigned by the user's keybinds, controls Audience
+room membership. Slot rows are ordered by slot then enqueue time, with `slot`, one-based
+`position_in_slot`, `node_id`, `handle`, `label`, `state`, `run_id`, `task_id`, and epoch-ms
+`queued_at_ms`. Missing agents retain their saved label and have null state/run/task.
+
+`reports` lists unacknowledged question/blocked reports first, then done reports, newest
+first within each group. Rows also include `kind`, `summary`, `url`, `agent_label`, and
+`age_ms`; their `slot: 0` does not grant Audience membership. Reporting does not replace a
+manual slot: the same dwarf can appear in both sections. Empty sections are `[]`.
+This read works before the first poll. Queue edits publish on the next app update without
+waiting for Orca. There is no queue mutation method.
 
 ### `agents`
 

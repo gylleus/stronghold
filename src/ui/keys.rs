@@ -35,9 +35,9 @@ pub enum KeyCommand {
     Whip,
     /// Open the Settings window (⌘,).
     OpenSettings,
-    /// Select the previous node in the selection history (⌘[, mouse back).
+    /// Select the previous node in the selection history (⌘⇧[, mouse back).
     HistoryBack,
-    /// Select the next node in the selection history (⌘], mouse forward).
+    /// Select the next node in the selection history (⌘⇧], mouse forward).
     HistoryForward,
     /// ⌘1–⌘9 joins, moves or toggles off the selected dwarf; slot 0 removes it.
     QueueSlot(u8),
@@ -94,12 +94,12 @@ pub const SHORTCUTS: &[(&str, &str)] = &[
         "Talk to the King from any app; he answers aloud (default key, see Settings › Voice)",
     ),
     (
-        "⌘[  ⌘]",
+        "⌘⇧[  ⌘⇧]",
         "Back / forward through the selected nodes (also the mouse's side buttons)",
     ),
     (
-        "⌥↓  ⌥↑  /  j  k",
-        "Next / previous dwarf in hold order (wraps)",
+        "⌘]  ⌘[  /  j  k",
+        "Next / previous dwarf in hold order (wraps; ⌘ keys also work in inputs)",
     ),
     ("J  K", "Next / previous run"),
     ("]  [", "Next / previous repo"),
@@ -130,10 +130,10 @@ pub const SHORTCUTS: &[(&str, &str)] = &[
     ("?", "Toggle this help"),
 ];
 
-/// The command `event` triggers. Esc, ⌘J, ⌘comma, ⌘digits and back/forward work while a text
-/// field has focus; letter commands come from text events to follow the keyboard layout.
+/// The command `event` triggers. ⌘brackets, ⌘J, ⌘comma, ⌘digits, Esc and mouse back/forward
+/// work in text fields; letter commands come from text events to follow the keyboard layout.
 pub fn command_for_event(event: &Event, text_focused: bool) -> Option<KeyCommand> {
-    if let Some(command) = history_command(event) {
+    if let Some(command) = navigation_command(event) {
         return Some(command);
     }
     match event {
@@ -186,16 +186,6 @@ pub fn command_for_event(event: &Event, text_focused: bool) -> Option<KeyCommand
         }
         _ if text_focused => None,
         Event::Key {
-            key: key @ (Key::ArrowDown | Key::ArrowUp),
-            pressed: true,
-            modifiers,
-            ..
-        } if *modifiers == egui::Modifiers::ALT => Some(if *key == Key::ArrowDown {
-            KeyCommand::NextNode
-        } else {
-            KeyCommand::PrevNode
-        }),
-        Event::Key {
             key: Key::Enter,
             pressed: true,
             modifiers,
@@ -226,9 +216,9 @@ pub fn command_for_event(event: &Event, text_focused: bool) -> Option<KeyCommand
     }
 }
 
-/// Back/forward: ⌘[ and ⌘] (by key or by position, so layouts where [ needs ⌥ work too) and
-/// the mouse's back and forward buttons.
-fn history_command(event: &Event) -> Option<KeyCommand> {
+/// ⌘brackets cycle dwarves; Shift adds selection history. Match key or position so
+/// layouts where [ needs ⌥ work too. Mouse side buttons keep their history behavior.
+fn navigation_command(event: &Event) -> Option<KeyCommand> {
     match event {
         Event::Key {
             key,
@@ -236,12 +226,20 @@ fn history_command(event: &Event) -> Option<KeyCommand> {
             pressed: true,
             modifiers,
             ..
-        } if modifiers.command && !modifiers.shift && !modifiers.ctrl => {
+        } if modifiers.command && !modifiers.ctrl => {
             let is = |k: Key| *key == k || *physical_key == Some(k);
             if is(Key::OpenBracket) {
-                Some(KeyCommand::HistoryBack)
+                Some(if modifiers.shift {
+                    KeyCommand::HistoryBack
+                } else {
+                    KeyCommand::PrevNode
+                })
             } else if is(Key::CloseBracket) {
-                Some(KeyCommand::HistoryForward)
+                Some(if modifiers.shift {
+                    KeyCommand::HistoryForward
+                } else {
+                    KeyCommand::NextNode
+                })
             } else {
                 None
             }
@@ -557,7 +555,7 @@ pub fn help_window(ctx: &egui::Context, open: &mut bool) {
                         ui.end_row();
                     }
                 });
-            ui.weak("Letter keys and ⌥↑/⌥↓ work while no text field has focus (Esc to leave).");
+            ui.weak("⌘[ / ⌘] also cycle from text inputs; j/k require leaving the input (Esc).");
             ui.weak("Dwarf cycling: top to bottom, left to right; includes parked dwarves and subagents.");
         });
 }
@@ -583,22 +581,64 @@ mod tests {
     }
 
     #[test]
-    fn dwarf_cycling_requires_option_only_and_a_key_press() {
-        for (key_code, command) in [
-            (Key::ArrowDown, KeyCommand::NextNode),
-            (Key::ArrowUp, KeyCommand::PrevNode),
-        ] {
-            let event = key(key_code, Modifiers::ALT);
-            assert_eq!(command_for_event(&event, false), Some(command));
-            assert_eq!(command_for_event(&event, true), None);
-            for modifiers in [
-                Modifiers::NONE,
-                Modifiers::COMMAND,
-                Modifiers::ALT | Modifiers::SHIFT,
-                Modifiers::ALT | Modifiers::COMMAND,
-                Modifiers::ALT | Modifiers::CTRL,
+    fn cmd_brackets_cycle_from_focused_inputs_without_changing_draft() {
+        for multiline in [false, true] {
+            for (k, command) in [
+                (Key::OpenBracket, KeyCommand::PrevNode),
+                (Key::CloseBracket, KeyCommand::NextNode),
             ] {
-                assert_eq!(command_for_event(&key(key_code, modifiers), false), None);
+                let ctx = egui::Context::default();
+                let id = egui::Id::new("bracket-cycle-input");
+                let mut draft = String::from("unfinished draft");
+                let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
+                    let edit = if multiline {
+                        egui::TextEdit::multiline(&mut draft)
+                    } else {
+                        egui::TextEdit::singleline(&mut draft)
+                    };
+                    ui.add(edit.id(id)).request_focus();
+                });
+                output.textures_delta.clear();
+                let mut output = ctx.run_ui(
+                    egui::RawInput {
+                        events: vec![key(k, Modifiers::COMMAND)],
+                        ..Default::default()
+                    },
+                    |ui| {
+                        assert!(ui.ctx().text_edit_focused());
+                        assert_eq!(take_commands(ui.ctx()), [command]);
+                        assert!(ui.input(|i| i.events.is_empty()));
+                        let edit = if multiline {
+                            egui::TextEdit::multiline(&mut draft)
+                        } else {
+                            egui::TextEdit::singleline(&mut draft)
+                        };
+                        ui.add(edit.id(id));
+                    },
+                );
+                output.textures_delta.clear();
+                assert_eq!(draft, "unfinished draft");
+            }
+        }
+    }
+
+    #[test]
+    fn bracket_cycling_requires_command_and_a_key_press() {
+        for (key_code, command) in [
+            (Key::CloseBracket, KeyCommand::NextNode),
+            (Key::OpenBracket, KeyCommand::PrevNode),
+        ] {
+            let event = key(key_code, Modifiers::COMMAND);
+            for focused in [false, true] {
+                assert_eq!(command_for_event(&event, focused), Some(command));
+                for modifiers in [
+                    Modifiers::NONE,
+                    Modifiers::ALT,
+                    Modifiers::CTRL,
+                    Modifiers::COMMAND | Modifiers::CTRL,
+                ] {
+                    assert_eq!(command_for_event(&key(key_code, modifiers), focused), None);
+                }
             }
             let mut release = event;
             if let Event::Key { pressed, .. } = &mut release {
@@ -606,10 +646,16 @@ mod tests {
             }
             assert_eq!(command_for_event(&release, false), None);
         }
+        for key_code in [Key::ArrowUp, Key::ArrowDown] {
+            assert_eq!(
+                command_for_event(&key(key_code, Modifiers::ALT), false),
+                None
+            );
+        }
     }
 
     #[test]
-    fn dwarf_cycling_leaves_events_for_focused_singleline_and_chat_inputs() {
+    fn plain_navigation_keys_remain_text_in_focused_inputs() {
         fn edit(draft: &mut String, multiline: bool, id: egui::Id) -> egui::TextEdit<'_> {
             if multiline {
                 egui::TextEdit::multiline(draft)
@@ -631,6 +677,8 @@ mod tests {
                 key(Key::ArrowUp, Modifiers::ALT),
                 text("j"),
                 text("k"),
+                text("["),
+                text("]"),
             ] {
                 let mut output = ctx.run_ui(
                     egui::RawInput {
@@ -650,7 +698,7 @@ mod tests {
             ctx.memory_mut(|m| m.surrender_focus(id));
             let mut output = ctx.run_ui(
                 egui::RawInput {
-                    events: vec![key(Key::ArrowDown, Modifiers::ALT)],
+                    events: vec![key(Key::CloseBracket, Modifiers::COMMAND)],
                     ..Default::default()
                 },
                 |ui| {
@@ -746,19 +794,19 @@ mod tests {
         for focused in [false, true] {
             assert_eq!(
                 command_for_event(&key(Key::OpenBracket, Modifiers::COMMAND), focused),
-                Some(HistoryBack),
+                Some(PrevNode),
                 "Cmd+[ works in text fields too"
             );
             assert_eq!(
                 command_for_event(&key(Key::CloseBracket, Modifiers::COMMAND), focused),
-                Some(HistoryForward)
+                Some(NextNode)
             );
         }
         // Where [ is typed with Option (e.g. Swedish), Cmd+Option+[ and the key in ['s place.
         let alt_cmd = Modifiers::COMMAND | Modifiers::ALT;
         assert_eq!(
             command_for_event(&key(Key::OpenBracket, alt_cmd), false),
-            Some(HistoryBack)
+            Some(PrevNode)
         );
         let by_position = Event::Key {
             key: Key::A,
@@ -767,16 +815,26 @@ mod tests {
             repeat: false,
             modifiers: Modifiers::COMMAND,
         };
-        assert_eq!(command_for_event(&by_position, false), Some(HistoryForward));
+        assert_eq!(command_for_event(&by_position, false), Some(NextNode));
         let shifted = Modifiers::COMMAND | Modifiers::SHIFT;
         assert_eq!(
             command_for_event(&key(Key::OpenBracket, shifted), false),
-            None
+            Some(HistoryBack)
         );
         assert_eq!(
             command_for_event(&key(Key::OpenBracket, Modifiers::NONE), false),
             None
         );
+        for focused in [false, true] {
+            assert_eq!(
+                command_for_event(&key(Key::CloseBracket, shifted), focused),
+                Some(HistoryForward)
+            );
+            assert_eq!(
+                command_for_event(&key(Key::OpenBracket, shifted | Modifiers::ALT), focused),
+                Some(HistoryBack)
+            );
+        }
         let mouse = |button, pressed| Event::PointerButton {
             pos: egui::Pos2::ZERO,
             button,

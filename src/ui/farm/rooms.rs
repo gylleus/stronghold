@@ -323,13 +323,15 @@ impl RoomPlan {
         let previous_audience = self.audience;
         if demand.audience == 0 {
             let since = self.audience_empty_since_ms.get_or_insert(now_ms);
-            if now_ms - *since >= GRACE_MS {
-                self.audience = 0;
-            }
+            // Keep only a compact empty room during the existing departure grace.
+            self.audience = if now_ms - *since >= GRACE_MS {
+                0
+            } else {
+                self.audience.min(1)
+            };
         } else {
             self.audience_empty_since_ms = None;
-            // Keep capacity, apprentices included, until the empty-room grace expires.
-            self.audience = self.audience.max(demand.audience);
+            self.audience = demand.audience;
         }
         let legacy = self
             .rooms
