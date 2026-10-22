@@ -1164,6 +1164,13 @@ fn lorekeeper_identity_keeps_terminal_actions_and_king_edge() {
         .live = false;
     fresh.mark_lorekeeper(Some(LOOSE));
     assert_eq!(fresh.node(&term(LOOSE)).unwrap().kind, NodeKind::Terminal);
+    let mut snapshot = ClanSnapshot::build(&data, NOW);
+    snapshot.mark_inspector(Some(LOOSE));
+    assert!(snapshot.objects.is_empty());
+    assert_eq!(
+        snapshot.node(&NodeId::terminal(LOOSE)).unwrap().kind,
+        NodeKind::Inspector
+    );
 }
 
 #[test]
@@ -1254,6 +1261,37 @@ fn retained_worker_resolves_its_card_without_a_live_terminal() {
 }
 
 #[test]
+fn inspector_candidates_exclude_owned_special_and_parked_nodes() {
+    let data = scenario();
+    let snapshot = ClanSnapshot::build(&data, NOW);
+    let mut n = snapshot
+        .nodes
+        .iter()
+        .find(|n| n.kind == NodeKind::Terminal)
+        .unwrap()
+        .clone();
+    for kind in [
+        NodeKind::King,
+        NodeKind::Worker,
+        NodeKind::Subagent,
+        NodeKind::Envoy,
+        NodeKind::Lorekeeper,
+        NodeKind::Inspector,
+    ] {
+        n.kind = kind;
+        assert!(!crate::inspector::candidates::eligible(&n), "{kind:?}");
+    }
+    n.kind = NodeKind::Terminal;
+    n.live = true;
+    assert!(crate::inspector::candidates::eligible(&n));
+    n.parked_at_ms = Some(NOW);
+    assert!(!crate::inspector::candidates::eligible(&n));
+    n.parked_at_ms = None;
+    n.dispatch_id = Some("active-dispatch".into());
+    assert!(!crate::inspector::candidates::eligible(&n));
+}
+
+#[test]
 fn plain_terminals_leave_every_dwarf_flow_but_null_agent_roles_stay() {
     let mut data = scenario();
     for t in &mut data.terminals {
@@ -1304,7 +1342,7 @@ fn missing_process_evidence_and_current_agent_always_keep_dwarves() {
 }
 
 #[test]
-fn envoy_and_lorekeeper_override_plain_process_evidence() {
+fn special_roles_override_plain_process_evidence() {
     let mut data = scenario();
     data.plain_commands.insert(LOOSE.into(), "zsh".into());
     let mut snapshot = ClanSnapshot::build(&data, NOW);

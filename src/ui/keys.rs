@@ -340,7 +340,7 @@ pub fn nav_groups(snapshot: &ClanSnapshot, hidden: &BTreeSet<NodeId>) -> Vec<Nav
     let (loose, others): (Vec<_>, Vec<_>) = others.partition(|n| {
         matches!(
             n.kind,
-            NodeKind::Terminal | NodeKind::Envoy | NodeKind::Lorekeeper
+            NodeKind::Terminal | NodeKind::Envoy | NodeKind::Lorekeeper | NodeKind::Inspector
         )
     });
     for node in others.into_iter().chain(loose) {

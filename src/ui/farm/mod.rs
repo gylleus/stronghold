@@ -1870,13 +1870,14 @@ fn dwarf_look(dwarf: &layout::Dwarf) -> Look {
         NodeKind::Subagent => Role::Apprentice,
         NodeKind::Envoy => Role::RunePriest,
         NodeKind::Lorekeeper => Role::Librarian,
+        NodeKind::Inspector => Role::Inspector,
         NodeKind::Worker | NodeKind::Terminal => Role::Miner,
     };
     let mut look = Look::for_role(role, dwarf::seed_of(dwarf.id.as_str()));
     let coat = Coat::new(dwarf.agent.as_ref());
     art::dress(&mut look, coat);
     if dwarf.state == crate::model::NodeState::Stalled
-        && !matches!(role, Role::RunePriest | Role::Librarian)
+        && !matches!(role, Role::RunePriest | Role::Librarian | Role::Inspector)
     {
         look.hat = dwarf::Hat::Helmet;
     }
@@ -1941,6 +1942,7 @@ fn paint_falls(
             }
             crate::model::NodeKind::Envoy => Role::RunePriest,
             crate::model::NodeKind::Lorekeeper => Role::Librarian,
+            crate::model::NodeKind::Inspector => Role::Inspector,
             _ => Role::Miner,
         };
         let mut dwarf = Look::for_role(role, fall.body.seed);

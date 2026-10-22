@@ -87,6 +87,7 @@ pub enum NodeKind {
     Envoy,
     /// The short-lived Ledger maintenance session, identified by terminal handle.
     Lorekeeper,
+    Inspector,
     /// A Claude subagent under a terminal (M3).
     Subagent,
     /// The clan's hub, linked to every coordinator and loose terminal; broadcasts start here.
@@ -219,6 +220,7 @@ pub struct RunSummary {
 pub struct ClanSnapshot {
     pub waiting_on_karl: crate::waiting::WaitingOnKarl,
     pub worktree_cards: BTreeMap<String, crate::orca::spawn::Worktree>,
+    pub inspector_target: Option<NodeId>,
     /// Tool activity of the current Ledger maintenance session.
     pub lorekeeper_activity: Option<crate::traffic::ledger::lorekeeper::RecentActivity>,
     pub built_at_ms: i64,
@@ -404,6 +406,7 @@ impl ClanSnapshot {
                 .map(|w| (w.path.clone(), w.clone()))
                 .collect(),
             lorekeeper_activity: None,
+            inspector_target: None,
             built_at_ms: now_ms,
             runs,
             nodes,
@@ -435,6 +438,7 @@ impl ClanSnapshot {
                             | NodeKind::Terminal
                             | NodeKind::Envoy
                             | NodeKind::Lorekeeper
+                            | NodeKind::Inspector
                     ) || self.coordinator_gone(n))
             })
             .map(|n| Edge {
@@ -548,6 +552,23 @@ impl ClanSnapshot {
         self.add_king();
     }
 
+    pub fn mark_inspector(&mut self, handle: Option<&str>) {
+        let Some(handle) = handle else {
+            return;
+        };
+        self.restore_object(handle);
+        for node in &mut self.nodes {
+            if node.live
+                && node.kind != NodeKind::Subagent
+                && node.terminal_handle.as_deref() == Some(handle)
+            {
+                node.kind = NodeKind::Inspector;
+                node.label = "Inspector".into();
+            }
+        }
+        self.add_king();
+    }
+
     pub fn apply_reports(&mut self, entries: &[crate::attention::Entry]) {
         self.pending_reports.clear();
         for entry in entries
@@ -626,8 +647,8 @@ impl ClanSnapshot {
             }
             self.nodes.push(Node {
                 id: id.clone(),
-                kind: if f.kind == Some(NodeKind::Lorekeeper) {
-                    NodeKind::Lorekeeper
+                kind: if matches!(f.kind, Some(NodeKind::Lorekeeper | NodeKind::Inspector)) {
+                    f.kind.unwrap()
                 } else {
                     NodeKind::Terminal
                 },

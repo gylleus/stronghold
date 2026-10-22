@@ -180,6 +180,7 @@ pub struct StrongholdApp {
     envoy_panel: ui::envoy::DraftsPanel,
     ledger_panel: ui::ledger::LedgerModal,
     lorekeeper: lorekeeper::AppLorekeeper,
+    inspector: inspector::AppInspector,
     /// Health checks for silent misconfigurations, and the badge showing them.
     health: health::AppHealth,
     updates: ui::update::UpdatePill,
@@ -298,6 +299,7 @@ impl StrongholdApp {
             envoy_panel: ui::envoy::DraftsPanel::default(),
             ledger_panel: ui::ledger::LedgerModal::default(),
             lorekeeper: lorekeeper::AppLorekeeper::new(&crate::claude::hook::data_dir()),
+            inspector: inspector::AppInspector::new(&crate::claude::hook::data_dir()),
             health: health::AppHealth::start(ctx),
             updates: ui::update::UpdatePill::new(ctx),
         };
@@ -1221,6 +1223,8 @@ impl eframe::App for StrongholdApp {
                 data.workers.len(),
                 data.errors.len()
             );
+            self.inspector.session.poll();
+            self.inspector.session.reload();
             self.lorekeeper.session.poll();
             self.lorekeeper.session.reload();
             self.claude.watch_lorekeeper(
@@ -1253,6 +1257,7 @@ impl eframe::App for StrongholdApp {
             }
             self.envoy_session.reconcile(&data);
             self.lorekeeper.session.reconcile(&data);
+            self.inspector.session.reconcile(&data);
             for message in self.traffic.inbox.update(&data.inbox, now_ms()) {
                 self.traffic.push(message);
             }
@@ -1310,6 +1315,11 @@ impl eframe::App for StrongholdApp {
             snapshot.mark_envoy(self.envoy_session.handle(), self.envoy_status());
             let librarian = self.lorekeeper.session.observed_handle(&data.terminals);
             snapshot.mark_lorekeeper(librarian);
+            snapshot.mark_inspector(self.inspector.session.observed_handle(&data.terminals));
+            snapshot.inspector_target = self
+                .snapshot
+                .as_ref()
+                .and_then(|s| s.inspector_target.clone());
             self.automations
                 .snapshot
                 .label_nodes(&mut snapshot, &data.terminals);
@@ -1388,6 +1398,7 @@ impl eframe::App for StrongholdApp {
         self.linear.poll();
         self.poll_envoy_visuals(ctx);
         self.poll_lorekeeper(ctx);
+        self.poll_inspector(ctx);
         self.poll_health();
         self.overlays_changed |= envoy_before != self.envoy_status();
         self.poll_whip_now();
