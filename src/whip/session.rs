@@ -2,34 +2,55 @@
 
 use crate::{
     detect::{ComposerState, claude_session_live, composer_state, detect_prompt},
-    orca::{AgentIdentity, Terminal, TerminalRead, TerminalStatus},
+    orca::{
+        AgentIdentity, ReadSource, Terminal, TerminalRead, TerminalStatus, processes::AgentProcess,
+    },
 };
 
 /// A fresh screen must still be an empty agent composer. A stale preview or identity alone
 /// is insufficient: either can survive an agent exiting to its shell.
 pub(super) fn accepts_nudge(terminal: &Terminal, screen: &TerminalRead) -> bool {
-    if terminal.orphaned
-        || !terminal.connected
+    let agent = match &terminal.agent_process {
+        AgentProcess::Running {
+            agent,
+            foreground: true,
+        } => agent,
+        AgentProcess::Running {
+            foreground: false, ..
+        }
+        | AgentProcess::Absent => return false,
+        AgentProcess::Unknown => {
+            if terminal.orphaned {
+                return false;
+            }
+            let Some(agent) = terminal.agent_identity.as_ref() else {
+                return false;
+            };
+            agent
+        }
+    };
+    if !terminal.connected
         || !terminal.writable
         || screen.status != Some(TerminalStatus::Running)
+        || screen.source != Some(ReadSource::Screen)
         || screen
             .draft
             .as_deref()
             .is_some_and(|s| !s.trim().is_empty())
-        || detect_prompt(&screen.tail, terminal.agent_identity.as_ref()).is_some()
-        || composer_state(&screen.tail, terminal.agent_identity.as_ref()) != ComposerState::Empty
+        || detect_prompt(&screen.tail, Some(agent)).is_some()
+        || composer_state(&screen.tail, Some(agent)) != ComposerState::Empty
     {
         return false;
     }
-    match terminal.agent_identity {
-        Some(AgentIdentity::Claude) => {
+    match agent {
+        AgentIdentity::Claude => {
             let fresh = Terminal {
                 preview: Some(screen.tail.join("\n")),
                 ..terminal.clone()
             };
             claude_session_live(&fresh)
         }
-        Some(AgentIdentity::Codex) => {
+        AgentIdentity::Codex => {
             // Reuse the Codex composer detector, then reject a shell or other content below
             // it. Only Codex's footer may follow the composer; history above it is irrelevant.
             let Some(at) = screen
@@ -87,7 +108,7 @@ mod tests {
                 ..Default::default()
             };
             let screen: TerminalRead = serde_json::from_value(json!({
-                "handle":"test", "status":"running", "tail":text.lines().collect::<Vec<_>>()
+                "handle":"test", "status":"running", "source":"screen", "tail":text.lines().collect::<Vec<_>>()
             }))
             .unwrap();
             assert_eq!(accepts_nudge(&terminal, &screen), expected, "{text}");

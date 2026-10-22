@@ -1341,6 +1341,14 @@ impl eframe::App for StrongholdApp {
             {
                 self.remove_attention(&NodeId::terminal(result.action.handle()));
             }
+            if result.outcome.is_ok()
+                && matches!(
+                    result.action,
+                    crate::actions::Action::AcknowledgeReport { .. }
+                )
+            {
+                self.overlays_changed = true;
+            }
             self.orca_review_done(&result);
             self.control_action_done(&result);
             self.envoy_action_done(&result);

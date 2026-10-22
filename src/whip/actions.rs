@@ -69,6 +69,7 @@ pub enum WhipAction {
         run_id: String,
         waiting: usize,
         first: String,
+        reason: String,
     },
     /// Forwarding a Run's events has failed [`crate::whip::forward::ALERT_AFTER_FAILURES`]
     /// times in a row: notify the user. Once per failure streak.
@@ -90,7 +91,7 @@ impl WhipAction {
             Self::Escalate { .. } => "escalate".into(),
             Self::NotifyNeedsInput { .. } => "notify needs-input".into(),
             Self::Forward { keys, .. } => format!("forward {} event(s)", keys.len()),
-            Self::CoordinatorUnreachable { .. } => "notify coordinator unreachable".into(),
+            Self::CoordinatorUnreachable { .. } => "notify coordinator input unavailable".into(),
             Self::ForwardFailing { .. } => "notify forward failing".into(),
         }
     }
@@ -315,6 +316,10 @@ pub struct WhipLogEntry {
 pub trait WhipExecutor {
     fn send_bus(&self, msg: &OutgoingMessage) -> anyhow::Result<()>;
     fn send_terminal(&self, handle: &str, text: &str) -> anyhow::Result<()>;
+    /// Revalidate before automated event input; a poll snapshot may precede an agent exit.
+    fn forward_events(&self, handle: &str, text: &str) -> anyhow::Result<()> {
+        self.send_verified_terminal(handle, text)
+    }
     fn notify(&self, title: &str, body: &str);
 }
 
@@ -341,31 +346,7 @@ impl OrcaExecutor {
         }
     }
 
-    /// Posts notifications through `notifier` instead of only logging them.
-    pub fn with_notifier(mut self, notifier: Arc<Notifier>) -> Self {
-        self.notifier = Some(notifier);
-        self
-    }
-}
-
-impl WhipExecutor for OrcaExecutor {
-    fn send_bus(&self, msg: &OutgoingMessage) -> anyhow::Result<()> {
-        self.client.orchestration_send(msg)?;
-        Ok(())
-    }
-
-    fn send_terminal(&self, handle: &str, text: &str) -> anyhow::Result<()> {
-        let terminals = self.client.terminal_list()?;
-        let terminal = terminals
-            .terminals
-            .iter()
-            .find(|t| t.handle == handle)
-            .ok_or_else(|| anyhow::anyhow!("terminal {handle} is gone"))?;
-        let screen = self.client.terminal_read_screen(handle)?;
-        anyhow::ensure!(
-            super::session::accepts_nudge(terminal, &screen),
-            "terminal {handle} has no live, empty agent composer; input refused"
-        );
+    fn send_verified_terminal(&self, handle: &str, text: &str) -> anyhow::Result<()> {
         let input = TerminalInput {
             text: Some(text.to_string()),
             enter: true,
@@ -378,6 +359,78 @@ impl WhipExecutor for OrcaExecutor {
             sent.refused_reason.as_deref().unwrap_or("not writable")
         );
         Ok(())
+    }
+
+    /// Posts notifications through `notifier` instead of only logging them.
+    pub fn with_notifier(mut self, notifier: Arc<Notifier>) -> Self {
+        self.notifier = Some(notifier);
+        self
+    }
+}
+
+fn validate_forward_input(
+    terminal: &mut crate::orca::Terminal,
+    screen: &crate::orca::TerminalRead,
+) -> anyhow::Result<()> {
+    terminal.preview = Some(screen.tail.join("\n"));
+    anyhow::ensure!(
+        screen.status == Some(crate::orca::TerminalStatus::Running)
+            && screen.source == Some(crate::orca::ReadSource::Screen)
+            && crate::detect::claude_session_live(terminal),
+        "live Claude input could not be verified; events remain queued"
+    );
+    anyhow::ensure!(
+        crate::detect::detect_prompt(&screen.tail, Some(&crate::orca::AgentIdentity::Claude))
+            .is_none()
+            && crate::detect::composer_state(
+                &screen.tail,
+                Some(&crate::orca::AgentIdentity::Claude)
+            ) == crate::detect::ComposerState::Empty,
+        "Claude is alive but its composer is busy or holds input; events remain queued"
+    );
+    Ok(())
+}
+
+impl WhipExecutor for OrcaExecutor {
+    fn forward_events(&self, handle: &str, text: &str) -> anyhow::Result<()> {
+        let terminals = self.client.terminal_list()?.terminals;
+        let mut terminal = terminals
+            .iter()
+            .find(|t| t.handle == handle)
+            .cloned()
+            .ok_or_else(|| anyhow::anyhow!("coordinator terminal disappeared"))?;
+        let evidence = self
+            .client
+            .agent_processes(std::slice::from_ref(&terminal))?;
+        terminal.agent_process = evidence.get(handle).cloned().unwrap_or_default();
+        let screen = self.client.terminal_read_screen(handle)?;
+        validate_forward_input(&mut terminal, &screen)?;
+        self.send_terminal(handle, text)
+    }
+
+    fn send_bus(&self, msg: &OutgoingMessage) -> anyhow::Result<()> {
+        self.client.orchestration_send(msg)?;
+        Ok(())
+    }
+
+    fn send_terminal(&self, handle: &str, text: &str) -> anyhow::Result<()> {
+        let terminals = self.client.terminal_list()?;
+        let mut terminal = terminals
+            .terminals
+            .iter()
+            .find(|t| t.handle == handle)
+            .cloned()
+            .ok_or_else(|| anyhow::anyhow!("terminal {handle} is gone"))?;
+        let evidence = self
+            .client
+            .agent_processes(std::slice::from_ref(&terminal))?;
+        terminal.agent_process = evidence.get(handle).cloned().unwrap_or_default();
+        let screen = self.client.terminal_read_screen(handle)?;
+        anyhow::ensure!(
+            super::session::accepts_nudge(&terminal, &screen),
+            "terminal {handle} has no live, empty agent composer; input refused"
+        );
+        self.send_verified_terminal(handle, text)
     }
 
     fn notify(&self, title: &str, body: &str) {
@@ -495,7 +548,7 @@ mod tests {
             }]}});
             let read = if read_ok {
                 json!({"ok":true,"result":{"terminal":{
-                    "handle":"fake","status":"running","tail":tail
+                    "handle":"fake","status":"running","source":"screen","tail":tail
                 }}})
             } else {
                 json!({"ok":false,"error":{"code":"terminal_handle_stale","message":"gone"}})
@@ -508,6 +561,7 @@ mod tests {
 printf '%s\n' "$2" >> "$(dirname "$0")/calls"
 case "$1 $2" in
   'terminal list') printf '%s\n' '{list}' ;;
+  'diagnostics memory') printf '%s\n' '{{"ok":true,"result":{{"worktrees":[]}}}}' ;;
   'terminal read') printf '%s\n' '{read}' ;;
   'terminal send') printf '%s\n' '{{"ok":true,"result":{{"send":{{"accepted":true}}}}}}' ;;
   *) exit 1 ;;
@@ -524,12 +578,52 @@ esac
             assert_eq!(
                 calls,
                 if expected {
-                    "list\nread\nsend\n"
+                    "list\nmemory\nread\nsend\n"
                 } else {
-                    "list\nread\n"
+                    "list\nmemory\nread\n"
                 }
             );
         }
+    }
+
+    #[test]
+    fn forward_guard_rechecks_live_process_screen_and_composer() {
+        use crate::orca::{AgentIdentity, Terminal, TerminalRead, processes::AgentProcess};
+        let mut terminal = Terminal {
+            connected: true,
+            writable: true,
+            orphaned: true,
+            agent_process: AgentProcess::Running {
+                agent: AgentIdentity::Claude,
+                foreground: true,
+            },
+            ..Default::default()
+        };
+        let mut screen: TerminalRead = serde_json::from_value(serde_json::json!({
+            "status": "running", "source": "screen", "tail": ["✔ Update installed · /restart to apply", "❯", "⏵⏵ auto mode on"]
+        })).unwrap();
+        assert!(validate_forward_input(&mut terminal, &screen).is_ok());
+        for tail in [
+            vec!["~/repo %"],
+            vec!["❯ unfinished user draft"],
+            vec!["❯", "Do you want to proceed?", "❯ 1. Yes", "  2. No"],
+            vec!["✢ Brewing…", "❯"],
+        ] {
+            screen.tail = tail.into_iter().map(str::to_owned).collect();
+            assert!(validate_forward_input(&mut terminal, &screen).is_err());
+        }
+        screen.tail = vec!["❯".into(), "⏵⏵ auto mode on".into()];
+        terminal.agent_process = AgentProcess::Absent;
+        assert!(
+            validate_forward_input(&mut terminal, &screen).is_err(),
+            "stale screen cannot revive exited Claude"
+        );
+        terminal.agent_process = AgentProcess::Running {
+            agent: AgentIdentity::Claude,
+            foreground: true,
+        };
+        screen.source = Some(crate::orca::ReadSource::ScreenUnavailable);
+        assert!(validate_forward_input(&mut terminal, &screen).is_err());
     }
 
     #[test]
