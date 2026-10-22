@@ -542,8 +542,11 @@ impl StrongholdApp {
         }
         for request in &response.requests {
             self.attention_input(&request.action);
-            if let (crate::actions::Action::Send { handle, .. }, ui::terminal::InputKind::Text) =
-                (&request.action, request.kind)
+            if let (
+                crate::actions::Action::Send { handle, .. }
+                | crate::actions::Action::Shell { handle, .. },
+                ui::terminal::InputKind::Text | ui::terminal::InputKind::SuggestedCommand,
+            ) = (&request.action, request.kind)
             {
                 // Typing to a parked agent wakes it.
                 self.wake_for_message(&id.0);
