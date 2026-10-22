@@ -6,8 +6,13 @@ struct Fake {
     subscriptions: usize,
     broken: Option<String>,
     recipient: Option<String>,
+    conversation_error: Option<String>,
+    user_error: Option<String>,
+    calls: Vec<String>,
+    user_lookups: Vec<String>,
     bot: bool,
     app: bool,
+    deleted: bool,
 }
 impl SlackSender for Fake {
     fn send(&mut self, _: &OutboundMessage) -> Result<SendReceipt, String> {
@@ -16,6 +21,7 @@ impl SlackSender for Fake {
 }
 impl SlackIo for Fake {
     fn api(&mut self, method: &str, params: &[(&str, String)]) -> Result<Value, String> {
+        self.calls.push(method.into());
         if method == "chat.getPermalink" {
             let channel = &params.iter().find(|(k, _)| *k == "channel").unwrap().1;
             let ts = &params
@@ -29,12 +35,28 @@ impl SlackIo for Fake {
             );
         }
         if method == "conversations.info" {
+            if let Some(error) = &self.conversation_error {
+                return Err(error.clone());
+            }
             return Ok(
                 json!({"ok":true,"channel":{"user":self.recipient.as_deref().unwrap_or("UKARL")}}),
             );
         }
         if method == "users.info" {
-            return Ok(json!({"ok":true,"user":{"is_bot":self.bot,"is_app_user":self.app}}));
+            self.user_lookups.push(
+                params
+                    .iter()
+                    .find(|(key, _)| *key == "user")
+                    .unwrap()
+                    .1
+                    .clone(),
+            );
+            if let Some(error) = &self.user_error {
+                return Err(error.clone());
+            }
+            return Ok(
+                json!({"ok":true,"user":{"is_bot":self.bot,"is_app_user":self.app,"deleted":self.deleted}}),
+            );
         }
         if method != "conversations.replies" {
             return Ok(json!({"ok":true,"messages":{"matches":[],"paging":{"pages":1}}}));
@@ -292,4 +314,150 @@ fn removed_watches_keep_thread_ownership_after_restart() {
     let inbox = Inbox::load(&channel.path).unwrap();
     assert!(inbox.thread_watches.is_empty());
     assert!(inbox.user_threads.contains("C123:1.000001"));
+}
+
+#[test]
+fn dm_scope_failure_uses_retained_sender_and_caches_the_failure() {
+    for code in ["missing_scope", "not_allowed_token_type"] {
+        let dir = tempfile::tempdir().unwrap();
+        let mut channel = channel(dir.path());
+        channel.settings.user_id = "UKARL".into();
+        channel.io.conversation_error = Some(format!("Slack API: {code}"));
+        channel.inbox.insert(reply(2));
+        for _ in 0..2 {
+            assert!(channel.resolve_destination("D123").unwrap().person);
+        }
+        assert_eq!(
+            channel
+                .io
+                .calls
+                .iter()
+                .filter(|m| *m == "conversations.info")
+                .count(),
+            1
+        );
+        assert_eq!(
+            channel
+                .io
+                .calls
+                .iter()
+                .filter(|m| *m == "users.info")
+                .count(),
+            2
+        );
+        assert_eq!(channel.io.user_lookups, ["UOTHER", "UOTHER"]);
+        channel.configure(channel.settings.clone());
+        assert!(channel.resolve_destination("D123").unwrap().person);
+        assert_eq!(
+            channel
+                .io
+                .calls
+                .iter()
+                .filter(|m| *m == "conversations.info")
+                .count(),
+            2
+        );
+    }
+}
+
+#[test]
+fn dm_scope_failure_without_unique_recipient_names_im_read() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut channel = channel(dir.path());
+    channel.settings.user_id = "UKARL".into();
+    channel.io.conversation_error = Some("Slack API: missing_scope".into());
+    for user in ["UKARL", "", "UOTHER", "UAMBIGUOUS"] {
+        let mut event = reply(channel.inbox.events().len() + 2);
+        event.user = user.into();
+        channel.inbox.insert(event);
+        if user != "UOTHER" {
+            let error = channel.resolve_destination("D123").unwrap_err();
+            assert!(error.contains("im:read"), "{error}");
+            assert!(error.contains("recipient"), "{error}");
+        }
+    }
+    assert_eq!(channel.io.calls, ["conversations.info"]);
+}
+
+#[test]
+fn dm_scope_fallback_still_rejects_bots_and_apps() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut channel = channel(dir.path());
+    channel.io.conversation_error = Some("Slack API: missing_scope".into());
+    channel.inbox.insert(reply(2));
+    channel.io.bot = true;
+    assert!(!channel.resolve_destination("D123").unwrap().person);
+    channel.io.bot = false;
+    channel.io.app = true;
+    assert!(!channel.resolve_destination("D123").unwrap().person);
+    channel.io.app = false;
+    channel.io.deleted = true;
+    assert!(!channel.resolve_destination("D123").unwrap().person);
+}
+
+#[test]
+fn dm_user_scope_failure_names_users_read_and_is_cached() {
+    for code in ["missing_scope", "not_allowed_token_type"] {
+        let dir = tempfile::tempdir().unwrap();
+        let mut channel = channel(dir.path());
+        channel.io.conversation_error = Some("Slack API: missing_scope".into());
+        channel.io.user_error = Some(format!("Slack API: {code}"));
+        channel.inbox.insert(reply(2));
+        for _ in 0..2 {
+            let error = channel.resolve_destination("D123").unwrap_err();
+            assert!(error.contains("users:read"), "{error}");
+            assert!(error.contains(code), "{error}");
+        }
+        assert_eq!(channel.io.calls, ["conversations.info", "users.info"]);
+        channel.io.user_error = None;
+        channel.configure(channel.settings.clone());
+        assert!(channel.resolve_destination("D123").unwrap().person);
+    }
+}
+
+#[test]
+fn dm_lookup_transient_errors_do_not_fall_back_or_cache() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut channel = channel(dir.path());
+    channel.io.conversation_error = Some("Slack API: internal_error".into());
+    channel.inbox.insert(reply(2));
+    for _ in 0..2 {
+        assert!(
+            channel
+                .resolve_destination("D123")
+                .unwrap_err()
+                .contains("internal_error")
+        );
+    }
+    assert_eq!(
+        channel.io.calls,
+        ["conversations.info", "conversations.info"]
+    );
+}
+
+#[test]
+fn dm_scope_fallback_uses_pending_replies_but_not_other_conversations_or_deleted_events() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut channel = channel(dir.path());
+    channel.io.conversation_error = Some("Slack API: missing_scope".into());
+    let mut unrelated = reply(2);
+    unrelated.conversation = "D456".into();
+    channel.inbox.insert(unrelated);
+    assert!(
+        channel
+            .resolve_destination("D123")
+            .unwrap_err()
+            .contains("im:read")
+    );
+    channel.watches(vec![watch("r", "D123")]).unwrap();
+    channel.capture_reply(&reply(3));
+    assert!(channel.resolve_destination("D123").unwrap().person);
+    assert_eq!(channel.io.user_lookups, ["UOTHER"]);
+    channel.inbox.delete(&[reply(3).id()]);
+    assert!(
+        channel
+            .resolve_destination("D123")
+            .unwrap_err()
+            .contains("im:read")
+    );
 }
