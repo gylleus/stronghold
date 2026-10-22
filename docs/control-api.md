@@ -180,6 +180,13 @@ Lists agents. Every param is an optional filter, and filters combine with AND:
     "released":false,"worker_state":null,"dispatch_status":null,"preview":"…"}]}}
 ```
 
+`agent_process` reports local PTY process evidence separately from session lookup:
+`{"state":"running","agent":"claude","foreground":true}`, `{"state":"absent"}`
+(no recognized agent process), or `{"state":"unknown"}` (not verified, including remote hosts).
+`session_status` is `resolved` or `unresolved` for Claude, and null for other agents.
+Null `tokens` or `last_output_ms` does not mean the agent is dead: Orca can retain a live
+PTY after losing its pane metadata. Process evidence is refreshed independently of that metadata.
+
 `needs_input` is set while the agent waits on the user, for example
 `{"kind":"choice","options":["Yes","No"]}`. The possible kinds are `permission`,
 `choice`, `multi_select`, `confirm`, `freeform_question`, and `unknown` (waiting without a parsed screen prompt).

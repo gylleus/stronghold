@@ -355,12 +355,12 @@ impl WhipEngine {
 
     /// Starts forwarding from a saved forwarded set instead of the startup replay window; see
     /// [`crate::whip::forward::load_forwarded`].
-    pub fn restore_forwarded(&mut self, sent: BTreeMap<String, i64>) {
-        self.forwarder = Forwarder::restored(sent);
+    pub fn restore_forwarded(&mut self, state: crate::whip::forward::ForwardedState) {
+        self.forwarder = Forwarder::from_state(state);
     }
 
     /// The forwarded set when it changed since the last call, to be saved.
-    pub fn take_forwarded_changes(&mut self) -> Option<BTreeMap<String, i64>> {
+    pub fn take_forwarded_changes(&mut self) -> Option<crate::whip::forward::ForwardedState> {
         self.forwarder.take_changed()
     }
 
@@ -574,13 +574,13 @@ fn perform(action: &WhipAction, executor: &dyn WhipExecutor, settings: &WhipSett
             );
             Ok(())
         }
-        WhipAction::Forward { handle, text, .. } => executor.send_terminal(handle, text),
+        WhipAction::Forward { handle, text, .. } => executor.forward_events(handle, text),
         WhipAction::CoordinatorUnreachable { run_id, .. } => {
             if !settings.notify {
                 return "notifications off".into();
             }
             executor.notify(
-                &format!("Stronghold: coordinator of run {run_id} is unreachable"),
+                &format!("Stronghold: events waiting for coordinator of run {run_id}"),
                 &action_reason(action),
             );
             Ok(())
@@ -629,8 +629,13 @@ fn action_reason(action: &WhipAction) -> String {
             format!("{handle} needs input since {since_ms} (epoch ms)")
         }
         WhipAction::Forward { text, .. } => text.clone(),
-        WhipAction::CoordinatorUnreachable { waiting, first, .. } => format!(
-            "{waiting} event(s) waiting and no live Claude session to forward them to, \
+        WhipAction::CoordinatorUnreachable {
+            waiting,
+            first,
+            reason,
+            ..
+        } => format!(
+            "{waiting} event(s) waiting; {reason}; retrying when input recovers, \
              first: {first}"
         ),
         WhipAction::ForwardFailing {
@@ -1293,7 +1298,7 @@ mod tests {
         assert!(
             engine
                 .take_forwarded_changes()
-                .is_some_and(|s| s.contains_key("done1"))
+                .is_some_and(|s| s.sent.contains_key("done1"))
         );
     }
 

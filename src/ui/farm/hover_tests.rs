@@ -218,3 +218,21 @@ fn compact_hold_name_tags_use_one_truncated_line() {
     }
     assert!(output.shapes.iter().any(|s| check(&s.shape)));
 }
+
+#[test]
+fn plain_lanterns_have_command_labels_can_be_hidden_and_never_enter_cycling() {
+    let mut h = Harness::new(NodeKind::Terminal, false);
+    let mut object = layout_tests::node("plain", NodeKind::Terminal, None, NodeState::Idle);
+    object.label = "cloudflared".into();
+    h.snapshot.objects.push(object);
+    let (output, _) = h.frame(vec![]);
+    assert!(text_center(&output, "cloudflared").is_some());
+    assert!(
+        !h.farm
+            .dwarf_order(&h.snapshot, &h.clan)
+            .contains(&NodeId("plain".into()))
+    );
+    h.farm.hide_plain_terminals = true;
+    let (output, _) = h.frame(vec![]);
+    assert!(text_center(&output, "cloudflared").is_none());
+}

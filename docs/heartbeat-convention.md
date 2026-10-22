@@ -156,10 +156,16 @@ Clan event: worker_done from fix-login: PR open — msg msg_1. Read in full with
   a row the user gets one notification naming the Run and the error.
 - The forwarded set is saved in `forwarded.json` next to `settings.json`, so
   events that arrived while Stronghold was down (up to 6 h old) are forwarded
-  on start. Without that file only the last 10 min replay.
-- It types only into a live Claude session. If the coordinator's terminal
-  shows a shell (the session exited), events wait, and after 5 min the user gets
-  one notification for that Run.
+  on start. Pending events are also saved before sending and survive restarts,
+  inbox eviction and the age limit until delivered. Without that file only the
+  last 10 min replay.
+- Local agent detection follows the process tree of Orca's PTY, including
+  detached panes and changed Claude version paths. Transcript resolution is
+  independent; a missing transcript or preview is not evidence of process exit.
+- Before forwarding, Stronghold checks the foreground process and reads the
+  current screen. Shells, menus and occupied composers keep their events queued.
+  Unverified input waits; after 5 min the user gets a notification distinguishing
+  an absent process from unresolved detection or a live background agent.
 - Runs that still have an attendant are left to it.
 - `whip.forward_events` (default on) switches it off. Forwarding stays live
   when the whip is in dry run: it delivers facts and nudges nobody.

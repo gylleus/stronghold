@@ -55,3 +55,5 @@ pub const APP_NAME: &str = "Stronghold";
 
 pub mod lorekeeper;
 pub mod schedule;
+
+pub mod plain_terminal;
