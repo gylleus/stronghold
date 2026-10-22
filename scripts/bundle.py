@@ -13,6 +13,7 @@ bundle is then signed ad hoc (`codesign --sign -`) unless `--sign-identity` or
 """
 
 import argparse
+import json
 import os
 import plistlib
 import re
@@ -259,6 +260,11 @@ def bundle(binary, out, sign_identity):
     shutil.copy(icon, os.path.join(resources, ICON))
     exe = os.path.join(macos, EXECUTABLE)
     shutil.copy(binary, exe)
+
+    # --build-info exits before data migration or any application services start.
+    metadata = json.loads(subprocess.check_output([os.path.abspath(binary), "--build-info"], timeout=10))
+    with open(os.path.join(resources, "build.json"), "w") as f:
+        json.dump(metadata, f)
 
     inspector = Inspector()
     found = collect_dylibs(os.path.abspath(binary), inspector)
