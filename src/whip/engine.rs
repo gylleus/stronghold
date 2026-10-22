@@ -87,6 +87,7 @@ pub struct WhipEngine {
     findings: Vec<StallFinding>,
     /// Handles of parked agents; see [`WhipEngine::set_parked`].
     parked: BTreeSet<String>,
+    waiting_on_karl: crate::waiting::WaitingOnKarl,
     forwarder: Forwarder,
     log: VecDeque<WhipLogEntry>,
     log_capacity: usize,
@@ -111,6 +112,7 @@ impl WhipEngine {
             needs_input: BTreeMap::new(),
             findings: Vec::new(),
             parked: BTreeSet::new(),
+            waiting_on_karl: Default::default(),
             forwarder: Forwarder::new(),
             log: VecDeque::new(),
             log_capacity: log_capacity.max(1),
@@ -122,6 +124,11 @@ impl WhipEngine {
     /// is message delivery, not a nudge, and still reaches them.
     pub fn set_parked(&mut self, parked: BTreeSet<String>) {
         self.parked = parked;
+    }
+
+    pub fn set_waiting_on_karl(&mut self, waiting: crate::waiting::WaitingOnKarl) {
+        self.tracker.record_activity(&waiting.activity);
+        self.waiting_on_karl = waiting;
     }
 
     /// Evaluates one poll and returns what to do. Updates escalation state as if every returned
@@ -145,6 +152,7 @@ impl WhipEngine {
             threshold_ms: settings.threshold_ms,
             abandon_after_ms: settings.abandon_after_ms,
             needs_input,
+            waiting_on_karl: Some(&self.waiting_on_karl.handles),
         };
         let mut findings = evaluate(&report, data, &ctx, now_ms);
         findings.retain(|f| !self.parked.contains(f.target.handle()));
@@ -793,6 +801,142 @@ mod tests {
 
     fn kinds(actions: &[(i64, WhipAction)]) -> Vec<(i64, String)> {
         actions.iter().map(|(m, a)| (*m, a.summary())).collect()
+    }
+
+    #[test]
+    fn coordinator_review_hold_and_report_are_activity_and_not_stalls() {
+        use crate::{
+            model::{ClanSnapshot, NodeId, NodeState},
+            review::{MarkSource, Origin, ReadyMark, ReviewQueue},
+            waiting::WaitingOnKarl,
+        };
+        let mut data = clan();
+        data.tasks.get_mut(RUN).unwrap()[0].status = crate::orca::TaskStatus::Completed;
+        data.tasks.get_mut(RUN).unwrap()[0].completed_at = Some(Timestamp::Millis(T0));
+        let now = T0 + 60 * MIN;
+        let mut snapshot =
+            ClanSnapshot::build_with_stalled(&data, None, &BTreeSet::from([COORD.into()]), now);
+        let mut engine = WhipEngine::new();
+        let settings = WhipSettings {
+            forward_events: false,
+            ..settings()
+        };
+        assert!(
+            !engine
+                .tick(&data, &BTreeSet::new(), &settings, now)
+                .is_empty()
+        );
+        let mut queue = ReviewQueue::default();
+        let url = "https://github.com/o/r/pull/10547";
+        queue.add(
+            &ReadyMark::new(
+                url,
+                None,
+                None,
+                Origin {
+                    terminal_handle: Some(COORD.into()),
+                    ..Default::default()
+                },
+                MarkSource::Tool,
+                now,
+            )
+            .unwrap(),
+        );
+        let waiting = WaitingOnKarl::collect(&data, &snapshot, &queue, &[], now);
+        assert!(waiting.handles.contains(COORD));
+        snapshot.apply_waiting_on_karl(waiting.clone());
+        assert_eq!(
+            snapshot.node(&NodeId::terminal(COORD)).unwrap().state,
+            NodeState::Idle
+        );
+        assert_ne!(
+            snapshot.node(&NodeId::king()).unwrap().state,
+            NodeState::Stalled
+        );
+        engine.set_waiting_on_karl(waiting);
+        assert!(
+            engine
+                .tick(&data, &BTreeSet::new(), &settings, now + MIN)
+                .is_empty()
+        );
+        // Inspector releases the hold; the mark still buys a full activity window.
+        queue.set_review_hold(url, true);
+        let waiting = WaitingOnKarl::collect(&data, &snapshot, &queue, &[], now + MIN);
+        assert!(!waiting.handles.contains(COORD));
+        engine.set_waiting_on_karl(waiting);
+        assert!(
+            engine
+                .tick(&data, &BTreeSet::new(), &settings, now + 2 * MIN)
+                .is_empty()
+        );
+        assert_eq!(
+            engine.tracker.update(&data, now + 16 * MIN).runs[0].last_coordinator_activity_ms,
+            Some(now)
+        );
+
+        let report = crate::agent_reports::Report::for_node(
+            "done",
+            "merged",
+            None,
+            Origin {
+                terminal_handle: Some(COORD.into()),
+                ..Default::default()
+            },
+            snapshot.node(&NodeId::terminal(COORD)),
+            now + 20 * MIN,
+        )
+        .unwrap();
+        let mut entry = crate::attention::Entry {
+            node_id: NodeId::terminal(COORD).to_string(),
+            handle: COORD.into(),
+            label: "Coordinator".into(),
+            slot: 0,
+            queued_at_ms: report.at_ms,
+            report: Some(report),
+        };
+        let waiting =
+            WaitingOnKarl::collect(&data, &snapshot, &queue, &[entry.clone()], now + 20 * MIN);
+        assert!(waiting.handles.contains(COORD));
+        engine.set_waiting_on_karl(waiting);
+        assert!(
+            engine
+                .tick(&data, &BTreeSet::new(), &settings, now + 21 * MIN)
+                .is_empty()
+        );
+        entry.report.as_mut().unwrap().acknowledged = true;
+        let waiting = WaitingOnKarl::collect(&data, &snapshot, &queue, &[entry], now + 22 * MIN);
+        assert!(!waiting.handles.contains(COORD));
+        engine.set_waiting_on_karl(waiting);
+        assert!(
+            engine
+                .tick(&data, &BTreeSet::new(), &settings, now + 22 * MIN)
+                .is_empty()
+        );
+    }
+
+    #[test]
+    fn worker_standing_by_after_merge_ready_is_not_stalled() {
+        let mut data = clan();
+        let mut report = heartbeat("ready", "t1", WORKER, T0);
+        report.message_type = Some(crate::orca::MessageType::MergeReady);
+        report.body = Some("https://github.com/o/r/pull/1".into());
+        data.inbox.push(report);
+        let mut engine = WhipEngine::new();
+        let snapshot = crate::model::ClanSnapshot::build(&data, T0);
+        engine.set_waiting_on_karl(crate::waiting::WaitingOnKarl::collect(
+            &data,
+            &snapshot,
+            &crate::review::ReviewQueue::default(),
+            &[],
+            T0,
+        ));
+        let actions = run_minutes(&mut engine, &data, &BTreeSet::new(), 0, 60);
+        assert!(
+            actions.iter().all(|(_, a)| !matches!(a,
+            WhipAction::Nudge { handle, .. } if handle == WORKER)),
+            "{actions:?}"
+        );
+        assert!(!engine.escalated_handles().contains(WORKER));
     }
 
     #[test]

@@ -350,6 +350,7 @@ impl StrongholdApp {
             data: data.clone(),
             needs_input,
             parked: self.parking.handles(),
+            waiting_on_karl: snapshot.waiting_on_karl.clone(),
         });
     }
 
@@ -1278,6 +1279,14 @@ impl eframe::App for StrongholdApp {
             snapshot.mark_parked(self.parking.entries());
             self.attention.reconcile(Some(data), &snapshot);
             snapshot.apply_reports(self.attention.ordered_entries());
+            let waiting = crate::waiting::WaitingOnKarl::collect(
+                data,
+                &snapshot,
+                &self.review.queue,
+                self.attention.ordered_entries(),
+                now,
+            );
+            snapshot.apply_waiting_on_karl(waiting);
             self.farm.set_attention(self.attention.ordered_entries());
             self.clan.set_hidden(&self.filter.hidden(&snapshot));
             self.clan.sync(&snapshot);

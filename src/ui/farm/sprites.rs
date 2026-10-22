@@ -444,7 +444,7 @@ impl Sprites {
             Mark::Sleep => 1,
             Mark::Stalled => 2,
             Mark::Failed => 3,
-            Mark::PrReady => 4,
+            Mark::PrReady | Mark::WaitingOnKarl => 4,
         };
         self.prop(
             painter,

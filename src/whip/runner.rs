@@ -45,6 +45,7 @@ pub struct WhipInput {
     pub needs_input: BTreeSet<String>,
     /// Handles of parked agents ([`crate::park`]): never nudged, escalated or notified about.
     pub parked: BTreeSet<String>,
+    pub waiting_on_karl: crate::waiting::WaitingOnKarl,
 }
 
 /// A log entry numbered in logging order, with what it is about as structured fields so the UI
@@ -206,6 +207,8 @@ impl WhipLoop {
     ) -> Option<WhipStatus> {
         let input = self.input.as_ref()?;
         self.engine.set_parked(input.parked.clone());
+        self.engine
+            .set_waiting_on_karl(input.waiting_on_karl.clone());
         let actions = self
             .engine
             .tick(&input.data, &input.needs_input, &self.settings, now_ms);
@@ -562,6 +565,7 @@ mod tests {
             },
             needs_input: BTreeSet::from([HANDLE.to_string()]),
             parked: BTreeSet::new(),
+            waiting_on_karl: Default::default(),
         }
     }
 
@@ -607,6 +611,7 @@ mod tests {
             data,
             needs_input: BTreeSet::new(),
             parked: BTreeSet::new(),
+            waiting_on_karl: Default::default(),
         }
     }
 
@@ -888,6 +893,7 @@ mod tests {
             data,
             needs_input: BTreeSet::new(),
             parked: BTreeSet::new(),
+            waiting_on_karl: Default::default(),
         }
     }
 
