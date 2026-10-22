@@ -2252,7 +2252,7 @@ fn ledger_mcp_feedback_revision_round_trip_and_background_write() {
     let sent = calls.clone();
     core.approve_ledger_with(&id, 2, move |name, args| {
         sent.lock().unwrap().push((name.to_owned(), args));
-        Ok(json!({"file_path":"stronghold/release-ownership.md","checksum":"saved"}))
+        Ok(json!({"title":"Release ownership","file_path":"stronghold/release-ownership.md","checksum":null}))
     })
     .unwrap();
     wait_for(&mut core, |c| c.drafts()[0].status == DraftStatus::Sent);

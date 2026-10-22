@@ -279,7 +279,7 @@ pub fn deliver(
     let result = client(name, args)?;
     if !result["error"].is_null()
         || result["fileCreated"] == true
-        || !["file_path", "checksum"]
+        || !["title", "file_path"]
             .iter()
             .all(|key| result[*key].as_str().is_some_and(|s| !s.is_empty()))
     {

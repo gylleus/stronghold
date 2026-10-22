@@ -14,7 +14,7 @@ fn draft(value: Value, now: i64) -> Draft {
 }
 
 fn receipt() -> Value {
-    json!({"file_path":"stronghold/release-ownership.md","checksum":"abc"})
+    json!({"title":"Release ownership","file_path":"stronghold/release-ownership.md","checksum":null})
 }
 
 #[test]
@@ -433,6 +433,7 @@ fn mismatched_edit_target_and_unexpected_creation_are_refused() {
             } else {
                 Ok(json!({
                     "fileCreated":true,
+                    "title":"Release ownership",
                     "file_path":"stronghold/release-ownership.md",
                     "checksum":"saved"
                 }))
@@ -440,4 +441,29 @@ fn mismatched_edit_target_and_unexpected_creation_are_refused() {
         })
         .is_err()
     );
+}
+
+#[test]
+fn successful_receipts_need_not_have_checksum_or_permalink() {
+    for edit in [false, true] {
+        let dir = tempfile::tempdir().unwrap();
+        let mut queue = DraftQueue::load(dir.path().join(DRAFTS_FILE)).unwrap();
+        let mut value = if edit { edit_args("append") } else { args() };
+        if edit {
+            value["identifier"] = json!("Release ownership");
+        }
+        let pending = queue.create(draft(value, 0)).unwrap();
+        let approved = queue.approve_ledger(&pending.id, 0, false, 1).unwrap();
+        deliver(&approved, |name, _| {
+            let mut result = json!({
+                "title":"Release ownership", "file_path":"stronghold/Release ownership.md",
+                "permalink":null, "checksum":null, "fileCreated":false
+            });
+            if name == "read_note" {
+                result["content"] = json!("Existing note");
+            }
+            Ok(result)
+        })
+        .unwrap();
+    }
 }
