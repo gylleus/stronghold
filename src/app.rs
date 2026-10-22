@@ -675,10 +675,16 @@ impl StrongholdApp {
             return;
         }
         self.worktrees.handle_escape(ctx);
-        for command in ui::keys::take_commands(ctx) {
+        for command in ui::keys::take_commands_with(ctx, self.whip_window.bindings()) {
             self.run_key_command(ctx, command);
         }
-        ui::keys::help_window(ctx, &mut self.help_open);
+        let talk_hotkey = self.talk_hotkey_label();
+        ui::keys::help_window(
+            ctx,
+            &mut self.help_open,
+            self.whip_window.bindings(),
+            &talk_hotkey,
+        );
     }
 
     fn run_key_command(&mut self, ctx: &egui::Context, command: ui::keys::KeyCommand) {
@@ -938,7 +944,12 @@ impl StrongholdApp {
         ui::widgets::app_title(ui);
         ui.separator();
         let can_back = self.history.can_back(self.selected.as_ref());
-        if let Some(step) = ui::history::history_buttons(ui, can_back, self.history.can_forward()) {
+        if let Some(step) = ui::history::history_buttons(
+            ui,
+            can_back,
+            self.history.can_forward(),
+            self.whip_window.bindings(),
+        ) {
             self.history_step(step);
         }
         if ui.button("Fit").clicked() {

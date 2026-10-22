@@ -95,7 +95,12 @@ pub enum HistoryStep {
 }
 
 /// The back and forward buttons, each disabled when there is nowhere to go.
-pub fn history_buttons(ui: &mut Ui, can_back: bool, can_forward: bool) -> Option<HistoryStep> {
+pub fn history_buttons(
+    ui: &mut Ui,
+    can_back: bool,
+    can_forward: bool,
+    bindings: &crate::ui::keys::bindings::Bindings,
+) -> Option<HistoryStep> {
     let family = icons::family(ui.ctx());
     let mut button = |icon: char, enabled: bool, hover: &str| {
         let text = RichText::new(icon.to_string()).family(family.clone());
@@ -107,9 +112,19 @@ pub fn history_buttons(ui: &mut Ui, can_back: bool, can_forward: bool) -> Option
     let back = button(
         icons::ARROW_LEFT,
         can_back,
-        "Back to the previous selection — ⌘[",
+        &format!(
+            "Back to the previous selection — {}",
+            bindings.label(crate::ui::keys::KeyCommand::HistoryBack)
+        ),
     );
-    let forward = button(icons::ARROW_RIGHT, can_forward, "Forward — ⌘]");
+    let forward = button(
+        icons::ARROW_RIGHT,
+        can_forward,
+        &format!(
+            "Forward — {}",
+            bindings.label(crate::ui::keys::KeyCommand::HistoryForward)
+        ),
+    );
     if back {
         Some(HistoryStep::Back)
     } else if forward {
