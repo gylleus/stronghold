@@ -85,9 +85,40 @@ pub struct HealthReport {
     /// When the slow checks last ran; `None` until their first run finished.
     pub checked_at_ms: Option<i64>,
     pub checks: Vec<Check>,
+    #[serde(default)]
+    pub window_commit: String,
 }
 
 impl HealthReport {
+    pub fn with_update(mut self, update: &crate::update::Snapshot) -> Self {
+        let (level, detail, fix) = if update.restart_ready {
+            (
+                Level::Warn,
+                format!(
+                    "Window {} is behind the installed build {}",
+                    self.window_commit,
+                    update.installed_commit.as_deref().unwrap_or("unknown")
+                ),
+                Some("Click Update ready · Restart".into()),
+            )
+        } else {
+            (
+                Level::Ok,
+                format!("Window build: {}", self.window_commit),
+                None,
+            )
+        };
+        self.level = self.level.max(level);
+        self.checks.push(Check {
+            key: "window_build".into(),
+            name: "Window build".into(),
+            level,
+            detail,
+            fix,
+        });
+        self
+    }
+
     /// Checks that need fixing (warn or error).
     pub fn problems(&self) -> impl Iterator<Item = &Check> {
         self.checks
@@ -197,6 +228,7 @@ pub fn evaluate(facts: &AppFacts, probes: Option<&Probes>, now_ms: i64) -> Healt
     HealthReport {
         level,
         checked_at_ms: probes.map(|p| p.checked_at_ms),
+        window_commit: env!("STRONGHOLD_GIT_COMMIT").into(),
         checks,
     }
 }

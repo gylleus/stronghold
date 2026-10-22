@@ -179,6 +179,7 @@ pub struct StrongholdApp {
     lorekeeper: lorekeeper::AppLorekeeper,
     /// Health checks for silent misconfigurations, and the badge showing them.
     health: health::AppHealth,
+    updates: ui::update::UpdatePill,
 }
 
 impl StrongholdApp {
@@ -293,6 +294,7 @@ impl StrongholdApp {
             ledger_panel: ui::ledger::LedgerModal::default(),
             lorekeeper: lorekeeper::AppLorekeeper::new(&crate::claude::hook::data_dir()),
             health: health::AppHealth::start(ctx),
+            updates: ui::update::UpdatePill::new(ctx),
         };
         app.talk_startup();
         app.restore_state(cc.storage);
@@ -782,6 +784,10 @@ impl StrongholdApp {
                 self.farm.fit_to_screen();
                 None
             }
+            KeyCommand::ToggleRestingArea => {
+                self.farm.toggle_resting_area();
+                None
+            }
             KeyCommand::ToggleHelp => {
                 self.help_open = !self.help_open;
                 None
@@ -980,6 +986,7 @@ impl StrongholdApp {
         self.notifications_bell(ui);
         self.review_badge(ui);
         self.health_badge(ui, now_ms);
+        self.updates.show(ui);
         self.close.log_menu(ui, now_ms);
         if let Some(data) = &self.data
             && let Some(first) = data.errors.first()
@@ -1147,6 +1154,7 @@ impl eframe::App for StrongholdApp {
 
     fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         self.frame_stats.tick(ctx);
+        self.updates.poll(ctx);
         self.poll_gates();
         if let Some(hotkey) = &mut self.hotkey {
             hotkey.poll(ctx);

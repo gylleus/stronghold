@@ -42,6 +42,7 @@ pub mod spawn;
 pub mod stale;
 pub mod traffic;
 pub mod ui;
+pub mod update;
 pub mod user;
 pub mod voice;
 pub mod waiting;
