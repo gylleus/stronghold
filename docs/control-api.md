@@ -762,3 +762,31 @@ The `open_in_orca` MCP tool uses `agent` with `screen: false` to resolve a node 
 handle or unique label. It then runs Orca navigation in the MCP process, so there is no new
 control mutation. See [Review in Orca](mcp.md#review-in-orca) for diff/PR/link behavior and
 worktree-resolution errors.
+
+### Window build freshness
+
+`ping.window_commit` is the commit compiled into the serving window, even when the MCP
+process uses a newer binary. `health.window_commit` reports the same identity; its
+`window_build` check warns when a newer commit is already installed. MCP `health` includes
+this in both its text and structured result.
+
+The window's update pill probes once a minute and when focused, off the UI thread. It reads
+`Contents/Resources/build.json` and the installed executable's mtime, then compares local
+main in the build's repository. The build records the main checkout path so deleting a
+feature worktree does not lose the source location. No repository is fetched automatically.
+The merge list excludes commits in a newer installed build; direct commits to main are
+also detected when there are no merge subjects.
+
+Only the window buttons install or restart; there is no control/MCP update action.
+**Restart** closes normally, saving the layout, then reopens the exact installed app bundle.
+**Install & restart** runs the main checkout's `scripts/install.sh` in a background worker,
+shows its log tail, and checks the installed commit before closing. Uncommitted source
+changes on main prevent installation (`.beads` exports are ignored). Failures keep the
+window open. Builds without a manifest cannot be identified as a newer installed commit.
+
+To inspect the compiled metadata without starting services or touching the data directory,
+use `stronghold --build-info`. To preview the pill states safely:
+
+```sh
+STRONGHOLD_DATA_DIR=/tmp/stronghold-update-demo cargo run --example restart_to_update -- --shot /tmp/stronghold-updates.png
+```

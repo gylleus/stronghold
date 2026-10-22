@@ -271,6 +271,7 @@ fn ping_lists_methods() {
     let h = Harness::new();
     let r = h.ok("ping", Value::Null);
     assert_eq!(r["protocol"], 1);
+    assert_eq!(r["window_commit"], env!("STRONGHOLD_GIT_COMMIT"));
     assert_eq!(r["ready"], true);
     assert!(
         r["methods"]["action"]
