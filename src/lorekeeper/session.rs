@@ -2,7 +2,7 @@
 
 use super::{Mode, Settings};
 use crate::spawn::exec::{OrcaBackend, SpawnBackend, run_plan_observed};
-use crate::spawn::{Agent, Catalog, SpawnPlan, SpawnRequest, SpawnTarget, Step, shell_quote};
+use crate::spawn::{Agent, Catalog, SpawnPlan, SpawnRequest, shell_quote};
 use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Serialize};
 use std::fs::{File, OpenOptions};
@@ -217,31 +217,7 @@ fn plan(
     budget: usize,
     ledger_tools: &[String],
 ) -> Result<SpawnPlan> {
-    let repo = ["stronghold", "myrstack"]
-        .iter()
-        .find_map(|name| catalog.find_repo(name))
-        .context("Orca has no stronghold repo")?;
-    let home = catalog.worktrees.iter().find(|w| {
-        w.repo() == Some(repo.id.as_str())
-            && Path::new(&w.path).file_name().is_some_and(|n| n == HOME)
-    });
-    let target = match home {
-        Some(w) => {
-            ensure!(
-                !w.is_main_worktree && w.path != repo.path && !w.is_archived,
-                "Restore lorekeeper-home; it must be a non-main active worktree"
-            );
-            SpawnTarget::Worktree {
-                worktree_id: w.id.clone(),
-                path: w.path.clone(),
-            }
-        }
-        None => SpawnTarget::NewWorktree {
-            repo_id: repo.id.clone(),
-            name: HOME.into(),
-            base_branch: Some("main".into()),
-        },
-    };
+    let target = crate::spawn::restricted::home(catalog, HOME)?;
     let mut plan = crate::spawn::build_plan(&SpawnRequest {
         target,
         agent: Agent::Claude,
@@ -260,32 +236,7 @@ fn plan(
         &std::env::current_exe()?,
         ledger_tools,
     );
-    let mut new_terminal = false;
-    for step in &mut plan.steps {
-        match step {
-            Step::CreateWorktree(c) => {
-                new_terminal = c.agent.take().is_some();
-                c.prompt = None;
-            }
-            Step::CreateTerminal { command: c, .. } => *c = command.clone(),
-            Step::Verify { allow_bypass, .. } => *allow_bypass = false,
-            _ => {}
-        }
-    }
-    if new_terminal {
-        let i = plan
-            .steps
-            .iter()
-            .position(|s| matches!(s, Step::WaitIdle { .. }))
-            .context("Missing terminal wait step")?;
-        plan.steps.insert(
-            i,
-            Step::CreateTerminal {
-                worktree_id: None,
-                command,
-            },
-        );
-    }
+    crate::spawn::restricted::install(&mut plan, &command)?;
     Ok(plan)
 }
 

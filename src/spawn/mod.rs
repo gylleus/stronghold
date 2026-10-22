@@ -11,6 +11,7 @@ pub mod exec;
 pub mod interrupted;
 pub mod pending;
 pub mod resolve;
+pub mod restricted;
 pub mod settings;
 pub mod verify;
 

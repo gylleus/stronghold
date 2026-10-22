@@ -283,7 +283,7 @@ fn execute_in(request: Lookup, roots: &[PathBuf]) -> Result<String> {
     Ok(output)
 }
 
-fn run(cmd: &mut Command, timeout: Duration) -> Result<(ExitStatus, String)> {
+pub(crate) fn run(cmd: &mut Command, timeout: Duration) -> Result<(ExitStatus, String)> {
     cmd.stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())

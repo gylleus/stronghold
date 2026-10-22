@@ -24,16 +24,18 @@ pub const ATTENDANT_BRIEF: &str = "ATTENDANT-BRIEF-TEMPLATE.md";
 pub const KICKOFF: &str = "KICKOFF-TEMPLATE.md";
 pub const README: &str = "README.md";
 pub const ENVOY: &str = "ENVOY-PLAYBOOK.md";
+pub const INSPECTOR: &str = "INSPECTOR-PLAYBOOK.md";
 pub const LOREKEEPER: &str = "LOREKEEPER-PLAYBOOK.md";
 
 /// The known files, in listing order.
-pub const FILES: [&str; 7] = [
+pub const FILES: [&str; 8] = [
     PLAYBOOK,
     PROTOCOL,
     ATTENDANT_BRIEF,
     KICKOFF,
     ENVOY,
     LOREKEEPER,
+    INSPECTOR,
     README,
 ];
 
@@ -48,6 +50,7 @@ pub enum Role {
     Worker,
     Envoy,
     Lorekeeper,
+    Inspector,
 }
 
 /// One piece of a role's docs: a whole file, or some of its `## ` sections.
@@ -58,12 +61,13 @@ pub struct Part {
 }
 
 impl Role {
-    pub const ALL: [Role; 5] = [
+    pub const ALL: [Role; 6] = [
         Role::Coordinator,
         Role::Attendant,
         Role::Worker,
         Role::Envoy,
         Role::Lorekeeper,
+        Role::Inspector,
     ];
 
     pub fn name(self) -> &'static str {
@@ -73,6 +77,7 @@ impl Role {
             Role::Worker => "worker",
             Role::Envoy => "envoy",
             Role::Lorekeeper => "lorekeeper",
+            Role::Inspector => "inspector",
         }
     }
 
@@ -89,6 +94,7 @@ impl Role {
             Role::Worker => "Worker protocol",
             Role::Envoy => "Envoy playbook",
             Role::Lorekeeper => "Lorekeeper playbook",
+            Role::Inspector => "Inspector playbook",
         }
     }
 
@@ -106,6 +112,9 @@ impl Role {
             Role::Envoy => {
                 "Standing rules for the Envoy, {user}'s Slack diplomat: the Envoy playbook only \
                  (it is not a worker)."
+            }
+            Role::Inspector => {
+                "Standing rules for the Inspector: reconcile Stronghold-local state from evidence."
             }
             Role::Lorekeeper => {
                 "Standing rules for the Lorekeeper, keeper of {user}'s Ledger: the Lorekeeper \
@@ -138,6 +147,10 @@ impl Role {
             Role::Worker => &[WHOLE_PROTOCOL],
             Role::Envoy => &[Part {
                 file: ENVOY,
+                sections: None,
+            }],
+            Role::Inspector => &[Part {
+                file: INSPECTOR,
                 sections: None,
             }],
             Role::Lorekeeper => &[Part {
@@ -175,6 +188,12 @@ pub fn envoy_launch_prompt(dry_run: bool) -> String {
          follow them. {mode} Then wait: Stronghold types each new event into this terminal as \
          an `Envoy event:` line. Don't poll, and don't load the playbook again: it is already \
          there."
+    ))
+}
+
+pub fn inspector_system_prompt(playbook: &Playbook) -> Result<String> {
+    Ok(crate::user::fill(
+        &playbook.get(&Target::Role(Role::Inspector), None)?.text(),
     ))
 }
 
@@ -755,7 +774,7 @@ pub fn run_cli(args: &[String]) -> Option<Result<()>> {
     })
 }
 
-const USAGE: &str = "usage: stronghold playbook [coordinator|attendant|worker|envoy|lorekeeper|<file>] \
+const USAGE: &str = "usage: stronghold playbook [coordinator|attendant|worker|envoy|lorekeeper|inspector|<file>] \
                      [--section <title>] [--list]\n       \
                      stronghold playbook attendant-brief <run_id>\n       \
                      stronghold playbook kickoff <task_id>";

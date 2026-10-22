@@ -29,17 +29,19 @@ pub enum Role {
     RunePriest,
     /// The Lorekeeper: ink robes, spectacles and a book.
     Librarian,
+    Inspector,
     /// The King: a crown, heavy brows, white braids and embroidered regalia.
     King,
 }
 
 impl Role {
-    pub const ALL: [Role; 6] = [
+    pub const ALL: [Role; 7] = [
         Role::Miner,
         Role::Foreman,
         Role::Apprentice,
         Role::RunePriest,
         Role::Librarian,
+        Role::Inspector,
         Role::King,
     ];
 
@@ -376,6 +378,14 @@ impl Look {
                 look.extras = Extras::default();
                 look.girth = 0.92;
             }
+            Role::Inspector => {
+                look.beard = Beard::Short;
+                look.hat = Hat::Cap;
+                look.garment = Garment::Vest;
+                look.tunic = Color32::from_rgb(0x57, 0x70, 0x55);
+                look.tool = Tool::Lantern;
+                look.extras = Extras::default();
+            }
             Role::Librarian => {
                 look.beard = Beard::Short;
                 look.hair = HAIRS[5];
@@ -673,6 +683,7 @@ mod tests {
             Role::Apprentice,
             Role::RunePriest,
             Role::Librarian,
+            Role::Inspector,
         ] {
             for s in 0..300 {
                 let look = Look::for_role(role, s);
