@@ -33,6 +33,7 @@ pub enum Source {
     DecisionGate,
     /// A Lorekeeper run filed its report.
     Lorekeeper,
+    Inspector,
     /// An Envoy draft or channel-health transition.
     Envoy,
     /// An agent's `notify` tool call (or the control API's `notify`).
@@ -54,6 +55,7 @@ impl Source {
             Source::Agent => "agent",
             Source::Envoy => "envoy",
             Source::Lorekeeper => "lorekeeper",
+            Source::Inspector => "inspector",
             Source::NeedsInput => "needs_input",
             Source::Escalation => "escalation",
             Source::Review => "review",

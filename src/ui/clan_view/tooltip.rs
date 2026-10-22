@@ -16,6 +16,7 @@ pub fn kind_label(kind: NodeKind) -> &'static str {
         NodeKind::Terminal => "terminal",
         NodeKind::Envoy => "envoy",
         NodeKind::Lorekeeper => "lorekeeper",
+        NodeKind::Inspector => "inspector",
         NodeKind::Subagent => "subagent",
         NodeKind::King => "king",
     }

@@ -488,8 +488,17 @@ fn is_spinner_row(row: &str) -> bool {
 
 /// A shell prompt line: ends in a prompt character (`$`, `%`, `#`, `➜`, a bare `❯`), or in a
 /// right-hand git status and duration as powerlevel-style prompts draw (`… main ✔   9m`).
-fn looks_like_shell_prompt(line: &str) -> bool {
+pub(crate) fn looks_like_shell_prompt(line: &str) -> bool {
     let line = line.trim_end();
+    // Agent footers can end in a context/token percentage, not a zsh prompt.
+    if line
+        .split_whitespace()
+        .last()
+        .and_then(|w| w.strip_suffix('%'))
+        .is_some_and(|n| n.parse::<f64>().is_ok())
+    {
+        return false;
+    }
     if line.ends_with(['$', '%', '#', '➜']) || line.trim() == "❯" {
         return true;
     }

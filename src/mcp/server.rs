@@ -55,7 +55,7 @@ only shows the plan unless dry_run=false is passed. spawn_session \
 starts a new session (existing worktree, new worktree, or a run's worker) with a prompt.
 
 This server also serves the clan playbook, the standing rules the clan runs by, read from disk \
-(no app needed): the prompts coordinator, attendant, worker, envoy and lorekeeper (slash commands \
+(no app needed): the prompts coordinator, attendant, worker, envoy, lorekeeper and inspector (slash commands \
 such as /mcp__stronghold__coordinator) load a role's rules; get_playbook and list_playbook fetch a role, a \
 file or one section; resources stronghold://playbook/<file> hold each file. attendant_brief \
 {run_id} and kickoff {task_id} (also prompts attendant-brief and kickoff) return those templates \
@@ -344,6 +344,27 @@ impl<C: Control> McpServer<C> {
             "queen_inbox" => "king_inbox",
             name => name,
         };
+        if std::env::var_os(crate::inspector::session::RUN_ENV).is_some()
+            && !matches!(
+                name,
+                "inspector_fix" | "inspector_nudge" | "inspector_report" | "finish_session"
+            )
+        {
+            return Err((
+                INVALID_PARAMS,
+                "This session is restricted to Inspector tools and finishing itself".into(),
+            ));
+        }
+        if name == "finish_session"
+            && let Ok(run) = std::env::var(crate::inspector::session::RUN_ENV)
+        {
+            crate::inspector::session::authorize_finish(
+                &crate::claude::hook::data_dir().join("inspector"),
+                Some(&run),
+                self.review.origin.terminal_handle.as_deref(),
+            )
+            .map_err(|e| (INVALID_PARAMS, e.to_string()))?;
+        }
         let args = params.get("arguments").cloned().unwrap_or(Value::Null);
         if !(args.is_null() || args.is_object()) {
             return Err((INVALID_PARAMS, "arguments must be an object".into()));
@@ -370,6 +391,9 @@ impl<C: Control> McpServer<C> {
                 lifecycle::call(&mut self.control, &self.review.origin, cwd, name, &args)
             })
             .or_else(|| crate::lorekeeper::mcp::call(&self.review.origin, name, &args))
+            .or_else(|| {
+                crate::inspector::mcp::call(&mut self.control, &self.review.origin, name, &args)
+            })
             .or_else(|| worktrees::call(name, &args))
             .or_else(|| super::quick_commands::call(&mut self.control, name, &args))
             .or_else(|| super::automations::call(name, &args))

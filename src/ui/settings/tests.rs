@@ -690,3 +690,33 @@ fn lorekeeper_defaults_safe_and_saves_future_run_preferences() {
     );
     assert!(!saved.whip().enabled);
 }
+
+#[test]
+fn inspector_defaults_safe_and_roundtrips_saved_preferences() {
+    let defaults = crate::whip::Settings::default();
+    assert_eq!(
+        defaults.inspector,
+        crate::inspector::settings::Settings::default()
+    );
+    assert!(!defaults.inspector.enabled);
+    assert_eq!(defaults.inspector.model, "haiku");
+    assert_eq!(
+        defaults.inspector.mode,
+        crate::inspector::settings::Mode::DryRun
+    );
+    assert_eq!(defaults.inspector.interval_min, 20);
+    assert_eq!(defaults.inspector.max_per_pass, 8);
+    let mut pane = SettingsPane::load(None);
+    pane.open_section(Section::Inspector);
+    let mut next = defaults;
+    next.inspector.enabled = true;
+    next.inspector.mode = crate::inspector::settings::Mode::Live;
+    next.inspector.max_per_pass = 3;
+    let decoded: crate::whip::Settings =
+        serde_json::from_value(serde_json::to_value(&next).unwrap()).unwrap();
+    assert_eq!(decoded.inspector, next.inspector);
+    assert_eq!(
+        crate::inspector::settings::Settings::default().period_ms(),
+        None
+    );
+}
