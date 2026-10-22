@@ -164,7 +164,7 @@ impl StrongholdApp {
             .id_salt("agent_reports")
             .max_height(260.0)
             .show(ui, |ui| {
-                crate::ui::agent_reports::list(ui, self.attention.ordered_entries(), snapshot)
+                crate::ui::agent_reports::rows(ui, self.attention.ordered_entries(), snapshot)
             })
             .inner;
         let mut whip_pick = None;
@@ -210,23 +210,6 @@ impl StrongholdApp {
     fn farm_pane(&mut self, ui: &mut egui::Ui, now_ms: i64) {
         self.stale_banner(ui, now_ms);
         self.hidden_selection_notice(ui);
-        if let Some(snapshot) = &self.snapshot {
-            let selected: Vec<_> = self
-                .attention
-                .ordered_entries()
-                .iter()
-                .filter(|e| {
-                    e.report.is_some()
-                        && self
-                            .selected
-                            .as_ref()
-                            .is_some_and(|id| id.as_str() == e.node_id)
-                })
-                .cloned()
-                .collect();
-            let response = crate::ui::agent_reports::rows(ui, &selected, snapshot);
-            self.report_actions(response);
-        }
         let receipt = ui::envoy_receipt::ReceiptCue::at(
             self.envoy_core.shake_started_ms,
             now_ms,
