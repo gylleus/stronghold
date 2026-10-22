@@ -106,6 +106,9 @@ impl HookMappings {
 
     /// Orca's pane key for a terminal, `<tabId>:<leafId>`.
     pub fn pane_key(terminal: &Terminal) -> Option<String> {
+        if terminal.orphaned {
+            return terminal.recorded_pane_key.clone();
+        }
         Some(format!(
             "{}:{}",
             terminal.tab_id.as_deref()?,
@@ -288,6 +291,9 @@ impl SessionLocator {
         let mut groups: BTreeMap<&str, Vec<&Terminal>> = BTreeMap::new();
 
         for terminal in terminals {
+            if terminal.agent_process == crate::orca::processes::AgentProcess::Absent {
+                continue;
+            }
             let identified = match terminal.agent_identity.as_ref() {
                 Some(AgentIdentity::Claude) => true,
                 None => false,
@@ -410,6 +416,28 @@ mod tests {
     const MIN_MS: i64 = 60 * 1000;
     const DAY_MS: i64 = 24 * 60 * MIN_MS;
     const WT: &str = "/Users/me/orca/workspaces/app/feature-x";
+
+    #[test]
+    fn detached_pty_uses_recorded_pane_hook_after_restart() {
+        let fake = Fake::new();
+        fake.session(WT, "coordinator", NOW_MS - DAY_MS, false);
+        fake.session(WT, "newer-worker", NOW_MS, false);
+        let terminal: Terminal = serde_json::from_value(serde_json::json!({
+            "handle": "coord", "worktreePath": WT, "agentIdentity": "claude",
+            "orphaned": true, "connected": true, "writable": true,
+            "tabId": "pty:detached", "leafId": "pty:detached",
+            "recordedPaneKey": "original-tab:original-leaf"
+        }))
+        .unwrap();
+        let hooks = HookMappings {
+            by_pane_key: [("original-tab:original-leaf".into(), "coordinator".into())].into(),
+            ..Default::default()
+        };
+        let mapped = fake
+            .locator()
+            .map_terminals_at(&[terminal], Some(&hooks), NOW_MS);
+        assert_eq!(chosen_id(&mapped["coord"]), Some("coordinator"));
+    }
 
     #[test]
     fn encodes_real_project_dirs() {
