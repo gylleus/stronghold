@@ -209,6 +209,8 @@ impl WhipLoop {
         let actions = self
             .engine
             .tick(&input.data, &input.needs_input, &self.settings, now_ms);
+        // Persist newly queued events before any external input is attempted.
+        self.save_forwarded();
         if !actions.is_empty() {
             let needs_live = actions.iter().any(WhipAction::live_in_dry_run);
             let executor: Box<dyn WhipExecutor> = if self.settings.dry_run && !needs_live {
@@ -623,7 +625,7 @@ mod tests {
         assert!(status.dry_run);
         assert_eq!(rec.built(), 1);
         assert_eq!(rec.calls(), vec!["terminal term_coord".to_string()]);
-        assert!(forward::load_forwarded(&path).is_some_and(|s| s.contains_key("done1")));
+        assert!(forward::load_forwarded(&path).is_some_and(|s| s.sent.contains_key("done1")));
 
         // After a restart the saved set keeps the event from being typed again.
         let mut again = WhipLoop::new(WhipSettings::default()).with_forwarded_store(path);
