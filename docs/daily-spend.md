@@ -1,6 +1,6 @@
 # Daily token spend (myr-nhw5)
 
-The gold pile beside the throne shows **today's output tokens**, across every Claude
+The gold pile on the right of the Treasury shows **today's output tokens**, across every Claude
 and Codex session under this user's transcript roots, including unattended sessions,
 subagents, resumed sessions, and archived Codex rollouts. It starts automatically:
 `just install`, then quit and reopen Stronghold. Hover for the breakdown; click for a
@@ -44,7 +44,7 @@ remain visible when no terminal is mapped; known dwarf names are saved for later
 ## Storage and cost
 
 `src/spend` owns a dedicated worker independent of the on-screen clan. It scans
-`default_projects_root()` (`~/.claude/projects`) and `$CODEX_HOME/{sessions,archived_sessions}`
+`$CLAUDE_CONFIG_DIR/projects` (default `~/.claude/projects`) and `$CODEX_HOME/{sessions,archived_sessions}`
 (default `~/.codex`), including nested subagent files. No transcript reads, checkpoint
 loads, or directory walks happen on the UI thread. Existing per-terminal usage trackers
 continue to supply the terminal details; the gold pile is the separate global ledger.

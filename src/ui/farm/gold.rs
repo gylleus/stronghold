@@ -16,7 +16,7 @@ pub(super) fn tier(output: u64) -> usize {
 }
 
 fn area(scene: &Scene) -> Rect {
-    let base = scene.throne_hall.right_bottom() + vec2(-13.0, -2.0) * scene.px;
+    let base = scene.storage.right_bottom() + vec2(-18.0, -4.0) * scene.px;
     Rect::from_min_max(
         base - vec2(11.0, 14.0) * scene.px,
         base + vec2(11.0, 1.0) * scene.px,
