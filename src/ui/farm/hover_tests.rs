@@ -61,6 +61,7 @@ struct Harness {
 impl Harness {
     fn new(kind: NodeKind, parked: bool) -> Self {
         let mut snapshot = layout_tests::snapshot();
+        snapshot.inspector_enabled = kind == NodeKind::Inspector;
         let mut node = layout_tests::node("subject", kind, Some("r1"), NodeState::Idle);
         node.label = NAME.into();
         node.parked_at_ms = parked.then_some(1);
@@ -84,6 +85,9 @@ impl Harness {
             snapshot,
             time: 0.0,
         };
+        if kind == NodeKind::Inspector {
+            h.farm.set_reduce_motion(true);
+        }
         h.frame(vec![]);
         assert!(!full_name_visible(&h.frame(vec![]).0));
         h

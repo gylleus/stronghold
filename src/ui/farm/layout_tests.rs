@@ -2373,7 +2373,6 @@ fn lorekeeper_stays_in_ledger_without_moving_the_clan() {
         NodeState::NeedsInput,
         NodeState::Idle,
         NodeState::Stalled,
-        NodeState::Done,
         NodeState::Failed,
     ] {
         let base = snapshot();
@@ -2484,7 +2483,7 @@ fn lorekeeper_appears_in_ledger_without_a_walk_or_resize_glide() {
 }
 
 #[test]
-fn finished_lorekeeper_keeps_its_room_after_session_identity_is_gone() {
+fn finished_lorekeeper_leaves_no_ghost_after_session_identity_is_gone() {
     let mut s = snapshot();
     let base = scene(&s);
     let record: crate::finish::FinishedSession = serde_json::from_value(serde_json::json!({
@@ -2493,13 +2492,9 @@ fn finished_lorekeeper_keeps_its_room_after_session_identity_is_gone() {
     }))
     .unwrap();
     s.add_finished([&record]);
-    let node = s.node(&NodeId::terminal("library")).unwrap();
-    assert_eq!(node.kind, NodeKind::Lorekeeper);
-    assert!(!node.live);
+    assert!(s.node(&NodeId::terminal("library")).is_none());
     let after = scene(&s);
-    let librarian = dwarf(&after, "term:library");
-    assert_eq!(librarian.spot, Spot::Ledger);
-    assert!(after.ledger.unwrap().contains(librarian.pos));
+    assert!(!after.dwarves.iter().any(|d| d.kind == NodeKind::Lorekeeper));
     for other in &base.dwarves {
         assert_eq!(dwarf(&after, other.id.as_str()).pos, other.pos);
     }
@@ -4013,6 +4008,7 @@ fn a_closed_report_does_not_restore_its_dwarf_to_the_audience() {
 #[test]
 fn inspector_has_own_post_and_walks_to_the_current_candidate() {
     let mut snapshot = ClanSnapshot::default();
+    snapshot.inspector_enabled = true;
     snapshot.nodes.push(node(
         "builder",
         NodeKind::Terminal,
@@ -4051,6 +4047,7 @@ fn inspector_has_own_post_and_walks_to_the_current_candidate() {
 #[test]
 fn inspector_post_survives_collapsed_resting_area_without_showing_hidden_target() {
     let mut snapshot = ClanSnapshot::default();
+    snapshot.inspector_enabled = true;
     let mut sleeper = node("sleeper", NodeKind::Terminal, None, NodeState::Idle);
     sleeper.parked_at_ms = Some(1);
     snapshot.nodes.push(sleeper);

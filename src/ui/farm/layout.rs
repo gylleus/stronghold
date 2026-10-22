@@ -787,10 +787,12 @@ fn chamber_rank(state: NodeState) -> u8 {
 /// past attempt (often superseded by a re-dispatch of the same task). Released workers keep
 /// fading out instead, and a dispatch still open without its terminal stays, as failed.
 fn is_history(node: &Node) -> bool {
-    node.kind == NodeKind::Worker
-        && !node.live
-        && node.released_at_ms.is_none()
-        && dispatch_ended(node)
+    (matches!(node.kind, NodeKind::Inspector | NodeKind::Lorekeeper)
+        && (!node.live || node.released_at_ms.is_some() || node.state == NodeState::Done))
+        || node.kind == NodeKind::Worker
+            && !node.live
+            && node.released_at_ms.is_none()
+            && dispatch_ended(node)
 }
 
 /// Runs whose tasks have all completed or failed and that have no worker left in `nodes`:
@@ -846,16 +848,16 @@ pub fn layout_in(input: &FarmInput, rect: Rect, plan: &mut RoomPlan) -> Scene {
 }
 
 fn layout_inspectors(input: &FarmInput, rect: Rect, plan: &mut RoomPlan) -> Scene {
-    let inspectors: Vec<_> = input
-        .snapshot
-        .nodes
-        .iter()
-        .filter(|n| {
-            n.kind == NodeKind::Inspector && !input.hidden.contains(&n.id) && !is_history(n)
-        })
-        .collect();
+    // A pass terminal only supplies selection identity. Presence belongs to the setting.
     let mut hidden = input.hidden.clone();
-    hidden.extend(inspectors.iter().map(|n| n.id.clone()));
+    hidden.extend(
+        input
+            .snapshot
+            .nodes
+            .iter()
+            .filter(|n| n.kind == NodeKind::Inspector)
+            .map(|n| n.id.clone()),
+    );
     let mut scene = layout_librarians(
         &FarmInput {
             hidden: &hidden,
@@ -864,42 +866,42 @@ fn layout_inspectors(input: &FarmInput, rect: Rect, plan: &mut RoomPlan) -> Scen
         rect,
         plan,
     );
-    for node in inspectors {
-        let target = input
-            .snapshot
-            .inspector_target
-            .as_ref()
-            .and_then(|id| scene.dwarf(id));
-        let (spot, pos) = target.map_or_else(
-            || {
-                (
-                    Spot::Storage(usize::MAX),
-                    pos2(
-                        scene.storage.left() + scene.cell() * 0.6,
-                        scene.storage.bottom() - scene.cell() * 0.5,
-                    ),
-                )
-            },
-            |d| {
-                (
-                    Spot::Trail(d.id.clone(), 0),
-                    d.pos - vec2(scene.cell() * 0.65, 0.0),
-                )
-            },
-        );
-        let mut placed = dwarf(
-            node,
-            spot,
-            pos,
-            scene.cell(),
-            Home::Storage,
-            false,
-            input.now_ms,
-        );
-        placed.pose = Pose::Stand;
-        placed.mark = None;
-        scene.dwarves.push(placed);
+    if !input.snapshot.inspector_enabled {
+        return scene;
     }
+    let live = input.snapshot.nodes.iter().find(|n| {
+        n.kind == NodeKind::Inspector
+            && n.live
+            && n.released_at_ms.is_none()
+            && n.state != NodeState::Done
+            && !input.hidden.contains(&n.id)
+    });
+    let target = live
+        .and(input.snapshot.inspector_target.as_ref())
+        .and_then(|id| scene.dwarf(id));
+    let (spot, pos) = target.map_or_else(
+        || (Spot::Storage(usize::MAX), super::inspector::post(&scene)),
+        |d| {
+            (
+                Spot::Trail(d.id.clone(), 0),
+                super::inspector::beside(&scene, d),
+            )
+        },
+    );
+    scene.dwarves.push(Dwarf {
+        id: live.map_or_else(super::inspector::idle_id, |n| n.id.clone()),
+        kind: NodeKind::Inspector,
+        state: NodeState::Idle,
+        spot,
+        pos,
+        size: scene.cell(),
+        pose: Pose::Stand,
+        mark: None,
+        facing_right: false,
+        alpha: 1.0,
+        tag: Some(live.map_or_else(|| "Inspector".into(), |n| n.label.clone())),
+        agent: None,
+    });
     scene
 }
 

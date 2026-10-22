@@ -1386,3 +1386,42 @@ fn incomplete_orchestration_data_never_proves_a_terminal_plain() {
     data.errors.push("worker list failed".into());
     assert!(ClanSnapshot::build(&data, NOW).objects.is_empty());
 }
+
+#[test]
+fn finished_maintenance_passes_never_become_nodes_or_spokes() {
+    for kind in [NodeKind::Inspector, NodeKind::Lorekeeper] {
+        let mut snap = ClanSnapshot::build(&scenario(), NOW);
+        let id = NodeId::terminal(LOOSE);
+        match kind {
+            NodeKind::Inspector => snap.mark_inspector(Some(LOOSE)),
+            _ => snap.mark_lorekeeper(Some(LOOSE)),
+        }
+        assert_eq!(snap.node(&id).unwrap().kind, kind);
+        let mut receipt = finished(&id.0, NOW);
+        receipt.kind = Some(kind);
+        snap.add_finished([&receipt]);
+        assert!(snap.node(&id).is_none());
+        assert!(!snap.nodes.iter().any(|n| n.kind == kind));
+        assert!(!snap.edges.iter().any(|e| e.from == id || e.to == id));
+        snap.add_finished([&receipt]);
+        assert!(
+            snap.node(&id).is_none(),
+            "restart must not resurrect a finished pass"
+        );
+    }
+}
+
+#[test]
+fn released_maintenance_nodes_are_removed_even_without_a_finish_receipt() {
+    for kind in [NodeKind::Inspector, NodeKind::Lorekeeper] {
+        let mut snap = ClanSnapshot::build(&scenario(), NOW);
+        let id = NodeId::terminal(LOOSE);
+        let node = snap.nodes.iter_mut().find(|n| n.id == id).unwrap();
+        node.kind = kind;
+        node.live = false;
+        node.released_at_ms = Some(NOW);
+        node.state = NodeState::Done;
+        snap.add_king();
+        assert!(snap.node(&id).is_none());
+    }
+}
