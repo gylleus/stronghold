@@ -189,9 +189,10 @@ the Envoy declines — ask {user} or your coordinator instead.
   `slack-sub add`. Reading Slack for context is fine.
 - **Don't wait idle.** Carry on; handle the reply when it lands. Pass `urgency: blocking`
   only when the task can't proceed without the answer.
-- **Asks to agents are sent verbatim**, under a one-line "Request from <you>" header. Write
-  the ask as you want it read, with exact hashes, SHAs, ids and links, and any mention
-  yourself as `<@USERID>` (known ids are in `~/Documents/agents/ENVOY-CONTACTS.md`; others:
+- **Asks to agents keep their body unchanged**, except the app removes request preambles
+  and trailing agent signatures. Write only the body, without a signature or internal dwarf
+  label; the app adds the mandatory AI attribution and approval status. Include exact hashes,
+  SHAs, ids and links, and write any mention yourself as `<@USERID>` (known ids are in `~/Documents/agents/ENVOY-CONTACTS.md`; others:
   `slack api users.list limit=500` by `real_name`). Asks to people are reworded in {user}'s voice; details are kept.
 - **Same conversation, same request:** pass its `request_id` (or `thread`) for a follow-up.
   If the Envoy asks you to clarify a request it hasn't sent, answer with a **new**

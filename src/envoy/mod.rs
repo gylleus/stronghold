@@ -9,6 +9,7 @@ pub mod control;
 pub mod drafts;
 pub mod inbox;
 pub mod matching;
+pub(crate) mod message;
 pub mod notes;
 pub mod relay;
 pub mod requests;

@@ -245,7 +245,8 @@ fn gateway_mcp_to_event_route_approval_fast_reply_and_safe_terminal_delivery() {
     assert_eq!(
         sent.lock().unwrap()[0].text,
         format!(
-            "Request from dwarf:\n\n{ask}\n\n{}",
+            "{}\n\n{}",
+            ask.trim_end(),
             crate::envoy::drafts::attribution()
         )
     );
@@ -365,10 +366,13 @@ fn claimed_instruction_waits_for_click_under_auto_policy() {
         })
         .collect();
     assert_eq!(sent.len(), 1);
-    assert!(sent[0].text.starts_with(&format!(
-        "Request from dwarf (on {}'s instruction):\n\nReview abc012def",
-        crate::user::name()
-    )));
+    assert_eq!(
+        sent[0].text,
+        format!(
+            "Review abc012def\n\n{}",
+            crate::envoy::drafts::attribution()
+        )
+    );
     let loaded = AppEnvoy::load(dir.path().into());
     assert_eq!(loaded.drafts()[0].approved_at, approved.approved_at);
     assert_eq!(loaded.drafts()[0].approved_by, approved.approved_by);

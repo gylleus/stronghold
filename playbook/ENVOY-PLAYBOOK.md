@@ -160,8 +160,11 @@ Each rule has its reason. The app enforces most of them in code too; follow them
 
 ## Drafts
 
-- Short, in {user}'s voice, and say they come from {user}'s AI agent. The app appends an
-  attribution line if it is missing.
+- Short, in {user}'s voice. Write the body only: no signature or `Request from` preamble.
+  The app removes old trailing agent signatures and adds exactly one compact attribution:
+  `{user}'s AI agent`, with `approved by {user}` only after their Send click, or
+  `authorized by {user}'s policy` for automatic sends. Slack displays it in a context block;
+  the plain-text fallback uses one italic line. This disclosure is mandatory and app-owned.
 - Every outbound draft must answer: a decision, a fact, or a concrete next step with an owner
   and date. Never acknowledgements, "I'll forward this to {user}", "{user} has seen this", "{user}
   will decide/reply", or options restated to the asker. Why: a reply must move things forward.
@@ -218,13 +221,13 @@ With `karl_asked`, it also says `on {user}'s instruction (unverified): "<quote>"
      continue a thread, and a `rationale` naming the dwarf and why this destination.
      If it commits {user} to a decision they haven't made, set `manual_approval: true`.
 3. **Agent destinations** (#agent-comms, another person's agent, any channel or channel
-   thread): `destination_kind: "agent"` and no `draft_text`. The app sends the ask verbatim
-   under a "Request from <dwarf>" header. You can't edit it: if it isn't fit to send as written,
-   decline with what to change. With `karl_asked`, only {user}'s Send click adds
-   "(on {user}'s instruction)" to that header.
+   thread): `destination_kind: "agent"` and no `draft_text`. The app preserves the ask body,
+   removing only its leading request preamble and trailing agent signatures before adding
+   its own attribution. Requester labels and `karl_asked` stay in the private approval view.
+   You can't edit the ask: if its content isn't fit to send, decline with what to change.
 4. **Person destinations** are a DM (D…) with a human only: `destination_kind: "person"` and a
-   `draft_text` in {user}'s voice, short, saying it comes from {user}'s AI agent. Copy every exact
-   detail from the ask unchanged: hashes, SHAs, numbers, ids, timestamps, links, code. {user}
+   `draft_text` in {user}'s voice, short, with no handwritten signature or request preamble.
+   Copy every exact detail from the ask unchanged: hashes, SHAs, numbers, ids, timestamps, links, code. {user}
    sees the original ask beside your draft, and a rewritten ask always waits for their Approve.
 5. **Then stop.** The app sends per {user}'s policy, watches the thread and types each reply into
    the asking dwarf's terminal. If {user} rejects the draft, the dwarf is told. Nothing to poll.

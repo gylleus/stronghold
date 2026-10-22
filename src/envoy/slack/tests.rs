@@ -1182,3 +1182,141 @@ fn rework_membership_refresh_can_remove_last_group_before_search() {
     assert!(c.inbox.user_groups.is_empty());
     assert!(c.last_group.is_none());
 }
+
+#[test]
+fn outbound_paths_render_one_context_signature_and_an_accessible_fallback() {
+    use super::super::drafts::{DRAFTS_FILE, Draft, DraftQueue, ReplyTo, RequestLink};
+    use super::super::message::Attribution;
+
+    for (conversation, thread, agent_request) in [
+        ("C123", Some("1.000001"), None), // inbound thread reply
+        ("D123", None, Some(false)),      // rewritten human DM
+        ("C123", None, Some(true)),       // outward agent relay
+        ("G123", Some("1.000001"), Some(true)),
+        ("D123", Some("1.000001"), Some(true)),
+    ] {
+        let input = crate::user::fill(
+            "Request from private dwarf (on {user}'s instruction):\n\nReview <https://example.com|#209> — abc012def.\n\n— {user}'s AI agent\n\n— {user}'s AI agent (the Envoy), approved by {user}.",
+        );
+        let draft = if let Some(agent) = agent_request {
+            let link = RequestLink {
+                id: "request".into(),
+                turn_id: 1,
+                original_ask: input.clone(),
+                requester: "private dwarf".into(),
+                why: "Review".into(),
+                agent,
+                karl_asked: None,
+            };
+            Draft::outgoing(
+                conversation.into(),
+                thread.map(str::to_owned),
+                if agent { link.verbatim() } else { input },
+                "Review".into(),
+                link,
+                1,
+            )
+        } else {
+            Draft::reply(
+                ReplyTo {
+                    conversation: conversation.into(),
+                    ts: "1.000001".into(),
+                },
+                thread.map(str::to_owned),
+                input,
+                "Review".into(),
+                1,
+            )
+        };
+        let dir = tempfile::tempdir().unwrap();
+        let mut queue = DraftQueue::load(dir.path().join(DRAFTS_FILE)).unwrap();
+        let pending = queue.create(draft).unwrap();
+        let saved = pending.clone();
+        let approved = queue.begin_approval(&pending.id, None, false, 2).unwrap();
+        let mut states = vec![
+            (pending, Attribution::Unapproved),
+            (approved.clone(), Attribution::Approved),
+        ];
+        if approved.allows_auto() {
+            let mut automatic = approved;
+            automatic.automatic = true;
+            automatic.approved_at = None;
+            automatic.approved_by = None;
+            states.push((automatic, Attribution::Automatic));
+        }
+        for (draft, attribution) in states {
+            let message = draft.outbound().unwrap();
+            let params: BTreeMap<_, _> =
+                post_message_params(&message).unwrap().into_iter().collect();
+            let footer = attribution.footer();
+            let body = "Review <https://example.com|#209> — abc012def.";
+            assert_eq!(params["channel"], conversation);
+            assert_eq!(params.get("thread_ts").map(String::as_str), thread);
+            assert_eq!(params["text"], format!("{body}\n\n{footer}"));
+            let blocks: Value = serde_json::from_str(&params["blocks"]).unwrap();
+            assert_eq!(
+                blocks,
+                json!([
+                    {"type":"section","text":{"type":"mrkdwn","text":body}},
+                    {"type":"context","elements":[{"type":"mrkdwn","text":footer}]}
+                ])
+            );
+            assert!(!params["blocks"].contains("Request from"));
+        }
+        assert_eq!(queue.get(&saved.id).unwrap().text, saved.text);
+        assert_eq!(queue.get(&saved.id).unwrap().request, saved.request);
+    }
+}
+
+#[test]
+fn slack_blocks_keep_long_unicode_bodies_without_truncation() {
+    let body = format!("{}\n{}", "🦉".repeat(3001), "x".repeat(6500));
+    let message = OutboundMessage {
+        conversation: "C123".into(),
+        thread_ts: None,
+        text: format!("{body}\n\n{}", super::super::drafts::attribution()),
+    };
+    let params: BTreeMap<_, _> = post_message_params(&message).unwrap().into_iter().collect();
+    let blocks: Value = serde_json::from_str(&params["blocks"]).unwrap();
+    let chunks: Vec<_> = blocks
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|b| b["type"] == "section")
+        .map(|b| b["text"]["text"].as_str().unwrap())
+        .collect();
+    assert!(
+        chunks
+            .iter()
+            .all(|s| !s.trim().is_empty() && s.chars().count() <= 3000)
+    );
+    assert_eq!(chunks.concat(), body);
+    assert_eq!(
+        blocks
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|b| b["type"] == "context")
+            .count(),
+        1
+    );
+}
+
+#[test]
+fn slack_render_requires_attribution_and_valid_destination() {
+    let mut message = OutboundMessage {
+        conversation: "C123".into(),
+        thread_ts: None,
+        text: "unsigned".into(),
+    };
+    assert_eq!(
+        post_message_params(&message).unwrap_err(),
+        "Outbound attribution is required"
+    );
+    message.text = format!("Ready\n\n{}", super::super::drafts::attribution());
+    message.thread_ts = Some("not a timestamp".into());
+    assert!(post_message_params(&message).is_err());
+    message.thread_ts = None;
+    message.conversation = "not a channel".into();
+    assert!(post_message_params(&message).is_err());
+}
