@@ -105,7 +105,10 @@ pub(super) fn paint_slots(painter: &Painter, scene: &Scene, entries: &[Entry], p
         if !matches!(dwarf.spot, Spot::Audience(_)) {
             continue;
         }
-        let Some(entry) = entries.iter().find(|e| e.node_id == dwarf.id.as_str()) else {
+        let Some(entry) = entries
+            .iter()
+            .find(|e| e.is_slot() && e.node_id == dwarf.id.as_str())
+        else {
             continue;
         };
         let center = dwarf.pos + vec2(0.75, 0.38) * dwarf.size;
@@ -123,10 +126,7 @@ pub(super) fn paint_slots(painter: &Painter, scene: &Scene, entries: &[Entry], p
         painter.text(
             center,
             Align2::CENTER_CENTER,
-            entry
-                .report
-                .as_ref()
-                .map_or_else(|| entry.slot.to_string(), |r| r.badge().to_owned()),
+            entry.slot.to_string(),
             FontId::monospace((dwarf.size * 0.24).max(11.0)),
             palette.label,
         );

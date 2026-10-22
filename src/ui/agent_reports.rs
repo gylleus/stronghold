@@ -19,7 +19,7 @@ pub fn rows(ui: &mut Ui, entries: &[Entry], snapshot: &ClanSnapshot) -> Response
         let id = NodeId(entry.node_id.clone());
         let node = snapshot.node(&id);
         let closed = node.is_none_or(|n| !n.live);
-        ui.push_id(&entry.node_id, |ui| {
+        ui.push_id((&entry.node_id, entry.report.is_some()), |ui| {
             egui::Frame::group(ui.style()).show(ui, |ui| {
                 ui.horizontal(|ui| {
                     let badge = entry

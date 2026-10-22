@@ -236,7 +236,7 @@ fn reports_precede_slots_and_closed_reports_survive_restart_until_acknowledged()
         ..Default::default()
     };
     view.set_attention_queue(&reloaded);
-    let value = serde_json::to_value(&view.attention_queue).unwrap();
+    let value = serde_json::to_value(&view.attention_queue.reports).unwrap();
     assert_eq!(value[0]["kind"], "blocked");
     assert_eq!(value[0]["summary"], "blocked report");
     assert_eq!(value[0]["url"], "/tmp/result.md");

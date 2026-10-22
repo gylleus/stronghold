@@ -3958,7 +3958,7 @@ fn a_scale_step_with_a_court_preserves_an_existing_walk() {
 }
 
 #[test]
-fn a_closed_report_keeps_its_dwarf_in_the_audience_dimmed_until_acknowledged() {
+fn a_closed_report_does_not_restore_its_dwarf_to_the_audience() {
     let mut snapshot = ClanSnapshot::default();
     let mut closed = node("worker", NodeKind::Worker, None, NodeState::Done);
     closed.live = false;
@@ -3985,13 +3985,86 @@ fn a_closed_report_keeps_its_dwarf_in_the_audience_dimmed_until_acknowledged() {
     };
     let mut plan = super::rooms::RoomPlan::default();
     let reports = attention_scene(&snapshot, &[entry], &mut plan);
-    let visible = dwarf(&reports, "worker");
-    assert!(matches!(visible.spot, Spot::Audience(_)));
-    assert_eq!(visible.alpha, 0.45);
-    assert_eq!(visible.tag.as_deref(), Some("worker · closed"));
+    assert!(reports.dwarf(&id("worker")).is_none());
+    assert!(reports.audience.is_none());
     assert!(
         attention_scene(&snapshot, &[], &mut plan)
             .dwarf(&id("worker"))
             .is_none()
     );
+}
+
+#[test]
+fn unacknowledged_reports_never_assign_audience_but_keybind_slots_do() {
+    for kind in ["done", "question", "blocked"] {
+        for role in [NodeKind::Terminal, NodeKind::Lorekeeper, NodeKind::Envoy] {
+            let dir = tempfile::tempdir().unwrap();
+            let mut reporter = node("term:reporter", role, None, NodeState::Working);
+            reporter.terminal_handle = Some("reporter".into());
+            let mut snapshot = ClanSnapshot::default();
+            snapshot.nodes.push(reporter.clone());
+            snapshot.add_king();
+            let report = crate::agent_reports::Report::new(
+                &serde_json::json!({"kind":kind,"summary":"Still unacknowledged"}),
+                crate::review::mark::Origin {
+                    terminal_handle: Some("reporter".into()),
+                    ..Default::default()
+                },
+                1,
+            )
+            .unwrap();
+            crate::agent_reports::Store::open(&dir.path().join(crate::agent_reports::FILE))
+                .unwrap()
+                .accept(report)
+                .unwrap();
+            let mut queue =
+                crate::attention::AttentionQueue::load(dir.path().join(crate::attention::FILE));
+            for reviewing in [false, true] {
+                let ready = if reviewing {
+                    HashSet::from([reporter.id.clone()])
+                } else {
+                    HashSet::new()
+                };
+                let hidden = BTreeSet::new();
+                let building = HashSet::new();
+                let input = FarmInput {
+                    snapshot: &snapshot,
+                    attention: &[],
+                    hidden: &hidden,
+                    pr_ready: &ready,
+                    building: &building,
+                    now_ms: 2,
+                };
+                let before = layout(&input, RECT);
+                let after = layout(
+                    &FarmInput {
+                        attention: queue.ordered_entries(),
+                        ..input
+                    },
+                    RECT,
+                );
+                assert!(after.audience.is_none(), "{kind} {role:?}");
+                assert_eq!(
+                    after.dwarf(&reporter.id).unwrap().spot,
+                    before.dwarf(&reporter.id).unwrap().spot,
+                    "report must preserve review and role routing"
+                );
+            }
+            assert!(queue.toggle_slot(&reporter, 2, 3));
+            let placed =
+                attention_scene(&snapshot, queue.ordered_entries(), &mut Default::default());
+            assert!(matches!(
+                placed.dwarf(&reporter.id).unwrap().spot,
+                Spot::Audience(_)
+            ));
+            assert!(queue.toggle_slot(&reporter, 2, 4));
+            let removed =
+                attention_scene(&snapshot, queue.ordered_entries(), &mut Default::default());
+            assert!(
+                removed.audience.is_none(),
+                "report must not keep a dwarf after slot removal"
+            );
+            assert_eq!(queue.ordered_entries().len(), 1, "report remains available");
+        }
+    }
 }

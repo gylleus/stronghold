@@ -833,7 +833,10 @@ pub fn layout_in(input: &FarmInput, rect: Rect, plan: &mut RoomPlan) -> Scene {
             n.kind == NodeKind::Lorekeeper
                 && !input.hidden.contains(&n.id)
                 && !is_history(n)
-                && !input.attention.iter().any(|e| e.node_id == n.id.as_str())
+                && !input
+                    .attention
+                    .iter()
+                    .any(|e| e.is_slot() && e.node_id == n.id.as_str())
         })
         .collect();
     if librarians.is_empty() {
@@ -884,13 +887,7 @@ fn layout_rooms(input: &FarmInput, rect: Rect, plan: &mut RoomPlan) -> Scene {
     let present: Vec<&Node> = snapshot
         .nodes
         .iter()
-        .filter(|n| {
-            input
-                .attention
-                .iter()
-                .any(|e| e.node_id == n.id.as_str() && e.report.is_some())
-                || (!input.hidden.contains(&n.id) && !is_history(n))
-        })
+        .filter(|n| !input.hidden.contains(&n.id) && !is_history(n))
         .collect();
     let finished = finished_runs(snapshot, &present);
     // A finished run's coordinator is just a terminal now: no tunnel of its own.
@@ -914,6 +911,7 @@ fn layout_rooms(input: &FarmInput, rect: Rect, plan: &mut RoomPlan) -> Scene {
     let queued: HashMap<&str, usize> = input
         .attention
         .iter()
+        .filter(|e| e.is_slot())
         .enumerate()
         .map(|(i, e)| (e.node_id.as_str(), i))
         .collect();

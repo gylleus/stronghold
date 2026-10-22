@@ -21,6 +21,13 @@ pub struct Entry {
     pub report: Option<crate::agent_reports::Report>,
 }
 
+impl Entry {
+    /// Only a saved keybind slot grants a place in the Audience room.
+    pub fn is_slot(&self) -> bool {
+        (1..=9).contains(&self.slot) && self.report.is_none()
+    }
+}
+
 pub fn eligible(node: &Node) -> bool {
     node.live
         && node.terminal_handle.is_some()
@@ -164,12 +171,7 @@ impl AttentionQueue {
             (!r.needs_input(), std::cmp::Reverse(r.at_ms), r.id.clone())
         });
         self.ordered = self.reports.clone();
-        self.ordered.extend(
-            self.entries
-                .iter()
-                .filter(|e| !self.reports.iter().any(|r| r.node_id == e.node_id))
-                .cloned(),
-        );
+        self.ordered.extend(self.entries.iter().cloned());
     }
 
     fn reports_path(&self) -> Option<PathBuf> {
