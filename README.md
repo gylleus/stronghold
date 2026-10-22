@@ -23,6 +23,7 @@ Resurrect 64 palette, native “Hold pixels”.*
 - **Cycle dwarves from the keyboard.** **Cmd+] / Cmd+[** select the next / previous
   dwarf and bring it into view. The order is top to bottom, left to right in the hold,
   wrapping at either end; visible parked dwarves and selectable subagents are included.
+  With no visible dwarf selected, either direction selects the first dwarf in that order.
   Walking animations do not change the order. Cmd+brackets also work from chat and other
   inputs without changing the draft. **j / k** require leaving the input first (**Esc**).
   **Cmd+Shift+[ / Cmd+Shift+]** go back / forward through selection history. See **?** for help.
