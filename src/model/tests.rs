@@ -206,8 +206,10 @@ fn released_workers_fade_within_window_only() {
     assert_eq!(recent.state, NodeState::Done);
     assert!(!recent.live);
     assert!(recent.label.starts_with("hack-77-merchandising-recipe"));
-    assert!(recent.label.ends_with('…'));
-    assert_eq!(recent.label.chars().count(), MAX_LABEL_CHARS);
+    assert_eq!(
+        recent.label,
+        "hack-77-merchandising-recipe: read /Users/k/Documents/agents/tracks/hac..."
+    );
     assert!(snap.node(&NodeId::dispatch(RUN, "ctx_old")).is_none());
 }
 
@@ -291,6 +293,50 @@ fn terminal_label_falls_back_to_branch_then_handle() {
     assert_eq!(label::terminal_label(&t), "karl/feature");
     t.branch = None;
     assert_eq!(label::terminal_label(&t), "term_x");
+}
+
+#[test]
+fn full_labels_survive_snapshot_construction() {
+    const NAME: &str = "A dwarf with a very long name beyond forty characters · åäö 🛠 complete";
+    let mut data = scenario();
+    let terminal = data
+        .terminals
+        .iter_mut()
+        .find(|t| t.handle == LOOSE)
+        .unwrap();
+    terminal.title = Some(format!("✳ {NAME}"));
+    assert_eq!(
+        ClanSnapshot::build(&data, NOW)
+            .node(&term(LOOSE))
+            .unwrap()
+            .label,
+        NAME
+    );
+    let path = data.terminal(LOOSE).unwrap().worktree_path.clone().unwrap();
+    data.worktree_names
+        .insert(path.trim_end_matches('/').into(), NAME.into());
+    assert_eq!(
+        ClanSnapshot::build(&data, NOW)
+            .node(&term(LOOSE))
+            .unwrap()
+            .label,
+        NAME
+    );
+    let task = data
+        .tasks
+        .get_mut(RUN)
+        .unwrap()
+        .iter_mut()
+        .find(|t| t.id == "task_e02460f3b723")
+        .unwrap();
+    task.display_name = Some(NAME.into());
+    assert_eq!(
+        ClanSnapshot::build(&data, NOW)
+            .node(&term(LIVE_WORKER))
+            .unwrap()
+            .label,
+        NAME
+    );
 }
 
 #[test]
@@ -512,7 +558,10 @@ mod subagents {
         let a1 = snap.node(&sub("a1")).unwrap();
         assert_eq!(a1.kind, NodeKind::Subagent);
         assert_eq!(a1.state, NodeState::Working);
-        assert!(a1.label.ends_with('…') && a1.label.starts_with("A very long"));
+        assert_eq!(
+            a1.label,
+            "A very long description that goes past the label limit"
+        );
         assert_eq!(a1.run_id.as_deref(), Some(RUN));
         assert_eq!(a1.terminal_handle, None);
         assert_eq!(a1.released_at_ms, None);
