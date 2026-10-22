@@ -6,6 +6,7 @@
 //! E sends from the Envoy, D wobbles the hold for a new draft/arrival.
 //! `--envoy-punch-at-ms 24` freezes that wobble for a reproducible native capture.
 //! `--envoy-send --shot out.png` captures the outgoing beam and camera wobble.
+//! `--spend-output N` previews the daily gold pile with synthetic usage.
 //! `--outline fine|regular|bold` chooses ink width.
 //! `--scrying` shows the working rune priest; `--stopped` darkens the rune stone.
 //! `--bridge-down` and `--approval` show the Envoy receiver health; `--parked` parks three
@@ -254,6 +255,30 @@ fn main() -> eframe::Result {
                 farm: {
                     // As in the app with the King's chat showing.
                     let mut farm = FarmView::new();
+                    if let Some(output) = args
+                        .iter()
+                        .position(|s| s == "--spend-output")
+                        .and_then(|i| args.get(i + 1))
+                        .and_then(|s| s.parse::<u64>().ok())
+                    {
+                        let counts = stronghold::claude::TokenCounts {
+                            input: 1234,
+                            output,
+                            cache_read: output * 20,
+                            cache_creation: output / 2,
+                        };
+                        let day = stronghold::spend::Day {
+                            tokens: counts,
+                            providers: [("Claude".into(), counts)].into(),
+                            models: [("Claude / demo-model".into(), counts)].into(),
+                            agents: [("Claude:demo".into(), counts)].into(),
+                        };
+                        farm.spend = std::sync::Arc::new(stronghold::spend::Snapshot {
+                            days: [(stronghold::spend::today(), day)].into(),
+                            names: [("Claude:demo".into(), "Demo dwarf".into())].into(),
+                            ..Default::default()
+                        });
+                    }
                     if args.iter().any(|a| a == "--resting-collapsed") {
                         farm.toggle_resting_area();
                     }

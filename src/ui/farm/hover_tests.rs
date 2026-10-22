@@ -402,3 +402,37 @@ fn plain_lanterns_have_command_labels_can_be_hidden_and_never_enter_cycling() {
     let (output, _) = h.frame(vec![]);
     assert!(text_center(&output, "cloudflared").is_none());
 }
+
+#[test]
+fn gold_label_click_opens_spend_without_selecting_a_dwarf_or_clearing_selection() {
+    let mut h = Harness::new(NodeKind::Terminal, false);
+    h.farm.spend = std::sync::Arc::new(crate::spend::Snapshot {
+        days: [(
+            crate::spend::today(),
+            crate::spend::Day {
+                tokens: crate::claude::TokenCounts {
+                    output: 1_500_000,
+                    ..Default::default()
+                },
+                ..Default::default()
+            },
+        )]
+        .into(),
+        ..Default::default()
+    });
+    h.frame(vec![]);
+    let output = h.frame(vec![]).0;
+    let at = text_center(&output, "1.5M tok out").expect("gold headline is visible");
+    let button = |pressed| Event::PointerButton {
+        pos: at,
+        button: PointerButton::Primary,
+        pressed,
+        modifiers: egui::Modifiers::NONE,
+    };
+    h.frame(vec![Event::PointerMoved(at)]);
+    h.frame(vec![button(true)]);
+    let (_, response) = h.frame(vec![button(false)]);
+    assert!(h.farm.gold_open);
+    assert!(!response.clicked_empty);
+    assert!(response.clicked.is_none());
+}

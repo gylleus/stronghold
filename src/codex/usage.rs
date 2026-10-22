@@ -9,7 +9,7 @@
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 
 use super::rollouts::RolloutMatch;
 use crate::claude::subagents::{Tail, tail_file};
@@ -25,7 +25,7 @@ pub struct CodexSession {
 
 /// `info.total_token_usage` / `last_token_usage` as Codex writes them. `input_tokens`
 /// includes the cached and cache-write input.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(default)]
 pub struct RawTokenUsage {
     pub input_tokens: u64,
