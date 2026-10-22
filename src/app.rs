@@ -174,6 +174,7 @@ pub struct StrongholdApp {
     talk: talk::AppTalk,
     /// PRs agents marked ready for review, their GitHub state and the poller reading it.
     review: review::AppReview,
+    review_open_requested: bool,
     envoy_session: crate::envoy::session::Session,
     pub envoy_core: envoy::AppEnvoy,
     envoy_panel: ui::envoy::DraftsPanel,
@@ -292,6 +293,7 @@ impl StrongholdApp {
             dictation: dictation::AppDictation::new(ctx),
             talk,
             review: review::AppReview::start(ctx),
+            review_open_requested: false,
             envoy_core: envoy::AppEnvoy::start(ctx),
             envoy_panel: ui::envoy::DraftsPanel::default(),
             ledger_panel: ui::ledger::LedgerModal::default(),
@@ -355,6 +357,7 @@ impl StrongholdApp {
             data: data.clone(),
             needs_input,
             parked: self.parking.handles(),
+            waiting_on_karl: snapshot.waiting_on_karl.clone(),
         });
     }
 
@@ -580,18 +583,17 @@ impl StrongholdApp {
         }
     }
 
-    /// The King's details: the review queue, his header and clan summary, and broadcast.
+    /// The King's details: a Reviews link, his header and clan summary, and broadcast.
     fn king_details(&mut self, ui: &mut egui::Ui, now_ms: i64) {
         self.gate_section(ui, None);
-        let (review_rows, review_note, review_state) = self.review_view(now_ms);
+        let count = self.review_rows(now_ms).len();
+        if ui
+            .link(format!("{count} PRs waiting · Open Reviews"))
+            .clicked()
+        {
+            self.open_review_queue();
+        }
         let playbook = self.playbook_status();
-        let review_action = ui::review::review_section(
-            ui,
-            &review_rows,
-            review_note.as_deref(),
-            now_ms,
-            review_state,
-        );
         let inputs = ui::king::KingInputs {
             snapshot: self.snapshot.as_ref(),
             whip: &self.whip_status,
@@ -610,8 +612,7 @@ impl StrongholdApp {
         if response.whip_stalled {
             self.request_whip_stalled(None);
         }
-        let review_select = review_action.and_then(|a| self.apply_review_action(a));
-        if let Some(id) = response.select.or(review_select) {
+        if let Some(id) = response.select {
             self.select_and_focus(id);
         } else if response.close {
             self.selected = None;
@@ -680,14 +681,24 @@ impl StrongholdApp {
             return;
         }
         self.worktrees.handle_escape(ctx);
-        for command in ui::keys::take_commands(ctx) {
+        for command in ui::keys::take_commands_with(ctx, self.whip_window.bindings()) {
             self.run_key_command(ctx, command);
         }
-        ui::keys::help_window(ctx, &mut self.help_open);
+        let talk_hotkey = self.talk_hotkey_label();
+        ui::keys::help_window(
+            ctx,
+            &mut self.help_open,
+            self.whip_window.bindings(),
+            &talk_hotkey,
+        );
     }
 
     fn run_key_command(&mut self, ctx: &egui::Context, command: ui::keys::KeyCommand) {
         use ui::keys::KeyCommand;
+        if command == KeyCommand::ToggleReviews {
+            self.panes.toggle_reviews();
+            return;
+        }
         if command == KeyCommand::ToggleChat {
             self.toggle_chat();
             return;
@@ -794,7 +805,8 @@ impl StrongholdApp {
                 self.help_open = !self.help_open;
                 None
             }
-            KeyCommand::ToggleChat
+            KeyCommand::ToggleReviews
+            | KeyCommand::ToggleChat
             | KeyCommand::OpenSettings
             | KeyCommand::HistoryBack
             | KeyCommand::HistoryForward => None,
@@ -947,7 +959,12 @@ impl StrongholdApp {
         ui::widgets::app_title(ui);
         ui.separator();
         let can_back = self.history.can_back(self.selected.as_ref());
-        if let Some(step) = ui::history::history_buttons(ui, can_back, self.history.can_forward()) {
+        if let Some(step) = ui::history::history_buttons(
+            ui,
+            can_back,
+            self.history.can_forward(),
+            self.whip_window.bindings(),
+        ) {
             self.history_step(step);
         }
         if ui.button("Fit").clicked() {
@@ -1309,6 +1326,17 @@ impl eframe::App for StrongholdApp {
             snapshot.mark_parked(self.parking.entries());
             self.attention.reconcile(Some(data), &snapshot);
             snapshot.apply_reports(self.attention.ordered_entries());
+            if let Some(previous) = &self.snapshot {
+                snapshot.waiting_on_karl = previous.waiting_on_karl.clone();
+            }
+            let waiting = crate::waiting::WaitingOnKarl::collect(
+                data,
+                &snapshot,
+                &self.review.queue,
+                self.attention.ordered_entries(),
+                now,
+            );
+            snapshot.apply_waiting_on_karl(waiting);
             self.farm.set_attention(self.attention.ordered_entries());
             self.clan.set_hidden(&self.filter.hidden(&snapshot));
             self.clan.sync(&snapshot);

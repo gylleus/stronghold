@@ -140,6 +140,8 @@ pub enum Mark {
     Failed,
     /// Done with a PR ready for review.
     PrReady,
+    /// A report or gate is waiting for Karl.
+    WaitingOnKarl,
 }
 
 /// One dwarf to draw.
@@ -1404,6 +1406,13 @@ fn layout_rooms(input: &FarmInput, rect: Rect, plan: &mut RoomPlan) -> Scene {
         dwarves.push(trail);
     }
 
+    for dwarf in &mut dwarves {
+        if input.snapshot.waiting_on_karl.nodes.contains(&dwarf.id)
+            && !matches!(dwarf.mark, Some(Mark::Alert | Mark::PrReady))
+        {
+            dwarf.mark = Some(Mark::WaitingOnKarl);
+        }
+    }
     Scene {
         rect,
         px,

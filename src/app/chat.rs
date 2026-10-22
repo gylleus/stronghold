@@ -193,7 +193,14 @@ impl StrongholdApp {
         self.envoy_drafts_button(ui);
         let cx = self.palette_context();
         let status_disabled = commands::disabled_reason(ActionId::StatusReport, &cx);
-        let action = match quick_actions(ui, status_disabled) {
+        let action = match quick_actions(
+            ui,
+            status_disabled,
+            &self
+                .whip_window
+                .bindings()
+                .label(crate::ui::keys::KeyCommand::ToggleChat),
+        ) {
             Some(KingQuickAction::OpenChat) => ActionId::OpenChat,
             Some(KingQuickAction::StatusReport) => ActionId::StatusReport,
             None => return,

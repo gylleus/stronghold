@@ -18,6 +18,7 @@ impl StrongholdApp {
             .and_then(crate::ui::terminal::watch_handle)
             .is_some();
         ActionContext {
+            bindings: self.whip_window.bindings().clone(),
             quick_commands: self.quick_commands.entries.clone(),
             quick_commands_hint: self.quick_commands.hint.clone(),
             has_data: self.snapshot.is_some(),
@@ -60,7 +61,7 @@ impl StrongholdApp {
                 self.select_king();
                 self.king.open_broadcast = true;
             }
-            Dispatch::ReviewQueue => self.open_review_queue(),
+            Dispatch::ReviewQueue => self.panes.toggle_reviews(),
             Dispatch::DiffInOrca | Dispatch::PrInOrca => {
                 if let Some(node) = self.selected.clone() {
                     let what = if id == ActionId::DiffInOrca {

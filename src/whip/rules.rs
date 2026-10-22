@@ -25,6 +25,7 @@ pub struct RuleContext<'a> {
     pub abandon_after_ms: i64,
     /// Terminal handles currently waiting on the user (NeedsInput). They are never flagged.
     pub needs_input: &'a BTreeSet<String>,
+    pub waiting_on_karl: Option<&'a BTreeSet<String>>,
 }
 
 impl<'a> RuleContext<'a> {
@@ -34,11 +35,15 @@ impl<'a> RuleContext<'a> {
             threshold_ms: DEFAULT_THRESHOLD_MS,
             abandon_after_ms: DEFAULT_ABANDON_AFTER_MS,
             needs_input,
+            waiting_on_karl: None,
         }
     }
 
     fn is_needs_input(&self, handle: &str) -> bool {
         self.needs_input.contains(handle)
+            || self
+                .waiting_on_karl
+                .is_some_and(|waiting| waiting.contains(handle))
     }
 }
 
@@ -504,6 +509,7 @@ fn source_label(source: &ProgressSource) -> String {
         ProgressSource::Message { kind } => format!("{kind} message"),
         ProgressSource::StatusChange => "status change".into(),
         ProgressSource::TerminalOutput => "terminal output".into(),
+        ProgressSource::ReportToKarl => "report to Karl".into(),
         ProgressSource::None => "none".into(),
     }
 }

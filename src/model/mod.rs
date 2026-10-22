@@ -217,6 +217,7 @@ pub struct RunSummary {
 /// A point-in-time view of the whole clan.
 #[derive(Debug, Clone, Default)]
 pub struct ClanSnapshot {
+    pub waiting_on_karl: crate::waiting::WaitingOnKarl,
     pub worktree_cards: BTreeMap<String, crate::orca::spawn::Worktree>,
     /// Tool activity of the current Ledger maintenance session.
     pub lorekeeper_activity: Option<crate::traffic::ledger::lorekeeper::RecentActivity>,
@@ -396,6 +397,7 @@ impl ClanSnapshot {
         edges.extend(subagent_edges);
 
         let mut snapshot = Self {
+            waiting_on_karl: Default::default(),
             worktree_cards: data
                 .worktrees
                 .iter()
@@ -449,6 +451,23 @@ impl ClanSnapshot {
             .enumerate()
             .map(|(i, n)| (n.id.clone(), i))
             .collect();
+    }
+
+    /// Waiting is calm even when an older whip tick still calls the terminal stalled.
+    pub fn apply_waiting_on_karl(&mut self, waiting: crate::waiting::WaitingOnKarl) {
+        for node in &mut self.nodes {
+            if waiting.nodes.contains(&node.id) {
+                node.state = king::waiting_state(node.state);
+                if node.state != NodeState::NeedsInput {
+                    node.preview = Some(match node.preview.take() {
+                        Some(text) => format!("Waiting on Karl · {text}"),
+                        None => "Waiting on Karl".into(),
+                    });
+                }
+            }
+        }
+        self.waiting_on_karl = waiting;
+        self.add_king();
     }
 
     /// Marks the live agent terminals in `waiting` (by handle: the question they wait on the user
