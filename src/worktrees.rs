@@ -20,6 +20,8 @@
 
 pub mod archive;
 pub mod automatic;
+#[cfg(test)]
+mod keep_branch;
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::fs::{self, OpenOptions};
@@ -1890,6 +1892,8 @@ fn git_worktree_rm_args(repo: &Repo, path: &str) -> Vec<String> {
         .to_vec()
 }
 
+/// Git removal preserves local branches, for both unlisted registrations and wrap-up.
+/// Never follow this with Orca rm: its cached branch metadata can still trigger deletion.
 fn remove_unlisted(repo: &Repo, path: &str) -> Outcome {
     match Command::new("git")
         .env("GIT_NO_LAZY_FETCH", "1")
@@ -1989,15 +1993,27 @@ pub fn execute_automatic(
     )
 }
 
+/// Wrap-up cleanup uses the same merged-work guards and keeps the local branch intact.
+pub fn execute_wrap_up(
+    client: &OrcaClient,
+    plan: &Plan,
+    log: &Path,
+    now_ms: impl Fn() -> i64,
+    progress: impl FnMut(&Removal),
+) -> Result<Vec<Removal>, String> {
+    execute_with_policy(client, plan, RemovalPolicy::WrapUp, log, now_ms, progress)
+}
+
 enum RemovalPolicy<'a> {
     Manual(&'a HashSet<String>),
     Automatic,
+    WrapUp,
 }
 
 impl RemovalPolicy<'_> {
     fn allows(&self, entry: &PlanEntry) -> bool {
         match self {
-            Self::Automatic => automatic::eligible(&entry.verdict),
+            Self::Automatic | Self::WrapUp => automatic::eligible(&entry.verdict),
             Self::Manual(ids) => entry.verdict.remove || ids.contains(&entry.id),
         }
     }
@@ -2014,9 +2030,9 @@ fn execute_with_policy(
     let empty = HashSet::new();
     let archive_ids = match &policy {
         RemovalPolicy::Manual(ids) => *ids,
-        RemovalPolicy::Automatic => &empty,
+        RemovalPolicy::Automatic | RemovalPolicy::WrapUp => &empty,
     };
-    let automatic = matches!(policy, RemovalPolicy::Automatic);
+    let automatic = matches!(policy, RemovalPolicy::Automatic | RemovalPolicy::WrapUp);
     let marker = log.with_file_name(SWEEP_FILE);
     if let Some(parent) = marker.parent() {
         fs::create_dir_all(parent).map_err(|e| e.to_string())?;
@@ -2156,12 +2172,16 @@ fn execute_with_policy(
                 };
                 let outcome = match tidied {
                     Err(outcome) => outcome,
-                    Ok(()) if w.id.starts_with("git:") => match repo.as_ref() {
-                        Some(repo) => remove_unlisted(repo, &w.path),
-                        None => Outcome::Failed {
-                            error: "repo no longer listed".into(),
-                        },
-                    },
+                    Ok(())
+                        if w.id.starts_with("git:") || matches!(policy, RemovalPolicy::WrapUp) =>
+                    {
+                        match repo.as_ref() {
+                            Some(repo) => remove_unlisted(repo, &w.path),
+                            None => Outcome::Failed {
+                                error: "repo no longer listed".into(),
+                            },
+                        }
+                    }
                     Ok(()) => match remover.call_value(&worktree_rm_args(&w.id)) {
                         Ok(_) => Outcome::Removed,
                         Err(e) => Outcome::Failed {

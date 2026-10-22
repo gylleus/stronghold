@@ -143,7 +143,8 @@ user`; proven exited terminals close. The existing `finish_session` guards still
 Protected clan roles and coordinators with open or unknown tasks are skipped. Dirty, unpushed,
 or unknown work is shown before any close. Merged worktree paths queue in
 `<data dir>/wrap-up-worktrees.json`; only the cleanup planner's merged, removable verdict can
-remove them, after another safety check, with branches kept. Park uses the usual parking path.
+remove them, after another safety check. Wrap-up uses `git worktree remove` to keep branches;
+Orca's ordinary removal also attempts branch deletion. Park uses the usual parking path.
 
 The sidebar also offers **Wrap up all done (n)** and **Acknowledge older than 24 h** (done
 reports only). Older done cards fold under **Waiting to wrap**; questions and blockers stay

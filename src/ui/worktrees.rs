@@ -430,6 +430,17 @@ impl WorktreePanel {
         archive: bool,
         automatic: bool,
     ) {
+        self.start_removal_with_branch_policy(plan, chosen, archive, automatic, false);
+    }
+
+    fn start_removal_with_branch_policy(
+        &mut self,
+        plan: &Plan,
+        chosen: &BTreeSet<String>,
+        archive: bool,
+        automatic: bool,
+        keep_branch: bool,
+    ) {
         let mut plan = plan.clone();
         plan.entries.retain(|e| {
             (e.verdict.remove || archive && e.verdict.archivable) && chosen.contains(&e.id)
@@ -453,7 +464,15 @@ impl WorktreePanel {
                     let _ = progress_tx.send(ExecMsg::Progress(Box::new(r.clone())));
                     progress_ctx.request_repaint();
                 };
-                let result = if automatic {
+                let result = if keep_branch {
+                    worktrees::execute_wrap_up(
+                        &client,
+                        &plan,
+                        &worktrees::default_log_path(),
+                        now_ms,
+                        progress,
+                    )
+                } else if automatic {
                     worktrees::execute_automatic(
                         &client,
                         &plan,

@@ -54,7 +54,7 @@ impl WorktreePanel {
         let chosen = plan.entries.iter().map(|e| e.id.clone()).collect();
         // Automatic policy rechecks merged proof, dirty work, terminals, processes and PRs.
         // It cannot enter the archive path, even if the facts changed after confirmation.
-        self.start_removal(&plan, &chosen, false, true);
+        self.start_removal_with_branch_policy(&plan, &chosen, false, true, true);
     }
 }
 
