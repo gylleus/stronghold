@@ -269,7 +269,8 @@ pub fn definitions() -> Vec<Value> {
         tool(
             "close_agents",
             "Close agent sessions",
-            "Kills agents' sessions: an active dispatch is stopped, then the terminal is closed. \
+            "Closes agents' sessions: an active dispatch is stopped, then the terminal is closed. \
+             Already-closed agents with pending reports are dismissed by acknowledging the report. \
              dry_run defaults to TRUE, which only returns the plan and its warnings. To really \
              close, show {user} the plan and call again with dry_run=false. Subagents and the \
              King cannot be closed. Parked agents are closed only when named here, with a \
