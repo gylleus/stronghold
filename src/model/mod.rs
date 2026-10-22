@@ -295,6 +295,7 @@ impl ClanSnapshot {
                 terminal_node(terminal, NodeKind::Terminal, now_ms, data, stalled)
             };
             if node.agent.is_none()
+                && terminal.agent_process != crate::orca::processes::AgentProcess::Absent
                 && claude
                     .and_then(|c| c.session_by_handle.get(handle))
                     .and_then(|m| m.session())

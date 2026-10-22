@@ -119,7 +119,7 @@ pub fn dispatch_ended(node: &Node) -> bool {
 
 /// A terminal that is listed, connected and not orphaned.
 fn is_live(terminal: &Terminal) -> bool {
-    terminal.connected && !terminal.orphaned
+    terminal.connected && (!terminal.orphaned || terminal.agent_process.agent().is_some())
 }
 
 /// The single place that decides a node's [`NodeState`].
