@@ -20,6 +20,11 @@ Resurrect 64 palette, native “Hold pixels”.*
 
 - **Watch the clan.** See coordinators, workers and subagents in the hold. Select a
   dwarf to read its terminal and send input; filter by repo or run to find your work.
+- **Cycle dwarves from the keyboard.** **Option+↓ / Option+↑** select the next / previous
+  dwarf and bring it into view. The order is top to bottom, left to right in the hold,
+  wrapping at either end; visible parked dwarves and selectable subagents are included.
+  Walking animations do not change the order. These shortcuts (and **j / k**) are ignored
+  while a text input has focus: press **Esc** to leave the input first. See **?** for help.
 - **Line up your next conversations.** Select a dwarf and press **⌘1–⌘9** to join
   the Audience line beside the King (1 nearest the throne), even while typing in chat
   or a terminal input. Pressing its current ⌘number again takes it out.

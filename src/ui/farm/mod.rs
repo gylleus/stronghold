@@ -8,6 +8,7 @@ pub mod art;
 mod attention;
 mod beams;
 mod comms;
+mod cycling;
 pub mod death;
 mod envoy_effects;
 mod excavation;

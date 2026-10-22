@@ -1,0 +1,118 @@
+//! Dwarf cycling follows the hold's settled layout, independent of walking and camera pan.
+
+use super::{
+    FarmView,
+    layout::{FarmInput, Scene, layout_in},
+};
+use crate::{
+    model::{ClanSnapshot, NodeId},
+    ui::clan_view::ClanView,
+};
+
+impl FarmView {
+    /// Use the same room plan, filters and Audience slots as the rendered hold. Rebuild
+    /// from the current snapshot so removed or newly hidden dwarves cannot be selected.
+    pub fn dwarf_order(&self, snapshot: &ClanSnapshot, clan: &ClanView) -> Vec<NodeId> {
+        let Some(rect) = self.shown_rect else {
+            return Vec::new();
+        };
+        let input = FarmInput {
+            snapshot,
+            hidden: clan.hidden(),
+            pr_ready: clan.pr_ready(),
+            building: clan.building(),
+            attention: &self.attention,
+            now_ms: super::now_ms(),
+        };
+        let scene = layout_in(&input, rect, &mut self.rooms.clone());
+        scene_order(&scene)
+    }
+}
+
+/// Every rendered dwarf is clickable, including parked dwarves and subagents. Order by
+/// destination rather than animation position, with the id breaking coincident ties.
+fn scene_order(scene: &Scene) -> Vec<NodeId> {
+    let mut dwarves: Vec<_> = scene.dwarves.iter().collect();
+    dwarves.sort_by(|a, b| {
+        a.pos
+            .y
+            .total_cmp(&b.pos.y)
+            .then_with(|| a.pos.x.total_cmp(&b.pos.x))
+            .then_with(|| a.id.cmp(&b.id))
+    });
+    dwarves.into_iter().map(|d| d.id.clone()).collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::layout_tests::{id, node, scene};
+    use super::*;
+    use crate::{
+        model::{Edge, EdgeKind, NodeKind, NodeState},
+        ui::keys::step_node,
+    };
+    use eframe::egui::{Rect, pos2, vec2};
+
+    #[test]
+    fn hold_order_is_top_to_bottom_then_left_to_right_and_wraps() {
+        let mut snapshot = ClanSnapshot::default();
+        snapshot.nodes = ["bottom", "right", "left"]
+            .map(|name| node(name, NodeKind::Terminal, None, NodeState::Idle))
+            .into();
+        let mut scene = scene(&snapshot);
+        for dwarf in &mut scene.dwarves {
+            dwarf.pos = match dwarf.id.as_str() {
+                "left" => pos2(10.0, 20.0),
+                "right" => pos2(50.0, 20.0),
+                _ => pos2(0.0, 80.0),
+            };
+        }
+        let order = scene_order(&scene);
+        assert_eq!(order, [id("left"), id("right"), id("bottom")]);
+        assert_eq!(step_node(&order, Some(&id("left")), 1), Some(id("right")));
+        assert_eq!(step_node(&order, Some(&id("bottom")), 1), Some(id("left")));
+        assert_eq!(step_node(&order, Some(&id("left")), -1), Some(id("bottom")));
+        assert_eq!(step_node(&order, None, 1), Some(id("left")));
+        assert_eq!(step_node(&order, Some(&id("gone")), -1), Some(id("bottom")));
+    }
+
+    #[test]
+    fn cycling_uses_current_filters_and_keeps_parked_and_selectable_subagents() {
+        let mut snapshot = ClanSnapshot::default();
+        let mut parked = node("parked", NodeKind::Worker, None, NodeState::Idle);
+        parked.parked_at_ms = Some(1);
+        snapshot.nodes = vec![
+            node("parent", NodeKind::Terminal, None, NodeState::Working),
+            node("child", NodeKind::Subagent, None, NodeState::Working),
+            parked,
+            node("hidden", NodeKind::Terminal, None, NodeState::Working),
+        ];
+        snapshot.edges = vec![Edge {
+            from: id("parent"),
+            to: id("child"),
+            kind: EdgeKind::Subagent,
+        }];
+        let farm = FarmView {
+            shown_rect: Some(Rect::from_min_size(pos2(0.0, 0.0), vec2(1280.0, 800.0))),
+            ..Default::default()
+        };
+        let mut clan = ClanView::new();
+        clan.sync(&snapshot);
+        clan.set_hidden(&[id("hidden")].into());
+        let order = farm.dwarf_order(&snapshot, &clan);
+        assert_eq!(order.len(), 3);
+        for name in ["parent", "child", "parked"] {
+            assert!(order.contains(&id(name)), "{name}");
+        }
+        // Filter changes and disappearing dwarves apply before the next hold repaint.
+        clan.set_hidden(&[id("hidden"), id("child"), id("parent")].into());
+        assert_eq!(farm.dwarf_order(&snapshot, &clan), [id("parked")]);
+        assert_eq!(
+            step_node(&[id("parked")], Some(&id("parked")), 1),
+            Some(id("parked"))
+        );
+        snapshot.nodes.clear();
+        assert!(farm.dwarf_order(&snapshot, &clan).is_empty());
+        assert_eq!(step_node(&[], None, -1), None);
+    }
+}
