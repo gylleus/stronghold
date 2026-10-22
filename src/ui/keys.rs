@@ -31,6 +31,7 @@ pub enum KeyCommand {
     CloseSession,
     /// Open (or close) the King's chat.
     ToggleChat,
+    ToggleReviews,
     /// Nudge the selected agents now (manual whip).
     Whip,
     /// Open the Settings window (⌘,).
@@ -45,7 +46,7 @@ pub enum KeyCommand {
 
 impl KeyCommand {
     /// Every command, for checks that each one is reachable from the command palette.
-    pub const ALL: [KeyCommand; 28] = [
+    pub const ALL: [KeyCommand; 29] = [
         KeyCommand::NextNode,
         KeyCommand::PrevNode,
         KeyCommand::NextRun,
@@ -60,6 +61,7 @@ impl KeyCommand {
         KeyCommand::ToggleHelp,
         KeyCommand::CloseSession,
         KeyCommand::ToggleChat,
+        KeyCommand::ToggleReviews,
         KeyCommand::Whip,
         KeyCommand::OpenSettings,
         KeyCommand::HistoryBack,
@@ -83,6 +85,7 @@ pub const SHORTCUTS: &[(&str, &str)] = &[
         "⌘K  /",
         "Command palette: nodes and actions (> for actions only)",
     ),
+    ("⌘R", "Open / close Reviews"),
     ("⌘J", "Open / close the King's chat"),
     ("⌘,", "Settings: King model, whip, voice, paths"),
     (
@@ -143,6 +146,12 @@ pub fn command_for_event(event: &Event, text_focused: bool) -> Option<KeyCommand
             modifiers,
             ..
         } if modifiers.is_none() => Some(KeyCommand::Escape),
+        Event::Key {
+            key: Key::R,
+            pressed: true,
+            modifiers,
+            ..
+        } if modifiers.command_only() => Some(KeyCommand::ToggleReviews),
         Event::Key {
             key: Key::J,
             pressed: true,
@@ -739,6 +748,10 @@ mod tests {
         assert_eq!(command_for_event(&text("X"), false), None);
         assert_eq!(command_for_event(&text("jj"), false), None);
         for focused in [false, true] {
+            assert_eq!(
+                command_for_event(&key(Key::R, Modifiers::COMMAND), focused),
+                Some(ToggleReviews)
+            );
             assert_eq!(
                 command_for_event(&key(Key::J, Modifiers::COMMAND), focused),
                 Some(ToggleChat),

@@ -221,18 +221,18 @@ impl OrcaClient {
         let terminals = self.terminal_list().map_err(|e| e.to_string())?;
         let worktrees = self.worktree_list().map_err(|e| e.to_string())?;
         check_listings(&terminals, &worktrees)?;
-        let origin = only(
-            terminals
-                .terminals
-                .iter()
-                .filter(|t| t.handle == handle && t.connected && !t.orphaned),
-            "The marking or selected terminal is no longer live",
-        )?;
+        let origin = terminals
+            .terminals
+            .iter()
+            .find(|t| t.handle == handle && t.connected && !t.orphaned);
         let pr = match (&request.pr, &request.what) {
             (Some(pr), _) => Some(pr.clone()),
             (None, OpenWhat::Pr) => Some(
-                linked_pr(terminal_worktree(origin, &worktrees.worktrees)?)
-                    .ok_or("No linked PR; choose a review queue item or supply its PR URL")?,
+                linked_pr(terminal_worktree(
+                    origin.ok_or("The selected terminal is no longer live")?,
+                    &worktrees.worktrees,
+                )?)
+                .ok_or("No linked PR; choose a review queue item or supply its PR URL")?,
             ),
             _ => None,
         };
@@ -245,11 +245,22 @@ impl OrcaClient {
                 }
             }
         } else {
-            terminal_worktree(origin, &worktrees.worktrees)?
+            terminal_worktree(
+                origin.ok_or("The selected terminal is no longer live")?,
+                &worktrees.worktrees,
+            )?
         };
-        let focus = focus_terminal(origin, worktree, &terminals.terminals)?;
-        self.terminal_switch(&focus.handle)
-            .map_err(|e| e.to_string())?;
+        // A PR browser tab is addressed by worktree and needs no marking terminal.
+        // Preserve terminal focus for the terminal-only actions.
+        if request.pr.is_none() {
+            let focus = focus_terminal(
+                origin.ok_or("The selected terminal is no longer live")?,
+                worktree,
+                &terminals.terminals,
+            )?;
+            self.terminal_switch(&focus.handle)
+                .map_err(|e| e.to_string())?;
+        }
         match &request.what {
             OpenWhat::Diff => {
                 let result: ChangedFiles = self
@@ -535,17 +546,16 @@ esac
         assert!(note.contains("https://github.com/o/r/pull/7/files"));
         let calls = std::fs::read_to_string(&log).unwrap();
         let calls: Vec<_> = calls.lines().collect();
-        assert_eq!(calls.len(), 4);
+        assert_eq!(calls.len(), 3);
         assert!(calls[0].starts_with("terminal list"));
         assert!(calls[1].starts_with("worktree list"));
-        assert!(calls[2].starts_with("terminal switch --terminal=worker"));
-        assert!(calls[3].starts_with(
+        assert!(calls[2].starts_with(
             "tab create --worktree=id:work --url=https://github.com/o/r/pull/7/files"
         ));
         std::fs::write(&log, "").unwrap();
-        assert!(client.open_review("gone", &request).is_err());
+        assert!(client.open_review("gone", &request).is_ok());
         let calls = std::fs::read_to_string(&log).unwrap();
-        assert!(!calls.contains("switch") && !calls.contains("create"));
+        assert!(!calls.contains("switch") && calls.contains("tab create --worktree=id:work"));
         let note = client
             .open_review(
                 "coord",

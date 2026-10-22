@@ -60,7 +60,7 @@ impl StrongholdApp {
                 self.select_king();
                 self.king.open_broadcast = true;
             }
-            Dispatch::ReviewQueue => self.open_review_queue(),
+            Dispatch::ReviewQueue => self.panes.toggle_reviews(),
             Dispatch::DiffInOrca | Dispatch::PrInOrca => {
                 if let Some(node) = self.selected.clone() {
                     let what = if id == ActionId::DiffInOrca {

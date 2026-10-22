@@ -338,6 +338,24 @@ impl Harness {
 }
 
 #[test]
+fn treasury_opens_reviews_without_clearing_selection_at_fit_and_zoomed() {
+    for zoomed in [false, true] {
+        let mut h = Harness::new();
+        let scene = super::layout_tests::scene(&h.snapshot);
+        let center = scene.storage.center();
+        if zoomed {
+            let at = h.farm.camera.transform(FULL) * center;
+            h.farm.camera.zoom_at(FULL, at, 1.5);
+        }
+        let at = h.farm.camera.transform(FULL) * center;
+        let response = h.click(at);
+        assert!(response.open_reviews);
+        assert!(response.clicked.is_none());
+        assert!(!response.clicked_empty);
+    }
+}
+
+#[test]
 fn tray_click_opens_without_selecting_or_clearing_at_fit_and_zoomed() {
     for (zoomed, receipt_ms) in [(false, 500), (true, 500), (false, 31), (true, 31)] {
         let mut h = Harness::with_envoy();

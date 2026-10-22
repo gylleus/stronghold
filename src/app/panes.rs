@@ -29,6 +29,7 @@ impl TabViewer for Panes<'_> {
             Pane::Conversation => self.app.conversation_title().into(),
             Pane::Notifications => self.app.notifications_title().into(),
             Pane::Envoy => "Envoy".into(),
+            Pane::Reviews => "Reviews".into(),
             Pane::Linear => "Linear issues".into(),
             Pane::Ledger => "Ledger".into(),
         }
@@ -46,6 +47,7 @@ impl TabViewer for Panes<'_> {
             }
             Pane::Notifications => self.app.notifications_pane(ui, now_ms),
             Pane::Envoy => self.app.envoy_pane(ui),
+            Pane::Reviews => self.app.reviews_pane(ui, now_ms),
             Pane::Linear => self.app.linear_pane(ui, now_ms),
             Pane::Ledger => self.app.ledger_panel.open_requested = true,
         }
@@ -54,7 +56,12 @@ impl TabViewer for Panes<'_> {
     fn is_closeable(&self, tab: &Pane) -> bool {
         matches!(
             tab,
-            Pane::Conversation | Pane::Notifications | Pane::Envoy | Pane::Ledger | Pane::Linear
+            Pane::Conversation
+                | Pane::Notifications
+                | Pane::Envoy
+                | Pane::Ledger
+                | Pane::Linear
+                | Pane::Reviews
         )
     }
 
@@ -84,6 +91,9 @@ impl StrongholdApp {
             self.envoy_panel.set_requests(self.envoy_core.requests());
             self.envoy_panel.open(self.envoy_core.drafts());
             self.panes.open_envoy();
+        }
+        if std::mem::take(&mut self.review_open_requested) {
+            self.panes.open_reviews();
         }
         self.sync_linear_pane();
         self.panes.set_conversation(self.has_conversation());
@@ -271,6 +281,9 @@ impl StrongholdApp {
                 if response.bonk {
                     self.bonk_sound();
                 }
+                if response.open_reviews {
+                    self.open_review_queue();
+                }
                 if response.open_envoy {
                     self.envoy_core.open_request = true;
                 }
@@ -322,7 +335,7 @@ impl StrongholdApp {
         }
     }
 
-    /// The selected node's attributes and actions, or the King's review queue, clan
+    /// The selected node's attributes and actions, or the King's Reviews link, clan
     /// summary and broadcast.
     fn details_pane(&mut self, ui: &mut egui::Ui, now_ms: i64) {
         if !self.has_details() {

@@ -1,5 +1,5 @@
 //! The app side of the review queue: ingests marks (control API and pending file), applies
-//! GitHub reads, notifies, saves, and draws the queue in the King panel,
+//! GitHub reads, notifies, saves, and draws the Reviews pane,
 //! the top bar and the clan's "PR" badges.
 
 use std::collections::HashSet;
@@ -21,7 +21,7 @@ use crate::review::view::{
     AgentRef, ReviewRow, check_ready_origin, queue_json, resolve_agent, rows,
 };
 use crate::review::{ReadyMark, ReviewCommand};
-use crate::ui::review::{ReviewAction, SectionState};
+use crate::ui::review::ReviewAction;
 
 /// How often merged/closed and long-resolved entries are dropped.
 const PRUNE_EVERY_MS: i64 = 10_000;
@@ -38,11 +38,6 @@ pub(super) struct AppReview {
     /// URLs last handed to the poller.
     watched: Vec<String>,
     last_prune_ms: i64,
-    /// Visible rows last frame, to open the section when the first one arrives.
-    last_count: usize,
-    /// Open the section (and scroll to it) on the next draw.
-    open_request: bool,
-    scroll_request: bool,
 }
 
 impl AppReview {
@@ -76,16 +71,7 @@ impl AppReview {
             dirty,
             watched: Vec::new(),
             last_prune_ms: 0,
-            last_count: 0,
-            open_request: false,
-            scroll_request: false,
         }
-    }
-
-    /// Opens and scrolls to the section on the next draw of the King panel.
-    pub(super) fn request_open(&mut self) {
-        self.open_request = true;
-        self.scroll_request = true;
     }
 }
 
@@ -136,10 +122,6 @@ impl StrongholdApp {
             }
         }
         let rows = self.review_rows(now);
-        if rows.len() > self.review.last_count && self.review.last_count == 0 {
-            self.review.open_request = true;
-        }
-        self.review.last_count = rows.len();
         self.clan
             .set_pr_ready(held_review_nodes(&self.review.queue, &rows, now));
         self.save_review();
@@ -255,31 +237,32 @@ impl StrongholdApp {
         Ok(json!({ "url": url, "resolved": if reviewed { "reviewed" } else { "dismissed" } }))
     }
 
-    /// The top bar's badge; a click opens the queue in the King panel.
     pub(super) fn review_badge(&mut self, ui: &mut egui::Ui) {
-        if crate::ui::review::review_badge(ui, self.review.last_count) {
+        let rows = self.review_rows(now_ms());
+        let ready = rows
+            .iter()
+            .filter(|r| r.section == crate::review::view::ReviewSection::Ready)
+            .count();
+        let needs_look = rows
+            .iter()
+            .filter(|r| r.section == crate::review::view::ReviewSection::NeedsLook)
+            .count();
+        if crate::ui::reviews::review_badge(ui, ready, needs_look) {
             self.open_review_queue();
         }
     }
 
-    /// Selects the King and opens the review section (badge, palette).
     pub(super) fn open_review_queue(&mut self) {
-        self.select_king();
-        self.review.request_open();
+        self.review_open_requested = true;
     }
 
-    /// What the King panel's review section draws this frame: its rows, the GitHub outage
-    /// note and whether to open and scroll to it (a pending request is taken).
-    pub(super) fn review_view(
-        &mut self,
-        now_ms: i64,
-    ) -> (Vec<ReviewRow>, Option<String>, SectionState) {
-        let state = SectionState {
-            open: std::mem::take(&mut self.review.open_request),
-            scroll: std::mem::take(&mut self.review.scroll_request),
-        };
-        let note = self.review.queue.github_unavailable().map(str::to_owned);
-        (self.review_rows(now_ms), note, state)
+    pub(super) fn reviews_pane(&mut self, ui: &mut egui::Ui, now_ms: i64) {
+        let rows = self.review_rows(now_ms);
+        let action =
+            crate::ui::reviews::reviews(ui, &rows, self.review.queue.github_unavailable(), now_ms);
+        if let Some(id) = action.and_then(|a| self.apply_review_action(a)) {
+            self.select_and_focus(id);
+        }
     }
 
     pub(super) fn open_node_review(&mut self, id: &NodeId, what: OpenWhat) {
@@ -309,6 +292,7 @@ impl StrongholdApp {
     }
 
     fn submit_orca_review(&mut self, handle: Option<String>, request: OpenRequest) {
+        let handle = handle.or_else(|| request.pr.as_ref().map(|_| String::new()));
         let Some(handle) = handle else {
             self.orca_review_feedback(Err(
                 "No terminal for this review; select a live dwarf".into()
