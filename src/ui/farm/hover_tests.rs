@@ -165,8 +165,7 @@ fn truncated_name_tag_is_also_a_hover_and_click_target() {
             let mut h = Harness::new(NodeKind::Terminal, parked);
             h.farm.camera.zoom_at(SCREEN, h.body(), zoom);
             let (output, _) = h.frame(vec![]);
-            let tag = text_center(&output, &crate::model::truncate_label(NAME))
-                .expect("compact name tag is drawn");
+            let tag = text_center(&output, NAME).expect("compact name tag is drawn");
             h.assert_hover_and_click(tag);
         }
     }
@@ -221,7 +220,7 @@ fn compact_hold_keeps_report_summaries_in_hover_and_only_paints_badges() {
             text_center(&output, badge).is_some(),
             "report badge remains visible"
         );
-        let tag = text_center(&output, &crate::model::truncate_label(NAME)).unwrap();
+        let tag = text_center(&output, NAME).unwrap();
         h.frame(vec![Event::PointerMoved(tag)]);
         assert!(
             (0..7).any(|_| text_center(&h.frame(vec![]).0, summary).is_some()),
@@ -246,7 +245,8 @@ fn compact_hold_name_tags_use_one_truncated_line() {
     let (output, _) = h.frame(vec![]);
     fn check(shape: &egui::Shape) -> bool {
         match shape {
-            egui::Shape::Text(text) if text.galley.text() == crate::model::truncate_label(NAME) => {
+            egui::Shape::Text(text) if text.galley.text() == NAME => {
+                assert!(text.galley.elided);
                 assert_eq!(
                     text.galley.rows.len(),
                     1,
@@ -259,6 +259,98 @@ fn compact_hold_name_tags_use_one_truncated_line() {
         }
     }
     assert!(output.shapes.iter().any(|s| check(&s.shape)));
+}
+
+fn name_galley(output: &egui::FullOutput, name: &str) -> std::sync::Arc<egui::Galley> {
+    output
+        .shapes
+        .iter()
+        .find_map(|shape| match &shape.shape {
+            egui::Shape::Text(text) if text.galley.text() == name => Some(text.galley.clone()),
+            _ => None,
+        })
+        .expect("name tag is visible")
+}
+
+#[test]
+fn all_tagged_dwarf_kinds_reveal_their_name_with_zoom_including_parked_dwarves() {
+    for kind in [
+        NodeKind::Worker,
+        NodeKind::Terminal,
+        NodeKind::Coordinator,
+        NodeKind::Attendant,
+        NodeKind::Envoy,
+        NodeKind::Lorekeeper,
+        NodeKind::Subagent,
+    ] {
+        for parked in [false, true] {
+            // Subagents have a name tag only when parked.
+            if kind == NodeKind::Subagent && !parked {
+                continue;
+            }
+            let mut h = Harness::new(kind, parked);
+            h.farm.set_reduce_motion(true);
+            if !parked && matches!(kind, NodeKind::Coordinator | NodeKind::Attendant) {
+                h.snapshot
+                    .nodes
+                    .iter_mut()
+                    .find(|n| n.id.as_str() == "subject")
+                    .unwrap()
+                    .state = NodeState::NeedsInput;
+                h.clan.sync(&h.snapshot);
+            }
+            let name = if kind == NodeKind::Envoy && !parked {
+                "Envoy"
+            } else {
+                NAME
+            };
+            let body = h.body();
+            let mut previous = 0;
+            for zoom in [1.0, 2.0, 4.0, 8.0] {
+                h.farm.camera = super::Camera::default();
+                h.farm.camera.zoom_at(SCREEN, body, zoom);
+                let output = h.frame(vec![]).0;
+                eprintln!("checking {kind:?}, parked {parked}, zoom {zoom}");
+                let galley = name_galley(&output, name);
+                assert_eq!(galley.rows.len(), 1);
+                let visible = galley.rows[0].glyphs.len();
+                assert!(
+                    visible >= previous,
+                    "{kind:?}, parked {parked}, zoom {zoom}"
+                );
+                if zoom == 8.0 {
+                    assert!(!galley.elided, "{kind:?}, parked {parked}");
+                }
+                previous = visible;
+            }
+        }
+    }
+}
+
+#[test]
+fn terminal_object_names_expand_with_zoom_and_keep_full_name_hover() {
+    for zoom in [1.0, 2.0, 4.0, 8.0] {
+        let mut h = Harness::new(NodeKind::Terminal, false);
+        let mut object = layout_tests::node("plain", NodeKind::Terminal, None, NodeState::Idle);
+        object.label = NAME.into();
+        h.snapshot.objects.push(object);
+        let scene = layout_tests::scene(&h.snapshot);
+        let body = scene.rect.right_top() + egui::vec2(-22.0, 12.0) * scene.px;
+        h.farm.camera.zoom_at(SCREEN, body, zoom);
+        let output = h.frame(vec![]).0;
+        // Both the dwarf and the object use NAME; the object is painted first.
+        let galley = name_galley(&output, NAME);
+        assert_eq!(galley.rows.len(), 1);
+        if zoom == 1.0 {
+            assert!(galley.elided);
+        }
+        if zoom == 8.0 {
+            assert!(!galley.elided);
+        }
+        let at = h.farm.camera.transform(SCREEN) * body;
+        h.frame(vec![Event::PointerMoved(at)]);
+        assert!((0..7).any(|_| full_name_visible(&h.frame(vec![]).0)));
+    }
 }
 
 #[test]

@@ -327,8 +327,7 @@ mod tests {
                     assert!(scene.rect.contains_rect(room), "{at}");
                     assert!(room.top() > scene.surface_y, "{at}");
                     let tag_height = ctx.fonts_mut(|fonts| {
-                        super::super::TAG_ROWS as f32
-                            * fonts.row_height(&FontId::proportional(8.0 + 1.5 * scene.px))
+                        fonts.row_height(&FontId::proportional(8.0 + 1.5 * scene.px))
                     });
                     assert!(
                         room.top() >= scene.surface_y + tag_height,

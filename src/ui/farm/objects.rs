@@ -1,7 +1,7 @@
 //! Plain terminals sit on a compact lantern shelf, outside dwarf layout and hit targets.
-use super::{layout::Scene, sprites::Sprites, world};
+use super::{layout::Scene, name_tags::Caption, sprites::Sprites, world};
 use crate::model::ClanSnapshot;
-use eframe::egui::{self, Align2, FontId, Pos2, Rect, Ui, vec2};
+use eframe::egui::{self, Pos2, Rect, Ui, vec2};
 
 pub(super) fn paint(
     ui: &Ui,
@@ -10,7 +10,8 @@ pub(super) fn paint(
     scene: &Scene,
     snapshot: &ClanSnapshot,
     pointer: Option<Pos2>,
-) {
+) -> Vec<Caption> {
+    let mut captions = Vec::new();
     let px = scene.px;
     let columns = ((scene.rect.width() / (32.0 * px)).floor() as usize).max(1);
     for (i, object) in snapshot.objects.iter().enumerate() {
@@ -32,18 +33,17 @@ pub(super) fn paint(
             .world
             .borrow_mut()
             .paint(painter, world::Prop::Lantern, rect, px, 0, 1.0);
-        let name = object.label.rsplit('/').next().unwrap_or(&object.label);
-        painter.text(
-            rect.center_bottom() + vec2(0.0, 2.0) * px,
-            Align2::CENTER_TOP,
-            if name.chars().count() > 12 {
-                format!("{}…", name.chars().take(11).collect::<String>())
-            } else {
-                name.to_owned()
-            },
-            FontId::proportional((4.0 * px).max(9.0)),
-            world::PARCHMENT,
-        );
+        captions.push(Caption {
+            id: object.id.clone(),
+            object: true,
+            name: object.label.clone(),
+            top: rect.center_bottom() + vec2(0.0, 2.0) * px,
+            bounds: scene.rect,
+            font_size: (4.0 * px).max(9.0),
+            padding: 0.0,
+            color: world::PARCHMENT,
+            fill: None,
+        });
         if pointer.is_some_and(|p| rect.expand(5.0 * px).contains(p)) {
             egui::Tooltip::always_open(
                 ui.ctx().clone(),
@@ -57,4 +57,5 @@ pub(super) fn paint(
             });
         }
     }
+    captions
 }
