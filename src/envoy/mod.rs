@@ -8,6 +8,7 @@ pub mod context;
 pub mod control;
 pub mod drafts;
 pub mod inbox;
+pub mod ledger;
 pub mod matching;
 pub mod notes;
 pub mod relay;

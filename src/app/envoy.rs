@@ -28,6 +28,7 @@ use crate::traffic::{AgentMessage, MessageKind};
 mod cleanup;
 mod feedback;
 mod gateway;
+mod ledger;
 use crate::envoy::requests::{Requester, Requests};
 use gateway::GatewayAction;
 
@@ -45,6 +46,8 @@ pub struct AppEnvoy {
     cleanup: cleanup::Cleanup,
     cleanup_path: PathBuf,
     drafts: Option<DraftQueue>,
+    ledger_jobs: Vec<ledger::WriteJob>,
+    ledger_wake: Option<egui::Context>,
     requests: Option<Requests>,
     notes: Option<ThreadNotes>,
     notes_path: PathBuf,
@@ -116,6 +119,7 @@ impl AppEnvoy {
         bridge: PathBuf,
     ) -> Self {
         let mut core = Self::load(dir.clone());
+        core.ledger_wake = Some(ctx.clone());
         let wake = ctx.clone();
         if core.error.is_none() {
             core.worker = Some(Worker::spawn(
@@ -172,6 +176,8 @@ impl AppEnvoy {
                 .collect(),
             inbox,
             drafts: drafts.ok(),
+            ledger_jobs: Vec::new(),
+            ledger_wake: None,
             requests: requests.ok(),
             notes: notes.ok(),
             notes_path,
@@ -673,6 +679,7 @@ impl AppEnvoy {
                     json!({"drafts":self.drafts().iter().filter(|d| status.map_or_else(|| self.cleanup.draft_open(d), |s| s==d.status)).collect::<Vec<_>>()}),
                 )
             }
+            "envoy_propose_ledger" | "envoy_revise_ledger" => self.ledger_request(method, args),
             "envoy_revise" => {
                 let revision = args["revision"]
                     .as_u64()
@@ -748,6 +755,9 @@ impl AppEnvoy {
         }
         self.reconcile_requests()?;
         let draft = self.queue()?.get(id).cloned().ok_or("Unknown draft")?;
+        if draft.kind == DraftKind::LedgerProposal {
+            return Err("Use the Ledger approval action with its displayed revision".into());
+        }
         if let Some(link) = &draft.request {
             let request = self.requests_mut()?.get(&link.id)?;
             request.next_turn(Some(link.turn_id))?;
@@ -808,7 +818,7 @@ impl AppEnvoy {
     }
 
     fn poll_updates(&mut self) -> (Vec<Incoming>, Vec<AgentMessage>) {
-        let mut notifications = Vec::new();
+        let mut notifications = self.poll_ledger();
         if self
             .drafts
             .as_mut()
@@ -1264,6 +1274,10 @@ impl AppEnvoy {
                     .map(|()| false);
                 (id, result)
             }
+            crate::ui::envoy::DraftAction::ApproveLedger { id, revision } => {
+                let result = self.approve_ledger(&id, revision);
+                (id, result)
+            }
             crate::ui::envoy::DraftAction::Approve { id, text } => {
                 let result = self
                     .envoy_edit(&id, &text)
@@ -1474,7 +1488,11 @@ impl StrongholdApp {
         if let Ok(value) = &result
             && matches!(
                 command.method.as_str(),
-                "envoy_draft" | "envoy_propose_task" | "envoy_revise"
+                "envoy_draft"
+                    | "envoy_propose_task"
+                    | "envoy_revise"
+                    | "envoy_propose_ledger"
+                    | "envoy_revise_ledger"
             )
         {
             self.raise(cleanup::draft_notice(&value["draft"]));

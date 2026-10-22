@@ -7,6 +7,15 @@ use serde_json::{Value, json};
 
 pub fn definitions() -> Vec<Value> {
     let string = json!({"type":"string"});
+    let ledger = json!({
+        "action":{"type":"string","enum":["write","edit"]}, "title":string,
+        "directory":string, "note_type":{"type":"string","enum":crate::envoy::ledger::NOTE_TYPES},
+        "body":string, "identifier":string, "operation":{"type":"string","enum":["append","prepend","find_replace","replace_section"]},
+        "content":string,"find_text":string,"section":string,"rationale":string,"slack_link":string
+    });
+    let mut ledger_revision = ledger.clone();
+    ledger_revision["id"] = string.clone();
+    ledger_revision["revision"] = json!({"type":"integer","minimum":0});
     let specs = [
         (
             "reach_out",
@@ -85,6 +94,34 @@ pub fn definitions() -> Vec<Value> {
             "Queue a proposed task for {user}; approval hands it to the King.",
             json!({"summary":string,"repo":string,"why":string,"slack_link":string}),
             vec!["summary", "why", "slack_link"],
+        ),
+        (
+            "envoy_propose_ledger",
+            "Propose a Ledger write or edit for manual approval. Search first. Supply body for write; identifier, operation and content for edit (find_text or section when needed). Rationale stays private; slack_link is required.",
+            ledger,
+            vec![
+                "action",
+                "title",
+                "directory",
+                "note_type",
+                "rationale",
+                "slack_link",
+            ],
+        ),
+        (
+            "envoy_revise_ledger",
+            "Revise a Ledger proposal with pending feedback using all proposal fields and its current revision from envoy_drafts. History is retained; fresh manual approval is required.",
+            ledger_revision,
+            vec![
+                "id",
+                "revision",
+                "action",
+                "title",
+                "directory",
+                "note_type",
+                "rationale",
+                "slack_link",
+            ],
         ),
         (
             "envoy_note",

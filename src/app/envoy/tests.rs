@@ -2148,3 +2148,172 @@ fn feedback_round_trip_panel_terminal_mcp_revision_and_fresh_approval() {
     assert_eq!(core.drafts()[0].status, DraftStatus::DryRunSent);
     assert_eq!(core.drafts()[0].history.len(), 1);
 }
+
+fn ledger_args() -> Value {
+    json!({"action":"write","title":"Release ownership","directory":"stronghold","note_type":"finding",
+        "body":"Avery owns release reviews.","rationale":"Avery confirmed this in Slack.",
+        "slack_link":"https://example.slack.com/archives/C123/p1790000000000001"})
+}
+
+#[test]
+fn ledger_mcp_feedback_revision_round_trip_and_background_write() {
+    use crate::review::mark::Origin;
+    use crate::ui::envoy::{DraftAction, DraftsPanel};
+    use crate::ui::test_util::click_label;
+    use std::sync::{Arc, Mutex};
+    let dir = tempfile::tempdir().unwrap();
+    let mut core = AppEnvoy::load(dir.path().into());
+    core.handle = Some("envoy".into());
+    core.settings.dry_run = false;
+    fn call(core: &mut AppEnvoy, method: &str, args: Value, who: &str) -> Value {
+        let mut server = crate::mcp::McpServer::new(CoreControl(core)).with_review_env(
+            crate::mcp::review::ReviewEnv {
+                origin: Origin {
+                    terminal_handle: Some(who.into()),
+                    ..Default::default()
+                },
+                ..Default::default()
+            },
+        );
+        server.handle(json!({"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":method,"arguments":args}})).unwrap()["result"].clone()
+    }
+    assert_eq!(
+        call(&mut core, "envoy_propose_ledger", ledger_args(), "outsider")["isError"],
+        true
+    );
+    assert_eq!(
+        call(&mut core, "envoy_propose_ledger", ledger_args(), "envoy")["isError"],
+        false
+    );
+    let id = core.drafts()[0].id.clone();
+    assert_eq!(
+        call(&mut core, "envoy_drafts", json!({}), "envoy")["structuredContent"]["drafts"][0]["kind"],
+        "ledger_proposal"
+    );
+    core.auto_approve(i64::MAX).unwrap();
+    assert_eq!(core.drafts()[0].status, DraftStatus::Pending);
+    assert!(
+        core.envoy_approve(&id, None, true, |_| panic!("no King"))
+            .is_err()
+    );
+    let mut panel = DraftsPanel::default();
+    panel.set_feedback(&id, "Use Casey as the confirmed owner");
+    let action = click_label("Send feedback", |ui| {
+        panel.show(ui, core.drafts(), core.inbox(), false, None)
+    })
+    .unwrap();
+    assert!(
+        core.panel_action(action, false, |_| panic!("no King"))
+            .1
+            .is_ok()
+    );
+    let (Action::Send { input, .. }, _, _) = core.next_feedback(now_ms()).unwrap() else {
+        panic!("feedback action")
+    };
+    assert!(input.text.unwrap().contains("call envoy_revise_ledger"));
+    assert!(
+        core.approve_ledger_with(&id, 1, |_, _| panic!("feedback not approved"))
+            .is_err()
+    );
+    let mut revised = ledger_args();
+    revised["id"] = json!(id);
+    revised["revision"] = json!(1);
+    revised["body"] = json!("Casey owns release reviews.");
+    assert_eq!(
+        call(
+            &mut core,
+            "envoy_revise_ledger",
+            revised.clone(),
+            "outsider"
+        )["isError"],
+        true
+    );
+    assert_eq!(
+        call(&mut core, "envoy_revise_ledger", revised, "envoy")["isError"],
+        false
+    );
+    assert!(
+        core.approve_ledger_with(&id, 0, |_, _| panic!("stale approval"))
+            .is_err()
+    );
+    let mut panel = DraftsPanel::default();
+    let action = click_label("Approve Ledger entry", |ui| {
+        panel.show(ui, core.drafts(), core.inbox(), false, None)
+    })
+    .unwrap();
+    assert_eq!(
+        action,
+        DraftAction::ApproveLedger {
+            id: id.clone(),
+            revision: 2
+        }
+    );
+    let calls = Arc::new(Mutex::new(Vec::new()));
+    let sent = calls.clone();
+    core.approve_ledger_with(&id, 2, move |name, args| {
+        sent.lock().unwrap().push((name.to_owned(), args));
+        Ok(json!({"file_path":"stronghold/release-ownership.md","checksum":"saved"}))
+    })
+    .unwrap();
+    wait_for(&mut core, |c| c.drafts()[0].status == DraftStatus::Sent);
+    let calls = calls.lock().unwrap();
+    assert_eq!(calls.len(), 1);
+    assert_eq!(calls[0].0, "write_note");
+    let content = calls[0].1["content"].as_str().unwrap();
+    assert!(content.starts_with("Casey owns release reviews."));
+    assert!(content.contains("Source: Slack via the Envoy"));
+    let reloaded = AppEnvoy::load(dir.path().into());
+    assert_eq!(reloaded.drafts()[0].status, DraftStatus::Sent);
+    assert_eq!(reloaded.drafts()[0].history.len(), 1);
+}
+
+#[test]
+fn ledger_app_dry_run_rejection_and_failed_worker_never_retry() {
+    for mode in ["dry", "reject", "error", "disconnect"] {
+        let dir = tempfile::tempdir().unwrap();
+        let mut core = AppEnvoy::load(dir.path().into());
+        core.handle = Some("term_envoy".into());
+        core.settings.dry_run = mode == "dry";
+        core.request(&envoy_command("envoy_propose_ledger", ledger_args()))
+            .unwrap();
+        let id = core.drafts()[0].id.clone();
+        if mode == "reject" {
+            core.panel_action(
+                crate::ui::envoy::DraftAction::Reject(id.clone()),
+                false,
+                |_| panic!("no King"),
+            )
+            .1
+            .unwrap();
+            assert!(
+                core.approve_ledger_with(&id, 0, |_, _| panic!("rejected"))
+                    .is_err()
+            );
+        } else {
+            core.approve_ledger_with(&id, 0, move |_, _| {
+                if mode == "disconnect" {
+                    panic!("simulated writer exit");
+                }
+                assert_eq!(mode, "error", "dry run must not call client");
+                Err("offline".into())
+            })
+            .unwrap();
+            if mode != "dry" {
+                wait_for(&mut core, |c| c.drafts()[0].status == DraftStatus::Pending);
+                assert!(
+                    core.drafts()[0]
+                        .error
+                        .as_deref()
+                        .unwrap()
+                        .contains("Check the entry")
+                );
+                for _ in 0..3 {
+                    core.poll_updates();
+                }
+                assert!(core.ledger_jobs.is_empty());
+            } else {
+                assert_eq!(core.drafts()[0].status, DraftStatus::DryRunSent);
+            }
+        }
+    }
+}

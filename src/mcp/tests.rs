@@ -472,6 +472,8 @@ fn tools_list_has_every_tool_with_schemas_and_annotations() {
         "envoy_drafts",
         "envoy_relay",
         "envoy_propose_task",
+        "envoy_propose_ledger",
+        "envoy_revise_ledger",
         "envoy_note",
         "clean_worktrees",
         "standup",

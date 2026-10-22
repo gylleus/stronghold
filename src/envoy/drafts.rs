@@ -1,4 +1,4 @@
-//! Durable approvals. An approved send is never retried automatically.
+//! Durable approvals. Approved sends and Ledger writes are never retried automatically.
 
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
@@ -38,6 +38,7 @@ pub enum DraftKind {
     Reply,
     TaskProposal,
     Outgoing,
+    LedgerProposal,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -87,6 +88,10 @@ pub struct DraftRevision {
     pub question: Option<String>,
     pub feedback: Option<String>,
     pub revised_ms: i64,
+    #[serde(default)]
+    pub ledger: Option<super::ledger::Proposal>,
+    #[serde(default)]
+    pub slack_link: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -129,6 +134,8 @@ pub struct Draft {
     pub feedback: Option<String>,
     #[serde(default)]
     pub history: Vec<DraftRevision>,
+    #[serde(default)]
+    pub ledger: Option<super::ledger::Proposal>,
 }
 
 impl Draft {
@@ -181,6 +188,7 @@ impl Draft {
             question: None,
             feedback: None,
             history: Vec::new(),
+            ledger: None,
         }
     }
 
@@ -217,7 +225,21 @@ impl Draft {
             question: None,
             feedback: None,
             history: Vec::new(),
+            ledger: None,
         }
+    }
+
+    pub fn ledger(
+        proposal: super::ledger::Proposal,
+        rationale: String,
+        link: String,
+        now: i64,
+    ) -> Self {
+        let mut draft = Self::proposal(proposal.text().into(), None, rationale, link, now);
+        draft.kind = DraftKind::LedgerProposal;
+        draft.manual_approval = true;
+        draft.ledger = Some(proposal);
+        draft
     }
 
     pub fn destination(&self) -> Option<&str> {
@@ -247,7 +269,10 @@ impl Draft {
         self.question.is_none()
             && self.feedback.is_none()
             && !self.manual_approval
-            && self.kind != DraftKind::TaskProposal
+            && !matches!(
+                self.kind,
+                DraftKind::TaskProposal | DraftKind::LedgerProposal
+            )
             && self.request.as_ref().is_none_or(|r| {
                 r.karl_asked.is_none()
                     && r.agent
@@ -257,6 +282,9 @@ impl Draft {
 
     pub fn outbound(&self) -> Result<OutboundMessage, String> {
         self.validate()?;
+        if self.kind == DraftKind::LedgerProposal {
+            return Err("Ledger proposals cannot be sent to Slack".into());
+        }
         let conversation = self.destination().ok_or("Draft is a task proposal")?;
         let mut text = self.text.clone();
         let footer = if self.automatic {
@@ -311,6 +339,21 @@ impl Draft {
     }
 
     fn validate(&self) -> Result<(), String> {
+        match (&self.ledger, self.kind) {
+            (Some(proposal), DraftKind::LedgerProposal) => {
+                proposal.validate(
+                    &self.rationale,
+                    self.slack_link.as_deref().unwrap_or_default(),
+                )?;
+                if self.text != proposal.text() {
+                    return Err("Ledger content does not match the proposal".into());
+                }
+            }
+            (None, DraftKind::LedgerProposal) | (Some(_), _) => {
+                return Err("Ledger proposal kind mismatch".into());
+            }
+            (None, _) => {}
+        }
         if self.automatic && !self.allows_auto() {
             return Err("This draft requires manual approval".into());
         }
@@ -364,6 +407,8 @@ impl Draft {
 struct Saved {
     next_id: u64,
     drafts: Vec<Draft>,
+    #[serde(default)]
+    ledger_reservations: Vec<super::ledger::Reservation>,
 }
 
 pub struct DraftQueue {
@@ -416,8 +461,16 @@ impl DraftQueue {
         }
         for draft in &mut queue.saved.drafts {
             if draft.status == DraftStatus::Approved {
-                draft.status = DraftStatus::Failed;
-                draft.error = Some("Outcome unknown: app restarted mid-send; check delivery before creating another draft".into());
+                draft.status = if draft.kind == DraftKind::LedgerProposal {
+                    DraftStatus::Pending
+                } else {
+                    DraftStatus::Failed
+                };
+                draft.error = Some(if draft.kind == DraftKind::LedgerProposal {
+                    "Outcome unknown: app restarted during Ledger write; check the entry before approving again".into()
+                } else {
+                    "Outcome unknown: app restarted mid-send; check delivery before creating another draft".into()
+                });
                 interrupted = true;
             }
         }
@@ -438,6 +491,11 @@ impl DraftQueue {
         self.saved.drafts.iter().find(|d| d.id == id)
     }
     pub fn delete(&mut self, id: &str) -> Result<(), String> {
+        if self.get(id).is_some_and(|d| {
+            d.kind == DraftKind::LedgerProposal && d.status == DraftStatus::Approved
+        }) {
+            return Err("Wait for the Ledger write to finish before deleting this proposal".into());
+        }
         let old = self.saved.clone();
         self.saved.drafts.retain(|d| d.id != id);
         self.commit(old)
@@ -462,9 +520,34 @@ impl DraftQueue {
             return Ok(existing.clone());
         }
         draft.validate()?;
+        if let Some(proposal) = &draft.ledger {
+            self.check_ledger_title(&proposal.title, "", draft.created_ms)?;
+            if self
+                .saved
+                .ledger_reservations
+                .iter()
+                .filter(|r| draft.created_ms.saturating_sub(r.at_ms) < 3_600_000)
+                .count()
+                >= 6
+            {
+                return Err("Global Ledger proposal limit: six per hour".into());
+            }
+        }
         let old = self.saved.clone();
         self.saved.next_id += 1;
         draft.id = format!("envoy-draft-{}", self.saved.next_id);
+        if let Some(proposal) = &draft.ledger {
+            self.saved
+                .ledger_reservations
+                .retain(|r| draft.created_ms.saturating_sub(r.at_ms) < 3_600_000);
+            self.saved
+                .ledger_reservations
+                .push(super::ledger::Reservation {
+                    id: draft.id.clone(),
+                    title: proposal.title.trim().to_lowercase(),
+                    at_ms: draft.created_ms,
+                });
+        }
         self.saved.drafts.push(draft.clone());
         self.commit(old)?;
         Ok(draft)
@@ -503,6 +586,56 @@ impl DraftQueue {
         update: DraftUpdate<'_>,
         now: i64,
     ) -> Result<Draft, String> {
+        if self
+            .get(id)
+            .is_some_and(|d| d.kind == DraftKind::LedgerProposal)
+        {
+            return Err("Use envoy_revise_ledger for Ledger proposals".into());
+        }
+        self.revise_content(id, revision, update, None, now)
+    }
+
+    pub fn revise_ledger(
+        &mut self,
+        id: &str,
+        revision: u64,
+        proposal: super::ledger::Proposal,
+        rationale: &str,
+        link: &str,
+        now: i64,
+    ) -> Result<Draft, String> {
+        if self
+            .get(id)
+            .is_none_or(|d| d.kind != DraftKind::LedgerProposal)
+        {
+            return Err("Not a Ledger proposal".into());
+        }
+        if self.get(id).is_some_and(|d| d.feedback.is_none()) {
+            return Err("Ledger revisions require pending feedback".into());
+        }
+        self.check_ledger_title(&proposal.title, id, now)?;
+        let text = proposal.text().to_owned();
+        self.revise_content(
+            id,
+            revision,
+            DraftUpdate {
+                text: &text,
+                rationale,
+                question: None,
+            },
+            Some((proposal, link)),
+            now,
+        )
+    }
+
+    fn revise_content(
+        &mut self,
+        id: &str,
+        revision: u64,
+        update: DraftUpdate<'_>,
+        ledger: Option<(super::ledger::Proposal, &str)>,
+        now: i64,
+    ) -> Result<Draft, String> {
         let DraftUpdate {
             text,
             rationale,
@@ -520,7 +653,15 @@ impl DraftQueue {
             question: d.question.clone(),
             feedback: d.feedback.clone(),
             revised_ms: now,
+            ledger: d.ledger.clone(),
+            slack_link: d.slack_link.clone(),
         });
+        if let Some((proposal, link)) = ledger {
+            revised.ledger = Some(proposal);
+            revised.slack_link = Some(link.into());
+        }
+        revised.approved_at = None;
+        revised.approved_by = None;
         revised.text = text.into();
         revised.rationale = rationale.into();
         revised.question = question.map(str::to_owned);
@@ -532,11 +673,26 @@ impl DraftQueue {
         revised.automatic = false;
         revised.validate()?;
         *d = revised.clone();
+        if let Some(proposal) = &revised.ledger
+            && let Some(reservation) = self
+                .saved
+                .ledger_reservations
+                .iter_mut()
+                .find(|r| r.id == id)
+        {
+            reservation.title = proposal.title.trim().to_lowercase();
+        }
         self.commit(old)?;
         Ok(revised)
     }
 
     pub fn edit(&mut self, id: &str, text: &str, now: i64) -> Result<(), String> {
+        if self
+            .get(id)
+            .is_some_and(|d| d.kind == DraftKind::LedgerProposal)
+        {
+            return Err("Use feedback to revise a Ledger proposal".into());
+        }
         let old = self.saved.clone();
         let d = self.pending_mut(id)?;
         if d.feedback.is_some() {
@@ -568,6 +724,36 @@ impl DraftQueue {
         dry_run: bool,
         now: i64,
     ) -> Result<Draft, String> {
+        if self
+            .get(id)
+            .is_some_and(|d| d.kind == DraftKind::LedgerProposal)
+        {
+            return Err("Ledger approval requires the displayed revision".into());
+        }
+        self.approve(id, edited_text, dry_run, now)
+    }
+
+    pub fn approve_ledger(
+        &mut self,
+        id: &str,
+        revision: u64,
+        dry_run: bool,
+        now: i64,
+    ) -> Result<Draft, String> {
+        let draft = self.get(id).ok_or("Unknown proposal")?;
+        if draft.kind != DraftKind::LedgerProposal || draft.revision != revision {
+            return Err("Proposal changed; review the latest version first".into());
+        }
+        self.approve(id, None, dry_run, now)
+    }
+
+    fn approve(
+        &mut self,
+        id: &str,
+        edited_text: Option<&str>,
+        dry_run: bool,
+        now: i64,
+    ) -> Result<Draft, String> {
         let old = self.saved.clone();
         let d = self.pending_mut(id)?;
         if d.feedback.is_some() {
@@ -578,6 +764,9 @@ impl DraftQueue {
             approved.text = text.into();
         }
         approved.validate()?;
+        if approved.kind == DraftKind::LedgerProposal {
+            approved.error = None;
+        }
         approved.status = if dry_run {
             DraftStatus::DryRunSent
         } else {
@@ -606,10 +795,19 @@ impl DraftQueue {
         }
         d.status = if result.is_ok() {
             DraftStatus::Sent
+        } else if d.kind == DraftKind::LedgerProposal {
+            DraftStatus::Pending
         } else {
             DraftStatus::Failed
         };
-        d.error = result.err();
+        d.error = result.err().map(|error| {
+            if d.kind == DraftKind::LedgerProposal {
+                let advice = "Check the entry before approving again; the outcome may be unknown.";
+                format!("Ledger write not confirmed: {error}. {advice}")
+            } else {
+                error
+            }
+        });
         d.updated_ms = now;
         self.commit(old)
     }
@@ -695,6 +893,26 @@ impl DraftQueue {
         d.error = None;
         d.updated_ms = now;
         self.commit(old)
+    }
+
+    fn check_ledger_title(&self, title: &str, id: &str, now: i64) -> Result<(), String> {
+        let title = title.trim().to_lowercase();
+        if self
+            .saved
+            .ledger_reservations
+            .iter()
+            .any(|r| r.id != id && r.title == title && now.saturating_sub(r.at_ms) < 3_600_000)
+            || self.drafts().iter().any(|d| {
+                d.id != id
+                    && matches!(d.status, DraftStatus::Pending | DraftStatus::Approved)
+                    && d.ledger
+                        .as_ref()
+                        .is_some_and(|p| p.title.trim().to_lowercase() == title)
+            })
+        {
+            return Err("Duplicate Ledger proposal title".into());
+        }
+        Ok(())
     }
 
     fn pending_mut(&mut self, id: &str) -> Result<&mut Draft, String> {
