@@ -7,6 +7,8 @@
 //! UI thread every [`SIZE_SCAN_EVERY_MS`] and after a cleanup. Evaluation and removal run on
 //! their own threads ([`crate::worktrees`]).
 
+mod wrap_up;
+
 use std::collections::{BTreeSet, HashMap};
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -97,6 +99,7 @@ pub struct WorktreePanel {
     auto_last: Option<automatic::Run>,
     auto_log: PathBuf,
     recent_job: Option<(CleanupJob, i64)>,
+    wrap_queue: BTreeSet<String>,
 }
 
 impl WorktreePanel {
@@ -132,6 +135,7 @@ impl WorktreePanel {
             auto_last: automatic::Run::load_last(&automatic::log_path()),
             auto_log: automatic::log_path(),
             recent_job: None,
+            wrap_queue: wrap_up::load_queue(),
             hammer: ctx.load_texture(
                 "worktrees/hammer",
                 hammer::render([26, 40], Outline::Fine),
@@ -180,6 +184,7 @@ impl WorktreePanel {
             self.next_stale_ms = 0;
         }
         self.poll_stale(worktrees.is_some(), now_ms);
+        self.tick_wrap_cleanup(now_ms);
         finished
     }
 

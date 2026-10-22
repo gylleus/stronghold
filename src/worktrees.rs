@@ -1087,6 +1087,9 @@ pub struct PlanEntry {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub build: Vec<BuildDir>,
     pub verdict: Verdict,
+    /// Git and PR evidence shared with the done-report wrap-up flow.
+    #[serde(default)]
+    pub wrap_up: crate::wrap_up::WorkStatus,
 }
 
 impl PlanEntry {
@@ -1827,6 +1830,7 @@ fn plan_entry(w: &Worktree, facts: &Facts) -> PlanEntry {
         bytes: None,
         build: Vec::new(),
         verdict: decide(facts),
+        wrap_up: crate::wrap_up::WorkStatus::from_facts(facts),
     }
 }
 

@@ -192,6 +192,7 @@ pub struct Placed {
 #[derive(Default)]
 pub struct FarmView {
     attention: Vec<crate::attention::Entry>,
+    ready_to_wrap: std::collections::BTreeSet<crate::model::NodeId>,
     sprites: Option<Sprites>,
     tracks: HashMap<NodeId, Track>,
     /// Dwarf whose context menu is open (the one right-clicked last).
@@ -447,6 +448,10 @@ impl FrameGlide {
 impl FarmView {
     pub fn new() -> Self {
         Self::default()
+    }
+
+    pub fn set_ready_to_wrap(&mut self, ids: std::collections::BTreeSet<crate::model::NodeId>) {
+        self.ready_to_wrap = ids;
     }
 
     pub fn set_attention(&mut self, entries: &[crate::attention::Entry]) {
@@ -732,6 +737,7 @@ impl FarmView {
             dwarves: &mut self.dwarf_art,
         };
         attention::paint_slots(&painter, &scene, &self.attention, palette);
+        attention::paint_ready(&painter, &scene, &placed, &self.ready_to_wrap, palette);
         let tags = paint_dwarves(
             &painter,
             sprites,
