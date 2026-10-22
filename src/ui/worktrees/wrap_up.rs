@@ -47,9 +47,7 @@ impl WorktreePanel {
         if previous != self.wrap_queue.len() {
             self.save_wrap_queue();
         }
-        let mut plan = plan.clone();
-        plan.entries
-            .retain(|e| self.wrap_queue.contains(&e.path) && e.verdict.auto_remove);
+        let plan = selected(&self.wrap_queue, plan);
         if plan.entries.is_empty() {
             return;
         }
@@ -57,5 +55,50 @@ impl WorktreePanel {
         // Automatic policy rechecks merged proof, dirty work, terminals, processes and PRs.
         // It cannot enter the archive path, even if the facts changed after confirmation.
         self.start_removal(&plan, &chosen, false, true);
+    }
+}
+
+fn selected(paths: &BTreeSet<String>, plan: &Plan) -> Plan {
+    let mut plan = plan.clone();
+    plan.entries
+        .retain(|e| paths.contains(&e.path) && e.verdict.auto_remove);
+    plan
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::worktrees::{PlanEntry, Verdict};
+    #[test]
+    fn queued_cleanup_only_selects_confirmed_paths_with_merged_removal_proof() {
+        let plan = Plan {
+            entries: [
+                ("/merged", true, false, true),
+                ("/other", true, false, true),
+                ("/live", false, false, false),
+                ("/archive", true, true, false),
+                ("/pushed", true, false, false),
+            ]
+            .into_iter()
+            .map(|(path, remove, archive_required, auto_remove)| PlanEntry {
+                path: path.into(),
+                verdict: Verdict {
+                    remove,
+                    archive_required,
+                    auto_remove,
+                    ..Default::default()
+                },
+                ..Default::default()
+            })
+            .collect(),
+            ..Default::default()
+        };
+        let paths = ["/merged", "/live", "/archive", "/pushed"]
+            .into_iter()
+            .map(str::to_owned)
+            .collect();
+        let result = selected(&paths, &plan);
+        assert_eq!(result.entries.len(), 1);
+        assert_eq!(result.entries[0].path, "/merged");
     }
 }

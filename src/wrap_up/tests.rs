@@ -201,3 +201,22 @@ fn scratch_files_unknown_git_and_unknown_pr_do_not_claim_safe_pushed_work() {
     f.git = Err("missing git".into());
     assert!(!WorkStatus::from_facts(&f).ready());
 }
+
+#[test]
+fn changed_risk_report_or_terminal_invalidates_a_confirmation() {
+    let (s, mut e, mut states, mut c) = fixture();
+    let approved = plan(&e, &s, &states, &c);
+    assert_eq!(approved, plan(&e, &s, &states, &c));
+    states.insert("done".into(), TerminalState::Dead);
+    assert_ne!(approved, plan(&e, &s, &states, &c));
+    states.insert("done".into(), TerminalState::Live);
+    c.entries[0]
+        .wrap_up
+        .warnings
+        .push("Uncommitted work".into());
+    assert_ne!(approved, plan(&e, &s, &states, &c));
+    c.entries[0].wrap_up.warnings.clear();
+    e[0].report.as_mut().unwrap().id = "replacement".into();
+    assert_ne!(approved, plan(&e, &s, &states, &c));
+    assert_ne!(approved, plan(&[], &s, &states, &c));
+}
