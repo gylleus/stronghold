@@ -157,7 +157,8 @@ impl AttentionQueue {
         };
         let before = self.entries.len();
         self.entries.retain(|e| {
-            data.terminals.iter().any(|t| t.handle == e.handle)
+            !snapshot.objects.iter().any(|n| n.id.as_str() == e.node_id)
+                && data.terminals.iter().any(|t| t.handle == e.handle)
                 && snapshot
                     .node(&NodeId(e.node_id.clone()))
                     .is_none_or(eligible)

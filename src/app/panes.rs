@@ -259,6 +259,7 @@ impl StrongholdApp {
                 let Some(snapshot) = &self.snapshot else {
                     return;
                 };
+                self.farm.hide_plain_terminals = self.whip_window.hide_plain_terminals();
                 self.farm.set_art(self.whip_window.art());
                 self.farm.set_king_busy(self.king_thinking());
                 self.farm.set_king_focused(self.shows_chat());

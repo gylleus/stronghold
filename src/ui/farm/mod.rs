@@ -23,6 +23,7 @@ pub mod mail;
 pub mod motion;
 pub mod nature;
 pub mod nav;
+mod objects;
 mod pops;
 mod resting;
 pub mod rooms;
@@ -192,6 +193,7 @@ pub struct Placed {
 
 #[derive(Default)]
 pub struct FarmView {
+    pub hide_plain_terminals: bool,
     attention: Vec<crate::attention::Entry>,
     sprites: Option<Sprites>,
     tracks: HashMap<NodeId, Track>,
@@ -714,6 +716,9 @@ impl FarmView {
             still,
         );
 
+        if !self.hide_plain_terminals {
+            objects::paint(ui, &painter, sprites, &scene, snapshot, pointer);
+        }
         self.envoy_receipt.repaint(ui.ctx());
         comms::paint(
             &painter,
