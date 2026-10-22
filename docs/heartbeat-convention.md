@@ -197,3 +197,23 @@ authority.
   not a stalled worker.
 - The attendant is now a fallback for when Stronghold isn't running: event
   forwarding and the worker nudge cover its job.
+
+## Waiting for Karl and repeat stalls
+
+Stronghold shares Inspector's review hold (`ReviewQueue::holds_review`) with the
+whip. A held PR, current-dispatch `merge_ready` awaiting a known merge/close,
+unacknowledged report, pending task gate, or NeedsInput question exempts its
+terminal from stall rules. The snapshot clears any older Stalled mark and shows
+“Waiting on Karl”; reporting to Karl or marking a PR also counts as coordinator
+activity. Releasing a review hold in Inspector releases the same whip exemption.
+
+A stall episode survives `whip.recovery_ticks` clear ticks (default 3); the next
+clear tick ends it. The absent finding stops contributing to Stalled immediately.
+An episode escalates once. Each later episode for that target doubles its cooldown,
+including the gap after the previous escalation, up to `whip.max_cooldown_ms`
+(default 80 minutes, never below the configured base cooldown). The base remains
+10 minutes and the stall threshold remains 15 minutes. Dry run remains on by default.
+
+Before terminal text is sent, the executor reads the terminal and its current
+screen. Claude and Codex must have a live, empty composer; shells, unreadable
+screens, prompts and drafts refuse the send. Tests use a fake Orca executable.

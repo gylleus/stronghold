@@ -355,12 +355,28 @@ impl WhipExecutor for OrcaExecutor {
     }
 
     fn send_terminal(&self, handle: &str, text: &str) -> anyhow::Result<()> {
+        let terminals = self.client.terminal_list()?;
+        let terminal = terminals
+            .terminals
+            .iter()
+            .find(|t| t.handle == handle)
+            .ok_or_else(|| anyhow::anyhow!("terminal {handle} is gone"))?;
+        let screen = self.client.terminal_read_screen(handle)?;
+        anyhow::ensure!(
+            super::session::accepts_nudge(terminal, &screen),
+            "terminal {handle} has no live, empty agent composer; input refused"
+        );
         let input = TerminalInput {
             text: Some(text.to_string()),
             enter: true,
             interrupt: false,
         };
-        self.client.terminal_send(handle, &input)?;
+        let sent = self.client.terminal_send(handle, &input)?;
+        anyhow::ensure!(
+            sent.accepted != Some(false),
+            "terminal {handle} refused input: {}",
+            sent.refused_reason.as_deref().unwrap_or("not writable")
+        );
         Ok(())
     }
 
@@ -447,6 +463,72 @@ mod tests {
         TaskRef {
             id: id.into(),
             title: title.map(str::to_string),
+        }
+    }
+
+    #[test]
+    fn executor_reads_a_fresh_session_before_any_terminal_send() {
+        use serde_json::json;
+        use std::os::unix::fs::PermissionsExt;
+        for (agent, tail, read_ok, expected) in [
+            ("claude", vec!["❯", "? for shortcuts"], true, true),
+            ("codex", vec!["›", "80% context left"], true, true),
+            (
+                "claude",
+                vec!["❯", "? for shortcuts", "~/repo %"],
+                true,
+                false,
+            ),
+            (
+                "codex",
+                vec!["›", "80% context left", "~/repo %"],
+                true,
+                false,
+            ),
+            ("codex", vec!["›", "80% context left"], false, false),
+        ] {
+            let dir = tempfile::tempdir().unwrap();
+            let exe = dir.path().join("orca");
+            let list = json!({"ok":true,"result":{"terminals":[{
+                "handle":"fake", "agentIdentity":agent, "title":"✳ agent",
+                "connected":true,"writable":true,"preview":"stale preview"
+            }]}});
+            let read = if read_ok {
+                json!({"ok":true,"result":{"terminal":{
+                    "handle":"fake","status":"running","tail":tail
+                }}})
+            } else {
+                json!({"ok":false,"error":{"code":"terminal_handle_stale","message":"gone"}})
+            };
+            // Only this temporary executable is invoked. Its send command merely logs a word.
+            std::fs::write(
+                &exe,
+                format!(
+                    r#"#!/bin/sh
+printf '%s\n' "$2" >> "$(dirname "$0")/calls"
+case "$1 $2" in
+  'terminal list') printf '%s\n' '{list}' ;;
+  'terminal read') printf '%s\n' '{read}' ;;
+  'terminal send') printf '%s\n' '{{"ok":true,"result":{{"send":{{"accepted":true}}}}}}' ;;
+  *) exit 1 ;;
+esac
+"#
+                ),
+            )
+            .unwrap();
+            std::fs::set_permissions(&exe, std::fs::Permissions::from_mode(0o700)).unwrap();
+            let executor = OrcaExecutor::new(OrcaClient::with_binary(&exe));
+            let result = executor.send_terminal("fake", "Stronghold: continue");
+            assert_eq!(result.is_ok(), expected, "{agent}: {result:?}");
+            let calls = std::fs::read_to_string(dir.path().join("calls")).unwrap();
+            assert_eq!(
+                calls,
+                if expected {
+                    "list\nread\nsend\n"
+                } else {
+                    "list\nread\n"
+                }
+            );
         }
     }
 

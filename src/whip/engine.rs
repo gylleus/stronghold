@@ -7,8 +7,9 @@
 //!
 //! Per stall target the ladder is: nudge → (cooldown, still stalled) nudge → … → after
 //! `max_nudges` nudges and one more cooldown, escalate once, then stay quiet until the target
-//! recovers. Recovery (the finding disappears) forgets the target, so a later stall starts
-//! fresh. A terminal is nudged at most once per cooldown; everything stalled on it is folded
+//! recovers for more than `recovery_ticks` consecutive ticks. Brief gaps keep the episode,
+//! including its one notification. Later episodes double the cooldown up to its cap.
+//! A terminal is nudged at most once per cooldown; everything stalled on it is folded
 //! into that one nudge.
 //!
 //! Typical use from a background thread, every `settings.tick_ms`:
@@ -45,6 +46,14 @@ pub struct TargetState {
     pub nudges_sent: u32,
     pub last_nudge_ms: Option<i64>,
     pub escalated: bool,
+    pub clear_ticks: u32,
+}
+
+/// Escalation history survives episode recovery while this target still exists.
+#[derive(Debug, Clone, Default)]
+struct EscalationHistory {
+    count: u32,
+    last_ms: Option<i64>,
 }
 
 /// Nudge bookkeeping per terminal (and role), for the per-terminal cooldown and the
@@ -82,6 +91,7 @@ struct NeedsInputWait {
 pub struct WhipEngine {
     tracker: ProgressTracker,
     targets: BTreeMap<StallTarget, TargetState>,
+    escalations: BTreeMap<StallTarget, EscalationHistory>,
     terminals: BTreeMap<GroupKey, TerminalNudge>,
     needs_input: BTreeMap<String, NeedsInputWait>,
     findings: Vec<StallFinding>,
@@ -108,6 +118,7 @@ impl WhipEngine {
         Self {
             tracker: ProgressTracker::new(),
             targets: BTreeMap::new(),
+            escalations: BTreeMap::new(),
             terminals: BTreeMap::new(),
             needs_input: BTreeMap::new(),
             findings: Vec::new(),
@@ -143,6 +154,7 @@ impl WhipEngine {
         let report = self.tracker.update(data, now_ms);
         if !settings.enabled {
             self.targets.clear();
+            self.escalations.clear();
             self.terminals.clear();
             self.needs_input.clear();
             self.findings.clear();
@@ -157,31 +169,56 @@ impl WhipEngine {
         let mut findings = evaluate(&report, data, &ctx, now_ms);
         findings.retain(|f| !self.parked.contains(f.target.handle()));
 
-        // Forget recovered targets, and terminals with nothing stalled left.
+        // Retain the ladder through brief missing findings, without showing them as stalled.
         let current: BTreeSet<&StallTarget> = findings.iter().map(|f| &f.target).collect();
-        self.targets.retain(|t, _| current.contains(t));
-        let stalled_groups: BTreeSet<GroupKey> = current.iter().map(|t| group_key(t)).collect();
+        self.targets.retain(|target, state| {
+            if current.contains(target) {
+                state.clear_ticks = 0;
+            } else {
+                state.clear_ticks = state.clear_ticks.saturating_add(1);
+            }
+            state.clear_ticks <= settings.recovery_ticks
+        });
+        let stalled_groups: BTreeSet<GroupKey> = self.targets.keys().map(group_key).collect();
         self.terminals.retain(|k, _| stalled_groups.contains(k));
+        self.escalations.retain(|target, _| {
+            self.targets.contains_key(target)
+                || data.terminal(target.handle()).is_some()
+                    && match target {
+                        StallTarget::Worker {
+                            task_id, run_id, ..
+                        } => data
+                            .tasks
+                            .get(run_id)
+                            .is_some_and(|tasks| tasks.iter().any(|t| &t.id == task_id)),
+                        StallTarget::Coordinator { run_id, .. } => data.run(run_id).is_some(),
+                    }
+        });
 
         let mut actions = Vec::new();
         let mut due: BTreeMap<GroupKey, Vec<&StallFinding>> = BTreeMap::new();
         for finding in &findings {
+            let history = self.escalations.entry(finding.target.clone()).or_default();
+            let cooldown = settings.cooldown_after(history.count);
             let state = self
                 .targets
                 .entry(finding.target.clone())
                 .or_insert(TargetState {
                     first_seen_ms: now_ms,
                     nudges_sent: 0,
-                    last_nudge_ms: None,
+                    last_nudge_ms: history.last_ms,
                     escalated: false,
+                    clear_ticks: 0,
                 });
             let cooled =
-                |last: Option<i64>| last.is_none_or(|l| now_ms - l >= settings.cooldown_ms);
+                |last: Option<i64>| last.is_none_or(|l| now_ms.saturating_sub(l) >= cooldown);
             if state.escalated || !cooled(state.last_nudge_ms) {
                 continue;
             }
             if state.nudges_sent >= settings.max_nudges {
                 state.escalated = true;
+                history.count = history.count.saturating_add(1);
+                history.last_ms = Some(now_ms);
                 actions.push(WhipAction::Escalate {
                     target: finding.target.clone(),
                     reason: finding.reason.clone(),
@@ -349,6 +386,7 @@ impl WhipEngine {
                 nudges_sent: 0,
                 last_nudge_ms: None,
                 escalated: false,
+                clear_ticks: 0,
             });
             state.nudges_sent += 1;
             state.last_nudge_ms = Some(now_ms);
@@ -398,7 +436,7 @@ impl WhipEngine {
     pub fn escalated(&self) -> impl Iterator<Item = &StallTarget> {
         self.targets
             .iter()
-            .filter(|(_, s)| s.escalated)
+            .filter(|(_, s)| s.escalated && s.clear_ticks == 0)
             .map(|(t, _)| t)
     }
 
@@ -966,6 +1004,124 @@ mod tests {
     }
 
     #[test]
+    fn one_tick_flicker_does_not_restart_an_escalated_episode() {
+        let mut engine = WhipEngine::new();
+        let data = clan();
+        let none = BTreeSet::new();
+        let settings = WhipSettings {
+            forward_events: false,
+            ..settings()
+        };
+        let exec = DryRunExecutor::new();
+        for minute in 0..=36 {
+            let actions = engine.tick(&data, &none, &settings, T0 + minute * MIN);
+            engine.execute(&actions, &exec, &settings, T0 + minute * MIN);
+        }
+        for cycle in 0..6 {
+            let minute = 37 + cycle * 40;
+            engine.tick(
+                &data,
+                &BTreeSet::from([WORKER.into()]),
+                &settings,
+                T0 + minute * MIN,
+            );
+            assert!(!engine.escalated_handles().contains(WORKER));
+            for offset in 1..40 {
+                let actions = engine.tick(&data, &none, &settings, T0 + (minute + offset) * MIN);
+                assert!(actions.is_empty(), "flicker restarted episode: {actions:?}");
+            }
+        }
+        assert_eq!(
+            engine
+                .target_state(&worker_target("t1"))
+                .unwrap()
+                .nudges_sent,
+            2
+        );
+        assert_eq!(
+            exec.calls()
+                .iter()
+                .filter(|call| call.starts_with("notify"))
+                .count(),
+            1
+        );
+    }
+
+    #[test]
+    fn repeat_episodes_double_cooldowns_up_to_the_cap() {
+        let mut engine = WhipEngine::new();
+        let data = clan();
+        let settings = WhipSettings {
+            forward_events: false,
+            max_cooldown_ms: 40 * MIN,
+            ..settings()
+        };
+        let mut actions = Vec::new();
+        for minute in 0..=336 {
+            let clear = (37..=40).contains(&minute)
+                || (97..=100).contains(&minute)
+                || (217..=220).contains(&minute);
+            let waiting = if clear {
+                BTreeSet::from([WORKER.into()])
+            } else {
+                BTreeSet::new()
+            };
+            for action in engine.tick(&data, &waiting, &settings, T0 + minute * MIN) {
+                if matches!(
+                    action,
+                    WhipAction::Nudge { .. } | WhipAction::Escalate { .. }
+                ) {
+                    actions.push((minute, action));
+                }
+            }
+        }
+        assert_eq!(
+            actions.iter().map(|(m, _)| *m).collect::<Vec<_>>(),
+            vec![16, 26, 36, 56, 76, 96, 136, 176, 216, 256, 296, 336]
+        );
+        assert_eq!(
+            actions
+                .iter()
+                .filter(|(_, a)| matches!(a, WhipAction::Escalate { .. }))
+                .count(),
+            4
+        );
+    }
+
+    #[test]
+    fn damping_retention_is_configurable_and_dry_run_sends_nothing() {
+        for retained in [0, 1, 3, 5] {
+            let settings = WhipSettings {
+                recovery_ticks: retained,
+                dry_run: true,
+                forward_events: false,
+                ..settings()
+            };
+            let mut engine = WhipEngine::new();
+            let exec = DryRunExecutor::new();
+            let data = clan();
+            for minute in 0..=36 {
+                let actions = engine.tick(&data, &BTreeSet::new(), &settings, T0 + minute * MIN);
+                engine.execute(&actions, &exec, &settings, T0 + minute * MIN);
+            }
+            for clear in 1..=retained + 1 {
+                engine.tick(
+                    &data,
+                    &BTreeSet::from([WORKER.into()]),
+                    &settings,
+                    T0 + (36 + i64::from(clear)) * MIN,
+                );
+                assert_eq!(
+                    engine.target_state(&worker_target("t1")).is_some(),
+                    clear <= retained
+                );
+                assert!(engine.escalated_handles().is_empty());
+            }
+            assert!(exec.calls().is_empty());
+        }
+    }
+
+    #[test]
     fn paused_worker_ladder() {
         let mut engine = WhipEngine::new();
         let data = clan();
@@ -1085,7 +1241,14 @@ mod tests {
         // Nothing was sent, so output right after the dry-run nudge is the agent's own.
         data.terminals[1].last_output_at = Some(Timestamp::Millis(T0 + 16 * MIN + 1_000));
         engine.tick(&data, &BTreeSet::new(), &s, T0 + 17 * MIN);
-        assert!(engine.target_state(&worker_target("t1")).is_none());
+        assert_eq!(
+            engine
+                .target_state(&worker_target("t1"))
+                .unwrap()
+                .clear_ticks,
+            1
+        );
+        assert!(engine.escalated_handles().is_empty());
     }
 
     #[test]
@@ -1095,14 +1258,14 @@ mod tests {
         let none = BTreeSet::new();
         let first = run_minutes(&mut engine, &data, &none, 0, 40);
         assert_eq!(first.len(), 3);
-        // A heartbeat at 41 clears the stall and the escalation.
+        // A heartbeat clears the display immediately; four clear ticks end the episode.
         data.inbox
             .insert(0, heartbeat("m2", "t1", WORKER, T0 + 41 * MIN));
-        assert!(run_minutes(&mut engine, &data, &none, 41, 41).is_empty());
+        assert!(run_minutes(&mut engine, &data, &none, 41, 44).is_empty());
         assert!(engine.target_state(&worker_target("t1")).is_none());
         assert_eq!(engine.escalated().count(), 0);
         // The next stall starts at nudge #1 again.
-        let again = run_minutes(&mut engine, &data, &none, 42, 57);
+        let again = run_minutes(&mut engine, &data, &none, 45, 57);
         assert_eq!(
             kinds(&again),
             vec![(57, "nudge #1 via bus to dispatch:ctx_t1".to_string())]
