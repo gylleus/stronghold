@@ -274,6 +274,27 @@ fn name_galley(output: &egui::FullOutput, name: &str) -> std::sync::Arc<egui::Ga
 }
 
 #[test]
+fn screen_space_name_tags_keep_the_holds_custom_palette() {
+    let mut h = Harness::new(NodeKind::Terminal, false);
+    h.farm.set_art(&super::ArtSettings {
+        palette: "hex:264653-2a9d8f-e9c46a".into(),
+        ..Default::default()
+    });
+    let anchor = text_center(&h.frame(vec![]).0, NAME).unwrap();
+    h.farm.camera.zoom_at(SCREEN, anchor, 2.0);
+    let galley = name_galley(&h.frame(vec![]).0, NAME);
+    let color = galley.job.sections[0].format.color;
+    assert!(
+        [
+            egui::Color32::from_rgb(0x26, 0x46, 0x53),
+            egui::Color32::from_rgb(0x2a, 0x9d, 0x8f),
+            egui::Color32::from_rgb(0xe9, 0xc4, 0x6a),
+        ]
+        .contains(&color)
+    );
+}
+
+#[test]
 fn all_tagged_dwarf_kinds_reveal_their_name_with_zoom_including_parked_dwarves() {
     for kind in [
         NodeKind::Worker,

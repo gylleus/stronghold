@@ -869,10 +869,6 @@ impl FarmView {
             tray_hovered,
             self.envoy_receipt.offset,
         );
-        sprites
-            .world
-            .borrow_mut()
-            .map_scene(ui.ctx(), painter.layer_id(), first_shape);
         zoom::apply(
             ui.ctx(),
             painter.layer_id(),
@@ -886,6 +882,10 @@ impl FarmView {
                 response.clone().on_hover_text_at_pointer(tag.name());
             }
         }
+        sprites
+            .world
+            .borrow_mut()
+            .map_scene(ui.ctx(), painter.layer_id(), first_shape);
         let resting_toggle = self.resting_toggle(ui, &scene, camera_transform, snapshot);
         if response.double_clicked()
             && hovered.is_none()
