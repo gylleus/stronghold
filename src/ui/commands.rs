@@ -405,6 +405,7 @@ impl ActionId {
 /// App state the actions' titles and enabled checks read.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ActionContext {
+    pub bindings: crate::ui::keys::bindings::Bindings,
     pub quick_commands: Vec<QuickCommandEntry>,
     pub quick_commands_hint: Option<String>,
     /// The first poll has arrived.
@@ -435,6 +436,7 @@ pub struct ActionContext {
 impl Default for ActionContext {
     fn default() -> Self {
         Self {
+            bindings: crate::ui::keys::bindings::Bindings::default(),
             quick_commands: Vec::new(),
             quick_commands_hint: None,
             has_data: false,
@@ -453,6 +455,20 @@ impl Default for ActionContext {
             can_forward: false,
         }
     }
+}
+
+/// The currently applied shortcut label, including an explicitly disabled action.
+pub fn shortcut(id: ActionId, cx: &ActionContext) -> Option<String> {
+    let command = match dispatch(id) {
+        Dispatch::Key(command) => Some(command),
+        Dispatch::OpenChat => Some(KeyCommand::ToggleChat),
+        Dispatch::OpenSettings => Some(KeyCommand::OpenSettings),
+        _ => None,
+    };
+    if let Some(command) = command {
+        return Some(cx.bindings.label(command));
+    }
+    id.def().shortcut.map(str::to_owned)
 }
 
 /// Dynamic commands keep their target even while the clan snapshot changes.

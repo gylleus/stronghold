@@ -3,7 +3,7 @@
 //!
 //! Stored as JSON in the user's config dir (`~/Library/Application Support/Stronghold/settings.json`
 //! on macOS) with one top-level key per section (`whip`, `king`, `voice`, `notifications`, `envoy`,
-//! `spawn`, `dwarves`, `art`, `user`). Missing sections and fields take their defaults, so older files load. A missing file gives the defaults; an
+//! `spawn`, `dwarves`, `art`, `keyboard`, `user`). Missing sections and fields take their defaults, so older files load. A missing file gives the defaults; an
 //! unreadable or invalid one gives the defaults plus a warning.
 
 use std::fs;
@@ -30,6 +30,7 @@ pub const SETTINGS_ENV: &str = "STRONGHOLD_SETTINGS";
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Settings {
+    pub keyboard: crate::ui::keys::bindings::Settings,
     /// Plain terminal lanterns stay visible by default, without counting as dwarves.
     pub hide_plain_terminals: bool,
     pub whip: WhipSettings,
@@ -180,6 +181,13 @@ impl Settings {
             Err(e) => return Self::fallback(format!("invalid {}: {e}", path.display())),
         };
         let checks = [
+            (
+                "keyboard",
+                settings
+                    .keyboard
+                    .compile(&settings.voice.talk_hotkey)
+                    .map(|_| ()),
+            ),
             ("whip", settings.whip.validate()),
             ("king", settings.king.validate()),
             ("dwarves", settings.dwarves.validate()),

@@ -26,6 +26,12 @@ Resurrect 64 palette, native “Hold pixels”.*
   Walking animations do not change the order. Cmd+brackets also work from chat and other
   inputs without changing the draft. **j / k** require leaving the input first (**Esc**).
   **Cmd+Shift+[ / Cmd+Shift+]** go back / forward through selection history. See **?** for help.
+- **Choose your keybindings.** Open **Settings → Keyboard** to change navigation, history,
+  chat and Audience shortcuts. Enter keys such as `Cmd+]`, `Option+Down` or `F6`; use `;`
+  between alternatives, or clear a field to disable it. **Save keybindings** applies them
+  immediately and keeps them across restarts. Conflicts are reported before applying.
+  **Default** resets a row; **Restore all defaults** resets the section, then Save applies it.
+  The help overlay and command palette show your saved keys. Voice hotkeys remain in Voice.
 - **Line up your next conversations.** Select a dwarf and press **⌘1–⌘9** to join
   the Audience line beside the King (1 nearest the throne), even while typing in chat
   or a terminal input. Pressing its current ⌘number again takes it out.
