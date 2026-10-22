@@ -113,6 +113,7 @@ mod tests {
                     empty_since_ms: Some(1_000),
                 }];
                 plan.landing = 2;
+                plan.resting_collapsed = true;
                 plan
             },
         }
@@ -152,6 +153,7 @@ mod tests {
         let state = PersistedState::load(&storage).unwrap();
         assert_eq!(state.panes, None);
         assert!(!state.chat_hidden);
+        assert!(!state.farm_rooms.resting_collapsed);
         assert_eq!(state.filter, ClanFilter::default());
         assert_eq!(state.notifications_panel, NotificationsDock::default());
         assert!(state.notifications_panel.open, "the panel starts open");

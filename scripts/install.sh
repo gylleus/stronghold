@@ -47,6 +47,9 @@ if [[ $mode == uninstall ]]; then
   exit 0
 fi
 
+# Record the exact checkout being built, not the caller's working directory.
+export STRONGHOLD_GIT_COMMIT="$(git -C "$root" rev-parse HEAD)"
+export STRONGHOLD_BUILD_REPO="$root"
 cargo build --release --manifest-path "$root/Cargo.toml"
 
 # A bundle left in a worktree's target/ is a second Stronghold.app with the same bundle id, and
