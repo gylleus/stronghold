@@ -190,10 +190,10 @@ fn state_picks_the_place() {
             } else {
                 post
             };
-            for state in [Done, Idle] {
+            for state in [Working, Done, Idle] {
                 assert_eq!(home(kind, state, pr), resting, "{kind:?} {state:?}");
             }
-            for state in [Working, Stalled, Failed] {
+            for state in [Stalled, Failed] {
                 assert_eq!(home(kind, state, pr), post, "{kind:?} {state:?}");
             }
         }
@@ -4008,6 +4008,72 @@ fn a_closed_report_does_not_restore_its_dwarf_to_the_audience() {
             .dwarf(&id("worker"))
             .is_none()
     );
+}
+
+#[test]
+fn a_side_conversation_keeps_a_ready_dwarf_in_storage_until_hold_release() {
+    use crate::review::{MarkSource, Origin, ReadyMark, ReviewQueue};
+    let url = "https://github.com/o/r/pull/1";
+    let mut queue = ReviewQueue::default();
+    queue.add(&ReadyMark::new(url, None, None, Origin::default(), MarkSource::Tool, 1).unwrap());
+    let mut snapshot = ClanSnapshot::default();
+    snapshot
+        .nodes
+        .push(node("reviewer", NodeKind::Terminal, None, NodeState::Idle));
+    let make_scene = |queue: &ReviewQueue, snapshot: &ClanSnapshot| {
+        let held = queue.holds_review(queue.get(url).unwrap(), 2);
+        scene_with(
+            snapshot,
+            &BTreeSet::new(),
+            if held { &["reviewer"] } else { &[] },
+        )
+    };
+    assert!(matches!(
+        dwarf(&make_scene(&queue, &snapshot), "reviewer").spot,
+        Spot::Storage(_)
+    ));
+    snapshot.nodes[0].state = NodeState::Working;
+    assert!(matches!(
+        dwarf(&make_scene(&queue, &snapshot), "reviewer").spot,
+        Spot::Storage(_)
+    ));
+    snapshot.nodes[0].state = NodeState::NeedsInput;
+    assert!(matches!(
+        dwarf(&make_scene(&queue, &snapshot), "reviewer").spot,
+        Spot::Landing(_)
+    ));
+    snapshot.nodes[0].state = NodeState::Working;
+    queue.set_review_hold(url, true);
+    assert!(matches!(
+        dwarf(&make_scene(&queue, &snapshot), "reviewer").spot,
+        Spot::Chamber(..)
+    ));
+    queue.set_review_hold(url, false);
+    assert!(matches!(
+        dwarf(&make_scene(&queue, &snapshot), "reviewer").spot,
+        Spot::Storage(_)
+    ));
+    let attention = [crate::attention::Entry {
+        node_id: "reviewer".into(),
+        handle: "reviewer".into(),
+        label: "reviewer".into(),
+        slot: 1,
+        queued_at_ms: 1,
+        report: None,
+    }];
+    let held = HashSet::from([id("reviewer")]);
+    let input = FarmInput {
+        attention: &attention,
+        snapshot: &snapshot,
+        hidden: &BTreeSet::new(),
+        pr_ready: &held,
+        building: &HashSet::new(),
+        now_ms: 2,
+    };
+    assert!(matches!(
+        dwarf(&layout(&input, RECT), "reviewer").spot,
+        Spot::Audience(_)
+    ));
 }
 
 #[test]
