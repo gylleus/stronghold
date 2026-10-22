@@ -93,7 +93,7 @@ pub fn command(data: &Path, saved: &Saved, model: &str, executable: &Path) -> St
     ]
     .map(|n| format!("mcp__stronghold__{n}"));
     let mut allowed: Vec<String> = ["Read", "Grep", "Glob"]
-        .map(|t| format!("{t}(/{}/*)", saved.pass_dir.display()))
+        .map(|t| format!("{t}(/{}/**)", saved.pass_dir.display()))
         .into();
     allowed.extend(allowed_mcp.iter().cloned());
     let mut denied = vec![
@@ -102,6 +102,9 @@ pub fn command(data: &Path, saved: &Saved, model: &str, executable: &Path) -> St
         "Write".into(),
         "Edit".into(),
         "NotebookEdit".into(),
+        // The fixed home is trusted once, but only the added pass directory is evidence.
+        // Read deny rules also cover Grep and Glob; --restricted fences other paths.
+        "Read(./**)".into(),
     ];
     denied.extend(
         crate::mcp::server::tool_definitions()
@@ -152,11 +155,9 @@ pub fn command(data: &Path, saved: &Saved, model: &str, executable: &Path) -> St
     args.push("--disallowedTools".into());
     args.extend(denied.iter().map(|s| shell_quote(s)));
     args.extend(["--".into(), shell_quote(&prompt)]);
-    format!(
-        "cd {} && {}",
-        shell_quote(&saved.pass_dir.to_string_lossy()),
-        args.join(" ")
-    )
+    // Orca starts this command in inspector-home. Changing into the pass directory
+    // would give every pass a new workspace identity and another trust prompt.
+    args.join(" ")
 }
 
 fn in_home(t: &crate::orca::Terminal) -> bool {
@@ -514,11 +515,12 @@ mod tests {
             "haiku",
             Path::new("/bin/stronghold"),
         );
-        assert!(command.starts_with("cd '/scratch data/inspector/passes/pass1' && env"));
+        assert!(command.starts_with("env "));
         assert!(command.contains("--restricted"));
         assert!(command.contains("--setting-sources ''"));
         assert!(command.contains("--permission-mode dontAsk"));
-        assert!(command.contains("Read(//scratch data/inspector/passes/pass1/*)"));
+        assert!(command.contains("Read(//scratch data/inspector/passes/pass1/**)"));
+        assert!(command.contains("'Read(./**)'"));
         assert!(command.contains("--strict-mcp-config"));
         let denied = command
             .split("--disallowedTools")
@@ -541,6 +543,62 @@ mod tests {
         }
         for tool in ["Bash", "Monitor", "Write", "Edit", "NotebookEdit"] {
             assert!(denied.contains(tool));
+        }
+    }
+
+    #[test]
+    fn consecutive_passes_keep_the_home_cwd_and_scope_dossier_access() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = tempfile::tempdir().unwrap();
+        let home = dir.path().join(HOME);
+        let bin = dir.path().join("bin");
+        std::fs::create_dir_all(&home).unwrap();
+        std::fs::create_dir_all(&bin).unwrap();
+        let claude = bin.join("claude");
+        std::fs::write(&claude, "#!/bin/sh\npwd -P\nprintf '%s\\n' \"$@\"\n").unwrap();
+        std::fs::set_permissions(&claude, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let data = dir.path().join("Application Support/Stronghold");
+        for run_id in ["pass1", "pass2"] {
+            let saved = Saved {
+                run_id: run_id.into(),
+                handle: None,
+                mode: Mode::DryRun,
+                pass_dir: data.join("inspector/passes").join(run_id),
+                started_ms: 1,
+                candidates: vec![],
+            };
+            std::fs::create_dir_all(&saved.pass_dir).unwrap();
+            let output = std::process::Command::new("/bin/sh")
+                .args([
+                    "-c",
+                    &command(&data, &saved, "haiku", Path::new("/bin/stronghold")),
+                ])
+                .current_dir(&home)
+                .env("PATH", format!("{}:/usr/bin:/bin", bin.display()))
+                .output()
+                .unwrap();
+            assert!(output.status.success());
+            let stdout = String::from_utf8(output.stdout).unwrap();
+            let mut lines = stdout.lines();
+            assert_eq!(
+                lines.next().unwrap(),
+                home.canonicalize().unwrap().to_str().unwrap()
+            );
+            let args: Vec<_> = lines.collect();
+            let pass = saved.pass_dir.to_str().unwrap();
+            let pass_args: Vec<_> = args.iter().filter(|a| a.contains(pass)).copied().collect();
+            assert_eq!(pass_args.len(), 5);
+            for tool in ["Read", "Grep", "Glob"] {
+                assert!(pass_args.contains(&format!("{tool}(/{pass}/**)").as_str()));
+            }
+            assert!(args.windows(2).any(|a| a == ["--add-dir", pass]));
+            assert!(
+                args.last()
+                    .unwrap()
+                    .starts_with(&format!("Inspect this pass only: {pass}."))
+            );
+            assert!(args.contains(&"Read(./**)"));
         }
     }
 }
