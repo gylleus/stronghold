@@ -34,6 +34,8 @@ pub struct ClanData {
     pub terminals: Vec<Terminal>,
     /// Positively verified foreground commands with no recorded agent session.
     pub plain_commands: BTreeMap<String, String>,
+    /// Agent identities seen before live-process detection clears exited agents.
+    pub agent_history: BTreeSet<String>,
     pub runs: Vec<Run>,
     pub workers: Vec<Worker>,
     /// Tasks per run ID. Only runs the poller considers active are fetched.

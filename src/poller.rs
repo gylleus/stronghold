@@ -632,6 +632,11 @@ impl PollState {
         if due.terminals {
             let result = source.terminals();
             self.apply(CallKey::Terminals, "terminal list", result, |d, v| {
+                d.agent_history.extend(
+                    v.iter()
+                        .filter(|t| t.agent_identity.is_some())
+                        .map(|t| t.handle.clone()),
+                );
                 d.terminals = v;
                 d.terminals_polled_at_ms = Some(wall_ms);
             });
@@ -699,6 +704,13 @@ impl PollState {
                 }
             }
         }
+        self.data.agent_history.extend(
+            self.data
+                .terminals
+                .iter()
+                .filter(|t| t.agent_identity.is_some())
+                .map(|t| t.handle.clone()),
+        );
         if due.tasks {
             self.poll_tasks(source, wall_ms);
         }
@@ -1241,6 +1253,10 @@ mod tests {
         });
         let exited = poll.tick(&fake, Duration::from_secs(20), 20_000).unwrap();
         assert_eq!(exited.terminals[0].agent_identity, None);
+        assert!(
+            exited.agent_history.contains("coord"),
+            "exited agents must never become objects"
+        );
     }
 
     #[test]

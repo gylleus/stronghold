@@ -897,6 +897,7 @@ fn plain_terminal(node: &Node, terminal: &Terminal, data: &ClanData) -> bool {
     data.errors.is_empty()
         && node.kind == NodeKind::Terminal
         && node.agent.is_none()
+        && !data.agent_history.contains(&terminal.handle)
         && node.run_id.is_none()
         && node.task_id.is_none()
         && node.dispatch_id.is_none()

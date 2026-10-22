@@ -116,6 +116,7 @@ fn candidates<'a>(
             || hooks.session_for(terminal).is_some()
             || recorded == Some(true)
             || data.terminal_has_assignment(&terminal.handle)
+            || data.agent_history.contains(&terminal.handle)
         {
             history.extend(keys.iter().cloned());
         }
@@ -262,10 +263,12 @@ fn plain_foreground(processes: &[Process], pid: i64) -> Option<&str> {
             break;
         }
     }
-    if processes
-        .iter()
-        .any(|p| descendants.contains(&p.pid) && !known_command(&p.command))
-    {
+    if processes.iter().any(|p| {
+        descendants.contains(&p.pid)
+            && !known_command(&p.command)
+            // Orca on macOS roots its PTY at login, above the interactive shell.
+            && !(p.pid == pid && p.command == "/usr/bin/login")
+    }) {
         return None;
     }
     let foreground: Vec<_> = processes
@@ -294,6 +297,11 @@ mod tests {
             "10 1 10 20 ttys001 /bin/zsh\n20 10 20 20 ttys001 /opt/homebrew/bin/cloudflared\n";
         assert_eq!(
             plain_foreground(&processes(shell), 10),
+            Some("/opt/homebrew/bin/cloudflared")
+        );
+        let login_shell = format!("1 0 1 20 ttys001 /usr/bin/login\n{shell}");
+        assert_eq!(
+            plain_foreground(&processes(&login_shell), 1),
             Some("/opt/homebrew/bin/cloudflared")
         );
         assert_eq!(
