@@ -1,0 +1,188 @@
+//! PTY-scoped process evidence, independent of Orca's pane metadata and Claude's install path.
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::path::Path;
+use std::process::Command;
+
+use serde::{Deserialize, Serialize};
+
+use super::{AgentIdentity, OrcaClient, OrcaError, Terminal};
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "state", rename_all = "snake_case")]
+pub enum AgentProcess {
+    #[default]
+    Unknown,
+    Absent,
+    Running {
+        agent: AgentIdentity,
+        foreground: bool,
+    },
+}
+
+impl AgentProcess {
+    pub fn agent(&self) -> Option<&AgentIdentity> {
+        match self {
+            Self::Running { agent, .. } => Some(agent),
+            _ => None,
+        }
+    }
+}
+
+#[derive(Deserialize)]
+struct Diagnostics {
+    worktrees: Vec<Worktree>,
+}
+
+#[derive(Deserialize)]
+struct Worktree {
+    sessions: Vec<Session>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Session {
+    session_id: String,
+    pid: u32,
+}
+
+struct Process {
+    pid: u32,
+    parent: u32,
+    group: i64,
+    foreground_group: i64,
+    command: String,
+}
+
+fn parse_processes(text: &str) -> Vec<Process> {
+    text.lines()
+        .filter_map(|line| {
+            let mut fields = line.split_whitespace();
+            Some(Process {
+                pid: fields.next()?.parse().ok()?,
+                parent: fields.next()?.parse().ok()?,
+                group: fields.next()?.parse().ok()?,
+                foreground_group: fields.next()?.parse().ok()?,
+                command: fields.collect::<Vec<_>>().join(" "),
+            })
+        })
+        .collect()
+}
+
+fn identity(command: &str) -> Option<AgentIdentity> {
+    let path = Path::new(command.strip_suffix(" (deleted)").unwrap_or(command));
+    match path.file_name()?.to_str()? {
+        "claude" => Some(AgentIdentity::Claude),
+        "codex" => Some(AgentIdentity::Codex),
+        version
+            if path.parent()?.ends_with("claude/versions")
+                && version.split('.').count() >= 3
+                && version.chars().all(|c| c.is_ascii_digit() || c == '.') =>
+        {
+            Some(AgentIdentity::Claude)
+        }
+        _ => None,
+    }
+}
+
+fn presence(root: u32, processes: &[Process]) -> AgentProcess {
+    if !processes.iter().any(|p| p.pid == root) {
+        return AgentProcess::Unknown;
+    }
+    let mut descendants = BTreeSet::from([root]);
+    loop {
+        let before = descendants.len();
+        for p in processes {
+            if descendants.contains(&p.parent) {
+                descendants.insert(p.pid);
+            }
+        }
+        if descendants.len() == before {
+            break;
+        }
+    }
+    processes
+        .iter()
+        .filter(|p| descendants.contains(&p.pid))
+        .filter_map(|p| {
+            identity(&p.command).map(|agent| (agent, p.group > 0 && p.group == p.foreground_group))
+        })
+        .max_by_key(|(_, foreground)| *foreground)
+        .map_or(AgentProcess::Absent, |(agent, foreground)| {
+            AgentProcess::Running { agent, foreground }
+        })
+}
+
+impl OrcaClient {
+    /// One host sweep, used on the slow poll cadence. Remote PIDs are never compared to local PIDs.
+    pub fn agent_processes(
+        &self,
+        terminals: &[Terminal],
+    ) -> Result<BTreeMap<String, AgentProcess>, OrcaError> {
+        let diagnostics: Diagnostics = self.call(&["diagnostics", "memory"])?;
+        let output = Command::new("ps")
+            .args(["-axo", "pid=,ppid=,pgid=,tpgid=,comm="])
+            .output()?;
+        if !output.status.success() {
+            return Err(std::io::Error::other("agent process scan failed").into());
+        }
+        let processes = parse_processes(&String::from_utf8_lossy(&output.stdout));
+        let roots: BTreeMap<_, _> = diagnostics
+            .worktrees
+            .into_iter()
+            .flat_map(|w| w.sessions)
+            .map(|s| (s.session_id, s.pid))
+            .collect();
+        Ok(terminals
+            .iter()
+            .filter(|t| t.execution_host_id.as_deref() == Some("local"))
+            .filter_map(|t| {
+                let root = roots.get(t.pty_id.as_deref()?)?;
+                Some((t.handle.clone(), presence(*root, &processes)))
+            })
+            .collect())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn self_update_paths_and_deleted_binaries_keep_identity() {
+        for command in [
+            "claude",
+            "/home/u/.local/bin/claude",
+            "/home/u/.local/share/claude/versions/2.1.300",
+            "/home/u/.local/share/claude/versions/2.1.301 (deleted)",
+        ] {
+            let ps = parse_processes(&format!(
+                "1 0 1 3 /usr/bin/login\n2 1 2 3 /bin/zsh\n3 2 3 3 {command}"
+            ));
+            assert_eq!(
+                presence(1, &ps),
+                AgentProcess::Running {
+                    agent: AgentIdentity::Claude,
+                    foreground: true
+                }
+            );
+        }
+        assert_eq!(identity("/tmp/2.1.300"), None);
+        assert_eq!(identity("claude-helper"), None);
+    }
+
+    #[test]
+    fn exited_background_and_unrelated_agents_are_distinct() {
+        let ps = parse_processes("1 0 1 2 /usr/bin/login\n2 1 2 2 /bin/zsh\n3 9 3 3 claude");
+        assert_eq!(presence(1, &ps), AgentProcess::Absent);
+        assert_eq!(presence(999, &ps), AgentProcess::Unknown);
+        let ps = parse_processes("1 0 1 2 /usr/bin/login\n2 1 2 2 /bin/zsh\n3 2 3 2 claude");
+        assert_eq!(
+            presence(1, &ps),
+            AgentProcess::Running {
+                agent: AgentIdentity::Claude,
+                foreground: false
+            }
+        );
+    }
+}
