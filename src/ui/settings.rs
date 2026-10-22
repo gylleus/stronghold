@@ -215,6 +215,11 @@ impl SettingsPane {
         &self.applied.spawn
     }
 
+    /// Whether confirmed plain terminal lanterns are hidden in the hold.
+    pub fn hide_plain_terminals(&self) -> bool {
+        self.applied.hide_plain_terminals
+    }
+
     /// The saved default model and effort of new dwarves.
     pub fn dwarves(&self) -> &DwarfSettings {
         &self.applied.dwarves
@@ -375,6 +380,14 @@ impl SettingsPane {
             Section::Keyboard => keyboard::section(self, ui),
             Section::Worktrees => worktrees::section(self, ui, &cx.cleanup, out),
             Section::General => {
+                let mut show = !self.applied.hide_plain_terminals;
+                if ui.checkbox(&mut show, "Show plain terminals").on_hover_text(
+                    "Show known shell processes as small lanterns in the hold. They are not dwarves."
+                ).changed() {
+                    let mut settings = self.applied.clone();
+                    settings.hide_plain_terminals = !show;
+                    self.commit(settings);
+                }
                 self.user_name_ui(ui);
                 let focus_new = self.applied.spawn.focus_new;
                 if let Some(on) = general::section(ui, cx.general, self.path.as_deref(), focus_new)

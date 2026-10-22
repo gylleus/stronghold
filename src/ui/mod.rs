@@ -51,3 +51,5 @@ pub mod whip_now;
 pub mod widgets;
 pub mod worktree_card;
 pub mod worktrees;
+
+pub mod update;

@@ -60,9 +60,11 @@ struct Fit {
     landing: usize,
     storage: usize,
     envoy: bool,
-    /// None refits plans saved before the compact empty rest room was introduced.
+    /// None refits plans saved before resting rooms could share occupied rows.
     #[serde(default)]
-    resting: Option<bool>,
+    resting_slots: Option<usize>,
+    #[serde(default)]
+    resting_collapsed: bool,
 }
 
 /// The rooms wanted this frame.
@@ -100,6 +102,8 @@ pub enum Change {
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct RoomPlan {
+    /// Hide beds and sleepers from the hold, without changing the parked agents themselves.
+    pub resting_collapsed: bool,
     /// Earlier full-width and column plans must be refitted with ladder reservations.
     #[serde(rename = "packed_tunnels")]
     fitted: Option<Grid>,
@@ -212,7 +216,7 @@ struct Place {
 }
 
 /// First-fit decreasing width. Ties use the stable demand order, never node order.
-/// An occupied resting room has its own final band; the empty room uses a small free cell.
+/// Resting rooms share bands with work rooms and reserve only their own cells.
 fn fit(
     size: Vec2,
     crowd: Crowd,
@@ -243,19 +247,17 @@ fn fit(
         })
         .collect();
     let mut order: Vec<usize> = (0..rooms.len()).collect();
-    order.sort_by_key(|&i| (Some(i) == resting, std::cmp::Reverse(places[i].span), i));
+    order.sort_by_key(|&i| (std::cmp::Reverse(places[i].span), i));
     let mut used: Vec<usize> = Vec::new();
     for i in order {
         let p = &mut places[i];
-        let level = if Some(i) == resting && !rooms[i].is_empty() {
-            None
-        } else {
-            used.iter().position(|n| n + p.span <= COLUMNS)
-        }
-        .unwrap_or_else(|| {
-            used.push(0);
-            used.len() - 1
-        });
+        let level = used
+            .iter()
+            .position(|n| n + p.span <= COLUMNS)
+            .unwrap_or_else(|| {
+                used.push(0);
+                used.len() - 1
+            });
         p.level = level;
         p.col = used[level];
         used[level] += p.span;
@@ -337,7 +339,10 @@ impl RoomPlan {
             .rooms
             .iter()
             .any(|r| r.key == TunnelKey::AttentionQueue);
-        self.rooms.retain(|r| r.key != TunnelKey::AttentionQueue);
+        self.rooms.retain(|r| {
+            r.key != TunnelKey::AttentionQueue
+                && !(self.resting_collapsed && r.key == TunnelKey::RestingArea)
+        });
         let mut change = Change::Kept;
         for room in &mut self.rooms {
             if demand.footprints(&room.key).is_some() {
@@ -355,10 +360,13 @@ impl RoomPlan {
             return self.rearrange(demand, size);
         };
         let new_room = demand.rooms.iter().any(|(k, _)| self.room(k).is_none());
-        let resting = demand
+        let resting_slots = demand
             .footprints(&TunnelKey::RestingArea)
-            .is_some_and(|f| !f.is_empty());
-        let rest_changed = self.fit.resting != Some(resting);
+            .unwrap_or_default()
+            .iter()
+            .sum();
+        let rest_changed = self.fit.resting_slots != Some(resting_slots)
+            || self.fit.resting_collapsed != self.resting_collapsed;
         let resized = self.fit.size != [size.x, size.y] || self.fit.envoy != demand.envoy;
         let consistent = grid.heights.len() == grid.levels
             && self.rooms.iter().all(|r| {
@@ -480,11 +488,14 @@ impl RoomPlan {
             landing: self.landing,
             storage: self.storage,
             envoy: demand.envoy,
-            resting: Some(
+            resting_slots: Some(
                 demand
                     .footprints(&TunnelKey::RestingArea)
-                    .is_some_and(|f| !f.is_empty()),
+                    .unwrap_or_default()
+                    .iter()
+                    .sum(),
             ),
+            resting_collapsed: self.resting_collapsed,
         };
         Change::Rearranged
     }

@@ -29,6 +29,7 @@ pub enum KeyCommand {
     OpenInOrca,
     Fit,
     ToggleHelp,
+    ToggleRestingArea,
     /// Ask to close (kill) the selected nodes' sessions.
     CloseSession,
     /// Open (or close) the King's chat.
@@ -47,7 +48,7 @@ pub enum KeyCommand {
 
 impl KeyCommand {
     /// Every command, for checks that each one is reachable from the command palette.
-    pub const ALL: [KeyCommand; 28] = [
+    pub const ALL: [KeyCommand; 29] = [
         KeyCommand::NextNode,
         KeyCommand::PrevNode,
         KeyCommand::NextRun,
@@ -60,6 +61,7 @@ impl KeyCommand {
         KeyCommand::OpenInOrca,
         KeyCommand::Fit,
         KeyCommand::ToggleHelp,
+        KeyCommand::ToggleRestingArea,
         KeyCommand::CloseSession,
         KeyCommand::ToggleChat,
         KeyCommand::Whip,
@@ -606,6 +608,7 @@ mod tests {
             ("i", FocusInput),
             ("o", OpenInOrca),
             ("f", Fit),
+            ("z", ToggleRestingArea),
             ("?", ToggleHelp),
             ("x", CloseSession),
             ("w", Whip),

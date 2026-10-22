@@ -33,7 +33,7 @@ pub(super) fn gate_targets(
 
 impl StrongholdApp {
     pub(super) fn report_actions(&mut self, response: crate::ui::agent_reports::Response) {
-        if let Some(id) = response.acknowledge {
+        for id in response.acknowledge {
             self.attention.acknowledge(&id);
             self.farm.set_attention(self.attention.ordered_entries());
             self.overlays_changed = true;

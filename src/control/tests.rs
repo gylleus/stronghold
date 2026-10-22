@@ -92,6 +92,23 @@ fn status_view() -> StatusView {
     })
 }
 
+#[test]
+fn claude_without_a_transcript_is_reported_as_unresolved_not_absent() {
+    let view = status_view();
+    let agent = view
+        .agents
+        .iter()
+        .find(|a| a.terminal_handle.as_deref() == Some(COORDINATOR))
+        .unwrap();
+    assert_eq!(agent.agent.as_deref(), Some("claude"));
+    assert_eq!(agent.session_status.as_deref(), Some("unresolved"));
+    assert!(agent.tokens.is_none());
+    assert_eq!(
+        agent.agent_process,
+        crate::orca::processes::AgentProcess::Unknown
+    );
+}
+
 #[derive(Default)]
 struct FakeScreens;
 
@@ -271,6 +288,7 @@ fn ping_lists_methods() {
     let h = Harness::new();
     let r = h.ok("ping", Value::Null);
     assert_eq!(r["protocol"], 1);
+    assert_eq!(r["window_commit"], env!("STRONGHOLD_GIT_COMMIT"));
     assert_eq!(r["ready"], true);
     assert!(
         r["methods"]["action"]

@@ -42,6 +42,7 @@ pub mod spawn;
 pub mod stale;
 pub mod traffic;
 pub mod ui;
+pub mod update;
 pub mod user;
 pub mod voice;
 pub mod whip;
@@ -54,3 +55,5 @@ pub const APP_NAME: &str = "Stronghold";
 
 pub mod lorekeeper;
 pub mod schedule;
+
+pub mod plain_terminal;

@@ -31,6 +31,8 @@ pub const SETTINGS_ENV: &str = "STRONGHOLD_SETTINGS";
 #[serde(default)]
 pub struct Settings {
     pub keyboard: crate::ui::keys::bindings::Settings,
+    /// Plain terminal lanterns stay visible by default, without counting as dwarves.
+    pub hide_plain_terminals: bool,
     pub whip: WhipSettings,
     /// The King's chat process: model and effort. Saved as `queen` before the dwarf theme.
     #[serde(alias = "queen")]

@@ -45,6 +45,12 @@ definitions![
     ("focus_input", "Focus terminal input", FocusInput, "i"),
     ("open_in_orca", "Open terminal in Orca", OpenInOrca, "o"),
     ("fit", "Fit hold to screen", Fit, "f"),
+    (
+        "resting_area",
+        "Collapse / expand resting area",
+        ToggleRestingArea,
+        "z"
+    ),
     ("help", "Keyboard shortcut help", ToggleHelp, "?"),
     (
         "close",
