@@ -471,7 +471,7 @@ pub fn help_window(
                         ui.end_row();
                     });
             });
-            ui.weak("Close: ⌘⌫ then Enter closes the whole Orca tab; Esc cancels. Text inputs keep ⌘⌫ for editing. Plain ⌫ / ⌦ / x require hold focus.");
+            ui.weak("Close shortcut, then Enter: close the whole Orca tab; Esc cancels. Text inputs keep ⌘⌫ for editing. Plain ⌫ / ⌦ / x require hold focus.");
             ui.weak("Dwarf cycling: top to bottom, left to right; includes parked dwarves and subagents.");
         });
 }

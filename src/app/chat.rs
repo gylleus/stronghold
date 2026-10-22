@@ -143,6 +143,7 @@ impl StrongholdApp {
 
     /// Selects the King, brings the conversation pane forward and focuses the chat's input.
     pub(super) fn open_chat(&mut self) {
+        self.hold_focus_request = None;
         self.chat_hidden = false;
         self.select_king();
         self.bring_forward = Some(crate::ui::dock::Pane::Conversation);

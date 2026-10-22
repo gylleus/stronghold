@@ -77,7 +77,7 @@ fn command_backspace_edits_the_line_in_single_and_multiline_inputs() {
             |ui| {
                 assert!(ctx.text_edit_focused());
                 assert!(take_commands(&ctx).is_empty());
-                assert_eq!(ui.input(|i| i.events.clone()), [event.clone()]);
+                assert_eq!(ui.input(|i| i.events.clone()), std::slice::from_ref(&event));
                 ui.add(edit(&mut draft, multiline, id));
             },
         );

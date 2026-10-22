@@ -657,6 +657,7 @@ impl StrongholdApp {
             self.load_quick_commands(ctx);
         }
         let cx = self.palette_context();
+        let was_open = self.search.is_open();
         let outcome = self.search.show(
             ctx,
             self.snapshot.as_ref(),
@@ -665,6 +666,9 @@ impl StrongholdApp {
             &cx,
             &self.linear.cache.issues,
         );
+        if was_open && !self.search.is_open() {
+            ui::keys::focus_hold(ctx);
+        }
         match outcome {
             Some(ui::search::SearchOutcome::Select(id)) => self.select_and_focus(id),
             Some(ui::search::SearchOutcome::ClearFiltersAndSelect(id)) => {

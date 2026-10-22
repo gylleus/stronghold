@@ -279,6 +279,7 @@ impl CloseDialog {
             }
         });
         if modal.should_close() || dismiss {
+            confirmed = None;
             self.dialog = None;
             self.forget_unshown_runs();
         }
