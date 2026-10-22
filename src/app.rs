@@ -781,6 +781,10 @@ impl StrongholdApp {
                 self.farm.fit_to_screen();
                 None
             }
+            KeyCommand::ToggleRestingArea => {
+                self.farm.toggle_resting_area();
+                None
+            }
             KeyCommand::ToggleHelp => {
                 self.help_open = !self.help_open;
                 None

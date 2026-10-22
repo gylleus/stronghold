@@ -445,6 +445,10 @@ impl FrameGlide {
 }
 
 impl FarmView {
+    pub fn toggle_resting_area(&mut self) {
+        self.rooms.resting_collapsed = !self.rooms.resting_collapsed;
+    }
+
     pub fn new() -> Self {
         Self::default()
     }
@@ -836,7 +840,13 @@ impl FarmView {
             camera_transform,
             painter.clip_rect(),
         );
-        if response.double_clicked() && hovered.is_none() && !tray_hovered && !ledger_hovered {
+        let resting_toggle = self.resting_toggle(ui, &scene, camera_transform, snapshot);
+        if response.double_clicked()
+            && hovered.is_none()
+            && !tray_hovered
+            && !ledger_hovered
+            && !resting_toggle
+        {
             self.camera = Camera::default();
         }
 
@@ -912,6 +922,7 @@ impl FarmView {
                 && hovered.is_none()
                 && !tray_hovered
                 && !ledger_hovered
+                && !resting_toggle
                 && heap_hovered.is_none(),
             open_envoy: response.clicked() && tray_hovered,
             open_ledger: response.clicked() && ledger_hovered,
@@ -922,6 +933,52 @@ impl FarmView {
             wake_requested: menu.wake,
             boxed,
         }
+    }
+
+    /// The expanded header follows its room; the collapsed chip stays within reach even
+    /// when the camera is panned away. Neither reserves any cells in the mine grid.
+    fn resting_toggle(
+        &mut self,
+        ui: &mut Ui,
+        scene: &Scene,
+        transform: egui::emath::TSTransform,
+        snapshot: &ClanSnapshot,
+    ) -> bool {
+        let count = snapshot.parked_nodes().count();
+        let collapsed = self.rooms.resting_collapsed;
+        let (rect, text) = if collapsed {
+            (
+                Rect::from_min_size(
+                    scene.rect.left_bottom() + vec2(8.0, -34.0),
+                    vec2(90.0, 26.0),
+                ),
+                format!("▸ 💤 {count}"),
+            )
+        } else if let Some(room) = scene
+            .tunnels
+            .iter()
+            .find(|t| t.key == TunnelKey::RestingArea)
+        {
+            let top = transform * room.label_top;
+            let width = (room.chamber.width() * transform.scaling).min(240.0);
+            (
+                Rect::from_min_size(top - vec2(width / 2.0, 0.0), vec2(width, 22.0)),
+                format!("▾ Resting area · {count}"),
+            )
+        } else {
+            return false;
+        };
+        let response = ui
+            .put(rect, egui::Button::new(text).truncate())
+            .on_hover_text(if collapsed {
+                "Expand resting area (z)"
+            } else {
+                "Collapse resting area (z)"
+            });
+        if response.clicked() {
+            self.toggle_resting_area();
+        }
+        response.hovered() || response.clicked()
     }
 
     /// Starts, draws and finishes a selection box dragged with the primary button from empty
@@ -1483,19 +1540,14 @@ fn paint_ground(
     // A single header line leaves the status bubbles clear of the name and task count.
     let font = FontId::monospace(9.0 + 2.0 * px);
     for tunnel in &scene.tunnels {
+        if tunnel.key == TunnelKey::RestingArea {
+            // The resting area's header is an interactive collapse button.
+            continue;
+        }
         let top = tunnel.label_top;
         let width = tunnel.chamber.width() + 0.4 * a;
         let title = match tunnel.tasks {
             Some((done, total)) => format!("{done}/{total} · {}", tunnel.label),
-            None if tunnel.key == TunnelKey::RestingArea
-                && scene.beds.iter().any(|b| b.sleeper.is_some()) =>
-            {
-                format!(
-                    "{} · {} parked",
-                    tunnel.label,
-                    scene.beds.iter().filter(|b| b.sleeper.is_some()).count()
-                )
-            }
             None => tunnel.label.clone(),
         };
         let text = label(

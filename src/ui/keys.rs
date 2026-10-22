@@ -27,6 +27,7 @@ pub enum KeyCommand {
     OpenInOrca,
     Fit,
     ToggleHelp,
+    ToggleRestingArea,
     /// Ask to close (kill) the selected nodes' sessions.
     CloseSession,
     /// Open (or close) the King's chat.
@@ -45,7 +46,7 @@ pub enum KeyCommand {
 
 impl KeyCommand {
     /// Every command, for checks that each one is reachable from the command palette.
-    pub const ALL: [KeyCommand; 28] = [
+    pub const ALL: [KeyCommand; 29] = [
         KeyCommand::NextNode,
         KeyCommand::PrevNode,
         KeyCommand::NextRun,
@@ -58,6 +59,7 @@ impl KeyCommand {
         KeyCommand::OpenInOrca,
         KeyCommand::Fit,
         KeyCommand::ToggleHelp,
+        KeyCommand::ToggleRestingArea,
         KeyCommand::CloseSession,
         KeyCommand::ToggleChat,
         KeyCommand::Whip,
@@ -119,6 +121,7 @@ pub const SHORTCUTS: &[(&str, &str)] = &[
     ),
     ("o", "Open the terminal in Orca"),
     ("f", "Fit the hold to the screen"),
+    ("z", "Collapse / expand the resting area"),
     ("x  ⌫  ⌦", "Close (kill) the selected sessions…"),
     ("w", "Whip: nudge the selected agents now"),
     ("drag", "Select the nodes in a box (⇧/⌘ adds)"),
@@ -269,6 +272,7 @@ fn command_for_text(text: &str) -> Option<KeyCommand> {
         "i" => KeyCommand::FocusInput,
         "o" => KeyCommand::OpenInOrca,
         "f" => KeyCommand::Fit,
+        "z" => KeyCommand::ToggleRestingArea,
         "?" => KeyCommand::ToggleHelp,
         "x" => KeyCommand::CloseSession,
         "w" => KeyCommand::Whip,
@@ -723,6 +727,7 @@ mod tests {
             ("i", FocusInput),
             ("o", OpenInOrca),
             ("f", Fit),
+            ("z", ToggleRestingArea),
             ("?", ToggleHelp),
             ("x", CloseSession),
             ("w", Whip),

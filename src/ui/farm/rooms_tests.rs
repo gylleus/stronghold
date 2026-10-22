@@ -11,6 +11,118 @@ use crate::model::{ClanSnapshot, NodeId, NodeKind, NodeState};
 const RECT: Rect = Rect::from_min_max(Pos2::ZERO, Pos2::new(1280.0, 800.0));
 
 #[test]
+fn occupied_rest_room_shares_its_row_with_a_tunnel_to_its_right() {
+    let mut s = clan(1, 1);
+    let mut sleeper = node("sleeper", NodeKind::Terminal, None, NodeState::Idle);
+    sleeper.parked_at_ms = Some(1);
+    s.nodes.push(sleeper);
+    let mut plan = RoomPlan::default();
+    let scene = frame(&s, &mut plan, 0);
+    let rest = plan.room(&TunnelKey::RestingArea).unwrap();
+    assert!(rest.span < super::rooms::COLUMNS);
+    assert!(
+        plan.rooms
+            .iter()
+            .any(|room| room.key != TunnelKey::RestingArea
+                && room.level == rest.level
+                && room.col >= rest.col + rest.span),
+        "occupied rest room must leave usable cells to its right: {:?}",
+        plan.rooms
+    );
+    assert_laid_out(&scene);
+
+    // Saved plans from before this fix must not preserve a private bottom row forever.
+    let mut saved = serde_json::to_value(&plan).unwrap();
+    let fit = saved["fit"].as_object_mut().unwrap();
+    fit.remove("resting_slots");
+    fit.remove("resting_collapsed");
+    fit.insert("resting".into(), true.into());
+    saved["packed_tunnels"]["levels"] = 2.into();
+    let height = saved["packed_tunnels"]["heights"][0].clone();
+    saved["packed_tunnels"]["heights"] = serde_json::json!([height, height]);
+    let rest = saved["rooms"]
+        .as_array_mut()
+        .unwrap()
+        .iter_mut()
+        .find(|r| r["key"] == "RestingArea")
+        .unwrap();
+    rest["level"] = 1.into();
+    rest["col"] = 0.into();
+    let mut loaded: RoomPlan = serde_json::from_value(saved).unwrap();
+    frame(&s, &mut loaded, 1);
+    assert_eq!(loaded.rooms, plan.rooms);
+    assert_eq!(loaded.grid(), plan.grid());
+}
+
+#[test]
+fn collapsed_rest_room_releases_its_cells_immediately_and_waking_restores_the_dwarf() {
+    for width in [640.0, 1280.0, 2400.0] {
+        let mut s = clan(2, 2);
+        for i in 0..8 {
+            let mut sleeper = node(
+                &format!("sleeper-{i}"),
+                NodeKind::Terminal,
+                None,
+                NodeState::Idle,
+            );
+            sleeper.parked_at_ms = Some(1);
+            s.nodes.push(sleeper);
+        }
+        let rect = Rect::from_min_size(Pos2::ZERO, vec2(width, 1000.0));
+        let mut plan = RoomPlan::default();
+        let expanded = frame_in(&s, &mut plan, 0, rect);
+        assert_eq!(
+            expanded.beds.iter().filter(|b| b.sleeper.is_some()).count(),
+            8
+        );
+        plan.resting_collapsed = true;
+        let collapsed = frame_in(&s, &mut plan, 1, rect);
+        assert!(
+            plan.room(&TunnelKey::RestingArea).is_none(),
+            "no empty-room grace on collapse"
+        );
+        assert!(collapsed.beds.is_empty());
+        assert!(
+            !collapsed
+                .dwarves
+                .iter()
+                .any(|d| d.id.as_str().starts_with("sleeper"))
+        );
+        assert_eq!(
+            s.parked_nodes().count(),
+            8,
+            "display preference keeps sleepers reachable"
+        );
+        assert_laid_out(&collapsed);
+        // No cells, scale or row heights are reserved for the invisible resting area.
+        let mut clean = RoomPlan::default();
+        clean.resting_collapsed = true;
+        let mut awake_only = s.clone();
+        awake_only.nodes.retain(|n| !n.is_parked());
+        let expected = frame_in(&awake_only, &mut clean, 1, rect);
+        assert_eq!(plan.grid(), clean.grid());
+        assert_eq!(plan.rooms, clean.rooms);
+        assert_kept(&expected, &collapsed);
+        // The same parked flag update produced by either wake path brings the dwarf back.
+        s.nodes
+            .iter_mut()
+            .find(|n| n.id == id("sleeper-0"))
+            .unwrap()
+            .parked_at_ms = None;
+        let woken = frame_in(&s, &mut plan, 2, rect);
+        assert!(woken.dwarf(&id("sleeper-0")).is_some());
+        assert!(plan.resting_collapsed);
+        plan.resting_collapsed = false;
+        let restored = frame_in(&s, &mut plan, 3, rect);
+        assert_eq!(
+            restored.beds.iter().filter(|b| b.sleeper.is_some()).count(),
+            7
+        );
+        assert_laid_out(&restored);
+    }
+}
+
+#[test]
 fn empty_rest_room_expands_on_arrival_and_shrinks_when_the_last_sleeper_leaves() {
     let mut s = clan(1, 1);
     let mut plan = RoomPlan::default();
