@@ -25,6 +25,7 @@ impl eframe::App for Demo {
             if let Some(action) = self.panel.show(ui, &self.drafts, &self.inbox, true, None) {
                 let (id, status, text) = match action {
                     DraftAction::Approve { id, text } => (id, DraftStatus::DryRunSent, Some(text)),
+                    DraftAction::ApproveLedger { id, .. } => (id, DraftStatus::DryRunSent, None),
                     DraftAction::Reject(id) => (id, DraftStatus::Rejected, None),
                     _ => return,
                 };
@@ -215,6 +216,29 @@ fn main() -> eframe::Result {
         }
         drafts = vec![draft];
     }
+    if args.iter().any(|a| a == "--ledger" || a == "--ledger-edit") {
+        let mut value = serde_json::json!({"action":"write","title":"Release review ownership",
+            "directory":"stronghold","note_type":"finding","body":"Avery owns release reviews.\n\nContact Avery in the release channel for build sign-off.",
+            "rationale":"Avery confirmed their responsibility in the release thread; useful for future handoffs.",
+            "slack_link":"https://example.slack.com/archives/C123/p1790000000000001"});
+        if args.iter().any(|a| a == "--ledger-edit") {
+            value.as_object_mut().unwrap().remove("body");
+            value["action"] = serde_json::json!("edit");
+            value["identifier"] = serde_json::json!("stronghold/release-review-ownership.md");
+            value["operation"] = serde_json::json!("find_replace");
+            value["find_text"] = serde_json::json!("Casey owns release reviews.");
+            value["content"] = serde_json::json!(
+                "Avery owns release reviews.\nContact Avery in the release channel for build sign-off."
+            );
+        }
+        let (proposal, why, link) = stronghold::envoy::ledger::Proposal::parse(&value).unwrap();
+        let mut draft = Draft::ledger(proposal, why, link, stronghold::control::server::now_ms());
+        draft.id = "envoy-ledger-fixture".into();
+        if args.iter().any(|a| a == "--ledger-error") {
+            draft.error = Some("Ledger write not confirmed. Check the entry before approving again; the outcome may be unknown.".into());
+        }
+        drafts = vec![draft];
+    }
     eframe::run_native(
         "Envoy fixture",
         eframe::NativeOptions {
@@ -228,7 +252,9 @@ fn main() -> eframe::Result {
             stronghold::ui::theme::install(&cc.egui_ctx);
             cc.egui_ctx.set_theme(egui::Theme::Dark);
             let mut panel = DraftsPanel::default();
-            panel.set_requests(&request_fixtures(outbox));
+            if !args.iter().any(|a| a == "--ledger" || a == "--ledger-edit") {
+                panel.set_requests(&request_fixtures(outbox));
+            }
             if outbox {
                 panel.open(&[]);
             }

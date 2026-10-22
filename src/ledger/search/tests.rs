@@ -194,6 +194,11 @@ fn real_ledger_search() {
             hit.snippet
         );
     }
+    let note = call_tool("read_note", json!({
+        "identifier":hits[0].entry.path.to_string_lossy(), "project":"ledger", "output_format":"json"
+    })).unwrap();
+    assert_eq!(note["title"], hits[0].entry.title);
+    assert!(note["content"].as_str().is_some_and(|s| !s.is_empty()));
     let root = super::super::default_dir().unwrap();
     let markdown = read(&root, &hits[0].entry).unwrap();
     assert!(!markdown.is_empty());
@@ -275,4 +280,84 @@ fn transport_initializes_and_keeps_the_session_for_read_only_search() {
     let outcome = remote("clan memory", Mode::Meaning, &format!("http://{addr}/mcp"));
     server.join().unwrap();
     assert_eq!(outcome.unwrap()[0].entry.title, "A different title");
+}
+
+#[test]
+fn approval_transport_calls_mcp_and_rejects_tool_and_business_errors() {
+    use std::io::{Read, Write};
+    let success = json!({"file_path":"stronghold/owners.md","checksum":"saved"});
+    for (envelope, ok) in [
+        (json!({"structuredContent":{"result":success}}), true),
+        (
+            json!({"content":[{"type":"text","text":success.to_string()}]}),
+            true,
+        ),
+        (
+            json!({"isError":true,"content":[{"text":"private response"}]}),
+            false,
+        ),
+        (
+            json!({"structuredContent":{"result":{"error":"private response"}}}),
+            false,
+        ),
+        (
+            json!({"content":[{"text":"# Error: private response"}]}),
+            false,
+        ),
+    ] {
+        let socket = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = socket.local_addr().unwrap();
+        let server = std::thread::spawn(move || {
+            for step in 0..3 {
+                let (mut stream, _) = socket.accept().unwrap();
+                stream
+                    .set_read_timeout(Some(Duration::from_secs(3)))
+                    .unwrap();
+                let mut reader = BufReader::new(stream.try_clone().unwrap());
+                let mut length = 0;
+                loop {
+                    let mut line = String::new();
+                    reader.read_line(&mut line).unwrap();
+                    assert!(!line.is_empty());
+                    if line == "\r\n" {
+                        break;
+                    }
+                    if let Some(len) = line.to_ascii_lowercase().strip_prefix("content-length: ") {
+                        length = len.trim().parse::<usize>().unwrap();
+                    }
+                }
+                let mut bytes = vec![0; length];
+                reader.read_exact(&mut bytes).unwrap();
+                let payload: Value = serde_json::from_slice(&bytes).unwrap();
+                let (status, body) = match step {
+                    0 => (
+                        "200 OK",
+                        json!({"jsonrpc":"2.0","id":1,"result":{"protocolVersion":PROTOCOL}})
+                            .to_string(),
+                    ),
+                    1 => ("202 Accepted", String::new()),
+                    _ => {
+                        assert_eq!(payload["method"], "tools/call");
+                        assert_eq!(payload["params"]["name"], "write_note");
+                        assert_eq!(payload["params"]["arguments"]["overwrite"], false);
+                        (
+                            "200 OK",
+                            json!({"jsonrpc":"2.0","id":2,"result":envelope}).to_string(),
+                        )
+                    }
+                };
+                write!(stream, "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len()).unwrap();
+            }
+        });
+        let result = call_tool_at(
+            &format!("http://{addr}/mcp"),
+            "write_note",
+            json!({"overwrite":false}),
+        );
+        server.join().unwrap();
+        assert_eq!(result.is_ok(), ok);
+        if let Err(error) = result {
+            assert!(!error.contains("private response"));
+        }
+    }
 }

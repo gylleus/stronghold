@@ -17,6 +17,29 @@ const LEDGER_URL: &str = "http://127.0.0.1:8643/mcp";
 /// The Ledger tools the Envoy gets: it looks things up and never writes.
 const LEDGER_TOOLS: [&str; 2] = ["search_notes", "read_note"];
 
+/// dontAsk denies calls; this list also hides the non-reader tools from the model.
+const DENIED_LEDGER_TOOLS: &[&str] = &[
+    "basic_memory_diagnostics",
+    "delete_note",
+    "read_content",
+    "build_context",
+    "recent_activity",
+    "view_note",
+    "write_note",
+    "list_directory",
+    "edit_note",
+    "move_note",
+    "list_workspaces",
+    "list_memory_projects",
+    "create_memory_project",
+    "delete_project",
+    "search",
+    "fetch",
+    "schema_validate",
+    "schema_infer",
+    "schema_diff",
+];
+
 /// The launch plan; `system_prompt` is the file the playbook was written to.
 pub fn plan(
     catalog: &Catalog,
@@ -136,6 +159,11 @@ fn denied_tools() -> Vec<String> {
                     )
                 })
                 .filter(|name| !allowed.contains(name)),
+        )
+        .chain(
+            DENIED_LEDGER_TOOLS
+                .iter()
+                .map(|name| format!("mcp__ledger__{name}")),
         )
         .collect()
 }
@@ -699,6 +727,21 @@ mod tests {
             .split_whitespace()
             .collect::<Vec<_>>();
         for name in ["Bash", "Monitor", "Write", "Edit", "NotebookEdit"] {
+            assert!(denied.contains(&name));
+        }
+        assert!(allowed.contains(&"mcp__stronghold__envoy_propose_ledger"));
+        assert!(allowed.contains(&"mcp__stronghold__envoy_revise_ledger"));
+        for tool in DENIED_LEDGER_TOOLS {
+            let name = format!("mcp__ledger__{tool}");
+            assert!(denied.contains(&name.as_str()), "{name}");
+            assert!(!allowed.contains(&name.as_str()));
+        }
+        for name in [
+            "mcp__ledger__write_note",
+            "mcp__ledger__edit_note",
+            "mcp__ledger__delete_note",
+            "mcp__ledger__move_note",
+        ] {
             assert!(denied.contains(&name));
         }
         for tool in crate::mcp::server::tool_definitions() {
