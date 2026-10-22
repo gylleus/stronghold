@@ -68,3 +68,10 @@ Live totals at the time of writing (all four token kinds summed):
 1. Account quota chip in the top bar from `orca account list --json` `rateLimits`, polled slowly.
 2. Codex per-session usage: map Codex terminals to rollout files and read the last `token_count`.
 3. Optional dollar estimate if a maintained pricing source is adopted, labelled as an estimate.
+
+## Daily accounting follow-up
+
+The machine-wide daily ledger and hold gold pile are implemented in `src/spend` and
+`src/ui/farm/gold.rs` (myr-nhw5). See [daily-spend.md](daily-spend.md) for local-day
+bucketing, global dedupe, Codex deltas, persisted offsets, and the output-token headline.
+The session-scoped tracker described above still supplies per-terminal details.

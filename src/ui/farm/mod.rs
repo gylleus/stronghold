@@ -12,6 +12,7 @@ mod cycling;
 pub mod death;
 mod envoy_effects;
 mod excavation;
+mod gold;
 pub(crate) mod hammer;
 #[cfg(test)]
 mod hover_tests;
@@ -195,6 +196,8 @@ pub struct Placed {
 
 #[derive(Default)]
 pub struct FarmView {
+    pub spend: std::sync::Arc<crate::spend::Snapshot>,
+    gold_open: bool,
     pub hide_plain_terminals: bool,
     attention: Vec<crate::attention::Entry>,
     ready_to_wrap: std::collections::BTreeSet<crate::model::NodeId>,
@@ -713,9 +716,10 @@ impl FarmView {
             camera_transform = self.envoy_effects.transform(camera_transform, now_s, still);
         }
         let pointer = response.hover_pos().map(|p| camera_transform.inverse() * p);
+        let gold_hovered = pointer.is_some_and(|p| gold::hit(&scene, p));
         let tray_hovered = pointer.is_some_and(|p| tray_hit(&scene, p));
         let hovered = pointer
-            .filter(|_| !tray_hovered)
+            .filter(|_| !tray_hovered && !gold_hovered)
             .and_then(|p| hit(&scene, &placed, p));
         let portal_frame = world::portal_frame(
             now_s,
@@ -736,6 +740,7 @@ impl FarmView {
             still,
         );
 
+        gold::paint(&painter, sprites, &scene, &self.spend);
         let mut captions = if self.hide_plain_terminals {
             Vec::new()
         } else {
@@ -783,8 +788,12 @@ impl FarmView {
             })
             .map(|tag| (tag.id.clone(), camera_transform.inverse() * tag.rect))
             .collect();
-        let hovered = hover_with_tags(&scene, hovered, &tags, pointer.filter(|_| !tray_hovered));
-
+        let hovered = hover_with_tags(
+            &scene,
+            hovered,
+            &tags,
+            pointer.filter(|_| !tray_hovered && !gold_hovered),
+        );
         let heap_hovered = pointer
             .filter(|_| !tray_hovered && hovered.is_none())
             .and_then(|p| rubble::hit(&heaps, p))
@@ -794,7 +803,11 @@ impl FarmView {
             .is_some_and(|p| scene.ledger.is_some_and(|room| room.contains(p)));
         let reviews_hovered = pointer
             .filter(|_| {
-                !tray_hovered && hovered.is_none() && heap_hovered.is_none() && !ledger_hovered
+                !tray_hovered
+                    && hovered.is_none()
+                    && heap_hovered.is_none()
+                    && !ledger_hovered
+                    && !gold_hovered
             })
             .is_some_and(|p| scene.storage.contains(p));
         if reviews_hovered {
@@ -895,6 +908,7 @@ impl FarmView {
             && hovered.is_none()
             && !tray_hovered
             && !ledger_hovered
+            && !gold_hovered
             && !reviews_hovered
             && !resting_toggle
         {
@@ -941,6 +955,20 @@ impl FarmView {
                 .clone()
                 .on_hover_ui_at_pointer(|ui| clan.node_tooltip_ui(ui, id));
         }
+        if gold_hovered {
+            response
+                .clone()
+                .on_hover_cursor(egui::CursorIcon::PointingHand)
+                .on_hover_ui_at_pointer(|ui| gold::details(ui, &self.spend));
+            if response.clicked() {
+                self.gold_open = true;
+            }
+        }
+        egui::Window::new("Daily token spend")
+            .open(&mut self.gold_open)
+            .resizable(true)
+            .vscroll(true)
+            .show(ui.ctx(), |ui| gold::details(ui, &self.spend));
         if ledger_hovered {
             let now_ms = std::time::SystemTime::now()
                 .duration_since(std::time::UNIX_EPOCH)
@@ -973,6 +1001,7 @@ impl FarmView {
                 && hovered.is_none()
                 && !tray_hovered
                 && !ledger_hovered
+                && !gold_hovered
                 && !reviews_hovered
                 && !resting_toggle
                 && heap_hovered.is_none(),

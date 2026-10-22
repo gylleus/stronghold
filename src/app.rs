@@ -147,6 +147,7 @@ pub struct StrongholdApp {
     /// Polls `orca account list` for plan quotas every few minutes.
     quota: QuotaPoller,
     quotas: Quotas,
+    spend: crate::spend::SpendWorker,
     /// Control API server, its published status view and commands in flight.
     control: control::AppControl,
     /// "Close session" confirmation dialog and the log of closes.
@@ -284,6 +285,7 @@ impl StrongholdApp {
             automations: ui::automations::AutomationsPanel::default(),
             cleanup_in_farm: false,
             playbook_watch: playbook::PlaybookWatch::spawn(repaint_once(ctx)),
+            spend: crate::spend::SpendWorker::spawn(repaint_once(ctx)),
             ledger: crate::ledger::ShelfWatch::spawn(
                 crate::ledger::default_dir(),
                 repaint_once(ctx),
@@ -1211,6 +1213,11 @@ impl eframe::App for StrongholdApp {
     }
 
     fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        if let Some(spend) = self.spend.latest() {
+            self.farm.spend = spend;
+        }
+        self.spend
+            .name_dwarves(self.snapshot.as_ref(), self.claude_data.as_ref());
         self.frame_stats.tick(ctx);
         self.updates.poll(ctx);
         self.poll_gates();
