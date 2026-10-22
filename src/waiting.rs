@@ -15,6 +15,9 @@ pub struct WaitingOnKarl {
     pub nodes: BTreeSet<NodeId>,
     /// Reporting and marking a PR are activity even after the hold is released.
     pub activity: BTreeMap<String, i64>,
+    /// Remember known merges while their bus reports remain in the poll, even after the
+    /// review queue prunes its merged row. This is keyed by report, not reused terminal.
+    resolved_merge_reports: BTreeSet<String>,
 }
 
 /// Inspector releases, dismissals and merged/closed PRs all use the queue's hold predicate.
@@ -37,7 +40,16 @@ impl WaitingOnKarl {
         reports: &[Entry],
         now: i64,
     ) -> Self {
-        let mut waiting = Self::default();
+        let mut waiting = Self {
+            resolved_merge_reports: snapshot
+                .waiting_on_karl
+                .resolved_merge_reports
+                .iter()
+                .filter(|id| data.inbox.iter().any(|message| &message.id == *id))
+                .cloned()
+                .collect(),
+            ..Default::default()
+        };
         for entry in queue.entries() {
             if let Some(agent) = resolve_agent(&entry.origin, snapshot, &data.terminals)
                 && let Some(node) = snapshot.node(&agent.id)
@@ -58,19 +70,33 @@ impl WaitingOnKarl {
             }
         }
         for (handle, message) in crate::whip::progress::merge_ready_messages(data) {
+            if waiting.resolved_merge_reports.contains(&message.id) {
+                continue;
+            }
             let prs = crate::review::pr::find_prs(message.body.as_deref().unwrap_or_default());
-            // Unknown PR state remains a wait. A known merged/closed PR releases it.
-            if prs.is_empty()
-                || prs.iter().any(|pr| {
-                    !queue
+            // Unknown state remains a wait. Use linked worktree facts too: the review queue
+            // only retains merged/closed rows for a short grace period.
+            let gone = !prs.is_empty()
+                && prs.iter().all(|pr| {
+                    queue
                         .get(&pr.url())
                         .and_then(|e| e.status.as_ref())
                         .is_some_and(|s| s.state.is_gone())
-                })
-            {
+                        || data.worktrees.iter().any(|w| {
+                            w.linked_pr_url().as_deref() == Some(pr.url().as_str())
+                                && w.linked_pr_state().is_some_and(|s| {
+                                    s.eq_ignore_ascii_case("merged")
+                                        || s.eq_ignore_ascii_case("closed")
+                                })
+                        })
+                });
+            if gone {
+                waiting.resolved_merge_reports.insert(message.id.clone());
+            } else {
                 waiting.handles.insert(handle);
             }
         }
+
         for node in &snapshot.nodes {
             if matches!(node.kind, NodeKind::King | NodeKind::Subagent) {
                 continue;
@@ -173,6 +199,16 @@ mod tests {
             2,
         );
         assert!(!waits(&data, &queue));
+        let mut snapshot = ClanSnapshot::build(&data, 100);
+        let waiting = WaitingOnKarl::collect(&data, &snapshot, &queue, &[], 100);
+        snapshot.apply_waiting_on_karl(waiting);
+        queue.prune(crate::review::queue::GONE_GRACE_MS + 100);
+        assert!(queue.entries().next().is_none());
+        assert!(
+            !WaitingOnKarl::collect(&data, &snapshot, &queue, &[], 100)
+                .handles
+                .contains("worker")
+        );
     }
 
     #[test]

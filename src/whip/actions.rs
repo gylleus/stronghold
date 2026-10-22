@@ -318,7 +318,7 @@ pub trait WhipExecutor {
     fn send_terminal(&self, handle: &str, text: &str) -> anyhow::Result<()>;
     /// Revalidate before automated event input; a poll snapshot may precede an agent exit.
     fn forward_events(&self, handle: &str, text: &str) -> anyhow::Result<()> {
-        self.send_verified_terminal(handle, text)
+        self.send_terminal(handle, text)
     }
     fn notify(&self, title: &str, body: &str);
 }
@@ -405,7 +405,7 @@ impl WhipExecutor for OrcaExecutor {
         terminal.agent_process = evidence.get(handle).cloned().unwrap_or_default();
         let screen = self.client.terminal_read_screen(handle)?;
         validate_forward_input(&mut terminal, &screen)?;
-        self.send_terminal(handle, text)
+        self.send_verified_terminal(handle, text)
     }
 
     fn send_bus(&self, msg: &OutgoingMessage) -> anyhow::Result<()> {

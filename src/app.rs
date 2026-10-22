@@ -1279,6 +1279,9 @@ impl eframe::App for StrongholdApp {
             snapshot.mark_parked(self.parking.entries());
             self.attention.reconcile(Some(data), &snapshot);
             snapshot.apply_reports(self.attention.ordered_entries());
+            if let Some(previous) = &self.snapshot {
+                snapshot.waiting_on_karl = previous.waiting_on_karl.clone();
+            }
             let waiting = crate::waiting::WaitingOnKarl::collect(
                 data,
                 &snapshot,

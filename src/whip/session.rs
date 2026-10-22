@@ -75,6 +75,35 @@ mod tests {
     use serde_json::json;
 
     #[test]
+    fn process_evidence_overrules_stale_identity_for_both_agents() {
+        for (agent, composer) in [(AgentIdentity::Claude, "❯"), (AgentIdentity::Codex, "›")] {
+            let mut terminal = Terminal {
+                connected: true,
+                writable: true,
+                orphaned: true,
+                agent_process: AgentProcess::Running {
+                    agent: agent.clone(),
+                    foreground: true,
+                },
+                ..Default::default()
+            };
+            let screen: TerminalRead = serde_json::from_value(json!({
+                "status":"running", "source":"screen", "tail":[composer]
+            }))
+            .unwrap();
+            assert!(accepts_nudge(&terminal, &screen));
+            terminal.agent_identity = Some(agent.clone());
+            terminal.agent_process = AgentProcess::Absent;
+            assert!(!accepts_nudge(&terminal, &screen));
+            terminal.agent_process = AgentProcess::Running {
+                agent,
+                foreground: false,
+            };
+            assert!(!accepts_nudge(&terminal, &screen));
+        }
+    }
+
+    #[test]
     fn only_live_empty_claude_and_codex_composers_accept_text() {
         for (agent, text, expected) in [
             (AgentIdentity::Claude, "❯\n  ? for shortcuts", true),
