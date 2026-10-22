@@ -4039,22 +4039,13 @@ fn a_side_conversation_keeps_a_ready_dwarf_in_storage_until_hold_release() {
         dwarf(&make_scene(&queue, &snapshot), "reviewer").spot,
         Spot::Storage(_)
     ));
-    let report = crate::agent_reports::Report::new(
-        &serde_json::json!({"kind":"done","summary":"Review this"}),
-        Origin {
-            terminal_handle: Some("reviewer".into()),
-            ..Origin::default()
-        },
-        1,
-    )
-    .unwrap();
     let attention = [crate::attention::Entry {
         node_id: "reviewer".into(),
         handle: "reviewer".into(),
         label: "reviewer".into(),
-        slot: 0,
+        slot: 1,
         queued_at_ms: 1,
-        report: Some(report),
+        report: None,
     }];
     let held = HashSet::from([id("reviewer")]);
     let input = FarmInput {
