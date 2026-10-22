@@ -7,6 +7,7 @@ pub mod manual;
 pub mod progress;
 pub mod rules;
 pub mod runner;
+mod session;
 pub mod settings;
 
 pub use actions::{

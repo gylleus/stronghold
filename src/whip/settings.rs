@@ -69,6 +69,11 @@ pub struct WhipSettings {
     pub threshold_ms: i64,
     /// Minimum gap between two nudges to the same terminal.
     pub cooldown_ms: i64,
+    /// Clear ticks tolerated within one stall episode before its ladder is forgotten.
+    pub recovery_ticks: u32,
+    /// Ceiling for exponential cooldowns after repeat escalations of a target.
+    /// A larger base cooldown still wins, so damping never shortens it.
+    pub max_cooldown_ms: i64,
     /// Nudges per stall before escalating to a notification.
     pub max_nudges: u32,
     /// How often the whip loop runs.
@@ -89,6 +94,8 @@ impl Default for WhipSettings {
             dry_run: true,
             threshold_ms: DEFAULT_THRESHOLD_MS,
             cooldown_ms: 10 * MIN,
+            recovery_ticks: 3,
+            max_cooldown_ms: 80 * MIN,
             max_nudges: 2,
             tick_ms: MIN,
             notify: true,
@@ -99,11 +106,19 @@ impl Default for WhipSettings {
 }
 
 impl WhipSettings {
+    /// Each completed escalation doubles the next episode's spacing, with saturation.
+    pub fn cooldown_after(&self, escalations: u32) -> i64 {
+        self.cooldown_ms
+            .saturating_mul(1_i64.checked_shl(escalations.min(62)).unwrap_or(i64::MAX))
+            .min(self.max_cooldown_ms.max(self.cooldown_ms))
+    }
+
     /// Problems that make these settings unusable, e.g. a non-positive duration.
     pub fn validate(&self) -> Result<(), String> {
         let positive = [
             ("threshold_ms", self.threshold_ms),
             ("cooldown_ms", self.cooldown_ms),
+            ("max_cooldown_ms", self.max_cooldown_ms),
             ("tick_ms", self.tick_ms),
             ("abandon_after_ms", self.abandon_after_ms),
         ];

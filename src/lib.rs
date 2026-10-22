@@ -45,6 +45,7 @@ pub mod ui;
 pub mod update;
 pub mod user;
 pub mod voice;
+pub mod waiting;
 pub mod whip;
 pub mod worktrees;
 

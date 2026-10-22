@@ -48,6 +48,10 @@ pub(super) fn form(pane: &mut SettingsPane, ui: &mut egui::Ui) -> Option<WhipSet
         .show(ui, |ui| {
             secs_row(ui, "Stall threshold", &mut d.threshold_ms);
             secs_row(ui, "Nudge cooldown", &mut d.cooldown_ms);
+            secs_row(ui, "Maximum repeat cooldown", &mut d.max_cooldown_ms);
+            ui.label("Clear ticks before recovery");
+            ui.add(egui::DragValue::new(&mut d.recovery_ticks).range(0..=60));
+            ui.end_row();
             ui.label("Nudges before escalating");
             ui.add(egui::DragValue::new(&mut d.max_nudges).range(0..=20));
             ui.end_row();
