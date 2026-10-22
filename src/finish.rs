@@ -115,7 +115,7 @@ impl Approval {
 /// One agent session that ended itself.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct FinishedSession {
-    /// Keeps special-room residents in their room while the finished node fades.
+    /// Role identity; short-lived maintenance passes never become fading history nodes.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub kind: Option<NodeKind>,
     pub node_id: String,
@@ -138,11 +138,34 @@ pub struct FinishedSession {
     pub at_ms: i64,
 }
 
+impl FinishedSession {
+    /// Older finish rows may predate the role field; dedicated homes identify those too.
+    pub fn is_maintenance_pass(&self) -> bool {
+        matches!(self.kind, Some(NodeKind::Inspector | NodeKind::Lorekeeper))
+            || [
+                crate::inspector::session::HOME,
+                crate::lorekeeper::session::HOME,
+            ]
+            .iter()
+            .any(|home| {
+                self.branch
+                    .as_deref()
+                    .is_some_and(|b| b.rsplit('/').next() == Some(home))
+                    || self
+                        .worktree_path
+                        .as_deref()
+                        .is_some_and(|p| Path::new(p).file_name().is_some_and(|n| n == *home))
+            })
+    }
+}
+
 /// The finished sessions the app knows of, newest last, mirrored to a file.
 #[derive(Debug, Default)]
 pub struct FinishLog {
     path: Option<PathBuf>,
     entries: Vec<FinishedSession>,
+    /// Suppression receipts for a terminal still closing; never exposed as history.
+    maintenance: Vec<FinishedSession>,
 }
 
 impl FinishLog {
@@ -153,15 +176,16 @@ impl FinishLog {
 
     /// Loads the entries newer than `since_ms` from `path`; records are appended there.
     pub fn load(path: PathBuf, since_ms: i64) -> Self {
-        let entries = fs::read_to_string(&path)
+        let (maintenance, entries) = fs::read_to_string(&path)
             .unwrap_or_default()
             .lines()
             .filter_map(|l| serde_json::from_str::<FinishedSession>(l).ok())
             .filter(|f| f.at_ms >= since_ms)
-            .collect();
+            .partition(FinishedSession::is_maintenance_pass);
         Self {
             path: Some(path),
             entries,
+            maintenance,
         }
     }
 
@@ -172,7 +196,15 @@ impl FinishLog {
         {
             log::warn!("{}: {e}", path.display());
         }
-        self.entries.push(finished);
+        if finished.is_maintenance_pass() {
+            self.maintenance.push(finished);
+        } else {
+            self.entries.push(finished);
+        }
+    }
+
+    pub fn maintenance(&self) -> impl Iterator<Item = &FinishedSession> {
+        self.maintenance.iter()
     }
 
     /// Entries from the last `window_ms`.
@@ -185,6 +217,7 @@ impl FinishLog {
     /// Drops entries older than `window_ms` from memory (the file keeps them).
     pub fn prune(&mut self, now_ms: i64, window_ms: i64) {
         self.entries.retain(|f| now_ms - f.at_ms <= window_ms);
+        self.maintenance.retain(|f| now_ms - f.at_ms <= window_ms);
     }
 }
 

@@ -110,6 +110,9 @@ impl StrongholdApp {
 
     pub(super) fn poll_inspector(&mut self, ctx: &egui::Context) {
         self.inspector.session.poll();
+        if let Some(snapshot) = &mut self.snapshot {
+            snapshot.inspector_enabled = self.whip_window.inspector().enabled;
+        }
         if let Some(result) = self.inspector.undo.as_ref().and_then(|r| r.try_recv().ok()) {
             self.inspector.undo = None;
             self.inspector.session.error = result.err();
@@ -135,18 +138,19 @@ impl StrongholdApp {
         self.inspector.last_tick = Instant::now();
         self.inspector.session.reload();
         let root = &self.inspector.root;
-        let current = std::fs::read(root.join("current.json"))
-            .ok()
-            .and_then(|b| serde_json::from_slice::<Value>(&b).ok());
-        let target = current
-            .filter(|v| {
-                self.inspector
-                    .session
-                    .saved
-                    .as_ref()
-                    .is_some_and(|s| v["pass_id"] == s.run_id)
-            })
-            .and_then(|v| v["agent"].as_str().map(|s| crate::model::NodeId(s.into())));
+        let target = self.inspector.session.saved.as_ref().and_then(|saved| {
+            let live = self.snapshot.as_ref().is_some_and(|snapshot| {
+                snapshot.nodes.iter().any(|n| {
+                    n.kind == crate::model::NodeKind::Inspector
+                        && n.live
+                        && n.released_at_ms.is_none()
+                        && n.state != crate::model::NodeState::Done
+                        && n.terminal_handle == saved.handle
+                        && saved.handle.is_some()
+                })
+            });
+            crate::inspector::mcp::current_target(root, saved, live)
+        });
         if let Some(snapshot) = &mut self.snapshot {
             snapshot.inspector_target = target;
         }

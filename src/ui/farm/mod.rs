@@ -15,6 +15,7 @@ mod excavation;
 pub(crate) mod hammer;
 #[cfg(test)]
 mod hover_tests;
+mod inspector;
 pub mod layout;
 #[cfg(test)]
 mod layout_tests;
@@ -199,6 +200,7 @@ pub struct FarmView {
     ready_to_wrap: std::collections::BTreeSet<crate::model::NodeId>,
     sprites: Option<Sprites>,
     tracks: HashMap<NodeId, Track>,
+    inspector: inspector::Patrol,
     /// Dwarf whose context menu is open (the one right-clicked last).
     context_node: Option<NodeId>,
     /// Where a selection box being dragged started, in screen points.
@@ -773,14 +775,16 @@ impl FarmView {
         let captions = name_tags::layout(&painter, captions, camera_transform);
         let tags: Vec<_> = captions
             .iter()
-            .filter(|tag| !tag.object)
+            .filter(|tag| {
+                !tag.object
+                    && scene
+                        .dwarf(&tag.id)
+                        .is_none_or(|d| d.kind != crate::model::NodeKind::Inspector)
+            })
             .map(|tag| (tag.id.clone(), camera_transform.inverse() * tag.rect))
             .collect();
-        let hovered = hovered.or_else(|| {
-            pointer
-                .filter(|_| !tray_hovered)
-                .and_then(|p| hit_tag(&tags, p))
-        });
+        let hovered = hover_with_tags(&scene, hovered, &tags, pointer.filter(|_| !tray_hovered));
+
         let heap_hovered = pointer
             .filter(|_| !tray_hovered && hovered.is_none())
             .and_then(|p| rubble::hit(&heaps, p))
@@ -1118,6 +1122,7 @@ impl FarmView {
     /// place rooms and occupants at once and cancel old walks. A dwarf changing spot starts
     /// a new walk in the relocated layout.
     pub fn glide_rooms(&mut self, scene: &mut Scene, now_s: f64) {
+        self.inspector.prepare(scene);
         let rect = scene.rect;
         let target = FrameShape::of(scene);
         let court_moved = self.shown_rect == Some(rect)
@@ -1297,9 +1302,21 @@ impl FarmView {
         let mut still = None;
         self.tracks
             .retain(|id, _| scene.dwarves.iter().any(|a| &a.id == id));
+        if !scene
+            .dwarves
+            .iter()
+            .any(|d| d.kind == crate::model::NodeKind::Inspector)
+        {
+            self.inspector = inspector::Patrol::default();
+        }
         let mut current: HashMap<&NodeId, Placed> = HashMap::new();
         let mut placed = Vec::with_capacity(scene.dwarves.len());
         for dwarf in &scene.dwarves {
+            if dwarf.kind == crate::model::NodeKind::Inspector {
+                let still = self.reduce_motion.unwrap_or_else(death::reduce_motion);
+                placed.push(self.inspector.advance(scene, dwarf, now_s, still));
+                continue;
+            }
             let spot = scene.destination(dwarf);
             // Place new apprentices with their parent; existing ones walk from their own spot.
             if let Spot::Trail(parent, _) = &dwarf.spot
@@ -1432,7 +1449,8 @@ pub fn boxed_dwarves(scene: &Scene, placed: &[Placed], rect: Rect) -> Vec<NodeId
         .iter()
         .zip(placed)
         .filter(|(dwarf, at)| {
-            Rect::from_center_size(at.pos, Vec2::splat(dwarf.size)).intersects(rect)
+            dwarf.id.as_str() != inspector::IDLE_ID
+                && Rect::from_center_size(at.pos, Vec2::splat(dwarf.size)).intersects(rect)
         })
         .map(|(dwarf, _)| dwarf.id.clone())
         .collect()
@@ -1451,10 +1469,31 @@ fn hit(scene: &Scene, placed: &[Placed], pointer: Pos2) -> Option<NodeId> {
         .iter()
         .zip(placed)
         .rev()
-        .find(|(dwarf, at)| {
-            Rect::from_center_size(at.pos, Vec2::splat(dwarf.size)).contains(pointer)
+        .filter(|(dwarf, at)| {
+            dwarf.id.as_str() != inspector::IDLE_ID
+                && Rect::from_center_size(at.pos, Vec2::splat(dwarf.size)).contains(pointer)
         })
+        // Every other dwarf has priority over the visiting Inspector.
+        .min_by_key(|(dwarf, _)| dwarf.kind == crate::model::NodeKind::Inspector)
         .map(|(dwarf, _)| dwarf.id.clone())
+}
+
+/// Other dwarves' name tags also win over the Inspector's moving body.
+fn hover_with_tags(
+    scene: &Scene,
+    body: Option<NodeId>,
+    tags: &[(NodeId, Rect)],
+    pointer: Option<Pos2>,
+) -> Option<NodeId> {
+    if body.as_ref().is_some_and(|id| {
+        scene
+            .dwarf(id)
+            .is_none_or(|d| d.kind != crate::model::NodeKind::Inspector)
+    }) {
+        body
+    } else {
+        pointer.and_then(|p| hit_tag(tags, p)).or(body)
+    }
 }
 
 fn hit_tag(tags: &[(NodeId, Rect)], pointer: Pos2) -> Option<NodeId> {

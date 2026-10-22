@@ -28,7 +28,7 @@ pub fn definitions() -> Vec<Value> {
     let mut definitions = vec![
         json!({"name":"inspector_fix","description":"Record an evidenced Stronghold-local correction for a candidate in this pass. The server enforces the pass mode. No GitHub writes.","inputSchema":{"type":"object","additionalProperties":false,"properties":{"agent":{"type":"string"},"action":action,"evidence":{"type":"string","minLength":1,"maxLength":600}},"required":["agent","action","evidence"]}}),
         json!({"name":"inspector_nudge","description":"Point out an observed mismatch and a forgotten reporting/readiness tool, never assign work. Server adds Stronghold inspector: and enforces dry-run, prompt exclusion and a two-hour per-dwarf limit.","inputSchema":{"type":"object","additionalProperties":false,"properties":{"agent":{"type":"string"},"text":{"type":"string","minLength":1,"maxLength":1200}},"required":["agent","text"]}}),
-        json!({"name":"inspector_report","description":"Finish this pass with summary only, then finish_session approval trivial. To report progress before reading a dossier, include its agent id; this moves the Inspector without finishing the pass.","inputSchema":{"type":"object","additionalProperties":false,"properties":{"summary":{"type":"string","minLength":1,"maxLength":2000},"agent":{"type":"string"}},"required":["summary"]}}),
+        json!({"name":"inspector_report","description":"Finish this pass with summary only, then finish_session approval trivial. To report progress before reading a dossier, include its agent id; send agent:null after that dwarf to clear progress without finishing the pass.","inputSchema":{"type":"object","additionalProperties":false,"properties":{"summary":{"type":"string","minLength":1,"maxLength":2000},"agent":{"anyOf":[{"type":"string"},{"type":"null"}]}},"required":["summary"]}}),
     ];
     for definition in &mut definitions {
         definition["annotations"] =
@@ -50,6 +50,24 @@ fn current(root: &Path, saved: &Saved, agent: &str) -> Result<()> {
         &root.join("current.json"),
         &json!({"pass_id":saved.run_id,"agent":candidate.id,"at_ms":crate::control::server::now_ms()}),
     )
+}
+
+/// Ignore stale progress after a crash, terminal exit, new pass or final report.
+pub fn current_target(root: &Path, saved: &Saved, live: bool) -> Option<crate::model::NodeId> {
+    if !live || super::report::exists(root, &saved.run_id) {
+        return None;
+    }
+    let value: Value =
+        serde_json::from_slice(&std::fs::read(root.join("current.json")).ok()?).ok()?;
+    if value["pass_id"] != saved.run_id {
+        return None;
+    }
+    let agent = value["agent"].as_str()?;
+    saved
+        .candidates
+        .iter()
+        .find(|c| c.id == agent)
+        .map(|c| crate::model::NodeId(c.id.clone()))
 }
 
 fn check_target(
@@ -132,6 +150,13 @@ pub fn execute(
             args["agent"].is_null() || args["agent"].is_string(),
             "Progress agent must be a string"
         );
+        if args.get("agent").is_some_and(Value::is_null) {
+            crate::lorekeeper::write_json(
+                &root.join("current.json"),
+                &json!({"pass_id":saved.run_id,"agent":null}),
+            )?;
+            return Ok(json!({"inspecting":null}));
+        }
         if let Some(agent) = args["agent"].as_str() {
             current(root, saved, agent)?;
             return Ok(json!({"inspecting":agent}));
@@ -311,6 +336,79 @@ mod tests {
         };
         (saved, origin, fake)
     }
+    #[test]
+    fn stale_progress_cannot_survive_terminal_exit_a_new_pass_or_a_final_report() {
+        let dir = tempfile::tempdir().unwrap();
+        let (saved, _, _) = fixture(dir.path(), Mode::DryRun);
+        current(dir.path(), &saved, "a").unwrap();
+        assert_eq!(
+            current_target(dir.path(), &saved, true),
+            Some(crate::model::NodeId("term:a".into()))
+        );
+        assert_eq!(current_target(dir.path(), &saved, false), None);
+        let mut next = saved.clone();
+        next.run_id = "pass2".into();
+        assert_eq!(current_target(dir.path(), &next, true), None);
+        super::super::report::persist(dir.path(), &saved, "Finished").unwrap();
+        // Even an interrupted old writer cannot resurrect a completed pass's visit.
+        current(dir.path(), &saved, "a").unwrap();
+        assert_eq!(current_target(dir.path(), &saved, true), None);
+    }
+
+    #[test]
+    fn progress_names_the_real_candidate_clears_between_dwarves_and_on_finish() {
+        let dir = tempfile::tempdir().unwrap();
+        let (mut saved, origin, mut fake) = fixture(dir.path(), Mode::DryRun);
+        let mut second = saved.candidates[0].clone();
+        second.id = "term:b".into();
+        second.handle = "b".into();
+        saved.candidates.push(second);
+        crate::lorekeeper::write_json(&dir.path().join("session.json"), &saved).unwrap();
+        let read = || -> Value {
+            serde_json::from_slice(&std::fs::read(dir.path().join("current.json")).unwrap())
+                .unwrap()
+        };
+        for agent in [Some("a"), None, Some("b")] {
+            execute(
+                &mut fake,
+                dir.path(),
+                &saved,
+                &origin,
+                "inspector_report",
+                &json!({"summary":"Progress", "agent":agent}),
+                1,
+            )
+            .unwrap();
+            assert_eq!(read()["agent"], json!(agent.map(|a| format!("term:{a}"))));
+            assert!(!super::super::report::exists(dir.path(), &saved.run_id));
+        }
+        assert!(
+            execute(
+                &mut fake,
+                dir.path(),
+                &saved,
+                &origin,
+                "inspector_report",
+                &json!({"summary":"Bad", "agent":"outside"}),
+                2
+            )
+            .is_err()
+        );
+        assert_eq!(read()["agent"], "term:b");
+        execute(
+            &mut fake,
+            dir.path(),
+            &saved,
+            &origin,
+            "inspector_report",
+            &json!({"summary":"Finished"}),
+            3,
+        )
+        .unwrap();
+        assert!(!dir.path().join("current.json").exists());
+        assert!(super::super::report::exists(dir.path(), &saved.run_id));
+    }
+
     #[test]
     fn auth_rejects_wrong_run_terminal_missing_registration_and_finished_pass() {
         let dir = tempfile::tempdir().unwrap();

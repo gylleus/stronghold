@@ -1342,6 +1342,7 @@ impl eframe::App for StrongholdApp {
             self.asks.prune(data, self.claude_data.as_ref());
             snapshot.mark_waiting(&self.asks.waiting(data, self.claude_data.as_ref()));
             self.finished.prune(now, crate::model::RELEASED_FADE_MS);
+            snapshot.add_finished(self.finished.maintenance());
             snapshot.add_finished(self.finished.recent(now, crate::model::RELEASED_FADE_MS));
             for gone in self.parking.prune_gone(data) {
                 log::info!(

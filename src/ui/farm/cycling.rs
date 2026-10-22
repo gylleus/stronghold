@@ -29,10 +29,14 @@ impl FarmView {
     }
 }
 
-/// Every rendered dwarf is clickable, including parked dwarves and subagents. Order by
+/// The live Inspector has a fixed last slot; the idle sprite is not selectable. Order other dwarves by
 /// destination rather than animation position, with the id breaking coincident ties.
 fn scene_order(scene: &Scene) -> Vec<NodeId> {
-    let mut dwarves: Vec<_> = scene.dwarves.iter().collect();
+    let mut dwarves: Vec<_> = scene
+        .dwarves
+        .iter()
+        .filter(|d| d.kind != crate::model::NodeKind::Inspector)
+        .collect();
     dwarves.sort_by(|a, b| {
         a.pos
             .y
@@ -40,7 +44,14 @@ fn scene_order(scene: &Scene) -> Vec<NodeId> {
             .then_with(|| a.pos.x.total_cmp(&b.pos.x))
             .then_with(|| a.id.cmp(&b.id))
     });
-    dwarves.into_iter().map(|d| d.id.clone()).collect()
+    dwarves
+        .into_iter()
+        .chain(scene.dwarves.iter().filter(|d| {
+            d.kind == crate::model::NodeKind::Inspector
+                && d.id.as_str() != super::inspector::IDLE_ID
+        }))
+        .map(|d| d.id.clone())
+        .collect()
 }
 
 #[cfg(test)]
@@ -52,6 +63,41 @@ mod tests {
         ui::keys::step_node,
     };
     use eframe::egui::{Rect, pos2, vec2};
+
+    #[test]
+    fn inspector_never_changes_cycling_order_as_it_patrols_or_finishes() {
+        let mut snapshot = ClanSnapshot::default();
+        snapshot.inspector_enabled = true;
+        snapshot.nodes = vec![
+            node("a", NodeKind::Terminal, None, NodeState::Working),
+            node("b", NodeKind::Terminal, None, NodeState::Working),
+            node("pass", NodeKind::Inspector, None, NodeState::Working),
+        ];
+        let mut s = scene(&snapshot);
+        let order = scene_order(&s);
+        assert_eq!(order.last(), Some(&id("pass")));
+        assert_eq!(
+            step_node(&order, Some(&id("pass")), 1),
+            order.first().cloned()
+        );
+        assert_eq!(
+            step_node(&order, Some(&id("pass")), -1),
+            order.get(order.len() - 2).cloned()
+        );
+        for pos in [pos2(-500.0, -500.0), pos2(9000.0, 9000.0)] {
+            s.dwarves
+                .iter_mut()
+                .find(|d| d.kind == NodeKind::Inspector)
+                .unwrap()
+                .pos = pos;
+            assert_eq!(scene_order(&s), order);
+        }
+        snapshot.nodes.pop();
+        let order = &order[..order.len() - 1];
+        assert_eq!(scene_order(&scene(&snapshot)), order);
+        snapshot.inspector_enabled = false;
+        assert_eq!(scene_order(&scene(&snapshot)), order);
+    }
 
     #[test]
     fn hold_order_is_top_to_bottom_then_left_to_right_and_wraps() {
