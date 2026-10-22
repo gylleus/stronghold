@@ -256,6 +256,21 @@ mod tests {
     }
 
     #[test]
+    fn full_names_fit_without_waiting_for_a_width_bucket_and_stay_cached() {
+        let ctx = egui::Context::default();
+        let full = frame(&ctx, vec![caption("Full name", 30.0)], 8.0, Vec2::ZERO);
+        let width = full[0].galley.size().x;
+        let exact = frame(
+            &ctx,
+            vec![caption("Full name", (width + 4.0 + GAP + 0.01) / 2.0)],
+            1.0,
+            Vec2::ZERO,
+        );
+        assert!(!exact[0].galley.elided);
+        assert!(Arc::ptr_eq(&full[0].galley, &exact[0].galley));
+    }
+
+    #[test]
     fn offscreen_and_overlapping_tags_do_not_force_overflowing_text() {
         let ctx = egui::Context::default();
         assert!(

@@ -145,6 +145,7 @@ fn every_dwarf_kind_shows_its_full_name_on_hover_and_remains_clickable() {
         NodeKind::Terminal,
         NodeKind::Envoy,
         NodeKind::Lorekeeper,
+        NodeKind::Inspector,
         NodeKind::Subagent,
     ] {
         let mut h = Harness::new(kind, false);
@@ -281,6 +282,7 @@ fn all_tagged_dwarf_kinds_reveal_their_name_with_zoom_including_parked_dwarves()
         NodeKind::Attendant,
         NodeKind::Envoy,
         NodeKind::Lorekeeper,
+        NodeKind::Inspector,
         NodeKind::Subagent,
     ] {
         for parked in [false, true] {
@@ -290,6 +292,11 @@ fn all_tagged_dwarf_kinds_reveal_their_name_with_zoom_including_parked_dwarves()
             }
             let mut h = Harness::new(kind, parked);
             h.farm.set_reduce_motion(true);
+            if kind == NodeKind::Subagent {
+                // Detached parked subagents have their own bed and name tag.
+                h.snapshot.edges.retain(|e| e.to.as_str() != "subject");
+                h.clan.sync(&h.snapshot);
+            }
             if !parked && matches!(kind, NodeKind::Coordinator | NodeKind::Attendant) {
                 h.snapshot
                     .nodes
@@ -304,13 +311,12 @@ fn all_tagged_dwarf_kinds_reveal_their_name_with_zoom_including_parked_dwarves()
             } else {
                 NAME
             };
-            let body = h.body();
+            let anchor = text_center(&h.frame(vec![]).0, name).expect("tag at fit");
             let mut previous = 0;
             for zoom in [1.0, 2.0, 4.0, 8.0] {
                 h.farm.camera = super::Camera::default();
-                h.farm.camera.zoom_at(SCREEN, body, zoom);
+                h.farm.camera.zoom_at(SCREEN, anchor, zoom);
                 let output = h.frame(vec![]).0;
-                eprintln!("checking {kind:?}, parked {parked}, zoom {zoom}");
                 let galley = name_galley(&output, name);
                 assert_eq!(galley.rows.len(), 1);
                 let visible = galley.rows[0].glyphs.len();
