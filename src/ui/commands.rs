@@ -158,9 +158,9 @@ pub const ACTIONS: &[Action] = &[
     action(
         ActionId::CloseSelected,
         "close_selected",
-        "Close selected…",
-        "kill session terminal end stop",
-        Some("x ⌫"),
+        "Close selected dwarves / whole tabs…",
+        "delete kill session terminal end stop",
+        Some("⌘⌫"),
     ),
     action(
         ActionId::Broadcast,
@@ -737,7 +737,11 @@ mod tests {
             });
             let event = match modified {
                 Some((name, modifiers)) => Event::Key {
-                    key: Key::from_name(name).unwrap_or_else(|| panic!("{label}")),
+                    key: if name == "⌫" {
+                        Key::Backspace
+                    } else {
+                        Key::from_name(name).unwrap_or_else(|| panic!("{label}"))
+                    },
                     physical_key: None,
                     pressed: true,
                     repeat: false,

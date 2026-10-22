@@ -54,9 +54,9 @@ definitions![
     ("help", "Keyboard shortcut help", ToggleHelp, "?"),
     (
         "close",
-        "Close selected sessions…",
+        "Close selected dwarves / whole tabs…",
         CloseSession,
-        "x; Backspace; Delete; Cmd+Backspace; Cmd+Delete"
+        "Cmd+Backspace; Backspace; Delete; x; Cmd+Delete"
     ),
     ("chat", "Open / close King chat", ToggleChat, "Cmd+J"),
     ("reviews", "Open / close Reviews", ToggleReviews, "Cmd+R"),

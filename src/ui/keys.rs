@@ -2,6 +2,9 @@
 
 pub mod bindings;
 
+#[cfg(test)]
+mod close_tests;
+
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 use eframe::egui::{self, Event, Key};
@@ -126,8 +129,22 @@ pub fn take_commands(ctx: &egui::Context) -> Vec<KeyCommand> {
     take_commands_with(ctx, &bindings::Bindings::default())
 }
 
+/// Stable focus target shared by selection gestures and the hold canvas.
+pub fn hold_focus_id() -> egui::Id {
+    egui::Id::new("hold_keyboard_focus")
+}
+
+pub fn focus_hold(ctx: &egui::Context) {
+    ctx.memory_mut(|m| m.request_focus(hold_focus_id()));
+}
+
 pub fn take_commands_with(ctx: &egui::Context, bindings: &bindings::Bindings) -> Vec<KeyCommand> {
+    // Modal and popup widgets own Enter/Esc and all other keys until dismissed.
+    if ctx.memory(|m| m.top_modal_layer().is_some()) || egui::Popup::is_any_open(ctx) {
+        return Vec::new();
+    }
     let text_focused = ctx.text_edit_focused();
+    let hold_focused = ctx.memory(|m| m.has_focus(hold_focus_id()));
     let mut commands = Vec::new();
     ctx.input_mut(|i| {
         let events = std::mem::take(&mut i.events);
@@ -138,6 +155,17 @@ pub fn take_commands_with(ctx: &egui::Context, bindings: &bindings::Bindings) ->
                 bindings
                     .command_for_event(event, text_focused)
                     .filter(|command| {
+                        if *command == KeyCommand::CloseSession && !hold_focused {
+                            // Bare deletion keys and x belong to the hold; modified shortcuts
+                            // also work from non-editing widgets elsewhere in the window.
+                            match event {
+                                Event::Text(_) => return false,
+                                Event::Key { modifiers, .. } if modifiers.is_none() => {
+                                    return false;
+                                }
+                                _ => {}
+                            }
+                        }
                         let iso_removal = match event {
                             Event::Text(text) => matches!(text.as_str(), "§" | "°" | "`" | "~"),
                             Event::Key {
@@ -443,6 +471,7 @@ pub fn help_window(
                         ui.end_row();
                     });
             });
+            ui.weak("Close: ⌘⌫ then Enter closes the whole Orca tab; Esc cancels. Text inputs keep ⌘⌫ for editing. Plain ⌫ / ⌦ / x require hold focus.");
             ui.weak("Dwarf cycling: top to bottom, left to right; includes parked dwarves and subagents.");
         });
 }

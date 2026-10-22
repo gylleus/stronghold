@@ -629,6 +629,14 @@ impl FarmView {
         clan: &mut ClanView,
     ) -> FarmResponse {
         let (rect, response) = ui.allocate_exact_size(ui.available_size(), Sense::click_and_drag());
+        ui.interact(
+            rect,
+            crate::ui::keys::hold_focus_id(),
+            Sense::focusable_noninteractive(),
+        );
+        if response.clicked() || response.drag_started() {
+            crate::ui::keys::focus_hold(ui.ctx());
+        }
         self.navigate(ui, &response);
         let now_s = ui.input(|i| i.time);
         let input = FarmInput {

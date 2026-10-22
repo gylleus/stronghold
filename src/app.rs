@@ -68,8 +68,8 @@ pub struct StrongholdApp {
     farm: ui::farm::FarmView,
     /// Node selected in the clan, shared with the side panels.
     selected: Option<NodeId>,
-    /// A plain hold click waiting for its conversation input to be drawn.
-    hold_input_focus: Option<input_focus::Request>,
+    /// Selection focus applied after the dock panes finish drawing.
+    hold_focus_request: Option<input_focus::Request>,
     /// The nodes selected so far, for back/forward.
     history: ui::history::SelectionHistory,
     /// The dock's pane arrangement: sidebar, farm, details and conversation.
@@ -233,7 +233,7 @@ impl StrongholdApp {
             clan: ClanView::new(),
             farm: ui::farm::FarmView::new(),
             selected: None,
-            hold_input_focus: None,
+            hold_focus_request: None,
             history: ui::history::SelectionHistory::default(),
             panes: ui::dock::PaneLayout::default(),
             bring_forward: None,
@@ -461,7 +461,6 @@ impl StrongholdApp {
         } else {
             self.terminal_contents(ui, now_ms);
         }
-        self.focus_clicked_input(ui.ctx());
     }
 
     /// The selected agent's screen and input box.
@@ -635,6 +634,7 @@ impl StrongholdApp {
             self.clan.focus_nodes(std::slice::from_ref(&id));
         }
         self.selected = Some(id);
+        self.request_hold_focus();
     }
 
     fn clear_filters(&mut self) {
@@ -647,6 +647,9 @@ impl StrongholdApp {
     /// Opens the command palette on its shortcut, draws it and applies the picked node or
     /// action.
     fn search_palette(&mut self, ctx: &egui::Context) {
+        if self.close.is_open() {
+            return;
+        }
         if ui::search::take_open_shortcut(ctx) {
             self.search.open();
             self.load_quick_commands(ctx);
@@ -677,7 +680,7 @@ impl StrongholdApp {
 
     /// Runs this frame's keyboard commands (j/k navigation etc.) unless the palette is open.
     fn keyboard(&mut self, ctx: &egui::Context) {
-        if self.search.is_open() {
+        if self.search.is_open() || self.close.is_open() {
             return;
         }
         self.worktrees.handle_escape(ctx);
@@ -748,6 +751,7 @@ impl StrongholdApp {
                     self.clan.set_selected(Some(&id));
                     self.clan.focus_repo(&repo);
                     self.selected = Some(id);
+                    self.request_hold_focus();
                 }
                 None
             }
@@ -759,19 +763,19 @@ impl StrongholdApp {
                 ui::keys::nav_order(snapshot, hidden).into_iter().next()
             }
             KeyCommand::FocusInput => {
-                if let Some(handle) = current
-                    .and_then(|id| snapshot.node(id))
-                    .and_then(ui::terminal::watch_handle)
-                {
-                    let id = ui::terminal::input_id(handle);
+                self.hold_focus_request = None;
+                if let Some(id) = self.selected_input() {
                     ctx.memory_mut(|m| m.request_focus(id));
                 }
                 None
             }
             KeyCommand::Escape => {
-                self.hold_input_focus = None;
-                if let Some(focused) = ctx.memory(|m| m.focused()) {
-                    ctx.memory_mut(|m| m.surrender_focus(focused));
+                self.hold_focus_request = None;
+                if ctx.memory(|m| {
+                    m.focused()
+                        .is_some_and(|id| id != ui::keys::hold_focus_id())
+                }) {
+                    ui::keys::focus_hold(ctx);
                 } else if self.help_open {
                     self.help_open = false;
                 } else if let Some(keep) =
@@ -1050,6 +1054,7 @@ impl StrongholdApp {
             self.clan.center_on(&id);
         }
         self.selected = Some(id);
+        self.request_hold_focus();
     }
 }
 
@@ -1130,9 +1135,17 @@ impl StrongholdApp {
     /// Draws the dialog and submits a confirmed plan's steps, in order.
     fn close_dialog(&mut self, ctx: &egui::Context) {
         let terminals = self.data.as_ref().map_or(&[][..], |d| &d.terminals[..]);
-        let confirmed = self
-            .close
-            .show(ctx, self.snapshot.as_ref(), terminals, self.clan.hidden());
+        let was_open = self.close.is_open();
+        let confirmed = self.close.show(
+            ctx,
+            self.snapshot.as_ref(),
+            terminals,
+            self.clan.hidden(),
+            self.worktrees.stale_plan(),
+        );
+        if was_open && !self.close.is_open() {
+            ui::keys::focus_hold(ctx);
+        }
         if let Some((plan, labels)) = confirmed {
             log::info!("closing sessions: {:?}", plan.steps);
             let ids: Vec<_> = plan
@@ -1421,7 +1434,7 @@ impl eframe::App for StrongholdApp {
         self.orca_link_dialog(ui.ctx());
         let ledger_open = self.ledger_panel.is_open();
         if !ledger_open {
-            self.prepare_clicked_input(ui.ctx());
+            self.prepare_hold_focus(ui.ctx());
         }
         self.ledger_modal(ui.ctx(), now_ms);
         self.talk_ui(ui.ctx());
@@ -1438,6 +1451,7 @@ impl eframe::App for StrongholdApp {
             )
             .show(ui, |ui| self.top_bar(ui, now_ms));
         self.panes(ui, now_ms);
+        self.focus_hold(ui.ctx());
         self.notification_toasts(ui.ctx(), top_bar.response.rect.bottom());
         self.close_dialog(ui.ctx());
         self.worktree_cleanup(ui.ctx(), now_ms);
