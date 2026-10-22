@@ -87,6 +87,13 @@ pub enum PollerCommand {
 
 /// The Orca calls the poller makes, abstracted for tests.
 pub trait ClanSource: Send + 'static {
+    /// Local foreground agent evidence; unsupported sources leave identity unresolved.
+    fn agent_processes(
+        &self,
+        _terminals: &[Terminal],
+    ) -> Result<BTreeMap<String, crate::orca::processes::AgentProcess>, OrcaError> {
+        Ok(BTreeMap::new())
+    }
     fn terminals(&self) -> Result<Vec<Terminal>, OrcaError>;
     fn runs(&self) -> Result<Vec<Run>, OrcaError>;
     fn workers(&self) -> Result<Vec<Worker>, OrcaError>;
@@ -116,6 +123,13 @@ impl ClanSource for OrcaClient {
     fn gates(&self, run_id: &str) -> Result<Vec<crate::orca::gates::Gate>, OrcaError> {
         self.gate_list(run_id)
     }
+    fn agent_processes(
+        &self,
+        terminals: &[Terminal],
+    ) -> Result<BTreeMap<String, crate::orca::processes::AgentProcess>, OrcaError> {
+        OrcaClient::agent_processes(self, terminals)
+    }
+
     fn terminals(&self) -> Result<Vec<Terminal>, OrcaError> {
         self.terminal_list().map(|l| l.terminals)
     }
@@ -273,7 +287,7 @@ pub fn prompt_sample_candidates(
     let idle_ms = i64::try_from(idle_after.as_millis()).unwrap_or(i64::MAX);
     let mut candidates: Vec<&Terminal> = terminals
         .iter()
-        .filter(|t| t.connected && !t.orphaned)
+        .filter(|t| t.connected && (!t.orphaned || t.agent_process.agent().is_some()))
         .filter(|t| {
             matches!(
                 t.agent_identity,
@@ -536,6 +550,7 @@ enum CallKey {
     Gates(String),
     Inbox,
     Worktrees,
+    AgentProcesses,
 }
 
 /// The poller's merge state: latest values plus outstanding errors. Pure apart from the calls
@@ -545,6 +560,8 @@ pub struct PollState {
     sampler: PromptSampler,
     data: ClanData,
     errors: BTreeMap<CallKey, String>,
+    process_evidence: BTreeMap<String, Terminal>,
+    process_checked_ms: Option<i64>,
 }
 
 impl PollState {
@@ -554,6 +571,8 @@ impl PollState {
             schedule: Schedule::new(config),
             data: ClanData::default(),
             errors: BTreeMap::new(),
+            process_evidence: BTreeMap::new(),
+            process_checked_ms: None,
         }
     }
 
@@ -629,6 +648,49 @@ impl PollState {
                 d.worktree_names = crate::clan::chosen_worktree_names(&v);
                 d.worktrees = v;
             });
+        }
+        if due.runs_workers {
+            // Clear on error: stale process evidence must never authorize input.
+            self.process_evidence.clear();
+            self.process_checked_ms = Some(wall_ms);
+            match source.agent_processes(&self.data.terminals) {
+                Ok(evidence) => {
+                    self.errors.remove(&CallKey::AgentProcesses);
+                    for terminal in &self.data.terminals {
+                        if let Some(process) = evidence.get(&terminal.handle) {
+                            let mut observed = terminal.clone();
+                            observed.agent_process = process.clone();
+                            self.process_evidence
+                                .insert(terminal.handle.clone(), observed);
+                        }
+                    }
+                }
+                Err(err) => {
+                    self.errors.insert(
+                        CallKey::AgentProcesses,
+                        describe_error("agent processes", &err),
+                    );
+                }
+            }
+        }
+        for terminal in &mut self.data.terminals {
+            terminal.agent_process = crate::orca::processes::AgentProcess::Unknown;
+            if self
+                .process_checked_ms
+                .is_some_and(|at| wall_ms.saturating_sub(at) <= 15_000)
+                && let Some(observed) = self.process_evidence.get(&terminal.handle)
+                && observed.incarnation_id == terminal.incarnation_id
+                && observed.pty_id == terminal.pty_id
+            {
+                terminal.agent_process = observed.agent_process.clone();
+                match &terminal.agent_process {
+                    crate::orca::processes::AgentProcess::Running { agent, .. } => {
+                        terminal.agent_identity = Some(agent.clone())
+                    }
+                    crate::orca::processes::AgentProcess::Absent => terminal.agent_identity = None,
+                    crate::orca::processes::AgentProcess::Unknown => {}
+                }
+            }
         }
         if due.tasks {
             self.poll_tasks(source, wall_ms);
@@ -987,6 +1049,8 @@ mod tests {
         terminals: Vec<Terminal>,
         runs: Vec<Run>,
         workers: Vec<Worker>,
+        process_evidence: BTreeMap<String, crate::orca::processes::AgentProcess>,
+        fail_processes: bool,
         fail_terminals: bool,
         fail_runs: bool,
         fail_tasks_for: Option<String>,
@@ -1005,6 +1069,19 @@ mod tests {
     }
 
     impl ClanSource for Fake {
+        fn agent_processes(
+            &self,
+            _: &[Terminal],
+        ) -> Result<BTreeMap<String, crate::orca::processes::AgentProcess>, OrcaError> {
+            self.with(|s| {
+                if s.fail_processes {
+                    Err(api_error("process scan unavailable"))
+                } else {
+                    Ok(s.process_evidence.clone())
+                }
+            })
+        }
+
         fn gates(&self, run: &str) -> Result<Vec<crate::orca::gates::Gate>, OrcaError> {
             self.with(|s| {
                 s.calls.gates.push(run.into());
@@ -1099,6 +1176,61 @@ mod tests {
 
     fn secs(s: u64) -> Duration {
         Duration::from_secs(s)
+    }
+
+    #[test]
+    fn process_recovery_survives_polls_and_restart_but_not_incarnation_changes_or_scan_failure() {
+        use crate::orca::processes::AgentProcess;
+        let fake = Fake::default();
+        fake.with(|s| {
+            s.terminals = vec![Terminal {
+                handle: "coord".into(),
+                pty_id: Some("pty".into()),
+                incarnation_id: Some("one".into()),
+                connected: true,
+                writable: true,
+                orphaned: true,
+                ..Default::default()
+            }];
+            s.process_evidence.insert(
+                "coord".into(),
+                AgentProcess::Running {
+                    agent: AgentIdentity::Claude,
+                    foreground: true,
+                },
+            );
+        });
+        let mut poll = PollState::new(PollerConfig::default());
+        for seconds in [0, 2] {
+            let data = poll
+                .tick(&fake, Duration::from_secs(seconds), seconds as i64 * 1000)
+                .unwrap();
+            assert_eq!(
+                data.terminals[0].agent_identity,
+                Some(AgentIdentity::Claude)
+            );
+            assert!(crate::detect::claude_session_live(&data.terminals[0]));
+        }
+        let restarted = PollState::new(PollerConfig::default())
+            .tick(&fake, Duration::ZERO, 3000)
+            .unwrap();
+        assert!(crate::detect::claude_session_live(&restarted.terminals[0]));
+        fake.with(|s| s.terminals[0].incarnation_id = Some("replacement".into()));
+        let replaced = poll.tick(&fake, Duration::from_secs(4), 4000).unwrap();
+        assert_eq!(replaced.terminals[0].agent_process, AgentProcess::Unknown);
+        assert_eq!(replaced.terminals[0].agent_identity, None);
+        fake.with(|s| s.fail_processes = true);
+        let failed = poll.tick(&fake, Duration::from_secs(10), 10_000).unwrap();
+        assert_eq!(failed.terminals[0].agent_process, AgentProcess::Unknown);
+        assert!(!crate::detect::claude_session_live(&failed.terminals[0]));
+        fake.with(|s| {
+            s.fail_processes = false;
+            s.terminals[0].agent_identity = Some(AgentIdentity::Claude);
+            s.process_evidence
+                .insert("coord".into(), AgentProcess::Absent);
+        });
+        let exited = poll.tick(&fake, Duration::from_secs(20), 20_000).unwrap();
+        assert_eq!(exited.terminals[0].agent_identity, None);
     }
 
     #[test]
