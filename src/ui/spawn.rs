@@ -709,11 +709,17 @@ impl SpawnDialog {
                 }
                 ui.label("Label");
                 ui.add(
-                    egui::TextEdit::singleline(&mut form.label).hint_text("optional dwarf label"),
+                    egui::TextEdit::singleline(&mut form.label)
+                        .hint_text("optional dwarf label")
+                        .desired_width(480.0),
                 );
                 ui.end_row();
                 ui.label("Source link");
-                ui.add(egui::TextEdit::singleline(&mut form.link).hint_text("optional source URL"));
+                ui.add(
+                    egui::TextEdit::singleline(&mut form.link)
+                        .hint_text("optional source URL")
+                        .desired_width(480.0),
+                );
                 ui.end_row();
                 ui.label("Linear issue");
                 ui.add(
