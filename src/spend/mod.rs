@@ -269,8 +269,8 @@ impl Ledger {
         provider: &str,
         zone: &TimeZone,
     ) -> std::io::Result<(u64, bool)> {
-        let file = File::open(path)?;
-        let meta = file.metadata()?;
+        // Most transcripts are finished. Poll their metadata without opening them.
+        let meta = fs::metadata(path)?;
         let modified_ns = meta
             .modified()?
             .duration_since(std::time::UNIX_EPOCH)
@@ -286,7 +286,7 @@ impl Ledger {
             return Ok((0, false));
         }
         let start = cursor.offset;
-        let mut reader = BufReader::new(file);
+        let mut reader = BufReader::new(File::open(path)?);
         reader.seek(SeekFrom::Start(start))?;
         let mut line = Vec::new();
         let mut partial = false;

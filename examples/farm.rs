@@ -7,6 +7,7 @@
 //! `--envoy-punch-at-ms 24` freezes that wobble for a reproducible native capture.
 //! `--envoy-send --shot out.png` captures the outgoing beam and camera wobble.
 //! `--spend-output N` previews the daily gold pile with synthetic usage.
+//! `--gold-rain` adds output every three seconds to preview falling coins.
 //! `--outline fine|regular|bold` chooses ink width.
 //! `--scrying` shows the working rune priest; `--stopped` darkens the rune stone.
 //! `--bridge-down` and `--approval` show the Envoy receiver health; `--parked` parks three
@@ -313,6 +314,8 @@ fn main() -> eframe::Result {
                 _palette_cache: palette_cache,
                 shot,
                 voice_shots: args.iter().any(|a| a == "--voice-shots"),
+                gold_rain: args.iter().any(|a| a == "--gold-rain"),
+                gold_tick: 0,
                 king_throw: args.iter().any(|a| a == "--king-throw"),
                 envoy_send: args.iter().any(|a| a == "--envoy-send"),
                 envoy_punch_at_s,
@@ -339,6 +342,8 @@ struct Demo {
     clan: ClanView,
     farm: FarmView,
     shot: Option<String>,
+    gold_rain: bool,
+    gold_tick: u64,
     king_throw: bool,
     envoy_send: bool,
     envoy_punch_at_s: Option<f64>,
@@ -567,6 +572,21 @@ impl eframe::App for Demo {
         false
     }
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+        if self.gold_rain {
+            let tick = ((self.started.elapsed().as_secs_f64() + 2.2) / 3.0) as u64;
+            if tick > self.gold_tick {
+                self.gold_tick = tick;
+                let spend = std::sync::Arc::make_mut(&mut self.farm.spend);
+                let day = spend.days.entry(stronghold::spend::today()).or_default();
+                day.tokens.output += 5_000;
+                day.providers.entry("Claude".into()).or_default().output += 5_000;
+                day.models
+                    .entry("Claude / demo-model".into())
+                    .or_default()
+                    .output += 5_000;
+                day.agents.entry("Claude:demo".into()).or_default().output += 5_000;
+            }
+        }
         if let Some(time) = self.envoy_punch_at_s {
             // Freeze egui animation time; screenshot scheduling still uses wall time.
             ui.ctx().input_mut(|i| i.time = time);
