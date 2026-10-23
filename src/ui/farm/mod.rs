@@ -753,10 +753,11 @@ impl FarmView {
         let shown = self
             .gold_counter
             .update(&gold_date, gold_output, now_s, gold_ready);
-        gold::paint(&painter, sprites, &scene, &self.spend, gold_output, shown);
+        gold::paint(&painter, sprites, &scene, gold_output);
         self.gold_rain
             .update(&gold_date, gold_output, now_s, gold_ready);
         self.gold_rain.paint(&painter, &scene, gold_output, now_s);
+        gold::headline(&painter, &scene, &self.spend, shown);
         let mut captions = if self.hide_plain_terminals {
             Vec::new()
         } else {

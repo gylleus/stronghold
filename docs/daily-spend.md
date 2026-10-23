@@ -99,9 +99,13 @@ with synthetic history; `--light` and `--empty` cover both themes and a fresh in
 Dashboard tests cover K/M/B rounding boundaries, all-time aggregation, calendar gaps,
 metric/period clicks, and updating totals when a new snapshot arrives.
 
-Fresh increases in today's output trigger a short, bounded shower of pixel coins
-onto the pile (myr-dfvq). Startup/backfill, returning to the hold, and day changes
-establish a baseline without a shower. Reduce Motion disables it. The poll interval
+Fresh increases in today's output refill a reservoir that pours pixel coins onto
+the pile (myr-rv05). Each 1,000 output tokens adds one second of pouring, with a
+0.4-second minimum and at most 12 seconds queued. Further increases extend the
+stream without restarting airborne coins; after the reservoir drains, the last
+coins finish landing. Emission and particle lifetime bound the number in flight.
+Startup/backfill, returning to the hold, day changes and decreases establish a
+baseline without a shower. Reduce Motion clears the reservoir and coins. The poll interval
 is three seconds after a scan finishes; usage appears only after Claude/Codex writes
 its usage record, so this is not a live count of streamed text. No agents or provider
 APIs are queried. `cargo run --example farm -- --dwarves 2 --spend-output 300000
