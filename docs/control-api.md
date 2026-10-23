@@ -154,7 +154,8 @@ waiting for Orca. There is no queue mutation method.
 
 ### `agents`
 
-Lists agents. Every param is an optional filter, and filters combine with AND:
+Lists active snapshot agents. `include_history: true` also includes ended dispatch attempts;
+it defaults to false. Other params are optional filters and combine with AND:
 
 | param | type | matches |
 |---|---|---|

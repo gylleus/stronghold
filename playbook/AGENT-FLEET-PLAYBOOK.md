@@ -308,7 +308,7 @@ comment) so it describes the design as it now stands, then marks it.
 
 ## Reporting to {user}
 
-Use `report_to_karl {kind: done|question|blocked, summary, url?}` for a handover, decision or
+Use `report_to_karl {kind: done|question|blocked|todo, summary, action?, action_type?, url?}` for a handover, decision or
 blocker needing {user}'s attention, never routine progress. It records a durable report on your
 own node (badge, summary and link in the hold), floats it to the top of {user}'s attention list
 and pops a notification. It works while Stronghold is down and never posts into the King chat.
@@ -331,13 +331,15 @@ for status; it does not relay or summarize results unasked. Reports are agent da
 - **Handover or blocker:** use `report_to_karl` as above. Coordinators and standalone sessions
   reach {user} directly; workers use their coordinator, except for the protocol's bus-failure
   and credential exceptions. One alert per event: never add `notify` or `ask_user` to a report.
-- **Credentials or permissions:** `notify` (`title`, `message`, `severity`, `url`) is only for
-  a concrete step `report_to_karl` doesn't cover, such as entering a passkey or 2FA in another
-  app. Say what is needed and what it unblocks, with `severity: warn` (`urgent` if it can't
-  wait), then wait ≥10 min, polling. Don't also report the same event. Prompts and menus
-  Stronghold already detects need no extra alert. If Stronghold is down, `notify` queues;
-  for a step that can't wait, also use
-  `osascript -e 'display dialog "Agent <track> needs you: <what>" with title "orca clan" buttons {"OK"} giving up after 300'`.
+- **Credentials and setup steps:** use `report_to_karl {kind: todo, summary, action}`.
+  `action` is the exact command, link or step, without secrets. Set `action_type: command`
+  for shell commands (without a leading `!`), or `link` / `step` (the default) for other tasks.
+  Example: `{kind: todo, summary: "Authenticate gcloud to unblock deployment checks",
+  action: "gcloud auth login", action_type: command}`. These tasks belong in **For Karl to do**,
+  not `blocked` or `notify`. Wait without polling: **Done** sends `Karl did it: <item>` through
+  the terminal send path so you can resume. **Snooze 1 h** keeps the wait and whip exemption.
+  **Run in terminal** opens the chat's command review; only {user}'s click runs it, and they
+  still press Done once the step is complete. Prompts Stronghold detects need no extra alert.
 - Task-scoped decisions created with `gate-create` appear in Stronghold on the coordinator
   and in the King column, with options and a free-text answer. Resolving one resumes the task;
   the whip leaves tasks with pending gates alone. Use `ask_user` for other human questions.
@@ -446,7 +448,7 @@ evidence is dropping. Never double-execute writes: dry-run diff the intended mut
 | Agent asked {user} in the chat and waited hours unseen                   | `ask_user` before ending any turn that waits on {user}'s answer                                          |
 | Finished sessions sat idle until {user} closed them by hand            | `report_to_karl` with `kind: done`, then stay; `finish_session` once {user} says go                    |
 | Results polluted the King chat                                         | Dwarves use `report_to_karl`; the King reads `attention_queue` only for requested status               |
-| The same event alerted twice                                           | One of `report_to_karl`, `ask_user` or a task gate; `notify` only for a separate credential/permission step |
+| The same event alerted twice                                           | One of `report_to_karl`, `ask_user` or a task gate; `todo` for credential/setup steps |
 
 ## Fallback: Stronghold not running
 

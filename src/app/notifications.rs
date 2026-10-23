@@ -11,7 +11,6 @@ use std::path::PathBuf;
 use eframe::egui;
 use serde_json::Value;
 
-use super::open_in_browser;
 use super::{StrongholdApp, now_ms};
 use crate::control::ControlError;
 use crate::model::NodeId;
@@ -186,6 +185,13 @@ impl StrongholdApp {
         if let Some(failure) = self.notifier.failures().pop() {
             self.notifications.last_failure = Some(failure);
         }
+        if let Some(snapshot) = &self.snapshot {
+            self.notifications.dirty |= self
+                .notifications
+                .center
+                .history
+                .resolve_report_labels(snapshot);
+        }
         self.poll_notification_permission(ctx);
         self.take_pending_notifications();
         self.open_clicked_notifications(ctx);
@@ -326,23 +332,11 @@ impl StrongholdApp {
         let Some(entry) = notes.center.history.get(id).cloned() else {
             return;
         };
-        if open_url && let Some(url) = &entry.url {
-            open_in_browser(url);
-        }
         let target = entry.target.as_deref();
-        let node = target
-            .and_then(|t| notify::resolve_target(self.snapshot.as_ref()?, t))
-            .or_else(|| {
-                self.attention
-                    .ordered_entries()
-                    .iter()
-                    .find(|e| {
-                        e.report.as_ref().is_some_and(|r| {
-                            r.url.as_deref().is_some_and(|url| Some(url) == target)
-                        })
-                    })
-                    .map(|e| NodeId(e.node_id.clone()))
-            });
+        let node = self.report_link_node(target);
+        if open_url && let Some(url) = &entry.url {
+            self.open_agent_link(node.as_ref(), url);
+        }
         match node {
             None if target.is_some_and(|t| t.starts_with(super::lorekeeper::TARGET)) => {
                 self.ledger_panel.open_requested = true;
@@ -369,8 +363,11 @@ impl StrongholdApp {
             NoticeAction::OpenUrl(id) => {
                 notes.dirty |= notes.center.history.mark_read(id);
                 notes.toasts.remove(id);
-                if let Some(url) = notes.center.history.get(id).and_then(|e| e.url.as_deref()) {
-                    open_in_browser(url);
+                if let Some(entry) = notes.center.history.get(id).cloned()
+                    && let Some(url) = &entry.url
+                {
+                    let node = self.report_link_node(entry.target.as_deref());
+                    self.open_agent_link(node.as_ref(), url);
                 }
             }
             NoticeAction::MarkAllRead => {

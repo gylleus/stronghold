@@ -47,7 +47,7 @@ Every tool returns a compact, chat-ready text block. Most also return `structure
 |---|---|---|---|
 | `clan_status` | – | `status`, `agents` ×4, `quotas` | read-only |
 | `attention_queue` | – | `attention_queue` (saved queue when the app is down) | read-only |
-| `list_agents` | `state`, `kind` (string or list), `run`, `repo`, `needs_input`, `live`, `parked`, `text`, `limit` (default 50, max 500) | `agents` | read-only |
+| `list_agents` | `state`, `kind` (string or list), `run`, `repo`, `needs_input`, `live`, `parked`, `include_history` (default false), `text`, `limit` (default 50, max 500) | `agents` | read-only |
 | `get_agent` | `id`, `lines` (default 40) | `agent` | read-only |
 | `send_to_agent` | `id`, `text`, `submit` (default true) | `send` | destructive |
 | `press_key` | `id`, `key`: `enter` \| `esc` \| `interrupt` | `enter` / `esc` / `interrupt` | destructive |
@@ -71,12 +71,12 @@ Every tool returns a compact, chat-ready text block. Most also return `structure
 | `review_queue` | – | `review_queue` (the saved queue when the app is down) | read-only |
 | `open_in_orca` | `id`, `what` (`diff`, `pr`, `url`), `url` (required for `url`, optional for `pr`) | `agent` (identity only), then Orca CLI | navigation |
 | `notify` | `title`, `message`, `severity` (`info` \| `warn` \| `urgent`), `url`, `agent` | `notify` (queued in `pending-notifications.jsonl` when the app is down) | not destructive |
-| `report_to_karl` | `kind` (`done` \| `question` \| `blocked`), `summary`, `url?` | – (durable caller-node report, online or offline) | not destructive |
+| `report_to_karl` | `kind` (`done` \| `question` \| `blocked` \| `todo`), `summary`, `action?`, `action_type?`, `url?` | – (durable caller-node report, online or offline) | not destructive |
 | `tell_king` (deprecated) | `message`, `kind` (`info` \| `question` \| `blocked`), `url` | – (compatibility report; `info` → `done`) | not destructive |
 | `king_inbox` (deprecated) | `limit` (default 20, max 100) | – (legacy inbox read) | read-only |
 | `ask_user` | `question`, `context`, `severity` (`info` \| `warn` \| `urgent`), `url` | `ask` | not destructive |
 | `finish_session` | `summary`, `approval` (`user` \| `trivial`), `outcome` (`done` \| `handed_over` \| `abandoned`), `pr_url`, `force` | `finish` (a `dry_run` check, then the real one) | destructive |
-| `spawn_session` | `mode` (`worktree` \| `new_worktree` \| `worker`), `prompt`, plus `worktree`, `repo` + `name`, `base_branch`, `linear_issue`, `run_id`, `terminal`, `title`, `label`, `agent`, `model`, `effort`, `allow_suffix` | `spawn` | destructive |
+| `spawn_session` | `mode` (`worktree` \| `new_worktree` \| `worker`), `prompt`, plus `worktree`, `repo` + `name`, `base_branch`, `linear_issue`, `run_id`, `terminal`, `title`, `label`, `agent`, `coordinator`, `model`, `effort`, `allow_suffix` | `spawn` | destructive |
 | `quick_commands` | `repo` (optional id, name or path) | read-only Orca profile | read-only |
 | `run_quick_command` | `id` or exact `label`, `worktree` | `spawn` for agent prompts; Orca terminal create for shells | destructive |
 | `clean_worktrees` | `dry_run` (**default true**), `ids` (needed with `dry_run: false`) | – (runs `orca`, `git`, `gh` itself) | destructive |
@@ -151,11 +151,12 @@ reports only). Older done cards fold under **Waiting to wrap**; questions and bl
 above them. A green ↗ badge in the hold means **Ready to wrap**: idle with a done report and
 fresh evidence of a clean worktree that is merged, or pushed with no open PR.
 
-`notify` is only for a credential or permission step a report doesn't cover, such as a passkey
-in another app. It pops up (per Notifications settings) and stays in the user's inbox,
-attributed to the caller's terminal like `mark_pr_ready`. Use warn, or urgent if it can't wait;
-never use it for routine progress or add it to a report, ask or already-detected prompt for the
-same event. Workers use their coordinator except for the protocol's credential exception. Identical
+Credential, permission and setup steps use `report_to_karl` with `kind: todo` and `action`,
+including passkeys in another app. The report supplies the notification; wait for Done without
+polling. `notify` remains the low-level notification tool: it pops up (per Notifications
+settings) and stays in the user's inbox, attributed to the caller's terminal like `mark_pr_ready`.
+Never use it for routine progress or add it to a report, ask or already-detected prompt for the
+same event. Workers use their coordinator except for the protocol's credential todo exception. Identical
 repeats collapse, each agent gets at most 5 per 10 minutes, and quiet mode lets only `urgent`
 through. When the app isn't running, `notify` appends the notification to
 `<data dir>/pending-notifications.jsonl` (like `mark_pr_ready`'s `pr-ready.jsonl`) and answers
@@ -228,6 +229,15 @@ that Orca doesn't list are reported, never touched.
 All tools set `openWorldHint: false`. Agent ids are node ids from `list_agents` or
 `clan_status` (`term:…`, `dispatch:…`, `sub:…`). A terminal handle or an exact label also
 works.
+
+### Historical attempts
+
+Ended dispatch attempts are excluded from the snapshot’s active nodes, sidebar, search,
+`clan_status` and King counts. `list_agents {"include_history":true}` adds historical
+dispatch rows for runs with live terminals; the other filters and limit still apply.
+Released workers retain their existing short fade. Select a live worker and open its
+**N earlier attempts** chip to inspect ended attempts of the same run and task, including
+recorded failure reasons. When no reason was retained, the chip says so.
 
 ### Parked agents
 
@@ -436,8 +446,31 @@ printf '%s\n' \
 
 `report_to_karl {"kind":"done", "summary":"Review complete; findings in the report", "url":"/absolute/path/report.md"}`
 records a durable report on the caller's own node, attributed from the MCP process's Orca
-environment. Required `kind` is `done`, `question` or `blocked`; `summary` states what is ready
+environment. Required `kind` is `done`, `question`, `blocked` or `todo`; `summary` states what is ready
 or needed. Optional `url` is the PR, another HTTP(S) link or an absolute path to a report file.
+
+Credential and setup tasks use `kind: todo`, with required `action` (1–4000 characters):
+
+```json
+{"kind":"todo", "summary":"Authenticate gcloud", "action":"gcloud auth login", "action_type":"command"}
+```
+
+`action_type` is `command`, `link` or `step` (default). Command actions contain the exact shell
+command without a leading `!`; link and step actions are never guessed to be executable.
+These fields are only accepted for todos. Never put secrets in a report.
+
+**For Karl to do (N)** in the top bar opens a separate list above Reports, also in the sidebar.
+**Done** sends `Karl did it: <summary> — <action>` to the requesting dwarf using the existing
+terminal send path, then acknowledges that exact report only after delivery succeeds. Failure
+keeps the todo open with an error. A replacement report is never cleared by an older completion.
+**Snooze 1 h** persists across restarts, hides the item in a Snoozed group and excludes it from
+the active count. Open todos, including snoozed ones, share the waiting-on-Karl whip exemption.
+**Copy command** copies the exact command (other actions offer Copy step). Command items offer
+**Run in terminal**: it opens the chat's existing review modal and uses the native bang-command
+path only after the user's click. Running does not mark the item done. Closed/unavailable
+agents retain their todos with Dismiss, but cannot receive Done or Run until their terminal is available.
+Agents wait for Done without polling; credential/setup steps use todo, never blocked or notify.
+Like other reports, a newer report from the same dwarf replaces its earlier one.
 
 The top bar's **Reports (N)** button opens the pending reports, with summaries, links and
 Dismiss/Acknowledge controls. The same cards appear under **Reports & attention** in the Clan
@@ -580,3 +613,22 @@ worktree produce an error instead of selecting one. The UI offers the same navig
 the review queue, dwarf menu and command palette, alongside existing system-browser links.
 The tool resolves `id` through the read-only agent API (headless fallback supported), then
 runs the shared navigation in the MCP process; it does not add a control mutation.
+
+
+### Quota-aware starts
+
+`spawn_session` leaves an omitted `agent` for the app to resolve from Settings → General.
+The default quota rule activates at 80% Claude weekly usage (the threshold is configurable
+and the rule can be disabled): ordinary dwarves default to Codex; `coordinator: true` sessions
+default to Claude Sonnet with medium effort. Coordinator is a spawn intent, not a request to
+create an Orca run, and cannot be combined with `mode: "worker"`. Explicit agents and models
+win. A model/effort supplied without an agent stays with the configured provider rather than
+moving to Codex. The result includes the resolved `agent` and a `quota_rule` explanation when
+quota defaults changed the launch.
+
+`clan_status` and `quotas` include the current rule and all quota windows. The King's next user
+turn includes the same quota snapshot. An expired reset timestamp remains visible as awaiting
+refresh until the provider reports new usage; it does not prove the quota is available again.
+Threshold notifications fire once at 80% and once at 95% for each provider/window/reset, with
+receipts stored in `quota-alerts.json` across app restarts. Failed or expired readings do not
+raise new notifications.

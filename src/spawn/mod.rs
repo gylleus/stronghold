@@ -9,6 +9,7 @@
 pub mod catalog;
 pub mod exec;
 pub mod interrupted;
+pub mod kickoff;
 pub mod pending;
 pub mod resolve;
 pub mod restricted;
@@ -39,7 +40,10 @@ pub const WORKER_START_TIMEOUT_MS: u64 = 90_000;
 const TITLE_CHARS: usize = 60;
 
 /// The agent CLI to launch.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Hash)]
+#[derive(
+    Debug, Clone, Copy, PartialEq, Eq, Default, Hash, serde::Serialize, serde::Deserialize,
+)]
+#[serde(rename_all = "snake_case")]
 pub enum Agent {
     #[default]
     Claude,

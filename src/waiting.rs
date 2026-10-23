@@ -166,6 +166,59 @@ mod tests {
     }
 
     #[test]
+    fn todo_and_snoozed_todo_wait_until_completion() {
+        let data = ClanData {
+            terminals: vec![crate::orca::Terminal {
+                handle: "worker".into(),
+                connected: true,
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+        let mut report = crate::agent_reports::Report::new(
+            &json!({"kind":"todo","summary":"Login","action":"gcloud auth login"}),
+            Origin {
+                terminal_handle: Some("worker".into()),
+                ..Default::default()
+            },
+            10,
+        )
+        .unwrap();
+        for (snoozed, acknowledged, expected) in [
+            (None, false, true),
+            (Some(3_600_100), false, true),
+            (Some(3_600_100), true, false),
+        ] {
+            report.snoozed_until_ms = snoozed;
+            report.acknowledged = acknowledged;
+            let entry = Entry {
+                node_id: report.node_id.clone(),
+                handle: "worker".into(),
+                label: "Dwarf".into(),
+                slot: 0,
+                queued_at_ms: 10,
+                report: Some(report.clone()),
+            };
+            let mut snapshot = ClanSnapshot::build(&data, 100);
+            snapshot
+                .nodes
+                .iter_mut()
+                .find(|n| n.id == NodeId::terminal("worker"))
+                .unwrap()
+                .state = NodeState::Idle;
+            snapshot.apply_reports(std::slice::from_ref(&entry));
+            let waiting =
+                WaitingOnKarl::collect(&data, &snapshot, &ReviewQueue::default(), &[entry], 100);
+            assert_eq!(waiting.handles.contains("worker"), expected);
+            snapshot.apply_waiting_on_karl(waiting);
+            assert_eq!(
+                snapshot.node(&NodeId::terminal("worker")).unwrap().state,
+                NodeState::Idle
+            );
+        }
+    }
+
+    #[test]
     fn merge_wait_ends_on_merge_release_or_redispatch() {
         let mut data = worker_data();
         let mut queue = ReviewQueue::default();

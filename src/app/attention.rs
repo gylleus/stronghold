@@ -33,6 +33,55 @@ pub(super) fn gate_targets(
 
 impl StrongholdApp {
     pub(super) fn report_actions(&mut self, response: crate::ui::agent_reports::Response) {
+        if let Some(kickoff) = response.start_dwarf {
+            self.spawn.dialog.open_kickoff(kickoff);
+        }
+        if let Some(id) = response.snooze {
+            self.reports_panel.error = self
+                .attention
+                .snooze_todo(&id, super::now_ms())
+                .err()
+                .map(|error| format!("Could not snooze: {error}"));
+        }
+        if let Some(id) = response.complete_todo {
+            let entry = self
+                .attention
+                .ordered_entries()
+                .iter()
+                .find(|e| e.report.as_ref().is_some_and(|r| r.id == id))
+                .cloned();
+            if let Some(entry) = entry {
+                let node = NodeId(entry.node_id);
+                if !entry.handle.is_empty() && !self.input.text_pending(&entry.handle) {
+                    self.reports_panel.error = None;
+                    self.apply_terminal_response(
+                        node,
+                        crate::ui::terminal::TerminalPanelResponse {
+                            requests: vec![crate::ui::terminal::ActionRequest {
+                                action: Action::CompleteTodo {
+                                    handle: entry.handle,
+                                    report_id: id,
+                                },
+                                kind: crate::ui::terminal::InputKind::SuggestedCommand,
+                            }],
+                            ..Default::default()
+                        },
+                    );
+                }
+            }
+        }
+        if let Some((id, command)) = response.run_command {
+            let handle = self
+                .snapshot
+                .as_ref()
+                .and_then(|s| s.node(&id))
+                .and_then(|n| n.terminal_handle.clone());
+            if let Some(handle) = handle {
+                self.select_and_focus(id);
+                self.bring_forward = Some(crate::ui::dock::Pane::Conversation);
+                self.input.review_command(handle, command);
+            }
+        }
         if !response.wrap.is_empty() {
             self.request_wrap_up(&response.wrap);
         }
@@ -64,7 +113,7 @@ impl StrongholdApp {
         }
         if let Some(url) = response.open {
             if crate::notify::agent::is_web_url(&url) {
-                super::open_in_browser(&url);
+                self.open_agent_link(response.open_node.as_ref(), &url);
             } else if std::path::Path::new(&url).is_absolute() {
                 std::thread::spawn(move || {
                     if let Err(error) = std::process::Command::new("/usr/bin/open")
@@ -79,6 +128,65 @@ impl StrongholdApp {
         }
     }
 
+    /// Shared report/alert link route. Worktree lookup and browser launch stay off the UI thread.
+    pub(super) fn open_agent_link(&self, id: Option<&NodeId>, url: &str) {
+        if !crate::notify::agent::is_web_url(url) {
+            return;
+        }
+        let node = id.and_then(|id| self.snapshot.as_ref()?.node(id));
+        let path = node.and_then(|n| n.worktree_path.clone());
+        let handle = node
+            .and_then(|n| n.terminal_handle.clone())
+            .or_else(|| {
+                id.and_then(|id| {
+                    self.attention
+                        .ordered_entries()
+                        .iter()
+                        .find(|e| e.node_id == id.0 && !e.handle.is_empty())
+                        .map(|e| e.handle.clone())
+                })
+            })
+            .or_else(|| id.and_then(|id| id.0.strip_prefix("term:").map(str::to_owned)));
+        let url = url.to_owned();
+        std::thread::spawn(move || {
+            let opened = if path.is_some() || handle.is_some() {
+                crate::orca::OrcaClient::new()
+                    .timeout(std::time::Duration::from_secs(5))
+                    .open_report_link(handle.as_deref(), path.as_deref(), &url)
+            } else {
+                Err("No dwarf worktree for this link".into())
+            };
+            match opened {
+                Ok(_) => {
+                    if let Err(error) = crate::actions::activate_orca() {
+                        log::warn!("{error}");
+                    }
+                }
+                Err(error) => {
+                    log::debug!("Opening report in default browser: {error}");
+                    super::open_in_browser(&url);
+                }
+            }
+        });
+    }
+
+    pub(super) fn report_link_node(&self, target: Option<&str>) -> Option<NodeId> {
+        target
+            .and_then(|t| crate::notify::resolve_target(self.snapshot.as_ref()?, t))
+            .or_else(|| {
+                self.attention
+                    .ordered_entries()
+                    .iter()
+                    .find(|e| {
+                        Some(e.node_id.as_str()) == target
+                            || e.report.as_ref().is_some_and(|r| {
+                                r.url.as_deref().is_some_and(|url| Some(url) == target)
+                            })
+                    })
+                    .map(|e| NodeId(e.node_id.clone()))
+            })
+    }
+
     pub(super) fn remove_attention(&mut self, id: &NodeId) {
         if self.attention.remove(id) {
             self.farm.set_attention(self.attention.ordered_entries());
@@ -86,7 +194,10 @@ impl StrongholdApp {
     }
 
     pub(super) fn attention_input(&mut self, action: &Action) {
-        if let Action::Send { handle, .. } | Action::Shell { handle, .. } = action {
+        if let Action::Send { handle, .. }
+        | Action::Shell { handle, .. }
+        | Action::CompleteTodo { handle, .. } = action
+        {
             self.remove_attention(&NodeId::terminal(handle));
         }
     }

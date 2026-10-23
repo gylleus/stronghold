@@ -156,7 +156,7 @@ impl HeadlessControl {
             },
         };
         let snapshot = ClanSnapshot::build(&data, now);
-        let view = StatusView::build(&ViewInputs {
+        let mut view = StatusView::build(&ViewInputs {
             snapshot: Some(&snapshot),
             data: Some(&data),
             claude: None,
@@ -171,6 +171,10 @@ impl HeadlessControl {
             whip_settings_open: false,
             now_ms: now,
         });
+        let settings = crate::whip::Settings::path()
+            .map(|p| crate::whip::Settings::load_from(&p).settings)
+            .unwrap_or_default();
+        view.quotas.spawn_guidance = Some(settings.spawn.quota_guidance(&quotas));
         Self::from_saved_attention(
             view,
             Arc::new(orca),

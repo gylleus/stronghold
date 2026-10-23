@@ -593,12 +593,10 @@ impl AppEnvoy {
             .filter(|d| {
                 d.status == DraftStatus::Pending
                     && d.auto_at_ms.is_some()
-                    && d.destination().is_some_and(|c| {
-                        matches!(
-                            settings.approval(c),
-                            crate::envoy::settings::ApprovalMode::Approve
-                        )
-                    })
+                    && matches!(
+                        settings.draft_approval(d),
+                        crate::envoy::settings::ApprovalMode::Approve
+                    )
             })
             .map(|d| d.id.clone())
             .collect();
@@ -716,6 +714,7 @@ impl AppEnvoy {
                         required(args, "rationale")?.into(),
                         now_ms(),
                     );
+                    draft.content_kind = crate::envoy::content::ContentKind::from_args(args)?;
                     draft.slack_link = event.permalink.clone();
                     draft.manual_approval = match args.get("manual_approval") {
                         None => false,
@@ -1171,6 +1170,10 @@ impl AppEnvoy {
         king: impl FnOnce(&str) -> bool,
     ) -> (String, Result<bool, String>) {
         match action {
+            crate::ui::envoy::DraftAction::StartDwarf(_) => (
+                String::new(),
+                Err("Launch drafts belong to the New dwarf dialog".into()),
+            ),
             crate::ui::envoy::DraftAction::DeleteRequest(id) => {
                 let result = self.delete_request(&id).map(|()| false);
                 (id, result)
@@ -1324,6 +1327,10 @@ impl StrongholdApp {
             self.envoy_core.settings().dry_run,
             self.envoy_core.error.as_deref(),
         );
+        if let Some(crate::ui::envoy::DraftAction::StartDwarf(kickoff)) = action {
+            self.spawn.dialog.open_kickoff(kickoff);
+            return;
+        }
         if let Some(action) = action {
             let pause = matches!(action, crate::ui::envoy::DraftAction::Pause(_));
             let ready = self.chat_ready();
@@ -1821,7 +1828,24 @@ pub fn can_forward(
     typing: bool,
     composer: Option<crate::detect::ComposerState>,
 ) -> bool {
-    if !idle || typing || terminal.orphaned || !terminal.writable {
+    if !idle
+        || typing
+        || !terminal.writable
+        || (terminal.orphaned && terminal.agent_process.agent().is_none())
+        || matches!(
+            terminal.agent_process,
+            crate::orca::processes::AgentProcess::Running {
+                foreground: false,
+                ..
+            }
+        )
+    {
+        return false;
+    }
+    if !matches!(
+        terminal.effective_identity(),
+        Some(crate::orca::AgentIdentity::Claude | crate::orca::AgentIdentity::Codex)
+    ) {
         return false;
     }
     if let Some(composer) = composer {
@@ -1833,7 +1857,7 @@ pub fn can_forward(
     if crate::detect::detect_in_preview(preview).is_some() {
         return false;
     }
-    let live = match terminal.agent_identity {
+    let live = match terminal.effective_identity() {
         Some(crate::orca::AgentIdentity::Claude) => crate::detect::claude_session_live(terminal),
         Some(crate::orca::AgentIdentity::Codex) => preview.lines().any(|l| l.trim() == "›"),
         _ => false,

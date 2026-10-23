@@ -25,6 +25,8 @@ pub struct EnvoySettings {
     #[serde(deserialize_with = "poll_secs")]
     pub poll_secs: u64,
     pub policies: Vec<Policy>,
+    /// Factual replies in the designated agent channel use a short veto window.
+    pub auto_agent_facts: bool,
     /// A batch typed after this much quiet since the last one starts a fresh context; `0`
     /// resets before every batch. Bursts share one context.
     pub fresh_after_secs: u64,
@@ -67,6 +69,23 @@ impl EnvoySettings {
         }
         Ok(())
     }
+    pub fn draft_approval(&self, draft: &super::drafts::Draft) -> ApprovalMode {
+        if !draft.allows_auto() {
+            return ApprovalMode::Approve;
+        }
+        let Some(conversation) = draft.destination() else {
+            return ApprovalMode::Approve;
+        };
+        // Explicit destination policies retain precedence, including a manual override.
+        if self.auto_agent_facts
+            && conversation == AGENT_COMMS
+            && !self.policies.iter().any(|p| p.destination == conversation)
+        {
+            return ApprovalMode::Auto { veto_secs: 15 };
+        }
+        self.approval(conversation)
+    }
+
     pub fn approval(&self, conversation: &str) -> ApprovalMode {
         for selector in [
             conversation,
@@ -85,6 +104,8 @@ impl EnvoySettings {
     }
 }
 
+pub const AGENT_COMMS: &str = "C0BHZLG3X63";
+
 pub const MIN_POLL_SECS: u64 = 30;
 
 fn poll_secs<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<u64, D::Error> {
@@ -102,6 +123,7 @@ impl Default for EnvoySettings {
             github_owner: String::new(),
             poll_secs: 120,
             policies: Vec::new(),
+            auto_agent_facts: true,
             fresh_after_secs: 300,
             reset_after_events: 40,
             reset_after_tokens: 80_000,
@@ -129,6 +151,14 @@ mod tests {
         let s: EnvoySettings = serde_json::from_str(r#"{"model":"opus"}"#).unwrap();
         assert_eq!(s.model.as_deref(), Some("opus"));
         assert!(s.dry_run);
+        assert!(s.auto_agent_facts);
+        let disabled: EnvoySettings =
+            serde_json::from_str(r#"{"auto_agent_facts":false}"#).unwrap();
+        assert!(!disabled.auto_agent_facts);
+        assert_eq!(
+            disabled,
+            serde_json::from_value(serde_json::to_value(&disabled).unwrap()).unwrap()
+        );
         assert!(s.channels.is_empty());
         assert!(s.user_id.is_empty());
         assert!(s.github_owner.is_empty());

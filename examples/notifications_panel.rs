@@ -39,6 +39,7 @@ fn entry(
         target: agent.map(|a| format!("term_{a}")),
         sender: agent.map(|a| format!("term_{a}")),
         agent_label: agent.map(Into::into),
+        report_badge: None,
         count,
         read,
     }
@@ -46,7 +47,7 @@ fn entry(
 
 /// Oldest first, as the history keeps them.
 fn entries() -> Vec<Entry> {
-    vec![
+    let mut entries = vec![
         entry(
             1,
             95,
@@ -108,7 +109,16 @@ fn entries() -> Vec<Entry> {
             1,
             false,
         ),
-    ]
+    ];
+    entries[2].title = "✓".into();
+    entries[2].report_badge = Some("✓".into());
+    entries[2].agent_label = Some("Envoy DM scope fix".into());
+    entries[2].message = "Merged the scope fix; tests passed.".into();
+    entries[3].title = "!".into();
+    entries[3].report_badge = Some("!".into());
+    entries[3].agent_label = Some("Recs v2 editor PR".into());
+    entries[3].message = "Ready for your review.".into();
+    entries
 }
 
 struct Demo {

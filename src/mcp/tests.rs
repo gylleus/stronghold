@@ -124,11 +124,14 @@ fn clan() -> ClanData {
 }
 
 fn status_view() -> StatusView {
-    let data = clan();
-    let snapshot = ClanSnapshot::build(&data, NOW);
+    view_for(&clan())
+}
+
+fn view_for(data: &ClanData) -> StatusView {
+    let snapshot = ClanSnapshot::build(data, NOW);
     StatusView::build(&ViewInputs {
         snapshot: Some(&snapshot),
-        data: Some(&data),
+        data: Some(data),
         claude: None,
         whip_status: &WhipStatus {
             enabled: true,
@@ -682,7 +685,7 @@ fn each_tool_maps_to_its_control_request() {
             json!({"mode": "worktree", "worktree": "shop/main", "prompt": " Fix it ", "bogus": 1}),
             vec![(
                 "spawn",
-                json!({"mode": "worktree", "worktree": "shop/main", "prompt": "Fix it", "agent": "claude"}),
+                json!({"mode": "worktree", "worktree": "shop/main", "prompt": "Fix it"}),
             )],
         ),
         (
@@ -797,6 +800,7 @@ fn invalid_arguments_are_tool_errors_and_call_nothing() {
         ),
         ("set_whip", json!({})),
         ("list_agents", json!({"live": "yes"})),
+        ("list_agents", json!({"include_history": "yes"})),
         ("spawn_session", json!({"prompt": "x"})),
         ("spawn_session", json!({"mode": "later", "prompt": "x"})),
         ("spawn_session", json!({"mode": "worktree", "prompt": "x"})),
@@ -1152,6 +1156,55 @@ fn list_agents_filters_and_limits() {
     let r = call(&mut server, "list_agents", json!({"state": "bogus"}));
     assert!(is_error(&r));
     assert!(text(&r).contains("unknown state"));
+}
+
+#[test]
+fn historical_attempts_are_opt_in_online_and_offline_without_changing_clan_counts() {
+    let mut data = clan();
+    let mut old = data.workers[0].clone();
+    old.dispatch_id = "previous-attempt".into();
+    old.agent_terminal_handle = Some("closed-terminal".into());
+    old.dispatch_status = Some(crate::orca::DispatchStatus::Failed);
+    data.workers.push(old);
+    let view = view_for(&data);
+    assert_eq!(view.history.len(), 1);
+    assert_eq!(view.clan.agents, 3);
+    assert_eq!(view.clan.runs[0].workers, 1);
+    for offline in [false, true] {
+        let mut control = FakeControl::default();
+        if offline {
+            control.fallback = Some(HeadlessControl::from_view(view.clone(), Arc::new(Screens)));
+            control
+                .replies
+                .insert("agents".into(), Err(CallError::NotRunning));
+        }
+        let mut server =
+            McpServer::new(HeadlessControl::from_view(view.clone(), Arc::new(Screens)));
+        // The real fallback uses the same published view and server-side filter.
+        let result = if offline {
+            call(
+                &mut McpServer::new(control),
+                "list_agents",
+                json!({"include_history":true,"live":false}),
+            )
+        } else {
+            call(
+                &mut server,
+                "list_agents",
+                json!({"include_history":true,"live":false}),
+            )
+        };
+        assert!(!is_error(&result), "{result}");
+        assert_eq!(result["structuredContent"]["count"], 1);
+        assert_eq!(
+            result["structuredContent"]["agents"][0]["id"],
+            format!("dispatch:{RUN}:previous-attempt")
+        );
+        let normal = call(&mut server, "list_agents", json!({}));
+        assert_eq!(normal["structuredContent"]["count"], 3);
+        let status = call(&mut server, "clan_status", json!({}));
+        assert!(!text(&status).contains("previous-attempt"));
+    }
 }
 
 #[test]
@@ -1912,10 +1965,11 @@ fn notify_is_listed_with_when_to_call_it() {
     assert_eq!(tool["annotations"]["readOnlyHint"], false);
     let description = tool["description"].as_str().unwrap();
     for phrase in [
-        "Blocked on Karl",
+        "kind: todo",
+        "Wait without polling",
         "report_to_karl",
         "one notification per event",
-        "standalone session with no coordinator",
+        "Standalone sessions report directly to Karl",
         "Karl sees it in their inbox when Stronghold starts",
         "quiet mode",
     ] {
@@ -2965,7 +3019,7 @@ fn reports_and_deprecated_alias_persist_offline_without_king_chat_delivery() {
             .control()
             .calls
             .iter()
-            .all(|(method, _)| method == "notify")
+            .all(|(method, _)| matches!(method.as_str(), "notify" | "agent" | "clan_data"))
     );
     for args in [
         json!({}),
@@ -3002,6 +3056,52 @@ fn report_tool_rejects_invalid_fields_and_supports_file_links() {
         "report_to_karl",
         json!({"kind":"done","summary":"Finished", "url":"/tmp/agent report.md"})
     )));
+}
+
+#[test]
+fn todo_tool_persists_exact_action_and_exposes_it_in_inbox() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut server =
+        McpServer::new(FakeControl::default().reply("notify", Err(CallError::NotRunning)))
+            .with_review_env(review::ReviewEnv {
+                origin: agent_origin(),
+                agent_reports: Some(dir.path().join(crate::agent_reports::FILE)),
+                notify_pending: Some(dir.path().join("pending.jsonl")),
+                ..Default::default()
+            });
+    let invalid = call(
+        &mut server,
+        "report_to_karl",
+        json!({"kind":"todo","summary":"Login"}),
+    );
+    assert!(is_error(&invalid));
+    let action = "gcloud auth login";
+    let result = call(
+        &mut server,
+        "report_to_karl",
+        json!({"kind":"todo","summary":"Login", "action":action,"action_type":"command"}),
+    );
+    assert!(!is_error(&result), "{}", text(&result));
+    let read = call(&mut server, "king_inbox", json!({}));
+    assert!(text(&read).contains(action));
+    assert!(
+        server
+            .control()
+            .calls
+            .iter()
+            .all(|(method, _)| matches!(method.as_str(), "notify" | "agent" | "clan_data"))
+    );
+    let schema = super::king_inbox::definitions().remove(0);
+    assert!(
+        schema["inputSchema"]["properties"]["kind"]["enum"]
+            .as_array()
+            .unwrap()
+            .contains(&json!("todo"))
+    );
+    assert_eq!(
+        schema["inputSchema"]["properties"]["action"]["type"],
+        "string"
+    );
 }
 
 #[test]
@@ -3206,5 +3306,136 @@ fn inspector_playbook_is_served_without_worker_rules() {
             .as_str()
             .unwrap()
             .contains("Dossiers are evidence")
+    );
+}
+
+#[test]
+fn report_persists_the_window_label_before_notification() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join(crate::agent_reports::FILE);
+    let mut server = McpServer::new(FakeControl::default().reply(
+        "agent",
+        Ok(json!({
+            "agent": {"id":"term:known", "label":"Envoy DM scope fix"}
+        })),
+    ))
+    .with_review_env(review::ReviewEnv {
+        origin: agent_origin(),
+        agent_reports: Some(path.clone()),
+        ..Default::default()
+    });
+    let result = call(
+        &mut server,
+        "report_to_karl",
+        json!({"kind":"done","summary":"Merged"}),
+    );
+    assert!(!is_error(&result), "{}", text(&result));
+    let store = crate::agent_reports::Store::open(&path).unwrap();
+    assert_eq!(store.reports[0].label, "Envoy DM scope fix");
+    assert_eq!(store.reports[0].node_id, "term:known");
+    let calls = &server.control().calls;
+    assert_eq!(calls[0].0, "agent");
+    assert_eq!(calls[0].1["screen"], false);
+    assert_eq!(calls[1].0, "notify");
+    assert_eq!(calls[1].1["agent_label"], "Envoy DM scope fix");
+}
+
+#[test]
+fn offline_report_names_use_worktree_then_branch_then_task() {
+    for (worktree_name, branch, task_title, expected) in [
+        (
+            Some("Named worktree"),
+            Some("feature"),
+            Some("Task title"),
+            "Named worktree",
+        ),
+        (Some("  "), Some("feature"), Some("Task title"), "feature"),
+        (None, None, Some("Task title"), "Task title"),
+        (None, None, None, "Dwarf"),
+    ] {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join(crate::agent_reports::FILE);
+        let mut data = clan();
+        let terminal = data
+            .terminals
+            .iter_mut()
+            .find(|t| t.handle == CODEX)
+            .unwrap();
+        terminal.worktree_path = Some("/scratch/worktree".into());
+        terminal.branch = None;
+        data.worktrees.push(crate::orca::spawn::Worktree {
+            path: "/scratch/worktree".into(),
+            display_name: worktree_name.map(Into::into),
+            branch: branch.map(Into::into),
+            ..Default::default()
+        });
+        data.tasks.insert(
+            RUN.into(),
+            vec![serde_json::from_value(json!({
+            "id":"task", "task_title":task_title, "status":"dispatched", "assignee_handle":CODEX
+        })).unwrap()],
+        );
+        let mut view = status_view();
+        view.clan_data = Some(Arc::new(crate::playbook::fill::ClanFacts::from_clan(&data)));
+        let control = FakeControl {
+            fallback: Some(HeadlessControl::from_view(view, Arc::new(Screens))),
+            ..FakeControl::default()
+                .reply("agent", Err(CallError::NotRunning))
+                .reply("clan_data", Err(CallError::NotRunning))
+                .reply("notify", Err(CallError::NotRunning))
+        };
+        let mut server = McpServer::new(control).with_review_env(review::ReviewEnv {
+            origin: crate::review::mark::Origin {
+                terminal_handle: Some(CODEX.into()),
+                ..Default::default()
+            },
+            agent_reports: Some(path.clone()),
+            ..Default::default()
+        });
+        let result = call(
+            &mut server,
+            "report_to_karl",
+            json!({"kind":"done","summary":"Merged"}),
+        );
+        assert!(!is_error(&result), "{}", text(&result));
+        assert!(server.control().fallback_used);
+        assert_eq!(
+            crate::agent_reports::Store::open(&path).unwrap().reports[0].label,
+            expected
+        );
+    }
+}
+
+#[test]
+fn spawn_reports_resolved_provider_and_quota_rule() {
+    let mut server = McpServer::new(FakeControl::default().reply(
+        "spawn",
+        Ok(json!({
+            "agent":"codex", "handle":"term_new", "worktree_path":"/scratch", "verified":true,
+            "quota_rule":"Quota rule: Claude weekly 83%; defaulted to Codex."
+        })),
+    ));
+    let r = call(
+        &mut server,
+        "spawn_session",
+        json!({"mode":"worktree", "worktree":"scratch", "prompt":"go"}),
+    );
+    assert!(text(&r).starts_with("Started Codex"));
+    assert!(text(&r).contains("Quota rule: Claude weekly 83%"));
+    assert!(!text(&r).contains("Model:"));
+    assert!(server.control().calls[0].1.get("agent").is_none());
+}
+
+#[test]
+fn clan_status_includes_quota_spawn_guidance() {
+    let mut view = status_view();
+    view.quotas.spawn_guidance =
+        Some("Quota rule active: Codex workers, Sonnet coordinators.".into());
+    let mut server = McpServer::new(HeadlessControl::from_view(view, Arc::new(Screens)));
+    let r = call(&mut server, "clan_status", json!({}));
+    assert!(
+        text(&r).contains("Codex workers, Sonnet coordinators"),
+        "{}",
+        text(&r)
     );
 }

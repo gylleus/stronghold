@@ -198,7 +198,7 @@ mod tests {
             verified: true,
         };
         let args = SpawnArgs {
-            agent: Agent::Codex,
+            agent: Some(Agent::Codex),
             prompt: "Review this".into(),
             worktree: Some("id:r::/scratch/wt".into()),
             ..Default::default()

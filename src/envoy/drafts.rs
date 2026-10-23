@@ -91,6 +91,8 @@ pub struct DraftRevision {
 pub struct Draft {
     pub id: String,
     pub kind: DraftKind,
+    #[serde(default)]
+    pub content_kind: super::content::ContentKind,
     pub status: DraftStatus,
     pub in_reply_to: Option<ReplyTo>,
     pub thread_ts: Option<String>,
@@ -160,6 +162,7 @@ impl Draft {
         Self {
             id: String::new(),
             kind: DraftKind::Reply,
+            content_kind: Default::default(),
             status: DraftStatus::Pending,
             in_reply_to: Some(in_reply_to),
             thread_ts,
@@ -198,6 +201,7 @@ impl Draft {
         Self {
             id: String::new(),
             kind: DraftKind::TaskProposal,
+            content_kind: Default::default(),
             status: DraftStatus::Pending,
             in_reply_to: None,
             thread_ts: None,
@@ -263,7 +267,9 @@ impl Draft {
     }
 
     pub fn allows_auto(&self) -> bool {
-        self.question.is_none()
+        self.content_kind == super::content::ContentKind::Factual
+            && !super::content::needs_approval(super::message::body(&self.text))
+            && self.question.is_none()
             && self.feedback.is_none()
             && !self.manual_approval
             && !matches!(
@@ -1070,7 +1076,7 @@ mod tests {
     }
 
     fn reply() -> Draft {
-        Draft::reply(
+        let mut draft = Draft::reply(
             ReplyTo {
                 conversation: "C123".into(),
                 ts: "1.000001".into(),
@@ -1079,7 +1085,9 @@ mod tests {
             "Ready".into(),
             "Requested status".into(),
             1,
-        )
+        );
+        draft.content_kind = super::super::content::ContentKind::Factual;
+        draft
     }
     #[test]
     fn feedback_and_revisions_are_atomic_validated_and_never_auto_sent() {
@@ -1242,6 +1250,21 @@ mod tests {
     }
 
     #[test]
+    fn unclassified_legacy_drafts_and_misclassified_commitments_cannot_schedule() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut queue = DraftQueue::load(dir.path().join(DRAFTS_FILE)).unwrap();
+        let mut legacy = serde_json::to_value(reply()).unwrap();
+        legacy.as_object_mut().unwrap().remove("content_kind");
+        let legacy: Draft = serde_json::from_value(legacy).unwrap();
+        let draft = queue.create(legacy).unwrap();
+        assert!(queue.schedule(&draft.id, Some(1)).is_err());
+        let mut promise = reply();
+        promise.text = "Karl will handle it".into();
+        let draft = queue.create(promise).unwrap();
+        assert!(queue.schedule(&draft.id, Some(1)).is_err());
+    }
+
+    #[test]
     fn manual_decisions_stay_manual_after_edit_and_restart() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join(DRAFTS_FILE);
@@ -1320,6 +1343,7 @@ mod tests {
                     link,
                     0,
                 );
+                draft.content_kind = super::super::content::ContentKind::Factual;
                 draft.automatic = automatic;
                 if !automatic {
                     draft.approved_at = Some(1);

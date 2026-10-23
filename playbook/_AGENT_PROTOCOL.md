@@ -71,6 +71,15 @@ Stronghold is down; never add `notify` for the same event. The King does not rel
 
 ## Reporting
 
+Credential and setup steps for {user} go through `report_to_karl` with `kind: todo`,
+`summary` explaining what this unblocks, and `action` holding the exact command, link or step.
+For a shell command, set `action_type: command` and omit the leading `!`; otherwise use `link`
+or `step` (the default). For example: `{kind: todo, summary: "Authenticate gcloud",
+action: "gcloud auth login", action_type: command}`. Do not use `blocked` or `notify` for
+these tasks. Wait without polling: **Done** sends `Karl did it: <item>` to your terminal.
+Snoozing keeps you waiting on {user}, exempt from the whip. This is the credential exception
+for dispatched workers; ordinary decisions still go through your coordinator.
+
 Exactly once, from your own terminal, with both IDs:
 
 ```bash
@@ -158,15 +167,10 @@ task, do what it says and report the change to your coordinator. Don't confuse i
   `just lite deploy`. Deploys are CI-only.
 - **Never provision cloud resources.** No `wrangler kv create` and friends. Use a placeholder
   and hand {user} the exact command.
-- **Never self-serve credentials.** No 1Password CLI exists here. Any login, 2FA, passkey or
-  secret step not covered by a report: summon {user} and wait ≥10 min, polling. Use `notify`
-  (`severity: warn`, `urgent` if the track is stalled on it; say what you need). If Stronghold
-  already detects the prompt, send no extra alert. Never also report the same step. If
-  Stronghold isn't running, `notify` only queues it for when Stronghold starts; then also:
-  ```bash
-  osascript -e 'display dialog "Agent <track> needs you: <what>" with title "orca clan" buttons {"OK"} giving up after 300'
-  ```
-  Secrets go only into a password field — never logs, PR bodies, ticket comments, summaries.
+- **Never self-serve credentials.** No 1Password CLI exists here. For login, 2FA, passkey or
+  setup steps, send a `todo` report as described under _Reporting_, then wait for Done without
+  polling. If Stronghold already detects the prompt, send no extra alert. Secrets go only
+  into a password field — never logs, PR bodies, ticket comments, summaries or todo actions.
 - **Commit and push within your track; stop at the PR.** Merging is {user}'s.
 - **Don't bump cache/schema version constants for undeployed changes.** Nothing live to
   invalidate.

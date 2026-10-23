@@ -43,13 +43,26 @@ accepted part or all of the submission. There is no automatic retry.
 
 Slash commands already pass through unchanged. Claude's local slash-command
 output now appears in Chat as well. Esc, guarded Ctrl-C (Interrupt), Enter and
-prompt navigation buttons already use the same Orca terminal input paths.
+prompt navigation buttons use the same Orca terminal input paths. **Shift-Tab**
+sends the CLI's mode-toggle key without Enter. **Keys…** offers bare lowercase
+and uppercase letters and Ctrl-A through Ctrl-Z; Ctrl-C stays on the guarded
+Interrupt button. Confirmation prompts show y/n directly under the live prompt.
+
+**Scrollback** reads retained terminal output on a background thread. Refresh
+output takes a new snapshot; Load more history raises the request from 1,000 to
+at most 10,000 rows. Orca may already have discarded older output, and TUI redraws
+can appear as repeated fragments. **Chat** remains the clean Claude/Codex session
+transcript; **Screen** remains the current rendered terminal. Scrollback never
+feeds prompt detection or terminal input.
+
+Report and alert web links open in the dwarf's Orca worktree when it can be
+resolved, with the default browser as fallback. Absolute report file paths keep
+opening locally.
 
 Follow-ups requiring more than a small change: slash/skill autocomplete and
 argument discovery; command history; interactive shell stdin and live streaming
-output in Chat; robust detection of existing terminal drafts/modes; native
-Ctrl-B backgrounding. Until then, Screen/Open in Orca handles these cases. Shell
-output uses the existing transcript size cap (8,000 characters).
+output in Chat; robust detection of existing terminal drafts/modes. Until then,
+Screen/Open in Orca handles these cases. Shell output uses the existing transcript size cap (8,000 characters).
 
 The King's SDK-backed chat has no interactive TUI; its suggestion action stages
 text in the composer for review, rather than executing a native shell command.

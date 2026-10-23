@@ -32,6 +32,19 @@ pub struct PersistedState {
     pub farm_rooms: RoomPlan,
     pub hold_3d: bool,
     pub hold_3d_camera: crate::ui::farm::three_d::camera::Camera,
+    pub spawn: SpawnMemory,
+}
+
+/// Only launch preferences and submitted prompts are saved, never a pending job.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct SpawnMemory {
+    pub repo_id: Option<String>,
+    pub worktree_id: Option<String>,
+    pub mode: String,
+    /// Absent until the user explicitly chooses an agent, so automatic defaults can change.
+    pub agent: Option<String>,
+    pub prompts: Vec<String>,
 }
 
 impl Default for PersistedState {
@@ -47,6 +60,7 @@ impl Default for PersistedState {
             farm_rooms: RoomPlan::default(),
             hold_3d: false,
             hold_3d_camera: Default::default(),
+            spawn: SpawnMemory::default(),
         }
     }
 }
@@ -95,6 +109,13 @@ mod tests {
                 ..Default::default()
             },
             version: FORMAT_VERSION,
+            spawn: SpawnMemory {
+                repo_id: Some("repo".into()),
+                mode: "new_worktree".into(),
+                agent: Some("codex".into()),
+                prompts: vec!["Ship it".into()],
+                ..Default::default()
+            },
             seen_gates: BTreeSet::from(["gate_seen".into()]),
             chat_hidden: true,
             filter: ClanFilter {

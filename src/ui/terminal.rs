@@ -1,5 +1,7 @@
 //! Terminal panel: the selected node's info, live screen and input box.
 
+mod scrollback;
+
 use std::collections::HashMap;
 
 use eframe::egui;
@@ -164,11 +166,18 @@ pub struct InputPanelState {
     pub interrupt: InterruptGuard,
     /// Show the terminal's live screen instead of the conversation.
     pub show_screen: bool,
+    pub show_scrollback: bool,
+    scrollback: scrollback::Scrollback,
     /// Bound to the terminal selected when the suggestion was clicked.
     command_review: Option<(String, String)>,
 }
 
 impl InputPanelState {
+    pub fn review_command(&mut self, handle: String, command: String) {
+        self.show_screen = false;
+        self.command_review = Some((handle, command));
+    }
+
     pub fn draft(&self, handle: &str) -> &str {
         self.drafts.get(handle).map_or("", String::as_str)
     }
@@ -313,6 +322,7 @@ pub fn details_panel(
     screen: Option<&ScreenUpdate>,
     usage: Option<&Usage>,
     now_ms: i64,
+    earlier_attempts: &[&Node],
 ) -> TerminalPanelResponse {
     let mut response = TerminalPanelResponse::default();
     let handle = watch_handle(node);
@@ -341,6 +351,51 @@ pub fn details_panel(
         response.close_session = true;
     }
     ui.add_space(4.0);
+    if !earlier_attempts.is_empty() {
+        ui.menu_button(
+            format!(
+                "{} earlier attempt{}",
+                earlier_attempts.len(),
+                if earlier_attempts.len() == 1 { "" } else { "s" }
+            ),
+            |ui| {
+                ui.set_max_width(360.0);
+                egui::ScrollArea::vertical()
+                    .max_height(320.0)
+                    .show(ui, |ui| {
+                        for (i, attempt) in earlier_attempts.iter().enumerate() {
+                            if i > 0 {
+                                ui.separator();
+                            }
+                            let status = attempt
+                                .dispatch_status
+                                .as_ref()
+                                .map(ToString::to_string)
+                                .or_else(|| attempt.worker_state.as_ref().map(ToString::to_string))
+                                .unwrap_or_else(|| "ended".into());
+                            ui.label(
+                                egui::RichText::new(format!(
+                                    "Attempt {} · {}",
+                                    i + 1,
+                                    status.replace('_', " ")
+                                ))
+                                .strong(),
+                            );
+                            ui.add(
+                                egui::Label::new(
+                                    attempt
+                                        .preview
+                                        .as_deref()
+                                        .unwrap_or("No reason was retained for this attempt."),
+                                )
+                                .wrap(),
+                            );
+                        }
+                    });
+            },
+        );
+        ui.add_space(4.0);
+    }
     if let Some(card) = card {
         super::worktree_card::show(ui, card, false);
         ui.add_space(4.0);
@@ -401,21 +456,34 @@ pub fn terminal_panel(
             {
                 response.close = true;
             }
-            if has_chat && handle.is_some() {
+            if handle.is_some() {
+                if ui
+                    .selectable_label(state.show_scrollback, "Scrollback")
+                    .on_hover_text("Earlier terminal output retained by Orca")
+                    .clicked()
+                {
+                    state.show_scrollback = true;
+                }
                 // Right to left: Screen, then Chat.
                 if ui
-                    .selectable_label(state.show_screen, SCREEN_TAB)
+                    .selectable_label(
+                        !state.show_scrollback && (state.show_screen || !has_chat),
+                        SCREEN_TAB,
+                    )
                     .on_hover_text("The terminal's live screen")
                     .clicked()
                 {
                     state.show_screen = true;
+                    state.show_scrollback = false;
                 }
-                if ui
-                    .selectable_label(!state.show_screen, CHAT_TAB)
-                    .on_hover_text("The whole conversation, from the session transcript")
-                    .clicked()
+                if has_chat
+                    && ui
+                        .selectable_label(!state.show_scrollback && !state.show_screen, CHAT_TAB)
+                        .on_hover_text("The whole conversation, from the session transcript")
+                        .clicked()
                 {
                     state.show_screen = false;
+                    state.show_scrollback = false;
                 }
             }
             if !actions_below {
@@ -521,7 +589,7 @@ pub fn terminal_panel(
     );
     route_shell_requests(node, needs_input, state, &mut response.requests);
     let show_chat = conversation.is_some() && !state.show_screen;
-    if !show_chat {
+    if !show_chat && !state.show_scrollback {
         if conversation.is_none() && node.agent == Some(crate::orca::AgentIdentity::Claude) {
             ui.weak("Claude detected; session transcript unresolved. Showing live screen.");
         }
@@ -536,6 +604,10 @@ pub fn terminal_panel(
                 ui.weak("Live screen: the agent is waiting for an answer");
                 screen_view(ui, "terminal_screen_live", screen, agent, true);
             });
+    }
+    if state.show_scrollback {
+        state.scrollback.show(ui, handle);
+        return response;
     }
     let working = node.state == NodeState::Working;
     response.select = crate::ui::chat::transcript_conversation(
@@ -747,7 +819,7 @@ fn prompt_controls(
             });
     }
     ui.horizontal_wrapped(|ui| {
-        if options.is_empty() {
+        if prompt.is_none() {
             for digit in CHOICE_DIGITS {
                 if ui
                     .add_enabled(enabled, egui::Button::new(digit.to_string()))
@@ -760,6 +832,25 @@ fn prompt_controls(
                     ));
                 }
             }
+        }
+        if matches!(prompt, None | Some(PromptKind::Confirm)) {
+            for letter in ['y', 'n'] {
+                raw_key_button(
+                    ui,
+                    handle,
+                    &letter.to_string(),
+                    Key::Letter(letter),
+                    enabled,
+                    requests,
+                );
+            }
+        }
+        raw_key_button(ui, handle, "Shift-Tab", Key::ShiftTab, enabled, requests);
+        if matches!(
+            prompt,
+            Some(PromptKind::Confirm | PromptKind::FreeformQuestion)
+        ) {
+            return;
         }
         for (label, key) in [
             ("↑", Key::Up),
@@ -778,6 +869,23 @@ fn prompt_controls(
             }
         }
     });
+}
+
+fn raw_key_button(
+    ui: &mut egui::Ui,
+    handle: &str,
+    label: &str,
+    key: Key,
+    enabled: bool,
+    requests: &mut Vec<ActionRequest>,
+) {
+    if ui.add_enabled(enabled, egui::Button::new(label)).clicked() {
+        requests.push(ActionRequest::send(
+            handle,
+            InputKind::Navigation(key),
+            TerminalInput::key(key),
+        ));
+    }
 }
 
 /// The input box, key buttons and last-action status for `handle`.
@@ -852,6 +960,44 @@ fn input_area(
                 TerminalInput::key(Key::Escape),
             ));
         }
+
+        raw_key_button(ui, handle, "Shift-Tab", Key::ShiftTab, enabled, requests);
+        ui.add_enabled_ui(enabled, |ui| {
+            ui.menu_button("Keys…", |ui| {
+                ui.label("Bare letters (without Enter)");
+                for letters in ['a'..='z', 'A'..='Z'] {
+                    ui.horizontal_wrapped(|ui| {
+                        for letter in letters {
+                            raw_key_button(
+                                ui,
+                                handle,
+                                &letter.to_string(),
+                                Key::Letter(letter),
+                                true,
+                                requests,
+                            );
+                        }
+                    });
+                }
+                ui.separator();
+                ui.label("Ctrl chords");
+                ui.horizontal_wrapped(|ui| {
+                    for letter in 'a'..='z' {
+                        if letter != 'c' {
+                            raw_key_button(
+                                ui,
+                                handle,
+                                &format!("Ctrl-{}", letter.to_ascii_uppercase()),
+                                Key::Ctrl(letter),
+                                true,
+                                requests,
+                            );
+                        }
+                    }
+                });
+                ui.weak("Ctrl-C: use Interrupt (click twice)");
+            });
+        });
 
         let armed = state.interrupt.is_armed(handle, now_ms);
         let (label, hover) = if armed {
@@ -1402,6 +1548,55 @@ mod tests {
         view
     }
 
+    #[test]
+    fn earlier_attempt_chip_opens_retained_reasons() {
+        let ctx = egui::Context::default();
+        let node = node(NodeKind::Worker, true, Some("current"));
+        let mut attempt = node.clone();
+        attempt.preview = Some("Provider quota exhausted".into());
+        attempt.dispatch_status = Some(crate::orca::DispatchStatus::Failed);
+        let mut events = Vec::new();
+        let mut texts = Vec::new();
+        for i in 0..8 {
+            let mut output = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(700.0, 600.0),
+                    )),
+                    time: Some(i as f64 / 60.0),
+                    events: std::mem::take(&mut events),
+                    ..Default::default()
+                },
+                |ui| {
+                    details_panel(ui, &node, None, None, None, 0, &[&attempt]);
+                },
+            );
+            output.textures_delta.clear();
+            if (2..5).contains(&i) {
+                let at = crate::ui::test_util::text_center(&output, "1 earlier attempt").unwrap();
+                events = if i == 2 {
+                    vec![egui::Event::PointerMoved(at)]
+                } else {
+                    vec![egui::Event::PointerButton {
+                        pos: at,
+                        button: egui::PointerButton::Primary,
+                        pressed: i == 3,
+                        modifiers: egui::Modifiers::NONE,
+                    }]
+                };
+            }
+            texts.clear();
+            for clipped in &output.shapes {
+                collect_texts(&clipped.shape, &mut texts);
+            }
+            if i == 2 {
+                assert!(!texts.iter().any(|s| s.contains("Provider quota exhausted")));
+            }
+        }
+        assert!(texts.iter().any(|s| s.contains("Provider quota exhausted")));
+    }
+
     /// Texts drawn in frames of the agent pane for `node` with a conversation and a screen;
     /// `click` is clicked in the last frame when given.
     fn agent_pane(
@@ -1510,6 +1705,7 @@ mod tests {
 
     fn click_prompt(text: &str, state: NodeState, label: &str) -> TerminalPanelResponse {
         let mut node = node(NodeKind::Worker, true, Some("t1"));
+        node.label = "Prompt fixture".into();
         node.state = state;
         node.agent = Some(crate::orca::AgentIdentity::Claude);
         let screen = ScreenUpdate {
@@ -1590,6 +1786,25 @@ mod tests {
                 TerminalInput::key(Key::Digit(2))
             )]
         );
+    }
+
+    #[test]
+    fn confirmation_strip_sends_bare_letters_and_shift_tab() {
+        for (label, key) in [
+            ("y", Key::Letter('y')),
+            ("n", Key::Letter('n')),
+            ("Shift-Tab", Key::ShiftTab),
+        ] {
+            let response = click_prompt("Continue? [y/N]", NodeState::Idle, label);
+            assert_eq!(
+                response.requests,
+                [ActionRequest::send(
+                    "t1",
+                    InputKind::Navigation(key),
+                    TerminalInput::key(key)
+                )]
+            );
+        }
     }
 
     #[test]
@@ -1723,7 +1938,7 @@ mod tests {
         use crate::ui::test_util::text_center;
         let node = node(NodeKind::Worker, true, Some("t1"));
         let details = frame(|ui| {
-            details_panel(ui, &node, None, None, None, 0);
+            details_panel(ui, &node, None, None, None, 0, &[]);
         });
         for label in ["kind", "terminal", "Close…"] {
             assert!(text_center(&details, label).is_some(), "{label} in details");

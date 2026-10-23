@@ -36,6 +36,9 @@ pub struct StatusView {
     pub errors: Vec<String>,
     pub clan: ClanSummary,
     pub agents: Vec<AgentView>,
+    /// Ended dispatches available only through an explicit history listing.
+    #[serde(default)]
+    pub history: Vec<AgentView>,
     #[serde(default)]
     pub gates: Vec<crate::orca::gates::Gate>,
     /// Manual audience slots and independent reports; populated after [`StatusView::build`].
@@ -85,6 +88,12 @@ pub struct AttentionEntryView {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ReportView {
     pub kind: String,
+    #[serde(default)]
+    pub action: Option<String>,
+    #[serde(default)]
+    pub action_type: Option<String>,
+    #[serde(default)]
+    pub snoozed_until_ms: Option<i64>,
     pub summary: String,
     pub url: Option<String>,
     pub agent_label: String,
@@ -325,6 +334,8 @@ impl From<&WhipLogItem> for WhipLogView {
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct QuotasView {
+    #[serde(default)]
+    pub spawn_guidance: Option<String>,
     /// 0 before the first fetch.
     pub fetched_at_ms: i64,
     pub error: Option<String>,
@@ -393,7 +404,7 @@ impl AlertView {
             at_ms: entry.at_ms,
             severity: entry.severity.name().into(),
             source: entry.source.name().into(),
-            title: entry.title.clone(),
+            title: entry.display_title(),
             message: entry.message.clone(),
             url: entry.url.clone(),
             agent: entry.agent_label.clone(),
@@ -550,6 +561,11 @@ impl StatusView {
                 .cloned()
                 .collect(),
             agents,
+            history: snapshot
+                .history
+                .iter()
+                .map(|n| agent_view(n, snapshot, inputs))
+                .collect(),
             attention_queue: AttentionQueueView::default(),
             whip: whip_view(inputs),
             quotas: quotas_view(inputs.quotas),
@@ -597,6 +613,9 @@ impl StatusView {
                     queued_at_ms: entry.queued_at_ms,
                     report: entry.report.as_ref().map(|r| ReportView {
                         kind: r.kind.clone(),
+                        action: r.action.clone(),
+                        action_type: r.action_type.clone(),
+                        snoozed_until_ms: r.snoozed_until_ms,
                         summary: r.summary.clone(),
                         url: r.url.clone(),
                         agent_label: r.label.clone(),
@@ -831,6 +850,7 @@ fn whip_view(inputs: &ViewInputs<'_>) -> WhipView {
 
 fn quotas_view(quotas: &Quotas) -> QuotasView {
     QuotasView {
+        spawn_guidance: None,
         fetched_at_ms: quotas.fetched_at_ms,
         error: quotas.error.clone(),
         providers: quotas

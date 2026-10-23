@@ -216,6 +216,7 @@ impl StrongholdApp {
             };
             if let Some(action) = action {
                 self.attention_input(&action);
+                self.farm.prepare_wrap_up(row.node_id.clone());
                 let id = self.actions.submit(action);
                 self.wrap_up
                     .pending
@@ -230,20 +231,31 @@ impl StrongholdApp {
         let Some((node, report_id, close)) = self.wrap_up.pending.remove(&result.id) else {
             return;
         };
+        if result.outcome.is_ok() {
+            self.farm.confirm_wrap_up(&node);
+        }
         if let Err(error) = &result.outcome {
+            self.farm.cancel_wrap_up(&node);
             self.wrap_up.stage = Some(Stage::Message(format!(
                 "Wrap up failed for {node}: {error}. Its report is kept."
             )));
-        } else if close
-            && self
+        } else if close {
+            if let Some(path) = crate::agent_reports::default_path()
+                && let Err(e) = crate::agent_reports::Store::open(&path)
+                    .and_then(|store| store.wrapped(&report_id))
+            {
+                log::warn!("archiving wrap-up report: {e}");
+            }
+            if self
                 .attention
                 .ordered_entries()
                 .iter()
                 .any(|e| e.report.as_ref().is_some_and(|r| r.id == report_id))
-        {
-            self.attention.acknowledge(&node);
-            self.farm.set_attention(self.attention.ordered_entries());
-            self.overlays_changed = true;
+            {
+                self.attention.acknowledge(&node);
+                self.farm.set_attention(self.attention.ordered_entries());
+                self.overlays_changed = true;
+            }
         }
     }
 }

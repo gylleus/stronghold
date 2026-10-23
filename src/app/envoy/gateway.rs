@@ -130,6 +130,7 @@ impl AppEnvoy {
             link,
             now_ms(),
         );
+        draft.content_kind = crate::envoy::content::ContentKind::from_args(args)?;
         draft.manual_approval = match args.get("manual_approval") {
             None => false,
             Some(value) => value.as_bool().ok_or("manual_approval must be a boolean")?,
@@ -415,12 +416,12 @@ impl AppEnvoy {
     }
 
     pub(super) fn schedule_draft(&mut self, id: &str) -> Result<(), String> {
-        let draft = self.queue()?.get(id).ok_or("Unknown draft")?;
-        let destination = draft.destination().map(str::to_owned);
-        if draft.allows_auto()
-            && let Some(destination) = destination
-            && let ApprovalMode::Auto { veto_secs } = self.settings.approval(&destination)
-        {
+        let draft = self
+            .drafts()
+            .iter()
+            .find(|d| d.id == id)
+            .ok_or("Unknown draft")?;
+        if let ApprovalMode::Auto { veto_secs } = self.settings.draft_approval(draft) {
             self.queue()?
                 .schedule(id, Some(now_ms().saturating_add(veto_secs as i64 * 1000)))?;
         }
@@ -440,13 +441,12 @@ impl AppEnvoy {
             .map(|d| d.id.clone())
             .collect();
         for id in due {
-            let destination = self
-                .queue()?
-                .get(&id)
-                .and_then(Draft::destination)
-                .unwrap_or_default()
-                .to_owned();
-            if matches!(self.settings.approval(&destination), ApprovalMode::Approve) {
+            let draft = self
+                .drafts()
+                .iter()
+                .find(|d| d.id == id)
+                .ok_or("Unknown draft")?;
+            if matches!(self.settings.draft_approval(draft), ApprovalMode::Approve) {
                 self.queue()?.schedule(&id, None)?;
                 continue;
             }

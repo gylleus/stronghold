@@ -96,16 +96,36 @@ impl StrongholdApp {
 
     /// Per frame: applies GitHub reads, prunes, keeps the poller's
     /// watch list current, notifies about new entries, marks clan nodes and saves.
-    pub(super) fn poll_review(&mut self) {
+    pub(super) fn poll_review(&mut self, ctx: &egui::Context) {
         let now = now_ms();
+        let mut rang = false;
         for (url, result) in self.review.poller.updates() {
-            self.review.queue.apply_status(&url, result, now);
+            let agent = self
+                .review
+                .queue
+                .get(&url)
+                .and_then(|e| self.review_agent(&e.origin))
+                .filter(|a| a.live)
+                .map(|a| a.id);
+            if self.review.queue.apply_status(&url, result, now) {
+                self.farm.celebrate_merge(agent, ctx.input(|i| i.time));
+                rang = true;
+            }
             self.review.dirty = true;
             self.overlays_changed = true;
         }
         if now - self.review.last_prune_ms >= PRUNE_EVERY_MS {
             self.review.last_prune_ms = now;
-            self.review.dirty |= self.review.queue.prune(now);
+            let archived = self.review.path.as_ref().map_or(Ok(()), |path| {
+                self.review.queue.archive_merges(
+                    &crate::history::History::new(path.parent().expect("queue parent")),
+                    now,
+                )
+            });
+            match archived {
+                Ok(()) => self.review.dirty |= self.review.queue.prune(now),
+                Err(e) => log::warn!("keeping review entries: history write failed: {e}"),
+            }
         }
         let urls = self.review.queue.poll_urls();
         if urls != self.review.watched {
@@ -122,6 +142,12 @@ impl StrongholdApp {
                     self.raise(notification);
                 }
             }
+        }
+        self.farm
+            .set_weekly_shipments(self.review.queue.shipments.count(now));
+        if rang {
+            self.ship_bell();
+            ctx.request_repaint();
         }
         let rows = self.review_rows(now);
         self.clan
@@ -370,6 +396,7 @@ impl StrongholdApp {
     pub(super) fn apply_review_action(&mut self, action: ReviewAction) -> Option<NodeId> {
         let now = now_ms();
         match action {
+            ReviewAction::StartDwarf(kickoff) => self.spawn.dialog.open_kickoff(kickoff),
             ReviewAction::Open(url) => super::open_in_browser(&url),
             ReviewAction::InOrca { url, diff } => {
                 let handle = self.review.queue.get(&url).and_then(|entry| {

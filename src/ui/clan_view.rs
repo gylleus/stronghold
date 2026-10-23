@@ -201,6 +201,9 @@ impl ClanView {
             .as_ref()
             .and_then(|p| self.worktree_cards.get(p))
         {
+            if node.kind == NodeKind::Coordinator {
+                ui.label(format!("Worktree: {}", card.name()));
+            }
             super::worktree_card::show(ui, card, true);
         }
         if gone {

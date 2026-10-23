@@ -30,6 +30,11 @@ pub enum Key {
     Left,
     Right,
     Tab,
+    ShiftTab,
+    /// A bare ASCII letter, without Enter.
+    Letter(char),
+    /// Ctrl plus an ASCII letter.
+    Ctrl(char),
     Space,
     /// A digit key `0`–`9` (numbered choices in Claude/Codex prompts).
     Digit(u8),
@@ -45,6 +50,12 @@ impl Key {
             Key::Right => "\x1b[C".into(),
             Key::Left => "\x1b[D".into(),
             Key::Tab => "\t".into(),
+            Key::ShiftTab => "\x1b[Z".into(),
+            Key::Letter(c) if c.is_ascii_alphabetic() => c.to_string(),
+            Key::Ctrl(c) if c.is_ascii_alphabetic() => {
+                char::from(c.to_ascii_uppercase() as u8 - b'A' + 1).to_string()
+            }
+            Key::Letter(_) | Key::Ctrl(_) => String::new(),
             Key::Space => " ".into(),
             Key::Digit(d) => char::from(b'0' + d.min(9)).to_string(),
         }
@@ -92,6 +103,8 @@ impl TerminalInput {
 /// A terminal operation or local report dismissal.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Action {
+    /// Tell the requesting dwarf its todo is done, then acknowledge that exact report.
+    CompleteTodo { handle: String, report_id: String },
     /// Dismiss an already-closed report-only agent locally.
     AcknowledgeReport { node_id: String, report_id: String },
     /// One shell submission; its mode key and pasted command cannot interleave with another action.
@@ -127,7 +140,8 @@ impl Action {
     pub fn handle(&self) -> &str {
         match self {
             Action::AcknowledgeReport { node_id, .. } => node_id,
-            Action::Send { handle, .. }
+            Action::CompleteTodo { handle, .. }
+            | Action::Send { handle, .. }
             | Action::Shell { handle, .. }
             | Action::Switch { handle }
             | Action::Review { handle, .. }
@@ -143,6 +157,7 @@ impl Action {
     /// Description used in close plans and control API results.
     pub fn command(&self) -> String {
         match self {
+            Self::CompleteTodo { handle, .. } => format!("Tell {handle} Karl completed the todo"),
             Self::AcknowledgeReport { node_id, .. } => {
                 format!("Acknowledge report and dismiss closed agent {node_id}")
             }
@@ -154,7 +169,7 @@ impl Action {
     pub fn cli_args(&self) -> Vec<String> {
         use crate::orca::commands;
         match self {
-            Action::AcknowledgeReport { .. } => Vec::new(),
+            Action::AcknowledgeReport { .. } | Action::CompleteTodo { .. } => Vec::new(),
             Action::Shell {
                 handle,
                 agent,
@@ -261,6 +276,25 @@ impl ActionExecutor for OrcaExecutor {
 
     fn execute_noted(&self, action: &Action) -> Result<Option<String>, String> {
         match action {
+            Action::CompleteTodo { handle, report_id } => {
+                // Release the store lock before sending: the dwarf may immediately file its next report.
+                let report = crate::agent_reports::Store::open(&self.reports_path)
+                    .map_err(|e| e.to_string())?
+                    .reports
+                    .into_iter()
+                    .find(|r| &r.id == report_id && r.is_todo() && !r.acknowledged);
+                let Some(report) = report else {
+                    return Ok(Some("Todo already completed or replaced".into()));
+                };
+                self.execute(&Action::Send {
+                    handle: handle.clone(),
+                    input: TerminalInput::line(report.completion_message()),
+                })?;
+                crate::agent_reports::Store::open(&self.reports_path)
+                    .and_then(|mut store| store.acknowledge(report_id))
+                    .map_err(|e| format!("Message sent, but could not save completion: {e}"))?;
+                Ok(Some("Karl's completion delivered".into()))
+            }
             Action::AcknowledgeReport { node_id, report_id } => {
                 crate::agent_reports::Store::open(&self.reports_path)
                     .and_then(|mut store| {
@@ -602,6 +636,34 @@ printf '%s\n' '{{"ok":true,"result":{{"send":{{"accepted":{accepted}}}}}}}'
     }
 
     #[test]
+    fn letters_shift_tab_and_control_chords_are_raw_single_keys() {
+        for c in 'a'..='z' {
+            for key in [
+                Key::Letter(c),
+                Key::Letter(c.to_ascii_uppercase()),
+                Key::Ctrl(c),
+            ] {
+                let input = TerminalInput::key(key);
+                assert!(!input.enter && !input.interrupt);
+                let args = terminal_send_args("t", &input);
+                assert_eq!(args.len(), 4);
+                assert_eq!(args[3], format!("--text={}", key.bytes()));
+            }
+            assert_eq!(Key::Letter(c).bytes(), c.to_string());
+            assert_eq!(Key::Ctrl(c).bytes().as_bytes(), &[c as u8 - b'a' + 1]);
+            assert_eq!(
+                Key::Ctrl(c).bytes(),
+                Key::Ctrl(c.to_ascii_uppercase()).bytes()
+            );
+        }
+        assert_eq!(Key::ShiftTab.bytes(), "\x1b[Z");
+        assert_eq!(
+            terminal_send_args("t", &TerminalInput::key(Key::ShiftTab))[3..],
+            ["--text=\x1b[Z"]
+        );
+    }
+
+    #[test]
     fn runner_executes_in_order_and_reports_results() {
         let fake = Fake::default();
         let mut runner = ActionRunner::spawn(fake.clone(), None);
@@ -765,6 +827,74 @@ printf '%s\n' '{{"ok":true,"result":{{"send":{{"accepted":{accepted}}}}}}}'
         runner.submit(send("t1", "two"));
         runner.join();
         assert_eq!(fake.log.lock().unwrap().len(), 2);
+    }
+
+    #[test]
+    fn todo_done_delivers_once_and_only_acknowledges_after_acceptance() {
+        use crate::agent_reports::{Report, Store};
+        use std::os::unix::fs::PermissionsExt;
+        for (accepted, replace_during_send) in [(false, false), (true, false), (true, true)] {
+            let dir = tempfile::tempdir().unwrap();
+            let path = dir.path().join(crate::agent_reports::FILE);
+            let report = Report::new(
+                &serde_json::json!({"kind":"todo","summary":"Login", "action":"gcloud auth login"}),
+                crate::review::mark::Origin {
+                    terminal_handle: Some("agent".into()),
+                    ..Default::default()
+                },
+                1,
+            )
+            .unwrap();
+            Store::open(&path).unwrap().accept(report.clone()).unwrap();
+            let binary = dir.path().join("orca");
+            let log = dir.path().join("calls");
+            let replacement = Report::new(
+                &serde_json::json!({"kind":"question", "summary":"Next?"}),
+                report.origin.clone(),
+                2,
+            )
+            .unwrap();
+            let replacement_path = dir.path().join("replacement.json");
+            std::fs::write(
+                &replacement_path,
+                serde_json::to_vec(&vec![replacement.clone()]).unwrap(),
+            )
+            .unwrap();
+            let replace = if replace_during_send {
+                format!(
+                    "cp -f '{}' '{}'\n",
+                    replacement_path.display(),
+                    path.display()
+                )
+            } else {
+                String::new()
+            };
+            std::fs::write(&binary, format!("#!/bin/sh\n{replace}printf '%s\\n' \"$@\" >> '{}'\nprintf '%s\\n' '{{\"ok\":true,\"result\":{{\"send\":{{\"accepted\":{accepted}}}}}}}'\n", log.display())).unwrap();
+            std::fs::set_permissions(&binary, std::fs::Permissions::from_mode(0o700)).unwrap();
+            let executor = OrcaExecutor {
+                client: OrcaClient::with_binary(binary),
+                reports_path: path.clone(),
+            };
+            let action = Action::CompleteTodo {
+                handle: "agent".into(),
+                report_id: report.id.clone(),
+            };
+            assert_eq!(executor.execute(&action).is_ok(), accepted);
+            assert_eq!(
+                Store::open(&path).unwrap().reports[0].acknowledged,
+                accepted && !replace_during_send
+            );
+            let sent = std::fs::read_to_string(&log).unwrap();
+            assert!(sent.contains("Karl did it: Login — gcloud auth login"));
+            if accepted {
+                executor.execute(&action).unwrap();
+                assert_eq!(std::fs::read_to_string(&log).unwrap(), sent);
+                Store::open(&path).unwrap().accept(replacement).unwrap();
+                executor.execute(&action).unwrap();
+                assert!(!Store::open(&path).unwrap().reports[0].acknowledged);
+                assert_eq!(std::fs::read_to_string(&log).unwrap(), sent);
+            }
+        }
     }
 
     #[test]

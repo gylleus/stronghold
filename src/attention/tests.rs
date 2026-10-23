@@ -28,7 +28,7 @@ fn node(name: &str) -> Node {
 fn order(q: &AttentionQueue) -> Vec<(&str, u8)> {
     q.ordered_entries()
         .iter()
-        .map(|e| (e.label.as_str(), e.slot))
+        .map(|e| (e.handle.as_str(), e.slot))
         .collect()
 }
 
@@ -244,7 +244,7 @@ fn reports_precede_slots_and_closed_reports_survive_restart_until_acknowledged()
     assert_eq!(value[0]["kind"], "blocked");
     assert_eq!(value[0]["summary"], "blocked report");
     assert_eq!(value[0]["url"], "/tmp/result.md");
-    assert_eq!(value[0]["agent_label"], "blocked");
+    assert_eq!(value[0]["agent_label"], "Dwarf");
     assert_eq!(value[0]["age_ms"], 60);
     assert!(value[0].get("acknowledged").is_none());
 }
@@ -491,4 +491,45 @@ fn confirmed_plain_terminal_is_removed_from_saved_attention_slots() {
     snapshot.objects.push(object);
     assert!(q.reconcile(Some(&data), &snapshot));
     assert!(q.ordered_entries().is_empty());
+}
+
+#[test]
+fn failed_run_attention_is_per_run_and_acknowledges_without_hiding_other_reports() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join(FILE);
+    save_report(dir.path(), "coordinator", "question", 10);
+    let mut data = ClanData::default();
+    for run in ["one", "two"] {
+        data.runs
+            .push(serde_json::from_value(serde_json::json!({"id":run})).unwrap());
+        data.tasks.insert(
+            run.into(),
+            vec![
+                serde_json::from_value(serde_json::json!({
+                    "id":format!("task-{run}"), "status":"failed", "completed_at":10
+                }))
+                .unwrap(),
+            ],
+        );
+    }
+    let snapshot = ClanSnapshot::build(&data, 60 * 60_000 + 10);
+    let mut queue = AttentionQueue::load(path.clone());
+    queue.refresh_reports(&data, &snapshot, None).unwrap();
+    assert_eq!(queue.ordered_entries().len(), 3);
+    assert!(queue.acknowledge(&NodeId("run-failures:one".into())));
+    let mut queue = AttentionQueue::load(path);
+    queue.refresh_reports(&data, &snapshot, None).unwrap();
+    assert_eq!(queue.ordered_entries().len(), 2);
+    assert!(
+        queue
+            .ordered_entries()
+            .iter()
+            .any(|e| e.node_id == "term:coordinator")
+    );
+    assert!(
+        queue
+            .ordered_entries()
+            .iter()
+            .any(|e| e.failure_run() == Some("two"))
+    );
 }

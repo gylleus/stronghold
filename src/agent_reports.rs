@@ -11,7 +11,7 @@ use std::{
 };
 
 pub const FILE: &str = "agent-reports.json";
-pub const RULES: &str = "Report directly to {user} with report_to_karl {kind: done|question|blocked, summary, url?}. Your persisted report appears in {user}'s Reports list and on your live node, and notifies them, even if Stronghold is offline. It never messages the King. Use ask_user for a question you wait on. {user} acknowledges reports; reports made through ask_user clear when that ask ends. Other reports stay until acknowledged, replaced or the session is explicitly closed or finishes.";
+pub const RULES: &str = "Report directly to {user} with report_to_karl {kind: done|question|blocked|todo, summary, action?, action_type?, url?}. Your persisted report appears in {user}'s Reports list and on your live node, and notifies them, even if Stronghold is offline. It never messages the King. Use todo for credential or setup steps, with action holding the exact command, link or step and action_type: command for shell commands. Done tells your dwarf to continue; wait without polling. Use ask_user for a question you wait on. {user} acknowledges reports; reports made through ask_user clear when that ask ends. Other reports stay until acknowledged, replaced or the session is explicitly closed or finishes.";
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Report {
@@ -20,6 +20,12 @@ pub struct Report {
     pub kind: String,
     pub summary: String,
     pub url: Option<String>,
+    #[serde(default)]
+    pub action: Option<String>,
+    #[serde(default)]
+    pub action_type: Option<String>,
+    #[serde(default)]
+    pub snoozed_until_ms: Option<i64>,
     pub origin: Origin,
     pub node_id: String,
     pub label: String,
@@ -36,8 +42,25 @@ impl Report {
             return Err("summary must contain 1–500 characters".into());
         }
         let kind = p.required_str("kind").map_err(|e| e.message)?;
-        if !matches!(kind, "done" | "question" | "blocked") {
-            return Err("kind must be done, question or blocked".into());
+        if !matches!(kind, "done" | "question" | "blocked" | "todo") {
+            return Err("kind must be done, question, blocked or todo".into());
+        }
+        let action = p.str("action").map_err(|e| e.message)?;
+        let action_type = p.str("action_type").map_err(|e| e.message)?;
+        if kind == "todo" {
+            if action.is_none_or(|a| {
+                a.trim().is_empty()
+                    || a.chars().count() > 4000
+                    || a.chars()
+                        .any(|c| c.is_control() && !matches!(c, '\n' | '\t'))
+            }) {
+                return Err("todo action must contain 1–4000 characters without terminal control characters".into());
+            }
+            if action_type.is_some_and(|t| !matches!(t, "command" | "link" | "step")) {
+                return Err("action_type must be command, link or step".into());
+            }
+        } else if action.is_some() || action_type.is_some() {
+            return Err("action and action_type are only for todo reports".into());
         }
         let url = p.str("url").map_err(|e| e.message)?.map(str::trim);
         if url.is_some_and(|u| !valid_url(u)) {
@@ -46,12 +69,12 @@ impl Report {
                     .into(),
             );
         }
-        let (node_id, label) = if let Some(h) = &origin.terminal_handle {
-            (format!("term:{h}"), h.clone())
+        let node_id = if let Some(h) = &origin.terminal_handle {
+            format!("term:{h}")
         } else if let Some(p) = &origin.pane_key {
-            (format!("report:pane:{p}"), p.clone())
+            format!("report:pane:{p}")
         } else if let Some(t) = &origin.tab_id {
-            (format!("report:tab:{t}"), t.clone())
+            format!("report:tab:{t}")
         } else {
             return Err(
                 "report_to_karl needs the caller's Orca terminal, pane or tab identity".into(),
@@ -63,9 +86,12 @@ impl Report {
             kind: kind.into(),
             summary: summary.into(),
             url: url.map(str::to_owned),
+            action: action.map(str::to_owned),
+            action_type: action_type.map(str::to_owned),
+            snoozed_until_ms: None,
             origin,
             node_id,
-            label,
+            label: "Dwarf".into(),
             acknowledged: false,
             from_ask: false,
         })
@@ -91,17 +117,38 @@ impl Report {
         .ok()?;
         if let Some(node) = node {
             report.node_id = node.id.to_string();
-            report.label = node.label.clone();
+            report.label = crate::model::label::display_label(&node.label)
+                .unwrap_or("Dwarf")
+                .into();
         }
         Some(report)
     }
 
     pub fn badge(&self) -> &'static str {
         match self.kind.as_str() {
+            "todo" => "☐",
             "question" => "?",
             "blocked" => "!",
             _ => "✓",
         }
+    }
+    pub fn is_todo(&self) -> bool {
+        self.kind == "todo"
+    }
+    pub fn snoozed(&self, now: i64) -> bool {
+        self.snoozed_until_ms.is_some_and(|until| until > now)
+    }
+    pub fn command(&self) -> Option<&str> {
+        (self.is_todo() && self.action_type.as_deref() == Some("command"))
+            .then_some(self.action.as_deref())
+            .flatten()
+    }
+    pub fn completion_message(&self) -> String {
+        format!(
+            "Karl did it: {} — {}",
+            self.summary,
+            self.action.as_deref().unwrap_or_default()
+        )
     }
     pub fn needs_input(&self) -> bool {
         self.kind != "done"
@@ -114,8 +161,8 @@ impl Report {
             .or(self.origin.tab_id.as_deref())
     }
     pub fn notice(&self) -> crate::notify::agent::AgentNotice {
-        crate::notify::agent::AgentNotice::new(
-            &format!("{} {}", self.badge(), self.label),
+        let mut notice = crate::notify::agent::AgentNotice::new(
+            self.badge(),
             Some(&self.summary),
             Some(if self.needs_input() { "warn" } else { "info" }),
             self.url
@@ -124,7 +171,10 @@ impl Report {
             None,
             self.origin.clone(),
         )
-        .expect("validated report")
+        .expect("validated report");
+        notice.report_badge = Some(self.badge().into());
+        notice.agent_label = Some(self.label.clone());
+        notice
     }
 }
 
@@ -157,17 +207,47 @@ impl Store {
             .mode(0o600)
             .open(path.with_extension("lock"))?;
         lock.lock()?;
+        let mut reports: Vec<Report> = crate::envoy::inbox::load(path)?;
+        for report in &mut reports {
+            if crate::model::label::display_label(&report.label).is_none()
+                || report.sender() == Some(report.label.as_str())
+            {
+                report.label = "Dwarf".into();
+            }
+        }
         Ok(Self {
-            reports: crate::envoy::inbox::load(path)?,
+            reports,
             path: path.into(),
             _lock: lock,
         })
     }
+    pub fn archive(&self) -> io::Result<()> {
+        let history = crate::history::History::new(self.path.parent().expect("report parent"));
+        let now = crate::control::server::now_ms();
+        let mut events = Vec::new();
+        for report in &self.reports {
+            events.push(crate::history::Event::report(
+                report,
+                crate::history::Kind::Report,
+                report.at_ms,
+            ));
+            if report.acknowledged {
+                events.push(crate::history::Event::report(
+                    report,
+                    crate::history::Kind::Acknowledged,
+                    now,
+                ));
+            }
+        }
+        history.append(&events)
+    }
     pub fn save(&self) -> io::Result<()> {
+        self.archive()?;
         crate::envoy::inbox::save(&self.path, &self.reports)?;
         File::open(self.path.parent().expect("report parent"))?.sync_all()
     }
     pub fn accept(&mut self, report: Report) -> io::Result<()> {
+        self.archive()?; // Preserve the previous report before replacement.
         self.reports
             .retain(|r| r.sender() != report.sender() && r.node_id != report.node_id);
         self.reports.push(report);
@@ -189,6 +269,50 @@ impl Store {
             }
         }
         if changed {
+            self.save()?;
+        }
+        Ok(())
+    }
+
+    /// Completion of a confirmed wrap-up; the report survives in history after its node goes.
+    pub fn wrapped(&self, id: &str) -> io::Result<()> {
+        if let Some(report) = self.reports.iter().find(|r| r.id == id) {
+            crate::history::History::new(self.path.parent().expect("report parent")).append(&[
+                crate::history::Event::report(
+                    report,
+                    crate::history::Kind::WrappedUp,
+                    crate::control::server::now_ms(),
+                ),
+            ])?;
+        }
+        Ok(())
+    }
+    pub fn finish_agent(&mut self, node_id: &str, origin: &Origin) -> io::Result<()> {
+        let ids: Vec<_> = self
+            .reports
+            .iter()
+            .filter(|r| {
+                r.node_id == node_id
+                    || origin
+                        .terminal_handle
+                        .as_ref()
+                        .is_some_and(|h| r.origin.terminal_handle.as_ref() == Some(h))
+            })
+            .map(|r| r.id.clone())
+            .collect();
+        for id in ids {
+            self.wrapped(&id)?;
+        }
+        self.acknowledge_agent(node_id, origin)
+    }
+
+    pub fn snooze(&mut self, id: &str, now: i64) -> io::Result<()> {
+        if let Some(r) = self
+            .reports
+            .iter_mut()
+            .find(|r| r.id == id && r.is_todo() && !r.acknowledged)
+        {
+            r.snoozed_until_ms = Some(now.saturating_add(60 * 60 * 1000));
             self.save()?;
         }
         Ok(())
@@ -259,6 +383,38 @@ mod tests {
         .unwrap()
     }
     #[test]
+    fn todos_validate_actions_and_keep_snoozes_across_restarts() {
+        let origin = report("origin").origin;
+        for args in [
+            json!({"kind":"todo","summary":"Login"}),
+            json!({"kind":"todo","summary":"Login","action":"  "}),
+            json!({"kind":"todo","summary":"Login","action":"x".repeat(4001)}),
+            json!({"kind":"todo","summary":"Login","action":"pwd\u{1b}"}),
+            json!({"kind":"todo","summary":"Login","action":"pwd","action_type":"shell"}),
+            json!({"kind":"blocked","summary":"Login","action":"pwd"}),
+        ] {
+            assert!(Report::new(&args, origin.clone(), 0).is_err(), "{args}");
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join(FILE);
+        let todo = Report::new(&json!({"kind":"todo","summary":"Login","action":"gcloud auth login","action_type":"command"}), origin, 10).unwrap();
+        assert_eq!(todo.command(), Some("gcloud auth login"));
+        Store::open(&path).unwrap().accept(todo.clone()).unwrap();
+        Store::open(&path).unwrap().snooze(&todo.id, 100).unwrap();
+        let restored = Store::open(&path).unwrap().reports.remove(0);
+        assert!(restored.snoozed(100 + 3_600_000 - 1));
+        assert!(!restored.snoozed(100 + 3_600_000));
+        assert!(!restored.acknowledged);
+        let mut old = serde_json::to_value(report("old report")).unwrap();
+        for field in ["action", "action_type", "snoozed_until_ms"] {
+            old.as_object_mut().unwrap().remove(field);
+        }
+        let old: Report = serde_json::from_value(old).unwrap();
+        assert!(!old.is_todo());
+        assert_eq!(old.snoozed_until_ms, None);
+    }
+
+    #[test]
     fn replacement_and_acknowledgement_survive_restarts() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join(FILE);
@@ -298,6 +454,50 @@ mod notification_tests {
     use crate::notify::dispatch::{Incoming, Source};
     use crate::notify::{NotificationCenter, NotifySettings, Outcome, Severity};
     use serde_json::json;
+
+    #[test]
+    fn report_notices_resolve_names_at_delivery_and_survive_offline_queueing() {
+        let mut report = Report::new(
+            &json!({"kind":"done","summary":"Merged"}),
+            Origin {
+                terminal_handle: Some("term_raw".into()),
+                ..Default::default()
+            },
+            1,
+        )
+        .unwrap();
+        assert_eq!(report.label, "Dwarf");
+        report.label = "Saved name".into();
+        let notice = report.notice();
+        let queued = crate::notify::agent::AgentNotice::from_params(&notice.to_params()).unwrap();
+        assert_eq!(queued, notice);
+        let incoming = queued.incoming(Some(("term:term_raw", "Current name")));
+        assert_eq!(incoming.title, "✓ Current name");
+        let post = crate::notify::Post::new(
+            &incoming,
+            1,
+            &crate::notify::settings::Delivery {
+                native: true,
+                ..Default::default()
+            },
+            &NotifySettings::default(),
+        )
+        .unwrap();
+        assert_eq!(post.title, "✓ Current name");
+        assert_eq!(queued.incoming(None).title, "✓ Saved name");
+        let mut center = NotificationCenter::default();
+        let settings = NotifySettings::default();
+        center.dispatch(incoming.clone(), &settings, 1);
+        assert!(matches!(
+            center.dispatch(incoming, &settings, 2),
+            Outcome::Collapsed { .. }
+        ));
+        assert_eq!(center.history.entries()[0].title, "✓");
+        assert_eq!(
+            center.history.entries()[0].display_title(),
+            "✓ Current name"
+        );
+    }
 
     #[test]
     fn pr_done_reports_fold_into_review_alerts() {

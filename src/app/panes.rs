@@ -30,6 +30,7 @@ impl TabViewer for Panes<'_> {
             Pane::Notifications => self.app.notifications_title().into(),
             Pane::Envoy => "Envoy".into(),
             Pane::Reviews => "Reviews".into(),
+            Pane::Chronicle => "Chronicle".into(),
             Pane::Linear => "Linear issues".into(),
             Pane::Ledger => "Ledger".into(),
         }
@@ -48,6 +49,7 @@ impl TabViewer for Panes<'_> {
             Pane::Notifications => self.app.notifications_pane(ui, now_ms),
             Pane::Envoy => self.app.envoy_pane(ui),
             Pane::Reviews => self.app.reviews_pane(ui, now_ms),
+            Pane::Chronicle => self.app.chronicle_pane(ui),
             Pane::Linear => self.app.linear_pane(ui, now_ms),
             Pane::Ledger => self.app.ledger_panel.open_requested = true,
         }
@@ -62,6 +64,7 @@ impl TabViewer for Panes<'_> {
                 | Pane::Ledger
                 | Pane::Linear
                 | Pane::Reviews
+                | Pane::Chronicle
         )
     }
 
@@ -171,6 +174,9 @@ impl StrongholdApp {
             return;
         };
         ui.strong("Reports & attention");
+        if let Some(error) = &self.reports_panel.error {
+            ui.colored_label(ui.visuals().error_fg_color, error);
+        }
         let report_response = egui::ScrollArea::vertical()
             .id_salt("agent_reports")
             .max_height(260.0)

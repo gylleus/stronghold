@@ -42,7 +42,7 @@ This opens the synthetic clan demo with interactive walking controls. E opens a 
 cargo run --example farm -- --3d --shot /tmp/stronghold-walk.png
 ```
 
-To use it with the live clan, run `just install` **from this worktree**, then reopen Stronghold and select **3D preview** in the Hold. The branch has not been merged into main.
+To use it with the live clan, run `just install` from the main checkout, then reopen Stronghold. Use **2D / 3D preview** at the top of the Hold to switch views. Within 3D, choose **Walk inside / Orbit**. Press **Esc** first if the mouse is captured. Your selected mode is remembered between launches.
 
 The renderer shares eframe's wgpu device. A paint callback renders into its own depth/color targets; egui composites the color texture, preserving dock clipping and ordinary egui windows. Targets follow pixels-per-point, capped at 4096 pixels on the longer side. Sprite images are cached until appearance/state changes. Walking and climbing request frames while active. Visible torch flames and mining effects animate at up to 30 frames per second while the window has focus; hidden views do not request animation frames. Reduce Motion keeps the lighting and torch fixtures still and disables decorative particle/tool animation. The same cell plan creates tunnel masonry and movement boundaries. Picking tests depth against the visible walls before selecting a dwarf.
 

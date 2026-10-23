@@ -112,7 +112,10 @@ fn run_has_coordinator_workers_and_task_counts() {
 
     let coord = snap.node(&term(COORDINATOR)).unwrap();
     assert_eq!(coord.kind, NodeKind::Coordinator);
-    assert_eq!(coord.label, "Hack 77 core in template");
+    assert_eq!(
+        coord.label,
+        label::truncate_label(run.objective.as_deref().unwrap())
+    );
     assert_eq!(coord.run_id.as_deref(), Some(RUN));
     assert_eq!(coord.agent, Some(AgentIdentity::Claude));
     assert_eq!(coord.branch.as_deref(), Some("karl/hack-77-service-shops"));
@@ -132,14 +135,13 @@ fn run_has_coordinator_workers_and_task_counts() {
     assert_eq!(
         in_run,
         vec![
-            format!("dispatch:{RUN}:ctx_5606e1fe5584").as_str(),
             format!("dispatch:{RUN}:ctx_recent").as_str(),
             term(LIVE_WORKER).as_str(),
             term(COORDINATOR).as_str(),
         ]
     );
 
-    assert_eq!(clan_edges(&snap).len(), 3);
+    assert_eq!(clan_edges(&snap).len(), 2);
     assert!(clan_edges(&snap).iter().all(|e| e.from == term(COORDINATOR)
         && e.kind == EdgeKind::CoordinatorWorker
         && snap.node(&e.to).unwrap().kind == NodeKind::Worker));
@@ -214,10 +216,12 @@ fn released_workers_fade_within_window_only() {
 }
 
 #[test]
-fn worker_with_dead_terminal_is_failed() {
+fn ended_worker_with_dead_terminal_is_history() {
     let snap = ClanSnapshot::build(&scenario(), NOW);
     let dead = snap
-        .node(&NodeId::dispatch(RUN, "ctx_5606e1fe5584"))
+        .history
+        .iter()
+        .find(|n| n.id == NodeId::dispatch(RUN, "ctx_5606e1fe5584"))
         .unwrap();
     assert_eq!(dead.kind, NodeKind::Worker);
     assert!(!dead.live);
@@ -227,6 +231,62 @@ fn worker_with_dead_terminal_is_failed() {
     );
     assert_eq!(dead.state, NodeState::Failed);
     assert_eq!(dead.released_at_ms, None);
+}
+
+#[test]
+fn retry_history_is_scoped_to_task_and_run_and_keeps_original_receipts() {
+    let mut data = scenario();
+    let task = data.workers[1].task_id.clone();
+    data.workers[0].task_id = task.clone(); // An earlier attempt reused the live terminal.
+    data.workers[4].task_id = task.clone(); // A failed attempt on a closed terminal.
+    data.inbox.push(serde_json::from_value(serde_json::json!({
+        "id":"failure", "run_id":RUN, "type":"worker_done",
+        "body":"Provider quota exhausted", "payload":{"dispatchId":"ctx_5606e1fe5584", "outcome":"failed"}
+    })).unwrap());
+    let mut other_run = data.workers[4].clone();
+    other_run.run_id = Some("other-run".into());
+    data.workers.push(other_run);
+    let snap = ClanSnapshot::build(&data, NOW);
+    let worker = snap.node(&term(LIVE_WORKER)).unwrap();
+    let earlier = snap.earlier_attempts(worker);
+    assert_eq!(earlier.len(), 2);
+    assert_eq!(
+        earlier[1].preview.as_deref(),
+        Some("Provider quota exhausted")
+    );
+    assert!(earlier.iter().all(|n| snap.node(&n.id).is_none()));
+    assert!(
+        snap.edges
+            .iter()
+            .all(|e| snap.node(&e.from).is_some() && snap.node(&e.to).is_some())
+    );
+    assert!(
+        snap.node(&NodeId::king())
+            .unwrap()
+            .preview
+            .as_deref()
+            .unwrap()
+            .contains("4 dwarves")
+    );
+    assert!(
+        snap.earlier_attempts(snap.node(&term(COORDINATOR)).unwrap())
+            .is_empty()
+    );
+
+    // Losing a terminal alone must not hide an open dispatch.
+    data.workers[4].worker_state = Some(WorkerState::Ready);
+    data.workers[4].dispatch_status = Some(DispatchStatus::Dispatched);
+    let snap = ClanSnapshot::build(&data, NOW);
+    let missing = snap
+        .node(&NodeId::dispatch(RUN, "ctx_5606e1fe5584"))
+        .unwrap();
+    assert_eq!(missing.state, NodeState::Failed);
+    assert!(!missing.is_history());
+    assert_eq!(
+        snap.earlier_attempts(snap.node(&term(LIVE_WORKER)).unwrap())
+            .len(),
+        1
+    );
 }
 
 #[test]
@@ -283,7 +343,7 @@ fn spinner_glyphs_are_stripped() {
 }
 
 #[test]
-fn terminal_label_falls_back_to_branch_then_handle() {
+fn terminal_label_falls_back_to_branch_then_neutral_name() {
     let mut t = Terminal {
         handle: "term_x".into(),
         title: Some("⠂ ".into()),
@@ -292,7 +352,7 @@ fn terminal_label_falls_back_to_branch_then_handle() {
     };
     assert_eq!(label::terminal_label(&t), "karl/feature");
     t.branch = None;
-    assert_eq!(label::terminal_label(&t), "term_x");
+    assert_eq!(label::terminal_label(&t), "Dwarf");
 }
 
 #[test]
@@ -659,7 +719,7 @@ fn rebound_coordinator_is_the_coordinator_node() {
         NodeKind::Terminal
     );
 
-    assert_eq!(clan_edges(&snap).len(), 3);
+    assert_eq!(clan_edges(&snap).len(), 2);
     assert_eq!(coordinator_edges(&snap, LOOSE), run_workers(&snap, RUN));
 }
 
@@ -820,7 +880,7 @@ fn shared_coordinator_has_one_node_with_edges_to_both_runs() {
     expected.push(term(LOOSE));
     expected.sort();
     assert_eq!(coordinator_edges(&snap, COORDINATOR), expected);
-    assert_eq!(clan_edges(&snap).len(), 4);
+    assert_eq!(clan_edges(&snap).len(), 3);
 }
 
 #[test]
@@ -1424,4 +1484,52 @@ fn released_maintenance_nodes_are_removed_even_without_a_finish_receipt() {
         snap.add_king();
         assert!(snap.node(&id).is_none());
     }
+}
+
+#[test]
+fn coordinator_name_tracks_the_run_objective() {
+    let mut data = scenario();
+    let path = data
+        .terminal(COORDINATOR)
+        .unwrap()
+        .worktree_path
+        .clone()
+        .unwrap();
+    data.worktree_names.insert(path, "Old objective".into());
+    let objective = "Recs metafield filters on metaobject and product references";
+    data.runs
+        .iter_mut()
+        .find(|r| r.id == RUN)
+        .unwrap()
+        .objective = Some(objective.into());
+    assert_eq!(
+        ClanSnapshot::build(&data, NOW)
+            .node(&term(COORDINATOR))
+            .unwrap()
+            .label,
+        label::truncate_label(objective)
+    );
+    data.runs
+        .iter_mut()
+        .find(|r| r.id == RUN)
+        .unwrap()
+        .objective = Some("  ".into());
+    assert_eq!(
+        ClanSnapshot::build(&data, NOW)
+            .node(&term(COORDINATOR))
+            .unwrap()
+            .label,
+        "Old objective"
+    );
+}
+
+#[test]
+fn handle_titles_fall_back_to_the_branch() {
+    let terminal = Terminal {
+        handle: "term_x".into(),
+        title: Some("term_x".into()),
+        branch: Some("refs/heads/fix-labels".into()),
+        ..Default::default()
+    };
+    assert_eq!(label::terminal_label(&terminal), "fix-labels");
 }

@@ -41,20 +41,15 @@ pub const DOCS: &[(&str, &str)] = &[
     ("MCP tools", "docs/mcp.md"),
 ];
 
-/// Draws the section; returns the new "Focus new dwarves" value when it was toggled.
+/// Draws the section; returns changed spawn settings for immediate saving.
 pub(super) fn section(
     ui: &mut egui::Ui,
     info: &GeneralInfo,
     settings_path: Option<&Path>,
-    mut focus_new: bool,
-) -> Option<bool> {
-    let toggled = ui
-        .checkbox(&mut focus_new, FOCUS_NEW_LABEL)
-        .on_hover_text(
-            "Select and pan to a new dwarf's node once it appears, keeping the current zoom. \
-             Off: spawns leave the selection and the view alone.",
-        )
-        .changed();
+    settings: &crate::spawn::SpawnSettings,
+) -> Option<crate::spawn::SpawnSettings> {
+    let mut next = settings.clone();
+    spawn_preferences(ui, &mut next);
     ui.separator();
     egui::Grid::new("general_settings")
         .num_columns(2)
@@ -109,7 +104,40 @@ pub(super) fn section(
             }
         }
     });
-    toggled.then_some(focus_new)
+    (next != *settings).then_some(next)
+}
+
+/// Spawn preferences, also usable in the static screenshot example.
+pub fn spawn_preferences(ui: &mut egui::Ui, settings: &mut crate::spawn::SpawnSettings) {
+    ui.checkbox(&mut settings.focus_new, FOCUS_NEW_LABEL)
+        .on_hover_text(
+            "Select and pan to a new dwarf's node once it appears, keeping the current zoom. \
+             Off: spawns leave the selection and the view alone.",
+        );
+    ui.horizontal(|ui| {
+        ui.label("Default agent for new dwarves");
+        for agent in crate::spawn::Agent::ALL {
+            ui.radio_value(&mut settings.default_agent, agent, agent.label());
+        }
+    });
+    let mut enabled = settings.claude_weekly_threshold.is_some();
+    if ui
+        .checkbox(
+            &mut enabled,
+            "Use cheaper defaults when Claude weekly quota is high",
+        )
+        .changed()
+    {
+        settings.claude_weekly_threshold = enabled.then_some(80);
+    }
+    if let Some(threshold) = &mut settings.claude_weekly_threshold {
+        ui.horizontal(|ui| {
+            ui.label("At or above");
+            ui.add(egui::DragValue::new(threshold).range(1..=100).suffix("%"));
+            ui.label("Claude weekly: Codex dwarves, Sonnet coordinators");
+        });
+        ui.weak("Coordinators use medium effort. Explicit agent and model choices win.");
+    }
 }
 
 fn path_row(ui: &mut egui::Ui, label: &str, path: &Path) {

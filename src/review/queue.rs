@@ -166,6 +166,7 @@ pub enum AddOutcome {
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct ReviewQueue {
     entries: BTreeMap<String, Entry>,
+    pub shipments: super::shipments::Shipments,
     /// Why no PR can be read from GitHub (gh missing or logged out); `None` when it works.
     github_unavailable: Option<String>,
 }
@@ -264,8 +265,14 @@ impl ReviewQueue {
         AddOutcome::Updated
     }
 
-    /// Applies one `gh` read of `url`.
-    pub fn apply_status(&mut self, url: &str, result: Result<PrStatus, GhError>, now_ms: i64) {
+    /// Applies one `gh` read of `url`; true for a new merge celebration this week.
+    pub fn apply_status(
+        &mut self,
+        url: &str,
+        result: Result<PrStatus, GhError>,
+        now_ms: i64,
+    ) -> bool {
+        let mut celebrate = false;
         match result {
             Err(GhError::Unavailable(e)) => self.github_unavailable = Some(e),
             Err(GhError::Failed(e)) => {
@@ -276,11 +283,29 @@ impl ReviewQueue {
             Ok(status) => {
                 self.github_unavailable = None;
                 let Some(entry) = self.entries.get_mut(&canonical(url)) else {
-                    return;
+                    return false;
                 };
                 let was_ready = crate::review::view::section(entry).0
                     == crate::review::view::ReviewSection::Ready;
                 let first = entry.status.is_none();
+                if status.state == super::github::PrState::Merged {
+                    let at = status
+                        .merged_at
+                        .as_deref()
+                        .and_then(|s| s.parse::<jiff::Timestamp>().ok())
+                        .map_or_else(
+                            || entry.gone_since_ms.unwrap_or(now_ms),
+                            |t| t.as_millisecond(),
+                        );
+                    let fresh = self.shipments.record(entry.url(), at);
+                    celebrate = fresh
+                        && self.shipments.contains_this_week(&entry.url(), now_ms)
+                        && entry
+                            .status
+                            .as_ref()
+                            .is_some_and(|s| s.state == super::github::PrState::Open);
+                    self.shipments.prune(now_ms);
+                }
                 if !status.state.is_gone() {
                     entry.gone_since_ms = None;
                 } else if entry.gone_since_ms.is_none() {
@@ -304,6 +329,7 @@ impl ReviewQueue {
                 }
             }
         }
+        celebrate
     }
 
     /// Whether `entry` is listed: not resolved, not gone for long. Drafts remain in Not ready.
@@ -406,6 +432,17 @@ impl ReviewQueue {
         self.entries.len() != before
     }
 
+    /// Persist verified merges before pruning can discard their only source record.
+    pub fn archive_merges(&self, history: &crate::history::History, now_ms: i64) -> io::Result<()> {
+        history.append(
+            &self
+                .entries
+                .values()
+                .filter_map(|e| crate::history::Event::merge(e, now_ms))
+                .collect::<Vec<_>>(),
+        )
+    }
+
     /// PRs to read from GitHub: everything not merged/closed and not dismissed.
     pub fn poll_urls(&self) -> Vec<String> {
         self.entries
@@ -449,6 +486,7 @@ impl ReviewQueue {
                     .map(|e| (e.url(), e))
                     .collect(),
                 github_unavailable: None,
+                shipments: saved.shipments,
             },
             Err(e) => {
                 log::warn!(
@@ -468,6 +506,7 @@ impl ReviewQueue {
         let saved = Saved {
             version: 1,
             entries: self.entries.values().cloned().collect(),
+            shipments: self.shipments.clone(),
         };
         let json = serde_json::to_vec_pretty(&saved).map_err(io::Error::other)?;
         let tmp = path.with_extension("json.tmp");
@@ -488,6 +527,8 @@ impl ReviewQueue {
 #[derive(Serialize, Deserialize)]
 struct Saved {
     version: u32,
+    #[serde(default)]
+    shipments: super::shipments::Shipments,
     entries: Vec<Entry>,
 }
 
@@ -502,6 +543,59 @@ mod tests {
     use crate::review::github::{Ci, Marker, MarkerKind, PrState};
 
     const URL: &str = "https://github.com/acme/api/pull/255";
+
+    #[test]
+    fn merge_receipt_survives_pruning_and_reload_without_replaying() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("queue.json");
+        let now = jiff::Timestamp::now().as_millisecond();
+        let mut q = ReviewQueue::default();
+        q.add(&mark(MarkSource::Tool, now));
+        assert!(!q.apply_status(URL, Ok(status(PrState::Open, "abc")), now));
+        assert!(q.apply_status(URL, Ok(status(PrState::Merged, "abc")), now));
+        assert!(!q.apply_status(URL, Ok(status(PrState::Merged, "abc")), now));
+        assert_eq!(q.shipments.count(now), 1);
+        q.prune(now + GONE_GRACE_MS + 1);
+        assert!(q.get(URL).is_none());
+        q.save(&path).unwrap();
+        let mut q = ReviewQueue::load(&path);
+        assert_eq!(q.shipments.count(now), 1);
+        q.add(&mark(MarkSource::Tool, now + GONE_GRACE_MS + 2));
+        q.apply_status(URL, Ok(status(PrState::Open, "abc")), now);
+        assert!(!q.apply_status(URL, Ok(status(PrState::Merged, "abc")), now));
+        assert_eq!(q.shipments.count(now), 1);
+    }
+
+    #[test]
+    fn baseline_closed_failed_and_old_merges_do_not_celebrate() {
+        let now = jiff::Timestamp::now().as_millisecond();
+        for state in [PrState::Merged, PrState::Closed] {
+            let mut q = ReviewQueue::default();
+            q.add(&mark(MarkSource::Tool, now));
+            assert!(!q.apply_status(URL, Ok(status(state, "abc")), now));
+            assert_eq!(
+                q.shipments.count(now),
+                usize::from(state == PrState::Merged)
+            );
+        }
+        let mut q = ReviewQueue::default();
+        q.add(&mark(MarkSource::Tool, now));
+        q.apply_status(URL, Ok(status(PrState::Open, "abc")), now);
+        assert!(!q.apply_status(URL, Err(GhError::Failed("offline".into())), now));
+        let mut old = status(PrState::Merged, "abc");
+        old.merged_at = Some("2020-01-01T12:00:00Z".into());
+        assert!(!q.apply_status(URL, Ok(old), now));
+        assert_eq!(q.shipments.count(now), 0);
+        // Missing GitHub timestamps use the original observation, never a later poll.
+        let mut q = ReviewQueue::default();
+        let old = now - 8 * 24 * 60 * 60 * 1000;
+        q.add(&mark(MarkSource::Tool, old));
+        q.apply_status(URL, Ok(status(PrState::Open, "abc")), old);
+        q.apply_status(URL, Ok(status(PrState::Merged, "abc")), old);
+        q.shipments.prune(now);
+        assert!(!q.apply_status(URL, Ok(status(PrState::Merged, "abc")), now));
+        assert_eq!(q.shipments.count(now), 0);
+    }
 
     fn mark(source: MarkSource, at_ms: i64) -> ReadyMark {
         ReadyMark::new(
@@ -650,6 +744,7 @@ mod tests {
         let saved = Saved {
             version: 1,
             entries: vec![legacy],
+            shipments: Default::default(),
         };
         fs::write(&path, serde_json::to_vec(&saved).unwrap()).unwrap();
         let mut q = ReviewQueue::load(&path);

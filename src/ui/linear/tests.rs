@@ -23,6 +23,15 @@ fn cache() -> Cache {
 }
 
 #[test]
+fn start_dwarf_returns_the_issue_without_sending_it() {
+    let mut pane = LinearPane::default();
+    assert_eq!(
+        click_label("Start dwarf", |ui| pane.show(ui, &cache(), None, 60000)),
+        Some(Action::StartDwarf("DEMO-7".into()))
+    );
+}
+
+#[test]
 fn clicking_send_to_king_returns_the_issue_key() {
     let mut pane = LinearPane::default();
     assert_eq!(

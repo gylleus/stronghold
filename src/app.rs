@@ -7,6 +7,7 @@ use eframe::egui;
 
 mod attention;
 mod chat;
+mod chronicle;
 mod control;
 mod dictation;
 pub mod envoy;
@@ -132,6 +133,7 @@ pub struct StrongholdApp {
     /// Dwarves the user lined up to attend to next.
     attention: crate::attention::AttentionQueue,
     reports_panel: ui::agent_reports::Panel,
+    chronicle: chronicle::Chronicle,
     /// Self-finished terminals waiting to be closed, once the agent got its reply.
     finish_closes: Vec<lifecycle::PendingClose>,
     /// Asks or finished sessions changed: rebuild the snapshot.
@@ -148,6 +150,7 @@ pub struct StrongholdApp {
     /// Polls `orca account list` for plan quotas every few minutes.
     quota: QuotaPoller,
     quotas: Quotas,
+    quota_alerts: crate::quota::alerts::ThresholdAlerts,
     spend: crate::spend::SpendWorker,
     /// Control API server, its published status view and commands in flight.
     control: control::AppControl,
@@ -229,6 +232,9 @@ impl StrongholdApp {
             control: control::AppControl::start(ctx),
             quota,
             quotas: Quotas::default(),
+            quota_alerts: crate::quota::alerts::ThresholdAlerts::load(
+                &crate::claude::hook::data_dir().join("quota-alerts.json"),
+            ),
             hotkey,
             poller,
             data: None,
@@ -275,6 +281,7 @@ impl StrongholdApp {
             ),
             finish_closes: Vec::new(),
             reports_panel: ui::agent_reports::Panel::default(),
+            chronicle: chronicle::Chronicle::new(crate::claude::hook::data_dir()),
             overlays_changed: true,
             traffic: Default::default(),
             envoy_items: envoy_visuals::Items::new(now_ms()),
@@ -319,6 +326,18 @@ impl StrongholdApp {
     /// Takes the newest plan quotas, if the poller has fetched again.
     fn poll_quota(&mut self) {
         if let Some(quotas) = self.quota.latest() {
+            let before = self.quota_alerts.clone();
+            let notices = self.quota_alerts.observe(&quotas, now_ms());
+            for notice in notices {
+                self.raise(notice);
+            }
+            if self.quota_alerts != before
+                && let Err(e) = self
+                    .quota_alerts
+                    .save(&crate::claude::hook::data_dir().join("quota-alerts.json"))
+            {
+                log::warn!("quota alerts: could not save receipts: {e}");
+            }
             self.quotas = quotas;
         }
     }
@@ -540,8 +559,20 @@ impl StrongholdApp {
                 .as_ref()
                 .and_then(|p| s.worktree_cards.get(p))
         });
-        let response =
-            ui::terminal::details_panel(ui, node, card, self.screen.as_ref(), usage, now_ms);
+        let earlier_attempts = self
+            .snapshot
+            .as_ref()
+            .map(|s| s.earlier_attempts(node))
+            .unwrap_or_default();
+        let response = ui::terminal::details_panel(
+            ui,
+            node,
+            card,
+            self.screen.as_ref(),
+            usage,
+            now_ms,
+            &earlier_attempts,
+        );
         let id = node.id.clone();
         self.apply_terminal_response(id, response);
         for run in runs {
@@ -562,7 +593,8 @@ impl StrongholdApp {
             self.attention_input(&request.action);
             if let (
                 crate::actions::Action::Send { handle, .. }
-                | crate::actions::Action::Shell { handle, .. },
+                | crate::actions::Action::Shell { handle, .. }
+                | crate::actions::Action::CompleteTodo { handle, .. },
                 ui::terminal::InputKind::Text | ui::terminal::InputKind::SuggestedCommand,
             ) = (&request.action, request.kind)
             {
@@ -1028,6 +1060,9 @@ impl StrongholdApp {
         self.reports_panel
             .button(ui, self.attention.ordered_entries());
         self.review_badge(ui);
+        if ui.button("Chronicle").clicked() {
+            self.panes.open_chronicle();
+        }
         self.health_badge(ui, now_ms);
         self.updates.show(ui);
         self.close.log_menu(ui, now_ms);
@@ -1191,6 +1226,7 @@ impl StrongholdApp {
         {
             self.panes = panes;
         }
+        self.spawn.dialog.restore(state.spawn);
         self.panes.notifications = state.notifications_panel;
         self.gates.seen = state.seen_gates;
         self.chat_hidden = state.chat_hidden;
@@ -1205,6 +1241,7 @@ impl StrongholdApp {
 
     fn persisted_state(&self) -> PersistedState {
         PersistedState {
+            spawn: self.spawn.dialog.memory(),
             seen_gates: self.gates.seen.clone(),
             chat_hidden: self.chat_hidden,
             filter: self.filter.clone(),
@@ -1271,6 +1308,7 @@ impl eframe::App for StrongholdApp {
             }
             if let Some(claude) = &self.claude_data {
                 data.forwards.clone_from(&claude.forwards);
+                claude.apply_identities(&mut data.terminals);
             }
             if let Some(screen) = &self.screen
                 && let Some(old) = &self.data
@@ -1289,6 +1327,7 @@ impl eframe::App for StrongholdApp {
             for message in self.traffic.inbox.update(&data.inbox, now_ms()) {
                 self.traffic.push(message);
             }
+            self.chronicle.observe(&data);
             self.data = Some(data);
             rebuild = true;
         }
@@ -1301,6 +1340,13 @@ impl eframe::App for StrongholdApp {
             );
             if let Some(data) = &mut self.data {
                 data.forwards.clone_from(&claude.forwards);
+                claude.apply_identities(&mut data.terminals);
+            }
+            if let Some(data) = &self.data {
+                self.poller
+                    .send(crate::poller::PollerCommand::SessionIdentities(
+                        data.terminals.clone(),
+                    ));
             }
             self.claude_data = Some(claude);
             rebuild = true;
@@ -1422,7 +1468,7 @@ impl eframe::App for StrongholdApp {
         self.talk_logic(ctx);
         let envoy_before = self.envoy_status();
         self.poll_control(ctx);
-        self.poll_review();
+        self.poll_review(ctx);
         self.poll_envoy();
         self.linear.poll();
         self.poll_envoy_visuals(ctx);
@@ -1435,6 +1481,14 @@ impl eframe::App for StrongholdApp {
         self.poll_quick_commands();
         self.run_finish_closes();
         for result in self.actions.poll() {
+            if matches!(result.action, crate::actions::Action::CompleteTodo { .. }) {
+                self.reports_panel.error = result
+                    .outcome
+                    .as_ref()
+                    .err()
+                    .map(|e| format!("Could not complete todo: {e}"));
+                self.overlays_changed = true;
+            }
             if result.outcome.is_ok()
                 && matches!(
                     result.action,
@@ -1494,6 +1548,8 @@ impl eframe::App for StrongholdApp {
         let toast_top = self
             .notification_permission_banner(ui)
             .unwrap_or(top_bar.response.rect.bottom());
+        self.chronicle.tick(ui.ctx(), now_ms);
+        let toast_top = self.away_card(ui).unwrap_or(toast_top);
         self.panes(ui, now_ms);
         self.focus_hold(ui.ctx());
         self.notification_toasts(ui.ctx(), toast_top);
