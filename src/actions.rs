@@ -30,6 +30,11 @@ pub enum Key {
     Left,
     Right,
     Tab,
+    ShiftTab,
+    /// A bare ASCII letter, without Enter.
+    Letter(char),
+    /// Ctrl plus an ASCII letter.
+    Ctrl(char),
     Space,
     /// A digit key `0`–`9` (numbered choices in Claude/Codex prompts).
     Digit(u8),
@@ -45,6 +50,12 @@ impl Key {
             Key::Right => "\x1b[C".into(),
             Key::Left => "\x1b[D".into(),
             Key::Tab => "\t".into(),
+            Key::ShiftTab => "\x1b[Z".into(),
+            Key::Letter(c) if c.is_ascii_alphabetic() => c.to_string(),
+            Key::Ctrl(c) if c.is_ascii_alphabetic() => {
+                char::from(c.to_ascii_uppercase() as u8 - b'A' + 1).to_string()
+            }
+            Key::Letter(_) | Key::Ctrl(_) => String::new(),
             Key::Space => " ".into(),
             Key::Digit(d) => char::from(b'0' + d.min(9)).to_string(),
         }
@@ -599,6 +610,34 @@ printf '%s\n' '{{"ok":true,"result":{{"send":{{"accepted":{accepted}}}}}}}'
         );
         assert_eq!(args(&TerminalInput::key(Key::Digit(1))), vec!["--text=1"]);
         assert_eq!(args(&TerminalInput::key(Key::Space)), vec!["--text= "]);
+    }
+
+    #[test]
+    fn letters_shift_tab_and_control_chords_are_raw_single_keys() {
+        for c in 'a'..='z' {
+            for key in [
+                Key::Letter(c),
+                Key::Letter(c.to_ascii_uppercase()),
+                Key::Ctrl(c),
+            ] {
+                let input = TerminalInput::key(key);
+                assert!(!input.enter && !input.interrupt);
+                let args = terminal_send_args("t", &input);
+                assert_eq!(args.len(), 4);
+                assert_eq!(args[3], format!("--text={}", key.bytes()));
+            }
+            assert_eq!(Key::Letter(c).bytes(), c.to_string());
+            assert_eq!(Key::Ctrl(c).bytes().as_bytes(), &[c as u8 - b'a' + 1]);
+            assert_eq!(
+                Key::Ctrl(c).bytes(),
+                Key::Ctrl(c.to_ascii_uppercase()).bytes()
+            );
+        }
+        assert_eq!(Key::ShiftTab.bytes(), "\x1b[Z");
+        assert_eq!(
+            terminal_send_args("t", &TerminalInput::key(Key::ShiftTab))[3..],
+            ["--text=\x1b[Z"]
+        );
     }
 
     #[test]
