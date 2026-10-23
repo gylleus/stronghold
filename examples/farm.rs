@@ -164,6 +164,7 @@ fn main() -> eframe::Result {
                 .with_app_id(format!("stronghold-farm-{}x{}", window[0], window[1]))
                 .with_inner_size(window),
             persist_window: false,
+            persistence_path: Some(palette_cache.path().join("farm.ron")),
             ..Default::default()
         },
         Box::new(move |cc| {
