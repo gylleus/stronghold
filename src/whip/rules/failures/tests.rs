@@ -92,3 +92,16 @@ fn missing_timestamp_is_visible_but_never_guessed_old() {
     assert_eq!(failures.len(), 1);
     assert!(!failures[0].overdue(i64::MAX, DIGEST_AFTER_MS));
 }
+
+#[test]
+fn reused_terminal_output_is_not_attributed_to_an_old_failure() {
+    let mut data = clan();
+    let mut later = data.workers[0].clone();
+    later.dispatch_id = "later".into();
+    later.task_id = Some("another-task".into());
+    later.dispatch_status = Some(DispatchStatus::Completed);
+    data.workers.push(later);
+    let failures = for_run(&data, "r");
+    assert_eq!(failures.len(), 1);
+    assert!(failures[0].last_output.is_none());
+}

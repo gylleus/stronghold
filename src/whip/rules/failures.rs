@@ -67,7 +67,6 @@ pub fn for_run(data: &ClanData, run: &str) -> Vec<Failure> {
             let reused = handle.is_some_and(|h| {
                 data.workers.iter().any(|w| {
                     w.agent_terminal_handle.as_deref() == Some(h)
-                        && w.dispatch_status == Some(DispatchStatus::Dispatched)
                         && w.task_id.as_deref() != Some(&task.id)
                 })
             });
