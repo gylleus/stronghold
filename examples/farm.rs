@@ -7,6 +7,7 @@
 //! `--envoy-punch-at-ms 24` freezes that wobble for a reproducible native capture.
 //! `--envoy-send --shot out.png` captures the outgoing beam and camera wobble.
 //! `--spend-output N` previews the daily gold pile with synthetic usage.
+//! `--ship-it` captures the gem shelf, a delivery and a wrap-up farewell.
 //! `--gold-rain` adds output every three seconds to preview falling coins.
 //! `--outline fine|regular|bold` chooses ink width.
 //! `--scrying` shows the working rune priest; `--stopped` darkens the rune stone.
@@ -163,6 +164,7 @@ fn main() -> eframe::Result {
                 .with_app_id(format!("stronghold-farm-{}x{}", window[0], window[1]))
                 .with_inner_size(window),
             persist_window: false,
+            persistence_path: Some(palette_cache.path().join("farm.ron")),
             ..Default::default()
         },
         Box::new(move |cc| {
@@ -313,6 +315,7 @@ fn main() -> eframe::Result {
                 palette_editor,
                 _palette_cache: palette_cache,
                 shot,
+                ship_it: args.iter().any(|a| a == "--ship-it"),
                 voice_shots: args.iter().any(|a| a == "--voice-shots"),
                 gold_rain: args.iter().any(|a| a == "--gold-rain"),
                 gold_tick: 0,
@@ -348,6 +351,7 @@ struct Demo {
     envoy_send: bool,
     envoy_punch_at_s: Option<f64>,
     voice_shots: bool,
+    ship_it: bool,
     /// Encode after capturing all frames so PNG compression cannot skip short effects.
     captures: Vec<(std::sync::Arc<egui::ColorImage>, &'static str)>,
     receipt_at_ms: Option<i64>,
@@ -587,6 +591,19 @@ impl eframe::App for Demo {
                 day.agents.entry("Claude:demo".into()).or_default().output += 5_000;
             }
         }
+        if self.ship_it && self.shot.is_some() {
+            // Capture known animation frames even when concurrent builds slow rendering.
+            let time = match self.stage {
+                0..=2 => 10.0,
+                3 | 4 => 10.125,
+                5 => 10.8,
+                _ => 13.0,
+            };
+            ui.ctx().input_mut(|i| {
+                i.time = time;
+                i.pointer = Default::default();
+            });
+        }
         if let Some(time) = self.envoy_punch_at_s {
             // Freeze egui animation time; screenshot scheduling still uses wall time.
             ui.ctx().input_mut(|i| i.time = time);
@@ -610,6 +627,10 @@ impl eframe::App for Demo {
             });
         self.farm.set_envoy_receipt(receipt);
         self.farm.set_ledger(demo_ledger());
+        if self.ship_it {
+            self.farm
+                .set_weekly_shipments(if self.stage < 2 { 5 } else { 6 });
+        }
         egui::CentralPanel::default()
             .frame(egui::Frame::NONE)
             .show(ui, |ui| {
@@ -751,7 +772,29 @@ impl eframe::App for Demo {
             1 => {
                 if let Some(image) = image {
                     self.captures.push((image, ""));
-                    if self.king_throw {
+                    if self.ship_it {
+                        let target = self
+                            .snapshot
+                            .nodes
+                            .iter()
+                            .find(|n| n.kind == NodeKind::Terminal)
+                            .map(|n| n.id.clone());
+                        self.farm
+                            .celebrate_merge(target.clone(), ui.input(|i| i.time));
+                        if let Some(leaving) = self
+                            .snapshot
+                            .nodes
+                            .iter()
+                            .find(|n| n.kind == NodeKind::Worker && Some(&n.id) != target.as_ref())
+                            .map(|n| n.id.clone())
+                        {
+                            self.farm.prepare_wrap_up(leaving.clone());
+                            self.farm.confirm_wrap_up(&leaving);
+                            self.snapshot.nodes.retain(|n| n.id != leaving);
+                            self.clan.sync(&self.snapshot);
+                        }
+                        self.flipped_at = Instant::now();
+                    } else if self.king_throw {
                         self.throw_tool(ui.input(|i| i.time));
                     } else {
                         self.flip();
@@ -786,7 +829,9 @@ impl eframe::App for Demo {
                     self.stage = 6;
                 }
             }
-            6 if self.flipped_at.elapsed() >= Duration::from_millis(1500) => {
+            6 if self.flipped_at.elapsed()
+                >= Duration::from_millis(if self.ship_it { 2700 } else { 1500 }) =>
+            {
                 self.stage = 7;
             }
             7 => {
