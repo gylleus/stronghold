@@ -52,6 +52,9 @@ pub(super) struct AppNotifications {
     /// When the app started and when the pending file was last checked.
     started_ms: i64,
     pending_checked_ms: i64,
+    permission_warning: notify::permission::DeniedWarning,
+    permission_focused: bool,
+    dock_count: usize,
 }
 
 impl AppNotifications {
@@ -78,6 +81,9 @@ impl AppNotifications {
             pending: notify::pending::default_path(),
             started_ms: now_ms(),
             pending_checked_ms: i64::MIN,
+            permission_warning: Default::default(),
+            permission_focused: false,
+            dock_count: 0,
         }
     }
 
@@ -179,6 +185,7 @@ impl StrongholdApp {
         if let Some(failure) = self.notifier.failures().pop() {
             self.notifications.last_failure = Some(failure);
         }
+        self.poll_notification_permission(ctx);
         self.take_pending_notifications();
         self.open_clicked_notifications(ctx);
         self.mark_selected_read();
@@ -418,8 +425,19 @@ impl StrongholdApp {
         self.notifications.dirty |= !read.is_empty();
     }
 
-    /// Count badges on the nodes with unread notifications.
+    /// Dock fallback tracks unresolved reports, independently of notification read state.
     fn sync_unread_badges(&mut self) {
+        let settings = self.whip_window.notifications();
+        let count = self.notifications.permission_warning.dock_count(
+            settings.native_popups && !settings.quiet,
+            self.attention.ordered_entries(),
+        );
+        if count != self.notifications.dock_count {
+            self.notifications.dock_count = count;
+            #[cfg(target_os = "macos")]
+            notify::native::set_dock_count(count);
+        }
+        // The existing node badges still count unread notification history.
         let Some(snapshot) = &self.snapshot else {
             return;
         };
@@ -445,6 +463,46 @@ impl StrongholdApp {
             badge.severity = badge.severity.max(entry.severity);
         }
         self.clan.set_unread(badges);
+    }
+
+    fn poll_notification_permission(&mut self, ctx: &egui::Context) {
+        let focused = ctx.input(|i| i.viewport().focused.unwrap_or(false));
+        #[cfg(target_os = "macos")]
+        if native_notifications() {
+            if focused && !self.notifications.permission_focused {
+                notify::native::refresh_authorization(Some(super::repaint_once(ctx)));
+            }
+            self.notifications
+                .permission_warning
+                .observe(notify::native::cached_authorization());
+        }
+        self.notifications.permission_focused = focused;
+    }
+
+    pub(super) fn notification_permission_banner(&mut self, ui: &mut egui::Ui) -> Option<f32> {
+        use crate::ui::notifications::{PermissionAction, denied_banner};
+        if !self.notifications.permission_warning.visible() {
+            return None;
+        }
+        let panel = egui::Panel::top("notification_permission")
+            .frame(egui::Frame::NONE)
+            .show(ui, denied_banner);
+        match panel.inner {
+            Some(PermissionAction::Dismiss) => self.notifications.permission_warning.dismiss(),
+            Some(PermissionAction::OpenSettings) => {
+                // A user click opens the pane; it never changes notification settings itself.
+                std::thread::spawn(|| {
+                    if let Err(error) = std::process::Command::new("/usr/bin/open")
+                        .arg("x-apple.systempreferences:com.apple.preference.notifications")
+                        .status()
+                    {
+                        log::warn!("opening notification settings: {error}");
+                    }
+                });
+            }
+            None => {}
+        }
+        Some(panel.response.rect.bottom())
     }
 
     /// The top bar's bell: opens the notifications panel, or collapses it when it is in front.
