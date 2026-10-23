@@ -92,7 +92,7 @@ impl Toasts {
         self.items.push(Toast {
             id: entry.id,
             severity: entry.severity,
-            title: entry.title.clone(),
+            title: entry.display_title(),
             message: entry.message.chars().take(TOAST_MESSAGE_CHARS).collect(),
             agent: entry.agent_label.clone(),
             count: entry.count,
@@ -584,7 +584,7 @@ fn entry_header(ui: &mut Ui, entry: &Entry, expanded: bool, now_ms: i64, color: 
             visuals.weak_text_color(),
             egui::Stroke::NONE,
         ));
-        let mut title = entry.title.clone();
+        let mut title = entry.display_title();
         if entry.count > 1 {
             title.push_str(&format!("  ×{}", entry.count));
         }
@@ -717,6 +717,7 @@ mod tests {
             target: Some("term_a".into()),
             sender: Some("term_a".into()),
             agent_label: Some("fix-login".into()),
+            report_badge: None,
             count: 1,
             read: false,
         }

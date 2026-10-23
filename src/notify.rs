@@ -83,6 +83,7 @@ impl Post {
         }
         let mut title = n.title.clone();
         if n.source == Source::Agent
+            && n.report_badge.is_none()
             && let Some(agent) = &n.agent_label
         {
             title = format!("{agent}: {title}");

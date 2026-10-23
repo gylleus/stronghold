@@ -20,6 +20,9 @@ const MAX_URL_CHARS: usize = 2_000;
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AgentNotice {
     pub title: String,
+    /// Reports carry a badge and fallback name separately, resolved again at delivery.
+    pub report_badge: Option<String>,
+    pub agent_label: Option<String>,
     pub message: String,
     pub severity: Severity,
     /// An http(s) link the user can open from the notification.
@@ -61,6 +64,8 @@ impl AgentNotice {
         };
         Ok(Self {
             title,
+            report_badge: None,
+            agent_label: None,
             message: clip(message.unwrap_or_default().trim(), MAX_MESSAGE_CHARS),
             severity,
             url,
@@ -80,6 +85,10 @@ impl AgentNotice {
             "severity": self.severity.name(),
             "origin": self.origin,
         });
+        if let Some(badge) = &self.report_badge {
+            params["report_badge"] = json!(badge);
+            params["agent_label"] = json!(self.agent_label);
+        }
         if let Some(url) = &self.url {
             params["url"] = json!(url);
         }
@@ -98,7 +107,7 @@ impl AgentNotice {
                 ControlError::invalid_params(format!("\"origin\" must be an object: {e}"))
             })?,
         };
-        Self::new(
+        let mut notice = Self::new(
             p.required_str("title")?,
             p.str("message")?,
             p.str("severity")?,
@@ -106,7 +115,16 @@ impl AgentNotice {
             p.str("agent")?,
             origin,
         )
-        .map_err(ControlError::invalid_params)
+        .map_err(ControlError::invalid_params)?;
+        notice.report_badge = p
+            .str("report_badge")?
+            .filter(|badge| matches!(*badge, "✓" | "?" | "!"))
+            .map(str::to_owned);
+        notice.agent_label = p
+            .str("agent_label")?
+            .and_then(crate::model::label::display_label)
+            .map(str::to_owned);
+        Ok(notice)
     }
 
     /// Who sent it, for the per-agent limit: the caller's terminal, else its pane, else the
@@ -126,15 +144,28 @@ impl AgentNotice {
     /// caller's terminal.
     pub fn incoming(&self, node: Option<(&str, &str)>) -> Incoming {
         let handle = self.origin.terminal_handle.clone();
+        let label = node
+            .map(|(_, label)| label)
+            .and_then(crate::model::label::display_label)
+            .or(self
+                .agent_label
+                .as_deref()
+                .and_then(crate::model::label::display_label))
+            .unwrap_or("Dwarf");
+        let badge = self
+            .report_badge
+            .as_deref()
+            .or_else(|| legacy_report_badge(&self.title, self.origin.terminal_handle.as_deref()));
         Incoming {
+            report_badge: badge.map(str::to_owned),
             source: Source::Agent,
             severity: self.severity,
-            title: self.title.clone(),
+            title: badge.map_or_else(|| self.title.clone(), |b| format!("{b} {label}")),
             message: self.message.clone(),
             url: self.url.clone(),
             target: node.map(|(id, _)| id.to_owned()).or_else(|| handle.clone()),
             sender: self.sender(),
-            agent_label: node.map(|(_, label)| label.to_owned()).or(handle),
+            agent_label: Some(label.to_owned()),
         }
     }
 }
@@ -202,6 +233,14 @@ fn clip(text: &str, max: usize) -> String {
         out.push('…');
     }
     out
+}
+
+/// Old reports froze their handle into the title. Ordinary agent-written titles stay intact.
+pub(crate) fn legacy_report_badge<'a>(title: &'a str, sender: Option<&str>) -> Option<&'a str> {
+    let (badge, label) = title.split_once(' ')?;
+    (matches!(badge, "✓" | "?" | "!")
+        && (label.starts_with("term_") || label.starts_with("term:") || Some(label) == sender))
+        .then_some(badge)
 }
 
 #[cfg(test)]

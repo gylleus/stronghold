@@ -26,6 +26,8 @@ pub struct Entry {
     pub source: Source,
     pub severity: Severity,
     pub title: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub report_badge: Option<String>,
     #[serde(default)]
     pub message: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -44,6 +46,40 @@ pub struct Entry {
     pub count: u32,
     #[serde(default)]
     pub read: bool,
+}
+
+impl Entry {
+    pub fn display_title(&self) -> String {
+        match &self.report_badge {
+            Some(badge) => format!(
+                "{} {}",
+                badge,
+                self.agent_label
+                    .as_deref()
+                    .and_then(crate::model::label::display_label)
+                    .unwrap_or("Dwarf")
+            ),
+            None => self.title.clone(),
+        }
+    }
+
+    fn repair_report_title(&mut self) {
+        if self.report_badge.is_none() && matches!(self.source, Source::Agent | Source::Review) {
+            self.report_badge =
+                super::agent::legacy_report_badge(&self.title, self.sender.as_deref())
+                    .map(str::to_owned);
+        }
+        if let Some(badge) = &self.report_badge {
+            self.title = badge.clone();
+            self.agent_label = Some(
+                self.agent_label
+                    .as_deref()
+                    .and_then(crate::model::label::display_label)
+                    .unwrap_or("Dwarf")
+                    .into(),
+            );
+        }
+    }
 }
 
 fn one() -> u32 {
@@ -94,6 +130,9 @@ impl History {
                     next_id: saved.next_id.max(max_id + 1),
                     generation: 0,
                 };
+                for entry in &mut history.entries {
+                    entry.repair_report_title();
+                }
                 history.trim();
                 history
             }
@@ -135,6 +174,35 @@ impl History {
     /// Every entry, oldest first.
     pub fn entries(&self) -> &[Entry] {
         &self.entries
+    }
+
+    /// Refresh report names after a poll, including legacy entries loaded before the snapshot.
+    pub fn resolve_report_labels(&mut self, snapshot: &crate::model::ClanSnapshot) -> bool {
+        let mut changed = false;
+        for entry in &mut self.entries {
+            if entry.report_badge.is_none() {
+                continue;
+            }
+            let node = entry
+                .target
+                .as_deref()
+                .and_then(|id| snapshot.node(&crate::model::NodeId(id.into())))
+                .or_else(|| {
+                    snapshot.agent_nodes().find(|node| {
+                        node.terminal_handle.is_some() && node.terminal_handle == entry.sender
+                    })
+                });
+            if let Some(label) = node.and_then(|n| crate::model::label::display_label(&n.label))
+                && entry.agent_label.as_deref() != Some(label)
+            {
+                entry.agent_label = Some(label.into());
+                changed = true;
+            }
+        }
+        if changed {
+            self.generation += 1;
+        }
+        changed
     }
 
     pub fn get(&self, id: u64) -> Option<&Entry> {
@@ -229,9 +297,51 @@ mod tests {
             target: Some("term_a".into()),
             sender: Some("term_a".into()),
             agent_label: Some("fix-login".into()),
+            report_badge: None,
             count: 1,
             read: false,
         }
+    }
+
+    #[test]
+    fn legacy_report_titles_are_repaired_and_follow_the_resolved_name() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join(HISTORY_FILE);
+        let mut history = History::default();
+        let mut old = entry("✓ term_old", 1);
+        old.source = Source::Agent;
+        old.sender = Some("term_old".into());
+        old.agent_label = Some("Envoy DM scope fix".into());
+        history.push(old);
+        let mut unresolved = entry("! term_gone", 2);
+        unresolved.source = Source::Agent;
+        unresolved.agent_label = Some("term_gone".into());
+        history.push(unresolved);
+        history.push(entry("A custom alert", 3));
+        history.save(&path).unwrap();
+        let mut loaded = History::load(&path);
+        assert_eq!(loaded.entries()[0].title, "✓");
+        assert_eq!(loaded.entries()[0].display_title(), "✓ Envoy DM scope fix");
+        assert_eq!(loaded.entries()[1].display_title(), "! Dwarf");
+        assert_eq!(loaded.entries()[2].display_title(), "A custom alert");
+        let snapshot = crate::model::ClanSnapshot::build(
+            &crate::clan::ClanData {
+                terminals: vec![crate::orca::Terminal {
+                    handle: "term_old".into(),
+                    title: Some("New objective".into()),
+                    connected: true,
+                    agent_identity: Some(crate::orca::AgentIdentity::Claude),
+                    ..Default::default()
+                }],
+                ..Default::default()
+            },
+            4,
+        );
+        assert!(loaded.resolve_report_labels(&snapshot));
+        assert!(!loaded.resolve_report_labels(&snapshot));
+        assert_eq!(loaded.entries()[0].display_title(), "✓ New objective");
+        loaded.save(&path).unwrap();
+        assert_eq!(History::load(&path).entries(), loaded.entries());
     }
 
     #[test]

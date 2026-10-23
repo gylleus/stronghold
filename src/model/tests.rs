@@ -112,7 +112,10 @@ fn run_has_coordinator_workers_and_task_counts() {
 
     let coord = snap.node(&term(COORDINATOR)).unwrap();
     assert_eq!(coord.kind, NodeKind::Coordinator);
-    assert_eq!(coord.label, "Hack 77 core in template");
+    assert_eq!(
+        coord.label,
+        label::truncate_label(run.objective.as_deref().unwrap())
+    );
     assert_eq!(coord.run_id.as_deref(), Some(RUN));
     assert_eq!(coord.agent, Some(AgentIdentity::Claude));
     assert_eq!(coord.branch.as_deref(), Some("karl/hack-77-service-shops"));
@@ -283,7 +286,7 @@ fn spinner_glyphs_are_stripped() {
 }
 
 #[test]
-fn terminal_label_falls_back_to_branch_then_handle() {
+fn terminal_label_falls_back_to_branch_then_neutral_name() {
     let mut t = Terminal {
         handle: "term_x".into(),
         title: Some("⠂ ".into()),
@@ -292,7 +295,7 @@ fn terminal_label_falls_back_to_branch_then_handle() {
     };
     assert_eq!(label::terminal_label(&t), "karl/feature");
     t.branch = None;
-    assert_eq!(label::terminal_label(&t), "term_x");
+    assert_eq!(label::terminal_label(&t), "Dwarf");
 }
 
 #[test]
@@ -1424,4 +1427,52 @@ fn released_maintenance_nodes_are_removed_even_without_a_finish_receipt() {
         snap.add_king();
         assert!(snap.node(&id).is_none());
     }
+}
+
+#[test]
+fn coordinator_name_tracks_the_run_objective() {
+    let mut data = scenario();
+    let path = data
+        .terminal(COORDINATOR)
+        .unwrap()
+        .worktree_path
+        .clone()
+        .unwrap();
+    data.worktree_names.insert(path, "Old objective".into());
+    let objective = "Recs metafield filters on metaobject and product references";
+    data.runs
+        .iter_mut()
+        .find(|r| r.id == RUN)
+        .unwrap()
+        .objective = Some(objective.into());
+    assert_eq!(
+        ClanSnapshot::build(&data, NOW)
+            .node(&term(COORDINATOR))
+            .unwrap()
+            .label,
+        label::truncate_label(objective)
+    );
+    data.runs
+        .iter_mut()
+        .find(|r| r.id == RUN)
+        .unwrap()
+        .objective = Some("  ".into());
+    assert_eq!(
+        ClanSnapshot::build(&data, NOW)
+            .node(&term(COORDINATOR))
+            .unwrap()
+            .label,
+        "Old objective"
+    );
+}
+
+#[test]
+fn handle_titles_fall_back_to_the_branch() {
+    let terminal = Terminal {
+        handle: "term_x".into(),
+        title: Some("term_x".into()),
+        branch: Some("refs/heads/fix-labels".into()),
+        ..Default::default()
+    };
+    assert_eq!(label::terminal_label(&terminal), "fix-labels");
 }

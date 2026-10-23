@@ -180,6 +180,13 @@ impl StrongholdApp {
         if let Some(failure) = self.notifier.failures().pop() {
             self.notifications.last_failure = Some(failure);
         }
+        if let Some(snapshot) = &self.snapshot {
+            self.notifications.dirty |= self
+                .notifications
+                .center
+                .history
+                .resolve_report_labels(snapshot);
+        }
         self.take_pending_notifications();
         self.open_clicked_notifications(ctx);
         self.mark_selected_read();
