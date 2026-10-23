@@ -1523,6 +1523,7 @@ impl eframe::App for StrongholdApp {
         self.spawn_dialog(ui.ctx());
         self.record_selection();
         self.sync_screen_watch();
+        self.farm.three_d.finish_frame(ui.ctx());
     }
 }
 

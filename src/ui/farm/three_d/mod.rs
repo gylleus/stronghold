@@ -2,9 +2,13 @@
 //! stays shared while each presentation keeps its own spatial plan and camera.
 
 pub mod camera;
+mod decor;
+mod effects;
 mod gpu;
 mod interior;
+mod mouse;
 mod movement;
+mod outdoors;
 mod scenery;
 mod world;
 
@@ -33,6 +37,8 @@ use world::{Target, World};
 pub struct View {
     pub enabled: bool,
     pub camera: camera::Camera,
+    /// Optional fixed effect time for reproducible native art captures.
+    pub animation_time: Option<f32>,
     state: Option<egui_wgpu::RenderState>,
     gpu: Option<Arc<Mutex<gpu::Gpu>>>,
     pub(super) rooms: RoomPlan,
@@ -43,6 +49,7 @@ pub struct View {
     interior_plan: interior::Plan,
     climb: Option<interior::Climb>,
     movement: movement::Movement,
+    mouse: mouse::MouseLook,
 }
 
 impl Drop for View {
@@ -107,12 +114,22 @@ impl View {
                     self.focus_selection = true;
                 }
                 ui.weak(if self.camera.first_person {
-                    "WASD walk · Shift sprint · Space jump · E talk/down · Q up · Drag to look"
+                    "WASD walk · Shift sprint · Space jump · E talk/down · Q up · Click to look · Esc frees mouse"
                 } else {
                     "Drag to orbit · Shift-drag to pan · Scroll to zoom"
                 });
             }
         });
+    }
+
+    /// Called after all panes, including when the Hold is hidden or a modal opens.
+    pub fn finish_frame(&mut self, ctx: &egui::Context) {
+        let active = self.walk_input_active(ctx);
+        self.mouse.finish_frame(ctx, active);
+    }
+
+    pub fn mouse_captured(&self) -> bool {
+        self.mouse.captured()
     }
 
     pub fn walk_input_active(&self, ctx: &egui::Context) -> bool {
@@ -133,6 +150,7 @@ impl View {
         clan: &mut ClanView,
         art: &ArtSettings,
         gold: u64,
+        reduced_motion: bool,
     ) -> (FarmResponse, bool) {
         let (rect, response) = ui.allocate_exact_size(
             ui.available_size().max(Vec2::splat(1.0)),
@@ -140,6 +158,7 @@ impl View {
         );
         let mut result = FarmResponse::default();
         if !ui.is_rect_visible(rect) {
+            self.mouse.release();
             return (result, false);
         }
         ui.interact(
@@ -147,10 +166,27 @@ impl View {
             crate::ui::keys::hold_focus_id(),
             Sense::focusable_noninteractive(),
         );
+        self.mouse.seen(ui.ctx());
+        let escaped = ui.input(|i| i.key_pressed(egui::Key::Escape));
+        if escaped || !self.walk_input_active(ui.ctx()) {
+            self.mouse.release();
+        }
+        if escaped {
+            ui.memory_mut(|m| m.surrender_focus(crate::ui::keys::hold_focus_id()));
+        }
+        let capture_click = self.camera.first_person
+            && !self.mouse.captured()
+            && response.clicked()
+            && !escaped
+            && !ui.input(|i| i.modifiers.shift || i.modifiers.command);
         if response.clicked() || response.drag_started() {
             crate::ui::keys::focus_hold(ui.ctx());
         }
-        if response.dragged_by(egui::PointerButton::Primary)
+        if capture_click {
+            self.mouse.capture(ui.ctx(), rect.center());
+        } else if self.camera.first_person && self.mouse.captured() {
+            self.camera.look(self.mouse.delta(ui.ctx()));
+        } else if response.dragged_by(egui::PointerButton::Primary)
             || response.dragged_by(egui::PointerButton::Middle)
         {
             let delta = ui.input(|i| i.pointer.delta());
@@ -289,10 +325,12 @@ impl View {
             }
             self.focus_selection = false;
         }
-        let hovered = response
-            .hover_pos()
-            .filter(|_| !response.dragged())
-            .and_then(|at| world.hit(&scene, &self.camera, self.camera.ray(at, rect)));
+        let hovered = (if self.mouse.captured() {
+            Some(rect.center())
+        } else {
+            response.hover_pos().filter(|_| !response.dragged())
+        })
+        .and_then(|at| world.hit(&scene, &self.camera, self.camera.ray(at, rect)));
         let state = self.state.as_ref().expect("3D control requires wgpu");
         let max = state.device.limits().max_texture_dimension_2d.min(4096) as f32;
         let pixels = rect.size() * ui.ctx().pixels_per_point();
@@ -318,12 +356,30 @@ impl View {
             gpu.resize(state, size);
             gpu.image
         };
+        let time = if reduced_motion {
+            0.0
+        } else {
+            self.animation_time
+                .unwrap_or_else(|| ui.input(|i| i.time) as f32)
+        };
+        let mut vertices = world.vertices(&scene, &self.camera, self.atlas_columns);
+        if !reduced_motion {
+            vertices.extend(world.animated_mesh(&scene, &self.camera, time));
+        }
+        if !reduced_motion
+            && ui.input(|i| i.focused)
+            && world.has_visible_effects(&scene, &self.camera)
+        {
+            ui.ctx()
+                .request_repaint_after(std::time::Duration::from_millis(33));
+        }
         let painter = ui.painter_at(rect);
         painter.add(egui_wgpu::Callback::new_paint_callback(
             rect,
             gpu::Draw {
                 gpu: gpu.clone(),
-                vertices: world.vertices(&scene, &self.camera, self.atlas_columns),
+                vertices,
+                lights: world.lights(&self.camera, time),
                 matrix: self.camera.matrix(rect).to_cols_array(),
                 eye: [
                     self.camera.eye().x,
@@ -475,17 +531,29 @@ impl View {
         painter.text(
             rect.left_bottom() + vec2(12.0, -12.0),
             egui::Align2::LEFT_BOTTOM,
-            hint,
+            if self.camera.first_person {
+                format!(
+                    "{hint} · {}",
+                    if self.mouse.captured() {
+                        "Esc frees mouse"
+                    } else {
+                        "Click to look"
+                    }
+                )
+            } else {
+                hint
+            },
             FontId::proportional(12.0),
             Color32::from_rgb(163, 173, 189),
         );
+        let clicked = response.clicked() && !capture_click;
         match &hovered {
             Some(Target::Dwarf(id)) => {
                 result.hovered = Some(id.clone());
                 response
                     .clone()
                     .on_hover_ui_at_pointer(|ui| clan.node_tooltip_ui(ui, id));
-                if response.clicked() {
+                if clicked {
                     result.clicked = Some(id.clone());
                 }
             }
@@ -503,7 +571,7 @@ impl View {
                     Target::Dwarf(_) => unreachable!(),
                 });
             }
-            None => result.clicked_empty = response.clicked(),
+            None => result.clicked_empty = clicked,
         }
         if response.secondary_clicked() {
             self.context_node = match &hovered {
@@ -518,10 +586,20 @@ impl View {
             result.park_requested = menu.park;
             result.wake_requested = menu.wake;
         }
-        result.open_ledger = response.clicked() && hovered == Some(Target::Ledger);
-        result.open_envoy = response.clicked() && hovered == Some(Target::Envoy);
-        result.open_reviews = response.clicked() && hovered == Some(Target::Reviews);
-        let open_gold = response.clicked() && hovered == Some(Target::Gold);
+        result.open_ledger = clicked && hovered == Some(Target::Ledger);
+        result.open_envoy = clicked && hovered == Some(Target::Envoy);
+        result.open_reviews = clicked && hovered == Some(Target::Reviews);
+        let open_gold = clicked && hovered == Some(Target::Gold);
+        if result.talk_requested.is_some()
+            || result.clicked.is_some()
+            || result.open_ledger
+            || result.open_envoy
+            || result.open_reviews
+            || open_gold
+            || response.secondary_clicked()
+        {
+            self.mouse.release();
+        }
         (result, open_gold)
     }
 }

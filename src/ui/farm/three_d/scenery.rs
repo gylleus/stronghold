@@ -1,10 +1,6 @@
-//! Surface terrain and the rock/ore work chambers, using the same collidable solids.
-use super::{
-    interior::{CELL, LEVEL_HEIGHT, SHAFT},
-    world::World,
-};
+//! Faceted rock formations and working mine chambers.
+use super::world::World;
 use glam::Vec3;
-use std::collections::BTreeSet;
 
 impl World {
     pub(super) fn rock_last(&mut self) {
@@ -13,7 +9,7 @@ impl World {
         }
     }
 
-    fn boulder(&mut self, at: Vec3, size: Vec3, color: [f32; 4]) {
+    pub(super) fn boulder(&mut self, at: Vec3, size: Vec3, color: [f32; 4]) {
         self.block(at, at + size, color, None);
         let block = self.blocks.last_mut().unwrap();
         block.rock = true;
@@ -63,110 +59,111 @@ impl World {
                 [0.32, 0.33, 0.36, 1.0],
             );
         }
-        // Loose stone and a timber ore crate beside the entrance to the working face.
-        self.boulder(
-            center + Vec3::new(sign * 2.6, 0.0, 3.5),
-            Vec3::new(1.0, 0.55, 0.8),
-            [0.40, 0.42, 0.44, 1.0],
-        );
-        self.block(
-            center + Vec3::new(-0.5, 0.0, 3.5),
-            center + Vec3::new(0.5, 0.65, 4.3),
-            [0.48, 0.29, 0.14, 1.0],
-            None,
-        );
-        self.boulder(
-            center + Vec3::new(-0.3, 0.65, 3.7),
-            Vec3::new(0.6, 0.3, 0.4),
-            [0.65, 0.46, 0.26, 1.0],
-        );
-    }
-
-    pub(super) fn surface(&mut self) -> BTreeSet<(i32, i32)> {
-        let mut cells = BTreeSet::new();
-        let y = LEVEL_HEIGHT;
-        for x in -10..=10 {
-            for z in -8..=16 {
-                cells.insert((x, z));
-                if (x, z) == SHAFT {
-                    continue;
-                }
-                let a = Vec3::new(x as f32 * CELL, y, z as f32 * CELL);
-                let path = x == 0 || (z == 0 && (-3..=3).contains(&x));
+        // Braced timber frames distinguish the worked cavern from untouched rock.
+        for x in [-2.9, 2.9] {
+            for z in [-3.35, 3.35] {
+                let at = center + Vec3::new(x, 0.0, z);
                 self.block(
-                    a - Vec3::Y * 0.24,
-                    a + Vec3::new(CELL, 0.0, CELL),
-                    if path {
-                        [0.53, 0.46, 0.32, 1.0]
-                    } else {
-                        [0.29, 0.43, 0.20, 1.0]
-                    },
+                    at,
+                    at + Vec3::new(0.22, 2.9, 0.24),
+                    [0.46, 0.29, 0.16, 1.0],
                     None,
                 );
-                self.rock_last();
+                self.block(
+                    at + Vec3::Y * 0.2 - Vec3::splat(0.025),
+                    at + Vec3::new(0.245, 0.38, 0.265),
+                    [0.26, 0.29, 0.31, 1.0],
+                    None,
+                );
             }
-        }
-        // A stone hatch and timber sign make the way back underground obvious.
-        for x in [-0.18, 2.0] {
             self.block(
-                Vec3::new(x, y, -4.0),
-                Vec3::new(x + 0.18, y + 0.35, -2.0),
-                [0.47, 0.43, 0.36, 1.0],
+                center + Vec3::new(x - 0.06, 2.85, -3.4),
+                center + Vec3::new(x + 0.28, 3.12, 3.65),
+                [0.54, 0.35, 0.18, 1.0],
                 None,
             );
         }
-        self.block(
-            Vec3::new(0.0, y, -4.18),
-            Vec3::new(2.0, y + 2.8, -4.0),
-            [0.47, 0.43, 0.36, 1.0],
-            None,
-        );
-        self.labels.push((
-            "SURFACE · E to enter the hold".into(),
-            Vec3::new(1.0, y + 2.4, -3.8),
-        ));
-        self.labels
-            .push(("THE STRONGHOLD".into(), Vec3::new(1.0, y + 2.5, 7.0)));
-        for (i, (x, z)) in [
-            (-12.0, 3.0),
-            (12.0, 7.0),
-            (-8.0, 18.0),
-            (15.0, 23.0),
-            (-16.0, 28.0),
-            (8.0, -10.0),
-        ]
-        .iter()
-        .enumerate()
-        {
-            let at = Vec3::new(*x, y, *z);
+        for x in [-2.6, 2.6] {
+            self.torch(center + Vec3::new(x, 1.65, -3.45));
+        }
+        self.torch(center + Vec3::new(-sign * 3.4, 1.7, 3.45));
+
+        // An ore railway hugs the back of the chamber, outside the worker slots.
+        for z in [3.25, 4.05] {
             self.block(
-                at,
-                at + Vec3::new(0.5, 2.8, 0.5),
-                [0.36, 0.23, 0.12, 1.0],
+                center + Vec3::new(-3.0, 0.015, z),
+                center + Vec3::new(3.0, 0.04, z + 0.07),
+                [0.42, 0.47, 0.49, 1.0],
                 None,
             );
-            for tier in 0..3 {
-                let width = 3.8 - tier as f32 * 0.8;
+        }
+        for i in 0..10 {
+            let x = -3.0 + i as f32 * 0.62;
+            self.block(
+                center + Vec3::new(x, 0.0, 3.1),
+                center + Vec3::new(x + 0.16, 0.025, 4.25),
+                [0.43, 0.27, 0.14, 1.0],
+                None,
+            );
+        }
+        // Four iron wheels, an open-sided timber cart and bright ore cargo.
+        let cart = center + Vec3::new(-0.65, 0.0, 3.15);
+        for x in [0.12, 1.0] {
+            for z in [0.0, 1.03] {
                 self.boulder(
-                    at + Vec3::new(-width / 2.0, 1.5 + tier as f32 * 1.1, -width / 2.0),
-                    Vec3::new(width, 2.3, width),
-                    [0.16, 0.30 + (i % 2) as f32 * 0.04, 0.17, 1.0],
+                    cart + Vec3::new(x, 0.08, z),
+                    Vec3::new(0.28, 0.32, 0.12),
+                    [0.21, 0.25, 0.28, 1.0],
                 );
             }
         }
-        for (x, z, h) in [
-            (-29.0, -17.0, 15.0),
-            (22.0, -20.0, 19.0),
-            (-33.0, 13.0, 12.0),
-            (23.0, 22.0, 13.0),
-            (-8.0, 35.0, 17.0),
-        ] {
-            self.boulder(
-                Vec3::new(x, y, z),
-                Vec3::new(15.0, h, 14.0),
-                [0.40, 0.44, 0.47, 1.0],
+        self.block(
+            cart + Vec3::new(0.0, 0.3, 0.08),
+            cart + Vec3::new(1.4, 0.43, 1.08),
+            [0.49, 0.31, 0.17, 1.0],
+            None,
+        );
+        for z in [0.08, 0.97] {
+            self.block(
+                cart + Vec3::new(0.0, 0.42, z),
+                cart + Vec3::new(1.4, 0.85, z + 0.11),
+                [0.58, 0.37, 0.18, 1.0],
+                None,
             );
         }
-        cells
+        for x in [0.0, 1.28] {
+            self.block(
+                cart + Vec3::new(x, 0.42, 0.08),
+                cart + Vec3::new(x + 0.12, 0.85, 1.08),
+                [0.42, 0.27, 0.15, 1.0],
+                None,
+            );
+        }
+        for i in 0..6 {
+            self.boulder(
+                cart + Vec3::new(
+                    0.15 + (i % 3) as f32 * 0.35,
+                    0.48,
+                    0.25 + (i / 3) as f32 * 0.35,
+                ),
+                Vec3::new(0.34, 0.5, 0.34),
+                if i % 2 == 0 {
+                    [0.24, 0.68, 0.7, 1.0]
+                } else {
+                    [0.84, 0.51, 0.21, 1.0]
+                },
+            );
+        }
+        self.crate_at(
+            center + Vec3::new(-sign * 3.3, 0.0, -3.5),
+            Vec3::new(0.8, 0.65, 0.8),
+        );
+        for i in 0..4 {
+            self.boulder(
+                center + Vec3::new(-1.8 + i as f32 * 0.9, 0.0, -4.4),
+                Vec3::new(0.5, 0.25 + (i % 2) as f32 * 0.15, 0.45),
+                [0.49, 0.47, 0.42, 1.0],
+            );
+        }
     }
 }

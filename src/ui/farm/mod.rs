@@ -671,7 +671,8 @@ impl FarmView {
                 .days
                 .get(&crate::spend::today())
                 .map_or(0, |d| d.tokens.output);
-            let (response, open_gold) = self.three_d.show(ui, &input, clan, &self.art, gold);
+            let still = self.still();
+            let (response, open_gold) = self.three_d.show(ui, &input, clan, &self.art, gold, still);
             self.gold_open |= open_gold;
             return response;
         }

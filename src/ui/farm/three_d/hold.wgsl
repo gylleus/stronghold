@@ -1,4 +1,4 @@
-struct Camera { matrix: mat4x4<f32>, eye: vec4<f32> }
+struct Camera { matrix: mat4x4<f32>, eye: vec4<f32>, lights: array<vec4<f32>, 8> }
 @group(0) @binding(0) var<uniform> camera: Camera;
 @group(0) @binding(1) var atlas: texture_2d<f32>;
 @group(0) @binding(2) var atlas_sampler: sampler;
@@ -28,7 +28,10 @@ struct Fragment {
     if normal.x > normal.y && normal.x > normal.z { surface = f.world.zy; }
     else if normal.z > normal.y { surface = f.world.xy; }
     var color = f.color.rgb;
-    if f.uv.x >= 0.0 {
+    let emissive = f.uv.x < -3.5;
+    if emissive {
+        return vec4<f32>(color, 1.0);
+    } else if f.uv.x >= 0.0 {
         let texel = textureSampleLevel(atlas, atlas_sampler, f.uv, 0.0);
         if texel.a < 0.5 { discard; }
         color *= texel.rgb / max(texel.a, 0.001);
@@ -47,13 +50,22 @@ struct Fragment {
         color *= (0.86 + variation * 0.14) * (0.68 + 0.32 * seam);
     }
     if camera.eye.w > 1.5 {
-        color *= vec3<f32>(1.12,1.10,1.04);
+        if f.uv.x < 0.0 { color *= vec3<f32>(1.12,1.10,1.04); }
         color = mix(color,vec3<f32>(0.48,0.67,0.82),1.0-exp(-length(f.world-camera.eye.xyz)*0.006));
     } else if camera.eye.w > 0.5 {
         let distance = length(f.world - camera.eye.xyz);
-        let lamp = 0.78 + 0.22 * exp(-distance * 0.10);
-        color *= vec3<f32>(1.12, 1.02, 0.86) * lamp;
-        color = mix(color, vec3<f32>(0.045, 0.035, 0.027), 1.0 - exp(-distance * 0.025));
+        // A broad, readable ambient fill preserves the stone colors between torches.
+        var light = vec3<f32>(1.36, 1.32, 1.25);
+        for (var i = 0; i < 8; i++) {
+            let delta = camera.lights[i].xyz - f.world;
+            let radius = max(0.0, 1.0 - length(delta) / 6.5);
+            // Restrict each lamp to its floor so light does not bleed through ceilings.
+            let same_floor = (1.0 - smoothstep(2.5, 3.5, abs(delta.y)));
+            light += vec3<f32>(0.85, 0.42, 0.12) * radius * radius * camera.lights[i].w * same_floor;
+        }
+        // Sprites already carry their authored lighting; preserve the pixel palette.
+        if f.uv.x < 0.0 { color *= light; }
+        color = mix(color, vec3<f32>(0.11, 0.12, 0.15), 1.0 - exp(-distance * 0.012));
     }
     return vec4<f32>(color, 1.0);
 }

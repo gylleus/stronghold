@@ -8,7 +8,7 @@ use glam::Vec3;
 use super::world::{Target, World};
 use crate::{
     model::NodeId,
-    ui::farm::layout::{Area, Scene, TunnelKey},
+    ui::farm::layout::{Area, Pose, Scene, TunnelKey},
 };
 
 pub const EYE_HEIGHT: f32 = 1.55;
@@ -225,6 +225,7 @@ impl World {
         let mut world = World {
             blocks: vec![],
             labels: vec![],
+            torches: vec![],
             interior: None,
         };
         for (level, cells) in floors.iter().enumerate() {
@@ -294,29 +295,7 @@ impl World {
                     }
                 }
             }
-            // Heavy timber arches and paired wall sconces mark the passage.
-            for z in [1.0, 7.0, 15.0, 21.0, 28.0] {
-                for x in [-1.7, 3.6] {
-                    world.block(
-                        Vec3::new(x, y, z),
-                        Vec3::new(x + 0.18, y + 3.2, z + 0.24),
-                        [0.28, 0.19, 0.12, 1.0],
-                        None,
-                    );
-                    world.block(
-                        Vec3::new(x - 0.03, y + 1.6, z + 0.28),
-                        Vec3::new(x + 0.2, y + 2.1, z + 0.44),
-                        [0.96, 0.58, 0.18, 1.0],
-                        None,
-                    );
-                }
-                world.block(
-                    Vec3::new(-1.7, y + 3.05, z),
-                    Vec3::new(3.8, y + 3.35, z + 0.28),
-                    [0.32, 0.22, 0.13, 1.0],
-                    None,
-                );
-            }
+            world.passage_decor(y, level);
             world.labels.push((
                 format!("LEVEL {level} · E down / Q up"),
                 Vec3::new(1.0, y + 2.3, -3.72),
@@ -375,6 +354,7 @@ impl World {
             .enumerate()
         {
             world.room_sign(centers[0][slot], slot, label);
+            world.court_decor(centers[0][slot], slot);
         }
         for (key, &slot) in &plan.slots {
             let center = centers[1 + slot / 4][slot % 4];
@@ -450,25 +430,35 @@ impl World {
         }
         let mut positions = HashMap::new();
         let mut counts: HashMap<Area, usize> = HashMap::new();
+        let mut miners: HashMap<Area, usize> = HashMap::new();
         for dwarf in &scene.dwarves {
             let area = scene.destination(dwarf).area();
             let center = areas
                 .get(&area)
                 .copied()
                 .unwrap_or(Vec3::new(1.0, 0.0, 4.0));
-            let index = counts.entry(area).or_default();
+            let index = counts.entry(area.clone()).or_default();
             // Up to 25 body slots in a chamber; dense crowds continue in small offsets.
             let offset = Vec3::new(
                 (*index % 5) as f32 * 1.3 - 2.6,
                 0.0,
                 (*index / 5 % 5) as f32 * 1.3 - 2.6,
             );
-            let at = match scene.destination(dwarf).area() {
+            let mut at = match scene.destination(dwarf).area() {
                 Area::Landing => Vec3::new(0.0, 0.0, 4.0 + *index as f32 * 1.4),
                 Area::Comms => Vec3::new(0.0, 0.0, 26.0),
                 Area::King => throne + Vec3::new(0.0, 0.0, 1.0),
                 _ => center + offset,
             };
+            if matches!(area, Area::Tunnel(_)) && matches!(dwarf.pose, Pose::Dig | Pose::Build) {
+                let miner = miners.entry(area).or_default();
+                // Working miners face the exposed ore instead of swinging in empty space.
+                if *miner < 5 {
+                    at = center
+                        + Vec3::new(center.x.signum() * 2.6, 0.0, -2.6 + *miner as f32 * 1.3);
+                }
+                *miner += 1;
+            }
             positions.insert(dwarf.id.clone(), at);
             *index += 1;
         }
@@ -597,6 +587,45 @@ mod tests {
             }
         }
         assert!((at.y - EYE_HEIGHT).abs() < 0.01);
+    }
+
+    #[test]
+    fn working_miners_have_clear_standing_and_conversation_positions_by_the_ore() {
+        use crate::model::{NodeKind, NodeState};
+        use crate::ui::farm::layout_tests::node;
+        let mut snapshot = snapshot();
+        for n in 0..4 {
+            snapshot.nodes.push(node(
+                &format!("extra-miner-{n}"),
+                NodeKind::Worker,
+                Some("r1"),
+                NodeState::Working,
+            ));
+        }
+        let scene = scene(&snapshot);
+        let world = World::inside(&scene, &mut Plan::default(), 0);
+        let interior = world.interior.as_ref().unwrap();
+        let mut checked = 0;
+        for dwarf in &scene.dwarves {
+            if matches!(scene.destination(dwarf).area(), Area::Tunnel(_))
+                && matches!(dwarf.pose, Pose::Dig | Pose::Build)
+            {
+                let foot = interior.positions[&dwarf.id];
+                assert!(
+                    interior.can_stand(foot + Vec3::Y * EYE_HEIGHT),
+                    "{} at {foot:?}",
+                    dwarf.id
+                );
+                assert!(
+                    interior.focus(foot).is_some(),
+                    "{} must be approachable",
+                    dwarf.id
+                );
+                assert!((foot.x.abs() - 11.6).abs() < 0.01);
+                checked += 1;
+            }
+        }
+        assert_eq!(checked, 5);
     }
 
     #[test]

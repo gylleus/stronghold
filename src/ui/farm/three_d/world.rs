@@ -33,12 +33,15 @@ pub struct Block {
     color: [f32; 4],
     pub(super) rock: bool,
     pub(super) faceted: bool,
+    pub(super) peak: bool,
     pub(super) inverted: bool,
+    pub(super) emissive: bool,
     target: Option<Target>,
 }
 
 pub struct World {
     pub(super) blocks: Vec<Block>,
+    pub(super) torches: Vec<Vec3>,
     pub labels: Vec<(String, Vec3)>,
     pub interior: Option<super::interior::Interior>,
 }
@@ -63,6 +66,7 @@ impl World {
     pub fn new(scene: &Scene, gold: u64) -> Self {
         let mut world = Self {
             blocks: Vec::new(),
+            torches: Vec::new(),
             labels: Vec::new(),
             interior: None,
         };
@@ -162,6 +166,12 @@ impl World {
         world
     }
 
+    pub(super) fn emissive_last(&mut self) {
+        if let Some(block) = self.blocks.last_mut() {
+            block.emissive = true;
+        }
+    }
+
     pub(super) fn prop(
         &mut self,
         at: Vec3,
@@ -185,7 +195,9 @@ impl World {
             color,
             rock: false,
             faceted: false,
+            peak: false,
             inverted: false,
+            emissive: false,
             target,
         });
     }
@@ -270,10 +282,22 @@ impl World {
     pub fn vertices(&self, scene: &Scene, camera: &Camera, columns: usize) -> Vec<Vertex> {
         let mut out = Vec::new();
         for block in &self.blocks {
+            if camera.first_person
+                && !block.peak
+                && camera
+                    .eye()
+                    .distance_squared(camera.eye().clamp(block.min, block.max))
+                    > 45.0 * 45.0
+            {
+                continue;
+            }
             cube(&mut out, block);
         }
         for (i, dwarf) in scene.dwarves.iter().take(MAX_DWARVES).enumerate() {
             let base = self.foot(dwarf);
+            if camera.first_person && base.distance_squared(camera.eye()) > 45.0 * 45.0 {
+                continue;
+            }
             let height = self.body_height(dwarf);
             let right = camera.right() * height * 0.8;
             let bottom = base - Vec3::Y * height * 0.10;
@@ -337,7 +361,7 @@ impl World {
     }
 }
 
-fn quad(out: &mut Vec<Vertex>, points: [Vec3; 4], uv: [[f32; 2]; 4], color: [f32; 4]) {
+pub(super) fn quad(out: &mut Vec<Vertex>, points: [Vec3; 4], uv: [[f32; 2]; 4], color: [f32; 4]) {
     for i in [0, 1, 2, 0, 2, 3] {
         out.push(Vertex {
             position: points[i].into(),
@@ -347,7 +371,7 @@ fn quad(out: &mut Vec<Vertex>, points: [Vec3; 4], uv: [[f32; 2]; 4], color: [f32
     }
 }
 
-fn cube(out: &mut Vec<Vertex>, block: &Block) {
+pub(super) fn cube(out: &mut Vec<Vertex>, block: &Block) {
     let a = block.min;
     let b = block.max;
     let mut p = [
@@ -364,31 +388,38 @@ fn cube(out: &mut Vec<Vertex>, block: &Block) {
         let center = (a + b) * 0.5;
         for (i, point) in p.iter_mut().enumerate() {
             if (i < 4) == block.inverted {
-                point.x = center.x + (point.x - center.x) * 0.45;
-                point.z = center.z + (point.z - center.z) * 0.55;
+                let taper = if block.peak {
+                    (0.04, 0.05)
+                } else {
+                    (0.45, 0.55)
+                };
+                point.x = center.x + (point.x - center.x) * taper.0;
+                point.z = center.z + (point.z - center.z) * taper.1;
                 point.y +=
                     (if block.inverted { 1.0 } else { -1.0 }) * (b.y - a.y) * (i % 3) as f32 * 0.12;
             }
         }
     }
     for (indices, shade) in [
-        ([0, 3, 2, 1], 0.55),
+        ([0, 3, 2, 1], 0.72),
         ([4, 5, 6, 7], 1.0),
-        ([0, 1, 5, 4], 0.65),
-        ([1, 2, 6, 5], 0.78),
-        ([2, 3, 7, 6], 0.86),
-        ([3, 0, 4, 7], 0.72),
+        ([0, 1, 5, 4], 0.82),
+        ([1, 2, 6, 5], 0.88),
+        ([2, 3, 7, 6], 0.94),
+        ([3, 0, 4, 7], 0.85),
     ] {
         let mut color = block.color;
         for c in &mut color[..3] {
-            *c *= shade;
+            *c *= if block.emissive { 1.0 } else { shade };
         }
         let stone = (block.color[0] - block.color[1]).abs() < 0.09
             && (block.color[1] - block.color[2]).abs() < 0.1;
         quad(
             out,
             indices.map(|i| p[i]),
-            [[if block.rock {
+            [[if block.emissive {
+                -4.0
+            } else if block.rock {
                 -3.0
             } else if stone {
                 -1.0
@@ -471,6 +502,7 @@ mod tests {
         let ray = (center + Vec3::Z * 10.0, -Vec3::Z);
         let mut world = World {
             blocks: vec![],
+            torches: vec![],
             labels: vec![],
             interior: None,
         };
@@ -500,6 +532,7 @@ mod tests {
         };
         let mut world = World {
             blocks: vec![],
+            torches: vec![],
             labels: vec![],
             interior: None,
         };

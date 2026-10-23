@@ -141,7 +141,7 @@ impl Gpu {
         });
         let uniform = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("hold camera"),
-            size: 80,
+            size: 80 + 8 * 16,
             usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
@@ -240,6 +240,7 @@ pub struct Draw {
     pub vertices: Vec<Vertex>,
     pub matrix: [f32; 16],
     pub eye: [f32; 4],
+    pub lights: [[f32; 4]; 8],
 }
 
 impl egui_wgpu::CallbackTrait for Draw {
@@ -260,6 +261,7 @@ impl egui_wgpu::CallbackTrait for Draw {
         queue.write_buffer(&gpu.vertices, 0, data);
         queue.write_buffer(&gpu.uniform, 0, bytemuck::cast_slice(&self.matrix));
         queue.write_buffer(&gpu.uniform, 64, bytemuck::cast_slice(&self.eye));
+        queue.write_buffer(&gpu.uniform, 80, bytemuck::cast_slice(&self.lights));
         let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
             label: Some("hold preview"),
             color_attachments: &[Some(wgpu::RenderPassColorAttachment {

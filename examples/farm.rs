@@ -589,10 +589,34 @@ impl eframe::App for Demo {
             // Exercise the real ladder key path in the screenshot fixture. Other
             // captures set camera positions to show different parts of the hold.
             input.focused = true;
-            if matches!(self.stage, 6 | 12 | 16 | 18) && self.climb_key < 2 {
+            if self.stage == 20 && self.climb_key < 2 {
+                let at = input
+                    .screen_rect
+                    .unwrap_or(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(600.0, 800.0),
+                    ))
+                    .center();
+                input.events.push(egui::Event::PointerMoved(at));
+                input.events.push(egui::Event::PointerButton {
+                    pos: at,
+                    button: egui::PointerButton::Primary,
+                    pressed: self.climb_key == 0,
+                    modifiers: egui::Modifiers::NONE,
+                });
+                self.climb_key += 1;
+            }
+            if self.stage == 22 && self.climb_key == 0 {
+                input
+                    .events
+                    .push(egui::Event::MouseMoved(egui::vec2(120.0, -20.0)));
+                self.climb_key = 1;
+            }
+            if matches!(self.stage, 6 | 12 | 16 | 18 | 24) && self.climb_key < 2 {
                 let key = match self.stage {
                     12 => egui::Key::Q,
                     18 => egui::Key::Space,
+                    24 => egui::Key::Escape,
                     _ => egui::Key::E,
                 };
                 input.events.push(egui::Event::Key {
@@ -626,6 +650,10 @@ impl eframe::App for Demo {
                 day.agents.entry("Claude:demo".into()).or_default().output += 5_000;
             }
         }
+        // Freeze only 3D effects for the impact capture; egui's clock stays monotonic.
+        self.farm.three_d.animation_time =
+            (self.three_d_shots && self.shot.is_some() && matches!(self.stage, 14 | 15))
+                .then_some(0.13846154);
         if let Some(time) = self.envoy_punch_at_s {
             // Freeze egui animation time; screenshot scheduling still uses wall time.
             ui.ctx().input_mut(|i| i.time = time);
@@ -700,6 +728,7 @@ impl eframe::App for Demo {
                     }
                 });
         }
+        self.farm.three_d.finish_frame(ui.ctx());
         if self.shot.is_none() {
             if self.flipped_at.elapsed() >= FLIP_EVERY {
                 self.flip();
@@ -777,7 +806,7 @@ impl eframe::App for Demo {
         if self.three_d_shots {
             let suffixes = [
                 "", "chamber", "ladder", "below", "2d", "returned", "surface", "cave", "talk",
-                "jump",
+                "jump", "captured", "look", "free",
             ];
             assert!(
                 self.stage != 18 || self.flipped_at.elapsed() < Duration::from_secs(5),
@@ -858,6 +887,29 @@ impl eframe::App for Demo {
                         self.climb_key = 0;
                         stronghold::ui::keys::focus_hold(ui.ctx());
                     }
+                    9 => {
+                        camera.look_yaw = std::f32::consts::PI;
+                        camera.look_pitch = 0.0;
+                        self.climb_key = 0;
+                    }
+                    10 => {
+                        assert!(
+                            self.farm.three_d.mouse_captured(),
+                            "click must capture cursor"
+                        );
+                        self.climb_key = 0;
+                    }
+                    11 => {
+                        assert!(
+                            self.farm.three_d.camera.look_yaw < 2.8,
+                            "raw mouse motion must turn without dragging"
+                        );
+                        self.climb_key = 0;
+                    }
+                    12 => assert!(
+                        !self.farm.three_d.mouse_captured(),
+                        "Escape must release cursor"
+                    ),
                     _ => {}
                 }
                 self.stage += 1;

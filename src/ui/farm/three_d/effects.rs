@@ -1,0 +1,373 @@
+//! Bounded procedural effects. Geometry is rebuilt only while the 3D view is visible.
+use glam::Vec3;
+
+use super::{
+    camera::{Camera, ray_box},
+    gpu::Vertex,
+    world::{MAX_DWARVES, World, quad},
+};
+use crate::{
+    model::NodeState,
+    ui::farm::layout::{Dwarf, Pose, Scene},
+};
+
+const EFFECT_RANGE: f32 = 20.0;
+const MAX_MINERS: usize = 32;
+const MAX_TORCHES: usize = 24;
+
+impl World {
+    /// Eight nearby lamps keep fragment cost independent of the size of the hold.
+    pub fn lights(&self, camera: &Camera, time: f32) -> [[f32; 4]; 8] {
+        let mut nearby: Vec<_> = self
+            .torches
+            .iter()
+            .filter(|at| (at.y - camera.eye().y).abs() < 3.0)
+            .collect();
+        nearby.sort_by(|a, b| {
+            a.distance_squared(camera.eye())
+                .total_cmp(&b.distance_squared(camera.eye()))
+        });
+        let mut lights = [[0.0; 4]; 8];
+        for (lamp, at) in lights.iter_mut().zip(nearby) {
+            let flicker = 1.0 + 0.08 * (time * 7.0 + at.x * 1.7 + at.z).sin();
+            *lamp = [at.x, at.y, at.z, flicker];
+        }
+        lights
+    }
+
+    fn effect_visible(&self, at: Vec3, camera: &Camera) -> bool {
+        let delta = at - camera.eye();
+        delta.length_squared() < EFFECT_RANGE * EFFECT_RANGE
+            && (!camera.first_person || (delta.y.abs() < 3.5 && camera.forward().dot(delta) > -1.0))
+            && self.unobstructed(camera.eye(), at)
+    }
+
+    fn active_miner(&self, dwarf: &Dwarf, camera: &Camera) -> bool {
+        dwarf.state == NodeState::Working
+            && matches!(dwarf.pose, Pose::Dig | Pose::Build)
+            && dwarf.alpha > 0.5
+            && self.effect_visible(self.foot(dwarf) + Vec3::Y, camera)
+    }
+
+    pub fn has_visible_effects(&self, scene: &Scene, camera: &Camera) -> bool {
+        self.torches
+            .iter()
+            .any(|at| self.effect_visible(*at + Vec3::Y * 0.35, camera))
+            || scene
+                .dwarves
+                .iter()
+                .take(MAX_DWARVES)
+                .any(|d| self.active_miner(d, camera))
+    }
+
+    pub fn animated_mesh(&self, scene: &Scene, camera: &Camera, time: f32) -> Vec<Vertex> {
+        let mut out = Vec::new();
+        for at in self
+            .torches
+            .iter()
+            .filter(|at| self.effect_visible(**at + Vec3::Y * 0.35, camera))
+            .take(MAX_TORCHES)
+        {
+            let phase = time * 8.0 + at.x * 2.0 + at.z;
+            let sway = camera.right() * (phase.sin() * 0.045);
+            flame(
+                &mut out,
+                *at + sway,
+                camera.right(),
+                0.17,
+                0.42 + phase.cos() * 0.07,
+                [1.0, 0.39, 0.035, 1.0],
+            );
+            flame(
+                &mut out,
+                *at + (camera.eye() - *at).normalize_or_zero() * 0.025 + sway * 0.5,
+                camera.right(),
+                0.08,
+                0.26,
+                [1.0, 0.88, 0.30, 1.0],
+            );
+            for i in 0..3 {
+                let age = (time * 0.55 + i as f32 * 0.33 + at.x * 0.12).rem_euclid(1.0);
+                let p = *at
+                    + Vec3::Y * (0.25 + age * 0.75)
+                    + Vec3::new((phase + i as f32).sin(), 0.0, phase.cos()) * age * 0.13;
+                chip(
+                    &mut out,
+                    p,
+                    0.018 * (1.0 - age * 0.7),
+                    [1.0, 0.66, 0.12, 1.0],
+                    true,
+                );
+            }
+        }
+        for dwarf in scene
+            .dwarves
+            .iter()
+            .take(MAX_DWARVES)
+            .filter(|d| self.active_miner(d, camera))
+            .take(MAX_MINERS)
+        {
+            let base = self.foot(dwarf);
+            let direction = Vec3::X * if base.x < 0.0 { -1.0 } else { 1.0 };
+            let hand = base + Vec3::Y * 0.95 + direction * 0.30;
+            let seed = dwarf
+                .id
+                .as_str()
+                .bytes()
+                .fold(0_u32, |a, b| a.wrapping_mul(31).wrapping_add(b.into()));
+            let phase = (time * 1.3 + (seed % 100) as f32 * 0.01).rem_euclid(1.0);
+            // Lift slowly, strike sharply, then rest at the face before the next swing.
+            let lift = if phase < 0.48 {
+                phase / 0.48
+            } else if phase < 0.64 {
+                (0.64 - phase) / 0.16
+            } else {
+                0.0
+            };
+            let tip = hand + direction * (0.75 - lift * 0.5) + Vec3::Y * (0.03 + lift * 0.85);
+            beam(
+                &mut out,
+                hand - direction * 0.2,
+                tip,
+                0.055,
+                [0.58, 0.34, 0.15, 1.0],
+            );
+            let head = (tip - hand).normalize().cross(Vec3::Z) * 0.28;
+            beam(
+                &mut out,
+                tip - head,
+                tip + head,
+                0.085,
+                [0.70, 0.76, 0.79, 1.0],
+            );
+            let origin = base + Vec3::Y * 1.0;
+            let hit = self
+                .blocks
+                .iter()
+                .filter(|b| b.rock)
+                .filter_map(|b| {
+                    ray_box(origin, direction, b.min, b.max)
+                        .filter(|distance| *distance > 0.2 && *distance < 2.0)
+                })
+                .min_by(f32::total_cmp);
+            if let Some(distance) = hit {
+                // Bursts begin with the downstroke, then fall and vanish within half a second.
+                let age = (phase - 0.62).rem_euclid(1.0) / 1.3;
+                if age < 0.42 {
+                    let impact = origin + direction * (distance - 0.04);
+                    for i in 0..8 {
+                        let angle = i as f32 * 2.399 + (seed % 7) as f32;
+                        let velocity = -direction * (0.65 + (i % 3) as f32 * 0.35)
+                            + Vec3::Y * (1.2 + angle.sin() * 0.7)
+                            + Vec3::Z * angle.cos() * 1.1;
+                        let position = impact + velocity * age - Vec3::Y * age * age * 4.0;
+                        let spark = i < 3;
+                        let color = if spark {
+                            [1.0, 0.80, 0.29, 1.0]
+                        } else {
+                            [0.60, 0.55, 0.43, 1.0]
+                        };
+                        chip(
+                            &mut out,
+                            position,
+                            (if spark { 0.024 } else { 0.045 }) * (1.0 - age),
+                            color,
+                            spark,
+                        );
+                    }
+                }
+            }
+        }
+        out
+    }
+}
+
+fn flame(out: &mut Vec<Vertex>, at: Vec3, right: Vec3, width: f32, height: f32, color: [f32; 4]) {
+    quad(
+        out,
+        [
+            at - right * width,
+            at + right * width,
+            at + Vec3::Y * height,
+            at - right * width,
+        ],
+        [[-4.0; 2]; 4],
+        color,
+    );
+}
+
+fn chip(out: &mut Vec<Vertex>, at: Vec3, size: f32, color: [f32; 4], emissive: bool) {
+    let top = at + Vec3::Y * size;
+    let bottom = at - Vec3::Y * size;
+    let ring = [
+        at + Vec3::X * size,
+        at + Vec3::Z * size,
+        at - Vec3::X * size,
+        at - Vec3::Z * size,
+    ];
+    for i in 0..4 {
+        quad(
+            out,
+            [top, ring[i], bottom, ring[(i + 1) % 4]],
+            [[if emissive { -4.0 } else { -3.0 }; 2]; 4],
+            color,
+        );
+    }
+}
+
+fn beam(out: &mut Vec<Vertex>, a: Vec3, b: Vec3, width: f32, color: [f32; 4]) {
+    let axis = (b - a).normalize_or_zero();
+    let across = Vec3::Z * width;
+    let other = axis.cross(Vec3::Z) * width;
+    let corners = [
+        -across - other,
+        across - other,
+        across + other,
+        -across + other,
+    ];
+    for i in 0..4 {
+        let next = (i + 1) % 4;
+        quad(
+            out,
+            [
+                a + corners[i],
+                a + corners[next],
+                b + corners[next],
+                b + corners[i],
+            ],
+            [[-2.0; 2]; 4],
+            color,
+        );
+    }
+    quad(out, corners.map(|p| a + p), [[-2.0; 2]; 4], color);
+    quad(out, corners.map(|p| b + p), [[-2.0; 2]; 4], color);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::ui::farm::layout_tests::{scene, snapshot};
+
+    #[test]
+    fn mining_effects_follow_work_state_and_stop_behind_walls() {
+        let mut scene = scene(&snapshot());
+        scene.dwarves.truncate(1);
+        scene.dwarves[0].state = NodeState::Working;
+        scene.dwarves[0].pose = Pose::Dig;
+        scene.dwarves[0].alpha = 1.0;
+        let at = super::super::world::foot(&scene.dwarves[0]);
+        let mut world = World::new(&scene, 0);
+        world.blocks.clear();
+        world.torches.clear();
+        let camera = Camera {
+            position: (at + Vec3::new(0.0, 1.2, 3.0)).into(),
+            look_yaw: 0.0,
+            ..Default::default()
+        };
+        assert!(!world.animated_mesh(&scene, &camera, 0.0).is_empty());
+        scene.dwarves[0].state = NodeState::Idle;
+        assert!(world.animated_mesh(&scene, &camera, 0.0).is_empty());
+        scene.dwarves[0].state = NodeState::Working;
+        world.block(
+            at + Vec3::new(-2.0, 0.0, 1.0),
+            at + Vec3::new(2.0, 3.0, 1.2),
+            [1.0; 4],
+            None,
+        );
+        assert!(!world.has_visible_effects(&scene, &camera));
+    }
+
+    #[test]
+    fn nearest_lights_are_bounded_and_exclude_other_floors() {
+        let scene = scene(&snapshot());
+        let mut world = World::new(&scene, 0);
+        world.torches = (0..20).map(|i| Vec3::new(i as f32, 1.8, 0.0)).collect();
+        world.torches.push(Vec3::new(0.0, -3.0, 0.0));
+        let camera = Camera {
+            position: [0.0, 1.55, 1.0],
+            ..Default::default()
+        };
+        let lights = world.lights(&camera, 2.0);
+        assert_eq!(lights[0][0], 0.0);
+        assert_eq!(lights[7][0], 7.0);
+        assert!(lights.iter().all(|light| light[1] == 1.8 && light[3] > 0.9));
+    }
+
+    #[test]
+    fn flame_geometry_stays_bounded_with_many_torches() {
+        let mut scene = scene(&snapshot());
+        scene.dwarves.clear();
+        let mut world = World::new(&scene, 0);
+        world.blocks.clear();
+        world.torches = vec![Vec3::new(0.0, 1.5, 0.0); 1000];
+        let camera = Camera {
+            position: [0.0, 1.55, 3.0],
+            look_yaw: 0.0,
+            ..Default::default()
+        };
+        let vertices = world.animated_mesh(&scene, &camera, 0.5);
+        assert_eq!(vertices.len(), MAX_TORCHES * (12 + 3 * 24));
+        assert!(
+            vertices
+                .iter()
+                .all(|v| v.position.iter().all(|p| p.is_finite()))
+        );
+    }
+
+    #[test]
+    fn mining_bursts_follow_impact_and_require_reachable_rock() {
+        let mut scene = scene(&snapshot());
+        scene.dwarves.truncate(1);
+        // A phase-zero identity makes the lift and impact instants deterministic.
+        scene.dwarves[0].id = crate::model::NodeId("d".into());
+        scene.dwarves[0].state = NodeState::Working;
+        scene.dwarves[0].pose = Pose::Dig;
+        scene.dwarves[0].alpha = 1.0;
+        let at = super::super::world::foot(&scene.dwarves[0]);
+        let direction = Vec3::X * if at.x < 0.0 { -1.0 } else { 1.0 };
+        let camera = Camera {
+            position: (at + Vec3::new(0.0, 1.2, 3.0)).into(),
+            look_yaw: 0.0,
+            ..Default::default()
+        };
+        let mut world = World::new(&scene, 0);
+        world.blocks.clear();
+        world.torches.clear();
+        let face = at + direction * 1.2 + Vec3::Y;
+        world.block(
+            face - Vec3::splat(0.2),
+            face + Vec3::splat(0.2),
+            [0.4; 4],
+            None,
+        );
+        world.blocks.last_mut().unwrap().rock = true;
+        let impact = world.animated_mesh(&scene, &camera, 0.75 / 1.3);
+        assert!(
+            impact.iter().any(|v| v.uv[0] == -4.0),
+            "impact throws emissive sparks"
+        );
+        assert!(
+            impact.iter().any(|v| v.uv[0] == -3.0),
+            "impact throws stone chips"
+        );
+        let lift = world.animated_mesh(&scene, &camera, 0.4 / 1.3);
+        assert!(
+            lift.iter().all(|v| v.uv[0] == -2.0),
+            "lift only draws the tool"
+        );
+        let block = &mut world.blocks[0];
+        block.min += direction * 2.0;
+        block.max += direction * 2.0;
+        let distant = world.animated_mesh(&scene, &camera, 0.75 / 1.3);
+        assert!(
+            distant.iter().all(|v| v.uv[0] == -2.0),
+            "distant rock cannot produce an impact"
+        );
+        world.blocks.clear();
+        let empty = world.animated_mesh(&scene, &camera, 0.75 / 1.3);
+        assert!(
+            empty.iter().all(|v| v.uv[0] == -2.0),
+            "swinging in air cannot produce an impact"
+        );
+    }
+}
