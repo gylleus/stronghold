@@ -319,24 +319,17 @@ impl Forwarder {
 }
 
 fn coordinator_unavailable_reason(data: &ClanData, handle: Option<&str>) -> String {
-    use crate::orca::processes::AgentProcess;
-    let Some(terminal) = handle.and_then(|h| data.terminal(h)) else {
-        return "coordinator terminal is missing".into();
+    let Some(handle) = handle else {
+        return "no coordinator resolved".into();
     };
-    match &terminal.agent_process {
-        AgentProcess::Absent => "no agent process found in the terminal",
-        AgentProcess::Running {
-            foreground: false, ..
-        } => "agent process is alive but is not in the foreground",
-        AgentProcess::Running { .. } => {
-            "agent process is alive but its terminal is not writable or is not Claude"
-        }
-        AgentProcess::Unknown if terminal.agent_identity.is_some() => {
-            "agent is reported but live input could not be verified"
-        }
-        AgentProcess::Unknown => "agent process detection is unresolved",
-    }
-    .into()
+    let reason = data
+        .terminal(handle)
+        .map_or(
+            Some("coordinator terminal is missing"),
+            crate::detect::claude_session_unavailable,
+        )
+        .unwrap_or("live input could not be verified");
+    format!("{handle}: {reason}")
 }
 
 /// Durable delivery state. Older files contain only `sent`; missing `pending` defaults empty.
@@ -597,6 +590,46 @@ mod tests {
                 _ => None,
             })
             .collect()
+    }
+
+    #[test]
+    fn hook_identity_forwards_and_outages_name_the_handle_and_failed_check() {
+        let mut data = clan(
+            "⏵⏵ auto mode on",
+            vec![msg("m1", WORKER, "question", NOW - MIN, "approval needed")],
+        );
+        data.terminals[0].agent_identity = None;
+        data.terminals[0].session_identity = Some(AgentIdentity::Claude);
+        assert!(
+            tick(&mut Forwarder::new(), &data, NOW)
+                .iter()
+                .any(|a| matches!(a, WhipAction::Forward { .. }))
+        );
+        for (identity, preview, reason) in [
+            (AgentIdentity::Codex, "⏵⏵ auto mode on", "not Claude"),
+            (AgentIdentity::Claude, "", "empty preview"),
+            (
+                AgentIdentity::Claude,
+                "⏵⏵ auto mode on\n~/repo %",
+                "screen ends in a shell prompt",
+            ),
+        ] {
+            data.terminals[0].agent_identity = Some(identity);
+            data.terminals[0].preview = Some(preview.into());
+            let mut f = Forwarder::new();
+            assert!(tick(&mut f, &data, NOW).is_empty());
+            let actions = tick(&mut f, &data, NOW + UNREACHABLE_GRACE_MS);
+            assert!(
+                actions.iter().any(|a| matches!(a,
+                WhipAction::CoordinatorUnreachable { reason: actual, .. }
+                if actual == &format!("{COORD}: {reason}"))),
+                "{actions:?}"
+            );
+        }
+        assert_eq!(
+            coordinator_unavailable_reason(&data, None),
+            "no coordinator resolved"
+        );
     }
 
     #[test]

@@ -148,7 +148,7 @@ impl RolloutLocator {
     ) -> BTreeMap<String, RolloutMatch> {
         let mut groups: BTreeMap<&str, Vec<&Terminal>> = BTreeMap::new();
         for t in terminals {
-            if t.agent_identity != Some(AgentIdentity::Codex) {
+            if t.effective_identity() != Some(&AgentIdentity::Codex) {
                 continue;
             }
             if let Some(cwd) = t.worktree_path.as_deref().filter(|p| !p.is_empty()) {

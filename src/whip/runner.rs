@@ -216,11 +216,14 @@ impl WhipLoop {
         self.save_forwarded();
         if !actions.is_empty() {
             let needs_live = actions.iter().any(WhipAction::live_in_dry_run);
-            let executor: Box<dyn WhipExecutor> = if self.settings.dry_run && !needs_live {
+            let mut executor: Box<dyn WhipExecutor> = if self.settings.dry_run && !needs_live {
                 Box::new(DryRunExecutor::new())
             } else {
                 live()
             };
+            if let Some(input) = &self.input {
+                executor.set_identity_evidence(&input.data.terminals);
+            }
             self.engine
                 .execute(&actions, executor.as_ref(), &self.settings, now_ms);
             self.record(&actions);
@@ -240,7 +243,10 @@ impl WhipLoop {
         live: &dyn Fn() -> Box<dyn WhipExecutor>,
     ) -> WhipStatus {
         if !nudges.is_empty() {
-            let executor = live();
+            let mut executor = live();
+            if let Some(input) = &self.input {
+                executor.set_identity_evidence(&input.data.terminals);
+            }
             for nudge in nudges {
                 let entry = self.engine.execute_manual(nudge, executor.as_ref(), now_ms);
                 self.actions_logged += 1;
