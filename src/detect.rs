@@ -409,6 +409,8 @@ const CLAUDE_SCREEN_MARKERS: &[&str] = &[
     "bypass permissions",
     "accept edits",
     "plan mode",
+    "auto mode on",
+    "don't ask on",
 ];
 
 /// Glyphs Claude Code puts in front of its terminal title: idle, then the working spinner.
@@ -421,42 +423,52 @@ const CLAUDE_SPINNERS: &[char] = &['✻', '✢', '✳', '✶', '✽', '·', '*']
 /// agent's composer? `false` for anything else, notably a bare shell left behind when the
 /// session exited, where typed text would run as a command. Errs towards `false`.
 pub fn claude_session_live(terminal: &crate::orca::Terminal) -> bool {
+    claude_session_unavailable(terminal).is_none()
+}
+
+/// The failed liveness check, shared with the forwarder's outage notification.
+pub fn claude_session_unavailable(terminal: &crate::orca::Terminal) -> Option<&'static str> {
     use crate::orca::processes::AgentProcess;
     match &terminal.agent_process {
-        AgentProcess::Running { agent, foreground } => {
-            return terminal.connected
-                && terminal.writable
-                && *foreground
-                && *agent == AgentIdentity::Claude;
-        }
-        AgentProcess::Absent => return false,
-        AgentProcess::Unknown => {}
+        AgentProcess::Absent => return Some("no agent process found in the terminal"),
+        AgentProcess::Running {
+            foreground: false, ..
+        } => return Some("agent process is not in the foreground"),
+        _ => {}
     }
-    if terminal.orphaned || terminal.agent_identity != Some(AgentIdentity::Claude) {
-        return false;
+    if terminal.effective_identity() != Some(&AgentIdentity::Claude) {
+        return Some("not Claude");
     }
-    let Some(preview) = terminal.preview.as_deref() else {
-        return false;
-    };
-    let rows: Vec<&str> = preview
+    if matches!(terminal.agent_process, AgentProcess::Running { .. }) {
+        return (!terminal.connected || !terminal.writable)
+            .then_some("terminal is disconnected or not writable");
+    }
+    if terminal.orphaned {
+        return Some("orphaned terminal without live process evidence");
+    }
+    let rows: Vec<&str> = terminal
+        .preview
+        .as_deref()
+        .unwrap_or_default()
         .lines()
         .map(str::trim_end)
         .filter(|l| !is_blank(l))
         .collect();
     let Some(last) = rows.last() else {
-        return false;
+        return Some("empty preview");
     };
-    // A bare `❯` is also Claude's empty composer, which is often all an idle session's preview
-    // keeps; the title settles it.
+    // A bare composer is also a shell prompt; only Claude's title disambiguates it.
     if looks_like_shell_prompt(last) {
-        return last.trim() == "❯" && claude_titled(terminal);
+        return (!(last.trim() == "❯" && claude_titled(terminal)))
+            .then_some("screen ends in a shell prompt");
     }
     let tail = &rows[rows.len().saturating_sub(TAIL_ROWS)..];
-    claude_titled(terminal)
+    let live = claude_titled(terminal)
         || tail.iter().any(|row| {
             let lower = row.to_lowercase();
             is_spinner_row(row) || CLAUDE_SCREEN_MARKERS.iter().any(|m| lower.contains(m))
-        })
+        });
+    (!live).then_some("no Claude screen markers")
 }
 
 /// Claude Code titles its terminal `✳ <topic>` when idle and with a spinner glyph while it
