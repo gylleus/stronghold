@@ -215,6 +215,7 @@ pub fn definitions() -> Vec<Value> {
                     "repo": { "type": "string", "description": "Repo name." },
                     "needs_input": { "type": "boolean", "description": "Waiting on {user} (or not)." },
                     "live": { "type": "boolean", "description": "Terminal still open (or not)." },
+                    "include_history": { "type": "boolean", "default": false, "description": "Include ended dispatch attempts excluded from the live clan." },
                     "parked": { "type": "boolean", "description": "Parked in the resting area (or not)." },
                     "text": { "type": "string", "description": "Case-insensitive substring of the label, branch or run objective." },
                     "limit": { "type": "integer", "minimum": 1, "maximum": MAX_LIST_LIMIT, "default": DEFAULT_LIST_LIMIT },
@@ -1073,7 +1074,7 @@ fn list_agents(control: &mut dyn Control, p: &Params) -> ToolResult {
             filters.insert(key.into(), json!(v));
         }
     }
-    for key in ["needs_input", "live", "parked"] {
+    for key in ["needs_input", "live", "parked", "include_history"] {
         if let Some(v) = p.bool(key)? {
             filters.insert(key.into(), json!(v));
         }

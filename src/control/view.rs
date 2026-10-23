@@ -36,6 +36,9 @@ pub struct StatusView {
     pub errors: Vec<String>,
     pub clan: ClanSummary,
     pub agents: Vec<AgentView>,
+    /// Ended dispatches available only through an explicit history listing.
+    #[serde(default)]
+    pub history: Vec<AgentView>,
     #[serde(default)]
     pub gates: Vec<crate::orca::gates::Gate>,
     /// Manual audience slots and independent reports; populated after [`StatusView::build`].
@@ -552,6 +555,11 @@ impl StatusView {
                 .cloned()
                 .collect(),
             agents,
+            history: snapshot
+                .history
+                .iter()
+                .map(|n| agent_view(n, snapshot, inputs))
+                .collect(),
             attention_queue: AttentionQueueView::default(),
             whip: whip_view(inputs),
             quotas: quotas_view(inputs.quotas),
