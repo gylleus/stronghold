@@ -2738,6 +2738,13 @@ fn attention_rooms_fit_small_and_large_clans_without_overlaps() {
                 );
                 assert!(room.left() >= scene.rect.left());
                 assert!(scene.throne_hall.right() <= scene.rect.right());
+                let gold = super::gold::alcove(&scene);
+                assert!(
+                    gold.left() >= scene.rect.left() && gold.right() <= scene.rect.right(),
+                    "gold leaves horizontal bounds: {count} {size:?}"
+                );
+                assert!(!gold.intersects(scene.storage));
+                assert!(scene.ledger.is_none_or(|room| !gold.intersects(room)));
                 assert!(
                     scene
                         .tunnels
@@ -4210,6 +4217,50 @@ fn unacknowledged_reports_never_assign_audience_but_keybind_slots_do() {
                 "report must not keep a dwarf after slot removal"
             );
             assert_eq!(queue.ordered_entries().len(), 1, "report remains available");
+        }
+    }
+}
+
+#[test]
+fn daily_gold_has_clear_space_beside_the_king_with_a_full_treasury() {
+    for (width, height) in [(1280.0, 800.0), (700.0, 800.0), (600.0, 1000.0)] {
+        for count in [6, 0, 20] {
+            let mut s = snapshot();
+            let mut pr = HashSet::new();
+            for i in 0..count {
+                let name = format!("review-{i}");
+                pr.insert(id(&name));
+                s.nodes
+                    .push(node(&name, NodeKind::Terminal, None, NodeState::Idle));
+            }
+            let input = FarmInput {
+                attention: &[],
+                snapshot: &s,
+                hidden: &BTreeSet::new(),
+                pr_ready: &pr,
+                building: &HashSet::new(),
+                now_ms: 0,
+            };
+            let scene = layout(&input, Rect::from_min_size(Pos2::ZERO, vec2(width, height)));
+            let gold = super::gold::area(&scene);
+            assert!(
+                !gold.intersects(scene.storage),
+                "gold shares review space at {width}px, {count} reviews"
+            );
+            assert!(
+                gold.left() >= scene.throne_hall.right(),
+                "gold must be right of the King's right torch"
+            );
+            assert!(scene.rect.contains_rect(gold));
+            assert!(
+                scene.ledger.is_none_or(|room| !gold.intersects(room)),
+                "gold overlaps Ledger"
+            );
+            assert!(gold.bottom() < scene.gallery.top());
+            for dwarf in &scene.dwarves {
+                let body = Rect::from_center_size(dwarf.pos, Vec2::splat(dwarf.size));
+                assert!(!gold.intersects(body), "gold hidden by {}", dwarf.id);
+            }
         }
     }
 }

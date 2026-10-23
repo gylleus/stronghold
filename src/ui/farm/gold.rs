@@ -5,6 +5,16 @@ use crate::claude::{TokenCounts, format_tokens};
 use crate::spend::{Snapshot, today};
 use eframe::egui::{self, Align2, Color32, FontId, Pos2, Rect, Ui, vec2};
 
+/// Reserved beside the throne, outside every dwarf slot and the Ledger's room.
+pub(super) const WIDTH: f32 = 36.0;
+
+pub(super) fn alcove(scene: &Scene) -> Rect {
+    Rect::from_min_size(
+        scene.throne_hall.right_bottom() - vec2(0.0, 28.0) * scene.px,
+        vec2(WIDTH, 28.0) * scene.px,
+    )
+}
+
 pub(super) fn tier(output: u64) -> usize {
     match output {
         0 => 0,
@@ -15,8 +25,8 @@ pub(super) fn tier(output: u64) -> usize {
     }
 }
 
-fn area(scene: &Scene) -> Rect {
-    let base = scene.storage.right_bottom() + vec2(-18.0, -4.0) * scene.px;
+pub(super) fn area(scene: &Scene) -> Rect {
+    let base = alcove(scene).center_bottom() + vec2(0.0, -4.0) * scene.px;
     Rect::from_min_max(
         base - vec2(11.0, 14.0) * scene.px,
         base + vec2(11.0, 1.0) * scene.px,
@@ -30,6 +40,7 @@ pub(super) fn hit(scene: &Scene, p: Pos2) -> bool {
 }
 
 pub(super) fn paint(painter: &egui::Painter, sprites: &Sprites, scene: &Scene, spend: &Snapshot) {
+    sprites.masonry(painter, alcove(scene));
     let date = today();
     let output = spend.days.get(&date).map_or(0, |d| d.tokens.output);
     let tiers = tier(output);

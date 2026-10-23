@@ -1,6 +1,6 @@
 # Daily token spend (myr-nhw5)
 
-The gold pile on the right of the Treasury shows **today's output tokens**, across every Claude
+The gold pile beside the King, to the right of his right-hand torch shows **today's output tokens**, across every Claude
 and Codex session under this user's transcript roots, including unattended sessions,
 subagents, resumed sessions, and archived Codex rollouts. It starts automatically:
 `just install`, then quit and reopen Stronghold. Hover for the breakdown; click for a
@@ -77,3 +77,7 @@ identity, Codex midnight/model deltas, cache splitting, reset counters, forks sc
 before parents, resumed copies, subagents, partial writes, truncation and corrupt
 checkpoints. `cargo run --example farm -- --spend-output 1500000 --shot /tmp/gold.png`
 previews a populated pile using synthetic usage and the existing hold screenshot harness.
+
+The pile has its own reserved alcove beside the throne (myr-0xs4); its former
+Treasury placement could be covered by review dwarves. Review dwarves
+and the Ledger cannot occupy it; narrow layouts make room for the whole royal chamber.
