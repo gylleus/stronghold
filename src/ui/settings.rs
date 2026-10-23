@@ -411,10 +411,12 @@ impl SettingsPane {
                     self.commit(settings);
                 }
                 self.user_name_ui(ui);
-                let focus_new = self.applied.spawn.focus_new;
-                if let Some(on) = general::section(ui, cx.general, self.path.as_deref(), focus_new)
+                if let Some(spawn) =
+                    general::section(ui, cx.general, self.path.as_deref(), &self.applied.spawn)
                 {
-                    self.set_focus_new(on);
+                    let mut next = self.applied.clone();
+                    next.spawn = spawn;
+                    self.commit(next);
                 }
             }
         }

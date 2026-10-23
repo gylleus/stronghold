@@ -1420,7 +1420,7 @@ fn api_args_parse_and_resolve_per_mode() {
                          "prompt": "go", "agent": "Codex", "model": "o3"}),
     )
     .unwrap();
-    assert_eq!(a.agent, Agent::Codex);
+    assert_eq!(a.agent, Some(Agent::Codex));
     assert_eq!(SpawnArgs::parse(&a.to_params()).unwrap(), a, "round trip");
     let req = a.resolve(&c, &runs, &terminals).unwrap();
     assert_eq!(
@@ -1558,7 +1558,10 @@ fn a_spawn_selects_its_node_only_with_focus_new() {
     assert!(!off.focus_new, "off by default");
     assert_eq!(off.pending_select("term_new", 1_000), None);
 
-    let on = SpawnSettings { focus_new: true };
+    let on = SpawnSettings {
+        focus_new: true,
+        ..Default::default()
+    };
     assert_eq!(
         on.pending_select("term_new", 1_000),
         Some(PendingSelect::new("term_new", 1_000))
@@ -2219,4 +2222,20 @@ fn linear_issue_round_trips_api_args_and_blank_does_not_clear_a_link() {
     }
     req.linear_issue = Some("null".into());
     assert!(build_plan(&req).is_err());
+}
+
+#[test]
+fn spawn_params_keep_omitted_agent_distinct_from_explicit_claude() {
+    let omitted =
+        SpawnArgs::parse(&json!({"mode":"worktree", "worktree":"test", "coordinator":true}))
+            .unwrap();
+    assert_eq!(omitted.agent, None);
+    assert!(omitted.coordinator);
+    assert!(omitted.to_params().get("agent").is_none());
+    assert_eq!(SpawnArgs::parse(&omitted.to_params()).unwrap(), omitted);
+    let explicit =
+        SpawnArgs::parse(&json!({"mode":"worktree", "worktree":"test", "agent":"claude"})).unwrap();
+    assert_eq!(explicit.agent, Some(Agent::Claude));
+    assert_eq!(explicit.to_params()["agent"], "claude");
+    assert!(SpawnArgs::parse(&json!({"mode":"worker", "run_id":"run1", "worktree":"test", "prompt":"hi", "coordinator":true})).is_err());
 }
