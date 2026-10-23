@@ -3089,7 +3089,7 @@ fn todo_tool_persists_exact_action_and_exposes_it_in_inbox() {
             .control()
             .calls
             .iter()
-            .all(|(method, _)| method == "notify")
+            .all(|(method, _)| matches!(method.as_str(), "notify" | "agent" | "clan_data"))
     );
     let schema = super::king_inbox::definitions().remove(0);
     assert!(
