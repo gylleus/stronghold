@@ -174,3 +174,5 @@ mod tests {
         assert!(text.contains("/d/pr-ready.jsonl"), "{text}");
     }
 }
+
+pub mod shipments;
