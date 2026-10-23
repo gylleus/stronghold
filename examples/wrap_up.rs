@@ -1,4 +1,5 @@
 //! Safe fixture: no pollers, executors, or live Orca connections.
+//! Add --todos to preview Karl's todo list.
 //! STRONGHOLD_DATA_DIR=/tmp/wrap-up-fixture cargo run --example wrap_up -- /tmp/wrap-up.png
 use eframe::egui::{self, Event, ViewportCommand};
 use std::{
@@ -16,7 +17,9 @@ use stronghold::{
     worktrees::{Plan as CleanupPlan, PlanEntry, Verdict},
     wrap_up::{self, TerminalState, WorkStatus},
 };
-const NOW: i64 = 100 * 60 * 60 * 1000;
+fn now() -> i64 {
+    stronghold::control::server::now_ms()
+}
 
 fn main() -> eframe::Result {
     let shot = std::env::args().nth(1).expect("screenshot output path");
@@ -41,10 +44,13 @@ struct Demo {
     clan: ui::clan_view::ClanView,
     shot: String,
     since: Instant,
+    todos: bool,
+    reports: ui::agent_reports::Panel,
 }
 impl Demo {
     fn new(shot: String) -> Self {
-        let cases = [
+        let todos = std::env::args().any(|a| a == "--todos");
+        let mut cases = vec![
             ("Question", "question", 1, "Which release should I target?"),
             (
                 "Map labels",
@@ -60,6 +66,35 @@ impl Demo {
             ),
             ("Inspector", "done", 3, "Review checks finished."),
         ];
+        if todos {
+            cases.insert(
+                0,
+                (
+                    "Recompute progress",
+                    "todo",
+                    1,
+                    "Authenticate gcloud to unblock progress checks.",
+                ),
+            );
+            cases.insert(
+                1,
+                (
+                    "Portal editor",
+                    "todo",
+                    1,
+                    "Add the local callback to the portal Auth0 app.",
+                ),
+            );
+            cases.insert(
+                2,
+                (
+                    "Envoy",
+                    "todo",
+                    1,
+                    "Add the contact DM id to ENVOY-CONTACTS.md.",
+                ),
+            );
+        }
         let data = ClanData {
             terminals: cases
                 .iter()
@@ -73,11 +108,11 @@ impl Demo {
                 .collect(),
             ..Default::default()
         };
-        let mut snapshot = ClanSnapshot::build(&data, NOW);
+        let mut snapshot = ClanSnapshot::build(&data, now());
         let mut entries = Vec::new();
         let mut states = BTreeMap::new();
         let mut cleanup = CleanupPlan {
-            evaluated_at_ms: NOW,
+            evaluated_at_ms: now(),
             ..Default::default()
         };
         for (name, kind, hours, summary) in cases {
@@ -89,15 +124,25 @@ impl Demo {
             node.label = name.into();
             node.state = NodeState::Idle;
             node.kind = NodeKind::Terminal;
-            let report = Report::new(
-                &serde_json::json!({"kind":kind,"summary":summary}),
+            let mut report = Report::new(
+                &serde_json::json!({"kind":kind,"summary":summary,
+                    "action": if kind != "todo" { None } else { Some(match name {
+                        "Recompute progress" => "gcloud auth login",
+                        "Portal editor" => "Add http://localhost:9350/callback to Allowed Callback URLs.",
+                        _ => "Add the contact DM id to ENVOY-CONTACTS.md.",
+                    }) },
+                    "action_type": if kind != "todo" { None } else { Some(if name == "Recompute progress" { "command" } else { "step" }) },
+                }),
                 Origin {
                     terminal_handle: Some(name.into()),
                     ..Default::default()
                 },
-                NOW - hours * 60 * 60 * 1000,
+                now() - hours * 60 * 60 * 1000,
             )
             .unwrap();
+            if name == "Envoy" {
+                report.snoozed_until_ms = Some(now() + 3_600_000);
+            }
             entries.push(Entry {
                 node_id: node.id.to_string(),
                 handle: name.into(),
@@ -149,7 +194,7 @@ impl Demo {
             snapshot
                 .nodes
                 .iter()
-                .filter(|n| wrap_up::ready_to_wrap(n, &entries, &snapshot, Some(&cleanup), NOW))
+                .filter(|n| wrap_up::ready_to_wrap(n, &entries, &snapshot, Some(&cleanup), now()))
                 .map(|n| n.id.clone())
                 .collect(),
         );
@@ -163,29 +208,48 @@ impl Demo {
             clan,
             shot,
             since: Instant::now(),
+            todos,
+            reports: Default::default(),
         }
     }
 }
 impl eframe::App for Demo {
     fn ui(&mut self, ui: &mut egui::Ui, _: &mut eframe::Frame) {
         egui::CentralPanel::default().show(ui, |ui| {
-            ui.heading("Done reports · scratch fixture");
+            ui.horizontal(|ui| {
+                ui.heading(if self.todos {
+                    "Karl's to-do list · scratch fixture"
+                } else {
+                    "Done reports · scratch fixture"
+                });
+                self.reports.button(ui, &self.entries);
+            });
             ui.columns(2, |columns| {
-                columns[0].heading("Reports");
+                if !self.todos {
+                    columns[0].heading("Reports");
+                }
                 ui::agent_reports::rows_at(
                     &mut columns[0],
                     &self.entries,
                     &self.snapshot,
-                    NOW,
+                    now(),
                     true,
                 );
+                if self.todos {
+                    columns[1].heading("Click Done to tell the dwarf and resume work");
+                    columns[1].label(
+                        "Commands run only after Karl clicks Run in terminal and confirms in chat.",
+                    );
+                    columns[1].label("Snoozed tasks still keep the dwarf waiting on Karl.");
+                    return;
+                }
                 columns[0].add_space(12.0);
                 columns[0].weak("Selected older report");
                 ui::agent_reports::rows_at(
                     &mut columns[0],
                     &self.entries[2..3],
                     &self.snapshot,
-                    NOW,
+                    now(),
                     false,
                 );
                 ui::wrap_up::plan(&mut columns[1], &self.plan);

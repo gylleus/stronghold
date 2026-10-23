@@ -88,6 +88,12 @@ pub struct AttentionEntryView {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ReportView {
     pub kind: String,
+    #[serde(default)]
+    pub action: Option<String>,
+    #[serde(default)]
+    pub action_type: Option<String>,
+    #[serde(default)]
+    pub snoozed_until_ms: Option<i64>,
     pub summary: String,
     pub url: Option<String>,
     pub agent_label: String,
@@ -607,6 +613,9 @@ impl StatusView {
                     queued_at_ms: entry.queued_at_ms,
                     report: entry.report.as_ref().map(|r| ReportView {
                         kind: r.kind.clone(),
+                        action: r.action.clone(),
+                        action_type: r.action_type.clone(),
+                        snoozed_until_ms: r.snoozed_until_ms,
                         summary: r.summary.clone(),
                         url: r.url.clone(),
                         agent_label: r.label.clone(),

@@ -65,6 +65,9 @@ pub(super) fn refresh(
             kind: "blocked".into(),
             summary,
             url: None,
+            action: None,
+            action_type: None,
+            snoozed_until_ms: None,
             origin: Default::default(),
             node_id,
             label: data

@@ -16,16 +16,39 @@ pub struct Response {
     pub wrap: Vec<NodeId>,
     pub park: Option<NodeId>,
     pub acknowledge_old: bool,
+    pub complete_todo: Option<String>,
+    pub snooze: Option<String>,
+    pub run_command: Option<(NodeId, String)>,
 }
 
 #[derive(Default)]
 pub struct Panel {
     open: bool,
+    pub error: Option<String>,
 }
 
 impl Panel {
     pub fn button(&mut self, ui: &mut Ui, entries: &[Entry]) {
-        let count = entries.iter().filter(|e| e.report.is_some()).count();
+        let now = crate::control::server::now_ms();
+        let todos = entries
+            .iter()
+            .filter(|e| {
+                e.report
+                    .as_ref()
+                    .is_some_and(|r| r.is_todo() && !r.snoozed(now))
+            })
+            .count();
+        if ui
+            .button(format!("For Karl to do ({todos})"))
+            .on_hover_text("Steps waiting for Karl; snoozed items are excluded from the count")
+            .clicked()
+        {
+            self.open = !self.open;
+        }
+        let count = entries
+            .iter()
+            .filter(|e| e.report.as_ref().is_some_and(|r| !r.is_todo()))
+            .count();
         if ui
             .button(format!("Reports ({count})"))
             .on_hover_text("Read dwarf reports, questions and blockers, including closed sessions")
@@ -48,6 +71,9 @@ impl Panel {
             .default_height(420.0)
             .vscroll(true)
             .show(ctx, |ui| {
+                if let Some(error) = &self.error {
+                    ui.colored_label(ui.visuals().error_fg_color, error);
+                }
                 let reports: Vec<_> = entries
                     .iter()
                     .filter(|e| e.report.is_some())
@@ -81,6 +107,36 @@ pub fn rows_at(
     bulk: bool,
 ) -> Response {
     let mut response = Response::default();
+    let todos: Vec<_> = entries
+        .iter()
+        .filter(|e| e.report.as_ref().is_some_and(|r| r.is_todo()))
+        .collect();
+    if !todos.is_empty() {
+        ui.strong("For Karl to do");
+        for entry in todos
+            .iter()
+            .filter(|e| !e.report.as_ref().unwrap().snoozed(now))
+        {
+            todo_row(ui, entry, snapshot, now, &mut response);
+        }
+        let snoozed: Vec<_> = todos
+            .iter()
+            .filter(|e| e.report.as_ref().unwrap().snoozed(now))
+            .collect();
+        if !snoozed.is_empty() {
+            egui::CollapsingHeader::new(format!("Snoozed ({})", snoozed.len())).show(ui, |ui| {
+                for entry in snoozed {
+                    todo_row(ui, entry, snapshot, now, &mut response);
+                }
+            });
+        }
+        ui.separator();
+        ui.strong("Reports");
+    }
+    let entries: Vec<_> = entries
+        .iter()
+        .filter(|e| e.report.as_ref().is_none_or(|r| !r.is_todo()))
+        .collect();
     if bulk {
         let closed_reports: Vec<_> = entries
             .iter()
@@ -147,6 +203,72 @@ pub fn rows_at(
             });
     }
     response
+}
+
+fn todo_row(
+    ui: &mut Ui,
+    entry: &Entry,
+    snapshot: &ClanSnapshot,
+    now: i64,
+    response: &mut Response,
+) {
+    let report = entry.report.as_ref().expect("todo report");
+    let id = NodeId(entry.node_id.clone());
+    let node = snapshot.node(&id);
+    let live = node.is_some_and(|n| n.live) && !entry.handle.is_empty();
+    ui.push_id(&report.id, |ui| {
+        egui::Frame::group(ui.style()).show(ui, |ui| {
+            ui.horizontal_wrapped(|ui| {
+                if ui.add_enabled(node.is_some(), egui::Button::selectable(false, &entry.label)).clicked() {
+                    response.select = Some(id.clone());
+                }
+                if ui.small_button("Start dwarf").clicked() {
+                    response.start_dwarf = Some(crate::spawn::kickoff::Kickoff::report(entry, snapshot));
+                }
+            });
+            ui.label(&report.summary);
+            if let Some(action) = &report.action {
+                if crate::notify::agent::is_web_url(action) {
+                    if ui.link(action).clicked() {
+                        response.open = Some(action.clone());
+                        response.open_node = Some(id.clone());
+                    }
+                } else {
+                    ui.add(egui::Label::new(egui::RichText::new(action).monospace()).wrap());
+                }
+                ui.horizontal_wrapped(|ui| {
+                    if ui.add_enabled(live, egui::Button::new("Done")).on_hover_text("Tell the dwarf Karl did it, then clear this item").clicked() {
+                        response.complete_todo = Some(report.id.clone());
+                    }
+                    if ui.small_button("Snooze 1 h").clicked() {
+                        response.snooze = Some(report.id.clone());
+                    }
+                    if ui.small_button(if report.command().is_some() { "Copy command" } else { "Copy step" }).clicked() {
+                        ui.ctx().copy_text(action.clone());
+                    }
+                    if let Some(command) = report.command()
+                        && ui.add_enabled(live, egui::Button::new("Run in terminal").small())
+                            .on_hover_text("Review in the chat, then run with the agent's native ! command. Done is separate.").clicked() {
+                        response.run_command = Some((id.clone(), command.into()));
+                    }
+                });
+            }
+            if !live {
+                ui.weak("Dwarf unavailable; Done needs a live terminal to deliver the message.");
+                if ui.small_button("Dismiss").clicked() {
+                    response.acknowledge.push(id.clone());
+                }
+            }
+            if report.snoozed(now) {
+                ui.weak(format!("Snoozed for {} more min", (report.snoozed_until_ms.unwrap() - now + 59_999) / 60_000));
+            }
+            if let Some(url) = &report.url
+                && ui.link(url).clicked() {
+                response.open = Some(url.clone());
+                response.open_node = Some(id.clone());
+            }
+        });
+    });
 }
 
 fn row(ui: &mut Ui, entry: &Entry, snapshot: &ClanSnapshot, now: i64, response: &mut Response) {
@@ -235,6 +357,92 @@ fn row(ui: &mut Ui, entry: &Entry, snapshot: &ClanSnapshot, now: i64, response: 
 mod tests {
     use super::*;
     use crate::ui::test_util::click_label;
+
+    #[test]
+    fn todo_controls_target_exact_report_and_keep_steps_out_of_shell() {
+        let snapshot = ClanSnapshot::build(
+            &crate::clan::ClanData {
+                terminals: vec![crate::orca::Terminal {
+                    handle: "worker".into(),
+                    connected: true,
+                    ..Default::default()
+                }],
+                ..Default::default()
+            },
+            100,
+        );
+        let report = crate::agent_reports::Report::new(
+            &serde_json::json!({"kind":"todo", "summary":"Login", "action":"gcloud auth login", "action_type":"command"}),
+            crate::review::mark::Origin { terminal_handle: Some("worker".into()), ..Default::default() }, 10
+        ).unwrap();
+        let id = report.id.clone();
+        let mut entries = vec![Entry {
+            node_id: report.node_id.clone(),
+            handle: "worker".into(),
+            label: "Worker".into(),
+            slot: 0,
+            queued_at_ms: 10,
+            report: Some(report),
+        }];
+        let done = click_label("Done", |ui| rows_at(ui, &entries, &snapshot, 100, true));
+        assert_eq!(done.complete_todo, Some(id.clone()));
+        assert!(done.acknowledge.is_empty());
+        let kickoff = click_label("Start dwarf", |ui| {
+            rows_at(ui, &entries, &snapshot, 100, true)
+        });
+        assert!(
+            kickoff
+                .start_dwarf
+                .unwrap()
+                .context
+                .contains("gcloud auth login")
+        );
+        let snooze = click_label("Snooze 1 h", |ui| {
+            rows_at(ui, &entries, &snapshot, 100, true)
+        });
+        assert_eq!(snooze.snooze, Some(id));
+        let run = click_label("Run in terminal", |ui| {
+            rows_at(ui, &entries, &snapshot, 100, true)
+        });
+        assert_eq!(
+            run.run_command,
+            Some((NodeId::terminal("worker"), "gcloud auth login".into()))
+        );
+        assert!(run.complete_todo.is_none());
+        let closed = click_label("Done", |ui| {
+            rows_at(ui, &entries, &ClanSnapshot::default(), 100, true)
+        });
+        assert!(closed.complete_todo.is_none());
+        entries[0].report.as_mut().unwrap().action_type = Some("step".into());
+        let step = click_label("Copy step", |ui| {
+            rows_at(ui, &entries, &snapshot, 100, true)
+        });
+        assert!(step.run_command.is_none());
+        entries[0].report.as_mut().unwrap().action = Some("https://example.com/setup".into());
+        let link = click_label("https://example.com/setup", |ui| {
+            rows_at(ui, &entries, &snapshot, 100, true)
+        });
+        assert_eq!(link.open_node, Some(NodeId::terminal("worker")));
+        assert_eq!(link.open.as_deref(), Some("https://example.com/setup"));
+    }
+
+    #[test]
+    fn todo_top_bar_count_excludes_snoozed_items_and_reports_count_excludes_todos() {
+        let now = crate::control::server::now_ms();
+        let entries: Vec<_> = [false, true].into_iter().map(|snoozed| {
+            let mut report = crate::agent_reports::Report::new(
+                &serde_json::json!({"kind":"todo", "summary":"Login", "action":"gcloud auth login"}),
+                crate::review::mark::Origin { terminal_handle: Some(format!("worker-{snoozed}")), ..Default::default() }, now
+            ).unwrap();
+            report.snoozed_until_ms = snoozed.then_some(now + 3_600_000);
+            Entry { node_id: report.node_id.clone(), handle: format!("worker-{snoozed}"), label: "Worker".into(), slot: 0, queued_at_ms: now, report: Some(report) }
+        }).collect();
+        let mut panel = Panel::default();
+        click_label("For Karl to do (1)", |ui| panel.button(ui, &entries));
+        assert!(panel.open);
+        click_label("Reports (0)", |ui| panel.button(ui, &entries));
+        assert!(!panel.open);
+    }
 
     #[test]
     fn reports_button_opens_readable_closed_reports_with_links_and_dismissal() {

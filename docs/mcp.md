@@ -71,7 +71,7 @@ Every tool returns a compact, chat-ready text block. Most also return `structure
 | `review_queue` | – | `review_queue` (the saved queue when the app is down) | read-only |
 | `open_in_orca` | `id`, `what` (`diff`, `pr`, `url`), `url` (required for `url`, optional for `pr`) | `agent` (identity only), then Orca CLI | navigation |
 | `notify` | `title`, `message`, `severity` (`info` \| `warn` \| `urgent`), `url`, `agent` | `notify` (queued in `pending-notifications.jsonl` when the app is down) | not destructive |
-| `report_to_karl` | `kind` (`done` \| `question` \| `blocked`), `summary`, `url?` | – (durable caller-node report, online or offline) | not destructive |
+| `report_to_karl` | `kind` (`done` \| `question` \| `blocked` \| `todo`), `summary`, `action?`, `action_type?`, `url?` | – (durable caller-node report, online or offline) | not destructive |
 | `tell_king` (deprecated) | `message`, `kind` (`info` \| `question` \| `blocked`), `url` | – (compatibility report; `info` → `done`) | not destructive |
 | `king_inbox` (deprecated) | `limit` (default 20, max 100) | – (legacy inbox read) | read-only |
 | `ask_user` | `question`, `context`, `severity` (`info` \| `warn` \| `urgent`), `url` | `ask` | not destructive |
@@ -151,11 +151,12 @@ reports only). Older done cards fold under **Waiting to wrap**; questions and bl
 above them. A green ↗ badge in the hold means **Ready to wrap**: idle with a done report and
 fresh evidence of a clean worktree that is merged, or pushed with no open PR.
 
-`notify` is only for a credential or permission step a report doesn't cover, such as a passkey
-in another app. It pops up (per Notifications settings) and stays in the user's inbox,
-attributed to the caller's terminal like `mark_pr_ready`. Use warn, or urgent if it can't wait;
-never use it for routine progress or add it to a report, ask or already-detected prompt for the
-same event. Workers use their coordinator except for the protocol's credential exception. Identical
+Credential, permission and setup steps use `report_to_karl` with `kind: todo` and `action`,
+including passkeys in another app. The report supplies the notification; wait for Done without
+polling. `notify` remains the low-level notification tool: it pops up (per Notifications
+settings) and stays in the user's inbox, attributed to the caller's terminal like `mark_pr_ready`.
+Never use it for routine progress or add it to a report, ask or already-detected prompt for the
+same event. Workers use their coordinator except for the protocol's credential todo exception. Identical
 repeats collapse, each agent gets at most 5 per 10 minutes, and quiet mode lets only `urgent`
 through. When the app isn't running, `notify` appends the notification to
 `<data dir>/pending-notifications.jsonl` (like `mark_pr_ready`'s `pr-ready.jsonl`) and answers
@@ -445,8 +446,31 @@ printf '%s\n' \
 
 `report_to_karl {"kind":"done", "summary":"Review complete; findings in the report", "url":"/absolute/path/report.md"}`
 records a durable report on the caller's own node, attributed from the MCP process's Orca
-environment. Required `kind` is `done`, `question` or `blocked`; `summary` states what is ready
+environment. Required `kind` is `done`, `question`, `blocked` or `todo`; `summary` states what is ready
 or needed. Optional `url` is the PR, another HTTP(S) link or an absolute path to a report file.
+
+Credential and setup tasks use `kind: todo`, with required `action` (1–4000 characters):
+
+```json
+{"kind":"todo", "summary":"Authenticate gcloud", "action":"gcloud auth login", "action_type":"command"}
+```
+
+`action_type` is `command`, `link` or `step` (default). Command actions contain the exact shell
+command without a leading `!`; link and step actions are never guessed to be executable.
+These fields are only accepted for todos. Never put secrets in a report.
+
+**For Karl to do (N)** in the top bar opens a separate list above Reports, also in the sidebar.
+**Done** sends `Karl did it: <summary> — <action>` to the requesting dwarf using the existing
+terminal send path, then acknowledges that exact report only after delivery succeeds. Failure
+keeps the todo open with an error. A replacement report is never cleared by an older completion.
+**Snooze 1 h** persists across restarts, hides the item in a Snoozed group and excludes it from
+the active count. Open todos, including snoozed ones, share the waiting-on-Karl whip exemption.
+**Copy command** copies the exact command (other actions offer Copy step). Command items offer
+**Run in terminal**: it opens the chat's existing review modal and uses the native bang-command
+path only after the user's click. Running does not mark the item done. Closed/unavailable
+agents retain their todos with Dismiss, but cannot receive Done or Run until their terminal is available.
+Agents wait for Done without polling; credential/setup steps use todo, never blocked or notify.
+Like other reports, a newer report from the same dwarf replaces its earlier one.
 
 The top bar's **Reports (N)** button opens the pending reports, with summaries, links and
 Dismiss/Acknowledge controls. The same cards appear under **Reports & attention** in the Clan

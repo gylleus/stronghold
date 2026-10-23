@@ -589,7 +589,8 @@ impl StrongholdApp {
             self.attention_input(&request.action);
             if let (
                 crate::actions::Action::Send { handle, .. }
-                | crate::actions::Action::Shell { handle, .. },
+                | crate::actions::Action::Shell { handle, .. }
+                | crate::actions::Action::CompleteTodo { handle, .. },
                 ui::terminal::InputKind::Text | ui::terminal::InputKind::SuggestedCommand,
             ) = (&request.action, request.kind)
             {
@@ -1467,6 +1468,14 @@ impl eframe::App for StrongholdApp {
         self.poll_quick_commands();
         self.run_finish_closes();
         for result in self.actions.poll() {
+            if matches!(result.action, crate::actions::Action::CompleteTodo { .. }) {
+                self.reports_panel.error = result
+                    .outcome
+                    .as_ref()
+                    .err()
+                    .map(|e| format!("Could not complete todo: {e}"));
+                self.overlays_changed = true;
+            }
             if result.outcome.is_ok()
                 && matches!(
                     result.action,

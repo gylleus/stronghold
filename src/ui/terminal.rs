@@ -173,6 +173,11 @@ pub struct InputPanelState {
 }
 
 impl InputPanelState {
+    pub fn review_command(&mut self, handle: String, command: String) {
+        self.show_screen = false;
+        self.command_review = Some((handle, command));
+    }
+
     pub fn draft(&self, handle: &str) -> &str {
         self.drafts.get(handle).map_or("", String::as_str)
     }

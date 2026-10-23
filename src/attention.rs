@@ -188,6 +188,16 @@ impl AttentionQueue {
             .map(|p| p.with_file_name(crate::agent_reports::FILE))
     }
 
+    pub fn snooze_todo(&mut self, id: &str, now: i64) -> io::Result<()> {
+        if let Some(path) = self.reports_path() {
+            let mut store = crate::agent_reports::Store::open(&path)?;
+            store.snooze(id, now)?;
+            self.reports = Self::report_entries(store.reports);
+            self.reorder();
+        }
+        Ok(())
+    }
+
     pub fn acknowledge(&mut self, node: &NodeId) -> bool {
         let Some(report) = self
             .reports

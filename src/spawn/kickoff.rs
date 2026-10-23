@@ -48,7 +48,12 @@ impl Kickoff {
         let report = entry.report.as_ref();
         let node = snapshot.node(&crate::model::NodeId(entry.node_id.clone()));
         let context = report.map_or_else(String::new, |r| {
-            format!("{} report from {}: {}", r.kind, entry.label, r.summary)
+            let mut context = format!("{} report from {}: {}", r.kind, entry.label, r.summary);
+            if let Some(action) = &r.action {
+                context.push_str("\nAction: ");
+                context.push_str(action);
+            }
+            context
         });
         Self {
             repo: node
