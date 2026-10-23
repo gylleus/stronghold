@@ -28,7 +28,7 @@ fn node(name: &str) -> Node {
 fn order(q: &AttentionQueue) -> Vec<(&str, u8)> {
     q.ordered_entries()
         .iter()
-        .map(|e| (e.label.as_str(), e.slot))
+        .map(|e| (e.handle.as_str(), e.slot))
         .collect()
 }
 
@@ -244,7 +244,7 @@ fn reports_precede_slots_and_closed_reports_survive_restart_until_acknowledged()
     assert_eq!(value[0]["kind"], "blocked");
     assert_eq!(value[0]["summary"], "blocked report");
     assert_eq!(value[0]["url"], "/tmp/result.md");
-    assert_eq!(value[0]["agent_label"], "blocked");
+    assert_eq!(value[0]["agent_label"], "Dwarf");
     assert_eq!(value[0]["age_ms"], 60);
     assert!(value[0].get("acknowledged").is_none());
 }

@@ -6,6 +6,7 @@ pub mod automations;
 pub mod beam;
 pub mod broadcast;
 pub mod chat;
+pub mod chronicle;
 pub mod clan_view;
 pub mod close;
 pub mod columns;
