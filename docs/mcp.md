@@ -47,7 +47,7 @@ Every tool returns a compact, chat-ready text block. Most also return `structure
 |---|---|---|---|
 | `clan_status` | – | `status`, `agents` ×4, `quotas` | read-only |
 | `attention_queue` | – | `attention_queue` (saved queue when the app is down) | read-only |
-| `list_agents` | `state`, `kind` (string or list), `run`, `repo`, `needs_input`, `live`, `parked`, `text`, `limit` (default 50, max 500) | `agents` | read-only |
+| `list_agents` | `state`, `kind` (string or list), `run`, `repo`, `needs_input`, `live`, `parked`, `include_history` (default false), `text`, `limit` (default 50, max 500) | `agents` | read-only |
 | `get_agent` | `id`, `lines` (default 40) | `agent` | read-only |
 | `send_to_agent` | `id`, `text`, `submit` (default true) | `send` | destructive |
 | `press_key` | `id`, `key`: `enter` \| `esc` \| `interrupt` | `enter` / `esc` / `interrupt` | destructive |
@@ -229,6 +229,15 @@ that Orca doesn't list are reported, never touched.
 All tools set `openWorldHint: false`. Agent ids are node ids from `list_agents` or
 `clan_status` (`term:…`, `dispatch:…`, `sub:…`). A terminal handle or an exact label also
 works.
+
+### Historical attempts
+
+Ended dispatch attempts are excluded from the snapshot’s active nodes, sidebar, search,
+`clan_status` and King counts. `list_agents {"include_history":true}` adds historical
+dispatch rows for runs with live terminals; the other filters and limit still apply.
+Released workers retain their existing short fade. Select a live worker and open its
+**N earlier attempts** chip to inspect ended attempts of the same run and task, including
+recorded failure reasons. When no reason was retained, the chip says so.
 
 ### Parked agents
 

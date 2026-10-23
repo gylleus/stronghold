@@ -318,6 +318,7 @@ pub fn details_panel(
     screen: Option<&ScreenUpdate>,
     usage: Option<&Usage>,
     now_ms: i64,
+    earlier_attempts: &[&Node],
 ) -> TerminalPanelResponse {
     let mut response = TerminalPanelResponse::default();
     let handle = watch_handle(node);
@@ -346,6 +347,51 @@ pub fn details_panel(
         response.close_session = true;
     }
     ui.add_space(4.0);
+    if !earlier_attempts.is_empty() {
+        ui.menu_button(
+            format!(
+                "{} earlier attempt{}",
+                earlier_attempts.len(),
+                if earlier_attempts.len() == 1 { "" } else { "s" }
+            ),
+            |ui| {
+                ui.set_max_width(360.0);
+                egui::ScrollArea::vertical()
+                    .max_height(320.0)
+                    .show(ui, |ui| {
+                        for (i, attempt) in earlier_attempts.iter().enumerate() {
+                            if i > 0 {
+                                ui.separator();
+                            }
+                            let status = attempt
+                                .dispatch_status
+                                .as_ref()
+                                .map(ToString::to_string)
+                                .or_else(|| attempt.worker_state.as_ref().map(ToString::to_string))
+                                .unwrap_or_else(|| "ended".into());
+                            ui.label(
+                                egui::RichText::new(format!(
+                                    "Attempt {} · {}",
+                                    i + 1,
+                                    status.replace('_', " ")
+                                ))
+                                .strong(),
+                            );
+                            ui.add(
+                                egui::Label::new(
+                                    attempt
+                                        .preview
+                                        .as_deref()
+                                        .unwrap_or("No reason was retained for this attempt."),
+                                )
+                                .wrap(),
+                            );
+                        }
+                    });
+            },
+        );
+        ui.add_space(4.0);
+    }
     if let Some(card) = card {
         super::worktree_card::show(ui, card, false);
         ui.add_space(4.0);
@@ -1407,6 +1453,55 @@ mod tests {
         view
     }
 
+    #[test]
+    fn earlier_attempt_chip_opens_retained_reasons() {
+        let ctx = egui::Context::default();
+        let node = node(NodeKind::Worker, true, Some("current"));
+        let mut attempt = node.clone();
+        attempt.preview = Some("Provider quota exhausted".into());
+        attempt.dispatch_status = Some(crate::orca::DispatchStatus::Failed);
+        let mut events = Vec::new();
+        let mut texts = Vec::new();
+        for i in 0..8 {
+            let mut output = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(700.0, 600.0),
+                    )),
+                    time: Some(i as f64 / 60.0),
+                    events: std::mem::take(&mut events),
+                    ..Default::default()
+                },
+                |ui| {
+                    details_panel(ui, &node, None, None, None, 0, &[&attempt]);
+                },
+            );
+            output.textures_delta.clear();
+            if (2..5).contains(&i) {
+                let at = crate::ui::test_util::text_center(&output, "1 earlier attempt").unwrap();
+                events = if i == 2 {
+                    vec![egui::Event::PointerMoved(at)]
+                } else {
+                    vec![egui::Event::PointerButton {
+                        pos: at,
+                        button: egui::PointerButton::Primary,
+                        pressed: i == 3,
+                        modifiers: egui::Modifiers::NONE,
+                    }]
+                };
+            }
+            texts.clear();
+            for clipped in &output.shapes {
+                collect_texts(&clipped.shape, &mut texts);
+            }
+            if i == 2 {
+                assert!(!texts.iter().any(|s| s.contains("Provider quota exhausted")));
+            }
+        }
+        assert!(texts.iter().any(|s| s.contains("Provider quota exhausted")));
+    }
+
     /// Texts drawn in frames of the agent pane for `node` with a conversation and a screen;
     /// `click` is clicked in the last frame when given.
     fn agent_pane(
@@ -1728,7 +1823,7 @@ mod tests {
         use crate::ui::test_util::text_center;
         let node = node(NodeKind::Worker, true, Some("t1"));
         let details = frame(|ui| {
-            details_panel(ui, &node, None, None, None, 0);
+            details_panel(ui, &node, None, None, None, 0, &[]);
         });
         for label in ["kind", "terminal", "Close…"] {
             assert!(text_center(&details, label).is_some(), "{label} in details");

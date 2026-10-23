@@ -1,5 +1,6 @@
 //! `ClanSnapshot`: runs, nodes and edges built from Orca and Claude data.
 
+mod history;
 mod king;
 mod label;
 mod repo;
@@ -141,6 +142,17 @@ pub struct Node {
 }
 
 impl Node {
+    /// Ended dispatches without a terminal are past attempts, except released workers
+    /// still fading. Maintenance sessions also disappear when their pass ends.
+    pub fn is_history(&self) -> bool {
+        (matches!(self.kind, NodeKind::Inspector | NodeKind::Lorekeeper)
+            && (!self.live || self.released_at_ms.is_some() || self.state == NodeState::Done))
+            || (self.kind == NodeKind::Worker
+                && !self.live
+                && self.released_at_ms.is_none()
+                && dispatch_ended(self))
+    }
+
     pub fn is_parked(&self) -> bool {
         self.parked_at_ms.is_some()
     }
@@ -230,6 +242,8 @@ pub struct ClanSnapshot {
     pub runs: Vec<RunSummary>,
     /// Live terminals in `terminal list` order, then non-live workers.
     pub nodes: Vec<Node>,
+    /// Past dispatches, excluded from presence, counts, search and edges.
+    pub history: Vec<Node>,
     /// Confirmed plain terminals, separate from every dwarf workflow.
     pub objects: Vec<Node>,
     pub edges: Vec<Edge>,
@@ -286,6 +300,11 @@ impl ClanSnapshot {
         let mut nodes = Vec::new();
         let mut objects = Vec::new();
         for terminal in &data.terminals {
+            let mut identified = terminal.clone();
+            if let Some(claude) = claude {
+                claude.apply_identities(std::slice::from_mut(&mut identified));
+            }
+            let terminal = &identified;
             let handle = terminal.handle.as_str();
             let mut node = if let Some(run_id) = coordinator_run.get(handle) {
                 let mut node =
@@ -301,15 +320,6 @@ impl ClanSnapshot {
             } else {
                 terminal_node(terminal, NodeKind::Terminal, now_ms, data, stalled)
             };
-            if node.agent.is_none()
-                && terminal.agent_process != crate::orca::processes::AgentProcess::Absent
-                && claude
-                    .and_then(|c| c.session_by_handle.get(handle))
-                    .and_then(|m| m.session())
-                    .is_some()
-            {
-                node.agent = Some(AgentIdentity::Claude);
-            }
             let has_session = claude
                 .and_then(|c| c.session_by_handle.get(handle))
                 .is_some_and(|m| !matches!(m, crate::claude::sessions::SessionMatch::None));
@@ -323,23 +333,43 @@ impl ClanSnapshot {
 
         let live_runs: BTreeSet<String> = nodes.iter().filter_map(|n| n.run_id.clone()).collect();
 
+        let mut history = Vec::new();
         for worker in &data.workers {
             let Some(run_id) = worker.run_id.as_deref() else {
                 continue;
             };
             let handle = worker.agent_terminal_handle.as_deref();
-            // A live terminal is already shown, as this or a more recent dispatch.
-            if handle.is_some_and(|h| live.contains_key(h)) || !live_runs.contains(run_id) {
+            if !live_runs.contains(run_id) {
                 continue;
             }
             let mut node = worker_node(data, worker, None, now_ms, stalled);
+            node.preview = history::attempt_reason(data, worker);
+            // A reused terminal represents only its selected dispatch. Preserve ended
+            // attempts under dispatch ids so they can still be inspected.
+            if handle.is_some_and(|h| live.contains_key(h)) {
+                if dispatch_ended(&node)
+                    && !nodes
+                        .iter()
+                        .any(|n| n.run_id == node.run_id && n.dispatch_id == node.dispatch_id)
+                {
+                    history.push(node);
+                }
+                continue;
+            }
             if worker.terminal_state == Some(WorkerTerminalState::Released) {
                 match released_at_ms(worker) {
                     Some(at) if now_ms - at <= RELEASED_FADE_MS => node.released_at_ms = Some(at),
-                    _ => continue,
+                    _ => {
+                        history.push(node);
+                        continue;
+                    }
                 }
             }
-            nodes.push(node);
+            if node.is_history() {
+                history.push(node);
+            } else {
+                nodes.push(node);
+            }
         }
 
         let mut subagent_edges = Vec::new();
@@ -413,6 +443,7 @@ impl ClanSnapshot {
             built_at_ms: now_ms,
             runs,
             nodes,
+            history,
             objects,
             edges,
             attendants: run_attendants,
@@ -427,11 +458,8 @@ impl ClanSnapshot {
     /// attendants whose run has no coordinator, replacing any earlier king, and reindexes. [`ClanSnapshot::build`] calls it; tests that assemble
     /// snapshots by hand can too.
     pub fn add_king(&mut self) {
-        self.nodes.retain(|n| {
-            n.kind != NodeKind::King
-                && !(matches!(n.kind, NodeKind::Inspector | NodeKind::Lorekeeper)
-                    && (!n.live || n.released_at_ms.is_some() || n.state == NodeState::Done))
-        });
+        self.nodes
+            .retain(|n| n.kind != NodeKind::King && !n.is_history());
         self.edges.retain(|e| e.kind != EdgeKind::King);
         let king = king::king_node(&self.nodes);
         let spokes: Vec<Edge> = self
@@ -858,7 +886,7 @@ fn terminal_node(
         run_id: None,
         task_id: None,
         dispatch_id: None,
-        agent: terminal.agent_identity.clone(),
+        agent: terminal.effective_identity().cloned(),
         worktree_path: terminal.worktree_path.clone(),
         branch: terminal.branch_name().map(str::to_string),
         last_output_ms: terminal.last_output_at.as_ref().and_then(|t| t.epoch_ms()),
