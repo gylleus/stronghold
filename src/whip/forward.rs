@@ -50,7 +50,7 @@ pub const RETRY_MAX_MS: i64 = 10 * 60_000;
 pub const ALERT_AFTER_FAILURES: u32 = 3;
 /// File holding the forwarded set, next to `settings.json`.
 pub const FORWARDED_FILE: &str = "forwarded.json";
-/// Most events a forwarded line lists; a longer backlog is one digest line ending in a count.
+/// Most bus events a forwarded line lists; failure digests are always included.
 pub const MAX_LISTED: usize = 5;
 /// Prefix of every forwarded line.
 pub const EVENT_PREFIX: &str = "Clan event:";
@@ -421,16 +421,18 @@ pub fn save_forwarded(path: &Path, state: &ForwardedState) -> io::Result<()> {
     fs::rename(&tmp, path)
 }
 
-/// The line typed into the coordinator: the events (the first [`MAX_LISTED`] of a backlog, then
-/// a count), then how to read them in full.
+/// The line typed into the coordinator: failure digests, up to [`MAX_LISTED`] bus events,
+/// then a count and how to read the remaining bus events in full. Synthetic digests must
+/// stay in the line because they cannot be read from the bus.
 pub fn forward_text(batch: &[&Event], run_ids: &BTreeSet<String>) -> String {
-    let mut lines: Vec<String> = batch
-        .iter()
-        .take(MAX_LISTED)
+    let digests = batch.iter().filter(|e| e.key.starts_with("failed-run:"));
+    let bus = batch.iter().filter(|e| !e.key.starts_with("failed-run:"));
+    let mut lines: Vec<String> = digests
+        .chain(bus.take(MAX_LISTED))
         .map(|e| e.line.clone())
         .collect();
-    if batch.len() > MAX_LISTED {
-        lines.push(format!("and {} more", batch.len() - MAX_LISTED));
+    if batch.len() > lines.len() {
+        lines.push(format!("and {} more", batch.len() - lines.len()));
     }
     let read: Vec<String> = run_ids
         .iter()
@@ -644,6 +646,27 @@ mod tests {
                 _ => None,
             })
             .collect()
+    }
+
+    #[test]
+    fn bus_backlog_never_hides_a_failure_digest_that_is_not_on_the_bus() {
+        let mut events: Vec<_> = (0..10)
+            .map(|i| Event {
+                key: format!("msg{i}"),
+                run_id: RUN.into(),
+                at_ms: NOW,
+                line: format!("question {i}"),
+            })
+            .collect();
+        events.push(Event {
+            key: "failed-run:episode".into(),
+            run_id: RUN.into(),
+            at_ms: NOW,
+            line: "2 failed, no retry: checkout: build failed".into(),
+        });
+        let text = forward_text(&events.iter().collect::<Vec<_>>(), &[RUN.to_owned()].into());
+        assert!(text.contains("2 failed, no retry: checkout: build failed"));
+        assert!(text.contains("and 5 more"));
     }
 
     #[test]
