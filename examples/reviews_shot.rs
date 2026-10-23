@@ -1,4 +1,4 @@
-//! Fixture Reviews tab. Pass a screenshot path, optionally --expanded or --narrow.
+//! Fixture Reviews tab. Pass a screenshot path, optionally --expanded, --narrow or --spawn.
 
 use eframe::egui;
 use std::time::{Duration, Instant};
@@ -10,6 +10,7 @@ use stronghold::ui::reviews::reviews;
 
 struct Demo {
     rows: Vec<ReviewRow>,
+    spawn: Option<stronghold::ui::spawn::SpawnDialog>,
     dock: egui_dock::DockState<&'static str>,
     expand: bool,
     click_stage: u8,
@@ -59,6 +60,10 @@ impl eframe::App for Demo {
             egui_dock::DockArea::new(&mut self.dock)
                 .show_inside(ui, &mut Viewer { rows: &self.rows });
         });
+        if let Some(dialog) = &mut self.spawn {
+            // Fixture only: never submit the returned plan to a runner.
+            let _ = dialog.show(&ctx, &Default::default(), &Default::default());
+        }
         let Some(path) = &self.shot else { return };
         ctx.request_repaint_after(Duration::from_millis(100));
         if self.since.elapsed() > Duration::from_millis(1200) {
@@ -155,7 +160,7 @@ fn main() -> eframe::Result {
         }
         queue.apply_status(&mark.pr.url(), Ok(status), now);
     }
-    let rows = stronghold::review::view::rows(&queue, now, |_| None)
+    let rows: Vec<_> = stronghold::review::view::rows(&queue, now, |_| None)
         .into_iter()
         .map(|mut row| {
             if row.number == 10547 {
@@ -168,6 +173,29 @@ fn main() -> eframe::Result {
             row
         })
         .collect();
+    let spawn = std::env::args().any(|a| a == "--spawn").then(|| {
+        use stronghold::orca::spawn::{Repo, Worktree};
+        let mut dialog = stronghold::ui::spawn::SpawnDialog::default();
+        dialog.form.mode = stronghold::spawn::ModeName::NewWorktree;
+        dialog.open_kickoff(stronghold::spawn::kickoff::Kickoff::review(&rows[0]));
+        dialog.set_catalog(stronghold::spawn::Catalog {
+            repos: vec![Repo {
+                id: "fixture-repo".into(),
+                display_name: Some("project".into()),
+                path: "/tmp/project".into(),
+                ..Default::default()
+            }],
+            worktrees: vec![Worktree {
+                id: "fixture-main".into(),
+                repo_id: Some("fixture-repo".into()),
+                path: "/tmp/project".into(),
+                is_main_worktree: true,
+                project_id: Some("github:example/project".into()),
+                ..Default::default()
+            }],
+        });
+        dialog
+    });
     let shot = std::env::args().nth(1);
     let expand = std::env::args().any(|a| a == "--expanded");
     let narrow = std::env::args().any(|a| a == "--narrow");
@@ -182,6 +210,8 @@ fn main() -> eframe::Result {
                 .with_always_on_top()
                 .with_inner_size(if narrow {
                     [320.0, 850.0]
+                } else if spawn.is_some() {
+                    [880.0, 900.0]
                 } else {
                     [880.0, 720.0]
                 }),
@@ -194,6 +224,7 @@ fn main() -> eframe::Result {
             let _ = dock.set_active_tab(reviews);
             Ok(Box::new(Demo {
                 rows,
+                spawn,
                 dock,
                 expand: expand && !narrow,
                 click_stage: 0,

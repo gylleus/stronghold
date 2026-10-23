@@ -68,6 +68,19 @@ impl StrongholdApp {
                 self.linear.poller.refresh();
             }
             Some(Action::Open(url)) => super::open_in_browser(&url),
+            Some(Action::StartDwarf(key)) => {
+                if let Some(issue) = self
+                    .linear
+                    .cache
+                    .issues
+                    .iter()
+                    .find(|i| i.identifier == key)
+                {
+                    self.spawn
+                        .dialog
+                        .open_kickoff(crate::spawn::kickoff::Kickoff::linear(issue));
+                }
+            }
             Some(Action::SendToKing(key)) => {
                 let Some(issue) = self
                     .linear

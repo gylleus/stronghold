@@ -9,6 +9,7 @@ use eframe::egui::{self, Ui};
 #[derive(Default)]
 pub struct Response {
     pub select: Option<NodeId>,
+    pub start_dwarf: Option<crate::spawn::kickoff::Kickoff>,
     pub acknowledge: Vec<NodeId>,
     pub open: Option<String>,
     pub wrap: Vec<NodeId>,
@@ -189,6 +190,10 @@ fn row(ui: &mut Ui, entry: &Entry, snapshot: &ClanSnapshot, now: i64, response: 
                 }
             });
             if let Some(report) = &entry.report {
+                if ui.small_button("Start dwarf").clicked() {
+                    response.start_dwarf =
+                        Some(crate::spawn::kickoff::Kickoff::report(entry, snapshot));
+                }
                 ui.weak(crate::wrap_up::age(report.at_ms, now));
                 ui.add(egui::Label::new(&report.summary).wrap());
                 if report.kind == "done" {
@@ -256,6 +261,13 @@ mod tests {
                 panel.show(ui.ctx(), &entries, &snapshot)
             });
             assert_eq!(opened.open.as_deref(), Some("https://example.com/report"));
+            let started = click_label("Start dwarf", |ui| {
+                panel.show(ui.ctx(), &entries, &snapshot)
+            });
+            let kickoff = started.start_dwarf.unwrap();
+            assert!(kickoff.context.contains("Please read this report"));
+            assert_eq!(kickoff.link, "https://example.com/report");
+            assert!(started.acknowledge.is_empty());
             let dismissed = click_label("Dismiss", |ui| panel.show(ui.ctx(), &entries, &snapshot));
             assert_eq!(dismissed.acknowledge, [NodeId::terminal("gone")]);
         }
