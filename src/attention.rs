@@ -1,5 +1,7 @@
 //! Outstanding agent reports followed by the user's saved priority slots.
 
+mod failures;
+
 use std::{fs, io, path::PathBuf};
 
 use serde::{Deserialize, Serialize};
@@ -22,6 +24,11 @@ pub struct Entry {
 }
 
 impl Entry {
+    /// Synthetic run reports have no agent session to close or wrap up.
+    pub fn failure_run(&self) -> Option<&str> {
+        self.node_id.strip_prefix("run-failures:")
+    }
+
     /// Only a saved keybind slot grants a place in the Audience room.
     pub fn is_slot(&self) -> bool {
         (1..=9).contains(&self.slot) && self.report.is_none()
@@ -224,7 +231,12 @@ impl AttentionQueue {
             return Ok(());
         };
         let mut store = crate::agent_reports::Store::open(&path)?;
-        let mut changed = false;
+        let mut changed = failures::refresh(
+            &mut store,
+            path.parent().expect("reports directory"),
+            data,
+            snapshot.built_at_ms,
+        )?;
         for report in store.reports.iter_mut().filter(|r| !r.acknowledged) {
             if let Some(agent) =
                 crate::review::view::resolve_agent(&report.origin, snapshot, &data.terminals)

@@ -52,6 +52,7 @@ pub struct ChatSession {
     history: Option<std::sync::mpsc::Receiver<Transcript>>,
     /// The King's Ledger calls as traffic, drained by [`take_ledger_calls`](Self::take_ledger_calls).
     ledger_calls: Vec<crate::traffic::AgentMessage>,
+    quota_context: String,
 }
 
 /// Environment variable with a message the chat sends as soon as it is ready; with it the
@@ -93,6 +94,7 @@ impl ChatSession {
             speak_replies: false,
             history,
             ledger_calls: Vec::new(),
+            quota_context: String::new(),
         }
     }
 
@@ -288,6 +290,10 @@ impl ChatSession {
         self.speak_replies = on;
     }
 
+    pub fn set_quota_context(&mut self, context: String) {
+        self.quota_context = context;
+    }
+
     /// Sends a user message; false when the session cannot take one now.
     pub fn send(&mut self, text: &str) -> bool {
         self.send_as(text, false)
@@ -305,6 +311,9 @@ impl ChatSession {
             return false;
         }
         let mut outgoing = self.outgoing(text);
+        if !self.quota_context.is_empty() {
+            outgoing = format!("{}\n\n{outgoing}", self.quota_context);
+        }
         if voice {
             self.transcript.push_voice_user(text);
             outgoing = format!("{}\n\n{outgoing}", crate::user::fill(voice::VOICE_NOTE));

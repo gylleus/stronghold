@@ -188,7 +188,7 @@ pub fn prepare(
         },
         Action::AgentPrompt { agent, prompt } => Launch::Agent(Box::new(SpawnArgs {
             worktree: Some(format!("id:{}", wt.id)),
-            agent: Agent::parse(agent).ok_or("Unsupported agent")?,
+            agent: Some(Agent::parse(agent).ok_or("Unsupported agent")?),
             prompt: prompt.clone(),
             label: Some(command.label.clone()),
             ..SpawnArgs::default()

@@ -122,6 +122,13 @@ impl AppChat {
 
 impl StrongholdApp {
     pub(super) fn poll_chat(&mut self) {
+        self.chat
+            .session
+            .set_quota_context(crate::chat::config::quota_context(
+                &self.quotas,
+                self.whip_window.spawn(),
+                super::now_ms(),
+            ));
         self.chat.session.poll();
         for message in self.chat.session.take_ledger_calls() {
             self.traffic.push(message);
