@@ -8,6 +8,56 @@ use eframe::egui::{self, Align2, Color32, FontId, Pos2, Rect, Ui, vec2};
 /// Reserved beside the throne, outside every dwarf slot and the Ledger's room.
 pub(super) const WIDTH: f32 = 36.0;
 const RAIN_SECONDS: f64 = 1.8;
+const COUNT_SECONDS: f64 = 1.0;
+
+/// Presentation only: snapshots and the treasury always retain the exact total.
+#[derive(Default)]
+pub(super) struct Counter {
+    previous: Option<(String, u64, bool)>,
+    from: f64,
+    started: Option<f64>,
+}
+
+impl Counter {
+    fn value(&self, now: f64) -> f64 {
+        let target = self.previous.as_ref().map_or(0, |(_, total, _)| *total) as f64;
+        let Some(start) = self.started else {
+            return target;
+        };
+        let progress = ((now - start) / COUNT_SECONDS).clamp(0.0, 1.0);
+        let eased = 1.0 - (1.0 - progress).powi(3);
+        self.from + (target - self.from) * eased
+    }
+
+    pub(super) fn update(&mut self, date: &str, output: u64, now: f64, ready: bool) -> u64 {
+        let shown = self.value(now);
+        if self
+            .started
+            .is_some_and(|start| now - start >= COUNT_SECONDS)
+        {
+            self.started = None;
+        }
+        if let Some((old_date, old_output, was_ready)) = &self.previous {
+            if !ready || !was_ready || old_date != date || output < *old_output {
+                self.started = None;
+            } else if output > *old_output {
+                // Retarget from the current position, including mid-animation updates.
+                self.from = shown;
+                self.started = Some(now);
+            }
+        }
+        self.previous = Some((date.into(), output, ready));
+        if self.animating() {
+            (self.value(now).round() as u64).min(output)
+        } else {
+            output
+        }
+    }
+
+    pub(super) fn animating(&self) -> bool {
+        self.started.is_some()
+    }
+}
 
 /// One bounded shower, driven by fresh output rather than repaint frequency.
 #[derive(Default)]
@@ -91,8 +141,8 @@ fn pile_scale(output: u64) -> f32 {
 
 pub(super) fn alcove(scene: &Scene) -> Rect {
     Rect::from_min_size(
-        scene.throne_hall.right_bottom() - vec2(0.0, 28.0) * scene.px,
-        vec2(WIDTH, 28.0) * scene.px,
+        scene.throne_hall.right_bottom() - vec2(0.0, 34.0) * scene.px,
+        vec2(WIDTH, 34.0) * scene.px,
     )
 }
 
@@ -115,15 +165,18 @@ pub(super) fn area(scene: &Scene) -> Rect {
 }
 
 pub(super) fn hit(scene: &Scene, p: Pos2) -> bool {
-    let mut rect = area(scene);
-    rect.min.y -= 6.0 * scene.px;
-    rect.contains(p)
+    alcove(scene).contains(p)
 }
 
-pub(super) fn paint(painter: &egui::Painter, sprites: &Sprites, scene: &Scene, spend: &Snapshot) {
+pub(super) fn paint(
+    painter: &egui::Painter,
+    sprites: &Sprites,
+    scene: &Scene,
+    spend: &Snapshot,
+    output: u64,
+    shown: u64,
+) {
     sprites.masonry(painter, alcove(scene));
-    let date = today();
-    let output = spend.days.get(&date).map_or(0, |d| d.tokens.output);
     let tiers = tier(output);
     let rect = area(scene);
     let px = scene.px;
@@ -153,18 +206,27 @@ pub(super) fn paint(painter: &egui::Painter, sprites: &Sprites, scene: &Scene, s
     }
     let label = if spend.error.is_some() {
         "Spend !".into()
-    } else if spend.scanning {
-        format!("{} tok out…", compact(output))
     } else {
-        format!("{} tok out", compact(output))
+        compact(shown)
     };
-    painter.text(
-        rect.center_top(),
-        Align2::CENTER_BOTTOM,
-        label,
-        FontId::proportional((3.2 * px).max(9.0)),
-        Color32::from_rgb(255, 214, 83),
+    let color =
+        Color32::from_rgb(255, 214, 83).gamma_multiply(if spend.scanning { 0.7 } else { 1.0 });
+    let bounds = Rect::from_min_max(
+        alcove(scene).min + vec2(px, px),
+        egui::pos2(alcove(scene).right() - px, rect.top()),
     );
+    let size = (5.6 * px).max(15.75);
+    let mut galley = painter.layout_no_wrap(label.clone(), FontId::proportional(size), color);
+    let fit = (bounds.width() / galley.size().x)
+        .min(bounds.height() / galley.size().y)
+        .min(1.0);
+    if fit < 1.0 {
+        galley = painter.layout_no_wrap(label, FontId::proportional(size * fit), color);
+    }
+    let position = Align2::CENTER_BOTTOM
+        .anchor_size(bounds.center_bottom(), galley.size())
+        .min;
+    painter.galley(position, galley, color);
 }
 
 pub(super) fn details(ui: &mut Ui, spend: &Snapshot) {
@@ -191,7 +253,49 @@ pub(super) fn details(ui: &mut Ui, spend: &Snapshot) {
 
 #[cfg(test)]
 mod tests {
-    use super::Rain;
+    use super::{Counter, Rain};
+
+    #[test]
+    fn counter_eases_up_for_one_second_and_retargets_without_jumping() {
+        let mut counter = Counter::default();
+        let date = "2026-10-23";
+        assert_eq!(counter.update(date, 100, 0.0, true), 100);
+        assert!(!counter.animating());
+        assert_eq!(counter.update(date, 900, 1.0, true), 100);
+        assert!(counter.animating());
+        assert_eq!(counter.update(date, 900, 1.5, true), 800);
+        assert_eq!(counter.update(date, 1_600, 1.5, true), 800);
+        assert_eq!(counter.update(date, 1_600, 2.0, true), 1_500);
+        assert_eq!(counter.update(date, 1_600, 2.5, true), 1_600);
+        assert!(!counter.animating());
+        assert_eq!(counter.update(date, 1_600, 10.0, true), 1_600);
+        assert!(!counter.animating());
+    }
+
+    #[test]
+    fn counter_snaps_on_first_show_rollover_decrease_and_disabled_motion() {
+        let mut counter = Counter::default();
+        let date = "2026-10-23";
+        assert_eq!(counter.update(date, 100, 0.0, true), 100);
+        assert!(!counter.animating());
+        counter.update(date, 900, 1.0, true);
+        // Even a decrease still above the displayed value snaps immediately.
+        assert_eq!(counter.update(date, 800, 1.1, true), 800);
+        assert!(!counter.animating());
+        counter.update(date, 1_600, 2.0, true);
+        assert_eq!(counter.update("2026-10-24", 2_000, 2.1, true), 2_000);
+        assert!(!counter.animating());
+        counter.update("2026-10-24", 3_000, 3.0, true);
+        assert_eq!(counter.update("2026-10-24", 3_000, 3.1, false), 3_000);
+        assert!(!counter.animating());
+        assert_eq!(counter.update("2026-10-24", 4_000, 3.2, false), 4_000);
+        assert_eq!(counter.update("2026-10-24", 5_000, 3.3, true), 5_000);
+        assert!(!counter.animating());
+        assert_eq!(counter.update("2026-10-24", 6_000, 4.0, true), 5_000);
+        assert!(counter.animating());
+        assert_eq!(counter.update("2026-10-25", u64::MAX, 5.0, true), u64::MAX);
+        assert!(!counter.animating());
+    }
 
     #[test]
     fn rain_only_starts_for_a_fresh_increase_and_is_bounded() {
