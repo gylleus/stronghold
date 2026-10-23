@@ -326,6 +326,8 @@ fn main() -> eframe::Result {
                 gold_tick: 0,
                 three_d_shots: args.iter().any(|a| a == "--3d"),
                 climb_key: 0,
+                talking: None,
+                demo_draft: String::new(),
                 king_throw: args.iter().any(|a| a == "--king-throw"),
                 envoy_send: args.iter().any(|a| a == "--envoy-send"),
                 envoy_punch_at_s,
@@ -356,6 +358,8 @@ struct Demo {
     gold_tick: u64,
     three_d_shots: bool,
     climb_key: u8,
+    talking: Option<NodeId>,
+    demo_draft: String,
     king_throw: bool,
     envoy_send: bool,
     envoy_punch_at_s: Option<f64>,
@@ -585,10 +589,15 @@ impl eframe::App for Demo {
             // Exercise the real ladder key path in the screenshot fixture. Other
             // captures set camera positions to show different parts of the hold.
             input.focused = true;
-            if self.stage == 6 && self.climb_key < 2 {
+            if matches!(self.stage, 6 | 12 | 16 | 18) && self.climb_key < 2 {
+                let key = match self.stage {
+                    12 => egui::Key::Q,
+                    18 => egui::Key::Space,
+                    _ => egui::Key::E,
+                };
                 input.events.push(egui::Event::Key {
-                    key: egui::Key::E,
-                    physical_key: Some(egui::Key::E),
+                    key,
+                    physical_key: Some(key),
                     pressed: self.climb_key == 0,
                     repeat: false,
                     modifiers: egui::Modifiers::NONE,
@@ -662,7 +671,24 @@ impl eframe::App for Demo {
                 if let Some(id) = &response.clicked {
                     self.clan.click_node(id, false);
                 }
+                if let Some(id) = response.talk_requested {
+                    self.clan.set_selected(Some(&id));
+                    self.talking = Some(id);
+                }
             });
+        if let Some(id) = &self.talking {
+            let mut open = true;
+            egui::Window::new("Conversation preview").open(&mut open).default_width(420.0).show(ui.ctx(),|ui| {
+                let node=self.snapshot.node(id);
+                ui.heading(node.map_or(id.as_str(),|n|n.label.as_str()));
+                ui.label("This is a synthetic demo dwarf. In Stronghold, E opens this agent’s live chat.");
+                ui.separator();
+                ui.add(egui::TextEdit::multiline(&mut self.demo_draft).hint_text("Chat input preview").desired_rows(4));
+            });
+            if !open {
+                self.talking = None;
+            }
+        }
         if let Some(editor) = &mut self.palette_editor {
             egui::Window::new("Settings · Art")
                 .fixed_pos(egui::pos2(16.0, 16.0))
@@ -749,17 +775,31 @@ impl eframe::App for Demo {
         });
         let captured = image.is_some();
         if self.three_d_shots {
-            let suffixes = ["", "chamber", "ladder", "below", "2d", "returned"];
-            let climbing = self.stage == 6;
-            let landed = self.farm.three_d.camera.position[1] < -3.2
-                && self.farm.three_d.camera.position[2] > -0.61
+            let suffixes = [
+                "", "chamber", "ladder", "below", "2d", "returned", "surface", "cave", "talk",
+                "jump",
+            ];
+            assert!(
+                self.stage != 18 || self.flipped_at.elapsed() < Duration::from_secs(5),
+                "native Space key did not jump"
+            );
+            let climbing = matches!(self.stage, 6 | 12);
+            let landed = (if self.stage == 12 {
+                self.farm.three_d.camera.position[1] > 6.3
+            } else {
+                self.farm.three_d.camera.position[1] < -3.2
+            }) && self.farm.three_d.camera.position[2] > -0.61
                 && self.farm.three_d.camera.look_yaw > 3.0;
             assert!(
                 !climbing || self.flipped_at.elapsed() < Duration::from_secs(12) || landed,
                 "native ladder key did not reach the lower landing"
             );
             if self.stage.is_multiple_of(2)
-                && self.flipped_at.elapsed() >= Duration::from_millis(650)
+                && (if self.stage == 18 {
+                    self.farm.three_d.camera.position[1] > 2.15
+                } else {
+                    self.flipped_at.elapsed() >= Duration::from_millis(650)
+                })
                 && (!climbing || landed)
             {
                 self.stage += 1;
@@ -786,6 +826,37 @@ impl eframe::App for Demo {
                     }
                     4 => {
                         self.farm.three_d.enabled = true;
+                    }
+                    5 => {
+                        camera.position = [1.0, 1.55, -0.6];
+                        camera.look_yaw = 0.0;
+                        camera.look_pitch = -0.2;
+                        self.climb_key = 0;
+                        stronghold::ui::keys::focus_hold(ui.ctx());
+                    }
+                    6 => {
+                        camera.position = [-7.0, 1.55 - 4.8, 12.0];
+                        camera.look_yaw = 0.6;
+                        camera.look_pitch = 0.08;
+                    }
+                    7 => {
+                        camera.position = [-11.6, 1.55 - 4.8, 8.8];
+                        camera.look_yaw = 0.0;
+                        camera.look_pitch = 0.2;
+                        self.climb_key = 0;
+                        stronghold::ui::keys::focus_hold(ui.ctx());
+                    }
+                    8 => {
+                        assert!(
+                            self.talking.is_some(),
+                            "E must open a nearby dwarf conversation"
+                        );
+                        self.talking = None;
+                        camera.position = [1.0, 1.55, 3.0];
+                        camera.look_yaw = std::f32::consts::PI;
+                        camera.look_pitch = 0.0;
+                        self.climb_key = 0;
+                        stronghold::ui::keys::focus_hold(ui.ctx());
                     }
                     _ => {}
                 }

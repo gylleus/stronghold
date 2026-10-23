@@ -155,6 +155,8 @@ pub fn hop(dist: f32, radius: f32, width: f32, height: f32) -> f32 {
 pub struct FarmResponse {
     /// The dwarf clicked this frame.
     pub clicked: Option<NodeId>,
+    /// First-person E interaction: open this dwarf's conversation.
+    pub talk_requested: Option<NodeId>,
     /// Empty ground was clicked (clears the selection, as in the clan).
     pub clicked_empty: bool,
     pub open_envoy: bool,
@@ -1047,6 +1049,7 @@ impl FarmView {
         };
         FarmResponse {
             bonk,
+            talk_requested: None,
             clicked: response.clicked().then(|| hovered.clone()).flatten(),
             clicked_empty: response.clicked()
                 && hovered.is_none()

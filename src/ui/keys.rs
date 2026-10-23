@@ -169,7 +169,7 @@ pub fn take_commands_with_walk(
                                 Event::Text(text) => {
                                     matches!(
                                         text.to_ascii_lowercase().as_str(),
-                                        "w" | "a" | "s" | "d" | "q" | "e"
+                                        "w" | "a" | "s" | "d" | "q" | "e" | " "
                                     )
                                 }
                                 Event::Key { key, modifiers, .. } => {
@@ -187,6 +187,7 @@ pub fn take_commands_with_walk(
                                                 | Key::ArrowLeft
                                                 | Key::ArrowRight
                                                 | Key::Escape
+                                                | Key::Space
                                         )
                                 }
                                 _ => false,

@@ -273,7 +273,17 @@ impl StrongholdApp {
                 if response.open_envoy {
                     self.envoy_core.open_request = true;
                 }
-                if let Some(id) = &response.clicked {
+                if let Some(id) = &response.talk_requested {
+                    self.clan.set_selected(Some(id));
+                    self.selected = Some(id.clone());
+                    self.hold_focus_request = None;
+                    self.bring_forward = Some(Pane::Conversation);
+                    ui.memory_mut(|m| m.surrender_focus(ui::keys::hold_focus_id()));
+                    if let Some(input) = self.selected_input() {
+                        ui.memory_mut(|m| m.request_focus(input));
+                    }
+                    ui.ctx().request_repaint();
+                } else if let Some(id) = &response.clicked {
                     let modifiers = ui.input(|i| i.modifiers);
                     let additive = ui::clan_view::is_additive(modifiers);
                     self.clan.click_node(id, additive);

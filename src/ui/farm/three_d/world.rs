@@ -31,6 +31,9 @@ pub struct Block {
     pub(super) min: Vec3,
     pub(super) max: Vec3,
     color: [f32; 4],
+    pub(super) rock: bool,
+    pub(super) faceted: bool,
+    pub(super) inverted: bool,
     target: Option<Target>,
 }
 
@@ -180,6 +183,9 @@ impl World {
             min,
             max,
             color,
+            rock: false,
+            faceted: false,
+            inverted: false,
             target,
         });
     }
@@ -308,6 +314,27 @@ impl World {
                 .is_some_and(|d| d < distance - 0.1)
         })
     }
+
+    /// A forgiving aim cone at conversational distance; walls always block it.
+    pub fn talk_target(&self, scene: &Scene, camera: &Camera) -> Option<NodeId> {
+        let forward =
+            camera.forward() * camera.look_pitch.cos() - Vec3::Y * camera.look_pitch.sin();
+        scene
+            .dwarves
+            .iter()
+            .take(MAX_DWARVES)
+            .filter(|d| d.id.as_str() != farm::inspector::IDLE_ID)
+            .filter_map(|d| {
+                let target = self.foot(d) + Vec3::Y * self.body_height(d) * 0.7;
+                let delta = target - camera.eye();
+                let distance = delta.length();
+                let alignment = forward.dot(delta.normalize_or_zero());
+                (distance <= 3.5 && alignment > 0.94 && self.unobstructed(camera.eye(), target))
+                    .then_some((alignment - distance * 0.01, d.id.clone()))
+            })
+            .max_by(|a, b| a.0.total_cmp(&b.0))
+            .map(|(_, id)| id)
+    }
 }
 
 fn quad(out: &mut Vec<Vertex>, points: [Vec3; 4], uv: [[f32; 2]; 4], color: [f32; 4]) {
@@ -323,7 +350,7 @@ fn quad(out: &mut Vec<Vertex>, points: [Vec3; 4], uv: [[f32; 2]; 4], color: [f32
 fn cube(out: &mut Vec<Vertex>, block: &Block) {
     let a = block.min;
     let b = block.max;
-    let p = [
+    let mut p = [
         Vec3::new(a.x, a.y, a.z),
         Vec3::new(b.x, a.y, a.z),
         Vec3::new(b.x, a.y, b.z),
@@ -333,6 +360,17 @@ fn cube(out: &mut Vec<Vertex>, block: &Block) {
         Vec3::new(b.x, b.y, b.z),
         Vec3::new(a.x, b.y, b.z),
     ];
+    if block.faceted {
+        let center = (a + b) * 0.5;
+        for (i, point) in p.iter_mut().enumerate() {
+            if (i < 4) == block.inverted {
+                point.x = center.x + (point.x - center.x) * 0.45;
+                point.z = center.z + (point.z - center.z) * 0.55;
+                point.y +=
+                    (if block.inverted { 1.0 } else { -1.0 }) * (b.y - a.y) * (i % 3) as f32 * 0.12;
+            }
+        }
+    }
     for (indices, shade) in [
         ([0, 3, 2, 1], 0.55),
         ([4, 5, 6, 7], 1.0),
@@ -350,7 +388,13 @@ fn cube(out: &mut Vec<Vertex>, block: &Block) {
         quad(
             out,
             indices.map(|i| p[i]),
-            [[if stone { -1.0 } else { -2.0 }; 2]; 4],
+            [[if block.rock {
+                -3.0
+            } else if stone {
+                -1.0
+            } else {
+                -2.0
+            }; 2]; 4],
             color,
         );
     }
@@ -441,6 +485,37 @@ mod tests {
             None,
         );
         assert_eq!(world.hit(&scene, &camera, ray), None);
+    }
+
+    #[test]
+    fn talk_requires_a_nearby_visible_dwarf_in_front() {
+        let mut scene = scene(&snapshot());
+        scene.dwarves.truncate(1);
+        let dwarf = &scene.dwarves[0];
+        let center = foot(dwarf) + Vec3::Y * body_height(dwarf) * 0.7;
+        let mut camera = Camera {
+            position: (center + Vec3::Z * 2.5).into(),
+            look_yaw: 0.0,
+            ..Default::default()
+        };
+        let mut world = World {
+            blocks: vec![],
+            labels: vec![],
+            interior: None,
+        };
+        assert_eq!(world.talk_target(&scene, &camera), Some(dwarf.id.clone()));
+        camera.position = (center + Vec3::Z * 5.0).into();
+        assert!(world.talk_target(&scene, &camera).is_none());
+        camera.position = (center - Vec3::Z * 2.5).into();
+        assert!(world.talk_target(&scene, &camera).is_none());
+        camera.position = (center + Vec3::Z * 2.5).into();
+        world.block(
+            center + Vec3::new(-1.0, -1.0, 1.0),
+            center + Vec3::new(1.0, 1.0, 1.2),
+            [1.0; 4],
+            None,
+        );
+        assert!(world.talk_target(&scene, &camera).is_none());
     }
 
     #[test]

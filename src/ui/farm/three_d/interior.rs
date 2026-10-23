@@ -13,10 +13,10 @@ use crate::{
 
 pub const EYE_HEIGHT: f32 = 1.55;
 pub const LEVEL_HEIGHT: f32 = 4.8;
-const CELL: f32 = 2.0;
+pub(super) const CELL: f32 = 2.0;
 const CEILING: f32 = 3.4;
 const RADIUS: f32 = 0.25;
-const SHAFT: (i32, i32) = (0, -2);
+pub(super) const SHAFT: (i32, i32) = (0, -2);
 
 #[derive(Default)]
 pub struct Plan {
@@ -26,6 +26,7 @@ pub struct Plan {
 
 pub struct Interior {
     floors: Vec<BTreeSet<(i32, i32)>>,
+    surface: BTreeSet<(i32, i32)>,
     pub positions: HashMap<NodeId, Vec3>,
     obstacles: Vec<(Vec3, Vec3)>,
 }
@@ -33,7 +34,7 @@ pub struct Interior {
 #[derive(Clone, Debug)]
 pub struct Climb {
     from: Vec3,
-    destination: usize,
+    destination: i32,
     elapsed: f32,
 }
 
@@ -47,20 +48,20 @@ impl Climb {
             -3.0,
         );
         let end = Vec3::new(1.0, bottom.y, -0.6);
-        let position = if self.elapsed < 0.65 {
-            self.from.lerp(top, self.elapsed / 0.65)
-        } else if self.elapsed < 3.05 {
-            top.lerp(bottom, (self.elapsed - 0.65) / 2.4)
+        let position = if self.elapsed < 0.25 {
+            self.from.lerp(top, self.elapsed / 0.25)
+        } else if self.elapsed < 1.15 {
+            top.lerp(bottom, (self.elapsed - 0.25) / 0.9)
         } else {
-            bottom.lerp(end, ((self.elapsed - 3.05) / 0.65).min(1.0))
+            bottom.lerp(end, ((self.elapsed - 1.15) / 0.25).min(1.0))
         };
-        (position, self.elapsed >= 3.7)
+        (position, self.elapsed >= 1.4)
     }
 }
 
 impl Interior {
-    pub fn level(position: Vec3) -> usize {
-        ((EYE_HEIGHT - position.y) / LEVEL_HEIGHT).round().max(0.0) as usize
+    pub fn level(position: Vec3) -> i32 {
+        ((EYE_HEIGHT - position.y) / LEVEL_HEIGHT).round().max(-1.0) as i32
     }
 
     pub fn levels(&self) -> usize {
@@ -68,12 +69,37 @@ impl Interior {
     }
 
     pub fn can_stand(&self, eye: Vec3) -> bool {
+        (eye.y - self.support(eye) - EYE_HEIGHT).abs() < 0.1 && self.can_occupy(eye)
+    }
+
+    pub fn support(&self, eye: Vec3) -> f32 {
+        let mut ground = -(Self::level(eye) as f32) * LEVEL_HEIGHT;
+        for (a, b) in &self.obstacles {
+            if b.y <= eye.y - EYE_HEIGHT + 0.06
+                && b.y > ground
+                && eye.x + RADIUS > a.x
+                && eye.x - RADIUS < b.x
+                && eye.z + RADIUS > a.z
+                && eye.z - RADIUS < b.z
+            {
+                ground = b.y;
+            }
+        }
+        ground
+    }
+
+    pub fn can_occupy(&self, eye: Vec3) -> bool {
         let level = Self::level(eye);
-        if (eye.y - (EYE_HEIGHT - level as f32 * LEVEL_HEIGHT)).abs() > 0.1 {
+        if eye.y < EYE_HEIGHT - level as f32 * LEVEL_HEIGHT - 0.01 {
             return false;
         }
-        let Some(cells) = self.floors.get(level) else {
-            return false;
+        let cells = if level == -1 {
+            &self.surface
+        } else {
+            let Some(cells) = self.floors.get(level as usize) else {
+                return false;
+            };
+            cells
         };
         for dx in [-RADIUS, 0.0, RADIUS] {
             for dz in [-RADIUS, 0.0, RADIUS] {
@@ -104,11 +130,11 @@ impl Interior {
         let mut at = eye;
         for _ in 0..steps {
             let x = at + Vec3::X * delta.x;
-            if self.can_stand(x) {
+            if self.can_occupy(x) {
                 at = x;
             }
             let z = at + Vec3::Z * delta.z;
-            if self.can_stand(z) {
+            if self.can_occupy(z) {
                 at = z;
             }
         }
@@ -120,7 +146,7 @@ impl Interior {
     }
 
     pub fn climb(&self, eye: Vec3, down: bool) -> Option<Climb> {
-        if !self.near_ladder(eye) {
+        if !self.near_ladder(eye) || !self.can_stand(eye) {
             return None;
         }
         let level = Self::level(eye);
@@ -129,7 +155,7 @@ impl Interior {
         } else {
             level.checked_sub(1)?
         };
-        (destination < self.levels()).then_some(Climb {
+        (destination >= -1 && destination < self.levels() as i32).then_some(Climb {
             from: eye,
             destination,
             elapsed: 0.0,
@@ -148,13 +174,19 @@ impl Interior {
     }
 }
 
-fn room_cells(cells: &mut BTreeSet<(i32, i32)>, slot: usize) -> Vec3 {
+fn room_cells(cells: &mut BTreeSet<(i32, i32)>, slot: usize, cave: bool) -> Vec3 {
     let left = slot.is_multiple_of(2);
     let z = if slot < 2 { 2 } else { 9 };
     let xs = if left { -7..=-3 } else { 3..=7 };
     for x in xs {
         for row in z..z + 5 {
-            cells.insert((x, row));
+            // Rounded, uneven cavern outlines; court chambers remain square.
+            if !cave
+                || !((x == if left { -7 } else { 3 } || x == if left { -3 } else { 7 })
+                    && (row == z || row == z + 4))
+            {
+                cells.insert((x, row));
+            }
         }
     }
     cells.insert((if left { -2 } else { 2 }, z + 2));
@@ -183,7 +215,9 @@ impl World {
             }
             let mut rooms = Vec::new();
             for slot in 0..4 {
-                rooms.push(room_cells(&mut cells, slot) - Vec3::Y * level as f32 * LEVEL_HEIGHT);
+                rooms.push(
+                    room_cells(&mut cells, slot, level > 0) - Vec3::Y * level as f32 * LEVEL_HEIGHT,
+                );
             }
             centers.push(rooms);
             floors.push(cells);
@@ -197,27 +231,43 @@ impl World {
             let y = -(level as f32) * LEVEL_HEIGHT;
             for &(x, z) in cells {
                 let a = Vec3::new(x as f32 * CELL, y, z as f32 * CELL);
+                let cave = level > 0 && !(-2..=2).contains(&x);
+                let ceiling = if cave { 3.8 } else { CEILING };
                 if (x, z) != SHAFT || level == levels - 1 {
                     world.block(
                         a - Vec3::Y * 0.24,
                         a + Vec3::new(CELL, 0.0, CELL),
-                        [0.39, 0.35, 0.29, 1.0],
+                        if cave {
+                            [0.31, 0.32, 0.34, 1.0]
+                        } else {
+                            [0.39, 0.35, 0.29, 1.0]
+                        },
                         None,
                     );
                 }
-                if (x, z) != SHAFT || level == 0 {
+                if level > 0 && !(-2..=2).contains(&x) {
+                    world.rock_last();
+                }
+                if (x, z) != SHAFT {
                     world.block(
-                        a + Vec3::Y * CEILING,
-                        a + Vec3::new(CELL, CEILING + 0.25, CELL),
-                        [0.43, 0.40, 0.35, 1.0],
+                        a + Vec3::Y * ceiling,
+                        a + Vec3::new(CELL, ceiling + 0.25, CELL),
+                        if cave {
+                            [0.28, 0.30, 0.33, 1.0]
+                        } else {
+                            [0.43, 0.40, 0.35, 1.0]
+                        },
                         None,
                     );
+                }
+                if cave {
+                    world.rock_last();
                 }
                 // Shaft walls bridge the inter-floor rock, keeping the whole ladder enclosed.
-                let height = if (x, z) == SHAFT && level > 0 {
+                let height = if (x, z) == SHAFT {
                     LEVEL_HEIGHT
                 } else {
-                    CEILING
+                    ceiling
                 };
                 for (dx, dz) in [(-1, 0), (1, 0), (0, -1), (0, 1)] {
                     if cells.contains(&(x + dx, z + dz)) {
@@ -229,7 +279,19 @@ impl World {
                         (0, -1) => (a - Vec3::Z * 0.18, a + Vec3::new(CELL, height, 0.0)),
                         _ => (a + Vec3::Z * CELL, a + Vec3::new(CELL, height, CELL + 0.18)),
                     };
-                    world.block(min, max, [0.47, 0.43, 0.36, 1.0], None);
+                    world.block(
+                        min,
+                        max,
+                        if cave {
+                            [0.35, 0.37, 0.40, 1.0]
+                        } else {
+                            [0.47, 0.43, 0.36, 1.0]
+                        },
+                        None,
+                    );
+                    if cave {
+                        world.rock_last();
+                    }
                 }
             }
             // Heavy timber arches and paired wall sconces mark the passage.
@@ -265,13 +327,13 @@ impl World {
         for x in [0.45, 1.55] {
             world.block(
                 Vec3::new(x, bottom, -3.75),
-                Vec3::new(x + 0.12, 2.8, -3.62),
+                Vec3::new(x + 0.12, LEVEL_HEIGHT + 2.8, -3.62),
                 [0.48, 0.30, 0.14, 1.0],
                 None,
             );
         }
         let mut y = bottom + 0.2;
-        while y < 2.8 {
+        while y < LEVEL_HEIGHT + 2.8 {
             world.block(
                 Vec3::new(0.45, y, -3.7),
                 Vec3::new(1.67, y + 0.09, -3.57),
@@ -282,7 +344,7 @@ impl World {
         }
         // Close the rock between landings around the shaft, leaving each floor's
         // entrance open. Without these faces a climber could see into the void.
-        for level in 1..levels {
+        for level in 0..levels {
             let base = -(level as f32) * LEVEL_HEIGHT;
             for x in [-0.18, 2.0] {
                 world.block(
@@ -299,6 +361,7 @@ impl World {
                 None,
             );
         }
+        let surface = world.surface();
         let mut areas: HashMap<Area, Vec3> = HashMap::from([
             (Area::King, centers[0][0]),
             (Area::Audience, centers[0][1]),
@@ -322,14 +385,7 @@ impl World {
                 .find(|t| &t.key == key)
                 .map_or("Quiet chamber", |t| t.label.as_str());
             world.room_sign(center, slot % 4, label);
-            // Workbenches against the far wall; the middle of each room stays clear.
-            let at = center + Vec3::new(if slot % 2 == 0 { -3.0 } else { 3.0 }, 0.0, -2.5);
-            world.block(
-                at,
-                at + Vec3::new(1.0, 0.75, 3.5),
-                [0.42, 0.28, 0.16, 1.0],
-                None,
-            );
+            world.cave(center, slot);
         }
         let throne = centers[0][0] + Vec3::new(-2.0, 0.0, 0.0);
         world.block(
@@ -419,6 +475,7 @@ impl World {
         let obstacles = world.blocks.iter().map(|b| (b.min, b.max)).collect();
         world.interior = Some(Interior {
             floors,
+            surface,
             positions,
             obstacles,
         });
@@ -471,12 +528,12 @@ mod tests {
         let world = World::inside(&scene(&snapshot()), &mut Plan::default(), 0);
         let interior = world.interior.unwrap();
         let start = Vec3::new(1.0, EYE_HEIGHT, -0.6);
-        assert!(interior.climb(start, false).is_none());
+        assert!(interior.climb(start, false).is_some());
         let mut down = interior.climb(start, true).unwrap();
         let mut previous = start;
         loop {
             let (next, done) = down.step(1.0 / 60.0);
-            assert!(next.distance(previous) < 0.15);
+            assert!(next.distance(previous) < 0.35);
             previous = next;
             if done {
                 break;
@@ -494,6 +551,52 @@ mod tests {
                 .climb(Vec3::new(1.0, EYE_HEIGHT, 20.0), true)
                 .is_none()
         );
+    }
+
+    #[test]
+    fn surface_is_reachable_and_ladders_finish_in_under_one_and_a_half_seconds() {
+        let world = World::inside(&scene(&snapshot()), &mut Plan::default(), 0);
+        let interior = world.interior.unwrap();
+        let start = Vec3::new(1.0, EYE_HEIGHT, -0.6);
+        let mut climb = interior.climb(start, false).unwrap();
+        let mut frames = 0;
+        let mut at = loop {
+            let (next, done) = climb.step(1.0 / 60.0);
+            frames += 1;
+            if done {
+                break next;
+            }
+            assert!(frames < 90);
+        };
+        assert_eq!(Interior::level(at), -1);
+        assert!(interior.can_stand(at));
+        assert!(interior.climb(at, false).is_none());
+        let outside = interior.move_by(at, Vec3::Z * 8.0);
+        assert!(outside.z > 7.0);
+        let mut back = interior.climb(at, true).unwrap();
+        for _ in 0..90 {
+            at = back.step(1.0 / 60.0).0;
+        }
+        assert!(at.distance(start) < 0.01);
+    }
+
+    #[test]
+    fn low_ceiling_stops_jump_and_gravity_still_lands() {
+        let world = World::inside(&scene(&snapshot()), &mut Plan::default(), 0);
+        let mut interior = world.interior.unwrap();
+        interior
+            .obstacles
+            .push((Vec3::new(-1.0, 2.0, 2.0), Vec3::new(3.0, 2.4, 4.0)));
+        let mut motion = super::super::movement::Movement::default();
+        let mut at = Vec3::new(1.0, EYE_HEIGHT, 3.0);
+        for frame in 0..120 {
+            at = motion.step(&interior, at, Vec3::ZERO, false, frame == 0, 1.0 / 60.0);
+            assert!(at.y + 0.15 <= 2.01);
+            if at.y > EYE_HEIGHT + 0.02 {
+                assert!(motion.airborne());
+            }
+        }
+        assert!((at.y - EYE_HEIGHT).abs() < 0.01);
     }
 
     #[test]

@@ -267,11 +267,20 @@ impl egui_wgpu::CallbackTrait for Draw {
                 resolve_target: None,
                 depth_slice: None,
                 ops: wgpu::Operations {
-                    load: wgpu::LoadOp::Clear(wgpu::Color {
-                        r: 0.035,
-                        g: 0.045,
-                        b: 0.065,
-                        a: 1.0,
+                    load: wgpu::LoadOp::Clear(if self.eye[3] > 1.5 {
+                        wgpu::Color {
+                            r: 0.48,
+                            g: 0.67,
+                            b: 0.82,
+                            a: 1.0,
+                        }
+                    } else {
+                        wgpu::Color {
+                            r: 0.035,
+                            g: 0.045,
+                            b: 0.065,
+                            a: 1.0,
+                        }
                     }),
                     store: wgpu::StoreOp::Store,
                 },

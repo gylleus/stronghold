@@ -4,6 +4,8 @@
 pub mod camera;
 mod gpu;
 mod interior;
+mod movement;
+mod scenery;
 mod world;
 
 use std::sync::{Arc, Mutex};
@@ -40,6 +42,7 @@ pub struct View {
     focus_selection: bool,
     interior_plan: interior::Plan,
     climb: Option<interior::Climb>,
+    movement: movement::Movement,
 }
 
 impl Drop for View {
@@ -59,6 +62,7 @@ impl View {
         self.camera = camera::Camera::default();
         self.camera.first_person = first_person;
         self.climb = None;
+        self.movement = Default::default();
     }
 
     pub fn set_render_state(&mut self, state: Option<egui_wgpu::RenderState>) {
@@ -103,7 +107,7 @@ impl View {
                     self.focus_selection = true;
                 }
                 ui.weak(if self.camera.first_person {
-                    "Click inside · WASD move · Drag to look · E/Q ladder · Esc release"
+                    "WASD walk · Shift sprint · Space jump · E talk/down · Q up · Drag to look"
                 } else {
                     "Drag to orbit · Shift-drag to pan · Scroll to zoom"
                 });
@@ -175,8 +179,9 @@ impl View {
             World::new(&scene, gold)
         };
         if let Some(interior) = &world.interior {
-            if self.climb.is_none() && !interior.can_stand(self.camera.eye()) {
+            if self.climb.is_none() && !interior.can_occupy(self.camera.eye()) {
                 self.camera.position = camera::Camera::default().position;
+                self.movement = Default::default();
             }
             if self.walk_input_active(ui.ctx()) {
                 let dt = ui.input(|i| i.stable_dt).clamp(0.0, 0.05);
@@ -193,7 +198,7 @@ impl View {
                     ui.ctx().request_repaint();
                 } else if !ui.input(|i| i.modifiers.command || i.modifiers.ctrl || i.modifiers.alt)
                 {
-                    let (forward, right, turn, fast, down, up) = ui.input(|i| {
+                    let (forward, right, turn, fast, down, up, jump) = ui.input(|i| {
                         (
                             i.key_down(egui::Key::W) as i32 - i.key_down(egui::Key::S) as i32,
                             i.key_down(egui::Key::D) as i32 - i.key_down(egui::Key::A) as i32,
@@ -202,26 +207,51 @@ impl View {
                             i.modifiers.shift,
                             i.key_pressed(egui::Key::E),
                             i.key_pressed(egui::Key::Q),
+                            i.key_pressed(egui::Key::Space),
                         )
                     });
                     self.camera.look_yaw -= turn as f32 * dt * 1.8;
                     let direction = (self.camera.forward() * forward as f32
                         + self.camera.right() * right as f32)
                         .normalize_or_zero();
-                    self.camera.position = interior
-                        .move_by(
-                            self.camera.eye(),
-                            direction * dt * if fast { 5.0 } else { 3.0 },
-                        )
+                    self.camera.position = self
+                        .movement
+                        .step(interior, self.camera.eye(), direction, fast, jump, dt)
                         .into();
-                    if down || up {
+                    let talking = down
+                        .then(|| world.talk_target(&scene, &self.camera))
+                        .flatten();
+                    if let Some(id) = talking {
+                        result.talk_requested = Some(id);
+                        ui.input_mut(|i| {
+                            i.events.retain(|event| {
+                                !matches!(event,
+                                    egui::Event::Text(text) if text.eq_ignore_ascii_case("e")
+                                ) && !matches!(
+                                    event,
+                                    egui::Event::Key {
+                                        key: egui::Key::E,
+                                        pressed: true,
+                                        ..
+                                    }
+                                )
+                            })
+                        });
+                        ui.memory_mut(|m| m.surrender_focus(crate::ui::keys::hold_focus_id()));
+                    } else if down || up {
                         self.climb = interior.climb(self.camera.eye(), down);
                         if self.climb.is_some() {
+                            self.movement = Default::default();
                             self.camera.look_yaw = 0.0;
                             self.camera.look_pitch = if down { 0.35 } else { -0.35 };
                         }
                     }
-                    if forward != 0 || right != 0 || turn != 0 || self.climb.is_some() {
+                    if forward != 0
+                        || right != 0
+                        || turn != 0
+                        || self.climb.is_some()
+                        || self.movement.airborne()
+                    {
                         ui.ctx().request_repaint();
                     }
                 }
@@ -250,6 +280,7 @@ impl View {
                         self.camera.look_yaw = (-direction.x).atan2(-direction.z);
                         self.camera.look_pitch = 0.1;
                         self.climb = None;
+                        self.movement = Default::default();
                     }
                 } else {
                     self.camera.target = target.into();
@@ -298,7 +329,13 @@ impl View {
                     self.camera.eye().x,
                     self.camera.eye().y,
                     self.camera.eye().z,
-                    self.camera.first_person as u8 as f32,
+                    if self.camera.first_person
+                        && self.camera.eye().y >= interior::LEVEL_HEIGHT + 0.2
+                    {
+                        2.0
+                    } else {
+                        self.camera.first_person as u8 as f32
+                    },
                 ],
             },
         ));
@@ -379,17 +416,58 @@ impl View {
                 }
             }
         }
+        let talking = self
+            .camera
+            .first_person
+            .then(|| world.talk_target(&scene, &self.camera))
+            .flatten();
+        if self.camera.first_person {
+            let center = rect.center();
+            let color = if talking.is_some() {
+                Color32::from_rgb(255, 218, 120)
+            } else {
+                Color32::from_white_alpha(140)
+            };
+            painter.line_segment(
+                [center - vec2(5.0, 0.0), center + vec2(5.0, 0.0)],
+                Stroke::new(1.0, color),
+            );
+            painter.line_segment(
+                [center - vec2(0.0, 5.0), center + vec2(0.0, 5.0)],
+                Stroke::new(1.0, color),
+            );
+            if let Some(id) = &talking {
+                let name = input
+                    .snapshot
+                    .node(id)
+                    .map_or(id.as_str(), |n| n.label.as_str());
+                caption(
+                    &painter,
+                    center + vec2(0.0, 32.0),
+                    &format!("E · Talk to {name}"),
+                    color,
+                );
+            }
+        }
         let count = scene.dwarves.len();
         let hint = if count > world::MAX_DWARVES {
             format!("Preview shows {} of {count} dwarves", world::MAX_DWARVES)
         } else if let Some(interior) = &world.interior {
             let level = interior::Interior::level(self.camera.eye());
+            let place = if level == -1 {
+                "Surface".to_owned()
+            } else {
+                format!("Level {level}")
+            };
             if self.climb.is_some() {
                 "Climbing ladder · Esc pauses".into()
             } else if interior.near_ladder(self.camera.eye()) {
-                format!("Level {level} · Ladder: E down / Q up")
+                format!(
+                    "{place} · Ladder: E down / Q up{}",
+                    if level == 0 { " to surface" } else { "" }
+                )
             } else {
-                format!("Level {level} · {count} dwarves · WASD move · Drag to look")
+                format!("{place} · Shift sprint · Space jump · E talk")
             }
         } else {
             format!("{count} dwarves · Orbit preview · Click a dwarf to inspect")

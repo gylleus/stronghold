@@ -32,6 +32,9 @@ struct Fragment {
         let texel = textureSampleLevel(atlas, atlas_sampler, f.uv, 0.0);
         if texel.a < 0.5 { discard; }
         color *= texel.rgb / max(texel.a, 0.001);
+    } else if f.uv.x < -2.5 {
+        let grain = fract(sin(dot(floor(f.world * 7.0), vec3<f32>(12.9898,78.233,37.719))) * 43758.5453);
+        color *= 0.84 + grain * 0.22;
     } else if f.uv.x < -1.5 {
         color *= 0.94 + 0.06 * sin((surface.x + surface.y * 0.07) * 45.0);
     } else {
@@ -43,7 +46,10 @@ struct Fragment {
         let seam = smoothstep(0.0, 0.035, min(edge.x, edge.y));
         color *= (0.86 + variation * 0.14) * (0.68 + 0.32 * seam);
     }
-    if camera.eye.w > 0.5 {
+    if camera.eye.w > 1.5 {
+        color *= vec3<f32>(1.12,1.10,1.04);
+        color = mix(color,vec3<f32>(0.48,0.67,0.82),1.0-exp(-length(f.world-camera.eye.xyz)*0.006));
+    } else if camera.eye.w > 0.5 {
         let distance = length(f.world - camera.eye.xyz);
         let lamp = 0.78 + 0.22 * exp(-distance * 0.10);
         color *= vec3<f32>(1.12, 1.02, 0.86) * lamp;
