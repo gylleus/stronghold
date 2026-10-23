@@ -116,7 +116,7 @@ impl SpendWorker {
                         let delay = if scanning {
                             Duration::from_millis(100)
                         } else {
-                            Duration::from_secs(10)
+                            Duration::from_secs(3)
                         };
                         if rx_stop.recv_timeout(delay).is_ok() {
                             break;

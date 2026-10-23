@@ -199,6 +199,7 @@ pub struct FarmView {
     pub spend: std::sync::Arc<crate::spend::Snapshot>,
     gold_open: bool,
     gold_dashboard: crate::ui::token_spend::Dashboard,
+    gold_rain: gold::Rain,
     pub hide_plain_terminals: bool,
     attention: Vec<crate::attention::Entry>,
     ready_to_wrap: std::collections::BTreeSet<crate::model::NodeId>,
@@ -742,6 +743,19 @@ impl FarmView {
         );
 
         gold::paint(&painter, sprites, &scene, &self.spend);
+        let gold_date = crate::spend::today();
+        let gold_output = self
+            .spend
+            .days
+            .get(&gold_date)
+            .map_or(0, |d| d.tokens.output);
+        self.gold_rain.update(
+            &gold_date,
+            gold_output,
+            now_s,
+            !still && !away && !self.spend.scanning && self.spend.error.is_none(),
+        );
+        self.gold_rain.paint(&painter, &scene, gold_output, now_s);
         let mut captions = if self.hide_plain_terminals {
             Vec::new()
         } else {
@@ -922,6 +936,7 @@ impl FarmView {
             || !self.births.is_empty()
             || !self.falls.is_empty()
             || self.throws.animating()
+            || self.gold_rain.animating()
             || !self.mail.is_empty()
             || !self.beams.is_empty()
             || self.envoy_effects.animating(now_s)

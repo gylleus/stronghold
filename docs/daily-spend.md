@@ -63,7 +63,8 @@ continue to supply the terminal details; the gold pile is the separate global le
 The first scan backfills all available history in chunks: approximately 4 MiB per file
 and 32 MiB per batch (finishing the current line). Newest modified files come first.
 A busy scanner yields between batches and publishes partial totals marked as scanning.
-Once caught up it checks every ten seconds. Subsequent launches seek directly to cached
+Once caught up it checks every three seconds. Finished files only need a metadata
+check; unchanged files are not opened. Subsequent launches seek directly to cached
 offsets and continue cumulative baselines. Partial last lines wait for completion.
 Shrunk or same-size rewritten files replay from the start with global dedupe; historical
 spend is never subtracted just because a transcript is deleted or truncated.
@@ -97,3 +98,11 @@ and the Ledger cannot occupy it; narrow layouts make room for the whole royal ch
 with synthetic history; `--light` and `--empty` cover both themes and a fresh install.
 Dashboard tests cover K/M/B rounding boundaries, all-time aggregation, calendar gaps,
 metric/period clicks, and updating totals when a new snapshot arrives.
+
+Fresh increases in today's output trigger a short, bounded shower of pixel coins
+onto the pile (myr-dfvq). Startup/backfill, returning to the hold, and day changes
+establish a baseline without a shower. Reduce Motion disables it. The poll interval
+is three seconds after a scan finishes; usage appears only after Claude/Codex writes
+its usage record, so this is not a live count of streamed text. No agents or provider
+APIs are queried. `cargo run --example farm -- --dwarves 2 --spend-output 300000
+--gold-rain --shot /tmp/gold-rain.png` previews the effect with synthetic increments.
