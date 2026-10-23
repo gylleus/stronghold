@@ -45,6 +45,7 @@ fn main() -> eframe::Result {
                 title: Some("Fewer trips to Orca · fixture".into()),
                 agent_identity: Some(AgentIdentity::Claude),
                 connected: true,
+                writable: true,
                 ..Default::default()
             },
             serde_json::from_value(serde_json::json!({
@@ -106,6 +107,7 @@ fn main() -> eframe::Result {
 enum Content {
     Transcript(Box<TranscriptView>),
     Agent {
+        terminal: Box<Terminal>,
         node: Box<Node>,
         screen: ScreenUpdate,
         view: Box<Option<TranscriptView>>,
@@ -202,6 +204,7 @@ fn agent_content(
         },
         view: Box::new(view),
         show_screen,
+        terminal: Box::new(terminal),
     }
 }
 
@@ -254,6 +257,7 @@ impl eframe::App for Pane {
                 ui::chat::transcript_conversation(ui, "fixture", Some(view), false, &|_| false);
             }
             Content::Agent {
+                terminal,
                 node,
                 screen,
                 view,
@@ -263,7 +267,7 @@ impl eframe::App for Pane {
                 let input = ui::terminal::PanelInput {
                     review_rows: &[],
                     state: &mut self.input,
-                    terminal: None,
+                    terminal: Some(terminal),
                     conversation: view.as_mut().as_mut(),
                     is_node: &|_| false,
                 };
