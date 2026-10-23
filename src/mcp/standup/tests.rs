@@ -191,3 +191,48 @@ fn reports_snapshot_includes_acknowledged_reports_without_writing() {
     std::fs::write(&path, "broken JSON").unwrap();
     assert_eq!(reports_snapshot(&path, 10, 30)["incomplete"], true);
 }
+
+#[test]
+fn standup_reads_archived_reports_even_after_source_replacement() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join(crate::agent_reports::FILE);
+    let now: jiff::Zoned = "2026-10-23T12:00:00+02:00[Europe/Stockholm]"
+        .parse()
+        .unwrap();
+    let report = crate::agent_reports::Report::new(
+        &json!({"kind":"done", "summary":"Archived outcome"}),
+        crate::review::mark::Origin {
+            terminal_handle: Some("a".into()),
+            ..Default::default()
+        },
+        now.timestamp().as_millisecond() - 1000,
+    )
+    .unwrap();
+    let history = crate::history::History::new(dir.path());
+    history
+        .append(&[crate::history::Event::report(
+            &report,
+            crate::history::Kind::Report,
+            report.at_ms,
+        )])
+        .unwrap();
+    let before = std::fs::read(&history.path).unwrap();
+    let mut control = ReadsOnly {
+        facts: ClanFacts::default(),
+        calls: Vec::new(),
+    };
+    let output = collect(
+        &mut control,
+        &ReviewEnv {
+            agent_reports: Some(path.clone()),
+            ..Default::default()
+        },
+        None,
+        &now,
+        |_| Err("offline".into()),
+    );
+    let data = output.structured.unwrap();
+    assert_eq!(data["history"]["entries"][0]["summary"], "Archived outcome");
+    assert!(!path.exists());
+    assert_eq!(std::fs::read(&history.path).unwrap(), before);
+}

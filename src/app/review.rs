@@ -105,7 +105,16 @@ impl StrongholdApp {
         }
         if now - self.review.last_prune_ms >= PRUNE_EVERY_MS {
             self.review.last_prune_ms = now;
-            self.review.dirty |= self.review.queue.prune(now);
+            let archived = self.review.path.as_ref().map_or(Ok(()), |path| {
+                self.review.queue.archive_merges(
+                    &crate::history::History::new(path.parent().expect("queue parent")),
+                    now,
+                )
+            });
+            match archived {
+                Ok(()) => self.review.dirty |= self.review.queue.prune(now),
+                Err(e) => log::warn!("keeping review entries: history write failed: {e}"),
+            }
         }
         let urls = self.review.queue.poll_urls();
         if urls != self.review.watched {

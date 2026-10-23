@@ -7,6 +7,7 @@ use eframe::egui;
 
 mod attention;
 mod chat;
+mod chronicle;
 mod control;
 mod dictation;
 pub mod envoy;
@@ -132,6 +133,7 @@ pub struct StrongholdApp {
     /// Dwarves the user lined up to attend to next.
     attention: crate::attention::AttentionQueue,
     reports_panel: ui::agent_reports::Panel,
+    chronicle: chronicle::Chronicle,
     /// Self-finished terminals waiting to be closed, once the agent got its reply.
     finish_closes: Vec<lifecycle::PendingClose>,
     /// Asks or finished sessions changed: rebuild the snapshot.
@@ -271,6 +273,7 @@ impl StrongholdApp {
             ),
             finish_closes: Vec::new(),
             reports_panel: ui::agent_reports::Panel::default(),
+            chronicle: chronicle::Chronicle::new(crate::claude::hook::data_dir()),
             overlays_changed: true,
             traffic: Default::default(),
             envoy_items: envoy_visuals::Items::new(now_ms()),
@@ -1020,6 +1023,9 @@ impl StrongholdApp {
         self.reports_panel
             .button(ui, self.attention.ordered_entries());
         self.review_badge(ui);
+        if ui.button("Chronicle").clicked() {
+            self.panes.open_chronicle();
+        }
         self.health_badge(ui, now_ms);
         self.updates.show(ui);
         self.close.log_menu(ui, now_ms);
@@ -1276,6 +1282,7 @@ impl eframe::App for StrongholdApp {
             for message in self.traffic.inbox.update(&data.inbox, now_ms()) {
                 self.traffic.push(message);
             }
+            self.chronicle.observe(&data);
             self.data = Some(data);
             rebuild = true;
         }
@@ -1478,6 +1485,8 @@ impl eframe::App for StrongholdApp {
                     .inner_margin(egui::Margin::symmetric(10, 6)),
             )
             .show(ui, |ui| self.top_bar(ui, now_ms));
+        self.chronicle.tick(ui.ctx(), now_ms);
+        self.away_card(ui);
         self.panes(ui, now_ms);
         self.focus_hold(ui.ctx());
         self.notification_toasts(ui.ctx(), top_bar.response.rect.bottom());

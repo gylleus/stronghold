@@ -20,6 +20,7 @@ pub mod detect;
 pub mod envoy;
 pub mod finish;
 pub mod health;
+pub mod history;
 pub mod hotkey;
 pub mod inspector;
 pub mod king_inbox;

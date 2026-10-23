@@ -406,6 +406,17 @@ impl ReviewQueue {
         self.entries.len() != before
     }
 
+    /// Persist verified merges before pruning can discard their only source record.
+    pub fn archive_merges(&self, history: &crate::history::History, now_ms: i64) -> io::Result<()> {
+        history.append(
+            &self
+                .entries
+                .values()
+                .filter_map(|e| crate::history::Event::merge(e, now_ms))
+                .collect::<Vec<_>>(),
+        )
+    }
+
     /// PRs to read from GitHub: everything not merged/closed and not dismissed.
     pub fn poll_urls(&self) -> Vec<String> {
         self.entries
