@@ -33,6 +33,9 @@ pub(super) fn gate_targets(
 
 impl StrongholdApp {
     pub(super) fn report_actions(&mut self, response: crate::ui::agent_reports::Response) {
+        if let Some(kickoff) = response.start_dwarf {
+            self.spawn.dialog.open_kickoff(kickoff);
+        }
         if !response.wrap.is_empty() {
             self.request_wrap_up(&response.wrap);
         }

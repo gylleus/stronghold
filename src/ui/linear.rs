@@ -9,6 +9,7 @@ pub enum Action {
     Refresh,
     Open(String),
     SendToKing(String),
+    StartDwarf(String),
 }
 
 #[derive(Default)]
@@ -116,9 +117,16 @@ impl LinearPane {
                                             ui.weak(&project.name);
                                         }
                                     });
-                                    if ui.button("Send to King").clicked() {
-                                        action = Some(Action::SendToKing(issue.identifier.clone()));
-                                    }
+                                    ui.horizontal_wrapped(|ui| {
+                                        if ui.button("Send to King").clicked() {
+                                            action =
+                                                Some(Action::SendToKing(issue.identifier.clone()));
+                                        }
+                                        if ui.button("Start dwarf").clicked() {
+                                            action =
+                                                Some(Action::StartDwarf(issue.identifier.clone()));
+                                        }
+                                    });
                                 })
                                 .response
                         })
