@@ -163,11 +163,33 @@ impl Store {
             _lock: lock,
         })
     }
+    pub fn archive(&self) -> io::Result<()> {
+        let history = crate::history::History::new(self.path.parent().expect("report parent"));
+        let now = crate::control::server::now_ms();
+        let mut events = Vec::new();
+        for report in &self.reports {
+            events.push(crate::history::Event::report(
+                report,
+                crate::history::Kind::Report,
+                report.at_ms,
+            ));
+            if report.acknowledged {
+                events.push(crate::history::Event::report(
+                    report,
+                    crate::history::Kind::Acknowledged,
+                    now,
+                ));
+            }
+        }
+        history.append(&events)
+    }
     pub fn save(&self) -> io::Result<()> {
+        self.archive()?;
         crate::envoy::inbox::save(&self.path, &self.reports)?;
         File::open(self.path.parent().expect("report parent"))?.sync_all()
     }
     pub fn accept(&mut self, report: Report) -> io::Result<()> {
+        self.archive()?; // Preserve the previous report before replacement.
         self.reports
             .retain(|r| r.sender() != report.sender() && r.node_id != report.node_id);
         self.reports.push(report);
@@ -192,6 +214,38 @@ impl Store {
             self.save()?;
         }
         Ok(())
+    }
+
+    /// Completion of a confirmed wrap-up; the report survives in history after its node goes.
+    pub fn wrapped(&self, id: &str) -> io::Result<()> {
+        if let Some(report) = self.reports.iter().find(|r| r.id == id) {
+            crate::history::History::new(self.path.parent().expect("report parent")).append(&[
+                crate::history::Event::report(
+                    report,
+                    crate::history::Kind::WrappedUp,
+                    crate::control::server::now_ms(),
+                ),
+            ])?;
+        }
+        Ok(())
+    }
+    pub fn finish_agent(&mut self, node_id: &str, origin: &Origin) -> io::Result<()> {
+        let ids: Vec<_> = self
+            .reports
+            .iter()
+            .filter(|r| {
+                r.node_id == node_id
+                    || origin
+                        .terminal_handle
+                        .as_ref()
+                        .is_some_and(|h| r.origin.terminal_handle.as_ref() == Some(h))
+            })
+            .map(|r| r.id.clone())
+            .collect();
+        for id in ids {
+            self.wrapped(&id)?;
+        }
+        self.acknowledge_agent(node_id, origin)
     }
 
     pub fn acknowledge(&mut self, id: &str) -> io::Result<()> {
