@@ -1182,11 +1182,12 @@ mod tests {
             .is_none()
         );
         let ctx = egui::Context::default();
-        let _ = ctx.run_ui(egui::RawInput::default(), |ui| {
+        let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
             ui.memory_mut(|m| m.request_focus(ui.make_persistent_id("spawn_prompt")));
             dialog.prompt_field(ui);
         });
-        let _ = ctx.run_ui(
+        output.textures_delta.clear();
+        let mut output = ctx.run_ui(
             egui::RawInput {
                 events: vec![egui::Event::Key {
                     key: egui::Key::ArrowUp,
@@ -1201,6 +1202,7 @@ mod tests {
                 assert!(!dialog.prompt_field(ui));
             },
         );
+        output.textures_delta.clear();
         assert_eq!(dialog.form.prompt, "Do this once");
     }
 
