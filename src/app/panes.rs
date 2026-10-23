@@ -170,6 +170,7 @@ impl StrongholdApp {
             ui.weak("Waiting for the first clan poll…");
             return;
         };
+        ui.strong("Reports & attention");
         let report_response = egui::ScrollArea::vertical()
             .id_salt("agent_reports")
             .max_height(260.0)

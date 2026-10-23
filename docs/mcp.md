@@ -439,10 +439,17 @@ records a durable report on the caller's own node, attributed from the MCP proce
 environment. Required `kind` is `done`, `question` or `blocked`; `summary` states what is ready
 or needed. Optional `url` is the PR, another HTTP(S) link or an absolute path to a report file.
 
-The hold shows the badge, summary and link; the dwarf floats to the top of the user's attention
-list and a notification pops. Reports work while Stronghold is down and never post into the
-King chat. Reports, including question/blocked, stay until the user acknowledges them or the
-same agent sends a newer report. `finish_session` clears open reports without adding a done report.
+The top bar's **Reports (N)** button opens the pending reports, with summaries, links and
+Dismiss/Acknowledge controls. The same cards appear under **Reports & attention** in the Clan
+sidebar. Questions and blockers appear first. Live dwarves also show a badge and a hover
+summary; reports do not put dwarves in Audience or create stand-ins for closed sessions.
+Reports work while Stronghold is down and never post into the King chat.
+
+Reports from sessions that disappear on their own, including questions and blockers, stay
+until acknowledged or replaced. Explicit UI/`close_agents` closes acknowledge all pending
+reports for the closed sessions; closing a whole tab also clears its siblings' reports.
+`finish_session` clears open reports without adding a done report. Wrap-up uses these same
+close/finish paths. Failed closes keep reports.
 
 Workers keep `worker_done`, `merge_ready`, questions and escalations on their coordinator's
 bus. The coordinator reports campaign completion, blockers and decisions not suited to a

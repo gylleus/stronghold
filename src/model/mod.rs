@@ -576,6 +576,8 @@ impl ClanSnapshot {
         self.add_king();
     }
 
+    /// Annotate existing dwarves. Reports outlive their sessions in the reports list;
+    /// they never create a stand-in or extend a released dwarf's lifetime in the hold.
     pub fn apply_reports(&mut self, entries: &[crate::attention::Entry]) {
         self.pending_reports.clear();
         for entry in entries
@@ -600,30 +602,6 @@ impl ClanSnapshot {
                     node.state = NodeState::NeedsInput;
                 }
                 node.preview = Some(report.summary.clone());
-                node.released_at_ms = None;
-            } else {
-                self.nodes.push(Node {
-                    id: id.clone(),
-                    kind: NodeKind::Terminal,
-                    label: report.label.clone(),
-                    terminal_handle: report.origin.terminal_handle.clone(),
-                    live: false,
-                    state: NodeState::Done,
-                    preview: Some(report.summary.clone()),
-                    run_id: None,
-                    task_id: None,
-                    dispatch_id: None,
-                    agent: None,
-                    worktree_path: None,
-                    branch: None,
-                    last_output_ms: Some(report.at_ms),
-                    worker_state: None,
-                    dispatch_status: None,
-                    worker_terminal_state: None,
-                    released_at_ms: None,
-                    parked_at_ms: None,
-                });
-                self.index.insert(id, self.nodes.len() - 1);
             }
         }
         self.add_king();

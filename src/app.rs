@@ -131,6 +131,7 @@ pub struct StrongholdApp {
     parking: crate::park::Parking,
     /// Dwarves the user lined up to attend to next.
     attention: crate::attention::AttentionQueue,
+    reports_panel: ui::agent_reports::Panel,
     /// Self-finished terminals waiting to be closed, once the agent got its reply.
     finish_closes: Vec<lifecycle::PendingClose>,
     /// Asks or finished sessions changed: rebuild the snapshot.
@@ -269,6 +270,7 @@ impl StrongholdApp {
                 crate::attention::AttentionQueue::default_path(),
             ),
             finish_closes: Vec::new(),
+            reports_panel: ui::agent_reports::Panel::default(),
             overlays_changed: true,
             traffic: Default::default(),
             envoy_items: envoy_visuals::Items::new(now_ms()),
@@ -1015,6 +1017,8 @@ impl StrongholdApp {
         self.whip_window.gear_button(ui);
         self.whip_window.button(ui);
         self.notifications_bell(ui);
+        self.reports_panel
+            .button(ui, self.attention.ordered_entries());
         self.review_badge(ui);
         self.health_badge(ui, now_ms);
         self.updates.show(ui);
@@ -1426,6 +1430,7 @@ impl eframe::App for StrongholdApp {
                 )
             {
                 self.remove_attention(&NodeId::terminal(result.action.handle()));
+                self.overlays_changed = true;
             }
             self.wrap_up_result(&result);
             if result.outcome.is_ok()
@@ -1479,6 +1484,12 @@ impl eframe::App for StrongholdApp {
         self.close_dialog(ui.ctx());
         self.worktree_cleanup(ui.ctx(), now_ms);
         self.wrap_up_ui(ui.ctx());
+        let report_response = self.reports_panel.show(
+            ui.ctx(),
+            self.attention.ordered_entries(),
+            self.snapshot.as_ref().unwrap_or(&ClanSnapshot::default()),
+        );
+        self.report_actions(report_response);
         let terminals = self
             .data
             .as_ref()

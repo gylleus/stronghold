@@ -216,20 +216,24 @@ fn reports_precede_slots_and_closed_reports_survive_restart_until_acknowledged()
         ]
     );
     snapshot.apply_reports(q.ordered_entries());
-    let closed = snapshot.node(&NodeId::terminal("done-new")).unwrap();
-    assert!(!closed.live);
-    assert_eq!(closed.preview.as_deref(), Some("done-new report"));
+    let closed = NodeId::terminal("done-new");
+    for handle in ["done-new", "done-old", "question", "blocked"] {
+        assert!(
+            snapshot.node(&NodeId::terminal(handle)).is_none(),
+            "report must not resurrect {handle}"
+        );
+    }
     let mut reloaded = AttentionQueue::load(path.clone());
     reloaded.refresh_reports(&data, &snapshot, None).unwrap();
     assert_eq!(order(&reloaded), order(&q));
-    reloaded.toggle_slot(closed, 0, 100);
+    reloaded.acknowledge(&closed);
     let mut reloaded = AttentionQueue::load(path);
     reloaded.refresh_reports(&data, &snapshot, None).unwrap();
     assert!(
         !reloaded
             .ordered_entries()
             .iter()
-            .any(|e| e.node_id == closed.id.as_str())
+            .any(|e| e.node_id == closed.as_str())
     );
     let mut view = crate::control::view::StatusView {
         published_at_ms: 100,
