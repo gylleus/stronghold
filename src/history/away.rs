@@ -9,12 +9,16 @@ pub struct Away {
 }
 impl Away {
     pub fn tick(&mut self, now: i64, focused: bool) {
-        let slept = sleep_ticks();
+        let (lower, upper) = sleep_ticks();
+        let woke = self.sleep_sample(lower, upper);
+        self.observe(now, focused, woke);
+    }
+    fn sleep_sample(&mut self, lower: u64, upper: u64) -> bool {
         let woke = self
             .sleep_ticks
-            .replace(slept)
-            .is_some_and(|old| slept.saturating_sub(old) > 1_000_000);
-        self.observe(now, focused, woke);
+            .is_some_and(|previous_upper| lower.saturating_sub(previous_upper) > 1_000_000);
+        self.sleep_ticks = Some(self.sleep_ticks.unwrap_or(upper).max(upper));
+        woke
     }
     pub fn observe(&mut self, now: i64, focused: bool, woke: bool) {
         if woke {
@@ -38,7 +42,7 @@ impl Away {
 }
 
 #[cfg(target_os = "macos")]
-fn sleep_ticks() -> u64 {
+fn sleep_ticks() -> (u64, u64) {
     // Apple's continuous clock includes sleep; absolute time excludes it.
     // https://developer.apple.com/documentation/kernel/1646199-mach_continuous_time
     #[repr(C)]
@@ -55,22 +59,37 @@ fn sleep_ticks() -> u64 {
     unsafe {
         let mut base = Timebase { numer: 0, denom: 0 };
         if mach_timebase_info(&mut base) != 0 || base.denom == 0 {
-            return 0;
+            return (0, 0);
         }
+        // Bound the offset so thread preemption between clock reads cannot look like sleep.
+        let before = mach_absolute_time();
         let continuous = mach_continuous_time();
-        let absolute = mach_absolute_time();
-        (u128::from(continuous.saturating_sub(absolute)) * u128::from(base.numer)
-            / u128::from(base.denom)) as u64
+        let after = mach_absolute_time();
+        let ns =
+            |ticks| (u128::from(ticks) * u128::from(base.numer) / u128::from(base.denom)) as u64;
+        (
+            ns(continuous.saturating_sub(after)),
+            ns(continuous.saturating_sub(before)),
+        )
     }
 }
 #[cfg(not(target_os = "macos"))]
-fn sleep_ticks() -> u64 {
-    0
+fn sleep_ticks() -> (u64, u64) {
+    (0, 0)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn clock_sample_jitter_is_not_a_wake() {
+        let mut away = Away::default();
+        assert!(!away.sleep_sample(0, 10_000_000));
+        assert!(!away.sleep_sample(9_000_000, 10_000_000));
+        assert!(!away.sleep_sample(2_000_000, 10_000_000));
+        assert!(!away.sleep_sample(9_000_000, 10_000_000));
+        assert!(away.sleep_sample(2_009_000_000, 2_010_000_000));
+    }
     #[test]
     fn hour_away_short_sleep_and_dismissal() {
         let mut away = Away::default();
