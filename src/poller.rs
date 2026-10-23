@@ -77,6 +77,8 @@ impl Default for PollerConfig {
 pub enum PollerCommand {
     /// Poll everything now, regardless of cadence.
     RefreshNow,
+    /// Latest session evidence, tied to the terminal incarnation that was scanned.
+    SessionIdentities(Vec<Terminal>),
     /// Read this terminal's screen on the screen cadence, starting now; `None` stops reading.
     WatchScreen(Option<String>),
     /// Read the watched screen now (e.g. right after sending input), then resume the cadence.
@@ -296,7 +298,7 @@ pub fn prompt_sample_candidates(
         .filter(|t| t.connected && (!t.orphaned || t.agent_process.agent().is_some()))
         .filter(|t| {
             matches!(
-                t.agent_identity,
+                t.effective_identity(),
                 Some(AgentIdentity::Claude | AgentIdentity::Codex)
             )
         })
@@ -387,7 +389,7 @@ impl PromptSampler {
             let agent = candidates
                 .iter()
                 .find(|t| &t.handle == handle)
-                .and_then(|t| t.agent_identity.as_ref());
+                .and_then(|t| t.effective_identity());
             match screens.read_screen(handle) {
                 Ok(read) => {
                     verdicts.insert(handle.clone(), detect_prompt(&read.tail, agent));
@@ -567,6 +569,7 @@ pub struct PollState {
     data: ClanData,
     errors: BTreeMap<CallKey, String>,
     process_evidence: BTreeMap<String, Terminal>,
+    session_evidence: BTreeMap<String, Terminal>,
     process_checked_ms: Option<i64>,
 }
 
@@ -578,6 +581,7 @@ impl PollState {
             data: ClanData::default(),
             errors: BTreeMap::new(),
             process_evidence: BTreeMap::new(),
+            session_evidence: BTreeMap::new(),
             process_checked_ms: None,
         }
     }
@@ -702,6 +706,12 @@ impl PollState {
                     crate::orca::processes::AgentProcess::Absent => terminal.agent_identity = None,
                     crate::orca::processes::AgentProcess::Unknown => {}
                 }
+            }
+        }
+        for terminal in &mut self.data.terminals {
+            terminal.session_identity = None;
+            if let Some(observed) = self.session_evidence.get(&terminal.handle) {
+                terminal.copy_session_identity(observed);
             }
         }
         self.data.agent_history.extend(
@@ -877,7 +887,7 @@ impl Poller {
             PollerCommand::WatchScreen(_) | PollerCommand::RefreshScreen => {
                 let _ = self.screen_commands.send(cmd);
             }
-            PollerCommand::RefreshNow => {
+            PollerCommand::RefreshNow | PollerCommand::SessionIdentities(_) => {
                 let _ = self.commands.send(cmd);
             }
             PollerCommand::Shutdown => {
@@ -942,7 +952,8 @@ fn screen_loop(
         match command {
             Ok(PollerCommand::WatchScreen(handle)) => watch.set(handle, start.elapsed()),
             Ok(PollerCommand::RefreshScreen) => watch.refresh(start.elapsed()),
-            Ok(PollerCommand::RefreshNow) | Err(RecvTimeoutError::Timeout) => {}
+            Ok(PollerCommand::RefreshNow | PollerCommand::SessionIdentities(_))
+            | Err(RecvTimeoutError::Timeout) => {}
             Ok(PollerCommand::Shutdown) | Err(RecvTimeoutError::Disconnected) => return,
         }
     }
@@ -982,6 +993,12 @@ fn run_loop(
         let wait = state.next_due().saturating_sub(start.elapsed());
         match commands.recv_timeout(wait) {
             Ok(PollerCommand::RefreshNow) => state.force_all(),
+            Ok(PollerCommand::SessionIdentities(terminals)) => {
+                state.session_evidence = terminals
+                    .into_iter()
+                    .map(|t| (t.handle.clone(), t))
+                    .collect();
+            }
             // Routed to the screen thread by `Poller::send`.
             Ok(PollerCommand::WatchScreen(_) | PollerCommand::RefreshScreen) => {}
             Ok(PollerCommand::Shutdown) | Err(RecvTimeoutError::Disconnected) => return,
@@ -1732,6 +1749,26 @@ mod tests {
             last_output_at: last_output_ms.map(Timestamp::Millis),
             ..terminal(handle)
         }
+    }
+
+    #[test]
+    fn prompt_sampler_uses_session_identity_but_rejects_exited_agents() {
+        let mut terminals = vec![agent("hooked", None, None), agent("rollout", None, None)];
+        terminals[0].session_identity = Some(AgentIdentity::Claude);
+        terminals[1].session_identity = Some(AgentIdentity::Codex);
+        assert_eq!(
+            prompt_sample_candidates(&terminals, NOW_MS, secs(20)).len(),
+            2
+        );
+        terminals[0].agent_process = crate::orca::processes::AgentProcess::Absent;
+        assert_eq!(
+            prompt_sample_candidates(&terminals, NOW_MS, secs(20))[0].handle,
+            "rollout"
+        );
+        let mut replaced = terminals[1].clone();
+        replaced.pty_id = Some("new-pty".into());
+        replaced.copy_session_identity(&terminals[1]);
+        assert!(replaced.effective_identity().is_none());
     }
 
     #[test]
