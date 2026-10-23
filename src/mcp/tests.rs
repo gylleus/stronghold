@@ -3019,7 +3019,7 @@ fn reports_and_deprecated_alias_persist_offline_without_king_chat_delivery() {
             .control()
             .calls
             .iter()
-            .all(|(method, _)| method == "notify")
+            .all(|(method, _)| matches!(method.as_str(), "notify" | "agent" | "clan_data"))
     );
     for args in [
         json!({}),
@@ -3307,6 +3307,103 @@ fn inspector_playbook_is_served_without_worker_rules() {
             .unwrap()
             .contains("Dossiers are evidence")
     );
+}
+
+#[test]
+fn report_persists_the_window_label_before_notification() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join(crate::agent_reports::FILE);
+    let mut server = McpServer::new(FakeControl::default().reply(
+        "agent",
+        Ok(json!({
+            "agent": {"id":"term:known", "label":"Envoy DM scope fix"}
+        })),
+    ))
+    .with_review_env(review::ReviewEnv {
+        origin: agent_origin(),
+        agent_reports: Some(path.clone()),
+        ..Default::default()
+    });
+    let result = call(
+        &mut server,
+        "report_to_karl",
+        json!({"kind":"done","summary":"Merged"}),
+    );
+    assert!(!is_error(&result), "{}", text(&result));
+    let store = crate::agent_reports::Store::open(&path).unwrap();
+    assert_eq!(store.reports[0].label, "Envoy DM scope fix");
+    assert_eq!(store.reports[0].node_id, "term:known");
+    let calls = &server.control().calls;
+    assert_eq!(calls[0].0, "agent");
+    assert_eq!(calls[0].1["screen"], false);
+    assert_eq!(calls[1].0, "notify");
+    assert_eq!(calls[1].1["agent_label"], "Envoy DM scope fix");
+}
+
+#[test]
+fn offline_report_names_use_worktree_then_branch_then_task() {
+    for (worktree_name, branch, task_title, expected) in [
+        (
+            Some("Named worktree"),
+            Some("feature"),
+            Some("Task title"),
+            "Named worktree",
+        ),
+        (Some("  "), Some("feature"), Some("Task title"), "feature"),
+        (None, None, Some("Task title"), "Task title"),
+        (None, None, None, "Dwarf"),
+    ] {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join(crate::agent_reports::FILE);
+        let mut data = clan();
+        let terminal = data
+            .terminals
+            .iter_mut()
+            .find(|t| t.handle == CODEX)
+            .unwrap();
+        terminal.worktree_path = Some("/scratch/worktree".into());
+        terminal.branch = None;
+        data.worktrees.push(crate::orca::spawn::Worktree {
+            path: "/scratch/worktree".into(),
+            display_name: worktree_name.map(Into::into),
+            branch: branch.map(Into::into),
+            ..Default::default()
+        });
+        data.tasks.insert(
+            RUN.into(),
+            vec![serde_json::from_value(json!({
+            "id":"task", "task_title":task_title, "status":"dispatched", "assignee_handle":CODEX
+        })).unwrap()],
+        );
+        let mut view = status_view();
+        view.clan_data = Some(Arc::new(crate::playbook::fill::ClanFacts::from_clan(&data)));
+        let control = FakeControl {
+            fallback: Some(HeadlessControl::from_view(view, Arc::new(Screens))),
+            ..FakeControl::default()
+                .reply("agent", Err(CallError::NotRunning))
+                .reply("clan_data", Err(CallError::NotRunning))
+                .reply("notify", Err(CallError::NotRunning))
+        };
+        let mut server = McpServer::new(control).with_review_env(review::ReviewEnv {
+            origin: crate::review::mark::Origin {
+                terminal_handle: Some(CODEX.into()),
+                ..Default::default()
+            },
+            agent_reports: Some(path.clone()),
+            ..Default::default()
+        });
+        let result = call(
+            &mut server,
+            "report_to_karl",
+            json!({"kind":"done","summary":"Merged"}),
+        );
+        assert!(!is_error(&result), "{}", text(&result));
+        assert!(server.control().fallback_used);
+        assert_eq!(
+            crate::agent_reports::Store::open(&path).unwrap().reports[0].label,
+            expected
+        );
+    }
 }
 
 #[test]

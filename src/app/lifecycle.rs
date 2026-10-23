@@ -184,6 +184,7 @@ impl StrongholdApp {
             crate::notify::Outcome::Cooldown
         } else {
             self.raise(Incoming {
+                report_badge: None,
                 source: Source::Agent,
                 severity,
                 title: format!(
@@ -307,6 +308,7 @@ pub(super) fn prepare_ask(
         message = format!("{message}\n\n{}", ask.context);
     }
     let incoming = Incoming {
+        report_badge: None,
         source: Source::Agent,
         severity: ask.severity,
         title: format!("Question: {}", clip(&ask.question, TITLE_CHARS)),
@@ -571,6 +573,6 @@ mod report_tests {
         assert_eq!(report.summary.chars().count(), 500);
         assert_eq!(report.node_id, node.id.as_str());
         assert_eq!(report.label, "Worker");
-        assert_eq!(report.notice().title, "? Worker");
+        assert_eq!(report.notice().incoming(None).title, "? Worker");
     }
 }

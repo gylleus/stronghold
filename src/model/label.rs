@@ -24,13 +24,13 @@ pub fn truncate_label(text: &str) -> String {
     format!("{}…", cut.trim_end())
 }
 
-/// Title without spinner, else branch name, else handle.
+/// Title without spinner, else branch name, else a neutral name.
 pub fn terminal_label(terminal: &Terminal) -> String {
     let title = terminal.title.as_deref().map(strip_spinner);
     let text = title
-        .filter(|t| !t.is_empty())
-        .or(terminal.branch_name().filter(|b| !b.is_empty()))
-        .unwrap_or(&terminal.handle);
+        .and_then(display_label)
+        .or(terminal.branch_name().and_then(display_label))
+        .unwrap_or("Dwarf");
     text.trim().to_string()
 }
 
@@ -58,4 +58,20 @@ pub fn worker_label(
             .trim()
             .to_string(),
     }
+}
+
+/// A report's offline name: worktree display name, branch, task title, then a neutral name.
+pub fn report_label(worktree: Option<&str>, branch: Option<&str>, task: Option<&str>) -> String {
+    [worktree, branch, task]
+        .into_iter()
+        .flatten()
+        .find_map(display_label)
+        .unwrap_or("Dwarf")
+        .to_owned()
+}
+
+/// Handles remain routing identities, never display names.
+pub fn display_label(text: &str) -> Option<&str> {
+    let text = text.trim();
+    (!text.is_empty() && !text.starts_with("term_") && !text.starts_with("term:")).then_some(text)
 }

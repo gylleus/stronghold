@@ -68,7 +68,8 @@ pub fn call(
                 "url": args.get("url"),
             });
         }
-        let report = Report::new(&args, env.origin.clone(), crate::control::server::now_ms())?;
+        let mut report = Report::new(&args, env.origin.clone(), crate::control::server::now_ms())?;
+        resolve_label(control, &mut report);
         Store::open(path)
             .and_then(|mut store| store.accept(report.clone()))
             .map_err(|e| e.to_string())?;
@@ -108,4 +109,81 @@ pub fn call(
             is_error: true,
         },
     })
+}
+
+/// Prefer the window's current node label; a headless poll supplies offline names.
+fn resolve_label(control: &mut dyn Control, report: &mut Report) {
+    if let Some(handle) = report.origin.terminal_handle.clone()
+        && live_label(control, &handle, report)
+    {
+        return;
+    }
+    let facts = control.call("clan_data", json!({})).or_else(|_| {
+        control
+            .fallback()
+            .map_err(super::backend::CallError::Transport)?
+            .call("clan_data", json!({}))
+    });
+    let Ok(facts) = facts else { return };
+    let Ok(facts) = serde_json::from_value::<crate::playbook::fill::ClanFacts>(facts) else {
+        return;
+    };
+    let data = facts.into_clan();
+    let snapshot = crate::model::ClanSnapshot::build(&data, report.at_ms);
+    let agent = crate::review::view::resolve_agent(&report.origin, &snapshot, &data.terminals);
+    if let Some(agent) = &agent {
+        report.node_id = agent.id.to_string();
+        if report.origin.terminal_handle.is_none() && live_label(control, agent.id.as_str(), report)
+        {
+            return;
+        }
+    }
+    let terminal = agent
+        .as_ref()
+        .and_then(|a| snapshot.node(&a.id))
+        .and_then(|n| n.terminal_handle.as_deref())
+        .or(report.origin.terminal_handle.as_deref())
+        .and_then(|h| data.terminal(h));
+    let worktree = terminal
+        .and_then(|t| t.worktree_path.as_deref())
+        .and_then(|path| {
+            data.worktrees
+                .iter()
+                .find(|w| w.path.trim_end_matches('/') == path.trim_end_matches('/'))
+        });
+    let task = data.tasks.values().flatten().find(|t| {
+        report.origin.task_id.as_deref() == Some(t.id.as_str())
+            || report
+                .origin
+                .dispatch_id
+                .as_ref()
+                .is_some_and(|d| t.dispatch_id.as_ref() == Some(d))
+            || terminal
+                .is_some_and(|term| t.assignee_handle.as_deref() == Some(term.handle.as_str()))
+    });
+    report.label = crate::model::label::report_label(
+        worktree.and_then(|w| w.display_name.as_deref()),
+        worktree
+            .and_then(|w| w.branch_name())
+            .or_else(|| terminal.and_then(|t| t.branch_name())),
+        task.and_then(|t| t.task_title.as_deref()),
+    );
+}
+
+fn live_label(control: &mut dyn Control, id: &str, report: &mut Report) -> bool {
+    let Ok(reply) = control.call("agent", json!({"id":id, "screen":false})) else {
+        return false;
+    };
+    let agent = &reply["agent"];
+    let Some(label) = agent["label"]
+        .as_str()
+        .and_then(crate::model::label::display_label)
+    else {
+        return false;
+    };
+    report.label = label.into();
+    if let Some(id) = agent["id"].as_str() {
+        report.node_id = id.into();
+    }
+    true
 }

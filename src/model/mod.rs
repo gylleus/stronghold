@@ -2,7 +2,7 @@
 
 mod history;
 mod king;
-mod label;
+pub(crate) mod label;
 mod repo;
 mod state;
 mod subagent;
@@ -311,6 +311,11 @@ impl ClanSnapshot {
                 let mut node =
                     terminal_node(terminal, NodeKind::Coordinator, now_ms, data, stalled);
                 node.run_id = Some((*run_id).to_string());
+                if let Some(objective) = data.run(run_id).and_then(|r| r.objective.as_deref())
+                    && let Some(objective) = label::display_label(objective)
+                {
+                    node.label = label::truncate_label(objective);
+                }
                 node
             } else if let Some(run_id) = attendant_run.get(handle) {
                 let mut node = terminal_node(terminal, NodeKind::Attendant, now_ms, data, stalled);
@@ -888,6 +893,7 @@ fn terminal_node(
         kind,
         label: data
             .worktree_name(terminal.worktree_path.as_deref())
+            .and_then(label::display_label)
             .map_or_else(
                 || label::terminal_label(terminal),
                 |name| name.trim().to_string(),

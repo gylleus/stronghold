@@ -1,5 +1,6 @@
-//! Dwarf details and tooltip on a synthetic Orca card; --shot saves a frame and exits, --bare
-//! keeps only Orca's defaults, and --light or --dark picks the theme.
+//! Dwarf details and tooltip on a synthetic Orca card; --shot saves a frame and exits.
+//! --coordinator previews objective naming; --bare keeps only Orca's defaults.
+//! --light or --dark picks the theme.
 //! --attempts adds retry history; --open-attempts opens its chip before capture.
 
 use eframe::egui;
@@ -110,6 +111,20 @@ fn main() -> eframe::Result {
         card.linear_issue_details = None;
     }
     let mut data = ClanData {
+        runs: if args.iter().any(|a| a == "--coordinator") {
+            card.display_name = Some("Original worktree name".into());
+            vec![stronghold::orca::Run {
+                id: "run_demo".into(),
+                objective: Some(
+                    "Recs metafield filters on metaobject and product references".into(),
+                ),
+                coordinator_handle: Some("term_card".into()),
+                ..Default::default()
+            }]
+        } else {
+            vec![]
+        },
+
         worktrees: vec![card],
         terminals: vec![Terminal {
             handle: "term_card".into(),
