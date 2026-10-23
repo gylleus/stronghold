@@ -1,8 +1,8 @@
 //! Token spend is a hold object, using the same world coordinates and hover
 //! transformation as the plain-terminal shelf. It never occupies a dwarf slot.
 use super::{layout::Scene, sprites::Sprites, world};
-use crate::claude::{TokenCounts, format_tokens};
 use crate::spend::{Snapshot, today};
+use crate::ui::token_spend::{compact, exact, token_kinds};
 use eframe::egui::{self, Align2, Color32, FontId, Pos2, Rect, Ui, vec2};
 
 /// Reserved beside the throne, outside every dwarf slot and the Ledger's room.
@@ -73,9 +73,9 @@ pub(super) fn paint(painter: &egui::Painter, sprites: &Sprites, scene: &Scene, s
     let label = if spend.error.is_some() {
         "Spend !".into()
     } else if spend.scanning {
-        format!("{} out…", format_tokens(output))
+        format!("{} tok out…", compact(output))
     } else {
-        format!("{} out", format_tokens(output))
+        format!("{} tok out", compact(output))
     };
     painter.text(
         rect.center_top(),
@@ -86,62 +86,26 @@ pub(super) fn paint(painter: &egui::Painter, sprites: &Sprites, scene: &Scene, s
     );
 }
 
-fn breakdown(ui: &mut Ui, counts: &TokenCounts) {
-    ui.label(format!(
-        "Input {} · Output {} · Cache read {} · Cache write {}",
-        counts.input, counts.output, counts.cache_read, counts.cache_creation
-    ));
-}
-
 pub(super) fn details(ui: &mut Ui, spend: &Snapshot) {
+    ui.set_width(380.0);
     let date = today();
     ui.heading(format!("Today's gold · {date}"));
-    ui.weak("Output tokens · all local Claude and Codex sessions · no dollar estimate");
+    let empty = crate::spend::Day::default();
+    let day = spend.days.get(&date).unwrap_or(&empty);
+    ui.label(format!(
+        "{} output tokens · {} all tokens",
+        compact(day.tokens.output),
+        compact(day.tokens.total())
+    ))
+    .on_hover_text(exact(&day.tokens));
+    token_kinds(ui, &day.tokens);
     if spend.scanning {
-        ui.label("Scanning transcripts — totals are still catching up.");
+        ui.weak("Counting history…");
     }
     if let Some(error) = &spend.error {
         ui.colored_label(Color32::LIGHT_RED, error);
     }
-    let day = spend.days.get(&date).cloned().unwrap_or_default();
-    ui.label(format!(
-        "{} output tokens · {} tokens including cache reads",
-        day.tokens.output,
-        day.tokens.total()
-    ));
-    breakdown(ui, &day.tokens);
-    ui.separator();
-    for (provider, counts) in &day.providers {
-        ui.strong(provider);
-        breakdown(ui, counts);
-    }
-    for (model, counts) in &day.models {
-        ui.label(model);
-        breakdown(ui, counts);
-    }
-    ui.separator();
-    ui.strong("Top dwarves / sessions by output tokens");
-    let mut agents: Vec<_> = day.agents.iter().collect();
-    agents.sort_by(|a, b| b.1.output.cmp(&a.1.output).then_with(|| a.0.cmp(b.0)));
-    for (id, counts) in agents.into_iter().take(8) {
-        let name = spend.names.get(id).map_or(id.as_str(), String::as_str);
-        ui.label(format!("{name}: {} output", counts.output))
-            .on_hover_text(id);
-        breakdown(ui, counts);
-    }
-    ui.separator();
-    ui.strong("Previous days · output / all tokens");
-    for (date, day) in spend.days.iter().rev().filter(|(d, _)| **d < date).take(7) {
-        ui.label(format!(
-            "{date}: {} / {}",
-            day.tokens.output,
-            day.tokens.total()
-        ))
-        .on_hover_text(day.tokens.breakdown());
-    }
-    ui.weak(
-        "Transcript-reported usage. Unavailable or deleted source history cannot be recovered.",
-    );
+    ui.weak("Click to explore daily usage, all-time totals and dwarves.");
 }
 
 #[cfg(test)]
