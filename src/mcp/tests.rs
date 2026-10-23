@@ -3005,6 +3005,52 @@ fn report_tool_rejects_invalid_fields_and_supports_file_links() {
 }
 
 #[test]
+fn todo_tool_persists_exact_action_and_exposes_it_in_inbox() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut server =
+        McpServer::new(FakeControl::default().reply("notify", Err(CallError::NotRunning)))
+            .with_review_env(review::ReviewEnv {
+                origin: agent_origin(),
+                agent_reports: Some(dir.path().join(crate::agent_reports::FILE)),
+                notify_pending: Some(dir.path().join("pending.jsonl")),
+                ..Default::default()
+            });
+    let invalid = call(
+        &mut server,
+        "report_to_karl",
+        json!({"kind":"todo","summary":"Login"}),
+    );
+    assert!(is_error(&invalid));
+    let action = "gcloud auth login";
+    let result = call(
+        &mut server,
+        "report_to_karl",
+        json!({"kind":"todo","summary":"Login", "action":action,"action_type":"command"}),
+    );
+    assert!(!is_error(&result), "{}", text(&result));
+    let read = call(&mut server, "king_inbox", json!({}));
+    assert!(text(&read).contains(action));
+    assert!(
+        server
+            .control()
+            .calls
+            .iter()
+            .all(|(method, _)| method == "notify")
+    );
+    let schema = super::king_inbox::definitions().remove(0);
+    assert!(
+        schema["inputSchema"]["properties"]["kind"]["enum"]
+            .as_array()
+            .unwrap()
+            .contains(&json!("todo"))
+    );
+    assert_eq!(
+        schema["inputSchema"]["properties"]["action"]["type"],
+        "string"
+    );
+}
+
+#[test]
 fn close_passes_caller_identity_to_the_pre_close_animation_hook() {
     for origin in [crate::review::mark::Origin::default(), agent_origin()] {
         let mut server =

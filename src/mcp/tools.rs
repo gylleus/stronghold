@@ -374,7 +374,7 @@ pub fn definitions() -> Vec<Value> {
             "Start a new dwarf",
             "Starts a new dwarf: a dedicated Claude or Codex agent session in Orca working on one \
              task, with an initial prompt (\"make a new dwarf for X\" means this). Include in the kickoff \
-             prompt: report done work and questions to {user} with report_to_karl, never tell_king, \
+             prompt: report done work and questions to {user} with report_to_karl; use kind todo with action for credential/setup steps, never tell_king, \
              and never message the King. Waits \
              until the prompt visibly started (answering the Bypass Permissions / folder trust \
              modals and submitting a parked prompt). Modes: \"worktree\" runs a fresh agent in \

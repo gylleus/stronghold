@@ -171,6 +171,9 @@ impl StrongholdApp {
             return;
         };
         ui.strong("Reports & attention");
+        if let Some(error) = &self.reports_panel.error {
+            ui.colored_label(ui.visuals().error_fg_color, error);
+        }
         let report_response = egui::ScrollArea::vertical()
             .id_salt("agent_reports")
             .max_height(260.0)

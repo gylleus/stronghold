@@ -33,6 +33,52 @@ pub(super) fn gate_targets(
 
 impl StrongholdApp {
     pub(super) fn report_actions(&mut self, response: crate::ui::agent_reports::Response) {
+        if let Some(id) = response.snooze {
+            self.reports_panel.error = self
+                .attention
+                .snooze_todo(&id, super::now_ms())
+                .err()
+                .map(|error| format!("Could not snooze: {error}"));
+        }
+        if let Some(id) = response.complete_todo {
+            let entry = self
+                .attention
+                .ordered_entries()
+                .iter()
+                .find(|e| e.report.as_ref().is_some_and(|r| r.id == id))
+                .cloned();
+            if let Some(entry) = entry {
+                let node = NodeId(entry.node_id);
+                if !entry.handle.is_empty() && !self.input.text_pending(&entry.handle) {
+                    self.reports_panel.error = None;
+                    self.apply_terminal_response(
+                        node,
+                        crate::ui::terminal::TerminalPanelResponse {
+                            requests: vec![crate::ui::terminal::ActionRequest {
+                                action: Action::CompleteTodo {
+                                    handle: entry.handle,
+                                    report_id: id,
+                                },
+                                kind: crate::ui::terminal::InputKind::SuggestedCommand,
+                            }],
+                            ..Default::default()
+                        },
+                    );
+                }
+            }
+        }
+        if let Some((id, command)) = response.run_command {
+            let handle = self
+                .snapshot
+                .as_ref()
+                .and_then(|s| s.node(&id))
+                .and_then(|n| n.terminal_handle.clone());
+            if let Some(handle) = handle {
+                self.select_and_focus(id);
+                self.bring_forward = Some(crate::ui::dock::Pane::Conversation);
+                self.input.review_command(handle, command);
+            }
+        }
         if !response.wrap.is_empty() {
             self.request_wrap_up(&response.wrap);
         }
@@ -86,7 +132,10 @@ impl StrongholdApp {
     }
 
     pub(super) fn attention_input(&mut self, action: &Action) {
-        if let Action::Send { handle, .. } | Action::Shell { handle, .. } = action {
+        if let Action::Send { handle, .. }
+        | Action::Shell { handle, .. }
+        | Action::CompleteTodo { handle, .. } = action
+        {
             self.remove_attention(&NodeId::terminal(handle));
         }
     }

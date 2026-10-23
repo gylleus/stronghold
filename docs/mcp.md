@@ -71,7 +71,7 @@ Every tool returns a compact, chat-ready text block. Most also return `structure
 | `review_queue` | – | `review_queue` (the saved queue when the app is down) | read-only |
 | `open_in_orca` | `id`, `what` (`diff`, `pr`, `url`), `url` (required for `url`, optional for `pr`) | `agent` (identity only), then Orca CLI | navigation |
 | `notify` | `title`, `message`, `severity` (`info` \| `warn` \| `urgent`), `url`, `agent` | `notify` (queued in `pending-notifications.jsonl` when the app is down) | not destructive |
-| `report_to_karl` | `kind` (`done` \| `question` \| `blocked`), `summary`, `url?` | – (durable caller-node report, online or offline) | not destructive |
+| `report_to_karl` | `kind` (`done` \| `question` \| `blocked` \| `todo`), `summary`, `action?`, `action_type?`, `url?` | – (durable caller-node report, online or offline) | not destructive |
 | `tell_king` (deprecated) | `message`, `kind` (`info` \| `question` \| `blocked`), `url` | – (compatibility report; `info` → `done`) | not destructive |
 | `king_inbox` (deprecated) | `limit` (default 20, max 100) | – (legacy inbox read) | read-only |
 | `ask_user` | `question`, `context`, `severity` (`info` \| `warn` \| `urgent`), `url` | `ask` | not destructive |
@@ -436,8 +436,31 @@ printf '%s\n' \
 
 `report_to_karl {"kind":"done", "summary":"Review complete; findings in the report", "url":"/absolute/path/report.md"}`
 records a durable report on the caller's own node, attributed from the MCP process's Orca
-environment. Required `kind` is `done`, `question` or `blocked`; `summary` states what is ready
+environment. Required `kind` is `done`, `question`, `blocked` or `todo`; `summary` states what is ready
 or needed. Optional `url` is the PR, another HTTP(S) link or an absolute path to a report file.
+
+Credential and setup tasks use `kind: todo`, with required `action` (1–4000 characters):
+
+```json
+{"kind":"todo", "summary":"Authenticate gcloud", "action":"gcloud auth login", "action_type":"command"}
+```
+
+`action_type` is `command`, `link` or `step` (default). Command actions contain the exact shell
+command without a leading `!`; link and step actions are never guessed to be executable.
+These fields are only accepted for todos. Never put secrets in a report.
+
+**For Karl to do (N)** in the top bar opens a separate list above Reports, also in the sidebar.
+**Done** sends `Karl did it: <summary> — <action>` to the requesting dwarf using the existing
+terminal send path, then acknowledges that exact report only after delivery succeeds. Failure
+keeps the todo open with an error. A replacement report is never cleared by an older completion.
+**Snooze 1 h** persists across restarts, hides the item in a Snoozed group and excludes it from
+the active count. Open todos, including snoozed ones, share the waiting-on-Karl whip exemption.
+**Copy command** copies the exact command (other actions offer Copy step). Command items offer
+**Run in terminal**: it opens the chat's existing review modal and uses the native bang-command
+path only after the user's click. Running does not mark the item done. Closed/unavailable
+agents retain their todos with Dismiss, but cannot receive Done or Run until their terminal is available.
+Agents wait for Done without polling; credential/setup steps use todo, never blocked or notify.
+Like other reports, a newer report from the same dwarf replaces its earlier one.
 
 The top bar's **Reports (N)** button opens the pending reports, with summaries, links and
 Dismiss/Acknowledge controls. The same cards appear under **Reports & attention** in the Clan
