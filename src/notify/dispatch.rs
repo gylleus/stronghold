@@ -29,6 +29,8 @@ pub const DUPLICATE_WINDOW_MS: i64 = 30 * 60_000;
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Source {
+    /// A provider usage window crossed a quota threshold.
+    Quota,
     /// A new task decision for the user.
     DecisionGate,
     /// A Lorekeeper run filed its report.
@@ -51,6 +53,7 @@ pub enum Source {
 impl Source {
     pub fn name(self) -> &'static str {
         match self {
+            Source::Quota => "quota",
             Source::DecisionGate => "decision_gate",
             Source::Agent => "agent",
             Source::Envoy => "envoy",

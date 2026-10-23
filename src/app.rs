@@ -148,6 +148,7 @@ pub struct StrongholdApp {
     /// Polls `orca account list` for plan quotas every few minutes.
     quota: QuotaPoller,
     quotas: Quotas,
+    quota_alerts: crate::quota::alerts::ThresholdAlerts,
     spend: crate::spend::SpendWorker,
     /// Control API server, its published status view and commands in flight.
     control: control::AppControl,
@@ -229,6 +230,9 @@ impl StrongholdApp {
             control: control::AppControl::start(ctx),
             quota,
             quotas: Quotas::default(),
+            quota_alerts: crate::quota::alerts::ThresholdAlerts::load(
+                &crate::claude::hook::data_dir().join("quota-alerts.json"),
+            ),
             hotkey,
             poller,
             data: None,
@@ -315,6 +319,18 @@ impl StrongholdApp {
     /// Takes the newest plan quotas, if the poller has fetched again.
     fn poll_quota(&mut self) {
         if let Some(quotas) = self.quota.latest() {
+            let before = self.quota_alerts.clone();
+            let notices = self.quota_alerts.observe(&quotas, now_ms());
+            for notice in notices {
+                self.raise(notice);
+            }
+            if self.quota_alerts != before
+                && let Err(e) = self
+                    .quota_alerts
+                    .save(&crate::claude::hook::data_dir().join("quota-alerts.json"))
+            {
+                log::warn!("quota alerts: could not save receipts: {e}");
+            }
             self.quotas = quotas;
         }
     }

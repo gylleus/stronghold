@@ -415,7 +415,8 @@ pub fn definitions() -> Vec<Value> {
                     "terminal": { "type": "string", "description": "Worker mode: agent id, handle or label of a live agent terminal to run the task in." },
                     "title": { "type": "string", "description": "Worker task title (default: the prompt's first line)." },
                     "label": { "type": "string", "description": "Short human name for the agent (2-4 words), shown on its dwarf in the hold. Sets the worktree's Orca display name, or a worker's task display name." },
-                    "agent": { "type": "string", "enum": ["claude", "codex"], "default": "claude" },
+                    "agent": { "type": "string", "enum": ["claude", "codex"], "description": "Omit to use Settings and quota-aware defaults. An explicit agent wins." },
+                    "coordinator": { "type": "boolean", "default": false, "description": "This session coordinates work (not worker mode). Defaults to Claude; at the Claude weekly threshold, its missing model defaults to Sonnet with medium effort." },
                     "model": { "type": "string", "description": "Model alias or id, e.g. fable, opus, sonnet, gpt-6-astra. Default: the Dwarves default in Stronghold's Settings for a Claude dwarf, else the agent's own." },
                     "effort": { "type": "string", "enum": ["low", "medium", "high", "xhigh", "max"], "description": "Claude only, with a model: --effort level (default: the Dwarves default's effort when the model is the default too, else the CLI's)." },
                     "allow_suffix": { "type": "boolean", "default": false, "description": "New worktree: when the name or branch is taken, let Orca add a suffix (name-2) instead of failing. Only for a deliberate second copy." },
@@ -863,6 +864,9 @@ fn clan_text(s: &Status, fallback: bool, now: i64) -> String {
     }
     if let Some(q) = &s.quotas {
         out.push(format!("Quotas: {}", quota_line(q, now)));
+        if let Some(guidance) = &q.spawn_guidance {
+            out.push(guidance.clone());
+        }
     }
     let errors = strings(s.status.get("errors"));
     if !errors.is_empty() {
@@ -1029,7 +1033,8 @@ fn quota_line(q: &QuotasView, now: i64) -> String {
     if q.providers.is_empty() {
         return q.error.clone().unwrap_or_else(|| "none reported".into());
     }
-    q.providers
+    let mut line = q
+        .providers
         .iter()
         .map(|p| {
             let windows: Vec<String> = p
@@ -1046,7 +1051,11 @@ fn quota_line(q: &QuotasView, now: i64) -> String {
             format!("{} {}", p.name, windows.join(", "))
         })
         .collect::<Vec<_>>()
-        .join(" · ")
+        .join(" · ");
+    if let Some(error) = &q.error {
+        line.push_str(&format!(" (last known; refresh failed: {error})"));
+    }
+    line
 }
 
 fn list_agents(control: &mut dyn Control, p: &Params) -> ToolResult {
@@ -1566,7 +1575,11 @@ fn spawn_session(control: &mut dyn Control, args: &Value) -> ToolResult {
 
 pub(super) fn spawn_text(args: &crate::spawn::SpawnArgs, result: &Value) -> String {
     let s = |k: &str| result.get(k).and_then(Value::as_str);
-    let agent = args.agent.label();
+    let chosen = s("agent")
+        .and_then(crate::spawn::Agent::parse)
+        .or(args.agent)
+        .unwrap_or_default();
+    let agent = chosen.label();
     let place = s("worktree_path").or(s("worktree_id")).unwrap_or("?");
     let mut out = vec![match s("handle") {
         Some(handle) => format!("Started {agent} in {handle} ({place})."),
@@ -1578,12 +1591,15 @@ pub(super) fn spawn_text(args: &crate::spawn::SpawnArgs, result: &Value) -> Stri
     if let (Some(task), Some(dispatch)) = (s("task_id"), s("dispatch_id")) {
         out.push(format!("Task {task}, dispatch {dispatch}."));
     }
-    if args.agent == crate::spawn::Agent::Claude {
+    if chosen == crate::spawn::Agent::Claude {
         out.push(match (s("model"), s("effort")) {
             (Some(model), Some(effort)) => format!("Model: {model}, effort {effort}."),
             (Some(model), None) => format!("Model: {model}."),
             (None, _) => "Model: the CLI default (no Dwarves default set in Settings).".into(),
         });
+    }
+    if let Some(note) = s("quota_rule") {
+        out.push(note.to_owned());
     }
     let verified = result.get("verified").and_then(Value::as_bool) == Some(true);
     out.push(if verified {
@@ -1828,6 +1844,9 @@ fn quotas(control: &mut dyn Control) -> ToolResult {
                 .map(|e| format!(": {e}"))
                 .unwrap_or_default()
         ));
+    }
+    if let Some(guidance) = &q.spawn_guidance {
+        out.push(guidance.clone());
     }
     for p in &q.providers {
         out.push(format!(

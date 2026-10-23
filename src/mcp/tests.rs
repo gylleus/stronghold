@@ -685,7 +685,7 @@ fn each_tool_maps_to_its_control_request() {
             json!({"mode": "worktree", "worktree": "shop/main", "prompt": " Fix it ", "bogus": 1}),
             vec![(
                 "spawn",
-                json!({"mode": "worktree", "worktree": "shop/main", "prompt": "Fix it", "agent": "claude"}),
+                json!({"mode": "worktree", "worktree": "shop/main", "prompt": "Fix it"}),
             )],
         ),
         (
@@ -3357,4 +3357,38 @@ fn offline_report_names_use_worktree_then_branch_then_task() {
             expected
         );
     }
+}
+
+#[test]
+fn spawn_reports_resolved_provider_and_quota_rule() {
+    let mut server = McpServer::new(FakeControl::default().reply(
+        "spawn",
+        Ok(json!({
+            "agent":"codex", "handle":"term_new", "worktree_path":"/scratch", "verified":true,
+            "quota_rule":"Quota rule: Claude weekly 83%; defaulted to Codex."
+        })),
+    ));
+    let r = call(
+        &mut server,
+        "spawn_session",
+        json!({"mode":"worktree", "worktree":"scratch", "prompt":"go"}),
+    );
+    assert!(text(&r).starts_with("Started Codex"));
+    assert!(text(&r).contains("Quota rule: Claude weekly 83%"));
+    assert!(!text(&r).contains("Model:"));
+    assert!(server.control().calls[0].1.get("agent").is_none());
+}
+
+#[test]
+fn clan_status_includes_quota_spawn_guidance() {
+    let mut view = status_view();
+    view.quotas.spawn_guidance =
+        Some("Quota rule active: Codex workers, Sonnet coordinators.".into());
+    let mut server = McpServer::new(HeadlessControl::from_view(view, Arc::new(Screens)));
+    let r = call(&mut server, "clan_status", json!({}));
+    assert!(
+        text(&r).contains("Codex workers, Sonnet coordinators"),
+        "{}",
+        text(&r)
+    );
 }

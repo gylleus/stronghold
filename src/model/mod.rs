@@ -230,6 +230,7 @@ pub struct RunSummary {
 /// A point-in-time view of the whole clan.
 #[derive(Debug, Clone, Default)]
 pub struct ClanSnapshot {
+    pub run_failures: BTreeMap<String, Vec<crate::whip::rules::failures::Failure>>,
     pub waiting_on_karl: crate::waiting::WaitingOnKarl,
     pub worktree_cards: BTreeMap<String, crate::orca::spawn::Worktree>,
     /// Hold presence is driven by the setting, independent of a pass terminal.
@@ -436,6 +437,16 @@ impl ClanSnapshot {
         edges.extend(subagent_edges);
 
         let mut snapshot = Self {
+            run_failures: data
+                .runs
+                .iter()
+                .map(|r| {
+                    (
+                        r.id.clone(),
+                        crate::whip::rules::failures::for_run(data, &r.id),
+                    )
+                })
+                .collect(),
             waiting_on_karl: Default::default(),
             worktree_cards: data
                 .worktrees

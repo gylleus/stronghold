@@ -124,7 +124,7 @@ fn shorten(s: &str) -> String {
 }
 
 /// What the form holds.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq)]
 pub struct SpawnForm {
     pub mode: ModeName,
     pub repo_id: Option<String>,
@@ -136,7 +136,11 @@ pub struct SpawnForm {
     pub place: WorkerPlace,
     pub terminal: Option<String>,
     pub title: String,
-    pub agent: Agent,
+    /// None follows the saved, quota-aware default.
+    pub agent: Option<Agent>,
+    pub coordinator: bool,
+    pub spawn_settings: crate::spawn::SpawnSettings,
+    pub quotas: crate::quota::Quotas,
     pub model: String,
     pub prompt: String,
     pub label: String,
@@ -148,6 +152,17 @@ pub struct SpawnForm {
 }
 
 impl SpawnForm {
+    pub fn defaults(&self) -> crate::spawn::settings::SpawnDefaults {
+        self.spawn_settings.defaults(
+            &self.quotas,
+            &self.dwarves,
+            self.agent,
+            Some(self.model.trim().to_owned()).filter(|m| !m.is_empty()),
+            None,
+            self.coordinator && self.mode != ModeName::Worker,
+        )
+    }
+
     /// The request the form describes, or what is missing.
     pub fn request(&self, catalog: &Catalog, clan: &SpawnClan) -> Result<SpawnRequest, String> {
         let worktree = || {
@@ -225,14 +240,12 @@ impl SpawnForm {
                 }
             }
         };
-        let mut model = Some(self.model.clone()).filter(|m| !m.trim().is_empty());
-        let mut effort = None;
-        self.dwarves.fill(self.agent, &mut model, &mut effort);
+        let defaults = self.defaults();
         Ok(SpawnRequest {
             target,
-            agent: self.agent,
-            model,
-            effort,
+            agent: defaults.agent,
+            model: defaults.model,
+            effort: defaults.effort,
             prompt: if self.link.trim().is_empty() || self.prompt.contains(self.link.trim()) {
                 self.prompt.clone()
             } else {
@@ -318,7 +331,6 @@ pub struct SpawnDialog {
     /// A sidebar repo name to preselect once the lists are loaded.
     wanted_repo: Option<String>,
     job: Option<SpawnJobView>,
-    explicit_agent: bool,
     prompts: Vec<String>,
     history_index: Option<usize>,
     history_draft: String,
@@ -334,7 +346,7 @@ impl SpawnDialog {
             repo_id: self.form.repo_id.clone(),
             worktree_id: self.form.worktree_id.clone(),
             mode: self.form.mode.as_str().into(),
-            agent: self.explicit_agent.then(|| self.form.agent.as_str().into()),
+            agent: self.form.agent.map(|agent| agent.as_str().into()),
             prompts: self.prompts.clone(),
         }
     }
@@ -343,10 +355,7 @@ impl SpawnDialog {
         self.form.repo_id = memory.repo_id;
         self.form.worktree_id = memory.worktree_id;
         self.form.mode = ModeName::parse(&memory.mode).unwrap_or_default();
-        if let Some(agent) = memory.agent.as_deref().and_then(Agent::parse) {
-            self.form.agent = agent;
-            self.explicit_agent = true;
-        }
+        self.form.agent = memory.agent.as_deref().and_then(Agent::parse);
         self.prompts = memory
             .prompts
             .into_iter()
@@ -603,6 +612,7 @@ impl SpawnDialog {
             .auto_shrink([false, true])
             .show(ui, |ui| {
                 ui.add_enabled_ui(!running, |ui| {
+                    self.quota_line(ui);
                     if self.kickoff.is_some() {
                         ui.weak("Review the kickoff and replace FILL IN before launching. Pick a worktree if the source has no known repo.");
                     }
@@ -641,6 +651,30 @@ impl SpawnDialog {
         if launch { plan.ok() } else { None }
     }
 
+    fn quota_line(&mut self, ui: &mut egui::Ui) {
+        let now = crate::control::server::now_ms();
+        ui.label(self.form.quotas.summary(now));
+        let warn = self
+            .form
+            .quotas
+            .claude_weekly()
+            .is_some_and(|w| w.used_percent >= crate::quota::WARN_PERCENT)
+            || self.form.spawn_settings.quota_active(&self.form.quotas);
+        if warn {
+            ui.horizontal_wrapped(|ui| {
+                ui.colored_label(ui.visuals().warn_fg_color, "Claude weekly quota is high.");
+                if ui.button("Use Codex").clicked() {
+                    self.form.agent = Some(Agent::Codex);
+                    self.form.model.clear();
+                }
+            });
+        }
+        if let Some(note) = self.form.defaults().quota_note {
+            ui.weak(note);
+        }
+        ui.separator();
+    }
+
     fn form_fields(&mut self, ui: &mut egui::Ui, catalog: &Catalog, clan: &SpawnClan) {
         let form = &mut self.form;
         ui.horizontal(|ui| {
@@ -649,6 +683,12 @@ impl SpawnDialog {
                 ui.radio_value(&mut form.mode, mode, mode.label());
             }
         });
+        if form.mode != ModeName::Worker {
+            ui.checkbox(
+                &mut form.coordinator,
+                "Coordinator (plans and delegates work)",
+            );
+        }
         egui::Grid::new("spawn_form")
             .num_columns(2)
             .spacing([8.0, 6.0])
@@ -729,19 +769,32 @@ impl SpawnDialog {
                 ui.end_row();
                 ui.label("Agent");
                 ui.horizontal(|ui| {
+                    let default = form.spawn_settings.defaults(
+                        &form.quotas,
+                        &form.dwarves,
+                        None,
+                        Some(form.model.trim().to_owned()).filter(|m| !m.is_empty()),
+                        None,
+                        form.coordinator && form.mode != ModeName::Worker,
+                    );
+                    ui.radio_value(
+                        &mut form.agent,
+                        None,
+                        format!("Default ({})", default.agent.label()),
+                    );
                     for agent in Agent::ALL {
-                        if ui
-                            .radio_value(&mut form.agent, agent, agent.label())
-                            .clicked()
-                        {
-                            self.explicit_agent = true;
-                        }
+                        ui.radio_value(&mut form.agent, Some(agent), agent.label());
                     }
                     ui.label("Model");
                     let model_locked =
                         form.mode == ModeName::Worker && form.place == WorkerPlace::Terminal;
-                    let hint = if form.agent == Agent::Claude {
-                        form.dwarves.describe()
+                    let defaults = form.defaults();
+                    let hint = if defaults.agent == Agent::Claude {
+                        crate::spawn::DwarfSettings {
+                            model: defaults.model,
+                            effort: defaults.effort,
+                        }
+                        .describe()
                     } else {
                         "default".into()
                     };
@@ -1059,6 +1112,35 @@ mod tests {
     }
 
     #[test]
+    fn dialog_plan_uses_quota_defaults_and_explicit_override() {
+        let mut f = form(ModeName::NewWorktree);
+        f.repo_id = Some(REPO_ID.into());
+        f.name = "quota-test".into();
+        let bytes = serde_json::to_vec(&serde_json::json!({"ok":true,"result":{"rateLimits":{
+            "claude":{"status":"ok","weekly":{"usedPercent":83}}
+        }}}))
+        .unwrap();
+        f.quotas = crate::quota::Quotas::from_account_list(
+            &crate::orca::accounts::parse_account_list(&bytes).unwrap(),
+            1,
+        );
+        f.dwarves = crate::spawn::DwarfSettings {
+            model: Some("opus".into()),
+            effort: Some("xhigh".into()),
+        };
+        let request = f.request(&catalog(), &clan()).unwrap();
+        assert_eq!(request.agent, Agent::Codex);
+        assert_eq!(request.model, None);
+        f.coordinator = true;
+        let request = f.request(&catalog(), &clan()).unwrap();
+        assert_eq!(request.agent, Agent::Claude);
+        assert_eq!(request.model.as_deref(), Some("sonnet"));
+        assert_eq!(request.effort.as_deref(), Some("medium"));
+        f.agent = Some(Agent::Codex);
+        assert_eq!(f.request(&catalog(), &clan()).unwrap().agent, Agent::Codex);
+    }
+
+    #[test]
     fn kickoff_resolves_repo_after_catalog_load_without_launching() {
         let mut dialog = SpawnDialog::default();
         dialog.form.repo_id = Some("unrelated".into());
@@ -1124,12 +1206,13 @@ mod tests {
         let mut dialog = SpawnDialog::default();
         dialog.form.worktree_id = Some(WT_ID.into());
         dialog.form.repo_id = Some(REPO_ID.into());
-        dialog.form.agent = Agent::Codex;
+        dialog.form.spawn_settings.default_agent = Agent::Codex;
+        assert_eq!(dialog.form.defaults().agent, Agent::Codex);
         assert!(
             dialog.memory().agent.is_none(),
             "automatic agent is not pinned"
         );
-        dialog.explicit_agent = true;
+        dialog.form.agent = Some(Agent::Codex);
         for i in 0..12 {
             dialog.form.prompt = format!("Prompt {i}");
             dialog.form.name = "name".into();
@@ -1143,7 +1226,7 @@ mod tests {
         let mut restored = SpawnDialog::default();
         restored.restore(dialog.memory());
         assert_eq!(restored.form.repo_id.as_deref(), Some(REPO_ID));
-        assert_eq!(restored.form.agent, Agent::Codex);
+        assert_eq!(restored.form.agent, Some(Agent::Codex));
         assert_eq!(restored.form.mode, ModeName::Worktree);
         assert_eq!(restored.prompts.len(), 10);
         assert_eq!(restored.prompts[0], "Prompt 11");
@@ -1158,6 +1241,10 @@ mod tests {
         restored.recall_prompt(false);
         restored.recall_prompt(false);
         assert_eq!(restored.form.prompt, "Draft to keep");
+        restored.form.agent = None;
+        assert!(restored.memory().agent.is_none());
+        dialog.restore(restored.memory());
+        assert_eq!(dialog.form.agent, None);
     }
 
     #[test]
@@ -1258,10 +1345,10 @@ mod tests {
         f.model = "opus".into();
         let req = f.request(&catalog, &clan).unwrap();
         assert_eq!((req.model.as_deref(), req.effort), (Some("opus"), None));
-        f.agent = Agent::Codex;
+        f.agent = Some(Agent::Codex);
         f.model = String::new();
         assert_eq!(f.request(&catalog, &clan).unwrap().model, None);
-        f.agent = Agent::Claude;
+        f.agent = Some(Agent::Claude);
         f.dwarves = Default::default();
         assert_eq!(
             req.target,

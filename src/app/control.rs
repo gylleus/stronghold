@@ -62,6 +62,8 @@ struct Fingerprint {
     whip_log_seq: Option<u64>,
     whip_settings: WhipSettings,
     quotas_at_ms: i64,
+    quotas_error: Option<String>,
+    spawn_settings: crate::spawn::SpawnSettings,
     alerts: u64,
     selected: Option<NodeId>,
     selection: BTreeSet<NodeId>,
@@ -122,6 +124,8 @@ impl StrongholdApp {
             whip_log_seq: self.whip_log.entries().back().map(|i| i.seq),
             whip_settings: self.whip_window.whip().clone(),
             quotas_at_ms: self.quotas.fetched_at_ms,
+            quotas_error: self.quotas.error.clone(),
+            spawn_settings: self.whip_window.spawn().clone(),
             alerts: self.notifications.generation(),
             selected: self.selected.clone(),
             selection: self.clan.selection(),
@@ -158,6 +162,7 @@ impl StrongholdApp {
         if let Some(status) = self.playbook_status() {
             view.playbook = status.view();
         }
+        view.quotas.spawn_guidance = Some(self.whip_window.spawn().quota_guidance(&self.quotas));
         view.set_attention_queue(&self.attention);
         view.king_auto = self.chat.auto_mode();
         view.health = self.health.report.clone();
