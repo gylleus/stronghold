@@ -1,7 +1,7 @@
 //! The notifications panel on synthetic entries: unread, read, a repeat and one expanded.
 //!
 //! `cargo run --example notifications_panel [--shot out.png] [--light]`: with `--shot`, saves a
-//! screenshot after a moment and exits.
+//! screenshot after a moment and exits. Add `--denied` to include the permission banner.
 
 use std::time::{Duration, Instant};
 
@@ -113,6 +113,7 @@ fn entries() -> Vec<Entry> {
 
 struct Demo {
     panel: NotificationsPanel,
+    denied: bool,
     entries: Vec<Entry>,
     shot: Option<String>,
     since: Instant,
@@ -122,6 +123,14 @@ struct Demo {
 impl eframe::App for Demo {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
+        if self.denied {
+            egui::Panel::top("permission")
+                .frame(egui::Frame::NONE)
+                .show(ui, |ui| {
+                    // Static fixture: no settings, notification center, or live app actions.
+                    let _ = stronghold::ui::notifications::denied_banner(ui);
+                });
+        }
         egui::CentralPanel::default()
             .frame(egui::Frame::NONE)
             .show(ui, |ui| {
@@ -160,11 +169,18 @@ fn main() -> eframe::Result {
         .iter()
         .position(|a| a == "--shot")
         .and_then(|i| args.get(i + 1).cloned());
+    let denied = args.iter().any(|a| a == "--denied");
     let light = args.iter().any(|a| a == "--light");
     eframe::run_native(
         "notifications panel",
         eframe::NativeOptions {
-            viewport: egui::ViewportBuilder::default().with_inner_size(WINDOW),
+            persistence_path: std::env::var_os("STRONGHOLD_DATA_DIR")
+                .map(|dir| std::path::PathBuf::from(dir).join("notifications-example.ron")),
+            viewport: egui::ViewportBuilder::default().with_inner_size(if denied {
+                [900.0, 600.0]
+            } else {
+                WINDOW
+            }),
             ..Default::default()
         },
         Box::new(move |cc| {
@@ -176,6 +192,7 @@ fn main() -> eframe::Result {
             panel.expand(3);
             Ok(Box::new(Demo {
                 panel,
+                denied,
                 entries: entries(),
                 shot,
                 since: Instant::now(),
