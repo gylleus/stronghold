@@ -1605,6 +1605,7 @@ mod tests {
 
     fn click_prompt(text: &str, state: NodeState, label: &str) -> TerminalPanelResponse {
         let mut node = node(NodeKind::Worker, true, Some("t1"));
+        node.label = "Prompt fixture".into();
         node.state = state;
         node.agent = Some(crate::orca::AgentIdentity::Claude);
         let screen = ScreenUpdate {
