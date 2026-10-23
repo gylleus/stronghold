@@ -610,26 +610,32 @@ fn runs_section(
         summary,
     } in runs
     {
-        let frame = egui::Frame::group(ui.style()).show(ui, |ui| {
-            ui.set_width(ui.available_width());
-            ui.horizontal(|ui| {
-                state_dot(ui, row.coordinator_state);
-                ui.add(egui::Label::new(RichText::new(title).strong()).truncate())
-                    .on_hover_ui(|ui| {
-                        ui.label(format!("{title}\n\nrun {}", row.id));
+        let clicked = egui::Frame::group(ui.style())
+            .show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                let heading = ui.vertical(|ui| {
+                    ui.horizontal(|ui| {
+                        state_dot(ui, row.coordinator_state);
+                        ui.add(egui::Label::new(RichText::new(title).strong()).truncate())
+                            .on_hover_ui(|ui| {
+                                ui.label(format!("{title}\n\nrun {}", row.id));
+                            });
                     });
-            });
-            ui.add(egui::Label::new(RichText::new(summary).small()).wrap());
-            if let Some(failures) = snapshot.run_failures.get(&row.id).filter(|f| !f.is_empty()) {
-                failures_line(ui, &row.id, failures);
-            }
-        });
-        let clicked = frame
-            .response
-            .interact(Sense::click())
-            .on_hover_cursor(egui::CursorIcon::PointingHand)
-            .on_hover_text("Focus this run")
-            .clicked();
+                    ui.add(egui::Label::new(RichText::new(summary).small()).wrap());
+                });
+                let clicked = heading
+                    .response
+                    .interact(Sense::click())
+                    .on_hover_cursor(egui::CursorIcon::PointingHand)
+                    .on_hover_text("Focus this run")
+                    .clicked();
+                if let Some(failures) = snapshot.run_failures.get(&row.id).filter(|f| !f.is_empty())
+                {
+                    failures_line(ui, &row.id, failures);
+                }
+                clicked
+            })
+            .inner;
         if clicked {
             response.focus_run = Some(row.id.clone());
             response.select = snapshot
