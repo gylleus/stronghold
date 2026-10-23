@@ -1912,10 +1912,11 @@ fn notify_is_listed_with_when_to_call_it() {
     assert_eq!(tool["annotations"]["readOnlyHint"], false);
     let description = tool["description"].as_str().unwrap();
     for phrase in [
-        "Blocked on Karl",
+        "kind: todo",
+        "Wait without polling",
         "report_to_karl",
         "one notification per event",
-        "standalone session with no coordinator",
+        "Standalone sessions report directly to Karl",
         "Karl sees it in their inbox when Stronghold starts",
         "quiet mode",
     ] {
