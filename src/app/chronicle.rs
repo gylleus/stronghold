@@ -109,12 +109,10 @@ impl StrongholdApp {
             });
         }
     }
-    pub(super) fn away_card(&mut self, ui: &mut egui::Ui) {
-        let Some((since, until)) = self.chronicle.away.window else {
-            return;
-        };
+    pub(super) fn away_card(&mut self, ui: &mut egui::Ui) -> Option<f32> {
+        let (since, until) = self.chronicle.away.window?;
         let summary = crate::ui::chronicle::Summary::since(&self.chronicle.snapshot, since, until);
-        egui::Panel::top("while-away").show(ui, |ui| {
+        let panel = egui::Panel::top("while-away").show(ui, |ui| {
             let (open, dismiss) = crate::ui::chronicle::away_card(ui, &summary);
             if let Some(error) = &self.chronicle.error {
                 ui.weak(format!("History may be incomplete: {error}"));
@@ -126,5 +124,6 @@ impl StrongholdApp {
                 self.chronicle.away.dismiss();
             }
         });
+        Some(panel.response.rect.bottom())
     }
 }

@@ -6,7 +6,7 @@
 //! on the [`clicks`] channel, and asks for permission to notify.
 
 use std::ptr::NonNull;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU8, AtomicU64, Ordering};
 use std::sync::{Condvar, Mutex, Once, OnceLock};
 use std::time::Duration;
 
@@ -77,6 +77,7 @@ pub fn install_with(permission: Permission) {
                 log::warn!("{reason}");
             }
             authorization().set(answer);
+            refresh_authorization(None);
         });
         let mut options = UNAuthorizationOptions::Alert
             | UNAuthorizationOptions::Sound
@@ -124,7 +125,9 @@ pub fn authorization_status() -> &'static str {
     let (tx, rx) = crossbeam_channel::bounded(1);
     let done = RcBlock::new(move |settings: NonNull<UNNotificationSettings>| {
         // SAFETY: the settings object is valid for the duration of the callback.
-        let _ = tx.try_send(unsafe { settings.as_ref() }.authorizationStatus());
+        let status = unsafe { settings.as_ref() }.authorizationStatus();
+        authorization().record_status(status);
+        let _ = tx.try_send(status);
     });
     UNUserNotificationCenter::currentNotificationCenter()
         .getNotificationSettingsWithCompletionHandler(&done);
@@ -140,14 +143,85 @@ pub fn authorization_status() -> &'static str {
     }
 }
 
-/// The answer to the permission request, once it arrives.
+/// Last confirmed permission, without blocking the UI.
+pub fn cached_authorization() -> Option<bool> {
+    authorization().allowed()
+}
+
+/// Read permission asynchronously, without prompting or blocking the window. Bundled app only.
+pub fn refresh_authorization(wake: Option<Repaint>) {
+    let done = RcBlock::new(move |settings: NonNull<UNNotificationSettings>| {
+        // SAFETY: the settings object is valid throughout this callback.
+        authorization().record_status(unsafe { settings.as_ref() }.authorizationStatus());
+        if let Some(wake) = &wake {
+            wake();
+        }
+    });
+    UNUserNotificationCenter::currentNotificationCenter()
+        .getNotificationSettingsWithCompletionHandler(&done);
+}
+
+/// AppKit's badge is independent of notification authorization. Call on the UI thread.
+pub fn set_dock_count(count: usize) {
+    use objc2::{
+        MainThreadMarker,
+        runtime::{AnyClass, AnyObject},
+    };
+    let Some(_main) = MainThreadMarker::new() else {
+        return;
+    };
+    let Some(class) = AnyClass::get(c"NSApplication") else {
+        return;
+    };
+    let label = NSString::from_str(&if count == 0 {
+        String::new()
+    } else {
+        count.to_string()
+    });
+    // SAFETY: documented AppKit selectors on the main thread; nil objects are checked.
+    unsafe {
+        let app: *mut AnyObject = msg_send![class, sharedApplication];
+        if app.is_null() {
+            return;
+        }
+        let tile: *mut AnyObject = msg_send![app, dockTile];
+        if !tile.is_null() {
+            let _: () = msg_send![tile, setBadgeLabel: &*label];
+        }
+    }
+}
+
+/// The latest permission answer; refreshed settings replace the initial request result.
 #[derive(Default)]
 struct Authorization {
+    // 0 = unknown, 1 = denied, 2 = allowed.
+    status: AtomicU8,
     answer: Mutex<Option<Result<(), String>>>,
     answered: Condvar,
 }
 
 impl Authorization {
+    fn allowed(&self) -> Option<bool> {
+        match self.status.load(Ordering::Acquire) {
+            1 => Some(false),
+            2 => Some(true),
+            _ => None,
+        }
+    }
+
+    fn record_status(&self, status: UNAuthorizationStatus) {
+        let (value, answer) = match status {
+            UNAuthorizationStatus::Denied => (
+                1,
+                Err("notifications for Stronghold are turned off in System Settings".into()),
+            ),
+            UNAuthorizationStatus::Authorized | UNAuthorizationStatus::Provisional => (2, Ok(())),
+            _ => return,
+        };
+        self.set(answer);
+        self.status.store(value, Ordering::Release);
+    }
+
     fn set(&self, answer: Result<(), String>) {
         if let Ok(mut slot) = self.answer.lock() {
             *slot = Some(answer);
@@ -253,8 +327,10 @@ impl NativePoster {
 
 impl Poster for NativePoster {
     fn post(&self, notification: &Outgoing) -> anyhow::Result<()> {
+        // Settings may have changed since the initial request, even while backgrounded.
+        let status = authorization_status();
         if let Some(Err(reason)) = authorization().wait(self.authorization_wait) {
-            anyhow::bail!("{reason} (permission: {})", authorization_status());
+            anyhow::bail!("{reason} (permission: {status})");
         }
         let content = UNMutableNotificationContent::new();
         content.setTitle(&NSString::from_str(&notification.title));
@@ -296,4 +372,26 @@ fn request_id() -> String {
         super::now_ms(),
         NEXT.fetch_add(1, Ordering::Relaxed)
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn settings_refresh_replaces_the_initial_denial_for_delivery_and_ui() {
+        let auth = Authorization::default();
+        assert_eq!(auth.allowed(), None);
+        auth.record_status(UNAuthorizationStatus::Denied);
+        assert_eq!(auth.allowed(), Some(false));
+        assert!(auth.wait(Duration::ZERO).unwrap().is_err());
+        auth.record_status(UNAuthorizationStatus::Authorized);
+        assert_eq!(auth.allowed(), Some(true));
+        assert_eq!(auth.wait(Duration::ZERO), Some(Ok(())));
+        auth.record_status(UNAuthorizationStatus::Denied);
+        assert!(auth.wait(Duration::ZERO).unwrap().is_err());
+        auth.record_status(UNAuthorizationStatus::Provisional);
+        assert_eq!(auth.allowed(), Some(true));
+        assert_eq!(auth.wait(Duration::ZERO), Some(Ok(())));
+    }
 }
