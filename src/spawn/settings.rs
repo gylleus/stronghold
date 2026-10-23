@@ -238,6 +238,11 @@ mod tests {
         assert_eq!(explicit.agent, Agent::Claude);
         assert_eq!(explicit.model.as_deref(), Some("opus"));
         assert!(explicit.quota_note.is_none());
+        let model_only =
+            settings.defaults(&q, &expensive(), None, Some("opus".into()), None, false);
+        assert_eq!(model_only.agent, Agent::Claude);
+        assert_eq!(model_only.model.as_deref(), Some("opus"));
+        assert!(model_only.quota_note.is_none());
         let model = settings.defaults(
             &q,
             &expensive(),

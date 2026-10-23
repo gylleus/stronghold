@@ -606,7 +606,7 @@ impl SpawnDialog {
                         &form.quotas,
                         &form.dwarves,
                         None,
-                        None,
+                        Some(form.model.trim().to_owned()).filter(|m| !m.is_empty()),
                         None,
                         form.coordinator && form.mode != ModeName::Worker,
                     );
