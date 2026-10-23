@@ -3,15 +3,26 @@
 The gold pile beside the King, to the right of his right-hand torch shows **today's output tokens**, across every Claude
 and Codex session under this user's transcript roots, including unattended sessions,
 subagents, resumed sessions, and archived Codex rollouts. It starts automatically:
-`just install`, then quit and reopen Stronghold. Hover for the breakdown; click for a
-scrollable window. The number is not money. Cache reads dominate raw token totals,
+`just install`, then quit and reopen Stronghold. Hover for a quick breakdown; click
+for the treasury dashboard. The number is not money. Cache reads dominate raw token totals,
 so they are shown separately instead of driving the pile's size.
 
 The pile has four growing sizes: under 10,000, under 100,000, under 1,000,000, and
-1,000,000+ output tokens. Zero uses a dim coin. The popup shows exact input, output,
-cache read and cache write counts, provider and model breakdowns, the top eight
-dwarves/sessions ranked by output, and seven previous recorded days. Session identities
-remain visible when no terminal is mapped; known dwarf names are saved for later visits.
+1,000,000+ output tokens. Zero uses a dim coin. The treasury dashboard (myr-oex9)
+shows Today and All time cards, each with output
+and full token totals. Numbers use uppercase K/M/B with up to two decimal places
+(for example `2.72M`); hover reveals exact counts. All time sums the persisted days
+and says when the recorded history began. This is available history, not a claim
+about usage before the first surviving transcript.
+
+The daily chart covers the last 14 local calendar days, including empty days, with
+Claude/Codex stacked bars. Switch between output and all tokens (including cache reads),
+hover for exact counts, or click a bar to inspect that day. The Today / All time
+selector changes the four token-kind counters, provider shares, models, and top eight
+dwarves/sessions. Rankings follow the chart's selected metric. Every model is included;
+hover a row for its exact four-way breakdown. Session identities remain visible when
+no terminal is mapped; known dwarf names are saved for later visits. Derived all-time
+aggregates are cached per worker snapshot, and opening the dashboard never reads transcripts.
 
 ## Accounting decisions
 
@@ -81,3 +92,8 @@ previews a populated pile using synthetic usage and the existing hold screenshot
 The pile has its own reserved alcove beside the throne (myr-0xs4); its former
 Treasury placement could be covered by review dwarves. Review dwarves
 and the Ledger cannot occupy it; narrow layouts make room for the whole royal chamber.
+
+`cargo run --example token_spend -- --shot /tmp/treasury.png` previews the dashboard
+with synthetic history; `--light` and `--empty` cover both themes and a fresh install.
+Dashboard tests cover K/M/B rounding boundaries, all-time aggregation, calendar gaps,
+metric/period clicks, and updating totals when a new snapshot arrives.

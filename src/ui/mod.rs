@@ -47,6 +47,7 @@ pub mod terminal;
 #[cfg(test)]
 pub(crate) mod test_util;
 pub mod theme;
+pub mod token_spend;
 pub mod whip_log;
 pub mod whip_now;
 pub mod widgets;

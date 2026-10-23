@@ -198,6 +198,7 @@ pub struct Placed {
 pub struct FarmView {
     pub spend: std::sync::Arc<crate::spend::Snapshot>,
     gold_open: bool,
+    gold_dashboard: crate::ui::token_spend::Dashboard,
     pub hide_plain_terminals: bool,
     attention: Vec<crate::attention::Entry>,
     ready_to_wrap: std::collections::BTreeSet<crate::model::NodeId>,
@@ -964,11 +965,13 @@ impl FarmView {
                 self.gold_open = true;
             }
         }
-        egui::Window::new("Daily token spend")
+        egui::Window::new("Token spend")
             .open(&mut self.gold_open)
+            .default_width(620.0)
+            .default_height(740.0)
             .resizable(true)
             .vscroll(true)
-            .show(ui.ctx(), |ui| gold::details(ui, &self.spend));
+            .show(ui.ctx(), |ui| self.gold_dashboard.show(ui, &self.spend));
         if ledger_hovered {
             let now_ms = std::time::SystemTime::now()
                 .duration_since(std::time::UNIX_EPOCH)

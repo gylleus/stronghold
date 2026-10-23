@@ -1,0 +1,114 @@
+use super::*;
+use crate::ui::test_util::{click_label, text_center};
+
+fn day(output: u64) -> Day {
+    let tokens = TokenCounts {
+        input: output * 2,
+        output,
+        cache_read: output * 20,
+        cache_creation: output * 3,
+    };
+    Day {
+        tokens,
+        providers: [("Claude".into(), tokens)].into(),
+        models: [("Claude / test-model".into(), tokens)].into(),
+        agents: [("Claude:session".into(), tokens)].into(),
+    }
+}
+
+fn snapshot() -> Arc<Snapshot> {
+    let dates = dates_ending(today().parse().unwrap(), 3);
+    Arc::new(Snapshot {
+        days: [
+            (dates[0].clone(), day(100_000)),
+            (dates[2].clone(), day(200_000)),
+        ]
+        .into(),
+        ..Default::default()
+    })
+}
+
+#[test]
+fn compact_suffixes_round_without_1000k_or_float_overflow() {
+    for (count, expected) in [
+        (0, "0"),
+        (999, "999"),
+        (1_000, "1K"),
+        (1_234, "1.23K"),
+        (999_994, "999.99K"),
+        (999_995, "1M"),
+        (2_720_000, "2.72M"),
+        (999_995_000, "1B"),
+        (2_720_000_000, "2.72B"),
+        (u64::MAX, "18446744073.71B"),
+    ] {
+        assert_eq!(compact(count), expected, "{count}");
+    }
+}
+
+#[test]
+fn all_time_merges_each_kind_and_shared_identities_across_dates() {
+    let spend = snapshot();
+    let total = aggregate(&spend.days);
+    let expected = day(300_000);
+    assert_eq!(total.tokens, expected.tokens);
+    assert_eq!(total.providers, expected.providers);
+    assert_eq!(total.models, expected.models);
+    assert_eq!(total.agents, expected.agents);
+    assert_eq!(aggregate(&BTreeMap::new()).tokens, TokenCounts::default());
+}
+
+#[test]
+fn calendar_series_keeps_missing_days_across_month_year_and_dst() {
+    assert_eq!(
+        dates_ending("2026-01-02".parse().unwrap(), 4),
+        ["2025-12-30", "2025-12-31", "2026-01-01", "2026-01-02"]
+    );
+    assert_eq!(
+        dates_ending("2026-10-26".parse().unwrap(), 3),
+        ["2026-10-24", "2026-10-25", "2026-10-26"]
+    );
+    assert_eq!(
+        dates_ending("2024-03-01".parse().unwrap(), 3),
+        ["2024-02-28", "2024-02-29", "2024-03-01"]
+    );
+}
+
+#[test]
+fn clicking_all_time_and_metric_updates_the_visible_breakdown() {
+    let mut dashboard = Dashboard::default();
+    let spend = snapshot();
+    click_label("All time", |ui| dashboard.show(ui, &spend));
+    assert!(dashboard.period == Period::AllTime);
+    click_label("All tokens", |ui| dashboard.show(ui, &spend));
+    assert!(dashboard.metric == Metric::All);
+    let ctx = egui::Context::default();
+    let output = ctx.run_ui(egui::RawInput::default(), |ui| dashboard.show(ui, &spend));
+    assert!(
+        text_center(
+            &output,
+            "All recorded time · 7.8M all tokens, including cache reads"
+        )
+        .is_some()
+    );
+    output.drop_without_applying_deltas();
+}
+
+#[test]
+fn chart_selects_a_day_and_new_snapshot_refreshes_all_time() {
+    let mut dashboard = Dashboard::default();
+    let spend = snapshot();
+    let date = today();
+    click_label(&date[5..], |ui| dashboard.show(ui, &spend));
+    assert!(dashboard.period == Period::Day(date.clone()));
+    let replacement = Arc::new(Snapshot {
+        days: [(date, day(400_000))].into(),
+        ..Default::default()
+    });
+    let ctx = egui::Context::default();
+    ctx.run_ui(egui::RawInput::default(), |ui| {
+        dashboard.show(ui, &replacement)
+    })
+    .drop_without_applying_deltas();
+    assert_eq!(dashboard.all_time.tokens.output, 400_000);
+}
