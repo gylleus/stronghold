@@ -580,29 +580,35 @@ pub(super) fn band(size: Vec2, a: f32, crowd: Crowd) -> Band {
     } else {
         0.0
     };
-    let audience_w = super::attention::width(size, a, crowd.audience);
+    let gold_w = super::gold::WIDTH * a / CELL;
+    let audience_w = super::attention::width(size - vec2(gold_w, 0.0), a, crowd.audience);
     let mut king_x = size.x * 0.5;
     let audience_h = if crowd.audience > 0 {
         let left = landing_left + 0.2 * a;
         let right = size.x - 0.5 * a - storage_w - 0.2 * a;
-        if right - left >= audience_w + 4.0 * a {
-            king_x = king_x.clamp(left + audience_w + 2.0 * a, right - 2.0 * a);
+        if right - left >= audience_w + 4.0 * a + gold_w {
+            king_x = king_x.clamp(left + audience_w + 2.0 * a, right - 2.0 * a - gold_w);
             king_offset = (super::ledger::surface_clearance(a / CELL) - 0.4 * a).max(0.0);
         } else {
-            king_x += audience_w * 0.5;
+            king_x = (king_x + audience_w * 0.5).min(size.x - 2.0 * a - gold_w - 0.1 * a);
             king_offset = storage_h.max(comms_h) + 1.6 * a;
         }
         super::attention::height(crowd.audience, audience_w, a)
     } else {
         0.0
     };
+    // Keep the King's gold alcove clear of review dwarves, even in narrow panes.
+    let storage_left = size.x - 0.5 * a - storage_w;
+    if king_x + 2.0 * a + gold_w + 0.2 * a > storage_left {
+        king_offset = king_offset.max(storage_h + 0.6 * a);
+    }
     // The Ledger uses free rock between upper rooms, or stacks below the King.
     let px = a / CELL;
     let entrance = landing_left - 0.6 * a;
     let mut occupied = vec![
         (
             king_x - 2.0 * a - if crowd.audience > 0 { audience_w } else { 0.0 },
-            king_x + 2.0 * a,
+            king_x + 2.0 * a + gold_w,
         ),
         (size.x - 0.5 * a - storage_w, size.x - 0.5 * a),
         (entrance - 12.0 * px, entrance + 12.0 * px),
