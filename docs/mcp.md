@@ -151,11 +151,12 @@ reports only). Older done cards fold under **Waiting to wrap**; questions and bl
 above them. A green ↗ badge in the hold means **Ready to wrap**: idle with a done report and
 fresh evidence of a clean worktree that is merged, or pushed with no open PR.
 
-`notify` is only for a credential or permission step a report doesn't cover, such as a passkey
-in another app. It pops up (per Notifications settings) and stays in the user's inbox,
-attributed to the caller's terminal like `mark_pr_ready`. Use warn, or urgent if it can't wait;
-never use it for routine progress or add it to a report, ask or already-detected prompt for the
-same event. Workers use their coordinator except for the protocol's credential exception. Identical
+Credential, permission and setup steps use `report_to_karl` with `kind: todo` and `action`,
+including passkeys in another app. The report supplies the notification; wait for Done without
+polling. `notify` remains the low-level notification tool: it pops up (per Notifications
+settings) and stays in the user's inbox, attributed to the caller's terminal like `mark_pr_ready`.
+Never use it for routine progress or add it to a report, ask or already-detected prompt for the
+same event. Workers use their coordinator except for the protocol's credential todo exception. Identical
 repeats collapse, each agent gets at most 5 per 10 minutes, and quiet mode lets only `urgent`
 through. When the app isn't running, `notify` appends the notification to
 `<data dir>/pending-notifications.jsonl` (like `mark_pr_ready`'s `pr-ready.jsonl`) and answers
