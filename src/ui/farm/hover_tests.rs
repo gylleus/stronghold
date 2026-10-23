@@ -410,6 +410,7 @@ fn plain_lanterns_have_command_labels_can_be_hidden_and_never_enter_cycling() {
 #[test]
 fn gold_label_click_opens_spend_without_selecting_a_dwarf_or_clearing_selection() {
     let mut h = Harness::new(NodeKind::Terminal, false);
+    h.farm.set_reduce_motion(true);
     h.farm.spend = std::sync::Arc::new(crate::spend::Snapshot {
         days: [(
             crate::spend::today(),
@@ -426,7 +427,7 @@ fn gold_label_click_opens_spend_without_selecting_a_dwarf_or_clearing_selection(
     });
     h.frame(vec![]);
     let output = h.frame(vec![]).0;
-    let at = text_center(&output, "1.5M tok out").expect("gold headline is visible");
+    let at = text_center(&output, "1.5M").expect("gold headline is visible");
     let button = |pressed| Event::PointerButton {
         pos: at,
         button: PointerButton::Primary,

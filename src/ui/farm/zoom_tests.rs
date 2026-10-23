@@ -468,7 +468,19 @@ fn badge_counts_pending_replies_and_tasks_only() {
     assert!(text_center(h.output.as_ref().unwrap(), "1").is_some());
     h.farm.set_envoy_pending(0);
     h.frame(vec![]);
-    assert!(text_center(h.output.as_ref().unwrap(), "0").is_none());
+    let output = h.output.as_ref().unwrap();
+    assert!(text_center(output, "1").is_none());
+    // The gold pile still shows zero; the empty tray must not add a zero badge.
+    assert_eq!(
+        output
+            .shapes
+            .iter()
+            .filter(|shape| {
+                matches!(&shape.shape, Shape::Text(text) if text.galley.text() == "0")
+            })
+            .count(),
+        1
+    );
 }
 
 #[test]
