@@ -96,10 +96,21 @@ impl StrongholdApp {
 
     /// Per frame: applies GitHub reads, prunes, keeps the poller's
     /// watch list current, notifies about new entries, marks clan nodes and saves.
-    pub(super) fn poll_review(&mut self) {
+    pub(super) fn poll_review(&mut self, ctx: &egui::Context) {
         let now = now_ms();
+        let mut rang = false;
         for (url, result) in self.review.poller.updates() {
-            self.review.queue.apply_status(&url, result, now);
+            let agent = self
+                .review
+                .queue
+                .get(&url)
+                .and_then(|e| self.review_agent(&e.origin))
+                .filter(|a| a.live)
+                .map(|a| a.id);
+            if self.review.queue.apply_status(&url, result, now) {
+                self.farm.celebrate_merge(agent, ctx.input(|i| i.time));
+                rang = true;
+            }
             self.review.dirty = true;
             self.overlays_changed = true;
         }
@@ -131,6 +142,12 @@ impl StrongholdApp {
                     self.raise(notification);
                 }
             }
+        }
+        self.farm
+            .set_weekly_shipments(self.review.queue.shipments.count(now));
+        if rang {
+            self.ship_bell();
+            ctx.request_repaint();
         }
         let rows = self.review_rows(now);
         self.clan

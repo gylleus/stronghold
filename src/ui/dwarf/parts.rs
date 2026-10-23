@@ -724,6 +724,13 @@ pub(super) fn head(look: &Look, pose: &Pose) -> Piece {
         let start = p.polys.len();
         hat(&mut p, look);
         crest(&mut p, look);
+        if pose.hat_tip > 0.0 {
+            for poly in &mut p.polys[start..] {
+                for point in &mut poly.points {
+                    point.y -= pose.hat_tip * (7.0 + point.x * 0.18);
+                }
+            }
+        }
         if look.role == Role::Apprentice {
             // A hat a size too big, down over his brow.
             let big = Xf::translate(vec2(0.0, 3.0)).then(scale_about(pos2(4.0, -73.0), 1.15));

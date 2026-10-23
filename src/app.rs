@@ -1438,7 +1438,7 @@ impl eframe::App for StrongholdApp {
         self.talk_logic(ctx);
         let envoy_before = self.envoy_status();
         self.poll_control(ctx);
-        self.poll_review();
+        self.poll_review(ctx);
         self.poll_envoy();
         self.linear.poll();
         self.poll_envoy_visuals(ctx);

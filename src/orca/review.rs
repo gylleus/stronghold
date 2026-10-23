@@ -213,6 +213,48 @@ fn pr_branch(pr: &PrRef) -> Result<String, String> {
 }
 
 impl OrcaClient {
+    /// Opens in the dwarf's worktree, including a closed dwarf whose path is still known.
+    pub fn open_report_link(
+        &self,
+        handle: Option<&str>,
+        path: Option<&str>,
+        url: &str,
+    ) -> Result<String, String> {
+        let url = validate_url(url)?;
+        let worktrees = self.worktree_list().map_err(|e| e.to_string())?;
+        if worktrees.truncated {
+            return Err("Orca worktree list was truncated".into());
+        }
+        let terminal = if let Some(path) = path {
+            Terminal {
+                worktree_path: Some(path.into()),
+                ..Default::default()
+            }
+        } else {
+            let terminals = self.terminal_list().map_err(|e| e.to_string())?;
+            if terminals.truncated {
+                return Err("Orca terminal list was truncated".into());
+            }
+            terminals
+                .terminals
+                .into_iter()
+                .find(|t| Some(t.handle.as_str()) == handle)
+                .ok_or("No worktree for this report")?
+        };
+        let worktree = terminal_worktree(&terminal, &worktrees.worktrees)?;
+        self.open_browser_tab(&worktree.selector(), &url)
+    }
+
+    fn open_browser_tab(&self, selector: &str, url: &str) -> Result<String, String> {
+        let tab: BrowserTab = self
+            .call(&tab_create_args(selector, url))
+            .map_err(|e| e.to_string())?;
+        Ok(format!(
+            "Opened {url} in Orca (page {})",
+            tab.browser_page_id
+        ))
+    }
+
     pub fn open_review(&self, handle: &str, request: &OpenRequest) -> Result<String, String> {
         let url = match &request.what {
             OpenWhat::Url(url) => Some(validate_url(url)?),
@@ -284,13 +326,7 @@ impl OrcaClient {
                 let url = url.unwrap_or_else(|| {
                     format!("{}/files", pr.as_ref().expect("PR resolved").url())
                 });
-                let tab: BrowserTab = self
-                    .call(&tab_create_args(&worktree.selector(), &url))
-                    .map_err(|e| e.to_string())?;
-                Ok(format!(
-                    "Opened {url} in Orca (page {})",
-                    tab.browser_page_id
-                ))
+                self.open_browser_tab(&worktree.selector(), &url)
             }
         }
     }
@@ -542,6 +578,45 @@ esac
             what: OpenWhat::Pr,
             pr: Some(pr()),
         };
+        client
+            .open_report_link(Some("worker"), None, "https://example.com/report")
+            .unwrap();
+        let calls = std::fs::read_to_string(&log).unwrap();
+        assert!(calls.contains("tab create --worktree=id:work --url=https://example.com/report"));
+        assert!(!calls.contains("terminal switch"));
+        std::fs::write(&log, "").unwrap();
+        client
+            .open_report_link(
+                Some("gone"),
+                Some("/tmp/work"),
+                "https://example.com/closed",
+            )
+            .unwrap();
+        let calls = std::fs::read_to_string(&log).unwrap();
+        assert!(calls.contains("tab create --worktree=id:work --url=https://example.com/closed"));
+        assert!(!calls.contains("terminal list"));
+        std::fs::write(&log, "").unwrap();
+        assert!(
+            client
+                .open_report_link(Some("gone"), None, "https://example.com/fallback")
+                .is_err()
+        );
+        assert!(
+            client
+                .open_report_link(None, Some("/tmp/missing"), "https://example.com/fallback")
+                .is_err()
+        );
+        assert!(
+            client
+                .open_report_link(Some("worker"), None, "javascript:alert(1)")
+                .is_err()
+        );
+        assert!(
+            !std::fs::read_to_string(&log)
+                .unwrap()
+                .contains("tab create")
+        );
+        std::fs::write(&log, "").unwrap();
         let note = client.open_review("coord", &request).unwrap();
         assert!(note.contains("https://github.com/o/r/pull/7/files"));
         let calls = std::fs::read_to_string(&log).unwrap();
