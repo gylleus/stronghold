@@ -26,6 +26,7 @@ pub enum DraftAction {
     },
     Reject(String),
     DismissEvent(String),
+    StartDwarf(crate::spawn::kickoff::Kickoff),
     DismissRequest(String),
     DismissDraft(String),
     ClearHandled,
@@ -899,6 +900,11 @@ fn recent_messages(
                 }
                 ui.push_id(event.id(), |ui| {
                     ui.horizontal_wrapped(|ui| {
+                        if ui.button("Start dwarf").clicked() {
+                            action = Some(DraftAction::StartDwarf(
+                                crate::spawn::kickoff::Kickoff::envoy(event),
+                            ));
+                        }
                         if ui
                             .button("Hide")
                             .on_hover_text("Hide this item from the inbox")
@@ -1828,6 +1834,11 @@ mod tests {
             text_center(&output, "Latest message").unwrap().y
                 < text_center(&output, "Older message").unwrap().y
         );
+        let Some(DraftAction::StartDwarf(kickoff)) = h.click("Start dwarf") else {
+            panic!("expected a launch draft");
+        };
+        assert!(kickoff.context.contains("Private second line"));
+        assert_eq!(kickoff.link, "https://example.slack.com/archives/C123/p2");
         assert!(!h.visible("Private second line"));
         assert!(h.visible("Open Slack message"));
         assert!(!h.visible("Send"));
