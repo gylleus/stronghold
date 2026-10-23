@@ -536,8 +536,20 @@ impl StrongholdApp {
                 .as_ref()
                 .and_then(|p| s.worktree_cards.get(p))
         });
-        let response =
-            ui::terminal::details_panel(ui, node, card, self.screen.as_ref(), usage, now_ms);
+        let earlier_attempts = self
+            .snapshot
+            .as_ref()
+            .map(|s| s.earlier_attempts(node))
+            .unwrap_or_default();
+        let response = ui::terminal::details_panel(
+            ui,
+            node,
+            card,
+            self.screen.as_ref(),
+            usage,
+            now_ms,
+            &earlier_attempts,
+        );
         let id = node.id.clone();
         self.apply_terminal_response(id, response);
         for run in runs {
