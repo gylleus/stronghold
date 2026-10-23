@@ -217,14 +217,20 @@ fn todo_row(
     let live = node.is_some_and(|n| n.live) && !entry.handle.is_empty();
     ui.push_id(&report.id, |ui| {
         egui::Frame::group(ui.style()).show(ui, |ui| {
-            if ui.add_enabled(node.is_some(), egui::Button::selectable(false, &entry.label)).clicked() {
-                response.select = Some(id.clone());
-            }
+            ui.horizontal_wrapped(|ui| {
+                if ui.add_enabled(node.is_some(), egui::Button::selectable(false, &entry.label)).clicked() {
+                    response.select = Some(id.clone());
+                }
+                if ui.small_button("Start dwarf").clicked() {
+                    response.start_dwarf = Some(crate::spawn::kickoff::Kickoff::report(entry, snapshot));
+                }
+            });
             ui.label(&report.summary);
             if let Some(action) = &report.action {
                 if crate::notify::agent::is_web_url(action) {
                     if ui.link(action).clicked() {
                         response.open = Some(action.clone());
+                        response.open_node = Some(id.clone());
                     }
                 } else {
                     ui.add(egui::Label::new(egui::RichText::new(action).monospace()).wrap());
@@ -258,6 +264,7 @@ fn todo_row(
             if let Some(url) = &report.url
                 && ui.link(url).clicked() {
                 response.open = Some(url.clone());
+                response.open_node = Some(id.clone());
             }
         });
     });
@@ -374,6 +381,16 @@ mod tests {
         let done = click_label("Done", |ui| rows_at(ui, &entries, &snapshot, 100, true));
         assert_eq!(done.complete_todo, Some(id.clone()));
         assert!(done.acknowledge.is_empty());
+        let kickoff = click_label("Start dwarf", |ui| {
+            rows_at(ui, &entries, &snapshot, 100, true)
+        });
+        assert!(
+            kickoff
+                .start_dwarf
+                .unwrap()
+                .context
+                .contains("gcloud auth login")
+        );
         let snooze = click_label("Snooze 1 h", |ui| {
             rows_at(ui, &entries, &snapshot, 100, true)
         });
@@ -395,6 +412,12 @@ mod tests {
             rows_at(ui, &entries, &snapshot, 100, true)
         });
         assert!(step.run_command.is_none());
+        entries[0].report.as_mut().unwrap().action = Some("https://example.com/setup".into());
+        let link = click_label("https://example.com/setup", |ui| {
+            rows_at(ui, &entries, &snapshot, 100, true)
+        });
+        assert_eq!(link.open_node, Some(NodeId::terminal("worker")));
+        assert_eq!(link.open.as_deref(), Some("https://example.com/setup"));
     }
 
     #[test]
