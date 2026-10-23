@@ -1272,6 +1272,7 @@ impl eframe::App for StrongholdApp {
             }
             if let Some(claude) = &self.claude_data {
                 data.forwards.clone_from(&claude.forwards);
+                claude.apply_identities(&mut data.terminals);
             }
             if let Some(screen) = &self.screen
                 && let Some(old) = &self.data
@@ -1302,6 +1303,13 @@ impl eframe::App for StrongholdApp {
             );
             if let Some(data) = &mut self.data {
                 data.forwards.clone_from(&claude.forwards);
+                claude.apply_identities(&mut data.terminals);
+            }
+            if let Some(data) = &self.data {
+                self.poller
+                    .send(crate::poller::PollerCommand::SessionIdentities(
+                        data.terminals.clone(),
+                    ));
             }
             self.claude_data = Some(claude);
             rebuild = true;

@@ -30,6 +30,8 @@ const OUTPUT_BUFFER: usize = 4;
 /// One scan of Claude state for the current terminals.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct ClaudeData {
+    /// Terminal incarnations used for this scan; stale scans cannot identify a replacement.
+    pub identity_terminals: Vec<Terminal>,
     /// Session match per Claude terminal handle.
     pub session_by_handle: BTreeMap<String, SessionMatch>,
     /// Subagents per session id.
@@ -50,6 +52,32 @@ pub struct ClaudeData {
 }
 
 impl ClaudeData {
+    /// Carry session evidence alongside Orca metadata, without rewriting its identity.
+    pub fn apply_identities(&self, terminals: &mut [Terminal]) {
+        for terminal in terminals {
+            if !self.identity_terminals.iter().any(|observed| {
+                observed.handle == terminal.handle
+                    && observed.pty_id == terminal.pty_id
+                    && observed.incarnation_id == terminal.incarnation_id
+            }) {
+                terminal.session_identity = None;
+                continue;
+            }
+            terminal.session_identity = if self
+                .session_by_handle
+                .get(&terminal.handle)
+                .and_then(|m| m.session())
+                .is_some()
+            {
+                Some(crate::orca::AgentIdentity::Claude)
+            } else if self.codex.contains_key(&terminal.handle) {
+                Some(crate::orca::AgentIdentity::Codex)
+            } else {
+                None
+            };
+        }
+    }
+
     /// The conversation file already mapped to this terminal, for either agent provider.
     pub fn conversation_path(&self, handle: &str) -> Option<&std::path::Path> {
         if let Some(codex) = self.codex.get(handle) {
@@ -224,6 +252,7 @@ pub fn collect(
     let usage = usage.refresh(&sessions);
     let turns = turns.refresh(&sessions);
     ClaudeData {
+        identity_terminals: terminals.to_vec(),
         session_by_handle,
         subagents,
         usage,
@@ -711,6 +740,55 @@ mod tests {
             claude.conversation_path("claude"),
             Some(std::path::Path::new("/claude.jsonl"))
         );
+    }
+
+    #[test]
+    fn effective_identity_prefers_orca_then_hook_then_rollout_and_process_can_veto() {
+        use crate::orca::{AgentIdentity, processes::AgentProcess};
+        let mut data = ClaudeData::default();
+        data.codex.insert(
+            "agent".into(),
+            crate::codex::CodexSession {
+                rollout: crate::codex::RolloutMatch {
+                    rollout: crate::codex::Rollout {
+                        session_id: "codex".into(),
+                        cwd: "/repo".into(),
+                        path: "/rollout.jsonl".into(),
+                        modified_ms: 0,
+                    },
+                    ambiguous: false,
+                },
+                usage: None,
+            },
+        );
+        let mut terminal = Terminal {
+            handle: "agent".into(),
+            ..Default::default()
+        };
+        data.identity_terminals = vec![terminal.clone()];
+        data.apply_identities(std::slice::from_mut(&mut terminal));
+        assert_eq!(terminal.effective_identity(), Some(&AgentIdentity::Codex));
+        data.session_by_handle
+            .insert("agent".into(), SessionMatch::Unique(info("/claude.jsonl")));
+        data.apply_identities(std::slice::from_mut(&mut terminal));
+        assert_eq!(terminal.effective_identity(), Some(&AgentIdentity::Claude));
+        let mut replacement = terminal.clone();
+        replacement.pty_id = Some("replacement".into());
+        data.apply_identities(std::slice::from_mut(&mut replacement));
+        assert_eq!(replacement.effective_identity(), None);
+        terminal.agent_identity = Some(AgentIdentity::Codex);
+        assert_eq!(terminal.effective_identity(), Some(&AgentIdentity::Codex));
+        terminal.agent_process = AgentProcess::Absent;
+        assert_eq!(terminal.effective_identity(), None);
+        terminal.agent_process = AgentProcess::Running {
+            agent: AgentIdentity::Claude,
+            foreground: true,
+        };
+        assert_eq!(terminal.effective_identity(), Some(&AgentIdentity::Claude));
+        data.session_by_handle.clear();
+        data.codex.clear();
+        data.apply_identities(std::slice::from_mut(&mut terminal));
+        assert_eq!(terminal.session_identity, None);
     }
 
     #[test]

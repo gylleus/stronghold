@@ -1829,7 +1829,24 @@ pub fn can_forward(
     typing: bool,
     composer: Option<crate::detect::ComposerState>,
 ) -> bool {
-    if !idle || typing || terminal.orphaned || !terminal.writable {
+    if !idle
+        || typing
+        || !terminal.writable
+        || (terminal.orphaned && terminal.agent_process.agent().is_none())
+        || matches!(
+            terminal.agent_process,
+            crate::orca::processes::AgentProcess::Running {
+                foreground: false,
+                ..
+            }
+        )
+    {
+        return false;
+    }
+    if !matches!(
+        terminal.effective_identity(),
+        Some(crate::orca::AgentIdentity::Claude | crate::orca::AgentIdentity::Codex)
+    ) {
         return false;
     }
     if let Some(composer) = composer {
@@ -1841,7 +1858,7 @@ pub fn can_forward(
     if crate::detect::detect_in_preview(preview).is_some() {
         return false;
     }
-    let live = match terminal.agent_identity {
+    let live = match terminal.effective_identity() {
         Some(crate::orca::AgentIdentity::Claude) => crate::detect::claude_session_live(terminal),
         Some(crate::orca::AgentIdentity::Codex) => preview.lines().any(|l| l.trim() == "›"),
         _ => false,
