@@ -387,6 +387,7 @@ impl StrongholdApp {
     pub(super) fn apply_review_action(&mut self, action: ReviewAction) -> Option<NodeId> {
         let now = now_ms();
         match action {
+            ReviewAction::StartDwarf(kickoff) => self.spawn.dialog.open_kickoff(kickoff),
             ReviewAction::Open(url) => super::open_in_browser(&url),
             ReviewAction::InOrca { url, diff } => {
                 let handle = self.review.queue.get(&url).and_then(|entry| {
