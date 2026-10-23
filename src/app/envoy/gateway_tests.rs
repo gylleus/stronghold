@@ -175,7 +175,7 @@ fn route(core: &mut AppEnvoy, id: &str) -> Draft {
         &command(
             "envoy",
             "envoy_route",
-            json!({"id":id,"conversation":"C123","destination_kind":"agent","rationale":"Fixture"}),
+            json!({"id":id,"conversation":"C123","destination_kind":"agent","rationale":"Fixture","content_kind":"factual"}),
         ),
     )
     .unwrap();

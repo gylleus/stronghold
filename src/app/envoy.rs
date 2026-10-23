@@ -593,12 +593,10 @@ impl AppEnvoy {
             .filter(|d| {
                 d.status == DraftStatus::Pending
                     && d.auto_at_ms.is_some()
-                    && d.destination().is_some_and(|c| {
-                        matches!(
-                            settings.approval(c),
-                            crate::envoy::settings::ApprovalMode::Approve
-                        )
-                    })
+                    && matches!(
+                        settings.draft_approval(d),
+                        crate::envoy::settings::ApprovalMode::Approve
+                    )
             })
             .map(|d| d.id.clone())
             .collect();
@@ -716,6 +714,7 @@ impl AppEnvoy {
                         required(args, "rationale")?.into(),
                         now_ms(),
                     );
+                    draft.content_kind = crate::envoy::content::ContentKind::from_args(args)?;
                     draft.slack_link = event.permalink.clone();
                     draft.manual_approval = match args.get("manual_approval") {
                         None => false,

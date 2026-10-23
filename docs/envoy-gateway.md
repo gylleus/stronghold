@@ -217,3 +217,24 @@ Previous versions remain available in a collapsed history, including after appro
 
 The Envoy role rules live in `playbook/ENVOY-PLAYBOOK.md`; restart the Envoy after installing
 a build with new tools so its restricted tool list and cached system prompt are refreshed.
+
+## Factual agent replies
+
+`envoy.auto_agent_facts` defaults to true, including for settings saved before the field
+existed. Settings → Envoy exposes **Auto-send facts in #agent-comms**. Factual replies and
+verbatim forwards to `C0BHZLG3X63` use `Auto { veto_secs: 15 }` unless an exact channel policy
+is present. This does not enable other channels or DMs, and does not infer bot identity.
+Disabling it cancels pending default timers; explicit destination policies remain in effect.
+
+`envoy_draft` and `envoy_route` accept `content_kind: factual | commitment`. Missing values
+and legacy drafts default to commitment. Every automatic path requires factual classification
+and a conservative text guard; commitments wait in the Inbox even under a wildcard Auto
+policy. Questions, feedback and manual-approval flags still override Auto. The guard is a
+phrase backstop, not a semantic proof: the Envoy must classify intent and cite its facts.
+Quoted promises and some factual wording may also wait for approval.
+
+`envoy_relay` is an internal agent-context transport, not a Slack forward. It requires
+`content_kind: factual` and checks all delivered fields. A commitment is refused with guidance
+to draft in the original Slack thread for Inbox approval. Existing dry-run, rate limits,
+secret checks and attribution remain in force. Restart the Envoy after installing to load
+the updated tool definitions and system playbook.

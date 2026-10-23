@@ -6,6 +6,7 @@ use crate::review::mark::Origin;
 use serde_json::{Value, json};
 
 pub fn definitions() -> Vec<Value> {
+    let content_kind = json!({"type":"string","enum":["factual","commitment"],"description":"Factual: sourced status, links, recorded decisions or numbers, with no new promise or agreement. Commitment: accepting work, agreeing, approving, promising or any uncertainty. Defaults to commitment."});
     let string = json!({"type":"string"});
     let ledger = json!({
         "action":{"type":"string","enum":["write","edit"]}, "title":string,
@@ -38,7 +39,7 @@ pub fn definitions() -> Vec<Value> {
         (
             "envoy_route",
             "Route a queued request. Channels preserve the ask body except request preambles and trailing signatures; person rewrites require a verified human DM and manual approval. Set manual_approval when the ask claims {user} approved; karl_asked always requires their Send click.",
-            json!({"id":string,"turn_id":{"type":"integer","minimum":1},"conversation":string,"destination_kind":{"type":"string","enum":["agent","person"]},"thread_ts":string,"draft_text":string,"rationale":string,"manual_approval":{"type":"boolean"}}),
+            json!({"content_kind":content_kind,"id":string,"turn_id":{"type":"integer","minimum":1},"conversation":string,"destination_kind":{"type":"string","enum":["agent","person"]},"thread_ts":string,"draft_text":string,"rationale":string,"manual_approval":{"type":"boolean"}}),
             vec!["id", "conversation", "destination_kind", "rationale"],
         ),
         (
@@ -67,8 +68,8 @@ pub fn definitions() -> Vec<Value> {
         ),
         (
             "envoy_draft",
-            "Queue an answer under {user}'s destination approval policy. Supply the body only; the app adds the signature. Set manual_approval for a recommended decision {user} hasn't made; it cannot auto-send. Rationale stays private. Set question to ask {user} inline; questions cannot auto-send.",
-            json!({"in_reply_to":{"type":"object","properties":{"conversation":string,"ts":string},"required":["conversation","ts"]},"thread_ts":string,"text":string,"rationale":string,"manual_approval":{"type":"boolean"},"question":string}),
+            "Queue an answer classified factual or commitment. Factual agent-comms replies may auto-send under policy; commitments always require Inbox approval. Supply the body only; the app adds the signature. Set manual_approval for a recommended decision {user} hasn't made; it cannot auto-send. Rationale stays private. Set question to ask {user} inline; questions cannot auto-send.",
+            json!({"content_kind":content_kind,"in_reply_to":{"type":"object","properties":{"conversation":string,"ts":string},"required":["conversation","ts"]},"thread_ts":string,"text":string,"rationale":string,"manual_approval":{"type":"boolean"},"question":string}),
             vec!["in_reply_to", "text", "rationale"],
         ),
         (
@@ -85,8 +86,8 @@ pub fn definitions() -> Vec<Value> {
         ),
         (
             "envoy_relay",
-            "Relay Slack context to an agent or coordinators, subject to dry-run and rate limits.",
-            json!({"to":string,"summary":string,"slack_link":string,"why":string}),
+            "Relay factual Slack context to a local agent or coordinators, subject to dry-run and rate limits. Must set content_kind: factual. Commitments are refused; draft those in the original Slack thread for Inbox approval.",
+            json!({"content_kind":content_kind,"to":string,"summary":string,"slack_link":string,"why":string}),
             vec!["to", "summary", "slack_link", "why"],
         ),
         (
