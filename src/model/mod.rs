@@ -286,6 +286,11 @@ impl ClanSnapshot {
         let mut nodes = Vec::new();
         let mut objects = Vec::new();
         for terminal in &data.terminals {
+            let mut identified = terminal.clone();
+            if let Some(claude) = claude {
+                claude.apply_identities(std::slice::from_mut(&mut identified));
+            }
+            let terminal = &identified;
             let handle = terminal.handle.as_str();
             let mut node = if let Some(run_id) = coordinator_run.get(handle) {
                 let mut node =
@@ -301,15 +306,6 @@ impl ClanSnapshot {
             } else {
                 terminal_node(terminal, NodeKind::Terminal, now_ms, data, stalled)
             };
-            if node.agent.is_none()
-                && terminal.agent_process != crate::orca::processes::AgentProcess::Absent
-                && claude
-                    .and_then(|c| c.session_by_handle.get(handle))
-                    .and_then(|m| m.session())
-                    .is_some()
-            {
-                node.agent = Some(AgentIdentity::Claude);
-            }
             let has_session = claude
                 .and_then(|c| c.session_by_handle.get(handle))
                 .is_some_and(|m| !matches!(m, crate::claude::sessions::SessionMatch::None));
@@ -852,7 +848,7 @@ fn terminal_node(
         run_id: None,
         task_id: None,
         dispatch_id: None,
-        agent: terminal.agent_identity.clone(),
+        agent: terminal.effective_identity().cloned(),
         worktree_path: terminal.worktree_path.clone(),
         branch: terminal.branch_name().map(str::to_string),
         last_output_ms: terminal.last_output_at.as_ref().and_then(|t| t.epoch_ms()),
