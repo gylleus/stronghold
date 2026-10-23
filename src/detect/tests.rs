@@ -358,6 +358,28 @@ mod claude_session_live {
     }
 
     #[test]
+    fn real_auto_mode_footers_survive_sparse_previews_but_not_shell_exit() {
+        // Existing captured screen and the live Envoy footer recorded below in the composer test.
+        let auto = screen!("claude_idle_after_clear.txt");
+        let envoy = screen!("claude_envoy_dont_ask.txt");
+        let dont_ask = envoy
+            .lines()
+            .find(|line| line.contains("don't ask on"))
+            .unwrap();
+        for preview in [auto, auto.lines().last().unwrap(), envoy, dont_ask] {
+            let mut terminal = term(None, preview);
+            terminal.session_identity = Some(AgentIdentity::Claude);
+            assert!(claude_session_live(&terminal), "{preview}");
+            terminal.preview = Some(format!("{preview}\n~/repo %"));
+            assert!(!claude_session_live(&terminal));
+            assert_eq!(
+                crate::detect::claude_session_unavailable(&terminal),
+                Some("screen ends in a shell prompt")
+            );
+        }
+    }
+
+    #[test]
     fn idle_and_working_claude_screens_are_live() {
         for preview in [
             "some transcript\nnew task? /clear to save 319.5k tokens",
@@ -451,7 +473,7 @@ fn composer_state_reads_the_input_line_off_a_rendered_screen() {
     }
     // The live Envoy's screen during the stall: the finished-turn line, the composer and the
     // hint under it that Orca's preview kept instead of the composer.
-    let envoy = "⏺ Ignoring this one. It doesn't mention Karl or ask him for anything.\n\n✻ Cooked for 2s · done 3:12 PM\n\n────────\n❯\n────────\n  ⏵⏵ don't ask on (shift+tab to cycle) · ← for agents\nnew task? /clear to save 101.9k tokens\n";
+    let envoy = screen!("claude_envoy_dont_ask.txt");
     assert_eq!(composer_state(&lines(envoy), CLAUDE), ComposerState::Empty);
     let typed = envoy.replace("\n❯\n", "\n❯ half-written reply\n");
     assert_eq!(composer_state(&lines(&typed), CLAUDE), ComposerState::Text);

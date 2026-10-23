@@ -2414,3 +2414,28 @@ fn ledger_edit_resolution_precedes_inbox_and_revisions_resolve_again() {
     assert!(resolve(&mut core, "envoy_revise_ledger", args, "general").is_err());
     assert_eq!(core.drafts()[0].revision, 2);
 }
+
+#[test]
+fn forwarding_uses_mapped_identity_and_process_evidence() {
+    use crate::detect::ComposerState;
+    use crate::orca::processes::AgentProcess;
+    for (agent, preview) in [
+        (AgentIdentity::Claude, "❯\n⏵⏵ don't ask on"),
+        (AgentIdentity::Codex, "›"),
+    ] {
+        let mut terminal = Terminal {
+            session_identity: Some(agent),
+            writable: true,
+            preview: Some(preview.into()),
+            ..Default::default()
+        };
+        assert!(can_forward(&terminal, true, false, None));
+        terminal.agent_process = AgentProcess::Absent;
+        assert!(!can_forward(
+            &terminal,
+            true,
+            false,
+            Some(ComposerState::Empty)
+        ));
+    }
+}
