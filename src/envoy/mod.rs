@@ -4,6 +4,7 @@
 
 pub mod addressee;
 pub mod channel;
+pub mod content;
 pub mod context;
 pub mod control;
 pub mod drafts;

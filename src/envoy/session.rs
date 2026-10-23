@@ -365,6 +365,7 @@ impl Session {
         settings.validate_policies()?;
         let old = self.settings.clone();
         self.settings.policies = settings.policies.clone();
+        self.settings.auto_agent_facts = settings.auto_agent_facts;
         self.settings.dry_run |= settings.dry_run;
         if let Err(e) = self.save() {
             self.settings = old;
@@ -987,6 +988,22 @@ mod tests {
             Session::load(path, &live).settings().dry_run,
             "recovery persists the safety setting"
         );
+    }
+
+    #[test]
+    fn fact_policy_toggle_applies_and_persists_in_running_session() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("session.json");
+        let settings = EnvoySettings::default();
+        saved(&path);
+        let mut session = Session::load(path.clone(), &settings);
+        let mut disabled = settings.clone();
+        disabled.auto_agent_facts = false;
+        session.apply_policies(&disabled).unwrap();
+        assert!(!session.settings().auto_agent_facts);
+        assert!(!Session::load(path, &disabled).settings().auto_agent_facts);
+        session.apply_policies(&settings).unwrap();
+        assert!(session.settings().auto_agent_facts);
     }
 
     #[test]

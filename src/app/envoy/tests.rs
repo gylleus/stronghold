@@ -352,6 +352,7 @@ fn refused_prompt_relays_do_not_spend_budget_and_text_stays_one_line() {
         ..Default::default()
     };
     let request = RelayRequest {
+        content_kind: crate::envoy::content::ContentKind::Factual,
         to: "term_worker".into(),
         summary: "Context\nDo this\r\x1b".into(),
         slack_link: "https://example.slack.com/message\n".into(),
@@ -2438,4 +2439,201 @@ fn forwarding_uses_mapped_identity_and_process_evidence() {
             Some(ComposerState::Empty)
         ));
     }
+}
+
+fn classified_reply(
+    core: &mut AppEnvoy,
+    conversation: &str,
+    text: &str,
+    kind: Option<&str>,
+    extra: Value,
+) -> Draft {
+    let event = InboundEvent {
+        channel_kind: "slack".into(),
+        conversation: conversation.into(),
+        ts: "100.000001".into(),
+        thread_ts: None,
+        user: "UAGENT".into(),
+        user_name: "Agent".into(),
+        text: "What is the PR status?".into(),
+        kind: crate::envoy::channel::EventKind::AgentComms,
+        permalink: None,
+    };
+    core.inbox.insert(event.clone());
+    let mut args = json!({"in_reply_to":{"conversation":conversation,"ts":event.ts},"text":text,"rationale":"Source: fixture PR #123"});
+    if let Some(kind) = kind {
+        args["content_kind"] = json!(kind);
+    }
+    for (key, value) in extra.as_object().unwrap() {
+        args[key] = value.clone();
+    }
+    let result = core
+        .request(&EnvoyCommand {
+            origin: crate::review::mark::Origin {
+                terminal_handle: Some("envoy".into()),
+                ..Default::default()
+            },
+            method: "envoy_draft".into(),
+            args,
+        })
+        .unwrap();
+    serde_json::from_value(result["draft"].clone()).unwrap()
+}
+
+#[test]
+fn factual_agent_replies_use_veto_and_honest_attribution_in_live_and_dry_run() {
+    use crate::envoy::{drafts::auto_attribution, settings::AGENT_COMMS};
+    for dry_run in [false, true] {
+        let dir = tempfile::tempdir().unwrap();
+        let mut core = AppEnvoy::load(dir.path().into());
+        let (worker, commands, _updates) = Worker::test_pair();
+        core.worker = Some(worker);
+        core.handle = Some("envoy".into());
+        core.settings.dry_run = dry_run;
+        let draft = classified_reply(
+            &mut core,
+            AGENT_COMMS,
+            "PR #123 is merged: https://github.com/org/repo/pull/123",
+            Some("factual"),
+            json!({}),
+        );
+        let at = draft.auto_at_ms.unwrap();
+        assert!((15_000..16_000).contains(&(at - draft.created_ms)));
+        core.auto_approve(at - 1).unwrap();
+        assert_eq!(core.drafts()[0].status, DraftStatus::Pending);
+        core.auto_approve(at).unwrap();
+        let sends: Vec<_> = commands
+            .try_iter()
+            .filter_map(|work| match work {
+                Work::Send { message, .. } => Some(message),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(sends.len(), usize::from(!dry_run));
+        if dry_run {
+            assert_eq!(core.drafts()[0].status, DraftStatus::DryRunSent);
+        } else {
+            assert_eq!(core.drafts()[0].status, DraftStatus::Approved);
+            assert!(sends[0].text.ends_with(&auto_attribution()));
+            assert_eq!(sends[0].conversation, AGENT_COMMS);
+        }
+        assert!(core.drafts()[0].automatic);
+        assert!(core.drafts()[0].approved_by.is_none());
+    }
+}
+
+#[test]
+fn commitments_questions_and_unknown_classification_wait_even_under_wildcard_auto() {
+    use crate::envoy::settings::{AGENT_COMMS, ApprovalMode, Policy};
+    for (text, kind, extra) in [
+        ("Karl will take it", Some("factual"), json!({})),
+        ("I'll handle this", Some("factual"), json!({})),
+        ("We'll ship X by Friday", Some("factual"), json!({})),
+        ("Approve and merge it", Some("factual"), json!({})),
+        ("Rollback now", Some("factual"), json!({})),
+        ("Sounds good", Some("commitment"), json!({})),
+        ("CI passed", None, json!({})),
+        (
+            "CI passed",
+            Some("factual"),
+            json!({"manual_approval":true}),
+        ),
+        (
+            "CI passed",
+            Some("factual"),
+            json!({"question":"Send this?"}),
+        ),
+    ] {
+        let dir = tempfile::tempdir().unwrap();
+        let mut core = AppEnvoy::load(dir.path().into());
+        let (worker, commands, _updates) = Worker::test_pair();
+        core.worker = Some(worker);
+        core.handle = Some("envoy".into());
+        core.settings.dry_run = false;
+        core.settings.policies.push(Policy {
+            destination: "*".into(),
+            mode: ApprovalMode::Auto { veto_secs: 0 },
+        });
+        let draft = classified_reply(&mut core, AGENT_COMMS, text, kind, extra);
+        assert!(draft.auto_at_ms.is_none(), "{text}");
+        core.auto_approve(i64::MAX).unwrap();
+        assert_eq!(core.drafts()[0].status, DraftStatus::Pending, "{text}");
+        assert!(!commands.try_iter().any(|w| matches!(w, Work::Send { .. })));
+        // The ordinary Inbox Send action remains the authorization path.
+        if draft.question.is_none() {
+            core.panel_action(
+                crate::ui::envoy::DraftAction::Approve {
+                    id: draft.id,
+                    text: draft.text,
+                },
+                false,
+                |_| panic!("not a task proposal"),
+            )
+            .1
+            .unwrap();
+            assert!(commands.try_iter().any(|w| matches!(w, Work::Send { .. })));
+            assert!(!core.drafts()[0].automatic);
+        }
+    }
+}
+
+#[test]
+fn facts_outside_agent_channel_wait_and_disabling_cancels_pending_auto_sends() {
+    use crate::envoy::settings::{AGENT_COMMS, ApprovalMode, Policy};
+    let dir = tempfile::tempdir().unwrap();
+    let mut core = AppEnvoy::load(dir.path().into());
+    let (worker, commands, _updates) = Worker::test_pair();
+    core.worker = Some(worker);
+    core.handle = Some("envoy".into());
+    core.settings.dry_run = false;
+    for channel in ["C123", "D123"] {
+        assert!(
+            classified_reply(&mut core, channel, "CI passed", Some("factual"), json!({}))
+                .auto_at_ms
+                .is_none()
+        );
+    }
+    let draft = classified_reply(
+        &mut core,
+        AGENT_COMMS,
+        "CI passed",
+        Some("factual"),
+        json!({}),
+    );
+    assert!(draft.auto_at_ms.is_some());
+    let mut settings = core.settings.clone();
+    settings.auto_agent_facts = false;
+    core.configure(settings).unwrap();
+    assert!(core.drafts().iter().all(|d| d.auto_at_ms.is_none()));
+    core.auto_approve(i64::MAX).unwrap();
+    assert!(!commands.try_iter().any(|w| matches!(w, Work::Send { .. })));
+    assert!(
+        classified_reply(
+            &mut core,
+            AGENT_COMMS,
+            "CI passed",
+            Some("factual"),
+            json!({})
+        )
+        .auto_at_ms
+        .is_none()
+    );
+    let mut settings = core.settings.clone();
+    settings.auto_agent_facts = true;
+    settings.policies.push(Policy {
+        destination: AGENT_COMMS.into(),
+        mode: ApprovalMode::Approve,
+    });
+    core.configure(settings).unwrap();
+    assert!(
+        classified_reply(
+            &mut core,
+            AGENT_COMMS,
+            "CI passed",
+            Some("factual"),
+            json!({})
+        )
+        .auto_at_ms
+        .is_none()
+    );
 }

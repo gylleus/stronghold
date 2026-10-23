@@ -181,7 +181,7 @@ pub fn envoy_launch_prompt(dry_run: bool) -> String {
     let mode = if dry_run {
         "Dry-run is ON: drafts and relays are recorded and shown, nothing leaves."
     } else {
-        "Dry-run is OFF: drafts {user} approves are posted and relays are delivered."
+        "Dry-run is OFF: approved drafts and policy-authorized facts are posted; factual relays are delivered. Classify content_kind as factual or commitment; commitments require Inbox approval."
     };
     crate::user::fill(&format!(
         "You are the Envoy. Your standing rules are the Envoy playbook in your system prompt; \

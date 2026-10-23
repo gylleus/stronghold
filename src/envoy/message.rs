@@ -28,7 +28,7 @@ pub fn render(text: &str, attribution: Attribution) -> String {
 }
 
 /// Remove only envelope lines, never quoted signatures or mentions within the body.
-fn body(mut text: &str) -> &str {
+pub(super) fn body(mut text: &str) -> &str {
     loop {
         let trimmed = text.trim_start_matches(['\r', '\n']);
         let Some((header, rest)) = trimmed.split_once('\n') else {

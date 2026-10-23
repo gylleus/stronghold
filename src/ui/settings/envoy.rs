@@ -111,7 +111,9 @@ pub(super) fn section(pane: &mut SettingsPane, ui: &mut egui::Ui, out: &mut supe
         });
     ui.separator();
     ui.strong("Approval policies");
-    ui.weak("Exact destination, then dm, then *. Unlisted destinations require your approval.");
+    ui.checkbox(&mut draft.settings.auto_agent_facts, "Auto-send facts in #agent-comms")
+        .on_hover_text("Factual replies and forwards in C0BHZLG3X63 send after a 15-second veto window. Commitments, uncertain wording and questions wait for approval. Explicit channel policies take precedence.");
+    ui.weak("Other destinations: exact destination, then dm, then *. Commitments always require approval.");
     let mut remove = None;
     for (i, policy) in draft.settings.policies.iter_mut().enumerate() {
         ui.push_id(i, |ui| {
@@ -208,6 +210,7 @@ mod tests {
         let mut pane = SettingsPane::load(Some(path.clone()));
         pane.envoy_draft.settings.agent = "codex".into();
         pane.envoy_draft.settings.dry_run = false;
+        pane.envoy_draft.settings.auto_agent_facts = false;
         pane.envoy_draft.settings.poll_secs = 30;
         pane.envoy_draft.channels = " C_TEST \n C_OTHER\n".into();
         pane.envoy_draft.model.pick_custom("test-model");
@@ -219,6 +222,7 @@ mod tests {
         assert_eq!(loaded.envoy().model.as_deref(), Some("test-model"));
         assert_eq!(loaded.king(), pane.king());
         assert!(!loaded.envoy().dry_run);
+        assert!(!loaded.envoy().auto_agent_facts);
     }
 
     #[test]
