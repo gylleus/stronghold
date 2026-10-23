@@ -76,7 +76,7 @@ Every tool returns a compact, chat-ready text block. Most also return `structure
 | `king_inbox` (deprecated) | `limit` (default 20, max 100) | – (legacy inbox read) | read-only |
 | `ask_user` | `question`, `context`, `severity` (`info` \| `warn` \| `urgent`), `url` | `ask` | not destructive |
 | `finish_session` | `summary`, `approval` (`user` \| `trivial`), `outcome` (`done` \| `handed_over` \| `abandoned`), `pr_url`, `force` | `finish` (a `dry_run` check, then the real one) | destructive |
-| `spawn_session` | `mode` (`worktree` \| `new_worktree` \| `worker`), `prompt`, plus `worktree`, `repo` + `name`, `base_branch`, `linear_issue`, `run_id`, `terminal`, `title`, `label`, `agent`, `model`, `effort`, `allow_suffix` | `spawn` | destructive |
+| `spawn_session` | `mode` (`worktree` \| `new_worktree` \| `worker`), `prompt`, plus `worktree`, `repo` + `name`, `base_branch`, `linear_issue`, `run_id`, `terminal`, `title`, `label`, `agent`, `coordinator`, `model`, `effort`, `allow_suffix` | `spawn` | destructive |
 | `quick_commands` | `repo` (optional id, name or path) | read-only Orca profile | read-only |
 | `run_quick_command` | `id` or exact `label`, `worktree` | `spawn` for agent prompts; Orca terminal create for shells | destructive |
 | `clean_worktrees` | `dry_run` (**default true**), `ids` (needed with `dry_run: false`) | – (runs `orca`, `git`, `gh` itself) | destructive |
@@ -580,3 +580,22 @@ worktree produce an error instead of selecting one. The UI offers the same navig
 the review queue, dwarf menu and command palette, alongside existing system-browser links.
 The tool resolves `id` through the read-only agent API (headless fallback supported), then
 runs the shared navigation in the MCP process; it does not add a control mutation.
+
+
+### Quota-aware starts
+
+`spawn_session` leaves an omitted `agent` for the app to resolve from Settings → General.
+The default quota rule activates at 80% Claude weekly usage (the threshold is configurable
+and the rule can be disabled): ordinary dwarves default to Codex; `coordinator: true` sessions
+default to Claude Sonnet with medium effort. Coordinator is a spawn intent, not a request to
+create an Orca run, and cannot be combined with `mode: "worker"`. Explicit agents and models
+win. A model/effort supplied without an agent stays with the configured provider rather than
+moving to Codex. The result includes the resolved `agent` and a `quota_rule` explanation when
+quota defaults changed the launch.
+
+`clan_status` and `quotas` include the current rule and all quota windows. The King's next user
+turn includes the same quota snapshot. An expired reset timestamp remains visible as awaiting
+refresh until the provider reports new usage; it does not prove the quota is available again.
+Threshold notifications fire once at 80% and once at 95% for each provider/window/reset, with
+receipts stored in `quota-alerts.json` across app restarts. Failed or expired readings do not
+raise new notifications.

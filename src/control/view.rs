@@ -325,6 +325,8 @@ impl From<&WhipLogItem> for WhipLogView {
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct QuotasView {
+    #[serde(default)]
+    pub spawn_guidance: Option<String>,
     /// 0 before the first fetch.
     pub fetched_at_ms: i64,
     pub error: Option<String>,
@@ -831,6 +833,7 @@ fn whip_view(inputs: &ViewInputs<'_>) -> WhipView {
 
 fn quotas_view(quotas: &Quotas) -> QuotasView {
     QuotasView {
+        spawn_guidance: None,
         fetched_at_ms: quotas.fetched_at_ms,
         error: quotas.error.clone(),
         providers: quotas

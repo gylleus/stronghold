@@ -1,8 +1,10 @@
 //! Plan quota per provider account, from `orca account list`, polled slowly off the UI thread.
 //!
 //! The top bar shows one chip per provider with its most constrained window, e.g.
-//! "Claude 5h 62%". A window whose reset time has passed is stale (Orca has not refetched
-//! it yet), so it is listed but never picked for the chip.
+//! "Claude 5h 62%". Keep the last reported percentage after a reset time passes, clearly
+//! marked as awaiting refresh: a clock tick is not evidence that usage actually reset.
+
+pub mod alerts;
 
 use std::thread::JoinHandle;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -54,24 +56,28 @@ impl ProviderQuota {
         })
     }
 
-    /// The window with the highest used share among those not yet past their reset.
-    pub fn most_constrained(&self, now_ms: i64) -> Option<&RateWindow> {
+    /// The highest reported share, including windows awaiting a reset refresh.
+    pub fn most_constrained(&self) -> Option<&RateWindow> {
         self.limit
             .windows
             .iter()
-            .filter(|w| !is_stale(w, now_ms))
             .max_by(|a, b| a.used_percent.total_cmp(&b.used_percent))
     }
 
-    /// The top-bar chip, if any window is current.
+    /// The top-bar chip, if any window was reported.
     pub fn chip(&self, now_ms: i64) -> Option<Chip> {
-        let window = self.most_constrained(now_ms)?;
+        let window = self.most_constrained()?;
         Some(Chip {
             text: format!(
-                "{} {} {}",
+                "{} {} {}{}",
                 self.name(),
                 window_label(window),
-                format_percent(window.used_percent)
+                format_percent(window.used_percent),
+                if is_stale(window, now_ms) {
+                    " · awaiting refresh"
+                } else {
+                    ""
+                }
             ),
             severity: Severity::from_percent(window.used_percent),
             hover: self.hover(now_ms),
@@ -129,6 +135,47 @@ pub struct Quotas {
 }
 
 impl Quotas {
+    pub fn claude_weekly(&self) -> Option<&RateWindow> {
+        self.providers
+            .iter()
+            .find(|p| p.limit.key == "claude")?
+            .limit
+            .windows
+            .iter()
+            .find(|w| w.key == "weekly")
+    }
+
+    /// All windows, not only the chip's maximum, for spawn decisions and agent context.
+    pub fn summary(&self, now_ms: i64) -> String {
+        let mut lines: Vec<String> = self
+            .providers
+            .iter()
+            .map(|p| {
+                let windows = p
+                    .limit
+                    .windows
+                    .iter()
+                    .map(|w| window_summary(w, now_ms))
+                    .collect::<Vec<_>>()
+                    .join(", ");
+                let error = p
+                    .limit
+                    .error
+                    .as_ref()
+                    .map(|e| format!(" (last known; {e})"))
+                    .unwrap_or_default();
+                format!("{} {windows}{error}", p.name())
+            })
+            .collect();
+        if lines.is_empty() {
+            lines.push("Quotas unavailable".into());
+        }
+        if let Some(error) = &self.error {
+            lines.push(format!("Last known quotas; refresh failed: {error}"));
+        }
+        lines.join(" · ")
+    }
+
     pub fn from_account_list(list: &AccountList, now_ms: i64) -> Self {
         let mut providers: Vec<ProviderQuota> = list
             .providers()
@@ -157,6 +204,26 @@ impl Quotas {
             .filter_map(|p| p.chip(now_ms))
             .collect()
     }
+}
+
+fn window_summary(window: &RateWindow, now_ms: i64) -> String {
+    let label = if window.key == "weekly" {
+        "weekly".into()
+    } else {
+        window_label(window)
+    };
+    let reset = match window.resets_at_ms {
+        Some(at) if at <= now_ms => ", awaiting reset refresh".into(),
+        Some(at) => jiff::Timestamp::from_millisecond(at)
+            .ok()
+            .map(|t| {
+                let local = t.to_zoned(jiff::tz::TimeZone::system());
+                format!(", resets {}", local.strftime("%a %H:%M"))
+            })
+            .unwrap_or_default(),
+        None => String::new(),
+    };
+    format!("{label} {}{reset}", format_percent(window.used_percent))
 }
 
 /// True when the window's reset time has passed, so its percentage is out of date.
@@ -347,20 +414,20 @@ mod tests {
     }
 
     #[test]
-    fn chip_picks_most_constrained_current_window() {
+    fn chip_keeps_high_usage_until_provider_reports_reset() {
         let now = 1_000 * MIN;
         let p = provider(
             "claude",
             vec![
                 window("session", 62.0, 300, Some(now + 130 * MIN)),
                 window("weekly", 40.0, 10080, Some(now + 3 * 24 * 60 * MIN)),
-                // Past its reset: stale, never picked.
+                // Past its reset: keep its warning until a refreshed reading replaces it.
                 window("fableWeekly", 99.0, 10080, Some(now - MIN)),
             ],
         );
         let chip = p.chip(now).unwrap();
-        assert_eq!(chip.text, "Claude 5h 62%");
-        assert_eq!(chip.severity, Severity::Normal);
+        assert_eq!(chip.text, "Claude Fable wk 99% · awaiting refresh");
+        assert_eq!(chip.severity, Severity::Critical);
         assert_eq!(
             chip.hover.lines().collect::<Vec<_>>(),
             [
@@ -377,7 +444,29 @@ mod tests {
         assert_eq!(chip.severity, Severity::Critical);
 
         let stale_only = provider("codex", vec![window("weekly", 50.0, 10080, Some(now))]);
-        assert!(stale_only.chip(now).is_none());
+        assert_eq!(
+            stale_only.chip(now).unwrap().text,
+            "Codex wk 50% · awaiting refresh"
+        );
+    }
+
+    #[test]
+    fn weekly_warning_survives_clock_tick_until_a_new_reading() {
+        let mut p = provider(
+            "claude",
+            vec![
+                window("session", 27.0, 300, Some(200)),
+                window("weekly", 83.0, 10080, Some(100)),
+            ],
+        );
+        assert_eq!(p.chip(99).unwrap().text, "Claude wk 83%");
+        assert_eq!(
+            p.chip(100).unwrap().text,
+            "Claude wk 83% · awaiting refresh"
+        );
+        assert_eq!(p.chip(100).unwrap().severity, Severity::Warn);
+        p.limit.windows[1] = window("weekly", 2.0, 10080, Some(1000));
+        assert_eq!(p.chip(101).unwrap().text, "Claude 5h 27%");
     }
 
     #[test]
@@ -394,7 +483,10 @@ mod tests {
         assert_eq!(keys, ["claude", "codex"], "unavailable providers dropped");
         let chips = quotas.chips(now);
         let texts: Vec<&str> = chips.iter().map(|c| c.text.as_str()).collect();
-        assert_eq!(texts, ["Claude wk 17%", "Codex wk 0%"]);
+        assert_eq!(
+            texts,
+            ["Claude Fable wk 91% · awaiting refresh", "Codex wk 0%"]
+        );
         assert!(
             chips[0]
                 .hover
