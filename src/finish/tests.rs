@@ -132,8 +132,8 @@ fn the_log_survives_a_restart_and_keeps_recent_entries() {
     let tmp = TempDir::new().unwrap();
     let path = tmp.path().join(LOG_FILE);
     let mut log = FinishLog::load(path.clone(), 0);
-    log.record(finished(1_000));
-    log.record(finished(50_000));
+    log.record(finished(1_000)).unwrap();
+    log.record(finished(50_000)).unwrap();
     let reloaded = FinishLog::load(path, 10_000);
     let at: Vec<i64> = reloaded.recent(60_000, 60_000).map(|f| f.at_ms).collect();
     assert_eq!(at, vec![50_000]);
@@ -280,7 +280,7 @@ fn maintenance_finish_rows_are_suppression_receipts_not_history_after_restart() 
     let dir = TempDir::new().unwrap();
     let path = dir.path().join(LOG_FILE);
     let mut log = FinishLog::load(path.clone(), 0);
-    log.record(finished(10));
+    log.record(finished(10)).unwrap();
     for (i, kind) in [NodeKind::Inspector, NodeKind::Lorekeeper]
         .into_iter()
         .enumerate()
@@ -288,20 +288,30 @@ fn maintenance_finish_rows_are_suppression_receipts_not_history_after_restart() 
         let mut row = finished(20 + i as i64);
         row.kind = Some(kind);
         row.node_id = format!("term:pass-{i}");
-        log.record(row);
+        log.record(row).unwrap();
     }
     // Older versions wrote only the dedicated home branch.
     let mut legacy = finished(30);
     legacy.branch = Some("gylleus/inspector-home".into());
-    log.record(legacy);
+    log.record(legacy).unwrap();
     assert_eq!(log.recent(40, 100).count(), 1);
-    let bytes = std::fs::read(&path).unwrap();
+    let history_path = dir.path().join(crate::history::FILE);
+    let bytes = std::fs::read(&history_path).unwrap();
     let reloaded = FinishLog::load(path.clone(), 0);
     assert_eq!(reloaded.recent(40, 100).count(), 1);
     assert_eq!(reloaded.maintenance().count(), 3);
     assert_eq!(
-        std::fs::read(path).unwrap(),
+        std::fs::read(history_path).unwrap(),
         bytes,
         "loading never rewrites the audit log"
     );
+}
+
+#[test]
+fn a_failed_history_write_does_not_accept_a_finish() {
+    let dir = TempDir::new().unwrap();
+    let mut log = FinishLog::load(dir.path().join(LOG_FILE), 0);
+    std::fs::create_dir(dir.path().join(crate::history::FILE)).unwrap();
+    assert!(log.record(finished(10)).is_err());
+    assert_eq!(log.recent(20, 100).count(), 0);
 }

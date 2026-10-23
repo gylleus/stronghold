@@ -23,6 +23,7 @@ pub enum Pane {
     /// The selected node's attributes and actions, or the King's summary.
     Details,
     Reviews,
+    Chronicle,
     /// The King's chat, the selected agent's screen and input, a subagent's transcript or the
     /// multi-selection.
     Conversation,
@@ -119,7 +120,7 @@ pub fn default_dock() -> DockState<Pane> {
     tree.split_right(
         farm,
         1.0 - DETAILS_SHARE_OF_MIDDLE,
-        vec![Pane::Details, Pane::Reviews],
+        vec![Pane::Details, Pane::Reviews, Pane::Chronicle],
     );
     dock
 }
@@ -236,6 +237,21 @@ impl PaneLayout {
                 .tabs
                 .push(Pane::Reviews);
         }
+    }
+
+    pub fn open_chronicle(&mut self) {
+        if !self.contains(Pane::Chronicle) {
+            let details = self
+                .dock
+                .find_tab(&Pane::Details)
+                .expect("fixed Details pane");
+            self.dock
+                .leaf_mut(details.node_path())
+                .expect("Details leaf")
+                .tabs
+                .push(Pane::Chronicle);
+        }
+        self.activate(Pane::Chronicle);
     }
 
     pub fn open_reviews(&mut self) {

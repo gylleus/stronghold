@@ -139,12 +139,17 @@ impl StrongholdApp {
             req.outcome.name(),
             req.summary
         );
+        self.finished.record(record.clone()).map_err(|e| {
+            ControlError::new(
+                ErrorCode::Refused,
+                format!("Could not save finish history; session kept open: {e}"),
+            )
+        })?;
         clear_finished_reports(
             crate::agent_reports::default_path().as_deref(),
             &node,
             &req.origin,
         );
-        self.finished.record(record.clone());
         self.remove_attention(&node.id);
         if let Some(handle) = &node.terminal_handle {
             self.asks.remove(handle);
@@ -264,7 +269,7 @@ fn record_question_report(
 fn clear_finished_reports(path: Option<&std::path::Path>, node: &Node, origin: &Origin) {
     if let Some(path) = path
         && let Err(error) = crate::agent_reports::Store::open(path)
-            .and_then(|mut store| store.acknowledge_agent(node.id.as_str(), origin))
+            .and_then(|mut store| store.finish_agent(node.id.as_str(), origin))
     {
         log::warn!("clearing finished agent reports: {error}");
     }
