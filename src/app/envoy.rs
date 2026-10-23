@@ -1171,6 +1171,10 @@ impl AppEnvoy {
         king: impl FnOnce(&str) -> bool,
     ) -> (String, Result<bool, String>) {
         match action {
+            crate::ui::envoy::DraftAction::StartDwarf(_) => (
+                String::new(),
+                Err("Launch drafts belong to the New dwarf dialog".into()),
+            ),
             crate::ui::envoy::DraftAction::DeleteRequest(id) => {
                 let result = self.delete_request(&id).map(|()| false);
                 (id, result)
@@ -1324,6 +1328,10 @@ impl StrongholdApp {
             self.envoy_core.settings().dry_run,
             self.envoy_core.error.as_deref(),
         );
+        if let Some(crate::ui::envoy::DraftAction::StartDwarf(kickoff)) = action {
+            self.spawn.dialog.open_kickoff(kickoff);
+            return;
+        }
         if let Some(action) = action {
             let pause = matches!(action, crate::ui::envoy::DraftAction::Pause(_));
             let ready = self.chat_ready();

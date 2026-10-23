@@ -73,7 +73,7 @@ fn review_row(ui: &mut Ui, row: &ReviewRow, now_ms: i64) -> Option<ReviewAction>
             {
                 ui.label(RichText::new(reason).small().color(amber));
             }
-            let wide = ui.available_width() >= 600.0;
+            let wide = ui.available_width() >= 820.0;
             ui.horizontal(|ui| {
                 let color = match row.section {
                     ReviewSection::Ready => GREEN,
@@ -208,6 +208,11 @@ fn review_row(ui: &mut Ui, row: &ReviewRow, now_ms: i64) -> Option<ReviewAction>
 fn row_actions(ui: &mut Ui, row: &ReviewRow) -> Option<ReviewAction> {
     let mut action = None;
     let mut buttons = [
+        (
+            "Start dwarf",
+            ReviewAction::StartDwarf(crate::spawn::kickoff::Kickoff::review(row)),
+            "Prepare a kickoff for a new dwarf, including when the original agent is gone",
+        ),
         (
             "Open",
             ReviewAction::Open(row.url.clone()),
