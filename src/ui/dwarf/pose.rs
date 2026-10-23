@@ -113,6 +113,8 @@ pub struct Pose {
     pub eyes: Eyes,
     /// A nightcap instead of his hat.
     pub nightcap: bool,
+    /// Lift and tilt the hat for a farewell, 0 to 1.
+    pub hat_tip: f32,
     /// A gold nugget in his arms instead of his tool.
     pub nugget: bool,
     /// His tool put away (lying down).

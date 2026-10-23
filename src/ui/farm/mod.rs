@@ -7,6 +7,7 @@
 pub mod art;
 mod attention;
 mod beams;
+mod celebrations;
 mod comms;
 mod cycling;
 pub mod death;
@@ -224,6 +225,7 @@ pub struct FarmView {
     ripples: Vec<Ripple>,
     /// Dwarves that left the clan, falling to the bottom.
     falls: Vec<Fall>,
+    celebrations: celebrations::Celebrations,
     throws: tool_throw::Throws,
     /// The King is working on something (his chat turn runs): he hops about.
     king_busy: bool,
@@ -616,6 +618,52 @@ impl FarmView {
         self.pops.push(node, cue, now_s, still);
     }
 
+    pub fn set_weekly_shipments(&mut self, count: usize) {
+        self.celebrations.weekly = count;
+    }
+
+    pub fn celebrate_merge(&mut self, id: Option<NodeId>, now_s: f64) {
+        // One carrier per batch keeps a busy merge queue quiet.
+        if !self.celebrations.deliveries.is_empty() {
+            return;
+        }
+        let body = id
+            .as_ref()
+            .and_then(|id| self.tracks.get(id))
+            .and_then(|t| t.body);
+        self.celebrations.deliveries.push(celebrations::Delivery {
+            from_spot: id
+                .as_ref()
+                .and_then(|id| self.tracks.get(id))
+                .map(|t| t.spot.clone()),
+            id,
+            body,
+            start_s: now_s,
+            still: self.still(),
+        });
+    }
+
+    pub fn prepare_wrap_up(&mut self, id: NodeId) {
+        let body = self.tracks.get(&id).and_then(|t| t.body);
+        self.celebrations.wrapping.insert(
+            id,
+            celebrations::Wrap {
+                confirmed: false,
+                body,
+            },
+        );
+    }
+
+    pub fn confirm_wrap_up(&mut self, id: &NodeId) {
+        if let Some(wrap) = self.celebrations.wrapping.get_mut(id) {
+            wrap.confirmed = true;
+        }
+    }
+
+    pub fn cancel_wrap_up(&mut self, id: &NodeId) {
+        self.celebrations.wrapping.remove(id);
+    }
+
     /// Marks only visible targets of an accepted King close. Their bodies are held when
     /// the snapshot removes them; no change to process shutdown or the snapshot itself.
     pub fn prepare_king_close(&mut self, ids: impl Iterator<Item = NodeId>, now_s: f64) {
@@ -648,10 +696,12 @@ impl FarmView {
         }
         self.navigate(ui, &response);
         let now_s = ui.input(|i| i.time);
+        let mut hidden = clan.hidden().clone();
+        hidden.extend(self.celebrations.departed.iter().cloned());
         let input = FarmInput {
             attention: &self.attention,
             snapshot,
-            hidden: clan.hidden(),
+            hidden: &hidden,
             pr_ready: clan.pr_ready(),
             building: clan.building(),
             now_ms: now_ms(),
@@ -673,6 +723,7 @@ impl FarmView {
             .retain(|r| now_s - r.start_s < RIPPLE_S + ECHO_S + ARRIVAL_S);
         self.births.retain(|t| now_s - t < BIRTH_GLOW_S);
         self.falls.retain(|f| now_s - f.start_s < f.duration());
+        self.celebrations.tick(now_s, away);
         if away {
             self.throws.clear();
         }
@@ -702,6 +753,7 @@ impl FarmView {
             king_focused: self.king_focused,
             envoy_receipt: self.envoy_receipt,
             pops: &pops,
+            celebrations: &self.celebrations,
         };
         let sprites = self.sprites.get_or_insert_with(|| Sprites::load(ui.ctx()));
         sprites.begin_frame(&self.art, scene.px, now_s);
@@ -862,6 +914,8 @@ impl FarmView {
         }
         pops::paint(&painter, sprites, &scene, &placed, &pops, false);
         paint_falls(&painter, &mut figures, &scene, &self.falls, now_s);
+        self.celebrations
+            .paint(&painter, &mut figures, &scene, now_s);
         mail::paint(
             &painter,
             sprites,
@@ -937,6 +991,7 @@ impl FarmView {
             || !self.ripples.is_empty()
             || !self.births.is_empty()
             || !self.falls.is_empty()
+            || self.celebrations.animating()
             || self.throws.animating()
             || self.gold_rain.animating()
             || self.gold_counter.animating()
@@ -1283,17 +1338,50 @@ impl FarmView {
         now_s: f64,
         reduce_motion: impl Fn() -> bool,
     ) {
-        if self.away {
-            return;
-        }
         let mut still = None;
+        let finished: Vec<_> = self
+            .celebrations
+            .wrapping
+            .iter()
+            .filter(|(id, wrap)| {
+                wrap.confirmed
+                    && snapshot
+                        .nodes
+                        .iter()
+                        .find(|n| &n.id == *id)
+                        .is_none_or(|n| !n.live || n.released_at_ms.is_some())
+            })
+            .map(|(id, _)| id.clone())
+            .collect();
+        for id in finished {
+            let wrap = self.celebrations.wrapping.remove(&id).unwrap();
+            let body = self.tracks.get(&id).and_then(|t| t.body).or(wrap.body);
+            self.celebrations.departed.insert(id);
+            if !self.away
+                && let Some(body) = body
+            {
+                let still = self
+                    .reduce_motion
+                    .unwrap_or_else(|| *still.get_or_insert_with(&reduce_motion));
+                self.celebrations.farewells.push(celebrations::Farewell {
+                    body,
+                    start_s: now_s,
+                    still,
+                });
+            }
+        }
         for (id, track) in &self.tracks {
-            if let Some(body) = track.body
+            if !self.away
+                && !self.celebrations.departed.contains(id)
+                && !self.celebrations.wrapping.contains_key(id)
+                && let Some(body) = track.body
                 && !self.throws.contains(id)
                 && scene.dwarf(id).is_none()
                 && !snapshot.nodes.iter().any(|n| &n.id == id)
             {
-                let still = *still.get_or_insert_with(&reduce_motion);
+                let still = self
+                    .reduce_motion
+                    .unwrap_or_else(|| *still.get_or_insert_with(&reduce_motion));
                 self.falls.push(Fall {
                     body,
                     start_s: now_s,
@@ -1301,6 +1389,11 @@ impl FarmView {
                 });
             }
         }
+        // Finished sessions can remain as fading history nodes for several minutes.
+        // Once their farewell ran, they must neither reappear nor fall a second time.
+        self.celebrations
+            .departed
+            .retain(|id| snapshot.nodes.iter().any(|n| &n.id == id));
     }
 
     /// Starts a walk for every dwarf whose spot changed, drops finished walks and gone dwarves,
@@ -1777,6 +1870,9 @@ fn paint_dwarves(
     let palette = Palette::new(daylight::daylight());
     let hover = ui.visuals().widgets.hovered.fg_stroke.color;
     for (dwarf, at) in scene.dwarves.iter().zip(placed) {
+        if effects.celebrations.hides(&dwarf.id) {
+            continue;
+        }
         let walking = at.heading.is_some();
         let mut cell = Rect::from_center_size(at.pos, Vec2::splat(dwarf.size));
         if dwarf.kind == crate::model::NodeKind::Envoy {
@@ -2084,6 +2180,7 @@ struct Effects<'a> {
     king_focused: bool,
     envoy_receipt: crate::ui::envoy_receipt::ReceiptCue,
     pops: &'a [(NodeId, crate::ui::state_pop::PopFrame)],
+    celebrations: &'a celebrations::Celebrations,
 }
 
 /// Where the King sits.
