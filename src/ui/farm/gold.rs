@@ -7,7 +7,11 @@ use eframe::egui::{self, Align2, Color32, FontId, Pos2, Rect, Ui, vec2};
 
 /// Reserved beside the throne, outside every dwarf slot and the Ledger's room.
 pub(super) const WIDTH: f32 = 36.0;
-const RAIN_SECONDS: f64 = 1.8;
+const TOKENS_PER_POUR_SECOND: f64 = 1_000.0;
+const MIN_POUR_SECONDS: f64 = 0.4;
+const MAX_POUR_SECONDS: f64 = 12.0;
+const COIN_INTERVAL: f64 = 0.08;
+const COIN_LIFETIME: f64 = 1.3;
 const COUNT_SECONDS: f64 = 1.0;
 
 /// Presentation only: snapshots and the treasury always retain the exact total.
@@ -59,22 +63,28 @@ impl Counter {
     }
 }
 
-/// One bounded shower, driven by fresh output rather than repaint frequency.
+/// Fresh output fills a bounded reservoir of pouring time. Refills leave coins
+/// already in flight alone; after the reservoir empties, they finish landing.
 #[derive(Default)]
 pub(super) struct Rain {
     previous: Option<(String, u64, bool)>,
-    started: Option<f64>,
-    coins: usize,
+    pour: Option<Pour>,
+    coins: Vec<Coin>,
+    phase: usize,
+}
+
+struct Pour {
+    until: f64,
+    next_coin: f64,
+}
+
+struct Coin {
+    born: f64,
+    phase: usize,
 }
 
 impl Rain {
     pub(super) fn update(&mut self, date: &str, output: u64, now: f64, ready: bool) {
-        if self
-            .started
-            .is_some_and(|start| now - start >= RAIN_SECONDS)
-        {
-            self.started = None;
-        }
         let previous = self.previous.replace((date.into(), output, ready));
         let Some((old_date, old_output, was_ready)) = previous else {
             return;
@@ -82,27 +92,59 @@ impl Rain {
         // Loading history, returning to the hold, a new day, and reduced motion all
         // establish a baseline. None should look like freshly earned gold.
         if !ready || !was_ready || old_date != date || output < old_output {
-            self.started = None;
-        } else if output > old_output {
-            self.started = Some(now);
-            self.coins = (6 + (output - old_output).ilog10() as usize * 2).min(18);
+            self.pour = None;
+            self.coins.clear();
+            return;
+        }
+        self.advance(now);
+        if output > old_output {
+            let pour = self.pour.get_or_insert(Pour {
+                until: now,
+                next_coin: now,
+            });
+            let added = (output - old_output) as f64 / TOKENS_PER_POUR_SECOND;
+            pour.until =
+                (pour.until.max(now) + added).clamp(now + MIN_POUR_SECONDS, now + MAX_POUR_SECONDS);
+            self.advance(now);
+        }
+    }
+
+    fn advance(&mut self, now: f64) {
+        self.coins.retain(|coin| now - coin.born < COIN_LIFETIME);
+        let Some(pour) = &mut self.pour else { return };
+        // Skip expired births after a slow frame rather than creating a backlog.
+        let skipped = ((now - COIN_LIFETIME - pour.next_coin) / COIN_INTERVAL)
+            .ceil()
+            .max(0.0);
+        pour.next_coin += skipped * COIN_INTERVAL;
+        self.phase = (self.phase + skipped as usize % 19) % 19;
+        while pour.next_coin <= now && pour.next_coin < pour.until {
+            self.coins.push(Coin {
+                born: pour.next_coin,
+                phase: self.phase,
+            });
+            self.phase = (self.phase + 1) % 19;
+            pour.next_coin += COIN_INTERVAL;
+        }
+        if now >= pour.until {
+            self.pour = None;
         }
     }
 
     pub(super) fn animating(&self) -> bool {
-        self.started.is_some()
+        self.pour.is_some() || !self.coins.is_empty()
     }
 
     pub(super) fn paint(&self, painter: &egui::Painter, scene: &Scene, output: u64, now: f64) {
-        let Some(start) = self.started else { return };
         let px = scene.px;
         let base = area(scene).center_bottom() - vec2(0.0, px);
         let scale = pile_scale(output);
-        for index in 0..self.coins {
-            let age = (now - start) as f32 - index as f32 * 0.025;
-            if !(0.0..1.3).contains(&age) {
+        for coin in &self.coins {
+            let age = (now - coin.born) as f32;
+            if !(0.0..COIN_LIFETIME as f32).contains(&age) {
                 continue;
             }
+            let index = coin.phase;
             let spread = ((index * 7 % 19) as f32 / 18.0 - 0.5) * 14.0;
             let x = spread * scale;
             let landing = base + vec2(x, -14.0 * scale * (1.0 - spread.abs() / 10.0)) * px;
@@ -113,7 +155,7 @@ impl Rain {
                 let bounce = ((age - 0.7) / 0.4).min(1.0);
                 3.0 * 4.0 * bounce * (1.0 - bounce)
             };
-            let fade = ((1.3 - age) / 0.2).min(1.0);
+            let fade = ((COIN_LIFETIME as f32 - age) / 0.2).min(1.0);
             let width = if ((age * 12.0 + index as f32) as usize).is_multiple_of(2) {
                 1.8
             } else {
@@ -168,14 +210,7 @@ pub(super) fn hit(scene: &Scene, p: Pos2) -> bool {
     alcove(scene).contains(p)
 }
 
-pub(super) fn paint(
-    painter: &egui::Painter,
-    sprites: &Sprites,
-    scene: &Scene,
-    spend: &Snapshot,
-    output: u64,
-    shown: u64,
-) {
+pub(super) fn paint(painter: &egui::Painter, sprites: &Sprites, scene: &Scene, output: u64) {
     sprites.masonry(painter, alcove(scene));
     let tiers = tier(output);
     let rect = area(scene);
@@ -204,6 +239,11 @@ pub(super) fn paint(
             1.0,
         );
     }
+}
+
+/// Draw last so a continuous pour cannot obscure the total or its error indicator.
+pub(super) fn headline(painter: &egui::Painter, scene: &Scene, spend: &Snapshot, shown: u64) {
+    let px = scene.px;
     let label = if spend.error.is_some() {
         "Spend !".into()
     } else {
@@ -213,7 +253,7 @@ pub(super) fn paint(
         Color32::from_rgb(255, 214, 83).gamma_multiply(if spend.scanning { 0.7 } else { 1.0 });
     let bounds = Rect::from_min_max(
         alcove(scene).min + vec2(px, px),
-        egui::pos2(alcove(scene).right() - px, rect.top()),
+        egui::pos2(alcove(scene).right() - px, area(scene).top()),
     );
     let size = (5.6 * px).max(15.75);
     let mut galley = painter.layout_no_wrap(label.clone(), FontId::proportional(size), color);
@@ -306,11 +346,70 @@ mod tests {
         assert!(!rain.animating());
         rain.update("2026-10-23", 101, 2.0, true);
         assert!(rain.animating());
-        assert_eq!(rain.coins, 6);
+        assert_eq!(rain.coins.len(), 1);
+        assert_eq!(rain.pour.as_ref().unwrap().until, 2.4);
         rain.update("2026-10-23", 101, 4.0, true);
         assert!(!rain.animating());
         rain.update("2026-10-23", u64::MAX, 5.0, true);
-        assert_eq!(rain.coins, 18);
+        assert_eq!(rain.pour.as_ref().unwrap().until, 17.0);
+    }
+
+    #[test]
+    fn more_gold_pours_longer_and_refills_preserve_airborne_coins() {
+        let date = "2026-10-23";
+        let mut small = Rain::default();
+        let mut large = Rain::default();
+        for rain in [&mut small, &mut large] {
+            rain.update(date, 0, 0.0, true);
+        }
+        small.update(date, 1_000, 1.0, true);
+        large.update(date, 5_000, 1.0, true);
+        assert_eq!(small.pour.as_ref().unwrap().until, 2.0);
+        assert_eq!(large.pour.as_ref().unwrap().until, 6.0);
+
+        let first_coin = large.coins[0].born;
+        large.update(date, 7_000, 1.5, true);
+        assert_eq!(large.pour.as_ref().unwrap().until, 8.0);
+        assert_eq!(large.coins[0].born, first_coin);
+        large.update(date, 7_000, 1.6, true);
+        assert_eq!(large.pour.as_ref().unwrap().until, 8.0);
+
+        small.update(date, 1_000, 4.0, true);
+        large.update(date, 7_000, 4.0, true);
+        assert!(!small.animating());
+        assert!(large.animating());
+        large.update(date, 7_000, 8.0, true);
+        assert!(large.pour.is_none());
+        assert!(
+            large.animating(),
+            "last coins finish landing after pouring stops"
+        );
+        large.update(date, 7_000, 9.3, true);
+        assert!(!large.animating());
+    }
+
+    #[test]
+    fn sustained_output_keeps_pouring_with_bounded_reservoir_and_particles() {
+        let date = "2026-10-23";
+        let mut rain = Rain::default();
+        rain.update(date, 0, 0.0, true);
+        for tick in 1..=100 {
+            let now = tick as f64 * 3.0;
+            rain.update(date, tick * 5_000, now, true);
+            let until = rain.pour.as_ref().unwrap().until;
+            assert!(until > now + 3.0);
+            assert!(until <= now + super::MAX_POUR_SECONDS);
+            assert!(!rain.coins.is_empty());
+            assert!(rain.coins.len() <= 18);
+        }
+        rain.update(date, 500_000, 310.0, true);
+        assert!(rain.animating());
+        assert!(
+            rain.coins.len() <= 18,
+            "slow frames do not replay old births"
+        );
+        rain.update(date, 500_000, 400.0, true);
+        assert!(!rain.animating());
     }
 
     #[test]
