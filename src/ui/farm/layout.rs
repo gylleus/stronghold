@@ -13,9 +13,7 @@ use std::collections::{BTreeSet, HashMap, HashSet};
 use eframe::egui::{Pos2, Rect, Vec2, pos2, vec2};
 use serde::{Deserialize, Serialize};
 
-use crate::model::{
-    ClanSnapshot, EdgeKind, Node, NodeId, NodeKind, NodeState, RepoIndex, dispatch_ended,
-};
+use crate::model::{ClanSnapshot, EdgeKind, Node, NodeId, NodeKind, NodeState, RepoIndex};
 use crate::orca::AgentIdentity;
 
 use super::rooms::{Demand, LABEL_GAP, RoomPlan};
@@ -789,18 +787,6 @@ fn chamber_rank(state: NodeState) -> u8 {
     }
 }
 
-/// A dispatch record that is no dwarf: its terminal is gone and its dispatch ended, so it is a
-/// past attempt (often superseded by a re-dispatch of the same task). Released workers keep
-/// fading out instead, and a dispatch still open without its terminal stays, as failed.
-fn is_history(node: &Node) -> bool {
-    (matches!(node.kind, NodeKind::Inspector | NodeKind::Lorekeeper)
-        && (!node.live || node.released_at_ms.is_some() || node.state == NodeState::Done))
-        || node.kind == NodeKind::Worker
-            && !node.live
-            && node.released_at_ms.is_none()
-            && dispatch_ended(node)
-}
-
 /// Runs whose tasks have all completed or failed and that have no worker left in `nodes`:
 /// their coordinator may be at other work, so the run gets no tunnel.
 fn finished_runs<'a>(snapshot: &'a ClanSnapshot, nodes: &[&Node]) -> HashSet<&'a str> {
@@ -919,7 +905,7 @@ fn layout_librarians(input: &FarmInput, rect: Rect, plan: &mut RoomPlan) -> Scen
         .filter(|n| {
             n.kind == NodeKind::Lorekeeper
                 && !input.hidden.contains(&n.id)
-                && !is_history(n)
+                && !n.is_history()
                 && !input
                     .attention
                     .iter()
@@ -974,7 +960,7 @@ fn layout_rooms(input: &FarmInput, rect: Rect, plan: &mut RoomPlan) -> Scene {
     let present: Vec<&Node> = snapshot
         .nodes
         .iter()
-        .filter(|n| !input.hidden.contains(&n.id) && !is_history(n))
+        .filter(|n| !input.hidden.contains(&n.id) && !n.is_history())
         .collect();
     let finished = finished_runs(snapshot, &present);
     // A finished run's coordinator is just a terminal now: no tunnel of its own.

@@ -124,11 +124,14 @@ fn clan() -> ClanData {
 }
 
 fn status_view() -> StatusView {
-    let data = clan();
-    let snapshot = ClanSnapshot::build(&data, NOW);
+    view_for(&clan())
+}
+
+fn view_for(data: &ClanData) -> StatusView {
+    let snapshot = ClanSnapshot::build(data, NOW);
     StatusView::build(&ViewInputs {
         snapshot: Some(&snapshot),
-        data: Some(&data),
+        data: Some(data),
         claude: None,
         whip_status: &WhipStatus {
             enabled: true,
@@ -797,6 +800,7 @@ fn invalid_arguments_are_tool_errors_and_call_nothing() {
         ),
         ("set_whip", json!({})),
         ("list_agents", json!({"live": "yes"})),
+        ("list_agents", json!({"include_history": "yes"})),
         ("spawn_session", json!({"prompt": "x"})),
         ("spawn_session", json!({"mode": "later", "prompt": "x"})),
         ("spawn_session", json!({"mode": "worktree", "prompt": "x"})),
@@ -1152,6 +1156,55 @@ fn list_agents_filters_and_limits() {
     let r = call(&mut server, "list_agents", json!({"state": "bogus"}));
     assert!(is_error(&r));
     assert!(text(&r).contains("unknown state"));
+}
+
+#[test]
+fn historical_attempts_are_opt_in_online_and_offline_without_changing_clan_counts() {
+    let mut data = clan();
+    let mut old = data.workers[0].clone();
+    old.dispatch_id = "previous-attempt".into();
+    old.agent_terminal_handle = Some("closed-terminal".into());
+    old.dispatch_status = Some(crate::orca::DispatchStatus::Failed);
+    data.workers.push(old);
+    let view = view_for(&data);
+    assert_eq!(view.history.len(), 1);
+    assert_eq!(view.clan.agents, 3);
+    assert_eq!(view.clan.runs[0].workers, 1);
+    for offline in [false, true] {
+        let mut control = FakeControl::default();
+        if offline {
+            control.fallback = Some(HeadlessControl::from_view(view.clone(), Arc::new(Screens)));
+            control
+                .replies
+                .insert("agents".into(), Err(CallError::NotRunning));
+        }
+        let mut server =
+            McpServer::new(HeadlessControl::from_view(view.clone(), Arc::new(Screens)));
+        // The real fallback uses the same published view and server-side filter.
+        let result = if offline {
+            call(
+                &mut McpServer::new(control),
+                "list_agents",
+                json!({"include_history":true,"live":false}),
+            )
+        } else {
+            call(
+                &mut server,
+                "list_agents",
+                json!({"include_history":true,"live":false}),
+            )
+        };
+        assert!(!is_error(&result), "{result}");
+        assert_eq!(result["structuredContent"]["count"], 1);
+        assert_eq!(
+            result["structuredContent"]["agents"][0]["id"],
+            format!("dispatch:{RUN}:previous-attempt")
+        );
+        let normal = call(&mut server, "list_agents", json!({}));
+        assert_eq!(normal["structuredContent"]["count"], 3);
+        let status = call(&mut server, "clan_status", json!({}));
+        assert!(!text(&status).contains("previous-attempt"));
+    }
 }
 
 #[test]
