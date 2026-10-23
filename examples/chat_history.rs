@@ -7,6 +7,8 @@
 //! resumed session. `--scroll-up` scrolls the list up once drawn. With `--shot`, it saves a
 //! screenshot once settled and exits. `--rollout <jsonl>` and `--markdown <md>` load
 //! reproducible fixtures without reading or mutating app/session state.
+//! `--screen-fixture <txt>` previews terminal controls with no live terminal reads.
+//! `--scrollback` selects retained output (use a fixture `orca` on PATH for offline captures).
 
 use std::time::{Duration, Instant};
 
@@ -34,8 +36,24 @@ fn main() -> eframe::Result {
     let flag = |name: &str| args.iter().any(|a| a == name);
     let shot = arg("--shot");
     let light = flag("--light");
+    let show_scrollback = flag("--scrollback");
     let scroll_up = arg("--scroll-up").and_then(|s| s.parse::<f32>().ok());
-    let content = if let Some(path) = arg("--markdown") {
+    let content = if let Some(path) = arg("--screen-fixture") {
+        agent_content(
+            Terminal {
+                handle: "fixture".into(),
+                title: Some("Fewer trips to Orca · fixture".into()),
+                agent_identity: Some(AgentIdentity::Claude),
+                connected: true,
+                ..Default::default()
+            },
+            serde_json::from_value(serde_json::json!({
+                "tail": std::fs::read_to_string(path).expect("screen fixture").lines().collect::<Vec<_>>()
+            })).expect("terminal read fixture"),
+            None,
+            true,
+        )
+    } else if let Some(path) = arg("--markdown") {
         let mut transcript = Transcript::default();
         transcript
             .items
@@ -70,7 +88,11 @@ fn main() -> eframe::Result {
             });
             Ok(Box::new(Pane {
                 content,
-                input: Default::default(),
+                input: {
+                    let mut state = ui::terminal::InputPanelState::default();
+                    state.show_scrollback = show_scrollback;
+                    state
+                },
                 chat: Default::default(),
                 shot,
                 scroll_up,
@@ -138,6 +160,16 @@ fn agent(handle: &str, show_screen: bool) -> Content {
         );
         view
     });
+    agent_content(terminal, screen, view, show_screen)
+}
+
+fn agent_content(
+    terminal: Terminal,
+    screen: stronghold::orca::TerminalRead,
+    view: Option<TranscriptView>,
+    show_screen: bool,
+) -> Content {
+    let handle = terminal.handle.as_str();
     let node = Node {
         id: NodeId::terminal(handle),
         kind: NodeKind::Coordinator,
