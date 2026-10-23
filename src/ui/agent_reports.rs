@@ -1,4 +1,4 @@
-//! Report cards in the Clan sidebar's attention list.
+//! Report cards shared by the Reports window and Clan sidebar.
 
 use crate::{
     attention::Entry,
@@ -14,6 +14,51 @@ pub struct Response {
     pub wrap: Vec<NodeId>,
     pub park: Option<NodeId>,
     pub acknowledge_old: bool,
+}
+
+#[derive(Default)]
+pub struct Panel {
+    open: bool,
+}
+
+impl Panel {
+    pub fn button(&mut self, ui: &mut Ui, entries: &[Entry]) {
+        let count = entries.iter().filter(|e| e.report.is_some()).count();
+        if ui
+            .button(format!("Reports ({count})"))
+            .on_hover_text("Read dwarf reports, questions and blockers, including closed sessions")
+            .clicked()
+        {
+            self.open = !self.open;
+        }
+    }
+
+    pub fn show(
+        &mut self,
+        ctx: &egui::Context,
+        entries: &[Entry],
+        snapshot: &ClanSnapshot,
+    ) -> Response {
+        let mut response = Response::default();
+        egui::Window::new("Reports")
+            .open(&mut self.open)
+            .default_width(480.0)
+            .default_height(420.0)
+            .vscroll(true)
+            .show(ctx, |ui| {
+                let reports: Vec<_> = entries
+                    .iter()
+                    .filter(|e| e.report.is_some())
+                    .cloned()
+                    .collect();
+                if reports.is_empty() {
+                    ui.weak("No pending reports.");
+                } else {
+                    response = rows(ui, &reports, snapshot);
+                }
+            });
+        response
+    }
 }
 
 pub fn rows(ui: &mut Ui, entries: &[Entry], snapshot: &ClanSnapshot) -> Response {
@@ -49,7 +94,7 @@ pub fn rows_at(
             && ui
                 .button(format!("Dismiss all closed ({})", closed_reports.len()))
                 .on_hover_text(
-                    "Acknowledge reports from closed agents and remove them from the hold",
+                    "Acknowledge all reports from closed agents, including questions and blockers",
                 )
                 .clicked()
         {
@@ -122,7 +167,10 @@ fn row(ui: &mut Ui, entry: &Entry, snapshot: &ClanSnapshot, now: i64, response: 
                 } else {
                     ui.visuals().text_color()
                 });
-                if ui.selectable_label(false, text).clicked() {
+                if ui
+                    .add_enabled(node.is_some(), egui::Button::selectable(false, text))
+                    .clicked()
+                {
                     response.select = Some(id.clone());
                 }
                 if entry.report.as_ref().is_some_and(|r| r.kind != "done")
@@ -176,6 +224,38 @@ mod tests {
     use crate::ui::test_util::click_label;
 
     #[test]
+    fn reports_button_opens_readable_closed_reports_with_links_and_dismissal() {
+        for kind in ["done", "question", "blocked"] {
+            let report = crate::agent_reports::Report::new(
+                &serde_json::json!({"kind":kind,"summary":"Please read this report", "url":"https://example.com/report"}),
+                crate::review::mark::Origin { terminal_handle: Some("gone".into()), ..Default::default() },
+                crate::control::server::now_ms(),
+            ).unwrap();
+            let entries = vec![Entry {
+                node_id: report.node_id.clone(),
+                handle: "gone".into(),
+                label: "Gone dwarf".into(),
+                slot: 0,
+                queued_at_ms: report.at_ms,
+                report: Some(report),
+            }];
+            let snapshot = ClanSnapshot::default();
+            let mut panel = Panel::default();
+            click_label("Reports (1)", |ui| panel.button(ui, &entries));
+            assert!(panel.open);
+            click_label("Please read this report", |ui| {
+                panel.show(ui.ctx(), &entries, &snapshot)
+            });
+            let opened = click_label("https://example.com/report", |ui| {
+                panel.show(ui.ctx(), &entries, &snapshot)
+            });
+            assert_eq!(opened.open.as_deref(), Some("https://example.com/report"));
+            let dismissed = click_label("Dismiss", |ui| panel.show(ui.ctx(), &entries, &snapshot));
+            assert_eq!(dismissed.acknowledge, [NodeId::terminal("gone")]);
+        }
+    }
+
+    #[test]
     fn sidebar_offers_individual_and_bulk_closed_report_dismissal() {
         let entries: Vec<_> = ["closed-a", "closed-b", "live"]
             .into_iter()
@@ -199,14 +279,17 @@ mod tests {
                 }
             })
             .collect();
-        let mut snapshot = ClanSnapshot::default();
-        snapshot.apply_reports(&entries);
-        snapshot
-            .nodes
-            .iter_mut()
-            .find(|n| n.id.as_str() == "term:live")
-            .unwrap()
-            .live = true;
+        let snapshot = ClanSnapshot::build(
+            &crate::clan::ClanData {
+                terminals: vec![crate::orca::Terminal {
+                    handle: "live".into(),
+                    connected: true,
+                    ..Default::default()
+                }],
+                ..Default::default()
+            },
+            10,
+        );
         let single = click_label("Dismiss", |ui| rows(ui, &entries, &snapshot));
         assert_eq!(single.acknowledge, vec![NodeId::terminal("closed-a")]);
         let bulk = click_label("Dismiss all closed (2)", |ui| rows(ui, &entries, &snapshot));

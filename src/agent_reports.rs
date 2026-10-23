@@ -11,7 +11,7 @@ use std::{
 };
 
 pub const FILE: &str = "agent-reports.json";
-pub const RULES: &str = "Report directly to {user} with report_to_karl {kind: done|question|blocked, summary, url?}. Your persisted report appears on your node at the top of {user}'s attention list and notifies them, even if Stronghold is offline. It never messages the King. Use ask_user for a question you wait on. {user} acknowledges reports; reports made through ask_user clear when that ask ends. Other reports stay until acknowledged, replaced or the session finishes.";
+pub const RULES: &str = "Report directly to {user} with report_to_karl {kind: done|question|blocked, summary, url?}. Your persisted report appears in {user}'s Reports list and on your live node, and notifies them, even if Stronghold is offline. It never messages the King. Use ask_user for a question you wait on. {user} acknowledges reports; reports made through ask_user clear when that ask ends. Other reports stay until acknowledged, replaced or the session is explicitly closed or finishes.";
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Report {
@@ -197,6 +197,46 @@ impl Store {
     pub fn acknowledge(&mut self, id: &str) -> io::Result<()> {
         if let Some(r) = self.reports.iter_mut().find(|r| r.id == id) {
             r.acknowledged = true;
+            self.save()?;
+        }
+        Ok(())
+    }
+
+    /// A successful explicit close clears every pending report belonging to its sessions.
+    /// Tab closes include sibling handles captured before Orca removes the tab.
+    pub fn acknowledge_closed(
+        &mut self,
+        handles: &[String],
+        dispatch: Option<&str>,
+        tab: Option<&str>,
+    ) -> io::Result<()> {
+        let mut changed = false;
+        for report in &mut self.reports {
+            let matches = handles.iter().any(|h| {
+                report.origin.terminal_handle.as_ref() == Some(h)
+                    || report.node_id == format!("term:{h}")
+            }) || dispatch.is_some_and(|d| {
+                report.origin.dispatch_id.as_deref() == Some(d)
+                    || report
+                        .node_id
+                        .strip_prefix("dispatch:")
+                        .and_then(|id| id.rsplit_once(':'))
+                        .is_some_and(|(_, id)| id == d)
+            }) || tab.is_some_and(|t| {
+                report.origin.tab_id.as_deref() == Some(t)
+                    || report
+                        .origin
+                        .pane_key
+                        .as_deref()
+                        .and_then(|p| p.split_once(':'))
+                        .is_some_and(|(id, _)| id == t)
+            });
+            if matches && !report.acknowledged {
+                report.acknowledged = true;
+                changed = true;
+            }
+        }
+        if changed {
             self.save()?;
         }
         Ok(())

@@ -261,9 +261,17 @@ impl ActionExecutor for OrcaExecutor {
 
     fn execute_noted(&self, action: &Action) -> Result<Option<String>, String> {
         match action {
-            Action::AcknowledgeReport { report_id, .. } => {
+            Action::AcknowledgeReport { node_id, report_id } => {
                 crate::agent_reports::Store::open(&self.reports_path)
-                    .and_then(|mut store| store.acknowledge(report_id))
+                    .and_then(|mut store| {
+                        let origin = store
+                            .reports
+                            .iter()
+                            .find(|r| &r.id == report_id)
+                            .map(|r| r.origin.clone())
+                            .unwrap_or_default();
+                        store.acknowledge_agent(node_id, &origin)
+                    })
                     .map_err(|error| error.to_string())?;
                 Ok(Some("Report acknowledged; closed agent dismissed".into()))
             }
@@ -307,13 +315,65 @@ impl ActionExecutor for OrcaExecutor {
                 activate_orca()?;
                 Ok(Some(note))
             }
-            Action::WorkerStop { dispatch_id, .. } => {
-                worker_stop_outcome(self.client.worker_stop(dispatch_id))
+            Action::WorkerStop {
+                dispatch_id,
+                handle,
+            } => {
+                let result = self.client.worker_stop(dispatch_id);
+                let mut handles: Vec<_> = handle.iter().cloned().collect();
+                if let Ok(stop) = &result
+                    && let Some(handle) = stop.close.as_ref().and_then(|c| c.handle.as_ref())
+                {
+                    handles.push(handle.clone());
+                }
+                let note = worker_stop_outcome(result)?;
+                self.acknowledge_closed(&handles, Some(dispatch_id), None)?;
+                Ok(note)
             }
             Action::CloseTerminal { handle, tab } => {
-                close_outcome(self.client.terminal_close(handle, *tab))
+                let mut handles = vec![handle.clone()];
+                let mut tab_id = None;
+                if *tab {
+                    let list = self.client.terminal_list().map_err(|e| e.to_string())?;
+                    if list.truncated {
+                        return Err("Cannot close tab: terminal list was truncated".into());
+                    }
+                    tab_id = list
+                        .terminals
+                        .iter()
+                        .find(|t| &t.handle == handle)
+                        .and_then(|t| t.tab_id.clone());
+                    if let Some(id) = &tab_id {
+                        handles.extend(
+                            list.terminals
+                                .iter()
+                                .filter(|t| t.tab_id.as_ref() == Some(id))
+                                .map(|t| t.handle.clone()),
+                        );
+                    }
+                }
+                let result = self.client.terminal_close(handle, *tab);
+                if *tab && let Ok(close) = &result {
+                    tab_id = tab_id.or_else(|| close.tab_id.clone());
+                }
+                let note = close_outcome(result)?;
+                self.acknowledge_closed(&handles, None, tab_id.as_deref())?;
+                Ok(note)
             }
         }
+    }
+}
+
+impl OrcaExecutor {
+    fn acknowledge_closed(
+        &self,
+        handles: &[String],
+        dispatch: Option<&str>,
+        tab: Option<&str>,
+    ) -> Result<(), String> {
+        crate::agent_reports::Store::open(&self.reports_path)
+            .and_then(|mut store| store.acknowledge_closed(handles, dispatch, tab))
+            .map_err(|e| format!("Session closed, but clearing its reports failed: {e}"))
     }
 }
 
@@ -708,6 +768,148 @@ printf '%s\n' '{{"ok":true,"result":{{"send":{{"accepted":{accepted}}}}}}}'
     }
 
     #[test]
+    fn tab_and_worker_closes_clear_only_their_own_reports() {
+        use crate::agent_reports::{Report, Store};
+        use std::os::unix::fs::PermissionsExt;
+        for (action, reply, cleared) in [
+            (
+                Action::CloseTerminal {
+                    handle: "agent".into(),
+                    tab: true,
+                },
+                r#"{"ok":true,"result":{"close":{"handle":"agent","tabId":"tab","closeMode":"tab"}}}"#,
+                vec!["term:agent", "term:sibling", "report:pane:tab:leaf"],
+            ),
+            (
+                Action::WorkerStop {
+                    dispatch_id: "dispatch".into(),
+                    handle: None,
+                },
+                r#"{"ok":true,"result":{"dispatchId":"dispatch","state":"stopped","processAction":"none"}}"#,
+                vec!["term:agent"],
+            ),
+            (
+                Action::WorkerStop {
+                    dispatch_id: "dispatch".into(),
+                    handle: Some("agent".into()),
+                },
+                r#"{"ok":true,"result":{"dispatchId":"dispatch","state":"stop_unknown"}}"#,
+                vec![],
+            ),
+            (
+                Action::CloseTerminal {
+                    handle: "agent".into(),
+                    tab: false,
+                },
+                r#"{"ok":false,"error":{"code":"terminal_not_found","message":"gone"}}"#,
+                vec!["term:agent"],
+            ),
+        ] {
+            let dir = tempfile::tempdir().unwrap();
+            let path = dir.path().join(crate::agent_reports::FILE);
+            for handle in ["agent", "sibling", "other", "pane"] {
+                let mut origin = crate::review::mark::Origin::default();
+                if handle == "pane" {
+                    origin.pane_key = Some("tab:leaf".into());
+                } else {
+                    origin.terminal_handle = Some(handle.into());
+                }
+                if handle == "agent" {
+                    origin.dispatch_id = Some("dispatch".into());
+                }
+                let report = Report::new(
+                    &serde_json::json!({"kind":"blocked","summary":"Pending"}),
+                    origin,
+                    1,
+                )
+                .unwrap();
+                Store::open(&path).unwrap().accept(report).unwrap();
+            }
+            let binary = dir.path().join("orca");
+            let list = r#"{"ok":true,"result":{"terminals":[{"handle":"agent","tabId":"tab"},{"handle":"sibling","tabId":"tab"},{"handle":"other","tabId":"elsewhere"}]}}"#;
+            std::fs::write(&binary, format!("#!/bin/sh\nif [ \"$1 $2\" = \"terminal list\" ]; then\nprintf '%s\\n' '{list}'\nelse\nprintf '%s\\n' '{reply}'\nfi\n")).unwrap();
+            std::fs::set_permissions(&binary, std::fs::Permissions::from_mode(0o700)).unwrap();
+            let executor = OrcaExecutor {
+                client: OrcaClient::with_binary(binary),
+                reports_path: path.clone(),
+            };
+            let result = executor.execute(&action);
+            assert_eq!(
+                result.is_ok(),
+                !cleared.is_empty(),
+                "{action:?}: {result:?}"
+            );
+            for report in Store::open(&path).unwrap().reports {
+                assert_eq!(
+                    report.acknowledged,
+                    cleared.contains(&report.node_id.as_str()),
+                    "{action:?}: {}",
+                    report.node_id
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn successful_close_acknowledges_all_pending_reports_and_failed_close_keeps_them() {
+        use crate::agent_reports::{Report, Store};
+        use std::os::unix::fs::PermissionsExt;
+        for succeeds in [true, false] {
+            let dir = tempfile::tempdir().unwrap();
+            let path = dir.path().join(crate::agent_reports::FILE);
+            {
+                let mut store = Store::open(&path).unwrap();
+                for (handle, kind) in [
+                    ("agent", "done"),
+                    ("agent", "question"),
+                    ("agent", "blocked"),
+                    ("other", "done"),
+                ] {
+                    store.reports.push(
+                        Report::new(
+                            &serde_json::json!({"kind":kind,"summary":"Pending"}),
+                            crate::review::mark::Origin {
+                                terminal_handle: Some(handle.into()),
+                                ..Default::default()
+                            },
+                            1,
+                        )
+                        .unwrap(),
+                    );
+                }
+                store.save().unwrap();
+            }
+            let binary = dir.path().join("orca");
+            let reply = if succeeds {
+                r#"{"ok":true,"result":{"close":{"handle":"agent","ptyKilled":true}}}"#
+            } else {
+                r#"{"ok":false,"error":{"code":"close_failed","message":"refused"}}"#
+            };
+            std::fs::write(&binary, format!("#!/bin/sh\nprintf '%s\\n' '{}'\n", reply)).unwrap();
+            std::fs::set_permissions(&binary, std::fs::Permissions::from_mode(0o700)).unwrap();
+            let executor = OrcaExecutor {
+                client: OrcaClient::with_binary(binary),
+                reports_path: path.clone(),
+            };
+            let outcome = executor.execute(&Action::CloseTerminal {
+                handle: "agent".into(),
+                tab: false,
+            });
+            assert_eq!(outcome.is_ok(), succeeds, "{outcome:?}");
+            let store = Store::open(&path).unwrap();
+            for report in &store.reports {
+                assert_eq!(
+                    report.acknowledged,
+                    succeeds && report.node_id == "term:agent",
+                    "{} {}",
+                    report.node_id,
+                    report.kind
+                );
+            }
+        }
+    }
+
+    #[test]
     fn closed_report_actions_persist_dismissal_without_contacting_orca() {
         use crate::{
             agent_reports::{Report, Store},
@@ -738,7 +940,24 @@ printf '%s\n' '{{"ok":true,"result":{{"send":{{"accepted":{accepted}}}}}}}'
             ..Default::default()
         };
         let mut queue = AttentionQueue::load(dir.path().join(crate::attention::FILE));
-        let mut snapshot = ClanSnapshot::build(&data, 10);
+        let mut previous_data = data.clone();
+        for handle in ["ghost-a", "ghost-b"] {
+            previous_data.terminals.push(crate::orca::Terminal {
+                handle: handle.into(),
+                connected: true,
+                ..Default::default()
+            });
+        }
+        let mut snapshot = ClanSnapshot::build(&previous_data, 10);
+        for node in &mut snapshot.nodes {
+            if node.id.as_str() != "term:live" {
+                node.live = false;
+                node.label = format!(
+                    "Last known {}",
+                    node.terminal_handle.as_deref().unwrap_or_default()
+                );
+            }
+        }
         snapshot.apply_reports(queue.ordered_entries());
         let ids = [NodeId::terminal("ghost-a"), NodeId::terminal("ghost-b")];
         let plan = crate::close::plan_bulk_close(

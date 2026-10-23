@@ -193,8 +193,8 @@ impl AttentionQueue {
         let Some(path) = self.reports_path() else {
             return false;
         };
-        if let Err(e) =
-            crate::agent_reports::Store::open(&path).and_then(|mut s| s.acknowledge(&report.id))
+        if let Err(e) = crate::agent_reports::Store::open(&path)
+            .and_then(|mut s| s.acknowledge_agent(node.as_str(), &report.origin))
         {
             log::warn!("acknowledging agent report: {e}");
             return false;

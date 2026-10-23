@@ -439,7 +439,14 @@ fn closed_report_agents_can_be_dismissed_individually_and_in_bulk() {
             }
         })
         .collect();
+    // A previously displayed stand-in can still be deleted during an upgrade/poll.
     let mut snapshot = ClanSnapshot::default();
+    for entry in &entries {
+        let mut ghost = node(&entry.node_id, NodeKind::Terminal, Some(&entry.handle));
+        ghost.live = false;
+        snapshot.nodes.push(ghost);
+    }
+    snapshot.add_king();
     snapshot.apply_reports(&entries);
     let ghosts: Vec<_> = snapshot
         .nodes
