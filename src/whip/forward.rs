@@ -16,10 +16,10 @@
 //! notification per Run. Forwarding is live even when the whip is in dry run: it only delivers
 //! facts. The forwarded set survives restarts ([`load_forwarded`] / [`save_forwarded`],
 //! `forwarded.json` next to `settings.json`), so events that arrived while Stronghold was down are
-//! forwarded on start. Pending events survive inbox eviction and age limits; newly discovered
-//! events are considered up to [`MAX_EVENT_AGE_MS`] old. Without that file the first tick counts
+//! forwarded on start. Pending bus events survive inbox eviction and age limits; newly discovered
+//! events are considered up to [`MAX_EVENT_AGE_MS`] old. Failure digests are revalidated each tick. Without that file the first tick counts
 //! events older than [`STARTUP_REPLAY_MS`] as already handled. Runs with an attendant (see
-//! [`crate::clan::RunRoles`]) are left to it.
+//! [`crate::clan::RunRoles`]) leave bus events to it; synthetic failure digests still reach the coordinator.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
@@ -33,6 +33,7 @@ use crate::detect::claude_session_live;
 use crate::orca::{InboxMessage, MessageType, Timestamp};
 use crate::whip::actions::WhipAction;
 use crate::whip::progress::ProgressReport;
+use crate::whip::rules::failures as task_failures;
 use crate::whip::rules::{StallFinding, StallReason, StallTarget};
 
 /// Events older than this are history, never forwarded.
@@ -65,7 +66,7 @@ const FORWARDED: &[MessageType] = &[
 /// One thing a coordinator must hear about.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Event {
-    /// Dedupe key: the message id, `revived:<task id>` or `unreported:<task id>:<dispatch id>`.
+    /// Dedupe key: a message id, revived/unreported task attempt, or failed-run episode.
     pub key: String,
     pub run_id: String,
     pub at_ms: i64,
@@ -96,6 +97,7 @@ struct Failures {
 #[derive(Debug, Default)]
 pub struct Forwarder {
     seeded: bool,
+    failure_episodes: task_failures::Episodes,
     /// Unsent events retained even after they leave the inbox or age out.
     pending: BTreeMap<String, Event>,
     /// Keys forwarded (or seeded) with their event time, pruned to events still visible or
@@ -134,6 +136,7 @@ impl Forwarder {
         std::mem::take(&mut self.changed).then(|| ForwardedState {
             sent: self.sent.clone(),
             pending: self.pending.clone(),
+            failure_episodes: self.failure_episodes.clone(),
         })
     }
 
@@ -142,6 +145,7 @@ impl Forwarder {
             seeded: true,
             sent: state.sent,
             pending: state.pending,
+            failure_episodes: state.failure_episodes,
             ..Self::default()
         }
     }
@@ -162,16 +166,56 @@ impl Forwarder {
         findings: &[StallFinding],
         now_ms: i64,
     ) -> Vec<WhipAction> {
+        let previous = self.failure_episodes.clone();
+        task_failures::reconcile(&mut self.failure_episodes, data);
+        self.changed |= previous != self.failure_episodes;
         let mut events = collect_events(data, report, findings, now_ms);
+        let mut current_failure_keys = BTreeSet::new();
+        let mut due_failure_keys = BTreeSet::new();
+        for (run, episode) in &self.failure_episodes {
+            current_failure_keys.insert(episode.key.clone());
+            let failures: Vec<_> = task_failures::for_run(data, run)
+                .into_iter()
+                .filter(|f| f.overdue(now_ms, task_failures::DIGEST_AFTER_MS))
+                .collect();
+            if failures.is_empty() {
+                continue;
+            }
+            due_failure_keys.insert(episode.key.clone());
+            if data.errors.is_empty() {
+                events.push(Event {
+                    key: episode.key.clone(),
+                    run_id: run.clone(),
+                    at_ms: now_ms,
+                    line: task_failures::summary(&failures),
+                });
+            }
+        }
+        // Unlike bus facts, an unsent digest is obsolete as soon as its failures are handled.
+        if data.errors.is_empty() {
+            let before = self.pending.len();
+            self.pending.retain(|key, event| {
+                !key.starts_with("failed-run:")
+                    || due_failure_keys.contains(key)
+                    || (current_failure_keys.contains(key)
+                        && !data.tasks.contains_key(&event.run_id))
+            });
+            self.changed |= before != self.pending.len();
+        }
         for pending in self.pending.values() {
-            if !events.iter().any(|e| e.key == pending.key) {
+            if !pending.key.starts_with("failed-run:")
+                && !events.iter().any(|e| e.key == pending.key)
+            {
                 events.push(pending.clone());
             }
         }
         let visible: BTreeSet<&str> = events.iter().map(|e| e.key.as_str()).collect();
         let before = self.sent.len();
-        self.sent
-            .retain(|k, at| visible.contains(k.as_str()) || now_ms - *at <= MAX_EVENT_AGE_MS);
+        self.sent.retain(|k, at| {
+            visible.contains(k.as_str())
+                || current_failure_keys.contains(k)
+                || now_ms - *at <= MAX_EVENT_AGE_MS
+        });
         self.changed |= self.sent.len() != before;
         self.in_flight.retain(|k, _| visible.contains(k.as_str()));
         if !self.seeded {
@@ -212,10 +256,18 @@ impl Forwarder {
         let mut per_coordinator: BTreeMap<String, Vec<&Event>> = BTreeMap::new();
         for (run_id, run_events) in by_run {
             let roles = data.run_roles(&run_id);
-            if roles.attendant.is_some() {
-                for e in run_events {
-                    self.mark_sent(&e.key, e.at_ms);
-                }
+            let run_events: Vec<_> = run_events
+                .into_iter()
+                .filter(|e| {
+                    if roles.attendant.is_some() && !e.key.starts_with("failed-run:") {
+                        self.mark_sent(&e.key, e.at_ms);
+                        false
+                    } else {
+                        true
+                    }
+                })
+                .collect();
+            if run_events.is_empty() {
                 continue;
             }
             let reachable = roles
@@ -345,6 +397,8 @@ pub struct ForwardedState {
     pub sent: BTreeMap<String, i64>,
     #[serde(default)]
     pending: BTreeMap<String, Event>,
+    #[serde(default)]
+    failure_episodes: task_failures::Episodes,
 }
 
 /// Reads the forwarded set saved at `path`. `None` when there is none or it is unreadable
@@ -597,6 +651,68 @@ mod tests {
                 _ => None,
             })
             .collect()
+    }
+
+    #[test]
+    fn failed_run_digest_is_once_per_episode_and_survives_restart() {
+        let mut data = clan(CLAUDE_IDLE, vec![]);
+        let task = &mut data.tasks.get_mut(RUN).unwrap()[0];
+        task.status = TaskStatus::Failed;
+        task.completed_at = Some(Timestamp::Millis(NOW));
+        task.result = Some("tests failed".into());
+        let mut other = task.clone();
+        other.id = "t2".into();
+        data.tasks.get_mut(RUN).unwrap().push(other);
+        let mut f = Forwarder::new();
+        assert!(tick(&mut f, &data, NOW + 15 * MIN - 1).is_empty());
+        // A later coordinator message must not erase unhandled failures.
+        data.inbox
+            .push(msg("coord", COORD, "heartbeat", NOW + 15 * MIN, "working"));
+        let actions = tick(&mut f, &data, NOW + 15 * MIN);
+        assert!(
+            actions
+                .iter()
+                .any(|a| matches!(a, WhipAction::Forward {text, ..}
+            if text.contains("2 failed, no retry") && text.contains("tests failed")))
+        );
+        assert!(actions.iter().all(WhipAction::live_in_dry_run));
+        let (handle, keys, runs) = forward_of(&actions);
+        f.record(&handle, &keys, &runs, Ok(()), NOW + 15 * MIN);
+        let state = f.take_changed().unwrap();
+        let encoded = serde_json::to_string(&state).unwrap();
+        let mut f = Forwarder::from_state(serde_json::from_str(&encoded).unwrap());
+        data.tasks.get_mut(RUN).unwrap()[0].status = TaskStatus::Ready;
+        assert!(tick(&mut f, &data, NOW + 8 * 60 * MIN).is_empty());
+        data.tasks.get_mut(RUN).unwrap()[1].status = TaskStatus::Completed;
+        assert!(tick(&mut f, &data, NOW + 8 * 60 * MIN + 1).is_empty());
+        let task = &mut data.tasks.get_mut(RUN).unwrap()[0];
+        task.status = TaskStatus::Failed;
+        task.completed_at = Some(Timestamp::Millis(NOW + 8 * 60 * MIN));
+        let actions = tick(&mut f, &data, NOW + 8 * 60 * MIN + 15 * MIN);
+        assert!(
+            actions
+                .iter()
+                .any(|a| matches!(a, WhipAction::Forward {text, ..}
+            if text.contains("1 failed, no retry")))
+        );
+        assert_ne!(forward_of(&actions).1, keys);
+    }
+
+    #[test]
+    fn pending_failed_digest_clears_on_retry_but_send_failure_retries() {
+        let mut data = clan(CLAUDE_IDLE, vec![]);
+        let task = &mut data.tasks.get_mut(RUN).unwrap()[0];
+        task.status = TaskStatus::Failed;
+        task.completed_at = Some(Timestamp::Millis(NOW - 20 * MIN));
+        task.result = Some("build failed".into());
+        let mut f = Forwarder::new();
+        let (handle, keys, runs) = forward_of(&tick(&mut f, &data, NOW));
+        f.record(&handle, &keys, &runs, Err("offline"), NOW);
+        assert_eq!(forward_of(&tick(&mut f, &data, NOW + 1)).1, keys);
+        f.record(&handle, &keys, &runs, Err("offline"), NOW + 1);
+        data.tasks.get_mut(RUN).unwrap()[0].status = TaskStatus::Ready;
+        assert!(tick(&mut f, &data, NOW + 2 * MIN).is_empty());
+        assert!(f.take_changed().unwrap().pending.is_empty());
     }
 
     #[test]

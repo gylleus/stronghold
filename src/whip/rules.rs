@@ -4,6 +4,8 @@
 //! for how long. It is pure and decides nothing about nudging; cooldowns and escalation live in
 //! `actions`. See PLAN.md "Whip design" and `docs/heartbeat-convention.md`.
 
+pub mod failures;
+
 use std::collections::BTreeSet;
 
 use crate::clan::ClanData;

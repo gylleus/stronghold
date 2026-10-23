@@ -1,3 +1,5 @@
+//! Add `--failures` to preview the run failure details with synthetic tasks.
+//!
 //! `STRONGHOLD_DATA_DIR=/tmp/queue-demo cargo run --example attention_queue -- --shot /tmp/queue.png`
 
 use eframe::egui::{self, Event, ViewportCommand};
@@ -18,7 +20,8 @@ fn main() -> eframe::Result {
         .iter()
         .position(|a| a == "--shot")
         .map(|i| args[i + 1].clone());
-    let narrow = args.iter().any(|a| a == "--narrow");
+    let failures = args.iter().any(|a| a == "--failures");
+    let narrow = failures || args.iter().any(|a| a == "--narrow");
     eframe::run_native(
         "Audience",
         eframe::NativeOptions {
@@ -32,7 +35,13 @@ fn main() -> eframe::Result {
         },
         Box::new(move |cc| {
             stronghold::ui::theme::install(&cc.egui_ctx);
-            Ok(Box::new(Demo::new(shot, narrow)))
+            let mut demo = Demo::new(shot, narrow);
+            if failures {
+                demo.failure_fixture();
+                cc.egui_ctx
+                    .data_mut(|d| d.insert_temp(egui::Id::new(("run-failures", "demo")), true));
+            }
+            Ok(Box::new(demo))
         }),
     )
 }
@@ -45,6 +54,7 @@ struct Demo {
     shot: Option<String>,
     since: Instant,
     stage: u8,
+    failures: bool,
 }
 
 impl Demo {
@@ -104,7 +114,44 @@ impl Demo {
             shot,
             since: Instant::now(),
             stage: 0,
+            failures: false,
         }
+    }
+
+    fn failure_fixture(&mut self) {
+        use serde_json::json;
+        let now = stronghold::control::server::now_ms();
+        let mut data = stronghold::clan::ClanData::default();
+        data.runs.push(
+            serde_json::from_value(
+                json!({"id":"demo", "objective":"Restore checkout", "coordinator_handle":"Ash"}),
+            )
+            .unwrap(),
+        );
+        data.tasks.insert("demo".into(), [
+            ("Compile checkout", "Build failed: unresolved import", "error[E0432]: unresolved import `payments::Receipt`"),
+            ("Run integration tests", "Database connection refused", "checkout_test failed\nConnection refused at localhost:5432"),
+        ].into_iter().enumerate().map(|(i, (title, reason, output))| {
+            let handle = format!("worker{i}");
+            data.terminals.push(stronghold::orca::Terminal { handle:handle.clone(), preview:Some(output.into()), ..Default::default() });
+            serde_json::from_value(json!({"id":format!("task{i}"), "status":"failed", "display_name":title, "result":reason, "assignee_handle":handle, "completed_at":now - 70 * 60_000})).unwrap()
+        }).collect());
+        self.snapshot.runs = vec![stronghold::model::RunSummary {
+            id: "demo".into(),
+            objective: Some("Restore checkout".into()),
+            coordinator: Some(NodeId::terminal("Ash")),
+            task_counts: Some(stronghold::model::TaskCounts {
+                failed: 2,
+                completed: 5,
+                ..Default::default()
+            }),
+        }];
+        self.snapshot.nodes[0].run_id = Some("demo".into());
+        self.snapshot.run_failures.insert(
+            "demo".into(),
+            stronghold::whip::rules::failures::for_run(&data, "demo"),
+        );
+        self.failures = true;
     }
 
     fn capture(&mut self, ctx: &egui::Context) {
@@ -134,6 +181,10 @@ impl Demo {
             let bytes: Vec<u8> = image.pixels.iter().flat_map(|p| p.to_array()).collect();
             image::save_buffer(&file, &bytes, w as u32, h as u32, image::ColorType::Rgba8).unwrap();
             println!("saved {file}");
+            if self.failures {
+                ctx.send_viewport_cmd(ViewportCommand::Close);
+                return;
+            }
             match self.stage {
                 1 => {
                     self.queue.remove(&NodeId::terminal("Ash"));
@@ -163,6 +214,13 @@ impl Demo {
 
 impl eframe::App for Demo {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+        if self.failures {
+            egui::CentralPanel::default().show(ui, |ui| {
+                stronghold::ui::sidebar::sidebar(ui, &self.snapshot, &mut Default::default());
+            });
+            self.capture(ui.ctx());
+            return;
+        }
         for command in keys::take_commands(ui.ctx()) {
             if let KeyCommand::QueueSlot(slot) = command
                 && let Some(id) = self.clan.selection().iter().next()

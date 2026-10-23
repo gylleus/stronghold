@@ -84,6 +84,7 @@ pub fn rows_at(
             .iter()
             .filter(|e| {
                 e.report.is_some()
+                    && e.failure_run().is_none()
                     && snapshot
                         .node(&NodeId(e.node_id.clone()))
                         .is_none_or(|n| !n.live)
@@ -148,8 +149,13 @@ pub fn rows_at(
 
 fn row(ui: &mut Ui, entry: &Entry, snapshot: &ClanSnapshot, now: i64, response: &mut Response) {
     let id = NodeId(entry.node_id.clone());
-    let node = snapshot.node(&id);
-    let closed = node.is_none_or(|n| !n.live);
+    let focus = entry
+        .failure_run()
+        .and_then(|run| snapshot.run(run))
+        .and_then(|r| r.coordinator.as_ref())
+        .unwrap_or(&id);
+    let node = snapshot.node(focus);
+    let closed = entry.failure_run().is_none() && node.is_none_or(|n| !n.live);
     ui.push_id((&entry.node_id, entry.report.is_some()), |ui| {
         egui::Frame::group(ui.style()).show(ui, |ui| {
             ui.horizontal(|ui| {
@@ -171,7 +177,7 @@ fn row(ui: &mut Ui, entry: &Entry, snapshot: &ClanSnapshot, now: i64, response: 
                     .add_enabled(node.is_some(), egui::Button::selectable(false, text))
                     .clicked()
                 {
-                    response.select = Some(id.clone());
+                    response.select = Some(focus.clone());
                 }
                 if entry.report.as_ref().is_some_and(|r| r.kind != "done")
                     && ui
