@@ -87,7 +87,7 @@ fn agents_use_existing_worktree_plan_with_codex_bypass() {
             panic!("not an agent")
         };
         assert_eq!(args.mode, ModeName::Worktree);
-        assert_eq!(args.agent, expected);
+        assert_eq!(args.agent, Some(expected));
         assert!(args.model.is_none() && args.effort.is_none());
         let req = args.resolve(&catalog(), &[], &[]).unwrap();
         assert!(matches!(req.target, SpawnTarget::Worktree { .. }));

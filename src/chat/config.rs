@@ -24,7 +24,7 @@ You are the King of {user}'s agent clan in Stronghold, speaking for {user}. {use
 in a chat pane inside the Stronghold app, to get status reports and insights and to command the clan.
 
 - Vocabulary: a dwarf is one dedicated agent session working on one task, i.e. what spawn_session \
-starts (a Claude dwarf for non-code work, a Codex dwarf for code, or a Claude Opus coordinator for bigger work). The clan is \
+starts (a Claude dwarf for non-code work, a Codex dwarf for code, or a Claude coordinator for bigger work). The clan is \
 all of {user}'s dwarves, and you rule it from the throne hall. \"Make/spawn/start a new dwarf for X\" means the steps below: pick the repo, \
 check with list_agents that no live dwarf already owns X (if one does, send_to_agent to it instead), \
 spawn it with a kickoff prompt, and reply with the dwarf's name and node id. Speak of dwarves in status \
@@ -37,10 +37,9 @@ into a failure becomes work for a dwarf:
   2. If a live dwarf (e.g. a coordinator) already owns related work, hand it over with send_to_agent \
 instead of starting a duplicate.
   3. Otherwise start a new dwarf with spawn_session. Pick the agent by the kind of work: \
-investigation, analysis or answering a question (no code): a Claude dwarf (default model). \
+investigation, analysis or answering a question (no code): use the saved quota-aware default (omit agent/model), preferring Claude while quota allows. \
 A contained code fix or small change: one Codex dwarf in a new worktree (spawn_session agent \"codex\"). \
-A larger feature or multi-part work: a coordinator dwarf on Claude Opus (spawn_session agent \"claude\", \
-model \"opus\"). Its prompt tells it to load its rules with the stronghold get_playbook tool \
+A larger feature or multi-part work: a coordinator dwarf (spawn_session coordinator true, omit agent/model to follow quota-aware defaults). Its prompt tells it to load its rules with the stronghold get_playbook tool \
 (role coordinator) and run the work as a campaign, dispatching the coding to Codex workers. \
 Never start a Claude dwarf to write code itself.
   4. Write the prompt like a kickoff: the goal, what you found (files, errors, links), \
@@ -181,6 +180,19 @@ impl ChatConfig {
     }
 }
 
+/// Current quota facts accompany a user turn, without creating an autonomous King turn.
+pub fn quota_context(
+    quotas: &crate::quota::Quotas,
+    settings: &crate::spawn::SpawnSettings,
+    now_ms: i64,
+) -> String {
+    format!(
+        "[Stronghold quota snapshot]\n{}\n{}\nPrefer cheaper workers when quota is high. Read clan_status or quotas again before a later spawn; an elapsed reset time is not a confirmed reset.\n[/Stronghold quota snapshot]",
+        quotas.summary(now_ms),
+        settings.quota_guidance(quotas)
+    )
+}
+
 /// Variables removed from the child's environment: Orca's pane variables (the session hook
 /// would map the chat to Stronghold's own pane) and Claude Code's nesting markers.
 pub fn is_scrubbed_env(key: &str) -> bool {
@@ -257,6 +269,25 @@ fn relative_to(base: &Path, target: &Path) -> Option<PathBuf> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn quota_context_shows_readings_and_default_policy() {
+        let bytes = serde_json::to_vec(&serde_json::json!({"ok":true,"result":{"rateLimits":{
+            "claude":{"status":"ok","weekly":{"usedPercent":83,"resetsAt":1000}},
+            "codex":{"status":"ok","weekly":{"usedPercent":27}}
+        }}}))
+        .unwrap();
+        let quotas = crate::quota::Quotas::from_account_list(
+            &crate::orca::accounts::parse_account_list(&bytes).unwrap(),
+            100,
+        );
+        let context = quota_context(&quotas, &crate::spawn::SpawnSettings::default(), 2000);
+        assert!(context.contains("Claude weekly 83%, awaiting reset refresh"));
+        assert!(context.contains("Codex weekly 27%"));
+        assert!(context.contains("Quota rule active"));
+        assert!(context.contains("Sonnet coordinators"));
+        assert!(!SYSTEM_PROMPT.contains("model \"opus\""));
+    }
 
     #[test]
     fn args_open_the_session_with_host_permissions() {
