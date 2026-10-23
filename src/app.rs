@@ -1486,9 +1486,12 @@ impl eframe::App for StrongholdApp {
                     .inner_margin(egui::Margin::symmetric(10, 6)),
             )
             .show(ui, |ui| self.top_bar(ui, now_ms));
+        let toast_top = self
+            .notification_permission_banner(ui)
+            .unwrap_or(top_bar.response.rect.bottom());
         self.panes(ui, now_ms);
         self.focus_hold(ui.ctx());
-        self.notification_toasts(ui.ctx(), top_bar.response.rect.bottom());
+        self.notification_toasts(ui.ctx(), toast_top);
         self.close_dialog(ui.ctx());
         self.worktree_cleanup(ui.ctx(), now_ms);
         self.wrap_up_ui(ui.ctx());
