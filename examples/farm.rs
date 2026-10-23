@@ -13,6 +13,8 @@
 //! `--bridge-down` and `--approval` show the Envoy receiver health; `--parked` parks three
 //! terminals in the resting area; `--parked-count N` sets an exact sleeping crowd.
 //! `--resting-collapsed` previews the compact sleeping-count chip.
+//! `--3d` walks inside the hold; its shots include a chamber, ladder and lower floor.
+//! `--scale N` sets UI pixels per point for native DPI checks.
 //! `--dwarves N` keeps only the first N agents.
 //! `--workspace-counts 1,3,9` previews uneven workspace groups; `--size 600x800` resizes the view.
 //! `--lorekeeper` adds the librarian; `--lorekeeper-activity reading|writing|idle`
@@ -156,6 +158,7 @@ fn main() -> eframe::Result {
             h.parse().expect("window height"),
         ]
     });
+    let pixels_per_point = value("--scale").map(|v| v.parse::<f32>().expect("pixels per point"));
     eframe::run_native(
         "farm",
         eframe::NativeOptions {
@@ -167,6 +170,9 @@ fn main() -> eframe::Result {
         },
         Box::new(move |cc| {
             stronghold::ui::theme::install(&cc.egui_ctx);
+            if let Some(scale) = pixels_per_point {
+                cc.egui_ctx.set_pixels_per_point(scale);
+            }
             cc.egui_ctx.set_theme(if light {
                 egui::Theme::Light
             } else {
@@ -270,6 +276,8 @@ fn main() -> eframe::Result {
                 farm: {
                     // As in the app with the King's chat showing.
                     let mut farm = FarmView::new();
+                    farm.three_d.set_render_state(cc.wgpu_render_state.clone());
+                    farm.three_d.enabled = args.iter().any(|a| a == "--3d");
                     if let Some(output) = args
                         .iter()
                         .position(|s| s == "--spend-output")
@@ -316,6 +324,8 @@ fn main() -> eframe::Result {
                 voice_shots: args.iter().any(|a| a == "--voice-shots"),
                 gold_rain: args.iter().any(|a| a == "--gold-rain"),
                 gold_tick: 0,
+                three_d_shots: args.iter().any(|a| a == "--3d"),
+                climb_key: 0,
                 king_throw: args.iter().any(|a| a == "--king-throw"),
                 envoy_send: args.iter().any(|a| a == "--envoy-send"),
                 envoy_punch_at_s,
@@ -344,6 +354,8 @@ struct Demo {
     shot: Option<String>,
     gold_rain: bool,
     gold_tick: u64,
+    three_d_shots: bool,
+    climb_key: u8,
     king_throw: bool,
     envoy_send: bool,
     envoy_punch_at_s: Option<f64>,
@@ -568,6 +580,24 @@ impl Demo {
 }
 
 impl eframe::App for Demo {
+    fn raw_input_hook(&mut self, _ctx: &egui::Context, input: &mut egui::RawInput) {
+        if self.three_d_shots && self.shot.is_some() {
+            // Exercise the real ladder key path in the screenshot fixture. Other
+            // captures set camera positions to show different parts of the hold.
+            input.focused = true;
+            if self.stage == 6 && self.climb_key < 2 {
+                input.events.push(egui::Event::Key {
+                    key: egui::Key::E,
+                    physical_key: Some(egui::Key::E),
+                    pressed: self.climb_key == 0,
+                    repeat: false,
+                    modifiers: egui::Modifiers::NONE,
+                });
+                self.climb_key += 1;
+            }
+        }
+    }
+
     fn persist_egui_memory(&self) -> bool {
         false
     }
@@ -651,10 +681,14 @@ impl eframe::App for Demo {
             if ui.input(|i| i.key_pressed(egui::Key::K)) {
                 self.throw_tool(ui.input(|i| i.time));
             }
-            if ui.input(|i| i.key_pressed(egui::Key::E)) {
+            if !self.farm.three_d.walk_input_active(ui.ctx())
+                && ui.input(|i| i.key_pressed(egui::Key::E))
+            {
                 self.farm.envoy_activity(true, ui.input(|i| i.time));
             }
-            if ui.input(|i| i.key_pressed(egui::Key::D)) {
+            if !self.farm.three_d.walk_input_active(ui.ctx())
+                && ui.input(|i| i.key_pressed(egui::Key::D))
+            {
                 self.farm.envoy_activity(false, ui.input(|i| i.time));
             }
             if ui.input(|i| i.key_pressed(egui::Key::R)) {
@@ -688,7 +722,7 @@ impl eframe::App for Demo {
             if b {
                 self.farm.pulse(Pulse::Broadcast);
             }
-            if st {
+            if st && !self.farm.three_d.walk_input_active(ui.ctx()) {
                 self.farm.pulse(Pulse::StatusReport);
             }
             if n {
@@ -714,6 +748,64 @@ impl eframe::App for Demo {
             })
         });
         let captured = image.is_some();
+        if self.three_d_shots {
+            let suffixes = ["", "chamber", "ladder", "below", "2d", "returned"];
+            let climbing = self.stage == 6;
+            let landed = self.farm.three_d.camera.position[1] < -3.2
+                && self.farm.three_d.camera.position[2] > -0.61
+                && self.farm.three_d.camera.look_yaw > 3.0;
+            assert!(
+                !climbing || self.flipped_at.elapsed() < Duration::from_secs(12) || landed,
+                "native ladder key did not reach the lower landing"
+            );
+            if self.stage.is_multiple_of(2)
+                && self.flipped_at.elapsed() >= Duration::from_millis(650)
+                && (!climbing || landed)
+            {
+                self.stage += 1;
+            } else if let Some(image) = image {
+                let index = self.stage as usize / 2;
+                self.captures.push((image, suffixes[index]));
+                let camera = &mut self.farm.three_d.camera;
+                match index {
+                    0 => {
+                        camera.position = [-7.0, 1.55, 12.0];
+                        camera.look_yaw = 0.6;
+                        camera.look_pitch = 0.08;
+                    }
+                    1 => {
+                        camera.position = [1.0, 1.55, -0.6];
+                        camera.look_yaw = 0.0;
+                        camera.look_pitch = 0.25;
+                    }
+                    2 => {
+                        stronghold::ui::keys::focus_hold(ui.ctx());
+                    }
+                    3 => {
+                        self.farm.three_d.enabled = false;
+                    }
+                    4 => {
+                        self.farm.three_d.enabled = true;
+                    }
+                    _ => {}
+                }
+                self.stage += 1;
+                self.flipped_at = Instant::now();
+                if index + 1 == suffixes.len() {
+                    for (image, suffix) in &self.captures {
+                        self.save_shot(image, suffix);
+                    }
+                    ui.ctx().send_viewport_cmd(egui::ViewportCommand::Close);
+                }
+            }
+            if self.stage % 2 == 1 && !captured {
+                ui.ctx()
+                    .send_viewport_cmd(egui::ViewportCommand::Screenshot(egui::UserData::new(
+                        self.stage,
+                    )));
+            }
+            return;
+        }
         if self.voice_shots {
             if self.stage.is_multiple_of(2)
                 && self.flipped_at.elapsed() >= Duration::from_millis(600)

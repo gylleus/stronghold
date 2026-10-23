@@ -37,6 +37,7 @@ pub mod rubble;
 mod rubble_tests;
 pub mod scenery;
 pub mod sprites;
+pub mod three_d;
 mod tool_throw;
 mod voice;
 mod world;
@@ -196,6 +197,7 @@ pub struct Placed {
 
 #[derive(Default)]
 pub struct FarmView {
+    pub three_d: three_d::View,
     pub spend: std::sync::Arc<crate::spend::Snapshot>,
     gold_open: bool,
     gold_dashboard: crate::ui::token_spend::Dashboard,
@@ -539,7 +541,11 @@ impl FarmView {
 
     /// Shows the whole farm again.
     pub fn fit_to_screen(&mut self) {
-        self.camera = Camera::default();
+        if self.three_d.enabled {
+            self.three_d.reset_camera();
+        } else {
+            self.camera = Camera::default();
+        }
     }
 
     fn focus(
@@ -637,6 +643,36 @@ impl FarmView {
         snapshot: &ClanSnapshot,
         clan: &mut ClanView,
     ) -> FarmResponse {
+        self.three_d.controls(ui);
+        egui::Window::new("Token spend")
+            .open(&mut self.gold_open)
+            .default_width(620.0)
+            .default_height(740.0)
+            .resizable(true)
+            .vscroll(true)
+            .show(ui.ctx(), |ui| self.gold_dashboard.show(ui, &self.spend));
+        if self.three_d.enabled {
+            self.three_d.rooms.resting_collapsed = self.rooms.resting_collapsed;
+            let hidden = clan.hidden().clone();
+            let pr_ready = clan.pr_ready().clone();
+            let building = clan.building().clone();
+            let input = FarmInput {
+                snapshot,
+                attention: &self.attention,
+                hidden: &hidden,
+                pr_ready: &pr_ready,
+                building: &building,
+                now_ms: now_ms(),
+            };
+            let gold = self
+                .spend
+                .days
+                .get(&crate::spend::today())
+                .map_or(0, |d| d.tokens.output);
+            let (response, open_gold) = self.three_d.show(ui, &input, clan, &self.art, gold);
+            self.gold_open |= open_gold;
+            return response;
+        }
         let (rect, response) = ui.allocate_exact_size(ui.available_size(), Sense::click_and_drag());
         ui.interact(
             rect,
@@ -983,13 +1019,7 @@ impl FarmView {
                 self.gold_open = true;
             }
         }
-        egui::Window::new("Token spend")
-            .open(&mut self.gold_open)
-            .default_width(620.0)
-            .default_height(740.0)
-            .resizable(true)
-            .vscroll(true)
-            .show(ui.ctx(), |ui| self.gold_dashboard.show(ui, &self.spend));
+
         if ledger_hovered {
             let now_ms = std::time::SystemTime::now()
                 .duration_since(std::time::UNIX_EPOCH)

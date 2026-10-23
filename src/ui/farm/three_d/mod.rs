@@ -1,0 +1,460 @@
+//! Native first-person tunnels and an optional cutaway overview. Clan identity
+//! stays shared while each presentation keeps its own spatial plan and camera.
+
+pub mod camera;
+mod gpu;
+mod interior;
+mod world;
+
+use std::sync::{Arc, Mutex};
+
+use eframe::{
+    egui::{self, Color32, FontId, Pos2, Rect, Sense, Stroke, Vec2, pos2, vec2},
+    egui_wgpu,
+};
+use glam::Vec3;
+
+use super::{
+    FarmResponse,
+    art::ArtSettings,
+    layout::{FarmInput, layout_in},
+    rooms::RoomPlan,
+};
+use crate::{
+    model::NodeId,
+    ui::clan_view::{ClanView, Focus},
+};
+pub(super) use world::CANVAS;
+use world::{Target, World};
+
+#[derive(Default)]
+pub struct View {
+    pub enabled: bool,
+    pub camera: camera::Camera,
+    state: Option<egui_wgpu::RenderState>,
+    gpu: Option<Arc<Mutex<gpu::Gpu>>>,
+    pub(super) rooms: RoomPlan,
+    atlas_key: String,
+    atlas_columns: usize,
+    context_node: Option<NodeId>,
+    focus_selection: bool,
+    interior_plan: interior::Plan,
+    climb: Option<interior::Climb>,
+}
+
+impl Drop for View {
+    fn drop(&mut self) {
+        if let (Some(state), Some(gpu)) = (&self.state, &self.gpu) {
+            state
+                .renderer
+                .write()
+                .free_texture(&gpu.lock().expect("hold renderer").image);
+        }
+    }
+}
+
+impl View {
+    pub fn reset_camera(&mut self) {
+        let first_person = self.camera.first_person;
+        self.camera = camera::Camera::default();
+        self.camera.first_person = first_person;
+        self.climb = None;
+    }
+
+    pub fn set_render_state(&mut self, state: Option<egui_wgpu::RenderState>) {
+        self.state = state;
+    }
+
+    pub fn controls(&mut self, ui: &mut egui::Ui) {
+        // Headless egui tests and older non-wgpu examples retain their original canvas.
+        if self.state.is_none() {
+            self.enabled = false;
+            return;
+        }
+        ui.horizontal_wrapped(|ui| {
+            ui.selectable_value(&mut self.enabled, false, "2D");
+            ui.selectable_value(&mut self.enabled, true, "3D preview");
+            if self.enabled {
+                ui.separator();
+                if ui
+                    .selectable_label(self.camera.first_person, "Walk inside")
+                    .clicked()
+                {
+                    self.camera.first_person = true;
+                }
+                if ui
+                    .selectable_label(!self.camera.first_person, "Orbit")
+                    .clicked()
+                {
+                    self.camera.first_person = false;
+                    self.climb = None;
+                }
+                if ui
+                    .button(if self.camera.first_person {
+                        "Entrance"
+                    } else {
+                        "Overview"
+                    })
+                    .clicked()
+                {
+                    self.reset_camera();
+                }
+                if ui.button("Focus selected").clicked() {
+                    self.focus_selection = true;
+                }
+                ui.weak(if self.camera.first_person {
+                    "Click inside · WASD move · Drag to look · E/Q ladder · Esc release"
+                } else {
+                    "Drag to orbit · Shift-drag to pan · Scroll to zoom"
+                });
+            }
+        });
+    }
+
+    pub fn walk_input_active(&self, ctx: &egui::Context) -> bool {
+        self.enabled
+            && self.camera.first_person
+            && ctx.input(|i| i.focused)
+            && ctx.memory(|m| {
+                m.has_focus(crate::ui::keys::hold_focus_id()) && m.top_modal_layer().is_none()
+            })
+            && !ctx.text_edit_focused()
+            && !egui::Popup::is_any_open(ctx)
+    }
+
+    pub fn show(
+        &mut self,
+        ui: &mut egui::Ui,
+        input: &FarmInput<'_>,
+        clan: &mut ClanView,
+        art: &ArtSettings,
+        gold: u64,
+    ) -> (FarmResponse, bool) {
+        let (rect, response) = ui.allocate_exact_size(
+            ui.available_size().max(Vec2::splat(1.0)),
+            Sense::click_and_drag(),
+        );
+        let mut result = FarmResponse::default();
+        if !ui.is_rect_visible(rect) {
+            return (result, false);
+        }
+        ui.interact(
+            rect,
+            crate::ui::keys::hold_focus_id(),
+            Sense::focusable_noninteractive(),
+        );
+        if response.clicked() || response.drag_started() {
+            crate::ui::keys::focus_hold(ui.ctx());
+        }
+        if response.dragged_by(egui::PointerButton::Primary)
+            || response.dragged_by(egui::PointerButton::Middle)
+        {
+            let delta = ui.input(|i| i.pointer.delta());
+            if self.camera.first_person {
+                self.camera.look(delta);
+            } else if ui.input(|i| i.modifiers.shift)
+                || response.dragged_by(egui::PointerButton::Middle)
+            {
+                self.camera.pan(delta, rect.height());
+            } else {
+                self.camera.orbit(delta);
+            }
+        }
+        if response.hovered() && !self.camera.first_person {
+            self.camera.zoom(ui.input(|i| i.smooth_scroll_delta.y));
+        }
+        self.camera.sanitize();
+        let scene = layout_in(
+            input,
+            Rect::from_min_size(Pos2::ZERO, world::CANVAS),
+            &mut self.rooms,
+        );
+        let world = if self.camera.first_person {
+            World::inside(&scene, &mut self.interior_plan, gold)
+        } else {
+            World::new(&scene, gold)
+        };
+        if let Some(interior) = &world.interior {
+            if self.climb.is_none() && !interior.can_stand(self.camera.eye()) {
+                self.camera.position = camera::Camera::default().position;
+            }
+            if self.walk_input_active(ui.ctx()) {
+                let dt = ui.input(|i| i.stable_dt).clamp(0.0, 0.05);
+                if ui.input(|i| i.key_pressed(egui::Key::Escape)) {
+                    ui.memory_mut(|m| m.surrender_focus(crate::ui::keys::hold_focus_id()));
+                } else if let Some(climb) = &mut self.climb {
+                    let (position, done) = climb.step(dt);
+                    self.camera.position = position.into();
+                    if done {
+                        self.climb = None;
+                        self.camera.look_yaw = std::f32::consts::PI;
+                        self.camera.look_pitch = 0.0;
+                    }
+                    ui.ctx().request_repaint();
+                } else if !ui.input(|i| i.modifiers.command || i.modifiers.ctrl || i.modifiers.alt)
+                {
+                    let (forward, right, turn, fast, down, up) = ui.input(|i| {
+                        (
+                            i.key_down(egui::Key::W) as i32 - i.key_down(egui::Key::S) as i32,
+                            i.key_down(egui::Key::D) as i32 - i.key_down(egui::Key::A) as i32,
+                            i.key_down(egui::Key::ArrowRight) as i32
+                                - i.key_down(egui::Key::ArrowLeft) as i32,
+                            i.modifiers.shift,
+                            i.key_pressed(egui::Key::E),
+                            i.key_pressed(egui::Key::Q),
+                        )
+                    });
+                    self.camera.look_yaw -= turn as f32 * dt * 1.8;
+                    let direction = (self.camera.forward() * forward as f32
+                        + self.camera.right() * right as f32)
+                        .normalize_or_zero();
+                    self.camera.position = interior
+                        .move_by(
+                            self.camera.eye(),
+                            direction * dt * if fast { 5.0 } else { 3.0 },
+                        )
+                        .into();
+                    if down || up {
+                        self.climb = interior.climb(self.camera.eye(), down);
+                        if self.climb.is_some() {
+                            self.camera.look_yaw = 0.0;
+                            self.camera.look_pitch = if down { 0.35 } else { -0.35 };
+                        }
+                    }
+                    if forward != 0 || right != 0 || turn != 0 || self.climb.is_some() {
+                        ui.ctx().request_repaint();
+                    }
+                }
+            }
+        }
+        let focus = clan.take_focus();
+        if self.focus_selection || focus.is_some() {
+            let selection = clan.selection();
+            let positions: Vec<Vec3> = scene
+                .dwarves
+                .iter()
+                .filter(|d| match &focus {
+                    None => selection.contains(&d.id),
+                    Some(Focus::Nodes(ids)) => ids.contains(&d.id),
+                    Some(Focus::Run(run)) => clan.node_run(&d.id) == Some(run.as_str()),
+                    Some(Focus::Repo(repo)) => clan.node_repo(&d.id) == Some(repo.as_str()),
+                })
+                .map(|d| world.foot(d))
+                .collect();
+            if !positions.is_empty() {
+                let target = positions.iter().copied().sum::<Vec3>() / positions.len() as f32;
+                if let Some(interior) = &world.interior {
+                    if let Some(eye) = interior.focus(positions[0]) {
+                        self.camera.position = eye.into();
+                        let direction = positions[0] - eye;
+                        self.camera.look_yaw = (-direction.x).atan2(-direction.z);
+                        self.camera.look_pitch = 0.1;
+                        self.climb = None;
+                    }
+                } else {
+                    self.camera.target = target.into();
+                    self.camera.distance = if positions.len() == 1 { 12.0 } else { 28.0 };
+                }
+            }
+            self.focus_selection = false;
+        }
+        let hovered = response
+            .hover_pos()
+            .filter(|_| !response.dragged())
+            .and_then(|at| world.hit(&scene, &self.camera, self.camera.ray(at, rect)));
+        let state = self.state.as_ref().expect("3D control requires wgpu");
+        let max = state.device.limits().max_texture_dimension_2d.min(4096) as f32;
+        let pixels = rect.size() * ui.ctx().pixels_per_point();
+        let scale = (max / pixels.x.max(pixels.y)).min(1.0);
+        let size = [
+            (pixels.x * scale).round().max(1.0) as u32,
+            (pixels.y * scale).round().max(1.0) as u32,
+        ];
+        let key = world::atlas_key(&scene, art);
+        if self.gpu.is_none() || key != self.atlas_key {
+            let (atlas, columns) = world::atlas(&scene, art);
+            if let Some(gpu) = &self.gpu {
+                gpu.lock().expect("hold renderer").atlas(state, &atlas);
+            } else {
+                self.gpu = Some(Arc::new(Mutex::new(gpu::Gpu::new(state, size, &atlas))));
+            }
+            self.atlas_key = key;
+            self.atlas_columns = columns;
+        }
+        let gpu = self.gpu.as_ref().expect("created hold renderer");
+        let image = {
+            let mut gpu = gpu.lock().expect("hold renderer");
+            gpu.resize(state, size);
+            gpu.image
+        };
+        let painter = ui.painter_at(rect);
+        painter.add(egui_wgpu::Callback::new_paint_callback(
+            rect,
+            gpu::Draw {
+                gpu: gpu.clone(),
+                vertices: world.vertices(&scene, &self.camera, self.atlas_columns),
+                matrix: self.camera.matrix(rect).to_cols_array(),
+                eye: [
+                    self.camera.eye().x,
+                    self.camera.eye().y,
+                    self.camera.eye().z,
+                    self.camera.first_person as u8 as f32,
+                ],
+            },
+        ));
+        painter.image(
+            image,
+            rect,
+            Rect::from_min_max(Pos2::ZERO, pos2(1.0, 1.0)),
+            Color32::WHITE,
+        );
+        let mut occupied = Vec::<Rect>::new();
+        for (label, position) in &world.labels {
+            if self.camera.first_person
+                && (position.distance(self.camera.eye()) > 20.0
+                    || !world.unobstructed(self.camera.eye(), *position))
+            {
+                continue;
+            }
+            if let Some(at) = self
+                .camera
+                .project(*position, rect)
+                .filter(|p| rect.contains(*p))
+            {
+                let bounds =
+                    Rect::from_center_size(at, vec2(label.len() as f32 * 7.0 + 10.0, 22.0));
+                if !occupied.iter().any(|r| r.intersects(bounds)) {
+                    caption(&painter, at, label, Color32::from_rgb(211, 192, 153));
+                    occupied.push(bounds);
+                }
+            }
+        }
+        let selection = clan.selection();
+        for dwarf in scene.dwarves.iter().take(world::MAX_DWARVES) {
+            if self.camera.first_person
+                && !world.unobstructed(self.camera.eye(), world.foot(dwarf) + Vec3::Y)
+            {
+                continue;
+            }
+            let selected = selection.contains(&dwarf.id);
+            let over = hovered == Some(Target::Dwarf(dwarf.id.clone()));
+            if let Some(mark) = dwarf.mark {
+                use super::layout::Mark;
+                let badge = match mark {
+                    Mark::Alert | Mark::WaitingOnKarl => {
+                        Some(("!", Color32::from_rgb(255, 207, 105)))
+                    }
+                    Mark::Failed => Some(("!", Color32::from_rgb(255, 116, 106))),
+                    Mark::Stalled => Some(("?", Color32::from_rgb(255, 173, 94))),
+                    Mark::PrReady => Some(("◆", Color32::from_rgb(110, 221, 183))),
+                    Mark::Sleep => None,
+                };
+                if let Some((text, color)) = badge
+                    && let Some(p) = self.camera.project(
+                        world.foot(dwarf) + Vec3::Y * (world.body_height(dwarf) + 0.15),
+                        rect,
+                    )
+                {
+                    caption(&painter, p, text, color);
+                }
+            }
+            if selected || over {
+                let at = world.foot(dwarf);
+                if let Some(p) = self.camera.project(at, rect) {
+                    painter.circle_stroke(
+                        p,
+                        8.0,
+                        Stroke::new(2.0, Color32::from_rgb(244, 195, 88)),
+                    );
+                }
+                if let Some(p) = self
+                    .camera
+                    .project(at + Vec3::Y * (world.body_height(dwarf) + 0.4), rect)
+                {
+                    let name = input
+                        .snapshot
+                        .node(&dwarf.id)
+                        .map_or(dwarf.id.as_str(), |n| n.label.as_str());
+                    caption(&painter, p, name, Color32::WHITE);
+                }
+            }
+        }
+        let count = scene.dwarves.len();
+        let hint = if count > world::MAX_DWARVES {
+            format!("Preview shows {} of {count} dwarves", world::MAX_DWARVES)
+        } else if let Some(interior) = &world.interior {
+            let level = interior::Interior::level(self.camera.eye());
+            if self.climb.is_some() {
+                "Climbing ladder · Esc pauses".into()
+            } else if interior.near_ladder(self.camera.eye()) {
+                format!("Level {level} · Ladder: E down / Q up")
+            } else {
+                format!("Level {level} · {count} dwarves · WASD move · Drag to look")
+            }
+        } else {
+            format!("{count} dwarves · Orbit preview · Click a dwarf to inspect")
+        };
+        painter.text(
+            rect.left_bottom() + vec2(12.0, -12.0),
+            egui::Align2::LEFT_BOTTOM,
+            hint,
+            FontId::proportional(12.0),
+            Color32::from_rgb(163, 173, 189),
+        );
+        match &hovered {
+            Some(Target::Dwarf(id)) => {
+                result.hovered = Some(id.clone());
+                response
+                    .clone()
+                    .on_hover_ui_at_pointer(|ui| clan.node_tooltip_ui(ui, id));
+                if response.clicked() {
+                    result.clicked = Some(id.clone());
+                }
+            }
+            Some(Target::Gold) => {
+                response.clone().on_hover_text_at_pointer(format!(
+                    "Today's gold: {gold} output tokens · Open token spend"
+                ));
+            }
+            Some(target) => {
+                response.clone().on_hover_text_at_pointer(match target {
+                    Target::Gold => unreachable!(),
+                    Target::Ledger => "Open the Ledger",
+                    Target::Envoy => "Open the Envoy",
+                    Target::Reviews => "Open Reviews",
+                    Target::Dwarf(_) => unreachable!(),
+                });
+            }
+            None => result.clicked_empty = response.clicked(),
+        }
+        if response.secondary_clicked() {
+            self.context_node = match &hovered {
+                Some(Target::Dwarf(id)) => Some(id.clone()),
+                _ => None,
+            };
+        }
+        if let Some(id) = &self.context_node {
+            let menu = clan.node_menu(&response, id);
+            result.close_requested = menu.close;
+            result.whip_requested = menu.whip;
+            result.park_requested = menu.park;
+            result.wake_requested = menu.wake;
+        }
+        result.open_ledger = response.clicked() && hovered == Some(Target::Ledger);
+        result.open_envoy = response.clicked() && hovered == Some(Target::Envoy);
+        result.open_reviews = response.clicked() && hovered == Some(Target::Reviews);
+        let open_gold = response.clicked() && hovered == Some(Target::Gold);
+        (result, open_gold)
+    }
+}
+
+fn caption(painter: &egui::Painter, at: Pos2, text: &str, color: Color32) {
+    let galley = painter.layout_no_wrap(text.to_owned(), FontId::proportional(12.0), color);
+    let rect = Rect::from_center_size(at, galley.size());
+    painter.rect_filled(
+        rect.expand2(vec2(5.0, 3.0)),
+        3.0,
+        Color32::from_black_alpha(200),
+    );
+    painter.galley(rect.min, galley, color);
+}

@@ -234,7 +234,11 @@ impl StrongholdApp {
             data: None,
             snapshot: None,
             clan: ClanView::new(),
-            farm: ui::farm::FarmView::new(),
+            farm: {
+                let mut farm = ui::farm::FarmView::new();
+                farm.three_d.set_render_state(cc.wgpu_render_state.clone());
+                farm
+            },
             selected: None,
             hold_focus_request: None,
             history: ui::history::SelectionHistory::default(),
@@ -694,7 +698,11 @@ impl StrongholdApp {
             return;
         }
         self.worktrees.handle_escape(ctx);
-        for command in ui::keys::take_commands_with(ctx, self.whip_window.bindings()) {
+        for command in ui::keys::take_commands_with_walk(
+            ctx,
+            self.whip_window.bindings(),
+            self.farm.three_d.walk_input_active(ctx),
+        ) {
             self.run_key_command(ctx, command);
         }
         let talk_hotkey = self.talk_hotkey_label();
@@ -1188,6 +1196,9 @@ impl StrongholdApp {
         self.chat_hidden = state.chat_hidden;
         self.filter = state.filter;
         self.farm.set_rooms(state.farm_rooms);
+        self.farm.three_d.enabled = state.hold_3d;
+        self.farm.three_d.camera = state.hold_3d_camera;
+        self.farm.three_d.camera.sanitize();
         self.search
             .set_recents(ui::commands::Recents::from_keys(&state.recent_actions));
     }
@@ -1201,6 +1212,8 @@ impl StrongholdApp {
             panes: self.panes.encode(),
             notifications_panel: self.panes.notifications,
             farm_rooms: self.farm.rooms().clone(),
+            hold_3d: self.farm.three_d.enabled,
+            hold_3d_camera: self.farm.three_d.camera.clone(),
             ..PersistedState::default()
         }
     }

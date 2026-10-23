@@ -2,6 +2,8 @@
 
 Research spike for Karl, 2026-10-23. Bead: `myr-5vp3`. Agent: Codex, `gylleus/3d-view-spike`.
 
+**Implementation follow-up:** Karl subsequently authorized a first version and clarified that walking inside tunnels and climbing ladders is the priority. The branch now contains that first-person preview; see [controls, scope and validation](../3d-preview.md). The research and estimates below record the original spike, before that implementation.
+
 **Recommendation: keep eframe and add a wgpu viewport inside the existing Hold pane, with simple stone geometry, billboard dwarves, and an orbit camera.** Add first-person walking after the live dashboard works. Estimate **3–5 agent-days for a static preview, 8–13 cumulative for a useful live view, and 15–25 cumulative including first-person and a bounded polish pass**. Fully modelled and animated dwarves are a separate art project.
 
 Stronghold already uses wgpu. There is no need to replace the application framework or introduce a game engine to draw this scene. The difficult work is turning a responsive side-view diagram into a stable place, preserving dashboard interactions, and making the art readable from new viewpoints.

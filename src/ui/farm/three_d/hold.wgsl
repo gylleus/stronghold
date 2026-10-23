@@ -1,0 +1,53 @@
+struct Camera { matrix: mat4x4<f32>, eye: vec4<f32> }
+@group(0) @binding(0) var<uniform> camera: Camera;
+@group(0) @binding(1) var atlas: texture_2d<f32>;
+@group(0) @binding(2) var atlas_sampler: sampler;
+
+struct Vertex {
+    @location(0) position: vec3<f32>,
+    @location(1) uv: vec2<f32>,
+    @location(2) color: vec4<f32>,
+}
+struct Fragment {
+    @builtin(position) clip: vec4<f32>,
+    @location(0) uv: vec2<f32>,
+    @location(1) color: vec4<f32>,
+    @location(2) world: vec3<f32>,
+}
+@vertex fn vertex(v: Vertex) -> Fragment {
+    var f: Fragment;
+    f.clip = camera.matrix * vec4<f32>(v.position, 1.0);
+    f.uv = v.uv;
+    f.color = v.color;
+    f.world = v.position;
+    return f;
+}
+@fragment fn fragment(f: Fragment) -> @location(0) vec4<f32> {
+    let normal = abs(normalize(cross(dpdx(f.world), dpdy(f.world))));
+    var surface = f.world.xz;
+    if normal.x > normal.y && normal.x > normal.z { surface = f.world.zy; }
+    else if normal.z > normal.y { surface = f.world.xy; }
+    var color = f.color.rgb;
+    if f.uv.x >= 0.0 {
+        let texel = textureSampleLevel(atlas, atlas_sampler, f.uv, 0.0);
+        if texel.a < 0.5 { discard; }
+        color *= texel.rgb / max(texel.a, 0.001);
+    } else if f.uv.x < -1.5 {
+        color *= 0.94 + 0.06 * sin((surface.x + surface.y * 0.07) * 45.0);
+    } else {
+        var masonry = surface * vec2<f32>(1.0, 2.0);
+        masonry.x += fract(floor(masonry.y) * 0.5);
+        let cell = floor(masonry);
+        let variation = fract(sin(dot(cell, vec2<f32>(12.9898, 78.233))) * 43758.5453);
+        let edge = min(fract(masonry), 1.0 - fract(masonry));
+        let seam = smoothstep(0.0, 0.035, min(edge.x, edge.y));
+        color *= (0.86 + variation * 0.14) * (0.68 + 0.32 * seam);
+    }
+    if camera.eye.w > 0.5 {
+        let distance = length(f.world - camera.eye.xyz);
+        let lamp = 0.78 + 0.22 * exp(-distance * 0.10);
+        color *= vec3<f32>(1.12, 1.02, 0.86) * lamp;
+        color = mix(color, vec3<f32>(0.045, 0.035, 0.027), 1.0 - exp(-distance * 0.025));
+    }
+    return vec4<f32>(color, 1.0);
+}
