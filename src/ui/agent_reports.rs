@@ -12,6 +12,7 @@ pub struct Response {
     pub start_dwarf: Option<crate::spawn::kickoff::Kickoff>,
     pub acknowledge: Vec<NodeId>,
     pub open: Option<String>,
+    pub open_node: Option<NodeId>,
     pub wrap: Vec<NodeId>,
     pub park: Option<NodeId>,
     pub acknowledge_old: bool,
@@ -332,6 +333,7 @@ fn row(ui: &mut Ui, entry: &Entry, snapshot: &ClanSnapshot, now: i64, response: 
                     && ui.link(url).clicked()
                 {
                     response.open = Some(url.clone());
+                    response.open_node = Some(id.clone());
                 }
             }
         });
@@ -440,6 +442,7 @@ mod tests {
                 panel.show(ui.ctx(), &entries, &snapshot)
             });
             assert_eq!(opened.open.as_deref(), Some("https://example.com/report"));
+            assert_eq!(opened.open_node, Some(NodeId::terminal("gone")));
             let started = click_label("Start dwarf", |ui| {
                 panel.show(ui.ctx(), &entries, &snapshot)
             });
