@@ -9,6 +9,7 @@
 pub mod catalog;
 pub mod exec;
 pub mod interrupted;
+pub mod kickoff;
 pub mod pending;
 pub mod resolve;
 pub mod restricted;

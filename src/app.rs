@@ -1211,6 +1211,7 @@ impl StrongholdApp {
         {
             self.panes = panes;
         }
+        self.spawn.dialog.restore(state.spawn);
         self.panes.notifications = state.notifications_panel;
         self.gates.seen = state.seen_gates;
         self.chat_hidden = state.chat_hidden;
@@ -1222,6 +1223,7 @@ impl StrongholdApp {
 
     fn persisted_state(&self) -> PersistedState {
         PersistedState {
+            spawn: self.spawn.dialog.memory(),
             seen_gates: self.gates.seen.clone(),
             chat_hidden: self.chat_hidden,
             filter: self.filter.clone(),

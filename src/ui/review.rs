@@ -12,6 +12,7 @@ use crate::ui::clan_view::pr_color;
 pub enum ReviewAction {
     /// Open the PR in the browser.
     Open(String),
+    StartDwarf(crate::spawn::kickoff::Kickoff),
     InOrca {
         url: String,
         diff: bool,
@@ -272,6 +273,17 @@ mod tests {
             }
         }
         assert_eq!(action, Some(ReviewAction::Open(rows[1].url.clone())));
+    }
+
+    #[test]
+    fn orphaned_review_can_be_handed_to_a_new_dwarf() {
+        let mut orphan = row();
+        orphan.agent = None;
+        let expected = crate::spawn::kickoff::Kickoff::review(&orphan);
+        assert_eq!(
+            click_label("Start dwarf", |ui| draw(ui, std::slice::from_ref(&orphan))),
+            Some(ReviewAction::StartDwarf(expected))
+        );
     }
 
     #[test]
