@@ -23,7 +23,7 @@ pub(super) fn accepts_nudge(terminal: &Terminal, screen: &TerminalRead) -> bool 
             if terminal.orphaned {
                 return false;
             }
-            let Some(agent) = terminal.agent_identity.as_ref() else {
+            let Some(agent) = terminal.effective_identity() else {
                 return false;
             };
             agent
@@ -73,6 +73,25 @@ pub(super) fn accepts_nudge(terminal: &Terminal, screen: &TerminalRead) -> bool 
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn mapped_identity_can_nudge_only_a_live_empty_composer() {
+        for (agent, footer) in [
+            (AgentIdentity::Claude, "❯\n⏵⏵ auto mode on"),
+            (AgentIdentity::Codex, "›\n80% context left"),
+        ] {
+            let mut terminal = Terminal {
+                connected: true,
+                writable: true,
+                session_identity: Some(agent),
+                ..Default::default()
+            };
+            let screen: TerminalRead = serde_json::from_value(json!({"status":"running", "source":"screen", "tail":footer.lines().collect::<Vec<_>>()})).unwrap();
+            assert!(accepts_nudge(&terminal, &screen));
+            terminal.agent_process = AgentProcess::Absent;
+            assert!(!accepts_nudge(&terminal, &screen));
+        }
+    }
 
     #[test]
     fn process_evidence_overrules_stale_identity_for_both_agents() {

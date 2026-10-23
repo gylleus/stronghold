@@ -314,6 +314,10 @@ pub struct WhipLogEntry {
 
 /// Carries out whip actions. Implementations must be cheap to call from a background thread.
 pub trait WhipExecutor {
+    /// Session evidence from the same snapshot used to decide an action; fresh process and
+    /// screen checks still decide whether to send, and replaced terminals cannot inherit it.
+    fn set_identity_evidence(&mut self, _terminals: &[crate::orca::Terminal]) {}
+
     fn send_bus(&self, msg: &OutgoingMessage) -> anyhow::Result<()>;
     fn send_terminal(&self, handle: &str, text: &str) -> anyhow::Result<()>;
     /// Revalidate before automated event input; a poll snapshot may precede an agent exit.
@@ -328,6 +332,7 @@ pub trait WhipExecutor {
 pub struct OrcaExecutor {
     client: OrcaClient,
     notifier: Option<Arc<Notifier>>,
+    identity_evidence: Vec<crate::orca::Terminal>,
 }
 
 /// A client that runs `orca` without the launching terminal's identity. Bus nudges carry an
@@ -343,6 +348,7 @@ impl OrcaExecutor {
         Self {
             client,
             notifier: None,
+            identity_evidence: Vec::new(),
         }
     }
 
@@ -392,6 +398,10 @@ fn validate_forward_input(
 }
 
 impl WhipExecutor for OrcaExecutor {
+    fn set_identity_evidence(&mut self, terminals: &[crate::orca::Terminal]) {
+        self.identity_evidence = terminals.to_vec();
+    }
+
     fn forward_events(&self, handle: &str, text: &str) -> anyhow::Result<()> {
         let terminals = self.client.terminal_list()?.terminals;
         let mut terminal = terminals
@@ -399,6 +409,9 @@ impl WhipExecutor for OrcaExecutor {
             .find(|t| t.handle == handle)
             .cloned()
             .ok_or_else(|| anyhow::anyhow!("coordinator terminal disappeared"))?;
+        if let Some(observed) = self.identity_evidence.iter().find(|t| t.handle == handle) {
+            terminal.copy_session_identity(observed);
+        }
         let evidence = self
             .client
             .agent_processes(std::slice::from_ref(&terminal))?;
@@ -421,6 +434,9 @@ impl WhipExecutor for OrcaExecutor {
             .find(|t| t.handle == handle)
             .cloned()
             .ok_or_else(|| anyhow::anyhow!("terminal {handle} is gone"))?;
+        if let Some(observed) = self.identity_evidence.iter().find(|t| t.handle == handle) {
+            terminal.copy_session_identity(observed);
+        }
         let evidence = self
             .client
             .agent_processes(std::slice::from_ref(&terminal))?;

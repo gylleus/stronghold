@@ -1,6 +1,7 @@
 //! Dwarf details and tooltip on a synthetic Orca card; --shot saves a frame and exits.
 //! --coordinator previews objective naming; --bare keeps only Orca's defaults.
 //! --light or --dark picks the theme.
+//! --attempts adds retry history; --open-attempts opens its chip before capture.
 
 use eframe::egui;
 use std::time::{Duration, Instant};
@@ -16,9 +17,32 @@ struct Demo {
     shot: Option<String>,
     since: Instant,
     shooting: bool,
+    open_attempts: bool,
+    click_stage: u8,
 }
 
 impl eframe::App for Demo {
+    fn raw_input_hook(&mut self, _: &egui::Context, input: &mut egui::RawInput) {
+        // Keep the synthetic popup open even when another fixture owns OS focus.
+        if self.open_attempts {
+            input.focused = true;
+        }
+        if self.open_attempts && self.since.elapsed() > Duration::from_millis(400) {
+            let pos = egui::pos2(100.0, 120.0);
+            match self.click_stage {
+                0 => input.events.push(egui::Event::PointerMoved(pos)),
+                1 | 2 => input.events.push(egui::Event::PointerButton {
+                    pos,
+                    button: egui::PointerButton::Primary,
+                    pressed: self.click_stage == 1,
+                    modifiers: egui::Modifiers::NONE,
+                }),
+                _ => return,
+            }
+            self.click_stage += 1;
+        }
+    }
+
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
         let id = NodeId::terminal("term_card");
@@ -33,6 +57,7 @@ impl eframe::App for Demo {
                     None,
                     None,
                     0,
+                    &self.snapshot.earlier_attempts(node),
                 );
                 columns[1].heading("Hover tooltip");
                 self.view.node_tooltip_ui(&mut columns[1], &id);
@@ -85,7 +110,7 @@ fn main() -> eframe::Result {
         card.linked_linear_issue = None;
         card.linear_issue_details = None;
     }
-    let data = ClanData {
+    let mut data = ClanData {
         runs: if args.iter().any(|a| a == "--coordinator") {
             card.display_name = Some("Original worktree name".into());
             vec![stronghold::orca::Run {
@@ -99,6 +124,7 @@ fn main() -> eframe::Result {
         } else {
             vec![]
         },
+
         worktrees: vec![card],
         terminals: vec![Terminal {
             handle: "term_card".into(),
@@ -111,6 +137,29 @@ fn main() -> eframe::Result {
         }],
         ..Default::default()
     };
+    if args.iter().any(|a| a == "--attempts") {
+        data.runs = vec![serde_json::from_value(serde_json::json!({"id":"scratch-run"})).unwrap()];
+        data.workers = [
+            ("old-failed", "failed", "gone"),
+            ("old-done", "completed", "term_card"),
+            ("current", "dispatched", "term_card"),
+        ]
+        .into_iter()
+        .map(|(id, status, handle)| {
+            serde_json::from_value(serde_json::json!({
+                "dispatchId":id, "taskId":"scratch-task", "runId":"scratch-run",
+                "dispatchStatus":status, "agentTerminalHandle":handle
+            }))
+            .unwrap()
+        })
+        .collect();
+        data.inbox =
+            vec![serde_json::from_value(serde_json::json!({
+            "id":"receipt", "run_id":"scratch-run", "type":"worker_done",
+            "body":"The worker could not start: provider quota exhausted.",
+            "payload":{"dispatchId":"old-failed", "taskId":"scratch-task", "outcome":"failed"}
+        })).unwrap()];
+    }
     let snapshot = ClanSnapshot::build(&data, 0);
     let mut view = stronghold::ui::clan_view::ClanView::new();
     view.sync(&snapshot);
@@ -133,6 +182,8 @@ fn main() -> eframe::Result {
                 shot,
                 since: Instant::now(),
                 shooting: false,
+                open_attempts: args.iter().any(|a| a == "--open-attempts"),
+                click_stage: 0,
             }))
         }),
     )

@@ -271,6 +271,7 @@ fn agents(view: &StatusView, params: &Value, now: i64) -> Result<Value, ControlE
     let needs_input = p.bool("needs_input")?;
     let live = p.bool("live")?;
     let parked = p.bool("parked")?;
+    let include_history = p.bool("include_history")?.unwrap_or(false);
     let text = p.str("text")?.map(str::to_lowercase);
     let matches = |a: &&AgentView| {
         states
@@ -296,6 +297,7 @@ fn agents(view: &StatusView, params: &Value, now: i64) -> Result<Value, ControlE
     let list: Vec<AgentView> = view
         .agents
         .iter()
+        .chain(view.history.iter().filter(|_| include_history))
         .filter(matches)
         .map(|a| a.at(now))
         .collect();
