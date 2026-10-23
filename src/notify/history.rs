@@ -74,6 +74,7 @@ impl Entry {
             self.agent_label = Some(
                 self.agent_label
                     .as_deref()
+                    .filter(|label| Some(*label) != self.sender.as_deref())
                     .and_then(crate::model::label::display_label)
                     .unwrap_or("Dwarf")
                     .into(),

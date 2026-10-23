@@ -118,8 +118,8 @@ impl AgentNotice {
         .map_err(ControlError::invalid_params)?;
         notice.report_badge = p
             .str("report_badge")?
-            .filter(|badge| matches!(*badge, "✓" | "?" | "!"))
-            .map(str::to_owned);
+            .map(|badge| clip(badge.trim(), MAX_TITLE_CHARS))
+            .filter(|badge| !badge.is_empty());
         notice.agent_label = p
             .str("agent_label")?
             .and_then(crate::model::label::display_label)
@@ -155,7 +155,7 @@ impl AgentNotice {
         let badge = self
             .report_badge
             .as_deref()
-            .or_else(|| legacy_report_badge(&self.title, self.origin.terminal_handle.as_deref()));
+            .or_else(|| legacy_report_badge(&self.title, self.sender().as_deref()));
         Incoming {
             report_badge: badge.map(str::to_owned),
             source: Source::Agent,
@@ -280,6 +280,28 @@ mod tests {
             (Severity::Info, "")
         );
         assert_eq!(plain.sender(), None);
+    }
+
+    #[test]
+    fn report_badges_round_trip_without_coupling_notifications_to_report_kinds() {
+        let mut notice = AgentNotice::new("☐", None, None, None, None, origin()).unwrap();
+        notice.report_badge = Some("☐".into());
+        notice.agent_label = Some("Named dwarf".into());
+        let parsed = AgentNotice::from_params(&notice.to_params()).unwrap();
+        assert_eq!(parsed.incoming(None).title, "☐ Named dwarf");
+        let legacy = AgentNotice::new(
+            "? tab:leaf",
+            None,
+            None,
+            None,
+            None,
+            Origin {
+                pane_key: Some("tab:leaf".into()),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        assert_eq!(legacy.incoming(None).title, "? Dwarf");
     }
 
     #[test]
