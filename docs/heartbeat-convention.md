@@ -166,9 +166,30 @@ Clan event: worker_done from fix-login: PR open — msg msg_1. Read in full with
   current screen. Shells, menus and occupied composers keep their events queued.
   Unverified input waits; after 5 min the user gets a notification distinguishing
   an absent process from unresolved detection or a live background agent.
-- Runs that still have an attendant are left to it.
+- Runs that still have an attendant leave bus events to it; synthetic failure digests
+  still go to the effective coordinator.
 - `whip.forward_events` (default on) switches it off. Forwarding stays live
   when the whip is in dry run: it delivers facts and nudges nobody.
+
+### Failed-task digests
+
+After 15 minutes without a retry, a run's genuinely failed tasks produce one
+`Clan event: 2 failed, no retry: <task, reason>` digest. Launch-race tasks whose
+workers are still alive are excluded. Coordinator chatter does not clear failures;
+a status change or a replacement dispatch does. Delivery stays live in dry run.
+
+A run gets at most one digest per continuous episode of unresolved failed attempts,
+including across restarts and partial retries. When no old attempt remains, a later
+failure starts a new episode. Pending digests are revalidated before delivery so a
+retry cancels obsolete reasons. The run card's **Show failures** lists the current
+reasons and available last output; reused terminals do not supply another task's output.
+
+After an hour, the run gets one blocked entry in Karl's Reports/attention queue,
+without a per-task notification. Its summary follows remaining failures, it clears
+when handled, and acknowledgement lasts for that episode. Delivery episodes live in
+`forwarded.json`; attention episodes live in `failure-episodes.json` beside the
+existing report store. Missing completion timestamps remain visible on the run card
+but do not invent an age for timed escalation.
 
 ## Stronghold senders
 
