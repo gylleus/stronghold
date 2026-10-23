@@ -335,7 +335,10 @@ fn agents_filters() {
     let kinds = h.ok("agents", json!({"kind": ["coordinator", "terminal"]}));
     assert_eq!(kinds["count"], 2);
     assert_eq!(h.ok("agents", json!({"run": RUN}))["count"], 2);
-    assert_eq!(h.ok("agents", json!({"text": "HACK 77"}))["count"], 1);
+    assert_eq!(
+        h.ok("agents", json!({"text": "STOREFRONT WAVE"}))["count"],
+        2
+    );
     assert_eq!(h.ok("agents", json!({"live": false}))["count"], 0);
 
     assert_eq!(

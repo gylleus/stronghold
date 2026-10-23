@@ -181,6 +181,8 @@ fn push_unique(list: &mut Vec<String>, name: String) {
 /// `clan_data` method serves it. Terminal previews and message bodies are dropped.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct ClanFacts {
+    #[serde(default)]
+    pub worktrees: Vec<crate::orca::spawn::Worktree>,
     pub polled_at_ms: i64,
     pub terminals: Vec<Terminal>,
     pub runs: Vec<Run>,
@@ -196,6 +198,7 @@ pub struct ClanFacts {
 impl ClanFacts {
     pub fn from_clan(data: &ClanData) -> Self {
         Self {
+            worktrees: data.worktrees.clone(),
             polled_at_ms: data.polled_at_ms,
             terminals: data
                 .terminals
@@ -223,6 +226,8 @@ impl ClanFacts {
 
     pub fn into_clan(self) -> ClanData {
         ClanData {
+            worktree_names: crate::clan::chosen_worktree_names(&self.worktrees),
+            worktrees: self.worktrees,
             polled_at_ms: self.polled_at_ms,
             terminals: self.terminals,
             runs: self.runs,

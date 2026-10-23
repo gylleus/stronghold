@@ -398,7 +398,7 @@ impl AlertView {
             at_ms: entry.at_ms,
             severity: entry.severity.name().into(),
             source: entry.source.name().into(),
-            title: entry.title.clone(),
+            title: entry.display_title(),
             message: entry.message.clone(),
             url: entry.url.clone(),
             agent: entry.agent_label.clone(),

@@ -46,12 +46,12 @@ impl Report {
                     .into(),
             );
         }
-        let (node_id, label) = if let Some(h) = &origin.terminal_handle {
-            (format!("term:{h}"), h.clone())
+        let node_id = if let Some(h) = &origin.terminal_handle {
+            format!("term:{h}")
         } else if let Some(p) = &origin.pane_key {
-            (format!("report:pane:{p}"), p.clone())
+            format!("report:pane:{p}")
         } else if let Some(t) = &origin.tab_id {
-            (format!("report:tab:{t}"), t.clone())
+            format!("report:tab:{t}")
         } else {
             return Err(
                 "report_to_karl needs the caller's Orca terminal, pane or tab identity".into(),
@@ -65,7 +65,7 @@ impl Report {
             url: url.map(str::to_owned),
             origin,
             node_id,
-            label,
+            label: "Dwarf".into(),
             acknowledged: false,
             from_ask: false,
         })
@@ -91,7 +91,9 @@ impl Report {
         .ok()?;
         if let Some(node) = node {
             report.node_id = node.id.to_string();
-            report.label = node.label.clone();
+            report.label = crate::model::label::display_label(&node.label)
+                .unwrap_or("Dwarf")
+                .into();
         }
         Some(report)
     }
@@ -114,8 +116,8 @@ impl Report {
             .or(self.origin.tab_id.as_deref())
     }
     pub fn notice(&self) -> crate::notify::agent::AgentNotice {
-        crate::notify::agent::AgentNotice::new(
-            &format!("{} {}", self.badge(), self.label),
+        let mut notice = crate::notify::agent::AgentNotice::new(
+            self.badge(),
             Some(&self.summary),
             Some(if self.needs_input() { "warn" } else { "info" }),
             self.url
@@ -124,7 +126,10 @@ impl Report {
             None,
             self.origin.clone(),
         )
-        .expect("validated report")
+        .expect("validated report");
+        notice.report_badge = Some(self.badge().into());
+        notice.agent_label = Some(self.label.clone());
+        notice
     }
 }
 
@@ -157,8 +162,16 @@ impl Store {
             .mode(0o600)
             .open(path.with_extension("lock"))?;
         lock.lock()?;
+        let mut reports: Vec<Report> = crate::envoy::inbox::load(path)?;
+        for report in &mut reports {
+            if crate::model::label::display_label(&report.label).is_none()
+                || report.sender() == Some(report.label.as_str())
+            {
+                report.label = "Dwarf".into();
+            }
+        }
         Ok(Self {
-            reports: crate::envoy::inbox::load(path)?,
+            reports,
             path: path.into(),
             _lock: lock,
         })
@@ -352,6 +365,50 @@ mod notification_tests {
     use crate::notify::dispatch::{Incoming, Source};
     use crate::notify::{NotificationCenter, NotifySettings, Outcome, Severity};
     use serde_json::json;
+
+    #[test]
+    fn report_notices_resolve_names_at_delivery_and_survive_offline_queueing() {
+        let mut report = Report::new(
+            &json!({"kind":"done","summary":"Merged"}),
+            Origin {
+                terminal_handle: Some("term_raw".into()),
+                ..Default::default()
+            },
+            1,
+        )
+        .unwrap();
+        assert_eq!(report.label, "Dwarf");
+        report.label = "Saved name".into();
+        let notice = report.notice();
+        let queued = crate::notify::agent::AgentNotice::from_params(&notice.to_params()).unwrap();
+        assert_eq!(queued, notice);
+        let incoming = queued.incoming(Some(("term:term_raw", "Current name")));
+        assert_eq!(incoming.title, "✓ Current name");
+        let post = crate::notify::Post::new(
+            &incoming,
+            1,
+            &crate::notify::settings::Delivery {
+                native: true,
+                ..Default::default()
+            },
+            &NotifySettings::default(),
+        )
+        .unwrap();
+        assert_eq!(post.title, "✓ Current name");
+        assert_eq!(queued.incoming(None).title, "✓ Saved name");
+        let mut center = NotificationCenter::default();
+        let settings = NotifySettings::default();
+        center.dispatch(incoming.clone(), &settings, 1);
+        assert!(matches!(
+            center.dispatch(incoming, &settings, 2),
+            Outcome::Collapsed { .. }
+        ));
+        assert_eq!(center.history.entries()[0].title, "✓");
+        assert_eq!(
+            center.history.entries()[0].display_title(),
+            "✓ Current name"
+        );
+    }
 
     #[test]
     fn pr_done_reports_fold_into_review_alerts() {
