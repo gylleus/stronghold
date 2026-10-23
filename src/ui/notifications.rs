@@ -11,6 +11,38 @@ use crate::notify::history::Entry;
 use crate::ui::clan_view::format_age;
 use crate::ui::icons;
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PermissionAction {
+    OpenSettings,
+    Dismiss,
+}
+
+/// A separate, sticky widget below the top bar. The caller owns its lifetime and actions.
+pub fn denied_banner(ui: &mut Ui) -> Option<PermissionAction> {
+    let mut action = None;
+    let color = ui.visuals().warn_fg_color;
+    egui::Frame::new()
+        .fill(color.gamma_multiply(0.08))
+        .inner_margin(egui::Margin::symmetric(10, 8))
+        .show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.horizontal_wrapped(|ui| {
+                ui.label(
+                    RichText::new("macOS is blocking Stronghold's notifications")
+                        .color(color)
+                        .strong(),
+                );
+                if ui.button("Open System Settings").clicked() {
+                    action = Some(PermissionAction::OpenSettings);
+                }
+                if ui.button("Dismiss").clicked() {
+                    action = Some(PermissionAction::Dismiss);
+                }
+            });
+        });
+    action
+}
+
 /// Toasts shown at once; older ones make room.
 const MAX_TOASTS: usize = 4;
 /// Width of a toast.
@@ -907,5 +939,17 @@ mod tests {
     fn the_collapsed_strip_opens_on_click() {
         let entries = vec![entry(1, Severity::Urgent), entry(2, Severity::Info)];
         assert!(click_label("2", |ui| collapsed_strip(ui, &entries, false)));
+    }
+
+    #[test]
+    fn permission_banner_buttons_return_separate_actions() {
+        assert_eq!(
+            click_label("Open System Settings", denied_banner),
+            Some(PermissionAction::OpenSettings)
+        );
+        assert_eq!(
+            click_label("Dismiss", denied_banner),
+            Some(PermissionAction::Dismiss)
+        );
     }
 }
