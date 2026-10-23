@@ -90,6 +90,21 @@ impl StrongholdApp {
         ctx.request_repaint();
     }
 
+    pub(super) fn ship_bell(&self) {
+        let settings = self.whip_window.notifications();
+        if !settings.pop_sounds || settings.quiet {
+            return;
+        }
+        if let Some(path) = crate::notify::Sound::System("Tink".into()).path()
+            && let Err(e) = crate::notify::play_sound(
+                &path,
+                f32::from(settings.volume_percent.min(100)) / 100.0 * 0.35,
+            )
+        {
+            log::warn!("ship bell: {e:#}");
+        }
+    }
+
     pub(super) fn bonk_sound(&self) {
         let settings = self.whip_window.notifications();
         if !settings.pop_sounds || settings.quiet {
