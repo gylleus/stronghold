@@ -293,7 +293,10 @@ impl ReviewQueue {
                         .merged_at
                         .as_deref()
                         .and_then(|s| s.parse::<jiff::Timestamp>().ok())
-                        .map_or(now_ms, |t| t.as_millisecond());
+                        .map_or_else(
+                            || entry.gone_since_ms.unwrap_or(now_ms),
+                            |t| t.as_millisecond(),
+                        );
                     let fresh = self.shipments.record(entry.url(), at);
                     celebrate = fresh
                         && self.shipments.contains_this_week(&entry.url(), now_ms)
@@ -571,6 +574,15 @@ mod tests {
         let mut old = status(PrState::Merged, "abc");
         old.merged_at = Some("2020-01-01T12:00:00Z".into());
         assert!(!q.apply_status(URL, Ok(old), now));
+        assert_eq!(q.shipments.count(now), 0);
+        // Missing GitHub timestamps use the original observation, never a later poll.
+        let mut q = ReviewQueue::default();
+        let old = now - 8 * 24 * 60 * 60 * 1000;
+        q.add(&mark(MarkSource::Tool, old));
+        q.apply_status(URL, Ok(status(PrState::Open, "abc")), old);
+        q.apply_status(URL, Ok(status(PrState::Merged, "abc")), old);
+        q.shipments.prune(now);
+        assert!(!q.apply_status(URL, Ok(status(PrState::Merged, "abc")), now));
         assert_eq!(q.shipments.count(now), 0);
     }
 

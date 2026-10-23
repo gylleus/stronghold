@@ -632,6 +632,10 @@ impl FarmView {
             .and_then(|id| self.tracks.get(id))
             .and_then(|t| t.body);
         self.celebrations.deliveries.push(celebrations::Delivery {
+            from_spot: id
+                .as_ref()
+                .and_then(|id| self.tracks.get(id))
+                .map(|t| t.spot.clone()),
             id,
             body,
             start_s: now_s,

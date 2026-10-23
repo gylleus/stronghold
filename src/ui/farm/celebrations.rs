@@ -4,7 +4,7 @@ use super::{
     Figures,
     art::{self, DwarfLayer, PosedFigure},
     death::{self, Body},
-    layout::Scene,
+    layout::{Scene, Spot},
     motion,
 };
 use crate::{
@@ -18,6 +18,7 @@ const DELIVERY_S: f64 = 2.4;
 pub(super) struct Delivery {
     pub id: Option<NodeId>,
     pub body: Option<Body>,
+    pub from_spot: Option<Spot>,
     pub start_s: f64,
     pub still: bool,
 }
@@ -137,13 +138,30 @@ impl Celebrations {
                 motion::from_unit(b.at, scene.rect)
             });
             let to = shelf + vec2(a * 0.1, a * 0.15);
-            let progress = if t < 0.65 { t / 0.65 } else { (1.0 - t) / 0.35 };
-            let at = from.lerp(to, progress);
-            let facing_right = if t < 0.65 {
-                to.x >= from.x
+            let home = delivery
+                .id
+                .as_ref()
+                .and_then(|id| scene.dwarf(id))
+                .map_or(from, |d| d.pos);
+            let origin = delivery.from_spot.as_ref().unwrap_or(&Spot::King);
+            let (path, progress) = if t < 0.65 {
+                (
+                    motion::route(from, to, origin, &Spot::King, scene),
+                    t / 0.65,
+                )
             } else {
-                from.x >= to.x
+                let spot = delivery
+                    .id
+                    .as_ref()
+                    .and_then(|id| scene.dwarf(id))
+                    .map_or(origin, |d| &d.spot);
+                (
+                    motion::route(to, home, &Spot::King, spot, scene),
+                    (t - 0.65) / 0.35,
+                )
             };
+            let (at, heading) = motion::along(&path, progress);
+            let facing_right = heading.x >= 0.0;
             let alpha = if delivery.body.is_none() {
                 ((1.0 - t) / 0.12).min(1.0)
             } else {
@@ -153,7 +171,14 @@ impl Celebrations {
             let seed = delivery.body.map_or(16, |b| b.seed);
             let mut look = look(delivery.body, seed);
             look.tool = dwarf::Tool::None;
-            let mut pose = dwarf::pose(Action::Walk, now);
+            let mut pose = dwarf::pose(
+                if heading.y.abs() > heading.x.abs() {
+                    Action::Climb
+                } else {
+                    Action::Walk
+                },
+                now,
+            );
             pose.stowed = true;
             if t < 0.65 {
                 pose.arm = 1.3;

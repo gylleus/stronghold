@@ -598,7 +598,10 @@ impl eframe::App for Demo {
                 5 => 10.8,
                 _ => 13.0,
             };
-            ui.ctx().input_mut(|i| i.time = time);
+            ui.ctx().input_mut(|i| {
+                i.time = time;
+                i.pointer = Default::default();
+            });
         }
         if let Some(time) = self.envoy_punch_at_s {
             // Freeze egui animation time; screenshot scheduling still uses wall time.
