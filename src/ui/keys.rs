@@ -139,6 +139,15 @@ pub fn focus_hold(ctx: &egui::Context) {
 }
 
 pub fn take_commands_with(ctx: &egui::Context, bindings: &bindings::Bindings) -> Vec<KeyCommand> {
+    take_commands_with_walk(ctx, bindings, false)
+}
+
+/// First-person movement owns its bare keys while the hold canvas has focus.
+pub fn take_commands_with_walk(
+    ctx: &egui::Context,
+    bindings: &bindings::Bindings,
+    walking: bool,
+) -> Vec<KeyCommand> {
     // Modal and popup widgets own Enter/Esc and all other keys until dismissed.
     if ctx.memory(|m| m.top_modal_layer().is_some()) || egui::Popup::is_any_open(ctx) {
         return Vec::new();
@@ -155,6 +164,38 @@ pub fn take_commands_with(ctx: &egui::Context, bindings: &bindings::Bindings) ->
                 bindings
                     .command_for_event(event, text_focused)
                     .filter(|command| {
+                        if walking && hold_focused && !text_focused {
+                            let reserved = match event {
+                                Event::Text(text) => {
+                                    matches!(
+                                        text.to_ascii_lowercase().as_str(),
+                                        "w" | "a" | "s" | "d" | "q" | "e" | " "
+                                    )
+                                }
+                                Event::Key { key, modifiers, .. } => {
+                                    !modifiers.command
+                                        && !modifiers.ctrl
+                                        && !modifiers.alt
+                                        && matches!(
+                                            key,
+                                            Key::W
+                                                | Key::A
+                                                | Key::S
+                                                | Key::D
+                                                | Key::Q
+                                                | Key::E
+                                                | Key::ArrowLeft
+                                                | Key::ArrowRight
+                                                | Key::Escape
+                                                | Key::Space
+                                        )
+                                }
+                                _ => false,
+                            };
+                            if reserved {
+                                return false;
+                            }
+                        }
                         if *command == KeyCommand::CloseSession && !hold_focused {
                             // Bare deletion keys and x belong to the hold; modified shortcuts
                             // also work from non-editing widgets elsewhere in the window.
@@ -493,6 +534,47 @@ mod tests {
 
     fn text(s: &str) -> Event {
         Event::Text(s.to_string())
+    }
+
+    #[test]
+    fn walking_reserves_w_without_whipping_and_keeps_modified_commands() {
+        for walking in [false, true] {
+            let ctx = egui::Context::default();
+            let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
+                ui.interact(
+                    ui.max_rect(),
+                    hold_focus_id(),
+                    egui::Sense::focusable_noninteractive(),
+                );
+                focus_hold(ui.ctx());
+            });
+            output.textures_delta.clear();
+            let mut output = ctx.run_ui(
+                egui::RawInput {
+                    events: vec![
+                        key(Key::W, Modifiers::NONE),
+                        text("w"),
+                        key(Key::J, Modifiers::COMMAND),
+                    ],
+                    ..Default::default()
+                },
+                |ui| {
+                    ui.interact(
+                        ui.max_rect(),
+                        hold_focus_id(),
+                        egui::Sense::focusable_noninteractive(),
+                    );
+                    let commands =
+                        take_commands_with_walk(ui.ctx(), &bindings::Bindings::default(), walking);
+                    assert_eq!(commands.contains(&KeyCommand::Whip), !walking);
+                    assert!(commands.contains(&KeyCommand::ToggleChat));
+                    if walking {
+                        assert!(ui.input(|i| i.key_down(Key::W)));
+                    }
+                },
+            );
+            output.textures_delta.clear();
+        }
     }
 
     #[test]

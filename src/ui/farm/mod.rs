@@ -38,6 +38,7 @@ pub mod rubble;
 mod rubble_tests;
 pub mod scenery;
 pub mod sprites;
+pub mod three_d;
 mod tool_throw;
 mod voice;
 mod world;
@@ -155,6 +156,8 @@ pub fn hop(dist: f32, radius: f32, width: f32, height: f32) -> f32 {
 pub struct FarmResponse {
     /// The dwarf clicked this frame.
     pub clicked: Option<NodeId>,
+    /// First-person E interaction: open this dwarf's conversation.
+    pub talk_requested: Option<NodeId>,
     /// Empty ground was clicked (clears the selection, as in the clan).
     pub clicked_empty: bool,
     pub open_envoy: bool,
@@ -197,6 +200,7 @@ pub struct Placed {
 
 #[derive(Default)]
 pub struct FarmView {
+    pub three_d: three_d::View,
     pub spend: std::sync::Arc<crate::spend::Snapshot>,
     gold_open: bool,
     gold_dashboard: crate::ui::token_spend::Dashboard,
@@ -541,7 +545,11 @@ impl FarmView {
 
     /// Shows the whole farm again.
     pub fn fit_to_screen(&mut self) {
-        self.camera = Camera::default();
+        if self.three_d.enabled {
+            self.three_d.reset_camera();
+        } else {
+            self.camera = Camera::default();
+        }
     }
 
     fn focus(
@@ -685,6 +693,37 @@ impl FarmView {
         snapshot: &ClanSnapshot,
         clan: &mut ClanView,
     ) -> FarmResponse {
+        self.three_d.controls(ui);
+        egui::Window::new("Token spend")
+            .open(&mut self.gold_open)
+            .default_width(620.0)
+            .default_height(740.0)
+            .resizable(true)
+            .vscroll(true)
+            .show(ui.ctx(), |ui| self.gold_dashboard.show(ui, &self.spend));
+        if self.three_d.enabled {
+            self.three_d.rooms.resting_collapsed = self.rooms.resting_collapsed;
+            let hidden = clan.hidden().clone();
+            let pr_ready = clan.pr_ready().clone();
+            let building = clan.building().clone();
+            let input = FarmInput {
+                snapshot,
+                attention: &self.attention,
+                hidden: &hidden,
+                pr_ready: &pr_ready,
+                building: &building,
+                now_ms: now_ms(),
+            };
+            let gold = self
+                .spend
+                .days
+                .get(&crate::spend::today())
+                .map_or(0, |d| d.tokens.output);
+            let still = self.still();
+            let (response, open_gold) = self.three_d.show(ui, &input, clan, &self.art, gold, still);
+            self.gold_open |= open_gold;
+            return response;
+        }
         let (rect, response) = ui.allocate_exact_size(ui.available_size(), Sense::click_and_drag());
         ui.interact(
             rect,
@@ -1038,13 +1077,7 @@ impl FarmView {
                 self.gold_open = true;
             }
         }
-        egui::Window::new("Token spend")
-            .open(&mut self.gold_open)
-            .default_width(620.0)
-            .default_height(740.0)
-            .resizable(true)
-            .vscroll(true)
-            .show(ui.ctx(), |ui| self.gold_dashboard.show(ui, &self.spend));
+
         if ledger_hovered {
             let now_ms = std::time::SystemTime::now()
                 .duration_since(std::time::UNIX_EPOCH)
@@ -1072,6 +1105,7 @@ impl FarmView {
         };
         FarmResponse {
             bonk,
+            talk_requested: None,
             clicked: response.clicked().then(|| hovered.clone()).flatten(),
             clicked_empty: response.clicked()
                 && hovered.is_none()

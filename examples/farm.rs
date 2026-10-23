@@ -14,6 +14,8 @@
 //! `--bridge-down` and `--approval` show the Envoy receiver health; `--parked` parks three
 //! terminals in the resting area; `--parked-count N` sets an exact sleeping crowd.
 //! `--resting-collapsed` previews the compact sleeping-count chip.
+//! `--3d` walks inside the hold; its shots include a chamber, ladder and lower floor.
+//! `--scale N` sets UI pixels per point for native DPI checks.
 //! `--dwarves N` keeps only the first N agents.
 //! `--workspace-counts 1,3,9` previews uneven workspace groups; `--size 600x800` resizes the view.
 //! `--lorekeeper` adds the librarian; `--lorekeeper-activity reading|writing|idle`
@@ -157,6 +159,7 @@ fn main() -> eframe::Result {
             h.parse().expect("window height"),
         ]
     });
+    let pixels_per_point = value("--scale").map(|v| v.parse::<f32>().expect("pixels per point"));
     eframe::run_native(
         "farm",
         eframe::NativeOptions {
@@ -169,6 +172,9 @@ fn main() -> eframe::Result {
         },
         Box::new(move |cc| {
             stronghold::ui::theme::install(&cc.egui_ctx);
+            if let Some(scale) = pixels_per_point {
+                cc.egui_ctx.set_pixels_per_point(scale);
+            }
             cc.egui_ctx.set_theme(if light {
                 egui::Theme::Light
             } else {
@@ -272,6 +278,8 @@ fn main() -> eframe::Result {
                 farm: {
                     // As in the app with the King's chat showing.
                     let mut farm = FarmView::new();
+                    farm.three_d.set_render_state(cc.wgpu_render_state.clone());
+                    farm.three_d.enabled = args.iter().any(|a| a == "--3d");
                     if let Some(output) = args
                         .iter()
                         .position(|s| s == "--spend-output")
@@ -319,6 +327,10 @@ fn main() -> eframe::Result {
                 voice_shots: args.iter().any(|a| a == "--voice-shots"),
                 gold_rain: args.iter().any(|a| a == "--gold-rain"),
                 gold_tick: 0,
+                three_d_shots: args.iter().any(|a| a == "--3d"),
+                climb_key: 0,
+                talking: None,
+                demo_draft: String::new(),
                 king_throw: args.iter().any(|a| a == "--king-throw"),
                 envoy_send: args.iter().any(|a| a == "--envoy-send"),
                 envoy_punch_at_s,
@@ -347,6 +359,10 @@ struct Demo {
     shot: Option<String>,
     gold_rain: bool,
     gold_tick: u64,
+    three_d_shots: bool,
+    climb_key: u8,
+    talking: Option<NodeId>,
+    demo_draft: String,
     king_throw: bool,
     envoy_send: bool,
     envoy_punch_at_s: Option<f64>,
@@ -572,6 +588,53 @@ impl Demo {
 }
 
 impl eframe::App for Demo {
+    fn raw_input_hook(&mut self, _ctx: &egui::Context, input: &mut egui::RawInput) {
+        if self.three_d_shots && self.shot.is_some() {
+            // Exercise the real ladder key path in the screenshot fixture. Other
+            // captures set camera positions to show different parts of the hold.
+            input.focused = true;
+            if self.stage == 20 && self.climb_key < 2 {
+                let at = input
+                    .screen_rect
+                    .unwrap_or(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(600.0, 800.0),
+                    ))
+                    .center();
+                input.events.push(egui::Event::PointerMoved(at));
+                input.events.push(egui::Event::PointerButton {
+                    pos: at,
+                    button: egui::PointerButton::Primary,
+                    pressed: self.climb_key == 0,
+                    modifiers: egui::Modifiers::NONE,
+                });
+                self.climb_key += 1;
+            }
+            if self.stage == 22 && self.climb_key == 0 {
+                input
+                    .events
+                    .push(egui::Event::MouseMoved(egui::vec2(120.0, -20.0)));
+                self.climb_key = 1;
+            }
+            if matches!(self.stage, 6 | 12 | 16 | 18 | 24) && self.climb_key < 2 {
+                let key = match self.stage {
+                    12 => egui::Key::Q,
+                    18 => egui::Key::Space,
+                    24 => egui::Key::Escape,
+                    _ => egui::Key::E,
+                };
+                input.events.push(egui::Event::Key {
+                    key,
+                    physical_key: Some(key),
+                    pressed: self.climb_key == 0,
+                    repeat: false,
+                    modifiers: egui::Modifiers::NONE,
+                });
+                self.climb_key += 1;
+            }
+        }
+    }
+
     fn persist_egui_memory(&self) -> bool {
         false
     }
@@ -591,6 +654,10 @@ impl eframe::App for Demo {
                 day.agents.entry("Claude:demo".into()).or_default().output += 5_000;
             }
         }
+        // Freeze only 3D effects for the impact capture; egui's clock stays monotonic.
+        self.farm.three_d.animation_time =
+            (self.three_d_shots && self.shot.is_some() && matches!(self.stage, 14 | 15))
+                .then_some(0.13846154);
         if self.ship_it && self.shot.is_some() {
             // Capture known animation frames even when concurrent builds slow rendering.
             let time = match self.stage {
@@ -653,7 +720,24 @@ impl eframe::App for Demo {
                 if let Some(id) = &response.clicked {
                     self.clan.click_node(id, false);
                 }
+                if let Some(id) = response.talk_requested {
+                    self.clan.set_selected(Some(&id));
+                    self.talking = Some(id);
+                }
             });
+        if let Some(id) = &self.talking {
+            let mut open = true;
+            egui::Window::new("Conversation preview").open(&mut open).default_width(420.0).show(ui.ctx(),|ui| {
+                let node=self.snapshot.node(id);
+                ui.heading(node.map_or(id.as_str(),|n|n.label.as_str()));
+                ui.label("This is a synthetic demo dwarf. In Stronghold, E opens this agent’s live chat.");
+                ui.separator();
+                ui.add(egui::TextEdit::multiline(&mut self.demo_draft).hint_text("Chat input preview").desired_rows(4));
+            });
+            if !open {
+                self.talking = None;
+            }
+        }
         if let Some(editor) = &mut self.palette_editor {
             egui::Window::new("Settings · Art")
                 .fixed_pos(egui::pos2(16.0, 16.0))
@@ -665,6 +749,7 @@ impl eframe::App for Demo {
                     }
                 });
         }
+        self.farm.three_d.finish_frame(ui.ctx());
         if self.shot.is_none() {
             if self.flipped_at.elapsed() >= FLIP_EVERY {
                 self.flip();
@@ -672,10 +757,14 @@ impl eframe::App for Demo {
             if ui.input(|i| i.key_pressed(egui::Key::K)) {
                 self.throw_tool(ui.input(|i| i.time));
             }
-            if ui.input(|i| i.key_pressed(egui::Key::E)) {
+            if !self.farm.three_d.walk_input_active(ui.ctx())
+                && ui.input(|i| i.key_pressed(egui::Key::E))
+            {
                 self.farm.envoy_activity(true, ui.input(|i| i.time));
             }
-            if ui.input(|i| i.key_pressed(egui::Key::D)) {
+            if !self.farm.three_d.walk_input_active(ui.ctx())
+                && ui.input(|i| i.key_pressed(egui::Key::D))
+            {
                 self.farm.envoy_activity(false, ui.input(|i| i.time));
             }
             if ui.input(|i| i.key_pressed(egui::Key::R)) {
@@ -709,7 +798,7 @@ impl eframe::App for Demo {
             if b {
                 self.farm.pulse(Pulse::Broadcast);
             }
-            if st {
+            if st && !self.farm.three_d.walk_input_active(ui.ctx()) {
                 self.farm.pulse(Pulse::StatusReport);
             }
             if n {
@@ -735,6 +824,132 @@ impl eframe::App for Demo {
             })
         });
         let captured = image.is_some();
+        if self.three_d_shots {
+            let suffixes = [
+                "", "chamber", "ladder", "below", "2d", "returned", "surface", "cave", "talk",
+                "jump", "captured", "look", "free",
+            ];
+            assert!(
+                self.stage != 18 || self.flipped_at.elapsed() < Duration::from_secs(5),
+                "native Space key did not jump"
+            );
+            let climbing = matches!(self.stage, 6 | 12);
+            let landed = (if self.stage == 12 {
+                self.farm.three_d.camera.position[1] > 6.3
+            } else {
+                self.farm.three_d.camera.position[1] < -3.2
+            }) && self.farm.three_d.camera.position[2] > -0.61
+                && self.farm.three_d.camera.look_yaw > 3.0;
+            assert!(
+                !climbing || self.flipped_at.elapsed() < Duration::from_secs(12) || landed,
+                "native ladder key did not reach the lower landing"
+            );
+            if self.stage.is_multiple_of(2)
+                && (if self.stage == 18 {
+                    self.farm.three_d.camera.position[1] > 2.15
+                } else {
+                    self.flipped_at.elapsed() >= Duration::from_millis(650)
+                })
+                && (!climbing || landed)
+            {
+                self.stage += 1;
+            } else if let Some(image) = image {
+                let index = self.stage as usize / 2;
+                self.captures.push((image, suffixes[index]));
+                let camera = &mut self.farm.three_d.camera;
+                match index {
+                    0 => {
+                        camera.position = [-7.0, 1.55, 12.0];
+                        camera.look_yaw = 0.6;
+                        camera.look_pitch = 0.08;
+                    }
+                    1 => {
+                        camera.position = [1.0, 1.55, -0.6];
+                        camera.look_yaw = 0.0;
+                        camera.look_pitch = 0.25;
+                    }
+                    2 => {
+                        stronghold::ui::keys::focus_hold(ui.ctx());
+                    }
+                    3 => {
+                        self.farm.three_d.enabled = false;
+                    }
+                    4 => {
+                        self.farm.three_d.enabled = true;
+                    }
+                    5 => {
+                        camera.position = [1.0, 1.55, -0.6];
+                        camera.look_yaw = 0.0;
+                        camera.look_pitch = -0.2;
+                        self.climb_key = 0;
+                        stronghold::ui::keys::focus_hold(ui.ctx());
+                    }
+                    6 => {
+                        camera.position = [-7.0, 1.55 - 4.8, 12.0];
+                        camera.look_yaw = 0.6;
+                        camera.look_pitch = 0.08;
+                    }
+                    7 => {
+                        camera.position = [-11.6, 1.55 - 4.8, 8.8];
+                        camera.look_yaw = 0.0;
+                        camera.look_pitch = 0.2;
+                        self.climb_key = 0;
+                        stronghold::ui::keys::focus_hold(ui.ctx());
+                    }
+                    8 => {
+                        assert!(
+                            self.talking.is_some(),
+                            "E must open a nearby dwarf conversation"
+                        );
+                        self.talking = None;
+                        camera.position = [1.0, 1.55, 3.0];
+                        camera.look_yaw = std::f32::consts::PI;
+                        camera.look_pitch = 0.0;
+                        self.climb_key = 0;
+                        stronghold::ui::keys::focus_hold(ui.ctx());
+                    }
+                    9 => {
+                        camera.look_yaw = std::f32::consts::PI;
+                        camera.look_pitch = 0.0;
+                        self.climb_key = 0;
+                    }
+                    10 => {
+                        assert!(
+                            self.farm.three_d.mouse_captured(),
+                            "click must capture cursor"
+                        );
+                        self.climb_key = 0;
+                    }
+                    11 => {
+                        assert!(
+                            self.farm.three_d.camera.look_yaw < 2.8,
+                            "raw mouse motion must turn without dragging"
+                        );
+                        self.climb_key = 0;
+                    }
+                    12 => assert!(
+                        !self.farm.three_d.mouse_captured(),
+                        "Escape must release cursor"
+                    ),
+                    _ => {}
+                }
+                self.stage += 1;
+                self.flipped_at = Instant::now();
+                if index + 1 == suffixes.len() {
+                    for (image, suffix) in &self.captures {
+                        self.save_shot(image, suffix);
+                    }
+                    ui.ctx().send_viewport_cmd(egui::ViewportCommand::Close);
+                }
+            }
+            if self.stage % 2 == 1 && !captured {
+                ui.ctx()
+                    .send_viewport_cmd(egui::ViewportCommand::Screenshot(egui::UserData::new(
+                        self.stage,
+                    )));
+            }
+            return;
+        }
         if self.voice_shots {
             if self.stage.is_multiple_of(2)
                 && self.flipped_at.elapsed() >= Duration::from_millis(600)

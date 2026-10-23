@@ -30,6 +30,8 @@ pub struct PersistedState {
     pub notifications_panel: NotificationsDock,
     /// Where the farm's rooms are dug, so they keep their places across launches.
     pub farm_rooms: RoomPlan,
+    pub hold_3d: bool,
+    pub hold_3d_camera: crate::ui::farm::three_d::camera::Camera,
     pub spawn: SpawnMemory,
 }
 
@@ -56,6 +58,8 @@ impl Default for PersistedState {
             panes: None,
             notifications_panel: NotificationsDock::default(),
             farm_rooms: RoomPlan::default(),
+            hold_3d: false,
+            hold_3d_camera: Default::default(),
             spawn: SpawnMemory::default(),
         }
     }
@@ -98,6 +102,12 @@ mod tests {
 
     fn sample() -> PersistedState {
         PersistedState {
+            hold_3d: true,
+            hold_3d_camera: crate::ui::farm::three_d::camera::Camera {
+                yaw: 0.5,
+                distance: 24.0,
+                ..Default::default()
+            },
             version: FORMAT_VERSION,
             spawn: SpawnMemory {
                 repo_id: Some("repo".into()),
@@ -174,6 +184,8 @@ mod tests {
         let state = PersistedState::load(&storage).unwrap();
         assert_eq!(state.panes, None);
         assert!(!state.chat_hidden);
+        assert!(!state.hold_3d);
+        assert_eq!(state.hold_3d_camera, Default::default());
         assert!(!state.farm_rooms.resting_collapsed);
         assert_eq!(state.filter, ClanFilter::default());
         assert_eq!(state.notifications_panel, NotificationsDock::default());

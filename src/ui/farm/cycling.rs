@@ -13,8 +13,16 @@ impl FarmView {
     /// Use the same room plan, filters and Audience slots as the rendered hold. Rebuild
     /// from the current snapshot so removed or newly hidden dwarves cannot be selected.
     pub fn dwarf_order(&self, snapshot: &ClanSnapshot, clan: &ClanView) -> Vec<NodeId> {
-        let Some(rect) = self.shown_rect else {
-            return Vec::new();
+        let (rect, mut rooms) = if self.three_d.enabled {
+            (
+                eframe::egui::Rect::from_min_size(eframe::egui::Pos2::ZERO, super::three_d::CANVAS),
+                self.three_d.rooms.clone(),
+            )
+        } else {
+            let Some(rect) = self.shown_rect else {
+                return Vec::new();
+            };
+            (rect, self.rooms.clone())
         };
         let input = FarmInput {
             snapshot,
@@ -24,7 +32,7 @@ impl FarmView {
             attention: &self.attention,
             now_ms: super::now_ms(),
         };
-        let scene = layout_in(&input, rect, &mut self.rooms.clone());
+        let scene = layout_in(&input, rect, &mut rooms);
         scene_order(&scene)
     }
 }
@@ -63,6 +71,22 @@ mod tests {
         ui::keys::step_node,
     };
     use eframe::egui::{Rect, pos2, vec2};
+
+    #[test]
+    fn preview_cycles_current_visible_dwarves_before_the_2d_view_has_been_shown() {
+        let snapshot = super::super::layout_tests::snapshot();
+        let mut clan = ClanView::new();
+        clan.sync(&snapshot);
+        let mut farm = FarmView::new();
+        farm.three_d.enabled = true;
+        assert!(farm.dwarf_order(&snapshot, &clan).contains(&id("working")));
+        clan.set_hidden(&[id("working")].into());
+        assert!(!farm.dwarf_order(&snapshot, &clan).contains(&id("working")));
+        assert!(
+            farm.rooms.rooms.is_empty(),
+            "3D must not mutate the 2D plan"
+        );
+    }
 
     #[test]
     fn inspector_never_changes_cycling_order_as_it_patrols_or_finishes() {
