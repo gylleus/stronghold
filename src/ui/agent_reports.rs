@@ -226,7 +226,7 @@ fn todo_row(
                     response.start_dwarf = Some(crate::spawn::kickoff::Kickoff::report(entry, snapshot));
                 }
             });
-            ui.label(&report.summary);
+            response.select = crate::ui::chat::markdown_with_base(ui, &report.summary, &|id| snapshot.node(id).is_some(), node.and_then(|n| n.worktree_path.as_deref()).map(std::path::Path::new)).or(response.select.take());
             if let Some(action) = &report.action {
                 if crate::notify::agent::is_web_url(action) {
                     if ui.link(action).clicked() {
@@ -318,7 +318,14 @@ fn row(ui: &mut Ui, entry: &Entry, snapshot: &ClanSnapshot, now: i64, response: 
                         Some(crate::spawn::kickoff::Kickoff::report(entry, snapshot));
                 }
                 ui.weak(crate::wrap_up::age(report.at_ms, now));
-                ui.add(egui::Label::new(&report.summary).wrap());
+                response.select = crate::ui::chat::markdown_with_base(
+                    ui,
+                    &report.summary,
+                    &|id| snapshot.node(id).is_some(),
+                    node.and_then(|n| n.worktree_path.as_deref())
+                        .map(std::path::Path::new),
+                )
+                .or(response.select.take());
                 if report.kind == "done" {
                     ui.horizontal_wrapped(|ui| {
                         if ui
@@ -357,6 +364,29 @@ fn row(ui: &mut Ui, entry: &Entry, snapshot: &ClanSnapshot, now: i64, response: 
 mod tests {
     use super::*;
     use crate::ui::test_util::click_label;
+
+    #[test]
+    fn report_summaries_render_markdown_and_keep_local_url_actions() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("missing.html").display().to_string();
+        let report = crate::agent_reports::Report::new(
+            &serde_json::json!({"kind":"done", "summary":format!("Read [mockup]({path})"), "url":path}),
+            crate::review::mark::Origin { terminal_handle: Some("worker".into()), ..Default::default() }, 10
+        ).unwrap();
+        let entries = vec![Entry {
+            node_id: report.node_id.clone(),
+            handle: "worker".into(),
+            label: "Worker".into(),
+            slot: 0,
+            queued_at_ms: 10,
+            report: Some(report),
+        }];
+        let snapshot = ClanSnapshot::default();
+        click_label("mockup", |ui| rows_at(ui, &entries, &snapshot, 10, false));
+        let opened = click_label(&path, |ui| rows_at(ui, &entries, &snapshot, 10, false));
+        assert_eq!(opened.open.as_deref(), Some(path.as_str()));
+        assert_eq!(opened.open_node, Some(NodeId::terminal("worker")));
+    }
 
     #[test]
     fn todo_controls_target_exact_report_and_keep_steps_out_of_shell() {

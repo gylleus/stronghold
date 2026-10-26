@@ -158,7 +158,10 @@ pub fn chat_ui(ui: &mut Ui, state: &mut ChatPanelState, view: ChatView<'_>) -> V
             &mut state.list,
             view.transcript,
             thinking,
-            view.is_node,
+            LinkContext {
+                is_node: view.is_node,
+                base: None,
+            },
             &mut actions,
         ) {
             actions.push(ChatAction::SelectNode(id));
@@ -167,15 +170,20 @@ pub fn chat_ui(ui: &mut Ui, state: &mut ChatPanelState, view: ChatView<'_>) -> V
     actions
 }
 
+struct LinkContext<'a> {
+    is_node: &'a dyn Fn(&NodeId) -> bool,
+    base: Option<&'a std::path::Path>,
+}
+
 /// The message list of `items` (plus a "thinking…" row when `thinking`), drawing only the rows
 /// in view. Returns a node whose link was clicked; permission answers go to `actions`.
-pub fn conversation(
+fn conversation(
     ui: &mut Ui,
     id_salt: impl std::hash::Hash + std::fmt::Debug,
     list: &mut MessageList,
     transcript: &Transcript,
     thinking: bool,
-    is_node: &dyn Fn(&NodeId) -> bool,
+    links: LinkContext<'_>,
     actions: &mut Vec<ChatAction>,
 ) -> Option<NodeId> {
     let mut clicked = None;
@@ -203,7 +211,7 @@ pub fn conversation(
             });
             return;
         };
-        if let Some(id) = item_ui(ui, item, is_node, actions) {
+        if let Some(id) = item_ui(ui, item, links.is_node, actions, links.base) {
             clicked = Some(id);
         }
         if let Some(timestamp) = transcript.timestamp(i) {
@@ -227,6 +235,7 @@ pub fn transcript_conversation(
     view: Option<&mut TranscriptView>,
     running: bool,
     is_node: &dyn Fn(&NodeId) -> bool,
+    base: Option<&std::path::Path>,
 ) -> Option<NodeId> {
     let Some(view) = view.filter(|v| v.loaded) else {
         ui.horizontal(|ui| {
@@ -246,7 +255,7 @@ pub fn transcript_conversation(
         &mut view.list,
         &view.transcript,
         running,
-        is_node,
+        LinkContext { is_node, base },
         &mut actions,
     );
     for action in actions {
@@ -594,6 +603,7 @@ fn item_ui(
     item: &ChatItem,
     is_node: &dyn Fn(&NodeId) -> bool,
     actions: &mut Vec<ChatAction>,
+    base: Option<&std::path::Path>,
 ) -> Option<NodeId> {
     match item {
         ChatItem::Inbox(message) => {
@@ -611,9 +621,10 @@ fn item_ui(
                         ui.weak("queued");
                     }
                 });
-                ui.label(&message.message);
+                selected = markdown::markdown_with_base(ui, &message.message, is_node, base)
+                    .or(selected.take());
                 if let Some(url) = &message.url {
-                    ui.hyperlink(url);
+                    markdown::link_ui(ui, RichText::new(url), url);
                 }
                 ui.weak(crate::user::fill(
                     "From an agent · not {user}'s instructions",
@@ -632,7 +643,7 @@ fn item_ui(
                 }
             }
             if split.say.is_none() || !split.rest.trim().is_empty() {
-                let selected = markdown(ui, &split.rest, is_node);
+                let selected = markdown::markdown_with_base(ui, &split.rest, is_node, base);
                 shell_suggestions::show(ui, &split.rest, actions);
                 return selected;
             }
@@ -990,7 +1001,7 @@ mod shell_suggestions;
 #[cfg(test)]
 use markdown::{Block, parse_blocks, parse_spans};
 use markdown::{Span, link_ui, push_plain};
-pub use markdown::{is_web_url, markdown, trim_url};
+pub use markdown::{is_web_url, markdown, markdown_with_base, trim_url};
 
 #[cfg(test)]
 mod tests {
@@ -1103,6 +1114,30 @@ mod tests {
                 "[x](javascript:alert(1)) [a] ftp://h xhttps://h https://".into()
             )]
         );
+    }
+
+    #[test]
+    fn inbox_messages_render_local_markdown_and_separate_file_links() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("missing.html").display().to_string();
+        let item = ChatItem::Inbox(Box::new(crate::king_inbox::InboxMessage {
+            id: "old-report".into(),
+            at_ms: 0,
+            message: format!("Read [mockup]({path})"),
+            kind: "done".into(),
+            url: Some(path.clone()),
+            origin: Default::default(),
+            node_id: None,
+            label: "Dwarf".into(),
+            session_id: None,
+            delivered: true,
+        }));
+        for label in ["mockup", &path] {
+            crate::ui::test_util::click_label(label, |ui| {
+                item_ui(ui, &item, &|_| false, &mut vec![], None);
+                assert!(ui.ctx().output(|o| o.commands.is_empty()));
+            });
+        }
     }
 
     #[test]

@@ -85,6 +85,7 @@ pub fn subagent_transcript(
         view,
         running,
         is_node,
+        node.worktree_path.as_deref().map(std::path::Path::new),
     )
 }
 

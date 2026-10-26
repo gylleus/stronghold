@@ -74,7 +74,7 @@ pub fn definitions() -> Vec<Value> {
                 },
                 "url": {
                     "type": "string",
-                    "description": "An http(s) link {user} should open: the PR, issue, dashboard or doc.",
+                    "description": "A web or local file link {user} should open: the PR, issue, dashboard or doc.",
                 },
                 "agent": {
                     "type": "string",

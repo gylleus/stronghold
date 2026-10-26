@@ -546,6 +546,7 @@ pub fn terminal_panel(
                 conversation,
                 false,
                 is_node,
+                node.worktree_path.as_deref().map(std::path::Path::new),
             );
         } else {
             ui.weak(match node.kind {
@@ -616,6 +617,7 @@ pub fn terminal_panel(
         conversation.as_deref_mut(),
         working,
         is_node,
+        node.worktree_path.as_deref().map(std::path::Path::new),
     );
     if let Some(command) = conversation.and_then(|view| view.suggested_command.take()) {
         state.command_review = Some((handle.to_owned(), command));

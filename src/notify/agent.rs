@@ -25,7 +25,7 @@ pub struct AgentNotice {
     pub agent_label: Option<String>,
     pub message: String,
     pub severity: Severity,
-    /// An http(s) link the user can open from the notification.
+    /// A web or local file link the user can open from the notification.
     pub url: Option<String>,
     /// The node it is about (node id, terminal handle or label), when not the caller's own.
     pub agent: Option<String>,
@@ -54,8 +54,10 @@ impl AgentNotice {
         };
         let url = match url.map(str::trim).filter(|u| !u.is_empty()) {
             None => None,
-            Some(u) if !is_web_url(u) => {
-                return Err(format!("\"url\" {u:?} must be an http(s) link"));
+            Some(u) if crate::links::resolve(u, None).is_none() => {
+                return Err(format!(
+                    "\"url\" {u:?} must be an http(s) link or local file path"
+                ));
             }
             Some(u) if u.chars().count() > MAX_URL_CHARS => {
                 return Err("\"url\" is too long".into());
@@ -217,7 +219,7 @@ pub fn outcome_reply(
     reply
 }
 
-/// Whether `url` is an http or https link (the only kind a notification opens).
+/// Whether `url` is an http or https link.
 pub fn is_web_url(url: &str) -> bool {
     let lower = url.trim().to_ascii_lowercase();
     ["http://", "https://"].iter().any(|scheme| {
@@ -316,7 +318,7 @@ mod tests {
                 .contains("severity")
         );
         for url in [
-            "file:///etc/passwd",
+            "file://remote/etc/passwd",
             "javascript:alert(1)",
             "x-apple.systempreferences:",
             "https://",

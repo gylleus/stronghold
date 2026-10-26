@@ -254,7 +254,14 @@ impl eframe::App for Pane {
         egui::CentralPanel::default().show(ui, |ui| match &mut self.content {
             Content::Transcript(view) => {
                 ui.heading("Codex · transcript fixture");
-                ui::chat::transcript_conversation(ui, "fixture", Some(view), false, &|_| false);
+                ui::chat::transcript_conversation(
+                    ui,
+                    "fixture",
+                    Some(view),
+                    false,
+                    &|_| false,
+                    None,
+                );
             }
             Content::Agent {
                 terminal,

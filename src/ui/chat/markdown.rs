@@ -338,7 +338,9 @@ fn inlines<'a>(nodes: &[impl AsRef<Element<'a>>], is_node: &dyn Fn(&NodeId) -> b
                         }),
                 );
             }
-            Event::Start(Tag::Link { dest_url, .. }) if is_web_url(dest_url) => {
+            Event::Start(Tag::Link { dest_url, .. })
+                if crate::links::resolve(dest_url, None).is_some() =>
+            {
                 for span in inlines(&node.children, &|_| false) {
                     spans.push(link_span(span, dest_url));
                 }
@@ -419,10 +421,61 @@ fn link_span(span: Span, url: &str) -> Span {
 }
 
 pub fn markdown(ui: &mut Ui, text: &str, is_node: &dyn Fn(&NodeId) -> bool) -> Option<NodeId> {
+    markdown_with_base(ui, text, is_node, None)
+}
+
+/// Resolve relative destinations against the sending dwarf's worktree when known.
+pub fn markdown_with_base(
+    ui: &mut Ui,
+    text: &str,
+    is_node: &dyn Fn(&NodeId) -> bool,
+    base: Option<&std::path::Path>,
+) -> Option<NodeId> {
     let mut clicked = None;
-    let blocks = blocks(&document(text), is_node);
+    let mut blocks = blocks(&document(text), is_node);
+    if let Some(base) = base {
+        resolve_block_links(&mut blocks, base);
+    }
     render_blocks(ui, &blocks, &mut clicked);
     clicked
+}
+
+fn resolve_block_links(blocks: &mut [Block], base: &std::path::Path) {
+    fn spans(content: &mut [Span], base: &std::path::Path) {
+        for span in content {
+            match span {
+                Span::Link { url, .. } => {
+                    if let Some(crate::links::Target::Local(path)) =
+                        crate::links::resolve(url, Some(base))
+                        && let Ok(file_url) = url::Url::from_file_path(path)
+                    {
+                        *url = file_url.into();
+                    }
+                }
+                Span::Styled { span, .. } => spans(std::slice::from_mut(span.as_mut()), base),
+                _ => {}
+            }
+        }
+    }
+    for block in blocks {
+        match block {
+            Block::Heading(_, content) | Block::Paragraph(content) => spans(content, base),
+            Block::Quote(children) => resolve_block_links(children, base),
+            Block::List(items) => {
+                for (_, children) in items {
+                    resolve_block_links(children, base);
+                }
+            }
+            Block::Table(_, rows) => {
+                for row in rows {
+                    for cell in row {
+                        spans(cell, base);
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
 }
 
 fn render_blocks(ui: &mut Ui, blocks: &[Block], clicked: &mut Option<NodeId>) {
@@ -628,8 +681,7 @@ fn span_ui(
             }
         }
         Span::Link { url, .. } => {
-            ui.add(egui::Hyperlink::from_label_and_url(rich, url))
-                .on_hover_text(url);
+            link_ui(ui, rich, url);
         }
         _ => {
             ui.add(egui::Label::new(rich).wrap());
@@ -639,13 +691,113 @@ fn span_ui(
 
 /// Shared by markdown and literal user messages.
 pub(super) fn link_ui(ui: &mut Ui, text: RichText, url: &str) {
-    ui.add(egui::Hyperlink::from_label_and_url(text, url))
-        .on_hover_text(url);
+    match crate::links::resolve(url, None) {
+        Some(crate::links::Target::Web(_)) => {
+            ui.add(egui::Hyperlink::from_label_and_url(text, url))
+                .on_hover_text(url);
+        }
+        Some(crate::links::Target::Local(path)) => {
+            let response = ui.link(text).on_hover_text(format!(
+                "Open {} with the default application",
+                path.display()
+            ));
+            let error_id = response.id.with("open_error");
+            if response.clicked() {
+                let error = crate::links::open_local(&path)
+                    .err()
+                    .map(|e| format!("Could not open {}: {e}", path.display()));
+                ui.data_mut(|data| {
+                    data.remove::<String>(error_id);
+                    if let Some(error) = error {
+                        data.insert_temp(error_id, error);
+                    }
+                });
+            }
+            if let Some(error) = ui.data(|data| data.get_temp::<String>(error_id)) {
+                ui.colored_label(ui.visuals().error_fg_color, error);
+            }
+        }
+        None => {
+            ui.label(text).on_hover_text(url);
+        }
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn local_markdown_destinations_are_links() {
+        for destination in [
+            "/Users/gylleus/mockups/index.html",
+            "~/mockups/index.html",
+            "file:///tmp/mockup.html",
+            "./mockups/index.html",
+            "src/main.rs:42",
+            "/tmp/my%20mockup.html",
+            "</tmp/my mockup.html>",
+        ] {
+            let spans = parse_spans(&format!("[mockup]({destination})"), &|_| false);
+            assert!(
+                matches!(&spans[..], [Span::Link { text, .. }] if text == "mockup"),
+                "{destination}: {spans:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn clicking_a_missing_local_link_shows_an_error_without_opening_a_browser() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("missing.html");
+        let message = format!(
+            "Open the [mockup]({}) directly in a browser—no setup.",
+            path.display()
+        );
+        let ctx = crate::ui::test_util::click_label("mockup", |ui| {
+            markdown(ui, &message, &|_| false);
+            assert!(ui.ctx().output(|o| o.commands.is_empty()));
+            ui.ctx().clone()
+        });
+        let output = ctx.run_ui(egui::RawInput::default(), |ui| {
+            markdown(ui, &message, &|_| false);
+        });
+        let error = format!(
+            "Could not open {}: {}",
+            path.display(),
+            std::fs::metadata(&path).unwrap_err()
+        );
+        assert!(crate::ui::test_util::text_center(&output, &error).is_some());
+    }
+
+    #[test]
+    fn relative_links_in_nested_markdown_resolve_against_the_worktree() {
+        let mut blocks = parse_blocks(
+            "> - [**source**](src/main.rs:42)\n\n| file |\n| --- |\n| [mockup](my%20mockup.html) |\n\n[web](https://example.com/a%20b)",
+        );
+        resolve_block_links(&mut blocks, std::path::Path::new("/worktree"));
+        let Block::Quote(quote) = &blocks[0] else {
+            panic!("{blocks:?}")
+        };
+        let Block::List(items) = &quote[0] else {
+            panic!("{quote:?}")
+        };
+        let Block::Paragraph(spans) = &items[0].1[0] else {
+            panic!("{items:?}")
+        };
+        assert!(
+            matches!(&spans[0], Span::Styled { span, .. } if matches!(span.as_ref(), Span::Link {url, ..} if url == "file:///worktree/src/main.rs"))
+        );
+        let Block::Table(_, rows) = &blocks[1] else {
+            panic!("{blocks:?}")
+        };
+        assert!(
+            matches!(&rows[1][0][0], Span::Link { url, .. } if url == "file:///worktree/my%20mockup.html")
+        );
+        assert!(
+            matches!(&blocks[2], Block::Paragraph(spans) if matches!(&spans[0], Span::Link { url, .. } if url == "https://example.com/a%20b"))
+        );
+    }
 
     #[test]
     fn nested_quotes_lists_and_loose_continuations_keep_their_structure() {

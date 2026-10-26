@@ -2088,7 +2088,7 @@ fn notify_refuses_bad_arguments_before_calling_the_app() {
             "unknown severity",
         ),
         (
-            json!({"title": "t", "url": "file:///etc/hosts"}),
+            json!({"title": "t", "url": "file://remote/etc/hosts"}),
             "http(s) link",
         ),
     ] {

@@ -65,8 +65,7 @@ impl Report {
         let url = p.str("url").map_err(|e| e.message)?.map(str::trim);
         if url.is_some_and(|u| !valid_url(u)) {
             return Err(
-                "url must be an http(s) link or absolute file path of at most 2000 characters"
-                    .into(),
+                "url must be an http(s) link or local file path of at most 2000 characters".into(),
             );
         }
         let node_id = if let Some(h) = &origin.terminal_handle {
@@ -165,9 +164,7 @@ impl Report {
             self.badge(),
             Some(&self.summary),
             Some(if self.needs_input() { "warn" } else { "info" }),
-            self.url
-                .as_deref()
-                .filter(|u| crate::notify::agent::is_web_url(u)),
+            self.url.as_deref(),
             None,
             self.origin.clone(),
         )
@@ -181,7 +178,7 @@ impl Report {
 fn valid_url(url: &str) -> bool {
     url.chars().count() <= 2000
         && !url.chars().any(char::is_control)
-        && (crate::notify::agent::is_web_url(url) || Path::new(url).is_absolute())
+        && crate::links::resolve(url, None).is_some()
 }
 
 pub fn default_path() -> Option<PathBuf> {
@@ -383,6 +380,31 @@ mod tests {
         .unwrap()
     }
     #[test]
+    fn local_report_links_survive_notification_delivery() {
+        for url in [
+            "/tmp/my report.html",
+            "~/report.html",
+            "file:///tmp/my%20report.html",
+            "reports/index.html:12",
+        ] {
+            let report = Report::new(
+                &json!({"kind":"done", "summary":"Read the report", "url":url}),
+                report("origin").origin,
+                10,
+            )
+            .unwrap();
+            assert_eq!(report.notice().url.as_deref(), Some(url));
+            let notice = report.notice();
+            assert_eq!(
+                crate::notify::agent::AgentNotice::from_params(&notice.to_params())
+                    .unwrap()
+                    .url
+                    .as_deref(),
+                Some(url)
+            );
+        }
+    }
+    #[test]
     fn todos_validate_actions_and_keep_snoozes_across_restarts() {
         let origin = report("origin").origin;
         for args in [
@@ -435,8 +457,8 @@ mod tests {
         for args in [
             json!({"kind":"oops","summary":"hi"}),
             json!({"kind":"done","summary":"x".repeat(501)}),
-            json!({"kind":"done","summary":"hi","url":"file:///tmp/x"}),
-            json!({"kind":"done","summary":"hi","url":"relative.md"}),
+            json!({"kind":"done","summary":"hi","url":"file://remote/tmp/x"}),
+            json!({"kind":"done","summary":"hi","url":"javascript:alert(1)"}),
         ] {
             assert!(Report::new(&args, report("ok").origin, 0).is_err());
         }

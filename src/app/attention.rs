@@ -112,29 +112,24 @@ impl StrongholdApp {
             self.bring_forward = Some(crate::ui::dock::Pane::Conversation);
         }
         if let Some(url) = response.open {
-            if crate::notify::agent::is_web_url(&url) {
-                self.open_agent_link(response.open_node.as_ref(), &url);
-            } else if std::path::Path::new(&url).is_absolute() {
-                std::thread::spawn(move || {
-                    if let Err(error) = std::process::Command::new("/usr/bin/open")
-                        .arg("--")
-                        .arg(url)
-                        .status()
-                    {
-                        log::warn!("opening agent report: {error}");
-                    }
-                });
-            }
+            self.open_agent_link(response.open_node.as_ref(), &url);
         }
     }
 
     /// Shared report/alert link route. Worktree lookup and browser launch stay off the UI thread.
     pub(super) fn open_agent_link(&self, id: Option<&NodeId>, url: &str) {
-        if !crate::notify::agent::is_web_url(url) {
-            return;
-        }
         let node = id.and_then(|id| self.snapshot.as_ref()?.node(id));
         let path = node.and_then(|n| n.worktree_path.clone());
+        match crate::links::resolve(url, path.as_deref().map(std::path::Path::new)) {
+            Some(crate::links::Target::Local(path)) => {
+                if let Err(error) = crate::links::open_local(&path) {
+                    log::warn!("Could not open {}: {error}", path.display());
+                }
+                return;
+            }
+            Some(crate::links::Target::Web(_)) => {}
+            None => return,
+        }
         let handle = node
             .and_then(|n| n.terminal_handle.clone())
             .or_else(|| {

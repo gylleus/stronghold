@@ -447,7 +447,12 @@ printf '%s\n' \
 `report_to_karl {"kind":"done", "summary":"Review complete; findings in the report", "url":"/absolute/path/report.md"}`
 records a durable report on the caller's own node, attributed from the MCP process's Orca
 environment. Required `kind` is `done`, `question`, `blocked` or `todo`; `summary` states what is ready
-or needed. Optional `url` is the PR, another HTTP(S) link or an absolute path to a report file.
+or needed. Optional `url` is the PR, another HTTP(S) link, a `file://` URL, or a local file/folder path.
+Local paths can be absolute, start with `~/`, or be relative to the dwarf worktree
+(falling back to the app working directory if no worktree is known). Source suffixes
+like `:42` or `:42:3` open the underlying file with the system default application.
+Markdown links in chat and report summaries support these destinations too; enclose
+paths containing spaces in angle brackets, for example `[report](</tmp/my report.html>)`.
 
 Credential and setup tasks use `kind: todo`, with required `action` (1–4000 characters):
 
