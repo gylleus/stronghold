@@ -385,11 +385,20 @@ fn matching<'a>(all: &'a [(String, Section)], query: &str) -> Vec<&'a (String, S
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Playbook {
     dir: PathBuf,
+    /// Local identity/routing data included in the Envoy's cached rules and content hash.
+    envoy_contacts: Option<PathBuf>,
 }
 
 impl Playbook {
     pub fn at(dir: impl Into<PathBuf>) -> Self {
-        Self { dir: dir.into() }
+        Self {
+            dir: dir.into(),
+            envoy_contacts: if cfg!(test) {
+                None
+            } else {
+                crate::paths::agents_dir().map(|dir| dir.join("ENVOY-CONTACTS.md"))
+            },
+        }
     }
 
     /// `STRONGHOLD_PLAYBOOK_DIR`, else the repo's `playbook/`, else the
@@ -450,8 +459,23 @@ impl Playbook {
 
     pub fn read(&self, file: &str) -> Result<String> {
         let path = self.dir.join(file);
-        std::fs::read_to_string(&path)
-            .with_context(|| format!("playbook file {file} not found in {}", self.dir.display()))
+        let mut text = std::fs::read_to_string(&path)
+            .with_context(|| format!("playbook file {file} not found in {}", self.dir.display()))?;
+        if file == ENVOY
+            && let Some(path) = &self.envoy_contacts
+        {
+            let contacts = std::fs::read_to_string(path).unwrap_or_default();
+            if contacts.trim().is_empty() {
+                text.push_str(&format!(
+                    "\n\nLocal contacts unavailable. Read `{}` before resolving Slack ids; \
+                     never guess them. The app's addressee check still applies.\n",
+                    path.display()
+                ));
+            } else {
+                text.push_str(&format!("\n\n---\n\n{}\n", contacts.trim()));
+            }
+        }
+        Ok(text)
     }
 
     /// The docs for `target`, or just its `section`.
