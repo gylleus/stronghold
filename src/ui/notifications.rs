@@ -691,13 +691,13 @@ fn entry_header(ui: &mut Ui, entry: &Entry, expanded: bool, now_ms: i64, color: 
 fn entry_details(ui: &mut Ui, entry: &Entry, now_ms: i64) -> Option<NoticeAction> {
     let mut action = None;
     if !entry.message.is_empty() {
-        ui.add(egui::Label::new(&entry.message).wrap());
+        crate::ui::chat::markdown(ui, &entry.message, &|_| false);
     }
     if let Some(url) = &entry.url {
         ui.add_space(2.0);
         if ui
             .add(egui::Link::new(RichText::new(url).small()))
-            .on_hover_text("Open in the browser")
+            .on_hover_text("Open link with the default application")
             .clicked()
         {
             action = Some(NoticeAction::OpenUrl(entry.id));

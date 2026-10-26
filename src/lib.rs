@@ -27,6 +27,7 @@ pub mod king_inbox;
 pub mod ledger;
 pub mod legacy;
 pub mod linear;
+pub mod links;
 pub mod logfile;
 pub mod mcp;
 pub mod model;
