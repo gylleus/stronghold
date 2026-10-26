@@ -1460,6 +1460,41 @@ fn a_silent_poll_loop_turns_the_status_stale_until_the_next_result() {
 }
 
 #[test]
+fn mention_beyond_preview_keeps_app_checked_identity_in_batch() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut core = AppEnvoy::load(dir.path().into());
+    core.handle = Some("term_envoy".into());
+    core.settings.user_id = "U0KARL0001".into();
+    core.inbox.user_groups.insert("SENG".into());
+    for (ts, tag) in [
+        ("1.000001", "<@U0KARL0001>"),
+        ("2.000001", "<!subteam^SENG>"),
+    ] {
+        let mut event = receipt_event(ts);
+        event.text = format!(
+            "{} {tag} can you answer these questions?",
+            "context ".repeat(20)
+        );
+        assert!(
+            !event.summary().contains(tag),
+            "the preview hides the mention"
+        );
+        core.inbox.insert(event.clone());
+        core.pending.push_back(event);
+    }
+    let (Action::Send { input, .. }, _) = core.next_forward(now_ms(), &[]).unwrap() else {
+        panic!("send");
+    };
+    let text = input.text.unwrap();
+    assert_eq!(
+        text.matches("— addressee: Karl (mentions Karl <@U0KARL0001>; app-checked)")
+            .count(),
+        2,
+        "{text}"
+    );
+}
+
+#[test]
 fn batches_say_who_each_event_is_for() {
     let dir = tempfile::tempdir().unwrap();
     let mut core = AppEnvoy::load(dir.path().into());
@@ -1530,7 +1565,7 @@ fn batches_say_who_each_event_is_for() {
         lines[0]
     );
     assert!(
-        lines[1].contains("— addressee: Karl (mentions Karl) —"),
+        lines[1].contains("— addressee: Karl (mentions Karl <@U0KARL0001>; app-checked) —"),
         "{}",
         lines[1]
     );

@@ -135,7 +135,7 @@ pub fn classify(
     if mentions_member(&event.text, user_id, groups) {
         return Verdict {
             addressee: Addressee::User,
-            why: crate::user::fill("mentions {user}"),
+            why: format!("mentions {} <@{user_id}>; app-checked", crate::user::name()),
         };
     }
     if users_thread
@@ -257,7 +257,10 @@ mod tests {
     fn karl_tagged_is_for_karl() {
         let v = judge("<@U000KARL001> is api#694 ready?");
         assert_eq!(v.addressee, Addressee::User);
-        assert_eq!(v.annotation(), " — addressee: Karl (mentions Karl)");
+        assert_eq!(
+            v.annotation(),
+            " — addressee: Karl (mentions Karl <@U000KARL001>; app-checked)"
+        );
         let v = classify(
             &event(EventKind::Dm, None, "hey"),
             &[],

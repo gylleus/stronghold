@@ -292,6 +292,45 @@ fn envoy_launch_prompt_points_at_the_system_prompt_and_states_dry_run() {
 }
 
 #[test]
+fn envoy_contacts_reach_the_system_prompt_and_version_hash() {
+    let (dir, mut pb) = temp_playbook();
+    std::fs::write(dir.path().join(ENVOY), "# Envoy\n\nRules for {user}.\n").unwrap();
+    let contacts = dir.path().join("local-contacts.md");
+    pb.envoy_contacts = Some(contacts.clone());
+    let row = "| Karl | never a destination | user `U0KARL0001` |";
+    std::fs::write(&contacts, row).unwrap();
+    let target = Target::Role(Role::Envoy);
+    let served = pb.get(&target, None).unwrap();
+    let prompt = envoy_system_prompt(&pb).unwrap();
+    assert!(prompt.contains("Rules for Karl."));
+    assert!(
+        prompt.contains(row),
+        "the contacts row must survive context resets"
+    );
+    assert!(prompt.contains(&served.version.header()));
+    assert_eq!(pb.current_hash(&target, None).unwrap(), served.version.hash);
+    assert!(
+        !pb.get(&Target::Role(Role::Worker), None)
+            .unwrap()
+            .body
+            .contains(row)
+    );
+    std::fs::write(&contacts, row.replace("U0KARL0001", "W0KARL0002")).unwrap();
+    assert_ne!(pb.current_hash(&target, None).unwrap(), served.version.hash);
+}
+
+#[test]
+fn missing_envoy_contacts_are_explicit_without_preventing_triage() {
+    let (dir, mut pb) = temp_playbook();
+    std::fs::write(dir.path().join(ENVOY), "# Envoy\n\nRules for {user}.\n").unwrap();
+    pb.envoy_contacts = Some(dir.path().join("missing-contacts.md"));
+    let prompt = envoy_system_prompt(&pb).unwrap();
+    assert!(prompt.contains("Local contacts unavailable"));
+    assert!(prompt.contains("The app's addressee check still applies."));
+    assert!(prompt.contains("Rules for Karl."));
+}
+
+#[test]
 fn envoy_system_prompt_is_the_served_envoy_role_under_its_version() {
     let pb = Playbook::at(BAKED_DIR);
     let text = envoy_system_prompt(&pb).unwrap();
