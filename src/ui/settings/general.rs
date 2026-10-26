@@ -114,12 +114,7 @@ pub fn spawn_preferences(ui: &mut egui::Ui, settings: &mut crate::spawn::SpawnSe
             "Select and pan to a new dwarf's node once it appears, keeping the current zoom. \
              Off: spawns leave the selection and the view alone.",
         );
-    ui.horizontal(|ui| {
-        ui.label("Default agent for new dwarves");
-        for agent in crate::spawn::Agent::ALL {
-            ui.radio_value(&mut settings.default_agent, agent, agent.label());
-        }
-    });
+    ui.weak("Default agent, Claude model and effort: King → Dwarves.");
     let mut enabled = settings.claude_weekly_threshold.is_some();
     if ui
         .checkbox(
@@ -134,9 +129,9 @@ pub fn spawn_preferences(ui: &mut egui::Ui, settings: &mut crate::spawn::SpawnSe
         ui.horizontal(|ui| {
             ui.label("At or above");
             ui.add(egui::DragValue::new(threshold).range(1..=100).suffix("%"));
-            ui.label("Claude weekly: Codex dwarves, Sonnet coordinators");
+            ui.label("Claude weekly: Codex workers, Sonnet coordinators");
         });
-        ui.weak("Coordinators use medium effort. Explicit agent and model choices win.");
+        ui.weak("With Claude as the default, coordinators use medium effort. With Codex as the default, workers and coordinators stay on Codex. Explicit choices win.");
     }
 }
 

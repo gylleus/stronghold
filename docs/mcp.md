@@ -617,9 +617,13 @@ runs the shared navigation in the MCP process; it does not add a control mutatio
 
 ### Quota-aware starts
 
-`spawn_session` leaves an omitted `agent` for the app to resolve from Settings → General.
+`spawn_session` leaves an omitted `agent` for the app to resolve from Settings → King → Dwarves.
+Choose Claude or Codex there, then **Save for new dwarves**. Claude keeps its model and effort
+picker; those values are preserved while Codex is selected. Codex uses its CLI default model.
+The saved agent applies to both workers and coordinators: selecting Codex keeps both on Codex.
 The default quota rule activates at 80% Claude weekly usage (the threshold is configurable
-and the rule can be disabled): ordinary dwarves default to Codex; `coordinator: true` sessions
+in General and the rule can be disabled). With Claude selected, ordinary dwarves default to
+Codex; `coordinator: true` sessions
 default to Claude Sonnet with medium effort. Coordinator is a spawn intent, not a request to
 create an Orca run, and cannot be combined with `mode: "worker"`. Explicit agents and models
 win. A model/effort supplied without an agent stays with the configured provider rather than

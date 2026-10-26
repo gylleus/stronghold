@@ -147,9 +147,13 @@ sits unsubmitted at the `❯` prompt or behind the Bypass Permissions modal. `te
 - **Model tiering** ({user}'s rule since 2026-10-01; `--model <id> [--effort high]` on
   `worker-start`, fresh terminals only):
   - **Coding workers: Codex** (`--agent codex`).
-  - **Coordinators, planners, initial drafters and reviewers: Claude Opus 5.5.** Launch them
-    as `claude --model claude-opus-5-5`; Claude reviewer subagents run on Opus too (Agent
-    tool `model: "opus"`, which is Opus 5.5).
+  - **Coordinators, planners, initial drafters and reviewers: follow the saved default** in
+    Settings → King → Dwarves. Omit `agent` and `model` in `spawn_session`; set
+    `coordinator: true` for coordinators. Codex selected means Codex for both workers and
+    coordinators. With Claude selected, the quota rule (80% weekly initially) switches
+    workers to Codex and coordinators to Sonnet at medium effort. Read `clan_status` or
+    `quotas` for the current default. Explicit agent/model choices win; a model alone uses
+    the saved provider. Claude reviewer subagents use Opus (Agent tool `model: "opus"`).
   - **Attendant** (fallback only, below): sonnet.
   - **Fable (`claude-fable-5-1`) is never a default.** Use it only when {user} explicitly asks
     for it, and say so in the brief.

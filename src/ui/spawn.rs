@@ -804,7 +804,7 @@ impl SpawnDialog {
                             .hint_text(hint)
                             .desired_width(140.0),
                     )
-                    .on_hover_text("Blank: the Dwarves default from Settings (Claude only)");
+                    .on_hover_text("Blank: the Claude model from Settings or the quota rule; Codex uses its CLI default. A typed model uses the selected agent, or the saved default agent when Agent is Default.");
                 });
                 ui.end_row();
             });
@@ -1136,6 +1136,10 @@ mod tests {
         assert_eq!(request.agent, Agent::Claude);
         assert_eq!(request.model.as_deref(), Some("sonnet"));
         assert_eq!(request.effort.as_deref(), Some("medium"));
+        f.spawn_settings.default_agent = Agent::Codex;
+        let request = f.request(&catalog(), &clan()).unwrap();
+        assert_eq!(request.agent, Agent::Codex);
+        assert_eq!((request.model, request.effort), (None, None));
         f.agent = Some(Agent::Codex);
         assert_eq!(f.request(&catalog(), &clan()).unwrap().agent, Agent::Codex);
     }
