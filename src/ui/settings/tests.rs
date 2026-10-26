@@ -342,6 +342,56 @@ fn dwarves_default_saves_in_the_king_section_and_keeps_the_kings_own() {
 }
 
 #[test]
+fn dwarves_agent_choice_saves_reloads_and_preserves_claude_preferences() {
+    use crate::spawn::Agent;
+
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("settings.json");
+    let mut pane = SettingsPane::load(Some(path.clone()));
+    assert_eq!(pane.spawn().default_agent, Agent::Claude);
+    pane.king_draft.pick(Some("opus"));
+    pane.save_king().unwrap();
+    pane.dwarves_draft.pick(Some("sonnet"));
+    pane.dwarves_draft.settings.effort = Some("medium".into());
+    pane.save_dwarves().unwrap();
+    pane.set_focus_new(true);
+    pane.open_section(Section::King);
+    let status = WhipStatus::default();
+    let info = general();
+    let context = cx(&status, &info, KingStatus::default());
+
+    click_label("Codex", |ui| pane.show(ui.ctx(), &context));
+    assert_eq!(pane.dwarves_agent_draft, Agent::Codex);
+    assert_eq!(pane.spawn().default_agent, Agent::Claude, "unsaved draft");
+    assert!(
+        drawn(&mut pane, &context, &["sonnet"]).is_empty(),
+        "Claude picker is hidden"
+    );
+    let out = click_label("Save for new dwarves", |ui| pane.show(ui.ctx(), &context));
+    assert!(out.dwarves.is_some());
+    assert!(out.king.is_none());
+
+    let mut reloaded = SettingsPane::load(Some(path));
+    assert_eq!(reloaded.spawn().default_agent, Agent::Codex);
+    assert!(reloaded.spawn().focus_new);
+    assert_eq!(reloaded.spawn().claude_weekly_threshold, Some(80));
+    assert_eq!(reloaded.king().model.as_deref(), Some("opus"));
+    assert_eq!(reloaded.dwarves().model.as_deref(), Some("sonnet"));
+    assert_eq!(reloaded.dwarves().effort.as_deref(), Some("medium"));
+    reloaded.open_section(Section::King);
+    click_label("Claude", |ui| reloaded.show(ui.ctx(), &context));
+    assert_eq!(drawn(&mut reloaded, &context, &["sonnet"]), vec!["sonnet"]);
+    reloaded.open_section(Section::King);
+    assert_eq!(reloaded.dwarves_agent_draft, Agent::Codex);
+    click_label("Claude", |ui| reloaded.show(ui.ctx(), &context));
+    click_label("Save for new dwarves", |ui| {
+        reloaded.show(ui.ctx(), &context)
+    });
+    assert_eq!(reloaded.spawn().default_agent, Agent::Claude);
+    assert_eq!(reloaded.dwarves().model.as_deref(), Some("sonnet"));
+}
+
+#[test]
 fn abandon_window_validation() {
     let ok = WhipSettings::default();
     let cases: Vec<(&str, WhipSettings, bool)> = vec![

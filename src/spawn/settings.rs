@@ -63,9 +63,7 @@ impl SpawnSettings {
         // A model without an agent belongs to the saved provider; never move it to another CLI.
         let explicit = agent.is_some() || model.is_some() || effort.is_some();
         let chosen = agent.unwrap_or({
-            if coordinator {
-                Agent::Claude
-            } else if active && !explicit {
+            if active && !coordinator && !explicit {
                 Agent::Codex
             } else {
                 self.default_agent
@@ -100,9 +98,12 @@ impl SpawnSettings {
     }
 
     pub fn quota_guidance(&self, quotas: &crate::quota::Quotas) -> String {
+        if self.default_agent == Agent::Codex {
+            return "New dwarf default: Codex for workers and coordinators (Codex CLI default model). The quota rule does not switch Codex defaults to Claude. Explicit agent/model choices win; a model without an agent uses Codex. Set coordinator=true for coordinators.".into();
+        }
         match self.claude_weekly_threshold {
             Some(threshold) => format!(
-                "New dwarf default: {}. At Claude weekly {}% or above: Codex workers, Claude Sonnet coordinators (medium effort). Quota rule {}. Explicit choices win; omit agent/model to use defaults and set coordinator=true for coordinators.",
+                "New dwarf default: {} for workers and coordinators. At Claude weekly {}% or above: Codex workers, Claude Sonnet coordinators (medium effort). Quota rule {}. Explicit choices win; a model without an agent uses the saved provider. Omit agent/model to use defaults and set coordinator=true for coordinators.",
                 self.default_agent.label(),
                 threshold.min(100),
                 if self.quota_active(quotas) {
@@ -271,6 +272,52 @@ mod tests {
                 .agent,
             Agent::Codex
         );
+    }
+
+    #[test]
+    fn codex_default_applies_to_both_roles_regardless_of_quota() {
+        for threshold in [Some(80), None] {
+            let settings = SpawnSettings {
+                default_agent: Agent::Codex,
+                claude_weekly_threshold: threshold,
+                ..Default::default()
+            };
+            for q in [Quotas::default(), quotas(79.9), quotas(80.0), quotas(96.0)] {
+                for coordinator in [false, true] {
+                    let resolved =
+                        settings.defaults(&q, &expensive(), None, None, None, coordinator);
+                    assert_eq!(resolved.agent, Agent::Codex);
+                    assert_eq!((resolved.model, resolved.effort), (None, None));
+                    assert!(resolved.quota_note.is_none());
+
+                    let explicit = settings.defaults(
+                        &q,
+                        &expensive(),
+                        Some(Agent::Claude),
+                        Some("opus".into()),
+                        Some("high".into()),
+                        coordinator,
+                    );
+                    assert_eq!(explicit.agent, Agent::Claude);
+                    assert_eq!(explicit.model.as_deref(), Some("opus"));
+                    assert_eq!(explicit.effort.as_deref(), Some("high"));
+                    assert!(explicit.quota_note.is_none());
+
+                    let model_only = settings.defaults(
+                        &q,
+                        &expensive(),
+                        None,
+                        Some("gpt-6-astra".into()),
+                        None,
+                        coordinator,
+                    );
+                    assert_eq!(model_only.agent, Agent::Codex);
+                    assert_eq!(model_only.model.as_deref(), Some("gpt-6-astra"));
+                    assert_eq!(model_only.effort, None);
+                    assert!(model_only.quota_note.is_none());
+                }
+            }
+        }
     }
 
     #[test]

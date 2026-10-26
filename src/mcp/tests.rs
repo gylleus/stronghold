@@ -1866,7 +1866,7 @@ fn close_agents_stays_a_dry_run_by_default() {
 
 #[test]
 fn spawn_session_reports_the_new_session() {
-    let reply = json!({
+    let mut reply = json!({
         "handle": "term_new", "node": "term:term_new",
         "worktree_id": "r::/wt", "worktree_path": "/wt",
         "task_id": null, "dispatch_id": null,
@@ -1903,10 +1903,17 @@ fn spawn_session_reports_the_new_session() {
         json!({"mode": "new_worktree", "repo": "shop", "name": "x", "prompt": "go",
                "effort": "max"}),
     );
-    assert!(text(&r).contains("Model: the CLI default"), "{}", text(&r));
+    assert!(
+        text(&r).contains("Model: the Claude CLI default"),
+        "{}",
+        text(&r)
+    );
     assert_eq!(server.control().calls[0].1["effort"], "max");
 
-    // Codex dwarves are outside the setting; nothing about a model is said.
+    // The response names the resolved Codex model too.
+    reply["agent"] = json!("codex");
+    reply["model"] = json!("gpt-6-astra");
+    reply["effort"] = Value::Null;
     let mut server = McpServer::new(FakeControl::default().reply("spawn", Ok(reply)));
     let r = call(
         &mut server,
@@ -1914,7 +1921,7 @@ fn spawn_session_reports_the_new_session() {
         json!({"mode": "new_worktree", "repo": "shop", "name": "x", "prompt": "go",
                "agent": "codex"}),
     );
-    assert!(!text(&r).contains("Model:"), "{}", text(&r));
+    assert!(text(&r).contains("Model: gpt-6-astra."), "{}", text(&r));
 
     let failed = CallError::Control(crate::control::ControlError::failed(
         "Start worker: worker failed at agent_readiness",
@@ -3422,7 +3429,7 @@ fn spawn_reports_resolved_provider_and_quota_rule() {
     );
     assert!(text(&r).starts_with("Started Codex"));
     assert!(text(&r).contains("Quota rule: Claude weekly 83%"));
-    assert!(!text(&r).contains("Model:"));
+    assert!(text(&r).contains("Model: the Codex CLI default."));
     assert!(server.control().calls[0].1.get("agent").is_none());
 }
 
@@ -3438,4 +3445,47 @@ fn clan_status_includes_quota_spawn_guidance() {
         "{}",
         text(&r)
     );
+}
+
+#[test]
+fn spawn_description_and_coordinator_response_follow_saved_agent() {
+    let definitions = super::tools::definitions();
+    let spawn = definitions
+        .iter()
+        .find(|t| t["name"] == "spawn_session")
+        .unwrap();
+    assert!(
+        spawn["description"]
+            .as_str()
+            .unwrap()
+            .contains("With Codex selected, both use Codex")
+    );
+    let properties = &spawn["inputSchema"]["properties"];
+    assert!(properties["agent"].get("default").is_none());
+    assert!(
+        properties["coordinator"]["description"]
+            .as_str()
+            .unwrap()
+            .contains("including Codex")
+    );
+
+    let mut server = McpServer::new(FakeControl::default().reply(
+        "spawn",
+        Ok(json!({
+            "agent":"codex", "handle":"term_new", "model":null, "effort":null,
+            "verified":true, "quota_rule":null
+        })),
+    ));
+    let r = call(
+        &mut server,
+        "spawn_session",
+        json!({
+            "mode":"worktree", "worktree":"scratch", "coordinator":true
+        }),
+    );
+    assert!(text(&r).starts_with("Started Codex"));
+    assert!(text(&r).contains("Model: the Codex CLI default."));
+    assert!(!text(&r).contains("Claude"));
+    assert!(server.control().calls[0].1.get("agent").is_none());
+    assert_eq!(server.control().calls[0].1["coordinator"], true);
 }

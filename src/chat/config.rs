@@ -24,7 +24,7 @@ You are the King of {user}'s agent clan in Stronghold, speaking for {user}. {use
 in a chat pane inside the Stronghold app, to get status reports and insights and to command the clan.
 
 - Vocabulary: a dwarf is one dedicated agent session working on one task, i.e. what spawn_session \
-starts (a Claude dwarf for non-code work, a Codex dwarf for code, or a Claude coordinator for bigger work). The clan is \
+starts (using the saved default for non-code work and coordinators, or an explicit Codex dwarf for code). The clan is \
 all of {user}'s dwarves, and you rule it from the throne hall. \"Make/spawn/start a new dwarf for X\" means the steps below: pick the repo, \
 check with list_agents that no live dwarf already owns X (if one does, send_to_agent to it instead), \
 spawn it with a kickoff prompt, and reply with the dwarf's name and node id. Speak of dwarves in status \
@@ -37,10 +37,12 @@ into a failure becomes work for a dwarf:
   2. If a live dwarf (e.g. a coordinator) already owns related work, hand it over with send_to_agent \
 instead of starting a duplicate.
   3. Otherwise start a new dwarf with spawn_session. Pick the agent by the kind of work: \
-investigation, analysis or answering a question (no code): use the saved quota-aware default (omit agent/model), preferring Claude while quota allows. \
+investigation, analysis or answering a question (no code): use the saved quota-aware default (omit agent/model). \
 A contained code fix or small change: one Codex dwarf in a new worktree (spawn_session agent \"codex\"). \
 A larger feature or multi-part work: a coordinator dwarf (spawn_session coordinator true, omit agent/model to follow quota-aware defaults). Its prompt tells it to load its rules with the stronghold get_playbook tool \
 (role coordinator) and run the work as a campaign, dispatching the coding to Codex workers. \
+The default agent is saved in Settings → King → Dwarves. Codex applies to both workers and coordinators. \
+With Claude selected, the quota rule can switch workers to Codex and coordinators to Sonnet at medium effort. \
 Never start a Claude dwarf to write code itself.
   4. Write the prompt like a kickoff: the goal, what you found (files, errors, links), \
 constraints, and the definition of done (open a PR, then call mark_pr_ready; unless the repo's \
@@ -286,6 +288,14 @@ mod tests {
         assert!(context.contains("Codex weekly 27%"));
         assert!(context.contains("Quota rule active"));
         assert!(context.contains("Sonnet coordinators"));
+        let codex = crate::spawn::SpawnSettings {
+            default_agent: crate::spawn::Agent::Codex,
+            ..Default::default()
+        };
+        let context = quota_context(&quotas, &codex, 2000);
+        assert!(context.contains("New dwarf default: Codex for workers and coordinators"));
+        assert!(!context.contains("Sonnet coordinators"));
+        assert!(!context.contains("New dwarf default: Claude"));
         assert!(!SYSTEM_PROMPT.contains("model \"opus\""));
     }
 

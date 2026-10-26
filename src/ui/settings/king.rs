@@ -7,6 +7,7 @@ use eframe::egui;
 use super::{PaneOutput, SettingsPane, save_row};
 use crate::chat::config::MODEL_ENV;
 use crate::chat::settings::{EFFORT_LEVELS, KingSettings, MODEL_ALIASES, MODEL_IDS};
+use crate::spawn::Agent;
 
 /// Label of the "no `--model`" / "no `--effort`" choice.
 pub const CLI_DEFAULT: &str = "Default (CLI default)";
@@ -137,40 +138,55 @@ pub(super) fn section(
     ));
 }
 
-/// The dwarves' default model and effort: what every new Claude dwarf gets when its spawn names no
-/// model, from the "New dwarf…" dialog, `spawn_session` or a coordinator starting workers.
+/// Defaults for new sessions, coordinators and workers, shared with `spawn_session`.
 fn dwarves_section(pane: &mut SettingsPane, ui: &mut egui::Ui, out: &mut PaneOutput) {
     ui.strong("Dwarves");
     ui.label(
-        "The default model and effort of new dwarves: new sessions, workers, and the workers \
-         coordinators start. Switch the whole clan here; an explicit model on a spawn still \
-         wins. Claude dwarves only; Codex keeps its own default.",
+        "The default agent for new sessions, workers and coordinators. Explicit spawn choices \
+         win. Claude uses the model and effort below; Codex uses its own CLI default.",
     );
     ui.add_space(4.0);
     egui::Grid::new("dwarves_settings")
         .num_columns(2)
         .spacing([12.0, 8.0])
         .show(ui, |ui| {
-            ui.label("Model");
-            model_picker(ui, "dwarves", &mut pane.dwarves_draft);
+            ui.label("Default agent");
+            ui.horizontal(|ui| {
+                for agent in Agent::ALL {
+                    ui.radio_value(&mut pane.dwarves_agent_draft, agent, agent.label());
+                }
+            });
             ui.end_row();
+            if pane.dwarves_agent_draft == Agent::Claude {
+                ui.label("Model");
+                model_picker(ui, "dwarves", &mut pane.dwarves_draft);
+                ui.end_row();
 
-            ui.label("Effort");
-            effort_picker(ui, "dwarves", &mut pane.dwarves_draft.settings.effort);
-            ui.end_row();
+                ui.label("Effort");
+                effort_picker(ui, "dwarves", &mut pane.dwarves_draft.settings.effort);
+                ui.end_row();
+            }
         });
-    let changed = pane.dwarves_draft.settings.normalized() != pane.applied.dwarves.as_king();
+    let changed = pane.dwarves_draft.settings.normalized() != pane.applied.dwarves.as_king()
+        || pane.dwarves_agent_draft != pane.applied.spawn.default_agent;
     let (save, revert) = save_row(ui, pane, changed, "Save for new dwarves");
     if revert {
         pane.dwarves_draft = KingDraft::new(&pane.applied.dwarves.as_king());
+        pane.dwarves_agent_draft = pane.applied.spawn.default_agent;
     }
     if save {
         out.dwarves = pane.save_dwarves();
     }
     ui.weak(format!(
-        "New dwarves get: {}. Running dwarves are not changed.",
-        pane.applied.dwarves.describe()
+        "Saved default: {} — {}.",
+        pane.applied.spawn.default_agent.label(),
+        if pane.applied.spawn.default_agent == Agent::Claude {
+            pane.applied.dwarves.describe()
+        } else {
+            "CLI default".into()
+        }
     ));
+    ui.weak("With Claude selected, the quota rule in General can switch workers to Codex and coordinators to Sonnet at medium effort. With Codex selected, both stay on Codex.");
 }
 
 /// `id` keeps the King's and the dwarves' combo boxes apart on one screen.

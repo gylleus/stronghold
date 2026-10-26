@@ -398,10 +398,15 @@ pub fn definitions() -> Vec<Value> {
              Stronghold shows on its node and dwarf. It becomes the worktree's Orca name (all \
              agents in that worktree go by it) or, for a worker, its task's display name. To \
              rename an agent later, run `orca worktree set --worktree path:<path> \
-             --display-name <name>`. A Claude dwarf started without a model gets the Dwarves \
+             --display-name <name>`. Omit agent/model to follow the default agent in Settings → \
+             King → Dwarves, for workers and coordinators alike. With Codex selected, both use \
+             Codex. With Claude selected, the quota rule switches workers to Codex and \
+             coordinators to Claude Sonnet at medium effort when Claude weekly usage reaches \
+             the configured threshold (80% initially). A Claude dwarf without a model gets the Dwarves \
              default model and effort from Stronghold's Settings (King section), which {user} \
              uses to move the whole clan to one model; the result names the model used. An \
-             explicit model wins; Codex dwarves keep Codex's default.",
+             explicit agent or model wins; a model without an agent uses the saved provider. \
+             Codex dwarves keep Codex's default model. Read clan_status or quotas for the current default.",
             object(
                 json!({
                     "mode": { "type": "string", "enum": ["worktree", "new_worktree", "worker"] },
@@ -416,8 +421,8 @@ pub fn definitions() -> Vec<Value> {
                     "title": { "type": "string", "description": "Worker task title (default: the prompt's first line)." },
                     "label": { "type": "string", "description": "Short human name for the agent (2-4 words), shown on its dwarf in the hold. Sets the worktree's Orca display name, or a worker's task display name." },
                     "agent": { "type": "string", "enum": ["claude", "codex"], "description": "Omit to use Settings and quota-aware defaults. An explicit agent wins." },
-                    "coordinator": { "type": "boolean", "default": false, "description": "This session coordinates work (not worker mode). Defaults to Claude; at the Claude weekly threshold, its missing model defaults to Sonnet with medium effort." },
-                    "model": { "type": "string", "description": "Model alias or id, e.g. fable, opus, sonnet, gpt-6-astra. Default: the Dwarves default in Stronghold's Settings for a Claude dwarf, else the agent's own." },
+                    "coordinator": { "type": "boolean", "default": false, "description": "This session coordinates work (not worker mode). Uses the saved default agent, including Codex. For Claude coordinators at the weekly threshold, a missing model defaults to Sonnet with medium effort." },
+                    "model": { "type": "string", "description": "Model alias or id, e.g. fable, opus, sonnet, gpt-6-astra. An explicit model wins and uses the saved provider if agent is omitted; specify agent to use another provider. Otherwise Claude uses the Dwarves model in Settings (or quota Sonnet for coordinators), Codex its CLI default." },
                     "effort": { "type": "string", "enum": ["low", "medium", "high", "xhigh", "max"], "description": "Claude only, with a model: --effort level (default: the Dwarves default's effort when the model is the default too, else the CLI's)." },
                     "allow_suffix": { "type": "boolean", "default": false, "description": "New worktree: when the name or branch is taken, let Orca add a suffix (name-2) instead of failing. Only for a deliberate second copy." },
                 }),
@@ -1591,13 +1596,11 @@ pub(super) fn spawn_text(args: &crate::spawn::SpawnArgs, result: &Value) -> Stri
     if let (Some(task), Some(dispatch)) = (s("task_id"), s("dispatch_id")) {
         out.push(format!("Task {task}, dispatch {dispatch}."));
     }
-    if chosen == crate::spawn::Agent::Claude {
-        out.push(match (s("model"), s("effort")) {
-            (Some(model), Some(effort)) => format!("Model: {model}, effort {effort}."),
-            (Some(model), None) => format!("Model: {model}."),
-            (None, _) => "Model: the CLI default (no Dwarves default set in Settings).".into(),
-        });
-    }
+    out.push(match (s("model"), s("effort")) {
+        (Some(model), Some(effort)) => format!("Model: {model}, effort {effort}."),
+        (Some(model), None) => format!("Model: {model}."),
+        (None, _) => format!("Model: the {agent} CLI default."),
+    });
     if let Some(note) = s("quota_rule") {
         out.push(note.to_owned());
     }
