@@ -154,6 +154,7 @@ struct Pending {
     kind: InputKind,
     /// The draft as sent, for [`InputKind::Text`].
     sent_draft: Option<String>,
+    queued_ms: i64,
 }
 
 /// Input box state kept across frames and selection changes: drafts and statuses per
@@ -192,8 +193,13 @@ impl InputPanelState {
 
     /// Whether a text send for `handle` is still in flight.
     pub fn text_pending(&self, handle: &str) -> bool {
-        self.pending.values().any(|p| {
-            p.handle == handle && matches!(p.kind, InputKind::Text | InputKind::SuggestedCommand)
+        self.text_sends(handle).next().is_some()
+    }
+
+    pub fn text_sends<'a>(&'a self, handle: &'a str) -> impl Iterator<Item = (ActionId, i64)> + 'a {
+        self.pending.iter().filter_map(move |(id, p)| {
+            (p.handle == handle && matches!(p.kind, InputKind::Text | InputKind::SuggestedCommand))
+                .then_some((*id, p.queued_ms))
         })
     }
 
@@ -214,6 +220,7 @@ impl InputPanelState {
                 handle,
                 kind: request.kind,
                 sent_draft,
+                queued_ms: crate::control::server::now_ms(),
             },
         );
     }

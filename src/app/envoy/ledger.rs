@@ -77,7 +77,7 @@ impl AppEnvoy {
                     self.store_ledger_request(&job.command.method, &job.command.args, proposal)
                 });
             if let Ok(value) = &result {
-                notices.push(cleanup::draft_notice(&value["draft"]));
+                notices.push(self.draft_notice(&value["draft"]));
             }
             job.reply.send(result.map_err(ControlError::invalid_params));
         }
@@ -102,7 +102,7 @@ impl AppEnvoy {
             {
                 self.error = Some(error);
             } else if failed {
-                let mut notice = cleanup::draft_notice(&json!({"id":id}));
+                let mut notice = self.draft_notice(&json!({"id":id}));
                 notice.severity = Severity::Warn;
                 notice.message = if edit_applied {
                     "Edit applied; source unconfirmed. Check the entry and request a revision."

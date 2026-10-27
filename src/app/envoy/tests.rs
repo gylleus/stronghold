@@ -1,5 +1,6 @@
 use super::*;
 use crate::orca::{AgentIdentity, Terminal};
+
 #[test]
 fn forwarding_waits_for_idle_empty_composer_and_live_agent() {
     let mut t = Terminal {
@@ -535,6 +536,51 @@ fn submit_receipt_batch(core: &mut AppEnvoy, now: i64, id: ActionId) -> ActionRe
         outcome: Ok(()),
         note: None,
     }
+}
+
+#[test]
+fn local_composer_draft_does_not_block_or_get_submitted_with_events() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut core = AppEnvoy::load(dir.path().into());
+    core.handle = Some("envoy".into());
+    let event = receipt_event("1.000001");
+    core.inbox.insert(event.clone());
+    core.pending.push_back(event);
+    let mut input = crate::ui::terminal::InputPanelState::default();
+    *input.draft_mut("envoy") = "Unfinished private instruction".into();
+    let request = crate::ui::terminal::ActionRequest {
+        action: Action::Send {
+            handle: "envoy".into(),
+            input: TerminalInput::line(input.draft("envoy")),
+        },
+        kind: crate::ui::terminal::InputKind::Text,
+    };
+    input.submitted(1, &request);
+    assert!(input_pending(&input, false, "envoy"));
+    input.on_result(
+        &ActionResult {
+            id: 1,
+            action: request.action,
+            outcome: Err("send failed".into()),
+            note: None,
+        },
+        now_ms(),
+    );
+    assert!(!input.text_pending("envoy"));
+    assert!(!input_pending(&input, false, "envoy"));
+    let (action, batch) = core.next_forward(now_ms(), &[]).unwrap();
+    assert_eq!(batch.len(), 1);
+    let Action::Send { input: sent, .. } = action else {
+        panic!("expected batch")
+    };
+    assert!(
+        !sent
+            .text
+            .unwrap()
+            .contains("Unfinished private instruction")
+    );
+    assert_eq!(input.draft("envoy"), "Unfinished private instruction");
+    assert!(input_pending(&input, true, "envoy"));
 }
 
 #[test]
@@ -1367,15 +1413,20 @@ fn events_waiting_too_long_turn_the_status_stuck_and_warn_once_per_half_hour() {
         .expect("ingestion starts the wait clock");
     assert_eq!(core.stuck_events(now + STUCK_AFTER_MS - 1), 0);
     assert_eq!(core.stuck_events(now + STUCK_AFTER_MS), 2);
-    core.blocked = Some("no empty agent prompt");
+    core.blocked = Some(EnvoyBlockReason::PromptUnavailable);
     // The poll loop stays fresh here; the stale signal has its own test.
     core.last_polled_ms = Some(now + STUCK_AFTER_MS);
     let notices = core.stall_notices(now + STUCK_AFTER_MS);
     assert_eq!(notices.len(), 1);
     assert_eq!(notices[0].title, "Envoy events stuck");
+    assert_eq!(notices[0].severity, Severity::Urgent);
+    assert_eq!(notices[0].target.as_deref(), Some("term:term_envoy"));
+    assert_eq!(notices[0].agent_label.as_deref(), Some("Envoy"));
     assert!(
-        notices[0].message.contains("2 event(s) have waited 10 min")
-            && notices[0].message.contains("no empty agent prompt"),
+        notices[0].message.contains("2 events have waited 10 min")
+            && notices[0]
+                .message
+                .contains(EnvoyBlockReason::PromptUnavailable.label()),
         "{}",
         notices[0].message
     );
@@ -1644,6 +1695,27 @@ fn clearing_stuck_events_resolves_warning_and_resets_the_wait_clock() {
 }
 
 #[test]
+fn stopping_envoy_resolves_the_stall_without_discarding_unforwarded_events() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut core = AppEnvoy::load(dir.path().into());
+    core.handle = Some("envoy".into());
+    let event = receipt_event("1.000001");
+    core.inbox.insert(event.clone());
+    core.pending.push_back(event);
+    core.pending_since_ms = Some(now_ms() - STUCK_AFTER_MS);
+    let mut notices = crate::notify::NotificationCenter::default();
+    for notice in core.stall_notices(now_ms()) {
+        notices.dispatch(notice, &crate::notify::NotifySettings::default(), now_ms());
+    }
+    let alert = &notices.history.entries()[0];
+    assert!(!core.notice_resolved(alert));
+    core.stop();
+    assert_eq!(core.inbox.unforwarded().len(), 1);
+    assert!(core.pending.is_empty());
+    assert!(core.notice_resolved(alert));
+}
+
+#[test]
 fn envoy_asks_karl_then_delivers_a_new_event_before_the_answer() {
     use crate::ask::{AskRequest, Asks};
     use crate::clan::ClanData;
@@ -1770,7 +1842,7 @@ fn envoy_asks_karl_then_delivers_a_new_event_before_the_answer() {
 
     assert_eq!(
         target_blocked(Some(&data), Some(&snapshot), handle, true),
-        Some("input pending")
+        Some(EnvoyBlockReason::InputPending)
     );
     let mut busy = snapshot.clone();
     busy.nodes
@@ -1780,7 +1852,7 @@ fn envoy_asks_karl_then_delivers_a_new_event_before_the_answer() {
         .state = NodeState::Working;
     assert_eq!(
         target_blocked(Some(&data), Some(&busy), handle, false),
-        Some("not idle")
+        Some(EnvoyBlockReason::Busy)
     );
     let mut prompt = data.clone();
     let permission: Vec<String> = "Do you want to proceed?\n❯ 1. Yes\n  2. No"
@@ -1809,7 +1881,7 @@ fn envoy_asks_karl_then_delivers_a_new_event_before_the_answer() {
     );
     assert_eq!(
         target_blocked(Some(&prompt), Some(&blocked), handle, false),
-        Some("not idle")
+        Some(EnvoyBlockReason::Busy)
     );
 }
 
@@ -2671,4 +2743,137 @@ fn facts_outside_agent_channel_wait_and_disabling_cancels_pending_auto_sends() {
         .auto_at_ms
         .is_none()
     );
+}
+
+#[test]
+fn deliver_now_skips_backoff_and_open_envoy_preserves_pending_work() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut core = AppEnvoy::load(dir.path().into());
+    core.handle = Some("envoy".into());
+    let event = receipt_event("1.000001");
+    core.inbox.insert(event.clone());
+    core.pending.push_back(event);
+    let now = now_ms();
+    core.pending_since_ms = Some(now - STUCK_AFTER_MS);
+    core.forward_after_ms = now + 30_000;
+    assert!(core.next_forward(now, &[]).is_none());
+    let diagnosis = core.diagnose_stuck(now).unwrap();
+    assert_eq!(diagnosis.count, 1);
+    assert_eq!(diagnosis.waited_ms, STUCK_AFTER_MS);
+    assert_eq!(diagnosis.reason, EnvoyBlockReason::Waiting);
+    assert_eq!(
+        core.stall_notices(now)[0].message,
+        "1 event has waited 10 min to reach the Envoy because delivery is waiting to retry."
+    );
+    assert_eq!(
+        diagnosis.fixes,
+        vec![EnvoyFix::DeliverNow, EnvoyFix::OpenEnvoy]
+    );
+    assert_eq!(
+        core.apply_stuck_fix(EnvoyFix::OpenEnvoy),
+        Some(crate::model::NodeId::terminal("envoy"))
+    );
+    assert_eq!(core.pending.len(), 1);
+    assert!(
+        core.next_forward(now, &[]).is_none(),
+        "opening does not retry"
+    );
+    core.apply_stuck_fix(EnvoyFix::DeliverNow);
+    let (action, batch) = core.next_forward(now, &[]).expect("retry delay removed");
+    core.forwarding = Some((1, batch));
+    core.forward_done(
+        &ActionResult {
+            id: 1,
+            action,
+            outcome: Ok(()),
+            note: None,
+        },
+        now,
+        |_| {},
+    );
+    assert!(core.inbox.unforwarded().is_empty());
+    assert!(core.pending_since_ms.is_none());
+    assert!(core.diagnose_stuck(now).is_none());
+}
+
+#[test]
+fn diagnosis_has_safe_source_details_and_opens_blocked_terminals() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut core = AppEnvoy::load(dir.path().into());
+    core.handle = Some("envoy".into());
+    core.pending.push_back(receipt_event("1.000001"));
+    let now = now_ms();
+    core.pending_since_ms = Some(now - STUCK_AFTER_MS);
+    let mut input = crate::ui::terminal::InputPanelState::default();
+    *input.draft_mut("envoy") = "private unsent composer text".into();
+    let request = crate::ui::terminal::ActionRequest {
+        action: Action::Send {
+            handle: "envoy".into(),
+            input: TerminalInput::line("private submitted text"),
+        },
+        kind: crate::ui::terminal::InputKind::Text,
+    };
+    input.submitted(1, &request);
+    core.blocked_detail = core.delivery_detail(&input, Some(now - 5_000), now);
+    for reason in [
+        EnvoyBlockReason::InputPending,
+        EnvoyBlockReason::Busy,
+        EnvoyBlockReason::TerminalMissing,
+        EnvoyBlockReason::PromptUnavailable,
+        EnvoyBlockReason::GatewayPending,
+        EnvoyBlockReason::BatchPending,
+        EnvoyBlockReason::ContextResetPending,
+    ] {
+        core.blocked = Some(reason);
+        let diagnosis = core.diagnose_stuck(now).unwrap();
+        assert_eq!(diagnosis.reason, reason);
+        assert!(diagnosis.detail.contains("UI text send queued"));
+        assert!(
+            diagnosis
+                .detail
+                .contains("Control text send queued 5 s ago")
+        );
+        assert!(!diagnosis.detail.contains("private"));
+        assert_eq!(diagnosis.fixes, vec![EnvoyFix::OpenEnvoy]);
+    }
+    core.apply_stuck_fix(EnvoyFix::DeliverNow);
+    assert!(
+        input_pending(&input, false, "envoy"),
+        "retry cannot remove a real pending send"
+    );
+    assert_eq!(input.draft("envoy"), "private unsent composer text");
+    let notice = core.stall_notices(now).remove(0);
+    assert!(!notice.message.contains("queued"));
+    assert!(!notice.message.contains("private"));
+    assert!(!notice.message.contains("Deliver now"));
+    core.handle = None;
+    core.blocked = Some(EnvoyBlockReason::NoSession);
+    assert!(
+        core.diagnose_stuck(now).is_none(),
+        "no session means no stuck item or dead-end fix"
+    );
+}
+
+#[test]
+fn draft_alert_names_destination_links_to_draft_and_keeps_envoy_attribution() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut core = AppEnvoy::load(dir.path().into());
+    core.handle = Some("envoy".into());
+    let notice = core.draft_notice(&json!({
+        "id":"envoy-draft-7", "conversation":"D123", "thread_ts":"1.000001",
+        "text":format!("Hello\t{}\nsecond line", "x".repeat(100))
+    }));
+    assert_eq!(notice.target.as_deref(), Some("term:envoy"));
+    assert_eq!(notice.agent_label.as_deref(), Some("Envoy"));
+    assert_eq!(notice.sender.as_deref(), Some("envoy-draft-7"));
+    assert_eq!(notice.url.as_deref(), Some("envoy:draft:envoy-draft-7"));
+    assert!(notice.message.starts_with("D123 · thread 1.000001: Hello"));
+    assert!(!notice.message.contains('\t') && !notice.message.contains("second line"));
+    assert_eq!(
+        notice.message.split(": ").last().unwrap().chars().count(),
+        80
+    );
+    let ledger = core.draft_notice(&json!({"id":"envoy-draft-8", "text":"Finding",
+        "ledger":{"directory":"stronghold", "title":"Release review"}}));
+    assert!(ledger.message.contains("Ledger") && ledger.message.contains("Release review"));
 }

@@ -19,7 +19,10 @@ use crate::envoy::notes::ThreadNotes;
 use crate::envoy::relay::{RelayLimiter, RelayRequest};
 use crate::envoy::settings::EnvoySettings;
 use crate::envoy::worker::{Update, Work, Worker};
-use crate::envoy::{BridgeStatus, EnvoyIdentity, EnvoyStatus, POLL_STALE_MS, STUCK_AFTER_MS};
+use crate::envoy::{
+    BridgeStatus, EnvoyBlockReason, EnvoyFix, EnvoyIdentity, EnvoyStatus, EnvoyStuck,
+    POLL_STALE_MS, STUCK_AFTER_MS,
+};
 use crate::model::NodeKind;
 use crate::notify::{Incoming, Severity, Source};
 use crate::orca::TerminalInput;
@@ -83,7 +86,8 @@ pub struct AppEnvoy {
     notices: HashSet<String>,
     /// The user's member id as Slack reported it; the settings' id until then.
     user_id: Option<String>,
-    blocked: Option<&'static str>,
+    blocked: Option<EnvoyBlockReason>,
+    blocked_detail: String,
     /// Since when events have waited with nothing typed (see [`STUCK_AFTER_MS`]).
     pending_since_ms: Option<i64>,
     /// The last poll result's time, or the session's enabling; a silent loop is stale.
@@ -94,6 +98,7 @@ pub struct AppEnvoy {
     wake_grace_until_ms: i64,
     pub shake_started_ms: Option<i64>,
     pub open_request: bool,
+    pub open_draft: Option<String>,
     pub error: Option<String>,
 }
 
@@ -211,6 +216,7 @@ impl AppEnvoy {
             notices: HashSet::new(),
             user_id: None,
             blocked: None,
+            blocked_detail: String::new(),
             pending_since_ms: None,
             last_polled_ms: None,
             stuck_notified_ms: None,
@@ -219,6 +225,7 @@ impl AppEnvoy {
             wake_grace_until_ms: 0,
             shake_started_ms: None,
             open_request: false,
+            open_draft: None,
             error,
         };
         core.inbox.delete(
@@ -332,17 +339,28 @@ impl AppEnvoy {
         if stuck > 0 {
             if due(self.stuck_notified_ms) {
                 let waited = now.saturating_sub(self.pending_since_ms.unwrap_or(now)) / 60_000;
-                let why = self.blocked.unwrap_or("waiting for the terminal");
-                out.push(
-                    Incoming::new(
-                        Source::Envoy,
-                        Severity::Warn,
-                        "Envoy events stuck",
-                        &format!(
-                            "{stuck} event(s) have waited {waited} min without reaching the Envoy terminal: {why}."
-                        ),
-                    )
-                    .with_target(DRAFTS_TARGET),
+                let why = self.blocked.unwrap_or(EnvoyBlockReason::Waiting).label();
+                let events = if stuck == 1 {
+                    "event has"
+                } else {
+                    "events have"
+                };
+                let mut notice = Incoming::new(
+                    Source::Envoy,
+                    Severity::Urgent,
+                    "Envoy events stuck",
+                    &format!(
+                        "{stuck} {events} waited {waited} min to reach the Envoy because {why}."
+                    ),
+                );
+                if let Some(handle) = self.handle.as_deref() {
+                    notice.target = Some(crate::model::NodeId::terminal(handle).0);
+                }
+                notice.agent_label = Some("Envoy".into());
+                out.push(notice);
+                log::warn!(
+                    "envoy: {stuck} events stuck for {waited} min: {why}; {}",
+                    self.blocked_detail
                 );
                 self.stuck_notified_ms = Some(now);
             }
@@ -971,7 +989,7 @@ impl AppEnvoy {
                         .and(result)
                         .and_then(|destination| self.route(&command.args, &destination));
                     if let Ok(value) = &result {
-                        notifications.push(cleanup::draft_notice(&value["draft"]));
+                        notifications.push(self.draft_notice(&value["draft"]));
                     }
                     reply.send(result.map_err(ControlError::invalid_params));
                 }
@@ -1315,6 +1333,9 @@ impl StrongholdApp {
     }
 
     pub(super) fn envoy_pane(&mut self, ui: &mut egui::Ui) {
+        if let Some(id) = self.envoy_core.open_draft.take() {
+            self.envoy_panel.open_draft(&id);
+        }
         self.envoy_panel
             .set_cleanup(&self.envoy_core.cleanup.drafts);
         self.envoy_panel
@@ -1513,7 +1534,7 @@ impl StrongholdApp {
                     | "envoy_revise_ledger"
             )
         {
-            self.raise(cleanup::draft_notice(&value["draft"]));
+            self.raise(self.envoy_core.draft_notice(&value["draft"]));
         }
         self.envoy_core.resolve_handled();
         self.resolve_envoy_notifications();
@@ -1604,30 +1625,52 @@ impl StrongholdApp {
     }
 
     /// Why `handle` can't take typed input now, or `None` when it can.
-    fn target_blocked(&self, handle: &str) -> Option<&'static str> {
+    fn target_blocked(&self, handle: &str) -> Option<EnvoyBlockReason> {
         target_blocked(
             self.data.as_ref(),
             self.snapshot.as_ref(),
             handle,
-            self.input.text_pending(handle)
-                || self.control.typing_pending(handle)
-                || !self.input.draft(handle).is_empty(),
+            input_pending(&self.input, self.control.typing_pending(handle), handle),
         )
     }
 
+    pub fn envoy_stuck(&self, now: i64) -> Option<EnvoyStuck> {
+        self.envoy_core.diagnose_stuck(now)
+    }
+
+    pub fn fix_envoy_stuck(&mut self, fix: EnvoyFix) {
+        if let Some(node) = self.envoy_core.apply_stuck_fix(fix) {
+            self.select_and_focus(node);
+        }
+        if fix == EnvoyFix::DeliverNow {
+            self.forward_envoy();
+        }
+        self.resolve_envoy_notifications();
+    }
+
     fn forward_envoy(&mut self) {
+        if !self.envoy_core.pending.is_empty() {
+            self.envoy_core.blocked_detail = self.envoy_core.delivery_detail(
+                &self.input,
+                self.control
+                    .typing_since(self.envoy_core.handle.as_deref().unwrap_or_default()),
+                now_ms(),
+            );
+        }
         let blocked = match self.envoy_core.handle.as_deref() {
-            None => Some("no Envoy session"),
+            None => Some(EnvoyBlockReason::NoSession),
             Some(_) if !self.envoy_core.gateway_actions.is_empty() => {
-                Some("gateway send in flight")
+                Some(EnvoyBlockReason::GatewayPending)
             }
             Some(_)
                 if self.envoy_core.forwarding.is_some()
                     || self.envoy_core.feedback_forwarding.is_some() =>
             {
-                Some("batch in flight")
+                Some(EnvoyBlockReason::BatchPending)
             }
-            Some(_) if self.envoy_core.resetting.is_some() => Some("context reset in flight"),
+            Some(_) if self.envoy_core.resetting.is_some() => {
+                Some(EnvoyBlockReason::ContextResetPending)
+            }
             Some(handle) => self.target_blocked(handle),
         };
         if (self.envoy_core.pending.is_empty() && !self.envoy_core.feedback_due(now_ms()))
@@ -1635,9 +1678,10 @@ impl StrongholdApp {
         {
             if !self.envoy_core.pending.is_empty() && blocked != self.envoy_core.blocked {
                 log::info!(
-                    "envoy: {} event(s) waiting: {}",
+                    "envoy: {} event(s) waiting: {}; {}",
                     self.envoy_core.pending.len(),
-                    blocked.unwrap_or_default()
+                    blocked.map(EnvoyBlockReason::label).unwrap_or_default(),
+                    self.envoy_core.blocked_detail,
                 );
             }
             self.envoy_core.blocked = blocked;
@@ -1791,15 +1835,96 @@ fn apply_approval(
     }
 }
 
+impl AppEnvoy {
+    fn apply_stuck_fix(&mut self, fix: EnvoyFix) -> Option<crate::model::NodeId> {
+        match fix {
+            EnvoyFix::DeliverNow => self.forward_after_ms = 0,
+            EnvoyFix::OpenEnvoy => {
+                return self.handle.as_deref().map(crate::model::NodeId::terminal);
+            }
+        }
+        None
+    }
+
+    fn delivery_detail(
+        &self,
+        input: &crate::ui::terminal::InputPanelState,
+        control_since: Option<i64>,
+        now: i64,
+    ) -> String {
+        let Some(handle) = self.handle.as_deref() else {
+            return "No Envoy terminal is configured.".into();
+        };
+        let mut parts = vec![format!("Terminal {handle}.")];
+        if let Some(at) = input.text_sends(handle).map(|(_, at)| at).min() {
+            parts.push(format!(
+                "UI text send queued {} s ago.",
+                now.saturating_sub(at).max(0) / 1000
+            ));
+        }
+        if let Some(at) = control_since {
+            parts.push(format!(
+                "Control text send queued {} s ago.",
+                now.saturating_sub(at).max(0) / 1000
+            ));
+        }
+        let ids = self
+            .forwarding
+            .as_ref()
+            .map(|(id, _)| ("event batch", *id))
+            .into_iter()
+            .chain(
+                self.feedback_forwarding
+                    .as_ref()
+                    .map(|(id, _, _)| ("feedback", *id)),
+            )
+            .chain(self.resetting.map(|id| ("context reset", id)))
+            .chain(self.gateway_actions.keys().map(|id| ("gateway send", *id)));
+        for (kind, id) in ids {
+            parts.push(format!("{kind} action {id} is pending."));
+        }
+        parts.join(" ")
+    }
+
+    fn diagnose_stuck(&self, now: i64) -> Option<EnvoyStuck> {
+        let count = self.stuck_events(now);
+        if count == 0 {
+            return None;
+        }
+        let reason = self.blocked.unwrap_or(EnvoyBlockReason::Waiting);
+        let fixes = if reason == EnvoyBlockReason::Waiting {
+            vec![EnvoyFix::DeliverNow, EnvoyFix::OpenEnvoy]
+        } else {
+            vec![EnvoyFix::OpenEnvoy]
+        };
+        Some(EnvoyStuck {
+            count,
+            waited_ms: now.saturating_sub(self.pending_since_ms.unwrap_or(now)),
+            reason,
+            detail: self.blocked_detail.clone(),
+            fixes,
+        })
+    }
+}
+
+fn input_pending(
+    input: &crate::ui::terminal::InputPanelState,
+    control_pending: bool,
+    handle: &str,
+) -> bool {
+    // Stronghold's local draft never reaches Orca with an event batch.
+    input.text_pending(handle) || control_pending
+}
+
 /// Why a terminal cannot accept a queued event batch.
 fn target_blocked(
     data: Option<&crate::clan::ClanData>,
     snapshot: Option<&crate::model::ClanSnapshot>,
     handle: &str,
     input_pending: bool,
-) -> Option<&'static str> {
+) -> Option<EnvoyBlockReason> {
     let Some(terminal) = data.and_then(|d| d.terminal(handle)) else {
-        return Some("terminal not listed");
+        return Some(EnvoyBlockReason::TerminalMissing);
     };
     let idle = snapshot.is_some_and(|s| {
         s.nodes.iter().any(|n| {
@@ -1809,13 +1934,13 @@ fn target_blocked(
         })
     });
     if !idle {
-        return Some("not idle");
+        return Some(EnvoyBlockReason::Busy);
     }
     if input_pending {
-        return Some("input pending");
+        return Some(EnvoyBlockReason::InputPending);
     }
     let composer = data.and_then(|d| d.screen_composer(handle));
-    (!can_forward(terminal, true, false, composer)).then_some("no empty agent prompt")
+    (!can_forward(terminal, true, false, composer)).then_some(EnvoyBlockReason::PromptUnavailable)
 }
 
 /// Whether typed text would land in the agent's empty composer. `composer` is the sampled
