@@ -156,7 +156,7 @@ pub enum ControlCommand {
     Spawn(crate::spawn::SpawnArgs),
     /// A notification from an agent to the user, through the app's dispatcher.
     Notify(crate::notify::agent::AgentNotice),
-    /// An agent's question to the user (`ask_user`): notifies them; all but Envoy show waiting.
+    /// An agent's question to the user (`ask_user`): notifies them and persists an answerable item for the Envoy.
     Ask(crate::ask::AskRequest),
     /// An agent ending its own session (`finish_session`), or with `dry_run` checking whether
     /// it may.

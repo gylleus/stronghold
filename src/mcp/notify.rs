@@ -23,7 +23,7 @@ macro_rules! rules_text {
 (1) Credential, permission and setup steps go through report_to_karl {kind: todo, summary, action, action_type?}, \
 not notify. Use action_type: command for a shell command. Wait without polling for Karl's Done message. \
 A question you wait on them to answer goes through ask_user instead. \
-Envoy questions also use ask_user: they reach {user}'s inbox while the Envoy keeps taking batches. \
+Envoy questions also use ask_user: they persist as answerable attention items and show needs input while the Envoy keeps taking batches. \
 (2) For a done handover, use report_to_karl {kind: done, summary, url?} and stay for follow-ups. \
 It records a durable report on your node, floats it to the top of {user}'s attention list and \
 notifies them. A PR-url done report folds into the PR-ready notification. \

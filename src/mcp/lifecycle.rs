@@ -26,8 +26,8 @@ question first, then end your turn. Stronghold only sees prompts and menus on yo
 question in the chat reaches {user} only through ask_user (Stronghold also flags a turn that ends \
 on a question, as a backstop). Don't use it for permission prompts or AskUserQuestion menus \
 (already detected) or for status; workers under a coordinator ask their coordinator instead. \
-Envoy exception: ask_user puts the question in {user}'s inbox and notifies them, but never marks \
-the Envoy needs input. Keep taking batches while they decide; they can answer in your terminal. \
+Envoy asks persist in {user}'s attention list and mark the Envoy needs input while unrelated \
+batches keep arriving. Pass thread as conversation:thread_ts; {user} answers on the item card. \
 Done: when you think you're done, don't close yourself: {user} often has follow-ups or feedback. \
 Call report_to_karl with kind done, your summary and optional PR url, then stay. Call finish_session only once {user} says you can go \
 (approval user), or for a tiny one-shot task with nothing to follow up (approval trivial). It \
@@ -52,14 +52,14 @@ pub fn definitions() -> Vec<Value> {
                 "Asks {user}, the human who runs this clan, a question you are waiting on, \
                  through Stronghold (their clan dashboard): they get a notification with the \
                  question, and your node shows needs input until they answer in your terminal. \
-                 Envoy exception: the question goes to {user}'s inbox without marking needs input; \
-                 keep taking batches while they decide. They can still answer in your terminal. \
+                 Envoy asks are persistent, answerable attention items; keep taking unrelated batches while \
+                 they decide. Pass thread (conversation:thread_ts) for every Slack thread question. \
                  Call it whenever you are about to end your turn waiting for their answer to a \
                  plain-text question (a decision, a go-ahead, a missing fact), then end your \
                  turn; don't keep working on anything that depends on the answer. Without it \
                  a question in the chat can sit unseen: Stronghold only detects permission \
                  prompts and menus by itself. This also records a persistent question report on your node \
-                 at the top of {user}'s attention list, except for the Envoy. For completed work, \
+                 at the top of {user}'s attention list. Envoy items survive session restarts until answered or acknowledged. For completed work, \
                  use report_to_karl with kind done and stay for follow-ups. Not for permission prompts or AskUserQuestion menus \
                  (already detected) or progress. Workers under a \
                  coordinator ask the coordinator instead. If Stronghold isn't running it \
@@ -81,6 +81,7 @@ pub fn definitions() -> Vec<Value> {
                         "default": "warn",
                         "description": "info for a nonblocking question; warn when work waits on the answer; urgent only when it's stalled and can't wait (it gets through {user}'s quiet mode).",
                     },
+                    "thread": {"type":"string", "description":"Envoy only: <conversation>:<thread_ts>. Reuse for follow-ups; otherwise derived from a Slack permalink url."},
                     "url": {
                         "type": "string",
                         "description": "An http(s) link that helps them answer: the PR, issue or doc.",
@@ -202,17 +203,22 @@ fn ask_user(control: &mut dyn Control, origin: &Origin, args: &Value) -> ToolOut
         }
         Err(e) => return error(format!("Couldn't ask {{user}}: {e}")),
     };
-    let mut text = reply_text(&reply);
-    if reply["waiting"] == true {
+    let saved = reply["item"].as_str().is_some();
+    let rate_limited = reply["outcome"] == "rate_limited";
+    let mut text = if saved && rate_limited {
+        "Item saved; pop-up rate-limited.".into()
+    } else {
+        reply_text(&reply)
+    };
+    if reply["nonblocking"] == true {
+        text.push_str(
+            " Your Envoy question is a persistent attention item and shows needs input. Keep taking batches \
+             while {user} decides; they answer on the item card. Answers never approve a Slack post.",
+        );
+    } else if reply["waiting"] == true {
         text.push_str(
             " Your node shows needs input until {user} answers. End your turn now and wait for \
              their reply; don't act on what the answer decides.",
-        );
-    } else if reply["nonblocking"] == true {
-        text.push_str(
-            " This Envoy question does not mark your node needs input. Keep taking batches \
-             while {user} decides; they can answer in your terminal. Don't act on what the answer \
-             decides until they reply.",
         );
     } else {
         text.push_str(
@@ -220,7 +226,7 @@ fn ask_user(control: &mut dyn Control, origin: &Origin, args: &Value) -> ToolOut
              also ask in the chat.",
         );
     }
-    let is_error = reply["outcome"] == "rate_limited";
+    let is_error = rate_limited && !saved;
     ToolOutput {
         text,
         structured: Some(reply),

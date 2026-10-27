@@ -202,11 +202,11 @@ fn collect(
 }
 
 fn reports_snapshot(path: &Path, since: i64, until: i64) -> Value {
-    let (mut messages, incomplete) =
-        match crate::envoy::inbox::load::<Vec<crate::agent_reports::Report>>(path) {
-            Ok(items) => (items, false),
-            Err(_) => (Vec::new(), true),
-        };
+    // Store merges both files under their lock and migrates legacy Envoy entries if needed.
+    let (mut messages, incomplete) = match crate::agent_reports::Store::open(path) {
+        Ok(store) => (store.reports, false),
+        Err(_) => (Vec::new(), true),
+    };
     messages.retain(|m| in_window(m.at_ms, since, until));
     messages.sort_by(|a, b| b.at_ms.cmp(&a.at_ms).then_with(|| a.id.cmp(&b.id)));
     messages.dedup_by(|a, b| a.id == b.id);

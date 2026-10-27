@@ -128,6 +128,18 @@ impl AppNotifications {
         self.center.history.entries()
     }
 
+    pub(super) fn record_envoy_question(
+        &mut self,
+        path: &std::path::Path,
+        report: crate::agent_reports::Report,
+    ) -> std::io::Result<crate::agent_reports::Report> {
+        let (report, superseded) = crate::agent_reports::Store::open(path)?.upsert_envoy(report)?;
+        if let Some(id) = superseded {
+            self.dirty |= self.center.history.mark_read(id);
+        }
+        Ok(report)
+    }
+
     /// Changes whenever the inbox does.
     /// Holds back Stronghold's own needs-input notification for `target` (see
     /// [`NotificationCenter::hold_cooldown`]).
@@ -746,6 +758,84 @@ fn native_notifications() -> bool {
     #[cfg(not(target_os = "macos"))]
     {
         false
+    }
+}
+
+#[cfg(test)]
+mod envoy_item_tests {
+    use super::*;
+
+    #[test]
+    fn replacing_an_envoy_question_retires_only_its_previous_alert() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join(crate::agent_reports::FILE);
+        let mut notifications = AppNotifications::load();
+        let mut old_alerts = Vec::new();
+        for thread in [
+            "C123:1791300000.000001",
+            "C123:1791300000.000002",
+            "C123:1791300000.000001",
+        ] {
+            let now = old_alerts.len() as i64 + 1;
+            let ask = crate::ask::AskRequest::from_params(&serde_json::json!({"question":format!("Question {now}?"), "thread":thread, "origin":{"terminal_handle":"envoy"}})).unwrap();
+            let mut report = crate::agent_reports::Report::new(
+                &serde_json::json!({"kind":"question", "summary":ask.question}),
+                ask.origin.clone(),
+                now,
+            )
+            .unwrap();
+            report.envoy = Some(crate::agent_reports::EnvoyItem::ask(
+                &ask,
+                report.id.clone(),
+            ));
+            let report = notifications.record_envoy_question(&path, report).unwrap();
+            let (notice, _) =
+                crate::app::lifecycle::prepare_ask(&mut Default::default(), None, &ask, now);
+            let id = notifications
+                .center
+                .dispatch(notice, &NotifySettings::default(), now)
+                .id()
+                .unwrap();
+            let mut store = crate::agent_reports::Store::open(&path).unwrap();
+            store
+                .reports
+                .iter_mut()
+                .find(|r| r.id == report.id)
+                .unwrap()
+                .envoy
+                .as_mut()
+                .unwrap()
+                .notification_id = Some(id);
+            store.save().unwrap();
+            old_alerts.push(id);
+        }
+        assert!(
+            notifications
+                .center
+                .history
+                .get(old_alerts[0])
+                .unwrap()
+                .read
+        );
+        assert!(
+            !notifications
+                .center
+                .history
+                .get(old_alerts[1])
+                .unwrap()
+                .read
+        );
+        assert!(
+            !notifications
+                .center
+                .history
+                .get(old_alerts[2])
+                .unwrap()
+                .read
+        );
+        let store = crate::agent_reports::Store::open(&path).unwrap();
+        assert_eq!(store.reports.len(), 2);
+        assert!(store.reports.iter().any(|r| r.summary == "Question 3?"));
     }
 }
 

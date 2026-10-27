@@ -19,6 +19,8 @@ pub struct Response {
     pub complete_todo: Option<String>,
     pub snooze: Option<String>,
     pub run_command: Option<(NodeId, String)>,
+    pub envoy_answer: Option<(String, String, crate::agent_reports::EnvoyAnswer)>,
+    pub close_envoy: Option<(String, String)>,
 }
 
 #[derive(Default)]
@@ -142,6 +144,7 @@ pub fn rows_at(
             .iter()
             .filter(|e| {
                 e.report.is_some()
+                    && e.report.as_ref().is_none_or(|r| r.envoy.is_none())
                     && e.failure_run().is_none()
                     && snapshot
                         .node(&NodeId(e.node_id.clone()))
@@ -272,6 +275,10 @@ fn todo_row(
 }
 
 fn row(ui: &mut Ui, entry: &Entry, snapshot: &ClanSnapshot, now: i64, response: &mut Response) {
+    if entry.report.as_ref().is_some_and(|r| r.envoy.is_some()) {
+        envoy_row(ui, entry, snapshot, now, response);
+        return;
+    }
     let id = NodeId(entry.node_id.clone());
     let focus = entry
         .failure_run()
@@ -360,10 +367,244 @@ fn row(ui: &mut Ui, entry: &Entry, snapshot: &ClanSnapshot, now: i64, response: 
     });
 }
 
+fn envoy_row(
+    ui: &mut Ui,
+    entry: &Entry,
+    snapshot: &ClanSnapshot,
+    now: i64,
+    response: &mut Response,
+) {
+    let report = entry.report.as_ref().expect("report");
+    let item = report.envoy.as_ref().expect("Envoy item");
+    let node = snapshot
+        .nodes
+        .iter()
+        .find(|n| n.kind == crate::model::NodeKind::Envoy && n.live);
+    ui.push_id(&report.id, |ui| {
+        egui::Frame::group(ui.style()).show(ui, |ui| {
+            ui.horizontal_wrapped(|ui| {
+                if ui
+                    .add_enabled(node.is_some(), egui::Button::new("? Envoy"))
+                    .clicked()
+                {
+                    response.select = node.map(|n| n.id.clone());
+                }
+                ui.weak(item.severity.title());
+                if ui
+                    .small_button("Acknowledge")
+                    .on_hover_text("Close silently without answering the Envoy")
+                    .clicked()
+                {
+                    response.close_envoy = Some((report.id.clone(), item.revision.clone()));
+                }
+            });
+            ui.weak(crate::wrap_up::age(report.at_ms, now));
+            ui.label(&report.summary);
+            if !item.context.is_empty() {
+                ui.label(&item.context);
+            }
+            if let Some(thread) = &item.thread {
+                ui.weak(thread);
+            }
+            if let Some(url) = &report.url
+                && ui.link(url).clicked()
+            {
+                response.open = Some(url.clone());
+                response.open_node = node.map(|n| n.id.clone());
+            }
+            if item.superseded_answer {
+                ui.label("Your earlier answer wasn't sent: the question changed");
+            }
+            if let Some(answer) = &item.answer {
+                ui.label(format!(
+                    "Answer queued: {}{}",
+                    match answer.answer.as_str() {
+                        "yes" => "Yes",
+                        "no" => "No",
+                        "draft_reply" => "Draft reply",
+                        "ignore" => "Ignore",
+                        _ => "Reply",
+                    },
+                    if answer.text.is_empty() {
+                        String::new()
+                    } else {
+                        format!(" — {}", answer.text)
+                    }
+                ));
+                ui.weak(if node.is_some() {
+                    "Waiting for the Envoy's empty prompt."
+                } else {
+                    "Waiting for an Envoy session to start."
+                });
+            } else if item.kind == crate::agent_reports::EnvoyItemKind::Ask {
+                let edit_id = egui::Id::new(("envoy-reply", &report.id));
+                let mut text = ui
+                    .ctx()
+                    .data_mut(|d| d.get_temp::<String>(edit_id).unwrap_or_default());
+                ui.add(
+                    egui::TextEdit::multiline(&mut text)
+                        .id(edit_id)
+                        .hint_text("Reply to Envoy…")
+                        .desired_rows(2)
+                        .char_limit(4000),
+                );
+                ui.horizontal_wrapped(|ui| {
+                    for (label, answer) in [
+                        ("Yes", "yes"),
+                        ("No", "no"),
+                        ("Draft reply", "draft_reply"),
+                        ("Ignore", "ignore"),
+                        ("Reply", "text"),
+                    ] {
+                        if ui
+                            .add_enabled(
+                                answer != "text" || !text.trim().is_empty(),
+                                egui::Button::new(label),
+                            )
+                            .clicked()
+                        {
+                            response.envoy_answer = Some((
+                                report.id.clone(),
+                                item.revision.clone(),
+                                crate::agent_reports::EnvoyAnswer {
+                                    answer: answer.into(),
+                                    text: text.clone(),
+                                },
+                            ));
+                        }
+                    }
+                });
+                ui.ctx().data_mut(|d| d.insert_temp(edit_id, text));
+                if node.is_none() {
+                    ui.weak("Your answer will wait for an Envoy session to start.");
+                }
+            }
+        });
+    });
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::ui::test_util::click_label;
+
+    fn envoy_entry() -> Entry {
+        let ask = crate::ask::AskRequest::from_params(&serde_json::json!({"question":"Prepare a reply?", "thread":"C123:1791300000.000001", "origin":{"terminal_handle":"envoy"}})).unwrap();
+        let mut report = crate::agent_reports::Report::new(
+            &serde_json::json!({"kind":"question", "summary":ask.question}),
+            ask.origin.clone(),
+            1,
+        )
+        .unwrap();
+        report.envoy = Some(crate::agent_reports::EnvoyItem::ask(
+            &ask,
+            report.id.clone(),
+        ));
+        Entry {
+            node_id: report.node_id.clone(),
+            handle: "envoy".into(),
+            label: "Envoy".into(),
+            slot: 0,
+            queued_at_ms: 1,
+            report: Some(report),
+        }
+    }
+
+    #[test]
+    fn envoy_card_quick_actions_and_silent_close_target_one_item() {
+        let entries = vec![envoy_entry(), envoy_entry()];
+        let snapshot = ClanSnapshot::default();
+        for (button, expected) in [
+            ("Yes", "yes"),
+            ("No", "no"),
+            ("Draft reply", "draft_reply"),
+            ("Ignore", "ignore"),
+        ] {
+            let response = click_label(button, |ui| rows_at(ui, &entries, &snapshot, 10, true));
+            let (id, _, answer) = response.envoy_answer.unwrap();
+            assert_eq!(id, entries[0].report.as_ref().unwrap().id);
+            assert_eq!(answer.answer, expected);
+            assert!(response.acknowledge.is_empty());
+        }
+        let response = click_label("Acknowledge", |ui| {
+            rows_at(ui, &entries, &snapshot, 10, true)
+        });
+        assert_eq!(
+            response.close_envoy.unwrap().0,
+            entries[0].report.as_ref().unwrap().id
+        );
+        assert!(response.envoy_answer.is_none());
+    }
+
+    #[test]
+    fn envoy_reply_box_keeps_typed_text_when_question_changes() {
+        use egui::{Event, PointerButton, Pos2, Rect};
+        let mut entries = vec![envoy_entry()];
+        let snapshot = ClanSnapshot::default();
+        let ctx = egui::Context::default();
+        let mut response = Response::default();
+        let mut time = 0.0;
+        let mut draw = |events, entries: &[Entry]| {
+            time += 0.02;
+            let mut output = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(Rect::from_min_size(Pos2::ZERO, egui::vec2(600.0, 600.0))),
+                    time: Some(time),
+                    events,
+                    ..Default::default()
+                },
+                |ui| {
+                    response = rows_at(ui, entries, &snapshot, 10, false);
+                },
+            );
+            output.textures_delta.clear();
+            output
+        };
+        draw(vec![], &entries);
+        let output = draw(vec![], &entries);
+        let at = crate::ui::test_util::text_center(&output, "Reply to Envoy…").unwrap();
+        let click = |pos, pressed| Event::PointerButton {
+            pos,
+            button: PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        };
+        draw(vec![Event::PointerMoved(at), click(at, true)], &entries);
+        draw(vec![click(at, false)], &entries);
+        draw(vec![Event::Text("Please ask for a date".into())], &entries);
+        let report = entries[0].report.as_mut().unwrap();
+        report.summary = "Changed question?".into();
+        report.envoy.as_mut().unwrap().revision = "new-revision".into();
+        report.envoy.as_mut().unwrap().superseded_answer = true;
+        let mut other = envoy_entry();
+        other
+            .report
+            .as_mut()
+            .unwrap()
+            .envoy
+            .as_mut()
+            .unwrap()
+            .answer = Some(crate::agent_reports::EnvoyAnswer {
+            answer: "yes".into(),
+            text: String::new(),
+        });
+        entries.insert(0, other);
+        let output = draw(vec![], &entries);
+        assert!(
+            crate::ui::test_util::text_center(
+                &output,
+                "Your earlier answer wasn't sent: the question changed"
+            )
+            .is_some()
+        );
+        let at = crate::ui::test_util::text_center(&output, "Reply").unwrap();
+        draw(vec![Event::PointerMoved(at), click(at, true)], &entries);
+        draw(vec![click(at, false)], &entries);
+        let (_, revision, answer) = response.envoy_answer.unwrap();
+        assert_eq!(revision, "new-revision");
+        assert_eq!(answer.answer, "text");
+        assert_eq!(answer.text, "Please ask for a date");
+    }
 
     #[test]
     fn report_summaries_render_markdown_and_keep_local_url_actions() {

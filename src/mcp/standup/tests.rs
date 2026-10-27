@@ -164,7 +164,7 @@ fn standup_rejects_arguments_before_any_io() {
 }
 
 #[test]
-fn reports_snapshot_includes_acknowledged_reports_without_writing() {
+fn reports_snapshot_includes_acknowledged_reports_without_rewriting_them() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join(crate::agent_reports::FILE);
     let report = |id, at, acknowledged| {
@@ -187,9 +187,52 @@ fn reports_snapshot_includes_acknowledged_reports_without_writing() {
     assert_eq!(messages[0]["at_ms"], 20);
     assert_eq!(messages[1]["at_ms"], 10);
     assert_eq!(std::fs::read_to_string(&path).unwrap(), current);
-    assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 1);
+    assert!(path.with_extension("lock").is_file());
+    assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 2);
     std::fs::write(&path, "broken JSON").unwrap();
     assert_eq!(reports_snapshot(&path, 10, 30)["incomplete"], true);
+}
+
+#[test]
+fn reports_snapshot_includes_separately_stored_envoy_questions() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join(crate::agent_reports::FILE);
+    let ask = crate::ask::AskRequest::from_params(&json!({
+        "question":"Deploy Friday?", "thread":"C123:1791300000.000001",
+        "origin":{"terminal_handle":"envoy"}
+    }))
+    .unwrap();
+    let mut report = crate::agent_reports::Report::new(
+        &json!({"kind":"question", "summary":ask.question}),
+        ask.origin.clone(),
+        20,
+    )
+    .unwrap();
+    report.envoy = Some(crate::agent_reports::EnvoyItem::ask(
+        &ask,
+        report.id.clone(),
+    ));
+    crate::agent_reports::Store::open(&path)
+        .unwrap()
+        .accept(report)
+        .unwrap();
+    let items_path = path.with_file_name(crate::agent_reports::ENVOY_FILE);
+    let before = (
+        std::fs::read(&path).unwrap(),
+        std::fs::read(&items_path).unwrap(),
+    );
+    let result = reports_snapshot(&path, 10, 30);
+    assert_eq!(result["messages"].as_array().unwrap().len(), 1);
+    assert_eq!(result["messages"][0]["kind"], "question");
+    assert_eq!(result["messages"][0]["message"], "Deploy Friday?");
+    assert_eq!(result["incomplete"], false);
+    assert_eq!(
+        before,
+        (
+            std::fs::read(&path).unwrap(),
+            std::fs::read(&items_path).unwrap()
+        )
+    );
 }
 
 #[test]

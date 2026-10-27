@@ -28,6 +28,7 @@ use crate::notify::{Incoming, Severity, Source};
 use crate::orca::TerminalInput;
 use crate::traffic::{AgentMessage, MessageKind};
 
+mod answers;
 mod cleanup;
 mod feedback;
 mod gateway;
@@ -79,6 +80,7 @@ pub struct AppEnvoy {
     forwarding: Option<(ActionId, Vec<InboundEvent>)>,
     feedback_forwarding: Option<(ActionId, String, u64)>,
     feedback_retry: HashMap<(String, u64), i64>,
+    answers: answers::Answers,
     relay_actions: HashMap<ActionId, AgentMessage>,
     outgoing: HashMap<String, String>,
     traffic_handle: Option<String>,
@@ -209,6 +211,7 @@ impl AppEnvoy {
             forwarding: None,
             feedback_forwarding: None,
             feedback_retry: HashMap::new(),
+            answers: answers::Answers::new(dir.join(crate::agent_reports::FILE)),
             relay_actions: HashMap::new(),
             outgoing: HashMap::new(),
             traffic_handle: None,
@@ -416,7 +419,7 @@ impl AppEnvoy {
 
     /// Why the context must not be cleared right now, or `None`.
     pub(super) fn in_flight(&self) -> Option<&'static str> {
-        if self.forwarding.is_some() || self.feedback_forwarding.is_some() {
+        if self.forwarding.is_some() || self.feedback_forwarding.is_some() || self.answers.busy() {
             Some("batch in flight")
         } else if !self.gateway_actions.is_empty() {
             Some("gateway send in flight")
@@ -1087,7 +1090,11 @@ impl AppEnvoy {
     }
 
     fn next_forward(&mut self, now: i64, dwarves: &[Dwarf]) -> Option<(Action, Vec<InboundEvent>)> {
-        if self.pending.is_empty() || self.forwarding.is_some() || now < self.forward_after_ms {
+        if self.pending.is_empty()
+            || self.forwarding.is_some()
+            || self.answers.busy()
+            || now < self.forward_after_ms
+        {
             return None;
         }
         let handle = self.handle.clone()?;
@@ -1673,7 +1680,30 @@ impl StrongholdApp {
             }
             Some(handle) => self.target_blocked(handle),
         };
-        if (self.envoy_core.pending.is_empty() && !self.envoy_core.feedback_due(now_ms()))
+        let answer_pending = self
+            .envoy_core
+            .answers
+            .due(self.attention.ordered_entries(), now_ms())
+            .is_some();
+        if self
+            .envoy_core
+            .answers
+            .flush_completion(now_ms())
+            .unwrap_or_else(|e| {
+                log::warn!("saving Envoy answer completion: {e}");
+                false
+            })
+        {
+            let _ = self.attention.reload_reports();
+            self.overlays_changed = true;
+        }
+        if self.envoy_core.answers.busy() {
+            self.envoy_core.blocked = Some(EnvoyBlockReason::BatchPending);
+            return;
+        }
+        if (self.envoy_core.pending.is_empty()
+            && !self.envoy_core.feedback_due(now_ms())
+            && !answer_pending)
             || blocked.is_some()
         {
             if !self.envoy_core.pending.is_empty() && blocked != self.envoy_core.blocked {
@@ -1689,6 +1719,14 @@ impl StrongholdApp {
         }
         self.envoy_core.blocked = None;
         if self.envoy_reset() {
+            return;
+        }
+        if let Some((action, item, revision)) = self
+            .envoy_core
+            .next_answer(self.attention.ordered_entries(), now_ms())
+        {
+            let id = self.actions.submit(action);
+            self.envoy_core.answers.forwarding = Some((id, item, revision));
             return;
         }
         if let Some((action, draft, revision)) = self.envoy_core.next_feedback(now_ms()) {
@@ -1805,6 +1843,10 @@ impl StrongholdApp {
         self.envoy_core
             .forward_done(result, now_ms(), |message| traffic.send(message));
         self.envoy_core.feedback_done(result, now_ms());
+        if self.envoy_core.answer_done(result, now_ms()) {
+            let _ = self.attention.reload_reports();
+            self.overlays_changed = true;
+        }
         self.envoy_core.reset_done(result, now_ms());
     }
 }
@@ -1930,7 +1972,15 @@ fn target_blocked(
         s.nodes.iter().any(|n| {
             n.terminal_handle.as_deref() == Some(handle)
                 && n.live
-                && n.state == crate::model::NodeState::Idle
+                && if n.kind == NodeKind::Envoy {
+                    let inputs = crate::model::StateInputs {
+                        needs_input: data.and_then(|d| d.screen_needs_input(handle)),
+                        ..crate::model::StateInputs::new(Some(terminal), None, s.built_at_ms)
+                    };
+                    crate::model::derive_state(&inputs) == crate::model::NodeState::Idle
+                } else {
+                    n.state == crate::model::NodeState::Idle
+                }
         })
     });
     if !idle {

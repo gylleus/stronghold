@@ -4,7 +4,8 @@
 //! - the `ask_user` MCP tool records a [`PendingAsk`] (and notifies the user straight away);
 //! - a Claude session whose last turn ended on a question ([`crate::claude::turns`]).
 //!
-//! Except for the Envoy (which keeps taking batches), either way the node shows NeedsInput
+//! Envoy asks live in role-owned reports; unrelated batches never answer those items.
+//! Other agents show NeedsInput for either source
 //! (see [`crate::model::ClanSnapshot::mark_waiting`]),
 //! which the dashboard and the needs-input notification pick up. An ask is answered once the
 //! transcript shows a prompt after it; for agents without a Claude transcript (Codex), once
@@ -38,6 +39,7 @@ pub struct AskRequest {
     pub context: String,
     pub severity: Severity,
     pub url: Option<String>,
+    pub thread: Option<String>,
     pub origin: Origin,
 }
 
@@ -48,6 +50,7 @@ impl AskRequest {
             "context": self.context,
             "severity": self.severity.name(),
             "url": self.url,
+            "thread": self.thread,
             "origin": self.origin,
         })
     }
@@ -74,11 +77,24 @@ impl AskRequest {
                 "\"url\" {u:?} must be an http(s) link"
             )));
         }
+        let thread = p.str("thread")?.map(str::trim);
+        if let Some(thread) = thread {
+            let valid = thread.split_once(':').is_some_and(|(conversation, ts)| {
+                crate::envoy::slack::validate_conversation(conversation).is_ok()
+                    && crate::envoy::slack::validate_ts(ts).is_ok()
+            });
+            if !valid {
+                return Err(ControlError::invalid_params(
+                    "thread must be <conversation>:<thread_ts>",
+                ));
+            }
+        }
         Ok(Self {
             question,
             context: clip(p.str("context")?.unwrap_or_default(), MAX_CONTEXT_CHARS),
             severity,
             url: url.map(str::to_owned),
+            thread: thread.map(str::to_owned),
             origin: origin_of(params)?,
         })
     }
