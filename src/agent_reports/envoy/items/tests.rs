@@ -23,6 +23,24 @@ fn reconcile(store: &mut Store, drafts: &[Draft]) -> bool {
 }
 
 #[test]
+fn draft_preview_skips_blank_lines_and_members_omit_redundant_kind() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut store = Store::open(&dir.path().join(crate::agent_reports::FILE)).unwrap();
+    let mut draft = draft();
+    draft.text = "\n   \r\nFirst useful line\nSecond line".into();
+    reconcile(&mut store, &[draft]);
+    let member = &store.reports[0].envoy.as_ref().unwrap().drafts[0];
+    assert_eq!(member.first_line, "First useful line");
+    let mut wire = serde_json::to_value(member).unwrap();
+    assert!(wire.get("kind").is_none());
+    wire["kind"] = serde_json::json!("draft");
+    assert_eq!(
+        serde_json::from_value::<EnvoyDraftItem>(wire).unwrap(),
+        *member
+    );
+}
+
+#[test]
 fn thread_card_retains_all_drafts_across_new_asks_and_answer_completion() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join(crate::agent_reports::FILE);
@@ -177,6 +195,7 @@ fn stuck_is_one_urgent_item_with_dynamic_age_and_no_private_detail_or_minute_wri
             .unwrap()
     );
     stuck.reason = crate::envoy::EnvoyBlockReason::PromptUnavailable;
+    stuck.count = 1;
     stuck.fixes = vec![EnvoyFix::OpenEnvoy];
     assert!(
         store
@@ -185,6 +204,11 @@ fn stuck_is_one_urgent_item_with_dynamic_age_and_no_private_detail_or_minute_wri
     );
     assert_eq!(store.reports.len(), 1);
     assert_eq!(store.reports[0].id, id);
+    assert!(
+        store.reports[0]
+            .summary
+            .starts_with("1 Slack event waiting because")
+    );
     assert_eq!(
         store.reports[0]
             .envoy

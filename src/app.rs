@@ -1572,11 +1572,9 @@ impl eframe::App for StrongholdApp {
                 drafts: self.envoy_core.drafts(),
                 inbox: self.envoy_core.inbox(),
                 dry_run: self.envoy_core.settings().dry_run,
-                focus: None,
-                scroll_to_focus: false,
             }),
         );
-        self.report_actions(report_response);
+        self.report_actions(ui.ctx(), report_response);
         let terminals = self
             .data
             .as_ref()

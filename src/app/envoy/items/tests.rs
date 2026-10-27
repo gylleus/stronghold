@@ -4,6 +4,111 @@ use crate::{
     ui::envoy::{DraftAction, DraftsPanel},
 };
 
+#[test]
+fn another_attention_action_blocks_send_after_its_card_disappears() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut core = AppEnvoy::load(dir.path().into());
+    pending(&mut core);
+    let stuck = EnvoyStuck {
+        count: 1,
+        waited_ms: STUCK_AFTER_MS,
+        reason: EnvoyBlockReason::Waiting,
+        detail: String::new(),
+        fixes: vec![EnvoyFix::DeliverNow],
+    };
+    Store::open(&core.answers.path)
+        .unwrap()
+        .reconcile_envoy_items(&DerivedItems::new(
+            Some(core.drafts()),
+            Some(&stuck),
+            STUCK_AFTER_MS,
+        ))
+        .unwrap();
+    let attention = AttentionQueue::load(dir.path().join(crate::attention::FILE));
+    let mut entries = attention.ordered_entries().to_vec();
+    let mut panel = DraftsPanel::default();
+    let ctx = egui::Context::default();
+    let mut frame = |time, events, entries: &[crate::attention::Entry]| {
+        let mut response = crate::ui::agent_reports::Response::default();
+        let mut output = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(900.0, 900.0),
+                )),
+                time: Some(time),
+                events,
+                ..Default::default()
+            },
+            |ui| {
+                response = crate::ui::agent_reports::rows_with_envoy(
+                    ui,
+                    entries,
+                    &Default::default(),
+                    STUCK_AFTER_MS,
+                    false,
+                    Some(&mut crate::ui::agent_reports::EnvoyReview {
+                        panel: &mut panel,
+                        drafts: core.drafts(),
+                        inbox: core.inbox(),
+                        dry_run: true,
+                    }),
+                );
+            },
+        );
+        output.textures_delta.clear();
+        (output, response)
+    };
+    let button = |pos, pressed| egui::Event::PointerButton {
+        pos,
+        pressed,
+        button: egui::PointerButton::Primary,
+        modifiers: egui::Modifiers::NONE,
+    };
+    let output = frame(0.0, vec![], &entries).0;
+    let at = crate::ui::test_util::text_center(&output, "Deliver now").unwrap();
+    frame(
+        0.01,
+        vec![egui::Event::PointerMoved(at), button(at, true)],
+        &entries,
+    );
+    assert_eq!(
+        frame(0.02, vec![button(at, false)], &entries).1.envoy_fix,
+        Some(EnvoyFix::DeliverNow)
+    );
+    entries.retain(|e| {
+        e.report
+            .as_ref()
+            .unwrap()
+            .envoy
+            .as_ref()
+            .unwrap()
+            .stuck
+            .is_none()
+    });
+    let output = frame(0.3, vec![], &entries).0;
+    let send = crate::ui::test_util::text_center(&output, "Send").unwrap();
+    frame(
+        0.4,
+        vec![egui::Event::PointerMoved(send), button(send, true)],
+        &entries,
+    );
+    assert!(
+        frame(0.41, vec![button(send, false)], &entries)
+            .1
+            .envoy_draft_action
+            .is_none()
+    );
+    frame(0.8, vec![], &entries);
+    frame(0.9, vec![button(send, true)], &entries);
+    assert!(matches!(
+        frame(0.91, vec![button(send, false)], &entries)
+            .1
+            .envoy_draft_action,
+        Some(DraftAction::Approve { .. })
+    ));
+}
+
 fn pending(core: &mut AppEnvoy) -> Draft {
     core.queue()
         .unwrap()
@@ -38,8 +143,6 @@ fn click(
                 drafts: core.drafts(),
                 inbox: core.inbox(),
                 dry_run: core.settings.dry_run,
-                focus: None,
-                scroll_to_focus: false,
             }),
         )
     })
@@ -418,8 +521,6 @@ fn attention_keyboard_never_approves_and_cooldown_is_shared_with_inbox() {
                         drafts: core.drafts(),
                         inbox: core.inbox(),
                         dry_run: true,
-                        focus: None,
-                        scroll_to_focus: false,
                     }),
                 ));
             },

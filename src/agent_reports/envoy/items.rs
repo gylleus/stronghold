@@ -11,7 +11,6 @@ pub const STUCK_KEY: &str = "envoy:stuck";
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct EnvoyDraftItem {
-    pub kind: EnvoyItemKind,
     pub payload_ref: String,
     pub revision: u64,
     pub destination: String,
@@ -99,14 +98,13 @@ impl DerivedItems {
                     .or_insert_with(|| (thread, Vec::new()))
                     .1
                     .push(EnvoyDraftItem {
-                        kind: EnvoyItemKind::Draft,
                         payload_ref: draft.id.clone(),
                         revision: draft.revision,
                         destination,
                         first_line: draft
                             .text
                             .lines()
-                            .next()
+                            .find(|line| !line.trim().is_empty())
                             .unwrap_or_default()
                             .chars()
                             .filter(|c| !c.is_control())
@@ -279,8 +277,10 @@ impl Store {
                 .unwrap_or_else(|| role_report(STUCK_KEY.into(), None, stuck.pending_since_ms));
             report.kind = "blocked".into();
             report.summary = format!(
-                "{} Slack events waiting because {}",
-                stuck.count, stuck.reason
+                "{} Slack event{} waiting because {}",
+                stuck.count,
+                if stuck.count == 1 { "" } else { "s" },
+                stuck.reason
             );
             let item = report.envoy.as_mut().expect("Envoy item");
             item.kind = EnvoyItemKind::Stuck;

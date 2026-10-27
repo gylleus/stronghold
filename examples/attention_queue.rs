@@ -302,8 +302,6 @@ impl eframe::App for Demo {
                         drafts: &self.drafts,
                         inbox: &Default::default(),
                         dry_run: true,
-                        focus: None,
-                        scroll_to_focus: false,
                     }),
                 );
             });

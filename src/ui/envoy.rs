@@ -518,6 +518,10 @@ impl DraftsPanel {
         action
     }
 
+    pub(crate) fn note_interaction(&mut self, ctx: &egui::Context) {
+        self.last_action_at = Some(ctx.input(|i| i.time));
+    }
+
     fn cooldown_ready(&self, ui: &Ui) -> bool {
         let ready = self
             .last_action_at

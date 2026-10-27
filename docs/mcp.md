@@ -658,7 +658,7 @@ The live Envoy shows `needs_input` while items remain open, without blocking Sla
 Every Pending draft also appears on its thread's card, including drafts saved before startup.
 A newer ask never hides a pending draft; a card can contain both the open question and multiple
 drafts. Draft-only cards have kind `draft` and `payload_ref` naming the first draft. The
-`envoy.drafts` members each expose kind, `payload_ref` (draft id), revision, destination,
+`envoy.drafts` members each expose `payload_ref` (draft id), revision, destination,
 bounded first line and creation time. Full text stays in the DraftQueue. Reports offers the
 same editor, feedback and pointer-only Send / Give to the King / Approve Ledger entry and
 Decline controls as the Envoy Inbox, with the same guards and dry-run behavior. Narrow rows

@@ -714,12 +714,16 @@ fn attention_output(queue: &Value, fallback: bool, now: i64) -> ToolResult {
         if let Some(report) = &e.report {
             if let Some(item) = &report.envoy {
                 lines.push(format!(
-                    "- Envoy item {} · {} · {} · {} · {}{}",
+                    "- Envoy item {} · {} · {} · {}{}{}",
                     report.item_id.as_deref().unwrap_or("unknown"),
                     item.kind.name(),
                     item.thread.as_deref().unwrap_or(&item.key),
                     item.severity.name(),
-                    report.summary,
+                    if item.kind == crate::agent_reports::EnvoyItemKind::Draft {
+                        String::new()
+                    } else {
+                        format!(" · {}", report.summary)
+                    },
                     if item.answer.is_some() {
                         " · answer queued"
                     } else {

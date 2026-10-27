@@ -11,11 +11,9 @@ pub struct EnvoyReview<'a> {
     pub drafts: &'a [crate::envoy::drafts::Draft],
     pub inbox: &'a crate::envoy::inbox::Inbox,
     pub dry_run: bool,
-    pub focus: Option<String>,
-    pub scroll_to_focus: bool,
 }
 
-#[derive(Default)]
+#[derive(Default, PartialEq, Eq)]
 pub struct Response {
     pub select: Option<NodeId>,
     pub start_dwarf: Option<crate::spawn::kickoff::Kickoff>,
@@ -33,6 +31,18 @@ pub struct Response {
     pub envoy_draft_action: Option<crate::ui::envoy::DraftAction>,
     pub open_envoy_draft: Option<String>,
     pub envoy_fix: Option<crate::envoy::EnvoyFix>,
+}
+
+impl Response {
+    pub(crate) fn record_interaction(
+        &self,
+        panel: &mut crate::ui::envoy::DraftsPanel,
+        ctx: &egui::Context,
+    ) {
+        if self != &Self::default() {
+            panel.note_interaction(ctx);
+        }
+    }
 }
 
 #[derive(Default)]
@@ -88,10 +98,6 @@ impl Panel {
         mut review: Option<EnvoyReview<'_>>,
     ) -> Response {
         let mut response = Response::default();
-        if let Some(review) = &mut review {
-            review.focus = self.focus.clone();
-            review.scroll_to_focus = self.scroll_to_item;
-        }
         let shown = egui::Window::new("Reports")
             .open(&mut self.open)
             .default_width(480.0)
@@ -109,13 +115,14 @@ impl Panel {
                 if reports.is_empty() {
                     ui.weak("No pending reports.");
                 } else {
-                    response = rows_with_envoy(
+                    response = rows_inner(
                         ui,
                         &reports,
                         snapshot,
                         crate::control::server::now_ms(),
                         true,
                         review.as_mut(),
+                        self.focus.as_deref().map(|key| (key, self.scroll_to_item)),
                     );
                 }
             });
@@ -155,7 +162,19 @@ pub fn rows_with_envoy(
     snapshot: &ClanSnapshot,
     now: i64,
     bulk: bool,
+    review: Option<&mut EnvoyReview<'_>>,
+) -> Response {
+    rows_inner(ui, entries, snapshot, now, bulk, review, None)
+}
+
+fn rows_inner(
+    ui: &mut Ui,
+    entries: &[Entry],
+    snapshot: &ClanSnapshot,
+    now: i64,
+    bulk: bool,
     mut review: Option<&mut EnvoyReview<'_>>,
+    focus: Option<(&str, bool)>,
 ) -> Response {
     let mut response = Response::default();
     let todos: Vec<_> = entries
@@ -250,6 +269,7 @@ pub fn rows_with_envoy(
             now,
             &mut response,
             review.as_deref_mut(),
+            focus,
         );
     }
     if !waiting.is_empty() {
@@ -264,9 +284,13 @@ pub fn rows_with_envoy(
                         now,
                         &mut response,
                         review.as_deref_mut(),
+                        focus,
                     );
                 }
             });
+    }
+    if let Some(review) = review {
+        response.record_interaction(review.panel, ui.ctx());
     }
     response
 }
@@ -344,9 +368,10 @@ fn row(
     now: i64,
     response: &mut Response,
     review: Option<&mut EnvoyReview<'_>>,
+    item_focus: Option<(&str, bool)>,
 ) {
     if entry.report.as_ref().is_some_and(|r| r.envoy.is_some()) {
-        envoy_row(ui, entry, snapshot, now, response, review);
+        envoy_row(ui, entry, snapshot, now, response, review, item_focus);
         return;
     }
     let id = NodeId(entry.node_id.clone());
@@ -444,6 +469,7 @@ fn envoy_row(
     now: i64,
     response: &mut Response,
     mut review: Option<&mut EnvoyReview<'_>>,
+    focus: Option<(&str, bool)>,
 ) {
     let report = entry.report.as_ref().expect("report");
     let item = report.envoy.as_ref().expect("Envoy item");
@@ -452,9 +478,7 @@ fn envoy_row(
         .iter()
         .find(|n| n.kind == crate::model::NodeKind::Envoy && n.live);
     ui.push_id(&report.id, |ui| {
-        let focused = review
-            .as_ref()
-            .is_some_and(|r| r.focus.as_deref() == Some(&item.key));
+        let focused = focus.is_some_and(|(key, _)| key == item.key);
         let mut frame = egui::Frame::group(ui.style());
         if focused {
             frame = frame.stroke(ui.visuals().selection.stroke);
@@ -524,7 +548,7 @@ fn envoy_row(
                     "Waiting for an Envoy session to start."
                 });
             } else if item.kind == crate::agent_reports::EnvoyItemKind::Ask {
-                let edit_id = egui::Id::new(("envoy-reply", &report.id));
+                let edit_id = ui.make_persistent_id(("envoy-reply", &report.id));
                 let mut text = ui
                     .ctx()
                     .data_mut(|d| d.get_temp::<String>(edit_id).unwrap_or_default());
@@ -604,7 +628,7 @@ fn envoy_row(
                 });
             }
         });
-        if focused && review.as_ref().is_some_and(|r| r.scroll_to_focus) {
+        if focused && focus.is_some_and(|(_, scroll)| scroll) {
             card.response.scroll_to_me(Some(egui::Align::Center));
         }
     });
@@ -661,6 +685,66 @@ mod tests {
             entries[0].report.as_ref().unwrap().id
         );
         assert!(response.envoy_answer.is_none());
+    }
+
+    #[test]
+    fn reply_editors_are_independent_when_both_surfaces_show_the_same_card() {
+        let entries = vec![envoy_entry()];
+        let ctx = egui::Context::default();
+        let mut time = 0.0;
+        let mut frame = |events| {
+            time += 0.02;
+            let mut output = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(1000.0, 600.0),
+                    )),
+                    time: Some(time),
+                    events,
+                    ..Default::default()
+                },
+                |ui| {
+                    ui.columns(2, |columns| {
+                        for (surface, column) in columns.iter_mut().enumerate() {
+                            column.push_id(surface, |ui| {
+                                rows_at(ui, &entries, &ClanSnapshot::default(), 10, false)
+                            });
+                        }
+                    });
+                },
+            );
+            output.textures_delta.clear();
+            output
+        };
+        let output = frame(vec![]);
+        let at = crate::ui::test_util::text_center(&output, "Reply to Envoy…").unwrap();
+        let button = |pressed| egui::Event::PointerButton {
+            pos: at,
+            pressed,
+            button: egui::PointerButton::Primary,
+            modifiers: egui::Modifiers::NONE,
+        };
+        frame(vec![egui::Event::PointerMoved(at), button(true)]);
+        frame(vec![button(false)]);
+        frame(vec![egui::Event::Text("Only this surface".into())]);
+        let output = frame(vec![]);
+        fn occurrences(shape: &egui::Shape) -> usize {
+            match shape {
+                egui::Shape::Text(t) => usize::from(t.galley.text() == "Only this surface"),
+                egui::Shape::Vec(shapes) => shapes.iter().map(occurrences).sum(),
+                _ => 0,
+            }
+        }
+        assert_eq!(
+            output
+                .shapes
+                .iter()
+                .map(|s| occurrences(&s.shape))
+                .sum::<usize>(),
+            1
+        );
+        assert!(crate::ui::test_util::text_center(&output, "Reply to Envoy…").is_some());
     }
 
     #[test]
