@@ -596,6 +596,7 @@ impl PlanRun<'_> {
             .ok_or("no agent terminal from an earlier step")?;
         let agent = self.plan.request.agent;
         let mut check = Verifier::new(agent, expect);
+        check.allow_bypass = allow_bypass;
         let deadline = backend.elapsed() + VERIFY_DEADLINE;
         loop {
             let screen = match backend.read_screen(&handle) {
@@ -696,6 +697,7 @@ pub enum VerifyStep {
 #[derive(Debug, Clone)]
 pub struct Verifier {
     agent: Agent,
+    allow_bypass: bool,
     expect: Expect,
     bypass: u32,
     trust: u32,
@@ -711,6 +713,7 @@ impl Verifier {
     pub fn new(agent: Agent, expect: &Expect) -> Self {
         Self {
             agent,
+            allow_bypass: true,
             expect: expect.clone(),
             bypass: 0,
             trust: 0,
@@ -724,7 +727,7 @@ impl Verifier {
 
     /// Decides on one screen read.
     pub fn next(&mut self, lines: &[String]) -> VerifyStep {
-        if self.agent == Agent::Codex && codex_approvals_on(lines) {
+        if self.allow_bypass && self.agent == Agent::Codex && codex_approvals_on(lines) {
             self.approvals_on = true;
         }
         let verdict = classify_screen(lines, self.agent, &self.expect);

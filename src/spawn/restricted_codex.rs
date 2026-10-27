@@ -59,17 +59,22 @@ fn policy(tools: &[&str]) -> Value {
 }
 
 impl Launch {
-    pub fn command(&self, executable: &Path) -> String {
+    pub fn command(&self, executable: &Path) -> Result<String> {
         // Setup runs in the target terminal, after Orca has created its worktree and identity.
-        format!(
+        Ok(format!(
             "env {} {} restricted-codex {}",
             super::shell_quote(&format!("STRONGHOLD_DATA_DIR={}", self.data.display())),
             super::shell_quote(&executable.to_string_lossy()),
-            super::shell_quote(&serde_json::to_string(self).expect("Codex launch")),
-        )
+            super::shell_quote(&serde_json::to_string(self).context("Encoding Codex launch")?),
+        ))
     }
 
-    pub(crate) fn args(&self, cwd: &Path, instructions: &str) -> Result<Vec<String>> {
+    pub(crate) fn args(
+        &self,
+        cwd: &Path,
+        instructions: &str,
+        profile: &str,
+    ) -> Result<Vec<String>> {
         let mut args = vec![
             "--no-daemon".into(),
             "--strict-config".into(),
@@ -84,8 +89,8 @@ impl Launch {
              access or other operations. Keep all lookups, corrections, Ledger changes and \
              reporting on the explicitly available MCP tools. All other playbook rules still apply."
         );
-        // CLI overrides also beat a trusted project's config. In particular the repo enables
-        // bd hooks, which must neither run nor open the hook-review modal in these sessions.
+        // Project configuration is allowlisted before launch. CLI overrides keep the only allowed
+        // setting, repo hooks, from running or opening the hook-review modal.
         for feature in [
             "hooks",
             "plugins",
@@ -126,14 +131,14 @@ impl Launch {
         }
         if let Some(path) = &self.read_dir {
             let permissions = json!({
-                "inspector": {
+                profile: {
                     "filesystem": inspector_filesystem(path, &std::env::temp_dir())?,
                     "network": {"enabled":false},
                 }
             });
             args.extend([
                 "-c".into(),
-                "default_permissions=\"inspector\"".into(),
+                format!("default_permissions={}", json!(profile)),
                 "-c".into(),
                 format!("permissions={}", inline_toml(&permissions)),
             ]);
@@ -145,6 +150,46 @@ impl Launch {
         }
         Ok(args)
     }
+}
+
+/// Codex merges project tables into CLI tables. Reject every project setting except the
+/// boolean hooks flag we explicitly disable, before loading configuration or starting MCP.
+/// With project_root_markers=[] Codex loads only cwd; checking up to the checkout's .git
+/// (a file in worktrees) also fences parent layers if the working directory moves deeper.
+fn validate_project_config(cwd: &Path) -> Result<()> {
+    let root = cwd
+        .ancestors()
+        .find(|dir| dir.join(".git").exists())
+        .context("Restricted Codex requires a Git worktree")?;
+    for dir in cwd.ancestors() {
+        let path = dir.join(".codex/config.toml");
+        let text = match std::fs::read_to_string(&path) {
+            Ok(text) => text,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                if dir == root {
+                    break;
+                }
+                continue;
+            }
+            Err(error) => return Err(error).with_context(|| format!("Reading {}", path.display())),
+        };
+        let config: toml::Table =
+            toml::from_str(&text).with_context(|| format!("Parsing {}", path.display()))?;
+        for (key, value) in &config {
+            ensure!(
+                key == "features"
+                    && value.as_table().is_some_and(|features| features
+                        .iter()
+                        .all(|(key, value)| key == "hooks" && value.is_bool())),
+                "Restricted Codex refused project configuration in {}: only features.hooks is allowed",
+                path.display()
+            );
+        }
+        if dir == root {
+            break;
+        }
+    }
+    Ok(())
 }
 
 fn inspector_filesystem(pass: &Path, temp: &Path) -> Result<Value> {
@@ -234,13 +279,12 @@ fn private_home(root: &Path, source: &Path) -> Result<(tempfile::TempDir, File)>
     setup_lock.lock()?;
     // A killed terminal may skip Drop. Remove only previous, unlocked launch directories.
     for entry in std::fs::read_dir(root)? {
-        let entry = entry?;
-        if entry.file_type()?.is_dir() && entry.file_name().to_string_lossy().starts_with("run-") {
-            let lock = guard(&entry.path())?;
-            if lock.try_lock().is_ok() {
-                std::fs::remove_dir_all(entry.path())?;
-            }
-        }
+        let entry = match entry {
+            Ok(entry) => entry,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(error) => return Err(error).with_context(|| format!("Reading {}", root.display())),
+        };
+        reap(entry)?;
     }
     let home = tempfile::Builder::new().prefix("run-").tempdir_in(root)?;
     let lock = guard(home.path())?;
@@ -255,6 +299,31 @@ fn private_home(root: &Path, source: &Path) -> Result<(tempfile::TempDir, File)>
     symlink(source.join("sessions"), home.path().join("sessions"))?;
     std::fs::write(home.path().join("config.toml"), defaults(source)?)?;
     Ok((home, lock))
+}
+
+fn reap(entry: std::fs::DirEntry) -> Result<()> {
+    let path = entry.path();
+    let result = (|| -> Result<()> {
+        if entry.file_type()?.is_dir() && entry.file_name().to_string_lossy().starts_with("run-") {
+            let lock = guard(&path)?;
+            match lock.try_lock() {
+                Ok(()) => std::fs::remove_dir_all(&path)?,
+                Err(std::fs::TryLockError::WouldBlock) => {}
+                Err(std::fs::TryLockError::Error(error)) => return Err(error.into()),
+            }
+        }
+        Ok(())
+    })();
+    match result {
+        Err(error)
+            if error
+                .downcast_ref::<std::io::Error>()
+                .is_some_and(|e| e.kind() == std::io::ErrorKind::NotFound) =>
+        {
+            Ok(())
+        }
+        other => other.with_context(|| format!("Reaping stale Codex home {}", path.display())),
+    }
 }
 
 fn validate_servers(list: &Value, expected: &Value) -> Result<()> {
@@ -365,13 +434,20 @@ pub fn run_cli(args: &[String]) -> Option<Result<()>> {
             *path = std::fs::canonicalize(&*path).context("Inspector pass directory is missing")?;
         }
         let cwd = std::env::current_dir()?.canonicalize()?;
+        validate_project_config(&cwd)?;
         let source = crate::codex::default_sessions_root()
             .parent()
             .unwrap()
             .canonicalize()?;
-        let (home, lock) = private_home(&launch.data.join("restricted-codex"), &source)?;
+        // Tuple fields drop in order: remove the home before releasing its lock on any error.
+        let lease = private_home(&launch.data.join("restricted-codex"), &source)?;
+        let (home, lock) = (&lease.0, &lease.1);
         let instructions = std::fs::read_to_string(&launch.system_prompt)?;
-        let options = launch.args(&cwd, &instructions)?;
+        let profile = format!(
+            "maintenance-{}",
+            home.path().file_name().unwrap().to_string_lossy()
+        );
+        let options = launch.args(&cwd, &instructions, &profile)?;
         let mut command = Command::new("codex");
         command
             .env("CODEX_HOME", home.path())
@@ -383,10 +459,10 @@ pub fn run_cli(args: &[String]) -> Option<Result<()>> {
                     .filter(|arg| arg.as_str() != "--strict-config"),
             );
         // -c mcp_servers={} merges rather than replacing inherited tables. Check the same
-        // trusted cwd and options the TUI will use, before any model or MCP server starts.
+        // checked cwd and options the TUI will use, before any model or MCP server starts.
         command.args(["mcp", "list", "--json"]);
         validate_servers(&preflight(&mut command, home.path())?, &launch.servers)?;
-        inherit_lock(&lock)?;
+        inherit_lock(lock)?;
         // Orca identifies the foreground process. Waiting on a child here hides Codex behind
         // Stronghold and breaks state/rollout detection. exec also keeps the terminal identity.
         // The home survives exec and is reaped, once unlocked, by the next maintenance launch.
@@ -422,7 +498,11 @@ mod tests {
             toml::from_str(&format!("value={}", inline_toml(&value))).unwrap();
         assert_eq!(serde_json::to_value(&decoded["value"]).unwrap(), value);
         let args = launch()
-            .args(Path::new("/a.b/it's here"), "instructions\nnext")
+            .args(
+                Path::new("/a.b/it's here"),
+                "instructions\nnext",
+                "maintenance-test",
+            )
             .unwrap();
         assert!(args.windows(2).any(|pair| pair == ["-m", "custom model"]));
         for feature in [
@@ -437,6 +517,12 @@ mod tests {
         }
         assert!(args.contains(&"--strict-config".into()));
         assert!(args.contains(&"notify=[]".into()));
+        let projects: toml::Table =
+            toml::from_str(args.iter().find(|a| a.starts_with("projects=")).unwrap()).unwrap();
+        assert_eq!(
+            projects["projects"]["/a.b/it's here"]["trust_level"].as_str(),
+            Some("trusted")
+        );
         let skills: toml::Table =
             toml::from_str(args.iter().find(|a| a.starts_with("skills=")).unwrap()).unwrap();
         assert_eq!(
@@ -455,6 +541,8 @@ mod tests {
         let source = temp.path().join("user");
         std::fs::create_dir(&source).unwrap();
         std::fs::write(source.join("auth.json"), "synthetic auth").unwrap();
+        std::fs::create_dir(source.join("sessions")).unwrap();
+        std::fs::write(source.join("sessions/sentinel"), "keep rollout").unwrap();
         std::fs::write(source.join("hooks.json"), "synthetic hooks").unwrap();
         std::fs::write(source.join("config.toml"), "model='my-model'\nmodel_reasoning_effort='high'\nservice_tier='fast'\n[mcp_servers.future_prod]\ncommand='must-not-run'\n[features]\nhooks=true\n").unwrap();
         let root = temp.path().join("private");
@@ -486,6 +574,81 @@ mod tests {
         let (_third, _third_lock) = private_home(&root, &source).unwrap();
         assert!(!stale.exists());
         assert!(source.join("auth.json").exists());
+        assert_eq!(
+            std::fs::read_to_string(source.join("sessions/sentinel")).unwrap(),
+            "keep rollout"
+        );
+    }
+
+    #[test]
+    fn command_returns_error_for_non_utf8_paths() {
+        use std::os::unix::ffi::OsStringExt;
+        let mut launch = launch();
+        launch.data = std::ffi::OsString::from_vec(vec![b'/', 0xff]).into();
+        assert!(launch.command(Path::new("/bin/stronghold")).is_err());
+    }
+
+    #[test]
+    fn reaping_accepts_missing_home_but_names_other_failures() {
+        let dir = tempfile::tempdir().unwrap();
+        let stale = dir.path().join("run-stale");
+        std::fs::create_dir(&stale).unwrap();
+        let entry = std::fs::read_dir(dir.path())
+            .unwrap()
+            .next()
+            .unwrap()
+            .unwrap();
+        std::fs::remove_dir(&stale).unwrap();
+        assert!(reap(entry).is_ok());
+        std::fs::create_dir_all(stale.join("launch.lock")).unwrap();
+        let entry = std::fs::read_dir(dir.path())
+            .unwrap()
+            .next()
+            .unwrap()
+            .unwrap();
+        let error = reap(entry).unwrap_err().to_string();
+        assert!(error.contains(stale.to_str().unwrap()), "{error}");
+    }
+
+    #[test]
+    fn project_config_allows_only_boolean_hooks_at_every_layer() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        std::fs::write(root.join(".git"), "gitdir: synthetic").unwrap();
+        let child = root.join("child");
+        for path in [root, child.as_path()] {
+            std::fs::create_dir_all(path.join(".codex")).unwrap();
+            std::fs::write(path.join(".codex/config.toml"), "[features]\nhooks=true\n").unwrap();
+        }
+        assert!(validate_project_config(&child).is_ok());
+        for path in [root, child.as_path()] {
+            let config = path.join(".codex/config.toml");
+            for text in [
+                "[[[",
+                "model_provider='other'",
+                "[mcp_servers.extra]\ncommand='false'",
+                "[permissions.other.filesystem]\n'/outside'='write'",
+                "[features]\nplugins=true",
+                "[features]\nhooks='true'",
+            ] {
+                std::fs::write(&config, text).unwrap();
+                let error = validate_project_config(&child).unwrap_err().to_string();
+                assert!(error.contains(config.to_str().unwrap()), "{error}");
+            }
+            std::fs::write(config, "[features]\nhooks=false").unwrap();
+        }
+        assert!(validate_project_config(&child).is_ok());
+        let config = child.join(".codex/config.toml");
+        std::fs::remove_file(&config).unwrap();
+        std::fs::create_dir(&config).unwrap();
+        assert!(
+            validate_project_config(&child)
+                .unwrap_err()
+                .to_string()
+                .contains(config.to_str().unwrap())
+        );
+        let outside = tempfile::tempdir().unwrap();
+        assert!(validate_project_config(outside.path()).is_err());
     }
 
     #[test]

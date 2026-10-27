@@ -247,7 +247,7 @@ fn plan(
             &plan.request.prompt,
             &executable,
         )
-        .command(&executable),
+        .command(&executable)?,
     };
     crate::spawn::restricted::install(&mut plan, &command)?;
     Ok(plan)
@@ -544,7 +544,7 @@ mod tests {
                 ])
             );
             let args = launch
-                .args(Path::new("/worktree"), "System prompt")
+                .args(Path::new("/worktree"), "System prompt", "maintenance-test")
                 .unwrap();
             assert!(args.windows(2).any(|a| a == ["--sandbox", "read-only"]));
             assert!(!args.iter().any(|a| a.contains("bypass") || a == "-m"));
