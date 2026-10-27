@@ -156,6 +156,8 @@ impl Launch {
 /// Allow only the boolean hooks flag and hooks.json, both explicitly disabled on the CLI.
 /// With project_root_markers=[] Codex loads only cwd; checking up to the checkout's .git
 /// (a file in worktrees) also fences parent layers if the working directory moves deeper.
+/// Linked worktrees also read the main checkout's .codex for hooks only; that is deliberately
+/// not checked here and relies on --disable hooks.
 fn validate_project_config(cwd: &Path) -> Result<()> {
     let root = cwd
         .ancestors()
@@ -163,8 +165,8 @@ fn validate_project_config(cwd: &Path) -> Result<()> {
         .context("Restricted Codex requires a Git worktree")?;
     for dir in cwd.ancestors() {
         let folder = dir.join(".codex");
-        let entries = match std::fs::read_dir(&folder) {
-            Ok(entries) => entries,
+        let metadata = match std::fs::symlink_metadata(&folder) {
+            Ok(metadata) => metadata,
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
                 if dir == root {
                     break;
@@ -175,6 +177,13 @@ fn validate_project_config(cwd: &Path) -> Result<()> {
                 return Err(error).with_context(|| format!("Reading {}", folder.display()));
             }
         };
+        ensure!(
+            metadata.is_dir(),
+            "Restricted Codex refused project folder {}: only a real directory is allowed",
+            folder.display()
+        );
+        let entries =
+            std::fs::read_dir(&folder).with_context(|| format!("Reading {}", folder.display()))?;
         for entry in entries {
             let entry = entry.with_context(|| format!("Reading {}", folder.display()))?;
             let path = entry.path();
@@ -488,6 +497,7 @@ pub fn run_cli(args: &[String]) -> Option<Result<()>> {
         // checked cwd and options the TUI will use, before any model or MCP server starts.
         command.args(["mcp", "list", "--json"]);
         validate_servers(&preflight(&mut command, home.path())?, &launch.servers)?;
+        validate_project_config(&cwd)?;
         inherit_lock(lock)?;
         // Orca identifies the foreground process. Waiting on a child here hides Codex behind
         // Stronghold and breaks state/rollout detection. exec also keeps the terminal identity.
@@ -676,6 +686,27 @@ mod tests {
             assert!(error.contains(rules.to_str().unwrap()), "{error}");
             std::fs::remove_dir_all(rules).unwrap();
             std::fs::write(path.join(".codex/hooks.json"), "{}").unwrap();
+        }
+        assert!(validate_project_config(&child).is_ok());
+        let valid = tempfile::tempdir().unwrap();
+        std::fs::write(valid.path().join("config.toml"), "[features]\nhooks=true").unwrap();
+        for path in [root, child.as_path()] {
+            let folder = path.join(".codex");
+            let config = folder.join("config.toml");
+            std::fs::remove_file(&config).unwrap();
+            symlink(valid.path().join("config.toml"), &config).unwrap();
+            let error = validate_project_config(&child).unwrap_err().to_string();
+            assert!(error.contains(config.to_str().unwrap()), "{error}");
+            std::fs::remove_file(&config).unwrap();
+            std::fs::write(&config, "[features]\nhooks=true").unwrap();
+
+            let backup = path.join("saved-codex");
+            std::fs::rename(&folder, &backup).unwrap();
+            symlink(valid.path(), &folder).unwrap();
+            let error = validate_project_config(&child).unwrap_err().to_string();
+            assert!(error.contains(folder.to_str().unwrap()), "{error}");
+            std::fs::remove_file(&folder).unwrap();
+            std::fs::rename(backup, folder).unwrap();
         }
         assert!(validate_project_config(&child).is_ok());
         let config = child.join(".codex/config.toml");
