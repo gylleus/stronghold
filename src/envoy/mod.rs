@@ -27,16 +27,44 @@ pub const DRAFT_LINK_PREFIX: &str = "envoy:draft:";
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum EnvoyFix {
     DeliverNow,
-    ClearUnsentText,
     OpenEnvoy,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum EnvoyBlockReason {
+    NoSession,
+    TerminalMissing,
+    Busy,
+    InputPending,
+    PromptUnavailable,
+    GatewayPending,
+    BatchPending,
+    ContextResetPending,
+    Waiting,
+}
+
+impl EnvoyBlockReason {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::NoSession => "the Envoy has no session",
+            Self::TerminalMissing => "the Envoy terminal is not listed",
+            Self::Busy => "the Envoy is busy",
+            Self::InputPending => "another text send is pending",
+            Self::PromptUnavailable => "the Envoy has no empty input prompt",
+            Self::GatewayPending => "another Envoy message is being delivered",
+            Self::BatchPending => "an earlier batch is being delivered",
+            Self::ContextResetPending => "the Envoy is resetting its conversation",
+            Self::Waiting => "delivery is waiting to retry",
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct EnvoyStuck {
     pub count: usize,
     pub waited_ms: i64,
-    pub reason: &'static str,
-    /// Local diagnosis only; may include the user's unsent composer text.
+    pub reason: EnvoyBlockReason,
+    /// Delivery metadata only; contains no composer or message text.
     pub detail: String,
     pub fixes: Vec<EnvoyFix>,
 }

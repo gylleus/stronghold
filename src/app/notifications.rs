@@ -55,6 +55,15 @@ fn envoy_notice_route(entry: &Entry) -> Option<EnvoyNoticeRoute> {
         .then_some(EnvoyNoticeRoute::Inbox)
 }
 
+// These alerts resolve with the underlying work, not when the user looks at its node.
+fn envoy_notice_waits_for_resolution(entry: &Entry) -> bool {
+    entry.source == Source::Envoy
+        && matches!(
+            entry.title.as_str(),
+            "Envoy draft ready" | "Envoy events stuck"
+        )
+}
+
 /// The dispatcher and inbox, the toasts on screen and what the badges were built from.
 pub(super) struct AppNotifications {
     center: NotificationCenter,
@@ -139,6 +148,42 @@ impl AppNotifications {
             .get_or_insert_with(notify::settings::system_sounds)
     }
 
+    fn mark_opened(&mut self, id: u64) {
+        if self
+            .center
+            .history
+            .get(id)
+            .is_some_and(envoy_notice_waits_for_resolution)
+        {
+            return;
+        }
+        self.dirty |= self.center.history.mark_read(id);
+        self.toasts.remove(id);
+    }
+
+    fn mark_node_read(&mut self, selected: &NodeId, snapshot: &crate::model::ClanSnapshot) {
+        let mut read = Vec::new();
+        self.center.history.mark_read_where(|e| {
+            if envoy_notice_waits_for_resolution(e) {
+                return false;
+            }
+            let about = e
+                .target
+                .as_deref()
+                .and_then(|t| notify::resolve_target(snapshot, t))
+                .as_ref()
+                == Some(selected);
+            if about {
+                read.push(e.id);
+            }
+            about
+        });
+        for id in &read {
+            self.toasts.remove(*id);
+        }
+        self.dirty |= !read.is_empty();
+    }
+
     fn save(&mut self) {
         if !self.dirty {
             return;
@@ -162,9 +207,6 @@ impl StrongholdApp {
             EnvoyNoticeRoute::Draft(id) => Some(id),
             EnvoyNoticeRoute::Inbox => None,
         };
-        if let Some(node) = self.report_link_node(entry.target.as_deref()) {
-            self.select_and_focus(node);
-        }
         true
     }
     /// Runs `n` through the dispatcher under the saved settings and delivers it.
@@ -332,7 +374,7 @@ impl StrongholdApp {
             ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
             if let [first, rest @ ..] = &clicked.ids[..] {
                 for id in rest {
-                    self.notifications.center.history.mark_read(*id);
+                    self.notifications.mark_opened(*id);
                 }
                 // A summary's link is not opened: it is one of several.
                 self.activate_notice(*first, rest.is_empty());
@@ -364,12 +406,10 @@ impl StrongholdApp {
         }
     }
 
-    /// Marks inbox entry `id` read, selects its node (or opens the review queue for a PR) and,
-    /// with `open_url`, opens its link.
+    /// Opens an inbox entry. Envoy drafts and stalls stay unread until resolved.
     fn activate_notice(&mut self, id: u64, open_url: bool) {
         let notes = &mut self.notifications;
-        notes.dirty |= notes.center.history.mark_read(id);
-        notes.toasts.remove(id);
+        notes.mark_opened(id);
         let Some(entry) = notes.center.history.get(id).cloned() else {
             return;
         };
@@ -405,8 +445,7 @@ impl StrongholdApp {
                 notes.toasts.remove(id);
             }
             NoticeAction::OpenUrl(id) => {
-                notes.dirty |= notes.center.history.mark_read(id);
-                notes.toasts.remove(id);
+                notes.mark_opened(id);
                 if let Some(entry) = notes.center.history.get(id).cloned()
                     && let Some(url) = &entry.url
                 {
@@ -451,7 +490,7 @@ impl StrongholdApp {
         notes.save();
     }
 
-    /// Selecting a node marks the notifications about it read.
+    /// Selecting a node reads ordinary notifications; Envoy work resolves separately.
     fn mark_selected_read(&mut self) {
         if self.selected == self.notifications.last_selected {
             return;
@@ -460,23 +499,7 @@ impl StrongholdApp {
         let (Some(selected), Some(snapshot)) = (&self.selected, &self.snapshot) else {
             return;
         };
-        let mut read = Vec::new();
-        self.notifications.center.history.mark_read_where(|e| {
-            let about = e
-                .target
-                .as_deref()
-                .and_then(|t| notify::resolve_target(snapshot, t))
-                .as_ref()
-                == Some(selected);
-            if about {
-                read.push(e.id);
-            }
-            about
-        });
-        for id in &read {
-            self.notifications.toasts.remove(*id);
-        }
-        self.notifications.dirty |= !read.is_empty();
+        self.notifications.mark_node_read(selected, snapshot);
     }
 
     /// Dock fallback tracks unresolved reports, independently of notification read state.
@@ -717,6 +740,72 @@ fn native_notifications() -> bool {
 #[cfg(test)]
 mod envoy_link_tests {
     use super::*;
+
+    #[test]
+    fn opening_a_draft_or_selecting_envoy_keeps_unresolved_alerts_unread() {
+        let data = crate::clan::ClanData {
+            terminals: vec![crate::orca::Terminal {
+                handle: "envoy".into(),
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+        let snapshot = crate::model::ClanSnapshot::build(&data, 1);
+        let node = NodeId::terminal("envoy");
+        let mut notes = AppNotifications::load();
+        for (i, title) in [
+            "Envoy draft ready",
+            "Envoy draft ready",
+            "Envoy events stuck",
+            "Ordinary notice",
+        ]
+        .iter()
+        .enumerate()
+        {
+            let mut notice = Incoming::new(Source::Envoy, Severity::Urgent, title, title)
+                .with_target(node.0.clone());
+            notice.sender = Some(format!("envoy-draft-{i}"));
+            let outcome =
+                notes
+                    .center
+                    .dispatch(notice, &NotifySettings::default(), i as i64 * 60_000);
+            let Outcome::Delivered { id, .. } = outcome else {
+                panic!("notice delivered: {outcome:?}")
+            };
+            notes.toasts.push(notes.center.history.get(id).unwrap());
+        }
+        let ids: Vec<_> = notes.entries().iter().map(|e| e.id).collect();
+        assert_eq!(ids.len(), 4);
+        assert_eq!(
+            envoy_notice_route(notes.center.history.get(ids[0]).unwrap()),
+            Some(EnvoyNoticeRoute::Draft("envoy-draft-0".into()))
+        );
+        let retained_toasts = ids[..3].to_vec();
+        notes.mark_opened(ids[0]);
+        assert_eq!(notes.toasts.ids(), ids);
+        assert!(
+            notes.entries()[..3].iter().all(|e| !e.read),
+            "opening a draft does not resolve it or its peers"
+        );
+        // A native summary opens its first entry and marks each remaining entry opened.
+        for id in &ids[1..3] {
+            notes.mark_opened(*id);
+        }
+        assert!(
+            notes.entries()[..3].iter().all(|e| !e.read),
+            "summary clicks do not resolve Envoy work"
+        );
+        notes.mark_node_read(&node, &snapshot);
+        assert_eq!(notes.toasts.ids(), retained_toasts);
+        assert!(
+            notes.entries()[..3].iter().all(|e| !e.read),
+            "selecting the terminal does not resolve drafts or a stall"
+        );
+        assert!(
+            notes.entries()[3].read,
+            "ordinary node notices still auto-read"
+        );
+    }
 
     #[test]
     fn envoy_draft_routing_survives_node_target_and_legacy_notices() {

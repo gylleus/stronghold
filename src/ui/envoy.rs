@@ -268,8 +268,13 @@ impl DraftsPanel {
             ui.colored_label(ui.visuals().error_fg_color, error);
         }
         ui.horizontal(|ui| {
-            ui.selectable_value(&mut self.tab, Some(Tab::Inbox), "Inbox");
-            ui.selectable_value(&mut self.tab, Some(Tab::Outbox), "Outbox");
+            let inbox = ui.selectable_value(&mut self.tab, Some(Tab::Inbox), "Inbox");
+            let outbox = ui.selectable_value(&mut self.tab, Some(Tab::Outbox), "Outbox");
+            if inbox.clicked() || outbox.clicked() {
+                self.missing_draft = false;
+                self.highlighted_draft = None;
+                self.scroll_to_draft = false;
+            }
         });
         if self.tab == Some(Tab::Inbox) {
             if ui.button("Hide finished").on_hover_text(
@@ -1577,6 +1582,8 @@ mod tests {
         assert!(h.visible("This draft is no longer available."));
         assert!(h.panel.highlighted_draft.is_none());
         assert!(!h.panel.scroll_to_draft);
+        h.click("Outbox");
+        assert!(!h.visible("This draft is no longer available."));
     }
 
     #[test]

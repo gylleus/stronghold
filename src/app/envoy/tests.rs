@@ -1,5 +1,6 @@
 use super::*;
 use crate::orca::{AgentIdentity, Terminal};
+
 #[test]
 fn local_composer_draft_does_not_block_or_get_submitted_with_events() {
     let dir = tempfile::tempdir().unwrap();
@@ -1412,7 +1413,7 @@ fn events_waiting_too_long_turn_the_status_stuck_and_warn_once_per_half_hour() {
         .expect("ingestion starts the wait clock");
     assert_eq!(core.stuck_events(now + STUCK_AFTER_MS - 1), 0);
     assert_eq!(core.stuck_events(now + STUCK_AFTER_MS), 2);
-    core.blocked = Some("no empty agent prompt");
+    core.blocked = Some(EnvoyBlockReason::PromptUnavailable);
     // The poll loop stays fresh here; the stale signal has its own test.
     core.last_polled_ms = Some(now + STUCK_AFTER_MS);
     let notices = core.stall_notices(now + STUCK_AFTER_MS);
@@ -1422,8 +1423,10 @@ fn events_waiting_too_long_turn_the_status_stuck_and_warn_once_per_half_hour() {
     assert_eq!(notices[0].target.as_deref(), Some("term:term_envoy"));
     assert_eq!(notices[0].agent_label.as_deref(), Some("Envoy"));
     assert!(
-        notices[0].message.contains("2 event(s) have waited 10 min")
-            && notices[0].message.contains("no empty agent prompt"),
+        notices[0].message.contains("2 events have waited 10 min")
+            && notices[0]
+                .message
+                .contains(EnvoyBlockReason::PromptUnavailable.label()),
         "{}",
         notices[0].message
     );
@@ -1818,7 +1821,7 @@ fn envoy_asks_karl_then_delivers_a_new_event_before_the_answer() {
 
     assert_eq!(
         target_blocked(Some(&data), Some(&snapshot), handle, true),
-        Some("input pending")
+        Some(EnvoyBlockReason::InputPending)
     );
     let mut busy = snapshot.clone();
     busy.nodes
@@ -1828,7 +1831,7 @@ fn envoy_asks_karl_then_delivers_a_new_event_before_the_answer() {
         .state = NodeState::Working;
     assert_eq!(
         target_blocked(Some(&data), Some(&busy), handle, false),
-        Some("not idle")
+        Some(EnvoyBlockReason::Busy)
     );
     let mut prompt = data.clone();
     let permission: Vec<String> = "Do you want to proceed?\n❯ 1. Yes\n  2. No"
@@ -1857,7 +1860,7 @@ fn envoy_asks_karl_then_delivers_a_new_event_before_the_answer() {
     );
     assert_eq!(
         target_blocked(Some(&prompt), Some(&blocked), handle, false),
-        Some("not idle")
+        Some(EnvoyBlockReason::Busy)
     );
 }
 
@@ -2722,13 +2725,7 @@ fn facts_outside_agent_channel_wait_and_disabling_cancels_pending_auto_sends() {
 }
 
 #[test]
-fn stuck_fixes_recover_only_orphan_sends_preserve_text_and_deliver() {
-    struct Sink;
-    impl crate::actions::ActionExecutor for Sink {
-        fn execute(&self, _: &Action) -> Result<(), String> {
-            Ok(())
-        }
-    }
+fn deliver_now_skips_backoff_and_open_envoy_preserves_pending_work() {
     let dir = tempfile::tempdir().unwrap();
     let mut core = AppEnvoy::load(dir.path().into());
     core.handle = Some("envoy".into());
@@ -2738,101 +2735,101 @@ fn stuck_fixes_recover_only_orphan_sends_preserve_text_and_deliver() {
     let now = now_ms();
     core.pending_since_ms = Some(now - STUCK_AFTER_MS);
     core.forward_after_ms = now + 30_000;
+    assert!(core.next_forward(now, &[]).is_none());
+    let diagnosis = core.diagnose_stuck(now).unwrap();
+    assert_eq!(diagnosis.count, 1);
+    assert_eq!(diagnosis.waited_ms, STUCK_AFTER_MS);
+    assert_eq!(diagnosis.reason, EnvoyBlockReason::Waiting);
+    assert_eq!(
+        core.stall_notices(now)[0].message,
+        "1 event has waited 10 min to reach the Envoy because delivery is waiting to retry."
+    );
+    assert_eq!(
+        diagnosis.fixes,
+        vec![EnvoyFix::DeliverNow, EnvoyFix::OpenEnvoy]
+    );
+    assert_eq!(
+        core.apply_stuck_fix(EnvoyFix::OpenEnvoy),
+        Some(crate::model::NodeId::terminal("envoy"))
+    );
+    assert_eq!(core.pending.len(), 1);
+    assert!(
+        core.next_forward(now, &[]).is_none(),
+        "opening does not retry"
+    );
+    core.apply_stuck_fix(EnvoyFix::DeliverNow);
+    let (action, batch) = core.next_forward(now, &[]).expect("retry delay removed");
+    core.forwarding = Some((1, batch));
+    core.forward_done(
+        &ActionResult {
+            id: 1,
+            action,
+            outcome: Ok(()),
+            note: None,
+        },
+        now,
+        |_| {},
+    );
+    assert!(core.inbox.unforwarded().is_empty());
+    assert!(core.pending_since_ms.is_none());
+    assert!(core.diagnose_stuck(now).is_none());
+}
+
+#[test]
+fn diagnosis_has_safe_source_details_and_opens_blocked_terminals() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut core = AppEnvoy::load(dir.path().into());
+    core.handle = Some("envoy".into());
+    core.pending.push_back(receipt_event("1.000001"));
+    let now = now_ms();
+    core.pending_since_ms = Some(now - STUCK_AFTER_MS);
     let mut input = crate::ui::terminal::InputPanelState::default();
-    let mut control = super::super::control::AppControl::for_tests();
-    let mut runner = crate::actions::ActionRunner::spawn(Sink, None);
-    *input.draft_mut("envoy") = "private unsent text".into();
+    *input.draft_mut("envoy") = "private unsent composer text".into();
     let request = crate::ui::terminal::ActionRequest {
         action: Action::Send {
             handle: "envoy".into(),
-            input: TerminalInput::line("original send"),
+            input: TerminalInput::line("private submitted text"),
         },
         kind: crate::ui::terminal::InputKind::Text,
     };
-    let id = runner.submit(request.action.clone());
-    input.submitted(id, &request);
-    core.blocked = Some(input_reason(&input, false, "envoy"));
-    let diagnosis = core.diagnose_stuck(&input, &control, &runner, now).unwrap();
-    assert_eq!(diagnosis.count, 1);
-    assert_eq!(diagnosis.waited_ms, STUCK_AFTER_MS);
-    assert!(diagnosis.reason.contains("text_pending"));
-    assert!(diagnosis.detail.contains("private unsent text"));
-    assert!(!diagnosis.fixes.contains(&EnvoyFix::DeliverNow));
-    assert!(diagnosis.fixes.contains(&EnvoyFix::ClearUnsentText));
-    core.apply_stuck_fix(EnvoyFix::DeliverNow, &mut input, &mut control, &runner);
+    input.submitted(1, &request);
+    core.blocked_detail = core.delivery_detail(&input, Some(now - 5_000), now);
+    for reason in [
+        EnvoyBlockReason::InputPending,
+        EnvoyBlockReason::Busy,
+        EnvoyBlockReason::TerminalMissing,
+        EnvoyBlockReason::PromptUnavailable,
+        EnvoyBlockReason::GatewayPending,
+        EnvoyBlockReason::BatchPending,
+        EnvoyBlockReason::ContextResetPending,
+    ] {
+        core.blocked = Some(reason);
+        let diagnosis = core.diagnose_stuck(now).unwrap();
+        assert_eq!(diagnosis.reason, reason);
+        assert!(diagnosis.detail.contains("UI text send queued"));
+        assert!(
+            diagnosis
+                .detail
+                .contains("Control text send queued 5 s ago")
+        );
+        assert!(!diagnosis.detail.contains("private"));
+        assert_eq!(diagnosis.fixes, vec![EnvoyFix::OpenEnvoy]);
+    }
+    core.apply_stuck_fix(EnvoyFix::DeliverNow);
     assert!(
-        input.text_pending("envoy"),
-        "runner still owns even a completed unread result"
+        input_pending(&input, false, "envoy"),
+        "retry cannot remove a real pending send"
     );
-    let _lost = runner
-        .recv_timeout(std::time::Duration::from_secs(2))
-        .unwrap();
-    core.recover_input(
-        &mut input,
-        &mut control,
-        &runner,
-        now - ORPHAN_INPUT_AFTER_MS,
-    );
+    assert_eq!(input.draft("envoy"), "private unsent composer text");
+    let notice = core.stall_notices(now).remove(0);
+    assert!(!notice.message.contains("queued"));
+    assert!(!notice.message.contains("private"));
+    assert!(!notice.message.contains("Deliver now"));
+    core.handle = None;
+    core.blocked = Some(EnvoyBlockReason::NoSession);
     assert!(
-        input.text_pending("envoy"),
-        "automatic cleanup gives young markers time"
-    );
-    core.blocked_detail = core.delivery_detail(&input, &control, &runner, now);
-    let notices = core.stall_notices(now);
-    assert!(!notices[0].message.contains("private unsent text"));
-    let mut history = crate::notify::NotificationCenter::default();
-    history.dispatch(
-        notices[0].clone(),
-        &crate::notify::NotifySettings::default(),
-        now,
-    );
-    assert!(!core.notice_resolved(&history.history.entries()[0]));
-    assert!(
-        core.diagnose_stuck(&input, &control, &runner, now)
-            .unwrap()
-            .fixes
-            .contains(&EnvoyFix::DeliverNow)
-    );
-    core.apply_stuck_fix(EnvoyFix::DeliverNow, &mut input, &mut control, &runner);
-    assert!(!input.text_pending("envoy"));
-    assert!(matches!(
-        input.status("envoy"),
-        Some(crate::ui::terminal::InputStatus::Err { .. })
-    ));
-    assert_eq!(input.draft("envoy"), "private unsent text");
-    assert!(!input_pending(
-        &input,
-        control.typing_pending("envoy"),
-        "envoy"
-    ));
-    let (action, batch) = core.next_forward(now, &[]).expect("retry delay removed");
-    let id = runner.submit(action);
-    core.forwarding = Some((id, batch));
-    let result = runner
-        .recv_timeout(std::time::Duration::from_secs(2))
-        .unwrap();
-    core.forward_done(&result, now, |_| {});
-    assert!(core.inbox.unforwarded().is_empty());
-    assert_eq!(core.stuck_events(now), 0);
-    assert!(core.pending_since_ms.is_none());
-    assert!(core.notice_resolved(&history.history.entries()[0]));
-    assert_eq!(
-        core.apply_stuck_fix(EnvoyFix::OpenEnvoy, &mut input, &mut control, &runner),
-        Some(crate::model::NodeId::terminal("envoy"))
-    );
-    assert_eq!(input.draft("envoy"), "private unsent text");
-    core.apply_stuck_fix(EnvoyFix::ClearUnsentText, &mut input, &mut control, &runner);
-    assert!(input.draft("envoy").is_empty());
-    input.submitted(99, &request);
-    core.recover_input(
-        &mut input,
-        &mut control,
-        &runner,
-        now_ms() + ORPHAN_INPUT_AFTER_MS,
-    );
-    assert!(
-        !input.text_pending("envoy"),
-        "old orphan heals automatically"
+        core.diagnose_stuck(now).is_none(),
+        "no session means no stuck item or dead-end fix"
     );
 }
 

@@ -5,8 +5,6 @@
 //! reports each as an [`ActionResult`]. The executor is a trait so tests (and the whip later)
 //! can drive the runner without touching real terminals.
 
-use std::cell::RefCell;
-use std::collections::HashMap;
 use std::process::Command;
 use std::thread::JoinHandle;
 use std::time::Duration;
@@ -436,7 +434,6 @@ pub struct ActionRunner {
     jobs: Option<Sender<(ActionId, Action)>>,
     results: Receiver<ActionResult>,
     next_id: ActionId,
-    owned: RefCell<HashMap<ActionId, std::time::Instant>>,
     thread: Option<JoinHandle<()>>,
 }
 
@@ -480,7 +477,6 @@ impl ActionRunner {
             jobs: Some(job_tx),
             results: result_rx,
             next_id: 1,
-            owned: RefCell::new(HashMap::new()),
             thread: Some(thread),
         }
     }
@@ -489,9 +485,6 @@ impl ActionRunner {
     pub fn submit(&mut self, action: Action) -> ActionId {
         let id = self.next_id;
         self.next_id += 1;
-        self.owned
-            .borrow_mut()
-            .insert(id, std::time::Instant::now());
         if let Some(jobs) = &self.jobs {
             // The thread only exits once `jobs` is dropped, so a send can't fail.
             let _ = jobs.send((id, action));
@@ -501,30 +494,12 @@ impl ActionRunner {
 
     /// Results that arrived since the last call, in completion order.
     pub fn poll(&self) -> Vec<ActionResult> {
-        let results: Vec<_> = self.results.try_iter().collect();
-        for result in &results {
-            self.owned.borrow_mut().remove(&result.id);
-        }
-        results
-    }
-
-    /// Includes queued jobs and completed results the app has not taken yet.
-    pub fn owns(&self, id: ActionId) -> bool {
-        self.owned.borrow().contains_key(&id)
-    }
-
-    pub fn pending_age(&self, id: ActionId) -> Option<Duration> {
-        self.owned
-            .borrow()
-            .get(&id)
-            .map(std::time::Instant::elapsed)
+        self.results.try_iter().collect()
     }
 
     /// Blocks until the next result (tests and shutdown).
     pub fn recv_timeout(&self, timeout: Duration) -> Option<ActionResult> {
-        let result = self.results.recv_timeout(timeout).ok()?;
-        self.owned.borrow_mut().remove(&result.id);
-        Some(result)
+        self.results.recv_timeout(timeout).ok()
     }
 }
 
@@ -550,45 +525,6 @@ impl Drop for ActionRunner {
 
 #[cfg(test)]
 mod tests {
-    #[test]
-    fn ownership_covers_queued_jobs_and_results_until_each_is_consumed() {
-        use super::*;
-        struct Gate(crossbeam_channel::Receiver<()>);
-        impl ActionExecutor for Gate {
-            fn execute(&self, _: &Action) -> Result<(), String> {
-                self.0.recv().unwrap();
-                Ok(())
-            }
-        }
-        let (release, gate) = crossbeam_channel::unbounded();
-        let mut runner = ActionRunner::spawn(Gate(gate), None);
-        let first = runner.submit(Action::Switch {
-            handle: "one".into(),
-        });
-        let second = runner.submit(Action::Switch {
-            handle: "two".into(),
-        });
-        assert!(runner.owns(first) && runner.owns(second));
-        assert!(runner.pending_age(first).is_some());
-        release.send(()).unwrap();
-        runner.recv_timeout(Duration::from_secs(2)).unwrap();
-        assert!(!runner.owns(first));
-        assert!(runner.owns(second));
-        release.send(()).unwrap();
-        let deadline = std::time::Instant::now() + Duration::from_secs(2);
-        while runner.results.is_empty() {
-            assert!(std::time::Instant::now() < deadline);
-            std::thread::yield_now();
-        }
-        assert!(
-            runner.owns(second),
-            "completed but unread result still belongs to runner"
-        );
-        assert_eq!(runner.poll()[0].id, second);
-        assert!(!runner.owns(second));
-        runner.join();
-    }
-
     use std::sync::{Arc, Mutex};
 
     use super::*;

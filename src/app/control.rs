@@ -104,20 +104,6 @@ impl AppControl {
 }
 
 impl AppControl {
-    #[cfg(test)]
-    pub(in crate::app) fn for_tests() -> Self {
-        let (_, commands) = AppCommands::channel(None);
-        Self {
-            _server: None,
-            status: SharedStatus::new(),
-            commands,
-            published: None,
-            in_flight: HashMap::new(),
-            groups: HashMap::new(),
-            next_group: 1,
-        }
-    }
-
     pub(super) fn typing_pending(&self, handle: &str) -> bool {
         self.groups
             .values()
@@ -130,58 +116,6 @@ impl AppControl {
             .filter(|g| g.context["handle"] == handle && g.context["sent"] == "send")
             .map(|g| g.queued_ms)
             .min()
-    }
-
-    pub(super) fn owns_typing(&self, handle: &str, owns: impl Fn(ActionId) -> bool) -> bool {
-        self.in_flight.iter().any(|(id, group)| {
-            owns(*id)
-                && self
-                    .groups
-                    .get(group)
-                    .is_some_and(|g| g.context["handle"] == handle && g.context["sent"] == "send")
-        })
-    }
-
-    pub(super) fn recover_typing(
-        &mut self,
-        handle: &str,
-        before_ms: i64,
-        owns: impl Fn(ActionId) -> bool,
-    ) -> Vec<ActionId> {
-        let groups: Vec<_> = self
-            .groups
-            .iter()
-            .filter(|(id, g)| {
-                g.context["handle"] == handle
-                    && g.context["sent"] == "send"
-                    && g.queued_ms <= before_ms
-                    && !self
-                        .in_flight
-                        .iter()
-                        .any(|(action, group)| group == *id && owns(*action))
-            })
-            .map(|(id, _)| *id)
-            .collect();
-        let mut removed = Vec::new();
-        for id in groups {
-            let group = self.groups.remove(&id).unwrap();
-            self.in_flight.retain(|action, g| {
-                if *g == id {
-                    removed.push(*action);
-                    false
-                } else {
-                    true
-                }
-            });
-            log::warn!(
-                "input: recovered typing_pending for {handle}, queued at {}",
-                group.queued_ms
-            );
-            group.reply.send(Err(ControlError::failed(
-                "Send result lost; delivery is unknown. Check the terminal before resending.",
-            )));
-        }
-        removed
     }
 
     /// Whether the control API is serving its socket.
@@ -775,51 +709,4 @@ pub(super) fn plan_json(plan: &ClosePlan, labels: &[String]) -> Value {
         "refused": plan.refused,
         "can_run": plan.can_run(),
     })
-}
-
-#[cfg(test)]
-mod input_recovery_tests {
-    use super::*;
-    use crate::control::CommandHandler;
-
-    #[test]
-    fn orphan_control_sends_reply_with_error_and_live_or_young_sends_stay() {
-        for orphan_without_ids in [false, true] {
-            let (commands, rx) = AppCommands::channel(None);
-            let waiter =
-                std::thread::spawn(move || commands.execute(ControlCommand::OpenWhipSettings));
-            let pending = rx.recv_timeout(std::time::Duration::from_secs(1)).unwrap();
-            let mut control = AppControl::for_tests();
-            control.groups.insert(
-                1,
-                ActionGroup {
-                    reply: pending.reply,
-                    context: json!({"handle":"envoy", "sent":"send"}),
-                    outcomes: vec![None; usize::from(!orphan_without_ids)],
-                    report_steps: false,
-                    queued_ms: 1_000,
-                },
-            );
-            if !orphan_without_ids {
-                control.in_flight.insert(42, 1);
-            }
-            assert!(control.typing_pending("envoy"));
-            assert_eq!(control.typing_since("envoy"), Some(1_000));
-            control.recover_typing("envoy", 999, |_| false);
-            assert!(control.typing_pending("envoy"));
-            if !orphan_without_ids {
-                assert!(control.owns_typing("envoy", |id| id == 42));
-                control.recover_typing("envoy", i64::MAX, |_| true);
-                assert!(control.typing_pending("envoy"), "live sends cannot expire");
-            }
-            control.recover_typing("other", i64::MAX, |_| false);
-            assert!(control.typing_pending("envoy"));
-            let removed = control.recover_typing("envoy", 1_000, |_| false);
-            assert_eq!(removed.len(), usize::from(!orphan_without_ids));
-            assert!(!control.typing_pending("envoy"));
-            assert!(control.in_flight.is_empty());
-            let error = waiter.join().unwrap().unwrap_err();
-            assert!(error.message.contains("delivery is unknown"));
-        }
-    }
 }

@@ -15,19 +15,12 @@ struct Demo {
     inbox: Inbox,
     shot: Option<String>,
     since: Instant,
+    shooting: bool,
 }
 
 impl eframe::App for Demo {
-    fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
-        // Complete asynchronous GPU readback for the screenshot.
-        if let Some(render) = frame.wgpu_render_state() {
-            let _ = render.device.poll(eframe::wgpu::PollType::Poll);
-        }
+    fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
-        if self.shot.is_some() && self.since.elapsed() < Duration::from_secs(2) {
-            ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
-            ctx.send_viewport_cmd(egui::ViewportCommand::Visible(true));
-        }
         egui::CentralPanel::default().show(ui, |ui| {
             if let Some(action) = self.panel.show(ui, &self.drafts, &self.inbox, true, None) {
                 let (id, status, text) = match action {
@@ -46,7 +39,8 @@ impl eframe::App for Demo {
         });
         let Some(path) = &self.shot else { return };
         ctx.request_repaint_after(Duration::from_millis(100));
-        if self.since.elapsed() > Duration::from_millis(1200) {
+        if !self.shooting && self.since.elapsed() > Duration::from_millis(1200) {
+            self.shooting = true;
             ctx.send_viewport_cmd(egui::ViewportCommand::Screenshot(egui::UserData::default()));
         }
         let image = ctx.input(|i| {
@@ -251,11 +245,7 @@ fn main() -> eframe::Result {
             persist_window: false,
             persistence_path: std::env::var_os("STRONGHOLD_DATA_DIR")
                 .map(|dir| std::path::PathBuf::from(dir).join("envoy-panel.ron")),
-            viewport: egui::ViewportBuilder::default()
-                .with_active(true)
-                .with_always_on_top()
-                .with_position([40.0, 40.0])
-                .with_inner_size([900.0, 900.0]),
+            viewport: egui::ViewportBuilder::default().with_inner_size([900.0, 1500.0]),
             ..Default::default()
         },
         Box::new(move |cc| {
@@ -323,6 +313,7 @@ fn main() -> eframe::Result {
                 inbox,
                 shot,
                 since: Instant::now(),
+                shooting: false,
             }))
         }),
     )

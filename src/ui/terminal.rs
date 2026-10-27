@@ -203,34 +203,6 @@ impl InputPanelState {
         })
     }
 
-    /// A lost result must not keep blocking input; the unsent draft stays intact.
-    pub fn recover_text_sends(
-        &mut self,
-        handle: &str,
-        before_ms: i64,
-        owns: impl Fn(ActionId) -> bool,
-    ) -> usize {
-        let ids: Vec<_> = self
-            .text_sends(handle)
-            .filter(|(id, at)| *at <= before_ms && !owns(*id))
-            .map(|(id, _)| id)
-            .collect();
-        for id in &ids {
-            let pending = self.pending.remove(id).unwrap();
-            log::warn!(
-                "input: recovered text_pending for {handle}, queued at {}",
-                pending.queued_ms
-            );
-            if !self.pending.values().any(|p| p.handle == handle) {
-                self.statuses.insert(handle.into(), InputStatus::Err {
-                    kind: pending.kind,
-                    message: "Send result lost; delivery is unknown. Check the terminal before resending.".into(),
-                });
-            }
-        }
-        ids.len()
-    }
-
     /// Records that `request` was queued as `id`.
     pub fn submitted(&mut self, id: ActionId, request: &ActionRequest) {
         let handle = request.action.handle().to_owned();
