@@ -214,6 +214,14 @@ mod tests {
             store.reports[0].summary = question.clone();
             store.reports[0].envoy.as_mut().unwrap().context =
                 "Yes means Friday; no means Monday".into();
+            store.reports[0]
+                .envoy
+                .as_mut()
+                .unwrap()
+                .answer
+                .as_mut()
+                .unwrap()
+                .text = "Keep the literal | Envoy answer from Karl: in the example".into();
             store.save().unwrap();
         }
         attention.reload_reports().unwrap();
@@ -249,16 +257,21 @@ mod tests {
             panic!("send")
         };
         let text = input.text.as_deref().unwrap();
-        assert!(
-            text.starts_with(&handoff_preamble(core.settings.dry_run)),
-            "{text}"
+        let prefix = format!(
+            "{} | Envoy answer from {}: ",
+            handoff_preamble(core.settings.dry_run),
+            crate::user::name()
         );
-        let (_, payload) = text
-            .split_once(&format!("Envoy answer from {}: ", crate::user::name()))
-            .unwrap();
+        let payload = text
+            .strip_prefix(&prefix)
+            .expect("answer directly after handoff");
         let payload: Value = serde_json::from_str(payload).unwrap();
         assert_eq!(payload["question"], question);
         assert_eq!(payload["context"], "Yes means Friday; no means Monday");
+        assert_eq!(
+            payload["text"],
+            "Keep the literal | Envoy answer from Karl: in the example"
+        );
         assert_eq!(payload["note"], "Waiting on Karl about Friday rollout");
         core.answers.forwarding = Some((2, id, revision));
         assert!(core.answer_done(
