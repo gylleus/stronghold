@@ -244,6 +244,34 @@ pub(super) fn model_picker(ui: &mut egui::Ui, id: &str, draft: &mut KingDraft) {
     });
 }
 
+/// Codex accepts an optional model id; Claude's aliases aren't Codex choices.
+pub(super) fn maintenance_model_picker(
+    ui: &mut egui::Ui,
+    id: &str,
+    draft: &mut KingDraft,
+    agent: &str,
+) {
+    if agent != "codex" {
+        model_picker(ui, id, draft);
+        return;
+    }
+    let mut model = draft.settings.model.clone().unwrap_or_default();
+    if ui
+        .add(
+            egui::TextEdit::singleline(&mut model)
+                .hint_text(CLI_DEFAULT)
+                .desired_width(220.0),
+        )
+        .changed()
+    {
+        if model.trim().is_empty() {
+            draft.pick(None);
+        } else {
+            draft.pick_custom(&model);
+        }
+    }
+}
+
 fn effort_picker(ui: &mut egui::Ui, id: &str, effort: &mut Option<String>) {
     egui::ComboBox::from_id_salt(format!("{id}_effort"))
         .selected_text(effort.clone().unwrap_or_else(|| CLI_DEFAULT.to_owned()))

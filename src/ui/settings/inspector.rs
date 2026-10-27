@@ -1,7 +1,7 @@
 //! Inspection controls and the reversible correction history.
 use super::{
     SettingsPane,
-    king::{KingDraft, model_picker},
+    king::{KingDraft, maintenance_model_picker},
     save_row,
 };
 use crate::inspector::settings::{Mode, Settings};
@@ -16,7 +16,7 @@ impl Draft {
         Self {
             settings: settings.clone(),
             model: KingDraft::new(&crate::chat::settings::KingSettings {
-                model: Some(settings.model.clone()),
+                model: (!settings.model.trim().is_empty()).then(|| settings.model.clone()),
                 ..Default::default()
             }),
         }
@@ -30,8 +30,23 @@ pub(super) fn section(pane: &mut SettingsPane, ui: &mut egui::Ui) {
     egui::Grid::new("inspector_settings")
         .num_columns(2)
         .show(ui, |ui| {
+            ui.label("Agent");
+            let draft = &mut pane.inspector_draft;
+            egui::ComboBox::from_id_salt("inspector_agent")
+                .selected_text(&draft.settings.agent)
+                .show_ui(ui, |ui| {
+                    for agent in ["claude", "codex"] {
+                        if ui
+                            .selectable_value(&mut draft.settings.agent, agent.into(), agent)
+                            .changed()
+                        {
+                            draft.model.pick((agent == "claude").then_some("haiku"));
+                        }
+                    }
+                });
+            ui.end_row();
             ui.label("Model");
-            model_picker(ui, "inspector", &mut pane.inspector_draft.model);
+            maintenance_model_picker(ui, "inspector", &mut draft.model, &draft.settings.agent);
             ui.end_row();
             ui.label("Mode");
             ui.horizontal(|ui| {
@@ -67,7 +82,13 @@ pub(super) fn section(pane: &mut SettingsPane, ui: &mut egui::Ui) {
         .model
         .clone()
         .filter(|m| !m.trim().is_empty())
-        .unwrap_or_else(|| "haiku".into());
+        .unwrap_or_else(|| {
+            if pane.inspector_draft.settings.agent == "claude" {
+                "haiku".into()
+            } else {
+                String::new()
+            }
+        });
     let changed = pane.inspector_draft.settings != pane.applied.inspector;
     let (save, revert) = save_row(ui, pane, changed, "Save for future passes");
     if revert {

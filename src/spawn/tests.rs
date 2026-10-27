@@ -788,6 +788,33 @@ fn codex_launch_with_approvals_on_ends_verify_with_a_warning() {
 }
 
 #[test]
+fn restricted_codex_launch_does_not_warn_about_intentional_sandbox() {
+    let mut req = request(existing());
+    req.agent = Agent::Codex;
+    let mut plan = build_plan(&req).unwrap();
+    restricted::install(&mut plan, "codex -a never --sandbox read-only").unwrap();
+    let mut fake = Fake::default()
+        .reply(
+            "terminal create",
+            Ok(result(orca_fixture!("terminal_create.json"))),
+        )
+        .reply(
+            "terminal wait",
+            Ok(result(orca_fixture!("terminal_wait_idle.json"))),
+        )
+        .screens(vec![screen!("spawn_codex_approvals_on.txt")]);
+    let (result, progress) = run(&plan, &mut fake);
+    let outcome = result.unwrap();
+    assert!(outcome.notes.is_empty());
+    let verify_end = progress
+        .iter()
+        .map(|Progress::Step { status, .. }| status)
+        .rfind(|s| s.is_finished())
+        .unwrap();
+    assert!(matches!(verify_end, StepStatus::Done(_)), "{verify_end:?}");
+}
+
+#[test]
 fn worker_and_bare_launches_use_looser_expectations() {
     let claude = Agent::Claude;
     // A worker's preamble is text Stronghold didn't write: typed but unsent → parked.
