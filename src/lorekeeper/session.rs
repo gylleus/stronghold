@@ -217,10 +217,12 @@ fn plan(
     budget: usize,
     ledger_tools: &[String],
 ) -> Result<SpawnPlan> {
+    let agent =
+        Agent::parse(&settings.agent).context("Choose claude or codex for the Lorekeeper")?;
     let target = crate::spawn::restricted::home(catalog, HOME)?;
     let mut plan = crate::spawn::build_plan(&SpawnRequest {
         target,
-        agent: Agent::Claude,
+        agent,
         model: Some(settings.model.clone()),
         effort: None,
         prompt: crate::playbook::lorekeeper_launch_prompt(saved.mode == Mode::DryRun, budget),
@@ -228,16 +230,58 @@ fn plan(
         linear_issue: None,
     })
     .map_err(|e| anyhow::anyhow!(e.0))?;
-    let command = command(
-        paths,
-        saved,
-        &settings.model,
-        &plan.request.prompt,
-        &std::env::current_exe()?,
-        ledger_tools,
-    );
+    let executable = std::env::current_exe()?;
+    let command = match agent {
+        Agent::Claude => command(
+            paths,
+            saved,
+            &settings.model,
+            &plan.request.prompt,
+            &executable,
+            ledger_tools,
+        ),
+        Agent::Codex => codex_launch(
+            paths,
+            saved,
+            &settings.model,
+            &plan.request.prompt,
+            &executable,
+        )
+        .command(&executable),
+    };
     crate::spawn::restricted::install(&mut plan, &command)?;
     Ok(plan)
+}
+
+pub fn codex_launch(
+    paths: &Paths,
+    saved: &Saved,
+    model: &str,
+    prompt: &str,
+    executable: &Path,
+) -> crate::spawn::restricted_codex::Launch {
+    use crate::spawn::restricted_codex::{Launch, ledger, stronghold};
+    let mut ledger_tools = READ_TOOLS.to_vec();
+    if saved.mode == Mode::Live {
+        ledger_tools.extend(WRITE_TOOLS);
+    }
+    Launch {
+        data: paths.data.clone(),
+        model: model.into(),
+        prompt: prompt.into(),
+        system_prompt: paths.data.join("lorekeeper-system-prompt.md"),
+        read_dir: None,
+        servers: serde_json::json!({
+            "stronghold": stronghold(executable, serde_json::json!({
+                "STRONGHOLD_DATA_DIR": paths.data,
+                "STRONGHOLD_AGENTS_DIR": paths.agents,
+                "STRONGHOLD_LEDGER_DIR": paths.ledger,
+                "STRONGHOLD_LEDGER_MCP_URL": paths.endpoint,
+                (RUN_ENV): saved.run_id,
+            }), &["lorekeeper_report", "lorekeeper_lookup", "finish_session"]),
+            "ledger": ledger(&paths.endpoint, &ledger_tools),
+        }),
+    }
 }
 
 fn in_home(t: &crate::orca::Terminal) -> bool {
@@ -254,8 +298,10 @@ fn in_home(t: &crate::orca::Terminal) -> bool {
 
 pub fn launch(paths: &Paths, settings: &Settings, budget: usize) -> Result<Saved> {
     ensure!((1..=200).contains(&budget), "Budget must be 1..200");
+    let agent =
+        Agent::parse(&settings.agent).context("Choose claude or codex for the Lorekeeper")?;
     ensure!(
-        !settings.model.trim().is_empty(),
+        agent != Agent::Claude || !settings.model.trim().is_empty(),
         "Choose a Lorekeeper model"
     );
     let root = paths.root();
@@ -454,6 +500,57 @@ impl Session {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn codex_tools_follow_mode_and_keep_caller_identity() {
+        let paths = Paths {
+            data: "/scratch data".into(),
+            agents: "/scratch/agents".into(),
+            ledger: "/scratch/ledger".into(),
+            endpoint: "http://127.0.0.1:8643/mcp".into(),
+            home: "/home".into(),
+        };
+        for mode in [Mode::DryRun, Mode::Live] {
+            let launch = codex_launch(
+                &paths,
+                &Saved { mode, ..saved() },
+                "",
+                "Maintain two notes",
+                Path::new("/bin/stronghold"),
+            );
+            assert_eq!(launch.servers.as_object().unwrap().len(), 2);
+            assert_eq!(
+                launch.servers["stronghold"]["enabled_tools"],
+                serde_json::json!(["lorekeeper_report", "lorekeeper_lookup", "finish_session"])
+            );
+            let tools = launch.servers["ledger"]["enabled_tools"]
+                .as_array()
+                .unwrap();
+            for tool in READ_TOOLS {
+                assert!(tools.contains(&serde_json::json!(tool)));
+            }
+            for tool in WRITE_TOOLS {
+                assert_eq!(tools.contains(&serde_json::json!(tool)), mode == Mode::Live);
+            }
+            assert_eq!(launch.servers["stronghold"]["env"][RUN_ENV], saved().run_id);
+            assert_eq!(
+                launch.servers["stronghold"]["env_vars"],
+                serde_json::json!([
+                    "ORCA_TERMINAL_HANDLE",
+                    "ORCA_PANE_KEY",
+                    "ORCA_TAB_ID",
+                    "ORCA_TASK_ID",
+                    "ORCA_DISPATCH_ID"
+                ])
+            );
+            let args = launch
+                .args(Path::new("/worktree"), "System prompt")
+                .unwrap();
+            assert!(args.windows(2).any(|a| a == ["--sandbox", "read-only"]));
+            assert!(!args.iter().any(|a| a.contains("bypass") || a == "-m"));
+            assert!(args.windows(2).any(|a| a == ["-a", "never"]));
+        }
+    }
 
     fn saved() -> Saved {
         Saved {

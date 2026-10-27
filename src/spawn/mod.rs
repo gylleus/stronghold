@@ -13,6 +13,7 @@ pub mod kickoff;
 pub mod pending;
 pub mod resolve;
 pub mod restricted;
+pub mod restricted_codex;
 pub mod settings;
 pub mod verify;
 
