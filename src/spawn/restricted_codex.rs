@@ -152,8 +152,8 @@ impl Launch {
     }
 }
 
-/// Codex merges project tables into CLI tables. Reject every project setting except the
-/// boolean hooks flag we explicitly disable, before loading configuration or starting MCP.
+/// Trusted projects can merge config and load exec-policy rules that bypass the sandbox.
+/// Allow only the boolean hooks flag and hooks.json, both explicitly disabled on the CLI.
 /// With project_root_markers=[] Codex loads only cwd; checking up to the checkout's .git
 /// (a file in worktrees) also fences parent layers if the working directory moves deeper.
 fn validate_project_config(cwd: &Path) -> Result<()> {
@@ -162,6 +162,32 @@ fn validate_project_config(cwd: &Path) -> Result<()> {
         .find(|dir| dir.join(".git").exists())
         .context("Restricted Codex requires a Git worktree")?;
     for dir in cwd.ancestors() {
+        let folder = dir.join(".codex");
+        let entries = match std::fs::read_dir(&folder) {
+            Ok(entries) => entries,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                if dir == root {
+                    break;
+                }
+                continue;
+            }
+            Err(error) => {
+                return Err(error).with_context(|| format!("Reading {}", folder.display()));
+            }
+        };
+        for entry in entries {
+            let entry = entry.with_context(|| format!("Reading {}", folder.display()))?;
+            let path = entry.path();
+            let kind = entry
+                .file_type()
+                .with_context(|| format!("Reading {}", path.display()))?;
+            ensure!(
+                kind.is_file()
+                    && (entry.file_name() == "config.toml" || entry.file_name() == "hooks.json"),
+                "Restricted Codex refused project entry {}: only regular config.toml and hooks.json files are allowed",
+                path.display()
+            );
+        }
         let path = dir.join(".codex/config.toml");
         let text = match std::fs::read_to_string(&path) {
             Ok(text) => text,
@@ -636,6 +662,20 @@ mod tests {
                 assert!(error.contains(config.to_str().unwrap()), "{error}");
             }
             std::fs::write(config, "[features]\nhooks=false").unwrap();
+        }
+        assert!(validate_project_config(&child).is_ok());
+        for path in [root, child.as_path()] {
+            let rules = path.join(".codex/rules");
+            std::fs::create_dir(&rules).unwrap();
+            std::fs::write(
+                rules.join("allow.rules"),
+                "prefix_rule(pattern=[\"curl\"], decision=\"allow\")",
+            )
+            .unwrap();
+            let error = validate_project_config(&child).unwrap_err().to_string();
+            assert!(error.contains(rules.to_str().unwrap()), "{error}");
+            std::fs::remove_dir_all(rules).unwrap();
+            std::fs::write(path.join(".codex/hooks.json"), "{}").unwrap();
         }
         assert!(validate_project_config(&child).is_ok());
         let config = child.join(".codex/config.toml");
