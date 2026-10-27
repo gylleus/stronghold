@@ -77,6 +77,9 @@ pub struct DraftsPanel {
     recorded_task: Option<String>,
     requests: Vec<crate::envoy::requests::Request>,
     clear_confirmation: Option<(Tab, PanelItems)>,
+    highlighted_draft: Option<String>,
+    scroll_to_draft: bool,
+    missing_draft: bool,
 }
 
 impl DraftsPanel {
@@ -93,7 +96,8 @@ impl DraftsPanel {
                 .iter()
                 .filter(|d| {
                     if inbox_tab {
-                        d.status == DraftStatus::Pending
+                        self.highlighted_draft.as_deref() == Some(&d.id)
+                            || d.status == DraftStatus::Pending
                             || (d.status == DraftStatus::Failed
                                 && !self.dismissed_failures.contains(&d.id))
                             || (d.status == DraftStatus::DryRunSent
@@ -161,6 +165,8 @@ impl DraftsPanel {
     }
 
     pub fn open(&mut self, drafts: &[Draft]) {
+        self.highlighted_draft = None;
+        self.missing_draft = false;
         self.tab = Some(
             if self
                 .requests
@@ -177,6 +183,13 @@ impl DraftsPanel {
                 Tab::Outbox
             },
         );
+    }
+
+    pub fn open_draft(&mut self, id: &str) {
+        self.tab = Some(Tab::Inbox);
+        self.highlighted_draft = Some(id.into());
+        self.scroll_to_draft = true;
+        self.missing_draft = false;
     }
 
     pub fn result(&mut self, id: &str, result: Result<(), String>) {
@@ -203,6 +216,15 @@ impl DraftsPanel {
         dry_run: bool,
         error: Option<&str>,
     ) -> Option<DraftAction> {
+        if self
+            .highlighted_draft
+            .as_ref()
+            .is_some_and(|id| !drafts.iter().any(|d| d.id == *id))
+        {
+            self.highlighted_draft = None;
+            self.scroll_to_draft = false;
+            self.missing_draft = true;
+        }
         self.edits.retain(|id, _| {
             drafts
                 .iter()
@@ -226,6 +248,9 @@ impl DraftsPanel {
             self.open(drafts);
         }
         ui.heading("Envoy");
+        if self.missing_draft {
+            ui.label("This draft is no longer available.");
+        }
         if let Some(error) = self.errors.get("adopt") {
             ui.colored_label(ui.visuals().error_fg_color, error);
         }
@@ -390,8 +415,21 @@ impl DraftsPanel {
                             continue;
                         }
                         cards += 1;
+                        let highlighted = self.highlighted_draft.as_deref() == Some(&draft.id);
                         ui.push_id(&draft.id, |ui| {
-                            egui::Frame::group(ui.style()).show(ui, |ui| {
+                            let mut frame = egui::Frame::group(ui.style());
+                            if highlighted {
+                                frame = frame
+                                    .stroke(egui::Stroke::new(
+                                        2.0,
+                                        ui.visuals().selection.stroke.color,
+                                    ))
+                                    .fill(ui.visuals().selection.bg_fill.gamma_multiply(0.25));
+                            }
+                            let card = frame.show(ui, |ui| {
+                                if highlighted {
+                                    ui.strong("Selected draft");
+                                }
                                 if draft.status == DraftStatus::Pending {
                                     if let Some(next) =
                                         self.pending_card(ui, draft, inbox, dry_run, ready)
@@ -421,6 +459,10 @@ impl DraftsPanel {
                                     });
                                 }
                             });
+                            if highlighted && self.scroll_to_draft {
+                                card.response.scroll_to_me(Some(egui::Align::Center));
+                                self.scroll_to_draft = false;
+                            }
                         });
                         ui.add_space(8.0);
                     }
@@ -1491,6 +1533,50 @@ mod tests {
         assert!(!h.visible("Send"));
         let mut empty = Harness::new(vec![]);
         assert!(empty.visible("Decisions (0)"));
+    }
+
+    #[test]
+    fn draft_link_scrolls_to_highlight_and_decided_or_missing_targets_are_safe() {
+        let drafts: Vec<_> = (0..8)
+            .map(|i| {
+                let mut draft = reply();
+                draft.id = format!("envoy-draft-{i}");
+                draft
+            })
+            .collect();
+        let mut h = Harness::new(drafts);
+        h.panel.open(&[]);
+        h.panel.open_draft("envoy-draft-7");
+        let mut visible_highlight = false;
+        for _ in 0..10 {
+            let output = h.frame(vec![]).0;
+            for shape in &output.shapes {
+                if let egui::Shape::Text(text) = &shape.shape
+                    && text.galley.text() == "Selected draft"
+                    && shape.clip_rect.contains(text.pos)
+                {
+                    visible_highlight = true;
+                }
+            }
+        }
+        assert!(h.panel.tab == Some(Tab::Inbox));
+        assert!(
+            visible_highlight,
+            "the selected card must scroll into the visible clip"
+        );
+        assert!(!h.panel.scroll_to_draft);
+
+        let mut decided = reply();
+        decided.status = DraftStatus::Sent;
+        let mut h = Harness::new(vec![decided]);
+        h.panel.open_draft("envoy-draft-1");
+        assert!(h.visible("Selected draft"));
+        assert!(!h.visible("Send"));
+        assert!(!h.visible("Give to the King"));
+        h.panel.open_draft("envoy-draft-missing");
+        assert!(h.visible("This draft is no longer available."));
+        assert!(h.panel.highlighted_draft.is_none());
+        assert!(!h.panel.scroll_to_draft);
     }
 
     #[test]

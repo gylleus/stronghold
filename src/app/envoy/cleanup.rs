@@ -335,13 +335,67 @@ impl AppEnvoy {
 }
 
 pub(super) fn draft_notice(draft: &Value) -> Incoming {
+    let clean = |text: &str| -> String {
+        text.lines()
+            .next()
+            .unwrap_or_default()
+            .chars()
+            .filter(|c| !c.is_control())
+            .take(80)
+            .collect()
+    };
+    let destination = draft["conversation"]
+        .as_str()
+        .or_else(|| draft["in_reply_to"]["conversation"].as_str());
+    let destination = if let Some(channel) = destination {
+        let thread = draft["thread_ts"]
+            .as_str()
+            .or_else(|| draft["in_reply_to"]["ts"].as_str());
+        match thread {
+            Some(thread) => format!("{} · thread {}", clean(channel), clean(thread)),
+            None => clean(channel),
+        }
+    } else if draft["ledger"].is_object() {
+        format!(
+            "Ledger · {} / {}",
+            clean(draft["ledger"]["directory"].as_str().unwrap_or("")),
+            clean(
+                draft["ledger"]["title"]
+                    .as_str()
+                    .or_else(|| draft["ledger"]["identifier"].as_str())
+                    .unwrap_or("entry")
+            )
+        )
+    } else {
+        "King · task proposal".into()
+    };
+    let preview = clean(
+        draft["text"]
+            .as_str()
+            .unwrap_or("A draft is waiting for your approval."),
+    );
     let mut notice = Incoming::new(
         Source::Envoy,
         Severity::Info,
         "Envoy draft ready",
-        "A draft is waiting for your approval.",
+        &format!("{destination}: {preview}"),
     )
     .with_target(DRAFTS_TARGET);
     notice.sender = draft["id"].as_str().map(str::to_owned);
+    notice.url = notice
+        .sender
+        .as_ref()
+        .map(|id| format!("{}{id}", crate::envoy::DRAFT_LINK_PREFIX));
     notice
+}
+
+impl AppEnvoy {
+    pub(super) fn draft_notice(&self, draft: &Value) -> Incoming {
+        let mut notice = draft_notice(draft);
+        if let Some(handle) = &self.handle {
+            notice.target = Some(crate::model::NodeId::terminal(handle).0);
+        }
+        notice.agent_label = Some("Envoy".into());
+        notice
+    }
 }

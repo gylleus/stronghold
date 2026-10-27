@@ -21,6 +21,26 @@ pub mod settings;
 pub mod slack;
 pub mod worker;
 
+/// App-internal link; never a Slack send or a browser destination.
+pub const DRAFT_LINK_PREFIX: &str = "envoy:draft:";
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum EnvoyFix {
+    DeliverNow,
+    ClearUnsentText,
+    OpenEnvoy,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct EnvoyStuck {
+    pub count: usize,
+    pub waited_ms: i64,
+    pub reason: &'static str,
+    /// Local diagnosis only; may include the user's unsent composer text.
+    pub detail: String,
+    pub fixes: Vec<EnvoyFix>,
+}
+
 /// Persisted session identity supplied by the app lifecycle owner.
 pub trait EnvoyIdentity {
     fn envoy_handle(&self) -> Option<&str>;

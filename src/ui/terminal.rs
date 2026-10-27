@@ -154,6 +154,7 @@ struct Pending {
     kind: InputKind,
     /// The draft as sent, for [`InputKind::Text`].
     sent_draft: Option<String>,
+    queued_ms: i64,
 }
 
 /// Input box state kept across frames and selection changes: drafts and statuses per
@@ -192,9 +193,42 @@ impl InputPanelState {
 
     /// Whether a text send for `handle` is still in flight.
     pub fn text_pending(&self, handle: &str) -> bool {
-        self.pending.values().any(|p| {
-            p.handle == handle && matches!(p.kind, InputKind::Text | InputKind::SuggestedCommand)
+        self.text_sends(handle).next().is_some()
+    }
+
+    pub fn text_sends<'a>(&'a self, handle: &'a str) -> impl Iterator<Item = (ActionId, i64)> + 'a {
+        self.pending.iter().filter_map(move |(id, p)| {
+            (p.handle == handle && matches!(p.kind, InputKind::Text | InputKind::SuggestedCommand))
+                .then_some((*id, p.queued_ms))
         })
+    }
+
+    /// A lost result must not keep blocking input; the unsent draft stays intact.
+    pub fn recover_text_sends(
+        &mut self,
+        handle: &str,
+        before_ms: i64,
+        owns: impl Fn(ActionId) -> bool,
+    ) -> usize {
+        let ids: Vec<_> = self
+            .text_sends(handle)
+            .filter(|(id, at)| *at <= before_ms && !owns(*id))
+            .map(|(id, _)| id)
+            .collect();
+        for id in &ids {
+            let pending = self.pending.remove(id).unwrap();
+            log::warn!(
+                "input: recovered text_pending for {handle}, queued at {}",
+                pending.queued_ms
+            );
+            if !self.pending.values().any(|p| p.handle == handle) {
+                self.statuses.insert(handle.into(), InputStatus::Err {
+                    kind: pending.kind,
+                    message: "Send result lost; delivery is unknown. Check the terminal before resending.".into(),
+                });
+            }
+        }
+        ids.len()
     }
 
     /// Records that `request` was queued as `id`.
@@ -214,6 +248,7 @@ impl InputPanelState {
                 handle,
                 kind: request.kind,
                 sent_draft,
+                queued_ms: crate::control::server::now_ms(),
             },
         );
     }

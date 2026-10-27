@@ -28,6 +28,33 @@ const PENDING_WAIT_MS: i64 = 20_000;
 /// How often the pending-notifications file is checked once the app runs.
 const PENDING_EVERY_MS: i64 = 5_000;
 
+#[derive(Debug, PartialEq, Eq)]
+enum EnvoyNoticeRoute {
+    Draft(String),
+    Inbox,
+}
+
+fn envoy_notice_route(entry: &Entry) -> Option<EnvoyNoticeRoute> {
+    if entry.source != Source::Envoy {
+        return None;
+    }
+    if let Some(id) = entry
+        .url
+        .as_deref()
+        .and_then(|u| u.strip_prefix(crate::envoy::DRAFT_LINK_PREFIX))
+        .or_else(|| {
+            (entry.title == "Envoy draft ready")
+                .then_some(entry.sender.as_deref())
+                .flatten()
+        })
+        .filter(|id| id.starts_with("envoy-draft-"))
+    {
+        return Some(EnvoyNoticeRoute::Draft(id.into()));
+    }
+    (entry.target.as_deref() == Some(super::envoy::DRAFTS_TARGET))
+        .then_some(EnvoyNoticeRoute::Inbox)
+}
+
 /// The dispatcher and inbox, the toasts on screen and what the badges were built from.
 pub(super) struct AppNotifications {
     center: NotificationCenter,
@@ -126,6 +153,20 @@ impl AppNotifications {
 }
 
 impl StrongholdApp {
+    fn activate_envoy_notice(&mut self, entry: &Entry) -> bool {
+        let Some(route) = envoy_notice_route(entry) else {
+            return false;
+        };
+        self.envoy_core.open_request = true;
+        self.envoy_core.open_draft = match route {
+            EnvoyNoticeRoute::Draft(id) => Some(id),
+            EnvoyNoticeRoute::Inbox => None,
+        };
+        if let Some(node) = self.report_link_node(entry.target.as_deref()) {
+            self.select_and_focus(node);
+        }
+        true
+    }
     /// Runs `n` through the dispatcher under the saved settings and delivers it.
     pub(super) fn raise(&mut self, n: Incoming) -> Outcome {
         let settings = self.whip_window.notifications().clone();
@@ -332,6 +373,9 @@ impl StrongholdApp {
         let Some(entry) = notes.center.history.get(id).cloned() else {
             return;
         };
+        if self.activate_envoy_notice(&entry) {
+            return;
+        }
         let target = entry.target.as_deref();
         let node = self.report_link_node(target);
         if open_url && let Some(url) = &entry.url {
@@ -366,6 +410,9 @@ impl StrongholdApp {
                 if let Some(entry) = notes.center.history.get(id).cloned()
                     && let Some(url) = &entry.url
                 {
+                    if self.activate_envoy_notice(&entry) {
+                        return;
+                    }
                     let node = self.report_link_node(entry.target.as_deref());
                     self.open_agent_link(node.as_ref(), url);
                 }
@@ -664,5 +711,49 @@ fn native_notifications() -> bool {
     #[cfg(not(target_os = "macos"))]
     {
         false
+    }
+}
+
+#[cfg(test)]
+mod envoy_link_tests {
+    use super::*;
+
+    #[test]
+    fn envoy_draft_routing_survives_node_target_and_legacy_notices() {
+        let mut history = NotificationCenter::default();
+        let mut notice = Incoming::new(
+            Source::Envoy,
+            Severity::Info,
+            "Envoy draft ready",
+            "Preview",
+        )
+        .with_target("term:envoy");
+        notice.sender = Some("envoy-draft-42".into());
+        notice.url = Some("envoy:draft:envoy-draft-42".into());
+        history.dispatch(notice, &NotifySettings::default(), 1);
+        let mut entry = history.history.entries()[0].clone();
+        assert_eq!(
+            envoy_notice_route(&entry),
+            Some(EnvoyNoticeRoute::Draft("envoy-draft-42".into()))
+        );
+        entry.target = None;
+        assert_eq!(
+            envoy_notice_route(&entry),
+            Some(EnvoyNoticeRoute::Draft("envoy-draft-42".into()))
+        );
+        entry.url = None;
+        entry.target = Some(super::super::envoy::DRAFTS_TARGET.into());
+        assert_eq!(
+            envoy_notice_route(&entry),
+            Some(EnvoyNoticeRoute::Draft("envoy-draft-42".into()))
+        );
+        entry.sender = None;
+        assert_eq!(envoy_notice_route(&entry), Some(EnvoyNoticeRoute::Inbox));
+        entry.source = Source::Agent;
+        assert_eq!(
+            envoy_notice_route(&entry),
+            None,
+            "other agents cannot claim an Envoy route"
+        );
     }
 }
