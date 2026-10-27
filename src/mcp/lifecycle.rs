@@ -203,7 +203,13 @@ fn ask_user(control: &mut dyn Control, origin: &Origin, args: &Value) -> ToolOut
         }
         Err(e) => return error(format!("Couldn't ask {{user}}: {e}")),
     };
-    let mut text = reply_text(&reply);
+    let saved = reply["item"].as_str().is_some();
+    let rate_limited = reply["outcome"] == "rate_limited";
+    let mut text = if saved && rate_limited {
+        "Item saved; pop-up rate-limited.".into()
+    } else {
+        reply_text(&reply)
+    };
     if reply["nonblocking"] == true {
         text.push_str(
             " Your Envoy question is a persistent attention item and shows needs input. Keep taking batches \
@@ -220,7 +226,7 @@ fn ask_user(control: &mut dyn Control, origin: &Origin, args: &Value) -> ToolOut
              also ask in the chat.",
         );
     }
-    let is_error = reply["outcome"] == "rate_limited";
+    let is_error = rate_limited && !saved;
     ToolOutput {
         text,
         structured: Some(reply),

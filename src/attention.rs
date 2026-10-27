@@ -63,13 +63,13 @@ impl AttentionQueue {
             .unwrap_or_default();
         entries.retain(|e| (1..=9).contains(&e.slot));
         entries.sort_by_key(|e| (e.slot, e.queued_at_ms));
-        let reports = crate::envoy::inbox::load::<Vec<crate::agent_reports::Report>>(
-            &path.with_file_name(crate::agent_reports::FILE),
-        )
-        .unwrap_or_else(|e| {
-            log::warn!("loading agent reports: {e}");
-            Vec::new()
-        });
+        let reports =
+            crate::agent_reports::Store::open(&path.with_file_name(crate::agent_reports::FILE))
+                .map(|store| store.reports)
+                .unwrap_or_else(|e| {
+                    log::warn!("loading agent reports: {e}");
+                    Vec::new()
+                });
         let mut queue = Self {
             path: Some(path),
             entries,

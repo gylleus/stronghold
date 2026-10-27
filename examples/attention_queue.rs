@@ -199,6 +199,9 @@ impl Demo {
                 report.id.clone(),
             ));
             report.label = "Envoy".into();
+            if i == 0 {
+                report.envoy.as_mut().unwrap().superseded_answer = true;
+            }
             if i == 1 {
                 report.envoy.as_mut().unwrap().answer =
                     Some(stronghold::agent_reports::EnvoyAnswer {

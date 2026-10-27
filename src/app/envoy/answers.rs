@@ -10,6 +10,7 @@ pub(super) struct Answers {
     pub forwarding: Option<(ActionId, String, String)>,
     retry: HashMap<(String, String), i64>,
     completion: Option<(String, String)>,
+    completion_retry_ms: i64,
 }
 
 impl Answers {
@@ -19,6 +20,7 @@ impl Answers {
             forwarding: None,
             retry: HashMap::new(),
             completion: None,
+            completion_retry_ms: 0,
         }
     }
 
@@ -40,12 +42,21 @@ impl Answers {
     }
 
     /// A failed disk write retries completion, never the already delivered terminal input.
-    pub fn flush_completion(&mut self) -> std::io::Result<bool> {
+    pub fn flush_completion(&mut self, now: i64) -> std::io::Result<bool> {
+        if now < self.completion_retry_ms {
+            return Ok(false);
+        }
         let Some((id, revision)) = &self.completion else {
             return Ok(false);
         };
-        Store::open(&self.path)?.close_envoy_item(id, revision)?;
+        if let Err(error) =
+            Store::open(&self.path).and_then(|mut store| store.close_envoy_item(id, revision))
+        {
+            self.completion_retry_ms = now + 60_000;
+            return Err(error);
+        }
         self.completion = None;
+        self.completion_retry_ms = 0;
         Ok(true)
     }
 }
@@ -61,10 +72,16 @@ impl AppEnvoy {
         }
         let report = self.answers.due(entries, now)?;
         let item = report.envoy.as_ref()?;
+        let note = item.thread.as_deref().and_then(|thread| {
+            let (conversation, ts) = thread.split_once(':')?;
+            self.notes.as_ref()?.for_thread(conversation, ts)
+        });
         Some((
             Action::Send {
                 handle: self.handle.clone()?,
-                input: TerminalInput::line(report.answer_line(&crate::user::name())?),
+                input: TerminalInput::line(self.handoff(
+                    report.answer_line(&crate::user::name(), note.map(|n| n.text.as_str()))?,
+                )),
             },
             report.id.clone(),
             item.revision.clone(),
@@ -85,9 +102,12 @@ impl AppEnvoy {
             .retry
             .insert((item.clone(), revision.clone()), now + 60_000);
         if result.outcome.is_ok() {
+            let fresh = self.context.fresh;
             self.context.forwarded(1, now);
+            // Keep the handoff for the first event batch as well as this answer.
+            self.context.fresh = fresh;
             self.answers.completion = Some((item, revision));
-            match self.answers.flush_completion() {
+            match self.answers.flush_completion(now) {
                 Ok(saved) => return saved,
                 Err(error) => log::warn!("saving delivered Envoy answer: {error}"),
             }
@@ -157,7 +177,7 @@ mod tests {
             let payload: Value = serde_json::from_str(line.strip_prefix(&prefix).unwrap()).unwrap();
             assert_eq!(
                 payload,
-                json!({"item":report.id, "thread":"C123:1791300000.000001", "question":"Choose?", "answer":answer, "text":"Guidance\nwith \"quotes\" and \u{1b}"})
+                json!({"item":report.id, "thread":"C123:1791300000.000001", "question":"Choose?", "context":"", "note":null, "answer":answer, "text":"Guidance\nwith \"quotes\" and \u{1b}"})
             );
             let (tx, rx) = crossbeam_channel::unbounded();
             let mut runner = crate::actions::ActionRunner::spawn(Sink(tx), None);
@@ -181,6 +201,135 @@ mod tests {
                     .is_none()
             );
         }
+    }
+
+    #[test]
+    fn answer_after_quiet_reset_restores_question_note_and_handoff() {
+        let dir = tempfile::tempdir().unwrap();
+        let (_, mut attention) = queued(dir.path(), "yes");
+        let path = dir.path().join(crate::agent_reports::FILE);
+        let question = format!("{}Should we deploy Friday?", "Context. ".repeat(30));
+        {
+            let mut store = Store::open(&path).unwrap();
+            store.reports[0].summary = question.clone();
+            store.reports[0].envoy.as_mut().unwrap().context =
+                "Yes means Friday; no means Monday".into();
+            store.save().unwrap();
+        }
+        attention.reload_reports().unwrap();
+        let mut core = AppEnvoy::load(dir.path().into());
+        core.handle = Some("envoy".into());
+        core.notes
+            .as_mut()
+            .unwrap()
+            .set(
+                "C123",
+                Some("1791300000.000001"),
+                "Waiting on Karl about Friday rollout",
+                1,
+            )
+            .unwrap();
+        core.context.forwarded(1, 1_000);
+        let (reset, reason) = core.reset_action(1_201_000, None).unwrap();
+        assert_eq!(reason, ResetReason::Quiet);
+        core.resetting = Some(1);
+        core.reset_done(
+            &ActionResult {
+                id: 1,
+                action: reset,
+                outcome: Ok(()),
+                note: None,
+            },
+            1_201_000,
+        );
+        let (action, id, revision) = core
+            .next_answer(attention.ordered_entries(), 1_204_000)
+            .unwrap();
+        let Action::Send { input, .. } = &action else {
+            panic!("send")
+        };
+        let text = input.text.as_deref().unwrap();
+        assert!(
+            text.starts_with(&handoff_preamble(core.settings.dry_run)),
+            "{text}"
+        );
+        let (_, payload) = text
+            .split_once(&format!("Envoy answer from {}: ", crate::user::name()))
+            .unwrap();
+        let payload: Value = serde_json::from_str(payload).unwrap();
+        assert_eq!(payload["question"], question);
+        assert_eq!(payload["context"], "Yes means Friday; no means Monday");
+        assert_eq!(payload["note"], "Waiting on Karl about Friday rollout");
+        core.answers.forwarding = Some((2, id, revision));
+        assert!(core.answer_done(
+            &ActionResult {
+                id: 2,
+                action,
+                outcome: Ok(()),
+                note: None
+            },
+            1_204_000
+        ));
+        assert!(
+            core.handoff("next batch".into())
+                .starts_with("Fresh context:")
+        );
+    }
+
+    #[test]
+    fn completion_failure_backs_off_without_retyping_or_resetting() {
+        let dir = tempfile::tempdir().unwrap();
+        let (_, mut attention) = queued(dir.path(), "yes");
+        let mut core = AppEnvoy::load(dir.path().into());
+        core.handle = Some("envoy".into());
+        let (action, id, revision) = core.next_answer(attention.ordered_entries(), 100).unwrap();
+        core.answers.forwarding = Some((1, id, revision));
+        let path = dir.path().join(crate::agent_reports::FILE);
+        let backup = dir.path().join("reports-backup.json");
+        std::fs::rename(&path, &backup).unwrap();
+        std::fs::create_dir(&path).unwrap();
+        assert!(!core.answer_done(
+            &ActionResult {
+                id: 1,
+                action,
+                outcome: Ok(()),
+                note: None
+            },
+            100
+        ));
+        assert!(core.answers.busy());
+        assert!(core.next_answer(attention.ordered_entries(), 200).is_none());
+        assert!(core.reset_action(1_000_000, None).is_none());
+        let event = InboundEvent {
+            channel_kind: "slack".into(),
+            conversation: "C123".into(),
+            ts: "2.000001".into(),
+            thread_ts: None,
+            user: "U1".into(),
+            user_name: "Avery".into(),
+            text: "Follow up".into(),
+            kind: EventKind::AgentComms,
+            permalink: None,
+        };
+        core.inbox.insert(event.clone());
+        core.pending.push_back(event);
+        assert!(core.next_forward(200, &[]).is_none());
+        for now in [200, 1_000, 60_099] {
+            assert!(!core.answers.flush_completion(now).unwrap());
+        }
+        assert!(core.answers.flush_completion(60_100).is_err());
+        std::fs::remove_dir(&path).unwrap();
+        std::fs::rename(backup, &path).unwrap();
+        assert!(!core.answers.flush_completion(120_099).unwrap());
+        assert!(core.answers.flush_completion(120_100).unwrap());
+        assert!(!core.answers.busy());
+        attention.reload_reports().unwrap();
+        assert!(attention.ordered_entries().is_empty());
+        assert!(
+            core.next_answer(attention.ordered_entries(), 120_100)
+                .is_none()
+        );
+        assert!(core.next_forward(120_100, &[]).is_some());
     }
 
     #[test]

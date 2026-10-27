@@ -412,6 +412,9 @@ fn envoy_row(
                 response.open = Some(url.clone());
                 response.open_node = node.map(|n| n.id.clone());
             }
+            if item.superseded_answer {
+                ui.label("Your earlier answer wasn't sent: the question changed");
+            }
             if let Some(answer) = &item.answer {
                 ui.label(format!(
                     "Answer queued: {}{}",
@@ -434,7 +437,7 @@ fn envoy_row(
                     "Waiting for an Envoy session to start."
                 });
             } else if item.kind == crate::agent_reports::EnvoyItemKind::Ask {
-                let edit_id = ui.id().with((&item.revision, "reply"));
+                let edit_id = egui::Id::new(("envoy-reply", &report.id));
                 let mut text = ui
                     .ctx()
                     .data_mut(|d| d.get_temp::<String>(edit_id).unwrap_or_default());
@@ -534,14 +537,14 @@ mod tests {
     }
 
     #[test]
-    fn envoy_reply_box_accepts_typed_text_and_queues_the_reply() {
+    fn envoy_reply_box_keeps_typed_text_when_question_changes() {
         use egui::{Event, PointerButton, Pos2, Rect};
-        let entries = vec![envoy_entry()];
+        let mut entries = vec![envoy_entry()];
         let snapshot = ClanSnapshot::default();
         let ctx = egui::Context::default();
         let mut response = Response::default();
         let mut time = 0.0;
-        let mut draw = |events| {
+        let mut draw = |events, entries: &[Entry]| {
             time += 0.02;
             let mut output = ctx.run_ui(
                 egui::RawInput {
@@ -551,14 +554,14 @@ mod tests {
                     ..Default::default()
                 },
                 |ui| {
-                    response = rows_at(ui, &entries, &snapshot, 10, false);
+                    response = rows_at(ui, entries, &snapshot, 10, false);
                 },
             );
             output.textures_delta.clear();
             output
         };
-        draw(vec![]);
-        let output = draw(vec![]);
+        draw(vec![], &entries);
+        let output = draw(vec![], &entries);
         let at = crate::ui::test_util::text_center(&output, "Reply to Envoy…").unwrap();
         let click = |pos, pressed| Event::PointerButton {
             pos,
@@ -566,13 +569,39 @@ mod tests {
             pressed,
             modifiers: egui::Modifiers::NONE,
         };
-        draw(vec![Event::PointerMoved(at), click(at, true)]);
-        draw(vec![click(at, false)]);
-        let output = draw(vec![Event::Text("Please ask for a date".into())]);
+        draw(vec![Event::PointerMoved(at), click(at, true)], &entries);
+        draw(vec![click(at, false)], &entries);
+        draw(vec![Event::Text("Please ask for a date".into())], &entries);
+        let report = entries[0].report.as_mut().unwrap();
+        report.summary = "Changed question?".into();
+        report.envoy.as_mut().unwrap().revision = "new-revision".into();
+        report.envoy.as_mut().unwrap().superseded_answer = true;
+        let mut other = envoy_entry();
+        other
+            .report
+            .as_mut()
+            .unwrap()
+            .envoy
+            .as_mut()
+            .unwrap()
+            .answer = Some(crate::agent_reports::EnvoyAnswer {
+            answer: "yes".into(),
+            text: String::new(),
+        });
+        entries.insert(0, other);
+        let output = draw(vec![], &entries);
+        assert!(
+            crate::ui::test_util::text_center(
+                &output,
+                "Your earlier answer wasn't sent: the question changed"
+            )
+            .is_some()
+        );
         let at = crate::ui::test_util::text_center(&output, "Reply").unwrap();
-        draw(vec![Event::PointerMoved(at), click(at, true)]);
-        draw(vec![click(at, false)]);
-        let (_, _, answer) = response.envoy_answer.unwrap();
+        draw(vec![Event::PointerMoved(at), click(at, true)], &entries);
+        draw(vec![click(at, false)], &entries);
+        let (_, revision, answer) = response.envoy_answer.unwrap();
+        assert_eq!(revision, "new-revision");
         assert_eq!(answer.answer, "text");
         assert_eq!(answer.text, "Please ask for a date");
     }

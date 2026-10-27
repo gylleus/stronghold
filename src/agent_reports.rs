@@ -11,6 +11,7 @@ use std::{
 };
 
 pub const FILE: &str = "agent-reports.json";
+pub const ENVOY_FILE: &str = "envoy-items.json";
 pub mod envoy;
 pub use envoy::{EnvoyAnswer, EnvoyItem, EnvoyItemKind};
 pub const RULES: &str = "Report directly to {user} with report_to_karl {kind: done|question|blocked|todo, summary, action?, action_type?, url?}. Your persisted report appears in {user}'s Reports list and on your live node, and notifies them, even if Stronghold is offline. It never messages the King. Use todo for credential or setup steps, with action holding the exact command, link or step and action_type: command for shell commands. Done tells your dwarf to continue; wait without polling. Use ask_user for a question you wait on. {user} acknowledges reports; reports made through ask_user clear when that ask ends. Other reports stay until acknowledged, replaced or the session is explicitly closed or finishes.";
@@ -210,6 +211,13 @@ impl Store {
             .open(path.with_extension("lock"))?;
         lock.lock()?;
         let mut reports: Vec<Report> = crate::envoy::inbox::load(path)?;
+        let items: Vec<Report> = crate::envoy::inbox::load(&path.with_file_name(ENVOY_FILE))?;
+        let migrate = reports
+            .iter()
+            .any(|r| r.envoy.is_some() || items.iter().any(|item| item.id == r.id));
+        // An interrupted migration can leave both copies; the separate file wins.
+        reports.retain(|r| !items.iter().any(|item| item.id == r.id));
+        reports.extend(items);
         for report in &mut reports {
             if crate::model::label::display_label(&report.label).is_none()
                 || report.sender() == Some(report.label.as_str())
@@ -217,11 +225,15 @@ impl Store {
                 report.label = "Dwarf".into();
             }
         }
-        Ok(Self {
+        let store = Self {
             reports,
             path: path.into(),
             _lock: lock,
-        })
+        };
+        if migrate {
+            store.save()?;
+        }
+        Ok(store)
     }
     pub fn archive(&self) -> io::Result<()> {
         let history = crate::history::History::new(self.path.parent().expect("report parent"));
@@ -245,7 +257,11 @@ impl Store {
     }
     pub fn save(&self) -> io::Result<()> {
         self.archive()?;
-        crate::envoy::inbox::save(&self.path, &self.reports)?;
+        let (items, reports): (Vec<_>, Vec<_>) =
+            self.reports.iter().partition(|r| r.envoy.is_some());
+        // Old MCP processes rewrite the plain reports file and discard unknown fields.
+        crate::envoy::inbox::save(&self.path.with_file_name(ENVOY_FILE), &items)?;
+        crate::envoy::inbox::save(&self.path, &reports)?;
         File::open(self.path.parent().expect("report parent"))?.sync_all()
     }
     pub fn accept(&mut self, report: Report) -> io::Result<()> {

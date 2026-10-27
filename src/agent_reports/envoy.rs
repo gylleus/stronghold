@@ -38,6 +38,8 @@ pub struct EnvoyItem {
     pub notification_id: Option<u64>,
     #[serde(default)]
     pub answer: Option<EnvoyAnswer>,
+    #[serde(default)]
+    pub superseded_answer: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -63,19 +65,22 @@ impl EnvoyItem {
             payload_ref: None,
             notification_id: None,
             answer: None,
+            superseded_answer: false,
         }
     }
 }
 
 impl Report {
-    pub fn answer_line(&self, user: &str) -> Option<String> {
+    pub fn answer_line(&self, user: &str, note: Option<&str>) -> Option<String> {
         let item = self.envoy.as_ref()?;
         let answer = item.answer.as_ref()?;
         Some(format!(
             "Envoy answer from {user}: {}",
             serde_json::json!({
                 "item": self.id, "thread": item.thread,
-                "question": self.summary.chars().take(200).collect::<String>(),
+                "question": self.summary.chars().take(crate::ask::MAX_QUESTION_CHARS).collect::<String>(),
+                "context": item.context.chars().take(crate::ask::MAX_CONTEXT_CHARS).collect::<String>(),
+                "note": note,
                 "answer": answer.answer, "text": answer.text,
             })
         ))
@@ -94,6 +99,10 @@ impl Store {
         if let Some(previous) = previous {
             report.id = previous.id.clone();
             notification = previous.envoy.as_ref().and_then(|e| e.notification_id);
+            report.envoy.as_mut().expect("Envoy item").superseded_answer = previous
+                .envoy
+                .as_ref()
+                .is_some_and(|old| old.answer.is_some() || old.superseded_answer);
             previous.acknowledged = true;
         }
         self.archive()?;
@@ -128,6 +137,7 @@ impl Store {
             .ok_or_else(|| io::Error::other("This question changed; read its latest version"))?;
         if item.answer.is_none() {
             item.answer = Some(answer);
+            item.superseded_answer = false;
             self.save()?;
         }
         Ok(())
@@ -237,6 +247,7 @@ mod tests {
         assert_eq!(new.summary, "Newest?");
         assert_ne!(new.envoy.as_ref().unwrap().revision, revision);
         assert!(new.envoy.as_ref().unwrap().answer.is_none());
+        assert!(new.envoy.as_ref().unwrap().superseded_answer);
         assert!(
             store
                 .queue_envoy_answer(
@@ -252,9 +263,115 @@ mod tests {
         store.close_envoy_item(&original_id, &revision).unwrap();
         assert!(store.reports.iter().all(|r| !r.acknowledged));
         store
+            .queue_envoy_answer(
+                &original_id,
+                &new.envoy.as_ref().unwrap().revision,
+                EnvoyAnswer {
+                    answer: "no".into(),
+                    text: String::new(),
+                },
+            )
+            .unwrap();
+        assert!(
+            !store
+                .reports
+                .iter()
+                .find(|r| r.id == original_id)
+                .unwrap()
+                .envoy
+                .as_ref()
+                .unwrap()
+                .superseded_answer
+        );
+        store
             .close_envoy_item(&original_id, &new.envoy.as_ref().unwrap().revision)
             .unwrap();
         assert_eq!(store.reports.iter().filter(|r| !r.acknowledged).count(), 1);
+    }
+
+    #[test]
+    fn old_report_writer_cannot_strip_envoy_items_or_answers() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join(super::super::FILE);
+        let item = report("Deploy?", Some("C123:1791300000.000001"), None, 1);
+        let id = item.id.clone();
+        let revision = item.envoy.as_ref().unwrap().revision.clone();
+        let expected;
+        {
+            let mut store = Store::open(&path).unwrap();
+            store.accept(item).unwrap();
+            store
+                .queue_envoy_answer(
+                    &id,
+                    &revision,
+                    EnvoyAnswer {
+                        answer: "yes".into(),
+                        text: "Friday".into(),
+                    },
+                )
+                .unwrap();
+            expected = store.reports[0].clone();
+            store
+                .accept(
+                    Report::new(
+                        &json!({"kind":"done", "summary":"Worker finished"}),
+                        Origin {
+                            terminal_handle: Some("worker".into()),
+                            ..Default::default()
+                        },
+                        2,
+                    )
+                    .unwrap(),
+                )
+                .unwrap();
+        }
+        let mut old: Vec<serde_json::Value> = crate::envoy::inbox::load(&path).unwrap();
+        for report in &mut old {
+            report.as_object_mut().unwrap().remove("envoy");
+        }
+        assert_eq!(old.len(), 1);
+        old[0]["summary"] = json!("Updated by an older MCP process");
+        crate::envoy::inbox::save(&path, &old).unwrap();
+        let store = Store::open(&path).unwrap();
+        assert_eq!(store.reports.len(), 2);
+        assert!(store.reports.contains(&expected));
+        assert!(
+            store
+                .reports
+                .iter()
+                .any(|r| r.summary == "Updated by an older MCP process")
+        );
+    }
+
+    #[test]
+    fn migrates_legacy_items_and_prefers_separate_copy_after_interrupted_migration() {
+        for duplicated in [false, true] {
+            let dir = tempfile::tempdir().unwrap();
+            let path = dir.path().join("reports.json");
+            let item = report("Deploy?", Some("C123:1791300000.000001"), None, 1);
+            crate::envoy::inbox::save(&path, &vec![item.clone()]).unwrap();
+            let mut expected = item;
+            if duplicated {
+                expected.envoy.as_mut().unwrap().answer = Some(EnvoyAnswer {
+                    answer: "yes".into(),
+                    text: "Friday".into(),
+                });
+                crate::envoy::inbox::save(
+                    &path.with_file_name("envoy-items.json"),
+                    &vec![expected.clone()],
+                )
+                .unwrap();
+            }
+            let mut store = Store::open(&path).unwrap();
+            assert_eq!(store.reports, vec![expected.clone()]);
+            let plain: Vec<Report> = crate::envoy::inbox::load(&path).unwrap();
+            assert!(plain.is_empty());
+            store
+                .close_envoy_item(&expected.id, &expected.envoy.as_ref().unwrap().revision)
+                .unwrap();
+            drop(store);
+            assert!(Store::open(&path).unwrap().reports.is_empty());
+        }
     }
 
     #[test]

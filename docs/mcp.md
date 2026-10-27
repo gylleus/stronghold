@@ -70,7 +70,7 @@ Every tool returns a compact, chat-ready text block. Most also return `structure
 | `mark_pr_ready` | `pr_url`, `title`, `summary` | `pr_ready` (queued in `pr-ready.jsonl` when the app is down) | not destructive, idempotent |
 | `review_queue` | – | `review_queue` (the saved queue when the app is down) | read-only |
 | `open_in_orca` | `id`, `what` (`diff`, `pr`, `url`), `url` (required for `url`, optional for `pr`) | `agent` (identity only), then Orca CLI | navigation |
-| `notify` | `title`, `message`, `severity` (`info` \| `warn` \| `urgent`), `url`, `thread` (Envoy only), `agent` | `notify` (queued in `pending-notifications.jsonl` when the app is down) | not destructive |
+| `notify` | `title`, `message`, `severity` (`info` \| `warn` \| `urgent`), `url`, `agent` | `notify` (queued in `pending-notifications.jsonl` when the app is down) | not destructive |
 | `report_to_karl` | `kind` (`done` \| `question` \| `blocked` \| `todo`), `summary`, `action?`, `action_type?`, `url?` | – (durable caller-node report, online or offline) | not destructive |
 | `tell_king` (deprecated) | `message`, `kind` (`info` \| `question` \| `blocked`), `url` | – (compatibility report; `info` → `done`) | not destructive |
 | `king_inbox` (deprecated) | `limit` (default 20, max 100) | – (legacy inbox read) | read-only |
@@ -643,17 +643,25 @@ Envoy `ask_user` accepts `thread: "<conversation>:<thread_ts>"`; pass the root m
 when it has no `thread_ts`. Without it, Stronghold derives the key from a Slack permalink
 `url`, including its `thread_ts` query parameter, or creates an independent ask item.
 A new ask on the same thread updates the card and retires the old alert and queued answer.
+The card warns when an earlier queued answer was superseded; unsent reply text stays in the editor.
 Items survive alert reads, terminal closure, app restart and unrelated typed event batches.
 
 The attention card offers a reply box and Yes / No / Draft reply / Ignore. Answers persist
 before delivery and wait for the current Envoy's empty prompt, sharing the event/feedback
 input gate. Delivery closes and archives the item; failed delivery retries after 60 seconds.
 If the app crashes after terminal acceptance but before saving completion, the answer may
-repeat after restart; the question excerpt identifies the ask being answered. Acknowledge
+repeat after restart; act once per item and question. Acknowledge
 closes silently. `attention_queue` exposes `item_id` plus `envoy` metadata (kind, key, thread,
-severity, revision, context, payload_ref and queued answer); `king_inbox` uses the report `id`.
+severity, revision, context, payload_ref, superseded_answer and queued answer); `king_inbox` uses the report `id`.
 The live Envoy shows `needs_input` while items remain open, without blocking Slack intake.
 
-An answer arrives as one JSON line:
-`Envoy answer from <user>: {"item":"<id>","thread":"<key>","question":"<excerpt>","answer":"yes|no|draft_reply|ignore|text","text":"<reply>"}`.
-Answers never authorize a Slack post; drafts still require the user's approval of the full text.
+Envoy items are saved in `envoy-items.json` under the same lock as `agent-reports.json`, so
+older MCP processes writing ordinary reports cannot strip their metadata or queued answers.
+A saved item is a successful ask even when its pop-up is rate-limited.
+
+An answer arrives as one JSON line, with the usual handoff preamble after a context reset:
+`Envoy answer from <user>: {"item":"<id>","thread":"<key>","question":"<question>","context":"<ask context>","note":"<thread note or null>","answer":"yes|no|draft_reply|ignore|text","text":"<reply>"}`.
+It carries the full stored question (up to 500 characters), context (up to 1000), and the
+thread note, falling back to the conversation note. `thread` and `note` can be JSON null.
+Answers never authorize a Slack post: any draft based on an answer must set
+`manual_approval: true` so the user reviews the full text before sending.

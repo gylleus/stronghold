@@ -2574,6 +2574,22 @@ fn ask_karl_sends_the_question_with_the_callers_identity() {
 }
 
 #[test]
+fn saved_envoy_question_succeeds_when_popup_is_rate_limited() {
+    for item in [json!("saved-item"), Value::Null] {
+        let reply = json!({"outcome":"rate_limited", "retry_after_ms":150_000,
+            "item":item, "nonblocking": !item.is_null(), "waiting":true});
+        let mut server = agent_server(FakeControl::default().reply("ask", Ok(reply)));
+        let r = call(&mut server, "ask_user", json!({"question":"Deploy?"}));
+        assert_eq!(is_error(&r), item.is_null(), "{r}");
+        if !item.is_null() {
+            assert!(text(&r).contains("Item saved; pop-up rate-limited"));
+            assert!(!text(&r).contains("Not sent"));
+            assert!(!text(&r).contains("try again"));
+        }
+    }
+}
+
+#[test]
 fn ask_karl_refuses_bad_arguments_and_says_when_stronghold_is_down() {
     let mut server = agent_server(FakeControl::default());
     let r = call(&mut server, "ask_user", json!({"question": "  "}));
