@@ -1,4 +1,4 @@
-//! Synthetic Envoy panel: `cargo run --example envoy_panel -- [--outbox] [--shot path.png]`.
+//! Synthetic Envoy panel: `cargo run --example envoy_panel -- [--outbox] [--highlight] [--shot path.png]`.
 //! Decisions only change these in-memory fixtures; no app services or delivery are started.
 
 use std::time::{Duration, Instant};
@@ -257,6 +257,9 @@ fn main() -> eframe::Result {
             }
             if outbox {
                 panel.open(&[]);
+            }
+            if args.iter().any(|a| a == "--highlight") {
+                panel.open_draft(&drafts[0].id);
             }
             if gateway {
                 let mut orphan = stronghold::envoy::requests::Request {

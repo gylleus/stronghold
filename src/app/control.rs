@@ -51,6 +51,7 @@ struct ActionGroup {
     outcomes: Vec<Option<StepOutcome>>,
     /// Report every step (a close) rather than just success.
     report_steps: bool,
+    queued_ms: i64,
 }
 
 /// Cheap summary of the state a view is built from; a new view is published when it changes.
@@ -107,6 +108,14 @@ impl AppControl {
         self.groups
             .values()
             .any(|g| g.context["handle"] == handle && g.context["sent"] == "send")
+    }
+
+    pub(super) fn typing_since(&self, handle: &str) -> Option<i64> {
+        self.groups
+            .values()
+            .filter(|g| g.context["handle"] == handle && g.context["sent"] == "send")
+            .map(|g| g.queued_ms)
+            .min()
     }
 
     /// Whether the control API is serving its socket.
@@ -228,6 +237,7 @@ impl StrongholdApp {
                 context,
                 outcomes: vec![None; ids.len()],
                 report_steps,
+                queued_ms: now_ms(),
             },
         );
         ids
