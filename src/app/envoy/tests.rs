@@ -2,51 +2,6 @@ use super::*;
 use crate::orca::{AgentIdentity, Terminal};
 
 #[test]
-fn local_composer_draft_does_not_block_or_get_submitted_with_events() {
-    let dir = tempfile::tempdir().unwrap();
-    let mut core = AppEnvoy::load(dir.path().into());
-    core.handle = Some("envoy".into());
-    let event = receipt_event("1.000001");
-    core.inbox.insert(event.clone());
-    core.pending.push_back(event);
-    let mut input = crate::ui::terminal::InputPanelState::default();
-    *input.draft_mut("envoy") = "Unfinished private instruction".into();
-    let request = crate::ui::terminal::ActionRequest {
-        action: Action::Send {
-            handle: "envoy".into(),
-            input: TerminalInput::line(input.draft("envoy")),
-        },
-        kind: crate::ui::terminal::InputKind::Text,
-    };
-    input.submitted(1, &request);
-    assert!(input_pending(&input, false, "envoy"));
-    input.on_result(
-        &ActionResult {
-            id: 1,
-            action: request.action,
-            outcome: Err("send failed".into()),
-            note: None,
-        },
-        now_ms(),
-    );
-    assert!(!input.text_pending("envoy"));
-    assert!(!input_pending(&input, false, "envoy"));
-    let (action, batch) = core.next_forward(now_ms(), &[]).unwrap();
-    assert_eq!(batch.len(), 1);
-    let Action::Send { input: sent, .. } = action else {
-        panic!("expected batch")
-    };
-    assert!(
-        !sent
-            .text
-            .unwrap()
-            .contains("Unfinished private instruction")
-    );
-    assert_eq!(input.draft("envoy"), "Unfinished private instruction");
-    assert!(input_pending(&input, true, "envoy"));
-}
-
-#[test]
 fn forwarding_waits_for_idle_empty_composer_and_live_agent() {
     let mut t = Terminal {
         agent_identity: Some(AgentIdentity::Claude),
@@ -581,6 +536,51 @@ fn submit_receipt_batch(core: &mut AppEnvoy, now: i64, id: ActionId) -> ActionRe
         outcome: Ok(()),
         note: None,
     }
+}
+
+#[test]
+fn local_composer_draft_does_not_block_or_get_submitted_with_events() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut core = AppEnvoy::load(dir.path().into());
+    core.handle = Some("envoy".into());
+    let event = receipt_event("1.000001");
+    core.inbox.insert(event.clone());
+    core.pending.push_back(event);
+    let mut input = crate::ui::terminal::InputPanelState::default();
+    *input.draft_mut("envoy") = "Unfinished private instruction".into();
+    let request = crate::ui::terminal::ActionRequest {
+        action: Action::Send {
+            handle: "envoy".into(),
+            input: TerminalInput::line(input.draft("envoy")),
+        },
+        kind: crate::ui::terminal::InputKind::Text,
+    };
+    input.submitted(1, &request);
+    assert!(input_pending(&input, false, "envoy"));
+    input.on_result(
+        &ActionResult {
+            id: 1,
+            action: request.action,
+            outcome: Err("send failed".into()),
+            note: None,
+        },
+        now_ms(),
+    );
+    assert!(!input.text_pending("envoy"));
+    assert!(!input_pending(&input, false, "envoy"));
+    let (action, batch) = core.next_forward(now_ms(), &[]).unwrap();
+    assert_eq!(batch.len(), 1);
+    let Action::Send { input: sent, .. } = action else {
+        panic!("expected batch")
+    };
+    assert!(
+        !sent
+            .text
+            .unwrap()
+            .contains("Unfinished private instruction")
+    );
+    assert_eq!(input.draft("envoy"), "Unfinished private instruction");
+    assert!(input_pending(&input, true, "envoy"));
 }
 
 #[test]
@@ -1692,6 +1692,27 @@ fn clearing_stuck_events_resolves_warning_and_resets_the_wait_clock() {
     assert!(core.pending_since_ms.is_none());
     assert!(core.notice_resolved(&notices.history.entries()[0]));
     assert!(core.stall_notices(now_ms() + RENOTIFY_MS).is_empty());
+}
+
+#[test]
+fn stopping_envoy_resolves_the_stall_without_discarding_unforwarded_events() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut core = AppEnvoy::load(dir.path().into());
+    core.handle = Some("envoy".into());
+    let event = receipt_event("1.000001");
+    core.inbox.insert(event.clone());
+    core.pending.push_back(event);
+    core.pending_since_ms = Some(now_ms() - STUCK_AFTER_MS);
+    let mut notices = crate::notify::NotificationCenter::default();
+    for notice in core.stall_notices(now_ms()) {
+        notices.dispatch(notice, &crate::notify::NotifySettings::default(), now_ms());
+    }
+    let alert = &notices.history.entries()[0];
+    assert!(!core.notice_resolved(alert));
+    core.stop();
+    assert_eq!(core.inbox.unforwarded().len(), 1);
+    assert!(core.pending.is_empty());
+    assert!(core.notice_resolved(alert));
 }
 
 #[test]

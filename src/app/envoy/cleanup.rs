@@ -328,7 +328,7 @@ impl AppEnvoy {
                         })
                 }
             }
-            "Envoy events stuck" => self.inbox.unforwarded().is_empty(),
+            "Envoy events stuck" => self.stuck_events(now_ms()) == 0,
             _ => false,
         }
     }

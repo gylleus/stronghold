@@ -161,6 +161,19 @@ impl AppNotifications {
         self.toasts.remove(id);
     }
 
+    fn read_entry_action(&mut self, action: &NoticeAction) {
+        match *action {
+            NoticeAction::MarkRead(id)
+            | NoticeAction::Activate { id, .. }
+            | NoticeAction::OpenUrl(id) => self.mark_opened(id),
+            NoticeAction::Dismiss(id) => {
+                self.dirty |= self.center.history.mark_read(id);
+                self.toasts.remove(id);
+            }
+            _ => {}
+        }
+    }
+
     fn mark_node_read(&mut self, selected: &NodeId, snapshot: &crate::model::ClanSnapshot) {
         let mut read = Vec::new();
         self.center.history.mark_read_where(|e| {
@@ -409,7 +422,7 @@ impl StrongholdApp {
     /// Opens an inbox entry. Envoy drafts and stalls stay unread until resolved.
     fn activate_notice(&mut self, id: u64, open_url: bool) {
         let notes = &mut self.notifications;
-        notes.mark_opened(id);
+        notes.read_entry_action(&NoticeAction::Activate { id, open_url });
         let Some(entry) = notes.center.history.get(id).cloned() else {
             return;
         };
@@ -440,12 +453,11 @@ impl StrongholdApp {
         let notes = &mut self.notifications;
         match action {
             NoticeAction::Activate { id, open_url } => self.activate_notice(id, open_url),
-            NoticeAction::Dismiss(id) | NoticeAction::MarkRead(id) => {
-                notes.dirty |= notes.center.history.mark_read(id);
-                notes.toasts.remove(id);
+            NoticeAction::Dismiss(_) | NoticeAction::MarkRead(_) => {
+                notes.read_entry_action(&action);
             }
             NoticeAction::OpenUrl(id) => {
-                notes.mark_opened(id);
+                notes.read_entry_action(&action);
                 if let Some(entry) = notes.center.history.get(id).cloned()
                     && let Some(url) = &entry.url
                 {
@@ -740,6 +752,40 @@ fn native_notifications() -> bool {
 #[cfg(test)]
 mod envoy_link_tests {
     use super::*;
+
+    #[test]
+    fn entry_actions_keep_envoy_work_unread_until_explicit_dismissal() {
+        for title in ["Envoy draft ready", "Envoy events stuck", "Ordinary alert"] {
+            for make_action in [
+                NoticeAction::MarkRead,
+                |id| NoticeAction::Activate {
+                    id,
+                    open_url: false,
+                },
+                NoticeAction::OpenUrl,
+            ] {
+                let mut notes = AppNotifications::load();
+                let notice = Incoming::new(Source::Envoy, Severity::Urgent, title, "Preview")
+                    .with_target("term:envoy");
+                let outcome = notes.center.dispatch(notice, &NotifySettings::default(), 1);
+                let Outcome::Delivered { id, .. } = outcome else {
+                    panic!("notice delivered")
+                };
+                notes.toasts.push(notes.center.history.get(id).unwrap());
+                notes.read_entry_action(&make_action(id));
+                let protected = title != "Ordinary alert";
+                assert_eq!(
+                    !notes.center.history.get(id).unwrap().read,
+                    protected,
+                    "{title}"
+                );
+                assert_eq!(notes.toasts.ids().contains(&id), protected, "{title}");
+                notes.read_entry_action(&NoticeAction::Dismiss(id));
+                assert!(notes.center.history.get(id).unwrap().read);
+                assert!(notes.toasts.ids().is_empty());
+            }
+        }
+    }
 
     #[test]
     fn opening_a_draft_or_selecting_envoy_keeps_unresolved_alerts_unread() {
