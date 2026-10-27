@@ -33,6 +33,22 @@ pub(super) fn gate_targets(
 
 impl StrongholdApp {
     pub(super) fn report_actions(&mut self, response: crate::ui::agent_reports::Response) {
+        if let Some((id, revision, answer)) = response.envoy_answer {
+            self.reports_panel.error = self
+                .attention
+                .answer_envoy(&id, &revision, answer)
+                .err()
+                .map(|e| format!("Could not queue answer: {e}"));
+            self.overlays_changed = true;
+        }
+        if let Some((id, revision)) = response.close_envoy {
+            self.reports_panel.error = self
+                .attention
+                .close_envoy(&id, &revision)
+                .err()
+                .map(|e| format!("Could not acknowledge: {e}"));
+            self.overlays_changed = true;
+        }
         if let Some(kickoff) = response.start_dwarf {
             self.spawn.dialog.open_kickoff(kickoff);
         }

@@ -1694,6 +1694,7 @@ fn envoy_asks_karl_then_delivers_a_new_event_before_the_answer() {
     );
     let mut asks = Asks::new();
     let request = AskRequest {
+        thread: None,
         question: question.into(),
         context: "Elion asked in Slack; awaiting Karl's decision.".into(),
         url: Some("https://example.slack.com/archives/C123/p1791300000000001".into()),
@@ -1718,6 +1719,40 @@ fn envoy_asks_karl_then_delivers_a_new_event_before_the_answer() {
     let outcome = notifications.dispatch(notice, &crate::notify::NotifySettings::default(), now);
     assert!(matches!(outcome, crate::notify::Outcome::Delivered { .. }));
     snapshot.mark_waiting(&asks.waiting(&data, None));
+    let mut report = crate::agent_reports::Report::new(
+        &json!({"kind":"question", "summary":question}),
+        request.origin.clone(),
+        now,
+    )
+    .unwrap();
+    report.envoy = Some(crate::agent_reports::EnvoyItem::ask(
+        &request,
+        report.id.clone(),
+    ));
+    crate::agent_reports::Store::open(&dir.path().join(crate::agent_reports::FILE))
+        .unwrap()
+        .accept(report)
+        .unwrap();
+    let mut attention =
+        crate::attention::AttentionQueue::load(dir.path().join(crate::attention::FILE));
+    attention.refresh_reports(&data, &snapshot, None).unwrap();
+    snapshot.apply_reports(attention.ordered_entries());
+    let status = crate::control::view::StatusView::build(&crate::control::view::ViewInputs {
+        snapshot: Some(&snapshot),
+        data: Some(&data),
+        claude: None,
+        whip_status: &Default::default(),
+        whip_settings: &Default::default(),
+        whip_log: vec![],
+        quotas: &Default::default(),
+        alerts: &[],
+        selected: None,
+        selection: vec![],
+        filter: &Default::default(),
+        whip_settings_open: false,
+        now_ms: now,
+    });
+    assert!(status.clan.needs_input.contains(&format!("term:{handle}")));
 
     let event = receipt_event("1791300000.000001");
     let mut inbox = Inbox::default();
@@ -1731,7 +1766,7 @@ fn envoy_asks_karl_then_delivers_a_new_event_before_the_answer() {
     assert!(asks.is_empty());
     assert_eq!(
         snapshot.node(&NodeId::terminal(handle)).unwrap().state,
-        NodeState::Idle
+        NodeState::NeedsInput
     );
     struct TerminalSink(crossbeam_channel::Sender<Action>);
     impl crate::actions::ActionExecutor for TerminalSink {
@@ -1767,19 +1802,39 @@ fn envoy_asks_karl_then_delivers_a_new_event_before_the_answer() {
     );
     assert_eq!(entry.target.as_deref(), Some("term:term_envoy"));
     assert!(entry.message.contains(question));
+    notifications.history.mark_all_read();
+    attention.refresh_reports(&data, &snapshot, None).unwrap();
+    assert_eq!(
+        attention.ordered_entries().len(),
+        1,
+        "reading alerts cannot clear items"
+    );
 
     assert_eq!(
         target_blocked(Some(&data), Some(&snapshot), handle, true),
         Some("input pending")
     );
     let mut busy = snapshot.clone();
+    let mut working = data.clone();
+    working.terminals[0].last_output_at = Some(crate::orca::Timestamp::Millis(now));
     busy.nodes
         .iter_mut()
         .find(|n| n.id == NodeId::terminal(handle))
         .unwrap()
         .state = NodeState::Working;
     assert_eq!(
-        target_blocked(Some(&data), Some(&busy), handle, false),
+        target_blocked(Some(&working), Some(&busy), handle, false),
+        Some("not idle")
+    );
+    let mut dwarf = snapshot.clone();
+    dwarf
+        .nodes
+        .iter_mut()
+        .find(|n| n.id == NodeId::terminal(handle))
+        .unwrap()
+        .kind = NodeKind::Terminal;
+    assert_eq!(
+        target_blocked(Some(&data), Some(&dwarf), handle, false),
         Some("not idle")
     );
     let mut prompt = data.clone();

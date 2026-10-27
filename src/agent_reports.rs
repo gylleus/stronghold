@@ -11,6 +11,8 @@ use std::{
 };
 
 pub const FILE: &str = "agent-reports.json";
+pub mod envoy;
+pub use envoy::{EnvoyAnswer, EnvoyItem, EnvoyItemKind};
 pub const RULES: &str = "Report directly to {user} with report_to_karl {kind: done|question|blocked|todo, summary, action?, action_type?, url?}. Your persisted report appears in {user}'s Reports list and on your live node, and notifies them, even if Stronghold is offline. It never messages the King. Use todo for credential or setup steps, with action holding the exact command, link or step and action_type: command for shell commands. Done tells your dwarf to continue; wait without polling. Use ask_user for a question you wait on. {user} acknowledges reports; reports made through ask_user clear when that ask ends. Other reports stay until acknowledged, replaced or the session is explicitly closed or finishes.";
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -32,6 +34,8 @@ pub struct Report {
     pub acknowledged: bool,
     #[serde(default)]
     pub from_ask: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub envoy: Option<EnvoyItem>,
 }
 
 impl Report {
@@ -93,6 +97,7 @@ impl Report {
             label: "Dwarf".into(),
             acknowledged: false,
             from_ask: false,
+            envoy: None,
         })
     }
 
@@ -244,9 +249,13 @@ impl Store {
         File::open(self.path.parent().expect("report parent"))?.sync_all()
     }
     pub fn accept(&mut self, report: Report) -> io::Result<()> {
+        if report.envoy.is_some() {
+            return self.upsert_envoy(report).map(|_| ());
+        }
         self.archive()?; // Preserve the previous report before replacement.
-        self.reports
-            .retain(|r| r.sender() != report.sender() && r.node_id != report.node_id);
+        self.reports.retain(|r| {
+            r.envoy.is_some() || (r.sender() != report.sender() && r.node_id != report.node_id)
+        });
         self.reports.push(report);
         self.save()
     }
@@ -259,6 +268,7 @@ impl Store {
         let mut changed = false;
         for report in &mut self.reports {
             if !report.acknowledged
+                && report.envoy.is_none()
                 && (report.node_id == node_id || (sender.is_some() && sender == report.sender()))
             {
                 report.acknowledged = true;
@@ -288,6 +298,7 @@ impl Store {
         let ids: Vec<_> = self
             .reports
             .iter()
+            .filter(|r| r.envoy.is_none())
             .filter(|r| {
                 r.node_id == node_id
                     || origin
@@ -352,7 +363,7 @@ impl Store {
                         .and_then(|p| p.split_once(':'))
                         .is_some_and(|(id, _)| id == t)
             });
-            if matches && !report.acknowledged {
+            if matches && !report.acknowledged && report.envoy.is_none() {
                 report.acknowledged = true;
                 changed = true;
             }
@@ -428,7 +439,7 @@ mod tests {
         assert!(!restored.snoozed(100 + 3_600_000));
         assert!(!restored.acknowledged);
         let mut old = serde_json::to_value(report("old report")).unwrap();
-        for field in ["action", "action_type", "snoozed_until_ms"] {
+        for field in ["action", "action_type", "snoozed_until_ms", "envoy"] {
             old.as_object_mut().unwrap().remove(field);
         }
         let old: Report = serde_json::from_value(old).unwrap();

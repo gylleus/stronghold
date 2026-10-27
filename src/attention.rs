@@ -176,7 +176,16 @@ impl AttentionQueue {
     fn reorder(&mut self) {
         self.reports.sort_by_key(|e| {
             let r = e.report.as_ref().expect("report entry");
-            (!r.needs_input(), std::cmp::Reverse(r.at_ms), r.id.clone())
+            (
+                !r.needs_input(),
+                std::cmp::Reverse(
+                    r.envoy
+                        .as_ref()
+                        .map_or(crate::notify::Severity::Warn, |e| e.severity),
+                ),
+                std::cmp::Reverse(r.at_ms),
+                r.id.clone(),
+            )
         });
         self.ordered = self.reports.clone();
         self.ordered.extend(self.entries.iter().cloned());
@@ -202,7 +211,9 @@ impl AttentionQueue {
         let Some(report) = self
             .reports
             .iter()
-            .find(|e| e.node_id == node.as_str())
+            .find(|e| {
+                e.node_id == node.as_str() && e.report.as_ref().is_some_and(|r| r.envoy.is_none())
+            })
             .and_then(|e| e.report.as_ref())
         else {
             return false;
@@ -216,7 +227,9 @@ impl AttentionQueue {
             log::warn!("acknowledging agent report: {e}");
             return false;
         }
-        self.reports.retain(|e| e.node_id != node.as_str());
+        self.reports.retain(|e| {
+            e.node_id != node.as_str() || e.report.as_ref().is_some_and(|r| r.envoy.is_some())
+        });
         self.reorder();
         true
     }
@@ -238,6 +251,24 @@ impl AttentionQueue {
             snapshot.built_at_ms,
         )?;
         for report in store.reports.iter_mut().filter(|r| !r.acknowledged) {
+            if report.envoy.is_some() {
+                let node = snapshot
+                    .nodes
+                    .iter()
+                    .find(|n| n.kind == NodeKind::Envoy && n.live);
+                let node_id = node.map_or("role:envoy", |n| n.id.as_str());
+                let handle = node.and_then(|n| n.terminal_handle.clone());
+                if report.node_id != node_id
+                    || report.origin.terminal_handle != handle
+                    || report.label != "Envoy"
+                {
+                    report.node_id = node_id.into();
+                    report.origin.terminal_handle = handle;
+                    report.label = "Envoy".into();
+                    changed = true;
+                }
+                continue;
+            }
             if let Some(agent) =
                 crate::review::view::resolve_agent(&report.origin, snapshot, &data.terminals)
                 && (report.node_id != agent.id.as_str() || report.label != agent.label)
@@ -284,6 +315,35 @@ impl AttentionQueue {
             self.save();
         }
         changed
+    }
+
+    pub fn answer_envoy(
+        &mut self,
+        id: &str,
+        revision: &str,
+        answer: crate::agent_reports::EnvoyAnswer,
+    ) -> io::Result<()> {
+        let path = self
+            .reports_path()
+            .ok_or_else(|| io::Error::other("No report store"))?;
+        crate::agent_reports::Store::open(&path)?.queue_envoy_answer(id, revision, answer)?;
+        self.reload_reports()
+    }
+
+    pub fn close_envoy(&mut self, id: &str, revision: &str) -> io::Result<()> {
+        let path = self
+            .reports_path()
+            .ok_or_else(|| io::Error::other("No report store"))?;
+        crate::agent_reports::Store::open(&path)?.close_envoy_item(id, revision)?;
+        self.reload_reports()
+    }
+
+    pub fn reload_reports(&mut self) -> io::Result<()> {
+        if let Some(path) = self.reports_path() {
+            self.reports = Self::report_entries(crate::agent_reports::Store::open(&path)?.reports);
+            self.reorder();
+        }
+        Ok(())
     }
 
     fn save(&self) {

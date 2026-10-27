@@ -639,16 +639,15 @@ impl ClanSnapshot {
                 continue;
             }
             let id = NodeId(entry.node_id.clone());
+            if self.pending_reports.contains_key(&id) {
+                continue;
+            }
             self.pending_reports.insert(id.clone(), report.id.clone());
             if let Some(&i) = self.index.get(&id) {
                 let node = &mut self.nodes[i];
                 // Todos wait for a human task, not an answer at the CLI prompt. Preserve
                 // the real prompt state so Karl can still use native shell mode.
-                if report.needs_input()
-                    && !report.is_todo()
-                    && node.kind != NodeKind::Envoy
-                    && node.live
-                {
+                if report.needs_input() && !report.is_todo() && node.live {
                     node.state = NodeState::NeedsInput;
                 }
                 node.preview = Some(report.summary.clone());

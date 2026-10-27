@@ -70,11 +70,11 @@ Every tool returns a compact, chat-ready text block. Most also return `structure
 | `mark_pr_ready` | `pr_url`, `title`, `summary` | `pr_ready` (queued in `pr-ready.jsonl` when the app is down) | not destructive, idempotent |
 | `review_queue` | – | `review_queue` (the saved queue when the app is down) | read-only |
 | `open_in_orca` | `id`, `what` (`diff`, `pr`, `url`), `url` (required for `url`, optional for `pr`) | `agent` (identity only), then Orca CLI | navigation |
-| `notify` | `title`, `message`, `severity` (`info` \| `warn` \| `urgent`), `url`, `agent` | `notify` (queued in `pending-notifications.jsonl` when the app is down) | not destructive |
+| `notify` | `title`, `message`, `severity` (`info` \| `warn` \| `urgent`), `url`, `thread` (Envoy only), `agent` | `notify` (queued in `pending-notifications.jsonl` when the app is down) | not destructive |
 | `report_to_karl` | `kind` (`done` \| `question` \| `blocked` \| `todo`), `summary`, `action?`, `action_type?`, `url?` | – (durable caller-node report, online or offline) | not destructive |
 | `tell_king` (deprecated) | `message`, `kind` (`info` \| `question` \| `blocked`), `url` | – (compatibility report; `info` → `done`) | not destructive |
 | `king_inbox` (deprecated) | `limit` (default 20, max 100) | – (legacy inbox read) | read-only |
-| `ask_user` | `question`, `context`, `severity` (`info` \| `warn` \| `urgent`), `url` | `ask` | not destructive |
+| `ask_user` | `question`, `context`, `severity` (`info` \| `warn` \| `urgent`), `url`, `thread` (Envoy only) | `ask` | not destructive |
 | `finish_session` | `summary`, `approval` (`user` \| `trivial`), `outcome` (`done` \| `handed_over` \| `abandoned`), `pr_url`, `force` | `finish` (a `dry_run` check, then the real one) | destructive |
 | `spawn_session` | `mode` (`worktree` \| `new_worktree` \| `worker`), `prompt`, plus `worktree`, `repo` + `name`, `base_branch`, `linear_issue`, `run_id`, `terminal`, `title`, `label`, `agent`, `coordinator`, `model`, `effort`, `allow_suffix` | `spawn` | destructive |
 | `quick_commands` | `repo` (optional id, name or path) | read-only Orca profile | read-only |
@@ -177,13 +177,9 @@ last four lines also shows needs input, until the next prompt (`src/claude/turns
 report on the caller's node; it clears with the ask when the user answers. Do not also call
 `report_to_karl` or `notify` for that question.
 
-The Envoy is the exception: its questions still enter the user's inbox and notify them, with the
-same terminal target and thread link, but create no question report and never mark its node
-needs input. Its `ask` reply reports `waiting: false, nonblocking: true`; unmatched callers also have `waiting: false`
-but `nonblocking: false`. Neither explicit asks nor inferred transcript questions block the
-Envoy's next event batch. The user can select the question's terminal from their inbox and type
-their answer as a new input whenever they are ready. Real permission prompts, a busy terminal,
-and unsubmitted composer text still block automated delivery.
+Envoy questions persist as role-owned attention items, one per Slack thread. Their node shows
+needs input while items are open, but unrelated Slack batches continue. Karl answers inline;
+reading an alert, a later prompt, or restarting the Envoy does not clear the item.
 
 `finish_session` clears the agent's open reports and closes its terminal once the user said go;
 it does not add a new done report. The user often
@@ -493,8 +489,7 @@ Workers keep `worker_done`, `merge_ready`, questions and escalations on their co
 bus. The coordinator reports campaign completion, blockers and decisions not suited to a
 task-scoped `gate-create`; standalone sessions report themselves. A question/blocked report
 flags something the user must look at. `ask_user` remains the tool
-for a question the agent waits on and also creates its question report (except the Envoy, whose
-asks stay inbox-only and nonblocking). Do not report the same
+for a question the agent waits on and also creates its question report (Envoy items persist across restarts and are answered inline while unrelated batches continue). Do not report the same
 event with two tools. A done report replaces the old “Done … can I close?” ask; the agent stays
 until the user says go, then calls `finish_session`. The Lorekeeper retains its specialised
 `lorekeeper_report` and trivial finish contract, without an extra report or notification.
@@ -641,3 +636,24 @@ refresh until the provider reports new usage; it does not prove the quota is ava
 Threshold notifications fire once at 80% and once at 95% for each provider/window/reset, with
 receipts stored in `quota-alerts.json` across app restarts. Failed or expired readings do not
 raise new notifications.
+
+### Envoy question items
+
+Envoy `ask_user` accepts `thread: "<conversation>:<thread_ts>"`; pass the root message `ts`
+when it has no `thread_ts`. Without it, Stronghold derives the key from a Slack permalink
+`url`, including its `thread_ts` query parameter, or creates an independent ask item.
+A new ask on the same thread updates the card and retires the old alert and queued answer.
+Items survive alert reads, terminal closure, app restart and unrelated typed event batches.
+
+The attention card offers a reply box and Yes / No / Draft reply / Ignore. Answers persist
+before delivery and wait for the current Envoy's empty prompt, sharing the event/feedback
+input gate. Delivery closes and archives the item; failed delivery retries after 60 seconds.
+If the app crashes after terminal acceptance but before saving completion, the answer may
+repeat after restart; the question excerpt identifies the ask being answered. Acknowledge
+closes silently. `attention_queue` exposes `item_id` plus `envoy` metadata (kind, key, thread,
+severity, revision, context, payload_ref and queued answer); `king_inbox` uses the report `id`.
+The live Envoy shows `needs_input` while items remain open, without blocking Slack intake.
+
+An answer arrives as one JSON line:
+`Envoy answer from <user>: {"item":"<id>","thread":"<key>","question":"<excerpt>","answer":"yes|no|draft_reply|ignore|text","text":"<reply>"}`.
+Answers never authorize a Slack post; drafts still require the user's approval of the full text.

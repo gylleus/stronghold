@@ -37,14 +37,56 @@ impl StrongholdApp {
     pub(super) fn control_ask(&mut self, ask: AskRequest) -> Result<Value, ControlError> {
         let now = now_ms();
         let node = self.caller(&ask.origin).cloned();
-        record_question_report(
-            crate::agent_reports::default_path().as_deref(),
-            node.as_ref(),
-            &ask,
-            now,
-        );
-        let (incoming, waiting) = prepare_ask(&mut self.asks, node.as_ref(), &ask, now);
+        let envoy = node.as_ref().is_some_and(|n| n.kind == NodeKind::Envoy);
+        if ask.thread.is_some() && !envoy {
+            return Err(ControlError::invalid_params(
+                "thread is only supported for Envoy asks",
+            ));
+        }
+        let path = crate::agent_reports::default_path();
+        let recorded = if envoy {
+            let report = question_report(node.as_ref(), &ask, now).ok_or_else(|| {
+                ControlError::invalid_params("Envoy question needs a caller identity")
+            })?;
+            let report = path
+                .as_deref()
+                .ok_or_else(|| std::io::Error::other("No report store"))
+                .and_then(|path| self.notifications.record_envoy_question(path, report))
+                .map_err(|e| {
+                    ControlError::new(
+                        ErrorCode::Unavailable,
+                        format!("Could not save Envoy question: {e}"),
+                    )
+                })?;
+            Some(report)
+        } else {
+            record_question_report(path.as_deref(), node.as_ref(), &ask, now);
+            None
+        };
+        let (incoming, transient_wait) = prepare_ask(&mut self.asks, node.as_ref(), &ask, now);
+        let waiting = transient_wait || recorded.is_some();
         let outcome = self.raise(incoming);
+        if let (Some(path), Some(recorded)) = (path.as_deref(), &recorded) {
+            let saved = crate::agent_reports::Store::open(path).and_then(|mut store| {
+                if let Some(item) = store
+                    .reports
+                    .iter_mut()
+                    .find(|r| r.id == recorded.id)
+                    .and_then(|r| r.envoy.as_mut())
+                    .filter(|e| Some(&e.revision) == recorded.envoy.as_ref().map(|e| &e.revision))
+                {
+                    item.notification_id = outcome.id();
+                    store.save()?;
+                }
+                Ok(())
+            });
+            if let Err(error) = saved {
+                log::warn!("saving Envoy question notification: {error}");
+            }
+        }
+        if let Err(error) = self.attention.reload_reports() {
+            log::warn!("refreshing question reports: {error}");
+        }
         if waiting {
             self.overlays_changed = true;
             if let Some(node) = &node {
@@ -58,6 +100,9 @@ impl StrongholdApp {
         let mut reply = outcome_reply(&outcome, ask.severity, shown, quiet);
         reply["waiting"] = json!(waiting);
         reply["nonblocking"] = json!(node.as_ref().is_some_and(|n| n.kind == NodeKind::Envoy));
+        if let Some(report) = recorded {
+            reply["item"] = json!(report.id);
+        }
         Ok(reply)
     }
 
@@ -280,9 +325,6 @@ fn question_report(
     ask: &AskRequest,
     now: i64,
 ) -> Option<crate::agent_reports::Report> {
-    if node.is_some_and(|n| n.kind == NodeKind::Envoy) {
-        return None;
-    }
     let mut report = crate::agent_reports::Report::for_node(
         "question",
         &ask.question,
@@ -291,7 +333,12 @@ fn question_report(
         node,
         now,
     )?;
-    report.from_ask = true;
+    if node.is_some_and(|n| n.kind == NodeKind::Envoy) {
+        report.envoy = Some(crate::agent_reports::EnvoyItem::ask(ask, report.id.clone()));
+        report.label = "Envoy".into();
+    } else {
+        report.from_ask = true;
+    }
     Some(report)
 }
 
@@ -420,6 +467,7 @@ mod tests {
             ..ClanData::default()
         };
         let request = AskRequest {
+            thread: None,
             question: "May I proceed?".into(),
             context: String::new(),
             severity: Severity::Warn,
@@ -446,10 +494,7 @@ mod tests {
             let mut asks = Asks::new();
             let (_, waiting) = prepare_ask(&mut asks, Some(node), &request, 100);
             assert_eq!(waiting, kind != NodeKind::Envoy, "{kind:?}");
-            assert_eq!(
-                question_report(Some(node), &request, 1).is_some(),
-                kind != NodeKind::Envoy
-            );
+            assert!(question_report(Some(node), &request, 1).is_some());
             snapshot.mark_waiting(&asks.waiting(&data, None));
             assert_eq!(
                 snapshot.node(&NodeId::terminal("t1")).unwrap().state,
@@ -473,6 +518,7 @@ mod report_tests {
 
     fn request() -> AskRequest {
         AskRequest {
+            thread: None,
             question: "Which path?".into(),
             context: String::new(),
             severity: Severity::Warn,
@@ -496,6 +542,16 @@ mod report_tests {
             .node(&crate::model::NodeId::terminal("agent"))
             .unwrap()
             .clone()
+    }
+    #[test]
+    fn envoy_question_creates_a_durable_report() {
+        let mut envoy = node();
+        envoy.kind = NodeKind::Envoy;
+        let report = question_report(Some(&envoy), &request(), 1);
+        assert!(
+            report.is_some(),
+            "Envoy questions must persist independently of alerts"
+        );
     }
     #[test]
     fn questions_still_notify_without_identity_or_with_invalid_report_urls() {

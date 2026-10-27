@@ -197,7 +197,7 @@ pub fn definitions() -> Vec<Value> {
             "Attention queue",
             "Read separate slots and reports sections: slots are {user}'s keybind-assigned Audience \
              entries; reports never assign Audience membership. Reports include summaries and links, \
-             with questions/blockers first, then done. Closed reports stay until acknowledged. \
+             with questions/blockers first, then done. Envoy items expose item_id and envoy kind, thread, severity and queued answer; urgent items sort first. Closed reports stay until acknowledged. \
              Works from saved data while Stronghold is down.",
             object(json!({}), &[]),
             READ,
@@ -712,6 +712,22 @@ fn attention_output(queue: &Value, fallback: bool, now: i64) -> ToolResult {
     }
     for e in &sections.reports {
         if let Some(report) = &e.report {
+            if let Some(item) = &report.envoy {
+                lines.push(format!(
+                    "- Envoy item {} · {} · {} · {} · {}{}",
+                    report.item_id.as_deref().unwrap_or("unknown"),
+                    item.kind.name(),
+                    item.thread.as_deref().unwrap_or(&item.key),
+                    item.severity.name(),
+                    report.summary,
+                    if item.answer.is_some() {
+                        " · answer queued"
+                    } else {
+                        ""
+                    }
+                ));
+                continue;
+            }
             lines.push(format!(
                 "- {} {} `{}` · {} · {}{}",
                 report.kind,

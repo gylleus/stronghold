@@ -87,6 +87,10 @@ pub struct AttentionEntryView {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ReportView {
+    #[serde(default)]
+    pub item_id: Option<String>,
+    #[serde(default)]
+    pub envoy: Option<crate::agent_reports::EnvoyItem>,
     pub kind: String,
     #[serde(default)]
     pub action: Option<String>,
@@ -612,6 +616,8 @@ impl StatusView {
                     task_id: agent.and_then(|a| a.task_id.clone()),
                     queued_at_ms: entry.queued_at_ms,
                     report: entry.report.as_ref().map(|r| ReportView {
+                        item_id: Some(r.id.clone()),
+                        envoy: r.envoy.clone(),
                         kind: r.kind.clone(),
                         action: r.action.clone(),
                         action_type: r.action_type.clone(),

@@ -1,0 +1,247 @@
+//! Persist answers before submission, then share the Envoy's serialized input gate.
+use super::*;
+use crate::{
+    agent_reports::{Report, Store},
+    attention::Entry,
+};
+
+pub(super) struct Answers {
+    path: PathBuf,
+    pub forwarding: Option<(ActionId, String, String)>,
+    retry: HashMap<(String, String), i64>,
+    completion: Option<(String, String)>,
+}
+
+impl Answers {
+    pub fn new(path: PathBuf) -> Self {
+        Self {
+            path,
+            forwarding: None,
+            retry: HashMap::new(),
+            completion: None,
+        }
+    }
+
+    pub fn busy(&self) -> bool {
+        self.forwarding.is_some() || self.completion.is_some()
+    }
+
+    pub fn due<'a>(&self, entries: &'a [Entry], now: i64) -> Option<&'a Report> {
+        entries.iter().filter_map(|e| e.report.as_ref()).find(|r| {
+            !r.acknowledged
+                && r.envoy.as_ref().is_some_and(|item| {
+                    item.answer.is_some()
+                        && self
+                            .retry
+                            .get(&(r.id.clone(), item.revision.clone()))
+                            .is_none_or(|at| now >= *at)
+                })
+        })
+    }
+
+    /// A failed disk write retries completion, never the already delivered terminal input.
+    pub fn flush_completion(&mut self) -> std::io::Result<bool> {
+        let Some((id, revision)) = &self.completion else {
+            return Ok(false);
+        };
+        Store::open(&self.path)?.close_envoy_item(id, revision)?;
+        self.completion = None;
+        Ok(true)
+    }
+}
+
+impl AppEnvoy {
+    pub(super) fn next_answer(
+        &self,
+        entries: &[Entry],
+        now: i64,
+    ) -> Option<(Action, String, String)> {
+        if self.in_flight().is_some() || self.resetting.is_some() || now < self.forward_after_ms {
+            return None;
+        }
+        let report = self.answers.due(entries, now)?;
+        let item = report.envoy.as_ref()?;
+        Some((
+            Action::Send {
+                handle: self.handle.clone()?,
+                input: TerminalInput::line(report.answer_line(&crate::user::name())?),
+            },
+            report.id.clone(),
+            item.revision.clone(),
+        ))
+    }
+
+    pub(super) fn answer_done(&mut self, result: &ActionResult, now: i64) -> bool {
+        if self
+            .answers
+            .forwarding
+            .as_ref()
+            .is_none_or(|(id, _, _)| *id != result.id)
+        {
+            return false;
+        }
+        let (_, item, revision) = self.answers.forwarding.take().expect("matching answer");
+        self.answers
+            .retry
+            .insert((item.clone(), revision.clone()), now + 60_000);
+        if result.outcome.is_ok() {
+            self.context.forwarded(1, now);
+            self.answers.completion = Some((item, revision));
+            match self.answers.flush_completion() {
+                Ok(saved) => return saved,
+                Err(error) => log::warn!("saving delivered Envoy answer: {error}"),
+            }
+        }
+        false
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::agent_reports::{EnvoyAnswer, EnvoyItem};
+
+    fn queued(dir: &std::path::Path, answer: &str) -> (Report, crate::attention::AttentionQueue) {
+        let ask = crate::ask::AskRequest::from_params(&json!({"question":"Choose?", "thread":"C123:1791300000.000001", "origin":{"terminal_handle":"old"}})).unwrap();
+        let mut report = Report::new(
+            &json!({"kind":"question", "summary":ask.question}),
+            ask.origin.clone(),
+            1,
+        )
+        .unwrap();
+        report.envoy = Some(EnvoyItem::ask(&ask, report.id.clone()));
+        let path = dir.join(crate::agent_reports::FILE);
+        Store::open(&path).unwrap().accept(report.clone()).unwrap();
+        Store::open(&path)
+            .unwrap()
+            .queue_envoy_answer(
+                &report.id,
+                &report.envoy.as_ref().unwrap().revision,
+                EnvoyAnswer {
+                    answer: answer.into(),
+                    text: "Guidance\nwith \"quotes\" and \u{1b}".into(),
+                },
+            )
+            .unwrap();
+        (
+            report,
+            crate::attention::AttentionQueue::load(dir.join(crate::attention::FILE)),
+        )
+    }
+
+    struct Sink(crossbeam_channel::Sender<Action>);
+    impl crate::actions::ActionExecutor for Sink {
+        fn execute(&self, action: &Action) -> Result<(), String> {
+            self.0.send(action.clone()).map_err(|e| e.to_string())
+        }
+    }
+
+    #[test]
+    fn every_answer_waits_offline_then_delivers_one_json_line_and_closes() {
+        for answer in ["yes", "no", "draft_reply", "ignore", "text"] {
+            let dir = tempfile::tempdir().unwrap();
+            let (report, mut attention) = queued(dir.path(), answer);
+            let mut core = AppEnvoy::load(dir.path().into());
+            assert!(core.next_answer(attention.ordered_entries(), 100).is_none());
+            core.handle = Some("new-envoy".into());
+            let (action, id, revision) =
+                core.next_answer(attention.ordered_entries(), 100).unwrap();
+            let Action::Send { handle, input } = &action else {
+                panic!("send")
+            };
+            assert_eq!(handle, "new-envoy");
+            assert!(input.enter);
+            let line = input.text.as_ref().unwrap();
+            assert!(!line.contains(['\n', '\r', '\u{1b}']));
+            let prefix = format!("Envoy answer from {}: ", crate::user::name());
+            let payload: Value = serde_json::from_str(line.strip_prefix(&prefix).unwrap()).unwrap();
+            assert_eq!(
+                payload,
+                json!({"item":report.id, "thread":"C123:1791300000.000001", "question":"Choose?", "answer":answer, "text":"Guidance\nwith \"quotes\" and \u{1b}"})
+            );
+            let (tx, rx) = crossbeam_channel::unbounded();
+            let mut runner = crate::actions::ActionRunner::spawn(Sink(tx), None);
+            let action_id = runner.submit(action);
+            core.answers.forwarding = Some((action_id, id, revision));
+            assert!(core.next_answer(attention.ordered_entries(), 100).is_none());
+            assert!(core.in_flight().is_some());
+            assert!(core.next_feedback(100).is_none());
+            let result = runner
+                .recv_timeout(std::time::Duration::from_secs(5))
+                .unwrap();
+            assert_eq!(rx.try_recv().unwrap(), result.action);
+            assert!(core.answer_done(&result, 100));
+            assert!(rx.try_recv().is_err());
+            attention.reload_reports().unwrap();
+            assert!(attention.ordered_entries().is_empty());
+            core = AppEnvoy::load(dir.path().into());
+            core.handle = Some("restarted".into());
+            assert!(
+                core.next_answer(attention.ordered_entries(), i64::MAX)
+                    .is_none()
+            );
+        }
+    }
+
+    #[test]
+    fn failed_answer_retries_after_sixty_seconds_and_stale_success_preserves_new_question() {
+        let dir = tempfile::tempdir().unwrap();
+        let (mut report, mut attention) = queued(dir.path(), "yes");
+        let mut core = AppEnvoy::load(dir.path().into());
+        core.handle = Some("envoy".into());
+        core.resetting = Some(9);
+        assert!(core.next_answer(attention.ordered_entries(), 100).is_none());
+        core.resetting = None;
+        core.feedback_forwarding = Some((8, "draft".into(), 0));
+        assert!(core.next_answer(attention.ordered_entries(), 100).is_none());
+        core.feedback_forwarding = None;
+        let (action, id, revision) = core.next_answer(attention.ordered_entries(), 100).unwrap();
+        core.answers.forwarding = Some((1, id, revision));
+        assert!(!core.answer_done(
+            &ActionResult {
+                id: 1,
+                action: action.clone(),
+                outcome: Err("offline".into()),
+                note: None
+            },
+            100
+        ));
+        assert!(
+            core.next_answer(attention.ordered_entries(), 60_099)
+                .is_none()
+        );
+        let (_, id, revision) = core
+            .next_answer(attention.ordered_entries(), 60_100)
+            .unwrap();
+        core.answers.forwarding = Some((2, id, revision));
+        report.summary = "New question?".into();
+        report.envoy.as_mut().unwrap().revision = "new-revision".into();
+        Store::open(&dir.path().join(crate::agent_reports::FILE))
+            .unwrap()
+            .upsert_envoy(report)
+            .unwrap();
+        assert!(core.answer_done(
+            &ActionResult {
+                id: 2,
+                action,
+                outcome: Ok(()),
+                note: None
+            },
+            60_100
+        ));
+        attention.reload_reports().unwrap();
+        assert_eq!(attention.ordered_entries().len(), 1);
+        assert_eq!(
+            attention.ordered_entries()[0]
+                .report
+                .as_ref()
+                .unwrap()
+                .summary,
+            "New question?"
+        );
+        assert!(
+            core.next_answer(attention.ordered_entries(), i64::MAX)
+                .is_none()
+        );
+    }
+}

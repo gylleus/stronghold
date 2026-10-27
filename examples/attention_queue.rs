@@ -1,6 +1,8 @@
 //! Add `--failures` to preview the run failure details with synthetic tasks.
 //!
 //! `STRONGHOLD_DATA_DIR=/tmp/queue-demo cargo run --example attention_queue -- --shot /tmp/queue.png`
+//! Envoy cards: add `--envoy`. If wgpu renders blank, build with `--features eframe/glow`
+//! and pass `--renderer glow`. Envoy fixtures always use a temporary report store.
 
 use eframe::egui::{self, Event, ViewportCommand};
 use std::time::{Duration, Instant};
@@ -21,10 +23,16 @@ fn main() -> eframe::Result {
         .position(|a| a == "--shot")
         .map(|i| args[i + 1].clone());
     let failures = args.iter().any(|a| a == "--failures");
-    let narrow = failures || args.iter().any(|a| a == "--narrow");
+    let envoy = args.iter().any(|a| a == "--envoy");
+    let narrow = failures || envoy || args.iter().any(|a| a == "--narrow");
     eframe::run_native(
         "Audience",
         eframe::NativeOptions {
+            renderer: args
+                .iter()
+                .position(|a| a == "--renderer")
+                .map(|i| args[i + 1].parse().expect("available renderer"))
+                .unwrap_or_default(),
             viewport: egui::ViewportBuilder::default().with_inner_size(if narrow {
                 [420.0, 800.0]
             } else {
@@ -36,6 +44,9 @@ fn main() -> eframe::Result {
         Box::new(move |cc| {
             stronghold::ui::theme::install(&cc.egui_ctx);
             let mut demo = Demo::new(shot, narrow);
+            if envoy {
+                demo.envoy_fixture();
+            }
             if failures {
                 demo.failure_fixture();
                 cc.egui_ctx
@@ -55,6 +66,7 @@ struct Demo {
     since: Instant,
     stage: u8,
     failures: bool,
+    envoy: bool,
 }
 
 impl Demo {
@@ -115,6 +127,7 @@ impl Demo {
             since: Instant::now(),
             stage: 0,
             failures: false,
+            envoy: false,
         }
     }
 
@@ -154,6 +167,55 @@ impl Demo {
         self.failures = true;
     }
 
+    fn envoy_fixture(&mut self) {
+        use serde_json::json;
+        let now = stronghold::control::server::now_ms();
+        let scratch = tempfile::tempdir().expect("fixture directory");
+        let dir = scratch.path();
+        for (i, (question, context, severity)) in [
+            (
+                "Should I ask for an updated delivery date?",
+                "The team asked whether Friday still works. No reply has been sent.",
+                "urgent",
+            ),
+            (
+                "Would you like a short reply drafted?",
+                "A separate thread needs your preference.",
+                "warn",
+            ),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let ask = stronghold::ask::AskRequest::from_params(&json!({"question":question,"context":context,"severity":severity,"thread":format!("C123:1791300000.00000{}", i+1),"origin":{"terminal_handle":"Envoy"}})).unwrap();
+            let mut report = stronghold::agent_reports::Report::new(
+                &json!({"kind":"question","summary":question}),
+                ask.origin.clone(),
+                now - 60_000,
+            )
+            .unwrap();
+            report.envoy = Some(stronghold::agent_reports::EnvoyItem::ask(
+                &ask,
+                report.id.clone(),
+            ));
+            report.label = "Envoy".into();
+            if i == 1 {
+                report.envoy.as_mut().unwrap().answer =
+                    Some(stronghold::agent_reports::EnvoyAnswer {
+                        answer: "draft_reply".into(),
+                        text: "Keep it short and friendly.".into(),
+                    });
+            }
+            stronghold::agent_reports::Store::open(&dir.join(stronghold::agent_reports::FILE))
+                .unwrap()
+                .accept(report)
+                .unwrap();
+        }
+        self.queue = AttentionQueue::load(dir.join(stronghold::attention::FILE));
+        self.snapshot.apply_reports(self.queue.ordered_entries());
+        self.envoy = true;
+    }
+
     fn capture(&mut self, ctx: &egui::Context) {
         let Some(path) = self.shot.as_ref() else {
             return;
@@ -162,8 +224,9 @@ impl Demo {
             i.raw.events.iter().find_map(|e| match e {
                 Event::Screenshot {
                     image, user_data, ..
-                } if user_data.data.as_ref().and_then(|d| d.downcast_ref::<u8>())
-                    == Some(&self.stage) =>
+                } if self.envoy
+                    || user_data.data.as_ref().and_then(|d| d.downcast_ref::<u8>())
+                        == Some(&self.stage) =>
                 {
                     Some(image.clone())
                 }
@@ -181,7 +244,7 @@ impl Demo {
             let bytes: Vec<u8> = image.pixels.iter().flat_map(|p| p.to_array()).collect();
             image::save_buffer(&file, &bytes, w as u32, h as u32, image::ColorType::Rgba8).unwrap();
             println!("saved {file}");
-            if self.failures {
+            if self.failures || self.envoy {
                 ctx.send_viewport_cmd(ViewportCommand::Close);
                 return;
             }
@@ -214,6 +277,21 @@ impl Demo {
 
 impl eframe::App for Demo {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+        if self.envoy {
+            egui::CentralPanel::default().show(ui, |ui| {
+                ui.heading("Attention · Envoy");
+                ui.label("Needs input · Slack events continue arriving");
+                stronghold::ui::agent_reports::rows_at(
+                    ui,
+                    self.queue.ordered_entries(),
+                    &self.snapshot,
+                    stronghold::control::server::now_ms(),
+                    false,
+                );
+            });
+            self.capture(ui.ctx());
+            return;
+        }
         if self.failures {
             egui::CentralPanel::default().show(ui, |ui| {
                 stronghold::ui::sidebar::sidebar(ui, &self.snapshot, &mut Default::default());
