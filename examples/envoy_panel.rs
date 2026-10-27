@@ -24,9 +24,11 @@ impl eframe::App for Demo {
         egui::CentralPanel::default().show(ui, |ui| {
             if let Some(action) = self.panel.show(ui, &self.drafts, &self.inbox, true, None) {
                 let (id, status, text) = match action {
-                    DraftAction::Approve { id, text } => (id, DraftStatus::DryRunSent, Some(text)),
+                    DraftAction::Approve { id, text, .. } => {
+                        (id, DraftStatus::DryRunSent, Some(text))
+                    }
                     DraftAction::ApproveLedger { id, .. } => (id, DraftStatus::DryRunSent, None),
-                    DraftAction::Reject(id) => (id, DraftStatus::Rejected, None),
+                    DraftAction::Reject { id, .. } => (id, DraftStatus::Rejected, None),
                     _ => return,
                 };
                 let draft = self.drafts.iter_mut().find(|d| d.id == id).unwrap();

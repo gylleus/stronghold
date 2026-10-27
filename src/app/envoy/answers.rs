@@ -6,7 +6,7 @@ use crate::{
 };
 
 pub(super) struct Answers {
-    path: PathBuf,
+    pub(super) path: PathBuf,
     pub forwarding: Option<(ActionId, String, String)>,
     retry: HashMap<(String, String), i64>,
     completion: Option<(String, String)>,

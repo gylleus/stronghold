@@ -6,7 +6,14 @@ use crate::{
 };
 use eframe::egui::{self, Ui};
 
-#[derive(Default)]
+pub struct EnvoyReview<'a> {
+    pub panel: &'a mut crate::ui::envoy::DraftsPanel,
+    pub drafts: &'a [crate::envoy::drafts::Draft],
+    pub inbox: &'a crate::envoy::inbox::Inbox,
+    pub dry_run: bool,
+}
+
+#[derive(Default, PartialEq, Eq)]
 pub struct Response {
     pub select: Option<NodeId>,
     pub start_dwarf: Option<crate::spawn::kickoff::Kickoff>,
@@ -21,15 +28,38 @@ pub struct Response {
     pub run_command: Option<(NodeId, String)>,
     pub envoy_answer: Option<(String, String, crate::agent_reports::EnvoyAnswer)>,
     pub close_envoy: Option<(String, String)>,
+    pub envoy_draft_action: Option<crate::ui::envoy::DraftAction>,
+    pub open_envoy_draft: Option<String>,
+    pub envoy_fix: Option<crate::envoy::EnvoyFix>,
+}
+
+impl Response {
+    pub(crate) fn record_interaction(
+        &self,
+        panel: &mut crate::ui::envoy::DraftsPanel,
+        ctx: &egui::Context,
+    ) {
+        if self != &Self::default() {
+            panel.note_interaction(ctx);
+        }
+    }
 }
 
 #[derive(Default)]
 pub struct Panel {
     open: bool,
+    focus: Option<String>,
+    scroll_to_item: bool,
     pub error: Option<String>,
 }
 
 impl Panel {
+    pub fn open_envoy_item(&mut self, key: &str) {
+        self.open = true;
+        self.focus = Some(key.into());
+        self.scroll_to_item = true;
+    }
+
     pub fn button(&mut self, ui: &mut Ui, entries: &[Entry]) {
         let now = crate::control::server::now_ms();
         let todos = entries
@@ -65,9 +95,10 @@ impl Panel {
         ctx: &egui::Context,
         entries: &[Entry],
         snapshot: &ClanSnapshot,
+        mut review: Option<EnvoyReview<'_>>,
     ) -> Response {
         let mut response = Response::default();
-        egui::Window::new("Reports")
+        let shown = egui::Window::new("Reports")
             .open(&mut self.open)
             .default_width(480.0)
             .default_height(420.0)
@@ -84,9 +115,23 @@ impl Panel {
                 if reports.is_empty() {
                     ui.weak("No pending reports.");
                 } else {
-                    response = rows(ui, &reports, snapshot);
+                    response = rows_inner(
+                        ui,
+                        &reports,
+                        snapshot,
+                        crate::control::server::now_ms(),
+                        true,
+                        review.as_mut(),
+                        self.focus.as_deref().map(|key| (key, self.scroll_to_item)),
+                    );
                 }
             });
+        if !self.open {
+            self.focus = None;
+        }
+        if shown.is_some() {
+            self.scroll_to_item = false;
+        }
         response
     }
 }
@@ -107,6 +152,29 @@ pub fn rows_at(
     snapshot: &ClanSnapshot,
     now: i64,
     bulk: bool,
+) -> Response {
+    rows_with_envoy(ui, entries, snapshot, now, bulk, None)
+}
+
+pub fn rows_with_envoy(
+    ui: &mut Ui,
+    entries: &[Entry],
+    snapshot: &ClanSnapshot,
+    now: i64,
+    bulk: bool,
+    review: Option<&mut EnvoyReview<'_>>,
+) -> Response {
+    rows_inner(ui, entries, snapshot, now, bulk, review, None)
+}
+
+fn rows_inner(
+    ui: &mut Ui,
+    entries: &[Entry],
+    snapshot: &ClanSnapshot,
+    now: i64,
+    bulk: bool,
+    mut review: Option<&mut EnvoyReview<'_>>,
+    focus: Option<(&str, bool)>,
 ) -> Response {
     let mut response = Response::default();
     let todos: Vec<_> = entries
@@ -194,16 +262,35 @@ pub fn rows_at(
         .iter()
         .partition(|e| bulk && crate::wrap_up::old_done(e, now));
     for entry in current {
-        row(ui, entry, snapshot, now, &mut response);
+        row(
+            ui,
+            entry,
+            snapshot,
+            now,
+            &mut response,
+            review.as_deref_mut(),
+            focus,
+        );
     }
     if !waiting.is_empty() {
         egui::CollapsingHeader::new(format!("Waiting to wrap ({})", waiting.len()))
             .default_open(false)
             .show(ui, |ui| {
                 for entry in waiting {
-                    row(ui, entry, snapshot, now, &mut response);
+                    row(
+                        ui,
+                        entry,
+                        snapshot,
+                        now,
+                        &mut response,
+                        review.as_deref_mut(),
+                        focus,
+                    );
                 }
             });
+    }
+    if let Some(review) = review {
+        response.record_interaction(review.panel, ui.ctx());
     }
     response
 }
@@ -274,9 +361,17 @@ fn todo_row(
     });
 }
 
-fn row(ui: &mut Ui, entry: &Entry, snapshot: &ClanSnapshot, now: i64, response: &mut Response) {
+fn row(
+    ui: &mut Ui,
+    entry: &Entry,
+    snapshot: &ClanSnapshot,
+    now: i64,
+    response: &mut Response,
+    review: Option<&mut EnvoyReview<'_>>,
+    item_focus: Option<(&str, bool)>,
+) {
     if entry.report.as_ref().is_some_and(|r| r.envoy.is_some()) {
-        envoy_row(ui, entry, snapshot, now, response);
+        envoy_row(ui, entry, snapshot, now, response, review, item_focus);
         return;
     }
     let id = NodeId(entry.node_id.clone());
@@ -373,6 +468,8 @@ fn envoy_row(
     snapshot: &ClanSnapshot,
     now: i64,
     response: &mut Response,
+    mut review: Option<&mut EnvoyReview<'_>>,
+    focus: Option<(&str, bool)>,
 ) {
     let report = entry.report.as_ref().expect("report");
     let item = report.envoy.as_ref().expect("Envoy item");
@@ -381,7 +478,12 @@ fn envoy_row(
         .iter()
         .find(|n| n.kind == crate::model::NodeKind::Envoy && n.live);
     ui.push_id(&report.id, |ui| {
-        egui::Frame::group(ui.style()).show(ui, |ui| {
+        let focused = focus.is_some_and(|(key, _)| key == item.key);
+        let mut frame = egui::Frame::group(ui.style());
+        if focused {
+            frame = frame.stroke(ui.visuals().selection.stroke);
+        }
+        let card = frame.show(ui, |ui| {
             ui.horizontal_wrapped(|ui| {
                 if ui
                     .add_enabled(node.is_some(), egui::Button::new("? Envoy"))
@@ -390,16 +492,25 @@ fn envoy_row(
                     response.select = node.map(|n| n.id.clone());
                 }
                 ui.weak(item.severity.title());
-                if ui
-                    .small_button("Acknowledge")
-                    .on_hover_text("Close silently without answering the Envoy")
-                    .clicked()
+                if item.kind == crate::agent_reports::EnvoyItemKind::Ask
+                    && ui
+                        .small_button(if item.drafts.is_empty() {
+                            "Acknowledge"
+                        } else {
+                            "Dismiss question"
+                        })
+                        .on_hover_text(if item.drafts.is_empty() {
+                            "Close silently without answering the Envoy"
+                        } else {
+                            "Close the question silently; pending drafts stay"
+                        })
+                        .clicked()
                 {
                     response.close_envoy = Some((report.id.clone(), item.revision.clone()));
                 }
             });
             ui.weak(crate::wrap_up::age(report.at_ms, now));
-            ui.label(&report.summary);
+            ui.label(report.summary_at(now));
             if !item.context.is_empty() {
                 ui.label(&item.context);
             }
@@ -437,7 +548,7 @@ fn envoy_row(
                     "Waiting for an Envoy session to start."
                 });
             } else if item.kind == crate::agent_reports::EnvoyItemKind::Ask {
-                let edit_id = egui::Id::new(("envoy-reply", &report.id));
+                let edit_id = ui.make_persistent_id(("envoy-reply", &report.id));
                 let mut text = ui
                     .ctx()
                     .data_mut(|d| d.get_temp::<String>(edit_id).unwrap_or_default());
@@ -479,7 +590,47 @@ fn envoy_row(
                     ui.weak("Your answer will wait for an Envoy session to start.");
                 }
             }
+            for member in &item.drafts {
+                ui.separator();
+                if let Some(review) = review.as_deref_mut() {
+                    if let Some(draft) = review.drafts.iter().find(|d| {
+                        d.id == member.payload_ref
+                            && d.status == crate::envoy::drafts::DraftStatus::Pending
+                    }) {
+                        if let Some(action) =
+                            review
+                                .panel
+                                .attention_card(ui, draft, review.inbox, review.dry_run)
+                        {
+                            response.envoy_draft_action = Some(action);
+                        }
+                    } else {
+                        ui.weak("Draft unavailable; reopen the Inbox to check its status.");
+                    }
+                } else {
+                    ui.label(format!("{}: {}", member.destination, member.first_line));
+                }
+                if ui.button("Open in Envoy Inbox").clicked() {
+                    response.open_envoy_draft = Some(member.payload_ref.clone());
+                }
+            }
+            if let Some(stuck) = &item.stuck {
+                ui.horizontal_wrapped(|ui| {
+                    for fix in &stuck.fixes {
+                        let label = match fix {
+                            crate::envoy::EnvoyFix::DeliverNow => "Deliver now",
+                            crate::envoy::EnvoyFix::OpenEnvoy => "Open the Envoy",
+                        };
+                        if ui.button(label).clicked() {
+                            response.envoy_fix = Some(*fix);
+                        }
+                    }
+                });
+            }
         });
+        if focused && focus.is_some_and(|(_, scroll)| scroll) {
+            card.response.scroll_to_me(Some(egui::Align::Center));
+        }
     });
 }
 
@@ -534,6 +685,66 @@ mod tests {
             entries[0].report.as_ref().unwrap().id
         );
         assert!(response.envoy_answer.is_none());
+    }
+
+    #[test]
+    fn reply_editors_are_independent_when_both_surfaces_show_the_same_card() {
+        let entries = vec![envoy_entry()];
+        let ctx = egui::Context::default();
+        let mut time = 0.0;
+        let mut frame = |events| {
+            time += 0.02;
+            let mut output = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(1000.0, 600.0),
+                    )),
+                    time: Some(time),
+                    events,
+                    ..Default::default()
+                },
+                |ui| {
+                    ui.columns(2, |columns| {
+                        for (surface, column) in columns.iter_mut().enumerate() {
+                            column.push_id(surface, |ui| {
+                                rows_at(ui, &entries, &ClanSnapshot::default(), 10, false)
+                            });
+                        }
+                    });
+                },
+            );
+            output.textures_delta.clear();
+            output
+        };
+        let output = frame(vec![]);
+        let at = crate::ui::test_util::text_center(&output, "Reply to Envoy…").unwrap();
+        let button = |pressed| egui::Event::PointerButton {
+            pos: at,
+            pressed,
+            button: egui::PointerButton::Primary,
+            modifiers: egui::Modifiers::NONE,
+        };
+        frame(vec![egui::Event::PointerMoved(at), button(true)]);
+        frame(vec![button(false)]);
+        frame(vec![egui::Event::Text("Only this surface".into())]);
+        let output = frame(vec![]);
+        fn occurrences(shape: &egui::Shape) -> usize {
+            match shape {
+                egui::Shape::Text(t) => usize::from(t.galley.text() == "Only this surface"),
+                egui::Shape::Vec(shapes) => shapes.iter().map(occurrences).sum(),
+                _ => 0,
+            }
+        }
+        assert_eq!(
+            output
+                .shapes
+                .iter()
+                .map(|s| occurrences(&s.shape))
+                .sum::<usize>(),
+            1
+        );
+        assert!(crate::ui::test_util::text_center(&output, "Reply to Envoy…").is_some());
     }
 
     #[test]
@@ -736,21 +947,23 @@ mod tests {
             click_label("Reports (1)", |ui| panel.button(ui, &entries));
             assert!(panel.open);
             click_label("Please read this report", |ui| {
-                panel.show(ui.ctx(), &entries, &snapshot)
+                panel.show(ui.ctx(), &entries, &snapshot, None)
             });
             let opened = click_label("https://example.com/report", |ui| {
-                panel.show(ui.ctx(), &entries, &snapshot)
+                panel.show(ui.ctx(), &entries, &snapshot, None)
             });
             assert_eq!(opened.open.as_deref(), Some("https://example.com/report"));
             assert_eq!(opened.open_node, Some(NodeId::terminal("gone")));
             let started = click_label("Start dwarf", |ui| {
-                panel.show(ui.ctx(), &entries, &snapshot)
+                panel.show(ui.ctx(), &entries, &snapshot, None)
             });
             let kickoff = started.start_dwarf.unwrap();
             assert!(kickoff.context.contains("Please read this report"));
             assert_eq!(kickoff.link, "https://example.com/report");
             assert!(started.acknowledge.is_empty());
-            let dismissed = click_label("Dismiss", |ui| panel.show(ui.ctx(), &entries, &snapshot));
+            let dismissed = click_label("Dismiss", |ui| {
+                panel.show(ui.ctx(), &entries, &snapshot, None)
+            });
             assert_eq!(dismissed.acknowledge, [NodeId::terminal("gone")]);
         }
     }

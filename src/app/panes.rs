@@ -221,7 +221,7 @@ impl StrongholdApp {
         if let Some(id) = whip_pick {
             self.select_and_focus(id);
         }
-        self.report_actions(report_response);
+        self.report_actions(ui.ctx(), report_response);
     }
 
     /// The farm with its hidden-selection notice.

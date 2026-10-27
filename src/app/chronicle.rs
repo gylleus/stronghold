@@ -103,10 +103,13 @@ impl StrongholdApp {
             );
         }
         if let Some(url) = self.chronicle.panel.show(ui, &self.chronicle.snapshot) {
-            self.report_actions(crate::ui::agent_reports::Response {
-                open: Some(url),
-                ..Default::default()
-            });
+            self.report_actions(
+                ui.ctx(),
+                crate::ui::agent_reports::Response {
+                    open: Some(url),
+                    ..Default::default()
+                },
+            );
         }
     }
     pub(super) fn away_card(&mut self, ui: &mut egui::Ui) -> Option<f32> {

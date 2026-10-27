@@ -32,7 +32,25 @@ pub(super) fn gate_targets(
 }
 
 impl StrongholdApp {
-    pub(super) fn report_actions(&mut self, response: crate::ui::agent_reports::Response) {
+    pub(super) fn report_actions(
+        &mut self,
+        ctx: &eframe::egui::Context,
+        response: crate::ui::agent_reports::Response,
+    ) {
+        // Compact rows have no review panel, but their actions can also move draft cards.
+        response.record_interaction(&mut self.envoy_panel, ctx);
+        if let Some(action) = response.envoy_draft_action {
+            self.apply_envoy_panel_action(action);
+        }
+        if let Some(id) = response.open_envoy_draft {
+            self.open_envoy_draft(Some(id));
+        }
+        if let Some(fix) = response
+            .envoy_fix
+            .and_then(|fix| self.envoy_core.current_stuck_fix(fix, super::now_ms()))
+        {
+            self.fix_envoy_stuck(fix);
+        }
         if let Some((id, revision, answer)) = response.envoy_answer {
             self.reports_panel.error = self
                 .attention

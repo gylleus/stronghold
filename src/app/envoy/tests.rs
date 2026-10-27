@@ -290,13 +290,14 @@ fn fixture_to_mcp_to_panel_approval_dry_live_and_secret_block() {
                 None,
             )
         });
-        let Some(DraftAction::Approve { id, text }) = action else {
+        let Some(DraftAction::Approve { id, revision, text }) = action else {
             panic!("pointer approval missing");
         };
         assert_eq!(text, edited);
         let (_, result) = core.panel_action(
             DraftAction::Approve {
                 id: id.clone(),
+                revision,
                 text,
             },
             true,
@@ -800,7 +801,10 @@ fn reject_removes_the_item_from_the_inbox() {
         ))
         .unwrap();
     let (_, result) = core.panel_action(
-        crate::ui::envoy::DraftAction::Reject(draft.id.clone()),
+        crate::ui::envoy::DraftAction::Reject {
+            id: draft.id.clone(),
+            revision: draft.revision,
+        },
         false,
         |_| panic!("reject must not send"),
     );
@@ -978,7 +982,10 @@ fn rejection_resolves_its_alert_without_reading_another_pending_drafts_alert() {
         drafts.push(draft);
     }
     core.panel_action(
-        crate::ui::envoy::DraftAction::Reject(drafts[0].id.clone()),
+        crate::ui::envoy::DraftAction::Reject {
+            id: drafts[0].id.clone(),
+            revision: drafts[0].revision,
+        },
         false,
         |_| false,
     )
@@ -2311,6 +2318,7 @@ fn feedback_round_trip_panel_terminal_mcp_revision_and_fresh_approval() {
         approve,
         DraftAction::Approve {
             id: id.clone(),
+            revision: core.drafts()[0].revision,
             text: "Could you send us a link?".into()
         }
     );
@@ -2452,7 +2460,10 @@ fn ledger_app_dry_run_rejection_and_failed_worker_never_retry() {
         let id = core.drafts()[0].id.clone();
         if mode == "reject" {
             core.panel_action(
-                crate::ui::envoy::DraftAction::Reject(id.clone()),
+                crate::ui::envoy::DraftAction::Reject {
+                    id: id.clone(),
+                    revision: core.drafts()[0].revision,
+                },
                 false,
                 |_| panic!("no King"),
             )
@@ -2736,6 +2747,7 @@ fn commitments_questions_and_unknown_classification_wait_even_under_wildcard_aut
             core.panel_action(
                 crate::ui::envoy::DraftAction::Approve {
                     id: draft.id,
+                    revision: draft.revision,
                     text: draft.text,
                 },
                 false,

@@ -637,7 +637,7 @@ Threshold notifications fire once at 80% and once at 95% for each provider/windo
 receipts stored in `quota-alerts.json` across app restarts. Failed or expired readings do not
 raise new notifications.
 
-### Envoy question items
+### Envoy attention items
 
 Envoy `ask_user` accepts `thread: "<conversation>:<thread_ts>"`; pass the root message `ts`
 when it has no `thread_ts`. Without it, Stronghold derives the key from a Slack permalink
@@ -648,12 +648,29 @@ Items survive alert reads, terminal closure, app restart and unrelated typed eve
 
 The attention card offers a reply box and Yes / No / Draft reply / Ignore. Answers persist
 before delivery and wait for the current Envoy's empty prompt, sharing the event/feedback
-input gate. Delivery closes and archives the item; failed delivery retries after 60 seconds.
+input gate. Delivery closes and archives the question; failed delivery retries after 60 seconds.
 If the app crashes after terminal acceptance but before saving completion, the answer may
 repeat after restart; act once per item and question. Acknowledge
-closes silently. `attention_queue` exposes `item_id` plus `envoy` metadata (kind, key, thread,
+closes the question silently; pending drafts stay on the card. `attention_queue` exposes `item_id` plus `envoy` metadata (kind, key, thread,
 severity, revision, context, payload_ref, superseded_answer and queued answer); `king_inbox` uses the report `id`.
 The live Envoy shows `needs_input` while items remain open, without blocking Slack intake.
+
+Every Pending draft also appears on its thread's card, including drafts saved before startup.
+A newer ask never hides a pending draft; a card can contain both the open question and multiple
+drafts. Draft-only cards have kind `draft` and `payload_ref` naming the first draft. The
+`envoy.drafts` members each expose `payload_ref` (draft id), revision, destination,
+bounded first line and creation time. Full text stays in the DraftQueue. Reports offers the
+same editor, feedback and pointer-only Send / Give to the King / Approve Ledger entry and
+Decline controls as the Envoy Inbox, with the same guards and dry-run behavior. Narrow rows
+only open the Inbox. Leaving Pending removes the draft member; answering a question leaves
+its pending drafts intact. Neither tool can approve a draft.
+
+A single urgent `stuck` item exists while delivery is stalled. Its summary shows event count,
+wait in minutes and the safe reason label; its `stuck` metadata contains count,
+`pending_since_ms`, reason and current fixes. Deliver now retries normal delivery when allowed;
+Open the Envoy opens its terminal. There is no clear-prompt control. The stuck alert opens
+this item; it disappears when the condition clears. Composer text and diagnostic detail are
+never included in this metadata.
 
 Envoy items are saved in `envoy-items.json` under the same lock as `agent-reports.json`, so
 older MCP processes writing ordinary reports cannot strip their metadata or queued answers.

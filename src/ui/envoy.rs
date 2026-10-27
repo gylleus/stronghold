@@ -17,6 +17,7 @@ pub enum DraftAction {
     },
     Approve {
         id: String,
+        revision: u64,
         text: String,
     },
     Feedback {
@@ -24,7 +25,10 @@ pub enum DraftAction {
         revision: u64,
         text: String,
     },
-    Reject(String),
+    Reject {
+        id: String,
+        revision: u64,
+    },
     DismissEvent(String),
     StartDwarf(crate::spawn::kickoff::Kickoff),
     DismissRequest(String),
@@ -239,11 +243,7 @@ impl DraftsPanel {
         });
         let mut action = None;
         let now = ui.input(|i| i.time);
-        let ready = self.last_action_at.is_none_or(|at| now - at >= 0.6);
-        if !ready {
-            ui.ctx()
-                .request_repaint_after(std::time::Duration::from_millis(100));
-        }
+        let ready = self.cooldown_ready(ui);
         if self.tab.is_none() {
             self.open(drafts);
         }
@@ -518,6 +518,44 @@ impl DraftsPanel {
         action
     }
 
+    pub(crate) fn note_interaction(&mut self, ctx: &egui::Context) {
+        self.last_action_at = Some(ctx.input(|i| i.time));
+    }
+
+    fn cooldown_ready(&self, ui: &Ui) -> bool {
+        let ready = self
+            .last_action_at
+            .is_none_or(|at| ui.input(|i| i.time) - at >= 0.6);
+        if !ready {
+            ui.ctx()
+                .request_repaint_after(std::time::Duration::from_millis(100));
+        }
+        ready
+    }
+
+    pub fn attention_card(
+        &mut self,
+        ui: &mut Ui,
+        draft: &Draft,
+        inbox: &Inbox,
+        dry_run: bool,
+    ) -> Option<DraftAction> {
+        if dry_run {
+            ui.strong(DRY_RUN_BANNER);
+        }
+        let now = ui.input(|i| i.time);
+        let ready = self.cooldown_ready(ui);
+        let action = ui
+            .push_id(("attention-draft", &draft.id), |ui| {
+                self.pending_card(ui, draft, inbox, dry_run, ready)
+            })
+            .inner;
+        if action.is_some() {
+            self.last_action_at = Some(now);
+        }
+        action
+    }
+
     fn pending_card(
         &mut self,
         ui: &mut Ui,
@@ -636,6 +674,7 @@ impl DraftsPanel {
                 } else {
                     DraftAction::Approve {
                         id: draft.id.clone(),
+                        revision: draft.revision,
                         text: text.clone(),
                     }
                 });
@@ -659,7 +698,10 @@ impl DraftsPanel {
                     "Do not send this message; cancel any scheduled send"
                 });
             if deliberate_click(&response) {
-                action = Some(DraftAction::Reject(draft.id.clone()));
+                action = Some(DraftAction::Reject {
+                    id: draft.id.clone(),
+                    revision: draft.revision,
+                });
             }
             ui.add_space(12.0);
             if delete_button(
@@ -1113,7 +1155,10 @@ mod tests {
         assert!(h.visible("Outcome unknown; check the Ledger"));
         assert_eq!(
             h.click("Reject"),
-            Some(DraftAction::Reject("ledger-fixture".into()))
+            Some(DraftAction::Reject {
+                id: "ledger-fixture".into(),
+                revision: h.drafts[0].revision
+            })
         );
         h.drafts[0].status = DraftStatus::Approved;
         h.click("Outbox");
@@ -1266,6 +1311,7 @@ mod tests {
             action,
             Some(DraftAction::Approve {
                 id: drafts[0].id.clone(),
+                revision: drafts[0].revision,
                 text: "Edited final text".into()
             })
         );
@@ -1278,7 +1324,10 @@ mod tests {
                 true,
                 None
             )),
-            Some(DraftAction::Reject(drafts[0].id.clone()))
+            Some(DraftAction::Reject {
+                id: drafts[0].id.clone(),
+                revision: drafts[0].revision
+            })
         );
     }
 
@@ -1519,6 +1568,7 @@ mod tests {
             h.click("Send"),
             Some(DraftAction::Approve {
                 id: h.drafts[0].id.clone(),
+                revision: h.drafts[0].revision,
                 text: "Could you send a link?".into()
             })
         );
@@ -1679,7 +1729,10 @@ mod tests {
         assert!(h.visible("Why: Unblock review"));
         assert_eq!(
             h.click("Don't send"),
-            Some(DraftAction::Reject("draft-1".into()))
+            Some(DraftAction::Reject {
+                id: "draft-1".into(),
+                revision: h.drafts[0].revision
+            })
         );
     }
 

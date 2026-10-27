@@ -33,7 +33,9 @@ fn main() -> eframe::Result {
                 .position(|a| a == "--renderer")
                 .map(|i| args[i + 1].parse().expect("available renderer"))
                 .unwrap_or_default(),
-            viewport: egui::ViewportBuilder::default().with_inner_size(if narrow {
+            viewport: egui::ViewportBuilder::default().with_inner_size(if envoy {
+                [740.0, 950.0]
+            } else if narrow {
                 [420.0, 800.0]
             } else {
                 [1280.0, 800.0]
@@ -67,6 +69,8 @@ struct Demo {
     stage: u8,
     failures: bool,
     envoy: bool,
+    drafts: Vec<stronghold::envoy::drafts::Draft>,
+    draft_panel: stronghold::ui::envoy::DraftsPanel,
 }
 
 impl Demo {
@@ -128,6 +132,8 @@ impl Demo {
             stage: 0,
             failures: false,
             envoy: false,
+            drafts: Vec::new(),
+            draft_panel: Default::default(),
         }
     }
 
@@ -172,48 +178,49 @@ impl Demo {
         let now = stronghold::control::server::now_ms();
         let scratch = tempfile::tempdir().expect("fixture directory");
         let dir = scratch.path();
-        for (i, (question, context, severity)) in [
-            (
-                "Should I ask for an updated delivery date?",
-                "The team asked whether Friday still works. No reply has been sent.",
-                "urgent",
-            ),
-            (
-                "Would you like a short reply drafted?",
-                "A separate thread needs your preference.",
-                "warn",
-            ),
-        ]
-        .into_iter()
-        .enumerate()
-        {
-            let ask = stronghold::ask::AskRequest::from_params(&json!({"question":question,"context":context,"severity":severity,"thread":format!("C123:1791300000.00000{}", i+1),"origin":{"terminal_handle":"Envoy"}})).unwrap();
-            let mut report = stronghold::agent_reports::Report::new(
-                &json!({"kind":"question","summary":question}),
-                ask.origin.clone(),
-                now - 60_000,
-            )
-            .unwrap();
-            report.envoy = Some(stronghold::agent_reports::EnvoyItem::ask(
-                &ask,
-                report.id.clone(),
-            ));
-            report.label = "Envoy".into();
-            if i == 0 {
-                report.envoy.as_mut().unwrap().superseded_answer = true;
-            }
-            if i == 1 {
-                report.envoy.as_mut().unwrap().answer =
-                    Some(stronghold::agent_reports::EnvoyAnswer {
-                        answer: "draft_reply".into(),
-                        text: "Keep it short and friendly.".into(),
-                    });
-            }
+        let ask = stronghold::ask::AskRequest::from_params(&json!({
+            "question":"Does Friday still work for the delivery?", "context":"Review this reply, or give me a new date.",
+            "severity":"warn", "thread":"C123:1791300000.000001", "origin":{"terminal_handle":"Envoy"}
+        })).unwrap();
+        let mut report = stronghold::agent_reports::Report::new(
+            &json!({"kind":"question", "summary":ask.question}),
+            ask.origin.clone(),
+            now - 60_000,
+        )
+        .unwrap();
+        report.envoy = Some(stronghold::agent_reports::EnvoyItem::ask(
+            &ask,
+            report.id.clone(),
+        ));
+        report.label = "Envoy".into();
+        let mut draft = stronghold::envoy::drafts::Draft::reply(
+            stronghold::envoy::drafts::ReplyTo { conversation:"C123".into(), ts:"1791300000.000001".into() },
+            None, "Friday works for me. Please send the final checklist by Thursday afternoon so I can review it before delivery.".into(),
+            "The team needs a confirmed delivery date.".into(), now - 50_000,
+        );
+        draft.id = "envoy-draft-39".into();
+        self.drafts = vec![draft];
+        let mut store =
             stronghold::agent_reports::Store::open(&dir.join(stronghold::agent_reports::FILE))
-                .unwrap()
-                .accept(report)
                 .unwrap();
-        }
+        store.upsert_envoy(report).unwrap();
+        store
+            .reconcile_envoy_items(&stronghold::agent_reports::envoy::items::DerivedItems::new(
+                Some(&self.drafts),
+                Some(&stronghold::envoy::EnvoyStuck {
+                    count: 3,
+                    waited_ms: 7 * 60_000,
+                    reason: stronghold::envoy::EnvoyBlockReason::Waiting,
+                    detail: String::new(),
+                    fixes: vec![
+                        stronghold::envoy::EnvoyFix::DeliverNow,
+                        stronghold::envoy::EnvoyFix::OpenEnvoy,
+                    ],
+                }),
+                now,
+            ))
+            .unwrap();
+        drop(store);
         self.queue = AttentionQueue::load(dir.join(stronghold::attention::FILE));
         self.snapshot.apply_reports(self.queue.ordered_entries());
         self.envoy = true;
@@ -284,12 +291,18 @@ impl eframe::App for Demo {
             egui::CentralPanel::default().show(ui, |ui| {
                 ui.heading("Attention · Envoy");
                 ui.label("Needs input · Slack events continue arriving");
-                stronghold::ui::agent_reports::rows_at(
+                stronghold::ui::agent_reports::rows_with_envoy(
                     ui,
                     self.queue.ordered_entries(),
                     &self.snapshot,
                     stronghold::control::server::now_ms(),
                     false,
+                    Some(&mut stronghold::ui::agent_reports::EnvoyReview {
+                        panel: &mut self.draft_panel,
+                        drafts: &self.drafts,
+                        inbox: &Default::default(),
+                        dry_run: true,
+                    }),
                 );
             });
             self.capture(ui.ctx());
