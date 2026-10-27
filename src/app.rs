@@ -1374,6 +1374,13 @@ impl eframe::App for StrongholdApp {
             self.screen = Some(update);
         }
         self.sync_envoy_core();
+        match self
+            .envoy_core
+            .reconcile_attention(&mut self.attention, now_ms())
+        {
+            Ok(changed) => rebuild |= changed,
+            Err(error) => log::warn!("Envoy attention items: {error}"),
+        }
         rebuild |= self.poll_whip();
         rebuild |= std::mem::take(&mut self.overlays_changed);
         self.poll_quota();
@@ -1560,6 +1567,14 @@ impl eframe::App for StrongholdApp {
             ui.ctx(),
             self.attention.ordered_entries(),
             self.snapshot.as_ref().unwrap_or(&ClanSnapshot::default()),
+            Some(crate::ui::agent_reports::EnvoyReview {
+                panel: &mut self.envoy_panel,
+                drafts: self.envoy_core.drafts(),
+                inbox: self.envoy_core.inbox(),
+                dry_run: self.envoy_core.settings().dry_run,
+                focus: None,
+                scroll_to_focus: false,
+            }),
         );
         self.report_actions(report_response);
         let terminals = self

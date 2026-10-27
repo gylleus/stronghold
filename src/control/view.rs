@@ -622,7 +622,7 @@ impl StatusView {
                         action: r.action.clone(),
                         action_type: r.action_type.clone(),
                         snoozed_until_ms: r.snoozed_until_ms,
-                        summary: r.summary.clone(),
+                        summary: r.summary_at(self.published_at_ms),
                         url: r.url.clone(),
                         agent_label: r.label.clone(),
                         age_ms: (self.published_at_ms - r.at_ms).max(0),

@@ -24,7 +24,8 @@ pub mod worker;
 /// App-internal link; never a Slack send or a browser destination.
 pub const DRAFT_LINK_PREFIX: &str = "envoy:draft:";
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum EnvoyFix {
     DeliverNow,
     OpenEnvoy,

@@ -211,7 +211,7 @@ fn reports_snapshot(path: &Path, since: i64, until: i64) -> Value {
     messages.sort_by(|a, b| b.at_ms.cmp(&a.at_ms).then_with(|| a.id.cmp(&b.id)));
     messages.dedup_by(|a, b| a.id == b.id);
     json!({"messages": messages.iter().take(100).map(|m| json!({
-        "at_ms": m.at_ms, "kind": m.kind, "message": m.summary, "url": m.url
+        "at_ms": m.at_ms, "kind": m.kind, "message": m.summary_at(until), "url": m.url
     })).collect::<Vec<_>>(), "incomplete": incomplete, "truncated": messages.len() > 100})
 }
 

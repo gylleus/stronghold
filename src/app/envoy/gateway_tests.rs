@@ -234,6 +234,7 @@ fn gateway_mcp_to_event_route_approval_fast_reply_and_safe_terminal_delivery() {
     core.panel_action(
         crate::ui::envoy::DraftAction::Approve {
             id: draft.id.clone(),
+            revision: draft.revision,
             text: draft.text.clone(),
         },
         false,
@@ -348,6 +349,7 @@ fn claimed_instruction_waits_for_click_under_auto_policy() {
     core.panel_action(
         crate::ui::envoy::DraftAction::Approve {
             id: draft.id.clone(),
+            revision: draft.revision,
             text: draft.text.clone(),
         },
         false,
@@ -461,7 +463,10 @@ fn auto_veto_cancel_dry_run_and_restart_keep_manual_drafts_manual() {
         let id = submit(&mut core, "cancel ask");
         let draft = route(&mut core, &id);
         core.panel_action(
-            crate::ui::envoy::DraftAction::Reject(draft.id.clone()),
+            crate::ui::envoy::DraftAction::Reject {
+                id: draft.id.clone(),
+                revision: draft.revision,
+            },
             false,
             |_| false,
         )

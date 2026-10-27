@@ -5,6 +5,9 @@ use crate::{ask::AskRequest, notify::Severity};
 use serde::{Deserialize, Serialize};
 use std::io;
 
+pub mod items;
+pub use items::{EnvoyDraftItem, EnvoyStuckItem};
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum EnvoyItemKind {
@@ -40,6 +43,10 @@ pub struct EnvoyItem {
     pub answer: Option<EnvoyAnswer>,
     #[serde(default)]
     pub superseded_answer: bool,
+    #[serde(default)]
+    pub drafts: Vec<EnvoyDraftItem>,
+    #[serde(default)]
+    pub stuck: Option<EnvoyStuckItem>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -66,6 +73,8 @@ impl EnvoyItem {
             notification_id: None,
             answer: None,
             superseded_answer: false,
+            drafts: Vec::new(),
+            stuck: None,
         }
     }
 }
@@ -98,6 +107,8 @@ impl Store {
         let mut notification = None;
         if let Some(previous) = previous {
             report.id = previous.id.clone();
+            report.envoy.as_mut().expect("Envoy item").drafts =
+                previous.envoy.as_ref().expect("Envoy item").drafts.clone();
             notification = previous.envoy.as_ref().and_then(|e| e.notification_id);
             report.envoy.as_mut().expect("Envoy item").superseded_answer = previous
                 .envoy
@@ -149,9 +160,24 @@ impl Store {
             .iter_mut()
             .find(|r| r.id == id && r.envoy.as_ref().is_some_and(|e| e.revision == revision))
         {
+            if report
+                .envoy
+                .as_ref()
+                .is_none_or(|item| item.kind != EnvoyItemKind::Ask)
+            {
+                return Err(io::Error::other(
+                    "Resolve this item through its draft or delivery controls",
+                ));
+            }
             report.acknowledged = true;
             self.archive()?;
-            self.reports.retain(|r| r.id != id);
+            if let Some(report) = self.reports.iter_mut().find(|r| r.id == id)
+                && !report.envoy.as_ref().expect("Envoy item").drafts.is_empty()
+            {
+                items::show_drafts(report);
+            } else {
+                self.reports.retain(|r| r.id != id);
+            }
             self.save()?;
         }
         Ok(())

@@ -25,9 +25,7 @@ impl AppEnvoy {
         client: impl FnMut(&str, Value) -> Result<Value, String> + Send + 'static,
     ) -> Result<bool, String> {
         if self.dispatch_blocked {
-            return Err(
-                "Dispatch paused after settings persistence failure; save settings again".into(),
-            );
+            return Err(DISPATCH_PAUSED.into());
         }
         let dry_run = self.settings.dry_run;
         // Persist approval before starting the external write; restarts never replay it.

@@ -30,6 +30,7 @@ const PENDING_EVERY_MS: i64 = 5_000;
 
 #[derive(Debug, PartialEq, Eq)]
 enum EnvoyNoticeRoute {
+    Stuck,
     Draft(String),
     Inbox,
 }
@@ -37,6 +38,9 @@ enum EnvoyNoticeRoute {
 fn envoy_notice_route(entry: &Entry) -> Option<EnvoyNoticeRoute> {
     if entry.source != Source::Envoy {
         return None;
+    }
+    if entry.title == "Envoy events stuck" {
+        return Some(EnvoyNoticeRoute::Stuck);
     }
     if let Some(id) = entry
         .url
@@ -227,11 +231,13 @@ impl StrongholdApp {
         let Some(route) = envoy_notice_route(entry) else {
             return false;
         };
-        self.envoy_core.open_request = true;
-        self.envoy_core.open_draft = match route {
-            EnvoyNoticeRoute::Draft(id) => Some(id),
-            EnvoyNoticeRoute::Inbox => None,
-        };
+        match route {
+            EnvoyNoticeRoute::Draft(id) => self.open_envoy_draft(Some(id)),
+            EnvoyNoticeRoute::Inbox => self.open_envoy_draft(None),
+            EnvoyNoticeRoute::Stuck => self
+                .reports_panel
+                .open_envoy_item(crate::agent_reports::envoy::items::STUCK_KEY),
+        }
         true
     }
     /// Runs `n` through the dispatcher under the saved settings and delivers it.
@@ -974,6 +980,8 @@ mod envoy_link_tests {
         );
         entry.sender = None;
         assert_eq!(envoy_notice_route(&entry), Some(EnvoyNoticeRoute::Inbox));
+        entry.title = "Envoy events stuck".into();
+        assert_eq!(envoy_notice_route(&entry), Some(EnvoyNoticeRoute::Stuck));
         entry.source = Source::Agent;
         assert_eq!(
             envoy_notice_route(&entry),

@@ -6,6 +6,15 @@ use crate::{
 };
 use eframe::egui::{self, Ui};
 
+pub struct EnvoyReview<'a> {
+    pub panel: &'a mut crate::ui::envoy::DraftsPanel,
+    pub drafts: &'a [crate::envoy::drafts::Draft],
+    pub inbox: &'a crate::envoy::inbox::Inbox,
+    pub dry_run: bool,
+    pub focus: Option<String>,
+    pub scroll_to_focus: bool,
+}
+
 #[derive(Default)]
 pub struct Response {
     pub select: Option<NodeId>,
@@ -21,15 +30,26 @@ pub struct Response {
     pub run_command: Option<(NodeId, String)>,
     pub envoy_answer: Option<(String, String, crate::agent_reports::EnvoyAnswer)>,
     pub close_envoy: Option<(String, String)>,
+    pub envoy_draft_action: Option<crate::ui::envoy::DraftAction>,
+    pub open_envoy_draft: Option<String>,
+    pub envoy_fix: Option<crate::envoy::EnvoyFix>,
 }
 
 #[derive(Default)]
 pub struct Panel {
     open: bool,
+    focus: Option<String>,
+    scroll_to_item: bool,
     pub error: Option<String>,
 }
 
 impl Panel {
+    pub fn open_envoy_item(&mut self, key: &str) {
+        self.open = true;
+        self.focus = Some(key.into());
+        self.scroll_to_item = true;
+    }
+
     pub fn button(&mut self, ui: &mut Ui, entries: &[Entry]) {
         let now = crate::control::server::now_ms();
         let todos = entries
@@ -65,9 +85,14 @@ impl Panel {
         ctx: &egui::Context,
         entries: &[Entry],
         snapshot: &ClanSnapshot,
+        mut review: Option<EnvoyReview<'_>>,
     ) -> Response {
         let mut response = Response::default();
-        egui::Window::new("Reports")
+        if let Some(review) = &mut review {
+            review.focus = self.focus.clone();
+            review.scroll_to_focus = self.scroll_to_item;
+        }
+        let shown = egui::Window::new("Reports")
             .open(&mut self.open)
             .default_width(480.0)
             .default_height(420.0)
@@ -84,9 +109,22 @@ impl Panel {
                 if reports.is_empty() {
                     ui.weak("No pending reports.");
                 } else {
-                    response = rows(ui, &reports, snapshot);
+                    response = rows_with_envoy(
+                        ui,
+                        &reports,
+                        snapshot,
+                        crate::control::server::now_ms(),
+                        true,
+                        review.as_mut(),
+                    );
                 }
             });
+        if !self.open {
+            self.focus = None;
+        }
+        if shown.is_some() {
+            self.scroll_to_item = false;
+        }
         response
     }
 }
@@ -107,6 +145,17 @@ pub fn rows_at(
     snapshot: &ClanSnapshot,
     now: i64,
     bulk: bool,
+) -> Response {
+    rows_with_envoy(ui, entries, snapshot, now, bulk, None)
+}
+
+pub fn rows_with_envoy(
+    ui: &mut Ui,
+    entries: &[Entry],
+    snapshot: &ClanSnapshot,
+    now: i64,
+    bulk: bool,
+    mut review: Option<&mut EnvoyReview<'_>>,
 ) -> Response {
     let mut response = Response::default();
     let todos: Vec<_> = entries
@@ -194,14 +243,28 @@ pub fn rows_at(
         .iter()
         .partition(|e| bulk && crate::wrap_up::old_done(e, now));
     for entry in current {
-        row(ui, entry, snapshot, now, &mut response);
+        row(
+            ui,
+            entry,
+            snapshot,
+            now,
+            &mut response,
+            review.as_deref_mut(),
+        );
     }
     if !waiting.is_empty() {
         egui::CollapsingHeader::new(format!("Waiting to wrap ({})", waiting.len()))
             .default_open(false)
             .show(ui, |ui| {
                 for entry in waiting {
-                    row(ui, entry, snapshot, now, &mut response);
+                    row(
+                        ui,
+                        entry,
+                        snapshot,
+                        now,
+                        &mut response,
+                        review.as_deref_mut(),
+                    );
                 }
             });
     }
@@ -274,9 +337,16 @@ fn todo_row(
     });
 }
 
-fn row(ui: &mut Ui, entry: &Entry, snapshot: &ClanSnapshot, now: i64, response: &mut Response) {
+fn row(
+    ui: &mut Ui,
+    entry: &Entry,
+    snapshot: &ClanSnapshot,
+    now: i64,
+    response: &mut Response,
+    review: Option<&mut EnvoyReview<'_>>,
+) {
     if entry.report.as_ref().is_some_and(|r| r.envoy.is_some()) {
-        envoy_row(ui, entry, snapshot, now, response);
+        envoy_row(ui, entry, snapshot, now, response, review);
         return;
     }
     let id = NodeId(entry.node_id.clone());
@@ -373,6 +443,7 @@ fn envoy_row(
     snapshot: &ClanSnapshot,
     now: i64,
     response: &mut Response,
+    mut review: Option<&mut EnvoyReview<'_>>,
 ) {
     let report = entry.report.as_ref().expect("report");
     let item = report.envoy.as_ref().expect("Envoy item");
@@ -381,7 +452,14 @@ fn envoy_row(
         .iter()
         .find(|n| n.kind == crate::model::NodeKind::Envoy && n.live);
     ui.push_id(&report.id, |ui| {
-        egui::Frame::group(ui.style()).show(ui, |ui| {
+        let focused = review
+            .as_ref()
+            .is_some_and(|r| r.focus.as_deref() == Some(&item.key));
+        let mut frame = egui::Frame::group(ui.style());
+        if focused {
+            frame = frame.stroke(ui.visuals().selection.stroke);
+        }
+        let card = frame.show(ui, |ui| {
             ui.horizontal_wrapped(|ui| {
                 if ui
                     .add_enabled(node.is_some(), egui::Button::new("? Envoy"))
@@ -390,16 +468,25 @@ fn envoy_row(
                     response.select = node.map(|n| n.id.clone());
                 }
                 ui.weak(item.severity.title());
-                if ui
-                    .small_button("Acknowledge")
-                    .on_hover_text("Close silently without answering the Envoy")
-                    .clicked()
+                if item.kind == crate::agent_reports::EnvoyItemKind::Ask
+                    && ui
+                        .small_button(if item.drafts.is_empty() {
+                            "Acknowledge"
+                        } else {
+                            "Dismiss question"
+                        })
+                        .on_hover_text(if item.drafts.is_empty() {
+                            "Close silently without answering the Envoy"
+                        } else {
+                            "Close the question silently; pending drafts stay"
+                        })
+                        .clicked()
                 {
                     response.close_envoy = Some((report.id.clone(), item.revision.clone()));
                 }
             });
             ui.weak(crate::wrap_up::age(report.at_ms, now));
-            ui.label(&report.summary);
+            ui.label(report.summary_at(now));
             if !item.context.is_empty() {
                 ui.label(&item.context);
             }
@@ -479,7 +566,47 @@ fn envoy_row(
                     ui.weak("Your answer will wait for an Envoy session to start.");
                 }
             }
+            for member in &item.drafts {
+                ui.separator();
+                if let Some(review) = review.as_deref_mut() {
+                    if let Some(draft) = review.drafts.iter().find(|d| {
+                        d.id == member.payload_ref
+                            && d.status == crate::envoy::drafts::DraftStatus::Pending
+                    }) {
+                        if let Some(action) =
+                            review
+                                .panel
+                                .attention_card(ui, draft, review.inbox, review.dry_run)
+                        {
+                            response.envoy_draft_action = Some(action);
+                        }
+                    } else {
+                        ui.weak("Draft unavailable; reopen the Inbox to check its status.");
+                    }
+                } else {
+                    ui.label(format!("{}: {}", member.destination, member.first_line));
+                }
+                if ui.button("Open in Envoy Inbox").clicked() {
+                    response.open_envoy_draft = Some(member.payload_ref.clone());
+                }
+            }
+            if let Some(stuck) = &item.stuck {
+                ui.horizontal_wrapped(|ui| {
+                    for fix in &stuck.fixes {
+                        let label = match fix {
+                            crate::envoy::EnvoyFix::DeliverNow => "Deliver now",
+                            crate::envoy::EnvoyFix::OpenEnvoy => "Open the Envoy",
+                        };
+                        if ui.button(label).clicked() {
+                            response.envoy_fix = Some(*fix);
+                        }
+                    }
+                });
+            }
         });
+        if focused && review.as_ref().is_some_and(|r| r.scroll_to_focus) {
+            card.response.scroll_to_me(Some(egui::Align::Center));
+        }
     });
 }
 
@@ -736,21 +863,23 @@ mod tests {
             click_label("Reports (1)", |ui| panel.button(ui, &entries));
             assert!(panel.open);
             click_label("Please read this report", |ui| {
-                panel.show(ui.ctx(), &entries, &snapshot)
+                panel.show(ui.ctx(), &entries, &snapshot, None)
             });
             let opened = click_label("https://example.com/report", |ui| {
-                panel.show(ui.ctx(), &entries, &snapshot)
+                panel.show(ui.ctx(), &entries, &snapshot, None)
             });
             assert_eq!(opened.open.as_deref(), Some("https://example.com/report"));
             assert_eq!(opened.open_node, Some(NodeId::terminal("gone")));
             let started = click_label("Start dwarf", |ui| {
-                panel.show(ui.ctx(), &entries, &snapshot)
+                panel.show(ui.ctx(), &entries, &snapshot, None)
             });
             let kickoff = started.start_dwarf.unwrap();
             assert!(kickoff.context.contains("Please read this report"));
             assert_eq!(kickoff.link, "https://example.com/report");
             assert!(started.acknowledge.is_empty());
-            let dismissed = click_label("Dismiss", |ui| panel.show(ui.ctx(), &entries, &snapshot));
+            let dismissed = click_label("Dismiss", |ui| {
+                panel.show(ui.ctx(), &entries, &snapshot, None)
+            });
             assert_eq!(dismissed.acknowledge, [NodeId::terminal("gone")]);
         }
     }

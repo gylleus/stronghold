@@ -650,7 +650,7 @@ impl ClanSnapshot {
                 if report.needs_input() && !report.is_todo() && node.live {
                     node.state = NodeState::NeedsInput;
                 }
-                node.preview = Some(report.summary.clone());
+                node.preview = Some(report.summary_at(self.built_at_ms));
             }
         }
         self.add_king();

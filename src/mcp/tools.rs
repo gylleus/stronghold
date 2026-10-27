@@ -197,7 +197,7 @@ pub fn definitions() -> Vec<Value> {
             "Attention queue",
             "Read separate slots and reports sections: slots are {user}'s keybind-assigned Audience \
              entries; reports never assign Audience membership. Reports include summaries and links, \
-             with questions/blockers first, then done. Envoy items expose item_id and envoy kind, thread, severity and queued answer; urgent items sort first. Closed reports stay until acknowledged. \
+             with questions/blockers first, then done. Envoy items expose item_id, kind, thread, severity, queued answer, draft ids/destinations/first lines and stuck fixes; urgent items sort first. Closed reports stay until acknowledged. \
              Works from saved data while Stronghold is down.",
             object(json!({}), &[]),
             READ,
@@ -726,6 +726,12 @@ fn attention_output(queue: &Value, fallback: bool, now: i64) -> ToolResult {
                         ""
                     }
                 ));
+                for draft in &item.drafts {
+                    lines.push(format!(
+                        "  - draft {} · {} · {}",
+                        draft.payload_ref, draft.destination, draft.first_line
+                    ));
+                }
                 continue;
             }
             lines.push(format!(

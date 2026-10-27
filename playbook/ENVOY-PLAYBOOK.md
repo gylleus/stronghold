@@ -215,6 +215,11 @@ Each rule has its reason. The app enforces most of them in code too; follow them
 
 ## Drafts
 
+Pending drafts also appear in {user}'s attention list on the thread's Envoy card, beside any
+open question. A newer question never replaces a pending draft. {user} can edit the full text,
+Send, decline or give feedback there, using the same guards as the Envoy Inbox; narrow rows
+open the Inbox for review. Answering or dismissing a question leaves its drafts pending.
+
 - Short, in {user}'s voice. Write the body only: no signature or `Request from` preamble.
   The app removes old trailing agent signatures and adds exactly one compact attribution:
   `{user}'s AI agent`, with `approved by {user}` only after their Send click, or

@@ -32,11 +32,14 @@ mod answers;
 mod cleanup;
 mod feedback;
 mod gateway;
+mod items;
 mod ledger;
 use crate::envoy::requests::{Requester, Requests};
 use gateway::GatewayAction;
 
 pub const DRAFTS_TARGET: &str = "envoy:drafts";
+const DISPATCH_PAUSED: &str =
+    "Dispatch paused after settings persistence failure; save settings again";
 const SHAKE_COOLDOWN_MS: i64 = 8_000;
 /// A stuck or stale warning is repeated this often while the condition lasts.
 const RENOTIFY_MS: i64 = 30 * 60_000;
@@ -81,6 +84,7 @@ pub struct AppEnvoy {
     feedback_forwarding: Option<(ActionId, String, u64)>,
     feedback_retry: HashMap<(String, u64), i64>,
     answers: answers::Answers,
+    items_retry_ms: i64,
     relay_actions: HashMap<ActionId, AgentMessage>,
     outgoing: HashMap<String, String>,
     traffic_handle: Option<String>,
@@ -212,6 +216,7 @@ impl AppEnvoy {
             feedback_forwarding: None,
             feedback_retry: HashMap::new(),
             answers: answers::Answers::new(dir.join(crate::agent_reports::FILE)),
+            items_retry_ms: 0,
             relay_actions: HashMap::new(),
             outgoing: HashMap::new(),
             traffic_handle: None,
@@ -771,9 +776,7 @@ impl AppEnvoy {
         king: impl FnOnce(&str) -> bool,
     ) -> Result<bool, String> {
         if self.dispatch_blocked {
-            return Err(
-                "Dispatch paused after settings persistence failure; save settings again".into(),
-            );
+            return Err(DISPATCH_PAUSED.into());
         }
         self.reconcile_requests()?;
         let draft = self.queue()?.get(id).cloned().ok_or("Unknown draft")?;
@@ -1308,21 +1311,48 @@ impl AppEnvoy {
                 let result = self.approve_ledger(&id, revision);
                 (id, result)
             }
-            crate::ui::envoy::DraftAction::Approve { id, text } => {
+            crate::ui::envoy::DraftAction::Approve { id, revision, text } => {
                 let result = self
-                    .envoy_edit(&id, &text)
+                    .validate_review(&id, revision)
+                    .and_then(|()| {
+                        if self.dispatch_blocked {
+                            return Err(DISPATCH_PAUSED.into());
+                        }
+                        let draft = self
+                            .drafts()
+                            .iter()
+                            .find(|d| d.id == id)
+                            .expect("validated draft");
+                        if draft.request.as_ref().is_some_and(|r| r.agent) && draft.text != text {
+                            return Err("Agent requests must keep their original text".into());
+                        }
+                        self.envoy_edit(&id, &text)
+                    })
                     .and_then(|()| self.envoy_approve(&id, None, king_ready, king));
                 (id, result)
             }
-            crate::ui::envoy::DraftAction::Reject(id) => {
+            crate::ui::envoy::DraftAction::Reject { id, revision } => {
                 let result = self
-                    .queue()
+                    .validate_review(&id, revision)
+                    .and_then(|()| self.queue())
                     .and_then(|q| q.reject(&id, now_ms()))
                     .map(|()| self.resolve_handled())
                     .map(|()| false);
                 (id, result)
             }
         }
+    }
+
+    fn validate_review(&self, id: &str, revision: u64) -> Result<(), String> {
+        let draft = self
+            .drafts()
+            .iter()
+            .find(|d| d.id == id)
+            .ok_or("Draft is no longer available")?;
+        if draft.status != DraftStatus::Pending || draft.revision != revision {
+            return Err("Draft changed; review the current version before acting".into());
+        }
+        Ok(())
     }
 
     fn queue(&mut self) -> Result<&mut DraftQueue, String> {
@@ -1355,28 +1385,38 @@ impl StrongholdApp {
             self.envoy_core.settings().dry_run,
             self.envoy_core.error.as_deref(),
         );
-        if let Some(crate::ui::envoy::DraftAction::StartDwarf(kickoff)) = action {
+        if let Some(action) = action {
+            self.apply_envoy_panel_action(action);
+        }
+    }
+
+    pub(super) fn open_envoy_draft(&mut self, id: Option<String>) {
+        self.envoy_core.open_request = true;
+        self.envoy_core.open_draft = id;
+    }
+
+    pub(super) fn apply_envoy_panel_action(&mut self, action: crate::ui::envoy::DraftAction) {
+        if let crate::ui::envoy::DraftAction::StartDwarf(kickoff) = action {
             self.spawn.dialog.open_kickoff(kickoff);
             return;
         }
-        if let Some(action) = action {
-            let pause = matches!(action, crate::ui::envoy::DraftAction::Pause(_));
-            let ready = self.chat_ready();
-            let chat = &mut self.chat;
-            let (id, result) = self
-                .envoy_core
-                .panel_action(action, ready, |text| chat.session_mut().send(text));
-            if matches!(result, Ok(true)) {
-                self.open_chat();
-            }
-            self.resolve_envoy_notifications();
-            if !pause || result.is_err() {
-                self.envoy_panel.result(&id, result.map(|_| ()));
-            }
-            if let Err(e) = self.envoy_core.reconcile_requests() {
-                self.envoy_core.error = Some(e);
-            }
+        let pause = matches!(action, crate::ui::envoy::DraftAction::Pause(_));
+        let ready = self.chat_ready();
+        let chat = &mut self.chat;
+        let (id, result) = self
+            .envoy_core
+            .panel_action(action, ready, |text| chat.session_mut().send(text));
+        if matches!(result, Ok(true)) {
+            self.open_chat();
         }
+        self.resolve_envoy_notifications();
+        if !pause || result.is_err() {
+            self.envoy_panel.result(&id, result.map(|_| ()));
+        }
+        if let Err(e) = self.envoy_core.reconcile_requests() {
+            self.envoy_core.error = Some(e);
+        }
+        self.overlays_changed = true;
     }
 
     pub(super) fn control_envoy(
@@ -1878,6 +1918,12 @@ fn apply_approval(
 }
 
 impl AppEnvoy {
+    pub(super) fn current_stuck_fix(&self, fix: EnvoyFix, now: i64) -> Option<EnvoyFix> {
+        self.diagnose_stuck(now)
+            .filter(|stuck| stuck.fixes.contains(&fix))
+            .map(|_| fix)
+    }
+
     fn apply_stuck_fix(&mut self, fix: EnvoyFix) -> Option<crate::model::NodeId> {
         match fix {
             EnvoyFix::DeliverNow => self.forward_after_ms = 0,
