@@ -1,4 +1,34 @@
-# Parkour courses — myr-jr5u
+# Parkour courses — latest revision: myr-4cxu
+
+2026-10-28 · Codex · branch `gylleus/3d-parkour-mountain`.
+
+**Find the start:** Hold → **3D preview → Raven's scramble**. Or climb Q out of the hold and take the courtyard's right-hand trail. Click the world, then Shift/WASD and Space. Run `just install` in `~/repo/saker/myrstack` and reopen Stronghold to use the local merge.
+
+## Longer route above a mountain lake
+
+- Raven's Scramble doubles from 48 to **96 jumps**, with twelve guided landmarks and different consecutive platform kinds. It has only **two checkpoints**, at 32 and 64.
+- Three marked plunge jumps drop **7, 9 and 6 metres** onto small targets. Fall detection waits until below the intended lower landing; missing it returns you to the checkpoint.
+- Both courses **teleport back to START on completion**, save the best time and keep the result visible. Departing START begins the next attempt. Skyhammer's checkpoints are now at 20 and 40.
+- A hollow mountain shell carries the courtyard down to a distant lake, wooded shore and rocky basin. The scenery uses a few hundred primitive boxes in the existing batched renderer, without textures or additional draw passes. It is excluded from collision/picking and hidden underground. No frame-rate benchmark was performed.
+- Saves from the old layout move active runs safely to the new start. The old 48-jump Scramble record is retired because the course changed; Skyhammer's record is kept. Current-layout saves retain exact position, camera, physics and run state as before.
+
+Native wgpu screenshots below are **staged art views, not a solved run**. No full automated climb or subagents were used for this revision, per Karl's follow-up. The actual movement solver checks the three plunge jumps at 30 and 144 Hz; all 96 gaps pass the sprint jump-envelope check and every landing has standing room. Finish/retry, sparse checkpoints, missed drops, old-save migration and a completed-run restart have regression coverage, alongside the existing 2D round-trip tests.
+
+![Seven-metre plunge onto landing 25, lake and trees below](valley-plunge.png)
+
+![The courtyard sits on the mountain rim](valley-valley.png)
+
+![Later switchbacks above the lake](valley-layout.png)
+
+## Validation
+
+Against local main `39ebc04`: `cargo fmt --check` passed; `cargo clippy --all-targets` passed with only the existing `src/ui/theme.rs` warning; `cargo test` passed **2,359 unit tests and four packaging tests** (14 unit tests and one doctest ignored). The native demo was rebuilt and all four staged views captured after the final water-shader change. Screenshots were visually inspected; they are not frame-rate measurements.
+
+---
+
+## Previous revision: myr-jr5u (historical)
+
+The following screenshots and test results describe the earlier 48-jump layout, before the longer route, sparse checkpoints and finish teleport.
 
 2026-10-28 · Codex · branch `gylleus/3d-parkour-mountain`.
 

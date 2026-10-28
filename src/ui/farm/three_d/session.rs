@@ -16,12 +16,13 @@ pub struct WalkState {
 }
 
 impl WalkState {
-    pub fn sanitize(&mut self) {
-        self.parkour.sanitize();
+    pub fn sanitize(&mut self) -> bool {
+        let relocate = self.parkour.sanitize();
         self.movement.sanitize();
         if self.climb.as_ref().is_some_and(|climb| !climb.valid()) {
             self.climb = None;
         }
+        relocate
     }
 }
 
@@ -55,6 +56,63 @@ mod tests {
             self.0.remove(key);
         }
         fn flush(&mut self) {}
+    }
+
+    #[test]
+    fn old_course_save_returns_to_new_start_and_retires_only_scramble_best() {
+        use crate::ui::farm::three_d::parkour::Course;
+        let mut view = View::default();
+        view.enabled = false;
+        view.camera.position = [54.0, 10.0, 8.0];
+        view.walk.parkour = serde_json::from_str(
+            r#"{"course":"Scramble","checkpoint":8,"reached":13,
+                "started":true,"armed":true,"elapsed":34.0,"best":[55.0,61.0]}"#,
+        )
+        .unwrap();
+        assert_eq!(view.walk.parkour.revision, 0);
+        view.sanitize_walk();
+        assert!(!view.enabled, "loading a save must not switch out of 2D");
+        assert_eq!(view.camera.eye(), Course::Scramble.platform(0).eye());
+        assert_eq!(view.camera.look_yaw, Course::Scramble.facing(0));
+        assert_eq!(view.walk.parkour.best, [Some(55.0), None]);
+        assert_eq!(view.walk.parkour.checkpoint, 0);
+        assert_eq!(view.walk.parkour.elapsed, 0.0);
+        let saved = view.walk.clone();
+        view.sanitize_walk();
+        assert_eq!(view.walk, saved, "migration runs only once");
+    }
+
+    #[test]
+    fn completed_run_restores_at_start_with_result_until_next_departure() {
+        use crate::ui::farm::three_d::parkour::Course;
+        let mut view = View::default();
+        view.start_course(Course::Scramble);
+        for i in 1..=Course::Scramble.finish() {
+            if let Some(at) = view
+                .walk
+                .parkour
+                .step(Course::Scramble.platform(i).eye(), 1.0)
+            {
+                view.camera.position = at.into();
+            }
+        }
+        let mut storage = Storage::default();
+        PersistedState {
+            hold_3d_camera: view.camera.clone(),
+            hold_3d_walk: view.walk.clone(),
+            ..Default::default()
+        }
+        .save(&mut storage);
+        let saved = PersistedState::load(&storage).unwrap();
+        let mut restored = View::default();
+        restored.camera = saved.hold_3d_camera;
+        restored.walk = saved.hold_3d_walk;
+        restored.sanitize_walk();
+        assert_eq!(restored.camera.eye(), Course::Scramble.platform(0).eye());
+        assert_eq!(restored.walk, view.walk);
+        restored.walk.parkour.step(restored.camera.eye(), 30.0);
+        assert_eq!(restored.walk.parkour.elapsed, 96.0);
+        assert!(restored.walk.parkour.finished);
     }
 
     #[test]

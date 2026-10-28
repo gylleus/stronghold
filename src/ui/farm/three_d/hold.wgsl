@@ -28,9 +28,12 @@ struct Fragment {
     if normal.x > normal.y && normal.x > normal.z { surface = f.world.zy; }
     else if normal.z > normal.y { surface = f.world.xy; }
     var color = f.color.rgb;
-    let emissive = f.uv.x < -3.5;
+    let water = f.uv.x < -4.5;
+    let emissive = f.uv.x < -3.5 && !water;
     if emissive {
         return vec4<f32>(color, 1.0);
+    } else if water {
+        color *= 0.98 + 0.02 * sin(f.world.z * 1.7 + sin(f.world.x * 0.13));
     } else if f.uv.x >= 0.0 {
         let texel = textureSampleLevel(atlas, atlas_sampler, f.uv, 0.0);
         if texel.a < 0.5 { discard; }

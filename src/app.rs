@@ -1263,7 +1263,7 @@ impl StrongholdApp {
         self.farm.three_d.camera = state.hold_3d_camera;
         self.farm.three_d.camera.sanitize();
         self.farm.three_d.walk = state.hold_3d_walk;
-        self.farm.three_d.walk.sanitize();
+        self.farm.three_d.sanitize_walk();
         self.search
             .set_recents(ui::commands::Recents::from_keys(&state.recent_actions));
     }

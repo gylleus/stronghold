@@ -10,6 +10,7 @@ use super::{
 pub const FINISH: usize = 60;
 pub const CENTER_Z: f32 = 45.5;
 pub const SECTION: usize = 10;
+pub const CHECKPOINT: usize = 20;
 pub const NAMES: [&str; 6] = [
     "Timber approach",
     "Broken ledges",
@@ -37,6 +38,12 @@ impl Course {
         match self {
             Self::Skyhammer => SECTION,
             Self::Scramble => super::scramble::SECTION,
+        }
+    }
+    pub fn checkpoint_spacing(self) -> usize {
+        match self {
+            Self::Skyhammer => CHECKPOINT,
+            Self::Scramble => super::scramble::CHECKPOINT,
         }
     }
     pub fn platform(self, index: usize) -> Platform {
@@ -120,9 +127,12 @@ pub fn in_mountain(eye: Vec3) -> bool {
         || super::scramble::in_scramble(eye)
 }
 
-#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Run {
+    // Missing in old saves: changed geometry must not resume at an obsolete landing.
+    #[serde(default)]
+    pub revision: u32,
     pub checkpoint: usize,
     pub reached: usize,
     pub elapsed: f64,
@@ -132,6 +142,23 @@ pub struct Run {
     pub started: bool,
     pub finished: bool,
     pub armed: bool,
+}
+
+impl Default for Run {
+    fn default() -> Self {
+        Self {
+            revision: 1,
+            checkpoint: 0,
+            reached: 0,
+            elapsed: 0.0,
+            best: [None; 2],
+            course: Course::default(),
+            falls: 0,
+            started: false,
+            finished: false,
+            armed: false,
+        }
+    }
 }
 
 impl Run {
@@ -144,12 +171,21 @@ impl Run {
         };
     }
 
-    pub fn sanitize(&mut self) {
+    /// Returns true when an old active attempt needs relocating to its new start.
+    pub fn sanitize(&mut self) -> bool {
+        let obsolete = self.revision != 1;
+        let relocate = obsolete && (self.started || self.armed);
+        if obsolete {
+            self.best[1] = None;
+        }
         for best in &mut self.best {
             *best = best.filter(|v| v.is_finite() && *v > 0.0);
         }
-        if self.checkpoint > self.course.finish()
-            || !self.checkpoint.is_multiple_of(self.course.section())
+        if obsolete
+            || self.checkpoint > self.course.finish()
+            || !self
+                .checkpoint
+                .is_multiple_of(self.course.checkpoint_spacing())
             || self.reached > self.course.finish()
             || self.checkpoint > self.reached
             || !self.elapsed.is_finite()
@@ -161,10 +197,18 @@ impl Run {
                 ..Default::default()
             };
         }
+        relocate
     }
 
     /// Called only during active walking; view switches, focus loss and restarts pause time.
     pub fn step(&mut self, eye: Vec3, dt: f32) -> Option<Vec3> {
+        // Keep the result on screen at START; the next departure begins a fresh run.
+        if self.finished {
+            if self.course.platform(0).standing(eye) {
+                return None;
+            }
+            self.restart();
+        }
         if !self.started && !self.armed {
             for course in [Course::Skyhammer, Course::Scramble] {
                 if course.platform(0).standing(eye) {
@@ -185,23 +229,28 @@ impl Run {
             self.elapsed += f64::from(dt.max(0.0));
         }
         // Checkpoints must be reached in order; clever skips within a section are allowed.
-        let next_checkpoint = (self.checkpoint + self.course.section()).min(self.course.finish());
+        let next_checkpoint =
+            (self.checkpoint + self.course.checkpoint_spacing()).min(self.course.finish());
         for next in self.reached + 1..=next_checkpoint {
             if self.course.platform(next).standing(eye) {
                 self.reached = next;
-                if next.is_multiple_of(self.course.section()) {
+                if next.is_multiple_of(self.course.checkpoint_spacing()) {
                     self.checkpoint = next;
                 }
                 if next == self.course.finish() {
                     self.finished = true;
                     let best = &mut self.best[self.course.slot()];
                     *best = Some(best.map_or(self.elapsed, |best| best.min(self.elapsed)));
+                    self.checkpoint = 0;
+                    return Some(self.course.platform(0).eye());
                 }
                 break;
             }
         }
+        // A plunge remains alive until below its target, not just below its takeoff.
         let last = self.course.platform(self.reached).max.y;
-        if eye.y - EYE_HEIGHT < last - 2.4 || eye.y < -8.0 {
+        let next = self.course.platform(self.reached + 1).max.y;
+        if eye.y - EYE_HEIGHT < last.min(next) - 2.4 || eye.y < -70.0 {
             self.falls = self.falls.saturating_add(1);
             self.reached = self.checkpoint;
             return Some(self.course.platform(self.checkpoint).eye());
@@ -212,19 +261,19 @@ impl Run {
     pub fn status(&self) -> String {
         let best = self.best[self.course.slot()].map_or_else(|| "—".into(), time);
         let state = if self.finished {
-            "SUMMIT!"
+            "FINISHED! · Back at START"
         } else if !self.started {
             "Jump from START"
         } else {
             self.course.names()[(self.reached / self.course.section()).min(5)]
         };
         format!(
-            "{state} · {}/{} · {} · Best {best} · Falls {} · Checkpoint {}/5",
+            "{state} · {}/{} · {} · Best {best} · Falls {} · Checkpoint {}/2",
             self.reached,
             self.course.finish(),
             time(self.elapsed),
             self.falls,
-            (self.checkpoint / self.course.section()).min(5)
+            (self.checkpoint / self.course.checkpoint_spacing()).min(2)
         )
     }
 }
@@ -258,7 +307,7 @@ impl World {
         }
         for i in 0..=FINISH {
             let p = platform(i);
-            let checkpoint = i.is_multiple_of(SECTION);
+            let checkpoint = i.is_multiple_of(CHECKPOINT);
             let color = if checkpoint {
                 [0.18, 0.65, 0.62, 1.0]
             } else if i < 10 || (20..30).contains(&i) {
@@ -281,7 +330,7 @@ impl World {
                 } else if i == FINISH {
                     "FINISH · Skyhammer summit".into()
                 } else if checkpoint {
-                    format!("CHECKPOINT {} · {}", i / SECTION, NAMES[i / SECTION])
+                    format!("CHECKPOINT {} · {}", i / CHECKPOINT, NAMES[i / SECTION])
                 } else {
                     i.to_string()
                 },
@@ -322,6 +371,87 @@ mod tests {
     };
 
     #[test]
+    fn plunge_jumps_survive_the_descent_and_misses_return_to_checkpoint() {
+        let world = World::inside(&scene(&snapshot()), &mut Plan::default(), 0);
+        let interior = world.interior.as_ref().unwrap();
+        let course = Course::Scramble;
+        for takeoff in [24, 56, 80] {
+            for hz in [30, 144] {
+                let mut run = Run {
+                    course,
+                    started: true,
+                    reached: takeoff,
+                    checkpoint: takeoff / course.checkpoint_spacing() * course.checkpoint_spacing(),
+                    ..Default::default()
+                };
+                let mut at = course.platform(takeoff).eye();
+                let target = course.platform(takeoff + 1).eye();
+                assert!(at.y - target.y >= 6.0);
+                let mut movement = Movement::default();
+                let dt = 1.0 / hz as f32;
+                for frame in 0..hz * 3 {
+                    let delta = (target - at) * Vec3::new(1.0, 0.0, 1.0);
+                    let direction = if delta.length() < SPRINT_SPEED * dt * 0.55 {
+                        Vec3::ZERO
+                    } else {
+                        delta.normalize()
+                    };
+                    at = movement.step(interior, at, direction, true, frame == 0, dt);
+                    assert!(
+                        run.step(at, dt).is_none(),
+                        "premature fall at drop {takeoff}"
+                    );
+                    if run.reached == takeoff + 1 {
+                        break;
+                    }
+                }
+                assert_eq!(
+                    run.reached,
+                    takeoff + 1,
+                    "drop {takeoff} at {hz} Hz: {at:?}"
+                );
+                // Miss the same target instead; the lower safety plane now triggers.
+                run.reached = takeoff;
+                assert_eq!(
+                    run.step(target - Vec3::Y * 2.5, dt),
+                    Some(course.platform(run.checkpoint).eye())
+                );
+                assert_eq!(run.falls, 1);
+            }
+        }
+    }
+
+    #[test]
+    fn only_two_intermediate_checkpoints_and_finish_returns_to_start() {
+        for course in [Course::Skyhammer, Course::Scramble] {
+            let mut run = Run {
+                course,
+                ..Default::default()
+            };
+            run.restart();
+            let mut checkpoints = Vec::new();
+            for i in 1..=course.finish() {
+                let previous = run.checkpoint;
+                let teleport = run.step(course.platform(i).eye(), 1.0);
+                if i == course.finish() {
+                    assert_eq!(teleport, Some(course.platform(0).eye()));
+                } else if run.checkpoint != previous {
+                    checkpoints.push(run.checkpoint);
+                }
+            }
+            assert_eq!(checkpoints.len(), 2);
+            let best = run.best;
+            assert!(run.finished);
+            run.step(course.platform(0).eye(), 50.0);
+            assert_eq!(run.elapsed, course.finish() as f64);
+            run.step(course.platform(1).eye(), 0.5);
+            assert_eq!(run.elapsed, 0.5);
+            assert_eq!(run.checkpoint, 0);
+            assert_eq!(run.best, best);
+        }
+    }
+
+    #[test]
     fn every_jump_is_reachable_with_the_real_solver_at_multiple_frame_rates() {
         let world = World::inside(&scene(&snapshot()), &mut Plan::default(), 0);
         let interior = world.interior.as_ref().unwrap();
@@ -342,10 +472,13 @@ mod tests {
                         delta.normalize()
                     };
                     at = movement.step(interior, at, direction, true, frame == 0, dt);
-                    assert!(
-                        run.step(at, dt).is_none(),
-                        "fell on jump {i} at {hz} Hz: {at:?}"
-                    );
+                    let teleport = run.step(at, dt);
+                    if i == FINISH && run.finished {
+                        assert_eq!(teleport, Some(platform(0).eye()));
+                        landed = true;
+                        break;
+                    }
+                    assert!(teleport.is_none(), "fell on jump {i} at {hz} Hz: {at:?}");
                     if run.reached == i && delta.length() < 0.2 {
                         landed = true;
                         break;
@@ -373,22 +506,22 @@ mod tests {
         run.restart();
         run.step(Course::Scramble.platform(3).eye(), 1.0);
         assert_eq!(run.reached, 3);
-        run.step(Course::Scramble.platform(16).eye(), 1.0);
+        run.step(Course::Scramble.platform(64).eye(), 1.0);
         assert_eq!(run.reached, 3, "cannot skip checkpoint one");
-        run.step(Course::Scramble.platform(8).eye(), 1.0);
-        assert_eq!(run.checkpoint, 8);
+        run.step(Course::Scramble.platform(32).eye(), 1.0);
+        assert_eq!(run.checkpoint, 32);
         assert_eq!(
-            run.step(Course::Scramble.platform(8).eye() - Vec3::Y * 3.0, 1.0),
-            Some(Course::Scramble.platform(8).eye())
+            run.step(Course::Scramble.platform(32).eye() - Vec3::Y * 3.0, 1.0),
+            Some(Course::Scramble.platform(32).eye())
         );
-        for checkpoint in [16, 24, 32, 40, 48] {
+        for checkpoint in [64, 96] {
             run.step(Course::Scramble.platform(checkpoint).eye(), 1.0);
         }
         assert!(run.finished);
-        assert_eq!(run.best, [Some(55.0), Some(9.0)]);
+        assert_eq!(run.best, [Some(55.0), Some(6.0)]);
         run.course = Course::Skyhammer;
         run.restart();
-        assert_eq!(run.best, [Some(55.0), Some(9.0)]);
+        assert_eq!(run.best, [Some(55.0), Some(6.0)]);
     }
 
     #[test]
@@ -416,13 +549,14 @@ mod tests {
             run.step(platform(i).eye(), 1.0);
         }
         let best = run.best[0].unwrap();
-        run.step(platform(FINISH).eye(), 100.0);
+        assert_eq!(run.checkpoint, 0);
+        assert!(run.finished);
+        assert_eq!(run.step(platform(0).eye(), 100.0), None);
         assert_eq!(run.elapsed, best);
-        assert_eq!(
-            run.step(platform(FINISH).eye() - Vec3::Y * 3.0, 1.0),
-            Some(platform(FINISH).eye())
-        );
-        assert_eq!(run.elapsed, best);
+        run.step(platform(1).eye(), 1.0);
+        assert!(!run.finished);
+        assert_eq!(run.reached, 1);
+        assert_eq!(run.elapsed, 1.0);
         run.restart();
         assert_eq!(run.best[0], Some(best));
         for i in 1..=FINISH {

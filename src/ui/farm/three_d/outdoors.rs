@@ -24,7 +24,7 @@ impl World {
         block.faceted = true;
     }
 
-    fn outdoor_tree(&mut self, at: Vec3, variant: usize) {
+    pub(super) fn outdoor_tree(&mut self, at: Vec3, variant: usize) {
         let height = 3.1 + (variant % 3) as f32 * 0.35;
         self.outdoor_box(at, Vec3::new(0.55, height, 0.55), TIMBER);
         // Exposed roots and branches break up the straight trunks.
@@ -301,7 +301,7 @@ impl World {
             (-35.0, -24.0, 20.0, 17.0),
             (23.0, -24.0, 24.0, 17.0),
             (-38.0, 6.0, 18.0, 17.0),
-            (102.0, 14.0, 18.0, 18.0),
+            (185.0, 14.0, 18.0, 18.0),
             (-28.0, 87.0, 16.0, 21.0),
             (13.0, 92.0, 20.0, 24.0),
         ] {

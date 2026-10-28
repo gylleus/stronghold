@@ -1,10 +1,10 @@
-//! A reproducible guided scramble through six ridge landmarks, not a repeating orbit.
+//! A reproducible guided scramble through twelve ridge landmarks, not a repeating orbit.
 use super::{interior::LEVEL_HEIGHT, parkour::Platform, world::World};
 use glam::{Vec2, Vec3};
 use std::sync::OnceLock;
 
-pub const FINISH: usize = 48;
-pub const SECTION: usize = 8;
+pub const FINISH: usize = 96;
+pub const SECTION: usize = 16;
 pub const NAMES: [&str; 6] = [
     "Quarry scramble",
     "Split timbers",
@@ -13,14 +13,22 @@ pub const NAMES: [&str; 6] = [
     "Needle crossing",
     "Crown ridge",
 ];
-const GUIDES: [[f32; 2]; 7] = [
+const LEG: usize = 8;
+pub const CHECKPOINT: usize = 32;
+const GUIDES: [[f32; 2]; 13] = [
     [33.0, 16.0],
     [54.0, 8.0],
-    [72.0, 23.0],
-    [51.0, 37.0],
-    [72.0, 51.0],
-    [85.0, 31.0],
-    [65.0, 17.0],
+    [76.0, 20.0],
+    [55.0, 35.0],
+    [75.0, 52.0],
+    [98.0, 40.0],
+    [119.0, 24.0],
+    [141.0, 40.0],
+    [120.0, 57.0],
+    [99.0, 73.0],
+    [121.0, 88.0],
+    [143.0, 72.0],
+    [160.0, 52.0],
 ];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -67,22 +75,20 @@ pub fn steps() -> &'static [Step] {
 fn generate() -> Vec<Step> {
     let mut seed = 0x05c4_ab1e;
     let mut positions = vec![Vec2::from(GUIDES[0])];
-    for leg in 0..6 {
+    for leg in 0..GUIDES.len() - 1 {
         let from = Vec2::from(GUIDES[leg]);
         let to = Vec2::from(GUIDES[leg + 1]);
         let tangent = (to - from).normalize();
         let side = Vec2::new(-tangent.y, tangent.x);
         // Unequal strides and side steps, constrained only by the jump envelope.
         let segment = loop {
-            let weights: Vec<f32> = (0..SECTION)
-                .map(|_| 0.6 + random(&mut seed) * 0.8)
-                .collect();
+            let weights: Vec<f32> = (0..LEG).map(|_| 0.6 + random(&mut seed) * 0.8).collect();
             let total: f32 = weights.iter().sum();
             let mut fraction = 0.0;
             let mut points = vec![from];
             for (i, weight) in weights.iter().enumerate() {
                 fraction += weight / total;
-                let bend = if i + 1 == SECTION {
+                let bend = if i + 1 == LEG {
                     0.0
                 } else {
                     (random(&mut seed) - 0.5) * 1.4
@@ -105,13 +111,14 @@ fn generate() -> Vec<Step> {
         .enumerate()
         .map(|(i, center)| {
             if i > 0 {
-                height += if i % 11 == 0 {
-                    -0.28
-                } else {
-                    0.22 + random(&mut seed) * 0.50
+                height += match i {
+                    25 => -7.0,
+                    57 => -9.0,
+                    81 => -6.0,
+                    _ => 0.30 + random(&mut seed) * 0.42,
                 };
             }
-            let kind = if i.is_multiple_of(SECTION) {
+            let kind = if i.is_multiple_of(CHECKPOINT) {
                 Kind::Terrace
             } else {
                 let choices = [
@@ -143,7 +150,7 @@ fn generate() -> Vec<Step> {
 }
 
 pub fn in_scramble(eye: Vec3) -> bool {
-    eye.x >= 21.5 && eye.x < 96.0 && eye.z > 0.0 && eye.z < 64.0
+    eye.x >= 21.5 && eye.x < 174.0 && eye.z > 0.0 && eye.z < 104.0
 }
 
 impl World {
@@ -162,7 +169,7 @@ impl World {
         ));
         for (i, step) in steps().iter().enumerate() {
             let p = step.platform;
-            let checkpoint = i.is_multiple_of(SECTION);
+            let checkpoint = i.is_multiple_of(CHECKPOINT);
             let color = match step.kind {
                 Kind::Plank | Kind::Beam => [0.51, 0.30, 0.16, 1.0],
                 Kind::Ridge => [0.36, 0.43, 0.49, 1.0],
@@ -223,7 +230,9 @@ impl World {
             } else if i == FINISH {
                 "FINISH · Raven's crown".into()
             } else if checkpoint {
-                format!("CHECKPOINT {} · {}", i / SECTION, NAMES[i / SECTION])
+                format!("CHECKPOINT {} · {}", i / CHECKPOINT, NAMES[i / SECTION])
+            } else if matches!(i, 24 | 56 | 80) {
+                format!("{i} · DROP ↓ aim for the orange edge")
             } else {
                 format!(
                     "{i} · {}",
@@ -282,7 +291,7 @@ mod tests {
                 .platform
                 .eye()
                 .xz()
-                .distance(Vec2::from(GUIDES[6]))
+                .distance(Vec2::from(GUIDES[12]))
                 < 0.001
         );
         let mut gaps = Vec::new();

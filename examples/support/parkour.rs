@@ -70,15 +70,15 @@ impl Pilot {
                 self.last_landing = reached;
                 self.settle = 0;
             }
-            if reached == 10 && !self.captured.contains(&"checkpoint") {
+            if reached == 20 && !self.captured.contains(&"checkpoint") {
                 self.pending = Some("checkpoint");
-            } else if reached == 30 && !self.captured.contains(&"returned") {
+            } else if reached == 40 && !self.captured.contains(&"returned") {
                 self.switched = Some((view.camera.clone(), view.walk.clone(), 0));
                 view.enabled = false;
-            } else if reached == FINISH && !self.captured.contains(&"summit") {
+            } else if reached == FINISH && !self.captured.contains(&"finish-return") {
                 view.camera.look_yaw = 0.0;
                 view.camera.look_pitch = 0.36;
-                self.pending = Some("summit");
+                self.pending = Some("finish-return");
             } else if self.falling && run.falls == 0 {
                 // Walk radially outward off checkpoint 1. Recovery must be physical.
                 let d = (view.camera.eye()
@@ -174,7 +174,7 @@ impl Pilot {
             if name == "checkpoint" {
                 self.falling = true;
             }
-            if name == "summit" {
+            if name == "finish-return" {
                 assert!(view.walk.parkour.finished);
                 assert_eq!(view.walk.parkour.falls, 1);
                 println!("Native climb finished: {}", view.walk.parkour.status());
@@ -202,7 +202,7 @@ impl Survey {
         if self.frames < 20 {
             return;
         }
-        let names = ["start", "ridge", "layout"];
+        let names = ["start", "plunge", "valley", "layout"];
         let Some(name) = names.get(self.stage) else {
             return;
         };
@@ -238,10 +238,16 @@ impl Survey {
             if self.stage == 1 {
                 view.camera.position = Course::Scramble.platform(24).eye().into();
                 view.camera.look_yaw = Course::Scramble.facing(24);
-                view.camera.look_pitch = 0.12;
+                view.camera.look_pitch = 1.05;
             } else if self.stage == 2 {
-                let eye = Vec3::new(59.0, 34.0, 40.0);
-                let direction = Vec3::new(61.0, 14.0, 22.0) - eye;
+                let eye = Vec3::new(49.0, 12.0, 36.0);
+                let direction = Vec3::new(10.0, -20.0, 15.0) - eye;
+                view.camera.position = eye.into();
+                view.camera.look_yaw = (-direction.x).atan2(-direction.z);
+                view.camera.look_pitch = (-direction.y / direction.length()).asin();
+            } else if self.stage == 3 {
+                let eye = Vec3::new(103.0, 40.0, 99.0);
+                let direction = Vec3::new(113.0, 8.0, 55.0) - eye;
                 view.camera.position = eye.into();
                 view.camera.look_yaw = (-direction.x).atan2(-direction.z);
                 view.camera.look_pitch = (-direction.y / direction.length()).asin();
