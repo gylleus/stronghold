@@ -3,8 +3,41 @@
 use super::StrongholdApp;
 use crate::{
     actions::Action,
-    model::{ClanSnapshot, NodeId},
+    attention::AttentionQueue,
+    model::{ClanSnapshot, Node, NodeId},
 };
+
+#[derive(Debug, PartialEq, Eq)]
+pub(super) enum SlotOutcome {
+    Jump(NodeId),
+    Changed,
+    Unchanged,
+}
+
+pub(super) fn queue_slot(
+    queue: &mut AttentionQueue,
+    selected: Option<&Node>,
+    slot: u8,
+    now_ms: i64,
+) -> SlotOutcome {
+    let same_slot = selected
+        .and_then(|node| queue.get(&node.id))
+        .is_some_and(|entry| entry.slot == slot);
+    if !same_slot
+        && let Some(entry) = queue
+            .ordered_entries()
+            .iter()
+            .find(|entry| entry.is_slot() && entry.slot == slot)
+    {
+        // Saved slot order is FIFO: the first entry has position_in_slot 1.
+        return SlotOutcome::Jump(NodeId(entry.node_id.clone()));
+    }
+    if selected.is_some_and(|node| queue.toggle_slot(node, slot, now_ms)) {
+        SlotOutcome::Changed
+    } else {
+        SlotOutcome::Unchanged
+    }
+}
 
 pub(super) fn user_sender(from: Option<&str>) -> bool {
     matches!(from, None | Some("king" | "user"))
@@ -237,6 +270,132 @@ mod tests {
     use super::*;
     use crate::control::commands::ControlCommand;
     use serde_json::json;
+
+    fn dwarf(name: &str) -> Node {
+        Node {
+            id: NodeId::terminal(name),
+            kind: crate::model::NodeKind::Worker,
+            label: name.into(),
+            terminal_handle: Some(name.into()),
+            live: true,
+            run_id: None,
+            task_id: None,
+            dispatch_id: None,
+            agent: None,
+            worktree_path: None,
+            branch: None,
+            last_output_ms: None,
+            preview: None,
+            state: crate::model::NodeState::Working,
+            worker_state: None,
+            dispatch_status: None,
+            worker_terminal_state: None,
+            released_at_ms: None,
+            parked_at_ms: None,
+        }
+    }
+
+    #[test]
+    fn slot_shortcut_removes_selected_even_when_another_dwarf_is_first() {
+        for slot in 1..=9 {
+            let mut queue = AttentionQueue::default();
+            let first = dwarf("first");
+            let selected = dwarf("selected");
+            queue.enqueue(&first, slot, 1);
+            queue.enqueue(&selected, slot, 2);
+            assert_eq!(
+                queue_slot(&mut queue, Some(&selected), slot, 3),
+                SlotOutcome::Changed
+            );
+            assert!(queue.get(&selected.id).is_none());
+            assert_eq!(queue.ordered_entries().len(), 1);
+            assert_eq!(queue.get(&first.id).unwrap().slot, slot);
+        }
+    }
+
+    #[test]
+    fn slot_shortcut_jumps_to_first_occupant_without_moving_selected() {
+        for slot in 1..=9 {
+            for already_queued in [false, true] {
+                let mut queue = AttentionQueue::default();
+                let first = dwarf("first");
+                let selected = dwarf("selected");
+                queue.enqueue(&first, slot, 10);
+                queue.enqueue(&dwarf("second"), slot, 1);
+                if already_queued {
+                    queue.enqueue(&selected, slot % 9 + 1, 20);
+                }
+                let before = queue.ordered_entries().to_vec();
+                assert_eq!(
+                    queue_slot(&mut queue, Some(&selected), slot, 30),
+                    SlotOutcome::Jump(first.id)
+                );
+                assert_eq!(queue.ordered_entries(), before);
+            }
+        }
+    }
+
+    #[test]
+    fn slot_shortcut_adds_or_moves_selected_to_empty_slot_and_persists() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join(crate::attention::FILE);
+        let mut queue = AttentionQueue::load(path.clone());
+        let selected = dwarf("selected");
+        for slot in 1..=9 {
+            assert_eq!(
+                queue_slot(&mut queue, Some(&selected), slot, 10),
+                SlotOutcome::Changed
+            );
+            assert_eq!(queue.ordered_entries().len(), 1);
+            assert_eq!(queue.get(&selected.id).unwrap().slot, slot);
+            assert_eq!(
+                AttentionQueue::load(path.clone()).ordered_entries(),
+                queue.ordered_entries()
+            );
+        }
+    }
+
+    #[test]
+    fn slot_shortcut_without_selection_jumps_or_does_nothing() {
+        for slot in 1..=9 {
+            let mut queue = AttentionQueue::default();
+            assert_eq!(
+                queue_slot(&mut queue, None, slot, 1),
+                SlotOutcome::Unchanged
+            );
+            assert!(queue.ordered_entries().is_empty());
+            let first = dwarf("first");
+            queue.enqueue(&first, slot, 2);
+            queue.enqueue(&dwarf("second"), slot, 3);
+            let before = queue.ordered_entries().to_vec();
+            assert_eq!(
+                queue_slot(&mut queue, None, slot, 4),
+                SlotOutcome::Jump(first.id)
+            );
+            assert_eq!(queue.ordered_entries(), before);
+        }
+    }
+
+    #[test]
+    fn slot_zero_still_only_removes_selected() {
+        let mut queue = AttentionQueue::default();
+        let selected = dwarf("selected");
+        queue.enqueue(&selected, 1, 1);
+        queue.enqueue(&dwarf("other"), 1, 2);
+        let before = queue.ordered_entries().to_vec();
+        assert_eq!(queue_slot(&mut queue, None, 0, 3), SlotOutcome::Unchanged);
+        assert_eq!(queue.ordered_entries(), before);
+        assert_eq!(
+            queue_slot(&mut queue, Some(&selected), 0, 4),
+            SlotOutcome::Changed
+        );
+        assert!(queue.get(&selected.id).is_none());
+        assert_eq!(queue.ordered_entries().len(), 1);
+        assert_eq!(
+            queue_slot(&mut queue, Some(&selected), 0, 5),
+            SlotOutcome::Unchanged
+        );
+    }
 
     #[test]
     fn direct_and_king_inputs_count_but_agent_origins_do_not() {

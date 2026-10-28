@@ -33,14 +33,16 @@ Resurrect 64 palette, native “Hold pixels”.*
   immediately and keeps them across restarts. Conflicts are reported before applying.
   **Default** resets a row; **Restore all defaults** resets the section, then Save applies it.
   The help overlay and command palette show your saved keys. Voice hotkeys remain in Voice.
-- **Line up your next conversations.** Select a dwarf and press **⌘1–⌘9** to join
-  the Audience line beside the King (1 nearest the throne), even while typing in chat
-  or a terminal input. Pressing its current ⌘number again takes it out.
+- **Line up your next conversations.** Press **⌘1–⌘9** to jump to that Audience slot
+  beside the King (1 nearest the throne) and bring its conversation forward, even while
+  typing in chat or a terminal input or with nothing selected. If several dwarves share
+  a slot, the first queued dwarf is selected. Pressing the selected dwarf's current
+  ⌘number instead takes it out. An empty slot adds or moves the primary selected dwarf
+  there; with nothing selected it does nothing. Occupied slots cannot be joined by keyboard.
   The **key left of 1** (§/° on Swedish Mac, backtick/tilde on US) takes it out;
   this plain key requires leaving the text input first (Esc). Its ⌘ variant is
   reserved for macOS window switching. Plain digits and **⌘0** are unbound.
-  Command with numpad digits works too. Another ⌘number moves
-  it behind the dwarves already in that slot. Only the primary selected dwarf moves.
+  Command with numpad digits works too.
   The line survives restarts and clears a dwarf when you send input, park or close it,
   or it finishes or fails. The empty room disappears from the layout after two minutes.
 - **Keep work moving.** The whip spots stalls, nudges agents and escalates when they
