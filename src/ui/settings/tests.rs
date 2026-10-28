@@ -789,3 +789,46 @@ fn codex_dwarf_defaults_save_with_independent_claude_preferences() {
     );
     assert_eq!(loaded.dwarves_codex_draft.effort.as_deref(), Some("ultra"));
 }
+
+#[test]
+fn lorekeeper_run_now_uses_saved_preferences_with_schedule_off_and_shows_status() {
+    let mut pane = SettingsPane::load(None);
+    pane.open_section(Section::Lorekeeper);
+    let status = WhipStatus::default();
+    let info = general();
+    let context = cx(&status, &info, KingStatus::default());
+    pane.lorekeeper_last = Some(crate::schedule::Run {
+        at_ms: 1000,
+        summary: "Lorekeeper failed: test snapshot error".into(),
+    });
+    // Unsaved changes must not affect the run request's settings.
+    click_label("Live", |ui| pane.show(ui.ctx(), &context));
+    click_label("Run now", |ui| pane.show(ui.ctx(), &context));
+    assert!(std::mem::take(&mut pane.run_lorekeeper));
+    assert_eq!(pane.lorekeeper().mode, crate::lorekeeper::Mode::DryRun);
+    assert!(!pane.lorekeeper().enabled);
+    let time = jiff::Timestamp::from_millisecond(1000)
+        .unwrap()
+        .to_zoned(jiff::tz::TimeZone::system())
+        .strftime("%Y-%m-%d %H:%M")
+        .to_string();
+    let labels = [
+        format!("Last run: {time}"),
+        pane.lorekeeper_last.as_ref().unwrap().summary.clone(),
+    ];
+    assert_eq!(
+        drawn(&mut pane, &context, &[&labels[0], &labels[1]]),
+        labels
+    );
+    pane.lorekeeper_busy = true;
+    click_label("Run now", |ui| pane.show(ui.ctx(), &context));
+    assert!(!pane.run_lorekeeper);
+    assert_eq!(
+        drawn(
+            &mut pane,
+            &context,
+            &["Lorekeeper is already tending the Ledger."]
+        ),
+        ["Lorekeeper is already tending the Ledger."]
+    );
+}

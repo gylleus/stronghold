@@ -452,6 +452,7 @@ fn tools_list_has_every_tool_with_schemas_and_annotations() {
         "health",
         "lorekeeper_report",
         "lorekeeper_lookup",
+        "run_lorekeeper",
         "inspector_fix",
         "inspector_nudge",
         "inspector_report",
@@ -533,6 +534,7 @@ fn tools_list_has_every_tool_with_schemas_and_annotations() {
         "spawn_session",
         "run_quick_command",
         "finish_session",
+        "run_lorekeeper",
         "clean_worktrees",
         "run_automation",
         "create_automation",
@@ -3533,4 +3535,52 @@ fn spawn_description_and_coordinator_response_follow_saved_agent() {
     assert!(!text(&r).contains("Claude"));
     assert!(server.control().calls[0].1.get("agent").is_none());
     assert_eq!(server.control().calls[0].1["coordinator"], true);
+}
+
+#[test]
+fn run_lorekeeper_forwards_optional_mode_and_is_approval_gated() {
+    use crate::chat::permissions::{PermissionPolicy, Verdict};
+    let definition = server::tool_definitions()
+        .into_iter()
+        .find(|t| t["name"] == "run_lorekeeper")
+        .unwrap();
+    assert_eq!(definition["annotations"]["readOnlyHint"], false);
+    assert!(
+        definition["description"]
+            .as_str()
+            .unwrap()
+            .contains("auto mode")
+    );
+    let mut policy = PermissionPolicy::default();
+    assert_eq!(
+        policy.verdict("mcp__stronghold__run_lorekeeper"),
+        Verdict::Ask
+    );
+    policy.set_auto(true);
+    assert_eq!(
+        policy.verdict("mcp__stronghold__run_lorekeeper"),
+        Verdict::Auto
+    );
+    let permissions = crate::chat::permissions::session_settings();
+    assert!(permissions.contains("mcp__stronghold__run_lorekeeper"));
+    for args in [json!({}), json!({"dry_run":true}), json!({"dry_run":false})] {
+        let mut server = McpServer::new(FakeControl::default());
+        let result = call(&mut server, "run_lorekeeper", args.clone());
+        assert!(!is_error(&result), "{result}");
+        assert_eq!(server.control().calls, [("run_lorekeeper".into(), args)]);
+        assert!(!server.control().fallback_used);
+    }
+    let mut invalid = McpServer::new(FakeControl::default());
+    assert!(is_error(&call(
+        &mut invalid,
+        "run_lorekeeper",
+        json!({"dry_run":"yes"})
+    )));
+    assert!(invalid.control().calls.is_empty());
+    let mut offline = McpServer::new(FakeControl::default().reply(
+        "run_lorekeeper",
+        Err(CallError::Transport("app closed".into())),
+    ));
+    assert!(is_error(&call(&mut offline, "run_lorekeeper", json!({}))));
+    assert!(!offline.control().fallback_used);
 }

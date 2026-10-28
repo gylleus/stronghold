@@ -52,6 +52,7 @@ pub const DESTRUCTIVE_TOOLS: &[&str] = &[
     "set_whip",
     "spawn_session",
     "run_quick_command",
+    "run_lorekeeper",
     "run_automation",
     "create_automation",
 ];

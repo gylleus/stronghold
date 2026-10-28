@@ -1239,3 +1239,20 @@ fn inspector_commands_preserve_the_action_contract() {
         assert!(super::server::ACTION_METHODS.contains(&method));
     }
 }
+
+#[test]
+fn lorekeeper_manual_action_parses_optional_mode() {
+    for dry_run in [None, Some(true), Some(false)] {
+        let params = dry_run.map(|v| json!({"dry_run":v})).unwrap_or(json!({}));
+        assert!(
+            matches!(ControlCommand::parse("run_lorekeeper", &params).unwrap().unwrap(),
+            ControlCommand::RunLorekeeper { dry_run: actual } if actual == dry_run)
+        );
+    }
+    assert!(
+        ControlCommand::parse("run_lorekeeper", &json!({"dry_run":"live"}))
+            .unwrap()
+            .is_err()
+    );
+    assert!(super::server::ACTION_METHODS.contains(&"run_lorekeeper"));
+}

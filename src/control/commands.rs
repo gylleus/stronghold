@@ -149,6 +149,9 @@ pub enum ControlCommand {
     /// Review queue methods (`pr_ready`, `review_queue`, …), answered by the app.
     Review(crate::review::ReviewCommand),
     InspectorFix(crate::inspector::FixRequest),
+    RunLorekeeper {
+        dry_run: Option<bool>,
+    },
     InspectorUndo {
         correction_id: String,
     },
@@ -193,6 +196,9 @@ impl ControlCommand {
             })
         };
         let result = match method {
+            "run_lorekeeper" => p
+                .bool("dry_run")
+                .map(|dry_run| Self::RunLorekeeper { dry_run }),
             "inspector_fix" => serde_json::from_value(params.clone())
                 .map(Self::InspectorFix)
                 .map_err(|e| ControlError::invalid_params(e.to_string())),

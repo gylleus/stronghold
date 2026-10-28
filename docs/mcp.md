@@ -502,6 +502,26 @@ user's instructions or approval.
 (`message` → `summary`, `info` → `done`), with no delivery into the King chat. `king_inbox` is
 likewise a legacy read, not the reporting workflow. New callers use `report_to_karl`.
 
+## Manual Lorekeeper runs
+
+`run_lorekeeper {dry_run?}` starts one run using the saved agent, model and mode from
+Settings → Lorekeeper. Omit `dry_run` to use the saved mode, pass `true` for a dry run or
+`false` for live; the override does not change saved preferences. The King needs the user's
+approval unless auto mode is on, just like other actions. The tool requires the running
+Stronghold app and returns `starting`; this is not a completed maintenance result.
+
+Settings → Lorekeeper → **Run now** uses saved preferences, even when scheduling is Off.
+It is disabled with a reason while a run is in progress. The section shows the last run's
+local time and result, including launch failures. The Ledger panel's **Tend the Ledger**
+button uses the same path. Live launches still require the existing snapshot and exclusive
+launch lock. Inspector already has **Inspect now** in its settings.
+
+A manual run leaves the next scheduled deadline unchanged, including after restarting
+Stronghold. If it crosses the deadline, the scheduled run waits until the Lorekeeper is idle,
+then runs once; missed intervals do not produce a burst. Scheduled attempts start a new
+interval. Schedule changes start a fresh interval. The deadline is persisted separately from
+manual run history in `lorekeeper/schedule.json` under the app data directory.
+
 ## Daily standup notes
 
 Ask the King **“standup notes”**. It calls the read-only `standup {}` tool and drafts
