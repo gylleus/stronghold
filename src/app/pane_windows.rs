@@ -61,6 +61,7 @@ impl StrongholdApp {
                 }
                 let pending_before = self.hold_focus_request.is_some();
                 egui::Frame::central_panel(ui.style()).show(ui, |ui| {
+                    ui.set_min_size(ui.available_size());
                     ui.horizontal(|ui| {
                         dock_back |= ui.small_button("Dock back").clicked();
                     });

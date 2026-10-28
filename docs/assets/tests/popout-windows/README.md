@@ -34,7 +34,7 @@ space were opened and visually inspected. Later checks were passive only.
 | Check | Evidence / status |
 | --- | --- |
 | Notifications menu and native pop-out | [Menu](pop-menu.png), [native Notifications](notifications.png), [main window after pop](main-after-pop.png) |
-| Envoy opened from persisted popped state | [Native Envoy](envoy.png); unused lower area is black in the capture |
+| Envoy opened from persisted popped state | [Native Envoy](envoy.png); rework capture confirms the panel background fills the unused lower area |
 | Persisted non-Retina and Retina positions | Passive native bounds before/after restart, table below |
 | Missing-display fallback | Passive native bounds from an unreachable saved position |
 | Drag-out with real input, ghost/flicker, dock-in drops | **Not verified**; conversion unit test passes, outside-drop headless probe fails to create a window surface |
@@ -46,6 +46,18 @@ space were opened and visually inspected. Later checks were passive only.
 
 Blank, stale and redundant screenshots were omitted. Geometry text files remain as the
 restart evidence; there is no claimed after-docking screenshot.
+
+Rework 1 (2026-10-28): the child viewport's frame now reserves its full available size,
+matching the talk overlay. The replacement Envoy capture was taken passively on the Retina
+display at (900, 1520), 500 × 672 outer points, using ScreenCaptureKit filtered to scratch
+app PID 79639 and the exact Envoy window title. It was opened and inspected: the content is
+visible and the panel background continues to the bottom edge. Two earlier captures on the
+primary display were blank and were discarded. No activation, raising, mouse or keyboard
+input was used. The dock callback and shared pane-content renderer are unchanged; the size
+reservation exists only inside the popped-window callback.
+The rework passed fmt, Clippy (only the known theme warning), and the full test suite.
+An initial unrelated Codex-home cleanup test failed; its isolated rerun and the subsequent
+full run both passed (2,299 library and four integration tests).
 
 ## Drag conversion retained with a known limitation
 
