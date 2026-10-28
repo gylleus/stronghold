@@ -62,9 +62,9 @@ file or one section; resources stronghold://playbook/<file> hold each file. atte
 pre-filled from live clan data. Every answer starts with the playbook version (git commit, dirty \
 flag, content hash).
 
-Review queue: an agent whose PR is ready for {user}'s review calls mark_pr_ready {pr_url} (right \
-after merge_ready); it only records in Stronghold, attributed to the agent's Orca terminal. \
-review_queue lists what is waiting, with CI, Ankra and ready-marker state.
+Review queue: Stronghold automatically discovers open PRs on dwarf worktree branches and PR URLs \
+in reports to Karl. mark_pr_ready {pr_url, summary?} is optional and adds a handover summary. \
+review_queue lists what is waiting, with CI, Ankra and ready-marker state.\n\
 For daily standup notes, call standup (also a prompt): it gathers read-only evidence and \
 writing rules for a short Yesterday / Today / Blockers report in {user}’s voice.
 

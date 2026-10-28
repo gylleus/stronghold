@@ -110,6 +110,13 @@ pub fn section(entry: &Entry) -> (ReviewSection, Option<&'static str>) {
     if entry.error.is_some() {
         return (NeedsLook, Some("GitHub status unavailable"));
     }
+    if entry.source == crate::review::MarkSource::Discovered {
+        return if status.marker_on_head() == Some(true) {
+            (Ready, None)
+        } else {
+            (NeedsLook, Some("No ready marker on the current head"))
+        };
+    }
     if matches!(status.ci, Ci::Failing { .. }) {
         return (NeedsLook, Some("CI failing"));
     }

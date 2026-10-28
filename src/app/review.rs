@@ -38,6 +38,8 @@ pub(super) struct AppReview {
     /// URLs last handed to the poller.
     watched: Vec<String>,
     last_prune_ms: i64,
+    discovery_targets: Vec<crate::review::discovery::Target>,
+    seen_reports: HashSet<String>,
 }
 
 impl AppReview {
@@ -58,7 +60,22 @@ impl AppReview {
             queue.add(m);
         }
         let poller = GithubPoller::spawn(GhCli::default(), POLL_INTERVAL, Some(repaint_once(ctx)));
-        Self::with(queue, Some(path), poller, !taken.is_empty())
+        let mut review = Self::with(queue, Some(path.clone()), poller, !taken.is_empty());
+        // A dwarf's newest report replaces its previous report in the attention store.
+        // History preserves those earlier PR links, including handovers before this build.
+        match crate::history::History::new(path.parent().expect("queue parent")).read() {
+            Ok(history) => {
+                for report in history.events.into_iter().filter_map(|e| e.report) {
+                    if review.seen_reports.insert(report.id.clone()) {
+                        for mark in crate::review::discovery::report_marks(&report) {
+                            review.dirty |= review.queue.add(&mark) != AddOutcome::Unchanged;
+                        }
+                    }
+                }
+            }
+            Err(e) => log::warn!("review: reading historical report URLs: {e}"),
+        }
+        review
     }
 
     fn with(queue: ReviewQueue, path: Option<PathBuf>, poller: GithubPoller, dirty: bool) -> Self {
@@ -71,6 +88,8 @@ impl AppReview {
             dirty,
             watched: Vec::new(),
             last_prune_ms: 0,
+            discovery_targets: Vec::new(),
+            seen_reports: HashSet::new(),
         }
     }
 }
@@ -99,6 +118,9 @@ impl StrongholdApp {
     pub(super) fn poll_review(&mut self, ctx: &egui::Context) {
         let now = now_ms();
         let mut rang = false;
+        for mark in self.review.poller.discoveries() {
+            self.review.dirty |= self.review.queue.add(&mark) != AddOutcome::Unchanged;
+        }
         for (url, result) in self.review.poller.updates() {
             let agent = self
                 .review
@@ -116,6 +138,36 @@ impl StrongholdApp {
         }
         if now - self.review.last_prune_ms >= PRUNE_EVERY_MS {
             self.review.last_prune_ms = now;
+            if let Some(data) = &self.data {
+                let targets = crate::review::discovery::targets(data);
+                if targets != self.review.discovery_targets {
+                    self.review.poller.discover(targets.clone());
+                    self.review.discovery_targets = targets;
+                }
+            }
+
+            // Reports are persisted by both report_to_karl and its deprecated alias, even
+            // while the window is offline. Replay each once, including historical reports.
+            if let Some(path) = &self.review.path {
+                for mark in mark::take_pending(&path.with_file_name(mark::PENDING_FILE)) {
+                    self.review.dirty |= self.review.queue.add(&mark) != AddOutcome::Unchanged;
+                }
+                match crate::agent_reports::Store::open(
+                    &path.with_file_name(crate::agent_reports::FILE),
+                ) {
+                    Ok(store) => {
+                        for report in store.reports {
+                            if self.review.seen_reports.insert(report.id.clone()) {
+                                for mark in crate::review::discovery::report_marks(&report) {
+                                    self.review.dirty |=
+                                        self.review.queue.add(&mark) != AddOutcome::Unchanged;
+                                }
+                            }
+                        }
+                    }
+                    Err(e) => log::warn!("review: reading report URLs: {e}"),
+                }
+            }
             let archived = self.review.path.as_ref().map_or(Ok(()), |path| {
                 self.review.queue.archive_merges(
                     &crate::history::History::new(path.parent().expect("queue parent")),

@@ -399,6 +399,10 @@ impl std::fmt::Display for GhError {
 /// Reads a PR's status; the app uses [`GhCli`].
 pub trait GhSource: Send {
     fn view(&self, url: &str, now_ms: i64) -> Result<PrStatus, GhError>;
+
+    fn open_prs(&self, _repo: &str) -> Result<Vec<super::discovery::BranchPr>, GhError> {
+        Ok(Vec::new())
+    }
 }
 
 /// `gh pr view <url> --json …`: read-only.
@@ -426,6 +430,31 @@ impl Default for GhCli {
 }
 
 impl GhSource for GhCli {
+    fn open_prs(&self, repo: &str) -> Result<Vec<super::discovery::BranchPr>, GhError> {
+        let endpoint = format!("repos/{repo}/pulls?state=open&per_page=100");
+        let args = ["api", "--paginate", "--slurp", &endpoint];
+        let (ok, stdout, stderr) = run_with_timeout(&self.binary, &args, GH_TIMEOUT)?;
+        if !ok {
+            return Err(classify_failure(&stderr));
+        }
+        let pages: Vec<Vec<Value>> = serde_json::from_str(&stdout)
+            .map_err(|e| GhError::Failed(format!("unreadable open PRs: {e}")))?;
+        Ok(pages
+            .iter()
+            .flatten()
+            .filter_map(|p| {
+                if p["state"] != "open" {
+                    return None;
+                }
+                Some(super::discovery::BranchPr {
+                    pr: super::PrRef::parse(p["html_url"].as_str()?)?,
+                    head_repo: p.pointer("/head/repo/full_name")?.as_str()?.to_owned(),
+                    branch: p.pointer("/head/ref")?.as_str()?.to_owned(),
+                })
+            })
+            .collect())
+    }
+
     fn view(&self, url: &str, now_ms: i64) -> Result<PrStatus, GhError> {
         let args = ["pr", "view", url, "--json", GH_FIELDS];
         let (ok, stdout, stderr) = run_with_timeout(&self.binary, &args, GH_TIMEOUT)?;
