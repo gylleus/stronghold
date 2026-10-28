@@ -689,6 +689,7 @@ impl StrongholdApp {
             self.notifications.center.history.entries(),
             quiet,
             right,
+            popped,
             now_ms,
         );
         match action {

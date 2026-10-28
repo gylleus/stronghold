@@ -743,6 +743,7 @@ impl StrongholdApp {
             .and_then(ui::terminal::watch_handle)
             .filter(|handle| self.selected_input() == Some(ui::terminal::input_id(handle)));
         if ui::terminal::focus_input_shortcut(ctx, handle, &self.input) {
+            self.conversation_focus_requested = true;
             self.hold_focus_request = None;
             self.bring_forward = Some(ui::dock::Pane::Conversation);
         }
@@ -830,8 +831,10 @@ impl StrongholdApp {
             }
             KeyCommand::FocusInput => {
                 self.hold_focus_request = None;
-                self.conversation_focus_requested = true;
-                self.bring_forward = Some(ui::dock::Pane::Conversation);
+                self.conversation_focus_requested = self.selected_input().is_some();
+                if self.conversation_focus_requested {
+                    self.bring_forward = Some(ui::dock::Pane::Conversation);
+                }
                 None
             }
             KeyCommand::Escape => {

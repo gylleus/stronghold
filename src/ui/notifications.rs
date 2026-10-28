@@ -375,6 +375,7 @@ impl NotificationsPanel {
         entries: &[Entry],
         quiet: bool,
         right: bool,
+        popped: bool,
         now_ms: i64,
     ) -> Option<PanelAction> {
         if !self.expanded.is_empty() {
@@ -384,7 +385,7 @@ impl NotificationsPanel {
         let mut action = None;
         egui::Frame::side_top_panel(ui.style()).show(ui, |ui| {
             ui.set_min_size(ui.available_size());
-            if let Some(a) = panel_header(ui, entries, quiet, right) {
+            if let Some(a) = panel_header(ui, entries, quiet, right, popped) {
                 action = Some(a);
             }
             ui.separator();
@@ -423,9 +424,14 @@ impl NotificationsPanel {
     }
 }
 
-fn panel_header(ui: &mut Ui, entries: &[Entry], quiet: bool, right: bool) -> Option<PanelAction> {
+fn panel_header(
+    ui: &mut Ui,
+    entries: &[Entry],
+    quiet: bool,
+    right: bool,
+    popped: bool,
+) -> Option<PanelAction> {
     let (unread, _) = unread_summary(entries);
-    let popped = ui.ctx().viewport_id() == crate::ui::dock::Pane::Notifications.viewport_id();
     let mut action = None;
     ui.horizontal(|ui| {
         ui.strong("Notifications");
@@ -841,7 +847,7 @@ mod tests {
         let entries = vec![e];
         let mut last = None;
         click_label(label, |ui| {
-            if let Some(a) = panel.show(ui, &entries, false, false, 60_000) {
+            if let Some(a) = panel.show(ui, &entries, false, false, false, 60_000) {
                 last = Some(a);
             }
         });
@@ -889,7 +895,7 @@ mod tests {
         let mut panel = NotificationsPanel::default();
         panel.expanded.extend([1, 2]);
         click_label("Notifications", |ui| {
-            panel.show(ui, &[entry(2, Severity::Info)], false, false, 0)
+            panel.show(ui, &[entry(2, Severity::Info)], false, false, false, 0)
         });
         assert_eq!(panel.expanded, HashSet::from([2]));
     }

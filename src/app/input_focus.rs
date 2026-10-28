@@ -77,8 +77,6 @@ impl StrongholdApp {
     pub(super) fn focus_hold(&mut self, ctx: &egui::Context) {
         if let Some(request) = self.hold_focus_request.take() {
             request.apply(ctx, self.selected.as_ref());
-            ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(false));
-            ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
         }
     }
 }

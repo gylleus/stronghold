@@ -39,6 +39,8 @@ fn overlap_area(a: Rect, b: Rect) -> f32 {
     overlap.width().max(0.0) * overlap.height().max(0.0)
 }
 
+/// Returns outer geometry, keeping 100x32 pt of the 40 pt title strip reachable.
+/// That exposes a native title bar to grab; otherwise the window falls back near the root.
 pub fn placement(saved: WindowGeometry, displays: &[Rect], root: Rect) -> WindowGeometry {
     let size = if saved.inner_size.is_finite() {
         saved.inner_size.max(MIN_SIZE)
