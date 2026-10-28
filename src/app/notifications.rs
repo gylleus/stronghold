@@ -633,7 +633,18 @@ impl StrongholdApp {
     /// Carries out the panel's collapse or side switch, which wait until the dock is drawn.
     pub(super) fn apply_panel_layout(&mut self) {
         match self.notifications.layout_request.take() {
+            Some(PanelAction::Collapse) if self.panes.is_popped(Pane::Notifications) => {
+                self.panes.dock_back(Pane::Notifications);
+            }
             Some(PanelAction::Collapse) => self.panes.collapse_notifications(),
+            Some(PanelAction::SwitchSide) if self.panes.is_popped(Pane::Notifications) => {
+                self.panes.notifications.side = self.panes.notifications.side.other();
+                self.panes
+                    .window_mut(Pane::Notifications)
+                    .unwrap()
+                    .return_layout = None;
+                self.panes.dock_back(Pane::Notifications);
+            }
             Some(PanelAction::SwitchSide) => self.panes.switch_notifications_side(),
             Some(PanelAction::Notice(_)) | None => {}
         }
@@ -667,12 +678,18 @@ impl StrongholdApp {
     /// The notifications pane: the history, newest first.
     pub(super) fn notifications_pane(&mut self, ui: &mut egui::Ui, now_ms: i64) {
         let quiet = self.whip_window.notifications().quiet;
-        let right = ui.max_rect().center().x > ui.ctx().content_rect().center().x;
+        let popped = ui.ctx().viewport_id() == Pane::Notifications.viewport_id();
+        let right = if popped {
+            self.panes.notifications.side == Side::Right
+        } else {
+            ui.max_rect().center().x > ui.ctx().content_rect().center().x
+        };
         let action = self.notifications.panel.show(
             ui,
             self.notifications.center.history.entries(),
             quiet,
             right,
+            popped,
             now_ms,
         );
         match action {

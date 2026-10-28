@@ -1,17 +1,12 @@
-//! The window's panes as dock tabs (egui_dock): the sidebar, the farm, the details
-//! and the conversation can be dragged, split, tabbed together and resized; the arrangement is
-//! saved between launches.
-//!
-//! The conversation pane comes and goes with what it has to show (see
-//! `StrongholdApp::has_conversation`); taking it out remembers the arrangement, so it returns
-//! where it was unless the other panes moved meanwhile.
-//!
-//! The notifications pane is in while its panel is open; collapsing it (its tab's close
-//! button or the panel's own) remembers its side and width, and it returns there.
+//! Docked panes and native pane windows share one layout. Hidden conversations remember
+//! their arrangement; collapsed Notifications remember their side and width.
 
 use eframe::egui;
 use egui_dock::{DockState, NodeIndex, SurfaceIndex};
 use serde::{Deserialize, Serialize};
+
+mod popout;
+pub use popout::PaneWindow;
 
 /// A dock tab.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -37,7 +32,7 @@ pub enum Pane {
     Ledger,
 }
 
-/// Panes that are always in the layout; the conversation and notifications can be taken out.
+/// Panes that must exist, either docked or in a native window.
 const FIXED: [Pane; 3] = [Pane::Sidebar, Pane::Farm, Pane::Details];
 
 // Default widths as shares of the window, matching the old fixed columns on a 1728 pt
@@ -65,7 +60,7 @@ impl Side {
     }
 }
 
-/// The notifications panel: open or collapsed, and where it returns when opened.
+/// Notifications stay open while popped; side and width describe their docked place.
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct NotificationsDock {
@@ -85,12 +80,14 @@ impl Default for NotificationsDock {
     }
 }
 
-/// The pane arrangement and, while the conversation is out, the arrangement it left.
+/// The main dock, native pane windows and the hidden conversation's return arrangement.
 #[derive(Clone)]
 pub struct PaneLayout {
     dock: DockState<Pane>,
     stashed: Option<DockState<Pane>>,
     pub notifications: NotificationsDock,
+    windows: Vec<PaneWindow>,
+    window_focus: Vec<Pane>,
 }
 
 impl Default for PaneLayout {
@@ -131,6 +128,8 @@ impl PaneLayout {
             dock,
             stashed: None,
             notifications: NotificationsDock::default(),
+            windows: Vec::new(),
+            window_focus: Vec::new(),
         }
     }
 
@@ -154,23 +153,30 @@ impl PaneLayout {
 
     /// The layout saved by [`Self::encode`], or `None` if it is unreadable or lacks a pane.
     pub fn decode(saved: &str) -> Option<Self> {
+        Self::decode_with_windows(saved, Vec::new())
+    }
+
+    pub fn decode_with_windows(saved: &str, windows: Vec<PaneWindow>) -> Option<Self> {
         let mut dock: DockState<Pane> = ron::from_str(saved)
             .inspect_err(|err| log::warn!("dock: ignoring the saved layout: {err}"))
             .ok()?;
-        if !valid(&dock) {
-            return None;
-        }
         if let Some(path) = dock.find_tab(&Pane::Ledger) {
             dock.remove_tab(path);
         }
-        Some(Self::from_dock(dock))
+        if !valid(&dock, &windows) {
+            return None;
+        }
+        let mut layout = Self::from_dock(dock);
+        layout.windows = windows;
+        Some(layout)
     }
 
+    /// Present in the dock or a native window.
     pub fn contains(&self, pane: Pane) -> bool {
-        self.dock.find_tab(&pane).is_some()
+        self.is_popped(pane) || self.dock.find_tab(&pane).is_some()
     }
 
-    /// Whether `pane` is drawn: in the layout and the active tab of its group.
+    /// Whether `pane` is the active tab of a docked group.
     pub fn is_visible(&self, pane: Pane) -> bool {
         let Some(path) = self.dock.find_tab(&pane) else {
             return false;
@@ -180,16 +186,26 @@ impl PaneLayout {
             .is_ok_and(|leaf| leaf.active == path.tab)
     }
 
-    /// Brings `pane` to the front of its tab group.
+    /// Activates a dock tab or queues focus for its native window.
     pub fn activate(&mut self, pane: Pane) {
+        if self.is_popped(pane) {
+            if !self.window_focus.contains(&pane) {
+                self.window_focus.push(pane);
+            }
+            return;
+        }
         if let Some(path) = self.dock.find_tab(&pane) {
             let _ = self.dock.set_active_tab(path);
         }
     }
 
     /// Puts the conversation pane in or takes it out. It returns where it was when the other
-    /// panes have not moved since, else as the rightmost column.
+    /// panes have not moved since, else as the rightmost column. Popped and last-docked
+    /// conversations stay present.
     pub fn set_conversation(&mut self, present: bool) {
+        if self.is_popped(Pane::Conversation) {
+            return;
+        }
         match (present, self.dock.find_tab(&Pane::Conversation)) {
             (true, None) => {
                 let stashed = self.stashed.take().filter(|stashed| {
@@ -207,7 +223,7 @@ impl PaneLayout {
                     }
                 }
             }
-            (false, Some(path)) => {
+            (false, Some(path)) if self.docked_count() > 1 => {
                 self.stashed = Some(self.dock.clone());
                 self.dock.remove_tab(path);
             }
@@ -225,42 +241,35 @@ impl PaneLayout {
         self.activate(Pane::Envoy);
     }
 
-    fn ensure_reviews(&mut self) {
-        if !self.contains(Pane::Reviews) {
-            let details = self
-                .dock
-                .find_tab(&Pane::Details)
-                .expect("fixed Details pane");
+    fn ensure_details_tab(&mut self, pane: Pane) {
+        if self.contains(pane) {
+            return;
+        }
+        if let Some(details) = self.dock.find_tab(&Pane::Details) {
             self.dock
                 .leaf_mut(details.node_path())
                 .expect("Details leaf")
                 .tabs
-                .push(Pane::Reviews);
+                .push(pane);
+        } else {
+            self.dock
+                .main_surface_mut()
+                .split_right(NodeIndex::root(), 0.65, vec![pane]);
         }
     }
 
     pub fn open_chronicle(&mut self) {
-        if !self.contains(Pane::Chronicle) {
-            let details = self
-                .dock
-                .find_tab(&Pane::Details)
-                .expect("fixed Details pane");
-            self.dock
-                .leaf_mut(details.node_path())
-                .expect("Details leaf")
-                .tabs
-                .push(Pane::Chronicle);
-        }
+        self.ensure_details_tab(Pane::Chronicle);
         self.activate(Pane::Chronicle);
     }
 
     pub fn open_reviews(&mut self) {
-        self.ensure_reviews();
+        self.ensure_details_tab(Pane::Reviews);
         self.activate(Pane::Reviews);
     }
 
     pub fn toggle_reviews(&mut self) {
-        if self.is_visible(Pane::Reviews) {
+        if self.is_visible(Pane::Reviews) && self.docked_count() > 1 {
             if let Some(path) = self.dock.find_tab(&Pane::Reviews) {
                 self.dock.remove_tab(path);
             }
@@ -284,8 +293,15 @@ impl PaneLayout {
     }
 
     /// Puts the notifications pane in or takes it out to match whether its panel is open. It
-    /// comes in as a full-height column at its side; taken out, it keeps its side and width.
+    /// comes in at its remembered side and width. Popped and last-docked Notifications stay open.
     pub fn sync_notifications(&mut self) {
+        if self.is_popped(Pane::Notifications) {
+            self.notifications.open = true;
+            return;
+        }
+        if self.docked_count() == 1 && self.contains(Pane::Notifications) {
+            self.notifications.open = true;
+        }
         match (
             self.notifications.open,
             self.dock.find_tab(&Pane::Notifications),
@@ -380,19 +396,20 @@ fn leaves(dock: &DockState<Pane>) -> Vec<Vec<Pane>> {
         .collect()
 }
 
-/// One main surface holding each fixed pane once and the conversation at most once.
-fn valid(dock: &DockState<Pane>) -> bool {
-    let panes: Vec<Pane> = dock.iter_all_tabs().map(|(_, pane)| *pane).collect();
+/// One non-empty main dock, with each fixed pane present once across dock and windows.
+fn valid(dock: &DockState<Pane>, windows: &[PaneWindow]) -> bool {
+    let panes: Vec<Pane> = dock
+        .iter_all_tabs()
+        .map(|(_, pane)| *pane)
+        .chain(windows.iter().map(|window| window.pane))
+        .collect();
     let count = |pane: Pane| panes.iter().filter(|p| **p == pane).count();
     dock.iter_surfaces_indexed()
         .all(|(index, _)| index == SurfaceIndex::main())
+        && dock.iter_all_tabs().next().is_some()
         && FIXED.iter().all(|pane| count(*pane) == 1)
-        && count(Pane::Conversation) <= 1
-        && count(Pane::Notifications) <= 1
-        && count(Pane::Envoy) <= 1
-        && count(Pane::Linear) <= 1
-        && count(Pane::Reviews) <= 1
-        && count(Pane::Ledger) <= 1
+        && panes.iter().all(|pane| count(*pane) == 1)
+        && windows.iter().all(|window| window.pane != Pane::Ledger)
 }
 
 /// Where the top bar's King quick actions line up: the conversation pane's left edge when it
@@ -409,7 +426,7 @@ mod tests {
 
     /// Each tab group's first pane with its left edge and width on a `window` wide screen,
     /// left to right, laid out the way DockArea divides the tree.
-    fn columns(dock: &DockState<Pane>, window: f32) -> Vec<(Pane, f32, f32)> {
+    pub(super) fn columns(dock: &DockState<Pane>, window: f32) -> Vec<(Pane, f32, f32)> {
         fn place(
             tree: &egui_dock::Tree<Pane>,
             node: NodeIndex,
@@ -469,7 +486,7 @@ mod tests {
     #[test]
     fn default_is_the_old_column_arrangement() {
         let dock = default_dock();
-        assert!(valid(&dock));
+        assert!(valid(&dock, &[]));
         let placed = columns(&dock, 1728.0);
         let order: Vec<Pane> = placed.iter().map(|c| c.0).collect();
         assert_eq!(

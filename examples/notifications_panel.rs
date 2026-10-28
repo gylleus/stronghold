@@ -144,7 +144,8 @@ impl eframe::App for Demo {
         egui::CentralPanel::default()
             .frame(egui::Frame::NONE)
             .show(ui, |ui| {
-                self.panel.show(ui, &self.entries, false, false, now_ms());
+                self.panel
+                    .show(ui, &self.entries, false, false, false, now_ms());
             });
         let Some(path) = &self.shot else { return };
         if !self.shooting && self.since.elapsed() > Duration::from_millis(1500) {

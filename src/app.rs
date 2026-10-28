@@ -22,6 +22,7 @@ mod linear;
 mod lorekeeper;
 mod notifications;
 mod palette;
+mod pane_windows;
 mod panes;
 mod park;
 mod playbook;
@@ -71,6 +72,8 @@ pub struct StrongholdApp {
     selected: Option<NodeId>,
     /// Selection focus applied after the dock panes finish drawing.
     hold_focus_request: Option<input_focus::Request>,
+    /// Applied when Conversation draws in its own viewport.
+    conversation_focus_requested: bool,
     /// The nodes selected so far, for back/forward.
     history: ui::history::SelectionHistory,
     /// The dock's pane arrangement: sidebar, farm, details and conversation.
@@ -247,6 +250,7 @@ impl StrongholdApp {
             },
             selected: None,
             hold_focus_request: None,
+            conversation_focus_requested: false,
             history: ui::history::SelectionHistory::default(),
             panes: ui::dock::PaneLayout::default(),
             bring_forward: None,
@@ -739,6 +743,7 @@ impl StrongholdApp {
             .and_then(ui::terminal::watch_handle)
             .filter(|handle| self.selected_input() == Some(ui::terminal::input_id(handle)));
         if ui::terminal::focus_input_shortcut(ctx, handle, &self.input) {
+            self.conversation_focus_requested = true;
             self.hold_focus_request = None;
             self.bring_forward = Some(ui::dock::Pane::Conversation);
         }
@@ -826,8 +831,9 @@ impl StrongholdApp {
             }
             KeyCommand::FocusInput => {
                 self.hold_focus_request = None;
-                if let Some(id) = self.selected_input() {
-                    ctx.memory_mut(|m| m.request_focus(id));
+                self.conversation_focus_requested = self.selected_input().is_some();
+                if self.conversation_focus_requested {
+                    self.bring_forward = Some(ui::dock::Pane::Conversation);
                 }
                 None
             }
@@ -1231,11 +1237,9 @@ impl StrongholdApp {
         let Some(state) = storage.and_then(PersistedState::load) else {
             return;
         };
-        if let Some(panes) = state
-            .panes
-            .as_deref()
-            .and_then(ui::dock::PaneLayout::decode)
-        {
+        if let Some(panes) = state.panes.as_deref().and_then(|saved| {
+            ui::dock::PaneLayout::decode_with_windows(saved, state.pane_windows.clone())
+        }) {
             self.panes = panes;
         }
         self.spawn.dialog.restore(state.spawn);
@@ -1259,6 +1263,7 @@ impl StrongholdApp {
             filter: self.filter.clone(),
             recent_actions: self.search.recents().keys(),
             panes: self.panes.encode(),
+            pane_windows: self.panes.windows().to_vec(),
             notifications_panel: self.panes.notifications,
             farm_rooms: self.farm.rooms().clone(),
             hold_3d: self.farm.three_d.enabled,
@@ -1547,7 +1552,7 @@ impl eframe::App for StrongholdApp {
         let now_ms = now_ms();
         self.orca_link_dialog(ui.ctx());
         let ledger_open = self.ledger_panel.is_open();
-        if !ledger_open {
+        if !ledger_open && !self.panes.is_popped(ui::dock::Pane::Farm) {
             self.prepare_hold_focus(ui.ctx());
         }
         self.ledger_modal(ui.ctx(), now_ms);
@@ -1570,7 +1575,10 @@ impl eframe::App for StrongholdApp {
         self.chronicle.tick(ui.ctx(), now_ms);
         let toast_top = self.away_card(ui).unwrap_or(toast_top);
         self.panes(ui, now_ms);
-        self.focus_hold(ui.ctx());
+        self.pane_windows(ui.ctx(), now_ms);
+        if !self.panes.is_popped(ui::dock::Pane::Farm) {
+            self.focus_hold(ui.ctx());
+        }
         self.notification_toasts(ui.ctx(), toast_top);
         self.close_dialog(ui.ctx());
         self.worktree_cleanup(ui.ctx(), now_ms);
@@ -1604,7 +1612,9 @@ impl eframe::App for StrongholdApp {
         self.spawn_dialog(ui.ctx());
         self.record_selection();
         self.sync_screen_watch();
-        self.farm.three_d.finish_frame(ui.ctx());
+        if !self.panes.is_popped(ui::dock::Pane::Farm) {
+            self.farm.three_d.finish_frame(ui.ctx());
+        }
     }
 }
 
