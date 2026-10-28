@@ -516,6 +516,10 @@ impl StrongholdApp {
             review_rows: &review_rows,
             state: &mut self.input,
             terminal,
+            sampled_prompt: node
+                .terminal_handle
+                .as_ref()
+                .and_then(|h| self.data.as_ref()?.needs_input.get(h)?.as_ref()),
             conversation: self.transcript.as_mut(),
             is_node: &is_node,
         };
@@ -734,6 +738,14 @@ impl StrongholdApp {
             return;
         }
         self.worktrees.handle_escape(ctx);
+        let handle = self
+            .selected_node()
+            .and_then(ui::terminal::watch_handle)
+            .filter(|handle| self.selected_input() == Some(ui::terminal::input_id(handle)));
+        if ui::terminal::focus_input_shortcut(ctx, handle, &self.input) {
+            self.hold_focus_request = None;
+            self.bring_forward = Some(ui::dock::Pane::Conversation);
+        }
         for command in ui::keys::take_commands_with_walk(
             ctx,
             self.whip_window.bindings(),

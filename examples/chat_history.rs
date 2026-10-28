@@ -275,6 +275,7 @@ impl eframe::App for Pane {
                     review_rows: &[],
                     state: &mut self.input,
                     terminal: Some(terminal),
+                    sampled_prompt: None,
                     conversation: view.as_mut().as_mut(),
                     is_node: &|_| false,
                 };
