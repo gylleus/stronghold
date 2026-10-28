@@ -304,6 +304,8 @@ pub struct PanelInput<'a> {
     pub review_rows: &'a [crate::review::view::ReviewRow],
     /// The node's row in `terminal list`, if live.
     pub terminal: Option<&'a Terminal>,
+    /// Last sampled prompt kind, used until the selected terminal has a live screen.
+    pub sampled_prompt: Option<&'a PromptKind>,
     /// The agent's conversation read from its session transcript, when it has one (Claude
     /// or Codex agents mapped to a session).
     pub conversation: Option<&'a mut TranscriptView>,
@@ -447,6 +449,7 @@ pub fn terminal_panel(
     let PanelInput {
         state,
         terminal,
+        sampled_prompt,
         mut conversation,
         is_node,
         review_rows,
@@ -564,8 +567,12 @@ pub fn terminal_panel(
         return response;
     };
     let blocked = input_block_reason(terminal, screen);
-    let prompt = screen.and_then(|s| detect_prompt(&s.lines, node.agent.as_ref()));
+    let prompt = match screen.filter(|screen| screen.error.is_none()) {
+        Some(screen) => detect_prompt(&screen.lines, node.agent.as_ref()),
+        None => sampled_prompt.cloned(),
+    };
     let needs_input = node.state == NodeState::NeedsInput || prompt.is_some();
+    let shell_blocked = shell_block_reason(node, prompt.as_ref(), blocked);
     if state
         .command_review
         .as_ref()
@@ -592,10 +599,10 @@ pub fn terminal_panel(
         handle,
         &node.label,
         state,
-        blocked.is_none() && !needs_input && node.state != NodeState::Working,
+        shell_blocked,
         &mut response.requests,
     );
-    route_shell_requests(node, needs_input, state, &mut response.requests);
+    route_shell_requests(node, shell_blocked, state, &mut response.requests);
     let show_chat = conversation.is_some() && !state.show_screen;
     if !show_chat && !state.show_scrollback {
         if conversation.is_none() && node.agent == Some(crate::orca::AgentIdentity::Claude) {
@@ -633,10 +640,41 @@ pub fn terminal_panel(
     response
 }
 
+/// NeedsInput also represents unanswered reports and prose questions at a normal composer.
+/// Only a concrete prompt kind blocks shell input; the broad attention state does not.
+fn shell_block_reason(
+    node: &Node,
+    prompt: Option<&PromptKind>,
+    terminal_blocked: Option<&'static str>,
+) -> Option<&'static str> {
+    if terminal_blocked.is_some() {
+        return terminal_blocked;
+    }
+    if let Some(prompt) = prompt {
+        return Some(match prompt {
+            PromptKind::Permission { .. } => "Agent is showing a permission prompt.",
+            PromptKind::Choice { .. } => "Agent is showing a choice prompt.",
+            PromptKind::MultiSelect { .. } => "Agent is showing a multi-select prompt.",
+            PromptKind::Confirm => "Agent is showing a confirmation prompt.",
+            PromptKind::FreeformQuestion => "Agent is showing a text-entry prompt.",
+        });
+    }
+    if node.state == NodeState::Working {
+        return Some("Agent is working. Use Esc to interrupt.");
+    }
+    match node.agent.as_ref() {
+        Some(crate::orca::AgentIdentity::Claude | crate::orca::AgentIdentity::Codex) => None,
+        Some(_) => {
+            Some("Shell mode is supported for Claude Code and Codex. Open this terminal in Orca.")
+        }
+        None => Some("Agent type is unknown. Open this terminal in Orca to run the command."),
+    }
+}
+
 /// Transform only explicit user shell submissions; replies and slash commands stay verbatim.
 fn route_shell_requests(
     node: &Node,
-    needs_input: bool,
+    blocked: Option<&str>,
     state: &mut InputPanelState,
     requests: &mut Vec<ActionRequest>,
 ) {
@@ -652,8 +690,8 @@ fn route_shell_requests(
             let Some(command) = command else {
                 return Ok(None);
             };
-            if needs_input || node.state == NodeState::Working {
-                return Err("Wait for the agent's prompt before running a shell command. Use Esc to interrupt.");
+            if let Some(reason) = blocked {
+                return Err(reason);
             }
             let unknown = "Agent type is unknown. Open this terminal in Orca to run the command.";
             let agent = node.agent.as_ref().ok_or(unknown)?;
@@ -671,10 +709,13 @@ fn route_shell_requests(
             }
             Ok(None) => true,
             Err(message) => {
-                state.statuses.insert(handle.clone(), InputStatus::Err {
-                    kind: request.kind,
-                    message: message.into(),
-                });
+                state.statuses.insert(
+                    handle.clone(),
+                    InputStatus::Err {
+                        kind: request.kind,
+                        message: message.into(),
+                    },
+                );
                 false
             }
         }
@@ -686,7 +727,7 @@ fn command_review(
     handle: &str,
     label: &str,
     state: &mut InputPanelState,
-    enabled: bool,
+    blocked: Option<&str>,
     requests: &mut Vec<ActionRequest>,
 ) {
     let Some((target, command)) = &state.command_review else {
@@ -695,6 +736,11 @@ fn command_review(
     if target != handle {
         return;
     }
+    let blocked = blocked.or_else(|| {
+        state
+            .text_pending(handle)
+            .then_some("Terminal input is still being sent.")
+    });
     let mut run = false;
     let mut cancel = false;
     let modal =
@@ -707,15 +753,12 @@ fn command_review(
             );
             ui.horizontal(|ui| {
                 run = ui
-                    .add_enabled(
-                        enabled && !state.text_pending(handle),
-                        egui::Button::new("Run command"),
-                    )
+                    .add_enabled(blocked.is_none(), egui::Button::new("Run command"))
                     .clicked();
                 cancel = ui.button("Cancel").clicked();
             });
-            if !enabled {
-                ui.weak("Wait for the agent's prompt and a writable terminal.");
+            if let Some(reason) = blocked {
+                ui.weak(reason);
             }
         });
     if run {
@@ -1286,6 +1329,259 @@ mod tests {
     use super::*;
     use crate::model::NodeId;
 
+    // Bottom panels need a few frames to settle before locating their input buttons.
+    fn click_settled_panel(
+        label: &str,
+        mut draw: impl FnMut(&mut egui::Ui) -> TerminalPanelResponse,
+    ) -> TerminalPanelResponse {
+        let ctx = egui::Context::default();
+        let mut events = Vec::new();
+        let mut response = TerminalPanelResponse::default();
+        for i in 0..8 {
+            let mut output = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(1200.0, 900.0),
+                    )),
+                    time: Some(i as f64 / 60.0),
+                    events: std::mem::take(&mut events),
+                    ..Default::default()
+                },
+                |ui| response = draw(ui),
+            );
+            output.textures_delta.clear();
+            if (4..7).contains(&i) {
+                let at =
+                    crate::ui::test_util::text_center(&output, label).expect("button is visible");
+                events = if i == 4 {
+                    vec![egui::Event::PointerMoved(at)]
+                } else {
+                    vec![egui::Event::PointerButton {
+                        pos: at,
+                        button: egui::PointerButton::Primary,
+                        pressed: i == 5,
+                        modifiers: egui::Modifiers::NONE,
+                    }]
+                };
+            }
+        }
+        response
+    }
+
+    #[test]
+    fn shell_submission_distinguishes_composers_from_modal_prompts() {
+        use crate::orca::AgentIdentity::{Claude, Codex};
+        let cases = [
+            (
+                Claude,
+                include_str!("../../tests/fixtures/screens/claude_idle_prose_question.txt"),
+                NodeState::NeedsInput,
+                None,
+            ),
+            (
+                Codex,
+                include_str!("../../tests/fixtures/screens/codex_idle.txt"),
+                NodeState::NeedsInput,
+                None,
+            ),
+            (
+                Claude,
+                include_str!("../../tests/fixtures/screens/claude_permission_bash_synthetic.txt"),
+                NodeState::NeedsInput,
+                Some("Agent is showing a permission prompt."),
+            ),
+            // A live modal must also block before the sampled node state catches up.
+            (
+                Codex,
+                include_str!("../../tests/fixtures/screens/codex_approval_command_synthetic.txt"),
+                NodeState::Idle,
+                Some("Agent is showing a permission prompt."),
+            ),
+            (
+                Claude,
+                include_str!("../../tests/fixtures/screens/claude_choice_ask_user_question.txt"),
+                NodeState::NeedsInput,
+                Some("Agent is showing a choice prompt."),
+            ),
+            (
+                Codex,
+                include_str!("../../tests/fixtures/screens/codex_model_switch_synthetic.txt"),
+                NodeState::NeedsInput,
+                Some("Agent is showing a choice prompt."),
+            ),
+            (
+                Claude,
+                include_str!("../../tests/fixtures/screens/spawn_claude_trust_synthetic.txt"),
+                NodeState::NeedsInput,
+                Some("Agent is showing a permission prompt."),
+            ),
+            (
+                Claude,
+                include_str!("../../tests/fixtures/screens/claude_working_synthetic.txt"),
+                NodeState::Working,
+                Some("Agent is working. Use Esc to interrupt."),
+            ),
+            (
+                Codex,
+                include_str!("../../tests/fixtures/screens/codex_working_synthetic.txt"),
+                NodeState::Working,
+                Some("Agent is working. Use Esc to interrupt."),
+            ),
+        ];
+        for (agent, text, node_state, expected) in cases {
+            let mut node = node(NodeKind::Worker, true, Some("t1"));
+            node.agent = Some(agent.clone());
+            node.state = node_state;
+            let screen = ScreenUpdate {
+                handle: "t1".into(),
+                lines: text.lines().map(String::from).collect(),
+                status: Some(TerminalStatus::Running),
+                read_at_ms: 0,
+                error: None,
+            };
+            let prompt = detect_prompt(&screen.lines, node.agent.as_ref());
+            assert_eq!(
+                shell_block_reason(&node, prompt.as_ref(), None),
+                expected,
+                "{agent:?}"
+            );
+            let terminal = Terminal {
+                handle: "t1".into(),
+                connected: true,
+                writable: true,
+                ..Default::default()
+            };
+            for suggestion in [true, false] {
+                let mut state = InputPanelState::default();
+                let button = if suggestion {
+                    state.command_review = Some(("t1".into(), "pwd".into()));
+                    "Run command"
+                } else {
+                    *state.draft_mut("t1") = "! pwd".into();
+                    "Send"
+                };
+                let response = click_settled_panel(button, |ui| {
+                    terminal_panel(
+                        ui,
+                        &node,
+                        Some(&screen),
+                        PanelInput {
+                            review_rows: &[],
+                            state: &mut state,
+                            terminal: Some(&terminal),
+                            sampled_prompt: None,
+                            conversation: None,
+                            is_node: &|_| false,
+                        },
+                        0,
+                    )
+                });
+                if let Some(reason) = expected {
+                    assert!(response.requests.is_empty(), "{agent:?}: {reason}");
+                    if !suggestion {
+                        assert!(
+                            matches!(state.status("t1"), Some(InputStatus::Err { message, .. }) if message == reason)
+                        );
+                        assert_eq!(state.draft("t1"), "! pwd");
+                    }
+                } else {
+                    assert_eq!(
+                        response.requests.len(),
+                        1,
+                        "{agent:?} composer must allow shell commands (suggestion: {suggestion})"
+                    );
+                    assert!(matches!(response.requests[0].action, Action::Shell { .. }));
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn sampled_prompt_blocks_until_a_fresh_composer_screen_replaces_it() {
+        let mut node = node(NodeKind::Worker, true, Some("t1"));
+        node.agent = Some(crate::orca::AgentIdentity::Claude);
+        node.state = NodeState::NeedsInput;
+        let terminal = Terminal {
+            handle: "t1".into(),
+            connected: true,
+            writable: true,
+            ..Default::default()
+        };
+        let prompt = PromptKind::Permission { options: vec![] };
+        let screen = ScreenUpdate {
+            handle: "t1".into(),
+            lines: vec!["❯".into()],
+            status: None,
+            read_at_ms: 0,
+            error: None,
+        };
+        let failed_screen = ScreenUpdate {
+            lines: vec![],
+            error: Some("screen unavailable".into()),
+            ..screen.clone()
+        };
+        for (current_screen, enabled) in [
+            (None, false),
+            (Some(&screen), true),
+            (Some(&failed_screen), false),
+        ] {
+            let mut state = InputPanelState {
+                command_review: Some(("t1".into(), "pwd".into())),
+                ..Default::default()
+            };
+            let response = click_settled_panel("Run command", |ui| {
+                terminal_panel(
+                    ui,
+                    &node,
+                    current_screen,
+                    PanelInput {
+                        review_rows: &[],
+                        state: &mut state,
+                        terminal: Some(&terminal),
+                        sampled_prompt: Some(&prompt),
+                        conversation: None,
+                        is_node: &|_| false,
+                    },
+                    0,
+                )
+            });
+            assert_eq!(response.requests.len(), usize::from(enabled));
+        }
+    }
+
+    #[test]
+    fn shell_block_reasons_cover_known_prompt_kinds_and_terminal_failures() {
+        let mut node = node(NodeKind::Worker, true, Some("t1"));
+        node.agent = Some(crate::orca::AgentIdentity::Claude);
+        node.state = NodeState::NeedsInput;
+        for (prompt, reason) in [
+            (
+                PromptKind::MultiSelect { options: vec![] },
+                "Agent is showing a multi-select prompt.",
+            ),
+            (
+                PromptKind::Confirm,
+                "Agent is showing a confirmation prompt.",
+            ),
+            (
+                PromptKind::FreeformQuestion,
+                "Agent is showing a text-entry prompt.",
+            ),
+        ] {
+            assert_eq!(shell_block_reason(&node, Some(&prompt), None), Some(reason));
+        }
+        let terminal = Terminal {
+            connected: true,
+            writable: false,
+            ..Default::default()
+        };
+        assert_eq!(
+            shell_block_reason(&node, None, input_block_reason(Some(&terminal), None)),
+            Some("Orca reports the terminal as not writable.")
+        );
+    }
+
     #[test]
     fn bang_routing_uses_native_agent_and_preserves_normal_slash_input() {
         for agent in [
@@ -1299,7 +1595,7 @@ mod tests {
                 let original =
                     ActionRequest::send("t1", InputKind::Text, TerminalInput::line(text));
                 let mut requests = vec![original.clone()];
-                route_shell_requests(&node, false, &mut state, &mut requests);
+                route_shell_requests(&node, None, &mut state, &mut requests);
                 if text.starts_with('!') {
                     assert_eq!(
                         requests[0].action,
@@ -1346,7 +1642,9 @@ mod tests {
                 InputKind::Text,
                 TerminalInput::line(text),
             )];
-            route_shell_requests(&node, needs_input, &mut state, &mut requests);
+            let prompt = needs_input.then_some(PromptKind::Confirm);
+            let blocked = shell_block_reason(&node, prompt.as_ref(), None);
+            route_shell_requests(&node, blocked, &mut state, &mut requests);
             assert!(requests.is_empty());
             assert!(matches!(state.status("t1"), Some(InputStatus::Err { .. })));
             assert_eq!(state.draft("t1"), text);
@@ -1361,23 +1659,23 @@ mod tests {
         let mut requests = Vec::new();
         let ctx = egui::Context::default();
         let mut output = ctx.run_ui(Default::default(), |ui| {
-            command_review(ui, "t1", "Dwarf", &mut state, true, &mut requests)
+            command_review(ui, "t1", "Dwarf", &mut state, None, &mut requests)
         });
         output.textures_delta.clear();
         assert!(requests.is_empty(), "rendering a suggestion never sends it");
         crate::ui::test_util::click_label("Cancel", |ui| {
-            command_review(ui, "t1", "Dwarf", &mut state, true, &mut requests)
+            command_review(ui, "t1", "Dwarf", &mut state, None, &mut requests)
         });
         assert!(requests.is_empty());
         assert!(state.command_review.is_none());
         state.command_review = Some(("t1".into(), "pwd".into()));
         crate::ui::test_util::click_label("Run command", |ui| {
-            command_review(ui, "t1", "Dwarf", &mut state, true, &mut requests)
+            command_review(ui, "t1", "Dwarf", &mut state, None, &mut requests)
         });
         assert_eq!(requests.len(), 1);
         let mut node = node(NodeKind::Worker, true, Some("t1"));
         node.agent = Some(crate::orca::AgentIdentity::Claude);
-        route_shell_requests(&node, false, &mut state, &mut requests);
+        route_shell_requests(&node, None, &mut state, &mut requests);
         state.submitted(1, &requests[0]);
         assert!(state.text_pending("t1"));
         assert!(state.on_result(
@@ -1401,12 +1699,19 @@ mod tests {
         let mut requests = Vec::new();
         let ctx = egui::Context::default();
         let mut output = ctx.run_ui(Default::default(), |ui| {
-            command_review(ui, "t2", "Other", &mut state, true, &mut requests)
+            command_review(ui, "t2", "Other", &mut state, None, &mut requests)
         });
         output.textures_delta.clear();
         assert!(requests.is_empty());
         crate::ui::test_util::click_label("Run command", |ui| {
-            command_review(ui, "t1", "Dwarf", &mut state, false, &mut requests)
+            command_review(
+                ui,
+                "t1",
+                "Dwarf",
+                &mut state,
+                Some("The terminal is disconnected."),
+                &mut requests,
+            )
         });
         assert!(requests.is_empty());
     }
@@ -1443,6 +1748,7 @@ mod tests {
                 review_rows: &[],
                 state: &mut state,
                 terminal: None,
+                sampled_prompt: None,
                 conversation: None,
                 is_node: &|_| false,
             };
@@ -1475,6 +1781,7 @@ mod tests {
                         review_rows: &[],
                         state: &mut state,
                         terminal: None,
+                        sampled_prompt: None,
                         conversation: Some(&mut view),
                         is_node: &|_| false,
                     },
@@ -1516,6 +1823,7 @@ mod tests {
                 review_rows: &[],
                 state: &mut state,
                 terminal: None,
+                sampled_prompt: None,
                 conversation: None,
                 is_node: &|_| false,
             };
@@ -1639,6 +1947,7 @@ mod tests {
                     review_rows: &[],
                     state: &mut *state,
                     terminal: None,
+                    sampled_prompt: None,
                     conversation: Some(&mut *view),
                     is_node: &|_| false,
                 };
@@ -1756,6 +2065,7 @@ mod tests {
                         review_rows: &[],
                         state: &mut state,
                         terminal: Some(&terminal),
+                        sampled_prompt: None,
                         conversation: Some(&mut view),
                         is_node: &|_| false,
                     },
@@ -1935,6 +2245,7 @@ mod tests {
                 review_rows: &[],
                 state: &mut state,
                 terminal: None,
+                sampled_prompt: None,
                 conversation: None,
                 is_node: &|_| false,
             };

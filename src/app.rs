@@ -512,6 +512,10 @@ impl StrongholdApp {
             review_rows: &review_rows,
             state: &mut self.input,
             terminal,
+            sampled_prompt: node
+                .terminal_handle
+                .as_ref()
+                .and_then(|h| self.data.as_ref()?.needs_input.get(h)?.as_ref()),
             conversation: self.transcript.as_mut(),
             is_node: &is_node,
         };
