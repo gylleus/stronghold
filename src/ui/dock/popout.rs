@@ -37,18 +37,16 @@ impl PaneLayout {
         self.dock.iter_all_tabs().count()
     }
 
-    pub fn can_pop(&self, pane: Pane) -> bool {
-        pane != Pane::Ledger && self.docked_count() > 1 && self.dock.find_tab(&pane).is_some()
-    }
-
     pub fn pop_out(&mut self, pane: Pane) -> bool {
-        if !self.can_pop(pane) {
+        if pane == Pane::Ledger || self.docked_count() <= 1 {
             return false;
         }
+        let Some(path) = self.dock.find_tab(&pane) else {
+            return false;
+        };
         if pane == Pane::Notifications {
             self.remember_notifications_place();
         }
-        let path = self.dock.find_tab(&pane).unwrap();
         let rect = self.dock.leaf(path.node_path()).unwrap().viewport;
         let geometry = WindowGeometry {
             inner_size: if rect.is_finite() && rect.is_positive() {

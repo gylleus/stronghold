@@ -34,8 +34,6 @@ impl StrongholdApp {
             let builder = egui::ViewportBuilder::default()
                 .with_title(title)
                 .with_active(false)
-                .with_decorations(true)
-                .with_resizable(true)
                 .with_min_inner_size(screens::MIN_SIZE)
                 .with_inner_size(initial.inner_size)
                 // The backend reapplies this as an outer position after native creation.

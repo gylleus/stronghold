@@ -653,7 +653,7 @@ impl StrongholdApp {
     /// The collapsed notifications panel's strip at its side of the window, if collapsed.
     pub(super) fn notifications_strip(&mut self, ui: &mut egui::Ui) {
         let dock = self.panes.notifications;
-        if dock.open || self.panes.is_popped(Pane::Notifications) {
+        if dock.open {
             return;
         }
         let quiet = self.whip_window.notifications().quiet;
