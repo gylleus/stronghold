@@ -6,7 +6,7 @@ use std::io::Write;
 use std::path::Path;
 
 /// One deadline, with no catch-up queue after sleep. Changing the setting starts a fresh interval.
-#[derive(Default)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Schedule {
     configured: Option<Option<i64>>,
     next_ms: Option<i64>,
@@ -45,7 +45,11 @@ impl Schedule {
         if busy || !(run_now || self.is_due(now_ms)) {
             return false;
         }
-        self.next_ms = period.map(|p| now_ms.saturating_add(p));
+        // A one-off does not consume or postpone the scheduled deadline. If it runs
+        // past that deadline, the next scheduled claim waits until the job is idle.
+        if !run_now {
+            self.next_ms = period.map(|p| now_ms.saturating_add(p));
+        }
         true
     }
 }

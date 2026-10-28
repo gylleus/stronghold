@@ -434,12 +434,22 @@ impl Session {
         ensure!(!self.busy(), "Lorekeeper is already tending the Ledger");
         let settings = settings.clone();
         let (tx, rx) = mpsc::channel();
+        let log = self.root.join("runs.jsonl");
         std::thread::Builder::new()
             .name("lorekeeper-start".into())
             .spawn(move || {
                 let result = Paths::from_env()
                     .and_then(|p| launch(&p, &settings, super::DEFAULT_BUDGET))
                     .map_err(|e| format!("{e:#}"));
+                if let Err(error) = &result {
+                    let run = crate::schedule::Run {
+                        at_ms: crate::control::server::now_ms(),
+                        summary: format!("Lorekeeper failed: {error}"),
+                    };
+                    if let Err(e) = run.append(&log) {
+                        log::warn!("Cannot save Lorekeeper failure: {e}");
+                    }
+                }
                 let _ = tx.send(result);
                 wake();
             })?;
@@ -493,6 +503,18 @@ impl Session {
                 return Ok(());
             }
             if load(&self.root)?.as_ref().map(|s| &s.run_id) == Some(&saved.run_id) {
+                if !self
+                    .root
+                    .join("reports")
+                    .join(format!("{}.json", saved.run_id))
+                    .exists()
+                {
+                    crate::schedule::Run {
+                        at_ms: crate::control::server::now_ms(),
+                        summary: "Lorekeeper ended without a report".into(),
+                    }
+                    .append(&self.root.join("runs.jsonl"))?;
+                }
                 std::fs::remove_file(self.root.join("session.json"))?;
                 self.saved = None;
             }
@@ -507,6 +529,21 @@ impl Session {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn pending_launch_refuses_another_run_before_registration() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut session = Session::new(dir.path());
+        let (_tx, rx) = mpsc::channel();
+        session.receiver = Some(rx);
+        assert!(session.saved.is_none());
+        assert!(session.busy());
+        let error = session
+            .start(&Settings::default(), Box::new(|| {}))
+            .unwrap_err();
+        assert!(error.to_string().contains("already tending"));
+        assert!(session.busy());
+    }
 
     #[test]
     fn codex_tools_follow_mode_and_keep_caller_identity() {
@@ -704,5 +741,11 @@ mod tests {
         drop(guard);
         session.reconcile(&data);
         assert!(!session.busy(), "{:?}", session.error);
+        assert_eq!(
+            crate::schedule::Run::load_last(&root.join("runs.jsonl"))
+                .unwrap()
+                .summary,
+            "Lorekeeper ended without a report"
+        );
     }
 }

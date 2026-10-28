@@ -387,6 +387,7 @@ impl StrongholdApp {
             ControlCommand::Envoy(command) => return self.control_envoy(ctx, command, reply),
             ControlCommand::Review(command) => self.control_review(command),
             ControlCommand::InspectorFix(request) => self.control_inspector_fix(request),
+            ControlCommand::RunLorekeeper { dry_run } => self.control_run_lorekeeper(ctx, dry_run),
             ControlCommand::InspectorUndo { correction_id } => {
                 self.control_inspector_undo(&correction_id)
             }

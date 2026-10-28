@@ -104,4 +104,32 @@ pub(super) fn section(pane: &mut SettingsPane, ui: &mut egui::Ui) {
         pane.commit(next);
         pane.lorekeeper_draft = Draft::new(&pane.applied.lorekeeper);
     }
+    ui.separator();
+    if pane.lorekeeper_busy {
+        ui.label("Lorekeeper is already tending the Ledger.");
+    }
+    if let Some(last) = &pane.lorekeeper_last {
+        let time = jiff::Timestamp::from_millisecond(last.at_ms)
+            .map(|t| {
+                t.to_zoned(jiff::tz::TimeZone::system())
+                    .strftime("%Y-%m-%d %H:%M")
+                    .to_string()
+            })
+            .unwrap_or_else(|_| "unknown".into());
+        ui.label(format!("Last run: {time}"));
+        ui.label(&last.summary);
+    } else {
+        ui.weak("Last run: never");
+    }
+    if let Some(error) = &pane.lorekeeper_error {
+        ui.label(error);
+    }
+    if ui
+        .add_enabled(!pane.lorekeeper_busy, egui::Button::new("Run now"))
+        .on_disabled_hover_text("Lorekeeper is already tending the Ledger.")
+        .clicked()
+    {
+        pane.run_lorekeeper = true;
+    }
+    ui.weak("Run now uses the saved model and mode, even with the schedule off. It keeps the next scheduled run due at the same time.");
 }

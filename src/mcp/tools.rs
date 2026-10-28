@@ -504,6 +504,13 @@ pub fn definitions() -> Vec<Value> {
         ),
     ];
     tools.extend(crate::lorekeeper::mcp::definitions());
+    tools.push(tool(
+        "run_lorekeeper",
+        "Run Lorekeeper now",
+        "Start one Lorekeeper run using the saved model and mode, even when its schedule is off. Confirm with {user} first unless the King is in auto mode. Optional dry_run overrides the mode for this run only (false means live). Live runs retain the pre-run snapshot; concurrent runs are refused. The next scheduled deadline is unchanged. Requires the running Stronghold app; returns starting, not a completed report. See Settings → Lorekeeper for the last time and result.",
+        object(json!({"dry_run":{"type":"boolean"}}), &[]),
+        ACTS,
+    ));
     tools.extend(crate::inspector::mcp::definitions());
     tools.extend(super::gates::definitions());
     tools
@@ -522,6 +529,17 @@ pub fn call(
     let p = Params::new(args);
     let result = match name {
         "gates" | "resolve_gate" => super::gates::call(control, origin, name, &p),
+        "run_lorekeeper" => (|| -> ToolResult {
+            let mut params = json!({});
+            if let Some(dry_run) = p.bool("dry_run")? {
+                params["dry_run"] = json!(dry_run);
+            }
+            let result = control.call("run_lorekeeper", params)?;
+            Ok(ToolOutput::ok(
+                "Lorekeeper is starting. See Settings → Lorekeeper for its result.".into(),
+                result,
+            ))
+        })(),
         "clan_status" => clan_status(control),
         "attention_queue" => attention_queue(control),
         "list_agents" => list_agents(control, &p),
