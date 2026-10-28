@@ -14,6 +14,7 @@ mod session;
 pub use session::WalkState;
 mod scenery;
 mod scramble;
+mod valley;
 mod world;
 
 use std::sync::{Arc, Mutex};
@@ -66,6 +67,14 @@ impl Drop for View {
 }
 
 impl View {
+    pub fn sanitize_walk(&mut self) {
+        if self.walk.sanitize() {
+            let first_person = self.camera.first_person;
+            self.start_course(self.walk.parkour.course);
+            self.camera.first_person = first_person;
+        }
+    }
+
     pub fn reset_camera(&mut self) {
         let first_person = self.camera.first_person;
         self.camera = camera::Camera::default();
@@ -302,7 +311,7 @@ impl View {
                             .facing(self.walk.parkour.checkpoint);
                         self.camera.look_pitch = -0.12;
                         self.walk.movement = Default::default();
-                    } else if self.camera.eye().y < -8.0 && parkour::in_mountain(self.camera.eye())
+                    } else if self.camera.eye().y < -70.0 && parkour::in_mountain(self.camera.eye())
                     {
                         self.start_course(self.walk.parkour.course);
                     }
@@ -444,7 +453,8 @@ impl View {
                     self.camera.eye().y,
                     self.camera.eye().z,
                     if self.camera.first_person
-                        && self.camera.eye().y >= interior::LEVEL_HEIGHT + 0.2
+                        && (self.camera.eye().y >= interior::LEVEL_HEIGHT + 0.2
+                            || parkour::in_mountain(self.camera.eye()))
                     {
                         2.0
                     } else {

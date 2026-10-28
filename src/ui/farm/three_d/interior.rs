@@ -358,6 +358,7 @@ impl World {
         let surface = world.surface();
         world.parkour_mountain();
         world.scramble();
+        world.valley();
         let mut areas: HashMap<Area, Vec3> = HashMap::from([
             (Area::King, centers[0][0]),
             (Area::Audience, centers[0][1]),
@@ -479,7 +480,12 @@ impl World {
             positions.insert(dwarf.id.clone(), at);
             *index += 1;
         }
-        let obstacles = world.blocks.iter().map(|b| (b.min, b.max)).collect();
+        let obstacles = world
+            .blocks
+            .iter()
+            .filter(|b| !b.scenery)
+            .map(|b| (b.min, b.max))
+            .collect();
         world.interior = Some(Interior {
             floors,
             surface,

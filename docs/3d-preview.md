@@ -68,11 +68,11 @@ Mouse look uses eframe's native locked cursor and relative [MouseMoved input](ht
 
 Choose **3D preview → Raven's scramble** for the varied route, or **Parkour start** for the original Skyhammer ascent. These buttons take you to the outdoor start and reset the current attempt, keeping both best times. Both starts are also reachable on foot: climb Q to the surface; follow the meadow path straight for Skyhammer, or take the right-hand side trail for Raven's Scramble. **Entrance** or **Leave course** ends the attempt and returns to the hold.
 
-**Raven's Scramble** has 48 landings between six ridge landmarks. A fixed seed chooses unequal strides, sideways offsets, rises, occasional drops and a different kind of platform from the preceding one. The route switches direction through stepping stones, planks, beams, ledges, narrow ridges and broken masonry, passing underneath its own final crossing. The fixed start and finish and saved seed make repeated attempts comparable. There are five checkpoints and a red summit flag. This is an additional course; the 60-jump, three-turn **Skyhammer** climb remains available with five turquoise checkpoints and a gold summit flag.
+**Raven's Scramble** has 96 landings between twelve ridge landmarks. A fixed seed chooses unequal strides, sideways offsets, rises and a different kind of platform from the preceding one. The route switches direction through stepping stones, planks, beams, ledges, narrow ridges and broken masonry. Three plunge jumps descend 7, 9 and 6 metres onto small targets before climbing again. Only landings 32 and 64 are checkpoints; the red flag marks the finish. The original 60-jump **Skyhammer** climb remains available with checkpoints at 20 and 40 and a gold summit flag. Both courses hang beyond the stronghold's mountain rim, above a distant lake and wooded valley.
 
-Use **Shift + WASD** to sprint and **Space** to jump. Release movement to brake in the air. Jump input has a short grace period after leaving an edge and a short buffer before landing. The numbered tops show the route; checkpoints must be reached in order, but skips between them are allowed. Falling a few metres below the last reached landing returns you to the last checkpoint, facing the next jump. The timer continues through falls and stops at the finish; each course has its own best time and the current attempt shows its fall count.
+Use **Shift + WASD** to sprint and **Space** to jump. Release movement to brake in the air. Jump input has a short grace period after leaving an edge and a short buffer before landing. The numbered tops show the route; checkpoints must be reached in order, but skips between them are allowed. Falling below both the last reached landing and its next target returns you to the last checkpoint, facing the next jump. This allows the intentional deep drops. The timer continues through falls. Reaching the finish saves the best time and teleports you to START, facing the first jump. The completed result stays visible until you jump off for another attempt. Each course has its own best time and fall count.
 
-The timer and physics pause when you leave 3D, switch to Orbit, free walking focus, or put the app in the background. The camera, facing, vertical velocity, in-progress ladder climb, room slots, selected course, checkpoint and timer survive 2D/3D switches and normal app restarts. Best times survive restarting or leaving a course. These fields use the existing five-second eframe autosave and save-on-exit; older saved UI state still loads. Mouse capture and keyboard focus are deliberately reacquired by clicking the world.
+The timer and physics pause when you leave 3D, switch to Orbit, free walking focus, or put the app in the background. The camera, facing, vertical velocity, in-progress ladder climb, room slots, selected course, checkpoint and timer survive 2D/3D switches and normal app restarts. Best times survive restarting or leaving a course. These fields use the existing five-second eframe autosave and save-on-exit; older saved UI state still loads. Saves from the previous course layout relocate an active attempt to its start and retire the old 48-jump Scramble best time; Skyhammer’s best is preserved. Mouse capture and keyboard focus are deliberately reacquired by clicking the world.
 
 All additions use small primitive meshes in the existing renderer and collision world; the seeded route is generated once. No new textures, assets, moving platforms or animation loops are added. Existing underground, dwarf and 2D layouts are unchanged.
 
@@ -83,10 +83,10 @@ cargo run --example farm -- --scramble
 cargo run --example farm -- --parkour
 ```
 
-Native art inspection, with staged start/ridge/layout viewpoints (not a solved run):
+Native art inspection, with staged start/plunge/mountain/layout viewpoints (not a solved run):
 
 ```sh
 cargo run --example farm -- --scramble --shot /tmp/scramble.png
 ```
 
-Validation and screenshots for `myr-jr5u` are in [the parkour report](assets/tests/parkour/README.md).
+Validation and screenshots for `myr-jr5u` and `myr-4cxu` are in [the parkour report](assets/tests/parkour/README.md).

@@ -86,7 +86,7 @@ impl Camera {
         if self.first_person {
             let direction =
                 self.forward() * self.look_pitch.cos() - Vec3::Y * self.look_pitch.sin();
-            return Mat4::perspective_rh(65.0_f32.to_radians(), aspect, 0.05, 180.0)
+            return Mat4::perspective_rh(65.0_f32.to_radians(), aspect, 0.05, 320.0)
                 * Mat4::look_at_rh(self.eye(), self.eye() + direction, Vec3::Y);
         }
         // Preserve the overview's horizontal field in a narrow dock or tall window.

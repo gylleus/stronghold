@@ -35,6 +35,9 @@ pub struct Block {
     pub(super) faceted: bool,
     pub(super) taper: Option<[f32; 2]>,
     pub(super) peak: bool,
+    pub(super) scenery: bool,
+    pub(super) shell: bool,
+    pub(super) water: bool,
     pub(super) inverted: bool,
     pub(super) emissive: bool,
     target: Option<Target>,
@@ -198,6 +201,9 @@ impl World {
             faceted: false,
             taper: None,
             peak: false,
+            scenery: false,
+            shell: false,
+            water: false,
             inverted: false,
             emissive: false,
             target,
@@ -252,6 +258,7 @@ impl World {
         let wall = self
             .blocks
             .iter()
+            .filter(|b| !b.scenery)
             .filter_map(|b| ray_box(origin, direction, b.min, b.max).map(|d| (d, b.target.clone())))
             .min_by(|a, b| a.0.total_cmp(&b.0));
         let mut nearest = wall.unwrap_or((f32::INFINITY, None));
@@ -284,12 +291,22 @@ impl World {
     pub fn vertices(&self, scene: &Scene, camera: &Camera, columns: usize) -> Vec<Vertex> {
         let mut out = Vec::new();
         for block in &self.blocks {
+            if block.scenery
+                && camera.eye().y < super::interior::LEVEL_HEIGHT
+                && !super::parkour::in_mountain(camera.eye())
+            {
+                continue;
+            }
             if camera.first_person
                 && !block.peak
                 && camera
                     .eye()
                     .distance_squared(camera.eye().clamp(block.min, block.max))
-                    > 45.0 * 45.0
+                    > if block.scenery {
+                        280.0 * 280.0
+                    } else {
+                        45.0 * 45.0
+                    }
             {
                 continue;
             }
@@ -335,7 +352,7 @@ impl World {
     pub fn unobstructed(&self, from: Vec3, to: Vec3) -> bool {
         let delta = to - from;
         let distance = delta.length();
-        !self.blocks.iter().any(|b| {
+        !self.blocks.iter().filter(|b| !b.scenery).any(|b| {
             ray_box(from, delta.normalize_or_zero(), b.min, b.max)
                 .is_some_and(|d| d < distance - 0.1)
         })
@@ -414,6 +431,9 @@ pub(super) fn cube(out: &mut Vec<Vertex>, block: &Block) {
         ([2, 3, 7, 6], 0.94),
         ([3, 0, 4, 7], 0.85),
     ] {
+        if block.shell && (indices == [0, 3, 2, 1] || indices == [4, 5, 6, 7]) {
+            continue;
+        }
         let mut color = block.color;
         for c in &mut color[..3] {
             *c *= if block.emissive { 1.0 } else { shade };
@@ -423,7 +443,9 @@ pub(super) fn cube(out: &mut Vec<Vertex>, block: &Block) {
         quad(
             out,
             indices.map(|i| p[i]),
-            [[if block.emissive {
+            [[if block.water {
+                -5.0
+            } else if block.emissive {
                 -4.0
             } else if block.rock {
                 -3.0
