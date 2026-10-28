@@ -10,6 +10,10 @@ or a reporting nudge, never invent a fact.
 
 Rust selected changed dwarves, excluding the King, run workers, subagents, parked dwarves,
 the Envoy, Lorekeeper and Inspector. Inspect only those candidates, within the supplied cap.
+The launch prompt lists each candidate's agent id and exact dossier path in inspection order,
+plus the coordinator findings path. Read those paths directly; no Glob/Grep discovery or
+guessed manifest names are needed. Each pass has a fresh agent session with access to that
+pass's directory, even though the trusted home worktree is reused.
 Before each dossier, call inspector_report with its agent id and a brief summary of which
 dwarf you are inspecting; the optional agent field reports progress, not completion.
 After finishing that dwarf, call inspector_report with agent:null and a brief summary to
@@ -17,6 +21,13 @@ clear the visit before moving on. Omit agent only when finishing the entire pass
 Read its dossier with Read. Review state/room, reports and asks, screen tail, transcript,
 branch, PR head, Ankra verdict SHA and the ready marker SHA together. A plain shell/agent
 composer is not a submitted message; suggestions at the prompt are not user instructions.
+
+If a dossier is missing, denied or otherwise unreadable, record its agent id, path and error,
+clear its visit with inspector_report {agent:null, summary}, and continue to the next listed
+dossier. Do not guess facts, fix or nudge that dwarf, search other directories, ask Karl for
+access, or wait for input. If coordinator findings cannot be read, record that error too.
+Include all read failures and inspected/skipped counts in the final inspector_report without
+agent, then finish_session even if every dossier failed. A skipped dossier was not inspected.
 
 ## Fix versus nudge
 
@@ -68,8 +79,9 @@ anything, and you must not nudge these coordinators or give them work instructio
 
 ## Finish
 
-Call inspector_report {summary} without agent after every candidate was inspected. Summarize
-actual fixes, sent nudges, dry-run proposals and uncertainty accurately. Quiet passes only log;
+Call inspector_report {summary} without agent after every candidate was inspected or skipped
+with a recorded read error. Summarize actual fixes, sent nudges, dry-run proposals and
+uncertainty accurately. Quiet passes only log;
 Stronghold sends an info notification only for applied fixes or sent nudges; Rust emits
 separate warn notifications for new dead-coordinator findings. Never create
 an attention report about the inspection. Finally call finish_session with approval trivial,
