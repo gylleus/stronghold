@@ -99,7 +99,7 @@ impl SpawnSettings {
 
     pub fn quota_guidance(&self, quotas: &crate::quota::Quotas) -> String {
         if self.default_agent == Agent::Codex {
-            return "New dwarf default: Codex for workers and coordinators (Codex CLI default model). The quota rule does not switch Codex defaults to Claude. Explicit agent/model choices win; a model without an agent uses Codex. Set coordinator=true for coordinators.".into();
+            return "New dwarf default: Codex for workers and coordinators (saved Codex model and reasoning defaults). The quota rule does not switch Codex defaults to Claude. Explicit agent/model choices win; a model without an agent uses Codex. Set coordinator=true for coordinators.".into();
         }
         match self.claude_weekly_threshold {
             Some(threshold) => format!(
@@ -125,13 +125,13 @@ impl SpawnSettings {
     }
 }
 
-/// The `dwarves` section of `settings.json`: the model and effort every new Claude dwarf gets when
-/// its spawn names none (the "New dwarf…" dialog, `spawn_session`, coordinators starting workers).
-/// An explicit model on the request still wins; Codex dwarves keep Codex's own default. `None`
-/// leaves the choice to the CLI.
+/// Provider-specific defaults for new dwarves. An explicit model wins; absent settings
+/// leave the choice to the CLI. Legacy top-level model and effort belong to Claude.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct DwarfSettings {
+    /// Independent Codex defaults; legacy model/effort remain Claude settings.
+    pub codex: KingSettings,
     /// `--model`: an alias (`fable`) or a full id (`claude-fable-5-1`).
     pub model: Option<String>,
     /// `--effort`: one of [`crate::chat::settings::EFFORT_LEVELS`].
@@ -143,6 +143,7 @@ impl DwarfSettings {
     pub fn normalized(&self) -> Self {
         let q = self.as_king().normalized();
         Self {
+            codex: self.codex.normalized(),
             model: q.model,
             effort: q.effort,
         }
@@ -161,13 +162,17 @@ impl DwarfSettings {
         }
     }
 
-    /// Fills a request's missing model and effort for a Claude dwarf. A request with its own
+    /// Fills a request's missing model and effort for its provider. A request with its own
     /// model keeps it and its own effort (the saved effort belongs to the saved model).
     pub fn fill(&self, agent: Agent, model: &mut Option<String>, effort: &mut Option<String>) {
-        if agent != Agent::Claude || model.is_some() {
+        if model.is_some() {
             return;
         }
-        let saved = self.normalized();
+        let saved = if agent == Agent::Codex {
+            self.codex.normalized()
+        } else {
+            self.as_king().normalized()
+        };
         *model = saved.model;
         if effort.is_none() {
             *effort = saved.effort;
@@ -203,6 +208,7 @@ mod tests {
         DwarfSettings {
             model: Some("opus".into()),
             effort: Some("xhigh".into()),
+            ..Default::default()
         }
     }
 

@@ -1004,6 +1004,7 @@ fn dwarves_default_shares_the_kings_model_rules() {
     let dwarves = DwarfSettings {
         model: Some("  fable ".into()),
         effort: Some("high".into()),
+        ..Default::default()
     };
     assert_eq!(
         dwarves.as_king().normalized(),
@@ -1016,13 +1017,15 @@ fn dwarves_default_shares_the_kings_model_rules() {
         let dwarves = DwarfSettings {
             model: None,
             effort: Some((*level).into()),
+            ..Default::default()
         };
         assert!(dwarves.validate().is_ok(), "{level}");
     }
     assert_eq!(
         DwarfSettings {
             model: Some("claude fable".into()),
-            effort: None
+            effort: None,
+            ..Default::default()
         }
         .validate(),
         KingSettings {

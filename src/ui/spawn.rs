@@ -142,6 +142,7 @@ pub struct SpawnForm {
     pub spawn_settings: crate::spawn::SpawnSettings,
     pub quotas: crate::quota::Quotas,
     pub model: String,
+    pub effort: Option<String>,
     pub prompt: String,
     pub label: String,
     pub link: String,
@@ -158,7 +159,7 @@ impl SpawnForm {
             &self.dwarves,
             self.agent,
             Some(self.model.trim().to_owned()).filter(|m| !m.is_empty()),
-            None,
+            self.effort.clone(),
             self.coordinator && self.mode != ModeName::Worker,
         )
     }
@@ -572,6 +573,7 @@ impl SpawnDialog {
             .collapsible(false)
             .resizable(false)
             .default_width(620.0)
+            .default_height(form_height + 90.0)
             .show(ctx, |ui| launch = self.contents(ui, clan, form_height));
         if !open {
             self.open = false;
@@ -608,7 +610,7 @@ impl SpawnDialog {
         let mut launch = false;
         let mut plan = Err(String::new());
         egui::ScrollArea::vertical()
-            .max_height(form_height)
+            .max_height(form_height.min((ui.available_height() - 60.0).max(120.0)))
             .auto_shrink([false, true])
             .show(ui, |ui| {
                 ui.add_enabled_ui(!running, |ui| {
@@ -666,6 +668,7 @@ impl SpawnDialog {
                 if ui.button("Use Codex").clicked() {
                     self.form.agent = Some(Agent::Codex);
                     self.form.model.clear();
+                    self.form.effort = None;
                 }
             });
         }
@@ -768,6 +771,7 @@ impl SpawnDialog {
                 );
                 ui.end_row();
                 ui.label("Agent");
+                let previous_agent = form.agent;
                 ui.horizontal(|ui| {
                     let default = form.spawn_settings.defaults(
                         &form.quotas,
@@ -785,27 +789,36 @@ impl SpawnDialog {
                     for agent in Agent::ALL {
                         ui.radio_value(&mut form.agent, Some(agent), agent.label());
                     }
-                    ui.label("Model");
-                    let model_locked =
-                        form.mode == ModeName::Worker && form.place == WorkerPlace::Terminal;
-                    let defaults = form.defaults();
-                    let hint = if defaults.agent == Agent::Claude {
-                        crate::spawn::DwarfSettings {
-                            model: defaults.model,
-                            effort: defaults.effort,
-                        }
-                        .describe()
-                    } else {
-                        "default".into()
-                    };
-                    ui.add_enabled(
-                        !model_locked,
-                        egui::TextEdit::singleline(&mut form.model)
-                            .hint_text(hint)
-                            .desired_width(140.0),
-                    )
-                    .on_hover_text("Blank: the Claude model from Settings or the quota rule; Codex uses its CLI default. A typed model uses the selected agent, or the saved default agent when Agent is Default.");
                 });
+                ui.end_row();
+                if previous_agent != form.agent {
+                    form.model.clear();
+                    form.effort = None;
+                }
+                ui.label("Model");
+                let model_locked =
+                    form.mode == ModeName::Worker && form.place == WorkerPlace::Terminal;
+                let agent = form.defaults().agent;
+                ui.add_enabled_ui(!model_locked, |ui| {
+                    let mut model = (!form.model.trim().is_empty()).then(|| form.model.clone());
+                    let before = (model.clone(), form.effort.clone());
+                    if agent == Agent::Codex {
+                        crate::ui::codex_model::picker(ui, "spawn", &mut model, &mut form.effort);
+                    } else {
+                        crate::ui::settings::king::spawn_model_picker(
+                            ui,
+                            &mut model,
+                            &mut form.effort,
+                        );
+                    }
+                    if before != (model.clone(), form.effort.clone())
+                        && (model.is_some() || form.effort.is_some())
+                    {
+                        form.agent = Some(agent);
+                    }
+                    form.model = model.unwrap_or_default();
+                });
+
                 ui.end_row();
             });
     }
@@ -1127,6 +1140,7 @@ mod tests {
         f.dwarves = crate::spawn::DwarfSettings {
             model: Some("opus".into()),
             effort: Some("xhigh".into()),
+            ..Default::default()
         };
         let request = f.request(&catalog(), &clan()).unwrap();
         assert_eq!(request.agent, Agent::Codex);
@@ -1342,6 +1356,7 @@ mod tests {
         f.dwarves = crate::spawn::DwarfSettings {
             model: Some("fable".into()),
             effort: Some("high".into()),
+            ..Default::default()
         };
         let req = f.request(&catalog, &clan).unwrap();
         assert_eq!(req.model.as_deref(), Some("fable"));

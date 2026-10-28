@@ -770,3 +770,22 @@ fn inspector_defaults_safe_and_roundtrips_saved_preferences() {
         None
     );
 }
+
+#[test]
+fn codex_dwarf_defaults_save_with_independent_claude_preferences() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("settings.json");
+    let mut pane = SettingsPane::load(Some(path.clone()));
+    pane.dwarves_draft.pick(Some("sonnet"));
+    pane.dwarves_codex_draft.model = Some("custom/model:v2".into());
+    pane.dwarves_codex_draft.effort = Some("ultra".into());
+    pane.dwarves_agent_draft = crate::spawn::Agent::Codex;
+    pane.save_dwarves().unwrap();
+    let loaded = SettingsPane::load(Some(path));
+    assert_eq!(loaded.dwarves().model.as_deref(), Some("sonnet"));
+    assert_eq!(
+        loaded.dwarves_codex_draft.model.as_deref(),
+        Some("custom/model:v2")
+    );
+    assert_eq!(loaded.dwarves_codex_draft.effort.as_deref(), Some("ultra"));
+}

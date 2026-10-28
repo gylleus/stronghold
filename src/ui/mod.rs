@@ -9,6 +9,7 @@ pub mod chat;
 pub mod chronicle;
 pub mod clan_view;
 pub mod close;
+pub mod codex_model;
 pub mod columns;
 pub mod commands;
 pub mod daylight;

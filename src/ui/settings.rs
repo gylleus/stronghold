@@ -137,6 +137,7 @@ pub struct SettingsPane {
     whip_draft: WhipSettings,
     king_draft: king::KingDraft,
     dwarves_draft: king::KingDraft,
+    dwarves_codex_draft: KingSettings,
     dwarves_agent_draft: crate::spawn::Agent,
     voice_draft: VoiceSettings,
     keyboard_draft: crate::ui::keys::bindings::Settings,
@@ -176,6 +177,7 @@ impl SettingsPane {
             whip_draft: applied.whip.clone(),
             king_draft: king::KingDraft::new(&applied.king),
             dwarves_draft: king::KingDraft::new(&applied.dwarves.as_king()),
+            dwarves_codex_draft: applied.dwarves.codex.clone(),
             dwarves_agent_draft: applied.spawn.default_agent,
             voice_draft: applied.voice.clone(),
             keyboard_draft: applied.keyboard.clone(),
@@ -264,6 +266,7 @@ impl SettingsPane {
         self.whip_draft = self.applied.whip.clone();
         self.king_draft = king::KingDraft::new(&self.applied.king);
         self.dwarves_draft = king::KingDraft::new(&self.applied.dwarves.as_king());
+        self.dwarves_codex_draft = self.applied.dwarves.codex.clone();
         self.dwarves_agent_draft = self.applied.spawn.default_agent;
         self.voice_draft = self.applied.voice.clone();
         self.keyboard_draft = self.applied.keyboard.clone();
@@ -488,11 +491,13 @@ impl SettingsPane {
         let mut next = self.applied.clone();
         next.spawn.default_agent = self.dwarves_agent_draft;
         next.dwarves = DwarfSettings {
+            codex: self.dwarves_codex_draft.normalized(),
             model: king.model,
             effort: king.effort,
         };
         self.commit(next);
         self.dwarves_draft = king::KingDraft::new(&self.applied.dwarves.as_king());
+        self.dwarves_codex_draft = self.applied.dwarves.codex.clone();
         Some(self.applied.dwarves.clone())
     }
 

@@ -572,8 +572,8 @@ fn tools_list_has_every_tool_with_schemas_and_annotations() {
         "coordinators learn where the default model comes from"
     );
     assert_eq!(
-        spawn["inputSchema"]["properties"]["effort"]["enum"],
-        json!(crate::chat::settings::EFFORT_LEVELS)
+        spawn["inputSchema"]["properties"]["effort"]["type"],
+        json!("string")
     );
     let close = tools.iter().find(|t| t["name"] == "close_agents").unwrap();
     assert_eq!(

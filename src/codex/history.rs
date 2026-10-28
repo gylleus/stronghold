@@ -155,6 +155,23 @@ mod tests {
     use std::io::Write;
 
     #[test]
+    fn details_model_tracks_actual_codex_turns() {
+        let mut transcript = Transcript::default();
+        for model in ["custom/backend-v2", "gpt-6.1-sol"] {
+            apply(
+                &mut transcript,
+                json!({"type":"turn_context", "payload":{"model":model}}),
+            );
+            assert_eq!(transcript.model.as_deref(), Some(model));
+            apply(
+                &mut transcript,
+                json!({"type":"response_item", "payload":{"type":"message", "role":"assistant", "content":[{"type":"output_text", "text":"Reply"}]}}),
+            );
+            assert_eq!(transcript.model.as_deref(), Some(model));
+        }
+    }
+
+    #[test]
     fn native_shell_wrapper_becomes_command_and_literal_output_once() {
         let text = "<user_shell_command>\n<command>\necho hi\n</command>\n<result>\nExit code: 0\nDuration: 1.0000 seconds\nOutput:\nhi\n</result>\n</user_shell_command>";
         let mut t = Transcript::default();

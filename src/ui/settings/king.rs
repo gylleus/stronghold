@@ -143,7 +143,7 @@ fn dwarves_section(pane: &mut SettingsPane, ui: &mut egui::Ui, out: &mut PaneOut
     ui.strong("Dwarves");
     ui.label(
         "The default agent for new sessions, workers and coordinators. Explicit spawn choices \
-         win. Claude uses the model and effort below; Codex uses its own CLI default.",
+         win. Each agent keeps its own model and effort defaults.",
     );
     ui.add_space(4.0);
     egui::Grid::new("dwarves_settings")
@@ -165,14 +165,21 @@ fn dwarves_section(pane: &mut SettingsPane, ui: &mut egui::Ui, out: &mut PaneOut
                 ui.label("Effort");
                 effort_picker(ui, "dwarves", &mut pane.dwarves_draft.settings.effort);
                 ui.end_row();
+            } else {
+                ui.label("Model");
+                let draft = &mut pane.dwarves_codex_draft;
+                crate::ui::codex_model::picker(ui, "dwarves", &mut draft.model, &mut draft.effort);
+                ui.end_row();
             }
         });
     let changed = pane.dwarves_draft.settings.normalized() != pane.applied.dwarves.as_king()
-        || pane.dwarves_agent_draft != pane.applied.spawn.default_agent;
+        || pane.dwarves_agent_draft != pane.applied.spawn.default_agent
+        || pane.dwarves_codex_draft.normalized() != pane.applied.dwarves.codex;
     let (save, revert) = save_row(ui, pane, changed, "Save for new dwarves");
     if revert {
         pane.dwarves_draft = KingDraft::new(&pane.applied.dwarves.as_king());
         pane.dwarves_agent_draft = pane.applied.spawn.default_agent;
+        pane.dwarves_codex_draft = pane.applied.dwarves.codex.clone();
     }
     if save {
         out.dwarves = pane.save_dwarves();
@@ -183,7 +190,12 @@ fn dwarves_section(pane: &mut SettingsPane, ui: &mut egui::Ui, out: &mut PaneOut
         if pane.applied.spawn.default_agent == Agent::Claude {
             pane.applied.dwarves.describe()
         } else {
-            "CLI default".into()
+            pane.applied
+                .dwarves
+                .codex
+                .model
+                .clone()
+                .unwrap_or_else(|| "Codex default".into())
         }
     ));
     ui.weak("With Claude selected, the quota rule in General can switch workers to Codex and coordinators to Sonnet at medium effort. With Codex selected, both stay on Codex.");
@@ -255,21 +267,12 @@ pub(super) fn maintenance_model_picker(
         model_picker(ui, id, draft);
         return;
     }
-    let mut model = draft.settings.model.clone().unwrap_or_default();
-    if ui
-        .add(
-            egui::TextEdit::singleline(&mut model)
-                .hint_text(CLI_DEFAULT)
-                .desired_width(220.0),
-        )
-        .changed()
-    {
-        if model.trim().is_empty() {
-            draft.pick(None);
-        } else {
-            draft.pick_custom(&model);
-        }
-    }
+    crate::ui::codex_model::picker(
+        ui,
+        id,
+        &mut draft.settings.model,
+        &mut draft.settings.effort,
+    );
 }
 
 fn effort_picker(ui: &mut egui::Ui, id: &str, effort: &mut Option<String>) {
@@ -289,4 +292,30 @@ fn effort_picker(ui: &mut egui::Ui, id: &str, effort: &mut Option<String>) {
                 }
             }
         });
+}
+
+/// Reuse the Claude settings picker in the spawn dialog, including its custom editor state.
+pub(crate) fn spawn_model_picker(
+    ui: &mut egui::Ui,
+    model: &mut Option<String>,
+    effort: &mut Option<String>,
+) {
+    let id = ui.make_persistent_id("spawn_claude_draft");
+    let settings = KingSettings {
+        model: model.clone(),
+        effort: effort.clone(),
+    };
+    let mut draft = ui
+        .data_mut(|d| d.get_temp::<KingDraft>(id))
+        .unwrap_or_else(|| KingDraft::new(&settings));
+    if draft.settings.normalized() != settings.normalized() {
+        draft = KingDraft::new(&settings);
+    }
+    ui.vertical(|ui| {
+        model_picker(ui, "spawn", &mut draft);
+        effort_picker(ui, "spawn", &mut draft.settings.effort);
+    });
+    *model = draft.settings.model.clone();
+    *effort = draft.settings.effort.clone();
+    ui.data_mut(|d| d.insert_temp(id, draft));
 }
