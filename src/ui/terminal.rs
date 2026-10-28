@@ -322,8 +322,8 @@ pub fn watch_handle(node: &Node) -> Option<&str> {
     node.terminal_handle.as_deref()
 }
 
-/// The details column for `node`: its label, Close… and attributes. Open in Orca and Whip
-/// sit in the conversation header instead, where they are used.
+/// The details column for `node`: its label, Close… and attributes. Open in Orca
+/// sits in the conversation header instead.
 pub fn details_panel(
     ui: &mut egui::Ui,
     node: &Node,
@@ -447,7 +447,7 @@ pub fn focus_input_shortcut(
     true
 }
 
-/// Below this width the conversation's Open in Orca and Whip sit under its title.
+/// Below this width the conversation's Orca actions sit under its title.
 const ACTIONS_INLINE_MIN_WIDTH: f32 = 420.0;
 
 /// Text of the switch to the agent's conversation.
@@ -488,43 +488,20 @@ pub fn terminal_panel(
     // A narrow pane gives the actions their own row, so the title keeps its room.
     let actions_below = ui.available_width() < ACTIONS_INLINE_MIN_WIDTH;
     ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing.x = 6.0;
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
             if ui
-                .button("×")
+                .add(
+                    egui::Button::new("×")
+                        .min_size(egui::Vec2::splat(ui.spacing().interact_size.y)),
+                )
                 .on_hover_text("Close (clears selection)")
                 .clicked()
             {
                 response.close = true;
             }
             if handle.is_some() {
-                if ui
-                    .selectable_label(state.show_scrollback, "Scrollback")
-                    .on_hover_text("Earlier terminal output retained by Orca")
-                    .clicked()
-                {
-                    state.show_scrollback = true;
-                }
-                // Right to left: Screen, then Chat.
-                if ui
-                    .selectable_label(
-                        !state.show_scrollback && (state.show_screen || !has_chat),
-                        SCREEN_TAB,
-                    )
-                    .on_hover_text("The terminal's live screen")
-                    .clicked()
-                {
-                    state.show_screen = true;
-                    state.show_scrollback = false;
-                }
-                if has_chat
-                    && ui
-                        .selectable_label(!state.show_scrollback && !state.show_screen, CHAT_TAB)
-                        .on_hover_text("The whole conversation, from the session transcript")
-                        .clicked()
-                {
-                    state.show_screen = false;
-                    state.show_scrollback = false;
-                }
+                view_menu(ui, state, has_chat);
             }
             if !actions_below {
                 agent_actions(ui, node, handle, &mut response);
@@ -546,10 +523,16 @@ pub fn terminal_panel(
                 } else {
                     ui.available_width()
                 };
-                ui.add_sized(
-                    [name_width, ui.spacing().interact_size.y],
-                    egui::Label::new(egui::RichText::new(&node.label).strong()).truncate(),
+                ui.allocate_ui_with_layout(
+                    egui::vec2(name_width, ui.spacing().interact_size.y),
+                    egui::Layout::left_to_right(egui::Align::Center),
+                    |ui| {
+                        ui.add(
+                            egui::Label::new(egui::RichText::new(&node.label).strong()).truncate(),
+                        )
+                    },
                 )
+                .inner
                 .on_hover_text(&node.label);
                 if !actions_below {
                     response.review =
@@ -803,9 +786,53 @@ fn command_review(
     }
 }
 
-/// Open in Orca and Whip for `node`, in a right-to-left header (Whip is added first so it ends
-/// up right of Open in Orca). Neither is shown for the King or a subagent: they have no
-/// terminal of their own.
+/// View choices keep the screen preference when entering Scrollback, just as the tabs did.
+fn view_menu(ui: &mut egui::Ui, state: &mut InputPanelState, has_chat: bool) {
+    let current = if state.show_scrollback {
+        "Scrollback"
+    } else if state.show_screen || !has_chat {
+        SCREEN_TAB
+    } else {
+        CHAT_TAB
+    };
+    egui::containers::menu::MenuButton::from_button(
+        egui::Button::new("⋯").min_size(egui::Vec2::splat(ui.spacing().interact_size.y)),
+    )
+    .ui(ui, |ui| {
+        if has_chat
+            && ui
+                .checkbox(&mut (current == CHAT_TAB), CHAT_TAB)
+                .on_hover_text("The whole conversation, from the session transcript")
+                .clicked()
+        {
+            state.show_screen = false;
+            state.show_scrollback = false;
+            ui.close();
+        }
+        if ui
+            .checkbox(&mut (current == SCREEN_TAB), SCREEN_TAB)
+            .on_hover_text("The terminal's live screen")
+            .clicked()
+        {
+            state.show_screen = true;
+            state.show_scrollback = false;
+            ui.close();
+        }
+        if ui
+            .checkbox(&mut (current == "Scrollback"), "Scrollback")
+            .on_hover_text("Earlier terminal output retained by Orca")
+            .clicked()
+        {
+            state.show_scrollback = true;
+            ui.close();
+        }
+    })
+    .0
+    .on_hover_text(format!("View: {current}"));
+}
+
+/// Orca actions for `node`, in a right-to-left header. Hidden for the King and subagents,
+/// which have no terminal of their own.
 fn agent_actions(
     ui: &mut egui::Ui,
     node: &Node,
@@ -820,24 +847,6 @@ fn agent_actions(
             response.review = Some(action);
         }
     });
-    let whippable = handle.is_some()
-        && matches!(
-            node.kind,
-            NodeKind::Coordinator | NodeKind::Worker | NodeKind::Terminal
-        );
-    if ui
-        .add_enabled(whippable, egui::Button::new("Whip"))
-        .on_hover_text("Send this agent a Stronghold nudge now — w")
-        .on_disabled_hover_text(match node.kind {
-            NodeKind::Lorekeeper => "The Lorekeeper finishes its own maintenance pass.",
-            NodeKind::Inspector => "The Inspector finishes its own inspection pass.",
-            NodeKind::Envoy => "The Envoy listens while idle.",
-            _ => "No live terminal to nudge.",
-        })
-        .clicked()
-    {
-        response.whip = true;
-    }
     let open = ui
         .add_enabled(
             handle.is_some(),
@@ -1928,15 +1937,17 @@ mod tests {
     }
 
     #[test]
-    fn whip_button_asks_to_whip_a_live_agent() {
+    fn pane_header_has_no_whip_button() {
         for kind in [NodeKind::Worker, NodeKind::Coordinator, NodeKind::Terminal] {
-            let response = click_in_chat(&node(kind, true, Some("t1")), "Whip");
-            assert!(response.whip, "{kind:?}");
-            assert!(response.requests.is_empty());
+            for live in [true, false] {
+                let output = chat_frame(&node(kind, live, Some("t1")));
+                assert!(crate::ui::test_util::text_center(&output, "Whip").is_none());
+            }
         }
-        // Disabled without a live terminal: the click does nothing.
-        let response = click_in_chat(&node(NodeKind::Worker, false, Some("t1")), "Whip");
+        let response = click_in_chat(&node(NodeKind::Worker, true, Some("t1")), "×");
+        assert!(response.close);
         assert!(!response.whip);
+        assert!(response.requests.is_empty());
     }
 
     #[test]
@@ -2068,7 +2079,7 @@ mod tests {
         };
         let mut texts = Vec::new();
         let mut events = Vec::new();
-        for i in 0..6 {
+        for i in 0..12 {
             let input = egui::RawInput {
                 screen_rect: Some(egui::Rect::from_min_size(
                     egui::Pos2::ZERO,
@@ -2090,16 +2101,19 @@ mod tests {
                 terminal_panel(ui, node, Some(&screen), input, 0);
             });
             output.textures_delta.clear();
-            if let Some(label) = click
-                && (2..5).contains(&i)
-                && let Some(at) = crate::ui::test_util::text_center(&output, label)
+            let label = if i < 6 { click.map(|_| "⋯") } else { click };
+            let phase = i % 6;
+            if let Some(label) = label
+                && (2..5).contains(&phase)
             {
-                events = match i {
+                let at = crate::ui::test_util::text_center(&output, label)
+                    .unwrap_or_else(|| panic!("{label} is visible"));
+                events = match phase {
                     2 => vec![egui::Event::PointerMoved(at)],
                     _ => vec![egui::Event::PointerButton {
                         pos: at,
                         button: egui::PointerButton::Primary,
-                        pressed: i == 3,
+                        pressed: phase == 3,
                         modifiers: egui::Modifiers::NONE,
                     }],
                 };
@@ -2129,7 +2143,7 @@ mod tests {
         let mut view = loaded_view(500);
         let texts = agent_pane(&node, &mut state, &mut view, None);
         let has = |t: &str| texts.iter().any(|x| x == t);
-        assert!(has(CHAT_TAB) && has(SCREEN_TAB), "{texts:?}");
+        assert!(has("⋯") && !has(CHAT_TAB) && !has(SCREEN_TAB), "{texts:?}");
         assert!(has("answer 499"), "the newest reply is in view: {texts:?}");
         assert!(!has("question 0"), "only rows in view are drawn");
         assert!(!has("screen row"), "{texts:?}");
@@ -2143,6 +2157,88 @@ mod tests {
             agent_pane(&node, &mut state, &mut view, None)
         };
         assert!(texts.iter().any(|t| t == "screen row"), "{texts:?}");
+    }
+
+    #[test]
+    fn view_dropdown_switches_all_views_and_closes_after_selection() {
+        for has_chat in [true, false] {
+            let ctx = egui::Context::default();
+            let mut state = InputPanelState::default();
+            state.draft_mut("t1").push_str("keep my draft");
+            let mut time = 0.0;
+            let mut draw = |state: &mut InputPanelState, events| {
+                time += 1.0 / 60.0;
+                let mut output = ctx.run_ui(
+                    egui::RawInput {
+                        screen_rect: Some(egui::Rect::from_min_size(
+                            egui::Pos2::ZERO,
+                            egui::vec2(700.0, 900.0),
+                        )),
+                        time: Some(time),
+                        events,
+                        ..Default::default()
+                    },
+                    |ui| view_menu(ui, state, has_chat),
+                );
+                output.textures_delta.clear();
+                output
+            };
+            let choices = if has_chat {
+                vec![
+                    "Scrollback",
+                    CHAT_TAB,
+                    SCREEN_TAB,
+                    "Scrollback",
+                    SCREEN_TAB,
+                    CHAT_TAB,
+                    CHAT_TAB,
+                ]
+            } else {
+                vec!["Scrollback", SCREEN_TAB, SCREEN_TAB]
+            };
+            for choice in choices {
+                let previous_screen = state.show_screen;
+                for label in ["⋯", choice] {
+                    let mut output = draw(&mut state, vec![]);
+                    // Give the popup its sizing frame before locating a choice.
+                    for _ in 0..2 {
+                        output = draw(&mut state, vec![]);
+                    }
+                    if label != "⋯" {
+                        assert!(egui::Popup::is_any_open(&ctx));
+                        assert_eq!(
+                            crate::ui::test_util::text_center(&output, CHAT_TAB).is_some(),
+                            has_chat,
+                        );
+                    }
+                    let at = crate::ui::test_util::text_center(&output, label)
+                        .unwrap_or_else(|| panic!("{label} is visible"));
+                    draw(&mut state, vec![egui::Event::PointerMoved(at)]);
+                    for pressed in [true, false] {
+                        draw(
+                            &mut state,
+                            vec![egui::Event::PointerButton {
+                                pos: at,
+                                button: egui::PointerButton::Primary,
+                                pressed,
+                                modifiers: egui::Modifiers::NONE,
+                            }],
+                        );
+                    }
+                }
+                assert!(!egui::Popup::is_any_open(&ctx));
+                assert_eq!(state.show_scrollback, choice == "Scrollback");
+                assert_eq!(
+                    state.show_screen,
+                    match choice {
+                        SCREEN_TAB => true,
+                        CHAT_TAB => false,
+                        _ => previous_screen,
+                    }
+                );
+                assert_eq!(state.draft("t1"), "keep my draft");
+            }
+        }
     }
 
     /// While the agent waits for an answer, its live screen shows under the conversation.
@@ -2406,13 +2502,13 @@ mod tests {
             );
         }
         let conversation = chat_frame(&node);
-        for label in ["Whip", "Open in Orca", "×"] {
+        for label in ["Open in Orca", "Review in Orca", "⋯", "×"] {
             assert!(
                 text_center(&conversation, label).is_some(),
                 "{label} in chat"
             );
         }
-        for label in ["kind", "terminal"] {
+        for label in ["Whip", "Chat", "Screen", "Scrollback", "kind", "terminal"] {
             assert!(
                 text_center(&conversation, label).is_none(),
                 "{label} not in chat"

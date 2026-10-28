@@ -8,6 +8,8 @@
 //! screenshot once settled and exits. `--rollout <jsonl>` and `--markdown <md>` load
 //! reproducible fixtures without reading or mutating app/session state.
 //! `--screen-fixture <txt>` previews terminal controls with no live terminal reads.
+//! Combine it with `--rollout <jsonl>` for a full agent pane; `--width <points>` tests narrow panes.
+//! `--click <x,y>` clicks once before capture (for popup screenshots).
 //! `--scrollback` selects retained output (use a fixture `orca` on PATH for offline captures).
 
 use std::time::{Duration, Instant};
@@ -36,7 +38,12 @@ fn main() -> eframe::Result {
     let flag = |name: &str| args.iter().any(|a| a == name);
     let shot = arg("--shot");
     let light = flag("--light");
+    let click = arg("--click").map(|s| {
+        let (x, y) = s.split_once(',').expect("click x,y");
+        (egui::pos2(x.parse().expect("x"), y.parse().expect("y")), 0)
+    });
     let show_scrollback = flag("--scrollback");
+    let width = arg("--width").map(|s| s.parse::<f32>().expect("width"));
     let scroll_up = arg("--scroll-up").and_then(|s| s.parse::<f32>().ok());
     let content = if let Some(path) = arg("--screen-fixture") {
         agent_content(
@@ -51,8 +58,12 @@ fn main() -> eframe::Result {
             serde_json::from_value(serde_json::json!({
                 "tail": std::fs::read_to_string(path).expect("screen fixture").lines().collect::<Vec<_>>()
             })).expect("terminal read fixture"),
-            None,
-            true,
+            arg("--rollout").map(|path| {
+                let mut view = TranscriptView::new(path.clone().into());
+                view.apply(&HistoryReader::new(path).read_new().unwrap().unwrap());
+                view
+            }),
+            flag("--screen") || arg("--rollout").is_none(),
         )
     } else if let Some(path) = arg("--markdown") {
         let mut transcript = Transcript::default();
@@ -74,10 +85,14 @@ fn main() -> eframe::Result {
             None => panic!("--terminal <handle>, --king, --rollout <path> or --markdown <path>"),
         }
     };
+    let storage = tempfile::tempdir().expect("isolated preview settings");
     eframe::run_native(
         "chat history",
         eframe::NativeOptions {
-            viewport: egui::ViewportBuilder::default().with_inner_size(WINDOW),
+            persist_window: false,
+            persistence_path: Some(storage.path().to_owned()),
+            viewport: egui::ViewportBuilder::default()
+                .with_inner_size([width.unwrap_or(WINDOW[0]), WINDOW[1]]),
             ..Default::default()
         },
         Box::new(move |cc| {
@@ -88,15 +103,19 @@ fn main() -> eframe::Result {
                 egui::Theme::Dark
             });
             Ok(Box::new(Pane {
-                content,
                 input: {
                     let mut state = ui::terminal::InputPanelState::default();
                     state.show_scrollback = show_scrollback;
+                    if let Content::Agent { show_screen, .. } = &content {
+                        state.show_screen = *show_screen;
+                    }
                     state
                 },
+                content,
                 chat: Default::default(),
                 shot,
                 scroll_up,
+                click,
                 since: Instant::now(),
                 shooting: false,
             }))
@@ -230,12 +249,31 @@ struct Pane {
     chat: ui::chat::ChatPanelState,
     shot: Option<String>,
     scroll_up: Option<f32>,
+    click: Option<(egui::Pos2, u8)>,
     since: Instant,
     shooting: bool,
 }
 
 impl eframe::App for Pane {
     fn raw_input_hook(&mut self, _ctx: &egui::Context, raw: &mut egui::RawInput) {
+        if self.since.elapsed() >= SCROLL_AT
+            && let Some((at, phase)) = &mut self.click
+        {
+            raw.events.push(if *phase == 0 {
+                egui::Event::PointerMoved(*at)
+            } else {
+                egui::Event::PointerButton {
+                    pos: *at,
+                    button: egui::PointerButton::Primary,
+                    pressed: *phase == 1,
+                    modifiers: egui::Modifiers::NONE,
+                }
+            });
+            *phase += 1;
+            if *phase == 3 {
+                self.click = None;
+            }
+        }
         if self.since.elapsed() >= SCROLL_AT
             && let Some(points) = self.scroll_up.take()
         {
@@ -268,9 +306,8 @@ impl eframe::App for Pane {
                 node,
                 screen,
                 view,
-                show_screen,
+                ..
             } => {
-                self.input.show_screen = *show_screen;
                 let input = ui::terminal::PanelInput {
                     review_rows: &[],
                     state: &mut self.input,
