@@ -2005,6 +2005,7 @@ fn dwarves_default_fills_a_claude_dwarf_without_a_model() {
     let dwarves = DwarfSettings {
         model: Some(" fable ".into()),
         effort: Some("high".into()),
+        ..Default::default()
     };
     let fill = |agent, model: Option<&str>, effort: Option<&str>| {
         let (mut m, mut e) = (model.map(str::to_owned), effort.map(str::to_owned));
@@ -2035,7 +2036,8 @@ fn dwarves_default_fills_a_claude_dwarf_without_a_model() {
     assert_eq!(
         DwarfSettings {
             model: Some("opus".into()),
-            effort: None
+            effort: None,
+            ..Default::default()
         }
         .describe(),
         "opus"
@@ -2045,7 +2047,8 @@ fn dwarves_default_fills_a_claude_dwarf_without_a_model() {
     assert!(
         DwarfSettings {
             model: None,
-            effort: Some("turbo".into())
+            effort: Some("turbo".into()),
+            ..Default::default()
         }
         .validate()
         .is_err()
@@ -2090,14 +2093,18 @@ fn effort_reaches_claude_launches_and_worker_start() {
     );
     assert_eq!(plan.request.effort.as_deref(), Some("high"));
 
-    // Codex takes no effort.
+    // Codex uses a TOML config override, never Claude's --effort.
     req.agent = Agent::Codex;
     let plan = build_plan(&req).unwrap();
-    assert_eq!(plan.request.effort, None);
+    assert_eq!(plan.request.effort.as_deref(), Some("high"));
     let Step::CreateTerminal { command, .. } = &plan.steps[0] else {
         panic!()
     };
     assert!(!command.contains("--effort"), "{command}");
+    assert!(
+        command.contains("model_reasoning_effort=\"high\""),
+        "{command}"
+    );
 
     req.agent = Agent::Claude;
     req.effort = Some("turbo".into());
@@ -2265,4 +2272,60 @@ fn spawn_params_keep_omitted_agent_distinct_from_explicit_claude() {
     assert_eq!(explicit.agent, Some(Agent::Claude));
     assert_eq!(explicit.to_params()["agent"], "claude");
     assert!(SpawnArgs::parse(&json!({"mode":"worker", "run_id":"run1", "worktree":"test", "prompt":"hi", "coordinator":true})).is_err());
+}
+
+#[test]
+fn codex_reasoning_reaches_new_worktrees_and_workers() {
+    let mut req = request(existing());
+    req.agent = Agent::Codex;
+    req.model = Some("gpt-6.1-sol".into());
+    req.effort = Some("ultra".into());
+    let plan = build_plan(&req).unwrap();
+    let Step::CreateTerminal { command, .. } = &plan.steps[0] else {
+        panic!()
+    };
+    assert_eq!(
+        command,
+        &format!(
+            "codex {CODEX_NEVER_ASK} --model gpt-6.1-sol -c 'model_reasoning_effort=\"ultra\"' '{PROMPT}'"
+        )
+    );
+    let expected_command = command.clone();
+    req.target = new_worktree();
+    let new_plan = build_plan(&req).unwrap();
+    assert!(new_plan.steps.iter().any(
+        |step| matches!(step, Step::CreateTerminal { command, .. } if command == &expected_command)
+    ));
+    req.target = worker(WorkerPlacement::Worktree {
+        worktree_id: WT_ID.into(),
+    });
+    let plan = build_plan(&req).unwrap();
+    let ctx = SpawnContext {
+        task_id: Some("task".into()),
+        ..Default::default()
+    };
+    let args = plan.steps[1].orca_args(&ctx).unwrap().unwrap();
+    assert!(args.contains(&"--model=gpt-6.1-sol".into()));
+    assert!(args.contains(&"--effort=ultra".into()));
+}
+
+#[test]
+fn codex_defaults_round_trip_without_changing_legacy_claude_settings() {
+    let legacy = serde_json::json!({"model":"opus", "effort":"high"});
+    let mut settings: DwarfSettings = serde_json::from_value(legacy).unwrap();
+    assert_eq!(settings.codex, Default::default());
+    settings.codex.model = Some("private/custom:v2".into());
+    settings.codex.effort = Some("ultra".into());
+    let decoded: DwarfSettings =
+        serde_json::from_str(&serde_json::to_string(&settings).unwrap()).unwrap();
+    assert_eq!(decoded, settings);
+    for (agent, expected) in [(Agent::Claude, "opus"), (Agent::Codex, "private/custom:v2")] {
+        let (mut model, mut effort) = (None, None);
+        decoded.fill(agent, &mut model, &mut effort);
+        assert_eq!(model.as_deref(), Some(expected));
+    }
+    let (mut model, mut effort) = (Some("explicit-model".into()), None);
+    decoded.fill(Agent::Codex, &mut model, &mut effort);
+    assert_eq!(model.as_deref(), Some("explicit-model"));
+    assert_eq!(effort, None);
 }

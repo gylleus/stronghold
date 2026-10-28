@@ -107,10 +107,10 @@ pub enum SpawnTarget {
 pub struct SpawnRequest {
     pub target: SpawnTarget,
     pub agent: Agent,
-    /// Model alias or id (`--model`); `None` for the agent's default. The app fills a Claude
+    /// Model alias or id (`--model`); `None` for the agent's default. The app fills a
     /// dwarf's missing model from the `dwarves` settings ([`DwarfSettings::fill`]) before planning.
     pub model: Option<String>,
-    /// `--effort` level (Claude only, and only with a model for a worker).
+    /// Reasoning effort (`--effort` for Claude, `-c model_reasoning_effort` for Codex).
     pub effort: Option<String>,
     /// Initial prompt; for a worker, the task spec.
     pub prompt: String,
@@ -380,7 +380,13 @@ pub fn build_plan(request: &SpawnRequest) -> Result<SpawnPlan, PlanError> {
     };
     let effort = match request.effort.as_deref().map(str::trim) {
         None | Some("") => None,
-        Some(e) if crate::chat::settings::EFFORT_LEVELS.contains(&e) => Some(e.to_string()),
+        Some(e)
+            if (request.agent == Agent::Codex && crate::codex::models::valid_effort(e))
+                || (request.agent == Agent::Claude
+                    && crate::chat::settings::EFFORT_LEVELS.contains(&e)) =>
+        {
+            Some(e.to_string())
+        }
         Some(e) => {
             return err(&format!(
                 "effort must be one of {} (got {e:?})",
@@ -389,8 +395,7 @@ pub fn build_plan(request: &SpawnRequest) -> Result<SpawnPlan, PlanError> {
         }
     };
     let agent = request.agent;
-    // Codex takes no --effort; `worker-start --effort` needs --model.
-    let effort = effort.filter(|_| agent == Agent::Claude);
+
     let launch = || launch_command(agent, model.as_deref(), effort.as_deref(), &prompt);
     let verify = || Step::Verify {
         expect: if prompt.is_empty() {
@@ -635,7 +640,7 @@ pub fn build_plan(request: &SpawnRequest) -> Result<SpawnPlan, PlanError> {
 pub const CODEX_NEVER_ASK: &str = "--dangerously-bypass-approvals-and-sandbox";
 
 /// The command `terminal create` runs: `claude [--model m] [--effort e] '<prompt>'` (Codex
-/// also gets [`CODEX_NEVER_ASK`] and no effort), quoted for the login shell. A prompt starting
+/// also gets [`CODEX_NEVER_ASK`] and `-c model_reasoning_effort`), quoted for the login shell. A prompt starting
 /// with `-` goes after `--` so it isn't read as a flag.
 pub fn launch_command(
     agent: Agent,
@@ -646,8 +651,13 @@ pub fn launch_command(
     let mut parts = vec![agent.as_str().to_string()];
     if agent == Agent::Codex {
         parts.push(CODEX_NEVER_ASK.into());
+        parts.extend(
+            crate::codex::models::args(model, effort)
+                .iter()
+                .map(|arg| shell_quote(arg)),
+        );
     }
-    if let Some(model) = model {
+    if let Some(model) = model.filter(|_| agent == Agent::Claude) {
         parts.push("--model".into());
         parts.push(shell_quote(model));
     }

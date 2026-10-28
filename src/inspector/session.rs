@@ -174,12 +174,14 @@ pub fn codex_launch(
     data: &Path,
     saved: &Saved,
     model: &str,
+    effort: Option<&str>,
     executable: &Path,
 ) -> crate::spawn::restricted_codex::Launch {
     use crate::spawn::restricted_codex::{Launch, stronghold};
     Launch {
         data: data.into(),
         model: model.into(),
+        effort: effort.map(str::to_owned),
         prompt: launch_prompt(saved),
         system_prompt: data.join("inspector-system-prompt.md"),
         read_dir: Some(saved.pass_dir.clone()),
@@ -294,7 +296,11 @@ fn launch(
         target: crate::spawn::restricted::home(&catalog, HOME)?,
         agent,
         model: Some(settings.model.clone()),
-        effort: None,
+        effort: if agent == Agent::Codex {
+            settings.effort.clone()
+        } else {
+            None
+        },
         prompt: "Inspect the pass dossiers and file inspector_report.".into(),
         label: Some("Inspector".into()),
         linear_issue: None,
@@ -303,9 +309,14 @@ fn launch(
     let executable = std::env::current_exe()?;
     let command = match agent {
         Agent::Claude => command(data, &saved, &settings.model, &executable),
-        Agent::Codex => {
-            codex_launch(data, &saved, &settings.model, &executable).command(&executable)?
-        }
+        Agent::Codex => codex_launch(
+            data,
+            &saved,
+            &settings.model,
+            settings.effort.as_deref(),
+            &executable,
+        )
+        .command(&executable)?,
     };
     crate::spawn::restricted::install(&mut plan, &command)?;
     crate::lorekeeper::write_json(&root.join("session.json"), &saved)?;
@@ -484,6 +495,7 @@ mod tests {
             Path::new("/scratch data"),
             &saved,
             "",
+            None,
             Path::new("/bin/stronghold"),
         );
         assert_eq!(launch.servers.as_object().unwrap().len(), 1);

@@ -40,6 +40,7 @@ impl eframe::App for Demo {
                 &DwarfSettings {
                     model: Some("opus".into()),
                     effort: Some("xhigh".into()),
+                    ..Default::default()
                 },
             );
         }

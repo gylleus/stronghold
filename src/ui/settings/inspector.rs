@@ -17,7 +17,7 @@ impl Draft {
             settings: settings.clone(),
             model: KingDraft::new(&crate::chat::settings::KingSettings {
                 model: (!settings.model.trim().is_empty()).then(|| settings.model.clone()),
-                ..Default::default()
+                effort: settings.effort.clone(),
             }),
         }
     }
@@ -40,6 +40,7 @@ pub(super) fn section(pane: &mut SettingsPane, ui: &mut egui::Ui) {
                             .selectable_value(&mut draft.settings.agent, agent.into(), agent)
                             .changed()
                         {
+                            draft.model.settings.effort = None;
                             draft.model.pick((agent == "claude").then_some("haiku"));
                         }
                     }
@@ -89,6 +90,7 @@ pub(super) fn section(pane: &mut SettingsPane, ui: &mut egui::Ui) {
                 String::new()
             }
         });
+    pane.inspector_draft.settings.effort = pane.inspector_draft.model.settings.effort.clone();
     let changed = pane.inspector_draft.settings != pane.applied.inspector;
     let (save, revert) = save_row(ui, pane, changed, "Save for future passes");
     if revert {

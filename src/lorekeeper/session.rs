@@ -224,7 +224,11 @@ fn plan(
         target,
         agent,
         model: Some(settings.model.clone()),
-        effort: None,
+        effort: if agent == Agent::Codex {
+            settings.effort.clone()
+        } else {
+            None
+        },
         prompt: crate::playbook::lorekeeper_launch_prompt(saved.mode == Mode::DryRun, budget),
         label: Some("Lorekeeper".into()),
         linear_issue: None,
@@ -244,6 +248,7 @@ fn plan(
             paths,
             saved,
             &settings.model,
+            settings.effort.as_deref(),
             &plan.request.prompt,
             &executable,
         )
@@ -257,6 +262,7 @@ pub fn codex_launch(
     paths: &Paths,
     saved: &Saved,
     model: &str,
+    effort: Option<&str>,
     prompt: &str,
     executable: &Path,
 ) -> crate::spawn::restricted_codex::Launch {
@@ -268,6 +274,7 @@ pub fn codex_launch(
     Launch {
         data: paths.data.clone(),
         model: model.into(),
+        effort: effort.map(str::to_owned),
         prompt: prompt.into(),
         system_prompt: paths.data.join("lorekeeper-system-prompt.md"),
         read_dir: None,
@@ -515,6 +522,7 @@ mod tests {
                 &paths,
                 &Saved { mode, ..saved() },
                 "",
+                None,
                 "Maintain two notes",
                 Path::new("/bin/stronghold"),
             );

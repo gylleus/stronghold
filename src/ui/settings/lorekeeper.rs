@@ -19,7 +19,7 @@ impl Draft {
             settings: settings.clone(),
             model: KingDraft::new(&crate::chat::settings::KingSettings {
                 model: (!settings.model.trim().is_empty()).then(|| settings.model.clone()),
-                ..Default::default()
+                effort: settings.effort.clone(),
             }),
         }
     }
@@ -40,6 +40,7 @@ pub(super) fn section(pane: &mut SettingsPane, ui: &mut egui::Ui) {
                             .selectable_value(&mut draft.settings.agent, agent.into(), agent)
                             .changed()
                         {
+                            draft.model.settings.effort = None;
                             draft.model.pick((agent == "claude").then_some("sonnet"));
                         }
                     }
@@ -91,6 +92,7 @@ pub(super) fn section(pane: &mut SettingsPane, ui: &mut egui::Ui) {
                 String::new()
             }
         });
+    pane.lorekeeper_draft.settings.effort = pane.lorekeeper_draft.model.settings.effort.clone();
     let changed = pane.lorekeeper_draft.settings != pane.applied.lorekeeper;
     let (save, revert) = save_row(ui, pane, changed, "Save for future runs");
     if revert {

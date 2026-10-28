@@ -32,6 +32,8 @@ pub enum Interval {
 pub struct Settings {
     pub agent: String,
     pub model: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub effort: Option<String>,
     pub mode: Mode,
     pub enabled: bool,
     pub interval: Interval,
@@ -42,6 +44,7 @@ impl Default for Settings {
         Self {
             agent: "claude".into(),
             model: "sonnet".into(),
+            effort: None,
             mode: Mode::DryRun,
             enabled: false,
             interval: Interval::Daily,
@@ -130,10 +133,11 @@ mod tests {
         let mut saved = serde_json::to_value(&settings).unwrap();
         saved.as_object_mut().unwrap().remove("agent");
         assert_eq!(saved, legacy);
-        for model in ["", "gpt-6-astra"] {
+        for model in ["", "gpt-6-astra", "custom/id:v2"] {
             let codex = Settings {
                 agent: "codex".into(),
                 model: model.into(),
+                effort: Some("ultra".into()),
                 ..settings.clone()
             };
             assert_eq!(

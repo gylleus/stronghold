@@ -114,7 +114,7 @@ pub fn spawn_preferences(ui: &mut egui::Ui, settings: &mut crate::spawn::SpawnSe
             "Select and pan to a new dwarf's node once it appears, keeping the current zoom. \
              Off: spawns leave the selection and the view alone.",
         );
-    ui.weak("Default agent, Claude model and effort: King → Dwarves.");
+    ui.weak("Default agent, model and effort: King → Dwarves.");
     let mut enabled = settings.claude_weekly_threshold.is_some();
     if ui
         .checkbox(

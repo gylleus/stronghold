@@ -11,6 +11,8 @@ pub struct Settings {
     pub enabled: bool,
     pub mode: Mode,
     pub model: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub effort: Option<String>,
     pub interval_min: u32,
     pub max_per_pass: usize,
 }
@@ -22,6 +24,7 @@ impl Default for Settings {
             enabled: false,
             mode: Mode::DryRun,
             model: "haiku".into(),
+            effort: None,
             interval_min: 20,
             max_per_pass: 8,
         }
@@ -47,10 +50,11 @@ mod tests {
         let mut saved = serde_json::to_value(&settings).unwrap();
         saved.as_object_mut().unwrap().remove("agent");
         assert_eq!(saved, legacy);
-        for model in ["", "gpt-6-astra"] {
+        for model in ["", "gpt-6-astra", "custom/id:v2"] {
             let codex = Settings {
                 agent: "codex".into(),
                 model: model.into(),
+                effort: Some("ultra".into()),
                 ..settings.clone()
             };
             assert_eq!(

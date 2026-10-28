@@ -406,7 +406,7 @@ pub fn definitions() -> Vec<Value> {
              default model and effort from Stronghold's Settings (King section), which {user} \
              uses to move the whole clan to one model; the result names the model used. An \
              explicit agent or model wins; a model without an agent uses the saved provider. \
-             Codex dwarves keep Codex's default model. Read clan_status or quotas for the current default.",
+             Codex dwarves use the saved Codex model and reasoning defaults. Read clan_status or quotas for the current default.",
             object(
                 json!({
                     "mode": { "type": "string", "enum": ["worktree", "new_worktree", "worker"] },
@@ -422,8 +422,8 @@ pub fn definitions() -> Vec<Value> {
                     "label": { "type": "string", "description": "Short human name for the agent (2-4 words), shown on its dwarf in the hold. Sets the worktree's Orca display name, or a worker's task display name." },
                     "agent": { "type": "string", "enum": ["claude", "codex"], "description": "Omit to use Settings and quota-aware defaults. An explicit agent wins." },
                     "coordinator": { "type": "boolean", "default": false, "description": "This session coordinates work (not worker mode). Uses the saved default agent, including Codex. For Claude coordinators at the weekly threshold, a missing model defaults to Sonnet with medium effort." },
-                    "model": { "type": "string", "description": "Model alias or id, e.g. fable, opus, sonnet, gpt-6-astra. An explicit model wins and uses the saved provider if agent is omitted; specify agent to use another provider. Otherwise Claude uses the Dwarves model in Settings (or quota Sonnet for coordinators), Codex its CLI default." },
-                    "effort": { "type": "string", "enum": ["low", "medium", "high", "xhigh", "max"], "description": "Claude only, with a model: --effort level (default: the Dwarves default's effort when the model is the default too, else the CLI's)." },
+                    "model": { "type": "string", "description": "Model alias or id, e.g. fable, opus, sonnet, gpt-6-astra. An explicit model wins and uses the saved provider if agent is omitted; specify agent to use another provider. Otherwise Claude uses the Dwarves model in Settings (or quota Sonnet for coordinators), Codex uses its saved Dwarves defaults." },
+                    "effort": { "type": "string", "description": "Reasoning effort: Claude --effort or Codex -c model_reasoning_effort. Use a level supported by the selected model. Workers require an explicit or saved model. Defaults to the saved provider effort when using its saved model, otherwise the CLI default." },
                     "allow_suffix": { "type": "boolean", "default": false, "description": "New worktree: when the name or branch is taken, let Orca add a suffix (name-2) instead of failing. Only for a deliberate second copy." },
                 }),
                 &["mode", "prompt"],

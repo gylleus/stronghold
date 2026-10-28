@@ -24,6 +24,8 @@ const CALLER_ENV: [&str; 5] = [
 pub struct Launch {
     pub data: PathBuf,
     pub model: String,
+    #[serde(default)]
+    pub effort: Option<String>,
     pub prompt: String,
     pub system_prompt: PathBuf,
     pub servers: Value,
@@ -145,9 +147,10 @@ impl Launch {
         } else {
             args.extend(["--sandbox".into(), "read-only".into()]);
         }
-        if !self.model.trim().is_empty() {
-            args.extend(["-m".into(), self.model.trim().into()]);
-        }
+        args.extend(crate::codex::models::args(
+            Some(&self.model),
+            self.effort.as_deref(),
+        ));
         Ok(args)
     }
 }
@@ -520,11 +523,37 @@ mod tests {
         Launch {
             data: "/scratch data".into(),
             model: " custom model ".into(),
+            effort: None,
             prompt: "Maintain".into(),
             system_prompt: "/scratch data/system.md".into(),
             read_dir: None,
             servers: json!({"stronghold":stronghold(Path::new("/bin/stronghold"), json!({"STRONGHOLD_DATA_DIR":"/scratch data"}), &["finish_session"])}),
         }
+    }
+
+    #[test]
+    fn restricted_reasoning_and_custom_model_survive_launch_serialization() {
+        let mut launch = launch();
+        launch.model = "custom/model:v2".into();
+        launch.effort = Some("ultra".into());
+        let saved = serde_json::to_string(&launch).unwrap();
+        let loaded: Launch = serde_json::from_str(&saved).unwrap();
+        let args = loaded
+            .args(Path::new("/repo"), "instructions", "profile")
+            .unwrap();
+        assert!(args.windows(2).any(|a| a == ["--model", "custom/model:v2"]));
+        assert!(
+            args.windows(2)
+                .any(|a| a == ["-c", "model_reasoning_effort=\"ultra\""])
+        );
+        let mut legacy = serde_json::to_value(&launch).unwrap();
+        legacy.as_object_mut().unwrap().remove("effort");
+        assert!(
+            serde_json::from_value::<Launch>(legacy)
+                .unwrap()
+                .effort
+                .is_none()
+        );
     }
 
     #[test]
@@ -540,7 +569,10 @@ mod tests {
                 "maintenance-test",
             )
             .unwrap();
-        assert!(args.windows(2).any(|pair| pair == ["-m", "custom model"]));
+        assert!(
+            args.windows(2)
+                .any(|pair| pair == ["--model", "custom model"])
+        );
         for feature in [
             "hooks",
             "plugins",
