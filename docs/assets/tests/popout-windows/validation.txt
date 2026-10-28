@@ -32,3 +32,13 @@ test result: ok. 2299 passed; 0 failed; 14 ignored; 0 measured; 0 filtered out; 
 test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
 test result: ok. 4 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.18s
 test result: ok. 0 passed; 0 failed; 1 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+Rework 1, 2026-10-28: full child-frame background
+cargo fmt --check: exit 0
+cargo clippy --all-targets: exit 0 (only existing theme.rs warning)
+Initial cargo test: unrelated spawn::restricted_codex::tests::fresh_home_shares_auth_and_rollouts_but_never_user_servers_or_hooks failed at line 611; isolated rerun passed.
+Final cargo test: exit 0
+test result: ok. 2299 passed; 0 failed; 14 ignored; 0 measured; 0 filtered out; finished in 33.57s
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+test result: ok. 4 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.54s
+test result: ok. 0 passed; 0 failed; 1 ignored; 0 measured; 0 filtered out; finished in 0.00s
