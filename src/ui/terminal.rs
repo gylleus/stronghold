@@ -417,6 +417,36 @@ pub fn details_panel(
 const OPEN_SHORTCUT: egui::KeyboardShortcut =
     egui::KeyboardShortcut::new(egui::Modifiers::COMMAND, egui::Key::O);
 
+pub const FOCUS_SHORTCUT: egui::KeyboardShortcut =
+    egui::KeyboardShortcut::new(egui::Modifiers::COMMAND, egui::Key::L);
+
+/// Called before any text edits draw. The caller supplies only an eligible selected terminal.
+pub fn focus_input_shortcut(
+    ctx: &egui::Context,
+    handle: Option<&str>,
+    state: &InputPanelState,
+) -> bool {
+    let Some(handle) = handle else {
+        return false;
+    };
+    if state.command_review.is_some()
+        || ctx.memory(|m| m.top_modal_layer().is_some())
+        || egui::Popup::is_any_open(ctx)
+        || !ctx.input_mut(|i| i.consume_shortcut(&FOCUS_SHORTCUT))
+    {
+        return false;
+    }
+    let id = input_id(handle);
+    let mut edit = egui::TextEdit::load_state(ctx, id).unwrap_or_default();
+    edit.cursor
+        .set_char_range(Some(egui::text::CCursorRange::one(
+            egui::text::CCursor::new(state.draft(handle).chars().count()),
+        )));
+    edit.store(ctx, id);
+    ctx.memory_mut(|m| m.request_focus(id));
+    true
+}
+
 /// Below this width the conversation's Open in Orca and Whip sit under its title.
 const ACTIONS_INLINE_MIN_WIDTH: f32 = 420.0;
 
@@ -963,18 +993,18 @@ fn input_area(
     let mut send_text = enter_pressed && can_send;
 
     ui.add_enabled_ui(enabled, |ui| {
+        let focus_hint = ui.ctx().format_shortcut(&FOCUS_SHORTCUT);
         let response = ui
             .add(
                 egui::TextEdit::multiline(state.draft_mut(handle))
                     .id(edit_id)
-                    .hint_text(
-                        "Reply, ! command or /command…  Enter sends, Shift+Enter adds a line",
-                    )
+                    .hint_text(format!("Reply, ! command or /command…  {focus_hint} focuses"))
                     .font(egui::TextStyle::Monospace)
                     .desired_rows(2)
                     .desired_width(f32::INFINITY),
             )
-            .on_disabled_hover_text(disabled_text);
+            .on_disabled_hover_text(disabled_text)
+            .on_hover_text(format!("{focus_hint}: focus at the end of your draft. Enter sends; Shift+Enter adds a line."));
         crate::ui::widgets::focus_ring(ui, &response);
     });
 
@@ -1328,6 +1358,112 @@ fn state_label(state: NodeState) -> &'static str {
 mod tests {
     use super::*;
     use crate::model::NodeId;
+
+    fn focus_key(modifiers: egui::Modifiers) -> egui::Event {
+        egui::Event::Key {
+            key: egui::Key::L,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers,
+        }
+    }
+
+    #[test]
+    fn focus_shortcut_moves_from_another_field_to_the_end_of_the_draft() {
+        for modifiers in [
+            egui::Modifiers::MAC_CMD | egui::Modifiers::COMMAND,
+            egui::Modifiers {
+                command: true,
+                ctrl: true,
+                ..Default::default()
+            },
+        ] {
+            let ctx = egui::Context::default();
+            let mut state = InputPanelState::default();
+            *state.draft_mut("t1") = "å draft 🦀".into();
+            *state.draft_mut("other") = "untouched".into();
+            let mut other_text = "another field".to_owned();
+            let other_id = egui::Id::new("another field");
+            let mut requests = vec![];
+            for frame in 0..3 {
+                let events = match frame {
+                    1 => vec![focus_key(modifiers)],
+                    2 => vec![egui::Event::Text("!".into())],
+                    _ => vec![],
+                };
+                let mut output = ctx.run_ui(
+                    egui::RawInput {
+                        events,
+                        ..Default::default()
+                    },
+                    |ui| {
+                        if frame == 0 {
+                            ui.memory_mut(|m| m.request_focus(other_id));
+                        }
+                        if frame == 1 {
+                            let mut edit =
+                                egui::TextEdit::load_state(ui.ctx(), input_id("t1")).unwrap();
+                            edit.cursor
+                                .set_char_range(Some(egui::text::CCursorRange::two(
+                                    egui::text::CCursor::new(0),
+                                    egui::text::CCursor::new(2),
+                                )));
+                            edit.store(ui.ctx(), input_id("t1"));
+                        }
+                        assert_eq!(
+                            focus_input_shortcut(ui.ctx(), Some("t1"), &state),
+                            frame == 1
+                        );
+                        ui.add(egui::TextEdit::singleline(&mut other_text).id(other_id));
+                        input_area(ui, "t1", &mut state, None, 0, &mut requests);
+                    },
+                );
+                output.textures_delta.clear();
+            }
+            assert!(ctx.memory(|m| m.has_focus(input_id("t1"))));
+            assert_eq!(state.draft("t1"), "å draft 🦀!");
+            assert_eq!(state.draft("other"), "untouched");
+            assert_eq!(other_text, "another field");
+            assert!(requests.is_empty());
+        }
+    }
+
+    #[test]
+    fn focus_shortcut_leaves_keys_alone_without_a_terminal_or_during_modals() {
+        for (handle, review, modal) in [
+            (None, false, false),
+            (Some("t1"), true, false),
+            (Some("t1"), false, true),
+        ] {
+            let ctx = egui::Context::default();
+            let mut state = InputPanelState::default();
+            if review {
+                state.command_review = Some(("t1".into(), "pwd".into()));
+            }
+            for frame in 0..2 {
+                let mut output = ctx.run_ui(
+                    egui::RawInput {
+                        events: vec![focus_key(egui::Modifiers::COMMAND)],
+                        ..Default::default()
+                    },
+                    |ui| {
+                        if frame == 1 {
+                            assert!(!focus_input_shortcut(ui.ctx(), handle, &state));
+                            assert!(!ui.memory(|m| m.has_focus(input_id("t1"))));
+                            assert!(ui.input_mut(|i| i.consume_shortcut(&FOCUS_SHORTCUT)));
+                        }
+                        if modal {
+                            egui::Modal::new(egui::Id::new("another modal")).show(ui.ctx(), |ui| {
+                                ui.label("A dialog");
+                            });
+                        }
+                    },
+                );
+                output.textures_delta.clear();
+            }
+        }
+    }
 
     // Bottom panels need a few frames to settle before locating their input buttons.
     fn click_settled_panel(

@@ -734,6 +734,14 @@ impl StrongholdApp {
             return;
         }
         self.worktrees.handle_escape(ctx);
+        let handle = self
+            .selected_node()
+            .and_then(ui::terminal::watch_handle)
+            .filter(|handle| self.selected_input() == Some(ui::terminal::input_id(handle)));
+        if ui::terminal::focus_input_shortcut(ctx, handle, &self.input) {
+            self.hold_focus_request = None;
+            self.bring_forward = Some(ui::dock::Pane::Conversation);
+        }
         for command in ui::keys::take_commands_with_walk(
             ctx,
             self.whip_window.bindings(),

@@ -97,6 +97,10 @@ pub const SHORTCUTS: &[(&str, &str)] = &[
         "Dictate: speak, release to insert at the cursor (Esc cancels)",
     ),
     ("⌘O", "Open the terminal in Orca"),
+    (
+        "⌘L / Ctrl+L",
+        "Focus the selected dwarf's input at the end of its draft",
+    ),
     ("Enter", "Select node, open its panel"),
     (
         "Esc",

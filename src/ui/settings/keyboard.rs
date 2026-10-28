@@ -57,7 +57,7 @@ pub(super) fn section(pane: &mut SettingsPane, ui: &mut egui::Ui) {
         });
     ui.separator();
     ui.label("Fixed shortcuts");
-    ui.weak("⌘K / opens the palette; ⌘E dictates; ⌘O opens the terminal in Orca. Enter, Esc, Tab and standard text-editing shortcuts stay available. Mouse side buttons navigate selection history.");
+    ui.weak("⌘K / opens the palette; ⌘E dictates; ⌘O opens the terminal in Orca; ⌘L (Ctrl+L on other platforms) focuses the selected dwarf's input at the end of its draft. Enter, Esc, Tab and standard text-editing shortcuts stay available. Mouse side buttons navigate selection history.");
     ui.weak(format!(
         "Talk to the King: {} (change it in Voice settings).",
         pane.applied.voice.talk_hotkey_label()
