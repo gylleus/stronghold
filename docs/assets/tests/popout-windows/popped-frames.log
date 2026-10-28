@@ -1,0 +1,20 @@
+[2026-10-28T10:28:12Z DEBUG stronghold::ui::frame_stats] fps 54.1 (logic 54.3/s); repaint causes: /Users/gylleus/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/egui-0.36.2/src/widgets/spinner.rs:40×271, src/app.rs:1548×271, src/app.rs:1625×9, /Users/gylleus/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/egui-0.36.2/src/context.rs:4024×1, /Users/gylleus/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/egui-0.36.2/src/context.rs:538×1
+[2026-10-28T10:28:18Z DEBUG stronghold::ui::frame_stats] fps 1.5 (logic 3.2/s); repaint causes: src/app.rs:1548×19, src/app.rs:1625×8, src/ui/daylight.rs:67×8, src/ui/farm/mod.rs:1053×8, /Users/gylleus/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/egui-0.36.2/src/widgets/spinner.rs:40×1
+[2026-10-28T10:28:24Z DEBUG stronghold::ui::frame_stats] fps 0.0 (logic 17.7/s); repaint causes: src/app.rs:1548×104, src/app/traffic.rs:78×99, src/app.rs:1625×7, src/ui/worktrees.rs:403×1
+[2026-10-28T10:28:29Z DEBUG stronghold::ui::frame_stats] fps 0.0 (logic 1.5/s); repaint causes: src/app.rs:1548×8, src/app.rs:1625×6
+[2026-10-28T10:28:34Z DEBUG stronghold::ui::frame_stats] fps 0.0 (logic 1.5/s); repaint causes: src/app.rs:1548×8, src/app.rs:1625×5
+[2026-10-28T10:28:39Z DEBUG stronghold::ui::frame_stats] fps 0.0 (logic 1.6/s); repaint causes: src/app.rs:1548×8, src/app.rs:1625×4
+[2026-10-28T10:28:45Z DEBUG stronghold::ui::frame_stats] fps 0.0 (logic 1.5/s); repaint causes: src/app.rs:1548×8, src/app.rs:1625×4
+[2026-10-28T10:28:50Z DEBUG stronghold::ui::frame_stats] fps 0.0 (logic 1.3/s); repaint causes: src/app.rs:1548×7, src/app.rs:1625×5
+[2026-10-28T10:28:59Z DEBUG stronghold::ui::frame_stats] fps 1.8 (logic 5.0/s); repaint causes: src/app.rs:1548×24, src/app.rs:1625×12, /Users/gylleus/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/egui-0.36.2/src/widgets/spinner.rs:40×9, /Users/gylleus/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/egui-0.36.2/src/context.rs:4024×1, /Users/gylleus/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/egui-0.36.2/src/context.rs:538×1
+[2026-10-28T10:29:04Z DEBUG stronghold::ui::frame_stats] fps 0.0 (logic 1.9/s); repaint causes: src/app.rs:1548×10, src/app.rs:1625×7
+[2026-10-28T10:29:10Z DEBUG stronghold::ui::frame_stats] fps 0.0 (logic 1.6/s); repaint causes: src/app.rs:1548×9, src/app.rs:1625×7
+[2026-10-28T10:29:15Z DEBUG stronghold::ui::frame_stats] fps 0.0 (logic 18.3/s); repaint causes: src/app.rs:1548×98, src/app/traffic.rs:78×92, src/app.rs:1625×7
+[2026-10-28T10:29:21Z DEBUG stronghold::ui::frame_stats] fps 0.0 (logic 1.6/s); repaint causes: src/app.rs:1548×9, src/app.rs:1625×6
+[2026-10-28T10:29:26Z DEBUG stronghold::ui::frame_stats] fps 0.0 (logic 1.6/s); repaint causes: src/app.rs:1548×8, src/app.rs:1625×7
+[2026-10-28T10:29:32Z DEBUG stronghold::ui::frame_stats] fps 0.0 (logic 1.4/s); repaint causes: src/app.rs:1548×8, src/app.rs:1625×5
+[2026-10-28T10:29:37Z DEBUG stronghold::ui::frame_stats] fps 0.0 (logic 2.2/s); repaint causes: src/app.rs:1548×11, src/app.rs:1625×9
+[2026-10-28T10:29:42Z DEBUG stronghold::ui::frame_stats] fps 0.0 (logic 1.4/s); repaint causes: src/app.rs:1548×8, src/app.rs:1625×6
+[2026-10-28T10:29:48Z DEBUG stronghold::ui::frame_stats] fps 0.0 (logic 7.8/s); repaint causes: src/app.rs:1548×44, src/app/traffic.rs:78×37, src/app.rs:1625×9, src/app/traffic.rs:90×1
+[2026-10-28T10:29:53Z DEBUG stronghold::ui::frame_stats] fps 0.0 (logic 2.2/s); repaint causes: src/app.rs:1548×11, src/app.rs:1625×7, src/app/traffic.rs:78×3
+[2026-10-28T10:29:58Z DEBUG stronghold::ui::frame_stats] fps 0.0 (logic 2.1/s); repaint causes: src/app.rs:1548×11, src/app.rs:1625×5, src/ui/automations.rs:109×1, src/update.rs:320×1

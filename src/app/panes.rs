@@ -70,8 +70,8 @@ impl TabViewer for Panes<'_> {
         OnCloseResponse::Close
     }
 
-    fn allowed_in_windows(&self, _tab: &mut Pane) -> bool {
-        false
+    fn allowed_in_windows(&self, tab: &mut Pane) -> bool {
+        self.can_remove && *tab != Pane::Ledger
     }
 
     /// Each pane scrolls its own content; the clan, chat and terminal fill theirs.
@@ -157,6 +157,19 @@ impl StrongholdApp {
                     pop_request: &mut pop_request,
                 },
             );
+        let drop_position = ui.input(|input| {
+            input
+                .pointer
+                .latest_pos()
+                .zip(input.viewport().inner_rect)
+                .map(|(position, root)| root.min + position.to_vec2())
+        });
+        if dock
+            .pop_dragged(&before, drop_position)
+            .contains(&Pane::Farm)
+        {
+            self.farm.three_d.release_mouse();
+        }
         // Closing the conversation's tab took it out already; it returns to where it was.
         if before.contains(Pane::Conversation) && !dock.contains(Pane::Conversation) {
             dock.closed_conversation(before.clone());

@@ -100,6 +100,27 @@ impl PaneLayout {
         self.activate(pane);
     }
 
+    /// Converts dock window surfaces in the same frame, retaining the pre-drag return layout.
+    pub fn pop_dragged(&mut self, before: &Self, position: Option<egui::Pos2>) -> Vec<Pane> {
+        let mut dragged: Vec<_> = self
+            .dock
+            .iter_all_tabs()
+            .filter(|(path, _)| path.surface != egui_dock::SurfaceIndex::main())
+            .map(|(_, pane)| *pane)
+            .collect();
+        if !dragged.is_empty() {
+            *self = before.clone();
+            dragged.retain(|&pane| {
+                if !self.pop_out(pane) {
+                    return false;
+                }
+                self.window_mut(pane).unwrap().geometry.outer_position = position;
+                true
+            });
+        }
+        dragged
+    }
+
     /// Drained by the app after creating the child viewports.
     pub fn take_window_focus(&mut self) -> Vec<Pane> {
         std::mem::take(&mut self.window_focus)
@@ -129,6 +150,45 @@ fn shape(dock: &DockState<Pane>) -> Vec<Shape> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn dragged_window_becomes_one_native_pane_at_drop_point_and_returns() {
+        let mut layout = PaneLayout::default();
+        layout.sync_notifications();
+        let before = layout.clone();
+        let path = layout.dock.find_tab(&Pane::Notifications).unwrap();
+        layout.dock.move_tab(
+            path,
+            egui_dock::TabDestination::Window(egui::Rect::from_min_size(
+                egui::pos2(100.0, 100.0),
+                egui::vec2(360.0, 640.0),
+            )),
+        );
+        assert_ne!(
+            layout
+                .dock
+                .find_tab(&Pane::Notifications)
+                .unwrap()
+                .surface
+                .0,
+            0
+        );
+
+        let drop = egui::pos2(-800.0, 300.0);
+        assert_eq!(
+            layout.pop_dragged(&before, Some(drop)),
+            [Pane::Notifications]
+        );
+        assert!(valid(&layout.dock, layout.windows()));
+        assert!(layout.dock.find_tab(&Pane::Notifications).is_none());
+        assert_eq!(layout.windows().len(), 1);
+        assert_eq!(layout.windows()[0].geometry.outer_position, Some(drop));
+        assert_eq!(layout.windows()[0].return_layout, before.encode());
+        assert_eq!(layout.notifications, before.notifications);
+        layout.dock_back(Pane::Notifications);
+        assert!(shape(&layout.dock) == shape(&before.dock));
+        assert!(layout.windows().is_empty());
+    }
 
     #[test]
     fn fixed_panes_pop_return_and_roundtrip_without_duplicates() {

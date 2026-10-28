@@ -1,0 +1,34 @@
+2026-10-28, gylleus/popout-windows-impl
+
+cargo fmt --check: exit 0
+cargo clippy --all-targets: exit 0
+   Compiling stronghold v0.1.0 (/Users/gylleus/orca/workspaces/myrstack/popout-windows-impl)
+warning: field assignment outside of initializer for an instance created with Default::default()
+   --> src/ui/theme.rs:108:5
+    |
+108 | /     style.visuals = match theme {
+109 | |         egui::Theme::Dark => dark(),
+110 | |         egui::Theme::Light => light(),
+111 | |     };
+    | |______^
+    |
+note: consider initializing the variable with `eframe::egui::Style { visuals: match theme {
+              egui::Theme::Dark => dark(),
+              egui::Theme::Light => light(),
+          }, ..Default::default() }` and removing relevant reassignments
+   --> src/ui/theme.rs:107:5
+    |
+107 |     let mut style = egui::Style::default();
+    |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+    = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.95.0/index.html#field_reassign_with_default
+    = note: `#[warn(clippy::field_reassign_with_default)]` on by default
+
+warning: `stronghold` (lib) generated 1 warning
+warning: `stronghold` (lib test) generated 1 warning (1 duplicate)
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 10.07s
+
+cargo test: exit 0
+test result: ok. 2299 passed; 0 failed; 14 ignored; 0 measured; 0 filtered out; finished in 22.51s
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+test result: ok. 4 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.18s
+test result: ok. 0 passed; 0 failed; 1 ignored; 0 measured; 0 filtered out; finished in 0.00s

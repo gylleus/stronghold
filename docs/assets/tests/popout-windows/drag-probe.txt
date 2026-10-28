@@ -1,0 +1,6 @@
+   Compiling stronghold v0.1.0 (/Users/gylleus/orca/workspaces/myrstack/popout-windows-impl)
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 2.37s
+     Running `target/debug/examples/popout_drag_probe`
+end=[400.0 300.0] pointer_gone=false: [(0, "Envoy"), (0, "Notifications")]
+end=[-100.0 200.0] pointer_gone=false: [(0, "Notifications"), (0, "Envoy")]
+end=[-100.0 200.0] pointer_gone=true: [(0, "Notifications"), (0, "Envoy")]
