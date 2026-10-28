@@ -1,5 +1,6 @@
 //! A walkable interpretation of the hold: court above, work tunnels below.
 //! Cell boundaries drive both masonry and collision so openings cannot disagree.
+use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 use eframe::egui::vec2;
@@ -18,7 +19,7 @@ const CEILING: f32 = 3.4;
 const RADIUS: f32 = 0.25;
 pub(super) const SHAFT: (i32, i32) = (0, -2);
 
-#[derive(Default)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct Plan {
     // Append-only while this view is open: live updates never move existing rooms.
     slots: BTreeMap<TunnelKey, usize>,
@@ -31,17 +32,25 @@ pub struct Interior {
     obstacles: Vec<(Vec3, Vec3)>,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Climb {
-    from: Vec3,
+    from: [f32; 3],
     destination: i32,
     elapsed: f32,
 }
 
 impl Climb {
+    pub fn valid(&self) -> bool {
+        self.from.iter().all(|v| v.is_finite())
+            && self.elapsed.is_finite()
+            && (0.0..=1.4).contains(&self.elapsed)
+            && self.destination >= -1
+    }
+
     pub fn step(&mut self, dt: f32) -> (Vec3, bool) {
         self.elapsed += dt.clamp(0.0, 0.05);
-        let top = Vec3::new(1.0, self.from.y, -3.0);
+        let from = Vec3::from(self.from);
+        let top = Vec3::new(1.0, from.y, -3.0);
         let bottom = Vec3::new(
             1.0,
             EYE_HEIGHT - self.destination as f32 * LEVEL_HEIGHT,
@@ -49,7 +58,7 @@ impl Climb {
         );
         let end = Vec3::new(1.0, bottom.y, -0.6);
         let position = if self.elapsed < 0.25 {
-            self.from.lerp(top, self.elapsed / 0.25)
+            from.lerp(top, self.elapsed / 0.25)
         } else if self.elapsed < 1.15 {
             top.lerp(bottom, (self.elapsed - 0.25) / 0.9)
         } else {
@@ -73,7 +82,11 @@ impl Interior {
     }
 
     pub fn support(&self, eye: Vec3) -> f32 {
-        let mut ground = -(Self::level(eye) as f32) * LEVEL_HEIGHT;
+        let mut ground = if super::parkour::in_mountain(eye) {
+            -100.0
+        } else {
+            -(Self::level(eye) as f32) * LEVEL_HEIGHT
+        };
         for (a, b) in &self.obstacles {
             if b.y <= eye.y - EYE_HEIGHT + 0.06
                 && b.y > ground
@@ -90,25 +103,27 @@ impl Interior {
 
     pub fn can_occupy(&self, eye: Vec3) -> bool {
         let level = Self::level(eye);
-        if eye.y < EYE_HEIGHT - level as f32 * LEVEL_HEIGHT - 0.01 {
-            return false;
-        }
-        let cells = if level == -1 {
-            &self.surface
-        } else {
-            let Some(cells) = self.floors.get(level as usize) else {
+        if !super::parkour::in_mountain(eye) {
+            if eye.y < EYE_HEIGHT - level as f32 * LEVEL_HEIGHT - 0.01 {
                 return false;
-            };
-            cells
-        };
-        for dx in [-RADIUS, 0.0, RADIUS] {
-            for dz in [-RADIUS, 0.0, RADIUS] {
-                let cell = (
-                    ((eye.x + dx) / CELL).floor() as i32,
-                    ((eye.z + dz) / CELL).floor() as i32,
-                );
-                if cell == SHAFT || !cells.contains(&cell) {
+            }
+            let cells = if level == -1 {
+                &self.surface
+            } else {
+                let Some(cells) = self.floors.get(level as usize) else {
                     return false;
+                };
+                cells
+            };
+            for dx in [-RADIUS, 0.0, RADIUS] {
+                for dz in [-RADIUS, 0.0, RADIUS] {
+                    let cell = (
+                        ((eye.x + dx) / CELL).floor() as i32,
+                        ((eye.z + dz) / CELL).floor() as i32,
+                    );
+                    if cell == SHAFT || !cells.contains(&cell) {
+                        return false;
+                    }
                 }
             }
         }
@@ -156,7 +171,7 @@ impl Interior {
             level.checked_sub(1)?
         };
         (destination >= -1 && destination < self.levels() as i32).then_some(Climb {
-            from: eye,
+            from: eye.into(),
             destination,
             elapsed: 0.0,
         })
@@ -341,6 +356,8 @@ impl World {
             );
         }
         let surface = world.surface();
+        world.parkour_mountain();
+        world.scramble();
         let mut areas: HashMap<Area, Vec3> = HashMap::from([
             (Area::King, centers[0][0]),
             (Area::Audience, centers[0][1]),

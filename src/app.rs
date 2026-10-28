@@ -1262,6 +1262,8 @@ impl StrongholdApp {
         self.farm.three_d.enabled = state.hold_3d;
         self.farm.three_d.camera = state.hold_3d_camera;
         self.farm.three_d.camera.sanitize();
+        self.farm.three_d.walk = state.hold_3d_walk;
+        self.farm.three_d.walk.sanitize();
         self.search
             .set_recents(ui::commands::Recents::from_keys(&state.recent_actions));
     }
@@ -1279,6 +1281,7 @@ impl StrongholdApp {
             farm_rooms: self.farm.rooms().clone(),
             hold_3d: self.farm.three_d.enabled,
             hold_3d_camera: self.farm.three_d.camera.clone(),
+            hold_3d_walk: self.farm.three_d.walk.clone(),
             ..PersistedState::default()
         }
     }
