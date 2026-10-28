@@ -119,7 +119,11 @@ cron or RRULE, using Orca’s local timezone; `precheck` is a shell command befo
 These tools work while Stronghold is closed. On timeout, inspect the list/history before
 retrying a mutation: it may already have succeeded. They do not change Lorekeeper scheduling.
 
-`mark_pr_ready` is for coordinators after verifying the gate, and standalone terminals.
+The queue discovers open PRs automatically from live and parked dwarf worktree branches and
+GitHub PR URLs in `report_to_karl` summaries or links. Drafts and not-ready markers stay in
+`not_ready`; a ready marker on the head commit makes a discovered PR `ready`; otherwise it
+`needs_look`. Repeated discovery preserves existing marks and review decisions.
+`mark_pr_ready` is an optional summary for coordinators after verifying the gate, and standalone terminals.
 Dispatched workers must send `merge_ready` to their coordinator instead; they must never
 call this tool or `stronghold pr-ready`. The tool refuses task/dispatch identities and worker
 nodes. The server is registered at user scope, so every Claude session (clan agents in Orca
@@ -131,7 +135,7 @@ which does the same. See the control API's [Review queue](control-api.md#review-
 
 `report_to_karl` is the handover and blocker path: a durable report on the caller's own node,
 a place at the top of the user's attention list and a notification, without entering the King
-chat. See [Reporting to the user](#reporting-to-the-user). After `mark_pr_ready`, the caller
+chat. See [Reporting to the user](#reporting-to-the-user). The caller
 (a coordinator or standalone session) calls `report_to_karl` with `kind: done`, a short summary
 and the PR URL, with no separate `notify`. A done report for a PR already in the review queue
 folds into Stronghold's “PR ready for review” notification, so the user gets one alert.

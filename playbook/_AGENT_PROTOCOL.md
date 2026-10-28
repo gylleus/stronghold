@@ -93,9 +93,12 @@ orca orchestration send --type worker_done --subject "<short status>" \
 - Gates green and standing by for merge → `--type merge_ready` with the PR URL in the body.
   That is a report to the coordinator, not a verdict. **Never mark the PR ready yourself** —
   not with `mark_pr_ready` or `stronghold pr-ready`, not as a comment, and not by editing the
-  description. `merge_ready` does not add the PR to {user}'s review queue. The coordinator
-  rewrites the description, sets the marker and calls `mark_pr_ready` after independently
-  verifying the gate; yours would be the same claim without the second pair of eyes.
+  description. Stronghold automatically picks up open PRs from dwarf worktree branches
+  (live or parked) and GitHub PR URLs in `report_to_karl` summaries or links. Drafts and
+  explicit not-ready markers go to Not ready; a ready marker naming the head goes to Ready;
+  everything else needs a look. The coordinator rewrites the description and sets the marker
+  after independently verifying the gate. `mark_pr_ready` is optional and only adds a summary;
+  the queue does not depend on it. Yours would be the same claim without the second pair of eyes.
   Your job is to write the initial
   description and keep it honest as the PR changes under review — if the design moved, say so
   there rather than leaving an opening argument the coordinator has to reconstruct. Open it

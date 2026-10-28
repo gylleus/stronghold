@@ -49,7 +49,8 @@ pub fn definitions() -> Vec<Value> {
             "name": "mark_pr_ready",
             "title": "Mark PR ready for review",
             "description": "Tells Stronghold ({user}'s clan dashboard) that a pull request is ready \
-                for {user}'s review, so it shows in their review queue attributed to your terminal. \
+                for {user}'s review, with an optional summary attributed to your terminal. The queue also \
+                discovers PRs automatically from worktree branches and report URLs; this call is optional. \
                 Only coordinators after verifying the gate, or standalone agents, may call it. \
                 Dispatched workers must send merge_ready to their coordinator instead. It only \
                 records locally: nothing is posted to GitHub or sent to other agents. Works even when Stronghold isn't running (it shows on start).",
@@ -73,7 +74,7 @@ pub fn definitions() -> Vec<Value> {
         json!({
             "name": "review_queue",
             "title": "Review queue",
-            "description": "PRs agents marked ready for {user}'s review that they haven't reviewed \
+            "description": "PRs discovered from dwarf worktrees and reports, or explicitly marked, that {user} hasn't reviewed \
                 yet, oldest first: repo, number, title, the agent that marked it (with its node \
                 id), CI, the Ankra verdict (stale when it reviewed an older commit than the \
                 head), the ready marker, age and section (ready, needs_look or not_ready). Uses the \

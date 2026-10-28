@@ -2998,6 +2998,52 @@ fn ask_karl_tells_envoy_to_keep_taking_batches_and_preserves_unmatched_guidance(
 }
 
 #[test]
+fn reports_capture_all_pr_urls_even_when_the_next_report_replaces_them() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join(crate::agent_reports::FILE);
+    let pending = dir.path().join(crate::review::mark::PENDING_FILE);
+    let mut server =
+        McpServer::new(FakeControl::default().reply("notify", Err(CallError::NotRunning)))
+            .with_review_env(review::ReviewEnv {
+                origin: agent_origin(),
+                agent_reports: Some(path.clone()),
+                pending: Some(pending.clone()),
+                notify_pending: Some(dir.path().join("notify.jsonl")),
+                ..Default::default()
+            });
+    for (tool, args) in [
+        (
+            "report_to_karl",
+            json!({"kind":"done", "summary":"See https://github.com/o/r/pull/1 and https://github.com/o/r/pull/2", "url":"https://github.com/o/r/pull/1"}),
+        ),
+        (
+            "tell_king",
+            json!({"kind":"info", "message":"See https://github.com/o/r/pull/3"}),
+        ),
+    ] {
+        let reply = call(&mut server, tool, args);
+        assert!(!is_error(&reply), "{}", text(&reply));
+    }
+    assert_eq!(
+        crate::agent_reports::Store::open(&path)
+            .unwrap()
+            .reports
+            .len(),
+        1
+    );
+    let marks = crate::review::mark::take_pending(&pending);
+    assert_eq!(
+        marks.iter().map(|m| m.pr.number).collect::<Vec<_>>(),
+        [1, 2, 3]
+    );
+    assert!(
+        marks.iter().all(
+            |m| m.origin == agent_origin() && m.source == crate::review::MarkSource::Discovered
+        )
+    );
+}
+
+#[test]
 fn reports_and_deprecated_alias_persist_offline_without_king_chat_delivery() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join(crate::agent_reports::FILE);

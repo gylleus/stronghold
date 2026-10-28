@@ -277,7 +277,8 @@ comment) so it describes the design as it now stands, then marks it.
 
 - Only the coordinator, only after the gate passed. Workers write and maintain the initial
   description but never set the marker or call `mark_pr_ready` (including `stronghold pr-ready`).
-  Their `merge_ready` goes only to the coordinator; it does not add a review-queue entry.
+  Their `merge_ready` goes only to the coordinator. Stronghold automatically discovers open
+  PRs on dwarf worktree branches (including parked dwarves) and PR URLs in reports to {user}.
 - First line, one of two forms, naming the verified SHA:
   - `✅ **Ready for review** — <one line> (<sha>)`
   - `⏸ **Not ready** — <the one blocker> (<sha>)`
@@ -290,9 +291,11 @@ comment) so it describes the design as it now stands, then marks it.
 - Read the current body first and edit with `gh pr edit <n> --body-file -`. Say it comes from
   {user}'s AI agent. `fleet-sweep.sh` reads each PR's first line.
 - After verifying the gate and setting a `✅` marker, the coordinator hands over:
-  `mark_pr_ready {pr_url}` (Stronghold's review queue), then
   `report_to_karl {kind: done, summary: "<what is ready>", url: "<PR url>"}`.
-  No separate `notify`; Stronghold folds a done report for a queued PR
+  The queue picks PRs up automatically: drafts and explicit not-ready markers go to Not ready,
+  a ready marker naming the head goes to Ready, and everything else needs a look.
+  `mark_pr_ready {pr_url, summary}` is optional and only adds a handover summary; discovery
+  does not depend on it. No separate `notify`; Stronghold folds a done report for a queued PR
   into its “PR ready for review” notification, so {user} gets one alert.
 
 ## Trust boundaries

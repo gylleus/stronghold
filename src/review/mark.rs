@@ -86,6 +86,8 @@ pub enum MarkSource {
     Tool,
     /// `stronghold pr-ready`.
     Cli,
+    /// Found by matching a worktree branch or reading an agent report, not a ready signal.
+    Discovered,
     /// A legacy `merge_ready` bus mark, retained for reading old queue files.
     Bus { message_id: String },
 }
@@ -95,6 +97,7 @@ impl MarkSource {
         match self {
             Self::Tool => "tool",
             Self::Cli => "cli",
+            Self::Discovered => "discovered",
             Self::Bus { .. } => "bus",
         }
     }

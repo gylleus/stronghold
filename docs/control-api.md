@@ -313,9 +313,9 @@ Returns the same rows as the Reviews dock tab, oldest mark first. Each entry inc
 `marker_on_head`, `review_decision`, `updated_since_review`, and `fetched_at_ms`.
 
 `section` is `ready`, `needs_look`, or `not_ready`; `reason` explains warnings. Drafts and
-explicit not-ready markers stay in the collapsed Not ready section. Ready requires passing
-CI and no stale marker/verdict, requested changes, or push since review. Pending or unknown
-CI belongs in Needs a look. `count` includes all listed rows; `ready_count` and
+explicit not-ready markers stay in the collapsed Not ready section. Automatically discovered
+PRs are Ready when the PR-body ready marker names the current head; otherwise they need a look.
+Explicit tool/CLI marks retain their existing CI, Ankra and stale-marker checks. `count` includes all listed rows; `ready_count` and
 `needs_look_count` are the two badge numbers. Resolved entries are hidden; merged/closed
 entries leave after the existing grace period.
 
@@ -699,10 +699,17 @@ marks its notifications read.
 
 ## Review queue
 
-PRs reach the queue only from `pr_ready`, called by a coordinator after verifying the gate or
-by a standalone terminal. Worker `merge_ready` bus messages remain hand-offs to coordinators
-and never create marks. A mark made while the app is down waits in `<data dir>/pr-ready.jsonl`
-(0600) and is taken on start. The app reads each queued PR with `gh pr view --json …`
+PRs are discovered automatically from Orca worktree branches, including parked dwarves. The
+background poller caches one paginated open-PR listing per repository for 3 minutes and matches
+head repository and branch exactly. `report_to_karl` and its deprecated alias also register
+GitHub PR URLs in their summary or URL; explicit `PR #123` references can use the repository of
+an unambiguous full PR URL in the same report. Saved report history is replayed at startup.
+Discovery is idempotent and preserves explicit summaries, dismissals and reviews.
+
+`pr_ready` remains an optional explicit handover, with a summary, for coordinators after
+verifying the gate or standalone terminals. Worker `merge_ready` bus messages remain hand-offs
+to coordinators and never create marks. Pending registrations wait in `<data dir>/pr-ready.jsonl`
+(0600), consumed on start and every 10 seconds while running. The app reads each queued PR with `gh pr view --json …`
 (read-only) every 3 minutes and at once when it joins. Drafts stay in Not ready. Merged or closed PRs
 leave after 5 minutes. A ready-for-review toast fires when a PR enters Ready, after its checks
 are known. The queue is saved in `<data dir>/review-queue.json` (0600).

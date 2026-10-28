@@ -228,7 +228,9 @@ impl ReviewQueue {
 
     /// Records a mark. A mark newer than the entry's refreshes it and shows it again.
     pub fn add(&mut self, mark: &ReadyMark) -> AddOutcome {
-        if matches!(mark.source, MarkSource::Bus { .. }) || mark.origin.is_dispatched_worker() {
+        if matches!(mark.source, MarkSource::Bus { .. })
+            || (mark.origin.is_dispatched_worker() && mark.source != MarkSource::Discovered)
+        {
             return AddOutcome::Unchanged;
         }
         let key = mark.pr.url();
@@ -236,6 +238,15 @@ impl ReviewQueue {
             self.entries.insert(key, Entry::new(mark));
             return AddOutcome::New;
         };
+        // Discovery is observation, not a new handover. Preserve dismissals, review holds,
+        // attribution and explicit summaries across every poll and report replay.
+        if mark.source == MarkSource::Discovered {
+            if entry.origin.is_empty() && !mark.origin.is_empty() {
+                entry.origin.clone_from(&mark.origin);
+                return AddOutcome::Updated;
+            }
+            return AddOutcome::Unchanged;
+        }
         if mark.at_ms <= entry.marked_ms {
             if entry.title.is_none() {
                 entry.title.clone_from(&mark.title);
@@ -481,7 +492,8 @@ impl ReviewQueue {
                     .into_iter()
                     .filter(|e| {
                         !matches!(e.source, MarkSource::Bus { .. })
-                            && !e.origin.is_dispatched_worker()
+                            && (!e.origin.is_dispatched_worker()
+                                || e.source == MarkSource::Discovered)
                     })
                     .map(|e| (e.url(), e))
                     .collect(),
