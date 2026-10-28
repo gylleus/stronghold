@@ -62,15 +62,60 @@ definitions![
     ("reviews", "Open / close Reviews", ToggleReviews, "Cmd+R"),
     ("whip", "Whip selected dwarves", Whip, "w"),
     ("settings", "Open Settings", OpenSettings, "Cmd+Comma"),
-    ("audience_1", "Audience slot 1", QueueSlot(1), "Cmd+1"),
-    ("audience_2", "Audience slot 2", QueueSlot(2), "Cmd+2"),
-    ("audience_3", "Audience slot 3", QueueSlot(3), "Cmd+3"),
-    ("audience_4", "Audience slot 4", QueueSlot(4), "Cmd+4"),
-    ("audience_5", "Audience slot 5", QueueSlot(5), "Cmd+5"),
-    ("audience_6", "Audience slot 6", QueueSlot(6), "Cmd+6"),
-    ("audience_7", "Audience slot 7", QueueSlot(7), "Cmd+7"),
-    ("audience_8", "Audience slot 8", QueueSlot(8), "Cmd+8"),
-    ("audience_9", "Audience slot 9", QueueSlot(9), "Cmd+9"),
+    (
+        "audience_1",
+        "Audience slot 1: jump, or add/remove selected",
+        QueueSlot(1),
+        "Cmd+1"
+    ),
+    (
+        "audience_2",
+        "Audience slot 2: jump, or add/remove selected",
+        QueueSlot(2),
+        "Cmd+2"
+    ),
+    (
+        "audience_3",
+        "Audience slot 3: jump, or add/remove selected",
+        QueueSlot(3),
+        "Cmd+3"
+    ),
+    (
+        "audience_4",
+        "Audience slot 4: jump, or add/remove selected",
+        QueueSlot(4),
+        "Cmd+4"
+    ),
+    (
+        "audience_5",
+        "Audience slot 5: jump, or add/remove selected",
+        QueueSlot(5),
+        "Cmd+5"
+    ),
+    (
+        "audience_6",
+        "Audience slot 6: jump, or add/remove selected",
+        QueueSlot(6),
+        "Cmd+6"
+    ),
+    (
+        "audience_7",
+        "Audience slot 7: jump, or add/remove selected",
+        QueueSlot(7),
+        "Cmd+7"
+    ),
+    (
+        "audience_8",
+        "Audience slot 8: jump, or add/remove selected",
+        QueueSlot(8),
+        "Cmd+8"
+    ),
+    (
+        "audience_9",
+        "Audience slot 9: jump, or add/remove selected",
+        QueueSlot(9),
+        "Cmd+9"
+    ),
     (
         "audience_leave",
         "Leave Audience",

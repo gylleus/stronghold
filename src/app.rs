@@ -890,12 +890,20 @@ impl StrongholdApp {
                 None
             }
             KeyCommand::QueueSlot(slot) => {
-                if let Some(node) = current.and_then(|id| snapshot.node(id)) {
-                    self.attention.toggle_slot(node, slot, now_ms());
-                    self.overlays_changed = true;
-                    self.farm.set_attention(self.attention.ordered_entries());
+                match attention::queue_slot(
+                    &mut self.attention,
+                    current.and_then(|id| snapshot.node(id)),
+                    slot,
+                    now_ms(),
+                ) {
+                    attention::SlotOutcome::Jump(id) => Some(id),
+                    attention::SlotOutcome::Changed => {
+                        self.overlays_changed = true;
+                        self.farm.set_attention(self.attention.ordered_entries());
+                        None
+                    }
+                    attention::SlotOutcome::Unchanged => None,
                 }
-                None
             }
             KeyCommand::Whip => {
                 let ids = ui::selection::whip_targets(current, &self.clan.selection());
@@ -907,7 +915,10 @@ impl StrongholdApp {
         };
         if let Some(id) = target {
             self.select_and_focus(id);
-            if matches!(command, KeyCommand::NextNode | KeyCommand::PrevNode) {
+            if matches!(
+                command,
+                KeyCommand::NextNode | KeyCommand::PrevNode | KeyCommand::QueueSlot(_)
+            ) {
                 self.bring_forward = Some(ui::dock::Pane::Conversation);
             }
         }

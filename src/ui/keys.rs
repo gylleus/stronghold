@@ -46,7 +46,7 @@ pub enum KeyCommand {
     HistoryBack,
     /// Select the next node in the selection history (⌘⇧], mouse forward).
     HistoryForward,
-    /// ⌘1–⌘9 joins, moves or toggles off the selected dwarf; slot 0 removes it.
+    /// ⌘1–⌘9 jumps to an occupied slot, or adds/removes the selected dwarf; slot 0 removes it.
     QueueSlot(u8),
 }
 
