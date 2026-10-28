@@ -467,6 +467,9 @@ fn sweep_marker() -> tempfile::TempDir {
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |d| d.as_millis() as i64);
     let marker = SweepMarker {
+        owner_pid: Some(std::process::id()),
+        lease: "example".into(),
+        phase: None,
         started_at_ms: now_ms,
         updated_at_ms: now_ms + 3_600_000,
         total: 4,

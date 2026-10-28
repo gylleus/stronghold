@@ -7,6 +7,7 @@ use std::process::{Command, Output};
 
 use sha2::{Digest, Sha256};
 
+use super::command::{ARCHIVE_TIMEOUT, BoundedCommand, check_budget};
 use super::{PlanEntry, safe_relative};
 
 pub const SCRATCH_CAP: u64 = 50 * 1024 * 1024;
@@ -18,7 +19,7 @@ fn command(dir: &Path, args: &[&str]) -> Result<Output, String> {
         .arg("-C")
         .arg(dir)
         .args(args)
-        .output()
+        .bounded_output(ARCHIVE_TIMEOUT)
         .map_err(|e| format!("git: {e}"))?;
     if !out.status.success() {
         return Err(format!(
@@ -140,7 +141,9 @@ pub fn check_supported(dir: &Path) -> Result<(), String> {
         ignored.iter().filter_map(|p| p.strip_suffix('/')).collect();
     let mut pending = vec![PathBuf::new()];
     while let Some(relative) = pending.pop() {
+        check_budget()?;
         for entry in fs::read_dir(dir.join(&relative)).map_err(|e| e.to_string())? {
+            check_budget()?;
             let entry = entry.map_err(|e| e.to_string())?;
             let path = relative.join(entry.file_name());
             if path == Path::new(".git") {
@@ -168,6 +171,7 @@ pub fn check_supported(dir: &Path) -> Result<(), String> {
 pub fn measure(dir: &Path, files: &[String], cap: u64) -> Result<u64, String> {
     let mut total = 0u64;
     for file in files {
+        check_budget()?;
         total = total
             .checked_add(metadata(dir, file)?.len())
             .ok_or("size overflow")?;
@@ -183,6 +187,7 @@ fn digest(path: &Path) -> Result<Vec<u8>, String> {
     let mut hash = Sha256::new();
     let mut buf = [0u8; 65536];
     loop {
+        check_budget()?;
         let n = file.read(&mut buf).map_err(|e| e.to_string())?;
         if n == 0 {
             break;
@@ -197,6 +202,7 @@ fn copy_files(dir: &Path, dest: &Path, files: &[String], cap: u64) -> Result<(),
     measure(dir, files, cap)?;
     let mut remaining = cap;
     for file in files {
+        check_budget()?;
         let m = metadata(dir, file)?;
         let src = dir.join(file);
         let target = dest.join(file);
@@ -229,6 +235,7 @@ fn copy_files(dir: &Path, dest: &Path, files: &[String], cap: u64) -> Result<(),
         }
     }
     for file in files {
+        check_budget()?;
         let src = dir.join(file);
         let target = dest.join(file);
         let m = metadata(dir, file)?;
@@ -416,8 +423,11 @@ pub fn prepare(
     if let Some(b) = &base {
         args.extend(["--not", b]);
     }
-    if command(dir, &args).is_err() {
-        // HEAD already in base produces an empty bundle; still save a full recovery copy.
+    if let Err(error) = command(dir, &args) {
+        if !error.contains("Refusing to create empty bundle") {
+            return Err(error);
+        }
+        // Only an empty differential bundle justifies retrying with full history.
         command(dir, &["bundle", "create", bundle.to_str().unwrap(), "HEAD"])?;
     }
     command(dir, &["bundle", "verify", bundle.to_str().unwrap()])?;
@@ -441,7 +451,7 @@ pub fn prepare(
                 .arg(dir)
                 .env("GIT_INDEX_FILE", &index)
                 .args(args)
-                .output()
+                .bounded_output(ARCHIVE_TIMEOUT)
                 .map_err(|e| e.to_string())?;
             if !output.status.success() {
                 return Err(format!(
@@ -512,7 +522,7 @@ impl Archive {
                 "--quiet",
                 &format!("refs/heads/{branch}"),
             ])
-            .status()
+            .bounded_status(ARCHIVE_TIMEOUT)
             .map_err(|e| e.to_string())?;
         if exists.success() {
             return Ok(());
@@ -522,7 +532,7 @@ impl Archive {
             .arg("--git-dir")
             .arg(&self.common_dir)
             .args(["branch", branch, &self.snapshot.head])
-            .output()
+            .bounded_output(ARCHIVE_TIMEOUT)
             .map_err(|e| e.to_string())?;
         if out.status.success() {
             Ok(())
@@ -546,6 +556,7 @@ pub fn save_scratch(dir: &Path, dest: &Path, files: &[String]) -> Result<PathBuf
     };
     copy_files(dir, &dest, files, SCRATCH_CAP)?;
     for file in files {
+        check_budget()?;
         fs::remove_file(dir.join(file)).map_err(|e| e.to_string())?;
     }
     Ok(dest)
@@ -817,7 +828,7 @@ mod tests {
         assert!(
             Command::new("mkfifo")
                 .arg(dir.join(".local/fifo"))
-                .status()
+                .bounded_status(ARCHIVE_TIMEOUT)
                 .unwrap()
                 .success()
         );
@@ -830,7 +841,7 @@ mod tests {
         assert!(
             Command::new("mkfifo")
                 .arg(dir.join("build/fifo"))
-                .status()
+                .bounded_status(ARCHIVE_TIMEOUT)
                 .unwrap()
                 .success()
         );
