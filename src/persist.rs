@@ -1,5 +1,5 @@
 //! UI state saved between launches: filters, panes, recent actions and farm rooms.
-//! Window size and position are saved by eframe itself.
+//! eframe saves the root window; pane-window geometry lives here.
 
 use serde::{Deserialize, Serialize};
 
@@ -26,6 +26,8 @@ pub struct PersistedState {
     /// The dock's pane arrangement, see [`crate::ui::dock::PaneLayout::encode`]; `None` for
     /// the default.
     pub panes: Option<String>,
+    /// Native pane geometry and the layout each pane can return to.
+    pub pane_windows: Vec<crate::ui::dock::PaneWindow>,
     /// The notifications panel: open or collapsed, its side and width.
     pub notifications_panel: NotificationsDock,
     /// Where the farm's rooms are dug, so they keep their places across launches.
@@ -56,6 +58,7 @@ impl Default for PersistedState {
             filter: ClanFilter::default(),
             recent_actions: Vec::new(),
             panes: None,
+            pane_windows: Vec::new(),
             notifications_panel: NotificationsDock::default(),
             farm_rooms: RoomPlan::default(),
             hold_3d: false,
@@ -128,6 +131,7 @@ mod tests {
             },
             recent_actions: vec!["fit_farm".into(), "open_chat".into()],
             panes: crate::ui::dock::PaneLayout::default().encode(),
+            pane_windows: Vec::new(),
             notifications_panel: NotificationsDock {
                 open: false,
                 side: crate::ui::dock::Side::Right,
@@ -159,6 +163,38 @@ mod tests {
     }
 
     #[test]
+    fn popped_panes_roundtrip_with_geometry_and_return_layout() {
+        use crate::ui::dock::{Pane, PaneLayout};
+        let mut layout = PaneLayout::default();
+        layout.open_envoy();
+        layout.pop_out(Pane::Farm);
+        layout.pop_out(Pane::Envoy);
+        layout
+            .window_mut(Pane::Envoy)
+            .unwrap()
+            .geometry
+            .outer_position = Some(eframe::egui::pos2(-800.0, 120.0));
+        let state = PersistedState {
+            panes: layout.encode(),
+            pane_windows: layout.windows().to_vec(),
+            ..sample()
+        };
+        let mut storage = MemoryStorage::default();
+        state.save(&mut storage);
+        let restored = PersistedState::load(&storage).unwrap();
+        assert_eq!(restored, state);
+        let mut panes = PaneLayout::decode_with_windows(
+            restored.panes.as_deref().unwrap(),
+            restored.pane_windows,
+        )
+        .unwrap();
+        panes.dock_back(Pane::Envoy);
+        panes.dock_back(Pane::Farm);
+        assert!(panes.windows().is_empty());
+        assert!(panes.is_visible(Pane::Farm));
+    }
+
+    #[test]
     fn missing_or_garbage_state_loads_as_none() {
         let mut storage = MemoryStorage::default();
         assert_eq!(PersistedState::load(&storage), None);
@@ -183,6 +219,7 @@ mod tests {
         storage.set_string_for_test("(version: 1)");
         let state = PersistedState::load(&storage).unwrap();
         assert_eq!(state.panes, None);
+        assert!(state.pane_windows.is_empty());
         assert!(!state.chat_hidden);
         assert!(!state.hold_3d);
         assert_eq!(state.hold_3d_camera, Default::default());

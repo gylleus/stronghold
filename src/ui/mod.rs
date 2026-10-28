@@ -34,6 +34,7 @@ pub mod playbook;
 pub mod quota;
 pub mod review;
 pub mod reviews;
+pub mod screens;
 pub mod search;
 pub mod selection;
 pub mod settings;

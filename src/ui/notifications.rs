@@ -425,6 +425,7 @@ impl NotificationsPanel {
 
 fn panel_header(ui: &mut Ui, entries: &[Entry], quiet: bool, right: bool) -> Option<PanelAction> {
     let (unread, _) = unread_summary(entries);
+    let popped = ui.ctx().viewport_id() == crate::ui::dock::Pane::Notifications.viewport_id();
     let mut action = None;
     ui.horizontal(|ui| {
         ui.strong("Notifications");
@@ -434,7 +435,11 @@ fn panel_header(ui: &mut Ui, entries: &[Entry], quiet: bool, right: bool) -> Opt
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
             if ui
                 .small_button(icon_text(ui, icons::X))
-                .on_hover_text("Collapse the panel to a strip at the window's edge")
+                .on_hover_text(if popped {
+                    "Dock back"
+                } else {
+                    "Collapse the panel to a strip at the window's edge"
+                })
                 .clicked()
             {
                 action = Some(PanelAction::Collapse);
@@ -446,9 +451,11 @@ fn panel_header(ui: &mut Ui, entries: &[Entry], quiet: bool, right: bool) -> Opt
             };
             if ui
                 .small_button(icon_text(ui, arrow))
-                .on_hover_text(format!(
-                    "Move the panel to the {other} side (or drag its tab anywhere)"
-                ))
+                .on_hover_text(if popped {
+                    format!("Dock on the {other} side")
+                } else {
+                    format!("Move the panel to the {other} side (or drag its tab anywhere)")
+                })
                 .clicked()
             {
                 action = Some(PanelAction::SwitchSide);

@@ -128,6 +128,10 @@ impl View {
         self.mouse.finish_frame(ctx, active);
     }
 
+    pub fn release_mouse(&mut self) {
+        self.mouse.release();
+    }
+
     pub fn mouse_captured(&self) -> bool {
         self.mouse.captured()
     }
