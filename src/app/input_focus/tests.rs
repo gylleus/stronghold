@@ -174,6 +174,7 @@ impl Harness {
                 ui::terminal::PanelInput {
                     state: &mut self.input,
                     terminal: Some(&self.terminal),
+                    sampled_prompt: None,
                     conversation: None,
                     is_node: &|_| false,
                     review_rows: &[],
