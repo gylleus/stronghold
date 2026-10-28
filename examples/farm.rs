@@ -42,6 +42,9 @@
 use std::collections::HashSet;
 use std::time::{Duration, Instant};
 
+#[path = "support/parkour.rs"]
+mod parkour;
+
 use eframe::egui;
 use stronghold::ledger::{Entry, Shelf};
 use stronghold::model::{
@@ -279,7 +282,16 @@ fn main() -> eframe::Result {
                     // As in the app with the King's chat showing.
                     let mut farm = FarmView::new();
                     farm.three_d.set_render_state(cc.wgpu_render_state.clone());
-                    farm.three_d.enabled = args.iter().any(|a| a == "--3d");
+                    farm.three_d.enabled = args
+                        .iter()
+                        .any(|a| a == "--3d" || a == "--parkour" || a == "--scramble");
+                    if args.iter().any(|a| a == "--scramble") {
+                        farm.three_d
+                            .start_course(stronghold::ui::farm::three_d::parkour::Course::Scramble);
+                    }
+                    if args.iter().any(|a| a == "--parkour") {
+                        farm.three_d.start_parkour();
+                    }
                     if let Some(output) = args
                         .iter()
                         .position(|s| s == "--spend-output")
@@ -322,6 +334,10 @@ fn main() -> eframe::Result {
                 art,
                 palette_editor,
                 _palette_cache: palette_cache,
+                scramble_survey: (args.iter().any(|a| a == "--scramble") && shot.is_some())
+                    .then(parkour::Survey::default),
+                parkour_pilot: (args.iter().any(|a| a == "--parkour") && shot.is_some())
+                    .then(parkour::Pilot::default),
                 shot,
                 ship_it: args.iter().any(|a| a == "--ship-it"),
                 voice_shots: args.iter().any(|a| a == "--voice-shots"),
@@ -357,6 +373,8 @@ struct Demo {
     clan: ClanView,
     farm: FarmView,
     shot: Option<String>,
+    parkour_pilot: Option<parkour::Pilot>,
+    scramble_survey: Option<parkour::Survey>,
     gold_rain: bool,
     gold_tick: u64,
     three_d_shots: bool,
@@ -592,6 +610,10 @@ impl Demo {
 
 impl eframe::App for Demo {
     fn raw_input_hook(&mut self, _ctx: &egui::Context, input: &mut egui::RawInput) {
+        if let Some(pilot) = &mut self.parkour_pilot {
+            pilot.input(_ctx, input, &mut self.farm.three_d);
+            return;
+        }
         if self.three_d_shots && self.shot.is_some() {
             // Exercise the real ladder key path in the screenshot fixture. Other
             // captures set camera positions to show different parts of the hold.
@@ -753,6 +775,18 @@ impl eframe::App for Demo {
                 });
         }
         self.farm.three_d.finish_frame(ui.ctx());
+        if let Some(survey) = &mut self.scramble_survey {
+            survey.capture(
+                ui.ctx(),
+                self.shot.as_deref().unwrap(),
+                &mut self.farm.three_d,
+            );
+            return;
+        }
+        if let Some(pilot) = &mut self.parkour_pilot {
+            pilot.capture(ui.ctx(), self.shot.as_deref().unwrap(), &self.farm.three_d);
+            return;
+        }
         if self.shot.is_none() {
             if self.flipped_at.elapsed() >= FLIP_EVERY {
                 self.flip();

@@ -63,3 +63,30 @@ The movement/surface/cave/chat additions are tracked in `myr-mtij`. The native c
 The art and mouse capture pass is tracked in `myr-vjod`. Halls now have torch sconces, hanging clan banners, timber supports, brass inlays and furnished chambers. Working caves have ore seams, rails, carts and mining equipment; the surface has a fortified gateway, snow-capped ridges, mixed woodland, meadow flowers and supply props. Torch pools brighten nearby stone while animated flames and embers make their source visible. Working dwarves produce timed tool swings, rock chips and sparks; idle dwarves do not mine.
 
 Mouse look uses eframe's native locked cursor and relative [MouseMoved input](https://docs.rs/egui/0.36.2/egui/enum.Event.html#variant.MouseMoved). Capture is temporary, never saved; Esc restores the pointer. Shift/Cmd-click and right-click remain available with the pointer free. The native capture fixture exercises click-to-capture, relative movement without a held button, and Escape release in addition to walking, jumping, ladders and chat. The cave capture fixes only the 3D effect clock shortly after a mining strike so the chips and sparks can be inspected. Normal-size and 2× UI-scale captures passed; these are injected input checks, not a recording of manual mouse use.
+
+## Parkour above the hold
+
+Choose **3D preview → Raven's scramble** for the varied route, or **Parkour start** for the original Skyhammer ascent. These buttons take you to the outdoor start and reset the current attempt, keeping both best times. Both starts are also reachable on foot: climb Q to the surface; follow the meadow path straight for Skyhammer, or take the right-hand side trail for Raven's Scramble. **Entrance** or **Leave course** ends the attempt and returns to the hold.
+
+**Raven's Scramble** has 48 landings between six ridge landmarks. A fixed seed chooses unequal strides, sideways offsets, rises, occasional drops and a different kind of platform from the preceding one. The route switches direction through stepping stones, planks, beams, ledges, narrow ridges and broken masonry, passing underneath its own final crossing. The fixed start and finish and saved seed make repeated attempts comparable. There are five checkpoints and a red summit flag. This is an additional course; the 60-jump, three-turn **Skyhammer** climb remains available with five turquoise checkpoints and a gold summit flag.
+
+Use **Shift + WASD** to sprint and **Space** to jump. Release movement to brake in the air. Jump input has a short grace period after leaving an edge and a short buffer before landing. The numbered tops show the route; checkpoints must be reached in order, but skips between them are allowed. Falling a few metres below the last reached landing returns you to the last checkpoint, facing the next jump. The timer continues through falls and stops at the finish; each course has its own best time and the current attempt shows its fall count.
+
+The timer and physics pause when you leave 3D, switch to Orbit, free walking focus, or put the app in the background. The camera, facing, vertical velocity, in-progress ladder climb, room slots, selected course, checkpoint and timer survive 2D/3D switches and normal app restarts. Best times survive restarting or leaving a course. These fields use the existing five-second eframe autosave and save-on-exit; older saved UI state still loads. Mouse capture and keyboard focus are deliberately reacquired by clicking the world.
+
+All additions use small primitive meshes in the existing renderer and collision world; the seeded route is generated once. No new textures, assets, moving platforms or animation loops are added. Existing underground, dwarf and 2D layouts are unchanged.
+
+Interactive demo:
+
+```sh
+cargo run --example farm -- --scramble
+cargo run --example farm -- --parkour
+```
+
+Native art inspection, with staged start/ridge/layout viewpoints (not a solved run):
+
+```sh
+cargo run --example farm -- --scramble --shot /tmp/scramble.png
+```
+
+Validation and screenshots for `myr-jr5u` are in [the parkour report](assets/tests/parkour/README.md).

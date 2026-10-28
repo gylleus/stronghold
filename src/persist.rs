@@ -34,6 +34,7 @@ pub struct PersistedState {
     pub farm_rooms: RoomPlan,
     pub hold_3d: bool,
     pub hold_3d_camera: crate::ui::farm::three_d::camera::Camera,
+    pub hold_3d_walk: crate::ui::farm::three_d::WalkState,
     pub spawn: SpawnMemory,
 }
 
@@ -63,6 +64,7 @@ impl Default for PersistedState {
             farm_rooms: RoomPlan::default(),
             hold_3d: false,
             hold_3d_camera: Default::default(),
+            hold_3d_walk: Default::default(),
             spawn: SpawnMemory::default(),
         }
     }
@@ -111,6 +113,7 @@ mod tests {
                 distance: 24.0,
                 ..Default::default()
             },
+            hold_3d_walk: Default::default(),
             version: FORMAT_VERSION,
             spawn: SpawnMemory {
                 repo_id: Some("repo".into()),

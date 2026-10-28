@@ -33,6 +33,7 @@ pub struct Block {
     color: [f32; 4],
     pub(super) rock: bool,
     pub(super) faceted: bool,
+    pub(super) taper: Option<[f32; 2]>,
     pub(super) peak: bool,
     pub(super) inverted: bool,
     pub(super) emissive: bool,
@@ -195,6 +196,7 @@ impl World {
             color,
             rock: false,
             faceted: false,
+            taper: None,
             peak: false,
             inverted: false,
             emissive: false,
@@ -388,15 +390,19 @@ pub(super) fn cube(out: &mut Vec<Vertex>, block: &Block) {
         let center = (a + b) * 0.5;
         for (i, point) in p.iter_mut().enumerate() {
             if (i < 4) == block.inverted {
-                let taper = if block.peak {
-                    (0.04, 0.05)
+                let taper = block.taper.unwrap_or(if block.peak {
+                    [0.04, 0.05]
                 } else {
-                    (0.45, 0.55)
-                };
-                point.x = center.x + (point.x - center.x) * taper.0;
-                point.z = center.z + (point.z - center.z) * taper.1;
-                point.y +=
-                    (if block.inverted { 1.0 } else { -1.0 }) * (b.y - a.y) * (i % 3) as f32 * 0.12;
+                    [0.45, 0.55]
+                });
+                point.x = center.x + (point.x - center.x) * taper[0];
+                point.z = center.z + (point.z - center.z) * taper[1];
+                if block.taper.is_none() {
+                    point.y += (if block.inverted { 1.0 } else { -1.0 })
+                        * (b.y - a.y)
+                        * (i % 3) as f32
+                        * 0.12;
+                }
             }
         }
     }

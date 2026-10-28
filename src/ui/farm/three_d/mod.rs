@@ -9,7 +9,11 @@ mod interior;
 mod mouse;
 mod movement;
 mod outdoors;
+pub mod parkour;
+mod session;
+pub use session::WalkState;
 mod scenery;
+mod scramble;
 mod world;
 
 use std::sync::{Arc, Mutex};
@@ -46,9 +50,7 @@ pub struct View {
     atlas_columns: usize,
     context_node: Option<NodeId>,
     focus_selection: bool,
-    interior_plan: interior::Plan,
-    climb: Option<interior::Climb>,
-    movement: movement::Movement,
+    pub walk: WalkState,
     mouse: mouse::MouseLook,
 }
 
@@ -68,8 +70,28 @@ impl View {
         let first_person = self.camera.first_person;
         self.camera = camera::Camera::default();
         self.camera.first_person = first_person;
-        self.climb = None;
-        self.movement = Default::default();
+        self.walk.climb = None;
+        self.walk.movement = Default::default();
+        self.walk.parkour = parkour::Run {
+            best: self.walk.parkour.best,
+            course: self.walk.parkour.course,
+            ..Default::default()
+        };
+    }
+
+    pub fn start_parkour(&mut self) {
+        self.start_course(parkour::Course::Skyhammer);
+    }
+
+    pub fn start_course(&mut self, course: parkour::Course) {
+        self.walk.parkour.course = course;
+        self.camera.first_person = true;
+        self.camera.position = course.platform(0).eye().into();
+        self.camera.look_yaw = course.facing(0);
+        self.camera.look_pitch = -0.12;
+        self.walk.climb = None;
+        self.walk.movement = Default::default();
+        self.walk.parkour.restart();
     }
 
     pub fn set_render_state(&mut self, state: Option<egui_wgpu::RenderState>) {
@@ -98,7 +120,6 @@ impl View {
                     .clicked()
                 {
                     self.camera.first_person = false;
-                    self.climb = None;
                 }
                 if ui
                     .button(if self.camera.first_person {
@@ -108,6 +129,19 @@ impl View {
                     })
                     .clicked()
                 {
+                    self.reset_camera();
+                }
+                if ui
+                    .button("Parkour start")
+                    .on_hover_text("Go to the outdoor start; begin a fresh run, keeping your best time")
+                    .clicked()
+                {
+                    self.start_parkour();
+                }
+                if ui.button("Raven's scramble").on_hover_text("A different, winding climb across a broken ridge").clicked() {
+                    self.start_course(parkour::Course::Scramble);
+                }
+                if self.walk.parkour.started && ui.button("Leave course").clicked() {
                     self.reset_camera();
                 }
                 if ui.button("Focus selected").clicked() {
@@ -214,24 +248,24 @@ impl View {
             &mut self.rooms,
         );
         let world = if self.camera.first_person {
-            World::inside(&scene, &mut self.interior_plan, gold)
+            World::inside(&scene, &mut self.walk.plan, gold)
         } else {
             World::new(&scene, gold)
         };
         if let Some(interior) = &world.interior {
-            if self.climb.is_none() && !interior.can_occupy(self.camera.eye()) {
+            if self.walk.climb.is_none() && !interior.can_occupy(self.camera.eye()) {
                 self.camera.position = camera::Camera::default().position;
-                self.movement = Default::default();
+                self.walk.movement = Default::default();
             }
             if self.walk_input_active(ui.ctx()) {
                 let dt = ui.input(|i| i.stable_dt).clamp(0.0, 0.05);
                 if ui.input(|i| i.key_pressed(egui::Key::Escape)) {
                     ui.memory_mut(|m| m.surrender_focus(crate::ui::keys::hold_focus_id()));
-                } else if let Some(climb) = &mut self.climb {
+                } else if let Some(climb) = &mut self.walk.climb {
                     let (position, done) = climb.step(dt);
                     self.camera.position = position.into();
                     if done {
-                        self.climb = None;
+                        self.walk.climb = None;
                         self.camera.look_yaw = std::f32::consts::PI;
                         self.camera.look_pitch = 0.0;
                     }
@@ -255,9 +289,23 @@ impl View {
                         + self.camera.right() * right as f32)
                         .normalize_or_zero();
                     self.camera.position = self
+                        .walk
                         .movement
                         .step(interior, self.camera.eye(), direction, fast, jump, dt)
                         .into();
+                    if let Some(respawn) = self.walk.parkour.step(self.camera.eye(), dt) {
+                        self.camera.position = respawn.into();
+                        self.camera.look_yaw = self
+                            .walk
+                            .parkour
+                            .course
+                            .facing(self.walk.parkour.checkpoint);
+                        self.camera.look_pitch = -0.12;
+                        self.walk.movement = Default::default();
+                    } else if self.camera.eye().y < -8.0 && parkour::in_mountain(self.camera.eye())
+                    {
+                        self.start_course(self.walk.parkour.course);
+                    }
                     let talking = down
                         .then(|| world.talk_target(&scene, &self.camera))
                         .flatten();
@@ -279,9 +327,9 @@ impl View {
                         });
                         ui.memory_mut(|m| m.surrender_focus(crate::ui::keys::hold_focus_id()));
                     } else if down || up {
-                        self.climb = interior.climb(self.camera.eye(), down);
-                        if self.climb.is_some() {
-                            self.movement = Default::default();
+                        self.walk.climb = interior.climb(self.camera.eye(), down);
+                        if self.walk.climb.is_some() {
+                            self.walk.movement = Default::default();
                             self.camera.look_yaw = 0.0;
                             self.camera.look_pitch = if down { 0.35 } else { -0.35 };
                         }
@@ -289,8 +337,9 @@ impl View {
                     if forward != 0
                         || right != 0
                         || turn != 0
-                        || self.climb.is_some()
-                        || self.movement.airborne()
+                        || self.walk.climb.is_some()
+                        || self.walk.movement.airborne()
+                        || (self.walk.parkour.started && !self.walk.parkour.finished)
                     {
                         ui.ctx().request_repaint();
                     }
@@ -319,8 +368,13 @@ impl View {
                         let direction = positions[0] - eye;
                         self.camera.look_yaw = (-direction.x).atan2(-direction.z);
                         self.camera.look_pitch = 0.1;
-                        self.climb = None;
-                        self.movement = Default::default();
+                        self.walk.climb = None;
+                        self.walk.movement = Default::default();
+                        self.walk.parkour = parkour::Run {
+                            best: self.walk.parkour.best,
+                            course: self.walk.parkour.course,
+                            ..Default::default()
+                        };
                     }
                 } else {
                     self.camera.target = target.into();
@@ -509,6 +563,27 @@ impl View {
                 );
             }
         }
+        if self.camera.first_person
+            && (self.walk.parkour.armed || parkour::in_mountain(self.camera.eye()))
+        {
+            caption(
+                &painter,
+                rect.center_top() + vec2(0.0, 22.0),
+                &self.walk.parkour.status(),
+                Color32::from_rgb(255, 221, 133),
+            );
+            if !self.walk_input_active(ui.ctx())
+                && self.walk.parkour.started
+                && !self.walk.parkour.finished
+            {
+                caption(
+                    &painter,
+                    rect.center_top() + vec2(0.0, 48.0),
+                    "Paused · Click the world to continue",
+                    Color32::WHITE,
+                );
+            }
+        }
         let count = scene.dwarves.len();
         let hint = if count > world::MAX_DWARVES {
             format!("Preview shows {} of {count} dwarves", world::MAX_DWARVES)
@@ -519,7 +594,7 @@ impl View {
             } else {
                 format!("Level {level}")
             };
-            if self.climb.is_some() {
+            if self.walk.climb.is_some() {
                 "Climbing ladder · Esc pauses".into()
             } else if interior.near_ladder(self.camera.eye()) {
                 format!(
