@@ -20,6 +20,14 @@
 
 pub mod archive;
 pub mod automatic;
+mod command;
+mod sweep;
+
+use command::{BoundedCommand, QUERY_TIMEOUT};
+use sweep::SweepGuard;
+#[cfg(test)]
+use sweep::write_marker;
+pub use sweep::{SweepMarker, running_sweep};
 #[cfg(test)]
 mod keep_branch;
 
@@ -118,7 +126,7 @@ pub fn orphan_dirs(root: &Path, worktrees: &[Worktree]) -> Vec<PathBuf> {
                 .arg("-C")
                 .arg(path)
                 .args(["rev-parse", "--show-toplevel"])
-                .output()
+                .bounded_output(QUERY_TIMEOUT)
                 .is_ok_and(|o| o.status.success())
     };
     let mut orphans = Vec::new();
@@ -160,7 +168,7 @@ fn registered_worktrees(repo: &Repo) -> Result<Vec<Worktree>, String> {
         .arg("-C")
         .arg(&repo.path)
         .args(["worktree", "list", "--porcelain", "-z"])
-        .output()
+        .bounded_output(QUERY_TIMEOUT)
         .map_err(|e| format!("git worktrees for {}: {e}", repo.name()))?;
     if !out.status.success() {
         return Err(format!(
@@ -245,7 +253,11 @@ pub fn workspaces_root() -> Option<PathBuf> {
 
 /// Disk usage of a directory in bytes (`du -sk`); `None` when it can't be measured.
 pub fn disk_usage(path: &Path) -> Option<u64> {
-    let out = Command::new("du").arg("-sk").arg(path).output().ok()?;
+    let out = Command::new("du")
+        .arg("-sk")
+        .arg(path)
+        .bounded_output(QUERY_TIMEOUT)
+        .ok()?;
     let text = String::from_utf8_lossy(&out.stdout);
     let kb: u64 = text.split_whitespace().next()?.parse().ok()?;
     Some(kb * 1024)
@@ -273,7 +285,7 @@ pub fn disk_breakdown(path: &Path) -> Option<DiskBreakdown> {
         .arg("-d")
         .arg(BUILD_DEPTH.to_string())
         .arg(path)
-        .output()
+        .bounded_output(QUERY_TIMEOUT)
         .ok()?;
     parse_du_breakdown(path, &String::from_utf8_lossy(&out.stdout))
 }
@@ -1241,7 +1253,7 @@ impl Context {
         let processes = process_cwds()?;
         let ps = Command::new("ps")
             .args(["-axo", "pid=,ppid=,args="])
-            .output();
+            .bounded_output(QUERY_TIMEOUT);
         // If ps is unavailable, ignore no processes: the cwd list still keeps them safe.
         let daemon_pids = ps
             .ok()
@@ -1318,7 +1330,7 @@ impl Context {
 fn process_cwds() -> Result<Vec<ProcessCwd>, String> {
     let out = Command::new("lsof")
         .args(["-n", "-P", "-d", "cwd", "-Fpcn"])
-        .output()
+        .bounded_output(QUERY_TIMEOUT)
         .map_err(|e| format!("lsof: {e}"))?;
     // lsof exits 1 when some processes couldn't be read; the rest is still listed.
     let list = parse_lsof_cwd(&String::from_utf8_lossy(&out.stdout));
@@ -1345,7 +1357,7 @@ fn repo_prs(repo_path: &Path) -> Result<Vec<PrRow>, String> {
             "--json",
             "number,state,headRefName,headRefOid",
         ])
-        .output()
+        .bounded_output(QUERY_TIMEOUT)
         .map_err(|e| format!("gh: {e}"))?;
     if !out.status.success() {
         let err = String::from_utf8_lossy(&out.stderr);
@@ -1378,7 +1390,7 @@ fn targeted_prs(repo_path: &Path, query: &PrQuery) -> Result<Vec<PrRow>, String>
     }
     let out = cmd
         .args(["--json", "number,state,headRefName,headRefOid"])
-        .output()
+        .bounded_output(QUERY_TIMEOUT)
         .map_err(|e| format!("gh {query:?}: {e}"))?;
     if !out.status.success() {
         return Err(format!(
@@ -1431,7 +1443,7 @@ pub fn git_facts(dir: &Path, base_ref: Option<&str>) -> Result<GitFacts, String>
             .arg("-C")
             .arg(dir)
             .args(args)
-            .output()
+            .bounded_output(QUERY_TIMEOUT)
             .map_err(|e| format!("git: {e}"))?;
         Ok((
             out.status.success(),
@@ -1568,7 +1580,7 @@ pub fn merged_pr_containing(dir: &Path, head: &str, prs: &[PrRow]) -> Option<u64
         .arg(dir)
         .args(["rev-list", "--count", head, "--not"])
         .args(merged.iter().map(|p| p.head_ref_oid.as_str()))
-        .output()
+        .bounded_output(QUERY_TIMEOUT)
         .ok()?;
     if !out.status.success() || String::from_utf8_lossy(&out.stdout).trim() != "0" {
         return None;
@@ -1579,7 +1591,7 @@ pub fn merged_pr_containing(dir: &Path, head: &str, prs: &[PrRow]) -> Option<u64
             .arg("-C")
             .arg(dir)
             .args(["merge-base", "--is-ancestor", head, &p.head_ref_oid])
-            .status()
+            .bounded_status(QUERY_TIMEOUT)
             .is_ok_and(|s| s.success())
             .then_some(p.number)
     })
@@ -1614,14 +1626,14 @@ fn merged_pr_with_content(
             .arg("-C")
             .arg(dir)
             .args(["merge-tree", "--write-tree", &p.head_ref_oid, head])
-            .output()
+            .bounded_output(QUERY_TIMEOUT)
             .ok()?;
         let tree = Command::new("git")
             .env("GIT_NO_LAZY_FETCH", "1")
             .arg("-C")
             .arg(dir)
             .args(["rev-parse", &format!("{}^{{tree}}", p.head_ref_oid)])
-            .output()
+            .bounded_output(QUERY_TIMEOUT)
             .ok()?;
         (merged.status.success()
             && tree.status.success()
@@ -1638,24 +1650,16 @@ fn is_oid(s: &str) -> bool {
 /// The commits among `oids` that exist locally (`git cat-file --batch-check`).
 fn present_commits<'a>(dir: &Path, oids: impl Iterator<Item = &'a str>) -> HashSet<String> {
     let input: String = oids.map(|o| format!("{o}\n")).collect();
-    let child = Command::new("git")
-        .env("GIT_NO_LAZY_FETCH", "1")
-        .arg("-C")
-        .arg(dir)
-        .args(["cat-file", "--batch-check"])
-        .stdin(std::process::Stdio::piped())
-        .stdout(std::process::Stdio::piped())
-        .stderr(std::process::Stdio::null())
-        .spawn();
-    let Ok(mut child) = child else {
-        return HashSet::new();
-    };
-    if let Some(mut stdin) = child.stdin.take() {
-        let _ = stdin.write_all(input.as_bytes());
-    }
-    let Ok(out) = child.wait_with_output() else {
-        return HashSet::new();
-    };
+    let out = command::output(
+        Command::new("git")
+            .env("GIT_NO_LAZY_FETCH", "1")
+            .arg("-C")
+            .arg(dir)
+            .args(["cat-file", "--batch-check"]),
+        input.as_bytes(),
+        QUERY_TIMEOUT,
+    );
+    let Ok(out) = out else { return HashSet::new() };
     String::from_utf8_lossy(&out.stdout)
         .lines()
         .filter_map(|l| {
@@ -1898,7 +1902,7 @@ fn remove_unlisted(repo: &Repo, path: &str) -> Outcome {
     match Command::new("git")
         .env("GIT_NO_LAZY_FETCH", "1")
         .args(git_worktree_rm_args(repo, path))
-        .output()
+        .bounded_output(REMOVE_TIMEOUT)
     {
         Ok(out) if out.status.success() => Outcome::Removed,
         Ok(out) => Outcome::Failed {
@@ -2034,45 +2038,14 @@ fn execute_with_policy(
     };
     let automatic = matches!(policy, RemovalPolicy::Automatic | RemovalPolicy::WrapUp);
     let marker = log.with_file_name(SWEEP_FILE);
-    if let Some(parent) = marker.parent() {
-        fs::create_dir_all(parent).map_err(|e| e.to_string())?;
-    }
-    // The sweep marker doubles as exclusion for app and MCP cleanup executions.
-    let marker_file = OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .open(&marker)
-        .map_err(|e| {
-            if e.kind() == std::io::ErrorKind::AlreadyExists && running_sweep(&marker, now_ms()).is_none() {
-                format!("cleanup already running or interrupted: sweep marker appears stale or unreadable at {}. Confirm the previous cleanup has stopped, then delete only this marker and retry.", marker.display())
-            } else {
-                format!("cleanup already running or sweep marker unavailable ({}): {e}", marker.display())
-            }
-        })?;
-    struct SweepGuard(PathBuf);
-    impl Drop for SweepGuard {
-        fn drop(&mut self) {
-            let _ = fs::remove_file(&self.0);
-        }
-    }
-    let _sweep = SweepGuard(marker.clone());
-    drop(marker_file);
     let remover = client.clone().timeout(REMOVE_TIMEOUT);
     let selected = || plan.entries.iter().filter(|e| policy.allows(e));
     let total = selected().count();
+    let sweep = SweepGuard::acquire(&marker, total, now_ms())?;
     let mut done = Vec::new();
     for entry in selected() {
-        write_marker(
-            &marker,
-            &SweepMarker {
-                started_at_ms: plan.evaluated_at_ms,
-                updated_at_ms: now_ms(),
-                total,
-                done: done.len(),
-                current: Some(entry.name.clone()),
-                current_id: Some(entry.id.clone()),
-            },
-        );
+        let _budget = command::Budget::start();
+        sweep.progress(done.len(), entry, "recheck")?;
         let mut removal = Removal {
             id: entry.id.clone(),
             repo: entry.repo.clone(),
@@ -2102,6 +2075,7 @@ fn execute_with_policy(
                         || verdict.remove && verdict.archive_blockers.is_empty())
                 {
                     let result = (|| -> Result<(), String> {
+                        sweep.progress(done.len(), entry, "archive")?;
                         let root = archive::root().ok_or("no home directory for archive")?;
                         let mut recovery_entry = entry.clone();
                         recovery_entry.verdict = decide_regular(&facts);
@@ -2127,6 +2101,8 @@ fn execute_with_policy(
                                 checked.reasons.join("; ")
                             ));
                         }
+                        sweep.check()?;
+                        command::check_budget()?;
                         archived.clean(Path::new(&w.path))?;
                         saved = Some(archived);
                         Ok(())
@@ -2142,6 +2118,7 @@ fn execute_with_policy(
                 {
                     Ok(())
                 } else {
+                    sweep.check()?;
                     match notes_root() {
                         None => Err(Outcome::Failed {
                             error: "no home directory to save notes in".into(),
@@ -2170,6 +2147,15 @@ fn execute_with_policy(
                         }
                     }
                 };
+                let tidied = tidied.and_then(|()| {
+                    sweep
+                        .check()
+                        .and_then(|()| command::check_budget())
+                        .and_then(|()| sweep.progress(done.len(), entry, "remove"))
+                        .map_err(|error| Outcome::Skipped {
+                            reasons: vec![error],
+                        })
+                });
                 let outcome = match tidied {
                     Err(outcome) => outcome,
                     Ok(())
@@ -2189,6 +2175,8 @@ fn execute_with_policy(
                         },
                     },
                 };
+                // Branch restoration must still run if removal consumed the entry budget.
+                drop(_budget);
                 if let Some(saved) = saved {
                     match saved.retain_branch() {
                         Ok(()) => outcome,
@@ -2199,6 +2187,7 @@ fn execute_with_policy(
                 }
             }
         };
+        log::info!("Cleanup {}: {:?}", entry.path, removal.outcome);
         removal.at_ms = now_ms();
         if let Err(e) = append_log(log, &removal) {
             log::warn!("{}: {e}", log.display());
@@ -2228,6 +2217,7 @@ pub fn save_notes(
         return Err(format!("unsafe path {bad:?}"));
     }
     for note in notes {
+        command::check_budget()?;
         let src = dir.join(note);
         let content = fs::read(&src).map_err(|e| format!("read {note}: {e}"))?;
         let target = free_target(&dest.join(note), &content);
@@ -2243,6 +2233,7 @@ pub fn save_notes(
         }
     }
     for path in notes.iter().chain(logs) {
+        command::check_budget()?;
         fs::remove_file(dir.join(path)).map_err(|e| format!("delete {path}: {e}"))?;
     }
     Ok(())
@@ -2266,43 +2257,6 @@ fn free_target(path: &Path, content: &[u8]) -> PathBuf {
         .map(|n| path.with_file_name(format!("{stem}-{n}{ext}")))
         .find(|p| !p.exists() || holds(p))
         .expect("an unbounded range finds a free name")
-}
-
-/// The sweep marker's contents.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct SweepMarker {
-    pub started_at_ms: i64,
-    /// Rewritten before each removal.
-    pub updated_at_ms: i64,
-    pub total: usize,
-    pub done: usize,
-    pub current: Option<String>,
-    /// The worktree id of `current`, for the saw in the farm.
-    #[serde(default)]
-    pub current_id: Option<String>,
-}
-
-fn write_marker(path: &Path, marker: &SweepMarker) {
-    let write = || -> std::io::Result<()> {
-        if let Some(dir) = path.parent() {
-            fs::create_dir_all(dir)?;
-        }
-        fs::write(
-            path,
-            serde_json::to_vec(marker).map_err(std::io::Error::other)?,
-        )
-    };
-    if let Err(e) = write() {
-        log::warn!("{}: {e}", path.display());
-    }
-}
-
-/// The running sweep, if the marker is there and fresh (a crashed run's marker goes stale
-/// once a removal would have timed out).
-pub fn running_sweep(path: &Path, now_ms: i64) -> Option<SweepMarker> {
-    let marker: SweepMarker = serde_json::from_slice(&fs::read(path).ok()?).ok()?;
-    let stale_after = i64::try_from(REMOVE_TIMEOUT.as_millis()).unwrap_or(i64::MAX) + 60_000;
-    (now_ms - marker.updated_at_ms < stale_after).then_some(marker)
 }
 
 /// `<data dir>/worktree-sweep.json`.

@@ -896,6 +896,9 @@ fn sweep_marker_goes_stale() {
     let path = dir.path().join(SWEEP_FILE);
     assert_eq!(running_sweep(&path, 0), None);
     let marker = SweepMarker {
+        owner_pid: Some(std::process::id()),
+        lease: "test".into(),
+        phase: None,
         started_at_ms: 1_000,
         updated_at_ms: 2_000,
         total: 3,
@@ -903,7 +906,7 @@ fn sweep_marker_goes_stale() {
         current: Some("old".into()),
         current_id: Some("repo::/x/old".into()),
     };
-    write_marker(&path, &marker);
+    write_marker(&path, &marker).unwrap();
     assert_eq!(running_sweep(&path, 3_000), Some(marker));
     assert_eq!(running_sweep(&path, 2_000 + 10 * 60 * 1000), None);
 }
@@ -1120,7 +1123,6 @@ fn sweep_marker_refuses_concurrent_cleanup_before_calling_orca() {
     fs::write(temp.path().join(SWEEP_FILE), "another cleanup").unwrap();
     let err = execute(&OrcaClient::new(), &Plan::default(), &log, || 0, |_| {}).unwrap_err();
     assert!(err.contains("cleanup already running"));
-    assert!(err.contains("Confirm the previous cleanup has stopped"));
     assert_eq!(
         fs::read(temp.path().join(SWEEP_FILE)).unwrap(),
         b"another cleanup"
@@ -1645,4 +1647,115 @@ fn automatic_executor_never_attempts_archivable_or_kept_entries() {
     assert!(result.is_empty());
     assert_eq!(attempts, 0);
     assert!(!dir.path().join("log.jsonl").exists());
+}
+
+#[test]
+fn dead_sweep_owner_is_recovered() {
+    let temp = tempfile::tempdir().unwrap();
+    let marker = temp.path().join(SWEEP_FILE);
+    fs::write(
+        &marker,
+        serde_json::to_vec(&json!({
+            "owner_pid": 2147483647u32, "started_at_ms": 0, "updated_at_ms": 1000,
+            "total": 4, "done": 0, "current": "interrupted", "current_id": null
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+    execute(
+        &OrcaClient::new(),
+        &Plan::default(),
+        &temp.path().join(LOG_FILE),
+        || 1001,
+        |_| {},
+    )
+    .unwrap();
+    assert!(!marker.exists());
+}
+
+#[test]
+fn stale_sweep_heartbeat_is_recovered_even_with_live_pid() {
+    let temp = tempfile::tempdir().unwrap();
+    let marker = temp.path().join(SWEEP_FILE);
+    fs::write(
+        &marker,
+        serde_json::to_vec(&json!({
+            "owner_pid": std::process::id(), "started_at_ms": 0, "updated_at_ms": 1000,
+            "total": 4, "done": 0, "current": "interrupted", "current_id": null
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+    execute(
+        &OrcaClient::new(),
+        &Plan::default(),
+        &temp.path().join(LOG_FILE),
+        || 601_000,
+        |_| {},
+    )
+    .unwrap();
+    assert!(!marker.exists());
+}
+
+#[test]
+fn fresh_sweep_with_live_owner_blocks() {
+    let temp = tempfile::tempdir().unwrap();
+    let marker = temp.path().join(SWEEP_FILE);
+    let bytes = serde_json::to_vec(&json!({
+        "owner_pid": std::process::id(), "started_at_ms": 0, "updated_at_ms": 1000,
+        "total": 4, "done": 0, "current": "active", "current_id": null
+    }))
+    .unwrap();
+    fs::write(&marker, &bytes).unwrap();
+    let error = execute(
+        &OrcaClient::new(),
+        &Plan::default(),
+        &temp.path().join(LOG_FILE),
+        || 1001,
+        |_| {},
+    )
+    .unwrap_err();
+    assert!(error.contains("cleanup already running"));
+    assert_eq!(fs::read(&marker).unwrap(), bytes);
+}
+
+#[test]
+fn timed_out_worktrees_are_logged_and_skipped_and_marker_is_cleared() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = tempfile::tempdir().unwrap();
+    let exe = dir.path().join("hung-orca");
+    fs::write(&exe, "#!/bin/sh\nsleep 30 & wait\n").unwrap();
+    fs::set_permissions(&exe, fs::Permissions::from_mode(0o755)).unwrap();
+    let client = OrcaClient::with_binary(&exe).timeout(Duration::from_millis(50));
+    let plan = Plan {
+        entries: (0..2)
+            .map(|i| PlanEntry {
+                id: i.to_string(),
+                verdict: decide(&clean()),
+                ..PlanEntry::default()
+            })
+            .collect(),
+        ..Plan::default()
+    };
+    let log = dir.path().join(LOG_FILE);
+    let removals = execute(&client, &plan, &log, || 1, |_| {}).unwrap();
+    assert_eq!(removals.len(), 2);
+    assert!(removals.iter().all(
+        |r| matches!(&r.outcome, Outcome::Skipped { reasons } if reasons[0].contains("timed out"))
+    ));
+    assert_eq!(fs::read_to_string(log).unwrap().lines().count(), 2);
+    assert!(!dir.path().join(SWEEP_FILE).exists());
+    assert!(
+        std::panic::catch_unwind(|| {
+            let _ = execute(
+                &client,
+                &plan,
+                &dir.path().join(LOG_FILE),
+                || 1,
+                |_| panic!("progress callback"),
+            );
+        })
+        .is_err()
+    );
+    assert!(!dir.path().join(SWEEP_FILE).exists());
 }

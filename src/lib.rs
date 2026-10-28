@@ -42,6 +42,7 @@ pub mod quota;
 pub mod review;
 pub mod spawn;
 pub mod stale;
+mod subprocess;
 pub mod traffic;
 pub mod ui;
 pub mod update;

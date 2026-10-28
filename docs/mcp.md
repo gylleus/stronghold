@@ -222,6 +222,20 @@ right before removal, copies its notes to `~/Documents/agents/notes/<repo>/<work
 worktrees' rubble heaps in the mine (one heap on its surface per open worktree). Folders under `~/orca/workspaces`
 that Orca doesn't list are reported, never touched.
 
+The sweep marker records its owner's PID, current worktree and phase, and a heartbeat every
+five seconds. A dead owner or a heartbeat older than one minute is recovered automatically:
+the old marker is renamed with a `.stale-<id>` suffix and a warning is logged. Fresh live
+owners still exclude other sweeps. The guard clears its own marker on return or panic;
+process termination is recovered on the next attempt. Marker updates are atomic and
+serialized with a short OS file lock, so concurrent recoveries cannot claim the same lease.
+
+Cleanup queries have a 30-second subprocess timeout; archive and removal commands allow
+three minutes. Each worktree also has a ten-minute budget checked between commands and
+filesystem steps. Timeouts kill subprocess groups, including Git helpers, and the sweep
+records the failure and continues. Orca timeouts include inherited output pipes. Recovery
+artifacts are verified before mutation, and a failed differential bundle is retried as a
+full-history bundle only when Git reports that the differential bundle would be empty.
+
 All tools set `openWorldHint: false`. Agent ids are node ids from `list_agents` or
 `clan_status` (`term:…`, `dispatch:…`, `sub:…`). A terminal handle or an exact label also
 works.
