@@ -342,7 +342,7 @@ fn treasury_opens_reviews_without_clearing_selection_at_fit_and_zoomed() {
     for zoomed in [false, true] {
         let mut h = Harness::new();
         let scene = super::layout_tests::scene(&h.snapshot);
-        let center = scene.storage.right_center() - vec2(0.5 * scene.court_cell(), 0.0);
+        let center = scene.storage.left_center() + vec2(0.7 * scene.court_cell(), 0.0);
         if zoomed {
             let at = h.farm.camera.transform(FULL) * center;
             h.farm.camera.zoom_at(FULL, at, 1.5);
