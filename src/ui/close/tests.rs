@@ -122,6 +122,7 @@ fn live_snapshot() -> (ClanSnapshot, Vec<Terminal>) {
     use crate::model::{Node, NodeKind, NodeState};
     let mut snapshot = ClanSnapshot::default();
     snapshot.nodes.push(Node {
+        status_summary: None,
         id: NodeId::terminal("t1"),
         kind: NodeKind::Worker,
         label: "worker one".into(),

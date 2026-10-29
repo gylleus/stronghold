@@ -720,3 +720,14 @@ It carries the full stored question (up to 500 characters), context (up to 1000)
 thread note, falling back to the conversation note. `thread` and `note` can be JSON null.
 Answers never authorize a Slack post: any draft based on an answer must set
 `manual_approval: true` so the user reviews the full text before sending.
+
+### `set_status`
+
+Quietly updates the caller's dwarf progress summary. Pass `summary` containing
+1–3 lines, at most 480 characters: current step, waiting on, next step. This
+15-minute override takes precedence over the cached automatic summary. An empty
+string clears it. It does not notify Karl or message another agent.
+
+`get_agent` and `list_agents` include `status_summary` (`text`, `updated_at_ms`,
+`source`), or null until evidence is available. See
+[dwarf progress summaries](dwarf-status-summaries.md) for cost controls and sources.

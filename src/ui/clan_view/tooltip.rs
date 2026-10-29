@@ -134,6 +134,7 @@ pub fn node_tooltip(
         ui.label(format!("Tokens: {}", usage.label()));
         ui.label(RichText::new(usage.tokens.breakdown()).weak());
     }
+    crate::status_summary::show(ui, node, now_ms);
     if let Some(line) = node.preview.as_deref().and_then(preview_line) {
         ui.label(RichText::new(line).monospace().weak());
     }

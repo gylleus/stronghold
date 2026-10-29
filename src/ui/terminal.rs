@@ -409,6 +409,7 @@ pub fn details_panel(
         super::worktree_card::show(ui, card, false);
         ui.add_space(4.0);
     }
+    crate::status_summary::show(ui, node, now_ms);
     header(ui, node, screen, handle.is_some(), usage, now_ms);
     response
 }
@@ -542,6 +543,7 @@ pub fn terminal_panel(
             });
         });
     });
+    crate::status_summary::show(ui, node, now_ms);
     if actions_below {
         if review_rows
             .iter()
@@ -1863,6 +1865,7 @@ mod tests {
 
     fn node(kind: NodeKind, live: bool, handle: Option<&str>) -> Node {
         Node {
+            status_summary: None,
             id: NodeId("n".into()),
             kind,
             label: "n".into(),
@@ -1934,6 +1937,22 @@ mod tests {
                 )
             });
         }
+    }
+
+    #[test]
+    fn progress_summary_and_age_are_visible_above_the_conversation() {
+        let mut dwarf = node(NodeKind::Terminal, true, Some("t1"));
+        dwarf.status_summary = Some(crate::status_summary::Summary {
+            text: "Gating after rebase; waiting on CI.".into(),
+            updated_at_ms: 0,
+            source: "auto".into(),
+        });
+        let output = chat_frame(&dwarf);
+        assert!(
+            crate::ui::test_util::text_center(&output, "Gating after rebase; waiting on CI.")
+                .is_some()
+        );
+        assert!(crate::ui::test_util::text_center(&output, "updated 0 min ago · auto").is_some());
     }
 
     #[test]

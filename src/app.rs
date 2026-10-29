@@ -30,6 +30,7 @@ mod quick_commands;
 mod review;
 mod settings;
 mod spawn;
+mod status_summary;
 mod talk;
 mod traffic;
 mod whip_now;
@@ -189,6 +190,7 @@ pub struct StrongholdApp {
     ledger_panel: ui::ledger::LedgerModal,
     lorekeeper: lorekeeper::AppLorekeeper,
     inspector: inspector::AppInspector,
+    status_summaries: crate::status_summary::Service,
     /// Health checks for silent misconfigurations, and the badge showing them.
     health: health::AppHealth,
     updates: ui::update::UpdatePill,
@@ -318,6 +320,7 @@ impl StrongholdApp {
             envoy_panel: ui::envoy::DraftsPanel::default(),
             ledger_panel: ui::ledger::LedgerModal::default(),
             lorekeeper: lorekeeper::AppLorekeeper::new(&crate::claude::hook::data_dir()),
+            status_summaries: crate::status_summary::Service::new(&crate::claude::hook::data_dir()),
             inspector: inspector::AppInspector::new(&crate::claude::hook::data_dir()),
             health: health::AppHealth::start(ctx),
             updates: ui::update::UpdatePill::new(ctx),
@@ -1505,6 +1508,7 @@ impl eframe::App for StrongholdApp {
         self.poll_chat();
         self.talk_logic(ctx);
         let envoy_before = self.envoy_status();
+        self.poll_status_summaries(ctx);
         self.poll_control(ctx);
         self.poll_review(ctx);
         self.poll_envoy();

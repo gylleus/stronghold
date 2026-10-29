@@ -5,6 +5,7 @@ use egui::{Event, Modifiers, PointerButton, Pos2, Rect};
 
 fn dwarf() -> Node {
     Node {
+        status_summary: None,
         id: NodeId("term:worker".into()),
         kind: NodeKind::Terminal,
         label: "Worker".into(),

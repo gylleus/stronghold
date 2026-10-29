@@ -1093,6 +1093,7 @@ mod tests {
 
     fn node(id: &str, kind: NodeKind, run: Option<&str>, label: &str) -> Node {
         Node {
+            status_summary: None,
             id: NodeId(id.to_string()),
             kind,
             label: label.to_string(),

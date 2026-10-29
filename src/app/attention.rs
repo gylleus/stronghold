@@ -273,6 +273,7 @@ mod tests {
 
     fn dwarf(name: &str) -> Node {
         Node {
+            status_summary: None,
             id: NodeId::terminal(name),
             kind: crate::model::NodeKind::Worker,
             label: name.into(),
@@ -442,6 +443,7 @@ mod tests {
             ("other-run", "another", Some("task")),
         ] {
             let node = Node {
+                status_summary: None,
                 id: NodeId::terminal(name),
                 kind: NodeKind::Worker,
                 label: name.into(),

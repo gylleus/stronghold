@@ -982,7 +982,7 @@ fn runs_text(runs: &[RunView], coordinators: &[AgentView], now: i64) -> String {
     let mut out = vec![
         format!("Runs ({}):", runs.len()),
         "| Run | Objective | Coordinator | Tasks | Workers | Active | Flags |".into(),
-        "|---|---|---|---|---|---|---|".into(),
+        "|---|---|---|---|---|---|---|---|".into(),
     ];
     for r in sorted.iter().take(RUNS_SHOWN) {
         let coordinator = match &r.coordinator {
@@ -1150,8 +1150,8 @@ fn list_agents(control: &mut dyn Control, p: &Params) -> ToolResult {
                 String::new()
             }
         ));
-        out.push("| id | kind | state | label | run | idle |".into());
-        out.push("|---|---|---|---|---|---|".into());
+        out.push("| id | kind | state | label | run | idle | status |".into());
+        out.push("|---|---|---|---|---|---|---|".into());
         for a in shown {
             let mut state = a.state.clone();
             if !a.live && a.kind != "subagent" {
@@ -1161,13 +1161,20 @@ fn list_agents(control: &mut dyn Control, p: &Params) -> ToolResult {
                 state.push_str(" (parked)");
             }
             out.push(format!(
-                "| {} | {} | {} | {} | {} | {} |",
+                "| {} | {} | {} | {} | {} | {} | {} |",
                 a.id,
                 a.kind,
                 state,
                 cell(&truncate(&a.label, LABEL_CHARS)),
                 a.run_id.as_deref().unwrap_or("-"),
                 a.last_output_ms.map_or("-".into(), |t| since(now, t)),
+                a.status_summary
+                    .as_ref()
+                    .map_or("-".into(), |s| cell(&format!(
+                        "{} ({})",
+                        s.text,
+                        s.stamp(now)
+                    ))),
             ));
         }
     }
@@ -1198,6 +1205,7 @@ fn compact(a: &AgentView) -> Value {
         "stalled": a.stalled,
         "released": a.released,
         "parked": a.parked,
+        "status_summary": a.status_summary,
     })
 }
 
@@ -1282,6 +1290,9 @@ fn get_agent(control: &mut dyn Control, p: &Params) -> ToolResult {
                 String::new()
             }
         ));
+    }
+    if let Some(summary) = &a.status_summary {
+        out.push(format!("Status: {} ({})", summary.text, summary.stamp(now)));
     }
     match result.get("screen") {
         Some(Value::Object(screen)) => {

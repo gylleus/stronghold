@@ -568,6 +568,7 @@ mod tests {
 
     fn sample_node() -> Node {
         Node {
+            status_summary: None,
             id: NodeId::terminal("x"),
             kind: NodeKind::Terminal,
             label: "x".into(),
