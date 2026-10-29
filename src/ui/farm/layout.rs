@@ -515,7 +515,7 @@ pub(super) fn band(size: Vec2, a: f32, crowd: Crowd) -> Band {
     } else {
         3.0 + crowd.audience.saturating_sub(1) as f32 * SLOT
     };
-    // Reserve a central display and symmetric review slots in the Treasury.
+    // Keep room for review slots on the left and the stacked display on the right.
     // Extra width is distributed proportionally across all three sections.
     let storage_cells = 6.0 + 2.0 * crowd.storage.div_ceil(2) as f32 * SLOT;
     let court_cells = audience_cells + 4.0 + storage_cells;
@@ -1187,7 +1187,7 @@ fn layout_rooms(input: &FarmInput, rect: Rect, plan: &mut RoomPlan) -> Scene {
                 storage_n += 1;
                 pr_ready += usize::from(is_pr);
                 storage_slots.insert(node.id.clone(), storage_slot);
-                let pos = storage_position(storage, storage_slot, crowd.storage, court_a);
+                let pos = storage_position(storage, storage_slot, court_a);
                 storage_slot += 1 + trail_of(&node.id);
                 (Spot::Storage(k), pos)
             }
@@ -1316,8 +1316,7 @@ fn layout_rooms(input: &FarmInput, rect: Rect, plan: &mut RoomPlan) -> Scene {
             let slot = slot + 1 + *k;
             super::attention::position(room, 0, slot, court_a) + vec2(0.0, (court_a - sub) / 2.0)
         } else if let Some(slot) = storage_slots.get(&root) {
-            storage_position(storage, slot + 1 + *k, crowd.storage, court_a)
-                + vec2(0.0, (court_a - sub) / 2.0)
+            storage_position(storage, slot + 1 + *k, court_a) + vec2(0.0, (court_a - sub) / 2.0)
         } else {
             pos2(at.pos.x + dir * step, at.pos.y + (at.size - sub) / 2.0)
         };
@@ -1361,16 +1360,10 @@ fn layout_rooms(input: &FarmInput, rect: Rect, plan: &mut RoomPlan) -> Scene {
     }
 }
 
-/// Keep review groups together on either side of the central shipment display.
-fn storage_position(room: Rect, slot: usize, slots: usize, a: f32) -> Pos2 {
-    let left = slots.div_ceil(2);
-    let offset = if slot < left {
-        -(3.0 + (left - slot) as f32 * SLOT - 0.5 * SLOT)
-    } else {
-        3.0 + (slot - left) as f32 * SLOT + 0.5 * SLOT
-    };
+/// Keep review groups together to the left of the stacked treasury display.
+fn storage_position(room: Rect, slot: usize, a: f32) -> Pos2 {
     pos2(
-        room.center().x + offset * a,
+        room.left() + (0.75 + (slot as f32 + 0.5) * SLOT) * a,
         room.top() + super::attention::FIRST_ROW_Y * a,
     )
 }

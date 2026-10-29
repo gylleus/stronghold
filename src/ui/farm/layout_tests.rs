@@ -4216,7 +4216,7 @@ fn unacknowledged_reports_never_assign_audience_but_keybind_slots_do() {
 }
 
 #[test]
-fn central_gems_have_reserved_space_inside_a_full_treasury() {
+fn right_edge_gems_have_reserved_space_inside_a_full_treasury() {
     for (width, height) in [(1280.0, 800.0), (700.0, 800.0), (600.0, 1000.0)] {
         for count in [6, 0, 20] {
             let mut s = snapshot();
@@ -4380,7 +4380,7 @@ fn throne_row_and_dug_tunnels_fit_short_panes_with_all_nine_slots() {
 }
 
 #[test]
-fn royal_row_fills_width_proportionally_and_reserves_the_central_pile() {
+fn royal_row_fills_width_proportionally_and_reserves_the_right_edge_pile() {
     for audience_count in [0, 1, 9] {
         for reviews in [0, 1, 6, 20] {
             let mut snapshot = ClanSnapshot::default();
@@ -4475,7 +4475,10 @@ fn royal_row_fills_width_proportionally_and_reserves_the_central_pile() {
                 assert!(gems.width() <= 1.21 * scene.court_cell());
                 assert!(scene.storage.contains_rect(wall));
                 assert!(!display.intersects(wall));
-                assert!((display.center().x - scene.storage.center().x).abs() < 0.01);
+                assert!(
+                    (scene.storage.right() - display.right() - 0.4 * scene.court_cell()).abs()
+                        < 0.01
+                );
                 assert!(!display.intersects(scene.throne_hall));
                 assert!(scene.audience.is_none_or(|r| !display.intersects(r)));
                 let mut view = FarmView::new();

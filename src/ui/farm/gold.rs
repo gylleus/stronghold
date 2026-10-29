@@ -4,16 +4,16 @@ use crate::spend::{Snapshot, today};
 use crate::ui::token_spend::{compact, exact, token_kinds};
 use eframe::egui::{self, Align2, Color32, FontId, Pos2, Rect, Stroke, Ui, pos2, vec2};
 
-/// A reserved display in the middle of the Treasury, between its review slots.
+/// A reserved display at the right end of the Treasury, beyond its review slots.
 pub(super) fn alcove(scene: &Scene) -> Rect {
     let a = scene.court_cell();
     Rect::from_min_max(
         pos2(
-            scene.storage.center().x - 1.3 * a,
+            scene.storage.right() - 3.0 * a,
             scene.storage.top() + 0.65 * a,
         ),
         pos2(
-            scene.storage.center().x + 1.3 * a,
+            scene.storage.right() - 0.4 * a,
             scene.storage.bottom() - 0.2 * a,
         ),
     )
