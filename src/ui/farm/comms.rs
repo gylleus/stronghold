@@ -1,4 +1,4 @@
-//! A rune priest's scrying chamber and the carved receiver stone on the mountainside.
+//! The surface temple, scrying basin and rooftop receiver stone.
 use super::{
     layout::Scene,
     sprites::Sprites,
@@ -41,7 +41,7 @@ pub fn paint(
 ) {
     let Some(mut room) = scene.comms else { return };
     let px = room.px;
-    sprites.masonry(painter, room.chamber);
+    super::surface::paint_building(painter, sprites, room.chamber, px, true);
     let offset = vec2(receipt.offset, 0.0);
     room.chamber = room.chamber.translate(offset);
     room.receiver += offset;

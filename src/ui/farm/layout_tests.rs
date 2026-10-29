@@ -1773,9 +1773,7 @@ fn comms_room_fits_beside_entrance_at_small_and_large_clans() {
             );
             let room = scene.comms.unwrap();
             assert!(scene.rect.contains_rect(room.chamber));
-            assert!(room.chamber.top() > scene.surface_y);
-            assert!(room.chamber.width() >= scene.throne_hall.width());
-            assert!(room.chamber.height() >= scene.throne_hall.height());
+            assert!(room.chamber.bottom() <= scene.surface_y);
             assert!(scene.landing.left() - room.chamber.right() >= scene.cell());
             assert!(room.feed().y > scene.rect.top());
             assert!(!room.chamber.intersects(scene.throne_hall));
@@ -1792,13 +1790,8 @@ fn comms_room_fits_beside_entrance_at_small_and_large_clans() {
                 assert!(!room.chamber.intersects(tunnel.chamber));
                 assert!(!room.chamber.intersects(scene.work_ladder()));
             }
-            let shaft = scene.upper_shaft(&Spot::Comms);
-            assert!(scene.gallery.contains(*shaft.last().unwrap()));
-            assert!(room.chamber.contains(shaft[0]));
-            assert_eq!(
-                room.receiver,
-                pos2(room.chamber.center().x, scene.surface_y)
-            );
+            assert!(scene.upper_shaft(&Spot::Comms).is_empty());
+            assert!(room.receiver.y < room.chamber.top());
             let envoy = dwarf(&scene, "envoy");
             let dwarf_cell = Rect::from_center_size(envoy.pos, Vec2::splat(envoy.size));
             let basin = room.basin_rect();
@@ -1818,13 +1811,6 @@ fn comms_room_fits_beside_entrance_at_small_and_large_clans() {
                 "hands can reach across the rim"
             );
             assert_eq!(room.dwarf_position().x, envoy.pos.x);
-            for pair in shaft.windows(2) {
-                assert!(
-                    !Rect::from_two_pos(pair[0], pair[1])
-                        .expand(scene.upper_shaft_half_width(&Spot::Comms))
-                        .intersects(scene.throne_hall)
-                );
-            }
             assert!(
                 room.chamber
                     .contains_rect(Rect::from_center_size(envoy.pos, Vec2::splat(envoy.size)))
@@ -3282,17 +3268,14 @@ fn underground_mail_joins_at_the_actual_shafts_without_a_gallery_center_detour()
 }
 
 #[test]
-fn interrupted_walks_and_mail_resolve_the_king_and_ledger_shafts_physically() {
+fn interrupted_walks_and_mail_resolve_the_king_shaft_physically() {
     let mut s = snapshot();
     let mut queue = crate::attention::AttentionQueue::default();
     s.nodes[2].terminal_handle = Some("queued".into());
     queue.enqueue(&s.nodes[2], 1, 0);
     let scene = attention_scene(&s, queue.ordered_entries(), &mut Default::default());
     let to = scene.audience.unwrap().center();
-    for shaft in [
-        scene.king_shaft(),
-        super::ledger::shaft(scene.ledger.unwrap(), &scene),
-    ] {
+    for shaft in [scene.king_shaft()] {
         let at = pos2(
             shaft.center().x + 0.1 * shaft.width(),
             (shaft.top() + 2.0 * scene.px).min(scene.gallery.top() - scene.px),

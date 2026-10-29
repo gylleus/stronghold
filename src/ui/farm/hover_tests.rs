@@ -341,7 +341,8 @@ fn all_tagged_dwarf_kinds_reveal_their_name_with_zoom_including_parked_dwarves()
             } else {
                 NAME
             };
-            let anchor = text_center(&h.frame(vec![]).0, name).expect("tag at fit");
+            let anchor = text_center(&h.frame(vec![]).0, name)
+                .unwrap_or_else(|| panic!("tag at fit: {kind:?}, parked {parked}"));
             let mut previous = 0;
             for zoom in [1.0, 2.0, 4.0, 8.0] {
                 h.farm.camera = super::Camera::default();

@@ -132,7 +132,8 @@ pub struct Ground {
 impl Ground {
     pub fn new(size: Vec2, grid: &Grid, crowd: Crowd) -> Self {
         let a = CELL * grid.px;
-        let below_top = band(size, a, crowd).gallery_top(a) + (1.2 + LABEL_GAP) * a;
+        let band = band(size, a, crowd);
+        let below_top = band.gallery_top(a) + (1.2 + LABEL_GAP) * a;
         let tops = grid
             .heights
             .iter()
@@ -279,11 +280,13 @@ fn fit(
 
 fn fits(size: Vec2, crowd: Crowd, grid: &Grid) -> bool {
     let a = CELL * grid.px;
-    let below_top = band(size, a, crowd).gallery_top(a) + (1.2 + LABEL_GAP) * a;
+    let band = band(size, a, crowd);
+    let below_top = band.gallery_top(a) + (1.2 + LABEL_GAP) * a;
     let bottom = below_top
         + grid.heights.iter().sum::<f32>()
         + (grid.levels - 1) as f32 * (LABEL_GAP + ACCESS_GAP) * a;
-    bottom <= size.y - 0.3 * a + 0.01
+    band.surface_fits
+        && bottom <= size.y - 0.3 * a + 0.01
         && size.x >= (2.0 * LADDER_GAP + 3.6) * a
         && (crowd.audience == 0 || size.x >= super::attention::MIN_COURT_WIDTH * a)
         && (!crowd.envoy

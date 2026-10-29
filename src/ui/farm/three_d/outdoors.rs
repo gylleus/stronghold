@@ -1,7 +1,7 @@
 //! The hold's sunny courtyard and wooded mountain approach.
 use super::{
     interior::{CELL, LEVEL_HEIGHT, SHAFT},
-    world::World,
+    world::{Target, World},
 };
 use glam::Vec3;
 use std::collections::BTreeSet;
@@ -12,7 +12,86 @@ const TIMBER: [f32; 4] = [0.47, 0.29, 0.14, 1.0];
 const IRON: [f32; 4] = [0.28, 0.34, 0.36, 1.0];
 const GOLD: [f32; 4] = [0.97, 0.74, 0.29, 1.0];
 
+// The west side of the hatch, away from the gate and the eastern scramble approach.
+pub(super) const TEMPLE: Vec3 = Vec3::new(-7.0, LEVEL_HEIGHT, -4.0);
+pub(super) const ARCHIVE: Vec3 = Vec3::new(-14.0, LEVEL_HEIGHT, -4.0);
+
 impl World {
+    pub(super) fn surface_buildings(&mut self, envoy: bool) {
+        for (at, temple) in [(TEMPLE, true), (ARCHIVE, false)] {
+            if temple && !envoy {
+                continue;
+            }
+            let target = if temple {
+                Target::Envoy
+            } else {
+                Target::Ledger
+            };
+            let trim = if temple { TRIM } else { TIMBER };
+            let mut piece = |offset: Vec3, size: Vec3, color| {
+                self.block(at + offset, at + offset + size, color, Some(target.clone()));
+            };
+            // Open courtyard-facing portico: no wall or sill across the doorway.
+            piece(Vec3::new(-2.7, 0.0, -2.0), Vec3::new(5.4, 3.0, 0.3), STONE);
+            for x in [-2.7, 2.4] {
+                piece(Vec3::new(x, 0.0, -2.0), Vec3::new(0.3, 3.0, 4.0), STONE);
+                piece(Vec3::new(x - 0.1, 0.0, 1.5), Vec3::new(0.5, 3.0, 0.5), trim);
+            }
+            for tier in 0..4 {
+                let inset = tier as f32 * 0.48;
+                piece(
+                    Vec3::new(-3.0 + inset, 3.0 + tier as f32 * 0.3, -2.3),
+                    Vec3::new(6.0 - inset * 2.0, 0.3, 4.6),
+                    trim,
+                );
+            }
+            if temple {
+                piece(Vec3::new(-0.5, 4.2, -0.5), Vec3::new(1.0, 1.2, 0.7), IRON);
+                piece(
+                    Vec3::new(-0.12, 4.4, 0.21),
+                    Vec3::new(0.24, 0.65, 0.05),
+                    [0.35, 0.85, 0.88, 1.0],
+                );
+            } else {
+                for shelf in 0..3 {
+                    let y = 0.4 + shelf as f32 * 0.65;
+                    piece(Vec3::new(-2.2, y, -1.6), Vec3::new(4.4, 0.12, 0.55), TIMBER);
+                    for book in 0..12 {
+                        piece(
+                            Vec3::new(-2.1 + book as f32 * 0.36, y + 0.12, -1.55),
+                            Vec3::new(0.25, 0.45, 0.35),
+                            if book % 2 == 0 {
+                                GOLD
+                            } else {
+                                [0.25, 0.47, 0.61, 1.0]
+                            },
+                        );
+                    }
+                }
+            }
+            self.prop(
+                at + Vec3::new(0.7, 0.0, 0.4),
+                eframe::egui::vec2(0.9, 0.7),
+                1.0,
+                if temple {
+                    [0.24, 0.65, 0.72, 1.0]
+                } else {
+                    TIMBER
+                },
+                target,
+            );
+            self.labels.push((
+                if temple {
+                    "ENVOY TEMPLE"
+                } else {
+                    "LEDGER ARCHIVE"
+                }
+                .into(),
+                at + Vec3::new(0.0, 2.65, 2.05),
+            ));
+        }
+    }
+
     fn outdoor_box(&mut self, at: Vec3, size: Vec3, color: [f32; 4]) {
         self.block(at, at + size, color, None);
     }
@@ -242,13 +321,13 @@ impl World {
             }
         }
         for (i, (x, z)) in [
-            (-10.0, 5.0),
+            (-18.0, 5.0),
             (12.0, 7.0),
             (-8.0, 18.0),
             (15.0, 23.0),
             (-16.0, 28.0),
             (8.0, -10.0),
-            (-15.0, -7.0),
+            (-18.0, -11.0),
             (7.0, 28.0),
             (-4.5, 30.0),
         ]
@@ -342,5 +421,100 @@ mod tests {
         }
         assert!(eye.distance(landing) < 0.01);
         assert!(interior.climb(eye, true).is_some());
+    }
+}
+
+#[cfg(test)]
+mod building_tests {
+    use super::*;
+    use crate::{
+        model::{NodeKind, NodeState},
+        ui::farm::{
+            layout_tests::{node, scene, snapshot},
+            three_d::{
+                camera::Camera,
+                interior::{EYE_HEIGHT, Plan},
+            },
+        },
+    };
+    use eframe::egui::{Rect, pos2, vec2};
+
+    #[test]
+    fn surface_residents_are_walkable_focusable_and_clear_of_courses() {
+        let mut clan = snapshot();
+        clan.nodes
+            .push(node("envoy", NodeKind::Envoy, None, NodeState::NeedsInput));
+        clan.nodes.push(node(
+            "librarian",
+            NodeKind::Lorekeeper,
+            None,
+            NodeState::Idle,
+        ));
+        let scene = scene(&clan);
+        let world = World::inside(&scene, &mut Plan::default(), 0);
+        let interior = world.interior.as_ref().unwrap();
+        for (name, center) in [("envoy", TEMPLE), ("librarian", ARCHIVE)] {
+            let at = interior.positions[&crate::model::NodeId(name.into())];
+            assert_eq!(at.y, LEVEL_HEIGHT);
+            assert!(interior.can_stand(at + Vec3::Y * EYE_HEIGHT));
+            assert!(interior.focus(at).is_some());
+            assert!(!super::super::parkour::in_mountain(at));
+            let outside = center + Vec3::new(0.0, EYE_HEIGHT, 4.0);
+            assert!(interior.can_stand(outside));
+            let inside = interior.move_by(outside, -Vec3::Z * 4.0);
+            assert!(
+                (inside.z - center.z).abs() < 0.01,
+                "open doorway: {inside:?}"
+            );
+            // Direct courtyard route from the hatch to each open portico.
+            let landing = Vec3::new(1.0, LEVEL_HEIGHT + EYE_HEIGHT, -0.6);
+            let approach = interior.move_by(landing, Vec3::X * (center.x - 1.0));
+            assert!((approach.x - center.x).abs() < 0.01);
+        }
+        for course in [
+            super::super::parkour::Course::Skyhammer,
+            super::super::parkour::Course::Scramble,
+        ] {
+            assert!(interior.can_stand(course.platform(0).eye()));
+        }
+    }
+
+    #[test]
+    fn both_surface_facades_project_and_pick_at_small_and_large_sizes() {
+        let mut clan = snapshot();
+        clan.nodes
+            .push(node("envoy", NodeKind::Envoy, None, NodeState::NeedsInput));
+        clan.nodes.push(node(
+            "librarian",
+            NodeKind::Lorekeeper,
+            None,
+            NodeState::Idle,
+        ));
+        let scene = scene(&clan);
+        let world = World::inside(&scene, &mut Plan::default(), 0);
+        let camera = Camera {
+            position: [-9.0, 6.35, 9.0],
+            look_yaw: 0.0,
+            look_pitch: -0.12,
+            ..Default::default()
+        };
+        for size in [vec2(320.0, 240.0), vec2(480.0, 360.0), vec2(1280.0, 800.0)] {
+            let rect = Rect::from_min_size(pos2(17.0, 31.0), size);
+            for (center, target) in [(TEMPLE, Target::Envoy), (ARCHIVE, Target::Ledger)] {
+                for x in [-3.0, 3.0] {
+                    for y in [0.0, 4.2] {
+                        assert!(rect.contains(
+                            camera.project(center + Vec3::new(x, y, 0.0), rect).unwrap()
+                        ));
+                    }
+                }
+                let facade = center + Vec3::new(0.0, 3.15, 2.25);
+                let at = camera.project(facade, rect).unwrap();
+                assert_eq!(
+                    world.hit(&scene, &camera, camera.ray(at, rect)),
+                    Some(target)
+                );
+            }
+        }
     }
 }

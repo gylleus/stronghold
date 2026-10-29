@@ -187,7 +187,7 @@ pub struct Bed {
     pub sleeper: Option<NodeId>,
 }
 
-/// The Envoy's post and its link to the surface.
+/// The Envoy temple and its rooftop receiver.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct CommsRoom {
     pub chamber: Rect,
@@ -252,7 +252,7 @@ pub struct Scene {
     pub audience: Option<Rect>,
     pub comms: Option<CommsRoom>,
     pub storage: Rect,
-    /// The Ledger's chamber (see [`super::ledger::spot`]); optional while frames interpolate.
+    /// The surface archive; optional while frames interpolate.
     pub ledger: Option<Rect>,
     pub tunnels: Vec<Tunnel>,
     pub beds: Vec<Bed>,
@@ -418,12 +418,7 @@ impl Scene {
         let start = match spot {
             Spot::Landing(_) => pos2(self.entrance_x(), self.surface_y - self.px),
             Spot::Storage(_) => self.storage.center_bottom() - vec2(0.0, self.px),
-            Spot::Comms => {
-                let Some(room) = self.comms else {
-                    return vec![];
-                };
-                pos2(room.dwarf_position().x, room.chamber.bottom() - self.px)
-            }
+            Spot::Comms => return vec![],
             _ => return vec![],
         };
         let bottom = self.gallery.center().y;
@@ -504,37 +499,25 @@ pub struct Crowd {
 
 pub(super) struct Band {
     surface: f32,
+    pub surface_fits: bool,
     landing_left: f32,
     landing_right: f32,
     landing_per_row: usize,
     storage_per_row: usize,
     storage_w: f32,
     storage_h: f32,
-    comms_px: f32,
-    comms_h: f32,
+    surface_px: f32,
     king_offset: f32,
     king_x: f32,
     audience_h: f32,
     audience_w: f32,
-    ledger: super::ledger::Spot,
 }
 
 impl Band {
-    /// The height a Ledger chamber stacked under the throne hall adds.
-    fn ledger_stack(&self, a: f32) -> f32 {
-        if self.ledger == super::ledger::Spot::Stacked {
-            super::ledger::STACK * a
-        } else {
-            0.0
-        }
-    }
-
     pub(super) fn gallery_top(&self, a: f32) -> f32 {
         self.surface
             + 0.4 * a
-            + (self.king_offset + (2.4 * a + self.ledger_stack(a)).max(self.audience_h))
-                .max(self.storage_h)
-                .max(self.comms_h)
+            + (self.king_offset + (2.4 * a).max(self.audience_h)).max(self.storage_h)
             + 0.6 * a
     }
 }
@@ -542,27 +525,17 @@ impl Band {
 // Fitting and placement share the same reservations for the rune stone, room and waiting dwarves.
 pub(super) fn band(size: Vec2, a: f32, crowd: Crowd) -> Band {
     let rows = |n: usize, per_row: usize| n.div_ceil(per_row).max(1) as f32;
-    let comms_px = if crowd.envoy {
-        (a / CELL)
-            .max(2.0)
-            .min((size.x / (10.0 * CELL)).floor().max(1.0))
-    } else {
-        0.0
-    };
-    let b = CELL * comms_px;
-    let landing_left = if crowd.envoy {
-        5.5 * b + 1.5 * a
-    } else {
-        2.5 * a
-    };
-    let landing_right = if crowd.envoy {
-        (size.x * 0.4).max(landing_left + SLOT * a)
-    } else {
-        (size.x * 0.3).max(5.0 * a)
-    };
+    // Buildings keep their own scale, so even a packed hold has a usable surface.
+    let surface_px = super::surface::scale(size, a / CELL, crowd.envoy);
+    let buildings_w = super::surface::width(crowd.envoy) * surface_px;
+    let landing_left = buildings_w + 1.5 * a;
+    let landing_right = (size.x * if crowd.envoy { 0.4 } else { 0.3 }).max(landing_left + SLOT * a);
     let landing_per_row = (((landing_right - landing_left) / (SLOT * a)).floor() as usize).max(1);
     let landing_h = (rows(crowd.landing, landing_per_row) - 1.0) * ROW * a + 1.4 * a;
-    let surface = (2.4 * a).max(landing_h + 0.8 * a).max(58.0 * comms_px);
+    let required_surface = (2.4 * a)
+        .max(landing_h + 0.8 * a)
+        .max(super::surface::height(crowd.envoy) * surface_px);
+    let surface = required_surface.min(size.y * 0.5);
     // Storage widens towards the throne hall to keep its pile low.
     let pile = crowd.storage as f32 * SLOT * a + a;
     let storage_w = (size.x * 0.26)
@@ -571,13 +544,7 @@ pub(super) fn band(size: Vec2, a: f32, crowd: Crowd) -> Band {
     let storage_per_row = ((storage_w / (SLOT * a)).floor() as usize).max(1);
     let storage_h =
         ((rows(crowd.storage, storage_per_row) - 1.0) * ROW * a + (2.2 + TAG) * a).max(2.4 * a);
-    let comms_h = 3.0 * b;
-    // Narrow panes stack the King below the upper rooms instead of squeezing them.
-    let mut king_offset = if crowd.envoy && size.x * 0.5 - 2.0 * a < 5.5 * b + 0.5 * a {
-        comms_h + 0.6 * a
-    } else {
-        0.0
-    };
+    let mut king_offset = 0.0;
     let gold_w = super::gold::WIDTH * a / CELL;
     let audience_w = super::attention::width(size - vec2(gold_w, 0.0), a, crowd.audience);
     let mut king_x = size.x * 0.5;
@@ -589,7 +556,7 @@ pub(super) fn band(size: Vec2, a: f32, crowd: Crowd) -> Band {
             king_offset = (super::ledger::surface_clearance(a / CELL) - 0.4 * a).max(0.0);
         } else {
             king_x = (king_x + audience_w * 0.5).min(size.x - 2.0 * a - gold_w - 0.1 * a);
-            king_offset = storage_h.max(comms_h) + 1.6 * a;
+            king_offset = storage_h + 1.6 * a;
         }
         super::attention::height(crowd.audience, audience_w, a)
     } else {
@@ -600,39 +567,20 @@ pub(super) fn band(size: Vec2, a: f32, crowd: Crowd) -> Band {
     if king_x + 2.0 * a + gold_w + 0.2 * a > storage_left {
         king_offset = king_offset.max(storage_h + 0.6 * a);
     }
-    // The Ledger uses free rock between upper rooms, or stacks below the King.
-    let px = a / CELL;
-    let entrance = landing_left - 0.6 * a;
-    let mut occupied = vec![
-        (
-            king_x - 2.0 * a - if crowd.audience > 0 { audience_w } else { 0.0 },
-            king_x + 2.0 * a + gold_w,
-        ),
-        (size.x - 0.5 * a - storage_w, size.x - 0.5 * a),
-        (entrance - 12.0 * px, entrance + 12.0 * px),
-    ];
-    if crowd.envoy {
-        occupied.push((0.5 * b, 5.5 * b));
-    }
-    let rock_h = (2.4 * a + king_offset).max(storage_h).max(comms_h) + a
-        - super::ledger::surface_clearance(px)
-        - 5.0 * px;
-    let ledger = super::ledger::spot(size, px, occupied, rock_h);
     Band {
         surface,
+        surface_fits: required_surface <= size.y * 0.5,
         landing_left,
         landing_right,
         landing_per_row,
         storage_per_row,
         storage_w,
         storage_h,
-        comms_px,
-        comms_h,
+        surface_px,
         king_offset,
         king_x,
         audience_h,
         audience_w,
-        ledger,
     }
 }
 
@@ -1157,39 +1105,7 @@ fn layout_rooms(input: &FarmInput, rect: Rect, plan: &mut RoomPlan) -> Scene {
         pos2(rect.right() - 0.5 * a, gallery_top + 1.2 * a),
     );
 
-    let comms = crowd.envoy.then(|| {
-        let b = CELL * band.comms_px;
-        let chamber = Rect::from_min_size(
-            pos2(rect.left() + 0.5 * b, surface_y + 0.4 * a),
-            vec2(5.0 * b, band.comms_h),
-        );
-        CommsRoom {
-            chamber,
-            receiver: pos2(chamber.center().x, surface_y),
-            px: band.comms_px,
-        }
-    });
-
-    let ledger = match band.ledger {
-        super::ledger::Spot::Beside {
-            left,
-            right,
-            height,
-        } => {
-            let top = surface_y + super::ledger::surface_clearance(px);
-            Some(Rect::from_min_max(
-                pos2(rect.left() + left, top),
-                pos2(rect.left() + right, top + height),
-            ))
-        }
-        super::ledger::Spot::Stacked => Some(Rect::from_min_size(
-            pos2(
-                throne_hall.left(),
-                throne_hall.bottom() + super::ledger::GAP * a,
-            ),
-            vec2(throne_hall.width(), super::ledger::HEIGHT * a),
-        )),
-    };
+    let (comms, ledger) = super::surface::buildings(rect, surface_y, band.surface_px, crowd.envoy);
 
     // Each group owns a packed segment; wrapped rows stay beneath its label.
     let dwarves_of: HashMap<&TunnelKey, &Vec<&Node>> = keys.iter().zip(&chamber_nodes).collect();
@@ -1319,7 +1235,7 @@ fn layout_rooms(input: &FarmInput, rect: Rect, plan: &mut RoomPlan) -> Scene {
             }
         };
         let size = if home == Home::Comms {
-            CELL * band.comms_px
+            CELL * band.surface_px
         } else {
             a
         };

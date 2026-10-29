@@ -14,6 +14,7 @@
 //! `--bridge-down` and `--approval` show the Envoy receiver health; `--parked` parks three
 //! terminals in the resting area; `--parked-count N` sets an exact sleeping crowd.
 //! `--resting-collapsed` previews the compact sleeping-count chip.
+//! `--surface-shot` starts at a fixed courtyard camera for surface layout comparisons.
 //! `--3d` walks inside the hold; its shots include a chamber, ladder and lower floor.
 //! `--scale N` sets UI pixels per point for native DPI checks.
 //! `--dwarves N` keeps only the first N agents.
@@ -282,9 +283,17 @@ fn main() -> eframe::Result {
                     // As in the app with the King's chat showing.
                     let mut farm = FarmView::new();
                     farm.three_d.set_render_state(cc.wgpu_render_state.clone());
-                    farm.three_d.enabled = args
-                        .iter()
-                        .any(|a| a == "--3d" || a == "--parkour" || a == "--scramble");
+                    farm.three_d.enabled = args.iter().any(|a| {
+                        a == "--3d"
+                            || a == "--surface-shot"
+                            || a == "--parkour"
+                            || a == "--scramble"
+                    });
+                    if args.iter().any(|a| a == "--surface-shot") {
+                        farm.three_d.camera.position = [-9.0, 6.35, 9.0];
+                        farm.three_d.camera.look_yaw = 0.0;
+                        farm.three_d.camera.look_pitch = -0.12;
+                    }
                     if args.iter().any(|a| a == "--scramble") {
                         farm.three_d
                             .start_course(stronghold::ui::farm::three_d::parkour::Course::Scramble);
@@ -663,7 +672,12 @@ impl eframe::App for Demo {
     fn persist_egui_memory(&self) -> bool {
         false
     }
-    fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+    fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
+        if self.shot.is_some()
+            && let Some(render) = frame.wgpu_render_state()
+        {
+            let _ = render.device.poll(eframe::wgpu::PollType::Poll);
+        }
         if self.gold_rain {
             let tick = ((self.started.elapsed().as_secs_f64() + 2.2) / 3.0) as u64;
             if tick > self.gold_tick {

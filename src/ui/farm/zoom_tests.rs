@@ -376,7 +376,7 @@ fn tray_click_opens_without_selecting_or_clearing_at_fit_and_zoomed() {
         assert!(
             crate::ui::test_util::text_center(
                 h.output.as_ref().unwrap(),
-                "Envoy inbox: 0 waiting · outbox"
+                "Envoy · stopped · 0 waiting · Open inbox"
             )
             .is_some()
         );
@@ -395,7 +395,7 @@ fn tray_click_opens_without_selecting_or_clearing_at_fit_and_zoomed() {
             h.farm.camera, camera,
             "double-clicking the tray must not reset zoom"
         );
-        let outside = h.click(FULL.right_bottom() - vec2(5.0, 5.0));
+        let outside = h.click(FULL.right_top() + vec2(-5.0, 5.0));
         assert!(!outside.open_envoy);
         assert!(outside.clicked_empty);
     }

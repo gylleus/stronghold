@@ -1,4 +1,4 @@
-//! The Ledger's chamber: the clan's knowledge store, with its entry count on the sign. Scrolls
+//! The surface archive: the clan's knowledge store, with its entry count on the sign. Scrolls
 //! fly to and from its lectern in [`super::mail`]; the farm shows the newest entries on hover.
 use super::{
     layout::Scene,
@@ -8,82 +8,22 @@ use super::{
         WOOD, WOOD_DARK, WOOD_LIGHT, pts,
     },
 };
-use eframe::egui::{Align2, FontId, Painter, Pos2, Rect, Vec2, pos2, vec2};
+use eframe::egui::{Align2, FontId, Painter, Pos2, Rect, pos2, vec2};
 
-/// Rock left between the throne hall and a chamber stacked under it, in cells.
-pub(super) const GAP: f32 = 0.4;
-/// A stacked chamber's height, in cells.
-pub(super) const HEIGHT: f32 = 2.6;
-/// What a stacked chamber adds under the throne hall, in cells; the band keeps the gallery
-/// below it.
-pub(super) const STACK: f32 = GAP + HEIGHT;
-/// Width of a compact chamber in texels, leaving room between its three pieces of furniture.
-const COMPACT_WIDTH: f32 = 64.0;
-
-/// Clear two lines of name tags below the surface, including at the smallest farm scales.
+/// Clear the waiting dwarves' name tags below the surface.
 pub(super) fn surface_clearance(px: f32) -> f32 {
     (16.0 * px).max(30.0)
 }
 
-/// Where the band puts the chamber; see [`spot`].
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub(super) enum Spot {
-    /// In free rock beside the other upper rooms: `left..right` from the view's left, `height`
-    /// tall.
-    Beside { left: f32, right: f32, height: f32 },
-    /// Under the throne hall, on its shaft: the King's library.
-    Stacked,
-}
-
-/// Where the chamber goes in a `size` pane at `px`: in the widest stretch of free rock beside
-/// the upper rooms (`occupied`, their columns from the view's left; `room_h`, the rock's height
-/// under them) when it fits there at the farm's scale, which costs no height. Otherwise under the
-/// throne hall when the pane is taller than wide, where height is to spare. On wider panes,
-/// a compact chamber uses its own scale so the gallery and dwarves need not move to fit it.
-pub(super) fn spot(size: Vec2, px: f32, mut occupied: Vec<(f32, f32)>, room_h: f32) -> Spot {
-    occupied.sort_by(|a, b| a.0.total_cmp(&b.0));
-    let mut left = 8.0 * px;
-    let mut best = (left, left);
-    for (room_left, room_right) in occupied {
-        let right = (room_left - 3.0 * px).min(size.x - 8.0 * px);
-        if right - left > best.1 - best.0 {
-            best = (left, right);
-        }
-        left = left.max(room_right + 3.0 * px);
-    }
-    let right = size.x - 8.0 * px;
-    if right - left > best.1 - best.0 {
-        best = (left, right);
-    }
-    let width = (best.1 - best.0).min(82.0 * px);
-    let height = room_h.min(48.0 * px);
-    let beside = |height| {
-        let left = (best.0 + best.1 - width) / 2.0;
-        Spot::Beside {
-            left,
-            right: left + width,
-            height,
-        }
-    };
-    if width >= 57.0 * px && height >= 35.0 * px {
-        return beside(height);
-    }
-    if size.x > size.y {
-        let compact_px = (width / COMPACT_WIDTH).min(px);
-        if compact_px >= 1.0 && room_h >= 35.0 * compact_px {
-            return beside(35.0 * compact_px);
-        }
-    }
-    // Even a pane too narrow for the compact chamber keeps the Ledger, below the King.
-    Spot::Stacked
-}
+const COMPACT_WIDTH: f32 = 82.0;
 
 /// Painting and scroll destinations share the chamber's scale, including during a resize.
 fn room_px(room: Rect, px: f32) -> f32 {
     px.min(room.width() / COMPACT_WIDTH)
+        .min(room.height() / 48.0)
 }
 
-/// Where Ledger scrolls are filed and taken: the lectern, straight above the chamber's shaft.
+/// Where Ledger scrolls are filed and taken: the archive's lectern.
 pub(super) fn lectern(scene: &Scene) -> Option<Pos2> {
     let room = scene.ledger?;
     Some(pos2(
@@ -119,23 +59,12 @@ pub(super) fn librarian_pose(
     }
 }
 
-pub(super) fn shaft(room: Rect, scene: &Scene) -> Rect {
-    let px = room_px(room, scene.px);
-    Rect::from_min_max(
-        pos2(room.center().x - 8.0 * px, room.bottom() - px),
-        pos2(room.center().x + 8.0 * px, scene.gallery.center().y),
-    )
-}
-
 pub(super) fn paint(painter: &Painter, sprites: &Sprites, scene: &Scene, count: usize) {
     let Some(room) = scene.ledger else {
         return;
     };
     let px = room_px(room, scene.px);
-    let shaft = shaft(room, scene);
-    sprites.passage(painter, shaft, px);
-    sprites.ladder(painter, shaft, px);
-    sprites.masonry(painter, room);
+    super::surface::paint_building(painter, sprites, room, px, false);
     painter.text(
         room.min + vec2(5.0, 3.0) * px,
         Align2::LEFT_TOP,
@@ -272,15 +201,13 @@ pub(super) fn draw(c: &mut Canvas, prop: Prop) {
 mod tests {
     use super::super::layout_tests::{snapshot, typical_clan};
     use super::*;
+    use eframe::egui::Vec2;
     #[test]
     fn ledger_is_visible_without_overlapping_the_hold_at_every_pane_shape() {
-        use super::super::layout::{FarmInput, Spot, layout};
+        use super::super::layout::{FarmInput, layout};
         use super::super::layout_tests::node;
         use crate::model::{NodeKind, NodeState};
         use std::collections::{BTreeSet, HashSet};
-        let ctx = eframe::egui::Context::default();
-        let mut output = ctx.run_ui(Default::default(), |_| {});
-        output.textures_delta.clear();
         for envoy in [false, true] {
             for mut clan in [
                 snapshot(),
@@ -302,6 +229,9 @@ mod tests {
                     now_ms: 0,
                 };
                 for (width, height) in [
+                    (176.0, 240.0),
+                    (320.0, 240.0),
+                    (480.0, 360.0),
                     (320.0, 800.0),
                     (640.0, 800.0),
                     (960.0, 800.0),
@@ -322,50 +252,18 @@ mod tests {
                     let room = scene
                         .ledger
                         .unwrap_or_else(|| panic!("{at}: missing Ledger"));
-                    let hall = scene.throne_hall;
-                    let stacked = room.top() > hall.bottom();
                     assert!(scene.rect.contains_rect(room), "{at}");
-                    assert!(room.top() > scene.surface_y, "{at}");
-                    let tag_height = ctx.fonts_mut(|fonts| {
-                        fonts.row_height(&FontId::proportional(8.0 + 1.5 * scene.px))
-                    });
-                    assert!(
-                        room.top() >= scene.surface_y + tag_height,
-                        "{at}: clear of surface name tags"
-                    );
-                    assert!(room.bottom() < scene.gallery.top(), "{at}");
+                    assert!(room.bottom() <= scene.surface_y, "{at}");
+                    assert!(!room.intersects(scene.throne_hall), "{at}");
+                    if let Some(temple) = scene.comms {
+                        assert!(!room.intersects(temple.chamber), "{at}");
+                    }
                     assert!(room.contains(lectern(&scene).unwrap()), "{at}");
                     let (pos, size) = librarian(&scene).unwrap();
                     assert!(
                         room.contains_rect(Rect::from_center_size(pos, Vec2::splat(size))),
                         "{at}: librarian"
                     );
-                    if stacked {
-                        assert_eq!((room.left(), room.right()), (hall.left(), hall.right()));
-                    }
-                    // Beside, its shaft must miss every room; stacked, it shares the hall's columns,
-                    // clear of the neighbours wherever the pane is not tiny.
-                    if !stacked || width >= 900.0 {
-                        let route =
-                            Rect::from_min_max(room.min, pos2(room.right(), scene.gallery.top()));
-                        let mut others = vec![scene.storage];
-                        if !stacked {
-                            others.push(hall);
-                        }
-                        others.extend(scene.comms.map(|c| c.chamber));
-                        for spot in [Spot::Landing(0), Spot::Storage(0), Spot::Comms] {
-                            others.extend(scene.upper_shaft(&spot).windows(2).map(|pair| {
-                                Rect::from_two_pos(pair[0], pair[1])
-                                    .expand(scene.upper_shaft_half_width(&spot))
-                            }));
-                        }
-                        others.extend(scene.tunnels.iter().map(|t| t.chamber));
-                        for r in others {
-                            assert!(!route.intersects(r), "{at}: {r:?}");
-                        }
-                        let x = scene.entrance_x();
-                        assert!(!(room.left()..room.right()).contains(&x), "{at}");
-                    }
                 }
             }
         }

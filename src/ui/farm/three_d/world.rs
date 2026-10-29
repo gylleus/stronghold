@@ -92,7 +92,7 @@ impl World {
             world.room("AUDIENCE", room, [0.33, 0.29, 0.24, 1.0]);
         }
         if let Some(room) = scene.comms {
-            world.room("ENVOY", room.chamber, [0.23, 0.31, 0.34, 1.0]);
+            world.surface_house("ENVOY TEMPLE", room.chamber, Target::Envoy);
             let at = ground(room.chamber.left_top() + vec2(25.0, 35.0));
             world.prop(
                 at,
@@ -103,7 +103,7 @@ impl World {
             );
         }
         if let Some(room) = scene.ledger {
-            world.room("LEDGER", room, [0.30, 0.28, 0.24, 1.0]);
+            world.surface_house("LEDGER ARCHIVE", room, Target::Ledger);
             let at = ground(room.left_top() + vec2(28.0, 35.0));
             world.prop(
                 at,
@@ -219,6 +219,32 @@ impl World {
             color,
             None,
         );
+    }
+
+    fn surface_house(&mut self, label: &str, rect: Rect, target: Target) {
+        let temple = target == Target::Envoy;
+        let trim = if temple {
+            [0.78, 0.74, 0.58, 1.0]
+        } else {
+            [0.47, 0.29, 0.14, 1.0]
+        };
+        let first = self.blocks.len();
+        self.room(label, rect, [0.30, 0.32, 0.29, 1.0]);
+        for block in &mut self.blocks[first..] {
+            block.target = Some(target.clone());
+        }
+        let a = ground(rect.min);
+        let b = ground(rect.max);
+        // A cutaway roof over the rear wall keeps orbit's dwarf selection unobstructed.
+        for tier in 0..3 {
+            let inset = (b.x - a.x) * tier as f32 * 0.12;
+            self.block(
+                Vec3::new(a.x + inset - 0.15, 1.15 + tier as f32 * 0.2, a.z - 0.3),
+                Vec3::new(b.x - inset + 0.15, 1.35 + tier as f32 * 0.2, a.z + 0.3),
+                trim,
+                Some(target.clone()),
+            );
+        }
     }
 
     fn room(&mut self, label: &str, rect: Rect, color: [f32; 4]) {

@@ -1,6 +1,6 @@
 //! Sealed scrolls carried along the mine's passages. The user's messages appear in his rune
 //! portal; outside messages reach the priest through the receiver stone's rune conduit.
-//! Knowledge read from or filed in the Ledger travels its chamber's shaft in blue.
+//! Knowledge read from or filed in the surface archive travels through the public entrance in blue.
 
 use eframe::egui::{Align2, FontId, Painter, Pos2, Rect, Stroke, pos2, vec2};
 
@@ -248,7 +248,7 @@ mod tests {
     }
 
     #[test]
-    fn ledger_scrolls_travel_between_the_lectern_and_the_dwarf_by_the_chamber_shaft() {
+    fn ledger_scrolls_travel_between_the_surface_lectern_and_the_dwarf_via_the_entrance() {
         use crate::model::{NodeKind, NodeState};
         use crate::ui::farm::layout_tests::node;
 
@@ -272,7 +272,7 @@ mod tests {
             let worker = Endpoint::Node(id("working"));
             let read = flight_path(&scene, &placed, &message(&Endpoint::Ledger, &worker)).unwrap();
             assert_eq!(read[0], lectern);
-            assert_eq!(read[1], pos2(lectern.x, scene.gallery.center().y));
+            assert!(read.contains(&scene.upper_shaft(&super::super::layout::Spot::Landing(0))[0]));
             assert_eq!(read.last(), Some(&scene.dwarf(&id("working")).unwrap().pos));
             let mut filed =
                 flight_path(&scene, &placed, &message(&worker, &Endpoint::Ledger)).unwrap();
@@ -322,7 +322,14 @@ mod tests {
         let internal = flight_path(&scene, &placed, &message(&envoy, &worker)).unwrap();
         assert!(internal.iter().any(|p| p.y == scene.gallery.center().y));
         assert!(!internal.contains(&room.receiver));
-        assert!(internal.contains(&pos2(room.dwarf_position().x, scene.gallery.center().y)));
+        assert!(
+            internal.contains(
+                scene
+                    .upper_shaft(&super::super::layout::Spot::Landing(0))
+                    .last()
+                    .unwrap()
+            )
+        );
         assert!(
             flight_path(
                 &scene,

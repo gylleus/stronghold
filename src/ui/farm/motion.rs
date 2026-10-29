@@ -155,11 +155,7 @@ pub(super) fn gallery_route(at: Pos2, spot: &Spot, scene: &Scene) -> Vec<Pos2> {
         Some(Spot::Comms)
     } else if scene.throne_hall.contains(at) || scene.king_shaft().contains(at) {
         Some(Spot::King)
-    } else if scene.ledger.is_some_and(|room| room.contains(at))
-        || scene
-            .ledger
-            .is_some_and(|room| super::ledger::shaft(room, scene).contains(at))
-    {
+    } else if scene.ledger.is_some_and(|room| room.contains(at)) {
         Some(Spot::Ledger)
     } else {
         None
