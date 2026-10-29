@@ -134,8 +134,9 @@ pub fn transcript_evidence(path: &Path) -> anyhow::Result<String> {
     file.seek(SeekFrom::Start(
         file.metadata()?.len().saturating_sub(1_048_576),
     ))?;
-    let mut text = String::new();
-    file.take(1_048_576).read_to_string(&mut text)?;
+    let mut bytes = Vec::new();
+    file.take(1_048_576).read_to_end(&mut bytes)?;
+    let text = String::from_utf8_lossy(&bytes);
     let mut out = Vec::new();
     for line in text.lines() {
         let Ok(v) = serde_json::from_str::<Value>(line) else {
@@ -187,6 +188,7 @@ pub fn collect(
     authored: &Result<Vec<crate::review::discovery::BranchPr>, crate::review::github::GhError>,
     queue: &ReviewQueue,
     gh: &dyn GhSource,
+    historical_reports: &[crate::agent_reports::Report],
 ) {
     let mut sources: BTreeMap<PrRef, BTreeSet<String>> = BTreeMap::new();
     let mut texts = vec![
@@ -196,6 +198,20 @@ pub fn collect(
             serde_json::to_string(&candidate.reports).unwrap_or_default(),
         ),
     ];
+    let historical_text: BTreeSet<_> = historical_reports
+        .iter()
+        .filter(|r| {
+            r.origin.terminal_handle.as_deref() == Some(&candidate.handle)
+                || r.node_id == candidate.id
+        })
+        .map(|r| format!("{} {}", r.summary, r.url.as_deref().unwrap_or("")))
+        .collect();
+    for text in historical_text {
+        texts.push((
+            "historical report (PR evidence only; not actionable)".into(),
+            text,
+        ));
+    }
     if let Some(path) = &candidate.transcript {
         match transcript_evidence(path) {
             Ok(text) => texts.push(("transcript (messages and tools)".into(), text)),
@@ -274,7 +290,15 @@ pub fn collect(
             ],
         )
         .unwrap_or_default();
-        candidate.git_refs = refs.lines().map(str::to_owned).collect();
+        let local_branches: BTreeSet<_> = refs
+            .lines()
+            .filter_map(|r| r.strip_prefix("refs/heads/"))
+            .collect();
+        let own_prs: BTreeSet<_> = authored
+            .as_ref()
+            .map(|prs| prs.iter().map(|p| &p.pr).collect())
+            .unwrap_or_default();
+        let mut matched_refs = BTreeSet::new();
         let branch_prs = repo.map(|repo| gh.open_prs(repo));
         if let Some(Err(e)) = &branch_prs {
             candidate.pr_errors.push(format!("Branch PR lookup: {e}"));
@@ -286,13 +310,18 @@ pub fn collect(
         {
             for pr in &prs {
                 if repo.is_some_and(|r| r.eq_ignore_ascii_case(&pr.head_repo)) {
-                    for reference in &candidate.git_refs {
+                    for reference in refs.lines() {
                         let branch = reference.strip_prefix("refs/heads/").or_else(|| {
                             reference
                                 .strip_prefix("refs/remotes/")
                                 .and_then(|r| r.split_once('/').map(|(_, b)| b))
                         });
-                        if branch == Some(&pr.branch) {
+                        if branch == Some(&pr.branch)
+                            && (local_branches.contains(pr.branch.as_str())
+                                || candidate.branch.as_deref() == branch
+                                || own_prs.contains(&pr.pr))
+                        {
+                            matched_refs.insert(reference.to_owned());
                             let own = candidate.branch.as_deref() == Some(&pr.branch);
                             sources.entry(pr.pr.clone()).or_default().insert(format!(
                                 "git {reference}{}",
@@ -307,6 +336,7 @@ pub fn collect(
                 }
             }
         }
+        candidate.git_refs = matched_refs.into_iter().collect();
     }
     if let Err(e) = authored {
         candidate
@@ -470,6 +500,7 @@ mod tests {
             }]),
             &ReviewQueue::default(),
             &Fake,
+            &[],
         );
         assert_eq!(c.prs.len(), 1);
         let sources = c.prs[0].sources.join("\n");
@@ -489,6 +520,33 @@ mod tests {
         }
     }
     #[test]
+    fn historical_pr_reports_never_become_actionable_open_reports() {
+        let mut c = candidate();
+        let report = crate::agent_reports::Report::new(
+            &json!({"kind":"done","summary":"Opened draft","url":status(PrState::Draft).url}),
+            crate::review::Origin {
+                terminal_handle: Some(c.handle.clone()),
+                ..Default::default()
+            },
+            1,
+        )
+        .unwrap();
+        collect(
+            &mut c,
+            &Ok(vec![]),
+            &ReviewQueue::default(),
+            &Fake,
+            std::slice::from_ref(&report),
+        );
+        assert!(c.reports.is_empty());
+        assert_eq!(c.prs.len(), 1);
+        let rendered = super::super::dossier::render(&c, &[], &json!([])).unwrap();
+        assert!(rendered.contains("historical report"));
+        assert!(!rendered.contains(&report.id));
+        assert!(c.prs[0].missing_open());
+    }
+
+    #[test]
     fn terminal_only_cross_repo_draft_is_detected_and_existing_queue_entry_is_not_missing() {
         let mut c = candidate();
         c.screen = vec!["I opened PR #2328 in another checkout".into()];
@@ -499,7 +557,7 @@ mod tests {
             branch: "other".into(),
         }]);
         let mut queue = ReviewQueue::default();
-        collect(&mut c, &authored, &queue, &Fake);
+        collect(&mut c, &authored, &queue, &Fake, &[]);
         assert_eq!(c.prs.len(), 1);
         assert!(c.prs[0].missing_open());
         assert!(validate_fix(&c, &pr.url(), &status(PrState::Draft)).is_ok());
@@ -522,7 +580,7 @@ mod tests {
             )
             .unwrap(),
         );
-        collect(&mut c, &authored, &queue, &Fake);
+        collect(&mut c, &authored, &queue, &Fake, &[]);
         assert!(!c.prs[0].missing_open());
         assert_ne!(fingerprint, c.fingerprint());
         for state in [PrState::Merged, PrState::Closed] {

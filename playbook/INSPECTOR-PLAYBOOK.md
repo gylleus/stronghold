@@ -52,7 +52,8 @@ and records an undoable correction attributed to the inspected dwarf.
   entry normally keeps it in Storage until resolved or its hold is released.
 - restore_review_hold {pr_url}: restore a released hold when it still owns the review work.
 - ack_report {report_id}: a done report's PR merged/closed, or a question/blocked report is
-  clearly past (the user answered and the dwarf is working on it).
+  clearly past (the user answered and the dwarf is working on it). Only use IDs listed in
+  Open reports and ask. Historical PR excerpts are evidence only, not actionable reports.
 - raise_question {question}: the dwarf ended on a plain-text question to the user without
   ask_user. Quote that question. Never manufacture a request for approval.
 - clear_stale_ask: an old ask still marks NeedsInput although evidence shows it moved on.
