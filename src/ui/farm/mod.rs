@@ -867,6 +867,7 @@ impl FarmView {
         );
         paint_calls(&painter, sprites, &scene, &effects, now_s, true);
         pops::paint(&painter, sprites, &scene, &placed, &pops, true);
+        inspector::paint_examination(&painter, &scene, &placed, now_s, still);
         self.dwarf_art.begin_frame();
         let mut figures = Figures {
             art: &self.art,
@@ -2125,6 +2126,12 @@ fn dwarf_look(dwarf: &layout::Dwarf) -> Look {
 /// What `dwarf` is doing. Only work moves: waiting, sleeping and failed dwarves hold
 /// a pose.
 fn dwarf_action(dwarf: &layout::Dwarf, walking: bool, carrying: bool, king_busy: bool) -> Action {
+    if dwarf.kind == crate::model::NodeKind::Inspector
+        && matches!(dwarf.spot, Spot::Trail(..))
+        && !walking
+    {
+        return Action::Read;
+    }
     use crate::model::NodeState;
     if dwarf.kind == crate::model::NodeKind::Envoy {
         return if dwarf.state == NodeState::Working {
