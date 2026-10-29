@@ -102,7 +102,7 @@ mod tests {
         let mut pane = SettingsPane::load(Some(path));
         assert!(!pane.spawn().focus_new);
         assert_eq!(pane.bindings().label(KeyCommand::PrevNode), "Unbound");
-        assert_ne!(pane.bindings().label(KeyCommand::NextNode), "j");
+        assert_ne!(pane.bindings().label(KeyCommand::NextNode), "⌘] / j");
         pane.keyboard_draft
             .overrides
             .insert("next_node".into(), "F6".into());
@@ -110,7 +110,7 @@ mod tests {
         assert_eq!(pane.keyboard_draft.overrides["next_node"], "Option+Down");
         pane.keyboard_draft = Settings::default();
         assert!(pane.save_keyboard());
-        assert_eq!(pane.bindings().label(KeyCommand::NextNode), "j");
+        assert_eq!(pane.bindings().label(KeyCommand::NextNode), "⌘] / j");
     }
 
     #[test]
@@ -125,7 +125,7 @@ mod tests {
             .insert("next_node".into(), "Cmd+[".into());
         assert!(!pane.save_keyboard());
         assert_eq!(std::fs::read(&path).unwrap(), saved);
-        assert_eq!(pane.bindings().label(KeyCommand::NextNode), "j");
+        assert_eq!(pane.bindings().label(KeyCommand::NextNode), "⌘] / j");
         assert!(pane.message.as_ref().unwrap().0);
     }
 }

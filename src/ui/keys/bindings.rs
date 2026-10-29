@@ -24,19 +24,19 @@ macro_rules! definitions {
 
 use KeyCommand::*;
 definitions![
-    ("next_node", "Next dwarf", NextNode, "j"),
-    ("prev_node", "Previous dwarf", PrevNode, "k"),
+    ("next_node", "Next dwarf", NextNode, "Cmd+]; j"),
+    ("prev_node", "Previous dwarf", PrevNode, "Cmd+[; k"),
     (
         "history_back",
         "Selection history: back",
         HistoryBack,
-        "Cmd+Backspace; Cmd+[; Cmd+Shift+["
+        "Cmd+Backspace"
     ),
     (
         "history_forward",
         "Selection history: forward",
         HistoryForward,
-        "Cmd+Shift+Backspace; Cmd+]; Cmd+Shift+]"
+        "Cmd+Shift+Backspace"
     ),
     ("next_run", "Next run", NextRun, "J"),
     ("prev_run", "Previous run", PrevRun, "K"),
@@ -496,7 +496,7 @@ mod tests {
         assert_eq!(
             Bindings::default()
                 .command_for_event(&key(Key::CloseBracket, Modifiers::COMMAND), true),
-            Some(HistoryForward)
+            Some(NextNode)
         );
     }
 
