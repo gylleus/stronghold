@@ -55,34 +55,39 @@ fn command_delete_routes_from_hold_and_side_widgets_but_bare_delete_requires_hol
 
 #[test]
 fn command_backspace_edits_the_line_in_single_and_multiline_inputs() {
-    for multiline in [false, true] {
-        let ctx = egui::Context::default();
-        let mut draft = if multiline {
-            "keep this\ndelete this"
-        } else {
-            "delete this"
+    for shift in [Modifiers::NONE, Modifiers::SHIFT] {
+        for multiline in [false, true] {
+            let ctx = egui::Context::default();
+            let mut draft = if multiline {
+                "keep this\ndelete this"
+            } else {
+                "delete this"
+            }
+            .to_owned();
+            let id = egui::Id::new("typing");
+            let mut output = ctx.run_ui(Default::default(), |ui| {
+                ui.add(edit(&mut draft, multiline, id)).request_focus();
+            });
+            output.textures_delta.clear();
+            let event = key(
+                Key::Backspace,
+                Modifiers::MAC_CMD | Modifiers::COMMAND | shift,
+            );
+            let mut output = ctx.run_ui(
+                egui::RawInput {
+                    events: vec![event.clone()],
+                    ..Default::default()
+                },
+                |ui| {
+                    assert!(ctx.text_edit_focused());
+                    assert!(take_commands(&ctx).is_empty());
+                    assert_eq!(ui.input(|i| i.events.clone()), std::slice::from_ref(&event));
+                    ui.add(edit(&mut draft, multiline, id));
+                },
+            );
+            output.textures_delta.clear();
+            assert_eq!(draft, if multiline { "keep this\n" } else { "" });
         }
-        .to_owned();
-        let id = egui::Id::new("typing");
-        let mut output = ctx.run_ui(Default::default(), |ui| {
-            ui.add(edit(&mut draft, multiline, id)).request_focus();
-        });
-        output.textures_delta.clear();
-        let event = key(Key::Backspace, Modifiers::MAC_CMD | Modifiers::COMMAND);
-        let mut output = ctx.run_ui(
-            egui::RawInput {
-                events: vec![event.clone()],
-                ..Default::default()
-            },
-            |ui| {
-                assert!(ctx.text_edit_focused());
-                assert!(take_commands(&ctx).is_empty());
-                assert_eq!(ui.input(|i| i.events.clone()), std::slice::from_ref(&event));
-                ui.add(edit(&mut draft, multiline, id));
-            },
-        );
-        output.textures_delta.clear();
-        assert_eq!(draft, if multiline { "keep this\n" } else { "" });
     }
 }
 
