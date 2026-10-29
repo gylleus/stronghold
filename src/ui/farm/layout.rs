@@ -880,6 +880,7 @@ fn layout_inspectors(input: &FarmInput, rect: Rect, plan: &mut RoomPlan) -> Scen
             )
         },
     );
+    let facing_right = target.is_some_and(|d| d.pos.x > pos.x);
     scene.dwarves.push(Dwarf {
         id: live.map_or_else(super::inspector::idle_id, |n| n.id.clone()),
         kind: NodeKind::Inspector,
@@ -889,7 +890,7 @@ fn layout_inspectors(input: &FarmInput, rect: Rect, plan: &mut RoomPlan) -> Scen
         size: scene.cell(),
         pose: Pose::Stand,
         mark: None,
-        facing_right: false,
+        facing_right,
         alpha: 1.0,
         tag: Some(live.map_or_else(|| "Inspector".into(), |n| n.label.clone())),
         agent: None,
