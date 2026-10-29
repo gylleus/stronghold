@@ -469,6 +469,7 @@ fn tools_list_has_every_tool_with_schemas_and_annotations() {
         "report_to_karl",
         "tell_king",
         "king_inbox",
+        "set_status",
         "ask_user",
         "finish_session",
         "reach_out",
@@ -3629,4 +3630,76 @@ fn run_lorekeeper_forwards_optional_mode_and_is_approval_gated() {
     ));
     assert!(is_error(&call(&mut offline, "run_lorekeeper", json!({}))));
     assert!(!offline.control().fallback_used);
+}
+
+#[test]
+fn set_status_is_attributed_persistent_clearable_and_does_not_notify() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut server = McpServer::new(FakeControl::default()).with_review_env(review::ReviewEnv {
+        origin: agent_origin(),
+        agent_reports: Some(dir.path().join(crate::agent_reports::FILE)),
+        ..Default::default()
+    });
+    for args in [
+        json!({}),
+        json!({"summary":7}),
+        json!({"summary":"x".repeat(481)}),
+        json!({"summary":"a\nb\nc\nd"}),
+    ] {
+        assert!(is_error(&call(&mut server, "set_status", args)));
+    }
+    let reply = call(
+        &mut server,
+        "set_status",
+        json!({"summary":"Gating PR #10604 after rebase; waiting on CI. Next: Ankra re-check."}),
+    );
+    assert!(!is_error(&reply), "{}", text(&reply));
+    let root = dir.path().join("status-summaries");
+    let cached = crate::status_summary::load(&root, "term_442fcb9f").unwrap();
+    assert!(cached.explicit.unwrap().text.contains("#10604"));
+    assert!(!is_error(&call(
+        &mut server,
+        "set_status",
+        json!({"summary":""})
+    )));
+    assert!(
+        crate::status_summary::load(&root, "term_442fcb9f")
+            .unwrap()
+            .explicit
+            .is_none()
+    );
+    assert!(
+        server
+            .control()
+            .calls
+            .iter()
+            .all(|(method, _)| matches!(method.as_str(), "agent" | "clan_data"))
+    );
+    let mut anonymous = McpServer::new(FakeControl::default()).with_review_env(review::ReviewEnv {
+        agent_reports: Some(dir.path().join(crate::agent_reports::FILE)),
+        ..Default::default()
+    });
+    assert!(is_error(&call(
+        &mut anonymous,
+        "set_status",
+        json!({"summary":"hello"})
+    )));
+}
+
+#[test]
+fn progress_summary_is_exposed_in_get_and_list_agents() {
+    let mut view = status_view();
+    let summary = crate::status_summary::Summary {
+        text: "Waiting on CI. Next: Ankra re-check.".into(),
+        updated_at_ms: NOW - 60_000,
+        source: "auto".into(),
+    };
+    view.agents[0].status_summary = Some(summary.clone());
+    let id = view.agents[0].id.clone();
+    let mut server = McpServer::new(HeadlessControl::from_view(view, Arc::new(Screens)));
+    let one = call(&mut server, "get_agent", json!({"id":id,"screen":false}));
+    assert!(one.to_string().contains("Waiting on CI"));
+    let many = call(&mut server, "list_agents", json!({}));
+    assert!(many.to_string().contains("Waiting on CI"));
+    assert!(many.to_string().contains("updated_at_ms"));
 }

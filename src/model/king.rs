@@ -56,6 +56,7 @@ pub(super) fn king_node(nodes: &[Node]) -> Node {
         String::new()
     };
     Node {
+        status_summary: None,
         id: NodeId::king(),
         kind: NodeKind::King,
         label: KING_LABEL.to_string(),

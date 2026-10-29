@@ -155,7 +155,15 @@ impl HeadlessControl {
                 ..Quotas::default()
             },
         };
-        let snapshot = ClanSnapshot::build(&data, now);
+        let mut snapshot = ClanSnapshot::build(&data, now);
+        let root = crate::claude::hook::data_dir().join("status-summaries");
+        for node in &mut snapshot.nodes {
+            node.status_summary = node
+                .terminal_handle
+                .as_deref()
+                .and_then(|h| crate::status_summary::load(&root, h).ok())
+                .and_then(|c| c.summary(now).cloned());
+        }
         let mut view = StatusView::build(&ViewInputs {
             snapshot: Some(&snapshot),
             data: Some(&data),

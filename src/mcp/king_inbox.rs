@@ -124,7 +124,7 @@ pub fn call(
 }
 
 /// Prefer the window's current node label; a headless poll supplies offline names.
-fn resolve_label(control: &mut dyn Control, report: &mut Report) {
+pub(crate) fn resolve_label(control: &mut dyn Control, report: &mut Report) {
     if let Some(handle) = report.origin.terminal_handle.clone()
         && live_label(control, &handle, report)
     {

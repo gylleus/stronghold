@@ -192,6 +192,7 @@ fn agent_content(
 ) -> Content {
     let handle = terminal.handle.as_str();
     let node = Node {
+        status_summary: None,
         id: NodeId::terminal(handle),
         kind: NodeKind::Coordinator,
         label: terminal.title.clone().unwrap_or_else(|| handle.to_owned()),

@@ -585,6 +585,7 @@ mod tests {
 
     fn node() -> Node {
         Node {
+            status_summary: None,
             id: NodeId::terminal("t1"),
             kind: NodeKind::Terminal,
             label: "Dwarf".into(),

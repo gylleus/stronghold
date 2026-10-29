@@ -954,6 +954,7 @@ mod tests {
 
     fn node(id: &str, kind: NodeKind, label: &str) -> Node {
         Node {
+            status_summary: None,
             id: NodeId(id.to_string()),
             kind,
             label: label.to_string(),

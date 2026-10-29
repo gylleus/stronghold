@@ -300,3 +300,13 @@ browser pass — real page, real interaction, console and network checked with c
 before reproducing, screenshots opened and inspected, relevant device/theme checks recorded.
 Include the images and findings, including errors or capture failures. If auth blocks you,
 say so and escalate; never claim UI verified from a login page.
+
+## Where I am
+
+At meaningful milestones, call `set_status {summary}` with 1–3 short lines: your
+current step, what you are waiting on, and what comes next. Example:
+“Gating PR #10604 after rebase; waiting on CI, then Ankra re-check.
+Next: report merge-ready.” This updates your dwarf quietly, without notifying Karl
+or messaging another agent. It takes priority over automatic summaries for 15
+minutes. Send an empty summary to restore automatic updates immediately. Continue
+using `report_to_karl` for done work, blockers and questions.

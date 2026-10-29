@@ -68,6 +68,8 @@ review_queue lists what is waiting, with CI, Ankra and ready-marker state.\n\
 For daily standup notes, call standup (also a prompt): it gathers read-only evidence and \
 writing rules for a short Yesterday / Today / Blockers report in {user}’s voice.
 
+Progress: set_status {summary} quietly sets your dwarf’s current step, waiting on and next step (1–3 lines) at milestones. It overrides automatic summaries for 15 minutes; an empty string restores automatic updates.
+
 Reporting to {user}: report_to_karl {kind: done|question|blocked|todo, summary, action?, action_type?, url?} persists a \
 report on your node at the top of their attention list and notifies them, including offline. \
 Never message the King. tell_king is a deprecated alias that records a report; nothing enters \
@@ -101,6 +103,7 @@ pub fn tool_definitions() -> Vec<Value> {
     all.push(super::open_in_orca::definition());
     all.extend(notify::definitions());
     all.extend(crate::mcp::king_inbox::definitions());
+    all.push(crate::status_summary::mcp::definition());
     all.extend(lifecycle::definitions());
     all.extend(envoy::definitions());
     all.extend(worktrees::definitions());
@@ -384,6 +387,11 @@ impl<C: Control> McpServer<C> {
             .or_else(|| envoy::call(&mut self.control, &self.review.origin, name, &args))
             .or_else(|| review::call(&mut self.control, &self.review, name, &args))
             .or_else(|| super::open_in_orca::call(&mut self.control, name, &args))
+            .or_else(|| {
+                (name == "set_status").then(|| {
+                    crate::status_summary::mcp::call(&mut self.control, &self.review, &args)
+                })
+            })
             .or_else(|| crate::mcp::king_inbox::call(&mut self.control, &self.review, name, &args))
             .or_else(|| notify::call(&mut self.control, &self.review, name, &args))
             .or_else(|| {

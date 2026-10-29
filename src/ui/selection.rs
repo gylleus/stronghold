@@ -129,6 +129,7 @@ mod tests {
 
     fn node(name: &str, kind: NodeKind) -> Node {
         Node {
+            status_summary: None,
             id: id(name),
             kind,
             label: name.to_string(),

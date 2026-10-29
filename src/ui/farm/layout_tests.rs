@@ -18,6 +18,7 @@ pub(super) fn id(s: &str) -> NodeId {
 
 pub(super) fn node(name: &str, kind: NodeKind, run: Option<&str>, state: NodeState) -> Node {
     Node {
+        status_summary: None,
         id: id(name),
         kind,
         label: name.to_string(),

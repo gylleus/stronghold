@@ -129,6 +129,7 @@ pub struct Node {
     pub branch: Option<String>,
     pub last_output_ms: Option<i64>,
     pub preview: Option<String>,
+    pub status_summary: Option<crate::status_summary::Summary>,
     pub state: NodeState,
     pub worker_state: Option<WorkerState>,
     pub dispatch_status: Option<DispatchStatus>,
@@ -688,6 +689,7 @@ impl ClanSnapshot {
                 continue;
             }
             self.nodes.push(Node {
+                status_summary: None,
                 id: id.clone(),
                 kind: NodeKind::Terminal,
                 label: f.label.clone(),
@@ -888,6 +890,7 @@ fn terminal_node(
         ..StateInputs::new(Some(terminal), None, now_ms)
     };
     Node {
+        status_summary: None,
         id: NodeId::terminal(&terminal.handle),
         kind,
         label: data
@@ -927,6 +930,7 @@ fn worker_node(
     let mut node = match terminal {
         Some(t) => terminal_node(t, NodeKind::Worker, now_ms, data, stalled),
         None => Node {
+            status_summary: None,
             id: NodeId::dispatch(worker.run_id.as_deref().unwrap_or(""), &worker.dispatch_id),
             kind: NodeKind::Worker,
             label: String::new(),

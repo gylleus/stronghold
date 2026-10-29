@@ -230,6 +230,8 @@ pub struct AgentView {
     pub dispatch_status: Option<String>,
     /// Last line Orca previews for the terminal (truncated).
     pub preview: Option<String>,
+    #[serde(default)]
+    pub status_summary: Option<crate::status_summary::Summary>,
 }
 
 /// What a waiting node asks for.
@@ -757,6 +759,7 @@ fn agent_view(node: &Node, snapshot: &ClanSnapshot, inputs: &ViewInputs<'_>) -> 
         worker_state: node.worker_state.as_ref().map(|s| s.to_string()),
         dispatch_status: node.dispatch_status.as_ref().map(|s| s.to_string()),
         preview,
+        status_summary: node.status_summary.clone(),
     }
 }
 

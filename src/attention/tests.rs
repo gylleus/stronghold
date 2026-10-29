@@ -3,6 +3,7 @@ use crate::orca::Terminal;
 
 fn node(name: &str) -> Node {
     Node {
+        status_summary: None,
         id: NodeId::terminal(name),
         kind: NodeKind::Worker,
         label: name.into(),
