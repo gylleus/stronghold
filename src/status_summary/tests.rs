@@ -95,6 +95,12 @@ fn idle_parked_and_dead_dwarves_never_launch_a_model() {
         .unwrap();
     node.state = NodeState::Idle;
     assert!(!eligible(node));
+    assert!(
+        activity(node)
+            .unwrap()
+            .text
+            .contains("No progress update available yet")
+    );
     node.state = NodeState::Working;
     assert!(eligible(node));
     node.parked_at_ms = Some(1);

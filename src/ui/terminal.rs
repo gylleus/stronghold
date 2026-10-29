@@ -1944,7 +1944,7 @@ mod tests {
         let mut dwarf = node(NodeKind::Terminal, true, Some("t1"));
         dwarf.status_summary = Some(crate::status_summary::Summary {
             text: "Gating after rebase; waiting on CI.".into(),
-            updated_at_ms: 0,
+            updated_at_ms: 1,
             source: "auto".into(),
         });
         let output = chat_frame(&dwarf);

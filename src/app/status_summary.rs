@@ -67,6 +67,11 @@ impl StrongholdApp {
                 });
             }
         }
+        for node in &mut snapshot.nodes {
+            if node.status_summary.is_none() {
+                node.status_summary = crate::status_summary::activity(node);
+            }
+        }
         if changed
             || previous
                 != snapshot
