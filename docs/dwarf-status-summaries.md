@@ -47,7 +47,9 @@ five-minute cooldown per dwarf (including failures). A persistent hash over the
 normalized screen, conversation and report prevents repeated model calls. Spinner
 and status chrome are filtered before hashing. Idle, parked and dead dwarves never
 trigger model summarisation. Existing reports and clearly labeled last-message
-excerpts provide free bootstrap content for resting dwarves.
+excerpts provide free bootstrap content for resting dwarves. If neither is available,
+an activity placeholder names the dwarf and its state and explicitly says that no
+progress update is available yet. It does not invent a current task or next step.
 
 `set_status {"summary":"Current step; waiting on …\nNext: …"}` quietly overrides
 automatic text for 15 minutes. An empty string clears the override immediately.

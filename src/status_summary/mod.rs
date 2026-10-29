@@ -26,6 +26,9 @@ pub struct Summary {
 
 impl Summary {
     pub fn stamp(&self, now: i64) -> String {
+        if self.updated_at_ms == 0 {
+            return "awaiting first update".into();
+        }
         format!(
             "updated {} min ago · {}",
             (now - self.updated_at_ms).max(0) / 60_000,
@@ -218,6 +221,19 @@ impl Service {
                 .cloned();
         }
     }
+}
+
+/// Honest zero-cost status when neither a report nor a mapped conversation exists.
+pub fn activity(node: &Node) -> Option<Summary> {
+    (node.live && node.agent.is_some()).then(|| Summary {
+        text: format!(
+            "{} · {}. No progress update available yet.",
+            node.label,
+            crate::ui::clan_view::state_label(node.state)
+        ),
+        updated_at_ms: node.last_output_ms.unwrap_or(0),
+        source: "activity".into(),
+    })
 }
 
 pub fn show(ui: &mut eframe::egui::Ui, node: &Node, now: i64) {

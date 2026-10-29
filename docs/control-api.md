@@ -820,5 +820,5 @@ STRONGHOLD_DATA_DIR=/tmp/stronghold-update-demo cargo run --example restart_to_u
 
 Agent rows also carry `status_summary`: null or an object with `text`,
 `updated_at_ms` (Unix milliseconds), and `source` (`auto`, `agent`, `report`, or
-`last message`). It is shared with the tooltip, details, chat header and MCP reads.
+`last message`, or `activity`). It is shared with the tooltip, details, chat header and MCP reads.
 See [dwarf progress summaries](dwarf-status-summaries.md).

@@ -162,7 +162,8 @@ impl HeadlessControl {
                 .terminal_handle
                 .as_deref()
                 .and_then(|h| crate::status_summary::load(&root, h).ok())
-                .and_then(|c| c.summary(now).cloned());
+                .and_then(|c| c.summary(now).cloned())
+                .or_else(|| crate::status_summary::activity(node));
         }
         let mut view = StatusView::build(&ViewInputs {
             snapshot: Some(&snapshot),
