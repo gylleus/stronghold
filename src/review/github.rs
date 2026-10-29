@@ -400,6 +400,10 @@ impl std::fmt::Display for GhError {
 pub trait GhSource: Send {
     fn view(&self, url: &str, now_ms: i64) -> Result<PrStatus, GhError>;
 
+    fn authored_prs(&self) -> Result<Vec<super::discovery::BranchPr>, GhError> {
+        Ok(Vec::new())
+    }
+
     fn open_prs(&self, _repo: &str) -> Result<Vec<super::discovery::BranchPr>, GhError> {
         Ok(Vec::new())
     }
@@ -430,6 +434,26 @@ impl Default for GhCli {
 }
 
 impl GhSource for GhCli {
+    fn authored_prs(&self) -> Result<Vec<super::discovery::BranchPr>, GhError> {
+        let query = "query($endCursor: String) { viewer { pullRequests(first:100, states:OPEN, after:$endCursor) { nodes { url updatedAt headRefName headRepository { nameWithOwner } } pageInfo { hasNextPage endCursor } } } }";
+        let (ok, stdout, stderr) = run_with_timeout(
+            &self.binary,
+            &[
+                "api",
+                "graphql",
+                "--paginate",
+                "--slurp",
+                "-f",
+                &format!("query={query}"),
+            ],
+            GH_TIMEOUT,
+        )?;
+        if !ok {
+            return Err(classify_failure(&stderr));
+        }
+        parse_authored_prs(&stdout, crate::control::server::now_ms())
+    }
+
     fn open_prs(&self, repo: &str) -> Result<Vec<super::discovery::BranchPr>, GhError> {
         let endpoint = format!("repos/{repo}/pulls?state=open&per_page=100");
         let args = ["api", "--paginate", "--slurp", &endpoint];
@@ -465,6 +489,44 @@ impl GhSource for GhCli {
             .map_err(|e| GhError::Failed(format!("unreadable gh output: {e}")))?;
         parse_view(&json, now_ms).map_err(GhError::Failed)
     }
+}
+
+fn parse_authored_prs(
+    output: &str,
+    now_ms: i64,
+) -> Result<Vec<super::discovery::BranchPr>, GhError> {
+    let pages: Vec<Value> = serde_json::from_str(output)
+        .map_err(|e| GhError::Failed(format!("unreadable authored PRs: {e}")))?;
+    let mut prs = Vec::new();
+    for page in pages {
+        let nodes = page
+            .pointer("/data/viewer/pullRequests/nodes")
+            .and_then(Value::as_array)
+            .filter(|_| page.get("errors").is_none())
+            .ok_or_else(|| GhError::Failed("incomplete authored PR response".into()))?;
+        for node in nodes {
+            // This is the safety net for recent work, not an import of years of abandoned PRs.
+            let updated = node["updatedAt"]
+                .as_str()
+                .and_then(|s| s.parse::<jiff::Timestamp>().ok())
+                .ok_or_else(|| GhError::Failed("authored PR is missing updatedAt".into()))?;
+            if now_ms.saturating_sub(updated.as_millisecond()) > 14 * 24 * 60 * 60_000 {
+                continue;
+            }
+            if let Some(pr) = node["url"].as_str().and_then(super::PrRef::parse) {
+                prs.push(super::discovery::BranchPr {
+                    pr,
+                    head_repo: node
+                        .pointer("/headRepository/nameWithOwner")
+                        .and_then(Value::as_str)
+                        .unwrap_or("")
+                        .into(),
+                    branch: node["headRefName"].as_str().unwrap_or("").into(),
+                });
+            }
+        }
+    }
+    Ok(prs)
 }
 
 impl GhCli {
@@ -774,5 +836,42 @@ mod tests {
             missing.view("https://github.com/o/r/pull/1", 0),
             Err(GhError::Unavailable(_))
         ));
+    }
+}
+
+#[cfg(test)]
+mod authored_tests {
+    use super::*;
+    use serde_json::json;
+    #[test]
+    fn paginated_authored_prs_keep_recent_cross_repo_and_deleted_head_repos() {
+        let now = "2026-10-29T12:00:00Z"
+            .parse::<jiff::Timestamp>()
+            .unwrap()
+            .as_millisecond();
+        let node = |n, date, repo| json!({"url":format!("https://github.com/o/r/pull/{n}"),"updatedAt":date,"headRefName":"other","headRepository":repo});
+        let page = |nodes| json!({"data":{"viewer":{"pullRequests":{"nodes":nodes}}}});
+        let output = json!([
+            page(vec![node(
+                1,
+                "2026-10-28T12:00:00Z",
+                json!({"nameWithOwner":"o/fork"})
+            )]),
+            page(vec![
+                node(2, "2026-10-16T12:00:00Z", Value::Null),
+                node(3, "2025-10-28T12:00:00Z", Value::Null)
+            ])
+        ]);
+        let prs = parse_authored_prs(&output.to_string(), now).unwrap();
+        assert_eq!(prs.iter().map(|p| p.pr.number).collect::<Vec<_>>(), [1, 2]);
+        assert_eq!(prs[0].head_repo, "o/fork");
+        assert!(prs[1].head_repo.is_empty());
+        assert!(
+            parse_authored_prs(
+                &json!([{"errors":[{"message":"Unavailable"}]}]).to_string(),
+                now
+            )
+            .is_err()
+        );
     }
 }

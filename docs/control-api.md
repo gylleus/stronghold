@@ -340,6 +340,17 @@ including section and reason. Review alerts still receive live PR evidence when 
 These methods change things. The terminal ones type into agents' terminals and the whip
 settings are saved to disk, so only use them deliberately.
 
+### `run_inspector`
+
+Starts one Inspector pass with the current model, mode and candidate cap. Takes no
+parameters, returns `{"outcome":"starting","mode":"live|dry_run"}`. Leaves the saved
+schedule and settings unchanged. The session refuses overlapping passes. Completion is
+recorded under `<data>/inspector/reports/`; a starting receipt is not a completed pass.
+
+```sh
+stronghold ctl run_inspector
+```
+
 ### `send`
 
 Types text into an agent's terminal. This needs a live terminal, so it does not work on

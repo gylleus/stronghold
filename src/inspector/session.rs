@@ -269,9 +269,30 @@ fn launch(
         "An Inspector terminal is already live"
     );
     let client = crate::orca::OrcaClient::new();
+    use crate::review::github::GhSource;
+    let gh = super::prs::Lookup::default();
+    let authored = gh.authored_prs();
+    let queue = crate::review::ReviewQueue::load(&data.join("review-queue.json"));
+    let mut reports =
+        crate::agent_reports::Store::open(&data.join(crate::agent_reports::FILE))?.reports;
+    reports.extend(
+        crate::history::History::new(data)
+            .read()?
+            .events
+            .into_iter()
+            .filter_map(|e| e.report),
+    );
     let mut sampled = Vec::new();
     let total = candidates.len();
     for mut c in candidates {
+        for report in &reports {
+            if (report.origin.terminal_handle.as_deref() == Some(&c.handle)
+                || report.node_id == c.id)
+                && !c.reports.iter().any(|r| r["id"] == report.id)
+            {
+                c.reports.push(serde_json::to_value(report)?);
+            }
+        }
         if let Ok(screen) = client.terminal_read_screen(&c.handle) {
             if let Some(path) = &c.worktree {
                 let mut command = std::process::Command::new("git");
@@ -283,6 +304,7 @@ fn launch(
             }
             c.screen = screen.tail.into_iter().rev().take(40).collect();
             c.screen.reverse();
+            super::prs::collect(&mut c, &authored, &queue, &gh);
             sampled.push(c);
         }
     }

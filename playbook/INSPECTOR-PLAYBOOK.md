@@ -36,9 +36,17 @@ Action is an object with kind and the fields below. Evidence is at most 600 char
 quoted facts, including the relevant SHAs, report id or question. The app revalidates fixes
 and records an undoable correction attributed to the inspected dwarf.
 
-- mark_pr_ready {pr_url}: an open, non-draft PR from this dwarf's branch has a ✅ ready
-  marker naming its current head SHA, yet no review-queue entry. Standalone dwarves and
-  coordinators only; never run workers. Do not infer readiness from green CI alone.
+- mark_pr_ready {pr_url}: an **open PR (including a draft)** clearly belongs to this dwarf
+  and is missing from the review queue. Check the dossier's PR evidence and queue membership,
+  including terminal output, transcript tools, reports, and local/pushed git branches. The PR
+  may be in another repo, on another branch, or stacked on another PR. Quote the evidence
+  establishing ownership and attribute the fix to this dwarf's agent id. No ready marker is
+  required: this fix registers visibility, not approval. Drafts belong in `not_ready`; other
+  PRs use the normal marker/CI rules. Never duplicate, reopen, or reset an existing queue row.
+  A mention, account authorship, or shared git ref alone does not prove dwarf ownership.
+  If closed/merged (including merged into a stack), unknown, or ownership is unclear, do not
+  fix it; name the PR and reason in the pass report. Lookup failures are unknown, not absent.
+  Standalone dwarves and coordinators only; never run workers.
 - release_review_hold {pr_url}: the dwarf truly started unrelated new work. A side
   conversation or a changed Working/Idle/Done state is not sufficient. A visible review
   entry normally keeps it in Storage until resolved or its hold is released.

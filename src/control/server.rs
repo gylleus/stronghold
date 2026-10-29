@@ -77,6 +77,7 @@ pub const ACTION_METHODS: &[&str] = &[
     "inspector_fix",
     "inspector_undo",
     "run_lorekeeper",
+    "run_inspector",
     "notify",
     "ask",
     "finish",

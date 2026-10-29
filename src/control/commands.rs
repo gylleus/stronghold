@@ -149,6 +149,7 @@ pub enum ControlCommand {
     /// Review queue methods (`pr_ready`, `review_queue`, …), answered by the app.
     Review(crate::review::ReviewCommand),
     InspectorFix(crate::inspector::FixRequest),
+    RunInspector,
     RunLorekeeper {
         dry_run: Option<bool>,
     },
@@ -196,6 +197,7 @@ impl ControlCommand {
             })
         };
         let result = match method {
+            "run_inspector" => Ok(Self::RunInspector),
             "run_lorekeeper" => p
                 .bool("dry_run")
                 .map(|dry_run| Self::RunLorekeeper { dry_run }),
