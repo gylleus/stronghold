@@ -865,6 +865,35 @@ mod tests {
     }
 
     #[test]
+    fn missing_draft_fix_preserves_attribution_and_repeated_fix_cannot_reset_queue_state() {
+        let mut f = Fixture::new();
+        let mut journal = f.journal();
+        let action = Action::MarkPrReady { pr_url: URL.into() };
+        assert!(
+            f.apply(&mut journal, action.clone(), Mode::Live)
+                .unwrap()
+                .applied
+        );
+        assert_eq!(
+            f.review.get(URL).unwrap().origin.terminal_handle.as_deref(),
+            Some("t1")
+        );
+        let status = crate::review::github::parse_view(&serde_json::json!({
+            "number":1,"title":"Draft","url":URL,"state":"OPEN","isDraft":true,"headRefOid":"abc","statusCheckRollup":[],"comments":[],"body":""
+        }), 11).unwrap();
+        f.review.apply_status(URL, Ok(status), 11);
+        assert_eq!(
+            crate::review::view::section(f.review.get(URL).unwrap()).0,
+            crate::review::view::ReviewSection::NotReady
+        );
+        f.review.dismiss(URL, 12);
+        let before = f.review.clone();
+        assert!(!f.apply(&mut journal, action, Mode::Live).unwrap().applied);
+        assert_eq!(f.review, before);
+        assert_eq!(f.review.entries().count(), 1);
+    }
+
+    #[test]
     fn workers_are_refused_even_in_dry_run_or_with_mismatched_kind() {
         for which in 0..3 {
             let mut n = node();

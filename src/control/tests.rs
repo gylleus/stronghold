@@ -1256,3 +1256,12 @@ fn lorekeeper_manual_action_parses_optional_mode() {
     );
     assert!(super::server::ACTION_METHODS.contains(&"run_lorekeeper"));
 }
+
+#[test]
+fn inspector_one_pass_command_is_an_action() {
+    assert!(matches!(
+        ControlCommand::parse("run_inspector", &serde_json::json!({})).unwrap(),
+        Ok(ControlCommand::RunInspector)
+    ));
+    assert!(super::server::ACTION_METHODS.contains(&"run_inspector"));
+}

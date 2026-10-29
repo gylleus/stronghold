@@ -24,6 +24,12 @@ pub struct Candidate {
     pub ask: Option<String>,
     pub screen: Vec<String>,
     pub transcript: Option<PathBuf>,
+    #[serde(default)]
+    pub prs: Vec<super::prs::Evidence>,
+    #[serde(default)]
+    pub git_refs: Vec<String>,
+    #[serde(default)]
+    pub pr_errors: Vec<String>,
 }
 
 pub fn eligible(node: &Node) -> bool {
@@ -68,6 +74,18 @@ impl Candidate {
                 &self.screen
             }),
             digest((&self.branch, &self.head_sha, &reviews)),
+            digest(
+                self.prs
+                    .iter()
+                    .map(|p| {
+                        (
+                            &p.url,
+                            p.in_review_queue,
+                            p.status.as_ref().map(|s| (&s.state, &s.head_sha)),
+                        )
+                    })
+                    .collect::<Vec<_>>(),
+            ),
             digest((&self.reports, &self.ask)),
         ]
     }
@@ -126,6 +144,9 @@ mod tests {
             ask: None,
             screen: vec![],
             transcript: None,
+            prs: vec![],
+            git_refs: vec![],
+            pr_errors: vec![],
         }
     }
     #[test]

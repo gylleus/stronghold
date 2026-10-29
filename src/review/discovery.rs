@@ -83,6 +83,28 @@ pub fn match_branches(targets: &[Target], prs: &[BranchPr], now_ms: i64) -> Vec<
         .collect()
 }
 
+/// The authenticated user's PRs remain discoverable after a checkout or dwarf disappears.
+/// Preserve exact branch attribution where available; authorship alone cannot name a dwarf.
+pub fn authored_marks(targets: &[Target], prs: &[BranchPr], now_ms: i64) -> Vec<ReadyMark> {
+    let matched = match_branches(targets, prs, now_ms);
+    prs.iter()
+        .map(|p| {
+            matched
+                .iter()
+                .find(|m| m.pr == p.pr)
+                .cloned()
+                .unwrap_or_else(|| ReadyMark {
+                    pr: p.pr.clone(),
+                    title: None,
+                    summary: None,
+                    origin: Origin::default(),
+                    source: MarkSource::Discovered,
+                    at_ms: now_ms,
+                })
+        })
+        .collect()
+}
+
 /// Both MCP report names persist the same Report; replay also covers reports made offline
 /// or before automatic discovery existed. A report can mention more than one PR.
 pub fn report_marks(report: &Report) -> Vec<ReadyMark> {

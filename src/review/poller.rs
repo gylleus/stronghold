@@ -161,7 +161,10 @@ fn run(
 
 /// Cache successes and failures alike so changing terminals never hammers GitHub.
 #[derive(Default)]
-struct DiscoveryCache(BTreeMap<String, (Instant, Result<Vec<BranchPr>, GhError>)>);
+struct DiscoveryCache {
+    repos: BTreeMap<String, (Instant, Result<Vec<BranchPr>, GhError>)>,
+    authored: Option<(Instant, Result<Vec<BranchPr>, GhError>)>,
+}
 
 impl DiscoveryCache {
     fn discover(
@@ -172,11 +175,11 @@ impl DiscoveryCache {
         now: i64,
     ) -> Vec<ReadyMark> {
         let repos: BTreeSet<_> = targets.iter().map(|t| t.repo.clone()).collect();
-        self.0.retain(|repo, _| repos.contains(repo));
+        self.repos.retain(|repo, _| repos.contains(repo));
         let mut found = Vec::new();
         for repo in repos {
             let cached = self
-                .0
+                .repos
                 .entry(repo.clone())
                 .or_insert_with(|| (Instant::now(), source.open_prs(&repo)));
             if cached.0.elapsed() >= ttl {
@@ -191,6 +194,17 @@ impl DiscoveryCache {
                     }
                 }
             }
+        }
+        if self
+            .authored
+            .as_ref()
+            .is_none_or(|(at, _)| at.elapsed() >= ttl)
+        {
+            self.authored = Some((Instant::now(), source.authored_prs()));
+        }
+        match &self.authored.as_ref().unwrap().1 {
+            Ok(prs) => found.extend(super::discovery::authored_marks(targets, prs, now)),
+            Err(e) => log::warn!("review: discovering authored PRs: {e}"),
         }
         found
     }
@@ -239,6 +253,38 @@ mod tests {
             std::thread::sleep(Duration::from_millis(5));
         }
         got
+    }
+
+    #[test]
+    fn authored_discovery_covers_unwatched_repos_without_live_worktrees_and_is_cached() {
+        struct Account(std::sync::atomic::AtomicUsize);
+        impl GhSource for Account {
+            fn view(&self, _: &str, _: i64) -> Result<PrStatus, GhError> {
+                unreachable!()
+            }
+            fn authored_prs(&self) -> Result<Vec<BranchPr>, GhError> {
+                self.0.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                Ok(vec![BranchPr {
+                    pr: crate::review::PrRef::parse("https://github.com/o/unwatched/pull/2328")
+                        .unwrap(),
+                    head_repo: "o/unwatched".into(),
+                    branch: "other-checkout".into(),
+                }])
+            }
+        }
+        let account = Account(std::sync::atomic::AtomicUsize::new(0));
+        let mut cache = DiscoveryCache::default();
+        let marks = cache.discover(&account, &[], Duration::from_secs(60), 1);
+        assert_eq!(marks.len(), 1);
+        assert_eq!(marks[0].pr.number, 2328);
+        assert!(marks[0].origin.terminal_handle.is_none());
+        let mut queue = crate::review::ReviewQueue::default();
+        queue.add(&marks[0]);
+        for mark in cache.discover(&account, &[], Duration::from_secs(60), 2) {
+            queue.add(&mark);
+        }
+        assert_eq!(queue.entries().count(), 1);
+        assert_eq!(account.0.load(std::sync::atomic::Ordering::Relaxed), 1);
     }
 
     #[test]

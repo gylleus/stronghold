@@ -5,6 +5,7 @@ pub mod coordinators;
 pub mod corrections;
 pub mod dossier;
 pub mod mcp;
+pub mod prs;
 pub mod report;
 pub mod session;
 pub mod settings;

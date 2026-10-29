@@ -263,6 +263,17 @@ pub fn call(
         let root = crate::claude::hook::data_dir().join("inspector");
         let run = std::env::var(super::session::RUN_ENV).ok();
         let saved = authenticate(&root, run.as_deref(), origin.terminal_handle.as_deref())?;
+        if name == "inspector_fix" && args["action"]["kind"] == "mark_pr_ready" {
+            use crate::review::github::GhSource;
+            let c = target(&saved, args["agent"].as_str().context("Missing agent")?)?;
+            let url = args["action"]["pr_url"]
+                .as_str()
+                .context("Missing PR URL")?;
+            let status = crate::review::github::GhCli::default()
+                .view(url, crate::control::server::now_ms())
+                .map_err(|e| anyhow::anyhow!(e.to_string()))?;
+            super::prs::validate_fix(c, url, &status)?;
+        }
         execute(
             control,
             &root,

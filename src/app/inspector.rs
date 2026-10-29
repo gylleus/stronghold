@@ -46,6 +46,27 @@ impl AppInspector {
 }
 
 impl StrongholdApp {
+    pub(super) fn control_run_inspector(
+        &mut self,
+        ctx: &egui::Context,
+    ) -> Result<Value, ControlError> {
+        let settings = self.whip_window.inspector().clone();
+        let clan = self
+            .data
+            .clone()
+            .ok_or_else(|| failed("Clan data not ready"))?;
+        self.inspector
+            .session
+            .start(
+                &settings,
+                self.inspector_candidates(),
+                clan,
+                repaint_once(ctx),
+            )
+            .map_err(failed)?;
+        Ok(json!({"outcome":"starting", "mode":settings.mode}))
+    }
+
     fn inspector_candidates(&self) -> Vec<Candidate> {
         let Some(snapshot) = &self.snapshot else {
             return vec![];
@@ -98,6 +119,9 @@ impl StrongholdApp {
                     reports,
                     ask: self.asks.get(handle).map(|a| a.question.clone()),
                     screen: vec![],
+                    prs: vec![],
+                    git_refs: vec![],
+                    pr_errors: vec![],
                     transcript: self
                         .claude_data
                         .as_ref()
