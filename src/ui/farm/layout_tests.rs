@@ -4470,6 +4470,9 @@ fn royal_row_fills_width_proportionally_and_reserves_the_central_pile() {
                 let gems = super::gold::area(&scene);
                 let wall = super::gold::partition(&scene);
                 assert!(!gold.intersects(gems));
+                assert!(gold.bottom() < gems.top(), "gold stays above gems");
+                assert!((gold.center().x - gems.center().x).abs() < 0.01);
+                assert!(gems.width() <= 1.21 * scene.court_cell());
                 assert!(scene.storage.contains_rect(wall));
                 assert!(!display.intersects(wall));
                 assert!((display.center().x - scene.storage.center().x).abs() < 0.01);
