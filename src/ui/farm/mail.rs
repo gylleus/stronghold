@@ -87,8 +87,8 @@ pub fn path(scene: &Scene, from: (Pos2, bool), to: (Pos2, bool)) -> Vec<Pos2> {
     if let Some(room) = scene.audience
         && room.contains(from.0)
         && room.contains(to.0)
-        && super::attention::row_at(room, from.0.y, scene.cell())
-            == super::attention::row_at(room, to.0.y, scene.cell())
+        && super::attention::row_at(room, from.0.y, scene.court_cell())
+            == super::attention::row_at(room, to.0.y, scene.court_cell())
     {
         return vec![from.0, to.0];
     }

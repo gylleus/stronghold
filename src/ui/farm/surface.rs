@@ -16,9 +16,9 @@ pub(super) fn width(envoy: bool) -> f32 {
 
 pub(super) fn scale(size: Vec2, px: f32, envoy: bool) -> f32 {
     let available = (size.x - 6.5 * CELL * px).max(size.x * 0.45);
-    px.clamp(1.5, 2.0)
+    px.clamp(1.0, 2.0)
         .min(available / width(envoy))
-        .min(size.y * 0.45 / height(envoy))
+        .min(size.y * 0.35 / height(envoy))
         .max(0.01)
 }
 

@@ -406,7 +406,8 @@ impl FrameShape {
         if let (Some(old), Some(new)) = (self.audience_rect(), scene.audience)
             && old.contains(at)
         {
-            let moved = new.right_top() + (at - old.right_top()) * (scene.px / self.px);
+            let moved = new.right_top()
+                + (at - old.right_top()) * (scene.throne_hall.width() / self.throne_hall.width());
             if new.contains(moved) {
                 return moved;
             }
@@ -426,8 +427,24 @@ impl FrameShape {
     /// Draws `scene` with this scale and band, its dwarves resized to the scale.
     fn apply(self, scene: &mut Scene) {
         let ratio = self.px / scene.px;
+        let court_ratio = self.throne_hall.width() / scene.throne_hall.width();
+        let court_ids: HashSet<_> = scene
+            .dwarves
+            .iter()
+            .filter(|d| {
+                matches!(
+                    scene.destination(d),
+                    Spot::King | Spot::Audience(_) | Spot::Storage(_)
+                )
+            })
+            .map(|d| d.id.clone())
+            .collect();
         for dwarf in &mut scene.dwarves {
-            dwarf.size *= ratio;
+            dwarf.size *= if court_ids.contains(&dwarf.id) {
+                court_ratio
+            } else {
+                ratio
+            };
         }
         scene.px = self.px;
         scene.surface_y = self.surface_y;
@@ -1162,20 +1179,44 @@ impl FarmView {
         {
             let top = transform * room.label_top;
             let width = (room.chamber.width() * transform.scaling).min(240.0);
+            let height =
+                ((rooms::LABEL_GAP * scene.cell() - scene.px) * transform.scaling).min(22.0);
             (
-                Rect::from_min_size(top - vec2(width / 2.0, 0.0), vec2(width, 22.0)),
-                format!("▾ Resting area · {count}"),
+                Rect::from_min_size(top - vec2(width / 2.0, 0.0), vec2(width, height)),
+                if height < 20.0 {
+                    format!("▾ Rest · {count}")
+                } else {
+                    format!("▾ Resting area · {count}")
+                },
             )
         } else {
             return false;
         };
-        let response = ui
-            .put(rect, egui::Button::new(text).truncate())
-            .on_hover_text(if collapsed {
-                "Expand resting area (z)"
-            } else {
-                "Collapse resting area (z)"
-            });
+        // A normal button's minimum height would cover sleepers in a dense pane.
+        let response = if rect.height() < 22.0 {
+            let response = ui.interact(
+                rect,
+                ui.id().with("compact_resting_toggle"),
+                egui::Sense::click(),
+            );
+            let visuals = ui.style().interact(&response);
+            ui.painter().rect_filled(rect, 3.0, visuals.bg_fill);
+            ui.painter().text(
+                rect.center(),
+                Align2::CENTER_CENTER,
+                text,
+                FontId::proportional(rect.height() * 0.75),
+                visuals.text_color(),
+            );
+            response
+        } else {
+            ui.put(rect, egui::Button::new(text).truncate())
+        }
+        .on_hover_text(if collapsed {
+            "Expand resting area (z)"
+        } else {
+            "Collapse resting area (z)"
+        });
         if response.clicked() {
             self.toggle_resting_area();
         }
@@ -1453,8 +1494,8 @@ impl FarmView {
             .then_some(self.frame_shape)
             .flatten();
         let (audience_room, audience_cell) = target_frame
-            .map(|frame| (frame.audience_rect(), layout::cell_size(frame.px)))
-            .unwrap_or((scene.audience, scene.cell()));
+            .map(|frame| (frame.audience_rect(), frame.throne_hall.width() / 4.0))
+            .unwrap_or((scene.audience, scene.court_cell()));
         let audience = audience_room.map(|room| (room.right_top(), audience_cell));
         let audience_steady = self.advanced_audience == audience;
         self.advanced_audience = audience;
@@ -1750,9 +1791,6 @@ fn paint_ground(
         sprites.passage(painter, gallery, px);
         sprites.gallery(painter, gallery, px);
     }
-    for wall in scene.work_walls() {
-        sprites.masonry(painter, wall);
-    }
     for tunnel in &scene.tunnels {
         let local = scene.tunnel_ladder(tunnel);
         sprites.passage(painter, local, px);
@@ -1782,10 +1820,25 @@ fn paint_ground(
         sprites.deco(painter, plant.deco, plant.foot, px, 1.0);
     }
     ledger::paint(painter, sprites, scene, ledger_count);
-    sprites.masonry(painter, scene.throne_hall);
+    sprites.masonry(painter, scene.court());
+    let court_px = scene.court_cell() / layout::CELL;
+    // The seat and red carpet share a floor with the treasury and Audience slots.
+    let seat = Rect::from_min_max(
+        scene.throne_hall.min,
+        scene.throne_hall.max - vec2(0.0, 0.8 * scene.court_cell()),
+    );
+    sprites.throne_hall(painter, seat, court_px);
     attention::paint_room(painter, sprites, scene, palette);
-    sprites.throne_hall(painter, scene.throne_hall, px);
-    sprites.masonry(painter, scene.storage);
+    label(
+        painter,
+        scene.throne_hall.center_top() + vec2(0.0, 2.0 * court_px),
+        Align2::CENTER_TOP,
+        "Throne room",
+        FontId::proportional((5.0 * court_px).clamp(9.0, 18.0)),
+        scene.throne_hall.width(),
+        court_px,
+        palette,
+    );
     for tunnel in &scene.tunnels {
         if tunnel.key == TunnelKey::RestingArea {
             resting::paint(painter, sprites, scene, tunnel, still);
@@ -1854,12 +1907,13 @@ fn paint_ground(
         &crate::user::name(),
         FontId::monospace(10.0 + 2.0 * px),
     );
+    let px = court_px;
     label(
         painter,
         scene.storage.left_top() + vec2(4.0 * px, 3.0 * px),
         Align2::LEFT_TOP,
         "Treasury · Ready for review",
-        font,
+        FontId::monospace((5.0 * px).clamp(8.0, 18.0)),
         scene.storage.width(),
         px,
         palette,
@@ -1880,9 +1934,8 @@ fn paint_ground(
         })
         .enumerate()
     {
-        let (row, col) = (i / 4, i % 4);
-        let min = scene.storage.left_top()
-            + vec2(30.0 + col as f32 * 20.0, 13.0 + row as f32 * 12.0) * px;
+        let min = scene.storage.right_top()
+            + vec2(-(i as f32 + 1.0) * layout::SLOT * layout::CELL, 12.0) * px;
         sprites.pile(
             painter,
             Rect::from_min_size(min, vec2(18.0, 14.0) * px),

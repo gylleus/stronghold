@@ -95,14 +95,14 @@ pub(super) fn paint_examination(
 }
 
 pub(super) fn post(scene: &Scene) -> Pos2 {
-    scene.storage.center_bottom() - vec2(0.0, scene.cell() * 0.5)
+    scene.gallery.right_center() - vec2(scene.cell(), 0.0)
 }
 
 /// Stay on the target's row, including the room's leftmost slot. A hidden target is never
 /// passed here: layout falls back to patrol, including when its resting room is collapsed.
 pub(super) fn beside(scene: &Scene, target: &Dwarf) -> Pos2 {
-    let left = target.pos - vec2(scene.cell() * 0.65, 0.0);
-    let right = target.pos + vec2(scene.cell() * 0.65, 0.0);
+    let left = target.pos - vec2(target.size * 0.65, 0.0);
+    let right = target.pos + vec2(target.size * 0.65, 0.0);
     let room = match scene.destination(target) {
         Spot::Mouth(key, _) | Spot::Chamber(key, _) => {
             scene.tunnels.iter().find(|t| &t.key == key).map(|t| {
@@ -450,7 +450,7 @@ fn stops(scene: &Scene) -> Vec<Stop> {
     if let Some(room) = scene.audience {
         stops.push(Stop {
             spot: Spot::Audience(0),
-            pos: super::attention::position(room, 0, 0, scene.cell()),
+            pos: super::attention::position(room, 0, 0, scene.court_cell()),
         });
     }
     if let Some(room) = scene.comms {

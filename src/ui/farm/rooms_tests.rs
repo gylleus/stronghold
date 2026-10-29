@@ -648,7 +648,7 @@ fn audience_shrinks_with_occupants_and_keeps_only_a_small_empty_room_during_grac
     let occupied = draw(queue.ordered_entries(), 1).audience.unwrap();
     queue.remove(&NodeId(queue.ordered_entries()[0].node_id.clone()));
     let smaller = draw(queue.ordered_entries(), 2).audience.unwrap();
-    assert!(smaller.height() < occupied.height());
+    assert!(smaller.width() < occupied.width());
     let empty = draw(&[], 3).audience.unwrap();
     assert!(empty.width() < smaller.width());
     assert_eq!(draw(&[], 3 + GRACE_MS - 1).audience, Some(empty));
@@ -728,8 +728,8 @@ fn audience_remains_joined_to_the_throne() {
         assert!(!room.shrink(0.01).intersects(scene.throne_hall));
     }
     let room = target.audience.unwrap();
-    let from = super::attention::position(room, 1, 0, target.cell());
-    let to = super::attention::position(room, 0, 2, target.cell());
+    let from = super::attention::position(room, 0, 0, target.court_cell());
+    let to = super::attention::position(room, 0, 2, target.court_cell());
     let path = super::motion::route(from, to, &Spot::Audience(3), &Spot::Audience(2), &target);
     assert!(path.iter().all(|p| room.contains(*p)));
     assert_eq!(path.first(), Some(&from));
@@ -1007,7 +1007,8 @@ fn compact_audience_tracks_current_slots_even_after_a_large_saved_crowd() {
     }
     let full = draw(&queue, &mut plan, 2);
     assert!(
-        full.audience.unwrap().height() / full.cell() > one.audience.unwrap().height() / one.cell()
+        full.audience.unwrap().width() / full.court_cell()
+            > one.audience.unwrap().width() / one.court_cell()
     );
     plan = serde_json::from_str(&serde_json::to_string(&plan).unwrap()).unwrap();
     for node in &workers[1..] {

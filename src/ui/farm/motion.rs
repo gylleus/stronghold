@@ -15,7 +15,7 @@ pub fn route(from: Pos2, to: Pos2, from_spot: &Spot, to_spot: &Spot, scene: &Sce
         && room.contains(from)
         && room.contains(to)
     {
-        let x = super::attention::entrance_x(room, scene.cell());
+        let x = super::attention::entrance_x(room, scene.court_cell());
         return if from.y == to.y {
             vec![from, to]
         } else {
@@ -63,7 +63,7 @@ pub(super) fn spot_anchor(spot: &Spot, scene: &Scene) -> Pos2 {
             .find(|tunnel| tunnel.key == *key)
             .map_or(king, |tunnel| tunnel.chamber.center()),
         Spot::Audience(_) => scene.audience.map_or(king, |room| {
-            super::attention::position(room, 0, 0, scene.cell())
+            super::attention::position(room, 0, 0, scene.court_cell())
         }),
         Spot::Landing(_) => scene.landing.center(),
         Spot::Storage(_) => scene.storage.center(),
@@ -192,7 +192,7 @@ pub(super) fn gallery_route(at: Pos2, spot: &Spot, scene: &Scene) -> Vec<Pos2> {
     }
     if !scene.gallery.contains(at) {
         if let Some(room) = scene.audience {
-            let x = super::attention::entrance_x(room, scene.cell());
+            let x = super::attention::entrance_x(room, scene.court_cell());
             if room.contains(at)
                 || scene
                     .audience_shaft()
@@ -235,7 +235,7 @@ pub(super) fn gallery_route(at: Pos2, spot: &Spot, scene: &Scene) -> Vec<Pos2> {
     } else {
         match spot {
             Spot::Audience(_) => scene.audience.map_or(at.x, |room| {
-                super::attention::entrance_x(room, scene.cell())
+                super::attention::entrance_x(room, scene.court_cell())
             }),
             Spot::King => scene.throne_hall.center().x,
             Spot::Ledger => scene.ledger.map_or(at.x, |r| r.center().x),

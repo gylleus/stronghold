@@ -11,25 +11,6 @@ use super::{
 use crate::attention::Entry;
 
 pub(super) const FIRST_ROW_Y: f32 = 1.8;
-pub(super) const PER_ROW: usize = 3;
-const THRONE_AND_SHAFTS: f32 = 7.2;
-const MIN_WIDTH: f32 = 3.0;
-pub(super) const MIN_COURT_WIDTH: f32 = THRONE_AND_SHAFTS + MIN_WIDTH;
-
-pub(super) fn width(size: Vec2, a: f32, occupants: usize) -> f32 {
-    let columns = occupants.clamp(1, PER_ROW);
-    let wanted = MIN_WIDTH + (columns - 1) as f32 * super::layout::SLOT;
-    (wanted * a).min((size.x - THRONE_AND_SHAFTS * a).max(MIN_WIDTH * a))
-}
-
-pub(super) fn per_row(width: f32, a: f32) -> usize {
-    (((width / a - 2.0) / super::layout::SLOT).floor() as usize + 1).min(PER_ROW)
-}
-
-pub(super) fn height(slots: usize, width: f32, a: f32) -> f32 {
-    (3.2 + slots.div_ceil(per_row(width, a)).saturating_sub(1) as f32 * ROW) * a
-}
-
 pub(super) fn entrance_x(room: Rect, a: f32) -> f32 {
     room.left() + 0.45 * a
 }
@@ -57,9 +38,8 @@ pub(super) fn paint_access(painter: &Painter, sprites: &Sprites, scene: &Scene) 
 
 pub(super) fn paint_room(painter: &Painter, sprites: &Sprites, scene: &Scene, palette: Palette) {
     let Some(room) = scene.audience else { return };
-    let a = scene.cell();
-    let px = scene.px;
-    sprites.masonry(painter, room);
+    let a = scene.court_cell();
+    let px = scene.court_cell() / super::layout::CELL;
     if let Some(shaft) = scene.audience_shaft() {
         sprites.ladder(painter, shaft.intersect(room.shrink(px)), px);
     }

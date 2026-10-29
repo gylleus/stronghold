@@ -2,8 +2,8 @@
 //! room plan ([`super::rooms`]), so the state → position mapping is testable without drawing.
 //!
 //! The farm is a side view: sky above the surface, the "the user" landing on the surface at the
-//! left, the throne hall under the surface in the middle, the storage chamber at the
-//! right, and horizontal working galleries cut into the rock below. Runs and repos keep
+//! left, one throne-room row beneath the surface walkway, and horizontal working
+//! galleries cut into the rock below. Runs and repos keep
 //! separate horizontal segments, with local ladders and access passages joining the main shaft.
 //! Parked agents sleep in the resting area's beds; coordinators stand at their room's mouth.
 
@@ -356,33 +356,15 @@ impl Scene {
         rows
     }
 
-    /// Stone partitions between packed neighbours, below their shared access passage.
-    pub fn work_walls(&self) -> Vec<Rect> {
-        let mut walls = Vec::new();
-        for tunnel in &self.tunnels {
-            if let Some(next) = self
-                .tunnels
-                .iter()
-                .filter(|t| {
-                    (t.chamber.top() - tunnel.chamber.top()).abs() < self.px
-                        && t.chamber.left() > tunnel.chamber.right()
-                })
-                .min_by(|a, b| a.chamber.left().total_cmp(&b.chamber.left()))
-            {
-                let wall = Rect::from_min_max(
-                    tunnel.chamber.right_top(),
-                    pos2(
-                        self.tunnel_ladder(next).left(),
-                        tunnel.chamber.bottom().max(next.chamber.bottom()),
-                    ),
-                );
-                // Rooms can briefly overlap while gliding into their packed cells.
-                if wall.is_positive() {
-                    walls.push(wall);
-                }
-            }
-        }
-        walls
+    /// The royal row can shrink independently of the working tunnels.
+    pub fn court_cell(&self) -> f32 {
+        self.throne_hall.width() / 4.0
+    }
+
+    pub fn court(&self) -> Rect {
+        self.throne_hall
+            .union(self.storage)
+            .union(self.audience.unwrap_or(self.throne_hall))
     }
 
     pub fn king_shaft(&self) -> Rect {
@@ -395,7 +377,7 @@ impl Scene {
 
     pub fn audience_shaft(&self) -> Option<Rect> {
         let room = self.audience?;
-        let a = self.cell();
+        let a = self.court_cell();
         let x = super::attention::entrance_x(room, a);
         Some(Rect::from_min_max(
             pos2(x - 0.35 * a, room.top() + super::attention::FIRST_ROW_Y * a),
@@ -414,7 +396,6 @@ impl Scene {
 
     /// Shaft from an upper room to the gallery, bending above the Audience and throne hall.
     pub fn upper_shaft(&self, spot: &Spot) -> Vec<Pos2> {
-        let a = self.cell();
         let start = match spot {
             Spot::Landing(_) => pos2(self.entrance_x(), self.surface_y - self.px),
             Spot::Storage(_) => self.storage.center_bottom() - vec2(0.0, self.px),
@@ -422,18 +403,10 @@ impl Scene {
             _ => return vec![],
         };
         let bottom = self.gallery.center().y;
-        let half_width = self.upper_shaft_half_width(spot);
-        if let Some(room) = self.audience {
-            let court = room.union(self.throne_hall);
-            if start.x + half_width > court.left() && start.x - half_width < court.right() {
-                let x = if matches!(spot, Spot::Storage(_)) {
-                    court.right() + half_width + 0.2 * a
-                } else {
-                    court.left() - half_width - 0.2 * a
-                };
-                let turn = court.top() - half_width - 0.2 * a;
-                return vec![start, pos2(start.x, turn), pos2(x, turn), pos2(x, bottom)];
-            }
+        if matches!(spot, Spot::Landing(_)) {
+            let x = self.rect.left() + 0.75 * self.cell();
+            let turn = self.surface_y + 0.65 * self.cell();
+            return vec![start, pos2(start.x, turn), pos2(x, turn), pos2(x, bottom)];
         }
         vec![start, pos2(start.x, bottom)]
     }
@@ -459,7 +432,10 @@ impl Scene {
     }
 
     pub fn hall_door(&self) -> Pos2 {
-        self.throne_hall.center() + vec2(0.0, 0.3 * self.cell())
+        pos2(
+            self.throne_hall.center().x,
+            self.throne_hall.top() + super::attention::FIRST_ROW_Y * self.court_cell(),
+        )
     }
 
     pub fn destination<'a>(&'a self, dwarf: &'a Dwarf) -> &'a Spot {
@@ -503,22 +479,17 @@ pub(super) struct Band {
     landing_left: f32,
     landing_right: f32,
     landing_per_row: usize,
-    storage_per_row: usize,
     storage_w: f32,
     storage_h: f32,
     surface_px: f32,
-    king_offset: f32,
+    court_cell: f32,
     king_x: f32,
-    audience_h: f32,
     audience_w: f32,
 }
 
 impl Band {
     pub(super) fn gallery_top(&self, a: f32) -> f32 {
-        self.surface
-            + 0.4 * a
-            + (self.king_offset + (2.4 * a).max(self.audience_h)).max(self.storage_h)
-            + 0.6 * a
+        self.surface + 1.4 * a + self.storage_h + 0.6 * a
     }
 }
 
@@ -536,50 +507,31 @@ pub(super) fn band(size: Vec2, a: f32, crowd: Crowd) -> Band {
         .max(landing_h + 0.8 * a)
         .max(super::surface::height(crowd.envoy) * surface_px);
     let surface = required_surface.min(size.y * 0.5);
-    // Storage widens towards the throne hall to keep its pile low.
-    let pile = crowd.storage as f32 * SLOT * a + a;
-    let storage_w = (size.x * 0.26)
-        .max(pile.min(size.x * 0.5 - 3.5 * a))
-        .max(3.0 * a);
-    let storage_per_row = ((storage_w / (SLOT * a)).floor() as usize).max(1);
-    let storage_h =
-        ((rows(crowd.storage, storage_per_row) - 1.0) * ROW * a + (2.2 + TAG) * a).max(2.4 * a);
-    let mut king_offset = 0.0;
-    let gold_w = super::gold::WIDTH * a / CELL;
-    let audience_w = super::attention::width(size - vec2(gold_w, 0.0), a, crowd.audience);
-    let mut king_x = size.x * 0.5;
-    let audience_h = if crowd.audience > 0 {
-        let left = landing_left + 0.2 * a;
-        let right = size.x - 0.5 * a - storage_w - 0.2 * a;
-        if right - left >= audience_w + 4.0 * a + gold_w {
-            king_x = king_x.clamp(left + audience_w + 2.0 * a, right - 2.0 * a - gold_w);
-            king_offset = (super::ledger::surface_clearance(a / CELL) - 0.4 * a).max(0.0);
-        } else {
-            king_x = (king_x + audience_w * 0.5).min(size.x - 2.0 * a - gold_w - 0.1 * a);
-            king_offset = storage_h + 1.6 * a;
-        }
-        super::attention::height(crowd.audience, audience_w, a)
-    } else {
+    // One continuous court. Scale this row independently of the excavations below:
+    // adding Audience/review slots must never grow a second royal floor.
+    let audience_cells = if crowd.audience == 0 {
         0.0
+    } else {
+        3.0 + crowd.audience.saturating_sub(1) as f32 * SLOT
     };
-    // Keep the King's gold alcove clear of review dwarves, even in narrow panes.
-    let storage_left = size.x - 0.5 * a - storage_w;
-    if king_x + 2.0 * a + gold_w + 0.2 * a > storage_left {
-        king_offset = king_offset.max(storage_h + 0.6 * a);
-    }
+    let storage_cells = (crowd.storage as f32 * SLOT + 1.0).max(3.0);
+    let court_cells = audience_cells + 4.2 + super::gold::WIDTH / CELL + storage_cells;
+    let court_cell = a.max(CELL).min((size.x - 2.3 * a) / court_cells);
+    let audience_w = audience_cells * court_cell;
+    let storage_w = storage_cells * court_cell;
+    let storage_h = 3.2 * court_cell;
+    let king_x = 1.8 * a + audience_w + 2.0 * court_cell;
     Band {
         surface,
         surface_fits: required_surface <= size.y * 0.5,
         landing_left,
         landing_right,
         landing_per_row,
-        storage_per_row,
         storage_w,
         storage_h,
         surface_px,
-        king_offset,
+        court_cell,
         king_x,
-        audience_h,
         audience_w,
     }
 }
@@ -1064,13 +1016,11 @@ fn layout_rooms(input: &FarmInput, rect: Rect, plan: &mut RoomPlan) -> Scene {
     let a = CELL * px;
     let sub = (CELL * (px - 1.0).max(1.0)).min(a);
 
-    // Surface band: sky, the landing on the surface, chambers just under it. The landing
-    // and storage grow a row per row-full of dwarves.
+    // The surface landing can wrap; the court beneath it always stays one row.
     let band = band(rect.size(), a, crowd);
     let Band {
         surface,
         landing_per_row,
-        storage_per_row,
         storage_h,
         ..
     } = band;
@@ -1082,22 +1032,26 @@ fn layout_rooms(input: &FarmInput, rect: Rect, plan: &mut RoomPlan) -> Scene {
         pos2(landing_left, surface_y - landing_h),
         pos2(landing_right, surface_y),
     );
-    let chamber_h = 2.4 * a;
+    let court_a = band.court_cell;
+    let chamber_h = storage_h;
     let throne_hall = Rect::from_center_size(
         pos2(
             rect.left() + band.king_x,
-            surface_y + 0.4 * a + band.king_offset + chamber_h / 2.0,
+            surface_y + 1.4 * a + chamber_h / 2.0,
         ),
-        vec2(4.0 * a, chamber_h),
+        vec2(4.0 * court_a, chamber_h),
     );
     let audience = (crowd.audience > 0).then(|| {
         Rect::from_min_size(
             throne_hall.left_top() - vec2(band.audience_w, 0.0),
-            vec2(band.audience_w, band.audience_h),
+            vec2(band.audience_w, chamber_h),
         )
     });
     let storage = Rect::from_min_size(
-        pos2(rect.right() - 0.5 * a - band.storage_w, surface_y + 0.4 * a),
+        pos2(
+            throne_hall.right() + (super::gold::WIDTH / CELL + 0.2) * court_a,
+            throne_hall.top(),
+        ),
         vec2(band.storage_w, storage_h),
     );
     let gallery_top = rect.top() + band.gallery_top(a);
@@ -1212,7 +1166,13 @@ fn layout_rooms(input: &FarmInput, rect: Rect, plan: &mut RoomPlan) -> Scene {
                 Spot::Comms,
                 comms.expect("Envoy has a room").dwarf_position(),
             ),
-            Home::King => (Spot::King, throne_hall.center_bottom() - vec2(0.0, 0.6 * a)),
+            Home::King => (
+                Spot::King,
+                pos2(
+                    throne_hall.center().x,
+                    throne_hall.top() + super::attention::FIRST_ROW_Y * court_a,
+                ),
+            ),
             Home::Landing => {
                 let k = landing_n;
                 landing_n += 1;
@@ -1227,16 +1187,18 @@ fn layout_rooms(input: &FarmInput, rect: Rect, plan: &mut RoomPlan) -> Scene {
                 let k = storage_n;
                 storage_n += 1;
                 pr_ready += usize::from(is_pr);
-                let (row, col) = (k / storage_per_row, k % storage_per_row);
+                let col = k;
                 let pos = pos2(
-                    storage.right() - (col as f32 + 0.5) * SLOT * a,
-                    storage.bottom() - (0.5 + TAG) * a - row as f32 * ROW * a,
+                    storage.right() - (col as f32 + 0.5) * SLOT * court_a,
+                    storage.top() + super::attention::FIRST_ROW_Y * court_a,
                 );
                 (Spot::Storage(k), pos)
             }
         };
         let size = if home == Home::Comms {
             CELL * band.surface_px
+        } else if matches!(home, Home::King | Home::Storage) {
+            court_a
         } else {
             a
         };
@@ -1298,14 +1260,13 @@ fn layout_rooms(input: &FarmInput, rect: Rect, plan: &mut RoomPlan) -> Scene {
     }
     let mut audience_slots = HashMap::new();
     if let Some(room) = audience {
-        let per_row = super::attention::per_row(room.width(), a);
         let mut slot = 0;
         for (k, node) in audience_nodes.iter().enumerate() {
             let mut placed = dwarf(
                 node,
                 Spot::Audience(k),
-                super::attention::position(room, slot / per_row, slot % per_row, a),
-                a,
+                super::attention::position(room, 0, slot, court_a),
+                court_a,
                 Home::Audience,
                 false,
                 input.now_ms,
@@ -1353,11 +1314,10 @@ fn layout_rooms(input: &FarmInput, rect: Rect, plan: &mut RoomPlan) -> Scene {
         let k = behind.entry(root.clone()).or_default();
         let dir = if at.facing_right { -1.0 } else { 1.0 };
         let step = (at.size + sub) / 2.0 + *k as f32 * sub;
+        let sub = sub.min(at.size);
         let pos = if let (Some(room), Some(slot)) = (audience, audience_slots.get(&root)) {
-            let per_row = super::attention::per_row(room.width(), a);
             let slot = slot + 1 + *k;
-            super::attention::position(room, slot / per_row, slot % per_row, a)
-                + vec2(0.0, (a - sub) / 2.0)
+            super::attention::position(room, 0, slot, court_a) + vec2(0.0, (court_a - sub) / 2.0)
         } else {
             pos2(at.pos.x + dir * step, at.pos.y + (at.size - sub) / 2.0)
         };
