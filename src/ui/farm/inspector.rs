@@ -5,7 +5,7 @@ use super::{
     motion,
 };
 use crate::model::NodeId;
-use eframe::egui::{Pos2, Rect, pos2, vec2};
+use eframe::egui::{Color32, Painter, Pos2, Rect, Stroke, pos2, vec2};
 use std::hash::{Hash, Hasher};
 
 pub(super) const IDLE_ID: &str = "hold:inspector";
@@ -14,6 +14,84 @@ const PAUSE_S: f64 = 2.5;
 
 pub(super) fn idle_id() -> NodeId {
     NodeId(IDLE_ID.into())
+}
+
+/// Follow the current dossier's target, including while the Inspector walks over.
+pub(super) fn paint_examination(
+    painter: &Painter,
+    scene: &Scene,
+    placed: &[Placed],
+    now: f64,
+    still: bool,
+) {
+    let Some(target) = scene.dwarves.iter().find_map(|d| {
+        if d.kind == crate::model::NodeKind::Inspector
+            && let Spot::Trail(target, _) = &d.spot
+        {
+            Some(target)
+        } else {
+            None
+        }
+    }) else {
+        return;
+    };
+    let Some((dwarf, at)) = scene
+        .dwarves
+        .iter()
+        .zip(placed)
+        .find(|(d, _)| &d.id == target)
+    else {
+        return;
+    };
+    let size = dwarf.size;
+    let phase = if still {
+        0.5
+    } else {
+        (now as f32 * 1.8).sin() * 0.5 + 0.5
+    };
+    let ink = Color32::from_rgb(246, 207, 116);
+    let stroke = Stroke::new(scene.px.max(1.0), ink);
+    let focus = Rect::from_center_size(at.pos, vec2(size * 0.92, size * 0.96));
+    let arm = size * 0.18;
+    for (corner, dx, dy) in [
+        (focus.left_top(), 1.0, 1.0),
+        (focus.right_top(), -1.0, 1.0),
+        (focus.left_bottom(), 1.0, -1.0),
+        (focus.right_bottom(), -1.0, -1.0),
+    ] {
+        painter.line_segment([corner + vec2(dx * arm, 0.0), corner], stroke);
+        painter.line_segment([corner, corner + vec2(0.0, dy * arm)], stroke);
+    }
+    // A narrow light sweep rather than a flashing whole-body highlight.
+    let y = focus.top() + focus.height() * (0.15 + phase * 0.7);
+    painter.rect_filled(
+        Rect::from_center_size(pos2(at.pos.x, y), vec2(focus.width(), size * 0.12)),
+        0.0,
+        ink.gamma_multiply(0.12),
+    );
+    painter.line_segment(
+        [pos2(focus.left(), y), pos2(focus.right(), y)],
+        Stroke::new(scene.px, ink.gamma_multiply(0.45)),
+    );
+    let lens = at.pos + vec2(-size * 0.22, -size * 0.72);
+    let radius = size * 0.17;
+    let handle_start = lens + vec2(radius * 0.7, radius * 0.7);
+    let handle_end = lens + vec2(radius * 1.65, radius * 1.65);
+    painter.circle_filled(lens, radius * 1.5, ink.gamma_multiply(0.06 + phase * 0.06));
+    painter.line_segment(
+        [handle_start, handle_end],
+        Stroke::new(scene.px * 2.5, Color32::from_rgb(39, 32, 25)),
+    );
+    painter.line_segment([handle_start, handle_end], Stroke::new(scene.px * 1.4, ink));
+    painter.circle_filled(lens, radius, Color32::from_rgb(39, 45, 43));
+    painter.circle_stroke(lens, radius, stroke);
+    painter.line_segment(
+        [
+            lens + vec2(-radius * 0.45, 0.0),
+            lens + vec2(-radius * 0.1, -radius * 0.4),
+        ],
+        Stroke::new(scene.px, Color32::from_rgb(255, 242, 207)),
+    );
 }
 
 pub(super) fn post(scene: &Scene) -> Pos2 {
