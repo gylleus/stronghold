@@ -7,7 +7,7 @@ use crate::ui::keys::bindings::{DEFINITIONS, Settings};
 
 pub(super) fn section(pane: &mut SettingsPane, ui: &mut egui::Ui) {
     ui.label("Type a shortcut, such as Cmd+], Option+Down or F6. Separate alternatives with ;. Leave a field empty to disable it.");
-    ui.weak("Letters are case-sensitive. Cmd shortcuts work in inputs; other keys require leaving the input first. Closing sessions always requires leaving the input.");
+    ui.weak("Letters are case-sensitive. Cmd shortcuts work in inputs except Backspace, which keeps its editing action; other keys require leaving the input first. Closing sessions always requires leaving the input.");
     let changed = pane.keyboard_draft != pane.applied.keyboard;
     let (save, revert) = save_row(ui, pane, changed, "Save keybindings");
     if save {
@@ -102,7 +102,7 @@ mod tests {
         let mut pane = SettingsPane::load(Some(path));
         assert!(!pane.spawn().focus_new);
         assert_eq!(pane.bindings().label(KeyCommand::PrevNode), "Unbound");
-        assert_ne!(pane.bindings().label(KeyCommand::NextNode), "⌘] / j");
+        assert_ne!(pane.bindings().label(KeyCommand::NextNode), "j");
         pane.keyboard_draft
             .overrides
             .insert("next_node".into(), "F6".into());
@@ -110,7 +110,7 @@ mod tests {
         assert_eq!(pane.keyboard_draft.overrides["next_node"], "Option+Down");
         pane.keyboard_draft = Settings::default();
         assert!(pane.save_keyboard());
-        assert_eq!(pane.bindings().label(KeyCommand::NextNode), "⌘] / j");
+        assert_eq!(pane.bindings().label(KeyCommand::NextNode), "j");
     }
 
     #[test]
@@ -125,7 +125,7 @@ mod tests {
             .insert("next_node".into(), "Cmd+[".into());
         assert!(!pane.save_keyboard());
         assert_eq!(std::fs::read(&path).unwrap(), saved);
-        assert_eq!(pane.bindings().label(KeyCommand::NextNode), "⌘] / j");
+        assert_eq!(pane.bindings().label(KeyCommand::NextNode), "j");
         assert!(pane.message.as_ref().unwrap().0);
     }
 }
