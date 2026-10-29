@@ -827,6 +827,7 @@ impl FarmView {
         }
         let pointer = response.hover_pos().map(|p| camera_transform.inverse() * p);
         let gold_hovered = pointer.is_some_and(|p| gold::hit(&scene, p));
+        let spend_hovered = pointer.is_some_and(|p| gold::spend_alcove(&scene).contains(p));
         let tray_hovered = pointer.is_some_and(|p| tray_hit(&scene, p));
         let hovered = pointer
             .filter(|_| !tray_hovered && !gold_hovered)
@@ -850,7 +851,13 @@ impl FarmView {
             still,
         );
 
-        gold::paint(&painter, &scene, self.celebrations.weekly);
+        gold::paint(
+            &painter,
+            sprites,
+            &scene,
+            self.celebrations.weekly,
+            &self.spend,
+        );
         let mut captions = if self.hide_plain_terminals {
             Vec::new()
         } else {
@@ -916,7 +923,11 @@ impl FarmView {
             .is_some_and(|p| scene.ledger.is_some_and(|room| room.contains(p)));
         let reviews_hovered = pointer
             .filter(|_| {
-                !tray_hovered && hovered.is_none() && heap_hovered.is_none() && !ledger_hovered
+                !tray_hovered
+                    && hovered.is_none()
+                    && heap_hovered.is_none()
+                    && !ledger_hovered
+                    && !spend_hovered
             })
             .is_some_and(|p| scene.storage.contains(p));
         if reviews_hovered && !gold_hovered {
@@ -1070,6 +1081,9 @@ impl FarmView {
             response
                 .clone()
                 .on_hover_ui_at_pointer(|ui| clan.node_tooltip_ui(ui, id));
+        }
+        if spend_hovered && response.clicked() {
+            self.gold_open = true;
         }
         ui.interact(
             camera_transform * gold::alcove(&scene),
@@ -1817,6 +1831,7 @@ fn paint_ground(
     );
     sprites.throne_hall(painter, seat, court_px);
     attention::paint_room(painter, sprites, scene, palette);
+    gold::paint_partition(painter, scene);
     label(
         painter,
         scene.throne_hall.center_top() + vec2(0.0, 2.0 * court_px),

@@ -517,7 +517,7 @@ pub(super) fn band(size: Vec2, a: f32, crowd: Crowd) -> Band {
     };
     // Reserve a central display and symmetric review slots in the Treasury.
     // Extra width is distributed proportionally across all three sections.
-    let storage_cells = 4.0 + 2.0 * crowd.storage.div_ceil(2) as f32 * SLOT;
+    let storage_cells = 6.0 + 2.0 * crowd.storage.div_ceil(2) as f32 * SLOT;
     let court_cells = audience_cells + 4.0 + storage_cells;
     let unit = size.x / court_cells;
     let court_cell = a.max(CELL).min(unit);
@@ -1365,9 +1365,9 @@ fn layout_rooms(input: &FarmInput, rect: Rect, plan: &mut RoomPlan) -> Scene {
 fn storage_position(room: Rect, slot: usize, slots: usize, a: f32) -> Pos2 {
     let left = slots.div_ceil(2);
     let offset = if slot < left {
-        -(2.0 + (left - slot) as f32 * SLOT - 0.5 * SLOT)
+        -(3.0 + (left - slot) as f32 * SLOT - 0.5 * SLOT)
     } else {
-        2.0 + (slot - left) as f32 * SLOT + 0.5 * SLOT
+        3.0 + (slot - left) as f32 * SLOT + 0.5 * SLOT
     };
     pos2(
         room.center().x + offset * a,

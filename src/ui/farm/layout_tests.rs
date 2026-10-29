@@ -4466,6 +4466,12 @@ fn royal_row_fills_width_proportionally_and_reserves_the_central_pile() {
                 }
                 let display = super::gold::alcove(&scene);
                 assert!(scene.storage.contains_rect(display));
+                let gold = super::gold::spend_alcove(&scene);
+                let gems = super::gold::area(&scene);
+                let wall = super::gold::partition(&scene);
+                assert!(!gold.intersects(gems));
+                assert!(scene.storage.contains_rect(wall));
+                assert!(!display.intersects(wall));
                 assert!((display.center().x - scene.storage.center().x).abs() < 0.01);
                 assert!(!display.intersects(scene.throne_hall));
                 assert!(scene.audience.is_none_or(|r| !display.intersects(r)));
@@ -4484,6 +4490,7 @@ fn royal_row_fills_width_proportionally_and_reserves_the_central_pile() {
                         d.id
                     );
                     assert!(!display.intersects(body), "pile covers {}", d.id);
+                    assert!(!wall.intersects(body), "wall covers {}", d.id);
                     assert_eq!(super::hit(&scene, &placed, d.pos), Some(d.id.clone()));
                 }
             }

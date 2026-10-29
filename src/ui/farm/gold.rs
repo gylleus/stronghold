@@ -1,5 +1,5 @@
-//! One compact weekly-shipment pile. Daily token spend remains in its hover and dashboard.
-use super::layout::Scene;
+//! Separate token gold and weekly shipment gems in the partitioned Treasury.
+use super::{layout::Scene, sprites::Sprites, world};
 use crate::spend::{Snapshot, today};
 use crate::ui::token_spend::{compact, exact, token_kinds};
 use eframe::egui::{self, Align2, Color32, FontId, Pos2, Rect, Stroke, Ui, pos2, vec2};
@@ -9,21 +9,61 @@ pub(super) fn alcove(scene: &Scene) -> Rect {
     let a = scene.court_cell();
     Rect::from_min_max(
         pos2(
-            scene.storage.center().x - 1.5 * a,
+            scene.storage.center().x - 2.7 * a,
             scene.storage.top() + 0.65 * a,
         ),
         pos2(
-            scene.storage.center().x + 1.5 * a,
+            scene.storage.center().x + 2.7 * a,
             scene.storage.bottom() - 0.2 * a,
         ),
     )
 }
 
+pub(super) fn spend_alcove(scene: &Scene) -> Rect {
+    let mut rect = alcove(scene);
+    rect.max.x = rect.center().x - 0.2 * scene.court_cell();
+    rect
+}
+
+fn gem_alcove(scene: &Scene) -> Rect {
+    let mut rect = alcove(scene);
+    rect.min.x = rect.center().x + 0.2 * scene.court_cell();
+    rect
+}
+
+pub(super) fn partition(scene: &Scene) -> Rect {
+    Rect::from_min_size(
+        scene.storage.min,
+        vec2(0.25 * scene.court_cell(), scene.storage.height()),
+    )
+}
+
+pub(super) fn paint_partition(painter: &egui::Painter, scene: &Scene) {
+    let wall = partition(scene);
+    painter.rect_filled(wall, 0.0, Color32::from_rgb(37, 34, 31));
+    let block_h = scene.court_cell() * 0.4;
+    for row in 0..8 {
+        let block = Rect::from_min_size(
+            wall.min + vec2(0.0, row as f32 * block_h),
+            vec2(wall.width(), block_h),
+        );
+        painter.rect_filled(
+            block.shrink(block_h * 0.08),
+            0.0,
+            Color32::from_rgb(134, 126, 109),
+        );
+        painter.line_segment(
+            [block.left_top(), block.right_top()],
+            Stroke::new(block_h * 0.08, Color32::from_rgb(177, 166, 139)),
+        );
+    }
+}
+
 pub(super) fn area(scene: &Scene) -> Rect {
     let a = scene.court_cell();
     Rect::from_center_size(
-        pos2(scene.storage.center().x, scene.storage.top() + 2.15 * a),
-        vec2(2.6, 1.2) * a,
+        pos2(gem_alcove(scene).center().x, scene.storage.top() + 2.15 * a),
+        vec2(2.4, 1.2) * a,
     )
 }
 
@@ -62,7 +102,48 @@ fn gem(painter: &egui::Painter, center: Pos2, radius: f32, color: Color32) {
     );
 }
 
-pub(super) fn paint(painter: &egui::Painter, scene: &Scene, shipped: usize) {
+pub(super) fn paint(
+    painter: &egui::Painter,
+    sprites: &Sprites,
+    scene: &Scene,
+    shipped: usize,
+    spend: &Snapshot,
+) {
+    let output = spend.days.get(&today()).map_or(0, |day| day.tokens.output);
+    let a = scene.court_cell();
+    let rect = spend_alcove(scene);
+    let scale = match output {
+        0 => 0.3,
+        1..10_000 => 0.5,
+        10_000..100_000 => 0.65,
+        100_000..1_000_000 => 0.85,
+        _ => 1.0,
+    };
+    let size = vec2(1.9, 1.1) * a * scale;
+    let base = pos2(rect.center().x, scene.storage.top() + 2.7 * a);
+    sprites.world.borrow_mut().paint(
+        painter,
+        world::Prop::Treasure(0),
+        Rect::from_min_size(base - vec2(size.x / 2.0, size.y), size),
+        a / super::layout::CELL * scale,
+        0,
+        1.0,
+    );
+    number(
+        painter,
+        scene,
+        rect,
+        if spend.error.is_some() {
+            "Spend !".into()
+        } else {
+            compact(output)
+        },
+        Color32::from_rgb(255, 214, 83),
+    );
+    paint_gems(painter, scene, shipped);
+}
+
+fn paint_gems(painter: &egui::Painter, scene: &Scene, shipped: usize) {
     let a = scene.court_cell();
     let pile = area(scene);
     let scale = pile_scale(shipped);
@@ -87,11 +168,20 @@ pub(super) fn paint(painter: &egui::Painter, scene: &Scene, shipped: usize) {
             color,
         );
     }
+    number(
+        painter,
+        scene,
+        gem_alcove(scene),
+        shipped.to_string(),
+        Color32::from_rgb(207, 237, 251),
+    );
+}
+
+fn number(painter: &egui::Painter, scene: &Scene, rect: Rect, text: String, color: Color32) {
+    let a = scene.court_cell();
     // Leave room for rasterized glyph bearings at the smallest scales.
-    let bounds = Rect::from_min_max(alcove(scene).min, pos2(alcove(scene).right(), pile.top()))
+    let bounds = Rect::from_min_max(rect.min, pos2(rect.right(), area(scene).top()))
         .shrink((a * 0.25).min(2.0));
-    let color = Color32::from_rgb(207, 237, 251);
-    let text = shipped.to_string();
     let mut galley = painter.layout_no_wrap(text.clone(), FontId::proportional(0.65 * a), color);
     let fit = (bounds.width() / galley.size().x)
         .min(bounds.height() / galley.size().y)
@@ -113,7 +203,7 @@ pub(super) fn details(ui: &mut Ui, spend: &Snapshot, shipped: usize, reviews: us
     ui.heading(format!("{shipped} shipped this week"));
     ui.weak("Merged PR receipts · local calendar week, starting Monday");
     ui.label(format!(
-        "{reviews} ready for review · click the Treasury to open Reviews"
+        "{reviews} ready for review · click gems to open Reviews; gold to explore token usage"
     ));
     ui.separator();
     let date = today();
@@ -163,14 +253,30 @@ mod tests {
             for count in [0, 1, 5, 100, usize::MAX] {
                 let ctx = egui::Context::default();
                 let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
-                    paint(ui.painter(), &scene, count)
+                    let sprites = Sprites::load(ui.ctx());
+                    let spend = Snapshot {
+                        days: [(
+                            today(),
+                            crate::spend::Day {
+                                tokens: crate::claude::TokenCounts {
+                                    output: count as u64,
+                                    ..Default::default()
+                                },
+                                ..Default::default()
+                            },
+                        )]
+                        .into(),
+                        ..Default::default()
+                    };
+                    paint(ui.painter(), &sprites, &scene, count, &spend)
                 });
                 output.textures_delta.clear();
                 for shape in &output.shapes {
                     let bounds = shape.shape.visual_bounding_rect();
                     if bounds.is_positive() {
                         assert!(
-                            alcove(&scene).expand(0.01).contains_rect(bounds),
+                            gem_alcove(&scene).expand(0.01).contains_rect(bounds)
+                                || spend_alcove(&scene).expand(0.01).contains_rect(bounds),
                             "{a} {count}: {bounds:?}"
                         );
                     }
