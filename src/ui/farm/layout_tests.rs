@@ -126,7 +126,7 @@ fn king_has_a_regular_body_and_stands_on_the_throne_hall_floor() {
         crate::ui::dwarf::Role::Miner.scale()
     );
     let foot = king.pos.y + king.size / 2.0;
-    assert!((scene.throne_hall.bottom() - foot - 0.1 * king.size).abs() < 0.01);
+    assert!((scene.throne_hall.bottom() - foot - 0.9 * king.size).abs() < 0.01);
 }
 
 #[test]
@@ -700,7 +700,7 @@ fn walking_routes_use_the_shared_ladder_and_entrance() {
         scene.work_ladder().center().x,
         scene.gallery.center().y
     )));
-    assert!(path.contains(&pos2(scene.entrance_x(), scene.gallery.center().y)));
+    assert!(path.contains(scene.upper_shaft(&Spot::Landing(0)).last().unwrap()));
     for leg in path.windows(2) {
         assert!(
             leg[0].x == leg[1].x || leg[0].y == leg[1].y,
@@ -1725,7 +1725,7 @@ fn envoy_stays_in_its_comms_room_without_a_work_tunnel() {
         assert_eq!(envoy.pose, Pose::Stand);
         assert_eq!(envoy.mark, None);
         assert!(scene.comms.unwrap().chamber.contains(envoy.pos));
-        assert!(envoy.pos.x < scene.throne_hall.left());
+        assert!(envoy.pos.y < scene.throne_hall.top());
         assert!(
             scene
                 .tunnels
@@ -2586,14 +2586,6 @@ fn side_by_side_groups_walk_around_walls_even_when_interrupted() {
             }
         }
     }
-    assert!(!scene.work_walls().is_empty());
-    for wall in scene.work_walls() {
-        assert!(wall.width() >= scene.cell() * 0.5);
-        assert!(scene.work_galleries().iter().all(|r| {
-            let overlap = r.intersect(wall);
-            overlap.width() < 0.01 || overlap.height() < 0.01
-        }));
-    }
 }
 
 #[test]
@@ -2719,10 +2711,7 @@ fn attention_rooms_fit_small_and_large_clans_without_overlaps() {
                 let room = scene.audience.unwrap();
                 assert!((room.right() - scene.throne_hall.left()).abs() < 0.01);
                 assert_eq!(room.top(), scene.throne_hall.top());
-                assert!(
-                    room.top() - scene.surface_y
-                        >= super::ledger::surface_clearance(scene.px) - 0.01
-                );
+                assert!(room.top() > scene.surface_y);
                 assert!(room.left() >= scene.rect.left());
                 assert!(scene.throne_hall.right() <= scene.rect.right());
                 let gold = super::gold::alcove(&scene);
@@ -2855,7 +2844,12 @@ fn attention_walks_in_out_and_closes_the_gap_with_selection_intact() {
     for name in ["working", "idle", "waiting"] {
         let k = after.dwarves.iter().position(|d| d.id == id(name)).unwrap();
         assert!(first[k].pos.distance(queued.dwarf(&id(name)).unwrap().pos) < 0.001);
-        assert_ne!(first[k].pos, after.dwarves[k].pos, "{name} must move");
+        if name == "working" {
+            assert_ne!(
+                first[k].pos, after.dwarves[k].pos,
+                "departing dwarf must walk"
+            );
+        }
     }
     let done = view.advance(&after, 10.0);
     for (d, p) in after.dwarves.iter().zip(done) {
@@ -2903,7 +2897,7 @@ fn attention_scene(
 }
 
 #[test]
-fn wrapped_audience_apprentices_walk_from_their_own_spots_without_jumping() {
+fn audience_apprentices_walk_from_their_own_spots_without_jumping() {
     let mut snapshot = snapshot();
     for n in &mut snapshot.nodes {
         n.terminal_handle = Some(n.id.to_string());
@@ -2930,7 +2924,9 @@ fn wrapped_audience_apprentices_walk_from_their_own_spots_without_jumping() {
         queue.enqueue(snapshot.node(&id(name)).unwrap(), 1, 0);
     }
     let queued = attention_scene(&snapshot, queue.ordered_entries(), &mut plan);
-    assert!(dwarf(&queued, "apprentice").pos.y > dwarf(&queued, "loose").pos.y + queued.cell());
+    let parent = dwarf(&queued, "loose");
+    let child = dwarf(&queued, "apprentice");
+    assert!((child.pos.y + child.size / 2.0 - parent.pos.y - parent.size / 2.0).abs() < 0.01);
     let mut previous = normal.clone();
     let mut sample = |scene: &Scene, start: f64| {
         let parent = scene
@@ -2993,7 +2989,7 @@ fn interrupted_audience_walks_use_the_room_and_shaft_instead_of_the_old_destinat
     }
     let scene = attention_scene(&snapshot, queue.ordered_entries(), &mut Default::default());
     let room = scene.audience.unwrap();
-    let x = super::attention::entrance_x(room, scene.cell());
+    let x = super::attention::entrance_x(room, scene.court_cell());
     let from = room.center();
     for old in [
         Spot::Landing(3),
@@ -3044,7 +3040,7 @@ fn incoming_mail_uses_the_detoured_landing_shaft_beside_a_stacked_court() {
         Rect::from_min_size(Pos2::ZERO, vec2(420.0, 800.0)),
     );
     let room = scene.audience.unwrap();
-    let x = super::attention::entrance_x(room, scene.cell());
+    let x = super::attention::entrance_x(room, scene.court_cell());
     let outgoing = super::mail::path(
         &scene,
         (room.center(), false),
@@ -3349,7 +3345,7 @@ fn audience_row_changes_use_the_ladder_but_court_relocations_glide_everyone_toge
 }
 
 #[test]
-fn finishing_apprentices_shrinks_the_court_and_moves_the_next_parent_up_a_row() {
+fn finishing_apprentices_compacts_the_single_court_row_without_jumping() {
     let mut s = apprentice_snapshot("working");
     s.nodes.push(node(
         "apprentice-2",
@@ -3377,12 +3373,16 @@ fn finishing_apprentices_shrinks_the_court_and_moves_the_next_parent_up_a_row() 
     s.edges.clear();
     s.add_king();
     let after = attention_scene(&s, queue.ordered_entries(), &mut plan);
-    assert!(before.audience.unwrap().height() > after.audience.unwrap().height());
+    assert!((before.audience.unwrap().height() / before.court_cell() - 3.2).abs() < 0.01);
+    assert!((after.audience.unwrap().height() / after.court_cell() - 3.2).abs() < 0.01);
     assert!(before.audience.unwrap().width() > after.audience.unwrap().width());
     let old = dwarf(&before, "waiting");
     let new = dwarf(&after, "waiting");
     assert_eq!(old.spot, new.spot);
-    assert!(old.pos.y - new.pos.y > after.cell());
+    assert_eq!(
+        old.pos.y, new.pos.y,
+        "removing apprentices never adds a royal row"
+    );
     let mut frame = after.clone();
     view.glide_rooms(&mut frame, 1.0);
     let placed = view.advance(&frame, 1.0);
@@ -3440,7 +3440,7 @@ fn an_audience_destination_does_not_shortcut_across_rock_from_the_king_shaft() {
     }
     let scene = attention_scene(&s, queue.ordered_entries(), &mut Default::default());
     let to = scene.audience.unwrap().center();
-    let from = pos2(scene.king_shaft().center().x, to.y);
+    let from = scene.king_shaft().center_top() + vec2(0.0, scene.px);
     assert!(scene.king_shaft().contains(from) && !scene.gallery.contains(from));
     let path = route(from, to, &Spot::Audience(0), &Spot::Audience(0), &scene);
     assert!(path.len() > 2);
@@ -3483,29 +3483,36 @@ fn growing_court_walks_follow_target_rooms_in_the_real_render_order() {
         let mut frame = target.clone();
         view.glide_rooms(&mut frame, 1.0);
         assert_eq!(frame.audience, before.audience);
-        assert!(target.audience.unwrap().height() > frame.audience.unwrap().height());
+        assert!(target.audience.unwrap().width() > frame.audience.unwrap().width());
         view.advance(&frame, 1.0);
-        let walk = view.tracks[&id(moving)].walk.as_ref().unwrap();
-        let path: Vec<_> = walk
-            .path
-            .iter()
-            .map(|p| super::motion::from_unit(*p, frame.rect))
-            .collect();
-        let x = super::attention::entrance_x(target.audience.unwrap(), target.cell());
-        let to = dwarf(&target, moving).pos;
-        assert!(
-            path.iter().any(|p| p.distance(pos2(x, to.y)) < 0.01),
-            "{path:?}"
-        );
-        assert!(path.windows(2).all(
-            |pair| (pair[0].x - pair[1].x).abs() < 0.01 || (pair[0].y - pair[1].y).abs() < 0.01
-        ));
-        if !new_apprentice {
+        if let Some(walk) = view.tracks[&id(moving)].walk.as_ref() {
+            let path: Vec<_> = walk
+                .path
+                .iter()
+                .map(|p| super::motion::from_unit(*p, frame.rect))
+                .collect();
+            let x = super::attention::entrance_x(target.audience.unwrap(), target.court_cell());
+            let to = dwarf(&target, moving).pos;
             assert!(
-                path.iter()
-                    .any(|p| p.distance(pos2(x, target.gallery.center().y)) < 0.01)
+                path.iter().any(|p| p.distance(pos2(x, to.y)) < 0.01),
+                "{path:?}"
             );
+            assert!(
+                path.windows(2)
+                    .all(|pair| (pair[0].x - pair[1].x).abs() < 0.01
+                        || (pair[0].y - pair[1].y).abs() < 0.01)
+            );
+            if !new_apprentice {
+                assert!(
+                    path.iter()
+                        .any(|p| p.distance(pos2(x, target.gallery.center().y)) < 0.01)
+                );
+            }
+        } else {
+            assert!(new_apprentice);
+            assert_eq!(dwarf(&before, moving).pos, dwarf(&target, moving).pos);
         }
+        let to = dwarf(&target, moving).pos;
         let mut last = Vec::new();
         for tick in 1..=80 {
             let t = 1.0 + tick as f64 * 0.05;
@@ -3542,8 +3549,11 @@ fn surface_stretch_reroutes_toward_audience_use_the_public_entrance() {
             );
         }
         for pair in path.windows(2) {
-            if pair[0].y < scene.surface_y && pair[1].y > scene.surface_y {
-                assert!((pair[0].x - scene.entrance_x()).abs() < 0.01);
+            if pair[0].y < scene.court().top() && pair[1].y > scene.court().top() {
+                assert!(
+                    (pair[0].x - scene.upper_shaft(&Spot::Landing(0)).last().unwrap().x).abs()
+                        < 0.01
+                );
                 assert_eq!(pair[0].x, pair[1].x);
             }
         }
@@ -3598,7 +3608,7 @@ fn births_leave_the_drawn_king_shaft_while_the_surface_moves() {
                 .iter()
                 .map(|p| super::motion::from_unit(*p, frame.rect))
                 .collect();
-            let origin = frame.throne_hall.center() + vec2(0.0, 0.3 * frame.cell());
+            let origin = frame.hall_door();
             assert!(path[0].distance(origin) < 0.01);
             assert!((path[1].x - origin.x).abs() < 0.01, "{path:?}");
             assert!(path[1].y >= frame.throne_hall.bottom() - frame.px);
@@ -4246,5 +4256,125 @@ fn daily_gold_has_clear_space_beside_the_king_with_a_full_treasury() {
                 assert!(!gold.intersects(body), "gold hidden by {}", dwarf.id);
             }
         }
+    }
+}
+
+#[test]
+fn throne_row_and_dug_tunnels_fit_short_panes_with_all_nine_slots() {
+    let mut snapshot = typical_clan(32);
+    snapshot.inspector_enabled = true;
+    snapshot.nodes.push(node(
+        "librarian",
+        NodeKind::Lorekeeper,
+        None,
+        NodeState::Idle,
+    ));
+    let mut queue = crate::attention::AttentionQueue::default();
+    for (i, n) in snapshot
+        .nodes
+        .iter_mut()
+        .filter(|n| n.kind == NodeKind::Worker)
+        .take(9)
+        .enumerate()
+    {
+        n.state = NodeState::Working;
+        n.terminal_handle = Some(n.id.to_string());
+        queue.enqueue(n, i as u8 + 1, 0);
+    }
+    let mut ready = HashSet::new();
+    for i in 0..6 {
+        let n = node(
+            &format!("review-{i}"),
+            NodeKind::Terminal,
+            None,
+            NodeState::Done,
+        );
+        ready.insert(n.id.clone());
+        snapshot.nodes.push(n);
+    }
+    for i in 0..4 {
+        let mut n = node(
+            &format!("sleeper-{i}"),
+            NodeKind::Terminal,
+            None,
+            NodeState::Idle,
+        );
+        n.parked_at_ms = Some(1);
+        snapshot.nodes.push(n);
+    }
+    let input = FarmInput {
+        snapshot: &snapshot,
+        attention: queue.ordered_entries(),
+        hidden: &BTreeSet::new(),
+        pr_ready: &ready,
+        building: &HashSet::new(),
+        now_ms: 0,
+    };
+    let mut plan = super::rooms::RoomPlan::default();
+    // Resize the same saved plan down and back up, including a nonzero pane origin.
+    for size in [
+        vec2(1280.0, 800.0),
+        vec2(480.0, 360.0),
+        vec2(320.0, 240.0),
+        vec2(1280.0, 800.0),
+    ] {
+        let rect = Rect::from_min_size(pos2(19.0, 37.0), size);
+        if size == vec2(480.0, 360.0) {
+            // A saved plan can claim this pane size while retaining the old,
+            // clipped grid. Loading it must refit even without a resize event.
+            let mut saved = serde_json::to_value(&plan).unwrap();
+            saved["fit"]["size"] = serde_json::json!([size.x, size.y]);
+            plan = serde_json::from_value(saved).unwrap();
+        }
+        let scene = layout_in(&input, rect, &mut plan);
+        let audience = scene.audience.unwrap();
+        for section in [audience, scene.throne_hall, scene.storage] {
+            assert!(rect.contains_rect(section), "{size:?}: {section:?}");
+            assert!((section.top() - scene.throne_hall.top()).abs() < 0.01);
+            assert!((section.bottom() - scene.throne_hall.bottom()).abs() < 0.01);
+        }
+        let row_y = scene.throne_hall.top() + super::attention::FIRST_ROW_Y * scene.court_cell();
+        for d in &scene.dwarves {
+            let body = Rect::from_center_size(d.pos, Vec2::splat(d.size));
+            assert!(
+                rect.expand(0.01).contains_rect(body),
+                "{size:?}: {} {body:?}",
+                d.id
+            );
+            if matches!(d.spot, Spot::Audience(_) | Spot::King | Spot::Storage(_))
+                && d.kind != NodeKind::Inspector
+            {
+                assert!(
+                    (d.pos.y - row_y).abs() < 0.01,
+                    "{} left the royal row",
+                    d.id
+                );
+            }
+        }
+        assert_eq!(
+            scene
+                .dwarves
+                .iter()
+                .filter(|d| matches!(d.spot, Spot::Audience(_)))
+                .count(),
+            9
+        );
+        for tunnel in &scene.tunnels {
+            assert!(
+                rect.contains_rect(tunnel.chamber),
+                "{size:?}: {} {:?}",
+                tunnel.label,
+                tunnel.chamber
+            );
+            assert!(tunnel.chamber.top() > scene.court().bottom());
+        }
+        for bed in &scene.beds {
+            assert!(rect.contains_rect(bed.rect));
+        }
+        for point in scene.upper_shaft(&Spot::Landing(0)) {
+            assert!(rect.contains(point));
+        }
+        assert!(rect.contains_rect(super::gold::alcove(&scene)));
+        assert!(scene.gallery.top() > scene.court().bottom());
     }
 }

@@ -1,7 +1,7 @@
 //! Persistent packing of group tunnels into twelve-cell rows. A group keeps its cells
 //! while its dwarves fit; spare slots, wrapped row height and the empty-room grace avoid
 //! shuffling on ordinary updates. Repacking uses first-fit decreasing width with stable
-//! ties. Every segment reserves a ladder and a stone wall, and every level has an access
+//! ties. Every segment reserves a ladder and unexcavated rock, and every level has an access
 //! passage above its labels. Wrapped work rows remain inside the group's rectangle.
 
 use eframe::egui::Vec2;
@@ -22,7 +22,7 @@ pub const ACCESS_GAP: f32 = 1.6;
 pub const GRACE_MS: i64 = 120_000;
 /// Biggest points per texel: a near-empty farm draws no giant dwarves.
 pub const MAX_PX: f32 = 4.5;
-/// Smallest points per texel, which a farm too big for the view still gets.
+/// Smallest normal art scale; dense panes can try finer steps below this.
 const MIN_PX: f32 = 1.0;
 /// Steps between scales: halves are whole pixels on a Retina screen.
 const PX_STEP: f32 = 0.5;
@@ -153,7 +153,7 @@ impl Ground {
         }
     }
 
-    /// Each packed segment reserves its own ladder on the left and stone at its edges.
+    /// Each packed segment reserves its own ladder on the left and rock at its edges.
     pub fn chamber_left(&self, col: usize) -> f32 {
         LADDER_GAP * self.a + col as f32 * self.cell_w + (LADDER_GAP + 0.3) * self.a
     }
@@ -288,7 +288,6 @@ fn fits(size: Vec2, crowd: Crowd, grid: &Grid) -> bool {
     band.surface_fits
         && bottom <= size.y - 0.3 * a + 0.01
         && size.x >= (2.0 * LADDER_GAP + 3.6) * a
-        && (crowd.audience == 0 || size.x >= super::attention::MIN_COURT_WIDTH * a)
         && (!crowd.envoy
             || grid.px <= (size.x / (18.0 * CELL) / PX_STEP).floor().max(1.0) * PX_STEP)
 }
@@ -384,6 +383,7 @@ impl RoomPlan {
             || resized
             || rest_changed
             || !consistent
+            || !fits(size, self.crowd(demand.envoy), &grid)
             || legacy
             || (previous_audience != self.audience && {
                 let a = CELL * grid.px;
@@ -462,11 +462,12 @@ impl RoomPlan {
             .position(|(key, _, _)| *key == TunnelKey::RestingArea);
         let (grid, places) = tries(&[SPARE_SLOTS])
             .chain(tries(&[0]))
+            // Dense, short panes keep every tunnel on screen instead of clipping
+            // the bottom floors at the normal one-pixel art scale.
+            .chain((1..8).rev().map(|step| (step as f32 / 8.0, 0)))
             .map(|(px, spare)| fit(size, crowd, &footprints, resting, px, spare))
             .find(|(grid, _)| fits(size, crowd, grid))
-            // Beyond the view's capacity, keep ownership and non-overlap even if the
-            // lowest bands extend offscreen at the minimum scale.
-            .unwrap_or_else(|| fit(size, crowd, &footprints, resting, MIN_PX, 0));
+            .unwrap_or_else(|| fit(size, crowd, &footprints, resting, 0.125, 0));
         let ground = Ground::new(size, &grid, crowd);
         self.rooms = keys
             .into_iter()

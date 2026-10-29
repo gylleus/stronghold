@@ -136,7 +136,7 @@ impl Rain {
     }
 
     pub(super) fn paint(&self, painter: &egui::Painter, scene: &Scene, output: u64, now: f64) {
-        let px = scene.px;
+        let px = scene.court_cell() / super::layout::CELL;
         let base = area(scene).center_bottom() - vec2(0.0, px);
         let scale = pile_scale(output);
         for coin in &self.coins {
@@ -183,8 +183,9 @@ fn pile_scale(output: u64) -> f32 {
 
 pub(super) fn alcove(scene: &Scene) -> Rect {
     Rect::from_min_size(
-        scene.throne_hall.right_bottom() - vec2(0.0, 34.0) * scene.px,
-        vec2(WIDTH, 34.0) * scene.px,
+        scene.throne_hall.right_bottom()
+            - vec2(0.0, 34.0) * (scene.court_cell() / super::layout::CELL),
+        vec2(WIDTH, 34.0) * (scene.court_cell() / super::layout::CELL),
     )
 }
 
@@ -199,10 +200,11 @@ pub(super) fn tier(output: u64) -> usize {
 }
 
 pub(super) fn area(scene: &Scene) -> Rect {
-    let base = alcove(scene).center_bottom() + vec2(0.0, -4.0) * scene.px;
+    let base = alcove(scene).center_bottom()
+        + vec2(0.0, -4.0) * (scene.court_cell() / super::layout::CELL);
     Rect::from_min_max(
-        base - vec2(11.0, 14.0) * scene.px,
-        base + vec2(11.0, 1.0) * scene.px,
+        base - vec2(11.0, 14.0) * (scene.court_cell() / super::layout::CELL),
+        base + vec2(11.0, 1.0) * (scene.court_cell() / super::layout::CELL),
     )
 }
 
@@ -211,10 +213,9 @@ pub(super) fn hit(scene: &Scene, p: Pos2) -> bool {
 }
 
 pub(super) fn paint(painter: &egui::Painter, sprites: &Sprites, scene: &Scene, output: u64) {
-    sprites.masonry(painter, alcove(scene));
     let tiers = tier(output);
     let rect = area(scene);
-    let px = scene.px;
+    let px = scene.court_cell() / super::layout::CELL;
     let base = rect.center_bottom() - vec2(0.0, px);
     painter.rect_filled(
         Rect::from_min_size(base - vec2(11.0, 0.0) * px, vec2(22.0, 1.0) * px),
@@ -243,7 +244,7 @@ pub(super) fn paint(painter: &egui::Painter, sprites: &Sprites, scene: &Scene, o
 
 /// Draw last so a continuous pour cannot obscure the total or its error indicator.
 pub(super) fn headline(painter: &egui::Painter, scene: &Scene, spend: &Snapshot, shown: u64) {
-    let px = scene.px;
+    let px = scene.court_cell() / super::layout::CELL;
     let label = if spend.error.is_some() {
         "Spend !".into()
     } else {

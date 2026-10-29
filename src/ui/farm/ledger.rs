@@ -10,32 +10,23 @@ use super::{
 };
 use eframe::egui::{Align2, FontId, Painter, Pos2, Rect, pos2, vec2};
 
-/// Clear the waiting dwarves' name tags below the surface.
-pub(super) fn surface_clearance(px: f32) -> f32 {
-    (16.0 * px).max(30.0)
-}
-
 const COMPACT_WIDTH: f32 = 82.0;
 
 /// Painting and scroll destinations share the chamber's scale, including during a resize.
-fn room_px(room: Rect, px: f32) -> f32 {
-    px.min(room.width() / COMPACT_WIDTH)
-        .min(room.height() / 48.0)
+fn room_px(room: Rect) -> f32 {
+    (room.width() / COMPACT_WIDTH).min(room.height() / 48.0)
 }
 
 /// Where Ledger scrolls are filed and taken: the archive's lectern.
 pub(super) fn lectern(scene: &Scene) -> Option<Pos2> {
     let room = scene.ledger?;
-    Some(pos2(
-        room.center().x,
-        room.bottom() - 12.0 * room_px(room, scene.px),
-    ))
+    Some(pos2(room.center().x, room.bottom() - 12.0 * room_px(room)))
 }
 
 /// Beside the lectern, scaled with the room when its furniture is compact.
 pub(super) fn librarian(scene: &Scene) -> Option<(Pos2, f32)> {
     let room = scene.ledger?;
-    let px = room_px(room, scene.px);
+    let px = room_px(room);
     Some((
         pos2(room.center().x + 4.0 * px, room.bottom() - 15.0 * px),
         24.0 * px,
@@ -63,7 +54,7 @@ pub(super) fn paint(painter: &Painter, sprites: &Sprites, scene: &Scene, count: 
     let Some(room) = scene.ledger else {
         return;
     };
-    let px = room_px(room, scene.px);
+    let px = room_px(room);
     super::surface::paint_building(painter, sprites, room, px, false);
     painter.text(
         room.min + vec2(5.0, 3.0) * px,

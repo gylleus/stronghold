@@ -22,6 +22,7 @@
 //! `--lorekeeper` adds the librarian; `--lorekeeper-activity reading|writing|idle`
 //! selects its activity.
 //! `--inspector` shows the idle patrol; `--inspector-target NODE_ID` previews a live visit.
+//! `--audience N` puts N working dwarves in saved Audience slots for layout captures.
 //! `--taskmasters` shows coordinators in every state, plus a parked coordinator and attendant.
 //! The surface carries a heap per worktree: the
 //! agents' own and a few with nobody in them, or `--heaps N` of them; `--hammer` runs the worktree
@@ -98,6 +99,9 @@ fn main() -> eframe::Result {
             .position(|a| a == flag)
             .and_then(|i| args.get(i + 1).cloned())
     };
+    let audience_count = value("--audience")
+        .and_then(|n| n.parse().ok())
+        .unwrap_or(0);
     let parked = value("--parked-count")
         .map(|n| n.parse::<usize>().expect("a number of parked dwarves"))
         .unwrap_or_else(|| {
@@ -276,6 +280,24 @@ fn main() -> eframe::Result {
             }
             let hammer = hammer.map(|data| (WorktreePanel::new(&cc.egui_ctx), data));
             let worktrees = worktrees(&snapshot, heaps);
+            let audience: Vec<_> = snapshot
+                .nodes
+                .iter()
+                .filter(|n| {
+                    matches!(n.kind, NodeKind::Worker | NodeKind::Terminal)
+                        && n.state == NodeState::Working
+                })
+                .take(audience_count)
+                .enumerate()
+                .map(|(i, n)| stronghold::attention::Entry {
+                    node_id: n.id.to_string(),
+                    handle: n.terminal_handle.clone().unwrap_or_default(),
+                    label: n.label.clone(),
+                    slot: (i + 1) as u8,
+                    queued_at_ms: 1,
+                    report: None,
+                })
+                .collect();
             Ok(Box::new(Demo {
                 snapshot,
                 clan,
@@ -328,6 +350,7 @@ fn main() -> eframe::Result {
                     if args.iter().any(|a| a == "--resting-collapsed") {
                         farm.toggle_resting_area();
                     }
+                    farm.set_attention(&audience);
                     farm.set_art(&art);
                     farm.set_reduce_motion(reduced_motion);
                     farm.set_king_focused(true);
