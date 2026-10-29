@@ -470,7 +470,7 @@ fn badge_counts_pending_replies_and_tasks_only() {
     h.frame(vec![]);
     let output = h.output.as_ref().unwrap();
     assert!(text_center(output, "1").is_none());
-    // The gold pile still shows zero; the empty tray must not add a zero badge.
+    // Gold and gems each show zero; the empty tray must not add a zero badge.
     assert_eq!(
         output
             .shapes
@@ -479,7 +479,7 @@ fn badge_counts_pending_replies_and_tasks_only() {
                 matches!(&shape.shape, Shape::Text(text) if text.galley.text() == "0")
             })
             .count(),
-        1
+        2
     );
 }
 
@@ -542,4 +542,29 @@ fn focus_bounds_fit_and_stay_within_the_farm() {
     assert!(camera.zoom > MIN_ZOOM && camera.zoom <= MAX_ZOOM);
     camera.focus(RECT, RECT);
     assert_eq!(camera, Camera::default());
+}
+
+#[test]
+fn gold_opens_usage_and_gems_open_reviews_at_fit_and_zoomed() {
+    for zoomed in [false, true] {
+        for gold in [false, true] {
+            let mut h = Harness::new();
+            let scene = super::layout_tests::scene(&h.snapshot);
+            let center = if gold {
+                super::gold::spend_alcove(&scene).center()
+            } else {
+                super::gold::area(&scene).center()
+            };
+            if zoomed {
+                let at = h.farm.camera.transform(FULL) * center;
+                h.farm.camera.zoom_at(FULL, at, 1.5);
+            }
+            let at = h.farm.camera.transform(FULL) * center;
+            let response = h.click(at);
+            assert_eq!(response.open_reviews, !gold);
+            assert_eq!(h.farm.gold_open, gold);
+            assert!(response.clicked.is_none());
+            assert!(!response.clicked_empty);
+        }
+    }
 }

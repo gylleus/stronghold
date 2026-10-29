@@ -998,7 +998,7 @@ fn compact_audience_tracks_current_slots_even_after_a_large_saved_crowd() {
     queue.toggle_slot(workers[0], 2, 1);
     let one = draw(&queue, &mut plan, 1);
     assert!(
-        one.audience.unwrap().width() / RECT.width() <= 3.0 / 11.0 + 0.001,
+        one.audience.unwrap().width() / RECT.width() <= 3.0 / 13.0 + 0.001,
         "one slot gets its proportional share"
     );
     assert!(one.audience.unwrap().width() < RECT.width() * 0.28);

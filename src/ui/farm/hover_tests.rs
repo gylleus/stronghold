@@ -409,7 +409,7 @@ fn plain_lanterns_have_command_labels_can_be_hidden_and_never_enter_cycling() {
 }
 
 #[test]
-fn weekly_pile_keeps_spend_details_and_dashboard_in_hover() {
+fn separate_piles_keep_spend_details_and_dashboard_in_hover() {
     let mut h = Harness::new(NodeKind::Terminal, false);
     h.farm.set_reduce_motion(true);
     h.farm.set_weekly_shipments(5);
@@ -430,8 +430,8 @@ fn weekly_pile_keeps_spend_details_and_dashboard_in_hover() {
     h.frame(vec![]);
     let output = h.frame(vec![]).0;
     assert!(
-        text_center(&output, "1.5M").is_none(),
-        "spend belongs in hover"
+        text_center(&output, "1.5M").is_some(),
+        "gold keeps its separate output-token headline"
     );
     let at = text_center(&output, "5").expect("weekly shipped headline is visible");
     h.frame(vec![Event::PointerMoved(at)]);
