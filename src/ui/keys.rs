@@ -4,6 +4,8 @@ pub mod bindings;
 
 #[cfg(test)]
 mod close_tests;
+#[cfg(test)]
+mod history_tests;
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
@@ -42,9 +44,9 @@ pub enum KeyCommand {
     Whip,
     /// Open the Settings window (⌘,).
     OpenSettings,
-    /// Select the previous node in the selection history (⌘⇧[, mouse back).
+    /// Select the previous node in the selection history (⌘⌫ / ⌘[, mouse back).
     HistoryBack,
-    /// Select the next node in the selection history (⌘⇧], mouse forward).
+    /// Select the next node in the selection history (⌘⇧⌫ / ⌘], mouse forward).
     HistoryForward,
     /// ⌘1–⌘9 jumps to an occupied slot, or adds/removes the selected dwarf; slot 0 removes it.
     QueueSlot(u8),
@@ -152,11 +154,30 @@ pub fn take_commands_with_walk(
     bindings: &bindings::Bindings,
     walking: bool,
 ) -> Vec<KeyCommand> {
-    // Modal and popup widgets own Enter/Esc and all other keys until dismissed.
-    if ctx.memory(|m| m.top_modal_layer().is_some()) || egui::Popup::is_any_open(ctx) {
+    take_commands_filtered(ctx, bindings, walking, false)
+}
+
+/// The search palette allows history navigation while keeping all editing and modal keys.
+pub fn take_search_history_commands(
+    ctx: &egui::Context,
+    bindings: &bindings::Bindings,
+) -> Vec<KeyCommand> {
+    take_commands_filtered(ctx, bindings, false, true)
+}
+
+fn take_commands_filtered(
+    ctx: &egui::Context,
+    bindings: &bindings::Bindings,
+    walking: bool,
+    search_open: bool,
+) -> Vec<KeyCommand> {
+    // Search explicitly allows history; other modal and popup widgets own their keys.
+    if !search_open
+        && (ctx.memory(|m| m.top_modal_layer().is_some()) || egui::Popup::is_any_open(ctx))
+    {
         return Vec::new();
     }
-    let text_focused = ctx.text_edit_focused();
+    let text_focused = search_open || ctx.text_edit_focused();
     let hold_focused = ctx.memory(|m| m.has_focus(hold_focus_id()));
     let mut commands = Vec::new();
     ctx.input_mut(|i| {
@@ -168,6 +189,14 @@ pub fn take_commands_with_walk(
                 bindings
                     .command_for_event(event, text_focused)
                     .filter(|command| {
+                        if search_open
+                            && !matches!(
+                                command,
+                                KeyCommand::HistoryBack | KeyCommand::HistoryForward
+                            )
+                        {
+                            return false;
+                        }
                         if walking && hold_focused && !text_focused {
                             let reserved = match event {
                                 Event::Text(text) => {
@@ -516,6 +545,7 @@ pub fn help_window(
                     });
             });
             ui.weak("Close shortcut, then Enter: close the whole Orca tab; Esc cancels. Text inputs keep ⌘⌫ for editing. Plain ⌫ / ⌦ / x require hold focus.");
+            ui.weak("Selection history: text inputs keep ⌘⌫ and ⌘⇧⌫ for editing; use ⌘[ / ⌘] there, including in search.");
             ui.weak("Dwarf cycling: top to bottom, left to right; includes parked dwarves and subagents.");
         });
 }
@@ -582,11 +612,11 @@ mod tests {
     }
 
     #[test]
-    fn cmd_brackets_cycle_from_focused_inputs_without_changing_draft() {
+    fn cmd_brackets_navigate_history_from_focused_inputs_without_changing_draft() {
         for multiline in [false, true] {
             for (k, command) in [
-                (Key::OpenBracket, KeyCommand::PrevNode),
-                (Key::CloseBracket, KeyCommand::NextNode),
+                (Key::OpenBracket, KeyCommand::HistoryBack),
+                (Key::CloseBracket, KeyCommand::HistoryForward),
             ] {
                 let ctx = egui::Context::default();
                 let id = egui::Id::new("bracket-cycle-input");
@@ -624,10 +654,10 @@ mod tests {
     }
 
     #[test]
-    fn bracket_cycling_requires_command_and_a_key_press() {
+    fn bracket_history_requires_command_and_a_key_press() {
         for (key_code, command) in [
-            (Key::CloseBracket, KeyCommand::NextNode),
-            (Key::OpenBracket, KeyCommand::PrevNode),
+            (Key::CloseBracket, KeyCommand::HistoryForward),
+            (Key::OpenBracket, KeyCommand::HistoryBack),
         ] {
             let event = key(key_code, Modifiers::COMMAND);
             for focused in [false, true] {
@@ -703,7 +733,7 @@ mod tests {
                     ..Default::default()
                 },
                 |ui| {
-                    assert_eq!(take_commands(ui.ctx()), [KeyCommand::NextNode]);
+                    assert_eq!(take_commands(ui.ctx()), [KeyCommand::HistoryForward]);
                     assert!(ui.input(|i| i.events.is_empty()));
                 },
             );
@@ -735,7 +765,7 @@ mod tests {
         }
         let bindings = bindings::Bindings::default();
         assert_eq!(bindings.label(Whip), "w");
-        assert!(bindings.label(NextNode).contains(']'));
+        assert!(bindings.label(HistoryForward).contains(']'));
         assert_eq!(command_for_event(&text("X"), false), None);
         assert_eq!(command_for_event(&text("jj"), false), None);
         for focused in [false, true] {
@@ -780,7 +810,12 @@ mod tests {
         }
         for k in [Key::Delete, Key::Backspace] {
             for m in [Modifiers::NONE, Modifiers::COMMAND] {
-                assert_eq!(command_for_event(&key(k, m), false), Some(CloseSession));
+                let expected = if k == Key::Backspace && m.command {
+                    HistoryBack
+                } else {
+                    CloseSession
+                };
+                assert_eq!(command_for_event(&key(k, m), false), Some(expected));
                 // Backspace in the input box still edits text.
                 assert_eq!(command_for_event(&key(k, m), true), None);
             }
@@ -794,19 +829,19 @@ mod tests {
         for focused in [false, true] {
             assert_eq!(
                 command_for_event(&key(Key::OpenBracket, Modifiers::COMMAND), focused),
-                Some(PrevNode),
+                Some(HistoryBack),
                 "Cmd+[ works in text fields too"
             );
             assert_eq!(
                 command_for_event(&key(Key::CloseBracket, Modifiers::COMMAND), focused),
-                Some(NextNode)
+                Some(HistoryForward)
             );
         }
         // Where [ is typed with Option (e.g. Swedish), Cmd+Option+[ and the key in ['s place.
         let alt_cmd = Modifiers::COMMAND | Modifiers::ALT;
         assert_eq!(
             command_for_event(&key(Key::OpenBracket, alt_cmd), false),
-            Some(PrevNode)
+            Some(HistoryBack)
         );
         let by_position = Event::Key {
             key: Key::A,
@@ -815,7 +850,7 @@ mod tests {
             repeat: false,
             modifiers: Modifiers::COMMAND,
         };
-        assert_eq!(command_for_event(&by_position, false), Some(NextNode));
+        assert_eq!(command_for_event(&by_position, false), Some(HistoryForward));
         let shifted = Modifiers::COMMAND | Modifiers::SHIFT;
         assert_eq!(
             command_for_event(&key(Key::OpenBracket, shifted), false),

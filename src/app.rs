@@ -704,6 +704,12 @@ impl StrongholdApp {
             self.search.open();
             self.load_quick_commands(ctx);
         }
+        if self.search.is_open() {
+            for command in ui::keys::take_search_history_commands(ctx, self.whip_window.bindings())
+            {
+                self.run_key_command(ctx, command);
+            }
+        }
         let cx = self.palette_context();
         let was_open = self.search.is_open();
         let outcome = self.search.show(

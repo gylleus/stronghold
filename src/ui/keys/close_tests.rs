@@ -29,7 +29,7 @@ fn command_delete_routes_from_hold_and_side_widgets_but_bare_delete_requires_hol
             egui::RawInput {
                 events: vec![
                     key(Key::Backspace, Modifiers::NONE),
-                    key(Key::Backspace, Modifiers::MAC_CMD),
+                    key(Key::Delete, Modifiers::MAC_CMD | Modifiers::COMMAND),
                 ],
                 ..Default::default()
             },
@@ -68,7 +68,7 @@ fn command_backspace_edits_the_line_in_single_and_multiline_inputs() {
             ui.add(edit(&mut draft, multiline, id)).request_focus();
         });
         output.textures_delta.clear();
-        let event = key(Key::Backspace, Modifiers::MAC_CMD);
+        let event = key(Key::Backspace, Modifiers::MAC_CMD | Modifiers::COMMAND);
         let mut output = ctx.run_ui(
             egui::RawInput {
                 events: vec![event.clone()],
@@ -124,7 +124,7 @@ fn popup_keeps_its_keys_and_global_close_returns_after_dismissal() {
     egui::Popup::open_id(&ctx, egui::Id::new("context_menu"));
     let events = vec![
         key(Key::Escape, Modifiers::NONE),
-        key(Key::Backspace, Modifiers::MAC_CMD),
+        key(Key::Delete, Modifiers::MAC_CMD | Modifiers::COMMAND),
     ];
     let mut output = ctx.run_ui(
         egui::RawInput {
@@ -140,7 +140,7 @@ fn popup_keeps_its_keys_and_global_close_returns_after_dismissal() {
     output.textures_delta.clear();
     let mut output = ctx.run_ui(
         egui::RawInput {
-            events: vec![key(Key::Backspace, Modifiers::MAC_CMD)],
+            events: vec![key(Key::Delete, Modifiers::MAC_CMD | Modifiers::COMMAND)],
             ..Default::default()
         },
         |_| {

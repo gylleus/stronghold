@@ -20,13 +20,16 @@ Resurrect 64 palette, native “Hold pixels”.*
 
 - **Watch the clan.** See coordinators, workers and subagents in the hold. Select a
   dwarf to read its terminal and send input; filter by repo or run to find your work.
-- **Cycle dwarves from the keyboard.** **Cmd+] / Cmd+[** select the next / previous
-  dwarf and bring it into view. The order is top to bottom, left to right in the hold,
-  wrapping at either end; visible parked dwarves and selectable subagents are included.
-  With no visible dwarf selected, either direction selects the first dwarf in that order.
-  Walking animations do not change the order. Cmd+brackets also work from chat and other
-  inputs without changing the draft. **j / k** require leaving the input first (**Esc**).
-  **Cmd+Shift+[ / Cmd+Shift+]** go back / forward through selection history. See **?** for help.
+- **Cycle dwarves from the keyboard.** **j / k** select the next / previous
+  dwarf and bring it into view after leaving text input (**Esc**). The order is top to
+  bottom, left to right in the hold, wrapping at either end; visible parked dwarves and
+  selectable subagents are included. With no visible dwarf selected, either direction
+  selects the first dwarf in that order. Walking animations do not change the order.
+- **Return to a selected dwarf.** **Cmd+Backspace** goes back through selection history;
+  **Cmd+Shift+Backspace** goes forward. Text inputs keep these editing keys, including
+  the terminal composer. **Cmd+[ / Cmd+]** work from inputs too, including search.
+  **Cmd+Shift+[ / Cmd+Shift+]** and mouse side buttons remain history aliases.
+  See **?** for help.
 - **Choose your keybindings.** Open **Settings → Keyboard** to change navigation, history,
   chat and Audience shortcuts. Enter keys such as `Cmd+]`, `Option+Down` or `F6`; use `;`
   between alternatives, or clear a field to disable it. **Save keybindings** applies them
