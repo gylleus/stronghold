@@ -409,9 +409,10 @@ fn plain_lanterns_have_command_labels_can_be_hidden_and_never_enter_cycling() {
 }
 
 #[test]
-fn gold_label_click_opens_spend_without_selecting_a_dwarf_or_clearing_selection() {
+fn weekly_pile_keeps_spend_details_and_dashboard_in_hover() {
     let mut h = Harness::new(NodeKind::Terminal, false);
     h.farm.set_reduce_motion(true);
+    h.farm.set_weekly_shipments(5);
     h.farm.spend = std::sync::Arc::new(crate::spend::Snapshot {
         days: [(
             crate::spend::today(),
@@ -428,7 +429,19 @@ fn gold_label_click_opens_spend_without_selecting_a_dwarf_or_clearing_selection(
     });
     h.frame(vec![]);
     let output = h.frame(vec![]).0;
-    let at = text_center(&output, "1.5M").expect("gold headline is visible");
+    assert!(
+        text_center(&output, "1.5M").is_none(),
+        "spend belongs in hover"
+    );
+    let at = text_center(&output, "5").expect("weekly shipped headline is visible");
+    h.frame(vec![Event::PointerMoved(at)]);
+    let mut output = h.frame(vec![]).0;
+    for _ in 0..10 {
+        output = h.frame(vec![]).0;
+    }
+    assert!(text_center(&output, "5 shipped this week").is_some());
+    assert!(text_center(&output, "1.5M output tokens · 1.5M all tokens").is_some());
+    let at = text_center(&output, "Explore token usage").expect("usage dashboard stays accessible");
     let button = |pressed| Event::PointerButton {
         pos: at,
         button: PointerButton::Primary,

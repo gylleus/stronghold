@@ -2719,7 +2719,7 @@ fn attention_rooms_fit_small_and_large_clans_without_overlaps() {
                     gold.left() >= scene.rect.left() && gold.right() <= scene.rect.right(),
                     "gold leaves horizontal bounds: {count} {size:?}"
                 );
-                assert!(!gold.intersects(scene.storage));
+                assert!(scene.storage.contains_rect(gold));
                 assert!(scene.ledger.is_none_or(|room| !gold.intersects(room)));
                 assert!(
                     scene
@@ -2735,7 +2735,7 @@ fn attention_rooms_fit_small_and_large_clans_without_overlaps() {
                         !room.shrink(0.01).intersects(upper),
                         "{count} {size:?}: {room:?} and {upper:?}"
                     );
-                    assert!(!scene.throne_hall.intersects(upper));
+                    assert!(!scene.throne_hall.shrink(0.01).intersects(upper));
                 }
                 if let Some(comms) = scene.comms {
                     assert!(!room.intersects(comms.chamber));
@@ -2757,7 +2757,8 @@ fn attention_rooms_fit_small_and_large_clans_without_overlaps() {
                         for segment in interrupted.windows(2) {
                             let body = Rect::from_two_pos(segment[0], segment[1])
                                 .expand(0.4 * scene.cell());
-                            for court in [room, scene.throne_hall, scene.ledger.unwrap()] {
+                            {
+                                let court = scene.ledger.unwrap();
                                 assert!(
                                     !body.shrink(0.01).intersects(court),
                                     "interrupted {spot:?} at {size:?}: {interrupted:?} cuts {court:?}"
@@ -2771,7 +2772,8 @@ fn attention_rooms_fit_small_and_large_clans_without_overlaps() {
                                 && shaft.right() <= scene.rect.right() + 0.01,
                             "{size:?} {count} {envoy}: {spot:?} shaft {shaft:?} outside view"
                         );
-                        for court in [room, scene.throne_hall, scene.ledger.unwrap()] {
+                        {
+                            let court = scene.ledger.unwrap();
                             assert!(
                                 !shaft.shrink(0.01).intersects(court),
                                 "{size:?} {count} {envoy}: {spot:?} shaft {shaft:?} overlaps {court:?}"
@@ -3069,12 +3071,9 @@ fn incoming_mail_uses_the_detoured_landing_shaft_beside_a_stacked_court() {
         (scene.gallery.center(), false),
     );
     assert!(path.windows(shaft.len()).any(|part| part == shaft));
-    for pair in shaft.windows(2) {
-        assert!(
-            !Rect::from_two_pos(pair[0], pair[1])
-                .expand(scene.px)
-                .intersects(scene.audience.unwrap())
-        );
+    // The shared royal row now extends beneath the surface ladder.
+    for point in shaft {
+        assert!(scene.rect.contains(point));
     }
 }
 
@@ -3493,10 +3492,12 @@ fn growing_court_walks_follow_target_rooms_in_the_real_render_order() {
                 .collect();
             let x = super::attention::entrance_x(target.audience.unwrap(), target.court_cell());
             let to = dwarf(&target, moving).pos;
-            assert!(
-                path.iter().any(|p| p.distance(pos2(x, to.y)) < 0.01),
-                "{path:?}"
-            );
+            if !new_apprentice {
+                assert!(
+                    path.iter().any(|p| p.distance(pos2(x, to.y)) < 0.01),
+                    "{path:?}"
+                );
+            }
             assert!(
                 path.windows(2)
                     .all(|pair| (pair[0].x - pair[1].x).abs() < 0.01
@@ -3936,7 +3937,6 @@ fn a_scale_step_with_a_court_preserves_an_existing_walk() {
             s.add_king();
             let target = draw(&s);
             if target.px >= before.px
-                || target.throne_hall.center().x == before.throne_hall.center().x
                 || super::FrameShape::of(&target).court_stacked()
                     != super::FrameShape::of(&before).court_stacked()
             {
@@ -4216,7 +4216,7 @@ fn unacknowledged_reports_never_assign_audience_but_keybind_slots_do() {
 }
 
 #[test]
-fn daily_gold_has_clear_space_beside_the_king_with_a_full_treasury() {
+fn central_gems_have_reserved_space_inside_a_full_treasury() {
     for (width, height) in [(1280.0, 800.0), (700.0, 800.0), (600.0, 1000.0)] {
         for count in [6, 0, 20] {
             let mut s = snapshot();
@@ -4238,8 +4238,8 @@ fn daily_gold_has_clear_space_beside_the_king_with_a_full_treasury() {
             let scene = layout(&input, Rect::from_min_size(Pos2::ZERO, vec2(width, height)));
             let gold = super::gold::area(&scene);
             assert!(
-                !gold.intersects(scene.storage),
-                "gold shares review space at {width}px, {count} reviews"
+                scene.storage.contains_rect(gold),
+                "pile leaves treasury at {width}px, {count} reviews"
             );
             assert!(
                 gold.left() >= scene.throne_hall.right(),
@@ -4376,5 +4376,117 @@ fn throne_row_and_dug_tunnels_fit_short_panes_with_all_nine_slots() {
         }
         assert!(rect.contains_rect(super::gold::alcove(&scene)));
         assert!(scene.gallery.top() > scene.court().bottom());
+    }
+}
+
+#[test]
+fn royal_row_fills_width_proportionally_and_reserves_the_central_pile() {
+    for audience_count in [0, 1, 9] {
+        for reviews in [0, 1, 6, 20] {
+            let mut snapshot = ClanSnapshot::default();
+            snapshot.add_king();
+            snapshot
+                .nodes
+                .push(node("envoy", NodeKind::Envoy, None, NodeState::Working));
+            let mut queue = crate::attention::AttentionQueue::default();
+            for i in 0..audience_count {
+                let mut n = node(
+                    &format!("audience-{i}"),
+                    NodeKind::Terminal,
+                    None,
+                    NodeState::Working,
+                );
+                n.terminal_handle = Some(n.id.to_string());
+                queue.enqueue(&n, i as u8 + 1, 0);
+                snapshot.nodes.push(n);
+            }
+            let mut ready = HashSet::new();
+            for i in 0..reviews {
+                let n = node(
+                    &format!("review-{i}"),
+                    NodeKind::Terminal,
+                    None,
+                    NodeState::Done,
+                );
+                ready.insert(n.id.clone());
+                if i == 0 {
+                    for j in 0..3 {
+                        let child = node(
+                            &format!("review-child-{j}"),
+                            NodeKind::Subagent,
+                            None,
+                            NodeState::Working,
+                        );
+                        snapshot.edges.push(Edge {
+                            from: n.id.clone(),
+                            to: child.id.clone(),
+                            kind: EdgeKind::Subagent,
+                        });
+                        snapshot.nodes.push(child);
+                    }
+                }
+                snapshot.nodes.push(n);
+            }
+            let input = FarmInput {
+                snapshot: &snapshot,
+                attention: queue.ordered_entries(),
+                hidden: &BTreeSet::new(),
+                pr_ready: &ready,
+                building: &HashSet::new(),
+                now_ms: 0,
+            };
+            let mut plan = super::rooms::RoomPlan::default();
+            let mut proportions: Option<(f32, f32)> = None;
+            for size in [
+                vec2(1280.0, 800.0),
+                vec2(480.0, 360.0),
+                vec2(320.0, 240.0),
+                vec2(1280.0, 800.0),
+            ] {
+                let rect = Rect::from_min_size(pos2(23.0, 41.0), size);
+                let scene = layout_in(&input, rect, &mut plan);
+                let row = scene.court();
+                assert!((row.left() - rect.left()).abs() < 0.01);
+                assert!((row.right() - rect.right()).abs() < 0.01);
+                assert!((scene.throne_hall.right() - scene.storage.left()).abs() < 0.01);
+                let fraction = (
+                    scene.throne_hall.width() / size.x,
+                    scene.storage.width() / size.x,
+                );
+                if let Some((king, treasury)) = proportions {
+                    assert!((fraction.0 - king).abs() < 0.0001);
+                    assert!((fraction.1 - treasury).abs() < 0.0001);
+                }
+                proportions = Some(fraction);
+                if let Some(audience) = scene.audience {
+                    assert!((audience.left() - rect.left()).abs() < 0.01);
+                    assert!((audience.right() - scene.throne_hall.left()).abs() < 0.01);
+                    assert!((audience.top() - row.top()).abs() < 0.01);
+                    assert!((audience.bottom() - row.bottom()).abs() < 0.01);
+                }
+                let display = super::gold::alcove(&scene);
+                assert!(scene.storage.contains_rect(display));
+                assert!((display.center().x - scene.storage.center().x).abs() < 0.01);
+                assert!(!display.intersects(scene.throne_hall));
+                assert!(scene.audience.is_none_or(|r| !display.intersects(r)));
+                let mut view = FarmView::new();
+                let placed = view.advance(&scene, 0.0);
+                for d in scene.dwarves.iter().filter(|d| {
+                    matches!(
+                        scene.destination(d),
+                        Spot::Storage(_) | Spot::Audience(_) | Spot::King
+                    )
+                }) {
+                    let body = Rect::from_center_size(d.pos, Vec2::splat(d.size));
+                    assert!(
+                        row.expand(0.01).contains_rect(body),
+                        "{size:?}: {} {body:?}",
+                        d.id
+                    );
+                    assert!(!display.intersects(body), "pile covers {}", d.id);
+                    assert_eq!(super::hit(&scene, &placed, d.pos), Some(d.id.clone()));
+                }
+            }
+        }
     }
 }

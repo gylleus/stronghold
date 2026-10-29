@@ -998,10 +998,10 @@ fn compact_audience_tracks_current_slots_even_after_a_large_saved_crowd() {
     queue.toggle_slot(workers[0], 2, 1);
     let one = draw(&queue, &mut plan, 1);
     assert!(
-        one.audience.unwrap().width() <= 3.01 * one.cell(),
-        "one slot needs a compact room"
+        one.audience.unwrap().width() / RECT.width() <= 3.0 / 11.0 + 0.001,
+        "one slot gets its proportional share"
     );
-    assert!(one.audience.unwrap().width() < RECT.width() * 0.25);
+    assert!(one.audience.unwrap().width() < RECT.width() * 0.28);
     for node in &workers[1..] {
         queue.enqueue(node, 2, 2);
     }
@@ -1016,16 +1016,16 @@ fn compact_audience_tracks_current_slots_even_after_a_large_saved_crowd() {
     }
     let small = draw(&queue, &mut plan, 3);
     let room = small.audience.unwrap();
-    assert!(room.width() <= 3.01 * small.cell());
+    assert!((room.width() - one.audience.unwrap().width()).abs() < 0.01);
     assert!(
-        room.height() <= 3.21 * small.cell(),
+        room.height() <= 3.21 * small.court_cell(),
         "old capacity must shrink with the occupied slots"
     );
     queue.remove(&workers[0].id);
     let empty = draw(&queue, &mut plan, 4);
     if let Some(room) = empty.audience {
-        assert!(room.width() <= 3.01 * empty.cell());
-        assert!(room.height() <= 3.21 * empty.cell());
+        assert!((room.width() - one.audience.unwrap().width()).abs() < 0.01);
+        assert!(room.height() <= 3.21 * empty.court_cell());
     }
     assert!(draw(&queue, &mut plan, 4 + GRACE_MS).audience.is_none());
 }

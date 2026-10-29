@@ -205,8 +205,6 @@ pub struct FarmView {
     pub spend: std::sync::Arc<crate::spend::Snapshot>,
     gold_open: bool,
     gold_dashboard: crate::ui::token_spend::Dashboard,
-    gold_rain: gold::Rain,
-    gold_counter: gold::Counter,
     pub hide_plain_terminals: bool,
     attention: Vec<crate::attention::Entry>,
     ready_to_wrap: std::collections::BTreeSet<crate::model::NodeId>,
@@ -407,7 +405,7 @@ impl FrameShape {
             && old.contains(at)
         {
             let moved = new.right_top()
-                + (at - old.right_top()) * (scene.throne_hall.width() / self.throne_hall.width());
+                + (at - old.right_top()) * (scene.throne_hall.height() / self.throne_hall.height());
             if new.contains(moved) {
                 return moved;
             }
@@ -427,7 +425,7 @@ impl FrameShape {
     /// Draws `scene` with this scale and band, its dwarves resized to the scale.
     fn apply(self, scene: &mut Scene) {
         let ratio = self.px / scene.px;
-        let court_ratio = self.throne_hall.width() / scene.throne_hall.width();
+        let court_ratio = self.throne_hall.height() / scene.throne_hall.height();
         let court_ids: HashSet<_> = scene
             .dwarves
             .iter()
@@ -852,21 +850,7 @@ impl FarmView {
             still,
         );
 
-        let gold_date = crate::spend::today();
-        let gold_output = self
-            .spend
-            .days
-            .get(&gold_date)
-            .map_or(0, |d| d.tokens.output);
-        let gold_ready = !still && !away && !self.spend.scanning && self.spend.error.is_none();
-        let shown = self
-            .gold_counter
-            .update(&gold_date, gold_output, now_s, gold_ready);
-        gold::paint(&painter, sprites, &scene, gold_output);
-        self.gold_rain
-            .update(&gold_date, gold_output, now_s, gold_ready);
-        self.gold_rain.paint(&painter, &scene, gold_output, now_s);
-        gold::headline(&painter, &scene, &self.spend, shown);
+        gold::paint(&painter, &scene, self.celebrations.weekly);
         let mut captions = if self.hide_plain_terminals {
             Vec::new()
         } else {
@@ -932,14 +916,10 @@ impl FarmView {
             .is_some_and(|p| scene.ledger.is_some_and(|room| room.contains(p)));
         let reviews_hovered = pointer
             .filter(|_| {
-                !tray_hovered
-                    && hovered.is_none()
-                    && heap_hovered.is_none()
-                    && !ledger_hovered
-                    && !gold_hovered
+                !tray_hovered && hovered.is_none() && heap_hovered.is_none() && !ledger_hovered
             })
             .is_some_and(|p| scene.storage.contains(p));
-        if reviews_hovered {
+        if reviews_hovered && !gold_hovered {
             response
                 .clone()
                 .on_hover_cursor(egui::CursorIcon::PointingHand)
@@ -1054,8 +1034,6 @@ impl FarmView {
             || !self.falls.is_empty()
             || self.celebrations.animating()
             || self.throws.animating()
-            || self.gold_rain.animating()
-            || self.gold_counter.animating()
             || !self.mail.is_empty()
             || !self.beams.is_empty()
             || self.envoy_effects.animating(now_s)
@@ -1093,15 +1071,18 @@ impl FarmView {
                 .clone()
                 .on_hover_ui_at_pointer(|ui| clan.node_tooltip_ui(ui, id));
         }
-        if gold_hovered {
-            response
-                .clone()
-                .on_hover_cursor(egui::CursorIcon::PointingHand)
-                .on_hover_ui_at_pointer(|ui| gold::details(ui, &self.spend));
-            if response.clicked() {
+        ui.interact(
+            camera_transform * gold::alcove(&scene),
+            ui.id().with("treasury_details"),
+            Sense::hover(),
+        )
+        .on_hover_cursor(egui::CursorIcon::PointingHand)
+        .on_hover_ui(|ui| {
+            gold::details(ui, &self.spend, self.celebrations.weekly, scene.pr_ready);
+            if ui.button("Explore token usage").clicked() {
                 self.gold_open = true;
             }
-        }
+        });
 
         if ledger_hovered {
             let now_ms = std::time::SystemTime::now()
@@ -1494,7 +1475,7 @@ impl FarmView {
             .then_some(self.frame_shape)
             .flatten();
         let (audience_room, audience_cell) = target_frame
-            .map(|frame| (frame.audience_rect(), frame.throne_hall.width() / 4.0))
+            .map(|frame| (frame.audience_rect(), frame.throne_hall.height() / 3.2))
             .unwrap_or((scene.audience, scene.court_cell()));
         let audience = audience_room.map(|room| (room.right_top(), audience_cell));
         let audience_steady = self.advanced_audience == audience;
@@ -1821,6 +1802,13 @@ fn paint_ground(
     }
     ledger::paint(painter, sprites, scene, ledger_count);
     sprites.masonry(painter, scene.court());
+    let shaft = scene.upper_shaft(&Spot::Landing(0));
+    sprites.shaft_path(
+        painter,
+        &shaft,
+        scene.upper_shaft_half_width(&Spot::Landing(0)),
+        scene.court_cell() / layout::CELL,
+    );
     let court_px = scene.court_cell() / layout::CELL;
     // The seat and red carpet share a floor with the treasury and Audience slots.
     let seat = Rect::from_min_max(
@@ -1910,38 +1898,14 @@ fn paint_ground(
     let px = court_px;
     label(
         painter,
-        scene.storage.left_top() + vec2(4.0 * px, 3.0 * px),
-        Align2::LEFT_TOP,
-        "Treasury · Ready for review",
+        scene.storage.center_top() + vec2(0.0, 3.0 * px),
+        Align2::CENTER_TOP,
+        "Treasury",
         FontId::monospace((5.0 * px).clamp(8.0, 18.0)),
         scene.storage.width(),
         px,
         palette,
     );
-    sprites.standing(
-        painter,
-        world::Prop::Chest,
-        scene.storage.left_bottom() + vec2(18.0, -3.0) * px,
-        px,
-        1.0,
-    );
-    // Each PR adds gold and one cut gem to the treasury.
-    for (i, dwarf) in scene
-        .dwarves
-        .iter()
-        .filter(|a| {
-            matches!(a.spot, layout::Spot::Storage(_)) && a.mark == Some(layout::Mark::PrReady)
-        })
-        .enumerate()
-    {
-        let min = scene.storage.right_top()
-            + vec2(-(i as f32 + 1.0) * layout::SLOT * layout::CELL, 12.0) * px;
-        sprites.pile(
-            painter,
-            Rect::from_min_size(min, vec2(18.0, 14.0) * px),
-            (dwarf::seed_of(dwarf.id.as_str()) % 3) as u8,
-        );
-    }
 }
 
 #[allow(clippy::too_many_arguments)]

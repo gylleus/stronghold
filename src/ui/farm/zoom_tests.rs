@@ -209,7 +209,7 @@ fn envoy_arrival_moves_the_whole_hold_and_leaves_the_saved_camera_unchanged() {
     h.farm.set_reduce_motion(false);
     h.settle();
     let camera = h.farm.camera;
-    let labels = ["ENVOY", "Treasury · Ready for review"];
+    let labels = ["ENVOY", "Treasury"];
     let before = labels.map(|label| text_center(h.output.as_ref().unwrap(), label).unwrap());
     h.farm.envoy_activity(false, h.time);
     h.frame(vec![]);
