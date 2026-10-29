@@ -8,7 +8,7 @@
 //! `--envoy-send --shot out.png` captures the outgoing beam and camera wobble.
 //! `--spend-output N` previews the daily gold pile with synthetic usage.
 //! `--ship-it` captures the gem shelf, a delivery and a wrap-up farewell.
-//! `--gold-rain` adds output every three seconds to preview falling coins.
+//! `--gold-rain` adds output every three seconds in the Treasury's spend tooltip.
 //! `--outline fine|regular|bold` chooses ink width.
 //! `--scrying` shows the working rune priest; `--stopped` darkens the rune stone.
 //! `--bridge-down` and `--approval` show the Envoy receiver health; `--parked` parks three

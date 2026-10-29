@@ -1,4 +1,4 @@
-//! Blue gems for shipped PRs, separate from the Treasury's spend. A brief delivery
+//! Merged PRs deliver a gem to the Treasury's weekly pile. A brief delivery
 //! and a hat-tip farewell share the hold's dwarf art and death-frame timing.
 use super::{
     Figures,
@@ -103,32 +103,7 @@ impl Celebrations {
 
     pub fn paint(&self, painter: &egui::Painter, figures: &mut Figures, scene: &Scene, now: f64) {
         let a = scene.cell();
-        let shelf = scene.throne_hall.left_top() + vec2(0.65 * a, 0.4 * a);
-        let pending = self
-            .deliveries
-            .iter()
-            .filter(|d| !d.still && now - d.start_s < DELIVERY_S * 0.65)
-            .count();
-        let count = self.weekly.saturating_sub(pending);
-        painter.rect_filled(
-            Rect::from_center_size(shelf, vec2(a * 1.2, scene.px * 3.0)),
-            0.0,
-            Color32::from_rgb(91, 83, 105),
-        );
-        for i in 0..count.min(8) {
-            gem(
-                painter,
-                shelf + vec2((i as f32 - 3.5) * a * 0.14, -scene.px * 5.0),
-                scene.px * 3.0,
-            );
-        }
-        painter.text(
-            shelf + vec2(0.0, a * 0.13),
-            egui::Align2::CENTER_TOP,
-            format!("{} shipped\nthis week", self.weekly),
-            egui::FontId::proportional((scene.px * 5.0).max(9.0)),
-            Color32::from_rgb(180, 209, 226),
-        );
+        let shelf = super::gold::area(scene).center();
         for (i, delivery) in self.deliveries.iter().enumerate() {
             if delivery.still {
                 continue;
@@ -146,7 +121,7 @@ impl Celebrations {
             let origin = delivery.from_spot.as_ref().unwrap_or(&Spot::King);
             let (path, progress) = if t < 0.65 {
                 (
-                    motion::route(from, to, origin, &Spot::King, scene),
+                    motion::route(from, to, origin, &Spot::Storage(0), scene),
                     t / 0.65,
                 )
             } else {
@@ -156,7 +131,7 @@ impl Celebrations {
                     .and_then(|id| scene.dwarf(id))
                     .map_or(origin, |d| &d.spot);
                 (
-                    motion::route(to, home, &Spot::King, spot, scene),
+                    motion::route(to, home, &Spot::Storage(0), spot, scene),
                     (t - 0.65) / 0.35,
                 )
             };
