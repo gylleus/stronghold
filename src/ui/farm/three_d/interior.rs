@@ -356,18 +356,19 @@ impl World {
             );
         }
         let surface = world.surface();
+        world.surface_buildings(scene.comms.is_some());
         world.parkour_mountain();
         world.scramble();
         world.valley();
         let mut areas: HashMap<Area, Vec3> = HashMap::from([
             (Area::King, centers[0][0]),
             (Area::Audience, centers[0][1]),
-            (Area::Ledger, centers[0][2]),
+            (Area::Ledger, super::outdoors::ARCHIVE),
             (Area::Storage, centers[0][3]),
             (Area::Landing, Vec3::new(0.0, 0.0, 4.0)),
-            (Area::Comms, Vec3::new(1.0, 0.0, 27.0)),
+            (Area::Comms, super::outdoors::TEMPLE),
         ]);
-        for (slot, label) in ["THRONE HALL", "AUDIENCE", "LEDGER", "TREASURY"]
+        for (slot, label) in ["THRONE HALL", "AUDIENCE", "COMMON ROOM", "TREASURY"]
             .iter()
             .enumerate()
         {
@@ -398,23 +399,6 @@ impl World {
             [0.55, 0.16, 0.14, 1.0],
             None,
         );
-        world.prop(
-            centers[0][2] + Vec3::new(0.0, 0.0, -2.0),
-            vec2(1.2, 0.8),
-            1.0,
-            [0.63, 0.39, 0.20, 1.0],
-            Target::Ledger,
-        );
-        world.prop(
-            Vec3::new(1.0, 0.0, 28.0),
-            vec2(0.8, 0.7),
-            1.7,
-            [0.24, 0.65, 0.72, 1.0],
-            Target::Envoy,
-        );
-        world
-            .labels
-            .push(("ENVOY".into(), Vec3::new(1.4, 2.2, 28.0)));
         world.prop(
             centers[0][3] + Vec3::new(1.0, 0.0, -2.0),
             vec2(1.4, 1.0),
@@ -464,7 +448,7 @@ impl World {
             );
             let mut at = match scene.destination(dwarf).area() {
                 Area::Landing => Vec3::new(0.0, 0.0, 4.0 + *index as f32 * 1.4),
-                Area::Comms => Vec3::new(0.0, 0.0, 26.0),
+                Area::Comms | Area::Ledger => center + Vec3::new(-0.65, 0.0, 1.0),
                 Area::King => throne + Vec3::new(0.0, 0.0, 1.0),
                 _ => center + offset,
             };

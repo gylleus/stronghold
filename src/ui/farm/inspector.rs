@@ -374,6 +374,15 @@ fn project(at: Pos2, from: &Scene, to: &Scene) -> Pos2 {
                 return pos2(new_ladder.center().x, y);
             }
         }
+    }
+    // A gliding room can overlap its neighbour's ladder. Resolve every ladder before
+    // mapping points inside rooms, so the neighbour's route keeps its right angles.
+    for old in &from.tunnels {
+        let Some(new) = to.tunnels.iter().find(|t| t.key == old.key) else {
+            continue;
+        };
+        let old_ladder = from.tunnel_ladder(old);
+        let new_ladder = to.tunnel_ladder(new);
         let row = Rect::from_min_max(pos2(old_ladder.left(), old.chamber.top()), old.chamber.max);
         if row.contains(at) {
             let x = if at.x < old.chamber.left() {
@@ -412,10 +421,6 @@ fn project(at: Pos2, from: &Scene, to: &Scene) -> Pos2 {
         (from.comms.map(|r| r.chamber), to.comms.map(|r| r.chamber)),
         (Some(from.king_shaft()), Some(to.king_shaft())),
         (from.audience_shaft(), to.audience_shaft()),
-        (
-            from.ledger.map(|r| super::ledger::shaft(r, from)),
-            to.ledger.map(|r| super::ledger::shaft(r, to)),
-        ),
         (Some(from.gallery), Some(to.gallery)),
     ] {
         if let (Some(old), Some(new)) = (old, new)
@@ -560,7 +565,6 @@ mod tests {
         cells.extend(scene.audience_shaft());
         if let Some(room) = scene.ledger {
             cells.push(room);
-            cells.push(super::super::ledger::shaft(room, scene));
         }
         if let Some(room) = scene.comms {
             cells.push(room.chamber);

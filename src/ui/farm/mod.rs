@@ -38,6 +38,7 @@ pub mod rubble;
 mod rubble_tests;
 pub mod scenery;
 pub mod sprites;
+mod surface;
 pub mod three_d;
 mod tool_throw;
 mod voice;
@@ -903,8 +904,10 @@ impl FarmView {
             &tags,
             pointer.filter(|_| !tray_hovered && !gold_hovered),
         );
+        let temple_hovered = hovered.is_none()
+            && pointer.is_some_and(|p| scene.comms.is_some_and(|room| room.chamber.contains(p)));
         let heap_hovered = pointer
-            .filter(|_| !tray_hovered && hovered.is_none())
+            .filter(|_| !tray_hovered && !temple_hovered && hovered.is_none())
             .and_then(|p| rubble::hit(&heaps, p))
             .cloned();
         let ledger_hovered = pointer
@@ -1017,6 +1020,7 @@ impl FarmView {
         let resting_toggle = self.resting_toggle(ui, &scene, camera_transform, snapshot);
         if response.double_clicked()
             && hovered.is_none()
+            && !temple_hovered
             && !tray_hovered
             && !ledger_hovered
             && !gold_hovered
@@ -1055,12 +1059,15 @@ impl FarmView {
         }
         daylight::schedule_repaint(ui.ctx());
 
-        if tray_hovered {
+        if tray_hovered || temple_hovered {
             response
                 .clone()
                 .on_hover_cursor(egui::CursorIcon::PointingHand)
                 .on_hover_text_at_pointer(format!(
-                    "Envoy inbox: {} waiting · outbox",
+                    "Envoy · {} · {} waiting · Open inbox",
+                    self.envoy_health
+                        .unwrap_or(crate::envoy::EnvoyHealth::Stopped)
+                        .label(),
                     self.envoy_pending
                 ));
         }
@@ -1112,12 +1119,13 @@ impl FarmView {
                 && hovered.is_none()
                 && !tray_hovered
                 && !ledger_hovered
+                && !temple_hovered
                 && !gold_hovered
                 && !reviews_hovered
                 && !resting_toggle
                 && heap_hovered.is_none(),
             open_reviews: response.clicked() && reviews_hovered,
-            open_envoy: response.clicked() && tray_hovered,
+            open_envoy: response.clicked() && (tray_hovered || temple_hovered),
             open_ledger: response.clicked() && ledger_hovered,
             hovered,
             close_requested: menu.close,

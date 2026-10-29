@@ -199,27 +199,7 @@ impl World {
                 );
             }
         }
-        if slot == 2 {
-            // Archive shelves against the back wall, filled with coloured volumes.
-            for x in [-2.8, 1.2] {
-                for h in [0.1, 0.8, 1.5] {
-                    self.piece(center, Vec3::new(x, h, 3.8), Vec3::new(1.6, 0.1, 0.7), WOOD);
-                    for book in 0..6 {
-                        let color = [
-                            [0.55, 0.19, 0.16, 1.0],
-                            [0.19, 0.43, 0.38, 1.0],
-                            [0.61, 0.45, 0.22, 1.0],
-                        ][book % 3];
-                        self.piece(
-                            center,
-                            Vec3::new(x + 0.08 + book as f32 * 0.24, h + 0.1, 3.95),
-                            Vec3::new(0.18, 0.4 + (book % 2) as f32 * 0.12, 0.43),
-                            color,
-                        );
-                    }
-                }
-            }
-        } else if slot == 3 {
+        if slot == 3 {
             for (x, z) in [(-3.2, 3.5), (-1.8, 3.5), (2.4, 3.5), (2.4, 2.2)] {
                 self.crate_at(center + Vec3::new(x, 0.0, z), Vec3::new(1.0, 0.85, 1.0));
             }
