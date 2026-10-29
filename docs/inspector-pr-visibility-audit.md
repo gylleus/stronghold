@@ -53,7 +53,9 @@ with a report on read failures. This change retains that implementation.
 
 Dossiers collect canonical PR references before transcript prose truncation,
 including Claude/Codex tool output, terminal output, current/historical reports,
-and local/remote git refs. Each checked PR carries GitHub status, source evidence,
+and local/remote git refs. Historical report excerpts carry no actionable report IDs;
+only current reports can be acknowledged. Remote refs are restricted to local branches,
+the dwarf worktree branch, or known authored PRs. Each checked PR carries GitHub status, source evidence,
 and queue membership. Unresolved numbers stay in quoted evidence; ambiguous
 ownership does not authorize a correction. Recent authored open PRs are checked
 first when the 40-reference bound applies; truncation and lookup failures are shown.
