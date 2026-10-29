@@ -9,11 +9,11 @@ pub(super) fn alcove(scene: &Scene) -> Rect {
     let a = scene.court_cell();
     Rect::from_min_max(
         pos2(
-            scene.storage.center().x - 2.7 * a,
+            scene.storage.center().x - 1.3 * a,
             scene.storage.top() + 0.65 * a,
         ),
         pos2(
-            scene.storage.center().x + 2.7 * a,
+            scene.storage.center().x + 1.3 * a,
             scene.storage.bottom() - 0.2 * a,
         ),
     )
@@ -21,13 +21,13 @@ pub(super) fn alcove(scene: &Scene) -> Rect {
 
 pub(super) fn spend_alcove(scene: &Scene) -> Rect {
     let mut rect = alcove(scene);
-    rect.max.x = rect.center().x - 0.2 * scene.court_cell();
+    rect.max.y = rect.center().y - 0.08 * scene.court_cell();
     rect
 }
 
 fn gem_alcove(scene: &Scene) -> Rect {
     let mut rect = alcove(scene);
-    rect.min.x = rect.center().x + 0.2 * scene.court_cell();
+    rect.min.y = rect.center().y + 0.08 * scene.court_cell();
     rect
 }
 
@@ -62,8 +62,8 @@ pub(super) fn paint_partition(painter: &egui::Painter, scene: &Scene) {
 pub(super) fn area(scene: &Scene) -> Rect {
     let a = scene.court_cell();
     Rect::from_center_size(
-        pos2(gem_alcove(scene).center().x, scene.storage.top() + 2.15 * a),
-        vec2(2.4, 1.2) * a,
+        gem_alcove(scene).center_bottom() - vec2(0.0, 0.35 * a),
+        vec2(1.2, 0.6) * a,
     )
 }
 
@@ -119,13 +119,13 @@ pub(super) fn paint(
         100_000..1_000_000 => 0.85,
         _ => 1.0,
     };
-    let size = vec2(1.9, 1.1) * a * scale;
-    let base = pos2(rect.center().x, scene.storage.top() + 2.7 * a);
+    let size = vec2(0.95, 0.55) * a * scale;
+    let base = rect.center_bottom() - vec2(0.0, 0.08 * a);
     sprites.world.borrow_mut().paint(
         painter,
         world::Prop::Treasure(0),
         Rect::from_min_size(base - vec2(size.x / 2.0, size.y), size),
-        a / super::layout::CELL * scale,
+        a / super::layout::CELL * scale * 0.5,
         0,
         1.0,
     );
@@ -144,7 +144,7 @@ pub(super) fn paint(
 }
 
 fn paint_gems(painter: &egui::Painter, scene: &Scene, shipped: usize) {
-    let a = scene.court_cell();
+    let a = scene.court_cell() * 0.5;
     let pile = area(scene);
     let scale = pile_scale(shipped);
     let center = pile.center() + vec2(0.0, 0.12 * a);
@@ -180,14 +180,14 @@ fn paint_gems(painter: &egui::Painter, scene: &Scene, shipped: usize) {
 fn number(painter: &egui::Painter, scene: &Scene, rect: Rect, text: String, color: Color32) {
     let a = scene.court_cell();
     // Leave room for rasterized glyph bearings at the smallest scales.
-    let bounds = Rect::from_min_max(rect.min, pos2(rect.right(), area(scene).top()))
-        .shrink((a * 0.25).min(2.0));
-    let mut galley = painter.layout_no_wrap(text.clone(), FontId::proportional(0.65 * a), color);
+    let bounds = Rect::from_min_max(rect.min, pos2(rect.right(), rect.top() + 0.45 * a))
+        .shrink((a * 0.1).min(1.0));
+    let mut galley = painter.layout_no_wrap(text.clone(), FontId::proportional(0.4 * a), color);
     let fit = (bounds.width() / galley.size().x)
         .min(bounds.height() / galley.size().y)
         .min(1.0);
     if fit < 1.0 {
-        galley = painter.layout_no_wrap(text, FontId::proportional(0.65 * a * fit), color);
+        galley = painter.layout_no_wrap(text, FontId::proportional(0.4 * a * fit), color);
     }
     painter.galley(
         Align2::CENTER_CENTER
