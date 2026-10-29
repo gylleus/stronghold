@@ -24,19 +24,19 @@ macro_rules! definitions {
 
 use KeyCommand::*;
 definitions![
-    ("next_node", "Next dwarf", NextNode, "Cmd+]; j"),
-    ("prev_node", "Previous dwarf", PrevNode, "Cmd+[; k"),
+    ("next_node", "Next dwarf", NextNode, "j"),
+    ("prev_node", "Previous dwarf", PrevNode, "k"),
     (
         "history_back",
         "Selection history: back",
         HistoryBack,
-        "Cmd+Shift+["
+        "Cmd+Backspace; Cmd+[; Cmd+Shift+["
     ),
     (
         "history_forward",
         "Selection history: forward",
         HistoryForward,
-        "Cmd+Shift+]"
+        "Cmd+Shift+Backspace; Cmd+]; Cmd+Shift+]"
     ),
     ("next_run", "Next run", NextRun, "J"),
     ("prev_run", "Previous run", PrevRun, "K"),
@@ -56,7 +56,7 @@ definitions![
         "close",
         "Close selected dwarves / whole tabs…",
         CloseSession,
-        "Cmd+Backspace; Backspace; Delete; x; Cmd+Delete"
+        "Cmd+Delete; Backspace; Delete; x"
     ),
     ("chat", "Open / close King chat", ToggleChat, "Cmd+J"),
     ("reviews", "Open / close Reviews", ToggleReviews, "Cmd+R"),
@@ -280,7 +280,8 @@ impl Shortcut {
     }
 
     fn works_in_input(&self) -> bool {
-        matches!(self, Self::Key(_, modifiers) if modifiers.command)
+        // Backspace belongs to the editor, including delete-to-line-start on macOS.
+        matches!(self, Self::Key(key, modifiers) if modifiers.command && *key != Key::Backspace)
     }
 
     fn overlaps(&self, other: &Self) -> bool {
@@ -320,6 +321,8 @@ impl Shortcut {
                 if m.command { "⌘" } else { "" },
                 if m.shift { "⇧" } else { "" },
                 match key {
+                    Key::Backspace => "⌫",
+                    Key::Delete => "⌦",
                     Key::ArrowDown => "↓",
                     Key::ArrowUp => "↑",
                     Key::ArrowLeft => "←",
@@ -468,6 +471,8 @@ mod tests {
         let bindings = compile(&settings(&[
             ("next_node", "Option+Down"),
             ("prev_node", ""),
+            ("history_back", ""),
+            ("history_forward", ""),
         ]))
         .unwrap();
         assert_eq!(
@@ -491,19 +496,13 @@ mod tests {
         assert_eq!(
             Bindings::default()
                 .command_for_event(&key(Key::CloseBracket, Modifiers::COMMAND), true),
-            Some(NextNode)
+            Some(HistoryForward)
         );
     }
 
     #[test]
     fn swaps_are_valid_but_conflicts_aliases_and_reserved_keys_are_rejected() {
-        assert!(
-            compile(&settings(&[
-                ("next_node", "Cmd+["),
-                ("prev_node", "Cmd+] ; j")
-            ]))
-            .is_ok()
-        );
+        assert!(compile(&settings(&[("next_node", "k"), ("prev_node", "j")])).is_ok());
         for shortcut in [
             "Cmd+[",
             "Cmd+Option+[",

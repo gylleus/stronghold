@@ -79,7 +79,7 @@ fn each_section_renders_headless() {
                 "Save keybindings",
                 "Restore all defaults",
                 "Next dwarf",
-                "Cmd+]; j",
+                "Cmd+Backspace; Cmd+[; Cmd+Shift+[",
             ],
         ),
         (

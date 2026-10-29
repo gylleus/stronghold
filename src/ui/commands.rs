@@ -160,7 +160,7 @@ pub const ACTIONS: &[Action] = &[
         "close_selected",
         "Close selected dwarves / whole tabs…",
         "delete kill session terminal end stop",
-        Some("⌘⌫"),
+        Some("⌘⌦ / ⌫ / ⌦ / x"),
     ),
     action(
         ActionId::Broadcast,
@@ -314,28 +314,28 @@ pub const ACTIONS: &[Action] = &[
         "next_node",
         "Next dwarf",
         "navigate go node hold",
-        Some("⌘] / j"),
+        Some("j"),
     ),
     action(
         ActionId::PrevNode,
         "prev_node",
         "Previous dwarf",
         "navigate go back node hold",
-        Some("⌘[ / k"),
+        Some("k"),
     ),
     action(
         ActionId::HistoryBack,
         "history_back",
         "Back",
         "history previous last return selection navigate go",
-        Some("⌘⇧["),
+        Some("⌘⌫ / ⌘[ / ⌘⇧["),
     ),
     action(
         ActionId::HistoryForward,
         "history_forward",
         "Forward",
         "history next selection navigate go",
-        Some("⌘⇧]"),
+        Some("⌘⇧⌫ / ⌘] / ⌘⇧]"),
     ),
     action(
         ActionId::OpenInOrca,
@@ -737,10 +737,10 @@ mod tests {
             });
             let event = match modified {
                 Some((name, modifiers)) => Event::Key {
-                    key: if name == "⌫" {
-                        Key::Backspace
-                    } else {
-                        Key::from_name(name).unwrap_or_else(|| panic!("{label}"))
+                    key: match name {
+                        "⌫" => Key::Backspace,
+                        "⌦" => Key::Delete,
+                        _ => Key::from_name(name).unwrap_or_else(|| panic!("{label}")),
                     },
                     physical_key: None,
                     pressed: true,
