@@ -1,9 +1,12 @@
 //! A single ground row. Keep room for bodies and badges before collapsing the tail.
 use super::{
-    layout::{Dwarf, Mark, Pose, SLOT, Scene, Spot},
+    layout::{Dwarf, SLOT, Scene, Spot},
     sprites::Palette,
 };
-use crate::{model::NodeId, ui::clan_view::ClanView};
+use crate::{
+    model::{NodeId, NodeState},
+    ui::clan_view::ClanView,
+};
 use eframe::egui::{self, Align2, FontId, Rect, pos2};
 
 pub(super) struct Row {
@@ -119,14 +122,14 @@ pub(super) fn marker(scene: &Scene) -> Option<Rect> {
     ))
 }
 
-/// Stable ids keep jumps staggered even as entries ahead leave the queue.
+/// Only the surface queue calls for attention jumps, never a report badge alone.
 pub(super) fn waiting(dwarf: &Dwarf) -> bool {
-    dwarf.pose == Pose::Wait
-        || matches!(dwarf.spot, Spot::Audience(_))
-        || dwarf.mark == Some(Mark::WaitingOnKarl)
+    matches!(dwarf.spot, Spot::Landing(_))
+        && (dwarf.state == NodeState::NeedsInput || dwarf.has_open_question)
 }
 
 /// Short hop followed by a rest, in dwarf heights; no layout or hit-target movement.
+/// Stable ids keep jumps staggered even as entries ahead leave the queue.
 pub(super) fn lift(dwarf: &Dwarf, time: f64, still: bool) -> f32 {
     if still || !waiting(dwarf) {
         return 0.0;
@@ -197,7 +200,7 @@ mod tests {
     use crate::{
         model::{ClanSnapshot, NodeKind, NodeState},
         ui::farm::{
-            layout::{FarmInput, layout},
+            layout::{FarmInput, Pose, layout},
             layout_tests::node,
         },
     };
@@ -240,10 +243,18 @@ mod tests {
     }
 
     fn draw(s: &ClanSnapshot, size: Vec2) -> Scene {
+        draw_with_reports(s, size, &[])
+    }
+
+    fn draw_with_reports(
+        s: &ClanSnapshot,
+        size: Vec2,
+        attention: &[crate::attention::Entry],
+    ) -> Scene {
         layout(
             &FarmInput {
                 snapshot: s,
-                attention: &[],
+                attention,
                 hidden: &BTreeSet::new(),
                 pr_ready: &HashSet::new(),
                 building: &HashSet::new(),
@@ -251,6 +262,77 @@ mod tests {
             },
             Rect::from_min_size(pos2(17.0, 31.0), size),
         )
+    }
+
+    #[test]
+    fn attention_jumps_require_surface_placement_and_an_open_answer_request() {
+        for (state, kind, acknowledged, expected) in [
+            (NodeState::Idle, "question", false, true),
+            (NodeState::Idle, "blocked", false, true),
+            (NodeState::Idle, "done", false, false),
+            (NodeState::Idle, "question", true, false),
+            (NodeState::Working, "done", false, false),
+            (NodeState::Done, "done", false, false),
+            (NodeState::NeedsInput, "done", false, true),
+        ] {
+            let mut s = fixture(1);
+            let node = s.nodes.last_mut().unwrap();
+            node.state = state;
+            let mut report = crate::agent_reports::Report::new(
+                &serde_json::json!({"kind": kind, "summary": "Waiting report"}),
+                crate::review::mark::Origin {
+                    terminal_handle: Some("wait-0".into()),
+                    ..Default::default()
+                },
+                1,
+            )
+            .unwrap();
+            report.acknowledged = acknowledged;
+            report.node_id = node.id.to_string();
+            let attention = [crate::attention::Entry {
+                node_id: node.id.to_string(),
+                handle: "wait-0".into(),
+                label: node.label.clone(),
+                slot: 0,
+                queued_at_ms: 1,
+                report: Some(report),
+            }];
+            // The badge also appears for done reports; it cannot imply a jump.
+            s.waiting_on_karl.nodes.insert(node.id.clone());
+            let scene = draw_with_reports(&s, vec2(1280.0, 800.0), &attention);
+            let mut dwarf = scene.dwarf(&NodeId("wait-0".into())).unwrap().clone();
+            dwarf.spot = Spot::Landing(0);
+            assert_eq!(waiting(&dwarf), expected, "{state:?} {kind} {acknowledged}");
+            // Leaving the queue stops the same dwarf immediately, without a timer.
+            for spot in [Spot::Audience(0), Spot::King, Spot::Storage(0)] {
+                dwarf.spot = spot;
+                assert!(!waiting(&dwarf), "{state:?} {kind} {:?}", dwarf.spot);
+                for tick in 0..180 {
+                    assert_eq!(lift(&dwarf, tick as f64 / 100.0, false), 0.0);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn attention_jumps_exclude_tunnel_needs_input_and_parked_dwarves() {
+        let mut s = fixture(1);
+        let scene = draw(&s, vec2(1280.0, 800.0));
+        let mut dwarf = scene.dwarf(&NodeId("wait-0".into())).unwrap().clone();
+        assert!(waiting(&dwarf));
+        dwarf.spot = Spot::Chamber(super::super::layout::TunnelKey::Repo("queue".into()), 0);
+        assert!(!waiting(&dwarf), "needs_input in a tunnel must stay still");
+
+        let node = s.nodes.last_mut().unwrap();
+        node.parked_at_ms = Some(1);
+        s.waiting_on_karl.nodes.insert(node.id.clone());
+        let scene = draw(&s, vec2(1280.0, 800.0));
+        let dwarf = scene.dwarf(&NodeId("wait-0".into())).unwrap();
+        assert_eq!(dwarf.pose, Pose::Sleep);
+        assert!(
+            !waiting(dwarf),
+            "parked needs_input with a waiting badge stays still"
+        );
     }
 
     #[test]
