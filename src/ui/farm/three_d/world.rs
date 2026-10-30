@@ -538,7 +538,6 @@ pub(super) fn atlas(
         let pose = if cheering.contains(&d.id) {
             farm::pr_cheer::Frame {
                 age: 1.0,
-                count: 1,
                 still: false,
             }
             .pose()
