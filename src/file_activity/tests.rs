@@ -421,6 +421,10 @@ fn literal_read_only_shell_chains_and_javascript_strings() {
         "sed -n 'w output' file",
         "sed -n '1p' file -e 'w output'",
         "uniq input output",
+        "sort -ro output input",
+        "tree -fo output",
+        "less -o output input",
+        "fd -Hx sh",
         "find . -exec rm {} +",
         "fd --exec-batch=sh",
     ] {

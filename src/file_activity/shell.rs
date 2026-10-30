@@ -65,10 +65,10 @@ pub(super) fn classify(command: &str) -> Option<Kind> {
         let program = words[0].rsplit('/').next()?;
         let args = &words[1..];
         let current = match program {
-            "cat" | "head" | "tail" | "less" | "wc" | "cut" => Kind::Read,
+            "cat" | "head" | "tail" | "wc" | "cut" => Kind::Read,
             "sort"
                 if !args.iter().any(|s| {
-                    s.starts_with("-o")
+                    (s.starts_with('-') && !s.starts_with("--") && s.contains('o'))
                         || s.starts_with("--output")
                         || s.starts_with("--compress-program")
                 }) =>
@@ -87,7 +87,13 @@ pub(super) fn classify(command: &str) -> Option<Kind> {
                 Kind::Read
             }
             "rg" | "grep" if !args.iter().any(|s| s.starts_with("--pre")) => Kind::Search,
-            "ls" | "tree" if !args.iter().any(|s| s.starts_with("-o")) => Kind::Search,
+            "ls" | "tree"
+                if !args
+                    .iter()
+                    .any(|s| s.starts_with('-') && !s.starts_with("--") && s.contains('o')) =>
+            {
+                Kind::Search
+            }
             "find" | "fd"
                 if !args.iter().any(|s| {
                     matches!(
@@ -107,6 +113,10 @@ pub(super) fn classify(command: &str) -> Option<Kind> {
                             | "--exec-batch"
                     ) || s.starts_with("--exec=")
                         || s.starts_with("--exec-batch=")
+                        || (program == "fd"
+                            && s.starts_with('-')
+                            && !s.starts_with("--")
+                            && (s.contains('x') || s.contains('X')))
                 }) =>
             {
                 Kind::Search
