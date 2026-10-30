@@ -6,7 +6,7 @@ use super::{
     Placed,
     layout::{ROW, Scene, Spot},
     sprites::{Palette, Sprites},
-    world::{GOLD, Prop, RED},
+    world::Prop,
 };
 use crate::attention::Entry;
 
@@ -57,11 +57,7 @@ pub(super) fn paint_room(painter: &Painter, sprites: &Sprites, scene: &Scene, pa
             pos2(room.left() + 0.3 * a, floor - 0.1 * a),
             pos2(end, floor + 0.08 * a),
         );
-        painter.rect_filled(carpet, 0.0, RED);
-        painter.line_segment(
-            [carpet.left_bottom(), carpet.right_bottom()],
-            Stroke::new(px, GOLD),
-        );
+        sprites.runner(painter, carpet, px);
     }
     for x in [room.left() + 0.9 * a, room.right() - 0.6 * a] {
         sprites.standing(
@@ -69,7 +65,7 @@ pub(super) fn paint_room(painter: &Painter, sprites: &Sprites, scene: &Scene, pa
             Prop::Banner,
             pos2(x, room.top() + 1.0 * a),
             px * 0.65,
-            1.0,
+            0.55,
         );
     }
     painter.text(
