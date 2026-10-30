@@ -23,6 +23,7 @@ struct Fragment {
     return f;
 }
 @fragment fn fragment(f: Fragment) -> @location(0) vec4<f32> {
+    if f.color.a < 0.005 { discard; }
     let normal = abs(normalize(cross(dpdx(f.world), dpdy(f.world))));
     var surface = f.world.xz;
     if normal.x > normal.y && normal.x > normal.z { surface = f.world.zy; }
@@ -31,7 +32,7 @@ struct Fragment {
     let water = f.uv.x < -4.5;
     let emissive = f.uv.x < -3.5 && !water;
     if emissive {
-        return vec4<f32>(color, 1.0);
+        return vec4<f32>(color, f.color.a);
     } else if water {
         color *= 0.98 + 0.02 * sin(f.world.z * 1.7 + sin(f.world.x * 0.13));
     } else if f.uv.x >= 0.0 {
@@ -70,5 +71,5 @@ struct Fragment {
         if f.uv.x < 0.0 { color *= light; }
         color = mix(color, vec3<f32>(0.11, 0.12, 0.15), 1.0 - exp(-distance * 0.012));
     }
-    return vec4<f32>(color, 1.0);
+    return vec4<f32>(color, f.color.a);
 }

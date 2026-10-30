@@ -65,11 +65,13 @@ pub(super) fn classify(command: &str) -> Option<Kind> {
         let program = words[0].rsplit('/').next()?;
         let args = &words[1..];
         let current = match program {
-            "cat" | "head" | "tail" | "less" | "wc" | "cut" | "uniq" => Kind::Read,
+            "cat" | "head" | "tail" | "less" | "wc" | "cut" => Kind::Read,
             "sort"
-                if !args
-                    .iter()
-                    .any(|s| s.starts_with("-o") || s.starts_with("--output")) =>
+                if !args.iter().any(|s| {
+                    s.starts_with("-o")
+                        || s.starts_with("--output")
+                        || s.starts_with("--compress-program")
+                }) =>
             {
                 Kind::Read
             }
@@ -79,12 +81,13 @@ pub(super) fn classify(command: &str) -> Option<Kind> {
                     && args[1].ends_with('p')
                     && args[1][..args[1].len() - 1]
                         .chars()
-                        .all(|c| c.is_ascii_digit() || c == ',') =>
+                        .all(|c| c.is_ascii_digit() || c == ',')
+                    && args[2..].iter().all(|arg| !arg.starts_with('-')) =>
             {
                 Kind::Read
             }
             "rg" | "grep" if !args.iter().any(|s| s.starts_with("--pre")) => Kind::Search,
-            "ls" | "tree" if !args.iter().any(|s| s == "-o") => Kind::Search,
+            "ls" | "tree" if !args.iter().any(|s| s.starts_with("-o")) => Kind::Search,
             "find" | "fd"
                 if !args.iter().any(|s| {
                     matches!(
@@ -103,6 +106,7 @@ pub(super) fn classify(command: &str) -> Option<Kind> {
                             | "--exec"
                             | "--exec-batch"
                     ) || s.starts_with("--exec=")
+                        || s.starts_with("--exec-batch=")
                 }) =>
             {
                 Kind::Search

@@ -18,6 +18,7 @@ pub fn room(scene: &Scene, id: &NodeId) -> Option<TunnelKey> {
     let mut dwarf = scene.dwarf(id)?;
     for _ in 0..8 {
         match &dwarf.spot {
+            Spot::Landing(_) | Spot::Audience(_) => return Some(TunnelKey::AttentionQueue),
             Spot::Chamber(key, _) | Spot::Mouth(key, _) if *key != TunnelKey::RestingArea => {
                 return Some(key.clone());
             }
@@ -126,9 +127,69 @@ pub fn paint(
     now: f64,
     still: bool,
 ) {
+    // A report can keep an actively working dwarf in the surface queue. Use
+    // local cargo there; do not draw a route through unrelated rooms.
+    for (dwarf, at) in scene
+        .dwarves
+        .iter()
+        .zip(placed)
+        .filter(|(d, _)| room(scene, &d.id) == Some(TunnelKey::AttentionQueue))
+    {
+        let center = at.pos - vec2(0.0, dwarf.size * 0.1);
+        if !p.clip_rect().contains(center) {
+            continue;
+        }
+        if still {
+            if let Some((_, kind)) = activity.streams().find(|(id, _)| **id == dwarf.id) {
+                cargo::Cargo::for_event(kind, 0).paint(p, center + vec2(8.0, 0.0), 8.0, 0.7);
+            }
+        } else if let Some(f) = activity.flights.iter().find(|f| f.actor == dwarf.id) {
+            let age = ((now - f.start) / DURATION).clamp(0.0, 1.0) as f32;
+            for (phase, alpha) in stream_parcels(age) {
+                let phase = if f.kind == Kind::Write {
+                    phase
+                } else {
+                    1.0 - phase
+                };
+                f.cargo
+                    .paint(p, center + vec2(5.0 + phase * 12.0, -3.0), 8.0, alpha * 0.8);
+            }
+            log::trace!(target: "stronghold::activity", "drawn actor={} kind={:?} surface=true still=false", dwarf.id.0, f.kind);
+        }
+    }
     for cart in positions(scene) {
         let p = p.with_clip_rect(p.clip_rect().intersect(cart.chamber));
         paint_cart(&p, sprites, &cart);
+        if still {
+            for (id, kind) in activity
+                .streams()
+                .filter(|(id, _)| room(scene, id).as_ref() == Some(&cart.key))
+            {
+                let Some((dwarf, at)) = scene.dwarves.iter().zip(placed).find(|(d, _)| &d.id == id)
+                else {
+                    continue;
+                };
+                if !cart.chamber.contains(at.pos) {
+                    continue;
+                }
+                cargo::Cargo::for_event(kind, 0).paint(
+                    &p,
+                    at.pos - vec2(0.0, dwarf.size * 0.1),
+                    9.0,
+                    0.75,
+                );
+                if kind == Kind::Write {
+                    glint(&p, cart.anchor(), 3.0, GOLD.gamma_multiply(0.65));
+                } else {
+                    p.rect_filled(
+                        Rect::from_center_size(cart.anchor(), vec2(3.0, 1.5)),
+                        0.0,
+                        READ.gamma_multiply(0.65),
+                    );
+                }
+            }
+            continue;
+        }
         if let Some(mark) = activity.writes.get(&cart.key) {
             let fade = ((mark.until - now) / 0.25).clamp(0.0, 1.0) as f32;
             glint(
@@ -160,7 +221,7 @@ pub fn paint(
                 READ.gamma_multiply(0.7)
             };
             let color = color.gamma_multiply(((1.0 - age) / 0.28).min(1.0));
-            if still || cart.compact || actor.distance(cart.anchor()) < 12.0 {
+            if cart.compact || actor.distance(cart.anchor()) < 12.0 {
                 f.cargo.paint(
                     &p,
                     actor,
@@ -178,17 +239,15 @@ pub fn paint(
                 } else {
                     (cart.anchor(), actor)
                 };
-                let head = from.lerp(to, age)
-                    - vec2(
-                        0.0,
-                        (std::f32::consts::PI * age).sin() * 5.0 * cart.scale.min(1.5),
-                    );
-                f.cargo.paint(
-                    &p,
-                    head,
-                    (scene.px * 8.0).clamp(9.0, 15.0),
-                    ((1.0 - age) / 0.28).min(1.0),
-                );
+                for (phase, alpha) in stream_parcels(age) {
+                    let head = from.lerp(to, phase)
+                        - vec2(
+                            0.0,
+                            (std::f32::consts::PI * phase).sin() * 5.0 * cart.scale.min(1.5),
+                        );
+                    f.cargo
+                        .paint(&p, head, (scene.px * 7.0).clamp(8.0, 13.0), alpha);
+                }
                 if f.kind == Kind::Search {
                     let y = cart.bounds.top() + cart.bounds.height() * age;
                     p.line_segment(
@@ -213,6 +272,16 @@ fn glint(p: &Painter, center: Pos2, size: f32, color: Color32) {
     p.circle_filled(center + vec2(size * 1.8, -size), 1.5, color);
 }
 
+/// Three small parcels share one admitted route, in both renderers.
+pub(super) fn stream_parcels(age: f32) -> impl Iterator<Item = (f32, f32)> {
+    [0.0, 0.18, 0.36].into_iter().filter_map(move |delay| {
+        let phase = (age - delay) / 0.64;
+        (0.0..1.0)
+            .contains(&phase)
+            .then_some((phase, ((1.0 - phase) / 0.25).min(1.0)))
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -220,6 +289,20 @@ mod tests {
         layout::{FarmInput, layout},
         layout_tests::snapshot,
     };
+    #[test]
+    fn working_while_waiting_for_karl_keeps_a_surface_stream() {
+        let mut scene = crate::ui::farm::layout_tests::scene(&snapshot());
+        let id = scene.dwarves[0].id.clone();
+        scene.dwarves[0].spot = Spot::Landing(0);
+        let mut activity = Activity::default();
+        activity.push(id.clone(), crate::file_activity::Kind::Read, 0.0);
+        activity.tick(0.2, |id| room(&scene, id));
+        assert_eq!(activity.flights.len(), 1);
+        assert_eq!(activity.flights[0].tunnel, TunnelKey::AttentionQueue);
+        scene.dwarves[0].spot = Spot::Chamber(TunnelKey::RestingArea, 0);
+        activity.tick(0.3, |id| room(&scene, id));
+        assert!(!activity.active());
+    }
     #[test]
     fn one_cart_per_occupied_tunnel_fits_small_and_large_panes() {
         let snapshot = snapshot();

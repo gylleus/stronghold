@@ -2,8 +2,19 @@ use super::Kind;
 use serde_json::Value;
 
 pub(super) enum Record {
-    Call { id: String, kind: Kind },
-    Result { id: String, success: bool },
+    Call {
+        id: String,
+        kind: Kind,
+    },
+    Result {
+        id: String,
+        success: bool,
+        command: super::completion::Completion,
+    },
+    Resume {
+        id: String,
+        key: String,
+    },
 }
 
 pub(super) fn records(line: &[u8], now_ms: i64) -> Vec<Record> {
@@ -43,6 +54,17 @@ pub(super) fn records(line: &[u8], now_ms: i64) -> Vec<Record> {
                 out.push(Record::Result {
                     id: id.into(),
                     success: b["is_error"] != true,
+                    command: if v["toolUseResult"]["backgroundTaskId"].is_string() {
+                        super::completion::Completion::default()
+                    } else {
+                        let explicit = super::completion::parse(&v["toolUseResult"]);
+                        super::completion::Completion {
+                            success: explicit.success.or(Some(
+                                b["is_error"] != true && v["toolUseResult"]["interrupted"] != true,
+                            )),
+                            continuation: None,
+                        }
+                    },
                 });
             }
         }
@@ -53,16 +75,21 @@ pub(super) fn records(line: &[u8], now_ms: i64) -> Vec<Record> {
             Some("function_call" | "custom_tool_call") => {
                 let input = p["arguments"]
                     .as_str()
+                    .or_else(|| p["input"].as_str())
                     .and_then(|s| serde_json::from_str(s).ok())
                     .unwrap_or_else(|| p["input"].clone());
                 if let (Some(id), Some(kind)) = (
                     p["call_id"].as_str(),
                     Some(classify(p["name"].as_str().unwrap_or(""), &input).unwrap_or(Kind::Stop)),
                 ) {
-                    out.push(Record::Call {
-                        id: id.into(),
-                        kind,
-                    });
+                    if let Some(key) = continuation(p["name"].as_str().unwrap_or(""), &input) {
+                        out.push(Record::Resume { id: id.into(), key });
+                    } else {
+                        out.push(Record::Call {
+                            id: id.into(),
+                            kind,
+                        });
+                    }
                 }
             }
             Some("function_call_output" | "custom_tool_call_output") => {
@@ -70,6 +97,7 @@ pub(super) fn records(line: &[u8], now_ms: i64) -> Vec<Record> {
                     out.push(Record::Result {
                         id: id.into(),
                         success: successful(&p["output"]) && p["is_error"] != true,
+                        command: super::completion::parse(&p["output"]),
                     });
                 }
             }
@@ -154,10 +182,28 @@ pub(super) fn classify(name: &str, input: &Value) -> Option<Kind> {
         "Edit" | "Write" | "MultiEdit" | "NotebookEdit" | "apply_patch" | "write_file"
         | "edit_file" => Some(Kind::Write),
         "Bash" | "exec_command" | "shell_command" | "shell" => {
-            let command = input["cmd"]
-                .as_str()
-                .or_else(|| input["command"].as_str())?;
-            super::shell::classify(command)
+            let command = input.get("cmd").or_else(|| input.get("command"))?;
+            let text = command.as_str().or_else(|| {
+                let args = command.as_array()?;
+                (args.len() == 3
+                    && matches!(args[0].as_str(), Some("bash" | "sh" | "zsh"))
+                    && matches!(args[1].as_str(), Some("-c" | "-lc")))
+                .then(|| args[2].as_str())
+                .flatten()
+            });
+            if let Some(command) = text {
+                if command.trim().is_empty() {
+                    return None;
+                }
+                Some(super::shell::classify(command).unwrap_or(Kind::Command { success: true }))
+            } else if command
+                .as_array()
+                .is_some_and(|a| !a.is_empty() && a.iter().all(Value::is_string))
+            {
+                Some(Kind::Command { success: true })
+            } else {
+                None
+            }
         }
         "exec" => nested(input.as_str()?),
         _ => None,
@@ -167,6 +213,11 @@ pub(super) fn classify(name: &str, input: &Value) -> Option<Kind> {
 /// Recognize only a single literal tool invocation, optionally wrapped in text().
 /// This is not a JavaScript interpreter: batches, variables and branches are unknown.
 fn nested(script: &str) -> Option<Kind> {
+    let (name, input) = nested_call(script)?;
+    classify(name, &input)
+}
+
+fn nested_call(script: &str) -> Option<(&str, Value)> {
     let script = script.trim();
     let script = if script.starts_with("// @exec:") {
         script.split_once('\n')?.1
@@ -181,14 +232,24 @@ fn nested(script: &str) -> Option<Kind> {
         .trim();
     let script = script.strip_prefix("await ").unwrap_or(script).trim();
     let (name, argument) = script.strip_prefix("tools.")?.split_once('(')?;
-    if !matches!(name, "exec_command" | "apply_patch") {
+    if !matches!(name, "exec_command" | "apply_patch" | "write_stdin") {
         return None;
     }
     let argument = argument.strip_suffix(')')?.trim();
-    let input = if argument.starts_with('{') {
-        super::literal::value(argument)?
-    } else {
-        super::literal::value(argument)?
-    };
-    classify(name, &input)
+    let input = super::literal::value(argument)?;
+    Some((name, input))
+}
+
+fn continuation(name: &str, input: &Value) -> Option<String> {
+    match name.strip_prefix("functions.").unwrap_or(name) {
+        "write_stdin" => input["session_id"]
+            .as_i64()
+            .map(|id| format!("process:{id}")),
+        "wait" => input["cell_id"].as_str().map(|id| format!("cell:{id}")),
+        "exec" => {
+            let (name, input) = nested_call(input.as_str()?)?;
+            continuation(name, &input)
+        }
+        _ => None,
+    }
 }

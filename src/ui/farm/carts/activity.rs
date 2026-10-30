@@ -84,7 +84,8 @@ impl Activity {
             self.flights.clear();
             self.writes.clear();
             self.history.clear();
-            self.streams.clear();
+            self.streams.retain(|_, (_, at)| now - *at < 0.75);
+            self.pending.retain(|_, p| now - p.at < 0.75);
         }
         self.last_frame = Some(now);
         self.streams
@@ -103,7 +104,7 @@ impl Activity {
             .map(|(id, (kind, _))| (id.clone(), *kind))
             .collect();
         for (id, kind) in ready {
-            self.enqueue(id, kind, now - 0.2);
+            self.enqueue(id, kind, now - 0.201);
         }
         self.pending
             .retain(|id, p| now - p.at <= 1.5 && room(id).is_some());
@@ -171,6 +172,13 @@ impl Activity {
             });
             self.sequence = self.sequence.wrapping_add(1);
         }
+    }
+
+    pub fn streams(&self) -> impl Iterator<Item = (&NodeId, Kind)> {
+        self.streams
+            .iter()
+            .take(4)
+            .map(|(id, (kind, _))| (id, *kind))
     }
 
     pub fn active(&self) -> bool {

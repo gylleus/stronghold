@@ -170,7 +170,7 @@ impl ClaudeWorker {
                     data: data_tx,
                     history: history_tx,
                     sends: sends_tx,
-                    repaint,
+                    repaint: repaint.map(std::sync::Arc::from),
                     file_activity: activity_output,
                 };
                 run_loop(config, &outputs, &cmd_rx);
@@ -278,7 +278,7 @@ struct Outputs {
     data: Sender<ClaudeData>,
     history: Sender<HistoryChunk>,
     sends: Sender<AgentMessage>,
-    repaint: Option<Repaint>,
+    repaint: Option<std::sync::Arc<dyn Fn() + Send + Sync>>,
 }
 
 impl Outputs {
@@ -320,15 +320,15 @@ fn run_loop(config: ClaudeWorkerConfig, outputs: &Outputs, commands: &Receiver<C
     let mut handles: BTreeSet<String> = BTreeSet::new();
     let mut next_refresh = Instant::now();
     let mut watched: Option<Watched> = None;
-    let mut file_watch = crate::file_activity::Watch::default();
+    let file_watch =
+        crate::file_activity::Worker::spawn(outputs.file_activity.clone(), outputs.repaint.clone());
     let mut file_bindings = Vec::new();
-    let mut next_activity = Instant::now();
 
     loop {
         if let Some(terms) = &terminals
             && Instant::now() >= next_refresh
         {
-            next_refresh = Instant::now() + config.refresh;
+            let scan_started = Instant::now();
             let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                 let hooks = load_hook_mappings(&config.session_map_path);
                 let now_ms = wall_clock_ms();
@@ -374,18 +374,8 @@ fn run_loop(config: ClaudeWorkerConfig, outputs: &Outputs, commands: &Receiver<C
                 }
                 Err(_) => log::error!("claude scan panicked; continuing"),
             }
-        }
-
-        if Instant::now() >= next_activity {
-            next_activity = Instant::now() + Duration::from_millis(250);
-            let events = file_watch.poll(wall_clock_ms());
-            let changed = !events.is_empty();
-            for event in events {
-                outputs.file_activity.push(event);
-            }
-            if changed && let Some(repaint) = &outputs.repaint {
-                repaint();
-            }
+            log::debug!(target: "stronghold::activity", "session-scan elapsed_ms={}", scan_started.elapsed().as_millis());
+            next_refresh = Instant::now() + config.refresh;
         }
 
         if let Some(w) = &mut watched
@@ -401,7 +391,6 @@ fn run_loop(config: ClaudeWorkerConfig, outputs: &Outputs, commands: &Receiver<C
         } else {
             config.transcript_poll
         };
-        let wait = wait.min(next_activity.saturating_duration_since(Instant::now()));
         let first = match commands.recv_timeout(wait) {
             Ok(cmd) => cmd,
             Err(RecvTimeoutError::Timeout) => continue,

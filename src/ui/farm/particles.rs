@@ -200,3 +200,68 @@ mod tests {
         assert!(left && right);
     }
 }
+
+/// A small command-completion accent; the 3D mesh uses this same sampled frame.
+pub(super) struct Ember {
+    pub radius: f32,
+    pub color: Color32,
+    pub still: bool,
+}
+impl Ember {
+    pub fn at(age: f64, success: bool, still: bool) -> Option<Self> {
+        if !(0.0..super::command_pulses::DURATION).contains(&age) {
+            return None;
+        }
+        let progress = (age / super::command_pulses::DURATION) as f32;
+        let rgb = if success {
+            [239, 113, 61]
+        } else {
+            [185, 48, 42]
+        };
+        let flicker = if !success && !still && (0.11..0.16).contains(&age) {
+            0.55
+        } else {
+            1.0
+        };
+        let alpha = if still {
+            0.35
+        } else {
+            0.42 * (1.0 - progress) * flicker
+        };
+        Some(Self {
+            radius: if still { 0.0 } else { 0.32 + progress * 0.18 },
+            color: Color32::from_rgba_unmultiplied(rgb[0], rgb[1], rgb[2], (alpha * 255.0) as u8),
+            still,
+        })
+    }
+    pub fn paint(&self, painter: &egui::Painter, center: Pos2, size: f32) {
+        if self.still {
+            let at = center + vec2((size * 0.3).min(8.0), 0.0);
+            painter.line_segment([at, at + vec2(2.5, -1.0)], Stroke::new(1.0, self.color));
+        } else {
+            painter.circle_stroke(
+                center,
+                size.clamp(16.0, 30.0) * self.radius,
+                Stroke::new(1.25, self.color),
+            );
+        }
+    }
+}
+
+#[cfg(test)]
+mod ember_tests {
+    use super::Ember;
+    #[test]
+    fn outcomes_have_distinct_tints_and_motion_is_small_and_short() {
+        let success = Ember::at(0.1, true, false).unwrap();
+        let failure = Ember::at(0.1, false, false).unwrap();
+        assert_ne!(success.color, failure.color);
+        assert!(failure.color.r() < success.color.r());
+        assert!(success.radius < 0.5 && success.color.a() < 110);
+        assert!(Ember::at(0.4, true, false).is_none());
+        let a = Ember::at(0.05, false, true).unwrap();
+        let b = Ember::at(0.3, false, true).unwrap();
+        assert_eq!(a.radius, 0.0);
+        assert_eq!(a.color, b.color);
+    }
+}

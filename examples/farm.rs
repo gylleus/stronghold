@@ -169,6 +169,17 @@ fn main() -> eframe::Result {
         .map(|ms| ms.parse::<f64>().expect("punch age in milliseconds") / 1000.0);
     let focus_run = value("--focus-run");
     let file_activity = value("--file-activity");
+    let activity_age = value("--activity-age-ms").map_or(
+        if file_activity
+            .as_ref()
+            .is_some_and(|s| s.starts_with("command-"))
+        {
+            0.12
+        } else {
+            0.4
+        },
+        |s| s.parse::<f64>().expect("activity age") / 1000.0,
+    );
     let parcel_index =
         value("--parcel-index").map_or(0, |s| s.parse::<usize>().expect("parcel index"));
     let workspace_counts = value("--workspace-counts");
@@ -279,6 +290,14 @@ fn main() -> eframe::Result {
                     .state = NodeState::Working;
             }
             file_activity_proposal::fixture(&mut snapshot);
+            if args.iter().any(|a| a == "--command-surface")
+                && let Some(n) = snapshot
+                    .nodes
+                    .iter_mut()
+                    .find(|n| n.kind == NodeKind::Worker)
+            {
+                n.state = NodeState::NeedsInput;
+            }
             let mut clan = ClanView::new();
             clan.sync(&snapshot);
             clan.set_pr_ready(HashSet::from([
@@ -327,7 +346,14 @@ fn main() -> eframe::Result {
                     });
                     if args.iter().any(|a| a == "--cart-3d") {
                         farm.three_d.camera.position = [-6.0, 1.55 - 4.8, 7.0];
-                        farm.three_d.camera.look_yaw = 2.65;
+                        farm.three_d.camera.look_yaw = if file_activity
+                            .as_deref()
+                            .is_some_and(|kind| kind.starts_with("command-"))
+                        {
+                            2.2
+                        } else {
+                            2.65
+                        };
                         farm.three_d.camera.look_pitch = 0.08;
                     }
                     if args.iter().any(|a| a == "--surface-shot") {
@@ -413,6 +439,7 @@ fn main() -> eframe::Result {
                 worktrees,
                 rubble_shot: args.iter().any(|a| a == "--rubble-shot"),
                 file_activity,
+                activity_age,
                 file_sent: 0,
                 file_sent_at: None,
                 parcel_index,
@@ -459,6 +486,7 @@ struct Demo {
     hammer: Option<(WorktreePanel, tempfile::TempDir)>,
     rubble_shot: bool,
     file_activity: Option<String>,
+    activity_age: f64,
     file_sent: usize,
     file_sent_at: Option<f64>,
     parcel_index: usize,
@@ -735,6 +763,7 @@ impl eframe::App for Demo {
     }
     fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
         if self.shot.is_some()
+            && self.file_sent > self.parcel_index
             && let Some(render) = frame.wgpu_render_state()
         {
             let _ = render.device.poll(eframe::wgpu::PollType::Poll);
@@ -774,6 +803,12 @@ impl eframe::App for Demo {
         if let Some(time) = self.envoy_punch_at_s {
             // Freeze egui animation time; screenshot scheduling still uses wall time.
             ui.ctx().input_mut(|i| i.time = time);
+        }
+        if self.shot.is_some()
+            && let Some(at) = self.file_sent_at
+        {
+            // Keep the requested activity frame stable during native GPU readback.
+            ui.ctx().input_mut(|i| i.time = at + self.activity_age);
         }
         if self.envoy_send && self.stage == 0 && self.started.elapsed() >= Duration::from_secs(1) {
             self.farm.envoy_activity(true, ui.input(|i| i.time) - 0.08);
@@ -849,7 +884,15 @@ impl eframe::App for Demo {
                         "read" => stronghold::file_activity::Kind::Read,
                         "search" => stronghold::file_activity::Kind::Search,
                         "write" => stronghold::file_activity::Kind::Write,
-                        _ => panic!("--file-activity read|search|write"),
+                        "command-success" => {
+                            stronghold::file_activity::Kind::Command { success: true }
+                        }
+                        "command-failure" => {
+                            stronghold::file_activity::Kind::Command { success: false }
+                        }
+                        _ => panic!(
+                            "--file-activity read|search|write|command-success|command-failure"
+                        ),
                     };
                     if let Some(node) = self
                         .snapshot
@@ -1145,7 +1188,7 @@ impl eframe::App for Demo {
                 self.file_sent > self.parcel_index
                     && self
                         .file_sent_at
-                        .is_some_and(|at| ui.input(|i| i.time) - at >= 0.4)
+                        .is_some_and(|at| ui.input(|i| i.time) - at + 1e-6 >= self.activity_age)
             } else {
                 self.started.elapsed() >= Duration::from_millis(1200)
             } =>

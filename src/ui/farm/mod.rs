@@ -9,6 +9,7 @@ mod attention;
 mod beams;
 mod carts;
 mod celebrations;
+mod command_pulses;
 mod comms;
 mod court_art;
 mod cycling;
@@ -236,6 +237,7 @@ pub struct FarmView {
     celebrations: celebrations::Celebrations,
     pr_cheers: pr_cheer::Cheers,
     file_activity: carts::Activity,
+    command_pulses: command_pulses::Pulses,
     throws: tool_throw::Throws,
     /// The King is working on something (his chat turn runs): he hops about.
     king_busy: bool,
@@ -721,7 +723,11 @@ impl FarmView {
     }
 
     pub fn file_activity(&mut self, actor: NodeId, kind: crate::file_activity::Kind, now_s: f64) {
-        self.file_activity.push(actor, kind, now_s);
+        if let crate::file_activity::Kind::Command { success } = kind {
+            self.command_pulses.push(actor, success, now_s);
+        } else {
+            self.file_activity.push(actor, kind, now_s);
+        }
     }
 
     /// Draws the farm filling the available space and handles clicks, hover and the context
@@ -769,6 +775,7 @@ impl FarmView {
                 still,
                 &self.pr_cheers,
                 &mut self.file_activity,
+                &mut self.command_pulses,
             );
             self.gold_open |= open_gold;
             return response;
@@ -833,6 +840,21 @@ impl FarmView {
         if let Some(focus) = clan.take_focus() {
             self.focus(&scene, &placed, clan, focus);
         }
+        let mut pulse_transform = self.camera.transform(rect);
+        if scene.comms.is_some() {
+            pulse_transform = self.envoy_effects.transform(pulse_transform, now_s, still);
+        }
+        self.command_pulses.tick(now_s, |id| {
+            scene.dwarves.iter().zip(&placed).any(|(d, at)| {
+                &d.id == id
+                    && command_pulses::eligible(&scene, d)
+                    && !self.celebrations.hides(id)
+                    && rect.contains(
+                        pulse_transform
+                            * (at.pos - vec2(0.0, landing::lift(d, now_s, still) * d.size)),
+                    )
+            })
+        });
         let pops = self.pops.frames(now_s);
         let effects = Effects {
             still,
@@ -844,6 +866,7 @@ impl FarmView {
             pops: &pops,
             celebrations: &self.celebrations,
             pr_cheers: &self.pr_cheers,
+            command_pulses: &self.command_pulses,
         };
         let sprites = self.sprites.get_or_insert_with(|| Sprites::load(ui.ctx()));
         sprites.begin_frame(&self.art, scene.px, now_s);
@@ -1130,7 +1153,7 @@ impl FarmView {
         } else if !still || stepping || scene.comms.is_some() || scene.gallery.is_positive() {
             ui.ctx().request_repaint_after(STEP_FRAME);
         }
-        if self.file_activity.active() {
+        if self.file_activity.active() || self.command_pulses.active(now_s) {
             ui.ctx()
                 .request_repaint_after(std::time::Duration::from_millis(33));
         }
@@ -2167,6 +2190,17 @@ fn paint_dwarves(
         } else {
             figures.body(painter, &figure, cell, px, now_s);
         }
+        if let Some(frame) = effects
+            .command_pulses
+            .frame(&dwarf.id, now_s, effects.still)
+        {
+            let lift = effects
+                .pr_cheers
+                .frame(&dwarf.id, now_s, effects.still)
+                .map_or(0.0, |f| f.lift())
+                * dwarf.size;
+            frame.paint(painter, cell.center() - vec2(0.0, lift), dwarf.size);
+        }
         if let Some(bed) = bed {
             sprites.blanket(painter, bed.rect, cell, tpx, dwarf.alpha);
         }
@@ -2381,6 +2415,7 @@ struct Effects<'a> {
     pops: &'a [(NodeId, crate::ui::state_pop::PopFrame)],
     celebrations: &'a celebrations::Celebrations,
     pr_cheers: &'a pr_cheer::Cheers,
+    command_pulses: &'a command_pulses::Pulses,
 }
 
 /// Where the King sits.

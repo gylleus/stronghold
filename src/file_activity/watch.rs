@@ -20,6 +20,7 @@ struct Tail {
     skipping: bool,
     pending: BTreeMap<String, (Kind, i64)>,
     current: Option<String>,
+    continuations: BTreeMap<String, (Kind, i64)>,
     seen: VecDeque<(String, i64)>,
 }
 
@@ -53,7 +54,9 @@ impl Tail {
     }
 
     fn record(&mut self, line: &[u8], now_ms: i64) -> Vec<Kind> {
-        self.pending.retain(|_, (_, at)| now_ms - *at < 60_000);
+        self.continuations
+            .retain(|_, (_, at)| now_ms - *at < 600_000);
+        self.pending.retain(|_, (_, at)| now_ms - *at < 600_000);
         while self
             .seen
             .front()
@@ -74,7 +77,7 @@ impl Tail {
                     }
                     self.current = Some(id.clone());
                     out.push(Kind::Stop);
-                    if kind == Kind::Write {
+                    if kind == Kind::Write || kind.is_command() {
                         if self.pending.len() < 64 {
                             self.pending.insert(id, (kind, now_ms));
                         }
@@ -82,12 +85,37 @@ impl Tail {
                         out.push(kind);
                     }
                 }
-                Record::Result { id, success } => {
-                    if self.pending.remove(&id).is_some()
-                        && success
-                        && self.current.as_ref() == Some(&id)
-                    {
-                        out.push(Kind::Write);
+                Record::Resume { id, key } => {
+                    if self.seen.iter().any(|(old, _)| old == &id) {
+                        continue;
+                    }
+                    self.seen.push_back((id.clone(), now_ms));
+                    if self.seen.len() > 128 {
+                        self.seen.pop_front();
+                    }
+                    out.push(Kind::Stop);
+                    if let Some(pending) = self.continuations.remove(&key) {
+                        self.pending.insert(id.clone(), pending);
+                        self.current = Some(id);
+                    }
+                }
+                Record::Result {
+                    id,
+                    success,
+                    command,
+                } => {
+                    if let Some((kind, at)) = self.pending.remove(&id) {
+                        if let Some(key) = command.continuation {
+                            if self.continuations.len() < 64 {
+                                self.continuations.insert(key, (kind, at));
+                            }
+                        } else if kind.is_command() {
+                            if let Some(success) = command.success {
+                                out.push(Kind::Command { success });
+                            }
+                        } else if success && self.current.as_ref() == Some(&id) {
+                            out.push(Kind::Write);
+                        }
                     }
                 }
             }
@@ -122,7 +150,7 @@ impl Watch {
     /// Incremental, bounded, round-robin local reads. Historical content is never
     /// played, including after session replacement or file rotation.
     pub fn poll(&mut self, now_ms: i64) -> Vec<Event> {
-        let mut out: BTreeMap<String, Event> = BTreeMap::new();
+        let mut out: BTreeMap<(String, bool), Event> = BTreeMap::new();
         let mut budget = BUDGET;
         for _ in 0..self.bindings.len() {
             if budget == 0 {
@@ -160,11 +188,13 @@ impl Watch {
                         let line = std::mem::take(&mut tail.line);
                         for kind in tail.record(&line, now_ms) {
                             log::debug!(target: "stronghold::activity", "received actor={} kind={kind:?}", binding.actor);
-                            let event = out.entry(binding.actor.clone()).or_insert_with(|| Event {
-                                binding: binding.clone(),
-                                kind,
-                                at_ms: now_ms,
-                            });
+                            let event = out
+                                .entry((binding.actor.clone(), kind.is_command()))
+                                .or_insert_with(|| Event {
+                                    binding: binding.clone(),
+                                    kind,
+                                    at_ms: now_ms,
+                                });
                             event.kind = kind;
                         }
                     }
@@ -181,5 +211,66 @@ impl Watch {
             }
         }
         out.into_values().collect()
+    }
+}
+
+/// A slow session/usage scan must not block the 250 ms live tail cadence.
+/// Only bindings cross this boundary; parsing and all file I/O stay off the UI.
+pub(crate) struct Worker {
+    bindings: std::sync::Arc<std::sync::Mutex<Vec<Binding>>>,
+    stop: crossbeam_channel::Sender<()>,
+    thread: Option<std::thread::JoinHandle<()>>,
+}
+
+impl Worker {
+    pub(crate) fn spawn(
+        inbox: super::Inbox,
+        repaint: Option<std::sync::Arc<dyn Fn() + Send + Sync>>,
+    ) -> Self {
+        let bindings = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let shared = bindings.clone();
+        let (stop, receiver) = crossbeam_channel::bounded(1);
+        let thread = std::thread::Builder::new()
+            .name("tool-activity".into())
+            .spawn(move || {
+                let mut watch = Watch::default();
+                loop {
+                    watch.bind(shared.lock().unwrap().clone());
+                    let now = std::time::SystemTime::now()
+                        .duration_since(std::time::UNIX_EPOCH)
+                        .map_or(0, |d| d.as_millis() as i64);
+                    let events = watch.poll(now);
+                    let changed = !events.is_empty();
+                    for event in events {
+                        inbox.push(event);
+                    }
+                    if changed && let Some(repaint) = &repaint {
+                        repaint();
+                    }
+                    match receiver.recv_timeout(std::time::Duration::from_millis(250)) {
+                        Err(crossbeam_channel::RecvTimeoutError::Timeout) => {}
+                        _ => break,
+                    }
+                }
+            })
+            .expect("spawn tool activity reader");
+        Self {
+            bindings,
+            stop,
+            thread: Some(thread),
+        }
+    }
+
+    pub(crate) fn bind(&self, bindings: Vec<Binding>) {
+        *self.bindings.lock().unwrap() = bindings;
+    }
+}
+
+impl Drop for Worker {
+    fn drop(&mut self) {
+        let _ = self.stop.send(());
+        if let Some(thread) = self.thread.take() {
+            let _ = thread.join();
+        }
     }
 }

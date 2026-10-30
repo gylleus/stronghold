@@ -175,7 +175,7 @@ impl Gpu {
             fragment: Some(wgpu::FragmentState {
                 module: &shader, entry_point: Some("fragment"),
                 targets: &[Some(wgpu::ColorTargetState {
-                    format: wgpu::TextureFormat::Rgba8Unorm, blend: None, write_mask: wgpu::ColorWrites::ALL,
+                    format: wgpu::TextureFormat::Rgba8Unorm, blend: Some(wgpu::BlendState::ALPHA_BLENDING), write_mask: wgpu::ColorWrites::ALL,
                 })], compilation_options: Default::default(),
             }),
             multiview_mask: None, cache: None,
