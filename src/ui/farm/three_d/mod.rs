@@ -367,6 +367,7 @@ impl View {
             let positions: Vec<Vec3> = scene
                 .dwarves
                 .iter()
+                .chain(&scene.landing_overflow)
                 .filter(|d| match &focus {
                     None => selection.contains(&d.id),
                     Some(Focus::Nodes(ids)) => ids.contains(&d.id),

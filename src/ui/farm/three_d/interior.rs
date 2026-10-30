@@ -500,6 +500,9 @@ impl World {
             positions.insert(dwarf.id.clone(), at);
             *index += 1;
         }
+        for dwarf in &scene.landing_overflow {
+            positions.insert(dwarf.id.clone(), queue_position(queue.len()));
+        }
         let obstacles = world
             .blocks
             .iter()
@@ -567,6 +570,11 @@ mod tests {
         assert!(!scene.landing_overflow.is_empty());
         let world = World::inside(&scene, &mut Plan::default(), 0);
         let interior = world.interior.as_ref().unwrap();
+        for dwarf in &scene.landing_overflow {
+            let at = world.foot(dwarf);
+            assert_eq!(at, queue_position(queue.len()));
+            assert!(interior.focus(at).is_some());
+        }
         let mut previous = 7.0;
         for id in queue {
             let at = world.foot(scene.dwarf(&id).unwrap());

@@ -322,7 +322,13 @@ impl World {
                 && distance < nearest.0
                 && local.dot(right).abs() < height * 0.38
                 && local.y >= 0.0
-                && local.y <= height
+                && local.y
+                    <= height
+                        * if farm::landing::waiting(dwarf) {
+                            1.32
+                        } else {
+                            1.0
+                        }
             {
                 nearest = (distance, Some(Target::Dwarf(dwarf.id.clone())));
             }
