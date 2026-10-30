@@ -266,7 +266,7 @@ pub struct FarmView {
     advanced_audience: Option<(Pos2, f32)>,
     /// Reduce motion as set for tests; the system's setting otherwise.
     reduce_motion: Option<bool>,
-    /// A heap per open worktree on the surface, and the hammer; see [`rubble`].
+    /// One shared heap of stale worktrees on the surface, and the hammer; see [`rubble`].
     rubble: rubble::RubbleView,
     /// Dwarf pixel resolution and palette; see [`art`].
     art: ArtSettings,
@@ -980,7 +980,7 @@ impl FarmView {
             sprites,
             &scene,
             &heaps,
-            heap_hovered.as_ref().map(|t| t.site.id.as_str()),
+            heap_hovered.is_some(),
             palette,
             &self.art,
         );

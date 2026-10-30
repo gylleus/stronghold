@@ -1,10 +1,10 @@
 //! Stale worktrees on the mountainside, filtered by the cleanup planner.
 //! Plain heaps can be removed; amber pennants mark work requiring an archive decision.
-//! Cleanup strikes with a hammer, then the removed heap bursts into scattered stone.
+//! A shared heap grows with count and measured bytes; cleanup chips off the removed portion.
 
-use std::collections::{BTreeMap, HashSet};
+use std::collections::HashSet;
 
-use eframe::egui::{self, Align2, Color32, FontId, Pos2, Rect, Vec2, pos2, vec2};
+use eframe::egui::{self, Align2, FontId, Pos2, Rect, Vec2, pos2, vec2};
 
 use super::layout::Scene;
 use super::sprites::{Palette, Sprites};
@@ -18,22 +18,41 @@ use crate::worktrees::Plan;
 /// Chunk flight and fade duration, in seconds.
 pub(super) const BREAK_S: f64 = 1.35;
 /// Bound simultaneous bursts even when a poll removes many worktrees at once.
-pub(super) const MAX_BURSTS: usize = 24;
-/// Worktrees that fill the surface's strip end to end: the rubble grows from the left like
-/// a loading bar, and past this many it only gets denser.
-pub const FILL_AT: usize = 40;
-/// Most heaps drawn; the rest go on a "+N" sign.
-pub const MAX_HEAPS: usize = 160;
-/// Texels of a map per farm texel of the biggest heap.
-pub const FULL: f32 = 1.65;
-/// The biggest heap spans at most this many heaps' spacing.
-const DENSE_SPAN: f32 = 4.0;
-/// The smallest heap, as a share of the biggest.
-const SMALLEST: f32 = 0.5;
-/// Sky kept clear above the tallest heap, in farm texels.
-const HEADROOM: f32 = 6.0;
-/// The back row is drawn darker.
-const BACK_TINT: u8 = 165;
+pub(super) const MAX_BURSTS: usize = 4;
+/// Stable identity keeps the cleanup worker at the shared heap across worktree changes.
+const HEAP_ID: &str = "worktree-rubble";
+
+/// Size and detail grow independently of the available screen space.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Appearance {
+    pub scale: f32,
+    pub tier: u8,
+}
+
+impl Appearance {
+    pub fn new(count: usize, bytes: u64) -> Self {
+        if count == 0 {
+            return Self {
+                scale: 0.0,
+                tier: 0,
+            };
+        }
+        let mess = (count as f64).sqrt() * 0.15
+            + (1.0 + bytes as f64 / (1024.0 * 1024.0 * 1024.0)).log2() * 0.11;
+        Self {
+            scale: (0.65 + mess).min(2.0) as f32,
+            tier: if mess < 0.4 {
+                0
+            } else if mess < 0.85 {
+                1
+            } else if mess < 1.35 {
+                2
+            } else {
+                3
+            },
+        }
+    }
+}
 
 /// What is in a worktree, as its heap shows it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -49,20 +68,16 @@ impl Health {
             Self::Archive => 0,
         }
     }
-    fn describe(self) -> &'static str {
-        match self {
-            Self::Removable => "stale: safe to remove",
-            Self::Archive => "stale: archive required before removal (amber pennant)",
-        }
-    }
 }
 
-/// One open worktree, as a heap.
+/// One planner-approved stale worktree contributing to the heap.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Site {
     pub id: String,
     pub name: String,
     pub health: Health,
+    /// None means disk usage could not be measured.
+    pub bytes: Option<u64>,
 }
 
 /// The cleanup at work: its progress, the worktree being cleared and the ones already removed.
@@ -112,6 +127,7 @@ pub fn sites(worktrees: &[Worktree], nodes: &[Node], plan: Option<&Plan>) -> Vec
         .map(|(_, entry)| Site {
             id: entry.id.clone(),
             name: entry.name.clone(),
+            bytes: entry.bytes,
             health: if entry.verdict.archivable || entry.verdict.archive_required {
                 Health::Archive
             } else {
@@ -121,136 +137,86 @@ pub fn sites(worktrees: &[Worktree], nodes: &[Node], plan: Option<&Plan>) -> Vec
         .collect()
 }
 
-/// A heap where it stands.
+/// The single shared heap and the worktrees represented by it.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Heap {
-    pub site: Site,
-    /// The middle of its heap base, on the rock.
+    pub sites: Vec<Site>,
+    pub bytes: u64,
+    pub appearance: Appearance,
     pub foot: Pos2,
-    /// Screen points per texel of its map.
+    /// Screen points per sprite texel, bounded by the free space beside the portal.
     pub k: f32,
-    /// In the back row: drawn first and darker.
-    pub back: bool,
 }
 
 impl Heap {
     fn prop(&self) -> Prop {
-        Prop::Rubble(self.site.health.variant(), (hash(&self.site.id) % 4) as u8)
-    }
-    pub fn rect(&self) -> Rect {
-        let [w, h] = self.prop().size();
-        let size = vec2(w as f32, h as f32) * self.k;
-        Rect::from_min_size(self.foot - vec2(size.x / 2.0, size.y), size)
+        let health = if self.sites.iter().any(|s| s.health == Health::Archive) {
+            Health::Archive
+        } else {
+            Health::Removable
+        };
+        Prop::Rubble(health.variant(), self.appearance.tier)
     }
 
-    /// The upper rock: where the hammer strikes.
+    pub fn rect(&self) -> Rect {
+        Rect::from_min_size(
+            self.foot - vec2(18.0, 22.0) * self.k,
+            vec2(36.0, 22.0) * self.k,
+        )
+    }
+
+    /// Chip at the near edge so the worker never stands inside a growing heap.
     fn impact(&self) -> Pos2 {
-        self.foot - vec2(0.0, 14.0 * self.k)
+        pos2(
+            self.rect().left() + 2.0 * self.k,
+            self.foot.y - 10.0 * self.k,
+        )
     }
 }
 
-/// The heaps on the surface, and those that did not fit.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Rubble {
-    /// In draw order: back row first, then left to right.
-    pub heaps: Vec<Heap>,
-    /// Worktrees with no room for a heap (the newest).
-    pub more: usize,
-    /// Where the "+N" sign stands when some did not fit.
-    pub sign: Option<Pos2>,
+    pub heap: Option<Heap>,
 }
 
-impl Rubble {
-    pub fn heap(&self, id: &str) -> Option<&Heap> {
-        self.heaps.iter().find(|t| t.site.id == id)
-    }
-}
-
-/// The strip of surface the rubble grows on: the whole width, behind everything else there.
-fn strip(scene: &Scene) -> (f32, f32) {
-    let a = scene.cell();
-    (scene.rect.left() + 0.5 * a, scene.rect.right() - 0.5 * a)
-}
-
-/// Points per map texel of a heap at `scale` farm texels each, shrunk so it fits under the sky.
-pub fn texel(scene: &Scene, scale: f32) -> f32 {
-    let [_, heap_h] = Prop::Rubble(0, 0).size();
-    let sky = scene.surface_y - scene.rect.top() - HEADROOM * scene.px;
-    (scale * scene.px).min(sky / heap_h as f32).max(scene.px)
-}
-
-/// Where each site's heap stands: oldest at the left, the rubble reaching further right the
-/// more worktrees there are (all the way at [`FILL_AT`]), each heap a size and a nudge of its
-/// own from a hash of its id, so they cluster like spoil heaps. Past [`MAX_HEAPS`] the newest go
-/// uncounted into a "+N" sign at the right end.
+/// The portal, landing and underground rooms keep their existing positions.
+/// The reserved strip includes room for the demolition worker at the near edge.
 pub fn place(scene: &Scene, sites: &[Site]) -> Rubble {
-    let (start, end) = strip(scene);
-    let [heap_w, _] = Prop::Rubble(0, 0).size();
-    let room = sites.len().min(MAX_HEAPS);
-    // Dense spoil is drawn smaller, so its heaps stay apart enough to count.
-    let spacing = (end - start) / room.max(FILL_AT) as f32;
-    let full = texel(scene, FULL).min((spacing * DENSE_SPAN / heap_w as f32).max(2.0 * scene.px));
-    let more = sites.len() - room;
-    let sign = (more > 0).then(|| pos2(end - 1.5 * scene.cell(), scene.surface_y + scene.px));
-    let right_end = if more > 0 {
-        end - 3.0 * scene.cell()
-    } else {
-        end
-    };
-    if room == 0 || right_end <= start {
-        return Rubble {
-            more: sites.len(),
-            sign,
-            ..Rubble::default()
-        };
+    if sites.is_empty() {
+        return Rubble::default();
     }
-    // Heaps run from where the biggest silhouette clears the strip's left end.
-    // Leave space for the demolition dwarf beside the first stale heap.
-    let left = (start + heap_w as f32 * full / 2.0 + 48.0 * scene.px).min(right_end);
-    let fill = (room as f32 / FILL_AT as f32).min(1.0);
-    let reach = left + (right_end - heap_w as f32 * full * SMALLEST / 2.0 - left).max(0.0) * fill;
-    let gap = (reach - left) / room as f32;
-    let mut heaps: Vec<Heap> = sites
+    let bytes = sites
         .iter()
-        .take(room)
-        .enumerate()
-        .map(|(i, site)| {
-            let h = hash(&site.id);
-            let size = SMALLEST + (1.0 - SMALLEST) * (h % 1000) as f32 / 999.0;
-            let k = full * size;
-            let half = heap_w as f32 * k / 2.0;
-            let nudge = ((h >> 10) % 1000) as f32 / 999.0 - 0.5;
-            let x = left + (i as f32 + 0.5 + 0.6 * nudge) * gap;
-            Heap {
-                site: site.clone(),
-                foot: pos2(
-                    x.clamp(start + half, (right_end - half).max(start + half)),
-                    scene.surface_y + scene.px,
-                ),
-                k,
-                back: (h >> 20).is_multiple_of(3),
-            }
-        })
-        .collect();
-    // Back row first, then the big ones behind the small.
-    heaps.sort_by(|a, b| {
-        (!a.back, b.k, a.foot.x)
-            .partial_cmp(&(!b.back, a.k, b.foot.x))
-            .unwrap_or(std::cmp::Ordering::Equal)
-    });
-    Rubble { heaps, more, sign }
+        .filter_map(|s| s.bytes)
+        .fold(0u64, u64::saturating_add);
+    let appearance = Appearance::new(sites.len(), bytes);
+    let room = scene.rubble_space();
+    let k = (appearance.scale * scene.px)
+        .min(room.width() / 36.0)
+        .min(room.height() / 22.0)
+        .max(0.0);
+    if k == 0.0 {
+        return Rubble::default();
+    }
+    Rubble {
+        heap: Some(Heap {
+            sites: sites.to_vec(),
+            bytes,
+            appearance,
+            foot: pos2(room.left() + 18.0 * k, room.bottom()),
+            k,
+        }),
+    }
 }
 
-/// The heap under `pointer`, front row first.
 pub fn hit(rubble: &Rubble, pointer: Pos2) -> Option<&Heap> {
     rubble
-        .heaps
-        .iter()
-        .rev()
-        .find(|t| t.rect().shrink2(vec2(2.0 * t.k, 0.0)).contains(pointer))
+        .heap
+        .as_ref()
+        .filter(|heap| heap.rect().contains(pointer))
 }
 
-/// FNV-1a, so a worktree's heap looks the same on every launch.
+/// FNV-1a keeps the shared heap's chips deterministic.
 fn hash(id: &str) -> u32 {
     id.bytes().fold(0x811c_9dc5, |h, b| {
         (h ^ u32::from(b)).wrapping_mul(0x0100_0193)
@@ -275,11 +241,12 @@ impl Cleared {
 pub struct RubbleView {
     sites: Vec<Site>,
     hammer: Option<CleanupJob>,
-    /// Last frame's heaps by worktree id.
-    shown: BTreeMap<String, Heap>,
+    /// Last frame's membership, plus the shared burst origin.
+    shown: HashSet<String>,
+    previous: Option<Heap>,
     cleared: Vec<Cleared>,
-    /// The heap whose name was clicked to stay up.
-    pinned: Option<String>,
+    /// Whether the shared summary is pinned.
+    pinned: bool,
     /// Reduce motion: no shiver, debris or hammer swing.
     still: bool,
     worker: super::hammer::Demolisher,
@@ -293,7 +260,7 @@ impl RubbleView {
 
     /// Eligibility changes hide heaps quietly; only a reported demolition breaks one.
     pub fn set_stale(&mut self, sites: Vec<Site>, hammer: Option<CleanupJob>) {
-        self.shown.retain(|id, _| {
+        self.shown.retain(|id| {
             sites.iter().any(|s| &s.id == id)
                 || hammer
                     .as_ref()
@@ -321,42 +288,34 @@ impl RubbleView {
         let alive: HashSet<&str> = sites.iter().map(|g| g.id.as_str()).collect();
         if away || still {
             self.cleared.clear();
-        } else {
-            for (id, heap) in &self.shown {
-                if !alive.contains(id.as_str()) {
-                    self.cleared.push(Cleared {
-                        heap: heap.clone(),
-                        start_s: now_s,
-                    });
-                }
-            }
+        } else if self.shown.iter().any(|id| !alive.contains(id.as_str()))
+            && let Some(heap) = &self.previous
+        {
+            // Coalesce bulk removals into one burst at the shared heap.
+            self.cleared.push(Cleared {
+                heap: heap.clone(),
+                start_s: now_s,
+            });
         }
         self.cleared.retain(|f| !f.over(now_s));
         if self.cleared.len() > MAX_BURSTS {
             self.cleared.drain(..self.cleared.len() - MAX_BURSTS);
         }
-        self.shown = rubble
-            .heaps
-            .iter()
-            .map(|t| (t.site.id.clone(), t.clone()))
-            .collect();
-        if self
-            .pinned
-            .as_ref()
-            .is_some_and(|id| !alive.contains(id.as_str()))
-        {
-            self.pinned = None;
+        self.shown = sites.iter().map(|s| s.id.clone()).collect();
+        self.previous = rubble.heap.clone();
+        if sites.is_empty() {
+            self.pinned = false;
         }
         let target = self
             .hammer
             .as_ref()
-            .and_then(|job| job.current.as_deref())
-            .and_then(|id| rubble.heap(id))
+            .filter(|job| job.current.is_some())
+            .and(rubble.heap.as_ref())
             .map(|heap| super::hammer::Target {
-                id: heap.site.id.clone(),
+                id: HEAP_ID.into(),
                 impact: heap.impact(),
                 ground: heap.foot.y,
-                px: scene.px,
+                px: scene.px.min(heap.k / 0.8),
             });
         self.worker.update(target, now_s, still, away);
         rubble
@@ -372,50 +331,36 @@ impl RubbleView {
         self.cleared.len()
     }
 
-    /// Pins the clicked heap's name up, or takes it down.
-    pub fn click(&mut self, heap: &Heap) {
-        let id = &heap.site.id;
-        self.pinned = (self.pinned.as_ref() != Some(id)).then(|| id.clone());
+    /// Preserve the existing click-to-pin label interaction.
+    pub fn click(&mut self, _heap: &Heap) {
+        self.pinned = !self.pinned;
     }
 
-    /// The heaps, the scattering chunks and the "+N" sign: behind everything else on the surface.
+    /// The shared heap and its scattering chips, behind the surface actors.
     pub fn paint_heaps(
         &self,
         painter: &egui::Painter,
         sprites: &Sprites,
         scene: &Scene,
         rubble: &Rubble,
-        palette: Palette,
+        _palette: Palette,
         now_s: f64,
     ) {
         let still = self.still;
         let striking = self.worker.frame.as_ref().filter(|_| !still);
-        let cutting = striking.map(|f| f.target.id.as_str());
-        for heap in &rubble.heaps {
-            let alpha = if heap.back {
-                f32::from(BACK_TINT) / 255.0
-            } else {
-                1.0
-            };
-            let shiver = if cutting == Some(heap.site.id.as_str()) {
-                striking
-                    .and_then(|f| f.phase)
-                    .map_or(Vec2::ZERO, impact_shake)
-                    * scene.px
-            } else {
-                Vec2::ZERO
-            };
-            sprites.prop(painter, heap.prop(), heap.rect().translate(shiver), alpha);
+        if let Some(heap) = &rubble.heap {
+            let shiver = striking
+                .and_then(|f| f.phase)
+                .map_or(Vec2::ZERO, impact_shake)
+                * scene.px;
+            sprites.prop(painter, heap.prop(), heap.rect().translate(shiver), 1.0);
         }
         for f in &self.cleared {
             paint_cleared(painter, f, now_s);
         }
-        if let Some(at) = rubble.sign {
-            paint_sign(painter, scene, at, rubble.more, palette);
-        }
     }
 
-    /// The hovered or pinned heap's name, and the hammer: over everything else.
+    /// The hovered or pinned summary and the cleanup worker.
     #[allow(clippy::too_many_arguments)]
     pub fn paint_overlay(
         &self,
@@ -423,42 +368,51 @@ impl RubbleView {
         sprites: &Sprites,
         scene: &Scene,
         rubble: &Rubble,
-        hovered: Option<&str>,
+        hovered: bool,
         palette: Palette,
         art: &super::art::ArtSettings,
     ) {
         let still = self.still;
-        for heap in &rubble.heaps {
-            let id = heap.site.id.as_str();
-            if hovered == Some(id) || self.pinned.as_deref() == Some(id) {
-                super::label(
-                    painter,
-                    heap.rect().center_top() - vec2(0.0, scene.px),
-                    Align2::CENTER_BOTTOM,
-                    &heap.site.name,
-                    FontId::proportional((5.5 * scene.px).clamp(10.0, 14.0)),
-                    12.0 * scene.cell(),
-                    scene.px,
-                    palette,
-                );
-            }
+        if let Some(heap) = &rubble.heap
+            && (hovered || self.pinned)
+        {
+            super::label(
+                painter,
+                heap.rect().center_top() - vec2(0.0, scene.px),
+                Align2::CENTER_BOTTOM,
+                &format!(
+                    "{} stale worktrees · {}",
+                    heap.sites.len(),
+                    crate::worktrees::format_bytes(heap.bytes)
+                ),
+                FontId::proportional((5.5 * scene.px).clamp(10.0, 14.0)),
+                12.0 * scene.cell(),
+                scene.px,
+                palette,
+            );
         }
         if let Some(frame) = &self.worker.frame {
             self.worker.paint(painter, art, |rect, turn, alpha| {
                 sprites.prop_turned(painter, Prop::CleanupHammer, rect, turn, alpha);
             });
             if !still && let Some(phase) = frame.phase {
-                let k = rubble
-                    .heap(&frame.target.id)
-                    .map_or(scene.px, |heap| heap.k);
+                let k = rubble.heap.as_ref().map_or(scene.px, |heap| heap.k);
                 for particle in impact_particles(phase, hash(&frame.target.id)) {
                     paint_particle(painter, frame.target.impact, k, particle, 1.0);
                 }
             }
             if let Some(job) = &self.hammer {
+                let label_at = rubble.heap.as_ref().map_or(frame.foot, |heap| {
+                    pos2(
+                        heap.rect().center().x,
+                        heap.rect()
+                            .top()
+                            .min(scene.user_portal().y - super::layout::PORTAL_H * scene.px),
+                    )
+                }) - vec2(0.0, 4.0 * scene.px);
                 super::label(
                     painter,
-                    frame.foot - vec2(0.0, frame.height + 4.0 * scene.px),
+                    label_at,
                     Align2::CENTER_BOTTOM,
                     &format!("Clearing worktrees {}/{}", job.done, job.total),
                     FontId::proportional((5.5 * scene.px).clamp(11.0, 14.0)),
@@ -470,57 +424,47 @@ impl RubbleView {
         }
     }
 
-    /// What the tooltip over `heap` says.
+    /// Measured total, unknown sizes, archive requirements and the largest worktrees.
     pub fn tooltip(heap: &Heap) -> String {
-        format!(
-            "Worktree {}\n{}",
-            heap.site.name,
-            heap.site.health.describe()
-        )
+        use crate::worktrees::format_bytes;
+        let mut text = format!(
+            "{} stale worktrees\n{} total measured",
+            heap.sites.len(),
+            format_bytes(heap.bytes)
+        );
+        let unknown = heap.sites.iter().filter(|s| s.bytes.is_none()).count();
+        if unknown > 0 {
+            text.push_str(&format!(" · {unknown} size unknown"));
+        }
+        let archive = heap
+            .sites
+            .iter()
+            .filter(|s| s.health == Health::Archive)
+            .count();
+        if archive > 0 {
+            text.push_str(&format!(
+                "\n{archive} require archive before removal (amber pennant)"
+            ));
+        }
+        let mut top: Vec<_> = heap.sites.iter().collect();
+        top.sort_by(|a, b| b.bytes.cmp(&a.bytes).then_with(|| a.id.cmp(&b.id)));
+        for site in top.into_iter().take(3) {
+            text.push_str(&format!(
+                "\n{} — {}",
+                site.name,
+                site.bytes
+                    .map_or_else(|| "size unknown".into(), format_bytes)
+            ));
+        }
+        text.push_str("\nClick to pin the summary");
+        text
     }
 }
 
 fn paint_cleared(painter: &egui::Painter, f: &Cleared, now_s: f64) {
-    let age = now_s - f.start_s;
-    let tint = if f.heap.back {
-        f32::from(BACK_TINT) / 255.0
-    } else {
-        1.0
-    };
-    for particle in break_particles(age, hash(&f.heap.site.id)) {
-        paint_particle(painter, f.heap.impact(), f.heap.k, particle, tint);
+    for particle in break_particles(now_s - f.start_s, hash(HEAP_ID)) {
+        paint_particle(painter, f.heap.impact(), f.heap.k.min(1.2), particle, 1.0);
     }
-}
-
-/// A little wooden sign with the count of worktrees that have no heap.
-fn paint_sign(painter: &egui::Painter, scene: &Scene, foot: Pos2, more: usize, palette: Palette) {
-    let px = scene.px;
-    let post = Color32::from_rgb(0x6b, 0x44, 0x23);
-    let board = Color32::from_rgb(0xb8, 0x86, 0x4a);
-    painter.rect_filled(
-        Rect::from_center_size(foot - vec2(0.0, 4.0 * px), vec2(1.5 * px, 8.0 * px)),
-        0.0,
-        post,
-    );
-    let text = format!("+{more}");
-    let font = FontId::proportional((6.0 * px).clamp(10.0, 14.0));
-    let galley = painter.layout_no_wrap(text, font, palette.label);
-    let rect = Rect::from_center_size(
-        foot - vec2(0.0, 9.0 * px + galley.size().y / 2.0),
-        galley.size() + vec2(4.0 * px, 2.0 * px),
-    );
-    painter.rect_filled(rect, px, board);
-    painter.rect_stroke(
-        rect,
-        px,
-        egui::Stroke::new(px.min(2.0), post),
-        egui::StrokeKind::Inside,
-    );
-    painter.galley(
-        rect.center() - galley.size() / 2.0,
-        galley,
-        Color32::from_rgb(0x2a, 0x1a, 0x0c),
-    );
 }
 
 /// Local kick at contact, rapidly damping to rest; no camera or neighbouring heap motion.
@@ -670,8 +614,13 @@ fn paint_particle(painter: &egui::Painter, cut: Pos2, k: f32, p: Particle, tint:
 /// Soil, freshly fractured granite, snapped roots and discarded shoring. Variants share
 /// their silhouette bounds so the worktree hit target and break origin remain stable.
 pub(super) fn draw(c: &mut Canvas, health: u8, seed: u8) {
-    let shift = f32::from(seed % 4);
-    let earth = rgb(0x695442);
+    let tier = seed.min(3);
+    let shift = f32::from(tier);
+    let earth = if tier >= 2 {
+        rgb(0x51483f)
+    } else {
+        rgb(0x695442)
+    };
     c.cut(
         pts(&[
             (1.0, 20.0),
@@ -697,29 +646,34 @@ pub(super) fn draw(c: &mut Canvas, health: u8, seed: u8) {
         ]),
         WOOD_DARK,
     );
-    // A splintered beam, with grain and a bent iron nail, partly buried by the rocks.
-    c.cut(
-        pts(&[
-            (5.0, 10.0 + shift),
-            (7.0, 8.0 + shift),
-            (29.0, 17.0),
-            (27.0, 18.0),
-            (28.0, 20.0),
-            (23.0, 17.0),
-        ]),
-        WOOD,
-    );
-    c.line((8.0, 10.0 + shift), (25.0, 17.0), 0.45, WOOD_LIGHT);
-    c.line((25.0, 16.0), (25.0, 13.0), 0.55, INK);
-    c.line((25.0, 13.0), (27.0, 12.0), 0.55, INK);
+    if tier >= 2 {
+        // A splintered beam, with grain and a bent iron nail, partly buried by the rocks.
+        c.cut(
+            pts(&[
+                (5.0, 10.0 + shift),
+                (7.0, 8.0 + shift),
+                (29.0, 17.0),
+                (27.0, 18.0),
+                (28.0, 20.0),
+                (23.0, 17.0),
+            ]),
+            WOOD,
+        );
+        c.line((8.0, 10.0 + shift), (25.0, 17.0), 0.45, WOOD_LIGHT);
+        c.line((25.0, 16.0), (25.0, 13.0), 0.55, INK);
+        c.line((25.0, 13.0), (27.0, 12.0), 0.55, INK);
+    }
     for (i, (x, y, r)) in [
         (12.0, 13.0, 5.0),
         (21.0, 11.0, 6.0),
         (27.0, 16.0, 4.0),
         (6.0, 18.0, 2.8),
         (16.0, 18.0, 3.4),
+        (17.0, 7.0, 3.8),
+        (25.0, 8.0, 3.0),
     ]
     .into_iter()
+    .take(3 + usize::from(tier).min(2) + usize::from(tier == 3) * 2)
     .enumerate()
     {
         let x = x + if i % 2 == 0 {
@@ -727,7 +681,7 @@ pub(super) fn draw(c: &mut Canvas, health: u8, seed: u8) {
         } else {
             -shift * 0.3
         };
-        let color = if health == 2 { STONE_DARK } else { STONE };
+        let color = if tier >= 2 { STONE_DARK } else { STONE };
         c.cut(
             pts(&[
                 (x - r, y),
@@ -746,7 +700,7 @@ pub(super) fn draw(c: &mut Canvas, health: u8, seed: u8) {
                 (x + r * 0.2, y - r),
                 (x, y),
             ]),
-            if health == 2 { STONE } else { STONE_LIGHT },
+            if tier >= 2 { STONE } else { STONE_LIGHT },
         );
         c.paint(
             pts(&[
@@ -773,5 +727,98 @@ pub(super) fn draw(c: &mut Canvas, health: u8, seed: u8) {
             pts(&[(7.0, 2.0), (13.0, 3.0), (11.0, 5.0), (7.0, 5.0)]),
             if health == 0 { GOLD } else { rgb(0x7b7a67) },
         );
+    }
+}
+
+#[cfg(test)]
+mod animation_tests {
+    use super::*;
+
+    fn sites() -> Vec<Site> {
+        (0..8)
+            .map(|i| Site {
+                id: i.to_string(),
+                name: format!("worktree-{i}"),
+                health: Health::Removable,
+                bytes: Some(2 << 30),
+            })
+            .collect()
+    }
+
+    #[test]
+    fn cleanup_shrinks_one_heap_without_restarting_the_workers_walk() {
+        let scene = super::super::layout_tests::scene(&super::super::layout_tests::snapshot());
+        let mut view = RubbleView::default();
+        let mut job = CleanupJob {
+            total: 8,
+            current: Some("0".into()),
+            ..Default::default()
+        };
+        view.set_stale(sites(), Some(job.clone()));
+        let before = view.layout(&scene, 0.0, false, false).heap.unwrap();
+        assert!(view.worker.frame.as_ref().unwrap().phase.is_none());
+        view.layout(&scene, 0.5, false, false);
+        assert!(view.worker.frame.as_ref().unwrap().phase.is_some());
+        job.done = 4;
+        job.cleared = (0..4).map(|i| i.to_string()).collect();
+        job.current = Some("4".into());
+        view.set_stale(sites(), Some(job));
+        let after = view.layout(&scene, 0.6, false, false).heap.unwrap();
+        assert_eq!(after.sites.len(), 4);
+        assert_eq!(after.bytes, before.bytes / 2);
+        assert!(after.k < before.k);
+        assert_eq!(after.rect().left(), before.rect().left());
+        assert!(view.worker.frame.as_ref().unwrap().phase.is_some());
+        assert_eq!(view.burst_count(), 1);
+        view.click(&after);
+        assert!(view.pinned);
+        view.click(&after);
+        assert!(!view.pinned);
+        view.layout(&scene, 0.7, false, true);
+        assert_eq!(view.burst_count(), 0);
+        assert!(!view.animating());
+        let frame = view.worker.frame.as_ref().unwrap().clone();
+        view.layout(&scene, 10.0, false, true);
+        assert_eq!(frame.phase, Some(super::super::hammer::CONTACT));
+        assert_eq!(frame.phase, view.worker.frame.as_ref().unwrap().phase);
+        assert_eq!(frame.foot, view.worker.frame.as_ref().unwrap().foot);
+    }
+
+    #[test]
+    fn cleanup_worker_keeps_clear_of_the_heap_and_portal_through_travel_and_swings() {
+        let scene = super::super::layout_tests::scene(&super::super::layout_tests::snapshot());
+        for (count, bytes) in [(1, 0), (8, 2 << 30), (80, 8 << 30)] {
+            let sites: Vec<_> = (0..count)
+                .map(|i| Site {
+                    id: i.to_string(),
+                    bytes: Some(bytes),
+                    ..sites()[0].clone()
+                })
+                .collect();
+            let mut view = RubbleView::default();
+            view.set_stale(
+                sites,
+                Some(CleanupJob {
+                    current: Some("0".into()),
+                    ..Default::default()
+                }),
+            );
+            for step in 0..100 {
+                let heap = view
+                    .layout(&scene, step as f64 * 0.01, false, false)
+                    .heap
+                    .unwrap();
+                let frame = view.worker.frame.as_ref().unwrap();
+                // Body width including the bandana and apron; the tool alone reaches the rock.
+                let half = frame.height * 0.4;
+                assert!(frame.foot.x + half < heap.rect().left());
+                assert!(
+                    frame.foot.x - half
+                        > scene.user_portal().x + super::super::layout::PORTAL_W * scene.px / 2.0
+                );
+            }
+        }
+        let speedup = 0.65 / super::super::hammer::CYCLE_S;
+        assert!((1.5..=2.0).contains(&speedup));
     }
 }

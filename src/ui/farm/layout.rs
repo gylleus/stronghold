@@ -428,6 +428,19 @@ impl Scene {
         )
     }
 
+    /// Rubble stays right of the portal and waiting dwarves; reserve a worker-width gap.
+    /// This reservation does not alter any room or tunnel geometry.
+    pub fn rubble_space(&self) -> Rect {
+        let left = self.user_portal().x + (PORTAL_W / 2.0 + 44.0) * self.px;
+        Rect::from_min_max(
+            pos2(left, self.rect.top() + 6.0 * self.px),
+            pos2(
+                (self.rect.right() - 6.0 * self.px).max(left),
+                self.surface_y,
+            ),
+        )
+    }
+
     /// The heart of the portal, where scrolls materialise and disappear.
     pub fn user_portal_focus(&self) -> Pos2 {
         self.user_portal() - vec2(0.0, PORTAL_H * 0.525 * self.px)
