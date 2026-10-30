@@ -747,15 +747,7 @@ impl StrongholdApp {
             return;
         }
         self.worktrees.handle_escape(ctx);
-        let handle = self
-            .selected_node()
-            .and_then(ui::terminal::watch_handle)
-            .filter(|handle| self.selected_input() == Some(ui::terminal::input_id(handle)));
-        if ui::terminal::focus_input_shortcut(ctx, handle, &self.input) {
-            self.conversation_focus_requested = true;
-            self.hold_focus_request = None;
-            self.bring_forward = Some(ui::dock::Pane::Conversation);
-        }
+        self.focus_selected_input_shortcut(ctx);
         for command in ui::keys::take_commands_with_walk(
             ctx,
             self.whip_window.bindings(),
@@ -1266,6 +1258,7 @@ impl StrongholdApp {
         self.panes.notifications = state.notifications_panel;
         self.gates.seen = state.seen_gates;
         self.chat_hidden = state.chat_hidden;
+        self.input.summary_collapsed = state.summary_collapsed;
         self.filter = state.filter;
         self.farm.set_rooms(state.farm_rooms);
         self.farm.three_d.enabled = state.hold_3d;
@@ -1282,6 +1275,7 @@ impl StrongholdApp {
             spawn: self.spawn.dialog.memory(),
             seen_gates: self.gates.seen.clone(),
             chat_hidden: self.chat_hidden,
+            summary_collapsed: self.input.summary_collapsed,
             filter: self.filter.clone(),
             recent_actions: self.search.recents().keys(),
             panes: self.panes.encode(),

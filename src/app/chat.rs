@@ -78,6 +78,10 @@ impl AppChat {
 }
 
 impl AppChat {
+    pub(super) fn draft(&self) -> &str {
+        &self.panel.draft
+    }
+
     /// The input box's text, for dictation to insert into.
     pub(super) fn draft_mut(&mut self) -> &mut String {
         &mut self.panel.draft

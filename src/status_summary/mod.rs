@@ -242,3 +242,31 @@ pub fn show(ui: &mut eframe::egui::Ui, node: &Node, now: i64) {
         ui.label(eframe::egui::RichText::new(s.stamp(now)).small().weak());
     }
 }
+
+/// Chat keeps the age visible even when the global disclosure is collapsed.
+pub fn show_chat(ui: &mut eframe::egui::Ui, node: &Node, now: i64, collapsed: &mut bool) {
+    use eframe::egui::{Label, RichText};
+
+    let Some(summary) = &node.status_summary else {
+        return;
+    };
+    ui.horizontal(|ui| {
+        let toggle = if *collapsed { "▸" } else { "▾" };
+        if ui
+            .small_button(toggle)
+            .on_hover_text(if *collapsed {
+                "Expand status summary"
+            } else {
+                "Collapse status summary"
+            })
+            .clicked()
+        {
+            *collapsed = !*collapsed;
+        }
+        ui.label(RichText::new("Status").small().strong());
+        ui.add(Label::new(RichText::new(summary.stamp(now)).small().weak()).truncate());
+    });
+    if !*collapsed {
+        ui.add(Label::new(&summary.text).wrap());
+    }
+}

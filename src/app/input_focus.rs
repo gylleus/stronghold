@@ -44,7 +44,41 @@ fn terminal_input(
         .then(|| ui::terminal::input_id(handle))
 }
 
+/// Route only to an eligible selection; dwarf terminal behavior stays in its handler.
+fn focus_shortcut(
+    ctx: &egui::Context,
+    selected_input: Option<egui::Id>,
+    handle: Option<&str>,
+    input: &ui::terminal::InputPanelState,
+    king_draft: &str,
+) -> bool {
+    if selected_input == Some(ui::chat::input_id()) {
+        ui::terminal::focus_text_input_shortcut(ctx, ui::chat::input_id(), king_draft, false)
+    } else {
+        let handle = handle.filter(|h| selected_input == Some(ui::terminal::input_id(h)));
+        ui::terminal::focus_input_shortcut(ctx, handle, input)
+    }
+}
+
 impl StrongholdApp {
+    pub(super) fn focus_selected_input_shortcut(&mut self, ctx: &egui::Context) {
+        if self.search.is_open() || self.close.is_open() || self.ledger_panel.is_open() {
+            return;
+        }
+        let handle = self.selected_node().and_then(ui::terminal::watch_handle);
+        if focus_shortcut(
+            ctx,
+            self.selected_input(),
+            handle,
+            &self.input,
+            self.chat.draft(),
+        ) {
+            self.conversation_focus_requested = true;
+            self.hold_focus_request = None;
+            self.bring_forward = Some(ui::dock::Pane::Conversation);
+        }
+    }
+
     pub(super) fn selected_input(&self) -> Option<egui::Id> {
         if self.clan.selection().len() > 1 {
             return None;

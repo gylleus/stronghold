@@ -168,6 +168,7 @@ pub struct InputPanelState {
     /// Show the terminal's live screen instead of the conversation.
     pub show_screen: bool,
     pub show_scrollback: bool,
+    pub summary_collapsed: bool,
     scrollback: scrollback::Scrollback,
     /// Bound to the terminal selected when the suggestion was clicked.
     command_review: Option<(String, String)>,
@@ -430,18 +431,32 @@ pub fn focus_input_shortcut(
     let Some(handle) = handle else {
         return false;
     };
-    if state.command_review.is_some()
+    focus_text_input_shortcut(
+        ctx,
+        input_id(handle),
+        state.draft(handle),
+        state.command_review.is_some(),
+    )
+}
+
+/// Consume the focus shortcut before widgets edit text, preserving the draft.
+pub fn focus_text_input_shortcut(
+    ctx: &egui::Context,
+    id: egui::Id,
+    draft: &str,
+    blocked: bool,
+) -> bool {
+    if blocked
         || ctx.memory(|m| m.top_modal_layer().is_some())
         || egui::Popup::is_any_open(ctx)
         || !ctx.input_mut(|i| i.consume_shortcut(&FOCUS_SHORTCUT))
     {
         return false;
     }
-    let id = input_id(handle);
     let mut edit = egui::TextEdit::load_state(ctx, id).unwrap_or_default();
     edit.cursor
         .set_char_range(Some(egui::text::CCursorRange::one(
-            egui::text::CCursor::new(state.draft(handle).chars().count()),
+            egui::text::CCursor::new(draft.chars().count()),
         )));
     edit.store(ctx, id);
     ctx.memory_mut(|m| m.request_focus(id));
@@ -543,7 +558,7 @@ pub fn terminal_panel(
             });
         });
     });
-    crate::status_summary::show(ui, node, now_ms);
+    crate::status_summary::show_chat(ui, node, now_ms, &mut state.summary_collapsed);
     if actions_below {
         if review_rows
             .iter()

@@ -58,7 +58,10 @@ per-terminal cache is locked and atomically replaced, so an in-flight model resu
 cannot overwrite a newer override. The playbook asks dwarves to call it at milestones.
 
 The tooltip, details and chat pane display the summary, its source and
-“updated N min ago”. `get_agent` and `list_agents` expose `status_summary` with
+“updated N min ago”. In the chat pane, ▾/▸ collapses or expands the summary;
+the collapsed header keeps its age and source visible. The choice is global across
+dwarves and saved between launches, defaulting to expanded. Tooltip and details
+remain fully expanded. `get_agent` and `list_agents` expose `status_summary` with
 `text`, `updated_at_ms` (Unix milliseconds) and `source`. Offline MCP reads cached
 summaries too. Cache files live under Stronghold's data directory in
 `status-summaries/`. The timestamp stays fixed when an unchanged summary is read.
