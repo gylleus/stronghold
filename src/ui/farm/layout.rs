@@ -148,6 +148,8 @@ pub struct Dwarf {
     pub id: NodeId,
     pub kind: NodeKind,
     pub state: NodeState,
+    /// An open question/blocker report, excluding parked dwarves and done reports.
+    pub has_open_question: bool,
     pub spot: Spot,
     /// Center of the dwarf's cell, in screen points.
     pub pos: Pos2,
@@ -809,6 +811,7 @@ fn layout_inspectors(input: &FarmInput, rect: Rect, plan: &mut RoomPlan) -> Scen
         id: live.map_or_else(super::inspector::idle_id, |n| n.id.clone()),
         kind: NodeKind::Inspector,
         state: NodeState::Idle,
+        has_open_question: false,
         spot,
         pos,
         size: scene.cell(),
@@ -1351,6 +1354,14 @@ fn layout_rooms(input: &FarmInput, rect: Rect, plan: &mut RoomPlan) -> Scene {
     }
 
     for dwarf in &mut dwarves {
+        dwarf.has_open_question = !parked.contains(&dwarf.id)
+            && input.attention.iter().any(|entry| {
+                entry.node_id == dwarf.id.as_str()
+                    && entry.report.as_ref().is_some_and(|report| {
+                        !report.acknowledged
+                            && matches!(report.kind.as_str(), "question" | "blocked")
+                    })
+            });
         if input.snapshot.waiting_on_karl.nodes.contains(&dwarf.id)
             && !matches!(dwarf.mark, Some(Mark::Alert | Mark::PrReady))
         {
@@ -1410,6 +1421,7 @@ fn dwarf(
         id: node.id.clone(),
         kind: node.kind,
         state: node.state,
+        has_open_question: false,
         spot,
         pos,
         size,
