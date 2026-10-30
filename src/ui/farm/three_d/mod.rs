@@ -201,6 +201,7 @@ impl View {
         reduced_motion: bool,
         cheers: &super::pr_cheer::Cheers,
         activity: &mut super::carts::Activity,
+        commands: &mut super::command_pulses::Pulses,
     ) -> (FarmResponse, bool) {
         let (rect, response) = ui.allocate_exact_size(
             ui.available_size().max(Vec2::splat(1.0)),
@@ -415,6 +416,17 @@ impl View {
         ];
         let now = ui.input(|i| i.time);
         activity.tick(now, |id| super::carts::room(&scene, id));
+        commands.tick(now, |id| {
+            scene.dwarf(id).is_some_and(|d| {
+                let at = world.command_center(d, now, reduced_motion, cheers);
+                super::command_pulses::eligible(&scene, d)
+                    && world.effect_visible(at, &self.camera)
+                    && self
+                        .camera
+                        .project(at, rect)
+                        .is_some_and(|p| rect.contains(p))
+            })
+        });
         let cheering: std::collections::BTreeSet<_> = cheers
             .frames(now, reduced_motion)
             .filter_map(|(id, _)| id)
@@ -464,6 +476,14 @@ impl View {
             now,
             reduced_motion,
         ));
+        vertices.extend(world.command_mesh(
+            &scene,
+            &self.camera,
+            commands,
+            now,
+            reduced_motion,
+            cheers,
+        ));
         if !reduced_motion {
             vertices.extend(world.animated_mesh(&scene, &self.camera, time));
         }
@@ -505,6 +525,7 @@ impl View {
         );
         if cheers.active()
             || activity.active()
+            || commands.active(now)
             || (!reduced_motion && scene.dwarves.iter().any(super::landing::waiting))
         {
             ui.ctx()

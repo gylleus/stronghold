@@ -34,10 +34,25 @@ pub struct Activity {
     history: VecDeque<(NodeId, TunnelKey, f64)>,
     last_frame: Option<f64>,
     sequence: u64,
+    streams: BTreeMap<NodeId, (Kind, f64)>,
 }
 
 impl Activity {
     pub fn push(&mut self, actor: NodeId, kind: Kind, now: f64) {
+        if kind == Kind::Stop {
+            self.streams.remove(&actor);
+            self.pending.remove(&actor);
+            self.flights.retain(|f| f.actor != actor);
+            self.writes.retain(|_, mark| mark.actor != actor);
+            return;
+        }
+        if self.streams.contains_key(&actor) || self.streams.len() < 256 {
+            self.streams.insert(actor.clone(), (kind, now));
+        }
+        self.enqueue(actor, kind, now);
+    }
+
+    fn enqueue(&mut self, actor: NodeId, kind: Kind, now: f64) {
         if let Some(p) = self.pending.get_mut(&actor) {
             if now - p.at > 1.5 {
                 *p = Pending {
@@ -69,8 +84,28 @@ impl Activity {
             self.flights.clear();
             self.writes.clear();
             self.history.clear();
+            self.streams.retain(|_, (_, at)| now - *at < 0.75);
+            self.pending.retain(|_, p| now - p.at < 0.75);
         }
         self.last_frame = Some(now);
+        self.streams
+            .retain(|id, (_, at)| now - *at < 30.0 && room(id).is_some());
+        let ready: Vec<_> = self
+            .streams
+            .iter()
+            .filter(|(id, _)| {
+                !self.pending.contains_key(*id)
+                    && !self.flights.iter().any(|f| &f.actor == *id)
+                    && !self
+                        .history
+                        .iter()
+                        .any(|(actor, _, at)| actor == *id && now - at < 1.0)
+            })
+            .map(|(id, (kind, _))| (id.clone(), *kind))
+            .collect();
+        for (id, kind) in ready {
+            self.enqueue(id, kind, now - 0.201);
+        }
         self.pending
             .retain(|id, p| now - p.at <= 1.5 && room(id).is_some());
         self.flights
@@ -125,6 +160,7 @@ impl Activity {
             {
                 continue;
             }
+            log::debug!(target: "stronghold::activity", "admitted actor={} kind={kind:?}", id.0);
             self.pending.remove(&id);
             self.history.push_back((id.clone(), key.clone(), now));
             self.flights.push(Flight {
@@ -138,8 +174,18 @@ impl Activity {
         }
     }
 
+    pub fn streams(&self) -> impl Iterator<Item = (&NodeId, Kind)> {
+        self.streams
+            .iter()
+            .take(4)
+            .map(|(id, (kind, _))| (id, *kind))
+    }
+
     pub fn active(&self) -> bool {
-        !self.pending.is_empty() || !self.flights.is_empty() || !self.writes.is_empty()
+        !self.streams.is_empty()
+            || !self.pending.is_empty()
+            || !self.flights.is_empty()
+            || !self.writes.is_empty()
     }
 }
 
@@ -151,6 +197,25 @@ mod tests {
     }
     fn room(_: &NodeId) -> Option<TunnelKey> {
         Some(TunnelKey::Repo("myrstack".into()))
+    }
+
+    #[test]
+    fn stream_repeats_until_next_tool_and_never_replays_after_hiding() {
+        let mut a = Activity::default();
+        a.push(id(0), Kind::Read, 0.0);
+        a.tick(0.2, room);
+        assert_eq!(a.flights.len(), 1);
+        a.tick(0.9, room);
+        a.tick(1.21, room);
+        assert_eq!(a.flights.len(), 1);
+        assert!(a.flights[0].start >= 1.0);
+        a.push(id(0), Kind::Stop, 1.3);
+        a.tick(1.4, room);
+        assert!(!a.active());
+        a.push(id(0), Kind::Write, 2.0);
+        a.tick(2.1, room);
+        a.tick(4.0, room);
+        assert!(!a.active());
     }
 
     #[test]

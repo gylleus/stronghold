@@ -26,6 +26,65 @@ impl World {
     ) -> Vec<Vertex> {
         use crate::{file_activity::Kind, ui::farm::carts::DURATION};
         let mut out = Vec::new();
+        for dwarf in scene.dwarves.iter().filter(|d| {
+            crate::ui::farm::carts::room(scene, &d.id)
+                == Some(super::super::layout::TunnelKey::AttentionQueue)
+        }) {
+            let at = self.foot(dwarf) + Vec3::Y;
+            if !self.effect_visible(at, camera) {
+                continue;
+            }
+            if still {
+                if let Some((_, kind)) = activity.streams().find(|(id, _)| **id == dwarf.id) {
+                    parcel(
+                        &mut out,
+                        at + camera.right() * 0.3,
+                        camera,
+                        crate::ui::farm::carts::cargo::Cargo::for_event(kind, 0),
+                        0.7,
+                    );
+                }
+            } else if let Some(f) = activity.flights.iter().find(|f| f.actor == dwarf.id) {
+                let age = ((now - f.start) / DURATION).clamp(0.0, 1.0) as f32;
+                for (phase, alpha) in crate::ui::farm::carts::stream_parcels(age) {
+                    let phase = if f.kind == Kind::Write {
+                        phase
+                    } else {
+                        1.0 - phase
+                    };
+                    parcel(
+                        &mut out,
+                        at + camera.right() * (0.2 + phase * 0.5),
+                        camera,
+                        f.cargo,
+                        alpha * 0.8,
+                    );
+                }
+                log::trace!(target: "stronghold::activity", "drawn-3d actor={} kind={:?} surface=true", dwarf.id.0, f.kind);
+            }
+        }
+        if still {
+            for (id, kind) in activity.streams() {
+                let Some(key) = crate::ui::farm::carts::room(scene, id) else {
+                    continue;
+                };
+                let (Some(cart), Some(dwarf)) = (self.carts.get(&key), scene.dwarf(id)) else {
+                    continue;
+                };
+                for at in [*cart, self.foot(dwarf) + Vec3::Y] {
+                    if self.effect_visible(at, camera) {
+                        parcel(
+                            &mut out,
+                            at,
+                            camera,
+                            crate::ui::farm::carts::cargo::Cargo::for_event(kind, 0),
+                            0.75,
+                        );
+                    }
+                }
+            }
+            return out;
+        }
         for (key, mark) in activity.writes.iter().take(32) {
             let Some(at) = self.carts.get(key) else {
                 continue;
@@ -75,11 +134,14 @@ impl World {
                 } else {
                     (*cart, actor)
                 };
-                let head = from.lerp(to, age) + Vec3::Y * (std::f32::consts::PI * age).sin() * 0.15;
-                if !self.effect_visible(head, camera) {
-                    continue;
+                for (phase, alpha) in crate::ui::farm::carts::stream_parcels(age) {
+                    let head = from.lerp(to, phase)
+                        + Vec3::Y * (std::f32::consts::PI * phase).sin() * 0.15;
+                    if self.effect_visible(head, camera) {
+                        parcel(&mut out, head, camera, flight.cargo, alpha);
+                        log::trace!(target: "stronghold::activity", "drawn-3d actor={} kind={:?}", flight.actor.0, flight.kind);
+                    }
                 }
-                parcel(&mut out, head, camera, flight.cargo, fade);
                 if flight.kind == Kind::Search && self.effect_visible(*cart, camera) {
                     chip(
                         &mut out,
@@ -87,6 +149,79 @@ impl World {
                         0.05,
                         color,
                         true,
+                    );
+                }
+            }
+        }
+        out
+    }
+
+    pub(super) fn command_center(
+        &self,
+        dwarf: &Dwarf,
+        now: f64,
+        still: bool,
+        cheers: &crate::ui::farm::pr_cheer::Cheers,
+    ) -> Vec3 {
+        let lift = crate::ui::farm::landing::lift(dwarf, now, still)
+            + cheers
+                .frame(&dwarf.id, now, still)
+                .map_or(0.0, |f| f.lift());
+        self.foot(dwarf) + Vec3::Y * self.body_height(dwarf) * (0.5 + lift)
+    }
+
+    pub(super) fn command_mesh(
+        &self,
+        scene: &Scene,
+        camera: &Camera,
+        commands: &crate::ui::farm::command_pulses::Pulses,
+        now: f64,
+        still: bool,
+        cheers: &crate::ui::farm::pr_cheer::Cheers,
+    ) -> Vec<Vertex> {
+        let mut out = Vec::new();
+        for dwarf in scene.dwarves.iter().take(MAX_DWARVES) {
+            let Some(frame) = commands.frame(&dwarf.id, now, still) else {
+                continue;
+            };
+            let at = self.command_center(dwarf, now, still, cheers) - camera.forward() * 0.02;
+            if !self.effect_visible(at, camera) {
+                continue;
+            }
+            let color = frame
+                .color
+                .to_srgba_unmultiplied()
+                .map(|v| v as f32 / 255.0);
+            let right = camera.right();
+            if still {
+                let p = at + right * 0.3;
+                quad(
+                    &mut out,
+                    [
+                        p,
+                        p + right * 0.1,
+                        p + right * 0.1 + Vec3::Y * 0.035,
+                        p + Vec3::Y * 0.035,
+                    ],
+                    [[-4.0; 2]; 4],
+                    color,
+                );
+            } else {
+                let radius = frame.radius * self.body_height(dwarf) * 0.65;
+                for n in 0..16 {
+                    let a = n as f32 * std::f32::consts::TAU / 16.0;
+                    let b = (n + 1) as f32 * std::f32::consts::TAU / 16.0;
+                    let axis = |angle: f32| right * angle.cos() + Vec3::Y * angle.sin();
+                    quad(
+                        &mut out,
+                        [
+                            at + axis(a) * radius,
+                            at + axis(b) * radius,
+                            at + axis(b) * (radius + 0.025),
+                            at + axis(a) * (radius + 0.025),
+                        ],
+                        [[-4.0; 2]; 4],
+                        color,
                     );
                 }
             }
@@ -113,7 +248,7 @@ impl World {
         lights
     }
 
-    fn effect_visible(&self, at: Vec3, camera: &Camera) -> bool {
+    pub(super) fn effect_visible(&self, at: Vec3, camera: &Camera) -> bool {
         let delta = at - camera.eye();
         delta.length_squared() < EFFECT_RANGE * EFFECT_RANGE
             && (!camera.first_person || (delta.y.abs() < 3.5 && camera.forward().dot(delta) > -1.0))
@@ -347,6 +482,43 @@ fn beam(out: &mut Vec<Vertex>, a: Vec3, b: Vec3, width: f32, color: [f32; 4]) {
 mod tests {
     use super::*;
     use crate::ui::farm::layout_tests::{scene, snapshot};
+
+    #[test]
+    fn command_ring_uses_the_same_outcome_and_reduced_motion_frame() {
+        use crate::ui::farm::{command_pulses::Pulses, pr_cheer::Cheers};
+        let scene = scene(&snapshot());
+        let dwarf = scene
+            .dwarves
+            .iter()
+            .find(|d| crate::ui::farm::command_pulses::eligible(&scene, d))
+            .unwrap();
+        let mut world = World::new(&scene, 0);
+        world.blocks.clear();
+        let at = world.foot(dwarf) + Vec3::Y * world.body_height(dwarf) * 0.5;
+        let camera = Camera {
+            position: (at + Vec3::Z * 3.0).into(),
+            look_yaw: 0.0,
+            look_pitch: 0.0,
+            first_person: true,
+            ..Default::default()
+        };
+        let mut pulses = Pulses::default();
+        let cheers = Cheers::default();
+        pulses.push(dwarf.id.clone(), true, 0.0);
+        pulses.tick(0.0, |_| true);
+        let success = world.command_mesh(&scene, &camera, &pulses, 0.1, false, &cheers);
+        assert_eq!(success.len(), 96);
+        pulses.push(dwarf.id.clone(), false, 0.1);
+        let failure = world.command_mesh(&scene, &camera, &pulses, 0.1, false, &cheers);
+        assert_ne!(success[0].color, failure[0].color);
+        let still = world.command_mesh(&scene, &camera, &pulses, 0.2, true, &cheers);
+        assert_eq!(still.len(), 6);
+        assert!(
+            world
+                .command_mesh(&scene, &camera, &pulses, 0.5, false, &cheers)
+                .is_empty()
+        );
+    }
 
     #[test]
     fn file_carts_share_tunnel_identity_and_reduced_motion_stays_at_endpoints() {

@@ -1,7 +1,11 @@
 //! Ephemeral file-tool activity. No paths or tool output reach the renderer.
+mod completion;
+mod literal;
 mod parse;
+mod shell;
 mod watch;
 pub use watch::Watch;
+pub(crate) use watch::Worker;
 
 use std::collections::BTreeMap;
 use std::path::PathBuf;
@@ -13,9 +17,20 @@ use crate::orca::Terminal;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Kind {
+    /// The next tool or turn boundary ends the preceding cart stream.
+    Stop,
     Read,
     Search,
     Write,
+    Command {
+        success: bool,
+    },
+}
+
+impl Kind {
+    pub fn is_command(self) -> bool {
+        matches!(self, Self::Command { .. })
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -97,20 +112,25 @@ pub struct Event {
 
 /// Bounded mailbox: a write survives a burst of reads while the UI is busy.
 #[derive(Clone, Default)]
-pub struct Inbox(Arc<Mutex<BTreeMap<String, Event>>>);
+pub struct Inbox(Arc<Mutex<BTreeMap<(String, bool), Event>>>);
 
 impl Inbox {
     pub fn push(&self, event: Event) {
         let mut events = self.0.lock().unwrap();
-        if let Some(old) = events.get_mut(&event.binding.actor) {
+        if let Some(old) = events.get_mut(&(event.binding.actor.clone(), event.kind.is_command())) {
             if old.binding != event.binding
                 || event.at_ms - old.at_ms > 1500
+                || event.kind.is_command()
+                || event.kind == Kind::Stop
                 || event.kind >= old.kind
             {
                 *old = event;
             }
         } else if events.len() < 256 {
-            events.insert(event.binding.actor.clone(), event);
+            events.insert(
+                (event.binding.actor.clone(), event.kind.is_command()),
+                event,
+            );
         }
     }
 
