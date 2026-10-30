@@ -22,6 +22,10 @@ A frozen one-hour sample ending **2026-10-30 14:21:54 UTC** contained 283 Claude
 
 Native screenshots under `artifacts/command-pulses/` use the real renderer and synthetic events, except the explicitly named live Codex captures. `--file-activity command-success|command-failure --activity-age-ms 90` captures a pulse, `--command-surface` moves the target to the queue, and `--cart-3d` uses the tunnel camera. Existing `--reduced-motion` and `--size 600x800` exercise accessibility and narrow panes.
 
+Validation after rebasing onto `8207c98`: `cargo fmt --check` passed; `cargo clippy --all-targets` passed with only the pre-existing `src/ui/theme.rs` warning; `cargo test` passed 2,439 library tests and 4 packaging tests (15 library tests and one doctest ignored).
+
+Pulse frames: [early](../../artifacts/command-pulses/success-early.png), [late](../../artifacts/command-pulses/success-late.png), [failure](../../artifacts/command-pulses/failure.png), [surface](../../artifacts/command-pulses/surface.png), [reduced motion](../../artifacts/command-pulses/reduced.png). Cart streams: [read](../../artifacts/command-pulses/stream.png), [write](../../artifacts/command-pulses/stream-write.png). These were captured before the screen locked; they do not claim final 3D/surface-cargo visual verification.
+
 ### Original cart implementation (limits updated above)
 
 2026-10-30 · implementation bead `myr-jiv0` · Codex `/root`
