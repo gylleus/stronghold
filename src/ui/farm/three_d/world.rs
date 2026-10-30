@@ -93,6 +93,13 @@ impl World {
         }
         if let Some(room) = scene.comms {
             world.surface_house("ENVOY TEMPLE", room.chamber, Target::Envoy);
+            world.prop(
+                ground(room.receiver) - Vec3::new(0.2, 0.0, 0.2),
+                vec2(0.4, 0.4),
+                1.2,
+                [0.35, 0.85, 0.88, 1.0],
+                Target::Envoy,
+            );
             let at = ground(room.chamber.left_top() + vec2(25.0, 35.0));
             world.prop(
                 at,

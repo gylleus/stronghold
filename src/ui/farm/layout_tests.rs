@@ -1791,7 +1791,8 @@ fn comms_room_fits_beside_entrance_at_small_and_large_clans() {
                 assert!(!room.chamber.intersects(scene.work_ladder()));
             }
             assert!(scene.upper_shaft(&Spot::Comms).is_empty());
-            assert!(room.receiver.y < room.chamber.top());
+            assert_eq!(room.receiver.y, room.chamber.bottom());
+            assert!(room.receiver_rect().right() < room.chamber.left());
             let envoy = dwarf(&scene, "envoy");
             let dwarf_cell = Rect::from_center_size(envoy.pos, Vec2::splat(envoy.size));
             let basin = room.basin_rect();

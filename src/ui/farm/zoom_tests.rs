@@ -404,6 +404,35 @@ fn tray_click_opens_without_selecting_or_clearing_at_fit_and_zoomed() {
 }
 
 #[test]
+fn runestone_keeps_the_envoy_tooltip_and_click_when_zoomed() {
+    for zoom in [1.0, 2.0] {
+        let mut h = Harness::with_envoy();
+        h.farm.set_envoy_pending(3);
+        let at = super::layout_tests::scene(&h.snapshot)
+            .comms
+            .unwrap()
+            .receiver_rect()
+            .center();
+        h.farm.camera.zoom_at(FULL, at, zoom);
+        let at = h.farm.camera.transform(FULL) * at;
+        h.frame(vec![egui::Event::PointerMoved(at)]);
+        h.settle();
+        assert!(
+            crate::ui::test_util::text_center(
+                h.output.as_ref().unwrap(),
+                "Envoy · stopped · 3 waiting · Open inbox"
+            )
+            .is_some()
+        );
+        let response = h.click(at);
+        assert!(response.open_envoy);
+        assert!(!response.open_ledger);
+        assert!(!response.clicked_empty);
+        assert!(response.clicked.is_none());
+    }
+}
+
+#[test]
 fn tray_has_priority_over_a_walking_dwarf_and_cannot_start_a_selection_box() {
     let mut h = Harness::with_envoy();
     let at = h.tray_center();

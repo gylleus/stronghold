@@ -15,6 +15,7 @@ const GOLD: [f32; 4] = [0.97, 0.74, 0.29, 1.0];
 // The west side of the hatch, away from the gate and the eastern scramble approach.
 pub(super) const TEMPLE: Vec3 = Vec3::new(-7.0, LEVEL_HEIGHT, -4.0);
 pub(super) const ARCHIVE: Vec3 = Vec3::new(-14.0, LEVEL_HEIGHT, -4.0);
+const RUNESTONE: Vec3 = Vec3::new(-10.5, LEVEL_HEIGHT, -4.0);
 
 impl World {
     pub(super) fn surface_buildings(&mut self, envoy: bool) {
@@ -45,14 +46,7 @@ impl World {
                     trim,
                 );
             }
-            if temple {
-                piece(Vec3::new(-0.5, 4.2, -0.5), Vec3::new(1.0, 1.2, 0.7), IRON);
-                piece(
-                    Vec3::new(-0.12, 4.4, 0.21),
-                    Vec3::new(0.24, 0.65, 0.05),
-                    [0.35, 0.85, 0.88, 1.0],
-                );
-            } else {
+            if !temple {
                 for shelf in 0..3 {
                     let y = 0.4 + shelf as f32 * 0.65;
                     piece(Vec3::new(-2.2, y, -1.6), Vec3::new(4.4, 0.12, 0.55), TIMBER);
@@ -89,6 +83,22 @@ impl World {
                 .into(),
                 at + Vec3::new(0.0, 2.65, 2.05),
             ));
+        }
+        if envoy {
+            self.prop(
+                RUNESTONE + Vec3::new(-0.35, 0.0, -0.35),
+                eframe::egui::vec2(0.7, 0.7),
+                1.2,
+                IRON,
+                Target::Envoy,
+            );
+            self.prop(
+                RUNESTONE + Vec3::new(-0.12, 0.2, 0.35),
+                eframe::egui::vec2(0.24, 0.05),
+                0.65,
+                [0.35, 0.85, 0.88, 1.0],
+                Target::Envoy,
+            );
         }
     }
 
@@ -498,8 +508,28 @@ mod building_tests {
             look_pitch: -0.12,
             ..Default::default()
         };
+        let stone = world
+            .blocks
+            .iter()
+            .find(|b| {
+                b.min.y == LEVEL_HEIGHT
+                    && b.max.y == LEVEL_HEIGHT + 1.2
+                    && b.min.x < RUNESTONE.x
+                    && b.max.x > RUNESTONE.x
+            })
+            .expect("freestanding runestone");
+        assert!(ARCHIVE.x + 3.0 < stone.min.x);
+        assert!(stone.max.x < TEMPLE.x - 3.0);
         for size in [vec2(320.0, 240.0), vec2(480.0, 360.0), vec2(1280.0, 800.0)] {
             let rect = Rect::from_min_size(pos2(17.0, 31.0), size);
+            let rune = camera
+                .project(RUNESTONE + Vec3::new(0.0, 0.6, 0.4), rect)
+                .unwrap();
+            assert!(rect.contains(rune));
+            assert_eq!(
+                world.hit(&scene, &camera, camera.ray(rune, rect)),
+                Some(Target::Envoy)
+            );
             for (center, target) in [(TEMPLE, Target::Envoy), (ARCHIVE, Target::Ledger)] {
                 for x in [-3.0, 3.0] {
                     for y in [0.0, 4.2] {

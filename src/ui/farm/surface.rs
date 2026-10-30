@@ -6,19 +6,19 @@ use super::{
 };
 use eframe::egui::{Painter, Rect, Shape, Stroke, Vec2, pos2, vec2};
 
-pub(super) fn height(envoy: bool) -> f32 {
-    if envoy { 106.0 } else { 64.0 }
+pub(super) fn height() -> f32 {
+    64.0
 }
 
 pub(super) fn width(envoy: bool) -> f32 {
-    if envoy { 190.0 } else { 98.0 }
+    if envoy { 262.0 } else { 98.0 }
 }
 
 pub(super) fn scale(size: Vec2, px: f32, envoy: bool) -> f32 {
     let available = (size.x - 6.5 * CELL * px).max(size.x * 0.45);
     px.clamp(1.0, 2.0)
         .min(available / width(envoy))
-        .min(size.y * 0.35 / height(envoy))
+        .min(size.y * 0.35 / height())
         .max(0.01)
 }
 
@@ -31,14 +31,15 @@ pub(super) fn buildings(
     let left = rect.left() + 8.0 * px;
     let room = |x, w| Rect::from_min_max(pos2(x, ground - 48.0 * px), pos2(x + w * px, ground));
     let comms = envoy.then(|| {
-        let chamber = room(left, 80.0);
+        // Leave room for the stone's orbiting runes between both roof overhangs.
+        let chamber = room(left + 166.0 * px, 80.0);
         CommsRoom {
             chamber,
-            receiver: chamber.center_top() - vec2(0.0, 8.0 * px),
+            receiver: pos2(left + 124.0 * px, ground),
             px,
         }
     });
-    let archive = room(left + if envoy { 92.0 * px } else { 0.0 }, 82.0);
+    let archive = room(left, 82.0);
     (comms, Some(archive))
 }
 
@@ -142,11 +143,14 @@ mod tests {
                         assert!(!room.intersects(scene.throne_hall));
                     }
                     assert!(!temple.chamber.intersects(archive));
-                    let receiver = Rect::from_min_max(
-                        temple.receiver - vec2(32.0, 48.0) * temple.px,
-                        temple.receiver + vec2(32.0, 0.0) * temple.px,
-                    );
+                    let receiver = temple.receiver_rect();
                     assert!(scene.rect.contains_rect(receiver));
+                    assert_eq!(receiver.bottom(), archive.bottom());
+                    assert_eq!(receiver.bottom(), temple.chamber.bottom());
+                    assert!(archive.right() + 5.0 * temple.px < receiver.left());
+                    assert!(receiver.right() < temple.chamber.left() - 5.0 * temple.px);
+                    assert!(!receiver.intersects(scene.landing));
+                    assert!(!receiver.intersects(scene.throne_hall));
                     for dwarf in scene
                         .dwarves
                         .iter()
@@ -163,8 +167,37 @@ mod tests {
     }
 
     #[test]
+    fn single_surface_row_reclaims_height_for_the_hold() {
+        for size in [vec2(176.0, 180.0), vec2(480.0, 360.0), vec2(1280.0, 800.0)] {
+            let px = scale(size, 1.0, true);
+            let band = super::super::layout::band(
+                size,
+                CELL,
+                super::super::layout::Crowd {
+                    envoy: true,
+                    ..Default::default()
+                },
+            );
+            // At the same tunnel scale, the old two-row surface needed 106 texels.
+            let old_px = 1.0_f32
+                .min((size.x - 6.5 * CELL).max(size.x * 0.45) / 190.0)
+                .min(size.y * 0.35 / 106.0);
+            let old_surface = (2.4 * CELL).max(106.0 * old_px);
+            let new_surface = (2.4 * CELL).max(height() * px);
+            assert!(new_surface < old_surface, "{size:?}");
+            let old_gallery = old_surface + 1.4 * CELL + 3.2 * CELL + 0.6 * CELL;
+            assert!(band.gallery_top(CELL) < old_gallery, "{size:?}");
+        }
+    }
+
+    #[test]
     fn small_pane_buildings_and_dwarves_keep_distinct_click_targets() {
-        for size in [vec2(320.0, 240.0), vec2(480.0, 360.0), vec2(1280.0, 800.0)] {
+        for size in [
+            vec2(176.0, 180.0),
+            vec2(320.0, 240.0),
+            vec2(480.0, 360.0),
+            vec2(1280.0, 800.0),
+        ] {
             let mut snapshot = typical_clan(5);
             snapshot.nodes.retain(|n| n.kind != NodeKind::Envoy);
             snapshot
@@ -216,6 +249,7 @@ mod tests {
             let targets = [
                 (temple.chamber.min + vec2(4.0, 20.0) * temple.px, 0),
                 (temple.tray_rect().center(), 0),
+                (temple.receiver_rect().center(), 0),
                 (scene.ledger.unwrap().left_top() + vec2(5.0, 5.0), 1),
                 (temple.dwarf_position(), 2),
             ];

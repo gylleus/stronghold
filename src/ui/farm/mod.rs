@@ -913,7 +913,11 @@ impl FarmView {
             pointer.filter(|_| !tray_hovered && !gold_hovered),
         );
         let temple_hovered = hovered.is_none()
-            && pointer.is_some_and(|p| scene.comms.is_some_and(|room| room.chamber.contains(p)));
+            && pointer.is_some_and(|p| {
+                scene.comms.is_some_and(|room| {
+                    room.chamber.contains(p) || room.receiver_rect().contains(p)
+                })
+            });
         let heap_hovered = pointer
             .filter(|_| !tray_hovered && !temple_hovered && hovered.is_none())
             .and_then(|p| rubble::hit(&heaps, p))
