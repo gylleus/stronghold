@@ -184,6 +184,31 @@ impl StrongholdApp {
             self.review.poller.watch(urls.clone());
             self.review.watched = urls;
         }
+        let arrivals = self.review.queue.take_celebrations(now);
+        if !arrivals.is_empty() {
+            self.review.dirty = true;
+            // Commit receipts before showing anything, including when the hold is hidden.
+            if self.save_review() {
+                let time = ctx.input(|i| i.time);
+                for entry in &arrivals {
+                    let agent = self
+                        .review_agent(&entry.origin)
+                        .filter(|a| {
+                            a.live
+                                && self
+                                    .snapshot
+                                    .as_ref()
+                                    .and_then(|s| s.node(&a.id))
+                                    .is_none_or(|n| !n.is_parked())
+                        })
+                        .map(|a| a.id);
+                    self.farm.celebrate_pr(agent, time);
+                }
+                ctx.request_repaint();
+            } else {
+                self.review.queue.retry_celebrations(&arrivals);
+            }
+        }
         let new = self.review.queue.take_new(now);
         if !new.is_empty() {
             self.review.dirty = true;
@@ -207,16 +232,18 @@ impl StrongholdApp {
         self.save_review();
     }
 
-    fn save_review(&mut self) {
+    fn save_review(&mut self) -> bool {
         if !self.review.dirty {
-            return;
+            return true;
         }
-        self.review.dirty = false;
         if let Some(path) = &self.review.path
             && let Err(e) = self.review.queue.save(path)
         {
             log::warn!("review: saving {}: {e}", path.display());
+            return false;
         }
+        self.review.dirty = false;
+        true
     }
 
     fn review_notification(&self, entry: &crate::review::Entry) -> Incoming {

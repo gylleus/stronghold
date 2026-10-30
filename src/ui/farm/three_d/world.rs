@@ -321,7 +321,16 @@ impl World {
         nearest.1
     }
 
-    pub fn vertices(&self, scene: &Scene, camera: &Camera, columns: usize) -> Vec<Vertex> {
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn vertices(
+        &self,
+        scene: &Scene,
+        camera: &Camera,
+        columns: usize,
+        cheers: &farm::pr_cheer::Cheers,
+        now: f64,
+        still: bool,
+    ) -> Vec<Vertex> {
         let mut out = Vec::new();
         for block in &self.blocks {
             if block.scenery
@@ -351,9 +360,14 @@ impl World {
                 continue;
             }
             let height = self.body_height(dwarf);
-            let right = camera.right() * height * 0.8;
-            let bottom = base - Vec3::Y * height * 0.10;
-            let top = bottom + Vec3::Y * height * 1.6;
+            let frame = cheers
+                .frame(&dwarf.id, now, still)
+                .filter(|_| dwarf.pose != farm::layout::Pose::Sleep);
+            let lift = frame.map_or(0.0, |f| f.lift());
+            let stretch = frame.map_or(0.0, |f| f.stretch());
+            let right = camera.right() * height * 0.8 * (1.0 - stretch * 0.6);
+            let bottom = base + Vec3::Y * height * (lift - 0.10);
+            let top = bottom + Vec3::Y * height * 1.6 * (1.0 + stretch);
             let x = (i % columns) as f32 / columns as f32;
             let y = (i / columns) as f32 / columns as f32;
             let step = 1.0 / columns as f32;
@@ -508,7 +522,11 @@ pub fn atlas_key(scene: &Scene, art: &ArtSettings) -> String {
     key
 }
 
-pub fn atlas(scene: &Scene, art: &ArtSettings) -> (ColorImage, usize) {
+pub(super) fn atlas(
+    scene: &Scene,
+    art: &ArtSettings,
+    cheering: &std::collections::BTreeSet<NodeId>,
+) -> (ColorImage, usize) {
     let count = scene.dwarves.len().clamp(1, MAX_DWARVES);
     let columns = (count as f32).sqrt().ceil() as usize;
     let side = columns * TILE;
@@ -517,7 +535,16 @@ pub fn atlas(scene: &Scene, art: &ArtSettings) -> (ColorImage, usize) {
     for (i, d) in scene.dwarves.iter().take(MAX_DWARVES).enumerate() {
         let look = farm::dwarf_look(d);
         let action = farm::dwarf_action(d, false, d.pose == farm::layout::Pose::Carry, false);
-        let pose = dwarf::pose(action, 0.0);
+        let pose = if cheering.contains(&d.id) {
+            farm::pr_cheer::Frame {
+                age: 1.0,
+                count: 1,
+                still: false,
+            }
+            .pose()
+        } else {
+            dwarf::pose(action, 0.0)
+        };
         let drawing = dwarf::draw(
             pos2(64.0, 120.0),
             80.0,

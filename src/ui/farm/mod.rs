@@ -28,7 +28,9 @@ mod name_tags;
 pub mod nature;
 pub mod nav;
 mod objects;
+mod particles;
 mod pops;
+mod pr_cheer;
 mod resting;
 pub mod rooms;
 #[cfg(test)]
@@ -229,6 +231,7 @@ pub struct FarmView {
     /// Dwarves that left the clan, falling to the bottom.
     falls: Vec<Fall>,
     celebrations: celebrations::Celebrations,
+    pr_cheers: pr_cheer::Cheers,
     throws: tool_throw::Throws,
     /// The King is working on something (his chat turn runs): he hops about.
     king_busy: bool,
@@ -646,6 +649,11 @@ impl FarmView {
         self.celebrations.weekly = count;
     }
 
+    /// A first review-queue arrival. Missing and parked dwarves use the Treasury.
+    pub fn celebrate_pr(&mut self, id: Option<NodeId>, now_s: f64) {
+        self.pr_cheers.push(id, now_s);
+    }
+
     pub fn celebrate_merge(&mut self, id: Option<NodeId>, now_s: f64) {
         // One carrier per batch keeps a busy merge queue quiet.
         if !self.celebrations.deliveries.is_empty() {
@@ -709,6 +717,7 @@ impl FarmView {
         snapshot: &ClanSnapshot,
         clan: &mut ClanView,
     ) -> FarmResponse {
+        self.pr_cheers.tick(ui.input(|i| i.time));
         self.three_d.controls(ui);
         egui::Window::new("Token spend")
             .open(&mut self.gold_open)
@@ -736,7 +745,9 @@ impl FarmView {
                 .get(&crate::spend::today())
                 .map_or(0, |d| d.tokens.output);
             let still = self.still();
-            let (response, open_gold) = self.three_d.show(ui, &input, clan, &self.art, gold, still);
+            let (response, open_gold) =
+                self.three_d
+                    .show(ui, &input, clan, &self.art, gold, still, &self.pr_cheers);
             self.gold_open |= open_gold;
             return response;
         }
@@ -809,6 +820,7 @@ impl FarmView {
             envoy_receipt: self.envoy_receipt,
             pops: &pops,
             celebrations: &self.celebrations,
+            pr_cheers: &self.pr_cheers,
         };
         let sprites = self.sprites.get_or_insert_with(|| Sprites::load(ui.ctx()));
         sprites.begin_frame(&self.art, scene.px, now_s);
@@ -992,6 +1004,7 @@ impl FarmView {
         self.envoy_effects
             .paint(&painter, sprites, &scene, &placed, now_s, still);
         self.throws.paint(&painter, &mut figures, &scene, now_s);
+
         self.voice.paint(
             &painter,
             &scene,
@@ -1019,6 +1032,23 @@ impl FarmView {
             camera_transform,
             painter.clip_rect(),
         );
+        for (target, frame) in self.pr_cheers.frames(now_s, still) {
+            let dwarf = target.and_then(|id| {
+                scene
+                    .dwarves
+                    .iter()
+                    .position(|d| &d.id == id && !matches!(d.pose, Pose::Sleep))
+            });
+            let (center, size) = dwarf
+                .map_or((gold::area(&scene).center(), scene.cell()), |index| {
+                    (placed[index].pos, scene.dwarves[index].size)
+                });
+            let center = camera_transform * center;
+            if rect.contains(center) {
+                frame.paint(&painter, center, size * camera_transform.scaling, rect);
+            }
+        }
+
         for tag in &captions {
             tag.paint(&painter);
             if tag.object && response.hover_pos().is_some_and(|p| tag.rect.contains(p)) {
@@ -1048,6 +1078,7 @@ impl FarmView {
             || !self.births.is_empty()
             || !self.falls.is_empty()
             || self.celebrations.animating()
+            || self.pr_cheers.active()
             || self.throws.animating()
             || !self.mail.is_empty()
             || !self.beams.is_empty()
@@ -2061,7 +2092,30 @@ fn paint_dwarves(
             }
             continue;
         }
-        figures.body(painter, &figure, cell, px, now_s);
+        if let Some(frame) = effects
+            .pr_cheers
+            .frame(&dwarf.id, now_s, effects.still)
+            .filter(|frame| !frame.still && dwarf.pose != Pose::Sleep)
+        {
+            let pose = frame.pose();
+            figures.dwarves.paint_posed(
+                painter,
+                figures.art,
+                &art::PosedFigure {
+                    key: figure.key,
+                    look: &figure.look,
+                    pose: &pose,
+                    foot: cell.center_bottom() - vec2(0.0, frame.lift() * dwarf.size),
+                    height: dwarf.size,
+                    facing_right,
+                    alpha: dwarf.alpha,
+                    layer: art::DwarfLayer::Body,
+                },
+                px,
+            );
+        } else {
+            figures.body(painter, &figure, cell, px, now_s);
+        }
         if let Some(bed) = bed {
             sprites.blanket(painter, bed.rect, cell, tpx, dwarf.alpha);
         }
@@ -2266,6 +2320,7 @@ struct Effects<'a> {
     envoy_receipt: crate::ui::envoy_receipt::ReceiptCue,
     pops: &'a [(NodeId, crate::ui::state_pop::PopFrame)],
     celebrations: &'a celebrations::Celebrations,
+    pr_cheers: &'a pr_cheer::Cheers,
 }
 
 /// Where the King sits.
