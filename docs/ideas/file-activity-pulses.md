@@ -38,6 +38,8 @@ Captures use the real native `examples/farm.rs` renderer with synthetic clans an
 
 Tests cover history suppression, partial/oversized JSONL, rotation/truncation/rebinding, duplicate calls, failed writes, Codex parsing, ambiguous mappings, terminal replacement, bounded mailbox, child-identity delivery without opening a conversation, grep storms, write priority under saturation, per-room/global admission, expiry, small-pane containment and shared 3D/reduced-motion identity.
 
+Validation after integrating local main’s textured PR celebration: `cargo fmt --check` passed; `cargo clippy --all-targets` passed with only the pre-existing `src/ui/theme.rs` warning; `cargo test` passed **2,414 library tests and 4 packaging tests**, with 14 library tests and one doctest ignored. The final cargo, narrow-pane, reduced-motion and 3D native captures were inspected. Karl’s final instruction was to merge locally; installation/restart is outside this final handoff.
+
 ## Original Phase 1 proposal (superseded by Karl’s choice)
 
 2026-10-30 · proposal only · bead `myr-i7zs` · Codex `/root`
