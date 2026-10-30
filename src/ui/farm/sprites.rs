@@ -76,6 +76,7 @@ pub struct Sprites {
     rock: TextureHandle,
     tunnel: TextureHandle,
     turf: TextureHandle,
+    court: super::court_art::CourtArt,
     palette: String,
     px: f32,
     now_s: f64,
@@ -94,6 +95,7 @@ impl Sprites {
             rock: tile("granite", rock_tile(false)),
             tunnel: tile("worked-stone", rock_tile(true)),
             turf: tile("alpine-turf", turf_tile()),
+            court: super::court_art::CourtArt::load(ctx),
             palette: String::new(),
             px: 1.0,
             now_s: 0.0,
@@ -112,6 +114,7 @@ impl Sprites {
             self.world.borrow_mut().map_stone(&mut rock, false);
             self.world.borrow_mut().map_stone(&mut tunnel, true);
             self.world.borrow_mut().map(&mut turf);
+            self.court.remap(&mut self.world.borrow_mut());
             for (texture, image) in [
                 (&mut self.rock, rock),
                 (&mut self.tunnel, tunnel),
@@ -244,6 +247,14 @@ impl Sprites {
     pub fn masonry(&self, painter: &Painter, rect: Rect) {
         self.prop(painter, Prop::Masonry, rect, 1.0);
     }
+
+    pub fn court(&self, painter: &Painter, scene: &super::layout::Scene) {
+        self.court.paint(painter, self, scene);
+    }
+
+    pub fn runner(&self, painter: &Painter, rect: Rect, px: f32) {
+        self.court.runner(painter, rect, px);
+    }
     /// Timber rails and close rungs make vertical links read as climbable ladders.
     pub fn ladder(&self, painter: &Painter, shaft: Rect, px: f32) {
         let x = shaft.center().x;
@@ -363,14 +374,8 @@ impl Sprites {
                     rect.top() + 18.0 * px,
                 ),
                 px * 0.65,
-                1.0,
+                0.55,
             );
-            let foot = pos2(
-                rect.center().x + side * (rect.width() / 2.0 - 8.0 * px),
-                floor,
-            );
-            self.glow(painter, foot - vec2(0.0, 15.0 * px), 12.0 * px, GOLD, 0.4);
-            self.standing(painter, Prop::Brazier, foot, px * 0.65, 1.0);
         }
     }
     /// The hoist cage sits behind the rider. Cable length follows the actual journey.

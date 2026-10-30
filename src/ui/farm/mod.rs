@@ -10,6 +10,7 @@ mod beams;
 mod carts;
 mod celebrations;
 mod comms;
+mod court_art;
 mod cycling;
 pub mod death;
 mod envoy_effects;
@@ -1894,7 +1895,7 @@ fn paint_ground(
         sprites.deco(painter, plant.deco, plant.foot, px, 1.0);
     }
     ledger::paint(painter, sprites, scene, ledger_count);
-    sprites.masonry(painter, scene.court());
+    sprites.court(painter, scene);
     let shaft = scene.upper_shaft(&Spot::Landing(0));
     sprites.shaft_path(
         painter,
