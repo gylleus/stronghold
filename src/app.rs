@@ -1503,6 +1503,36 @@ impl eframe::App for StrongholdApp {
         for message in self.claude.terminal_sends() {
             self.traffic.push(message);
         }
+        let file_events = self.claude.file_events();
+        let file_bindings = if file_events.is_empty() {
+            Vec::new()
+        } else {
+            self.claude_data
+                .as_ref()
+                .map(crate::file_activity::bindings)
+                .unwrap_or_default()
+        };
+        for event in file_events {
+            if !file_bindings.contains(&event.binding) {
+                continue;
+            }
+            if now_ms() - event.at_ms > 1500 {
+                continue;
+            }
+            let Some(data) = &self.data else { continue };
+            if !event.binding.current(&data.terminals) {
+                continue;
+            }
+            let Some(snapshot) = &self.snapshot else {
+                continue;
+            };
+            if let Some(crate::traffic::Endpoint::Node(id)) =
+                crate::traffic::resolve(snapshot, &event.binding.actor)
+            {
+                self.farm
+                    .file_activity(id, event.kind, ctx.input(|i| i.time));
+            }
+        }
         self.poll_traffic(ctx);
         self.poll_state_pops(ctx);
         self.poll_chat();

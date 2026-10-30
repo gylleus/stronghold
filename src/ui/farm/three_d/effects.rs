@@ -16,6 +16,84 @@ const MAX_MINERS: usize = 32;
 const MAX_TORCHES: usize = 24;
 
 impl World {
+    pub fn file_activity_mesh(
+        &self,
+        scene: &Scene,
+        camera: &Camera,
+        activity: &crate::ui::farm::carts::Activity,
+        now: f64,
+        still: bool,
+    ) -> Vec<Vertex> {
+        use crate::{file_activity::Kind, ui::farm::carts::DURATION};
+        let mut out = Vec::new();
+        for (key, mark) in activity.writes.iter().take(32) {
+            let Some(at) = self.carts.get(key) else {
+                continue;
+            };
+            if !self.effect_visible(*at, camera) {
+                continue;
+            }
+            let fade = ((mark.until - now) / 0.25).clamp(0.0, 1.0) as f32;
+            chip(
+                &mut out,
+                *at + Vec3::Y * 0.2,
+                0.13,
+                [0.96, 0.78, 0.41, fade],
+                true,
+            );
+            chip(
+                &mut out,
+                *at + Vec3::new(0.26, 0.4, 0.0),
+                0.055,
+                [0.96, 0.78, 0.41, fade],
+                true,
+            );
+        }
+        for flight in &activity.flights {
+            let (Some(cart), Some(dwarf)) =
+                (self.carts.get(&flight.tunnel), scene.dwarf(&flight.actor))
+            else {
+                continue;
+            };
+            let actor = self.foot(dwarf) + Vec3::Y;
+            let age = ((now - flight.start) / DURATION).clamp(0.0, 1.0) as f32;
+            let fade = ((1.0 - age) / 0.28).min(1.0);
+            let color = if flight.kind == Kind::Write {
+                [0.96, 0.78, 0.41, fade]
+            } else {
+                [0.57, 0.75, 0.72, fade * 0.7]
+            };
+            if still {
+                for at in [*cart, actor] {
+                    if self.effect_visible(at, camera) {
+                        parcel(&mut out, at, camera, flight.cargo, color[3]);
+                    }
+                }
+            } else {
+                let (from, to) = if flight.kind == Kind::Write {
+                    (actor, *cart)
+                } else {
+                    (*cart, actor)
+                };
+                let head = from.lerp(to, age) + Vec3::Y * (std::f32::consts::PI * age).sin() * 0.15;
+                if !self.effect_visible(head, camera) {
+                    continue;
+                }
+                parcel(&mut out, head, camera, flight.cargo, fade);
+                if flight.kind == Kind::Search && self.effect_visible(*cart, camera) {
+                    chip(
+                        &mut out,
+                        *cart + Vec3::X * (age - 0.5) * 0.7,
+                        0.05,
+                        color,
+                        true,
+                    );
+                }
+            }
+        }
+        out
+    }
+
     /// Eight nearby lamps keep fragment cost independent of the size of the hold.
     pub fn lights(&self, camera: &Camera, time: f32) -> [[f32; 4]; 8] {
         let mut nearby: Vec<_> = self
@@ -196,6 +274,28 @@ fn flame(out: &mut Vec<Vertex>, at: Vec3, right: Vec3, width: f32, height: f32, 
     );
 }
 
+fn parcel(
+    out: &mut Vec<Vertex>,
+    center: Vec3,
+    camera: &Camera,
+    cargo: crate::ui::farm::carts::cargo::Cargo,
+    alpha: f32,
+) {
+    let pixel = 0.035;
+    let right = camera.right() * pixel;
+    let up = Vec3::Y * pixel;
+    for (x, y, color) in cargo.cells() {
+        let top = center + right * (x as f32 - 4.5) + up * (4.5 - y as f32);
+        let [r, g, b, _] = color.to_array();
+        quad(
+            out,
+            [top, top - up, top + right - up, top + right],
+            [[-4.0; 2]; 4],
+            [r as f32 / 255.0, g as f32 / 255.0, b as f32 / 255.0, alpha],
+        );
+    }
+}
+
 fn chip(out: &mut Vec<Vertex>, at: Vec3, size: f32, color: [f32; 4], emissive: bool) {
     let top = at + Vec3::Y * size;
     let bottom = at - Vec3::Y * size;
@@ -247,6 +347,46 @@ fn beam(out: &mut Vec<Vertex>, a: Vec3, b: Vec3, width: f32, color: [f32; 4]) {
 mod tests {
     use super::*;
     use crate::ui::farm::layout_tests::{scene, snapshot};
+
+    #[test]
+    fn file_carts_share_tunnel_identity_and_reduced_motion_stays_at_endpoints() {
+        use crate::{
+            file_activity::Kind,
+            ui::farm::carts::{self, Activity},
+        };
+        let scene = scene(&snapshot());
+        let actor = scene
+            .dwarves
+            .iter()
+            .find(|d| carts::room(&scene, &d.id).is_some())
+            .unwrap();
+        let key = carts::room(&scene, &actor.id).unwrap();
+        let mut world = World::inside(&scene, &mut super::super::interior::Plan::default(), 0);
+        assert_eq!(world.carts.len(), carts::positions(&scene).len());
+        let cart = world.carts[&key];
+        world.blocks.clear();
+        let camera = Camera {
+            position: (cart + Vec3::Z * 3.0).into(),
+            look_yaw: 0.0,
+            ..Default::default()
+        };
+        let mut activity = Activity::default();
+        activity.push(actor.id.clone(), Kind::Write, 0.0);
+        activity.tick(0.2, |id| carts::room(&scene, id));
+        let before = world.file_activity_mesh(&scene, &camera, &activity, 0.3, true);
+        let after = world.file_activity_mesh(&scene, &camera, &activity, 0.4, true);
+        assert!(!before.is_empty());
+        assert_eq!(
+            before.iter().map(|v| v.position).collect::<Vec<_>>(),
+            after.iter().map(|v| v.position).collect::<Vec<_>>()
+        );
+        activity.tick(2.0, |id| carts::room(&scene, id));
+        assert!(
+            world
+                .file_activity_mesh(&scene, &camera, &activity, 2.0, true)
+                .is_empty()
+        );
+    }
 
     #[test]
     fn mining_effects_follow_work_state_and_stop_behind_walls() {

@@ -106,8 +106,22 @@ impl World {
                 None,
             );
         }
+        self.file_cart(center + Vec3::new(-0.65, 0.0, 3.15));
+        self.crate_at(
+            center + Vec3::new(-sign * 3.3, 0.0, -3.5),
+            Vec3::new(0.8, 0.65, 0.8),
+        );
+        for i in 0..4 {
+            self.boulder(
+                center + Vec3::new(-1.8 + i as f32 * 0.9, 0.0, -4.4),
+                Vec3::new(0.5, 0.25 + (i % 2) as f32 * 0.15, 0.45),
+                [0.49, 0.47, 0.42, 1.0],
+            );
+        }
+    }
+
+    pub(super) fn file_cart(&mut self, cart: Vec3) {
         // Four iron wheels, an open-sided timber cart and bright ore cargo.
-        let cart = center + Vec3::new(-0.65, 0.0, 3.15);
         for x in [0.12, 1.0] {
             for z in [0.0, 1.03] {
                 self.boulder(
@@ -148,21 +162,25 @@ impl World {
                 ),
                 Vec3::new(0.34, 0.5, 0.34),
                 if i % 2 == 0 {
-                    [0.24, 0.68, 0.7, 1.0]
+                    [0.94, 0.72, 0.25, 1.0]
                 } else {
-                    [0.84, 0.51, 0.21, 1.0]
+                    [0.73, 0.49, 0.13, 1.0]
                 },
             );
         }
-        self.crate_at(
-            center + Vec3::new(-sign * 3.3, 0.0, -3.5),
-            Vec3::new(0.8, 0.65, 0.8),
-        );
-        for i in 0..4 {
-            self.boulder(
-                center + Vec3::new(-1.8 + i as f32 * 0.9, 0.0, -4.4),
-                Vec3::new(0.5, 0.25 + (i % 2) as f32 * 0.15, 0.45),
-                [0.49, 0.47, 0.42, 1.0],
+
+        for x in [0.3, 0.9] {
+            self.block(
+                cart + Vec3::new(x, 0.65, 0.7),
+                cart + Vec3::new(x + 0.08, 1.45, 0.78),
+                [0.48, 0.30, 0.14, 1.0],
+                None,
+            );
+            self.block(
+                cart + Vec3::new(x - 0.2, 1.36, 0.64),
+                cart + Vec3::new(x + 0.3, 1.48, 0.84),
+                [0.58, 0.65, 0.67, 1.0],
+                None,
             );
         }
     }

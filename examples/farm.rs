@@ -1,3 +1,6 @@
+//! `--file-activity read|search|write --rubble-shot` captures real cart events.
+//! `--parcel-index 0|1|2` captures successive cargo variants.
+//! Add `--cart-3d` to capture the shared cart inside a tunnel.
 //! The farm on a synthetic clan of 6 runs, loose terminals and subagents (about 30
 //! agents), one of each state, to check how it looks.
 //!
@@ -48,6 +51,9 @@ use std::time::{Duration, Instant};
 
 #[path = "support/parkour.rs"]
 mod parkour;
+
+#[path = "support/file_activity_proposal.rs"]
+mod file_activity_proposal;
 
 use eframe::egui;
 use stronghold::ledger::{Entry, Shelf};
@@ -162,6 +168,9 @@ fn main() -> eframe::Result {
     let envoy_punch_at_s = value("--envoy-punch-at-ms")
         .map(|ms| ms.parse::<f64>().expect("punch age in milliseconds") / 1000.0);
     let focus_run = value("--focus-run");
+    let file_activity = value("--file-activity");
+    let parcel_index =
+        value("--parcel-index").map_or(0, |s| s.parse::<usize>().expect("parcel index"));
     let workspace_counts = value("--workspace-counts");
     let window = value("--size").map_or(WINDOW, |size| {
         let (w, h) = size.split_once('x').expect("--size WIDTHxHEIGHT");
@@ -269,6 +278,7 @@ fn main() -> eframe::Result {
                     .unwrap()
                     .state = NodeState::Working;
             }
+            file_activity_proposal::fixture(&mut snapshot);
             let mut clan = ClanView::new();
             clan.sync(&snapshot);
             clan.set_pr_ready(HashSet::from([
@@ -313,7 +323,13 @@ fn main() -> eframe::Result {
                             || a == "--surface-shot"
                             || a == "--parkour"
                             || a == "--scramble"
+                            || a == "--cart-3d"
                     });
+                    if args.iter().any(|a| a == "--cart-3d") {
+                        farm.three_d.camera.position = [-6.0, 1.55 - 4.8, 7.0];
+                        farm.three_d.camera.look_yaw = 2.65;
+                        farm.three_d.camera.look_pitch = 0.08;
+                    }
                     if args.iter().any(|a| a == "--surface-shot") {
                         farm.three_d.camera.position = [-9.0, 6.35, 9.0];
                         farm.three_d.camera.look_yaw = 0.0;
@@ -396,6 +412,10 @@ fn main() -> eframe::Result {
                 hammer,
                 worktrees,
                 rubble_shot: args.iter().any(|a| a == "--rubble-shot"),
+                file_activity,
+                file_sent: 0,
+                file_sent_at: None,
+                parcel_index,
                 cleanup_shot: args.iter().any(|a| a == "--cleanup-shot"),
                 heap_bytes,
             }))
@@ -438,6 +458,10 @@ struct Demo {
     /// The cleanup panel running the hammer, and the temporary data dir holding its marker.
     hammer: Option<(WorktreePanel, tempfile::TempDir)>,
     rubble_shot: bool,
+    file_activity: Option<String>,
+    file_sent: usize,
+    file_sent_at: Option<f64>,
+    parcel_index: usize,
     cleanup_shot: bool,
     heap_bytes: Option<u64>,
     /// Synthetic stale worktrees.
@@ -812,7 +836,35 @@ impl eframe::App for Demo {
                     ),
                     hammer,
                 );
+                let proposal_rect = ui.available_rect_before_wrap();
+                if self.file_sent <= self.parcel_index
+                    && self
+                        .file_sent_at
+                        .map_or(self.started.elapsed() >= Duration::from_millis(800), |at| {
+                            ui.input(|i| i.time) - at >= 1.4
+                        })
+                    && let Some(kind) = &self.file_activity
+                {
+                    let kind = match kind.as_str() {
+                        "read" => stronghold::file_activity::Kind::Read,
+                        "search" => stronghold::file_activity::Kind::Search,
+                        "write" => stronghold::file_activity::Kind::Write,
+                        _ => panic!("--file-activity read|search|write"),
+                    };
+                    if let Some(node) = self
+                        .snapshot
+                        .nodes
+                        .iter()
+                        .find(|n| n.kind == NodeKind::Worker)
+                    {
+                        self.farm
+                            .file_activity(node.id.clone(), kind, ui.input(|i| i.time));
+                    }
+                    self.file_sent += 1;
+                    self.file_sent_at = Some(ui.input(|i| i.time));
+                }
                 let response = self.farm.show(ui, &self.snapshot, &mut self.clan);
+                file_activity_proposal::paint(ui, proposal_rect, &self.snapshot, &self.clan);
                 if let Some(id) = &response.clicked {
                     self.clan.click_node(id, false);
                 }
@@ -1089,7 +1141,15 @@ impl eframe::App for Demo {
             return;
         }
         match self.stage {
-            0 if self.started.elapsed() >= Duration::from_millis(1200) => {
+            0 if if self.file_activity.is_some() {
+                self.file_sent > self.parcel_index
+                    && self
+                        .file_sent_at
+                        .is_some_and(|at| ui.input(|i| i.time) - at >= 0.4)
+            } else {
+                self.started.elapsed() >= Duration::from_millis(1200)
+            } =>
+            {
                 self.stage = 1;
             }
             1 => {

@@ -145,6 +145,7 @@ pub struct ClaudeWorker {
     history: Receiver<HistoryChunk>,
     sends: Receiver<AgentMessage>,
     commands: Sender<Command>,
+    file_activity: crate::file_activity::Inbox,
     thread: Option<JoinHandle<()>>,
 }
 
@@ -160,6 +161,8 @@ impl ClaudeWorker {
         // Unbounded too: each send is drawn once, unlike a scan a newer one replaces.
         let (sends_tx, sends_rx) = crossbeam_channel::unbounded();
         let (cmd_tx, cmd_rx) = crossbeam_channel::unbounded();
+        let file_activity = crate::file_activity::Inbox::default();
+        let activity_output = file_activity.clone();
         let thread = std::thread::Builder::new()
             .name("claude-worker".into())
             .spawn(move || {
@@ -168,6 +171,7 @@ impl ClaudeWorker {
                     history: history_tx,
                     sends: sends_tx,
                     repaint,
+                    file_activity: activity_output,
                 };
                 run_loop(config, &outputs, &cmd_rx);
             })
@@ -177,6 +181,7 @@ impl ClaudeWorker {
             history: history_rx,
             sends: sends_rx,
             commands: cmd_tx,
+            file_activity,
             thread: Some(thread),
         }
     }
@@ -211,6 +216,10 @@ impl ClaudeWorker {
     /// terminals made since the last call, as traffic (see [`SendWatch`] and [`LedgerWatch`]).
     pub fn terminal_sends(&self) -> Vec<AgentMessage> {
         self.sends.try_iter().collect()
+    }
+
+    pub fn file_events(&self) -> Vec<crate::file_activity::Event> {
+        self.file_activity.drain()
     }
 
     /// The pending transcript chunks, oldest first.
@@ -265,6 +274,7 @@ pub fn collect(
 }
 
 struct Outputs {
+    file_activity: crate::file_activity::Inbox,
     data: Sender<ClaudeData>,
     history: Sender<HistoryChunk>,
     sends: Sender<AgentMessage>,
@@ -310,6 +320,9 @@ fn run_loop(config: ClaudeWorkerConfig, outputs: &Outputs, commands: &Receiver<C
     let mut handles: BTreeSet<String> = BTreeSet::new();
     let mut next_refresh = Instant::now();
     let mut watched: Option<Watched> = None;
+    let mut file_watch = crate::file_activity::Watch::default();
+    let mut file_bindings = Vec::new();
+    let mut next_activity = Instant::now();
 
     loop {
         if let Some(terms) = &terminals
@@ -337,6 +350,8 @@ fn run_loop(config: ClaudeWorkerConfig, outputs: &Outputs, commands: &Receiver<C
             }));
             match result {
                 Ok((data, sends)) => {
+                    file_bindings = crate::file_activity::bindings(&data);
+                    file_watch.bind(file_bindings.clone());
                     for send in sends {
                         if outputs.sends.send(send).is_err() {
                             return;
@@ -361,6 +376,18 @@ fn run_loop(config: ClaudeWorkerConfig, outputs: &Outputs, commands: &Receiver<C
             }
         }
 
+        if Instant::now() >= next_activity {
+            next_activity = Instant::now() + Duration::from_millis(250);
+            let events = file_watch.poll(wall_clock_ms());
+            let changed = !events.is_empty();
+            for event in events {
+                outputs.file_activity.push(event);
+            }
+            if changed && let Some(repaint) = &outputs.repaint {
+                repaint();
+            }
+        }
+
         if let Some(w) = &mut watched
             && !poll_transcript(w, outputs)
         {
@@ -374,6 +401,7 @@ fn run_loop(config: ClaudeWorkerConfig, outputs: &Outputs, commands: &Receiver<C
         } else {
             config.transcript_poll
         };
+        let wait = wait.min(next_activity.saturating_duration_since(Instant::now()));
         let first = match commands.recv_timeout(wait) {
             Ok(cmd) => cmd,
             Err(RecvTimeoutError::Timeout) => continue,
@@ -387,6 +415,8 @@ fn run_loop(config: ClaudeWorkerConfig, outputs: &Outputs, commands: &Receiver<C
                     if terminals.is_none() || new_handles != handles {
                         next_refresh = Instant::now();
                     }
+                    file_bindings.retain(|b| b.current(&terms));
+                    file_watch.bind(file_bindings.clone());
                     handles = new_handles;
                     terminals = Some(terms);
                 }
@@ -567,6 +597,31 @@ mod tests {
                 "message": {"role": "user", "content": "do the thing"}});
             fs::write(&jsonl, format!("{first}\n")).unwrap();
         }
+    }
+
+    #[test]
+    fn file_activity_flows_without_opening_a_conversation_and_keeps_child_identity() {
+        let tree = Tree::new();
+        let worker = ClaudeWorker::spawn_with(config(&tree), None);
+        worker.send_terminals(vec![claude_terminal("t1")]);
+        wait_for(|| worker.latest());
+        // Allow the first activity scan to establish its EOF baseline.
+        std::thread::sleep(Duration::from_millis(300));
+        let path = tree.transcript("a1");
+        let mut f = fs::OpenOptions::new().append(true).open(&path).unwrap();
+        writeln!(f, "{}", json!({"message":{"content":[{"type":"tool_use","id":"edit1","name":"Edit","input":{}}]}})).unwrap();
+        writeln!(f, "{}", json!({"message":{"content":[{"type":"tool_result","tool_use_id":"edit1","is_error":false}]}})).unwrap();
+        let events = wait_for(|| {
+            let events = worker.file_events();
+            (!events.is_empty()).then_some(events)
+        });
+        assert_eq!(events.len(), 1);
+        assert_eq!(events[0].kind, crate::file_activity::Kind::Write);
+        assert_eq!(
+            events[0].binding.actor,
+            crate::model::NodeId::subagent(SESSION, "a1").0
+        );
+        assert_eq!(events[0].binding.owner, "t1");
     }
 
     fn claude_terminal(handle: &str) -> Terminal {

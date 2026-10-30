@@ -242,6 +242,7 @@ impl World {
             labels: vec![],
             torches: vec![],
             interior: None,
+            carts: Default::default(),
         };
         for (level, cells) in floors.iter().enumerate() {
             let y = -(level as f32) * LEVEL_HEIGHT;
@@ -385,6 +386,15 @@ impl World {
                 .map_or("Quiet chamber", |t| t.label.as_str());
             world.room_sign(center, slot % 4, label);
             world.cave(center, slot);
+            if scene
+                .dwarves
+                .iter()
+                .any(|d| crate::ui::farm::carts::room(scene, &d.id).as_ref() == Some(key))
+            {
+                world
+                    .carts
+                    .insert(key.clone(), center + Vec3::new(0.05, 1.05, 3.7));
+            }
         }
         let throne = centers[0][0] + Vec3::new(-2.0, 0.0, 0.0);
         world.block(
