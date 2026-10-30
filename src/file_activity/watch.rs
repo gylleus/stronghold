@@ -19,6 +19,7 @@ struct Tail {
     line: Vec<u8>,
     skipping: bool,
     pending: BTreeMap<String, (Kind, i64)>,
+    current: Option<String>,
     seen: VecDeque<(String, i64)>,
 }
 
@@ -71,16 +72,21 @@ impl Tail {
                     if self.seen.len() > 128 {
                         self.seen.pop_front();
                     }
+                    self.current = Some(id.clone());
+                    out.push(Kind::Stop);
                     if kind == Kind::Write {
                         if self.pending.len() < 64 {
                             self.pending.insert(id, (kind, now_ms));
                         }
-                    } else {
+                    } else if kind != Kind::Stop {
                         out.push(kind);
                     }
                 }
                 Record::Result { id, success } => {
-                    if self.pending.remove(&id).is_some() && success {
+                    if self.pending.remove(&id).is_some()
+                        && success
+                        && self.current.as_ref() == Some(&id)
+                    {
                         out.push(Kind::Write);
                     }
                 }
@@ -104,6 +110,11 @@ impl Watch {
                 .iter()
                 .any(|old| &old.path == path && bindings.contains(old))
         });
+        for b in &bindings {
+            if !self.bindings.contains(b) {
+                log::debug!(target: "stronghold::activity", "bound actor={} file={}", b.actor, b.path.display());
+            }
+        }
         self.bindings = bindings;
         self.bindings.truncate(256);
     }
@@ -148,12 +159,13 @@ impl Watch {
                     if !tail.skipping {
                         let line = std::mem::take(&mut tail.line);
                         for kind in tail.record(&line, now_ms) {
+                            log::debug!(target: "stronghold::activity", "received actor={} kind={kind:?}", binding.actor);
                             let event = out.entry(binding.actor.clone()).or_insert_with(|| Event {
                                 binding: binding.clone(),
                                 kind,
                                 at_ms: now_ms,
                             });
-                            event.kind = event.kind.max(kind);
+                            event.kind = kind;
                         }
                     }
                     tail.skipping = false;

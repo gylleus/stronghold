@@ -19,6 +19,13 @@ fn result(id: &str, error: bool) -> String {
         .to_string()
         + "\n"
 }
+fn activity_poll(w: &mut Watch, now: i64) -> Vec<Event> {
+    w.poll(now)
+        .into_iter()
+        .filter(|e| e.kind != Kind::Stop)
+        .collect()
+}
+
 fn append(path: &std::path::Path, s: &str) {
     std::fs::OpenOptions::new()
         .append(true)
@@ -27,29 +34,65 @@ fn append(path: &std::path::Path, s: &str) {
         .write_all(s.as_bytes())
         .unwrap();
 }
+
+#[test]
+fn codex_code_mode_array_result_completes_a_write() {
+    let file = tempfile::NamedTempFile::new().unwrap();
+    let mut watch = Watch::default();
+    watch.bind(vec![binding(file.path().into())]);
+    activity_poll(&mut watch, 0);
+    append(
+        file.path(),
+        &(json!({"type":"response_item","payload":{
+            "type":"custom_tool_call","name":"exec","call_id":"patch",
+            "input":"text(await tools.apply_patch(\"*** Begin Patch\\n*** End Patch\"));"
+        }})
+        .to_string()
+            + "\n"),
+    );
+    assert!(activity_poll(&mut watch, 1).is_empty());
+    append(
+        file.path(),
+        &(json!({"type":"response_item","payload":{
+            "type":"custom_tool_call_output","call_id":"patch","output":[
+                {"type":"input_text","text":"Script completed\nOutput:\n"},
+                {"type":"input_text","text":"Success. Updated the following files:\nM sample"}
+            ]
+        }})
+        .to_string()
+            + "\n"),
+    );
+    assert_eq!(
+        activity_poll(&mut watch, 2)
+            .iter()
+            .map(|e| e.kind)
+            .collect::<Vec<_>>(),
+        vec![Kind::Write]
+    );
+}
 #[test]
 fn history_partial_lines_duplicate_ids_and_failed_writes_do_not_animate() {
     let file = tempfile::NamedTempFile::new().unwrap();
     append(file.path(), &call("old", "Edit"));
     let mut w = Watch::default();
     w.bind(vec![binding(file.path().into())]);
-    assert!(w.poll(1000).is_empty());
+    assert!(activity_poll(&mut w, 1000).is_empty());
     append(file.path(), &result("old", false));
-    assert!(w.poll(1001).is_empty());
+    assert!(activity_poll(&mut w, 1001).is_empty());
     let read = call("read", "Read");
     append(file.path(), &read[..10]);
-    assert!(w.poll(1002).is_empty());
+    assert!(activity_poll(&mut w, 1002).is_empty());
     append(file.path(), &read[10..]);
-    assert_eq!(w.poll(1003)[0].kind, Kind::Read);
+    assert_eq!(activity_poll(&mut w, 1003)[0].kind, Kind::Read);
     append(file.path(), &read);
-    assert!(w.poll(1004).is_empty());
+    assert!(activity_poll(&mut w, 1004).is_empty());
     append(file.path(), &call("bad", "Write"));
     append(file.path(), &result("bad", true));
-    assert!(w.poll(1005).is_empty());
+    assert!(activity_poll(&mut w, 1005).is_empty());
     append(file.path(), &call("good", "NotebookEdit"));
-    assert!(w.poll(1006).is_empty());
+    assert!(activity_poll(&mut w, 1006).is_empty());
     append(file.path(), &result("good", false));
-    assert_eq!(w.poll(1007)[0].kind, Kind::Write);
+    assert_eq!(activity_poll(&mut w, 1007)[0].kind, Kind::Write);
 }
 #[test]
 fn rotation_truncation_and_rebinding_start_at_eof() {
@@ -59,36 +102,36 @@ fn rotation_truncation_and_rebinding_start_at_eof() {
     let mut w = Watch::default();
     let b = binding(path.clone());
     w.bind(vec![b.clone()]);
-    w.poll(0);
+    activity_poll(&mut w, 0);
     append(&path, &call("first", "Read"));
-    assert_eq!(w.poll(1).len(), 1);
+    assert_eq!(activity_poll(&mut w, 1).len(), 1);
     std::fs::write(&path, "").unwrap();
-    assert!(w.poll(2).is_empty());
+    assert!(activity_poll(&mut w, 2).is_empty());
     append(&path, &call("second", "Read"));
-    assert_eq!(w.poll(3).len(), 1);
+    assert_eq!(activity_poll(&mut w, 3).len(), 1);
     let replacement = dir.path().join("new");
     std::fs::write(&replacement, call("history", "Read")).unwrap();
     std::fs::rename(&replacement, &path).unwrap();
-    assert!(w.poll(4).is_empty());
+    assert!(activity_poll(&mut w, 4).is_empty());
     append(&path, &call("third", "Read"));
-    assert_eq!(w.poll(5).len(), 1);
+    assert_eq!(activity_poll(&mut w, 5).len(), 1);
     append(&path, &call("previous-owner", "Read"));
     w.bind(vec![Binding {
         generation: "two".into(),
         ..b
     }]);
-    assert!(w.poll(6).is_empty());
+    assert!(activity_poll(&mut w, 6).is_empty());
 }
 #[test]
 fn oversized_record_does_not_block_following_activity() {
     let f = tempfile::NamedTempFile::new().unwrap();
     let mut w = Watch::default();
     w.bind(vec![binding(f.path().into())]);
-    w.poll(0);
+    activity_poll(&mut w, 0);
     append(f.path(), &"x".repeat(300_000));
     append(f.path(), "\n");
     append(f.path(), &call("next", "Glob"));
-    let events: Vec<_> = (1..15).flat_map(|t| w.poll(t)).collect();
+    let events: Vec<_> = (1..15).flat_map(|t| activity_poll(&mut w, t)).collect();
     assert_eq!(events.len(), 1);
     assert_eq!(events[0].kind, Kind::Search);
 }
@@ -259,4 +302,140 @@ fn ambiguous_sessions_duplicate_paths_and_replaced_terminals_never_get_an_actor(
     assert!(bindings(&data).is_empty());
     data.codex.get_mut("a").unwrap().rollout.ambiguous = false;
     assert_eq!(bindings(&data)[0].actor, "a");
+}
+
+/// Opt-in local audit; never persists transcript contents or executes tools.
+#[test]
+#[ignore]
+fn audit_live_activity() {
+    use crate::claude::{self, *};
+    use std::io::{BufRead, BufReader};
+    let path = std::env::var("STRONGHOLD_ACTIVITY_CLAN").expect("ctl clan_data JSON path");
+    let value: serde_json::Value = serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
+    let terminals: Vec<crate::orca::Terminal> =
+        serde_json::from_value(value["result"]["terminals"].clone()).unwrap();
+    let config = ClaudeWorkerConfig::default();
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_millis() as i64;
+    let mut data = claude::worker::collect(
+        &SessionLocator::new(config.projects_root),
+        &mut SubagentWatcher::new(),
+        &mut UsageTracker::new(),
+        &mut TurnTracker::new(),
+        &terminals,
+        &claude::hook::load_hook_mappings(&config.session_map_path),
+        now,
+    );
+    data.codex =
+        crate::codex::CodexTracker::new(config.codex_sessions_root).refresh(&terminals, now);
+    let bindings = bindings(&data);
+    println!(
+        "terminals={} claude={} codex={} bindings={}",
+        terminals.len(),
+        data.session_by_handle.len(),
+        data.codex.len(),
+        bindings.len()
+    );
+    for b in bindings {
+        let mut calls = 0;
+        let mut recognized = 0;
+        let mut writes = 0;
+        let mut results = 0;
+        for line in BufReader::new(std::fs::File::open(&b.path).unwrap())
+            .lines()
+            .map_while(Result::ok)
+        {
+            let Ok(mut v) = serde_json::from_str::<serde_json::Value>(&line) else {
+                continue;
+            };
+            let at = v["timestamp"]
+                .as_str()
+                .and_then(claude::subagents::parse_iso_ms)
+                .unwrap_or(0);
+            if now - at > 3_600_000 {
+                continue;
+            }
+            calls += usize::from(matches!(
+                v["payload"]["type"].as_str(),
+                Some("function_call" | "custom_tool_call")
+            ));
+            calls += v
+                .pointer("/message/content")
+                .and_then(serde_json::Value::as_array)
+                .map_or(0, |bs| {
+                    bs.iter().filter(|b| b["type"] == "tool_use").count()
+                });
+            v.as_object_mut().unwrap().remove("timestamp");
+            for r in parse::records(v.to_string().as_bytes(), now) {
+                match r {
+                    parse::Record::Call { kind, .. } => {
+                        recognized += usize::from(kind != Kind::Stop)
+                    }
+                    parse::Record::Result { success, .. } => {
+                        results += 1;
+                        writes += usize::from(success);
+                    }
+                }
+            }
+        }
+        println!(
+            "{} provider={} calls={} recognized={} successful_results={}/{}",
+            b.actor,
+            if b.path.to_string_lossy().contains(".codex") {
+                "codex"
+            } else {
+                "claude"
+            },
+            calls,
+            recognized,
+            writes,
+            results
+        );
+    }
+}
+
+#[test]
+fn literal_read_only_shell_chains_and_javascript_strings() {
+    for command in [
+        "rg cart src && cat Cargo.toml",
+        "sed -n '1,80p' src/app.rs; rg --files src",
+        "cat README.md | head -40",
+    ] {
+        assert!(
+            parse::classify("Bash", &json!({"command":command})).is_some(),
+            "{command}"
+        );
+    }
+    for command in [
+        "rg x; rm file",
+        "cat x | sh",
+        "echo 'cat x'",
+        "cat $(touch x)",
+        "sed -n 'w output' file",
+        "find . -exec rm {} +",
+    ] {
+        assert_eq!(
+            parse::classify("Bash", &json!({"command":command})),
+            None,
+            "{command}"
+        );
+    }
+    assert_eq!(
+        parse::classify(
+            "exec",
+            &json!(r#"text(await tools.exec_command({cmd:"rg \'cart\' src"}));"#)
+        ),
+        Some(Kind::Search)
+    );
+    assert_eq!(
+        parse::classify(
+            "exec",
+            &json!(
+                "// @exec: {\"max_output_tokens\": 1000}\ntext(await tools.exec_command({cmd:'cat README.md'}));"
+            )
+        ),
+        Some(Kind::Read)
+    );
 }

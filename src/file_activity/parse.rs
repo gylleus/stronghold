@@ -19,8 +19,10 @@ pub(super) fn records(line: &[u8], now_ms: i64) -> Vec<Record> {
     }
     let mut out = Vec::new();
     let mut call = |id: &Value, name: &Value, input: &Value| {
-        if let (Some(id), Some(kind)) = (id.as_str(), classify(name.as_str().unwrap_or(""), input))
-            && !id.is_empty()
+        if let (Some(id), Some(kind)) = (
+            id.as_str(),
+            Some(classify(name.as_str().unwrap_or(""), input).unwrap_or(Kind::Stop)),
+        ) && !id.is_empty()
         {
             out.push(Record::Call {
                 id: id.into(),
@@ -55,7 +57,7 @@ pub(super) fn records(line: &[u8], now_ms: i64) -> Vec<Record> {
                     .unwrap_or_else(|| p["input"].clone());
                 if let (Some(id), Some(kind)) = (
                     p["call_id"].as_str(),
-                    classify(p["name"].as_str().unwrap_or(""), &input),
+                    Some(classify(p["name"].as_str().unwrap_or(""), &input).unwrap_or(Kind::Stop)),
                 ) {
                     out.push(Record::Call {
                         id: id.into(),
@@ -74,10 +76,44 @@ pub(super) fn records(line: &[u8], now_ms: i64) -> Vec<Record> {
             _ => {}
         }
     }
+    if v.pointer("/message/stop_reason").and_then(Value::as_str) == Some("end_turn")
+        || (v["type"] == "event_msg"
+            && matches!(
+                v["payload"]["type"].as_str(),
+                Some("task_complete" | "turn_aborted")
+            ))
+    {
+        out.push(Record::Call {
+            id: format!("turn-end-{now_ms}"),
+            kind: Kind::Stop,
+        });
+    }
     out
 }
 
 fn successful(output: &Value) -> bool {
+    if let Some(blocks) = output.as_array() {
+        if blocks.iter().any(|b| {
+            b["text"]
+                .as_str()
+                .is_some_and(|s| s.starts_with("Script running") || s.starts_with("Script failed"))
+        }) {
+            return false;
+        }
+        // The code-mode apply_patch adapter acknowledges a successful awaited
+        // patch with {}. Only its completed, single-output envelope is accepted;
+        // bare {}, empty output and arbitrary scripts remain unknown.
+        let empty_ack = blocks.len() == 2
+            && blocks[0]["text"]
+                .as_str()
+                .is_some_and(|s| s.starts_with("Script completed"))
+            && blocks[1]["text"].as_str() == Some("{}");
+        return empty_ack
+            || blocks
+                .iter()
+                .filter(|b| b["type"] == "input_text" || b["type"] == "text")
+                .any(|b| successful(&b["text"]));
+    }
     if output["is_error"] == true || output["isError"] == true {
         return false;
     }
@@ -121,44 +157,9 @@ pub(super) fn classify(name: &str, input: &Value) -> Option<Kind> {
             let command = input["cmd"]
                 .as_str()
                 .or_else(|| input["command"].as_str())?;
-            shell(command)
+            super::shell::classify(command)
         }
         "exec" => nested(input.as_str()?),
-        _ => None,
-    }
-}
-
-/// Deliberately small shell grammar. No pipelines, redirections, command
-/// substitution or quoted command examples can masquerade as executed tools.
-fn shell(command: &str) -> Option<Kind> {
-    if command.contains([';', '|', '&', '\n', '>', '<', '`', '$']) {
-        return None;
-    }
-    let mut words = command.split_whitespace();
-    let program = words.next()?.rsplit('/').next()?;
-    match program {
-        "cat" | "head" | "tail" | "less" => Some(Kind::Read),
-        "sed" if !words.any(|s| s.starts_with("-i") || s.starts_with("--in-place")) => {
-            Some(Kind::Read)
-        }
-        "rg" | "grep" | "ls" | "tree" => Some(Kind::Search),
-        "find" | "fd"
-            if !words.any(|s| {
-                matches!(
-                    s,
-                    "-exec"
-                        | "-execdir"
-                        | "-delete"
-                        | "-ok"
-                        | "-x"
-                        | "-X"
-                        | "--exec"
-                        | "--exec-batch"
-                )
-            }) =>
-        {
-            Some(Kind::Search)
-        }
         _ => None,
     }
 }
@@ -166,6 +167,12 @@ fn shell(command: &str) -> Option<Kind> {
 /// Recognize only a single literal tool invocation, optionally wrapped in text().
 /// This is not a JavaScript interpreter: batches, variables and branches are unknown.
 fn nested(script: &str) -> Option<Kind> {
+    let script = script.trim();
+    let script = if script.starts_with("// @exec:") {
+        script.split_once('\n')?.1
+    } else {
+        script
+    };
     let script = script.trim().trim_end_matches(';').trim();
     let script = script
         .strip_prefix("text(")
@@ -179,53 +186,9 @@ fn nested(script: &str) -> Option<Kind> {
     }
     let argument = argument.strip_suffix(')')?.trim();
     let input = if argument.starts_with('{') {
-        literal_object(argument)?
+        super::literal::value(argument)?
     } else {
-        serde_json::from_str(argument).ok()?
+        super::literal::value(argument)?
     };
     classify(name, &input)
-}
-
-/// JSON literals with bare identifier keys, the common code-mode tool syntax.
-fn literal_object(source: &str) -> Option<Value> {
-    let mut json = String::new();
-    let bytes = source.as_bytes();
-    let mut i = 0;
-    while i < bytes.len() {
-        if bytes[i] == b'"' {
-            let start = i;
-            i += 1;
-            while i < bytes.len() {
-                if bytes[i] == b'\\' {
-                    i += 2;
-                    continue;
-                }
-                if bytes[i] == b'"' {
-                    i += 1;
-                    break;
-                }
-                i += 1;
-            }
-            json.push_str(source.get(start..i)?);
-        } else if bytes[i].is_ascii_alphabetic() || bytes[i] == b'_' {
-            let start = i;
-            while i < bytes.len() && (bytes[i].is_ascii_alphanumeric() || bytes[i] == b'_') {
-                i += 1;
-            }
-            let word = &source[start..i];
-            if source[i..].trim_start().starts_with(':') {
-                json.push_str(&serde_json::to_string(word).ok()?);
-            } else if matches!(word, "true" | "false" | "null") {
-                json.push_str(word);
-            } else {
-                return None;
-            }
-        } else if bytes[i].is_ascii() {
-            json.push(bytes[i] as char);
-            i += 1;
-        } else {
-            return None;
-        }
-    }
-    serde_json::from_str(&json).ok()
 }

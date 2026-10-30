@@ -151,6 +151,7 @@ pub fn paint(
             if !cart.chamber.contains(actor) {
                 continue;
             }
+            log::trace!(target: "stronghold::activity", "drawn actor={} kind={:?} still={still} compact={}", f.actor.0, f.kind, cart.compact);
             let actor = actor - vec2(0.0, dwarf.size * 0.1);
             let age = ((now - f.start) / DURATION).clamp(0.0, 1.0) as f32;
             let color = if f.kind == Kind::Write {

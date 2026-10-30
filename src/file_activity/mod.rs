@@ -1,5 +1,7 @@
 //! Ephemeral file-tool activity. No paths or tool output reach the renderer.
+mod literal;
 mod parse;
+mod shell;
 mod watch;
 pub use watch::Watch;
 
@@ -13,6 +15,8 @@ use crate::orca::Terminal;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Kind {
+    /// The next tool or turn boundary ends the preceding cart stream.
+    Stop,
     Read,
     Search,
     Write,
@@ -105,6 +109,7 @@ impl Inbox {
         if let Some(old) = events.get_mut(&event.binding.actor) {
             if old.binding != event.binding
                 || event.at_ms - old.at_ms > 1500
+                || event.kind == Kind::Stop
                 || event.kind >= old.kind
             {
                 *old = event;

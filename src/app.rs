@@ -1529,6 +1529,7 @@ impl eframe::App for StrongholdApp {
             if let Some(crate::traffic::Endpoint::Node(id)) =
                 crate::traffic::resolve(snapshot, &event.binding.actor)
             {
+                log::debug!(target: "stronghold::activity", "delivered actor={} kind={:?}", id.0, event.kind);
                 self.farm
                     .file_activity(id, event.kind, ctx.input(|i| i.time));
             }
