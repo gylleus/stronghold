@@ -7,6 +7,7 @@
 pub mod art;
 mod attention;
 mod beams;
+mod carts;
 mod celebrations;
 mod comms;
 mod cycling;
@@ -232,6 +233,7 @@ pub struct FarmView {
     falls: Vec<Fall>,
     celebrations: celebrations::Celebrations,
     pr_cheers: pr_cheer::Cheers,
+    file_activity: carts::Activity,
     throws: tool_throw::Throws,
     /// The King is working on something (his chat turn runs): he hops about.
     king_busy: bool,
@@ -709,6 +711,10 @@ impl FarmView {
         }
     }
 
+    pub fn file_activity(&mut self, actor: NodeId, kind: crate::file_activity::Kind, now_s: f64) {
+        self.file_activity.push(actor, kind, now_s);
+    }
+
     /// Draws the farm filling the available space and handles clicks, hover and the context
     /// menu. `clan` supplies the shared selection, filters, badges, tooltips and actions.
     pub fn show(
@@ -745,9 +751,16 @@ impl FarmView {
                 .get(&crate::spend::today())
                 .map_or(0, |d| d.tokens.output);
             let still = self.still();
-            let (response, open_gold) =
-                self.three_d
-                    .show(ui, &input, clan, &self.art, gold, still, &self.pr_cheers);
+            let (response, open_gold) = self.three_d.show(
+                ui,
+                &input,
+                clan,
+                &self.art,
+                gold,
+                still,
+                &self.pr_cheers,
+                &mut self.file_activity,
+            );
             self.gold_open |= open_gold;
             return response;
         }
@@ -804,6 +817,7 @@ impl FarmView {
             |id| self.tracks.get(id).and_then(|t| t.body),
         );
         self.bury(&scene, snapshot, now_s, death::reduce_motion);
+        self.file_activity.tick(now_s, |id| carts::room(&scene, id));
         let placed = self.advance(&scene, now_s);
         let still = self.still();
         let heaps = self.rubble.layout(&scene, now_s, away, still);
@@ -1025,6 +1039,15 @@ impl FarmView {
             tray_hovered,
             self.envoy_receipt.offset,
         );
+        carts::paint(
+            &painter,
+            sprites,
+            &scene,
+            &placed,
+            &self.file_activity,
+            now_s,
+            still,
+        );
         zoom::apply(
             ui.ctx(),
             painter.layer_id(),
@@ -1097,6 +1120,10 @@ impl FarmView {
             ui.ctx().request_repaint_after(WALK_FRAME);
         } else if !still || stepping || scene.comms.is_some() || scene.gallery.is_positive() {
             ui.ctx().request_repaint_after(STEP_FRAME);
+        }
+        if self.file_activity.active() {
+            ui.ctx()
+                .request_repaint_after(std::time::Duration::from_millis(33));
         }
         daylight::schedule_repaint(ui.ctx());
 

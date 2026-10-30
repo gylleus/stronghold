@@ -46,6 +46,7 @@ pub struct Block {
 pub struct World {
     pub(super) blocks: Vec<Block>,
     pub(super) torches: Vec<Vec3>,
+    pub carts: std::collections::BTreeMap<farm::layout::TunnelKey, Vec3>,
     pub labels: Vec<(String, Vec3)>,
     pub interior: Option<super::interior::Interior>,
 }
@@ -73,6 +74,7 @@ impl World {
             torches: Vec::new(),
             labels: Vec::new(),
             interior: None,
+            carts: Default::default(),
         };
         world.block(
             Vec3::new(-20.5, -0.65, -12.8),
@@ -173,6 +175,13 @@ impl World {
             let a = ground(bed.rect.left_top());
             let b = ground(bed.rect.right_bottom());
             world.block(a, Vec3::new(b.x, 0.28, b.z), [0.43, 0.27, 0.20, 1.0], None);
+        }
+        for cart in farm::carts::positions(scene) {
+            let at = ground(cart.anchor()) - Vec3::new(0.7, 0.0, 0.55);
+            world.file_cart(at);
+            world
+                .carts
+                .insert(cart.key, at + Vec3::new(0.7, 1.05, 0.55));
         }
         world
     }
@@ -593,6 +602,7 @@ mod tests {
             torches: vec![],
             labels: vec![],
             interior: None,
+            carts: Default::default(),
         };
         assert_eq!(
             world.hit(&scene, &camera, ray),
@@ -623,6 +633,7 @@ mod tests {
             torches: vec![],
             labels: vec![],
             interior: None,
+            carts: Default::default(),
         };
         assert_eq!(world.talk_target(&scene, &camera), Some(dwarf.id.clone()));
         camera.position = (center + Vec3::Z * 5.0).into();

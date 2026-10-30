@@ -200,6 +200,7 @@ impl View {
         gold: u64,
         reduced_motion: bool,
         cheers: &super::pr_cheer::Cheers,
+        activity: &mut super::carts::Activity,
     ) -> (FarmResponse, bool) {
         let (rect, response) = ui.allocate_exact_size(
             ui.available_size().max(Vec2::splat(1.0)),
@@ -409,6 +410,7 @@ impl View {
             (pixels.y * scale).round().max(1.0) as u32,
         ];
         let now = ui.input(|i| i.time);
+        activity.tick(now, |id| super::carts::room(&scene, id));
         let cheering: std::collections::BTreeSet<_> = cheers
             .frames(now, reduced_motion)
             .filter_map(|(id, _)| id)
@@ -451,6 +453,13 @@ impl View {
             now,
             reduced_motion,
         );
+        vertices.extend(world.file_activity_mesh(
+            &scene,
+            &self.camera,
+            activity,
+            now,
+            reduced_motion,
+        ));
         if !reduced_motion {
             vertices.extend(world.animated_mesh(&scene, &self.camera, time));
         }
@@ -490,7 +499,7 @@ impl View {
             Rect::from_min_max(Pos2::ZERO, pos2(1.0, 1.0)),
             Color32::WHITE,
         );
-        if cheers.active() {
+        if cheers.active() || activity.active() {
             ui.ctx()
                 .request_repaint_after(std::time::Duration::from_millis(33));
         }

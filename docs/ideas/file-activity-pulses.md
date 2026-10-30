@@ -1,5 +1,45 @@
 # File activity in the tunnels
 
+## Karl’s selected design: shared tools-and-gold mine carts
+
+2026-10-30 · implementation bead `myr-jiv0` · Codex `/root`
+
+Karl chose **one mine cart per tunnel**, shared by all its dwarves. The cart contains tools and gold. It represents that tunnel’s working files, including files its workers touch outside their worktree; it is not an inventory or a byte counter. No central file entity is added. Karl subsequently requested recognisable cargo instead of plain energy projectiles, then asked for a local merge.
+
+Reads, greps, globs and lists send tiny **pickaxes, sandwiches and beer mugs** from the cart to a dwarf. Successful writes and edits return **gold bars and diamonds**. These are bounded, repeating visual variants, not representations of file contents. Travel follows a shallow arc for 650 ms and fades during its final 180 ms. Search also sweeps a subdued sage shimmer over the cart. A successful write immediately lights the cart’s cargo with a warm cross glint and a small second sparkle for 800 ms, extendable to 1.2 seconds. A saturated travel queue does not suppress that write cue.
+
+### Layout, motion and cost
+
+The existing mine-cart cutout supplies the 2D body and gold, with two tools protruding from the load. One free bay inside the chamber is chosen around the first row of dwarves. Its maximum bounds are **44×32 logical points**; denser layouts scale it down. When no bay fits, a tiny cart sits on the back wall and uses stationary endpoint cues. Resting rooms and empty tunnels receive no activity cart. No room grows and no dwarf slot, label or click target is added.
+
+Projectiles are **9–15 points** across, with five shared 9×9 pixel patterns. Their shapes and direction distinguish reads from writes as well as colour. Reduced motion replaces travel and arcs with a stationary parcel by the dwarf and a cart accent. There is no shake, rotation, sound or idle animation. Both 3D walk and orbit views share the same limiter and parcel designs. The walk view reuses its existing chamber cart, replacing generic ore with gold and tools. Its effects are depth tested and culled by range, floor and occlusion.
+
+Coalescing is 200 ms per dwarf, prioritising writes. Admission limits are **one travelling parcel per dwarf per second, two per tunnel per second, six across the hold per second, four live parcels globally and one live route per tunnel**. Waiting parcels expire after 750 ms; idle/resumed or removed actors do not replay old travel. Admission is write-first, then oldest-first with stable ID ties. This supersedes the proposal’s suggested round-robin admission. The mailbox and pending actor map each cap at 256 entries. Cart effects request at most a 30 Hz animation cadence; existing unrelated animations may repaint faster.
+
+Each parcel uses at most 81 coloured cells: four live parcels add at most 324 2D rectangles, or 1,944 3D vertices for their billboards. 3D stationary write glints cap at 32 rooms. The new ingestion path is bounded at **256 KiB per wake, 32 KiB per file per wake, 256 bound files and 256 KiB per JSONL record**. Pathological incomplete records can retain up to 64 MiB across all bindings; normal complete lines are released immediately. These are enforced ceilings, not a claimed benchmark result. No per-file sprites, filesystem contents or filenames reach the renderer.
+
+### Actual activity coverage
+
+`src/file_activity/` incrementally tails **all uniquely mapped active sessions**, independently of which conversation is selected. It runs in the existing Claude worker thread, never on the UI thread. The worker polls tails every 250 ms; the existing session mapping scan refreshes every three seconds. Expected latency after a bound session appends an event is 0–250 ms plus parsing/UI scheduling, with 200 ms additional coalescing before travel. A new session may wait for the mapping scan; slow provider flushes or a busy worker add latency. There are no per-tool subprocesses, network requests or new Claude hook registrations.
+
+- **Claude Code:** `Read`, `Grep`, `Glob`, list tools, `Edit`, `Write`, `MultiEdit`, `NotebookEdit`; active child transcripts retain their own dwarf identity. Read/search calls produce cues immediately; writes wait for a matching successful `tool_result`.
+- **Codex:** rollout `function_call`/`custom_tool_call` records and their outputs; recognised read/search/edit/patch names, simple direct shell reads/searches, and a single literal `tools.exec_command(...)` or `tools.apply_patch(...)` inside code-mode `exec`. Optional `text(await ...)` wrapping is recognised without evaluating JavaScript. Writes require an explicit success marker or zero exit code in the matching result.
+- **Limits:** Codex has visual parity for recognised events, **not complete signal parity**. Arbitrary scripts, shell pipelines, dynamic/batched code-mode calls, writes through general shell programs, unknown result envelopes and Codex subagents without an existing identity mapping remain unclassified. An outer `exec` call alone does not imply a file operation. Ambiguous Claude/Codex sessions are omitted instead of borrowing another dwarf’s cart. No screen-tail guessing is enabled.
+
+On attachment, truncation, inode replacement or session rebinding, the reader establishes an EOF baseline and ignores history. Partial lines are buffered, oversized lines discarded, duplicate call IDs suppressed and pending writes expire after 60 seconds. The UI revalidates session binding and terminal incarnation before delivering a cue; expired events are discarded after 1.5 seconds. The historical proposal below describes alternatives considered, not additional implemented adapters.
+
+### Native captures and validation
+
+Before: [large](file-activity-pulses/cart-before-large.png), [small](file-activity-pulses/cart-before-small.png).
+
+After: [read/tool](file-activity-pulses/cart-read-large.png), [read/sandwich](file-activity-pulses/cart-sandwich-large.png), [read/beer](file-activity-pulses/cart-beer-large.png), [write/gold](file-activity-pulses/cart-write-large.png), [write/diamond](file-activity-pulses/cart-diamond-large.png), [small write](file-activity-pulses/cart-write-small.png), [reduced motion](file-activity-pulses/cart-still-small.png), [3D write](file-activity-pulses/cart-write-3d.png).
+
+Captures use the real native `examples/farm.rs` renderer with synthetic clans and events; they are not live-agent telemetry screenshots. Reproduce with `cargo run --example farm -- --workspace-counts 4,3,3 --lorekeeper --rubble-shot --heaps 1 --file-activity read --size 1280x800 --shot /tmp/cart.png`. Use `--parcel-index 1` for the second parcel, `2` for the third, `--file-activity write` for write cargo, `--reduced-motion` for still cues, or `--cart-3d` for the tunnel camera. A 600×800 pane exercises narrow layout. Native captures do not use a browser.
+
+Tests cover history suppression, partial/oversized JSONL, rotation/truncation/rebinding, duplicate calls, failed writes, Codex parsing, ambiguous mappings, terminal replacement, bounded mailbox, child-identity delivery without opening a conversation, grep storms, write priority under saturation, per-room/global admission, expiry, small-pane containment and shared 3D/reduced-motion identity.
+
+## Original Phase 1 proposal (superseded by Karl’s choice)
+
 2026-10-30 · proposal only · bead `myr-i7zs` · Codex `/root`
 
 **Recommendation: one shared inscribed rock face per tunnel.** Every dwarf in the myrstack tunnel reads from, searches and writes to the same face. A stone tablet rack is the runner-up. A write makes a warm, unmistakable chisel mark and two small glints; a read is a tiny cool pulse. Nothing crosses between tunnels.

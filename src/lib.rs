@@ -18,6 +18,7 @@ pub mod codex;
 pub mod control;
 pub mod detect;
 pub mod envoy;
+pub mod file_activity;
 pub mod finish;
 pub mod health;
 pub mod history;
