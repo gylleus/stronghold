@@ -1,0 +1,10 @@
+Live diagnostic counts, 2026-10-30. Received/delivered are tool events; admitted are repeating routes; drawn are frames.
+Logs: native-fast and live-final diagnostic windows. No replay/injected transcript records. Claude writes were not observed.
+provider actor kind received delivered admitted drawn
+Codex term_222835d7-053d-4b72-90d7-99f831cd323b Write 1 1 26 534
+Codex term_5fc085e9-70cf-4d6f-b2ec-893c6c172a16 Read 3 3 20 387
+Codex term_5fc085e9-70cf-4d6f-b2ec-893c6c172a16 Search 16 16 166 3113
+Codex term_5fc085e9-70cf-4d6f-b2ec-893c6c172a16 Write 2 2 34 685
+Claude term_bba785ad-8bf4-4803-b586-3b19723cedd7 Read 8 7 12 231
+Codex term_c69a776d-3212-441c-9b4c-a01f26d5de74 Read 1 1 30 599
+Codex term_c69a776d-3212-441c-9b4c-a01f26d5de74 Search 3 3 33 586
