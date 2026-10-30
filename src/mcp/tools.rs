@@ -376,7 +376,8 @@ pub fn definitions() -> Vec<Value> {
             "Starts a new dwarf: a dedicated Claude or Codex agent session in Orca working on one \
              task, with an initial prompt (\"make a new dwarf for X\" means this). Include in the kickoff \
              prompt: report done work and questions to {user} with report_to_karl; use kind todo with action for credential/setup steps, never tell_king, \
-             and never message the King. Waits \
+             and never message the King. Browser QA is headless only: never open preview URLs or \
+             launch a visible browser unless {user} explicitly asks; attach screenshots and report the URL. Waits \
              until the prompt visibly started (answering the Bypass Permissions / folder trust \
              modals and submitting a parked prompt). Modes: \"worktree\" runs a fresh agent in \
              an existing worktree (give worktree: id, path, <repo>/<name> or name); \
