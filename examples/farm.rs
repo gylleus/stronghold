@@ -763,7 +763,6 @@ impl eframe::App for Demo {
     }
     fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
         if self.shot.is_some()
-            && self.file_sent > self.parcel_index
             && let Some(render) = frame.wgpu_render_state()
         {
             let _ = render.device.poll(eframe::wgpu::PollType::Poll);
@@ -804,11 +803,17 @@ impl eframe::App for Demo {
             // Freeze egui animation time; screenshot scheduling still uses wall time.
             ui.ctx().input_mut(|i| i.time = time);
         }
-        if self.shot.is_some()
-            && let Some(at) = self.file_sent_at
-        {
-            // Keep the requested activity frame stable during native GPU readback.
-            ui.ctx().input_mut(|i| i.time = at + self.activity_age);
+        if self.shot.is_some() && self.file_activity.is_some() {
+            // Keep lighting identical across outcome captures as well as holding
+            // the requested activity frame during native GPU readback.
+            let time = self.file_sent_at.map_or(10.0, |at| {
+                if self.file_sent > self.parcel_index {
+                    at + self.activity_age
+                } else {
+                    at + self.started.elapsed().as_secs_f64()
+                }
+            });
+            ui.ctx().input_mut(|i| i.time = time);
         }
         if self.envoy_send && self.stage == 0 && self.started.elapsed() >= Duration::from_secs(1) {
             self.farm.envoy_activity(true, ui.input(|i| i.time) - 0.08);
