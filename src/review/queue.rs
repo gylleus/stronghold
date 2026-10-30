@@ -7,7 +7,7 @@
 //! and [`GONE_GRACE_MS`] passed. Drafts are never shown. Legacy bus marks and marks with
 //! dispatched worker identities are ignored, including when loading a saved queue.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs::{self, OpenOptions};
 use std::io::{self, Write};
 use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
@@ -167,6 +167,8 @@ pub enum AddOutcome {
 pub struct ReviewQueue {
     entries: BTreeMap<String, Entry>,
     pub shipments: super::shipments::Shipments,
+    /// Permanent receipts survive queue pruning and Inspector undo.
+    celebrated: BTreeSet<String>,
     /// Why no PR can be read from GitHub (gh missing or logged out); `None` when it works.
     github_unavailable: Option<String>,
 }
@@ -380,6 +382,25 @@ impl ReviewQueue {
             .collect()
     }
 
+    /// First visible arrival, independent of readiness notifications and CI updates.
+    pub fn take_celebrations(&mut self, now_ms: i64) -> Vec<Entry> {
+        let mut entries: Vec<_> = self
+            .visible(now_ms)
+            .into_iter()
+            .filter(|e| !self.celebrated.contains(&e.url().to_ascii_lowercase()))
+            .cloned()
+            .collect();
+        entries.retain(|e| self.celebrated.insert(e.url().to_ascii_lowercase()));
+        entries
+    }
+
+    /// A failed save must not consume a receipt or play an effect that can replay on restart.
+    pub fn retry_celebrations(&mut self, entries: &[Entry]) {
+        for entry in entries {
+            self.celebrated.remove(&entry.url().to_ascii_lowercase());
+        }
+    }
+
     /// Marks every current entry as notified (the first bus read after start: those messages
     /// are history, not news).
     pub fn silence(&mut self, urls: &[String]) {
@@ -487,6 +508,14 @@ impl ReviewQueue {
         };
         match serde_json::from_str::<Saved>(&text) {
             Ok(saved) => Self {
+                // Upgrade old queues quietly; their existing PRs are not new arrivals.
+                celebrated: saved.celebrated.unwrap_or_else(|| {
+                    saved
+                        .entries
+                        .iter()
+                        .map(|e| e.url().to_ascii_lowercase())
+                        .collect()
+                }),
                 entries: saved
                     .entries
                     .into_iter()
@@ -519,6 +548,7 @@ impl ReviewQueue {
             version: 1,
             entries: self.entries.values().cloned().collect(),
             shipments: self.shipments.clone(),
+            celebrated: Some(self.celebrated.clone()),
         };
         let json = serde_json::to_vec_pretty(&saved).map_err(io::Error::other)?;
         let tmp = path.with_extension("json.tmp");
@@ -540,6 +570,8 @@ impl ReviewQueue {
 struct Saved {
     version: u32,
     #[serde(default)]
+    celebrated: Option<BTreeSet<String>>,
+    #[serde(default)]
     shipments: super::shipments::Shipments,
     entries: Vec<Entry>,
 }
@@ -555,6 +587,73 @@ mod tests {
     use crate::review::github::{Ci, Marker, MarkerKind, PrState};
 
     const URL: &str = "https://github.com/acme/api/pull/255";
+
+    #[test]
+    fn url_spelling_variants_share_one_receipt_even_in_the_same_batch() {
+        let mut q = ReviewQueue::default();
+        q.add(&mark(MarkSource::Tool, 10));
+        let mut other = mark(MarkSource::Discovered, 11);
+        other.pr.owner = other.pr.owner.to_ascii_uppercase();
+        other.pr.repo = other.pr.repo.to_ascii_uppercase();
+        q.add(&other);
+        assert_eq!(q.take_celebrations(12).len(), 1);
+        assert!(q.take_celebrations(13).is_empty());
+    }
+
+    #[test]
+    fn arrivals_fire_once_for_every_source_across_restart_ci_and_pruning() {
+        for source in [MarkSource::Tool, MarkSource::Cli, MarkSource::Discovered] {
+            let dir = tempfile::tempdir().unwrap();
+            let path = dir.path().join("queue.json");
+            let mut q = ReviewQueue::default();
+            q.add(&mark(source.clone(), 10));
+            assert_eq!(q.take_celebrations(10).len(), 1);
+            q.save(&path).unwrap();
+            let mut q = ReviewQueue::load(&path);
+            q.add(&mark(source.clone(), 20));
+            q.apply_status(URL, Ok(status(PrState::Open, "aaaaaaa")), 21);
+            assert!(q.take_celebrations(21).is_empty());
+            q.dismiss(URL, 22);
+            q.prune(RESOLVED_TTL_MS + 23);
+            q.save(&path).unwrap();
+            let mut q = ReviewQueue::load(&path);
+            q.add(&mark(source, RESOLVED_TTL_MS + 24));
+            assert!(q.take_celebrations(RESOLVED_TTL_MS + 24).is_empty());
+        }
+    }
+
+    #[test]
+    fn inspector_undo_and_repair_cannot_replay_a_celebrated_pr() {
+        let mut q = ReviewQueue::default();
+        assert!(q.add_inspector(&mark(MarkSource::Tool, 10), "fix1"));
+        assert_eq!(q.take_celebrations(10).len(), 1);
+        assert!(q.remove_inspector(URL, "fix1"));
+        assert!(q.add_inspector(&mark(MarkSource::Tool, 20), "fix2"));
+        assert!(q.take_celebrations(20).is_empty());
+    }
+
+    #[test]
+    fn legacy_queue_load_is_quiet_but_new_offline_marks_celebrate() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("queue.json");
+        fs::write(
+            &path,
+            serde_json::to_vec(&serde_json::json!({
+                "version": 1, "entries": [Entry::new(&mark(MarkSource::Tool, 10))]
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+        let mut q = ReviewQueue::load(&path);
+        assert!(q.take_celebrations(11).is_empty());
+        let mut next = mark(MarkSource::Discovered, 12);
+        next.pr.number += 1;
+        q.add(&next);
+        let arrivals = q.take_celebrations(12);
+        assert_eq!(arrivals.len(), 1);
+        q.retry_celebrations(&arrivals);
+        assert_eq!(q.take_celebrations(13), arrivals);
+    }
 
     #[test]
     fn merge_receipt_survives_pruning_and_reload_without_replaying() {
@@ -757,6 +856,7 @@ mod tests {
             version: 1,
             entries: vec![legacy],
             shipments: Default::default(),
+            celebrated: None,
         };
         fs::write(&path, serde_json::to_vec(&saved).unwrap()).unwrap();
         let mut q = ReviewQueue::load(&path);
