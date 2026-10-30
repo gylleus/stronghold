@@ -372,7 +372,7 @@ impl World {
             let frame = cheers
                 .frame(&dwarf.id, now, still)
                 .filter(|_| dwarf.pose != farm::layout::Pose::Sleep);
-            let lift = frame.map_or(0.0, |f| f.lift());
+            let lift = frame.map_or(0.0, |f| f.lift()) + farm::landing::lift(dwarf, now, still);
             let stretch = frame.map_or(0.0, |f| f.stretch());
             let right = camera.right() * height * 0.8 * (1.0 - stretch * 0.6);
             let bottom = base + Vec3::Y * height * (lift - 0.10);

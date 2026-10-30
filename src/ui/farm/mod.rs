@@ -19,6 +19,7 @@ pub(crate) mod hammer;
 #[cfg(test)]
 mod hover_tests;
 mod inspector;
+mod landing;
 pub mod layout;
 #[cfg(test)]
 mod layout_tests;
@@ -458,6 +459,7 @@ impl FrameShape {
         scene.storage = self.storage;
         scene.comms = self.comms;
         scene.ledger = self.ledger;
+        landing::arrange(scene);
         if let Some((pos, size)) = ledger::librarian(scene) {
             for dwarf in &mut scene.dwarves {
                 if dwarf.spot == Spot::Ledger {
@@ -611,6 +613,12 @@ impl FarmView {
                     ));
                 }
             }
+        }
+        if let Focus::Nodes(ids) = &focus
+            && scene.landing_overflow.iter().any(|d| ids.contains(&d.id))
+            && let Some(marker) = landing::marker(scene)
+        {
+            bounds = bounds.union(marker);
         }
         if bounds.is_finite() && bounds.is_positive() {
             match focus {
@@ -1116,7 +1124,7 @@ impl FarmView {
                 || (a.pose == Pose::King && self.king_busy)
                 || a.mark == Some(layout::Mark::Stalled)
         });
-        if walking {
+        if walking || (!still && scene.dwarves.iter().any(landing::waiting)) {
             ui.ctx().request_repaint_after(WALK_FRAME);
         } else if !still || stepping || scene.comms.is_some() || scene.gallery.is_positive() {
             ui.ctx().request_repaint_after(STEP_FRAME);
@@ -1180,6 +1188,10 @@ impl FarmView {
         if response.secondary_clicked() {
             self.context_node = hovered.clone();
         }
+        let (overflow_hovered, overflow_clicked) = landing::marker(&scene)
+            .map_or((false, None), |marker| {
+                landing::overflow_ui(ui, camera_transform * marker, &scene, clan)
+            });
         let boxed = self.box_select(ui, &response, &scene, &placed, &tags, camera_transform);
         let menu = match &self.context_node {
             Some(id) => clan.node_menu(&response, id),
@@ -1188,8 +1200,10 @@ impl FarmView {
         FarmResponse {
             bonk,
             talk_requested: None,
-            clicked: response.clicked().then(|| hovered.clone()).flatten(),
+            clicked: overflow_clicked
+                .or_else(|| response.clicked().then(|| hovered.clone()).flatten()),
             clicked_empty: response.clicked()
+                && !overflow_hovered
                 && hovered.is_none()
                 && !tray_hovered
                 && !ledger_hovered
@@ -1754,8 +1768,11 @@ fn hit(scene: &Scene, placed: &[Placed], pointer: Pos2) -> Option<NodeId> {
         .zip(placed)
         .rev()
         .filter(|(dwarf, at)| {
-            dwarf.id.as_str() != inspector::IDLE_ID
-                && Rect::from_center_size(at.pos, Vec2::splat(dwarf.size)).contains(pointer)
+            let mut bounds = Rect::from_center_size(at.pos, Vec2::splat(dwarf.size));
+            if landing::waiting(dwarf) {
+                bounds.min.y -= 0.32 * dwarf.size;
+            }
+            dwarf.id.as_str() != inspector::IDLE_ID && bounds.contains(pointer)
         })
         // Every other dwarf has priority over the visiting Inspector.
         .min_by_key(|(dwarf, _)| dwarf.kind == crate::model::NodeKind::Inspector)
@@ -2020,7 +2037,7 @@ fn paint_dwarves(
             Some(h) if h.x.abs() > 0.1 => h.x > 0.0,
             _ => dwarf.facing_right,
         };
-        if !walking {
+        if !walking && !landing::waiting(dwarf) {
             match dwarf.pose {
                 Pose::Dig | Pose::Build => {
                     cell = cell.translate(vec2(0.0, -((step % 2) as f32) * tpx))
@@ -2054,6 +2071,12 @@ fn paint_dwarves(
         ));
         // The name tag stays on the floor; a sleeper in bed lies on its mattress.
         let tag_at = cell.center_bottom();
+        if !walking {
+            cell = cell.translate(vec2(
+                0.0,
+                -landing::lift(dwarf, now_s, effects.still) * dwarf.size,
+            ));
+        }
         let bed = scene
             .beds
             .iter()
@@ -2146,7 +2169,7 @@ fn paint_dwarves(
         if let Some(bed) = bed {
             sprites.blanket(painter, bed.rect, cell, tpx, dwarf.alpha);
         }
-        if !walking && dwarf.pose == Pose::Dig {
+        if !walking && dwarf.pose == Pose::Dig && !landing::waiting(dwarf) {
             let seed = (dwarf.pos.x * 0.37 + dwarf.pos.y * 0.11).rem_euclid(1.0);
             let t = (now_s * 6.0).floor() / 6.0;
             sprites.dirt(painter, cell, facing_right, tpx, t, seed);
@@ -2154,10 +2177,16 @@ fn paint_dwarves(
         if !walking && dwarf.mark == Some(layout::Mark::Stalled) {
             sprites.bonk(painter, cell, tpx, step);
         }
-        if let Some(mark) = dwarf.mark
+        if let Some(mark) = dwarf
+            .mark
+            .or_else(|| landing::waiting(dwarf).then_some(layout::Mark::Alert))
             && !walking
         {
-            let size = (16.0 * px).max(layout::CELL * (tpx - 1.0).max(1.0));
+            let size = if landing::waiting(dwarf) {
+                dwarf.size
+            } else {
+                (16.0 * px).max(layout::CELL * (tpx - 1.0).max(1.0))
+            };
             let mut anchor = cell.center() + vec2(0.25 * dwarf.size, -tpx);
             if mark == layout::Mark::Sleep {
                 // Bedside snores stay under the ceiling, clear of the room's sign.
@@ -2271,6 +2300,9 @@ fn dwarf_action(dwarf: &layout::Dwarf, walking: bool, carrying: bool, king_busy:
             Pose::Write => Action::Write,
             _ => Action::Still,
         };
+    }
+    if !walking && landing::waiting(dwarf) {
+        return Action::Wait;
     }
     match dwarf.pose {
         _ if walking && carrying => Action::Carry,

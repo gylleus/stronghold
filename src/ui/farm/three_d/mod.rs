@@ -254,11 +254,14 @@ impl View {
             self.camera.zoom(ui.input(|i| i.smooth_scroll_delta.y));
         }
         self.camera.sanitize();
-        let scene = layout_in(
+        let mut scene = layout_in(
             input,
             Rect::from_min_size(Pos2::ZERO, world::CANVAS),
             &mut self.rooms,
         );
+        if self.camera.first_person {
+            interior::prepare_queue(&mut scene);
+        }
         let world = if self.camera.first_person {
             World::inside(&scene, &mut self.walk.plan, gold)
         } else {
@@ -499,7 +502,10 @@ impl View {
             Rect::from_min_max(Pos2::ZERO, pos2(1.0, 1.0)),
             Color32::WHITE,
         );
-        if cheers.active() || activity.active() {
+        if cheers.active()
+            || activity.active()
+            || (!reduced_motion && scene.dwarves.iter().any(super::landing::waiting))
+        {
             ui.ctx()
                 .request_repaint_after(std::time::Duration::from_millis(33));
         }
@@ -533,7 +539,10 @@ impl View {
             }
             let selected = selection.contains(&dwarf.id);
             let over = hovered == Some(Target::Dwarf(dwarf.id.clone()));
-            if let Some(mark) = dwarf.mark {
+            if let Some(mark) = dwarf
+                .mark
+                .or_else(|| super::landing::waiting(dwarf).then_some(super::layout::Mark::Alert))
+            {
                 use super::layout::Mark;
                 let badge = match mark {
                     Mark::Alert | Mark::WaitingOnKarl => {
@@ -719,6 +728,32 @@ impl View {
                 });
             }
             None => result.clicked_empty = clicked,
+        }
+        if let Some(marker) = super::landing::marker(&scene) {
+            let at = if self.camera.first_person {
+                interior::queue_position(super::landing::visible_ids(&scene).len()) + Vec3::Y * 0.8
+            } else {
+                world::ground(marker.center()) + Vec3::Y
+            };
+            if let Some(at) = self
+                .camera
+                .project(at, rect)
+                .filter(|at| rect.contains(*at))
+            {
+                let (over, clicked) = super::landing::overflow_ui(
+                    ui,
+                    Rect::from_center_size(at, vec2(44.0, 24.0)),
+                    &scene,
+                    clan,
+                );
+                if over {
+                    result.clicked_empty = false;
+                }
+                if clicked.is_some() {
+                    result.clicked = clicked;
+                    result.clicked_empty = false;
+                }
+            }
         }
         if response.secondary_clicked() {
             self.context_node = match &hovered {
