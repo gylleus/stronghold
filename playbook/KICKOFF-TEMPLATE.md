@@ -59,6 +59,10 @@ paths deleted, `merge_ready`), plus:
   the real request, the real data, the real page. Name it concretely.>
   UI work includes console/network findings, screenshots opened and inspected, relevant
   device/theme checks, and any sign-in or capture blocker (`_AGENT_PROTOCOL.md` _Evidence_).
+  Browser QA is headless only: use the configured headless, isolated `chrome-devtools` MCP
+  or headless Playwright/Puppeteer. Never `open` preview URLs or use Orca's embedded browser
+  as a fallback. Attach desktop/mobile screenshots; give {user} the URL in the report.
+  Only {user}'s explicit request permits a visible browser for that session.
 
 Standalone dwarves (no dispatch) hand over with `report_to_karl {kind: done, summary, url}`,
 using the PR or report link, then stay until {user} says go before `finish_session`. Workers
