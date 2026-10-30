@@ -101,7 +101,7 @@ pub const SHORTCUTS: &[(&str, &str)] = &[
     ("⌘O", "Open the terminal in Orca"),
     (
         "⌘L / Ctrl+L",
-        "Focus the selected dwarf's input at the end of its draft",
+        "Focus the selected dwarf or King input at the end of its draft",
     ),
     ("Enter", "Select node, open its panel"),
     (

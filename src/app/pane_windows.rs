@@ -59,6 +59,7 @@ impl StrongholdApp {
                 if pane == Pane::Farm && !self.ledger_panel.is_open() {
                     self.prepare_hold_focus(ui.ctx());
                 }
+                self.focus_selected_input_shortcut(ui.ctx());
                 let pending_before = self.hold_focus_request.is_some();
                 egui::Frame::central_panel(ui.style()).show(ui, |ui| {
                     ui.set_min_size(ui.available_size());

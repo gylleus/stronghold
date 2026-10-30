@@ -367,3 +367,97 @@ fn selection_request_leaves_old_chat_and_terminal_inputs_and_enables_delete() {
         }
     }
 }
+
+#[test]
+fn cmd_l_routes_to_selected_king_or_dwarf_even_from_a_text_field() {
+    for viewport in [
+        egui::ViewportId::ROOT,
+        ui::dock::Pane::Conversation.viewport_id(),
+    ] {
+        for king in [false, true] {
+            for text_focused in [false, true] {
+                let mut h = Harness::new(false);
+                let selected = if king { NodeId::king() } else { dwarf().id };
+                h.clan.set_selected(Some(&selected));
+                h.selected = Some(selected);
+                h.chat.draft = "King draft 🦀".into();
+                *h.input.draft_mut("worker") = "Dwarf draft 🦀".into();
+                let target = h.available().unwrap();
+                let other = egui::Id::new("other text field");
+                let mut other_text = "unchanged".to_owned();
+                for frame in 0..3 {
+                    let ctx = h.ctx.clone();
+                    let mut output = ctx.run_ui(
+                        egui::RawInput {
+                            viewport_id: viewport,
+                            viewports: [
+                                (egui::ViewportId::ROOT, Default::default()),
+                                (viewport, Default::default()),
+                            ]
+                            .into_iter()
+                            .collect(),
+                            screen_rect: Some(Rect::from_min_size(
+                                Pos2::ZERO,
+                                egui::vec2(760.0, 900.0),
+                            )),
+                            events: match frame {
+                                1 => vec![Event::Key {
+                                    key: egui::Key::L,
+                                    physical_key: None,
+                                    pressed: true,
+                                    repeat: false,
+                                    modifiers: Modifiers::MAC_CMD | Modifiers::COMMAND,
+                                }],
+                                2 => vec![Event::Text("!".into())],
+                                _ => vec![],
+                            },
+                            ..Default::default()
+                        },
+                        |ui| {
+                            if frame == 0 {
+                                ui.memory_mut(|m| {
+                                    m.request_focus(if text_focused {
+                                        other
+                                    } else {
+                                        ui::keys::hold_focus_id()
+                                    })
+                                });
+                            }
+                            assert_eq!(
+                                focus_shortcut(
+                                    ui.ctx(),
+                                    h.available(),
+                                    Some("worker"),
+                                    &h.input,
+                                    &h.chat.draft
+                                ),
+                                frame == 1,
+                            );
+                            ui.add(egui::TextEdit::singleline(&mut other_text).id(other));
+                            h.conversation(ui);
+                        },
+                    );
+                    output.textures_delta.clear();
+                }
+                assert!(h.ctx.memory(|m| m.has_focus(target)));
+                assert_eq!(other_text, "unchanged");
+                assert_eq!(
+                    h.chat.draft,
+                    if king {
+                        "King draft 🦀!"
+                    } else {
+                        "King draft 🦀"
+                    }
+                );
+                assert_eq!(
+                    h.input.draft("worker"),
+                    if king {
+                        "Dwarf draft 🦀"
+                    } else {
+                        "Dwarf draft 🦀!"
+                    }
+                );
+            }
+        }
+    }
+}

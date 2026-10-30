@@ -10,6 +10,7 @@
 //! `--screen-fixture <txt>` previews terminal controls with no live terminal reads.
 //! Combine it with `--rollout <jsonl>` for a full agent pane; `--width <points>` tests narrow panes.
 //! `--click <x,y>` clicks once before capture (for popup screenshots).
+//! `--summary <text>` adds a fixed two-minute-old status summary to an agent fixture.
 //! `--scrollback` selects retained output (use a fixture `orca` on PATH for offline captures).
 
 use std::time::{Duration, Instant};
@@ -45,7 +46,7 @@ fn main() -> eframe::Result {
     let show_scrollback = flag("--scrollback");
     let width = arg("--width").map(|s| s.parse::<f32>().expect("width"));
     let scroll_up = arg("--scroll-up").and_then(|s| s.parse::<f32>().ok());
-    let content = if let Some(path) = arg("--screen-fixture") {
+    let mut content = if let Some(path) = arg("--screen-fixture") {
         agent_content(
             Terminal {
                 handle: "fixture".into(),
@@ -85,6 +86,15 @@ fn main() -> eframe::Result {
             None => panic!("--terminal <handle>, --king, --rollout <path> or --markdown <path>"),
         }
     };
+    if let Some(text) = arg("--summary")
+        && let Content::Agent { node, .. } = &mut content
+    {
+        node.status_summary = Some(stronghold::status_summary::Summary {
+            text,
+            updated_at_ms: -120_000,
+            source: "auto".into(),
+        });
+    }
     let storage = tempfile::tempdir().expect("isolated preview settings");
     eframe::run_native(
         "chat history",

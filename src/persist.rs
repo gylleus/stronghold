@@ -20,6 +20,8 @@ pub struct PersistedState {
     pub seen_gates: std::collections::BTreeSet<String>,
     /// ⌘J hid the King's chat shown when nothing is selected.
     pub chat_hidden: bool,
+    /// Global disclosure state for status summaries in the conversation pane.
+    pub summary_collapsed: bool,
     pub filter: ClanFilter,
     /// The command palette's recently run actions, newest first.
     pub recent_actions: Vec<String>,
@@ -56,6 +58,7 @@ impl Default for PersistedState {
             version: FORMAT_VERSION,
             seen_gates: Default::default(),
             chat_hidden: false,
+            summary_collapsed: false,
             filter: ClanFilter::default(),
             recent_actions: Vec::new(),
             panes: None,
@@ -124,6 +127,7 @@ mod tests {
             },
             seen_gates: BTreeSet::from(["gate_seen".into()]),
             chat_hidden: true,
+            summary_collapsed: true,
             filter: ClanFilter {
                 repos: BTreeSet::from(["stronghold".to_owned()]),
                 states: BTreeSet::from([NodeState::NeedsInput, NodeState::Stalled]),
@@ -155,6 +159,50 @@ mod tests {
                 plan
             },
         }
+    }
+
+    #[test]
+    fn summary_disclosure_survives_restart_and_leaves_details_expanded() {
+        use crate::ui::test_util::{click_label, text_center};
+        let mut snapshot = crate::model::ClanSnapshot::default();
+        snapshot.add_king();
+        let mut node = snapshot.nodes.remove(0);
+        node.status_summary = Some(crate::status_summary::Summary {
+            text: "Checking CI. Next: handoff.".into(),
+            updated_at_ms: 1,
+            source: "auto".into(),
+        });
+        let mut storage = MemoryStorage::default();
+        let mut state = PersistedState::default();
+        assert!(!state.summary_collapsed);
+        for (toggle, collapsed) in [("▾", true), ("▸", false)] {
+            click_label(toggle, |ui| {
+                crate::status_summary::show_chat(ui, &node, 120_001, &mut state.summary_collapsed);
+            });
+            assert_eq!(state.summary_collapsed, collapsed);
+            state.save(&mut storage);
+            state = PersistedState::load(&storage).unwrap();
+            assert_eq!(state.summary_collapsed, collapsed);
+            let ctx = eframe::egui::Context::default();
+            let mut output = ctx.run_ui(Default::default(), |ui| {
+                crate::status_summary::show_chat(ui, &node, 120_001, &mut state.summary_collapsed);
+            });
+            output.textures_delta.clear();
+            assert_eq!(
+                text_center(&output, "Checking CI. Next: handoff.").is_none(),
+                collapsed
+            );
+            assert!(text_center(&output, "updated 2 min ago · auto").is_some());
+            let mut output = ctx.run_ui(Default::default(), |ui| {
+                crate::status_summary::show(ui, &node, 120_001);
+            });
+            output.textures_delta.clear();
+            assert!(text_center(&output, "Checking CI. Next: handoff.").is_some());
+        }
+        storage
+            .0
+            .insert(STORAGE_KEY.into(), "(version:1,chat_hidden:false)".into());
+        assert!(!PersistedState::load(&storage).unwrap().summary_collapsed);
     }
 
     #[test]
