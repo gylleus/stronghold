@@ -1,4 +1,4 @@
-//! The surface temple, scrying basin and rooftop receiver stone.
+//! The surface temple, scrying basin and freestanding receiver stone.
 use super::{
     layout::Scene,
     sprites::Sprites,

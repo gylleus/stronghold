@@ -187,7 +187,7 @@ pub struct Bed {
     pub sleeper: Option<NodeId>,
 }
 
-/// The Envoy temple and its rooftop receiver.
+/// The Envoy temple and its freestanding receiver beside the archive.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct CommsRoom {
     pub chamber: Rect,
@@ -196,6 +196,14 @@ pub struct CommsRoom {
 }
 
 impl CommsRoom {
+    /// The stone and its orbiting runes share one click target, clear of both buildings.
+    pub fn receiver_rect(&self) -> Rect {
+        Rect::from_min_max(
+            self.receiver - vec2(36.0, 48.0) * self.px,
+            self.receiver + vec2(36.0, 0.0) * self.px,
+        )
+    }
+
     pub fn dwarf_position(&self) -> Pos2 {
         self.chamber.min + vec2(28.0, 31.0) * self.px
     }
@@ -519,7 +527,7 @@ pub(super) fn band(size: Vec2, a: f32, crowd: Crowd) -> Band {
     let landing_h = (rows(crowd.landing, landing_per_row) - 1.0) * ROW * a + 1.4 * a;
     let required_surface = (2.4 * a)
         .max(landing_h + 0.8 * a)
-        .max(super::surface::height(crowd.envoy) * surface_px);
+        .max(super::surface::height() * surface_px);
     let surface = required_surface.min(size.y * 0.5);
     // One continuous court. Scale this row independently of the excavations below:
     // adding Audience/review slots must never grow a second royal floor.
