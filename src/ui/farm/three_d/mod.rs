@@ -595,7 +595,7 @@ impl View {
                     .project(foot + Vec3::Y * height, rect)
                     .zip(self.camera.project(foot, rect))
                     .map_or(40.0, |(top, bottom)| top.distance(bottom));
-                frame.paint(&painter, at, size, rect);
+                frame.paint(&painter, at, size);
             }
         }
         let talking = self
