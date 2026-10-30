@@ -12,6 +12,26 @@ use crate::{
     ui::farm::layout::{Area, Pose, Scene, TunnelKey},
 };
 
+pub(super) fn prepare_queue(scene: &mut Scene) {
+    let ids = crate::ui::farm::landing::visible_ids(scene);
+    let mut tail = Vec::new();
+    scene.dwarves.retain(|d| {
+        if ids.iter().skip(5).any(|id| id == &d.id) {
+            tail.push(d.clone());
+            false
+        } else {
+            true
+        }
+    });
+    tail.sort_by(|a, b| a.pos.x.total_cmp(&b.pos.x));
+    tail.append(&mut scene.landing_overflow);
+    scene.landing_overflow = tail;
+}
+
+pub(super) fn queue_position(index: usize) -> Vec3 {
+    Vec3::new(8.5 + index as f32 * 2.4, LEVEL_HEIGHT, 1.0)
+}
+
 pub const EYE_HEIGHT: f32 = 1.55;
 pub const LEVEL_HEIGHT: f32 = 4.8;
 pub(super) const CELL: f32 = 2.0;
@@ -440,6 +460,7 @@ impl World {
                 );
             }
         }
+        let queue = crate::ui::farm::landing::visible_ids(scene);
         let mut positions = HashMap::new();
         let mut counts: HashMap<Area, usize> = HashMap::new();
         let mut miners: HashMap<Area, usize> = HashMap::new();
@@ -457,7 +478,12 @@ impl World {
                 (*index / 5 % 5) as f32 * 1.3 - 2.6,
             );
             let mut at = match scene.destination(dwarf).area() {
-                Area::Landing => Vec3::new(0.0, 0.0, 4.0 + *index as f32 * 1.4),
+                Area::Landing => queue_position(
+                    queue
+                        .iter()
+                        .position(|id| id == &dwarf.id)
+                        .expect("surface member"),
+                ),
                 Area::Comms | Area::Ledger => center + Vec3::new(-0.65, 0.0, 1.0),
                 Area::King => throne + Vec3::new(0.0, 0.0, 1.0),
                 _ => center + offset,
@@ -473,6 +499,9 @@ impl World {
             }
             positions.insert(dwarf.id.clone(), at);
             *index += 1;
+        }
+        for dwarf in &scene.landing_overflow {
+            positions.insert(dwarf.id.clone(), queue_position(queue.len()));
         }
         let obstacles = world
             .blocks
@@ -516,6 +545,49 @@ impl World {
 mod tests {
     use super::*;
     use crate::ui::farm::layout_tests::{scene, snapshot};
+
+    #[test]
+    fn attention_queue_stands_right_of_the_gate_on_walkable_ground() {
+        use crate::{
+            model::{NodeKind, NodeState},
+            ui::farm::layout_tests::node,
+        };
+        let mut snapshot = snapshot();
+        for i in 0..24 {
+            let mut n = node(
+                &format!("queue-{i}"),
+                NodeKind::Terminal,
+                None,
+                NodeState::NeedsInput,
+            );
+            n.worktree_path = Some("/x/orca/workspaces/queue/wt".into());
+            snapshot.nodes.push(n);
+        }
+        let mut scene = scene(&snapshot);
+        prepare_queue(&mut scene);
+        let queue = crate::ui::farm::landing::visible_ids(&scene);
+        assert!(!queue.is_empty() && queue.len() <= 5);
+        assert!(!scene.landing_overflow.is_empty());
+        let world = World::inside(&scene, &mut Plan::default(), 0);
+        let interior = world.interior.as_ref().unwrap();
+        for dwarf in &scene.landing_overflow {
+            let at = world.foot(dwarf);
+            assert_eq!(at, queue_position(queue.len()));
+            assert!(interior.focus(at).is_some());
+        }
+        let mut previous = 7.0;
+        for id in queue {
+            let at = world.foot(scene.dwarf(&id).unwrap());
+            assert!(at.x > previous);
+            assert_eq!(at.y, LEVEL_HEIGHT);
+            assert_eq!(at.z, 1.0);
+            assert!(
+                interior.can_stand(at + Vec3::Y * EYE_HEIGHT),
+                "{id}: {at:?}"
+            );
+            previous = at.x;
+        }
+    }
 
     #[test]
     fn walls_stop_walking_but_doors_join_rooms_and_corridor() {

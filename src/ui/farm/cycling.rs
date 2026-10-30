@@ -43,6 +43,7 @@ fn scene_order(scene: &Scene) -> Vec<NodeId> {
     let mut dwarves: Vec<_> = scene
         .dwarves
         .iter()
+        .chain(&scene.landing_overflow)
         .filter(|d| d.kind != crate::model::NodeKind::Inspector)
         .collect();
     dwarves.sort_by(|a, b| {

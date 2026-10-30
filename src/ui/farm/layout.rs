@@ -266,6 +266,8 @@ pub struct Scene {
     pub beds: Vec<Bed>,
     /// In draw order: parents before the subagents trailing them.
     pub dwarves: Vec<Dwarf>,
+    /// Collapsed surface tail, in queue order; accessible through the +N menu.
+    pub landing_overflow: Vec<Dwarf>,
     /// Dwarves with a PR ready for review: one coin each on the storage pile.
     pub pr_ready: usize,
 }
@@ -429,7 +431,7 @@ impl Scene {
     /// Texture foot, with the stone threshold sunk into the turf. The drawing has two
     /// texels of padding below its base, so this seats the stone one texel into the rock.
     pub fn user_portal(&self) -> Pos2 {
-        let left = self.landing.right();
+        let left = self.landing.left() - 2.8 * self.cell();
         pos2(
             left + 0.3 * self.cell() + PORTAL_W / 2.0 * self.px,
             self.surface_y + 3.0 * self.px,
@@ -439,7 +441,8 @@ impl Scene {
     /// Rubble stays right of the portal and waiting dwarves; reserve a worker-width gap.
     /// This reservation does not alter any room or tunnel geometry.
     pub fn rubble_space(&self) -> Rect {
-        let left = self.user_portal().x + (PORTAL_W / 2.0 + 44.0) * self.px;
+        let left = (self.landing.right() + 0.5 * self.cell())
+            .max(self.user_portal().x + (PORTAL_W / 2.0 + 44.0) * self.px);
         Rect::from_min_max(
             pos2(left, self.rect.top() + 6.0 * self.px),
             pos2(
@@ -471,7 +474,10 @@ impl Scene {
     }
 
     pub fn dwarf(&self, id: &NodeId) -> Option<&Dwarf> {
-        self.dwarves.iter().find(|a| &a.id == id)
+        self.dwarves
+            .iter()
+            .chain(&self.landing_overflow)
+            .find(|a| &a.id == id)
     }
 }
 
@@ -501,7 +507,6 @@ pub(super) struct Band {
     pub surface_fits: bool,
     landing_left: f32,
     landing_right: f32,
-    landing_per_row: usize,
     storage_h: f32,
     surface_px: f32,
     court_cell: f32,
@@ -517,17 +522,14 @@ impl Band {
 
 // Fitting and placement share the same reservations for the rune stone, room and waiting dwarves.
 pub(super) fn band(size: Vec2, a: f32, crowd: Crowd) -> Band {
-    let rows = |n: usize, per_row: usize| n.div_ceil(per_row).max(1) as f32;
     // Buildings keep their own scale, so even a packed hold has a usable surface.
     let surface_px = super::surface::scale(size, a / CELL, crowd.envoy);
     let buildings_w = super::surface::width(crowd.envoy) * surface_px;
-    let landing_left = buildings_w + 1.5 * a;
-    let landing_right = (size.x * if crowd.envoy { 0.4 } else { 0.3 }).max(landing_left + SLOT * a);
-    let landing_per_row = (((landing_right - landing_left) / (SLOT * a)).floor() as usize).max(1);
-    let landing_h = (rows(crowd.landing, landing_per_row) - 1.0) * ROW * a + 1.4 * a;
-    let required_surface = (2.4 * a)
-        .max(landing_h + 0.8 * a)
-        .max(super::surface::height() * surface_px);
+    let landing_left = buildings_w + 2.75 * a;
+    let free = (size.x - landing_left).max(0.0);
+    let rubble_w = (5.25 * a).min(free * 0.3);
+    let landing_right = (size.x - rubble_w - 0.25 * a).max(landing_left);
+    let required_surface = (2.4 * a).max(super::surface::height() * surface_px);
     let surface = required_surface.min(size.y * 0.5);
     // One continuous court. Scale this row independently of the excavations below:
     // adding Audience/review slots must never grow a second royal floor.
@@ -550,7 +552,6 @@ pub(super) fn band(size: Vec2, a: f32, crowd: Crowd) -> Band {
         surface_fits: required_surface <= size.y * 0.5,
         landing_left,
         landing_right,
-        landing_per_row,
         storage_h,
         surface_px,
         court_cell,
@@ -1043,13 +1044,10 @@ fn layout_rooms(input: &FarmInput, rect: Rect, plan: &mut RoomPlan) -> Scene {
     let a = CELL * px;
     let sub = (CELL * (px - 1.0).max(1.0)).min(a);
 
-    // The surface landing can wrap; the court beneath it always stays one row.
+    // Both the surface queue and the court stay on one row.
     let band = band(rect.size(), a, crowd);
     let Band {
-        surface,
-        landing_per_row,
-        storage_h,
-        ..
+        surface, storage_h, ..
     } = band;
     let surface_y = rect.top() + surface;
     let landing_left = rect.left() + band.landing_left;
@@ -1196,11 +1194,7 @@ fn layout_rooms(input: &FarmInput, rect: Rect, plan: &mut RoomPlan) -> Scene {
             Home::Landing => {
                 let k = landing_n;
                 landing_n += 1;
-                let (row, col) = (k / landing_per_row, k % landing_per_row);
-                let pos = pos2(
-                    landing.left() + (col as f32 + 0.5) * SLOT * a,
-                    surface_y - 0.5 * a - row as f32 * ROW * a,
-                );
+                let pos = pos2(landing.center().x, surface_y - 0.5 * a);
                 (Spot::Landing(k), pos)
             }
             Home::Storage => {
@@ -1363,7 +1357,7 @@ fn layout_rooms(input: &FarmInput, rect: Rect, plan: &mut RoomPlan) -> Scene {
             dwarf.mark = Some(Mark::WaitingOnKarl);
         }
     }
-    Scene {
+    let mut scene = Scene {
         rect,
         px,
         surface_y,
@@ -1377,8 +1371,11 @@ fn layout_rooms(input: &FarmInput, rect: Rect, plan: &mut RoomPlan) -> Scene {
         tunnels,
         beds,
         dwarves,
+        landing_overflow: Vec::new(),
         pr_ready,
-    }
+    };
+    super::landing::arrange(&mut scene);
+    scene
 }
 
 /// Keep review groups together to the left of the stacked treasury display.

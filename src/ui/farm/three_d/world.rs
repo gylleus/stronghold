@@ -322,7 +322,13 @@ impl World {
                 && distance < nearest.0
                 && local.dot(right).abs() < height * 0.38
                 && local.y >= 0.0
-                && local.y <= height
+                && local.y
+                    <= height
+                        * if farm::landing::waiting(dwarf) {
+                            1.32
+                        } else {
+                            1.0
+                        }
             {
                 nearest = (distance, Some(Target::Dwarf(dwarf.id.clone())));
             }
@@ -372,7 +378,7 @@ impl World {
             let frame = cheers
                 .frame(&dwarf.id, now, still)
                 .filter(|_| dwarf.pose != farm::layout::Pose::Sleep);
-            let lift = frame.map_or(0.0, |f| f.lift());
+            let lift = frame.map_or(0.0, |f| f.lift()) + farm::landing::lift(dwarf, now, still);
             let stretch = frame.map_or(0.0, |f| f.stretch());
             let right = camera.right() * height * 0.8 * (1.0 - stretch * 0.6);
             let bottom = base + Vec3::Y * height * (lift - 0.10);
