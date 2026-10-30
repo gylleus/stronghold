@@ -24,7 +24,9 @@
 //! `--inspector` shows the idle patrol; `--inspector-target NODE_ID` previews a live visit.
 //! `--audience N` puts N working dwarves in saved Audience slots for layout captures.
 //! `--taskmasters` shows coordinators in every state, plus a parked coordinator and attendant.
-//! The surface carries a heap per worktree: the
+//! `--rubble-shot --heaps N --heap-mib M` captures exactly N stale worktrees, each M MiB.
+//! Add `--cleanup-shot` to capture halfway through a synthetic cleanup.
+//! The surface carries worktree rubble: the
 //! agents' own and a few with nobody in them, or `--heaps N` of them; `--hammer` runs the worktree
 //! cleanup's hammer on one. Every few seconds one worker
 //! flips between working and waiting on the user, so dwarves walk; B broadcasts, S asks for a status
@@ -102,6 +104,7 @@ fn main() -> eframe::Result {
     let audience_count = value("--audience")
         .and_then(|n| n.parse().ok())
         .unwrap_or(0);
+    let heap_bytes = value("--heap-mib").map(|v| v.parse::<u64>().expect("MiB") * 1024 * 1024);
     let parked = value("--parked-count")
         .map(|n| n.parse::<usize>().expect("a number of parked dwarves"))
         .unwrap_or_else(|| {
@@ -392,6 +395,9 @@ fn main() -> eframe::Result {
                 thinking: false,
                 hammer,
                 worktrees,
+                rubble_shot: args.iter().any(|a| a == "--rubble-shot"),
+                cleanup_shot: args.iter().any(|a| a == "--cleanup-shot"),
+                heap_bytes,
             }))
         }),
     )
@@ -431,7 +437,10 @@ struct Demo {
     stage: u8,
     /// The cleanup panel running the hammer, and the temporary data dir holding its marker.
     hammer: Option<(WorktreePanel, tempfile::TempDir)>,
-    /// One heap each on the surface.
+    rubble_shot: bool,
+    cleanup_shot: bool,
+    heap_bytes: Option<u64>,
+    /// Synthetic stale worktrees.
     worktrees: Vec<Worktree>,
 }
 
@@ -445,13 +454,17 @@ fn worktrees(snapshot: &ClanSnapshot, count: Option<usize>) -> Vec<Worktree> {
         .filter_map(|n| n.worktree_path.clone())
         .map(|path| worktree(&path))
         .collect();
+    if count.is_some() {
+        out.clear();
+    }
     let count = count.unwrap_or(out.len() + 4);
-    out.truncate(count);
     for i in 0..count.saturating_sub(out.len()) {
-        out.push(worktree(&format!(
-            "/x/orca/workspaces/stronghold/{}",
-            STALE[i % STALE.len()]
-        )));
+        let name = if i == 0 {
+            STALE[0].to_string()
+        } else {
+            format!("{}-{i}", STALE[i % STALE.len()])
+        };
+        out.push(worktree(&format!("/x/orca/workspaces/stronghold/{name}")));
     }
     for (i, tree) in out.iter_mut().enumerate() {
         tree.created_at = Some(i as i64);
@@ -466,7 +479,7 @@ fn worktrees(snapshot: &ClanSnapshot, count: Option<usize>) -> Vec<Worktree> {
 }
 
 /// Synthetic planner verdicts; production uses the real cleanup evaluation.
-fn stale_plan(trees: &[Worktree]) -> stronghold::worktrees::Plan {
+fn stale_plan(trees: &[Worktree], bytes: Option<u64>) -> stronghold::worktrees::Plan {
     use stronghold::worktrees::{Plan, PlanEntry, Verdict};
     Plan {
         entries: trees
@@ -476,6 +489,7 @@ fn stale_plan(trees: &[Worktree]) -> stronghold::worktrees::Plan {
                 id: w.id.clone(),
                 name: w.name().into(),
                 path: w.path.clone(),
+                bytes,
                 verdict: Verdict {
                     remove: i % 3 != 2,
                     archivable: i % 3 == 2,
@@ -770,11 +784,31 @@ impl eframe::App for Demo {
                     panel.tick(None, now_ms);
                     panel.cleanup_job()
                 });
+                let hammer = if self.cleanup_shot {
+                    let done = if self.started.elapsed() >= Duration::from_millis(600) {
+                        self.worktrees.len() / 2
+                    } else {
+                        0
+                    };
+                    Some(rubble::CleanupJob {
+                        total: self.worktrees.len(),
+                        done,
+                        current: self.worktrees.get(done).map(|w| w.id.clone()),
+                        cleared: self
+                            .worktrees
+                            .iter()
+                            .take(done)
+                            .map(|w| w.id.clone())
+                            .collect(),
+                    })
+                } else {
+                    hammer
+                };
                 self.farm.set_rubble(
                     rubble::sites(
                         &self.worktrees,
                         &self.snapshot.nodes,
-                        Some(&stale_plan(&self.worktrees)),
+                        Some(&stale_plan(&self.worktrees, self.heap_bytes)),
                     ),
                     hammer,
                 );
@@ -1060,6 +1094,11 @@ impl eframe::App for Demo {
             }
             1 => {
                 if let Some(image) = image {
+                    if self.rubble_shot {
+                        self.save_shot(&image, "");
+                        ui.ctx().send_viewport_cmd(egui::ViewportCommand::Close);
+                        return;
+                    }
                     self.captures.push((image, ""));
                     if self.ship_it {
                         let target = self
