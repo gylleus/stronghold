@@ -190,7 +190,8 @@ impl View {
             && !egui::Popup::is_any_open(ctx)
     }
 
-    pub fn show(
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn show(
         &mut self,
         ui: &mut egui::Ui,
         input: &FarmInput<'_>,
@@ -198,6 +199,7 @@ impl View {
         art: &ArtSettings,
         gold: u64,
         reduced_motion: bool,
+        cheers: &super::pr_cheer::Cheers,
     ) -> (FarmResponse, bool) {
         let (rect, response) = ui.allocate_exact_size(
             ui.available_size().max(Vec2::splat(1.0)),
@@ -406,9 +408,21 @@ impl View {
             (pixels.x * scale).round().max(1.0) as u32,
             (pixels.y * scale).round().max(1.0) as u32,
         ];
-        let key = world::atlas_key(&scene, art);
+        let now = ui.input(|i| i.time);
+        let cheering: std::collections::BTreeSet<_> = cheers
+            .frames(now, reduced_motion)
+            .filter_map(|(id, _)| id)
+            .filter(|id| {
+                !reduced_motion
+                    && scene
+                        .dwarf(id)
+                        .is_some_and(|d| d.pose != super::layout::Pose::Sleep)
+            })
+            .cloned()
+            .collect();
+        let key = format!("{}{:?}", world::atlas_key(&scene, art), cheering);
         if self.gpu.is_none() || key != self.atlas_key {
-            let (atlas, columns) = world::atlas(&scene, art);
+            let (atlas, columns) = world::atlas(&scene, art, &cheering);
             if let Some(gpu) = &self.gpu {
                 gpu.lock().expect("hold renderer").atlas(state, &atlas);
             } else {
@@ -429,7 +443,14 @@ impl View {
             self.animation_time
                 .unwrap_or_else(|| ui.input(|i| i.time) as f32)
         };
-        let mut vertices = world.vertices(&scene, &self.camera, self.atlas_columns);
+        let mut vertices = world.vertices(
+            &scene,
+            &self.camera,
+            self.atlas_columns,
+            cheers,
+            now,
+            reduced_motion,
+        );
         if !reduced_motion {
             vertices.extend(world.animated_mesh(&scene, &self.camera, time));
         }
@@ -469,6 +490,10 @@ impl View {
             Rect::from_min_max(Pos2::ZERO, pos2(1.0, 1.0)),
             Color32::WHITE,
         );
+        if cheers.active() {
+            ui.ctx()
+                .request_repaint_after(std::time::Duration::from_millis(33));
+        }
         let mut occupied = Vec::<Rect>::new();
         for (label, position) in &world.labels {
             if self.camera.first_person
@@ -538,6 +563,30 @@ impl View {
                         .map_or(dwarf.id.as_str(), |n| n.label.as_str());
                     caption(&painter, p, name, Color32::WHITE);
                 }
+            }
+        }
+        for (target, frame) in cheers.frames(now, reduced_motion) {
+            let dwarf = target
+                .and_then(|id| scene.dwarf(id))
+                .filter(|d| d.pose != super::layout::Pose::Sleep);
+            let (foot, height) = dwarf.map_or((world::ground(scene.storage.center()), 2.0), |d| {
+                (world.foot(d), world.body_height(d))
+            });
+            let center = foot + Vec3::Y * height * 0.5;
+            if self.camera.first_person && !world.unobstructed(self.camera.eye(), center) {
+                continue;
+            }
+            if let Some(at) = self
+                .camera
+                .project(center, rect)
+                .filter(|p| rect.contains(*p))
+            {
+                let size = self
+                    .camera
+                    .project(foot + Vec3::Y * height, rect)
+                    .zip(self.camera.project(foot, rect))
+                    .map_or(40.0, |(top, bottom)| top.distance(bottom));
+                frame.paint(&painter, at, size, rect);
             }
         }
         let talking = self
