@@ -1045,7 +1045,7 @@ impl FarmView {
                 });
             let center = camera_transform * center;
             if rect.contains(center) {
-                frame.paint(&painter, center, size * camera_transform.scaling, rect);
+                frame.paint(&painter, center, size * camera_transform.scaling);
             }
         }
 
