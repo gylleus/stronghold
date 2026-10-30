@@ -49,6 +49,9 @@ use std::time::{Duration, Instant};
 #[path = "support/parkour.rs"]
 mod parkour;
 
+#[path = "support/file_activity_proposal.rs"]
+mod file_activity_proposal;
+
 use eframe::egui;
 use stronghold::ledger::{Entry, Shelf};
 use stronghold::model::{
@@ -269,6 +272,7 @@ fn main() -> eframe::Result {
                     .unwrap()
                     .state = NodeState::Working;
             }
+            file_activity_proposal::fixture(&mut snapshot);
             let mut clan = ClanView::new();
             clan.sync(&snapshot);
             clan.set_pr_ready(HashSet::from([
@@ -812,7 +816,9 @@ impl eframe::App for Demo {
                     ),
                     hammer,
                 );
+                let proposal_rect = ui.available_rect_before_wrap();
                 let response = self.farm.show(ui, &self.snapshot, &mut self.clan);
+                file_activity_proposal::paint(ui, proposal_rect, &self.snapshot, &self.clan);
                 if let Some(id) = &response.clicked {
                     self.clan.click_node(id, false);
                 }
