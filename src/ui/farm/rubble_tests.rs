@@ -20,6 +20,7 @@ fn site(name: &str) -> Site {
         id: format!("repo::/w/{name}"),
         name: name.into(),
         health: Health::Removable,
+        bytes: Some(1024 * 1024 * 1024),
     }
 }
 
@@ -89,105 +90,112 @@ fn only_planner_stale_entries_are_drawn_and_archive_work_is_distinct() {
     assert!(rubble::sites(&trees, &nodes, Some(&Plan::default())).is_empty());
 }
 
-/// Every heap stands on the surface across the farm, sized by its id, the same
-/// every frame.
 #[test]
-fn heaps_stand_on_the_surface() {
-    let scene = farm();
-    let sites = sites(30);
-    let rubble = rubble::place(&scene, &sites);
-    assert_eq!(rubble.heaps.len(), 30, "one heap each");
-    assert_eq!((rubble.more, rubble.sign), (0, None));
-    assert_eq!(rubble, rubble::place(&scene, &sites), "deterministic");
-    let full = rubble::texel(&scene, rubble::FULL);
-    for heap in &rubble.heaps {
-        assert!(
-            heap.k <= full && heap.k >= 0.5 * scene.px - 0.01,
-            "{}",
-            heap.k
-        );
-        assert_eq!(heap.foot.y, scene.surface_y + scene.px, "on the surface");
-        let rect = heap.rect();
-        assert!(rect.left() >= scene.rect.left(), "inside the farm");
-        assert!(rect.right() <= scene.rect.right());
-        assert!(rect.top() >= scene.rect.top(), "under the top");
+fn size_and_appearance_grow_with_count_and_bytes_and_are_capped() {
+    use rubble::Appearance;
+    assert_eq!(Appearance::new(0, u64::MAX).scale, 0.0);
+    for bytes in [0, 1024, 1 << 30, 1 << 40, u64::MAX] {
+        let mut previous = Appearance::new(0, bytes);
+        for count in [1, 2, 8, 32, 1000, usize::MAX] {
+            let next = Appearance::new(count, bytes);
+            assert!(next.scale >= previous.scale && next.tier >= previous.tier);
+            assert!(next.scale <= 2.0 && next.tier <= 3);
+            previous = next;
+        }
     }
-    let mut sizes: Vec<f32> = rubble.heaps.iter().map(|t| t.k).collect();
-    sizes.sort_by(f32::total_cmp);
-    assert!(sizes[29] - sizes[0] > sizes[29] / 4.0, "sizes vary");
-    let small = rubble::place(&scene, &sites[..1]).heaps[0].k;
-    assert_eq!(
-        small,
-        rubble.heap(&sites[0].id).unwrap().k,
-        "a heap keeps its size"
-    );
+    let mut previous = Appearance::new(1, 0);
+    for bytes in [1 << 28, 1 << 30, 1 << 34, 1 << 40, u64::MAX] {
+        let next = Appearance::new(1, bytes);
+        assert!(next.scale >= previous.scale && next.tier >= previous.tier);
+        previous = next;
+    }
+    assert_eq!(Appearance::new(1, 0).tier, 0);
+    assert_eq!(Appearance::new(8, 0).tier, 1);
+    assert_eq!(Appearance::new(36, 0).tier, 2);
+    assert_eq!(Appearance::new(100, 0).tier, 3);
+    assert!(Appearance::new(1, 1 << 34).scale > Appearance::new(1, 0).scale);
 }
 
-/// The rubble grows from the left like a loading bar, oldest first: the more worktrees, the
-/// further right it reaches, all the way at [`rubble::FILL_AT`].
 #[test]
-fn the_rubble_fills_from_the_left() {
-    let scene = farm();
-    let reach = |n: usize| {
-        let rubble = rubble::place(&scene, &sites(n));
-        rubble
-            .heaps
-            .iter()
-            .map(|t| t.foot.x)
-            .fold(f32::MIN, f32::max)
-    };
-    let mut last = f32::MIN;
-    for n in [2, 5, 10, 20, rubble::FILL_AT] {
-        let r = reach(n);
-        assert!(r > last, "{n} worktrees reach further ({r} after {last})");
-        last = r;
+fn shared_heap_stays_beside_portal_and_clear_of_dwarves_at_all_sizes() {
+    use super::layout::{self, FarmInput, PORTAL_H, PORTAL_W};
+    use eframe::egui::{Rect, pos2};
+    for size in [
+        vec2(320.0, 400.0),
+        vec2(600.0, 600.0),
+        vec2(1280.0, 800.0),
+        vec2(2400.0, 1400.0),
+    ] {
+        for waiting in [0, 1, 12, 80] {
+            let mut snapshot = snapshot();
+            for i in 0..waiting {
+                snapshot.nodes.push(node(
+                    &format!("waiting-{i}"),
+                    NodeKind::Terminal,
+                    None,
+                    NodeState::NeedsInput,
+                ));
+            }
+            let scene = layout::layout(
+                &FarmInput {
+                    snapshot: &snapshot,
+                    attention: &[],
+                    hidden: &Default::default(),
+                    pr_ready: &Default::default(),
+                    building: &Default::default(),
+                    now_ms: 0,
+                },
+                Rect::from_min_size(pos2(20.0, 30.0), size),
+            );
+            let portal = Rect::from_min_size(
+                scene.user_portal() - vec2(PORTAL_W / 2.0, PORTAL_H) * scene.px,
+                vec2(PORTAL_W, PORTAL_H) * scene.px,
+            );
+            for n in [1, 8, 80, 1000] {
+                let sites = sites(n);
+                let rubble = rubble::place(&scene, &sites);
+                assert_eq!(rubble, rubble::place(&scene, &sites));
+                let heap = rubble.heap.as_ref().expect("one heap even in small panes");
+                assert_eq!(heap.sites.len(), n);
+                assert!(
+                    scene.rect.contains_rect(heap.rect()),
+                    "{size:?}, {waiting}, {n}"
+                );
+                assert!(!portal.intersects(heap.rect()));
+                assert!(heap.rect().left() > portal.right());
+                for dwarf in &scene.dwarves {
+                    let body = Rect::from_center_size(dwarf.pos, vec2(dwarf.size, dwarf.size));
+                    assert!(
+                        !heap.rect().intersects(body),
+                        "heap overlaps {:?}",
+                        dwarf.spot
+                    );
+                }
+                assert!(rubble::hit(&rubble, heap.rect().center()).is_some());
+                assert!(rubble::hit(&rubble, portal.center()).is_none());
+            }
+        }
     }
-    assert!(
-        reach(5) < scene.rect.center().x + scene.rect.width() / 4.0,
-        "5 stay left"
-    );
-    assert!(
-        reach(rubble::FILL_AT) > scene.rect.right() - 6.0 * scene.cell(),
-        "a full rubble reaches the right end"
-    );
-    let rubble = rubble::place(&scene, &sites(20));
-    let x = |i: usize| rubble.heap(&format!("repo::/w/wt-{i}")).unwrap().foot.x;
-    assert!(x(0) < x(10) && x(10) < x(19), "oldest at the left");
+    assert!(rubble::place(&farm(), &[]).heap.is_none());
 }
 
-/// Up to [`rubble::MAX_HEAPS`] every worktree is a heap; past that the newest go on a "+N"
-/// sign.
 #[test]
-fn a_crowd_is_all_heaps_up_to_the_cap() {
-    let scene = farm();
-    for n in [1, 35, 80, rubble::MAX_HEAPS, rubble::MAX_HEAPS + 25] {
-        let rubble = rubble::place(&scene, &sites(n));
-        assert_eq!(rubble.heaps.len() + rubble.more, n, "{n} worktrees");
-        assert_eq!(rubble.heaps.len(), n.min(rubble::MAX_HEAPS));
-        assert_eq!(rubble.sign.is_some(), rubble.more > 0);
-    }
-    let capped = rubble::place(&scene, &sites(rubble::MAX_HEAPS + 1));
-    assert!(
-        capped
-            .heap(&format!("repo::/w/wt-{}", rubble::MAX_HEAPS))
-            .is_none()
-    );
-}
-
-/// Hovering a heap finds it, the one in front where they overlap.
-#[test]
-fn hovering_finds_the_heap() {
-    let scene = farm();
-    let rubble = rubble::place(&scene, &sites(8));
-    for heap in &rubble.heaps {
-        let at = heap.foot - vec2(0.0, heap.rect().height() / 2.0);
-        let found = rubble::hit(&rubble, at).expect("a heap there");
-        assert!(
-            found.site.id == heap.site.id || !found.back,
-            "front row wins"
-        );
-    }
-    assert!(rubble::hit(&rubble, scene.throne_hall.center()).is_none());
+fn aggregate_tooltip_keeps_sizes_archive_status_and_largest_names() {
+    let mut sites = sites(5);
+    sites[0].bytes = None;
+    sites[1].bytes = Some(9 << 30);
+    sites[1].health = Health::Archive;
+    let heap = rubble::place(&farm(), &sites).heap.unwrap();
+    assert_eq!(heap.bytes, 12 << 30);
+    let text = RubbleView::tooltip(&heap);
+    assert!(text.contains("5 stale worktrees"));
+    assert!(text.contains("12.0 GB total measured"));
+    assert!(text.contains("1 size unknown"));
+    assert!(text.contains("1 require archive"));
+    assert!(text.find("wt-1").unwrap() < text.find("wt-2").unwrap());
+    assert!(!text.contains("wt-0"));
+    sites[0].bytes = Some(u64::MAX);
+    assert_eq!(rubble::place(&farm(), &sites).heap.unwrap().bytes, u64::MAX);
 }
 
 /// A heap whose worktree closes bursts; the hammer clears its heaps before the next poll; a gap
@@ -197,10 +205,24 @@ fn closed_worktrees_scatter() {
     let scene = farm();
     let mut view = RubbleView::default();
     view.set(sites(3), None);
-    assert_eq!(view.layout(&scene, 0.0, false, false).heaps.len(), 3);
+    assert_eq!(
+        view.layout(&scene, 0.0, false, false)
+            .heap
+            .unwrap()
+            .sites
+            .len(),
+        3
+    );
     assert!(!view.animating());
     view.set(sites(2), None);
-    assert_eq!(view.layout(&scene, 1.0, false, false).heaps.len(), 2);
+    assert_eq!(
+        view.layout(&scene, 1.0, false, false)
+            .heap
+            .unwrap()
+            .sites
+            .len(),
+        2
+    );
     assert!(view.animating(), "the closed one scatters");
     assert!(!{
         view.layout(&scene, 10.0, false, false);
@@ -215,9 +237,24 @@ fn closed_worktrees_scatter() {
     };
     view.set(sites(2), Some(job));
     let rubble = view.layout(&scene, 11.0, false, false);
-    assert!(rubble.heap(&site("wt-0").id).is_none(), "cleared at once");
     assert!(
-        rubble.heap(&site("wt-1").id).is_some(),
+        !rubble
+            .heap
+            .as_ref()
+            .unwrap()
+            .sites
+            .iter()
+            .any(|s| s.id == site("wt-0").id),
+        "cleared at once"
+    );
+    assert!(
+        rubble
+            .heap
+            .as_ref()
+            .unwrap()
+            .sites
+            .iter()
+            .any(|s| s.id == site("wt-1").id),
         "still being cleared"
     );
 
@@ -235,8 +272,8 @@ fn each_hammer_contact_emits_dust_chips_and_sparks() {
     for phase in [0.0, 0.32, 0.439, 0.79, 1.0] {
         assert_eq!(impact_particles(phase, 17).count(), 0, "outside contact");
     }
-    for cycle in [0.0, 0.65, 1.3] {
-        let phase = super::hammer::phase(cycle + 0.36, false);
+    for cycle in [0.0, 1.0, 2.0] {
+        let phase = super::hammer::phase((cycle + 0.55) * super::hammer::CYCLE_S, false);
         let particles: Vec<_> = impact_particles(phase, 17).collect();
         assert_eq!(particles.len(), 12, "bounded on every stroke");
         for kind in [ParticleKind::Dust, ParticleKind::Chip, ParticleKind::Spark] {
@@ -301,7 +338,7 @@ fn cleared_heap_bursts_once_and_expires_even_while_cleanup_is_reported() {
             ..CleanupJob::default()
         }),
     );
-    assert!(view.layout(&scene, 1.0, false, false).heaps.is_empty());
+    assert!(view.layout(&scene, 1.0, false, false).heap.is_none());
     view.layout(&scene, 1.0 + rubble::BREAK_S, false, false);
     view.set(Vec::new(), None);
     view.layout(&scene, 3.0, false, false);
@@ -333,17 +370,13 @@ fn reduced_motion_and_leaving_the_farm_discard_break_effects() {
 fn bulk_cleanup_caps_bursts_and_drops_them_after_the_fade() {
     let scene = farm();
     let mut view = RubbleView::default();
-    view.set(sites(rubble::MAX_HEAPS), None);
+    view.set(sites(160), None);
     view.layout(&scene, 0.0, false, false);
     view.set(Vec::new(), None);
     view.layout(&scene, 1.0, false, false);
-    assert_eq!(view.burst_count(), rubble::MAX_BURSTS);
+    assert_eq!(view.burst_count(), 1);
     view.layout(&scene, 1.1, false, false);
-    assert_eq!(
-        view.burst_count(),
-        rubble::MAX_BURSTS,
-        "no duplicate bursts"
-    );
+    assert_eq!(view.burst_count(), 1, "no duplicate bursts");
     view.layout(&scene, 1.0 + rubble::BREAK_S, false, false);
     assert_eq!(view.burst_count(), 0);
     assert!(!view.animating(), "no repaint needed after the fade");

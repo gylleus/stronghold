@@ -156,13 +156,40 @@ Clan event: worker_done from fix-login: PR open — msg msg_1. Read in full with
   a row the user gets one notification naming the Run and the error.
 - The forwarded set is saved in `forwarded.json` next to `settings.json`, so
   events that arrived while Stronghold was down (up to 6 h old) are forwarded
-  on start. Without that file only the last 10 min replay.
-- It types only into a live Claude session. If the coordinator's terminal
-  shows a shell (the session exited), events wait, and after 5 min the user gets
-  one notification for that Run.
-- Runs that still have an attendant are left to it.
+  on start. Pending events are also saved before sending and survive restarts,
+  inbox eviction and the age limit until delivered. Without that file only the
+  last 10 min replay.
+- Local agent detection follows the process tree of Orca's PTY, including
+  detached panes and changed Claude version paths. Transcript resolution is
+  independent; a missing transcript or preview is not evidence of process exit.
+- Before forwarding, Stronghold checks the foreground process and reads the
+  current screen. Shells, menus and occupied composers keep their events queued.
+  Unverified input waits; after 5 min the user gets a notification distinguishing
+  an absent process from unresolved detection or a live background agent.
+- Runs that still have an attendant leave bus events to it; synthetic failure digests
+  still go to the effective coordinator.
 - `whip.forward_events` (default on) switches it off. Forwarding stays live
   when the whip is in dry run: it delivers facts and nudges nobody.
+
+### Failed-task digests
+
+After 15 minutes without a retry, a run's genuinely failed tasks produce one
+`Clan event: 2 failed, no retry: <task, reason>` digest. Launch-race tasks whose
+workers are still alive are excluded. Coordinator chatter does not clear failures;
+a status change or a replacement dispatch does. Delivery stays live in dry run.
+
+A run gets at most one digest per continuous episode of unresolved failed attempts,
+including across restarts and partial retries. When no old attempt remains, a later
+failure starts a new episode. Pending digests are revalidated before delivery so a
+retry cancels obsolete reasons. The run card's **Show failures** lists the current
+reasons and available last output; reused terminals do not supply another task's output.
+
+After an hour, the run gets one blocked entry in Karl's Reports/attention queue,
+without a per-task notification. Its summary follows remaining failures, it clears
+when handled, and acknowledgement lasts for that episode. Delivery episodes live in
+`forwarded.json`; attention episodes live in `failure-episodes.json` beside the
+existing report store. Missing completion timestamps remain visible on the run card
+but do not invent an age for timed escalation.
 
 ## Stronghold senders
 
@@ -197,3 +224,23 @@ authority.
   not a stalled worker.
 - The attendant is now a fallback for when Stronghold isn't running: event
   forwarding and the worker nudge cover its job.
+
+## Waiting for Karl and repeat stalls
+
+Stronghold shares Inspector's review hold (`ReviewQueue::holds_review`) with the
+whip. A held PR, current-dispatch `merge_ready` awaiting a known merge/close,
+unacknowledged report, pending task gate, or NeedsInput question exempts its
+terminal from stall rules. The snapshot clears any older Stalled mark and shows
+“Waiting on Karl”; reporting to Karl or marking a PR also counts as coordinator
+activity. Releasing a review hold in Inspector releases the same whip exemption.
+
+A stall episode survives `whip.recovery_ticks` clear ticks (default 3); the next
+clear tick ends it. The absent finding stops contributing to Stalled immediately.
+An episode escalates once. Each later episode for that target doubles its cooldown,
+including the gap after the previous escalation, up to `whip.max_cooldown_ms`
+(default 80 minutes, never below the configured base cooldown). The base remains
+10 minutes and the stall threshold remains 15 minutes. Dry run remains on by default.
+
+Before terminal text is sent, the executor reads the terminal and its current
+screen. Claude and Codex must have a live, empty composer; shells, unreadable
+screens, prompts and drafts refuse the send. Tests use a fake Orca executable.

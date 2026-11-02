@@ -1,4 +1,4 @@
-//! The app side of the dock: one tab viewer drawing each pane with the app's own methods.
+//! Shared pane drawing and the main window's dock viewer.
 
 use eframe::egui;
 use egui_dock::tab_viewer::OnCloseResponse;
@@ -12,6 +12,8 @@ use crate::ui::dock::Pane;
 struct Panes<'a> {
     app: &'a mut StrongholdApp,
     now_ms: i64,
+    can_remove: bool,
+    pop_request: &'a mut Option<Pane>,
 }
 
 impl TabViewer for Panes<'_> {
@@ -22,38 +24,41 @@ impl TabViewer for Panes<'_> {
     }
 
     fn title(&mut self, tab: &mut Pane) -> egui::WidgetText {
-        match tab {
-            Pane::Sidebar => "Clan".into(),
-            Pane::Farm => "Hold".into(),
-            Pane::Details => "Details".into(),
-            Pane::Conversation => self.app.conversation_title().into(),
-            Pane::Notifications => self.app.notifications_title().into(),
-            Pane::Envoy => "Envoy".into(),
-            Pane::Ledger => "Ledger".into(),
-        }
+        self.app.pane_title(*tab).into()
     }
 
     fn ui(&mut self, ui: &mut egui::Ui, tab: &mut Pane) {
-        let now_ms = self.now_ms;
-        match tab {
-            Pane::Sidebar => self.app.sidebar_pane(ui, now_ms),
-            Pane::Farm => self.app.farm_pane(ui, now_ms),
-            Pane::Details => self.app.details_pane(ui, now_ms),
-            Pane::Conversation => {
-                self.app.conversation_left = Some(ui.max_rect().left());
-                self.app.conversation_contents(ui, now_ms);
-            }
-            Pane::Notifications => self.app.notifications_pane(ui, now_ms),
-            Pane::Envoy => self.app.envoy_pane(ui),
-            Pane::Ledger => self.app.ledger_panel.open_requested = true,
+        if *tab == Pane::Conversation {
+            self.app.conversation_left = Some(ui.max_rect().left());
+        }
+        self.app.pane_contents(ui, *tab, self.now_ms);
+    }
+
+    fn context_menu(&mut self, ui: &mut egui::Ui, tab: &mut Pane, _path: egui_dock::NodePath) {
+        if ui
+            .add_enabled(
+                self.can_remove && *tab != Pane::Ledger,
+                egui::Button::new("Pop out to window"),
+            )
+            .clicked()
+        {
+            *self.pop_request = Some(*tab);
+            ui.close();
         }
     }
 
     fn is_closeable(&self, tab: &Pane) -> bool {
-        matches!(
-            tab,
-            Pane::Conversation | Pane::Notifications | Pane::Envoy | Pane::Ledger
-        )
+        self.can_remove
+            && matches!(
+                tab,
+                Pane::Conversation
+                    | Pane::Notifications
+                    | Pane::Envoy
+                    | Pane::Ledger
+                    | Pane::Linear
+                    | Pane::Reviews
+                    | Pane::Chronicle
+            )
     }
 
     /// Closing the conversation hides it as ⌘J does; it returns with the next selection.
@@ -65,8 +70,8 @@ impl TabViewer for Panes<'_> {
         OnCloseResponse::Close
     }
 
-    fn allowed_in_windows(&self, _tab: &mut Pane) -> bool {
-        false
+    fn allowed_in_windows(&self, tab: &mut Pane) -> bool {
+        self.can_remove && *tab != Pane::Ledger
     }
 
     /// Each pane scrolls its own content; the clan, chat and terminal fill theirs.
@@ -76,6 +81,43 @@ impl TabViewer for Panes<'_> {
 }
 
 impl StrongholdApp {
+    pub(super) fn pane_title(&self, pane: Pane) -> String {
+        match pane {
+            Pane::Sidebar => "Clan".into(),
+            Pane::Farm => "Hold".into(),
+            Pane::Details => "Details".into(),
+            Pane::Conversation => self.conversation_title(),
+            Pane::Notifications => self.notifications_title(),
+            Pane::Envoy => "Envoy".into(),
+            Pane::Reviews => "Reviews".into(),
+            Pane::Chronicle => "Chronicle".into(),
+            Pane::Linear => "Linear issues".into(),
+            Pane::Ledger => "Ledger".into(),
+        }
+    }
+
+    pub(super) fn pane_contents(&mut self, ui: &mut egui::Ui, pane: Pane, now_ms: i64) {
+        match pane {
+            Pane::Sidebar => self.sidebar_pane(ui, now_ms),
+            Pane::Farm => self.farm_pane(ui, now_ms),
+            Pane::Details => self.details_pane(ui, now_ms),
+            Pane::Conversation => {
+                if std::mem::take(&mut self.conversation_focus_requested)
+                    && let Some(input) = self.selected_input()
+                {
+                    ui.memory_mut(|m| m.request_focus(input));
+                }
+                self.conversation_contents(ui, now_ms);
+            }
+            Pane::Notifications => self.notifications_pane(ui, now_ms),
+            Pane::Envoy => self.envoy_pane(ui),
+            Pane::Reviews => self.reviews_pane(ui, now_ms),
+            Pane::Chronicle => self.chronicle_pane(ui),
+            Pane::Linear => self.linear_pane(ui, now_ms),
+            Pane::Ledger => self.ledger_panel.open_requested = true,
+        }
+    }
+
     /// The dock filling the window below the top bar.
     pub(super) fn panes(&mut self, ui: &mut egui::Ui, now_ms: i64) {
         if std::mem::take(&mut self.envoy_core.open_request) {
@@ -83,6 +125,10 @@ impl StrongholdApp {
             self.envoy_panel.open(self.envoy_core.drafts());
             self.panes.open_envoy();
         }
+        if std::mem::take(&mut self.review_open_requested) {
+            self.panes.open_reviews();
+        }
+        self.sync_linear_pane();
         self.panes.set_conversation(self.has_conversation());
         self.panes.sync_notifications();
         self.notifications_strip(ui);
@@ -94,19 +140,48 @@ impl StrongholdApp {
         let mut dock = std::mem::take(&mut self.panes);
         let before = dock.clone();
         let style = egui_dock::Style::from_egui(ui.style());
+        let can_remove = dock.docked_count() > 1;
+        let mut pop_request = None;
         DockArea::new(dock.dock_mut())
             .id(egui::Id::new("panes"))
             .style(style)
             .show_leaf_collapse_buttons(false)
             .show_leaf_close_all_buttons(false)
             .show_close_buttons(true)
-            .show_inside(ui, &mut Panes { app: self, now_ms });
+            .show_inside(
+                ui,
+                &mut Panes {
+                    app: self,
+                    now_ms,
+                    can_remove,
+                    pop_request: &mut pop_request,
+                },
+            );
+        let drop_position = ui.input(|input| {
+            input
+                .pointer
+                .latest_pos()
+                .zip(input.viewport().inner_rect)
+                .map(|(position, root)| root.min + position.to_vec2())
+        });
+        if dock
+            .pop_dragged(&before, drop_position)
+            .contains(&Pane::Farm)
+        {
+            self.farm.three_d.release_mouse();
+        }
         // Closing the conversation's tab took it out already; it returns to where it was.
         if before.contains(Pane::Conversation) && !dock.contains(Pane::Conversation) {
             dock.closed_conversation(before.clone());
         }
         if before.contains(Pane::Notifications) && !dock.contains(Pane::Notifications) {
             dock.closed_notifications(&before);
+        }
+        if let Some(pane) = pop_request {
+            if pane == Pane::Farm {
+                self.farm.three_d.release_mouse();
+            }
+            dock.pop_out(pane);
         }
         self.panes = dock;
         self.apply_panel_layout();
@@ -157,6 +232,17 @@ impl StrongholdApp {
             ui.weak("Waiting for the first clan poll…");
             return;
         };
+        ui.strong("Reports & attention");
+        if let Some(error) = &self.reports_panel.error {
+            ui.colored_label(ui.visuals().error_fg_color, error);
+        }
+        let report_response = egui::ScrollArea::vertical()
+            .id_salt("agent_reports")
+            .max_height(260.0)
+            .show(ui, |ui| {
+                crate::ui::agent_reports::rows(ui, self.attention.ordered_entries(), snapshot)
+            })
+            .inner;
         let mut whip_pick = None;
         let filter = &mut self.filter;
         let (whip_log, whip_status) = (&mut self.whip_log, &self.whip_status);
@@ -183,6 +269,7 @@ impl StrongholdApp {
         if let Some(id) = response.select {
             self.clan.set_selected(Some(&id));
             self.selected = Some(id);
+            self.request_hold_focus();
         }
         if response.close_shown {
             self.close.request(ui::close::CloseRequest::Shown);
@@ -193,6 +280,7 @@ impl StrongholdApp {
         if let Some(id) = whip_pick {
             self.select_and_focus(id);
         }
+        self.report_actions(ui.ctx(), report_response);
     }
 
     /// The farm with its hidden-selection notice.
@@ -221,6 +309,7 @@ impl StrongholdApp {
                 let Some(snapshot) = &self.snapshot else {
                     return;
                 };
+                self.farm.hide_plain_terminals = self.whip_window.hide_plain_terminals();
                 self.farm.set_art(self.whip_window.art());
                 self.farm.set_king_busy(self.king_thinking());
                 self.farm.set_king_focused(self.shows_chat());
@@ -243,21 +332,34 @@ impl StrongholdApp {
                 if response.bonk {
                     self.bonk_sound();
                 }
+                if response.open_reviews {
+                    self.open_review_queue();
+                }
                 if response.open_envoy {
                     self.envoy_core.open_request = true;
                 }
-                if let Some(id) = &response.clicked {
+                if let Some(id) = &response.talk_requested {
+                    self.clan.set_selected(Some(id));
+                    self.selected = Some(id.clone());
+                    self.hold_focus_request = None;
+                    self.bring_forward = Some(Pane::Conversation);
+                    ui.memory_mut(|m| m.surrender_focus(ui::keys::hold_focus_id()));
+                    self.conversation_focus_requested = true;
+                    ui.ctx().request_repaint();
+                } else if let Some(id) = &response.clicked {
                     let modifiers = ui.input(|i| i.modifiers);
                     let additive = ui::clan_view::is_additive(modifiers);
                     self.clan.click_node(id, additive);
                     self.selected = self.clan.selected();
-                    self.request_clicked_input(id, modifiers);
+                    self.request_hold_focus();
+                    self.bring_forward = Some(Pane::Conversation);
                     ui.ctx().request_repaint();
                 } else if response.clicked_empty
                     && !ui.input(|i| ui::clan_view::is_additive(i.modifiers))
                 {
                     self.clan.set_selected(None);
                     self.selected = None;
+                    self.request_hold_focus();
                 }
                 if let Some((hits, additive)) = response.boxed {
                     let mut selection = if additive {
@@ -273,6 +375,7 @@ impl StrongholdApp {
                         .or_else(|| hits.first().cloned());
                     self.clan.set_selection(&selection, primary.as_ref());
                     self.selected = self.clan.selected();
+                    self.request_hold_focus();
                 }
                 if !response.close_requested.is_empty() {
                     self.close
@@ -294,7 +397,7 @@ impl StrongholdApp {
         }
     }
 
-    /// The selected node's attributes and actions, or the King's review queue, clan
+    /// The selected node's attributes and actions, or the King's Reviews link, clan
     /// summary and broadcast.
     fn details_pane(&mut self, ui: &mut egui::Ui, now_ms: i64) {
         if !self.has_details() {

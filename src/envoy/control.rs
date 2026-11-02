@@ -18,6 +18,8 @@ pub const METHODS: &[&str] = &[
     "envoy_revise",
     "envoy_relay",
     "envoy_propose_task",
+    "envoy_propose_ledger",
+    "envoy_revise_ledger",
     "envoy_note",
 ];
 

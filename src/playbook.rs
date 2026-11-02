@@ -24,16 +24,18 @@ pub const ATTENDANT_BRIEF: &str = "ATTENDANT-BRIEF-TEMPLATE.md";
 pub const KICKOFF: &str = "KICKOFF-TEMPLATE.md";
 pub const README: &str = "README.md";
 pub const ENVOY: &str = "ENVOY-PLAYBOOK.md";
+pub const INSPECTOR: &str = "INSPECTOR-PLAYBOOK.md";
 pub const LOREKEEPER: &str = "LOREKEEPER-PLAYBOOK.md";
 
 /// The known files, in listing order.
-pub const FILES: [&str; 7] = [
+pub const FILES: [&str; 8] = [
     PLAYBOOK,
     PROTOCOL,
     ATTENDANT_BRIEF,
     KICKOFF,
     ENVOY,
     LOREKEEPER,
+    INSPECTOR,
     README,
 ];
 
@@ -48,6 +50,7 @@ pub enum Role {
     Worker,
     Envoy,
     Lorekeeper,
+    Inspector,
 }
 
 /// One piece of a role's docs: a whole file, or some of its `## ` sections.
@@ -58,12 +61,13 @@ pub struct Part {
 }
 
 impl Role {
-    pub const ALL: [Role; 5] = [
+    pub const ALL: [Role; 6] = [
         Role::Coordinator,
         Role::Attendant,
         Role::Worker,
         Role::Envoy,
         Role::Lorekeeper,
+        Role::Inspector,
     ];
 
     pub fn name(self) -> &'static str {
@@ -73,6 +77,7 @@ impl Role {
             Role::Worker => "worker",
             Role::Envoy => "envoy",
             Role::Lorekeeper => "lorekeeper",
+            Role::Inspector => "inspector",
         }
     }
 
@@ -89,6 +94,7 @@ impl Role {
             Role::Worker => "Worker protocol",
             Role::Envoy => "Envoy playbook",
             Role::Lorekeeper => "Lorekeeper playbook",
+            Role::Inspector => "Inspector playbook",
         }
     }
 
@@ -106,6 +112,9 @@ impl Role {
             Role::Envoy => {
                 "Standing rules for the Envoy, {user}'s Slack diplomat: the Envoy playbook only \
                  (it is not a worker)."
+            }
+            Role::Inspector => {
+                "Standing rules for the Inspector: reconcile Stronghold-local state from evidence."
             }
             Role::Lorekeeper => {
                 "Standing rules for the Lorekeeper, keeper of {user}'s Ledger: the Lorekeeper \
@@ -140,6 +149,10 @@ impl Role {
                 file: ENVOY,
                 sections: None,
             }],
+            Role::Inspector => &[Part {
+                file: INSPECTOR,
+                sections: None,
+            }],
             Role::Lorekeeper => &[Part {
                 file: LOREKEEPER,
                 sections: None,
@@ -168,13 +181,19 @@ pub fn envoy_launch_prompt(dry_run: bool) -> String {
     let mode = if dry_run {
         "Dry-run is ON: drafts and relays are recorded and shown, nothing leaves."
     } else {
-        "Dry-run is OFF: drafts {user} approves are posted and relays are delivered."
+        "Dry-run is OFF: approved drafts and policy-authorized facts are posted; factual relays are delivered. Classify content_kind as factual or commitment; commitments require Inbox approval."
     };
     crate::user::fill(&format!(
         "You are the Envoy. Your standing rules are the Envoy playbook in your system prompt; \
          follow them. {mode} Then wait: Stronghold types each new event into this terminal as \
          an `Envoy event:` line. Don't poll, and don't load the playbook again: it is already \
          there."
+    ))
+}
+
+pub fn inspector_system_prompt(playbook: &Playbook) -> Result<String> {
+    Ok(crate::user::fill(
+        &playbook.get(&Target::Role(Role::Inspector), None)?.text(),
     ))
 }
 
@@ -366,11 +385,20 @@ fn matching<'a>(all: &'a [(String, Section)], query: &str) -> Vec<&'a (String, S
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Playbook {
     dir: PathBuf,
+    /// Local identity/routing data included in the Envoy's cached rules and content hash.
+    envoy_contacts: Option<PathBuf>,
 }
 
 impl Playbook {
     pub fn at(dir: impl Into<PathBuf>) -> Self {
-        Self { dir: dir.into() }
+        Self {
+            dir: dir.into(),
+            envoy_contacts: if cfg!(test) {
+                None
+            } else {
+                crate::paths::agents_dir().map(|dir| dir.join("ENVOY-CONTACTS.md"))
+            },
+        }
     }
 
     /// `STRONGHOLD_PLAYBOOK_DIR`, else the repo's `playbook/`, else the
@@ -431,8 +459,23 @@ impl Playbook {
 
     pub fn read(&self, file: &str) -> Result<String> {
         let path = self.dir.join(file);
-        std::fs::read_to_string(&path)
-            .with_context(|| format!("playbook file {file} not found in {}", self.dir.display()))
+        let mut text = std::fs::read_to_string(&path)
+            .with_context(|| format!("playbook file {file} not found in {}", self.dir.display()))?;
+        if file == ENVOY
+            && let Some(path) = &self.envoy_contacts
+        {
+            let contacts = std::fs::read_to_string(path).unwrap_or_default();
+            if contacts.trim().is_empty() {
+                text.push_str(&format!(
+                    "\n\nLocal contacts unavailable. Read `{}` before resolving Slack ids; \
+                     never guess them. The app's addressee check still applies.\n",
+                    path.display()
+                ));
+            } else {
+                text.push_str(&format!("\n\n---\n\n{}\n", contacts.trim()));
+            }
+        }
+        Ok(text)
     }
 
     /// The docs for `target`, or just its `section`.
@@ -755,7 +798,7 @@ pub fn run_cli(args: &[String]) -> Option<Result<()>> {
     })
 }
 
-const USAGE: &str = "usage: stronghold playbook [coordinator|attendant|worker|envoy|lorekeeper|<file>] \
+const USAGE: &str = "usage: stronghold playbook [coordinator|attendant|worker|envoy|lorekeeper|inspector|<file>] \
                      [--section <title>] [--list]\n       \
                      stronghold playbook attendant-brief <run_id>\n       \
                      stronghold playbook kickoff <task_id>";

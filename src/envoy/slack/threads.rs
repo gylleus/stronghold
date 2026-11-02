@@ -359,6 +359,48 @@ impl<I: SlackIo> SlackChannel<I> {
         }
         self.io.thread_subscription(&self.bridge, thread, None)
     }
+    // Permission failures last until reconfiguration, just like user-group scope failures.
+    fn dm_lookup(
+        &mut self,
+        method: &'static str,
+        params: &[(&str, String)],
+    ) -> Result<Value, String> {
+        if let Some(error) = self.dm_lookup_errors.get(method) {
+            return Err(error.clone());
+        }
+        let result = self.api(method, params);
+        if let Err(error) = &result
+            && scope_unavailable(error)
+        {
+            self.dm_lookup_errors.insert(method, error.clone());
+        }
+        result
+    }
+
+    fn retained_dm_recipient(&self, conversation: &str) -> Option<String> {
+        // A sender identifies the peer, not whether that peer is human. users.info still
+        // verifies that below; conflicting senders must never select an arbitrary person.
+        let users: BTreeSet<_> = self
+            .inbox
+            .events()
+            .iter()
+            .chain(self.inbox.pending_replies.iter().map(|reply| &reply.event))
+            .filter(|event| {
+                event.channel_kind == "slack"
+                    && event.conversation == conversation
+                    && !self.inbox.is_deleted(&event.id())
+                    && is_member_id(&event.user)
+                    && !event.user.eq_ignore_ascii_case(&self.settings.user_id)
+            })
+            .map(|event| event.user.to_ascii_uppercase())
+            .collect();
+        if users.len() == 1 {
+            users.into_iter().next()
+        } else {
+            None
+        }
+    }
+
     pub fn resolve_destination(
         &mut self,
         conversation: &str,
@@ -367,12 +409,28 @@ impl<I: SlackIo> SlackChannel<I> {
         validate_conversation(conversation)?;
         let mut person = false;
         if conversation.starts_with('D') {
-            let value = self.api("conversations.info", &[("channel", conversation.into())])?;
-            let user = value["channel"]["user"]
-                .as_str()
-                .ok_or("DM recipient could not be verified")?;
-            super::super::requests::refuse_user(user, &self.settings.user_id)?;
-            let info = self.api("users.info", &[("user", user.into())])?;
+            let user = match self.dm_lookup("conversations.info", &[("channel", conversation.into())]) {
+                Ok(value) => value["channel"]["user"]
+                    .as_str()
+                    .filter(|user| is_member_id(user))
+                    .ok_or("DM recipient could not be verified")?
+                    .to_owned(),
+                Err(error) if scope_unavailable(&error) => self
+                    .retained_dm_recipient(conversation)
+                    .ok_or_else(|| format!(
+                        "Cannot verify DM recipient: conversations.info failed ({error}) and retained events have no unique recipient. Add Slack scope im:read to a supported token, then reconfigure or restart Envoy."
+                    ))?,
+                Err(error) => return Err(error),
+            };
+            super::super::requests::refuse_user(&user, &self.settings.user_id)?;
+            let info = self.dm_lookup("users.info", &[("user", user)])
+                .map_err(|error| {
+                    if scope_unavailable(&error) {
+                        format!("Cannot verify DM recipient is a non-bot human: users.info failed ({error}). Add Slack scope users:read to a supported token, then reconfigure or restart Envoy.")
+                    } else {
+                        error
+                    }
+                })?;
             person = info["user"]["is_bot"] == false
                 && info["user"]["is_app_user"] != true
                 && info["user"]["deleted"] != true;
@@ -382,6 +440,10 @@ impl<I: SlackIo> SlackChannel<I> {
             person,
         })
     }
+}
+
+fn scope_unavailable(error: &str) -> bool {
+    error.contains("missing_scope") || error.contains("not_allowed_token_type")
 }
 
 pub fn parse_subscriptions(output: &str, now: i64) -> Result<Vec<(Thread, String)>, String> {

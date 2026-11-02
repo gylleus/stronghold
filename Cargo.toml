@@ -15,6 +15,8 @@ path = "src/main.rs"
 
 [dependencies]
 eframe = { version = "0.36", features = ["persistence"] }
+glam = "0.30"
+bytemuck = { version = "1", features = ["derive"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["preserve_order"] }
 crossbeam-channel = "0.5"
@@ -30,20 +32,22 @@ sherpa-rs = { version = "0.6.8", features = ["static"] }
 cpal = "0.18"
 sha2 = "0.10"
 url = "2"
+percent-encoding = "2"
 egui_dock = { version = "0.21", features = ["serde"] }
 ron = "0.12"
 # Decodes the generated hammer PNG; already in the tree through eframe.
 image = { version = "0.25", default-features = false, features = ["png"] }
 ureq = { version = "3", default-features = false, features = ["json"] }
+toml = "0.8"
+tempfile = "3"
+libc = "0.2"
 
 pulldown-cmark = { version = "0.13", default-features = false }
 
-# Native notifications when running from Stronghold.app (see src/notify/native.rs).
+# Native notifications and connected-display geometry.
 [target.'cfg(target_os = "macos")'.dependencies]
 objc2 = "0.6"
+objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "NSScreen"] }
 block2 = "0.6"
 objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSBundle", "NSDictionary", "NSError", "NSObject", "NSString"] }
 objc2-user-notifications = { version = "0.3", default-features = false, features = ["std", "block2", "bitflags", "UNNotification", "UNNotificationContent", "UNNotificationRequest", "UNNotificationResponse", "UNNotificationSettings", "UNNotificationSound", "UNNotificationTrigger", "UNUserNotificationCenter"] }
-
-[dev-dependencies]
-tempfile = "3"

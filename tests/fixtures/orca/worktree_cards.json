@@ -1,0 +1,34 @@
+{
+  "ok": true,
+  "result": {
+    "worktrees": [
+      {
+        "id": "r::/wt/cards",
+        "repoId": "r",
+        "projectId": "github:example/repo",
+        "path": "/wt/cards",
+        "branch": "refs/heads/cards",
+        "displayName": "cards",
+        "comment": "Tests pass; checking the card.",
+        "workspaceStatus": "in-review",
+        "isUnread": true,
+        "linkedPR": 42,
+        "linkedLinearIssue": "ENG-123",
+        "linkedLinearIssueWorkspaceId": null,
+        "linkedLinearIssueOrganizationUrlKey": null
+      },
+      {
+        "id": "r::/wt/old",
+        "path": "/wt/old"
+      },
+      {
+        "id": "r::/wt/null",
+        "path": "/wt/old",
+        "comment": null,
+        "workspaceStatus": null,
+        "linkedPR": null,
+        "linkedLinearIssue": null
+      }
+    ]
+  }
+}

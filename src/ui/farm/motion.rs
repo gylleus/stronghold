@@ -11,19 +11,21 @@ pub const MAX_WALK_S: f64 = 2.5;
 /// Walk through each group's ladder and its level's access passage. Resolve the
 /// current physical segment first so an interrupted walk cannot cut through a wall.
 pub fn route(from: Pos2, to: Pos2, from_spot: &Spot, to_spot: &Spot, scene: &Scene) -> Vec<Pos2> {
+    if let Some(room) = scene.audience
+        && room.contains(from)
+        && room.contains(to)
+    {
+        let x = super::attention::entrance_x(room, scene.court_cell());
+        return if from.y == to.y {
+            vec![from, to]
+        } else {
+            vec![from, pos2(x, from.y), pos2(x, to.y), to]
+        };
+    }
     let underground = |p: Pos2| p.y > scene.gallery.bottom();
-    let main_x = scene.work_ladder().center().x;
-    let tunnel_at = |at: Pos2| {
-        scene.tunnels.iter().find(|t| {
-            let ladder = scene.tunnel_ladder(t);
-            ladder.contains(at)
-                || Rect::from_min_max(pos2(ladder.left(), t.chamber.top()), t.chamber.max)
-                    .contains(at)
-        })
-    };
     if underground(from)
         && underground(to)
-        && let (Some(a), Some(b)) = (tunnel_at(from), tunnel_at(to))
+        && let (Some(a), Some(b)) = (tunnel_at(scene, from), tunnel_at(scene, to))
         && a.key == b.key
     {
         let x = scene.tunnel_ladder(a).center().x;
@@ -38,49 +40,76 @@ pub fn route(from: Pos2, to: Pos2, from_spot: &Spot, to_spot: &Spot, scene: &Sce
     if !underground(from)
         && !underground(to)
         && from_spot.area() == to_spot.area()
+        && !matches!(from_spot, Spot::Audience(_))
         && from.y == to.y
     {
         return vec![from, to];
     }
-    let access = |at: Pos2, spot: &Spot| {
-        let gy = scene.gallery.center().y;
-        if underground(at) {
-            if scene.work_ladder().contains(at)
-                || scene.access_galleries().iter().any(|r| r.contains(at))
-            {
-                return vec![at, pos2(main_x, at.y), pos2(main_x, gy)];
-            }
-            if let Some(t) = tunnel_at(at).or_else(|| {
-                scene.tunnels.iter().find(|t|
-                matches!(spot, Spot::Mouth(key, _) | Spot::Chamber(key, _) if *key == t.key))
-            }) {
-                let x = scene.tunnel_ladder(t).center().x;
-                let y = scene.access_y(t);
-                return vec![
-                    at,
-                    pos2(x, at.y),
-                    pos2(x, y),
-                    pos2(main_x, y),
-                    pos2(main_x, gy),
-                ];
-            }
-        }
-        let x = if scene.gallery.contains(at) {
-            at.x
+    join_routes(
+        gallery_route(from, from_spot, scene),
+        gallery_route(to, to_spot, scene),
+    )
+}
+
+pub(super) fn spot_anchor(spot: &Spot, scene: &Scene) -> Pos2 {
+    if let Some(dwarf) = scene.dwarves.iter().find(|dwarf| dwarf.spot == *spot) {
+        return dwarf.pos;
+    }
+    let king = scene.hall_door();
+    match spot {
+        Spot::Mouth(key, _) | Spot::Chamber(key, _) => scene
+            .tunnels
+            .iter()
+            .find(|tunnel| tunnel.key == *key)
+            .map_or(king, |tunnel| tunnel.chamber.center()),
+        Spot::Audience(_) => scene.audience.map_or(king, |room| {
+            super::attention::position(room, 0, 0, scene.court_cell())
+        }),
+        Spot::Landing(_) => scene.landing.center(),
+        Spot::Storage(_) => scene.storage.center(),
+        Spot::Comms => scene.comms.map_or(king, |room| room.dwarf_position()),
+        Spot::Ledger => scene.ledger.map_or(king, |room| room.center()),
+        Spot::King | Spot::Trail(..) => king,
+    }
+}
+
+pub(super) fn route_between(
+    from: Pos2,
+    to: Pos2,
+    from_spot: &Spot,
+    to_spot: &Spot,
+    drawn: &Scene,
+    target: &Scene,
+) -> Vec<Pos2> {
+    if let (Some(before), Some(after)) = (drawn.audience, target.audience)
+        && before.right_top() == after.right_top()
+        && drawn.cell() == target.cell()
+        && before.contains(from)
+        && after.contains(to)
+    {
+        return route(from, to, from_spot, to_spot, target);
+    }
+    let mut start = gallery_route(from, from_spot, drawn);
+    let end = gallery_route(to, to_spot, target);
+    let old_y = drawn.gallery.center().y;
+    let new_y = target.gallery.center().y;
+    if old_y != new_y {
+        let old_x = drawn.work_ladder().center().x;
+        let new_x = target.work_ladder().center().x;
+        if old_x == new_x
+            && let [.., before, last] = start.as_mut_slice()
+            && before.x == old_x
+            && last.x == old_x
+        {
+            last.y = new_y;
         } else {
-            match spot {
-                Spot::Landing(_) => scene.entrance_x(),
-                Spot::King => scene.throne_hall.center().x,
-                Spot::Storage(_) => scene.storage.center().x,
-                Spot::Ledger => scene.ledger.map_or(at.x, |r| r.center().x),
-                Spot::Comms => scene.comms.map_or(at.x, |r| r.shaft.center().x),
-                Spot::Mouth(..) | Spot::Chamber(..) | Spot::Trail(..) => at.x,
-            }
-        };
-        vec![at, pos2(x, at.y), pos2(x, gy)]
-    };
-    let mut path = access(from, from_spot);
-    let mut end = access(to, to_spot);
+            start.extend([pos2(old_x, old_y), pos2(new_x, old_y), pos2(new_x, new_y)]);
+        }
+    }
+    join_routes(start, end)
+}
+
+pub(super) fn join_routes(mut path: Vec<Pos2>, mut end: Vec<Pos2>) -> Vec<Pos2> {
     path.dedup();
     end.dedup();
     // Join at the nearest shared junction instead of walking up and back down.
@@ -92,9 +121,133 @@ pub fn route(from: Pos2, to: Pos2, from_spot: &Spot, to_spot: &Spot, scene: &Sce
         path.pop();
         end.pop();
     }
+    if let ([.., before, junction], [.., other, meeting]) = (path.as_slice(), end.as_slice())
+        && junction == meeting
+    {
+        let incoming = *before - *junction;
+        let outgoing = *other - *junction;
+        if (incoming.x == 0.0 && outgoing.x == 0.0 && incoming.y * outgoing.y >= 0.0)
+            || (incoming.y == 0.0 && outgoing.y == 0.0 && incoming.x * outgoing.x >= 0.0)
+        {
+            path.pop();
+            end.pop();
+        }
+    }
     path.extend(end.into_iter().rev());
     path.dedup();
     path
+}
+
+fn tunnel_at(scene: &Scene, at: Pos2) -> Option<&super::layout::Tunnel> {
+    scene.tunnels.iter().find(|t| {
+        let ladder = scene.tunnel_ladder(t);
+        ladder.contains(at)
+            || Rect::from_min_max(pos2(ladder.left(), t.chamber.top()), t.chamber.max).contains(at)
+    })
+}
+
+pub(super) fn gallery_route(at: Pos2, spot: &Spot, scene: &Scene) -> Vec<Pos2> {
+    let physical = if at.y <= scene.surface_y || scene.landing.contains(at) {
+        Some(Spot::Landing(0))
+    } else if scene.storage.contains(at) {
+        Some(Spot::Storage(0))
+    } else if scene.comms.is_some_and(|room| room.chamber.contains(at)) {
+        Some(Spot::Comms)
+    } else if scene.throne_hall.contains(at) || scene.king_shaft().contains(at) {
+        Some(Spot::King)
+    } else if scene.ledger.is_some_and(|room| room.contains(at)) {
+        Some(Spot::Ledger)
+    } else {
+        None
+    };
+    let spot = physical.as_ref().unwrap_or(spot);
+    let gy = scene.gallery.center().y;
+    if at.y > scene.gallery.bottom() {
+        let work = scene.work_ladder();
+        let main_x = work.center().x;
+        if work.contains(at)
+            || scene
+                .tunnels
+                .iter()
+                .any(|t| scene.access_gallery(t).is_some_and(|r| r.contains(at)))
+        {
+            return vec![at, pos2(main_x, at.y), pos2(main_x, gy)];
+        }
+        if let Some(t) = tunnel_at(scene, at).or_else(|| {
+            scene.tunnels.iter().find(
+                |t| matches!(spot, Spot::Mouth(key, _) | Spot::Chamber(key, _) if *key == t.key),
+            )
+        }) {
+            let x = scene.tunnel_ladder(t).center().x;
+            let y = scene.access_y(t);
+            return vec![
+                at,
+                pos2(x, at.y),
+                pos2(x, y),
+                pos2(main_x, y),
+                pos2(main_x, gy),
+            ];
+        }
+        return vec![at, pos2(main_x, at.y), pos2(main_x, gy)];
+    }
+    if !scene.gallery.contains(at) {
+        if let Some(room) = scene.audience {
+            let x = super::attention::entrance_x(room, scene.court_cell());
+            if room.contains(at)
+                || scene
+                    .audience_shaft()
+                    .is_some_and(|shaft| shaft.contains(at))
+            {
+                return vec![at, pos2(x, at.y), pos2(x, gy)];
+            }
+        }
+        if physical.is_none() {
+            for upper in [Spot::Landing(0), Spot::Storage(0), Spot::Comms] {
+                let shaft = scene.upper_shaft(&upper);
+                if let Some(index) = shaft.windows(2).position(|pair| {
+                    Rect::from_two_pos(pair[0], pair[1])
+                        .expand(scene.px)
+                        .contains(at)
+                }) {
+                    let mut path = vec![at];
+                    path.extend_from_slice(&shaft[index + 1..]);
+                    return path;
+                }
+            }
+        }
+        let shaft = scene.upper_shaft(spot);
+        if let Some(start) = shaft.first() {
+            if let Some(index) = shaft
+                .windows(2)
+                .position(|pair| at.y >= pair[0].y && at.y <= pair[1].y)
+            {
+                let mut path = vec![at, pos2(shaft[index].x, at.y)];
+                path.extend_from_slice(&shaft[index + 1..]);
+                return path;
+            }
+            let mut path = vec![at, pos2(start.x, at.y)];
+            path.extend(shaft);
+            return path;
+        }
+    }
+    let x = if scene.gallery.contains(at) {
+        at.x
+    } else {
+        match spot {
+            Spot::Audience(_) => scene.audience.map_or(at.x, |room| {
+                super::attention::entrance_x(room, scene.court_cell())
+            }),
+            Spot::King => scene.throne_hall.center().x,
+            Spot::Ledger => scene.ledger.map_or(at.x, |r| r.center().x),
+            Spot::Landing(_)
+            | Spot::Storage(_)
+            | Spot::Comms
+            | Spot::Mouth(..)
+            | Spot::Chamber(..)
+            | Spot::Trail(..) => at.x,
+        }
+    };
+    vec![at, pos2(x, at.y), pos2(x, gy)]
 }
 
 pub fn path_length(path: &[Pos2]) -> f32 {

@@ -30,7 +30,10 @@ pub enum Interval {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Settings {
+    pub agent: String,
     pub model: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub effort: Option<String>,
     pub mode: Mode,
     pub enabled: bool,
     pub interval: Interval,
@@ -39,7 +42,9 @@ pub struct Settings {
 impl Default for Settings {
     fn default() -> Self {
         Self {
+            agent: "claude".into(),
             model: "sonnet".into(),
+            effort: None,
             mode: Mode::DryRun,
             enabled: false,
             interval: Interval::Daily,
@@ -113,4 +118,36 @@ pub fn run_cli(args: &[String]) -> Option<anyhow::Result<()>> {
         );
         Ok(())
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn legacy_and_codex_settings_round_trip() {
+        let legacy =
+            serde_json::json!({"model":"sonnet","mode":"live","enabled":true,"interval":"weekly"});
+        let settings: Settings = serde_json::from_value(legacy.clone()).unwrap();
+        assert_eq!(settings.agent, "claude");
+        let mut saved = serde_json::to_value(&settings).unwrap();
+        saved.as_object_mut().unwrap().remove("agent");
+        assert_eq!(saved, legacy);
+        for model in ["", "gpt-6-astra", "custom/id:v2"] {
+            let codex = Settings {
+                agent: "codex".into(),
+                model: model.into(),
+                effort: Some("ultra".into()),
+                ..settings.clone()
+            };
+            assert_eq!(
+                serde_json::from_str::<Settings>(&serde_json::to_string(&codex).unwrap()).unwrap(),
+                codex
+            );
+        }
+        assert_eq!(
+            serde_json::from_str::<Settings>("{}").unwrap(),
+            Settings::default()
+        );
+    }
 }

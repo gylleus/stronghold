@@ -7,6 +7,7 @@ use eframe::egui;
 use super::{PaneOutput, SettingsPane, save_row};
 use crate::chat::config::MODEL_ENV;
 use crate::chat::settings::{EFFORT_LEVELS, KingSettings, MODEL_ALIASES, MODEL_IDS};
+use crate::spawn::Agent;
 
 /// Label of the "no `--model`" / "no `--effort`" choice.
 pub const CLI_DEFAULT: &str = "Default (CLI default)";
@@ -137,40 +138,67 @@ pub(super) fn section(
     ));
 }
 
-/// The dwarves' default model and effort: what every new Claude dwarf gets when its spawn names no
-/// model, from the "New dwarf…" dialog, `spawn_session` or a coordinator starting workers.
+/// Defaults for new sessions, coordinators and workers, shared with `spawn_session`.
 fn dwarves_section(pane: &mut SettingsPane, ui: &mut egui::Ui, out: &mut PaneOutput) {
     ui.strong("Dwarves");
     ui.label(
-        "The default model and effort of new dwarves: new sessions, workers, and the workers \
-         coordinators start. Switch the whole clan here; an explicit model on a spawn still \
-         wins. Claude dwarves only; Codex keeps its own default.",
+        "The default agent for new sessions, workers and coordinators. Explicit spawn choices \
+         win. Each agent keeps its own model and effort defaults.",
     );
     ui.add_space(4.0);
     egui::Grid::new("dwarves_settings")
         .num_columns(2)
         .spacing([12.0, 8.0])
         .show(ui, |ui| {
-            ui.label("Model");
-            model_picker(ui, "dwarves", &mut pane.dwarves_draft);
+            ui.label("Default agent");
+            ui.horizontal(|ui| {
+                for agent in Agent::ALL {
+                    ui.radio_value(&mut pane.dwarves_agent_draft, agent, agent.label());
+                }
+            });
             ui.end_row();
+            if pane.dwarves_agent_draft == Agent::Claude {
+                ui.label("Model");
+                model_picker(ui, "dwarves", &mut pane.dwarves_draft);
+                ui.end_row();
 
-            ui.label("Effort");
-            effort_picker(ui, "dwarves", &mut pane.dwarves_draft.settings.effort);
-            ui.end_row();
+                ui.label("Effort");
+                effort_picker(ui, "dwarves", &mut pane.dwarves_draft.settings.effort);
+                ui.end_row();
+            } else {
+                ui.label("Model");
+                let draft = &mut pane.dwarves_codex_draft;
+                crate::ui::codex_model::picker(ui, "dwarves", &mut draft.model, &mut draft.effort);
+                ui.end_row();
+            }
         });
-    let changed = pane.dwarves_draft.settings.normalized() != pane.applied.dwarves.as_king();
+    let changed = pane.dwarves_draft.settings.normalized() != pane.applied.dwarves.as_king()
+        || pane.dwarves_agent_draft != pane.applied.spawn.default_agent
+        || pane.dwarves_codex_draft.normalized() != pane.applied.dwarves.codex;
     let (save, revert) = save_row(ui, pane, changed, "Save for new dwarves");
     if revert {
         pane.dwarves_draft = KingDraft::new(&pane.applied.dwarves.as_king());
+        pane.dwarves_agent_draft = pane.applied.spawn.default_agent;
+        pane.dwarves_codex_draft = pane.applied.dwarves.codex.clone();
     }
     if save {
         out.dwarves = pane.save_dwarves();
     }
     ui.weak(format!(
-        "New dwarves get: {}. Running dwarves are not changed.",
-        pane.applied.dwarves.describe()
+        "Saved default: {} — {}.",
+        pane.applied.spawn.default_agent.label(),
+        if pane.applied.spawn.default_agent == Agent::Claude {
+            pane.applied.dwarves.describe()
+        } else {
+            pane.applied
+                .dwarves
+                .codex
+                .model
+                .clone()
+                .unwrap_or_else(|| "Codex default".into())
+        }
     ));
+    ui.weak("With Claude selected, the quota rule in General can switch workers to Codex and coordinators to Sonnet at medium effort. With Codex selected, both stay on Codex.");
 }
 
 /// `id` keeps the King's and the dwarves' combo boxes apart on one screen.
@@ -228,6 +256,25 @@ pub(super) fn model_picker(ui: &mut egui::Ui, id: &str, draft: &mut KingDraft) {
     });
 }
 
+/// Codex accepts an optional model id; Claude's aliases aren't Codex choices.
+pub(super) fn maintenance_model_picker(
+    ui: &mut egui::Ui,
+    id: &str,
+    draft: &mut KingDraft,
+    agent: &str,
+) {
+    if agent != "codex" {
+        model_picker(ui, id, draft);
+        return;
+    }
+    crate::ui::codex_model::picker(
+        ui,
+        id,
+        &mut draft.settings.model,
+        &mut draft.settings.effort,
+    );
+}
+
 fn effort_picker(ui: &mut egui::Ui, id: &str, effort: &mut Option<String>) {
     egui::ComboBox::from_id_salt(format!("{id}_effort"))
         .selected_text(effort.clone().unwrap_or_else(|| CLI_DEFAULT.to_owned()))
@@ -245,4 +292,30 @@ fn effort_picker(ui: &mut egui::Ui, id: &str, effort: &mut Option<String>) {
                 }
             }
         });
+}
+
+/// Reuse the Claude settings picker in the spawn dialog, including its custom editor state.
+pub(crate) fn spawn_model_picker(
+    ui: &mut egui::Ui,
+    model: &mut Option<String>,
+    effort: &mut Option<String>,
+) {
+    let id = ui.make_persistent_id("spawn_claude_draft");
+    let settings = KingSettings {
+        model: model.clone(),
+        effort: effort.clone(),
+    };
+    let mut draft = ui
+        .data_mut(|d| d.get_temp::<KingDraft>(id))
+        .unwrap_or_else(|| KingDraft::new(&settings));
+    if draft.settings.normalized() != settings.normalized() {
+        draft = KingDraft::new(&settings);
+    }
+    ui.vertical(|ui| {
+        model_picker(ui, "spawn", &mut draft);
+        effort_picker(ui, "spawn", &mut draft.settings.effort);
+    });
+    *model = draft.settings.model.clone();
+    *effort = draft.settings.effort.clone();
+    ui.data_mut(|d| d.insert_temp(id, draft));
 }

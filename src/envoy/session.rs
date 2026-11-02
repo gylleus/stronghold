@@ -17,6 +17,29 @@ const LEDGER_URL: &str = "http://127.0.0.1:8643/mcp";
 /// The Ledger tools the Envoy gets: it looks things up and never writes.
 const LEDGER_TOOLS: [&str; 2] = ["search_notes", "read_note"];
 
+/// dontAsk denies calls; this list also hides the non-reader tools from the model.
+const DENIED_LEDGER_TOOLS: &[&str] = &[
+    "basic_memory_diagnostics",
+    "delete_note",
+    "read_content",
+    "build_context",
+    "recent_activity",
+    "view_note",
+    "write_note",
+    "list_directory",
+    "edit_note",
+    "move_note",
+    "list_workspaces",
+    "list_memory_projects",
+    "create_memory_project",
+    "delete_project",
+    "search",
+    "fetch",
+    "schema_validate",
+    "schema_infer",
+    "schema_diff",
+];
+
 /// The launch plan; `system_prompt` is the file the playbook was written to.
 pub fn plan(
     catalog: &Catalog,
@@ -58,6 +81,7 @@ pub fn plan(
         effort: None,
         prompt: crate::playbook::envoy_launch_prompt(settings.dry_run),
         label: Some("Envoy".into()),
+        linear_issue: None,
     })
     .map_err(|e| e.0)?;
     let executable = std::env::current_exe().map_err(|e| e.to_string())?;
@@ -110,6 +134,7 @@ fn allowed_tools() -> Vec<String> {
                 "list_agents",
                 "get_agent",
                 "ask_user",
+                "report_to_karl",
             ]
             .into_iter()
             .chain(super::control::METHODS.iter().copied())
@@ -134,6 +159,11 @@ fn denied_tools() -> Vec<String> {
                     )
                 })
                 .filter(|name| !allowed.contains(name)),
+        )
+        .chain(
+            DENIED_LEDGER_TOOLS
+                .iter()
+                .map(|name| format!("mcp__ledger__{name}")),
         )
         .collect()
 }
@@ -335,6 +365,7 @@ impl Session {
         settings.validate_policies()?;
         let old = self.settings.clone();
         self.settings.policies = settings.policies.clone();
+        self.settings.auto_agent_facts = settings.auto_agent_facts;
         self.settings.dry_run |= settings.dry_run;
         if let Err(e) = self.save() {
             self.settings = old;
@@ -676,6 +707,7 @@ mod tests {
                 "list_agents",
                 "get_agent",
                 "ask_user",
+                "report_to_karl",
             ]
             .map(|n| format!("mcp__stronghold__{n}")),
         );
@@ -696,6 +728,21 @@ mod tests {
             .split_whitespace()
             .collect::<Vec<_>>();
         for name in ["Bash", "Monitor", "Write", "Edit", "NotebookEdit"] {
+            assert!(denied.contains(&name));
+        }
+        assert!(allowed.contains(&"mcp__stronghold__envoy_propose_ledger"));
+        assert!(allowed.contains(&"mcp__stronghold__envoy_revise_ledger"));
+        for tool in DENIED_LEDGER_TOOLS {
+            let name = format!("mcp__ledger__{tool}");
+            assert!(denied.contains(&name.as_str()), "{name}");
+            assert!(!allowed.contains(&name.as_str()));
+        }
+        for name in [
+            "mcp__ledger__write_note",
+            "mcp__ledger__edit_note",
+            "mcp__ledger__delete_note",
+            "mcp__ledger__move_note",
+        ] {
             assert!(denied.contains(&name));
         }
         for tool in crate::mcp::server::tool_definitions() {
@@ -941,6 +988,22 @@ mod tests {
             Session::load(path, &live).settings().dry_run,
             "recovery persists the safety setting"
         );
+    }
+
+    #[test]
+    fn fact_policy_toggle_applies_and_persists_in_running_session() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("session.json");
+        let settings = EnvoySettings::default();
+        saved(&path);
+        let mut session = Session::load(path.clone(), &settings);
+        let mut disabled = settings.clone();
+        disabled.auto_agent_facts = false;
+        session.apply_policies(&disabled).unwrap();
+        assert!(!session.settings().auto_agent_facts);
+        assert!(!Session::load(path, &disabled).settings().auto_agent_facts);
+        session.apply_policies(&settings).unwrap();
+        assert!(session.settings().auto_agent_facts);
     }
 
     #[test]

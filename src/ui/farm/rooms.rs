@@ -1,7 +1,7 @@
 //! Persistent packing of group tunnels into twelve-cell rows. A group keeps its cells
 //! while its dwarves fit; spare slots, wrapped row height and the empty-room grace avoid
 //! shuffling on ordinary updates. Repacking uses first-fit decreasing width with stable
-//! ties. Every segment reserves a ladder and a stone wall, and every level has an access
+//! ties. Every segment reserves a ladder and unexcavated rock, and every level has an access
 //! passage above its labels. Wrapped work rows remain inside the group's rectangle.
 
 use eframe::egui::Vec2;
@@ -22,7 +22,7 @@ pub const ACCESS_GAP: f32 = 1.6;
 pub const GRACE_MS: i64 = 120_000;
 /// Biggest points per texel: a near-empty farm draws no giant dwarves.
 pub const MAX_PX: f32 = 4.5;
-/// Smallest points per texel, which a farm too big for the view still gets.
+/// Smallest normal art scale; dense panes can try finer steps below this.
 const MIN_PX: f32 = 1.0;
 /// Steps between scales: halves are whole pixels on a Retina screen.
 const PX_STEP: f32 = 0.5;
@@ -60,9 +60,11 @@ struct Fit {
     landing: usize,
     storage: usize,
     envoy: bool,
-    /// None refits plans saved before the compact empty rest room was introduced.
+    /// None refits plans saved before resting rooms could share occupied rows.
     #[serde(default)]
-    resting: Option<bool>,
+    resting_slots: Option<usize>,
+    #[serde(default)]
+    resting_collapsed: bool,
 }
 
 /// The rooms wanted this frame.
@@ -73,6 +75,8 @@ pub struct Demand {
     pub landing: usize,
     pub storage: usize,
     pub envoy: bool,
+    /// Total court slots, including apprentices.
+    pub audience: usize,
 }
 
 impl Demand {
@@ -98,6 +102,8 @@ pub enum Change {
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct RoomPlan {
+    /// Hide beds and sleepers from the hold, without changing the parked agents themselves.
+    pub resting_collapsed: bool,
     /// Earlier full-width and column plans must be refitted with ladder reservations.
     #[serde(rename = "packed_tunnels")]
     fitted: Option<Grid>,
@@ -105,6 +111,8 @@ pub struct RoomPlan {
     /// Dwarves the surface band is sized for: it grows with them and shrinks on a rearrange.
     pub landing: usize,
     pub storage: usize,
+    pub audience: usize,
+    audience_empty_since_ms: Option<i64>,
     fit: Fit,
     /// Rearranges so far, for tests.
     #[serde(skip)]
@@ -124,7 +132,8 @@ pub struct Ground {
 impl Ground {
     pub fn new(size: Vec2, grid: &Grid, crowd: Crowd) -> Self {
         let a = CELL * grid.px;
-        let below_top = band(size, a, crowd).gallery_top(a) + (1.2 + LABEL_GAP) * a;
+        let band = band(size, a, crowd);
+        let below_top = band.gallery_top(a) + (1.2 + LABEL_GAP) * a;
         let tops = grid
             .heights
             .iter()
@@ -144,7 +153,7 @@ impl Ground {
         }
     }
 
-    /// Each packed segment reserves its own ladder on the left and stone at its edges.
+    /// Each packed segment reserves its own ladder on the left and rock at its edges.
     pub fn chamber_left(&self, col: usize) -> f32 {
         LADDER_GAP * self.a + col as f32 * self.cell_w + (LADDER_GAP + 0.3) * self.a
     }
@@ -208,7 +217,7 @@ struct Place {
 }
 
 /// First-fit decreasing width. Ties use the stable demand order, never node order.
-/// An occupied resting room has its own final band; the empty room uses a small free cell.
+/// Resting rooms share bands with work rooms and reserve only their own cells.
 fn fit(
     size: Vec2,
     crowd: Crowd,
@@ -239,19 +248,17 @@ fn fit(
         })
         .collect();
     let mut order: Vec<usize> = (0..rooms.len()).collect();
-    order.sort_by_key(|&i| (Some(i) == resting, std::cmp::Reverse(places[i].span), i));
+    order.sort_by_key(|&i| (std::cmp::Reverse(places[i].span), i));
     let mut used: Vec<usize> = Vec::new();
     for i in order {
         let p = &mut places[i];
-        let level = if Some(i) == resting && !rooms[i].is_empty() {
-            None
-        } else {
-            used.iter().position(|n| n + p.span <= COLUMNS)
-        }
-        .unwrap_or_else(|| {
-            used.push(0);
-            used.len() - 1
-        });
+        let level = used
+            .iter()
+            .position(|n| n + p.span <= COLUMNS)
+            .unwrap_or_else(|| {
+                used.push(0);
+                used.len() - 1
+            });
         p.level = level;
         p.col = used[level];
         used[level] += p.span;
@@ -273,11 +280,13 @@ fn fit(
 
 fn fits(size: Vec2, crowd: Crowd, grid: &Grid) -> bool {
     let a = CELL * grid.px;
-    let below_top = band(size, a, crowd).gallery_top(a) + (1.2 + LABEL_GAP) * a;
+    let band = band(size, a, crowd);
+    let below_top = band.gallery_top(a) + (1.2 + LABEL_GAP) * a;
     let bottom = below_top
         + grid.heights.iter().sum::<f32>()
         + (grid.levels - 1) as f32 * (LABEL_GAP + ACCESS_GAP) * a;
-    bottom <= size.y - 0.3 * a + 0.01
+    band.surface_fits
+        && bottom <= size.y - 0.3 * a + 0.01
         && size.x >= (2.0 * LADDER_GAP + 3.6) * a
         && (!crowd.envoy
             || grid.px <= (size.x / (18.0 * CELL) / PX_STEP).floor().max(1.0) * PX_STEP)
@@ -304,6 +313,7 @@ impl RoomPlan {
             landing: self.landing,
             storage: self.storage,
             envoy,
+            audience: self.audience,
         }
     }
 
@@ -314,6 +324,27 @@ impl RoomPlan {
 
     /// Brings the plan up to `demand` in a view of `size` at `now_ms`.
     pub fn update(&mut self, demand: &Demand, size: Vec2, now_ms: i64) -> Change {
+        let previous_audience = self.audience;
+        if demand.audience == 0 {
+            let since = self.audience_empty_since_ms.get_or_insert(now_ms);
+            // Keep only a compact empty room during the existing departure grace.
+            self.audience = if now_ms - *since >= GRACE_MS {
+                0
+            } else {
+                self.audience.min(1)
+            };
+        } else {
+            self.audience_empty_since_ms = None;
+            self.audience = demand.audience;
+        }
+        let legacy = self
+            .rooms
+            .iter()
+            .any(|r| r.key == TunnelKey::AttentionQueue);
+        self.rooms.retain(|r| {
+            r.key != TunnelKey::AttentionQueue
+                && !(self.resting_collapsed && r.key == TunnelKey::RestingArea)
+        });
         let mut change = Change::Kept;
         for room in &mut self.rooms {
             if demand.footprints(&room.key).is_some() {
@@ -331,10 +362,13 @@ impl RoomPlan {
             return self.rearrange(demand, size);
         };
         let new_room = demand.rooms.iter().any(|(k, _)| self.room(k).is_none());
-        let resting = demand
+        let resting_slots = demand
             .footprints(&TunnelKey::RestingArea)
-            .is_some_and(|f| !f.is_empty());
-        let rest_changed = self.fit.resting != Some(resting);
+            .unwrap_or_default()
+            .iter()
+            .sum();
+        let rest_changed = self.fit.resting_slots != Some(resting_slots)
+            || self.fit.resting_collapsed != self.resting_collapsed;
         let resized = self.fit.size != [size.x, size.y] || self.fit.envoy != demand.envoy;
         let consistent = grid.heights.len() == grid.levels
             && self.rooms.iter().all(|r| {
@@ -344,7 +378,23 @@ impl RoomPlan {
                     && room_rows_height(r.rows, CELL * grid.px, r.key == TunnelKey::RestingArea)
                         <= grid.heights[r.level] + 0.01
             });
-        if filled_in || new_room || resized || rest_changed || !consistent {
+        if filled_in
+            || new_room
+            || resized
+            || rest_changed
+            || !consistent
+            || !fits(size, self.crowd(demand.envoy), &grid)
+            || legacy
+            || (previous_audience != self.audience && {
+                let a = CELL * grid.px;
+                let crowd = self.crowd(demand.envoy);
+                let before = Crowd {
+                    audience: previous_audience,
+                    ..crowd
+                };
+                band(size, a, before).gallery_top(a) != band(size, a, crowd).gallery_top(a)
+            })
+        {
             return self.rearrange(demand, size);
         }
         // More dwarves on the landing or in storage: fine while the band keeps its height.
@@ -356,6 +406,7 @@ impl RoomPlan {
                 landing,
                 storage,
                 envoy: demand.envoy,
+                audience: self.audience,
             };
             let height = |crowd: Crowd| band(size, a, crowd).gallery_top(a);
             if height(crowd) > height(self.crowd(demand.envoy)) {
@@ -411,11 +462,12 @@ impl RoomPlan {
             .position(|(key, _, _)| *key == TunnelKey::RestingArea);
         let (grid, places) = tries(&[SPARE_SLOTS])
             .chain(tries(&[0]))
+            // Dense, short panes keep every tunnel on screen instead of clipping
+            // the bottom floors at the normal one-pixel art scale.
+            .chain((1..8).rev().map(|step| (step as f32 / 8.0, 0)))
             .map(|(px, spare)| fit(size, crowd, &footprints, resting, px, spare))
             .find(|(grid, _)| fits(size, crowd, grid))
-            // Beyond the view's capacity, keep ownership and non-overlap even if the
-            // lowest bands extend offscreen at the minimum scale.
-            .unwrap_or_else(|| fit(size, crowd, &footprints, resting, MIN_PX, 0));
+            .unwrap_or_else(|| fit(size, crowd, &footprints, resting, 0.125, 0));
         let ground = Ground::new(size, &grid, crowd);
         self.rooms = keys
             .into_iter()
@@ -440,11 +492,14 @@ impl RoomPlan {
             landing: self.landing,
             storage: self.storage,
             envoy: demand.envoy,
-            resting: Some(
+            resting_slots: Some(
                 demand
                     .footprints(&TunnelKey::RestingArea)
-                    .is_some_and(|f| !f.is_empty()),
+                    .unwrap_or_default()
+                    .iter()
+                    .sum(),
             ),
+            resting_collapsed: self.resting_collapsed,
         };
         Change::Rearranged
     }

@@ -11,6 +11,7 @@ pub(super) struct AppHealth {
     probes: Option<Probes>,
     /// What `report` was evaluated from.
     facts: Option<AppFacts>,
+    update_generation: u64,
     pub(super) report: HealthReport,
     /// Bumped whenever `report` changes, for the control API's fingerprint.
     pub(super) generation: u64,
@@ -22,6 +23,7 @@ impl AppHealth {
             worker: HealthWorker::spawn(Some(repaint_once(ctx))),
             probes: None,
             facts: None,
+            update_generation: 0,
             report: HealthReport::default(),
             generation: 0,
         }
@@ -41,7 +43,8 @@ impl StrongholdApp {
     /// Takes new probe results and re-evaluates the report when they or the app's facts
     /// changed.
     pub(super) fn poll_health(&mut self) {
-        let mut changed = false;
+        let mut changed = self.health.update_generation != self.updates.generation;
+        self.health.update_generation = self.updates.generation;
         if let Some(probes) = self.health.worker.latest() {
             self.health.probes = Some(probes);
             changed = true;
@@ -53,7 +56,8 @@ impl StrongholdApp {
         if !changed {
             return;
         }
-        let report = evaluate(&facts, self.health.probes.as_ref(), now_ms());
+        let report = evaluate(&facts, self.health.probes.as_ref(), now_ms())
+            .with_update(&self.updates.snapshot);
         if report != self.health.report {
             for check in report.problems() {
                 let was = self

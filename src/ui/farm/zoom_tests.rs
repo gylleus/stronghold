@@ -209,7 +209,7 @@ fn envoy_arrival_moves_the_whole_hold_and_leaves_the_saved_camera_unchanged() {
     h.farm.set_reduce_motion(false);
     h.settle();
     let camera = h.farm.camera;
-    let labels = ["ENVOY", "Treasury · Ready for review"];
+    let labels = ["ENVOY", "Treasury"];
     let before = labels.map(|label| text_center(h.output.as_ref().unwrap(), label).unwrap());
     h.farm.envoy_activity(false, h.time);
     h.frame(vec![]);
@@ -338,6 +338,24 @@ impl Harness {
 }
 
 #[test]
+fn treasury_opens_reviews_without_clearing_selection_at_fit_and_zoomed() {
+    for zoomed in [false, true] {
+        let mut h = Harness::new();
+        let scene = super::layout_tests::scene(&h.snapshot);
+        let center = scene.storage.left_center() + vec2(0.7 * scene.court_cell(), 0.0);
+        if zoomed {
+            let at = h.farm.camera.transform(FULL) * center;
+            h.farm.camera.zoom_at(FULL, at, 1.5);
+        }
+        let at = h.farm.camera.transform(FULL) * center;
+        let response = h.click(at);
+        assert!(response.open_reviews);
+        assert!(response.clicked.is_none());
+        assert!(!response.clicked_empty);
+    }
+}
+
+#[test]
 fn tray_click_opens_without_selecting_or_clearing_at_fit_and_zoomed() {
     for (zoomed, receipt_ms) in [(false, 500), (true, 500), (false, 31), (true, 31)] {
         let mut h = Harness::with_envoy();
@@ -358,7 +376,7 @@ fn tray_click_opens_without_selecting_or_clearing_at_fit_and_zoomed() {
         assert!(
             crate::ui::test_util::text_center(
                 h.output.as_ref().unwrap(),
-                "Envoy inbox: 0 waiting · outbox"
+                "Envoy · stopped · 0 waiting · Open inbox"
             )
             .is_some()
         );
@@ -377,12 +395,41 @@ fn tray_click_opens_without_selecting_or_clearing_at_fit_and_zoomed() {
             h.farm.camera, camera,
             "double-clicking the tray must not reset zoom"
         );
-        let outside = h.click(FULL.right_bottom() - vec2(5.0, 5.0));
+        let outside = h.click(FULL.right_top() + vec2(-5.0, 5.0));
         assert!(!outside.open_envoy);
         assert!(outside.clicked_empty);
     }
     let mut absent = Harness::new();
     assert!(!absent.click(pos2(150.0, 200.0)).open_envoy);
+}
+
+#[test]
+fn runestone_keeps_the_envoy_tooltip_and_click_when_zoomed() {
+    for zoom in [1.0, 2.0] {
+        let mut h = Harness::with_envoy();
+        h.farm.set_envoy_pending(3);
+        let at = super::layout_tests::scene(&h.snapshot)
+            .comms
+            .unwrap()
+            .receiver_rect()
+            .center();
+        h.farm.camera.zoom_at(FULL, at, zoom);
+        let at = h.farm.camera.transform(FULL) * at;
+        h.frame(vec![egui::Event::PointerMoved(at)]);
+        h.settle();
+        assert!(
+            crate::ui::test_util::text_center(
+                h.output.as_ref().unwrap(),
+                "Envoy · stopped · 3 waiting · Open inbox"
+            )
+            .is_some()
+        );
+        let response = h.click(at);
+        assert!(response.open_envoy);
+        assert!(!response.open_ledger);
+        assert!(!response.clicked_empty);
+        assert!(response.clicked.is_none());
+    }
 }
 
 #[test]
@@ -450,7 +497,19 @@ fn badge_counts_pending_replies_and_tasks_only() {
     assert!(text_center(h.output.as_ref().unwrap(), "1").is_some());
     h.farm.set_envoy_pending(0);
     h.frame(vec![]);
-    assert!(text_center(h.output.as_ref().unwrap(), "0").is_none());
+    let output = h.output.as_ref().unwrap();
+    assert!(text_center(output, "1").is_none());
+    // Gold and gems each show zero; the empty tray must not add a zero badge.
+    assert_eq!(
+        output
+            .shapes
+            .iter()
+            .filter(|shape| {
+                matches!(&shape.shape, Shape::Text(text) if text.galley.text() == "0")
+            })
+            .count(),
+        2
+    );
 }
 
 #[test]
@@ -512,4 +571,29 @@ fn focus_bounds_fit_and_stay_within_the_farm() {
     assert!(camera.zoom > MIN_ZOOM && camera.zoom <= MAX_ZOOM);
     camera.focus(RECT, RECT);
     assert_eq!(camera, Camera::default());
+}
+
+#[test]
+fn gold_opens_usage_and_gems_open_reviews_at_fit_and_zoomed() {
+    for zoomed in [false, true] {
+        for gold in [false, true] {
+            let mut h = Harness::new();
+            let scene = super::layout_tests::scene(&h.snapshot);
+            let center = if gold {
+                super::gold::spend_alcove(&scene).center()
+            } else {
+                super::gold::area(&scene).center()
+            };
+            if zoomed {
+                let at = h.farm.camera.transform(FULL) * center;
+                h.farm.camera.zoom_at(FULL, at, 1.5);
+            }
+            let at = h.farm.camera.transform(FULL) * center;
+            let response = h.click(at);
+            assert_eq!(response.open_reviews, !gold);
+            assert_eq!(h.farm.gold_open, gold);
+            assert!(response.clicked.is_none());
+            assert!(!response.clicked_empty);
+        }
+    }
 }

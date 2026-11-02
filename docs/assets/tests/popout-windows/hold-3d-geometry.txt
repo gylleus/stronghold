@@ -1,0 +1,4 @@
+95865 Stronghold – Notifications (2) (20.0, 120.0, 360.0, 672.0)
+95867 Stronghold – Hold (450.0, 300.0, 800.0, 732.0)
+95866 Stronghold – Envoy (2000.0, 120.0, 500.0, 672.0)
+95864 Stronghold (640.0, 175.0, 1280.0, 832.0)

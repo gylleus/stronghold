@@ -34,6 +34,16 @@ fn response(payload: &Value) -> Vec<HistoryRecord> {
                 return vec![];
             }
             match payload["role"].as_str() {
+                Some("user") if text.trim_start().starts_with("<user_shell_command>") => {
+                    use crate::chat::history::{cut, tag};
+                    match (tag(&text, "command"), tag(&text, "result")) {
+                        (Some(command), Some(result)) => vec![
+                            HistoryRecord::System(format!("! {command}")),
+                            HistoryRecord::CommandOutput(cut(result.to_owned())),
+                        ],
+                        _ => vec![HistoryRecord::Prompt(text)],
+                    }
+                }
                 Some("user") if !injected(&text) => vec![HistoryRecord::Prompt(text)],
                 Some("assistant") if payload["channel"] != "analysis" => {
                     vec![assistant(payload, None, vec![ContentBlock::Text(text)])]
@@ -143,6 +153,46 @@ mod tests {
     use crate::chat::history::{HistoryReader, parse_record};
     use crate::chat::{ChatItem, Transcript};
     use std::io::Write;
+
+    #[test]
+    fn details_model_tracks_actual_codex_turns() {
+        let mut transcript = Transcript::default();
+        for model in ["custom/backend-v2", "gpt-6.1-sol"] {
+            apply(
+                &mut transcript,
+                json!({"type":"turn_context", "payload":{"model":model}}),
+            );
+            assert_eq!(transcript.model.as_deref(), Some(model));
+            apply(
+                &mut transcript,
+                json!({"type":"response_item", "payload":{"type":"message", "role":"assistant", "content":[{"type":"output_text", "text":"Reply"}]}}),
+            );
+            assert_eq!(transcript.model.as_deref(), Some(model));
+        }
+    }
+
+    #[test]
+    fn native_shell_wrapper_becomes_command_and_literal_output_once() {
+        let text = "<user_shell_command>\n<command>\necho hi\n</command>\n<result>\nExit code: 0\nDuration: 1.0000 seconds\nOutput:\nhi\n</result>\n</user_shell_command>";
+        let mut t = Transcript::default();
+        apply(
+            &mut t,
+            json!({"type":"event_msg","payload":{"type":"user_message","message":text}}),
+        );
+        apply(
+            &mut t,
+            json!({"type":"response_item","payload":{"type":"message","role":"user","content":[{"type":"input_text","text":text}]}}),
+        );
+        assert_eq!(
+            t.items,
+            vec![
+                ChatItem::System("! echo hi".into()),
+                ChatItem::CommandOutput(
+                    "Exit code: 0\nDuration: 1.0000 seconds\nOutput:\nhi".into()
+                ),
+            ]
+        );
+    }
 
     fn apply(t: &mut Transcript, record: Value) {
         for r in parse_record(&record) {

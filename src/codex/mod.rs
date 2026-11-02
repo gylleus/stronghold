@@ -2,6 +2,7 @@
 //! their token usage. Runs on the Claude worker thread; never on the UI thread.
 
 pub mod history;
+pub mod models;
 pub mod rollouts;
 pub mod usage;
 

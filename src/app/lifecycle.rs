@@ -9,6 +9,7 @@ use crate::ask::{AskRequest, PendingAsk};
 use crate::close::{CloseOptions, ClosePlan, plan_close};
 use crate::control::view::kind_name;
 use crate::control::{ControlError, ErrorCode};
+use crate::envoy::EnvoyIdentity;
 use crate::finish::{CLOSE_DELAY_MS, FinishRequest, FinishedSession, clan_problems, clip};
 use crate::model::{Node, NodeKind};
 use crate::notify::agent::outcome_reply;
@@ -37,8 +38,56 @@ impl StrongholdApp {
     pub(super) fn control_ask(&mut self, ask: AskRequest) -> Result<Value, ControlError> {
         let now = now_ms();
         let node = self.caller(&ask.origin).cloned();
-        let (incoming, waiting) = prepare_ask(&mut self.asks, node.as_ref(), &ask, now);
+        let envoy = envoy_caller(node.as_ref(), &ask.origin, self.envoy_core.envoy_handle());
+        if ask.thread.is_some() && !envoy {
+            return Err(ControlError::invalid_params(
+                "thread is only supported for Envoy asks",
+            ));
+        }
+        let path = crate::agent_reports::default_path();
+        let recorded = if envoy {
+            let report = question_report(node.as_ref(), &ask, now, envoy).ok_or_else(|| {
+                ControlError::invalid_params("Envoy question needs a caller identity")
+            })?;
+            let report = path
+                .as_deref()
+                .ok_or_else(|| std::io::Error::other("No report store"))
+                .and_then(|path| self.notifications.record_envoy_question(path, report))
+                .map_err(|e| {
+                    ControlError::new(
+                        ErrorCode::Unavailable,
+                        format!("Could not save Envoy question: {e}"),
+                    )
+                })?;
+            Some(report)
+        } else {
+            record_question_report(path.as_deref(), node.as_ref(), &ask, now);
+            None
+        };
+        let (incoming, transient_wait) = prepare_ask(&mut self.asks, node.as_ref(), &ask, now);
+        let waiting = transient_wait || recorded.is_some();
         let outcome = self.raise(incoming);
+        if let (Some(path), Some(recorded)) = (path.as_deref(), &recorded) {
+            let saved = crate::agent_reports::Store::open(path).and_then(|mut store| {
+                if let Some(item) = store
+                    .reports
+                    .iter_mut()
+                    .find(|r| r.id == recorded.id)
+                    .and_then(|r| r.envoy.as_mut())
+                    .filter(|e| Some(&e.revision) == recorded.envoy.as_ref().map(|e| &e.revision))
+                {
+                    item.notification_id = outcome.id();
+                    store.save()?;
+                }
+                Ok(())
+            });
+            if let Err(error) = saved {
+                log::warn!("saving Envoy question notification: {error}");
+            }
+        }
+        if let Err(error) = self.attention.reload_reports() {
+            log::warn!("refreshing question reports: {error}");
+        }
         if waiting {
             self.overlays_changed = true;
             if let Some(node) = &node {
@@ -51,7 +100,10 @@ impl StrongholdApp {
         let shown = node.as_ref().map(|n| (n.id.as_str(), n.label.as_str()));
         let mut reply = outcome_reply(&outcome, ask.severity, shown, quiet);
         reply["waiting"] = json!(waiting);
-        reply["nonblocking"] = json!(node.as_ref().is_some_and(|n| n.kind == NodeKind::Envoy));
+        reply["nonblocking"] = json!(envoy);
+        if let Some(report) = recorded {
+            reply["item"] = json!(report.id);
+        }
         Ok(reply)
     }
 
@@ -133,7 +185,18 @@ impl StrongholdApp {
             req.outcome.name(),
             req.summary
         );
-        self.finished.record(record.clone());
+        self.finished.record(record.clone()).map_err(|e| {
+            ControlError::new(
+                ErrorCode::Refused,
+                format!("Could not save finish history; session kept open: {e}"),
+            )
+        })?;
+        clear_finished_reports(
+            crate::agent_reports::default_path().as_deref(),
+            &node,
+            &req.origin,
+        );
+        self.remove_attention(&node.id);
         if let Some(handle) = &node.terminal_handle {
             self.asks.remove(handle);
         }
@@ -162,10 +225,12 @@ impl StrongholdApp {
             node.terminal_handle.as_deref(),
             &crate::claude::hook::data_dir(),
         );
-        let outcome = if reported && forced.is_empty() {
+        let inspector = node.kind == crate::model::NodeKind::Inspector;
+        let outcome = if (reported || inspector) && forced.is_empty() {
             crate::notify::Outcome::Cooldown
         } else {
             self.raise(Incoming {
+                report_badge: None,
                 source: Source::Agent,
                 severity,
                 title: format!(
@@ -232,6 +297,58 @@ fn lorekeeper_reported(
     })
 }
 
+fn record_question_report(
+    path: Option<&std::path::Path>,
+    node: Option<&Node>,
+    ask: &AskRequest,
+    now: i64,
+) {
+    if let Some(path) = path
+        && let Some(report) = question_report(node, ask, now, false)
+        && let Err(error) =
+            crate::agent_reports::Store::open(path).and_then(|mut store| store.accept(report))
+    {
+        log::warn!("saving question report: {error}");
+    }
+}
+
+fn clear_finished_reports(path: Option<&std::path::Path>, node: &Node, origin: &Origin) {
+    if let Some(path) = path
+        && let Err(error) = crate::agent_reports::Store::open(path)
+            .and_then(|mut store| store.finish_agent(node.id.as_str(), origin))
+    {
+        log::warn!("clearing finished agent reports: {error}");
+    }
+}
+
+fn envoy_caller(node: Option<&Node>, origin: &Origin, handle: Option<&str>) -> bool {
+    node.is_some_and(|n| n.kind == NodeKind::Envoy)
+        || handle.is_some_and(|h| origin.terminal_handle.as_deref() == Some(h))
+}
+
+fn question_report(
+    node: Option<&Node>,
+    ask: &AskRequest,
+    now: i64,
+    envoy: bool,
+) -> Option<crate::agent_reports::Report> {
+    let mut report = crate::agent_reports::Report::for_node(
+        "question",
+        &ask.question,
+        ask.url.as_deref(),
+        ask.origin.clone(),
+        node,
+        now,
+    )?;
+    if envoy {
+        report.envoy = Some(crate::agent_reports::EnvoyItem::ask(ask, report.id.clone()));
+        report.label = "Envoy".into();
+    } else {
+        report.from_ask = true;
+    }
+    Some(report)
+}
+
 /// Records the question separately from notification delivery so the inbox and node state
 /// share the same caller identity.
 pub(super) fn prepare_ask(
@@ -245,6 +362,7 @@ pub(super) fn prepare_ask(
         message = format!("{message}\n\n{}", ask.context);
     }
     let incoming = Incoming {
+        report_badge: None,
         source: Source::Agent,
         severity: ask.severity,
         title: format!("Question: {}", clip(&ask.question, TITLE_CHARS)),
@@ -356,6 +474,7 @@ mod tests {
             ..ClanData::default()
         };
         let request = AskRequest {
+            thread: None,
             question: "May I proceed?".into(),
             context: String::new(),
             severity: Severity::Warn,
@@ -382,6 +501,9 @@ mod tests {
             let mut asks = Asks::new();
             let (_, waiting) = prepare_ask(&mut asks, Some(node), &request, 100);
             assert_eq!(waiting, kind != NodeKind::Envoy, "{kind:?}");
+            assert!(
+                question_report(Some(node), &request, 1, node.kind == NodeKind::Envoy).is_some()
+            );
             snapshot.mark_waiting(&asks.waiting(&data, None));
             assert_eq!(
                 snapshot.node(&NodeId::terminal("t1")).unwrap().state,
@@ -395,5 +517,145 @@ mod tests {
         }
         let (_, waiting) = prepare_ask(&mut Asks::new(), None, &request, 100);
         assert!(!waiting);
+    }
+}
+
+#[cfg(test)]
+mod report_tests {
+    use super::*;
+    use crate::agent_reports::{Report, Store};
+
+    fn request() -> AskRequest {
+        AskRequest {
+            thread: None,
+            question: "Which path?".into(),
+            context: String::new(),
+            severity: Severity::Warn,
+            url: None,
+            origin: Origin {
+                terminal_handle: Some("agent".into()),
+                ..Default::default()
+            },
+        }
+    }
+    fn node() -> Node {
+        let data = crate::clan::ClanData {
+            terminals: vec![crate::orca::Terminal {
+                handle: "agent".into(),
+                connected: true,
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+        crate::model::ClanSnapshot::build(&data, 0)
+            .node(&crate::model::NodeId::terminal("agent"))
+            .unwrap()
+            .clone()
+    }
+    #[test]
+    fn envoy_question_creates_a_durable_report() {
+        let mut envoy = node();
+        envoy.kind = NodeKind::Envoy;
+        let report = question_report(Some(&envoy), &request(), 1, true);
+        assert!(
+            report.is_some(),
+            "Envoy questions must persist independently of alerts"
+        );
+    }
+    #[test]
+    fn envoy_handle_identifies_question_before_snapshot_exists() {
+        let ask = AskRequest::from_params(&json!({
+            "question":"Deploy?", "thread":"C123:1791300000.000001",
+            "origin":{"terminal_handle":"envoy"}
+        }))
+        .unwrap();
+        let envoy = envoy_caller(None, &ask.origin, Some("envoy"));
+        assert!(envoy);
+        let report = question_report(None, &ask, 1, envoy).unwrap();
+        assert!(report.envoy.is_some());
+        assert!(!report.from_ask);
+        assert_eq!(report.label, "Envoy");
+        assert_eq!(report.node_id, "term:envoy");
+        assert!(!envoy_caller(None, &ask.origin, Some("other")));
+        assert!(!envoy_caller(None, &Origin::default(), None));
+    }
+
+    #[test]
+    fn questions_still_notify_without_identity_or_with_invalid_report_urls() {
+        let mut ask = request();
+        ask.origin = Origin::default();
+        assert!(question_report(None, &ask, 1, false).is_none());
+        let mut asks = crate::ask::Asks::new();
+        assert_eq!(
+            prepare_ask(&mut asks, None, &ask, 1).0.message,
+            ask.question
+        );
+        for url in [
+            "https://",
+            "https://a b",
+            &format!("https://{}", "a".repeat(2000)),
+        ] {
+            let ask = AskRequest::from_params(
+                &json!({"question":"Which?","url":url,"origin":request().origin}),
+            )
+            .unwrap();
+            let report = question_report(Some(&node()), &ask, 1, false).unwrap();
+            assert_eq!(report.url, None);
+            assert!(report.from_ask);
+            assert_eq!(
+                prepare_ask(&mut asks, Some(&node()), &ask, 1)
+                    .0
+                    .url
+                    .as_deref(),
+                Some(url)
+            );
+        }
+    }
+    #[test]
+    fn report_storage_failure_does_not_prevent_asking_or_finishing() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("reports.json");
+        std::fs::write(&path, "corrupt").unwrap();
+        let ask = request();
+        record_question_report(Some(&path), Some(&node()), &ask, 1);
+        let mut asks = crate::ask::Asks::new();
+        assert!(prepare_ask(&mut asks, Some(&node()), &ask, 1).1);
+        clear_finished_reports(Some(&path), &node(), &ask.origin);
+        assert_eq!(std::fs::read_to_string(path).unwrap(), "corrupt");
+    }
+    #[test]
+    fn finishing_acknowledges_existing_reports_without_creating_a_new_one() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("reports.json");
+        let ask = request();
+        record_question_report(Some(&path), Some(&node()), &ask, 1);
+        let other = Report::new(
+            &json!({"kind":"done","summary":"Other agent"}),
+            Origin {
+                terminal_handle: Some("other".into()),
+                ..Default::default()
+            },
+            2,
+        )
+        .unwrap();
+        Store::open(&path).unwrap().accept(other).unwrap();
+        clear_finished_reports(Some(&path), &node(), &ask.origin);
+        let store = Store::open(&path).unwrap();
+        assert_eq!(store.reports.len(), 2);
+        assert!(store.reports[0].acknowledged);
+        assert_eq!(store.reports[0].kind, "question");
+        assert!(!store.reports[1].acknowledged);
+    }
+    #[test]
+    fn question_report_truncates_once_and_uses_the_resolved_node() {
+        let mut ask = request();
+        ask.question = "x".repeat(600);
+        let mut node = node();
+        node.label = "Worker".into();
+        let report = question_report(Some(&node), &ask, 1, false).unwrap();
+        assert_eq!(report.summary.chars().count(), 500);
+        assert_eq!(report.node_id, node.id.as_str());
+        assert_eq!(report.label, "Worker");
+        assert_eq!(report.notice().incoming(None).title, "? Worker");
     }
 }

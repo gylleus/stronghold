@@ -2,8 +2,8 @@
 //! room plan ([`super::rooms`]), so the state → position mapping is testable without drawing.
 //!
 //! The farm is a side view: sky above the surface, the "the user" landing on the surface at the
-//! left, the throne hall under the surface in the middle, the storage chamber at the
-//! right, and horizontal working galleries cut into the rock below. Runs and repos keep
+//! left, one throne-room row beneath the surface walkway, and horizontal working
+//! galleries cut into the rock below. Runs and repos keep
 //! separate horizontal segments, with local ladders and access passages joining the main shaft.
 //! Parked agents sleep in the resting area's beds; coordinators stand at their room's mouth.
 
@@ -13,9 +13,7 @@ use std::collections::{BTreeSet, HashMap, HashSet};
 use eframe::egui::{Pos2, Rect, Vec2, pos2, vec2};
 use serde::{Deserialize, Serialize};
 
-use crate::model::{
-    ClanSnapshot, EdgeKind, Node, NodeId, NodeKind, NodeState, RepoIndex, dispatch_ended,
-};
+use crate::model::{ClanSnapshot, EdgeKind, Node, NodeId, NodeKind, NodeState, RepoIndex};
 use crate::orca::AgentIdentity;
 
 use super::rooms::{Demand, LABEL_GAP, RoomPlan};
@@ -29,7 +27,7 @@ pub const PORTAL_H: f32 = 40.0;
 const LABEL_CHARS: usize = 28;
 /// Distance between rows of dwarves, in cells: room for a row's bubbles above and name tags
 /// below.
-const ROW: f32 = 2.5;
+pub(super) const ROW: f32 = 2.5;
 /// Width of a dwarf's slot in a row, in cells: room for its name tag.
 pub(super) const SLOT: f32 = 2.1;
 /// Room under a dwarf for its name tag, in cells.
@@ -51,12 +49,15 @@ pub enum TunnelKey {
     Repo(String),
     /// Parked agents, asleep ([`crate::park`]).
     RestingArea,
+    /// Accepted only when migrating saved tunnel plans.
+    AttentionQueue,
 }
 
 /// A logical place a dwarf occupies. A dwarf walks when its spot changes; a spot keeping its
 /// place while the view resizes does not.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub enum Spot {
+    Audience(usize),
     /// The librarian beside the Ledger lectern.
     Ledger,
     King,
@@ -76,6 +77,7 @@ pub enum Spot {
 /// The area a spot is in; dwarves walk along the gallery between areas and straight within one.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub enum Area {
+    Audience,
     Ledger,
     King,
     Comms,
@@ -88,6 +90,7 @@ pub enum Area {
 impl Spot {
     pub fn area(&self) -> Area {
         match self {
+            Spot::Audience(_) => Area::Audience,
             Spot::Ledger => Area::Ledger,
             Spot::King => Area::King,
             Spot::Comms => Area::Comms,
@@ -135,6 +138,8 @@ pub enum Mark {
     Failed,
     /// Done with a PR ready for review.
     PrReady,
+    /// A report or gate is waiting for Karl.
+    WaitingOnKarl,
 }
 
 /// One dwarf to draw.
@@ -143,6 +148,8 @@ pub struct Dwarf {
     pub id: NodeId,
     pub kind: NodeKind,
     pub state: NodeState,
+    /// An open question/blocker report, excluding parked dwarves and done reports.
+    pub has_open_question: bool,
     pub spot: Spot,
     /// Center of the dwarf's cell, in screen points.
     pub pos: Pos2,
@@ -154,9 +161,8 @@ pub struct Dwarf {
     pub facing_right: bool,
     /// Opacity, for released workers and finished subagents.
     pub alpha: f32,
-    /// Name shown under the dwarf (its node label, or a coordinator's run away from its
-    /// tunnel); `None` for the King, coordinators at their tunnel's mouth (the tunnel is
-    /// labelled) and subagents.
+    /// Name shown under the dwarf (its node label); `None` for the King, subagents,
+    /// and coordinators at their labelled tunnel's mouth.
     pub tag: Option<String>,
     /// The coding agent it runs, when known.
     pub agent: Option<AgentIdentity>,
@@ -183,16 +189,23 @@ pub struct Bed {
     pub sleeper: Option<NodeId>,
 }
 
-/// The Envoy's post and its link to the surface.
+/// The Envoy temple and its freestanding receiver beside the archive.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct CommsRoom {
     pub chamber: Rect,
-    pub shaft: Rect,
     pub receiver: Pos2,
     pub px: f32,
 }
 
 impl CommsRoom {
+    /// The stone and its orbiting runes share one click target, clear of both buildings.
+    pub fn receiver_rect(&self) -> Rect {
+        Rect::from_min_max(
+            self.receiver - vec2(36.0, 48.0) * self.px,
+            self.receiver + vec2(36.0, 0.0) * self.px,
+        )
+    }
+
     pub fn dwarf_position(&self) -> Pos2 {
         self.chamber.min + vec2(28.0, 31.0) * self.px
     }
@@ -246,22 +259,33 @@ pub struct Scene {
     /// Where dwarves waiting on the user stand, on the surface.
     pub landing: Rect,
     pub throne_hall: Rect,
+    pub audience: Option<Rect>,
     pub comms: Option<CommsRoom>,
     pub storage: Rect,
-    /// The Ledger's chamber (see [`super::ledger::spot`]); optional while frames interpolate.
+    /// The surface archive; optional while frames interpolate.
     pub ledger: Option<Rect>,
     pub tunnels: Vec<Tunnel>,
     pub beds: Vec<Bed>,
     /// In draw order: parents before the subagents trailing them.
     pub dwarves: Vec<Dwarf>,
+    /// Collapsed surface tail, in queue order; accessible through the +N menu.
+    pub landing_overflow: Vec<Dwarf>,
     /// Dwarves with a PR ready for review: one coin each on the storage pile.
     pub pr_ready: usize,
+}
+
+pub(super) fn cell_size(px: f32) -> f32 {
+    CELL * px
 }
 
 impl Scene {
     /// Side of a normal dwarf's cell in points.
     pub fn cell(&self) -> f32 {
-        CELL * self.px
+        cell_size(self.px)
+    }
+
+    fn work_ladder_left(&self) -> f32 {
+        self.rect.left() + 0.3 * self.cell()
     }
 
     /// The main ladder joins the access passages, outside all packed segments.
@@ -273,8 +297,8 @@ impl Scene {
             .map(|t| t.chamber.bottom() - TAG * a)
             .fold(self.gallery.center().y, f32::max);
         Rect::from_min_max(
-            pos2(self.rect.left() + 0.3 * a, self.gallery.center().y),
-            pos2(self.rect.left() + 1.5 * a, bottom),
+            pos2(self.work_ladder_left(), self.gallery.center().y),
+            pos2(self.work_ladder_left() + 1.2 * a, bottom),
         )
     }
 
@@ -316,19 +340,25 @@ impl Scene {
         tunnel.chamber.top() - (LABEL_GAP + 0.6) * self.cell()
     }
 
+    pub fn access_gallery(&self, tunnel: &Tunnel) -> Option<Rect> {
+        let y = self.access_y(tunnel);
+        ((y - self.gallery.center().y).abs() >= self.px).then(|| {
+            Rect::from_min_max(
+                pos2(self.work_ladder_left(), y - 0.6 * self.cell()),
+                pos2(self.tunnel_ladder(tunnel).right(), y + 0.6 * self.cell()),
+            )
+        })
+    }
+
     /// Service passages reach the local ladders without cutting through another group's
     /// work row or its label. The first level uses the existing main gallery.
     pub fn access_galleries(&self) -> Vec<Rect> {
         let mut rows: Vec<Rect> = Vec::new();
         for tunnel in &self.tunnels {
-            let y = self.access_y(tunnel);
-            if (y - self.gallery.center().y).abs() < self.px {
+            let Some(row) = self.access_gallery(tunnel) else {
                 continue;
-            }
-            let row = Rect::from_min_max(
-                pos2(self.work_ladder().left(), y - 0.6 * self.cell()),
-                pos2(self.tunnel_ladder(tunnel).right(), y + 0.6 * self.cell()),
-            );
+            };
+            let y = row.center().y;
             if let Some(existing) = rows.iter_mut().find(|r| (r.center().y - y).abs() < self.px) {
                 *existing = existing.union(row);
             } else {
@@ -338,33 +368,61 @@ impl Scene {
         rows
     }
 
-    /// Stone partitions between packed neighbours, below their shared access passage.
-    pub fn work_walls(&self) -> Vec<Rect> {
-        let mut walls = Vec::new();
-        for tunnel in &self.tunnels {
-            if let Some(next) = self
-                .tunnels
-                .iter()
-                .filter(|t| {
-                    (t.chamber.top() - tunnel.chamber.top()).abs() < self.px
-                        && t.chamber.left() > tunnel.chamber.right()
-                })
-                .min_by(|a, b| a.chamber.left().total_cmp(&b.chamber.left()))
-            {
-                let wall = Rect::from_min_max(
-                    tunnel.chamber.right_top(),
-                    pos2(
-                        self.tunnel_ladder(next).left(),
-                        tunnel.chamber.bottom().max(next.chamber.bottom()),
-                    ),
-                );
-                // Rooms can briefly overlap while gliding into their packed cells.
-                if wall.is_positive() {
-                    walls.push(wall);
-                }
-            }
+    /// The royal row can shrink independently of the working tunnels.
+    pub fn court_cell(&self) -> f32 {
+        self.throne_hall.height() / 3.2
+    }
+
+    pub fn court(&self) -> Rect {
+        self.throne_hall
+            .union(self.storage)
+            .union(self.audience.unwrap_or(self.throne_hall))
+    }
+
+    pub fn king_shaft(&self) -> Rect {
+        let x = self.throne_hall.center().x;
+        Rect::from_min_max(
+            pos2(x - 0.6 * self.cell(), self.throne_hall.bottom() - self.px),
+            pos2(x + 0.6 * self.cell(), self.gallery.center().y),
+        )
+    }
+
+    pub fn audience_shaft(&self) -> Option<Rect> {
+        let room = self.audience?;
+        let a = self.court_cell();
+        let x = super::attention::entrance_x(room, a);
+        Some(Rect::from_min_max(
+            pos2(x - 0.35 * a, room.top() + super::attention::FIRST_ROW_Y * a),
+            pos2(x + 0.35 * a, self.gallery.center().y),
+        ))
+    }
+
+    pub fn upper_shaft_half_width(&self, spot: &Spot) -> f32 {
+        let px = if matches!(spot, Spot::Landing(_) | Spot::Storage(_)) {
+            self.court_cell() / CELL
+        } else if *spot == Spot::Comms {
+            self.comms.map_or(self.px, |room| room.px)
+        } else {
+            self.px
+        };
+        0.6 * CELL * px
+    }
+
+    /// Shaft from an upper room to the gallery, bending above the Audience and throne hall.
+    pub fn upper_shaft(&self, spot: &Spot) -> Vec<Pos2> {
+        let start = match spot {
+            Spot::Landing(_) => pos2(self.entrance_x(), self.surface_y - self.px),
+            Spot::Storage(_) => self.storage.center_bottom() - vec2(0.0, self.px),
+            Spot::Comms => return vec![],
+            _ => return vec![],
+        };
+        let bottom = self.gallery.center().y;
+        if matches!(spot, Spot::Landing(_)) {
+            let x = self.rect.left() + 0.75 * self.court_cell();
+            let turn = self.surface_y + 0.65 * self.cell().max(self.court_cell());
+            return vec![start, pos2(start.x, turn), pos2(x, turn), pos2(x, bottom)];
         }
-        walls
+        vec![start, pos2(start.x, bottom)]
     }
 
     /// The mine portal stands beside the waiting queue, clear of the rune stone.
@@ -375,10 +433,24 @@ impl Scene {
     /// Texture foot, with the stone threshold sunk into the turf. The drawing has two
     /// texels of padding below its base, so this seats the stone one texel into the rock.
     pub fn user_portal(&self) -> Pos2 {
-        let left = self.landing.right();
+        let left = self.landing.left() - 2.8 * self.cell();
         pos2(
             left + 0.3 * self.cell() + PORTAL_W / 2.0 * self.px,
             self.surface_y + 3.0 * self.px,
+        )
+    }
+
+    /// Rubble stays right of the portal and waiting dwarves; reserve a worker-width gap.
+    /// This reservation does not alter any room or tunnel geometry.
+    pub fn rubble_space(&self) -> Rect {
+        let left = (self.landing.right() + 0.5 * self.cell())
+            .max(self.user_portal().x + (PORTAL_W / 2.0 + 44.0) * self.px);
+        Rect::from_min_max(
+            pos2(left, self.rect.top() + 6.0 * self.px),
+            pos2(
+                (self.rect.right() - 6.0 * self.px).max(left),
+                self.surface_y,
+            ),
         )
     }
 
@@ -387,14 +459,34 @@ impl Scene {
         self.user_portal() - vec2(0.0, PORTAL_H * 0.525 * self.px)
     }
 
+    pub fn hall_door(&self) -> Pos2 {
+        pos2(
+            self.throne_hall.center().x,
+            self.throne_hall.top() + super::attention::FIRST_ROW_Y * self.court_cell(),
+        )
+    }
+
+    pub fn destination<'a>(&'a self, dwarf: &'a Dwarf) -> &'a Spot {
+        match &dwarf.spot {
+            Spot::Trail(parent, _) => self
+                .dwarf(parent)
+                .map_or(&dwarf.spot, |parent| &parent.spot),
+            spot => spot,
+        }
+    }
+
     pub fn dwarf(&self, id: &NodeId) -> Option<&Dwarf> {
-        self.dwarves.iter().find(|a| &a.id == id)
+        self.dwarves
+            .iter()
+            .chain(&self.landing_overflow)
+            .find(|a| &a.id == id)
     }
 }
 
 /// What the farm is drawn from: the clan's snapshot and its filters.
 pub struct FarmInput<'a> {
     pub snapshot: &'a ClanSnapshot,
+    pub attention: &'a [crate::attention::Entry],
     /// Nodes filtered out; they are not drawn.
     pub hidden: &'a BTreeSet<NodeId>,
     pub pr_ready: &'a HashSet<NodeId>,
@@ -409,108 +501,64 @@ pub struct Crowd {
     pub landing: usize,
     pub storage: usize,
     pub envoy: bool,
+    pub audience: usize,
 }
 
 pub(super) struct Band {
     surface: f32,
+    pub surface_fits: bool,
     landing_left: f32,
     landing_right: f32,
-    landing_per_row: usize,
-    storage_per_row: usize,
-    storage_w: f32,
     storage_h: f32,
-    comms_px: f32,
-    comms_h: f32,
-    king_offset: f32,
-    ledger: super::ledger::Spot,
+    surface_px: f32,
+    court_cell: f32,
+    king_w: f32,
+    audience_w: f32,
 }
 
 impl Band {
-    /// The height a Ledger chamber stacked under the throne hall adds.
-    fn ledger_stack(&self, a: f32) -> f32 {
-        if self.ledger == super::ledger::Spot::Stacked {
-            super::ledger::STACK * a
-        } else {
-            0.0
-        }
-    }
-
     pub(super) fn gallery_top(&self, a: f32) -> f32 {
-        self.surface
-            + 0.4 * a
-            + (2.4 * a + self.king_offset + self.ledger_stack(a))
-                .max(self.storage_h)
-                .max(self.comms_h)
-            + 0.6 * a
+        self.surface + 1.4 * a.max(self.court_cell) + self.storage_h + 0.6 * a
     }
 }
 
 // Fitting and placement share the same reservations for the rune stone, room and waiting dwarves.
 pub(super) fn band(size: Vec2, a: f32, crowd: Crowd) -> Band {
-    let rows = |n: usize, per_row: usize| n.div_ceil(per_row).max(1) as f32;
-    let comms_px = if crowd.envoy {
-        (a / CELL)
-            .max(2.0)
-            .min((size.x / (10.0 * CELL)).floor().max(1.0))
-    } else {
+    // Buildings keep their own scale, so even a packed hold has a usable surface.
+    let surface_px = super::surface::scale(size, a / CELL, crowd.envoy);
+    let buildings_w = super::surface::width(crowd.envoy) * surface_px;
+    let landing_left = buildings_w + 2.75 * a;
+    let free = (size.x - landing_left).max(0.0);
+    let rubble_w = (5.25 * a).min(free * 0.3);
+    let landing_right = (size.x - rubble_w - 0.25 * a).max(landing_left);
+    let required_surface = (2.4 * a).max(super::surface::height() * surface_px);
+    let surface = required_surface.min(size.y * 0.5);
+    // One continuous court. Scale this row independently of the excavations below:
+    // adding Audience/review slots must never grow a second royal floor.
+    let audience_cells = if crowd.audience == 0 {
         0.0
-    };
-    let b = CELL * comms_px;
-    let landing_left = if crowd.envoy {
-        5.5 * b + 1.5 * a
     } else {
-        2.5 * a
+        3.0 + crowd.audience.saturating_sub(1) as f32 * SLOT
     };
-    let landing_right = if crowd.envoy {
-        (size.x * 0.4).max(landing_left + SLOT * a)
-    } else {
-        (size.x * 0.3).max(5.0 * a)
-    };
-    let landing_per_row = (((landing_right - landing_left) / (SLOT * a)).floor() as usize).max(1);
-    let landing_h = (rows(crowd.landing, landing_per_row) - 1.0) * ROW * a + 1.4 * a;
-    let surface = (2.4 * a).max(landing_h + 0.8 * a).max(58.0 * comms_px);
-    // Storage widens towards the throne hall to keep its pile low.
-    let pile = crowd.storage as f32 * SLOT * a + a;
-    let storage_w = (size.x * 0.26)
-        .max(pile.min(size.x * 0.5 - 3.5 * a))
-        .max(3.0 * a);
-    let storage_per_row = ((storage_w / (SLOT * a)).floor() as usize).max(1);
-    let storage_h =
-        ((rows(crowd.storage, storage_per_row) - 1.0) * ROW * a + (2.2 + TAG) * a).max(2.4 * a);
-    let comms_h = 3.0 * b;
-    // Narrow panes stack the King below the comms room instead of squeezing either room.
-    let king_offset = if crowd.envoy && size.x * 0.5 - 2.0 * a < 5.5 * b + 0.5 * a {
-        comms_h + 0.6 * a
-    } else {
-        0.0
-    };
-    // The Ledger's chamber looks for free rock between the upper rooms' columns.
-    let px = a / CELL;
-    let entrance = landing_left - 0.6 * a;
-    let mut occupied = vec![
-        (size.x * 0.5 - 2.0 * a, size.x * 0.5 + 2.0 * a),
-        (size.x - 0.5 * a - storage_w, size.x - 0.5 * a),
-        (entrance - 12.0 * px, entrance + 12.0 * px),
-    ];
-    if crowd.envoy {
-        occupied.push((0.5 * b, 5.5 * b));
-    }
-    let rock_h = (2.4 * a + king_offset).max(storage_h).max(comms_h) + a
-        - super::ledger::surface_clearance(px)
-        - 5.0 * px;
-    let ledger = super::ledger::spot(size, px, occupied, rock_h);
+    // Keep room for review slots on the left and the stacked display on the right.
+    // Extra width is distributed proportionally across all three sections.
+    let storage_cells = 6.0 + 2.0 * crowd.storage.div_ceil(2) as f32 * SLOT;
+    let court_cells = audience_cells + 4.0 + storage_cells;
+    let unit = size.x / court_cells;
+    let court_cell = a.max(CELL).min(unit);
+    let audience_w = audience_cells * unit;
+    let king_w = 4.0 * unit;
+    let storage_h = 3.2 * court_cell;
     Band {
         surface,
+        surface_fits: required_surface <= size.y * 0.5,
         landing_left,
         landing_right,
-        landing_per_row,
-        storage_per_row,
-        storage_w,
         storage_h,
-        comms_px,
-        comms_h,
-        king_offset,
-        ledger,
+        surface_px,
+        court_cell,
+        king_w,
+        audience_w,
     }
 }
 
@@ -569,6 +617,7 @@ pub(super) fn pack(footprints: &[usize], per_row: usize) -> (Vec<(usize, usize)>
 /// Where a dwarf of `kind` in `state` belongs, before slots are assigned.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Home {
+    Audience,
     King,
     Comms,
     Landing,
@@ -578,10 +627,8 @@ pub enum Home {
     Trail,
 }
 
-/// The state → place rule: waiting on the user goes to the landing, done or idle with a PR
-/// ready for review goes to storage (never workers), all else stays at its post (a coordinator
-/// at the mouth, a worker in the chamber). Finished dwarves without review work sleep there;
-/// failed ones turn red. Subagents trail their parent whatever their state.
+/// Waiting goes to the landing; an active review hold keeps non-workers in storage.
+/// Subagents trail their parent; other dwarves stay at their post.
 pub fn home(kind: NodeKind, state: NodeState, pr_ready: bool) -> Home {
     match kind {
         NodeKind::King => return Home::King,
@@ -591,11 +638,16 @@ pub fn home(kind: NodeKind, state: NodeState, pr_ready: bool) -> Home {
         | NodeKind::Attendant
         | NodeKind::Worker
         | NodeKind::Terminal
-        | NodeKind::Lorekeeper => {}
+        | NodeKind::Lorekeeper
+        | NodeKind::Inspector => {}
     }
     match state {
         NodeState::NeedsInput => Home::Landing,
-        NodeState::Done | NodeState::Idle if pr_ready && kind != NodeKind::Worker => Home::Storage,
+        NodeState::Working | NodeState::Done | NodeState::Idle
+            if pr_ready && kind != NodeKind::Worker =>
+        {
+            Home::Storage
+        }
         NodeState::Working
         | NodeState::Idle
         | NodeState::Stalled
@@ -661,16 +713,6 @@ fn chamber_rank(state: NodeState) -> u8 {
     }
 }
 
-/// A dispatch record that is no dwarf: its terminal is gone and its dispatch ended, so it is a
-/// past attempt (often superseded by a re-dispatch of the same task). Released workers keep
-/// fading out instead, and a dispatch still open without its terminal stays, as failed.
-fn is_history(node: &Node) -> bool {
-    node.kind == NodeKind::Worker
-        && !node.live
-        && node.released_at_ms.is_none()
-        && dispatch_ended(node)
-}
-
 /// Runs whose tasks have all completed or failed and that have no worker left in `nodes`:
 /// their coordinator may be at other work, so the run gets no tunnel.
 fn finished_runs<'a>(snapshot: &'a ClanSnapshot, nodes: &[&Node]) -> HashSet<&'a str> {
@@ -707,12 +749,95 @@ pub fn layout(input: &FarmInput, rect: Rect) -> Scene {
 /// Lays the farm out in `rect`, keeping the rooms where `plan` has them and bringing it up
 /// to the clan (see [`super::rooms`]).
 pub fn layout_in(input: &FarmInput, rect: Rect, plan: &mut RoomPlan) -> Scene {
+    if plan.resting_collapsed {
+        // Visibility is local to the hold: the snapshot and API still contain every sleeper.
+        let mut hidden = input.hidden.clone();
+        hidden.extend(input.snapshot.parked_nodes().map(|n| n.id.clone()));
+        return layout_inspectors(
+            &FarmInput {
+                hidden: &hidden,
+                ..*input
+            },
+            rect,
+            plan,
+        );
+    }
+    layout_inspectors(input, rect, plan)
+}
+
+fn layout_inspectors(input: &FarmInput, rect: Rect, plan: &mut RoomPlan) -> Scene {
+    // A pass terminal only supplies selection identity. Presence belongs to the setting.
+    let mut hidden = input.hidden.clone();
+    hidden.extend(
+        input
+            .snapshot
+            .nodes
+            .iter()
+            .filter(|n| n.kind == NodeKind::Inspector)
+            .map(|n| n.id.clone()),
+    );
+    let mut scene = layout_librarians(
+        &FarmInput {
+            hidden: &hidden,
+            ..*input
+        },
+        rect,
+        plan,
+    );
+    if !input.snapshot.inspector_enabled {
+        return scene;
+    }
+    let live = input.snapshot.nodes.iter().find(|n| {
+        n.kind == NodeKind::Inspector
+            && n.live
+            && n.released_at_ms.is_none()
+            && n.state != NodeState::Done
+            && !input.hidden.contains(&n.id)
+    });
+    let target = live
+        .and(input.snapshot.inspector_target.as_ref())
+        .and_then(|id| scene.dwarf(id));
+    let (spot, pos) = target.map_or_else(
+        || (Spot::Storage(usize::MAX), super::inspector::post(&scene)),
+        |d| {
+            (
+                Spot::Trail(d.id.clone(), 0),
+                super::inspector::beside(&scene, d),
+            )
+        },
+    );
+    let facing_right = target.is_some_and(|d| d.pos.x > pos.x);
+    scene.dwarves.push(Dwarf {
+        id: live.map_or_else(super::inspector::idle_id, |n| n.id.clone()),
+        kind: NodeKind::Inspector,
+        state: NodeState::Idle,
+        has_open_question: false,
+        spot,
+        pos,
+        size: scene.cell(),
+        pose: Pose::Stand,
+        mark: None,
+        facing_right,
+        alpha: 1.0,
+        tag: Some(live.map_or_else(|| "Inspector".into(), |n| n.label.clone())),
+        agent: None,
+    });
+    scene
+}
+
+fn layout_librarians(input: &FarmInput, rect: Rect, plan: &mut RoomPlan) -> Scene {
     let librarians: Vec<&Node> = input
         .snapshot
         .nodes
         .iter()
         .filter(|n| {
-            n.kind == NodeKind::Lorekeeper && !input.hidden.contains(&n.id) && !is_history(n)
+            n.kind == NodeKind::Lorekeeper
+                && !input.hidden.contains(&n.id)
+                && !n.is_history()
+                && !input
+                    .attention
+                    .iter()
+                    .any(|e| e.is_slot() && e.node_id == n.id.as_str())
         })
         .collect();
     if librarians.is_empty() {
@@ -763,7 +888,7 @@ fn layout_rooms(input: &FarmInput, rect: Rect, plan: &mut RoomPlan) -> Scene {
     let present: Vec<&Node> = snapshot
         .nodes
         .iter()
-        .filter(|n| !input.hidden.contains(&n.id) && !is_history(n))
+        .filter(|n| !input.hidden.contains(&n.id) && !n.is_history())
         .collect();
     let finished = finished_runs(snapshot, &present);
     // A finished run's coordinator is just a terminal now: no tunnel of its own.
@@ -784,6 +909,13 @@ fn layout_rooms(input: &FarmInput, rect: Rect, plan: &mut RoomPlan) -> Scene {
         })
         .collect();
     let repos = RepoIndex::new(snapshot).by_node;
+    let queued: HashMap<&str, usize> = input
+        .attention
+        .iter()
+        .filter(|e| e.is_slot())
+        .enumerate()
+        .map(|(i, e)| (e.node_id.as_str(), i))
+        .collect();
     let parents: HashMap<&NodeId, &NodeId> = snapshot
         .edges
         .iter()
@@ -802,6 +934,9 @@ fn layout_rooms(input: &FarmInput, rect: Rect, plan: &mut RoomPlan) -> Scene {
             if home == Home::Trail && !parents.get(&n.id).is_some_and(|p| shown.contains(p)) {
                 home = Home::Chamber;
             }
+            if queued.contains_key(n.id.as_str()) {
+                home = Home::Audience;
+            }
             (&n.id, home)
         })
         .collect();
@@ -810,7 +945,10 @@ fn layout_rooms(input: &FarmInput, rect: Rect, plan: &mut RoomPlan) -> Scene {
     // the resting area.
     let mut keys: Vec<TunnelKey> = Vec::new();
     for n in &visible {
-        if matches!(homes[&n.id], Home::King | Home::Comms | Home::Trail) {
+        if matches!(
+            homes[&n.id],
+            Home::King | Home::Comms | Home::Trail | Home::Audience
+        ) {
             continue;
         }
         let key = tunnel_key(n, &repos);
@@ -818,7 +956,7 @@ fn layout_rooms(input: &FarmInput, rect: Rect, plan: &mut RoomPlan) -> Scene {
             keys.push(key);
         }
     }
-    if !keys.contains(&TunnelKey::RestingArea) {
+    if !plan.resting_collapsed && !keys.contains(&TunnelKey::RestingArea) {
         keys.push(TunnelKey::RestingArea);
     }
     let run_order = |key: &TunnelKey| match key {
@@ -832,7 +970,7 @@ fn layout_rooms(input: &FarmInput, rect: Rect, plan: &mut RoomPlan) -> Scene {
             String::new(),
         ),
         TunnelKey::Repo(repo) => (1, 0, repo.clone()),
-        TunnelKey::RestingArea => (2, 0, String::new()),
+        TunnelKey::AttentionQueue | TunnelKey::RestingArea => (2, 0, String::new()),
     };
     keys.sort_by_key(run_order);
     let tunnel_of: HashMap<&TunnelKey, usize> =
@@ -874,8 +1012,14 @@ fn layout_rooms(input: &FarmInput, rect: Rect, plan: &mut RoomPlan) -> Scene {
     for nodes in &mut chamber_nodes {
         nodes.sort_by_key(|n| (homes[&n.id] == Home::Mouth, chamber_rank(n.state)));
     }
+    let mut audience_nodes: Vec<&Node> = visible
+        .iter()
+        .filter(|n| homes[&n.id] == Home::Audience)
+        .map(|n| n.as_ref())
+        .collect();
+    audience_nodes.sort_by_key(|n| queued[n.id.as_str()]);
     let count = |home: Home| homes.values().filter(|h| **h == home).count();
-    let envoy = count(Home::Comms) > 0;
+    let envoy = visible.iter().any(|n| n.kind == NodeKind::Envoy);
     let demand = Demand {
         rooms: keys
             .iter()
@@ -885,8 +1029,13 @@ fn layout_rooms(input: &FarmInput, rect: Rect, plan: &mut RoomPlan) -> Scene {
                 (key.clone(), footprints.collect())
             })
             .collect(),
+        audience: audience_nodes.iter().map(|n| 1 + trail_of(&n.id)).sum(),
         landing: count(Home::Landing),
-        storage: count(Home::Storage),
+        storage: visible
+            .iter()
+            .filter(|n| homes[&n.id] == Home::Storage)
+            .map(|n| 1 + trail_of(&n.id))
+            .sum(),
         envoy,
     };
     plan.update(&demand, rect.size(), input.now_ms);
@@ -898,15 +1047,10 @@ fn layout_rooms(input: &FarmInput, rect: Rect, plan: &mut RoomPlan) -> Scene {
     let a = CELL * px;
     let sub = (CELL * (px - 1.0).max(1.0)).min(a);
 
-    // Surface band: sky, the landing on the surface, chambers just under it. The landing
-    // and storage grow a row per row-full of dwarves.
+    // Both the surface queue and the court stay on one row.
     let band = band(rect.size(), a, crowd);
     let Band {
-        surface,
-        landing_per_row,
-        storage_per_row,
-        storage_h,
-        ..
+        surface, storage_h, ..
     } = band;
     let surface_y = rect.top() + surface;
     let landing_left = rect.left() + band.landing_left;
@@ -916,17 +1060,18 @@ fn layout_rooms(input: &FarmInput, rect: Rect, plan: &mut RoomPlan) -> Scene {
         pos2(landing_left, surface_y - landing_h),
         pos2(landing_right, surface_y),
     );
-    let chamber_h = 2.4 * a;
-    let throne_hall = Rect::from_center_size(
-        pos2(
-            rect.center().x,
-            surface_y + 0.4 * a + band.king_offset + chamber_h / 2.0,
-        ),
-        vec2(4.0 * a, chamber_h),
+    let court_a = band.court_cell;
+    let chamber_h = storage_h;
+    let court_top = surface_y + 1.4 * a.max(court_a);
+    let throne_hall = Rect::from_min_size(
+        pos2(rect.left() + band.audience_w, court_top),
+        vec2(band.king_w, chamber_h),
     );
-    let storage = Rect::from_min_size(
-        pos2(rect.right() - 0.5 * a - band.storage_w, surface_y + 0.4 * a),
-        vec2(band.storage_w, storage_h),
+    let audience = (crowd.audience > 0)
+        .then(|| Rect::from_min_max(pos2(rect.left(), court_top), throne_hall.left_bottom()));
+    let storage = Rect::from_min_max(
+        throne_hall.right_top(),
+        pos2(rect.right(), throne_hall.bottom()),
     );
     let gallery_top = rect.top() + band.gallery_top(a);
     let gallery = Rect::from_min_max(
@@ -934,49 +1079,7 @@ fn layout_rooms(input: &FarmInput, rect: Rect, plan: &mut RoomPlan) -> Scene {
         pos2(rect.right() - 0.5 * a, gallery_top + 1.2 * a),
     );
 
-    let comms = crowd.envoy.then(|| {
-        let b = CELL * band.comms_px;
-        let chamber = Rect::from_min_size(
-            pos2(rect.left() + 0.5 * b, surface_y + 0.4 * a),
-            vec2(5.0 * b, band.comms_h),
-        );
-        CommsRoom {
-            chamber,
-            shaft: Rect::from_min_max(
-                pos2(
-                    chamber.left() + 28.0 * band.comms_px - 0.6 * b,
-                    chamber.bottom() - px,
-                ),
-                pos2(
-                    chamber.left() + 28.0 * band.comms_px + 0.6 * b,
-                    gallery.center().y,
-                ),
-            ),
-            receiver: pos2(chamber.center().x, surface_y),
-            px: band.comms_px,
-        }
-    });
-
-    let ledger = match band.ledger {
-        super::ledger::Spot::Beside {
-            left,
-            right,
-            height,
-        } => {
-            let top = surface_y + super::ledger::surface_clearance(px);
-            Some(Rect::from_min_max(
-                pos2(rect.left() + left, top),
-                pos2(rect.left() + right, top + height),
-            ))
-        }
-        super::ledger::Spot::Stacked => Some(Rect::from_min_size(
-            pos2(
-                throne_hall.left(),
-                throne_hall.bottom() + super::ledger::GAP * a,
-            ),
-            vec2(throne_hall.width(), super::ledger::HEIGHT * a),
-        )),
-    };
+    let (comms, ledger) = super::surface::buildings(rect, surface_y, band.surface_px, crowd.envoy);
 
     // Each group owns a packed segment; wrapped rows stay beneath its label.
     let dwarves_of: HashMap<&TunnelKey, &Vec<&Node>> = keys.iter().zip(&chamber_nodes).collect();
@@ -1024,7 +1127,7 @@ fn layout_rooms(input: &FarmInput, rect: Rect, plan: &mut RoomPlan) -> Scene {
                     .and_then(|r| r.task_counts)
                     .filter(|c| c.total() > 0)
                     .map(|c| (c.completed, c.total())),
-                TunnelKey::Repo(_) | TunnelKey::RestingArea => None,
+                TunnelKey::Repo(_) | TunnelKey::RestingArea | TunnelKey::AttentionQueue => None,
             };
             let progress = tasks.map(|(done, total)| done as f32 / total as f32);
             let top = band_top(room.level);
@@ -1039,6 +1142,7 @@ fn layout_rooms(input: &FarmInput, rect: Rect, plan: &mut RoomPlan) -> Scene {
                     .unwrap_or(id),
                 TunnelKey::Repo(repo) => repo,
                 TunnelKey::RestingArea => crate::park::RESTING_AREA,
+                TunnelKey::AttentionQueue => crate::attention::ROOM,
             };
             Tunnel {
                 key: key.clone(),
@@ -1053,6 +1157,8 @@ fn layout_rooms(input: &FarmInput, rect: Rect, plan: &mut RoomPlan) -> Scene {
     // Slots, in snapshot order within each place.
     let mut landing_n = 0;
     let mut storage_n = 0;
+    let mut storage_slot = 0;
+    let mut storage_slots = HashMap::new();
     let mut dwarves: Vec<Dwarf> = Vec::new();
     let mut pr_ready = 0;
     let mut trailing: Vec<&Node> = Vec::new();
@@ -1064,7 +1170,7 @@ fn layout_rooms(input: &FarmInput, rect: Rect, plan: &mut RoomPlan) -> Scene {
                 trailing.push(node);
                 continue;
             }
-            Home::Chamber => continue,
+            Home::Chamber | Home::Audience => continue,
             Home::Mouth => {
                 let key = tunnel_key(node, &repos);
                 if mouth_nodes.get(&key).is_none_or(|n| n.id != node.id) {
@@ -1081,46 +1187,37 @@ fn layout_rooms(input: &FarmInput, rect: Rect, plan: &mut RoomPlan) -> Scene {
                 Spot::Comms,
                 comms.expect("Envoy has a room").dwarf_position(),
             ),
-            Home::King => (Spot::King, throne_hall.center_bottom() - vec2(0.0, 0.6 * a)),
+            Home::King => (
+                Spot::King,
+                pos2(
+                    throne_hall.center().x,
+                    throne_hall.top() + super::attention::FIRST_ROW_Y * court_a,
+                ),
+            ),
             Home::Landing => {
                 let k = landing_n;
                 landing_n += 1;
-                let (row, col) = (k / landing_per_row, k % landing_per_row);
-                let pos = pos2(
-                    landing.left() + (col as f32 + 0.5) * SLOT * a,
-                    surface_y - 0.5 * a - row as f32 * ROW * a,
-                );
+                let pos = pos2(landing.center().x, surface_y - 0.5 * a);
                 (Spot::Landing(k), pos)
             }
             Home::Storage => {
                 let k = storage_n;
                 storage_n += 1;
                 pr_ready += usize::from(is_pr);
-                let (row, col) = (k / storage_per_row, k % storage_per_row);
-                let pos = pos2(
-                    storage.right() - (col as f32 + 0.5) * SLOT * a,
-                    storage.bottom() - (0.5 + TAG) * a - row as f32 * ROW * a,
-                );
+                storage_slots.insert(node.id.clone(), storage_slot);
+                let pos = storage_position(storage, storage_slot, court_a);
+                storage_slot += 1 + trail_of(&node.id);
                 (Spot::Storage(k), pos)
             }
         };
         let size = if home == Home::Comms {
-            CELL * band.comms_px
+            CELL * band.surface_px
+        } else if matches!(home, Home::King | Home::Storage) {
+            court_a
         } else {
             a
         };
-        let mut placed = dwarf(node, spot, pos, size, home, is_pr, input.now_ms);
-        // A coordinator away from its tunnel's mouth is named by its run.
-        if matches!(node.kind, NodeKind::Coordinator | NodeKind::Attendant)
-            && matches!(home, Home::Landing | Home::Storage)
-        {
-            let objective = snapshot
-                .runs
-                .iter()
-                .find(|r| node.run_id.as_ref() == Some(&r.id))
-                .and_then(|r| r.objective.as_deref());
-            placed.tag = Some(objective.unwrap_or(&node.label).to_string());
-        }
+        let placed = dwarf(node, spot, pos, size, home, is_pr, input.now_ms);
         dwarves.push(placed);
     }
     let mut beds = Vec::new();
@@ -1176,13 +1273,45 @@ fn layout_rooms(input: &FarmInput, rect: Rect, plan: &mut RoomPlan) -> Scene {
             dwarves.push(dwarf(node, spot, pos, a, home, is_pr, input.now_ms));
         }
     }
+    let mut audience_slots = HashMap::new();
+    if let Some(room) = audience {
+        let mut slot = 0;
+        for (k, node) in audience_nodes.iter().enumerate() {
+            let mut placed = dwarf(
+                node,
+                Spot::Audience(k),
+                super::attention::position(room, 0, slot, court_a),
+                court_a,
+                Home::Audience,
+                false,
+                input.now_ms,
+            );
+            if !node.live {
+                placed.alpha = 0.45;
+            }
+            dwarves.push(placed);
+            audience_slots.insert(node.id.clone(), slot);
+            slot += 1 + trail_of(&node.id);
+        }
+    }
     let parked: HashSet<&NodeId> = visible
         .iter()
         .filter(|n| n.is_parked())
         .map(|n| &n.id)
         .collect();
     for dwarf in &mut dwarves {
-        if parked.contains(&dwarf.id) {
+        if queued.contains_key(dwarf.id.as_str()) {
+            dwarf.tag = visible.iter().find(|n| n.id == dwarf.id).map(|n| {
+                if n.live {
+                    n.label.clone()
+                } else {
+                    format!("{} · closed", n.label)
+                }
+            });
+            dwarf.pose = Pose::Stand;
+            dwarf.mark = None;
+            dwarf.facing_right = true;
+        } else if parked.contains(&dwarf.id) {
             dwarf.pose = Pose::Sleep;
             dwarf.mark = Some(Mark::Sleep);
             dwarf.facing_right = false;
@@ -1200,7 +1329,15 @@ fn layout_rooms(input: &FarmInput, rect: Rect, plan: &mut RoomPlan) -> Scene {
         let k = behind.entry(root.clone()).or_default();
         let dir = if at.facing_right { -1.0 } else { 1.0 };
         let step = (at.size + sub) / 2.0 + *k as f32 * sub;
-        let pos = pos2(at.pos.x + dir * step, at.pos.y + (at.size - sub) / 2.0);
+        let sub = sub.min(at.size);
+        let pos = if let (Some(room), Some(slot)) = (audience, audience_slots.get(&root)) {
+            let slot = slot + 1 + *k;
+            super::attention::position(room, 0, slot, court_a) + vec2(0.0, (court_a - sub) / 2.0)
+        } else if let Some(slot) = storage_slots.get(&root) {
+            storage_position(storage, slot + 1 + *k, court_a) + vec2(0.0, (court_a - sub) / 2.0)
+        } else {
+            pos2(at.pos.x + dir * step, at.pos.y + (at.size - sub) / 2.0)
+        };
         let facing_right = at.facing_right;
         let mut trail = dwarf(
             node,
@@ -1216,21 +1353,48 @@ fn layout_rooms(input: &FarmInput, rect: Rect, plan: &mut RoomPlan) -> Scene {
         dwarves.push(trail);
     }
 
-    Scene {
+    for dwarf in &mut dwarves {
+        dwarf.has_open_question = !parked.contains(&dwarf.id)
+            && input.attention.iter().any(|entry| {
+                entry.node_id == dwarf.id.as_str()
+                    && entry.report.as_ref().is_some_and(|report| {
+                        !report.acknowledged
+                            && matches!(report.kind.as_str(), "question" | "blocked")
+                    })
+            });
+        if input.snapshot.waiting_on_karl.nodes.contains(&dwarf.id)
+            && !matches!(dwarf.mark, Some(Mark::Alert | Mark::PrReady))
+        {
+            dwarf.mark = Some(Mark::WaitingOnKarl);
+        }
+    }
+    let mut scene = Scene {
         rect,
         px,
         surface_y,
         gallery,
         landing,
         throne_hall,
+        audience,
         comms,
         storage,
         ledger,
         tunnels,
         beds,
         dwarves,
+        landing_overflow: Vec::new(),
         pr_ready,
-    }
+    };
+    super::landing::arrange(&mut scene);
+    scene
+}
+
+/// Keep review groups together to the left of the stacked treasury display.
+fn storage_position(room: Rect, slot: usize, a: f32) -> Pos2 {
+    pos2(
+        room.left() + (0.75 + (slot as f32 + 0.5) * SLOT) * a,
+        room.top() + super::attention::FIRST_ROW_Y * a,
+    )
 }
 
 /// The bed under a sleeper lying at `pos`: centered on it, its legs on the floor the sleeper
@@ -1257,6 +1421,7 @@ fn dwarf(
         id: node.id.clone(),
         kind: node.kind,
         state: node.state,
+        has_open_question: false,
         spot,
         pos,
         size,
@@ -1270,7 +1435,12 @@ fn dwarf(
         tag: match node.kind {
             _ if node.is_parked() => Some(node.label.clone()),
             NodeKind::Envoy => Some("Envoy".into()),
-            NodeKind::Worker | NodeKind::Terminal | NodeKind::Lorekeeper => {
+            NodeKind::Worker | NodeKind::Terminal | NodeKind::Lorekeeper | NodeKind::Inspector => {
+                Some(node.label.clone())
+            }
+            NodeKind::Coordinator | NodeKind::Attendant
+                if matches!(home, Home::Landing | Home::Storage) =>
+            {
                 Some(node.label.clone())
             }
             NodeKind::Coordinator | NodeKind::Attendant | NodeKind::Subagent | NodeKind::King => {

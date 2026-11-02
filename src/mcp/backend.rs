@@ -50,6 +50,15 @@ pub const NOT_RUNNING: &str = "Stronghold isn't running — start it with `stron
 pub trait Control {
     fn call(&mut self, method: &str, params: Value) -> Result<Value, CallError>;
 
+    /// Automatic terminal text must use the whip's last-moment process/composer guards.
+    /// Backends without a guarded sender refuse rather than fall back to generic send.
+    fn send_nudge(&mut self, _handle: &str, _text: &str) -> Result<(), CallError> {
+        Err(CallError::Control(ControlError::new(
+            ErrorCode::Refused,
+            "Guarded terminal nudges are unavailable",
+        )))
+    }
+
     /// A read-only stand-in for when the app is not running, if this control has one.
     fn fallback(&mut self) -> Result<&mut dyn Control, String> {
         Err("no fallback".into())
@@ -86,6 +95,13 @@ impl Control for SocketControl {
             .call(&Request::new(method, params))
             .map_err(|e| CallError::Transport(e.to_string()))?;
         response.into_result().map_err(CallError::Control)
+    }
+
+    fn send_nudge(&mut self, handle: &str, text: &str) -> Result<(), CallError> {
+        use crate::whip::WhipExecutor;
+        crate::whip::OrcaExecutor::default()
+            .send_terminal(handle, text)
+            .map_err(|e| CallError::Control(ControlError::new(ErrorCode::Refused, e.to_string())))
     }
 
     fn emit(&mut self, method: &str, params: Value) {
@@ -139,8 +155,17 @@ impl HeadlessControl {
                 ..Quotas::default()
             },
         };
-        let snapshot = ClanSnapshot::build(&data, now);
-        let view = StatusView::build(&ViewInputs {
+        let mut snapshot = ClanSnapshot::build(&data, now);
+        let root = crate::claude::hook::data_dir().join("status-summaries");
+        for node in &mut snapshot.nodes {
+            node.status_summary = node
+                .terminal_handle
+                .as_deref()
+                .and_then(|h| crate::status_summary::load(&root, h).ok())
+                .and_then(|c| c.summary(now).cloned())
+                .or_else(|| crate::status_summary::activity(node));
+        }
+        let mut view = StatusView::build(&ViewInputs {
             snapshot: Some(&snapshot),
             data: Some(&data),
             claude: None,
@@ -155,7 +180,24 @@ impl HeadlessControl {
             whip_settings_open: false,
             now_ms: now,
         });
-        Self::from_view(view, Arc::new(orca))
+        let settings = crate::whip::Settings::path()
+            .map(|p| crate::whip::Settings::load_from(&p).settings)
+            .unwrap_or_default();
+        view.quotas.spawn_guidance = Some(settings.spawn.quota_guidance(&quotas));
+        Self::from_saved_attention(
+            view,
+            Arc::new(orca),
+            crate::attention::AttentionQueue::default_path(),
+        )
+    }
+
+    pub(super) fn from_saved_attention(
+        mut view: StatusView,
+        screens: Arc<dyn crate::control::ScreenReader>,
+        path: PathBuf,
+    ) -> Self {
+        view.set_attention_queue(&crate::attention::AttentionQueue::load(path));
+        Self::from_view(view, screens)
     }
 
     pub fn from_view(view: StatusView, screens: Arc<dyn crate::control::ScreenReader>) -> Self {

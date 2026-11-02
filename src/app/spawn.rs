@@ -2,7 +2,7 @@
 //! control API (the King's `spawn_session`), and selecting the new node once it appears (only
 //! with "Focus new dwarves when they're spawned" on).
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use eframe::egui;
 
@@ -20,6 +20,8 @@ pub(super) struct AppSpawn {
     runner: SpawnRunner,
     pub(super) dialog: SpawnDialog,
     replies: HashMap<JobId, Reply>,
+    quick_commands: HashSet<JobId>,
+    defaults: HashMap<JobId, crate::spawn::settings::SpawnDefaults>,
     pending: Option<PendingSelect>,
 }
 
@@ -29,6 +31,8 @@ impl AppSpawn {
             runner: SpawnRunner::spawn(OrcaBackend::default(), Some(repaint_once(ctx))),
             dialog: SpawnDialog::default(),
             replies: HashMap::new(),
+            quick_commands: HashSet::new(),
+            defaults: HashMap::new(),
             pending: None,
         }
     }
@@ -47,6 +51,8 @@ impl StrongholdApp {
         }
         let clan = SpawnClan::from_data(self.data.as_ref()).with_agents(self.snapshot.as_ref());
         let dwarves = self.whip_window.dwarves().clone();
+        self.spawn.dialog.form.spawn_settings = self.whip_window.spawn().clone();
+        self.spawn.dialog.form.quotas = self.quotas.clone();
         if let Some(plan) = self.spawn.dialog.show(ctx, &clan, &dwarves) {
             log::info!("spawn: launching {:?}", plan.steps);
             let job = self.spawn.runner.submit(Job::Plan(plan.clone()));
@@ -72,9 +78,30 @@ impl StrongholdApp {
                     self.spawn.pending = self.whip_window.spawn().pending_select(handle, now_ms());
                 }
             }
+            if self.spawn.quick_commands.remove(&job) {
+                self.quick_command_notice(match &result {
+                    Ok(outcome) => Ok(format!(
+                        "Started dwarf.{}",
+                        if outcome.verified {
+                            " Prompt verified."
+                        } else {
+                            " Check the terminal: prompt not verified."
+                        }
+                    )),
+                    Err(failure) => Err(failure.to_string()),
+                });
+            }
+            let defaults = self.spawn.defaults.remove(&job);
             if let Some(reply) = self.spawn.replies.remove(&job) {
                 reply.send(match &result {
-                    Ok(outcome) => Ok(outcome_json(outcome)),
+                    Ok(outcome) => {
+                        let mut value = outcome_json(outcome);
+                        if let Some(defaults) = &defaults {
+                            value["agent"] = serde_json::json!(defaults.agent.as_str());
+                            value["quota_rule"] = serde_json::json!(defaults.quota_note);
+                        }
+                        Ok(value)
+                    }
                     Err(failure) => Err(ControlError::failed(failure.to_string())),
                 });
             }
@@ -126,9 +153,38 @@ impl StrongholdApp {
                 }
             }
         }
-        self.whip_window
-            .dwarves()
-            .fill(args.agent, &mut args.model, &mut args.effort);
+        let id = match self.submit_spawn(args) {
+            Ok(id) => id,
+            Err(e) => {
+                reply.send(Err(e.clone()));
+                return Err(e);
+            }
+        };
+        self.spawn.replies.insert(id, reply);
+        Ok(())
+    }
+
+    pub(super) fn spawn_quick_command(&mut self, args: SpawnArgs) -> Result<(), ControlError> {
+        let id = self.submit_spawn(args)?;
+        self.spawn.quick_commands.insert(id);
+        Ok(())
+    }
+
+    fn submit_spawn(&mut self, mut args: SpawnArgs) -> Result<JobId, ControlError> {
+        let data = self.data.as_ref().ok_or_else(|| {
+            ControlError::new(ErrorCode::Unavailable, "the app has no clan data yet")
+        })?;
+        let defaults = self.whip_window.spawn().defaults(
+            &self.quotas,
+            self.whip_window.dwarves(),
+            args.agent,
+            args.model.clone(),
+            args.effort.clone(),
+            args.coordinator,
+        );
+        args.agent = Some(defaults.agent);
+        args.model = defaults.model.clone();
+        args.effort = defaults.effort.clone();
         let job = Job::Args {
             args,
             runs: data.runs.clone(),
@@ -140,7 +196,7 @@ impl StrongholdApp {
                 .unwrap_or_default(),
         };
         let id = self.spawn.runner.submit(job);
-        self.spawn.replies.insert(id, reply);
-        Ok(())
+        self.spawn.defaults.insert(id, defaults);
+        Ok(id)
     }
 }

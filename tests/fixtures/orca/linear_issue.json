@@ -1,0 +1,10 @@
+{
+  "ok": true,
+  "result": {
+    "issue": {
+      "identifier": "ENG-123",
+      "title": "Worktree card details",
+      "url": "https://linear.app/example/issue/ENG-123/worktree-card-details"
+    }
+  }
+}

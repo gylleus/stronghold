@@ -16,6 +16,7 @@ pub fn kind_label(kind: NodeKind) -> &'static str {
         NodeKind::Terminal => "terminal",
         NodeKind::Envoy => "envoy",
         NodeKind::Lorekeeper => "lorekeeper",
+        NodeKind::Inspector => "inspector",
         NodeKind::Subagent => "subagent",
         NodeKind::King => "king",
     }
@@ -74,7 +75,7 @@ pub fn node_tooltip(
     now_ms: i64,
 ) {
     ui.set_max_width(420.0);
-    ui.label(RichText::new(&node.label).strong());
+    ui.add(eframe::egui::Label::new(RichText::new(&node.label).strong()).wrap());
     if node.kind == NodeKind::King {
         ui.label(format!("clan · {}", state_label(node.state)));
         if let Some(counts) = &node.preview {
@@ -133,6 +134,7 @@ pub fn node_tooltip(
         ui.label(format!("Tokens: {}", usage.label()));
         ui.label(RichText::new(usage.tokens.breakdown()).weak());
     }
+    crate::status_summary::show(ui, node, now_ms);
     if let Some(line) = node.preview.as_deref().and_then(preview_line) {
         ui.label(RichText::new(line).monospace().weak());
     }

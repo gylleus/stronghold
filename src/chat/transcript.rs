@@ -33,6 +33,8 @@ pub enum ChatItem {
     Notice(String),
     /// A note from Stronghold itself (e.g. auto mode changed), not typed by the user.
     System(String),
+    /// Literal output from a user-entered shell or local CLI command, never agent Markdown.
+    CommandOutput(String),
     Error(String),
 }
 

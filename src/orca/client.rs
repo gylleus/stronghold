@@ -6,11 +6,11 @@
 //! against captured fixtures without spawning anything.
 
 use std::ffi::{OsStr, OsString};
-use std::io::Read;
 use std::path::{Path, PathBuf};
-use std::process::{Child, Command, ExitStatus, Stdio};
-use std::thread;
-use std::time::{Duration, Instant};
+use std::process::{Command, Output};
+use std::time::Duration;
+#[cfg(test)]
+use std::time::Instant;
 
 use serde::de::DeserializeOwned;
 use serde_json::Value;
@@ -37,7 +37,6 @@ pub const SENDER_IDENTITY_ENV: &[&str] = &[
     "ORCA_WORKSPACE_ID",
 ];
 
-const POLL_INTERVAL: Duration = Duration::from_millis(5);
 const SNIPPET_LEN: usize = 200;
 
 /// An `ok:false` response from Orca.
@@ -172,75 +171,26 @@ impl OrcaClient {
         serde_json::from_value(result).map_err(|e| OrcaError::json(e, &out.stdout))
     }
 
-    fn run<S: AsRef<OsStr>>(&self, args: &[S]) -> Result<RawOutput, OrcaError> {
+    fn run<S: AsRef<OsStr>>(&self, args: &[S]) -> Result<Output, OrcaError> {
         let mut command = Command::new(&self.binary);
         for var in &self.env_remove {
             command.env_remove(var);
         }
-        let mut child = command
-            .args(args)
-            .arg("--json")
-            .stdin(Stdio::null())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .spawn()
-            .map_err(|source| OrcaError::Spawn {
-                binary: self.binary.clone(),
-                source,
-            })?;
-
-        // Drain both pipes on their own threads so a large output can't
-        // deadlock against the child blocking on a full pipe.
-        let stdout = drain(child.stdout.take());
-        let stderr = drain(child.stderr.take());
-
-        let status = match wait_with_deadline(&mut child, self.timeout)? {
-            Some(status) => status,
-            None => {
-                let _ = child.kill();
-                let _ = child.wait();
-                return Err(OrcaError::Timeout {
-                    args: describe_args(args),
-                    after: self.timeout,
-                });
-            }
-        };
-
-        Ok(RawOutput {
-            status,
-            stdout: stdout.join().unwrap_or_default(),
-            stderr: stderr.join().unwrap_or_default(),
-        })
-    }
-}
-
-struct RawOutput {
-    status: ExitStatus,
-    stdout: Vec<u8>,
-    stderr: Vec<u8>,
-}
-
-fn drain<R: Read + Send + 'static>(pipe: Option<R>) -> thread::JoinHandle<Vec<u8>> {
-    thread::spawn(move || {
-        let mut buf = Vec::new();
-        if let Some(mut pipe) = pipe {
-            let _ = pipe.read_to_end(&mut buf);
-        }
-        buf
-    })
-}
-
-/// Waits for the child to exit, returning `None` if `timeout` elapses first.
-fn wait_with_deadline(child: &mut Child, timeout: Duration) -> std::io::Result<Option<ExitStatus>> {
-    let deadline = Instant::now() + timeout;
-    loop {
-        if let Some(status) = child.try_wait()? {
-            return Ok(Some(status));
-        }
-        if Instant::now() >= deadline {
-            return Ok(None);
-        }
-        thread::sleep(POLL_INTERVAL);
+        crate::subprocess::output(command.args(args).arg("--json"), &[], self.timeout).map_err(
+            |source| {
+                if source.kind() == std::io::ErrorKind::TimedOut {
+                    OrcaError::Timeout {
+                        args: describe_args(args),
+                        after: self.timeout,
+                    }
+                } else {
+                    OrcaError::Spawn {
+                        binary: self.binary.clone(),
+                        source,
+                    }
+                }
+            },
+        )
     }
 }
 
@@ -548,6 +498,23 @@ mod tests {
                 .iter()
                 .any(|v| v == "ORCA_TERMINAL_HANDLE")
         );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn exited_child_with_inherited_output_pipe_times_out() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let exe = dir.path().join("orphan-orca");
+        std::fs::write(&exe, "#!/bin/sh\nsleep 30 &\nexit 0\n").unwrap();
+        std::fs::set_permissions(&exe, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let client = OrcaClient::with_binary(&exe).timeout(Duration::from_millis(100));
+        let start = Instant::now();
+        assert!(matches!(
+            client.call_value(&["worktree", "list"]),
+            Err(OrcaError::Timeout { .. })
+        ));
+        assert!(start.elapsed() < Duration::from_secs(3));
     }
 
     #[cfg(unix)]

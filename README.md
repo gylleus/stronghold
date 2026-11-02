@@ -20,6 +20,36 @@ Resurrect 64 palette, native “Hold pixels”.*
 
 - **Watch the clan.** See coordinators, workers and subagents in the hold. Select a
   dwarf to read its terminal and send input; filter by repo or run to find your work.
+- **Cycle dwarves from the keyboard.** **Cmd+] / Cmd+[** select the next / previous
+  dwarf and bring it into view. The order is top to bottom, left to right in the hold,
+  wrapping at either end; visible parked dwarves and selectable subagents are included,
+  with the live Inspector last. With no visible dwarf selected, either direction selects
+  the first dwarf in that order. Walking animations do not change the order.
+  Cmd+brackets also work from chat and other non-modal inputs without changing the draft.
+  Option is accepted too for layouts such as Swedish; the physical bracket positions also
+  work. The modifier is **Cmd**, not Ctrl. **j / k** require leaving the input first (**Esc**).
+  Plain **[ / ]** select the previous / next repo; shifted Cmd+brackets are unbound.
+- **Return to a selected dwarf.** **Cmd+Backspace** goes back through selection history;
+  **Cmd+Shift+Backspace** goes forward. Text inputs keep these editing keys, including
+  the terminal composer. Mouse side buttons also navigate history. See **?** for help.
+- **Choose your keybindings.** Open **Settings → Keyboard** to change navigation, history,
+  chat and Audience shortcuts. Enter keys such as `Cmd+]`, `Option+Down` or `F6`; use `;`
+  between alternatives, or clear a field to disable it. **Save keybindings** applies them
+  immediately and keeps them across restarts. Conflicts are reported before applying.
+  **Default** resets a row; **Restore all defaults** resets the section, then Save applies it.
+  The help overlay and command palette show your saved keys. Voice hotkeys remain in Voice.
+- **Line up your next conversations.** Press **⌘1–⌘9** to jump to that Audience slot
+  beside the King (1 nearest the throne) and bring its conversation forward, even while
+  typing in chat or a terminal input or with nothing selected. If several dwarves share
+  a slot, the first queued dwarf is selected. Pressing the selected dwarf's current
+  ⌘number instead takes it out. An empty slot adds or moves the primary selected dwarf
+  there; with nothing selected it does nothing. Occupied slots cannot be joined by keyboard.
+  The **key left of 1** (§/° on Swedish Mac, backtick/tilde on US) takes it out;
+  this plain key requires leaving the text input first (Esc). Its ⌘ variant is
+  reserved for macOS window switching. Plain digits and **⌘0** are unbound.
+  Command with numpad digits works too.
+  The line survives restarts and clears a dwarf when you send input, park or close it,
+  or it finishes or fails. The empty room disappears from the layout after two minutes.
 - **Keep work moving.** The whip spots stalls, nudges agents and escalates when they
   need you. It starts in dry-run mode so you can inspect its decisions first.
 - **Talk to the King.** Use the built-in chat to inspect the clan, start dwarves and

@@ -112,7 +112,10 @@ fn run_has_coordinator_workers_and_task_counts() {
 
     let coord = snap.node(&term(COORDINATOR)).unwrap();
     assert_eq!(coord.kind, NodeKind::Coordinator);
-    assert_eq!(coord.label, "Hack 77 core in template");
+    assert_eq!(
+        coord.label,
+        label::truncate_label(run.objective.as_deref().unwrap())
+    );
     assert_eq!(coord.run_id.as_deref(), Some(RUN));
     assert_eq!(coord.agent, Some(AgentIdentity::Claude));
     assert_eq!(coord.branch.as_deref(), Some("karl/hack-77-service-shops"));
@@ -132,14 +135,13 @@ fn run_has_coordinator_workers_and_task_counts() {
     assert_eq!(
         in_run,
         vec![
-            format!("dispatch:{RUN}:ctx_5606e1fe5584").as_str(),
             format!("dispatch:{RUN}:ctx_recent").as_str(),
             term(LIVE_WORKER).as_str(),
             term(COORDINATOR).as_str(),
         ]
     );
 
-    assert_eq!(clan_edges(&snap).len(), 3);
+    assert_eq!(clan_edges(&snap).len(), 2);
     assert!(clan_edges(&snap).iter().all(|e| e.from == term(COORDINATOR)
         && e.kind == EdgeKind::CoordinatorWorker
         && snap.node(&e.to).unwrap().kind == NodeKind::Worker));
@@ -206,16 +208,20 @@ fn released_workers_fade_within_window_only() {
     assert_eq!(recent.state, NodeState::Done);
     assert!(!recent.live);
     assert!(recent.label.starts_with("hack-77-merchandising-recipe"));
-    assert!(recent.label.ends_with('…'));
-    assert_eq!(recent.label.chars().count(), MAX_LABEL_CHARS);
+    assert_eq!(
+        recent.label,
+        "hack-77-merchandising-recipe: read /Users/k/Documents/agents/tracks/hac..."
+    );
     assert!(snap.node(&NodeId::dispatch(RUN, "ctx_old")).is_none());
 }
 
 #[test]
-fn worker_with_dead_terminal_is_failed() {
+fn ended_worker_with_dead_terminal_is_history() {
     let snap = ClanSnapshot::build(&scenario(), NOW);
     let dead = snap
-        .node(&NodeId::dispatch(RUN, "ctx_5606e1fe5584"))
+        .history
+        .iter()
+        .find(|n| n.id == NodeId::dispatch(RUN, "ctx_5606e1fe5584"))
         .unwrap();
     assert_eq!(dead.kind, NodeKind::Worker);
     assert!(!dead.live);
@@ -225,6 +231,62 @@ fn worker_with_dead_terminal_is_failed() {
     );
     assert_eq!(dead.state, NodeState::Failed);
     assert_eq!(dead.released_at_ms, None);
+}
+
+#[test]
+fn retry_history_is_scoped_to_task_and_run_and_keeps_original_receipts() {
+    let mut data = scenario();
+    let task = data.workers[1].task_id.clone();
+    data.workers[0].task_id = task.clone(); // An earlier attempt reused the live terminal.
+    data.workers[4].task_id = task.clone(); // A failed attempt on a closed terminal.
+    data.inbox.push(serde_json::from_value(serde_json::json!({
+        "id":"failure", "run_id":RUN, "type":"worker_done",
+        "body":"Provider quota exhausted", "payload":{"dispatchId":"ctx_5606e1fe5584", "outcome":"failed"}
+    })).unwrap());
+    let mut other_run = data.workers[4].clone();
+    other_run.run_id = Some("other-run".into());
+    data.workers.push(other_run);
+    let snap = ClanSnapshot::build(&data, NOW);
+    let worker = snap.node(&term(LIVE_WORKER)).unwrap();
+    let earlier = snap.earlier_attempts(worker);
+    assert_eq!(earlier.len(), 2);
+    assert_eq!(
+        earlier[1].preview.as_deref(),
+        Some("Provider quota exhausted")
+    );
+    assert!(earlier.iter().all(|n| snap.node(&n.id).is_none()));
+    assert!(
+        snap.edges
+            .iter()
+            .all(|e| snap.node(&e.from).is_some() && snap.node(&e.to).is_some())
+    );
+    assert!(
+        snap.node(&NodeId::king())
+            .unwrap()
+            .preview
+            .as_deref()
+            .unwrap()
+            .contains("4 dwarves")
+    );
+    assert!(
+        snap.earlier_attempts(snap.node(&term(COORDINATOR)).unwrap())
+            .is_empty()
+    );
+
+    // Losing a terminal alone must not hide an open dispatch.
+    data.workers[4].worker_state = Some(WorkerState::Ready);
+    data.workers[4].dispatch_status = Some(DispatchStatus::Dispatched);
+    let snap = ClanSnapshot::build(&data, NOW);
+    let missing = snap
+        .node(&NodeId::dispatch(RUN, "ctx_5606e1fe5584"))
+        .unwrap();
+    assert_eq!(missing.state, NodeState::Failed);
+    assert!(!missing.is_history());
+    assert_eq!(
+        snap.earlier_attempts(snap.node(&term(LIVE_WORKER)).unwrap())
+            .len(),
+        1
+    );
 }
 
 #[test]
@@ -281,7 +343,7 @@ fn spinner_glyphs_are_stripped() {
 }
 
 #[test]
-fn terminal_label_falls_back_to_branch_then_handle() {
+fn terminal_label_falls_back_to_branch_then_neutral_name() {
     let mut t = Terminal {
         handle: "term_x".into(),
         title: Some("⠂ ".into()),
@@ -290,7 +352,51 @@ fn terminal_label_falls_back_to_branch_then_handle() {
     };
     assert_eq!(label::terminal_label(&t), "karl/feature");
     t.branch = None;
-    assert_eq!(label::terminal_label(&t), "term_x");
+    assert_eq!(label::terminal_label(&t), "Dwarf");
+}
+
+#[test]
+fn full_labels_survive_snapshot_construction() {
+    const NAME: &str = "A dwarf with a very long name beyond forty characters · åäö 🛠 complete";
+    let mut data = scenario();
+    let terminal = data
+        .terminals
+        .iter_mut()
+        .find(|t| t.handle == LOOSE)
+        .unwrap();
+    terminal.title = Some(format!("✳ {NAME}"));
+    assert_eq!(
+        ClanSnapshot::build(&data, NOW)
+            .node(&term(LOOSE))
+            .unwrap()
+            .label,
+        NAME
+    );
+    let path = data.terminal(LOOSE).unwrap().worktree_path.clone().unwrap();
+    data.worktree_names
+        .insert(path.trim_end_matches('/').into(), NAME.into());
+    assert_eq!(
+        ClanSnapshot::build(&data, NOW)
+            .node(&term(LOOSE))
+            .unwrap()
+            .label,
+        NAME
+    );
+    let task = data
+        .tasks
+        .get_mut(RUN)
+        .unwrap()
+        .iter_mut()
+        .find(|t| t.id == "task_e02460f3b723")
+        .unwrap();
+    task.display_name = Some(NAME.into());
+    assert_eq!(
+        ClanSnapshot::build(&data, NOW)
+            .node(&term(LIVE_WORKER))
+            .unwrap()
+            .label,
+        NAME
+    );
 }
 
 #[test]
@@ -512,7 +618,10 @@ mod subagents {
         let a1 = snap.node(&sub("a1")).unwrap();
         assert_eq!(a1.kind, NodeKind::Subagent);
         assert_eq!(a1.state, NodeState::Working);
-        assert!(a1.label.ends_with('…') && a1.label.starts_with("A very long"));
+        assert_eq!(
+            a1.label,
+            "A very long description that goes past the label limit"
+        );
         assert_eq!(a1.run_id.as_deref(), Some(RUN));
         assert_eq!(a1.terminal_handle, None);
         assert_eq!(a1.released_at_ms, None);
@@ -610,7 +719,7 @@ fn rebound_coordinator_is_the_coordinator_node() {
         NodeKind::Terminal
     );
 
-    assert_eq!(clan_edges(&snap).len(), 3);
+    assert_eq!(clan_edges(&snap).len(), 2);
     assert_eq!(coordinator_edges(&snap, LOOSE), run_workers(&snap, RUN));
 }
 
@@ -771,7 +880,7 @@ fn shared_coordinator_has_one_node_with_edges_to_both_runs() {
     expected.push(term(LOOSE));
     expected.sort();
     assert_eq!(coordinator_edges(&snap, COORDINATOR), expected);
-    assert_eq!(clan_edges(&snap).len(), 4);
+    assert_eq!(clan_edges(&snap).len(), 3);
 }
 
 #[test]
@@ -1115,6 +1224,13 @@ fn lorekeeper_identity_keeps_terminal_actions_and_king_edge() {
         .live = false;
     fresh.mark_lorekeeper(Some(LOOSE));
     assert_eq!(fresh.node(&term(LOOSE)).unwrap().kind, NodeKind::Terminal);
+    let mut snapshot = ClanSnapshot::build(&data, NOW);
+    snapshot.mark_inspector(Some(LOOSE));
+    assert!(snapshot.objects.is_empty());
+    assert_eq!(
+        snapshot.node(&NodeId::terminal(LOOSE)).unwrap().kind,
+        NodeKind::Inspector
+    );
 }
 
 #[test]
@@ -1143,4 +1259,277 @@ fn standalone_lorekeeper_is_not_whipped() {
                 .is_empty()
         );
     }
+}
+
+#[test]
+fn dwarf_cards_follow_their_worktree_and_update_with_the_snapshot() {
+    let mut data = scenario();
+    let path = data
+        .terminals
+        .iter()
+        .find(|t| t.handle == LOOSE)
+        .unwrap()
+        .worktree_path
+        .clone()
+        .unwrap();
+    let mut card = crate::orca::spawn::parse_worktree_list(include_bytes!(
+        "../../tests/fixtures/orca/worktree_cards.json"
+    ))
+    .unwrap()
+    .worktrees
+    .remove(0);
+    card.path = path.clone();
+    data.worktrees = vec![card];
+    let snapshot = ClanSnapshot::build(&data, NOW);
+    assert_eq!(
+        snapshot.worktree_cards[&path].comment.as_deref(),
+        Some("Tests pass; checking the card.")
+    );
+    assert_eq!(
+        snapshot
+            .node(&NodeId::terminal(LOOSE))
+            .unwrap()
+            .worktree_path
+            .as_deref(),
+        Some(path.as_str())
+    );
+    data.worktrees.clear();
+    assert!(ClanSnapshot::build(&data, NOW).worktree_cards.is_empty());
+}
+
+#[test]
+fn retained_worker_resolves_its_card_without_a_live_terminal() {
+    let card = crate::orca::spawn::parse_worktree_list(include_bytes!(
+        "../../tests/fixtures/orca/worktree_cards.json"
+    ))
+    .unwrap()
+    .worktrees
+    .remove(0);
+    let mut worker = scenario().workers.remove(0);
+    worker.resource = Some(crate::orca::WorkerResource {
+        worktree_id: Some(card.id.clone()),
+        ..Default::default()
+    });
+    let data = ClanData {
+        worktrees: vec![card],
+        ..Default::default()
+    };
+    let node = worker_node(&data, &worker, None, NOW, &BTreeSet::new());
+    assert!(!node.live);
+    assert_eq!(node.worktree_path.as_deref(), Some("/wt/cards"));
+    assert_eq!(node.branch.as_deref(), Some("cards"));
+}
+
+#[test]
+fn inspector_candidates_exclude_owned_special_and_parked_nodes() {
+    let data = scenario();
+    let snapshot = ClanSnapshot::build(&data, NOW);
+    let mut n = snapshot
+        .nodes
+        .iter()
+        .find(|n| n.kind == NodeKind::Terminal)
+        .unwrap()
+        .clone();
+    for kind in [
+        NodeKind::King,
+        NodeKind::Worker,
+        NodeKind::Subagent,
+        NodeKind::Envoy,
+        NodeKind::Lorekeeper,
+        NodeKind::Inspector,
+    ] {
+        n.kind = kind;
+        assert!(!crate::inspector::candidates::eligible(&n), "{kind:?}");
+    }
+    n.kind = NodeKind::Terminal;
+    n.live = true;
+    assert!(crate::inspector::candidates::eligible(&n));
+    n.parked_at_ms = Some(NOW);
+    assert!(!crate::inspector::candidates::eligible(&n));
+    n.parked_at_ms = None;
+    n.dispatch_id = Some("active-dispatch".into());
+    assert!(!crate::inspector::candidates::eligible(&n));
+}
+
+#[test]
+fn plain_terminals_leave_every_dwarf_flow_but_null_agent_roles_stay() {
+    let mut data = scenario();
+    for t in &mut data.terminals {
+        t.agent_identity = None;
+        data.plain_commands
+            .insert(t.handle.clone(), "cloudflared".into());
+    }
+    let snapshot = ClanSnapshot::build(&data, NOW);
+    assert_eq!(snapshot.objects.len(), 1);
+    assert_eq!(snapshot.objects[0].id, NodeId::terminal(LOOSE));
+    assert_eq!(snapshot.objects[0].label, "cloudflared");
+    assert!(snapshot.node(&NodeId::terminal(LOOSE)).is_none());
+    assert_eq!(
+        snapshot.node(&NodeId::terminal(COORDINATOR)).unwrap().kind,
+        NodeKind::Coordinator
+    );
+    assert_eq!(
+        snapshot.node(&NodeId::terminal(LIVE_WORKER)).unwrap().kind,
+        NodeKind::Worker
+    );
+    assert!(
+        !snapshot
+            .agent_nodes()
+            .any(|n| n.id == NodeId::terminal(LOOSE))
+    );
+    assert!(
+        !snapshot
+            .edges
+            .iter()
+            .any(|e| e.to == NodeId::terminal(LOOSE))
+    );
+    let plans =
+        crate::whip::manual::plan_manual_whip(&[NodeId::terminal(LOOSE)], &data, &snapshot, NOW);
+    assert!(crate::whip::manual::nudges(&plans).is_empty());
+}
+
+#[test]
+fn missing_process_evidence_and_current_agent_always_keep_dwarves() {
+    let mut data = scenario();
+    assert!(ClanSnapshot::build(&data, NOW).objects.is_empty());
+    data.plain_commands.insert(LOOSE.into(), "zsh".into());
+    data.terminals
+        .iter_mut()
+        .find(|t| t.handle == LOOSE)
+        .unwrap()
+        .agent_identity = Some(AgentIdentity::Claude);
+    assert!(ClanSnapshot::build(&data, NOW).objects.is_empty());
+}
+
+#[test]
+fn special_roles_override_plain_process_evidence() {
+    let mut data = scenario();
+    data.plain_commands.insert(LOOSE.into(), "zsh".into());
+    let mut snapshot = ClanSnapshot::build(&data, NOW);
+    snapshot.mark_envoy(
+        Some(LOOSE),
+        crate::envoy::EnvoyStatus {
+            session: crate::envoy::SessionState::Running,
+            bridge: crate::envoy::BridgeStatus::Ok,
+            pending_drafts: 0,
+            dry_run: false,
+            stuck_events: 0,
+            poll_stale: false,
+        },
+    );
+    assert!(snapshot.objects.is_empty());
+    assert_eq!(
+        snapshot.node(&NodeId::terminal(LOOSE)).unwrap().kind,
+        NodeKind::Envoy
+    );
+    let mut snapshot = ClanSnapshot::build(&data, NOW);
+    snapshot.mark_lorekeeper(Some(LOOSE));
+    assert!(snapshot.objects.is_empty());
+    assert_eq!(
+        snapshot.node(&NodeId::terminal(LOOSE)).unwrap().kind,
+        NodeKind::Lorekeeper
+    );
+}
+
+#[test]
+fn a_task_without_a_worker_record_still_protects_its_agent() {
+    let mut data = scenario();
+    data.plain_commands.insert(LOOSE.into(), "zsh".into());
+    data.tasks.values_mut().next().unwrap()[0].assignee_handle = Some(LOOSE.into());
+    assert!(ClanSnapshot::build(&data, NOW).objects.is_empty());
+}
+
+#[test]
+fn incomplete_orchestration_data_never_proves_a_terminal_plain() {
+    let mut data = scenario();
+    data.plain_commands.insert(LOOSE.into(), "zsh".into());
+    data.errors.push("worker list failed".into());
+    assert!(ClanSnapshot::build(&data, NOW).objects.is_empty());
+}
+
+#[test]
+fn finished_maintenance_passes_never_become_nodes_or_spokes() {
+    for kind in [NodeKind::Inspector, NodeKind::Lorekeeper] {
+        let mut snap = ClanSnapshot::build(&scenario(), NOW);
+        let id = NodeId::terminal(LOOSE);
+        match kind {
+            NodeKind::Inspector => snap.mark_inspector(Some(LOOSE)),
+            _ => snap.mark_lorekeeper(Some(LOOSE)),
+        }
+        assert_eq!(snap.node(&id).unwrap().kind, kind);
+        let mut receipt = finished(&id.0, NOW);
+        receipt.kind = Some(kind);
+        snap.add_finished([&receipt]);
+        assert!(snap.node(&id).is_none());
+        assert!(!snap.nodes.iter().any(|n| n.kind == kind));
+        assert!(!snap.edges.iter().any(|e| e.from == id || e.to == id));
+        snap.add_finished([&receipt]);
+        assert!(
+            snap.node(&id).is_none(),
+            "restart must not resurrect a finished pass"
+        );
+    }
+}
+
+#[test]
+fn released_maintenance_nodes_are_removed_even_without_a_finish_receipt() {
+    for kind in [NodeKind::Inspector, NodeKind::Lorekeeper] {
+        let mut snap = ClanSnapshot::build(&scenario(), NOW);
+        let id = NodeId::terminal(LOOSE);
+        let node = snap.nodes.iter_mut().find(|n| n.id == id).unwrap();
+        node.kind = kind;
+        node.live = false;
+        node.released_at_ms = Some(NOW);
+        node.state = NodeState::Done;
+        snap.add_king();
+        assert!(snap.node(&id).is_none());
+    }
+}
+
+#[test]
+fn coordinator_name_tracks_the_run_objective() {
+    let mut data = scenario();
+    let path = data
+        .terminal(COORDINATOR)
+        .unwrap()
+        .worktree_path
+        .clone()
+        .unwrap();
+    data.worktree_names.insert(path, "Old objective".into());
+    let objective = "Recs metafield filters on metaobject and product references";
+    data.runs
+        .iter_mut()
+        .find(|r| r.id == RUN)
+        .unwrap()
+        .objective = Some(objective.into());
+    assert_eq!(
+        ClanSnapshot::build(&data, NOW)
+            .node(&term(COORDINATOR))
+            .unwrap()
+            .label,
+        label::truncate_label(objective)
+    );
+    data.runs
+        .iter_mut()
+        .find(|r| r.id == RUN)
+        .unwrap()
+        .objective = Some("  ".into());
+    assert_eq!(
+        ClanSnapshot::build(&data, NOW)
+            .node(&term(COORDINATOR))
+            .unwrap()
+            .label,
+        "Old objective"
+    );
+}
+
+#[test]
+fn handle_titles_fall_back_to_the_branch() {
+    let terminal = Terminal {
+        handle: "term_x".into(),
+        title: Some("term_x".into()),
+        branch: Some("refs/heads/fix-labels".into()),
+        ..Default::default()
+    };
+    assert_eq!(label::terminal_label(&terminal), "fix-labels");
 }

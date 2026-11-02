@@ -11,6 +11,38 @@ use crate::notify::history::Entry;
 use crate::ui::clan_view::format_age;
 use crate::ui::icons;
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PermissionAction {
+    OpenSettings,
+    Dismiss,
+}
+
+/// A separate, sticky widget below the top bar. The caller owns its lifetime and actions.
+pub fn denied_banner(ui: &mut Ui) -> Option<PermissionAction> {
+    let mut action = None;
+    let color = ui.visuals().warn_fg_color;
+    egui::Frame::new()
+        .fill(color.gamma_multiply(0.08))
+        .inner_margin(egui::Margin::symmetric(10, 8))
+        .show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.horizontal_wrapped(|ui| {
+                ui.label(
+                    RichText::new("macOS is blocking Stronghold's notifications")
+                        .color(color)
+                        .strong(),
+                );
+                if ui.button("Open System Settings").clicked() {
+                    action = Some(PermissionAction::OpenSettings);
+                }
+                if ui.button("Dismiss").clicked() {
+                    action = Some(PermissionAction::Dismiss);
+                }
+            });
+        });
+    action
+}
+
 /// Toasts shown at once; older ones make room.
 const MAX_TOASTS: usize = 4;
 /// Width of a toast.
@@ -92,7 +124,7 @@ impl Toasts {
         self.items.push(Toast {
             id: entry.id,
             severity: entry.severity,
-            title: entry.title.clone(),
+            title: entry.display_title(),
             message: entry.message.chars().take(TOAST_MESSAGE_CHARS).collect(),
             agent: entry.agent_label.clone(),
             count: entry.count,
@@ -343,6 +375,7 @@ impl NotificationsPanel {
         entries: &[Entry],
         quiet: bool,
         right: bool,
+        popped: bool,
         now_ms: i64,
     ) -> Option<PanelAction> {
         if !self.expanded.is_empty() {
@@ -352,7 +385,7 @@ impl NotificationsPanel {
         let mut action = None;
         egui::Frame::side_top_panel(ui.style()).show(ui, |ui| {
             ui.set_min_size(ui.available_size());
-            if let Some(a) = panel_header(ui, entries, quiet, right) {
+            if let Some(a) = panel_header(ui, entries, quiet, right, popped) {
                 action = Some(a);
             }
             ui.separator();
@@ -391,7 +424,13 @@ impl NotificationsPanel {
     }
 }
 
-fn panel_header(ui: &mut Ui, entries: &[Entry], quiet: bool, right: bool) -> Option<PanelAction> {
+fn panel_header(
+    ui: &mut Ui,
+    entries: &[Entry],
+    quiet: bool,
+    right: bool,
+    popped: bool,
+) -> Option<PanelAction> {
     let (unread, _) = unread_summary(entries);
     let mut action = None;
     ui.horizontal(|ui| {
@@ -402,7 +441,11 @@ fn panel_header(ui: &mut Ui, entries: &[Entry], quiet: bool, right: bool) -> Opt
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
             if ui
                 .small_button(icon_text(ui, icons::X))
-                .on_hover_text("Collapse the panel to a strip at the window's edge")
+                .on_hover_text(if popped {
+                    "Dock back"
+                } else {
+                    "Collapse the panel to a strip at the window's edge"
+                })
                 .clicked()
             {
                 action = Some(PanelAction::Collapse);
@@ -414,9 +457,11 @@ fn panel_header(ui: &mut Ui, entries: &[Entry], quiet: bool, right: bool) -> Opt
             };
             if ui
                 .small_button(icon_text(ui, arrow))
-                .on_hover_text(format!(
-                    "Move the panel to the {other} side (or drag its tab anywhere)"
-                ))
+                .on_hover_text(if popped {
+                    format!("Dock on the {other} side")
+                } else {
+                    format!("Move the panel to the {other} side (or drag its tab anywhere)")
+                })
                 .clicked()
             {
                 action = Some(PanelAction::SwitchSide);
@@ -584,7 +629,7 @@ fn entry_header(ui: &mut Ui, entry: &Entry, expanded: bool, now_ms: i64, color: 
             visuals.weak_text_color(),
             egui::Stroke::NONE,
         ));
-        let mut title = entry.title.clone();
+        let mut title = entry.display_title();
         if entry.count > 1 {
             title.push_str(&format!("  ×{}", entry.count));
         }
@@ -659,13 +704,13 @@ fn entry_header(ui: &mut Ui, entry: &Entry, expanded: bool, now_ms: i64, color: 
 fn entry_details(ui: &mut Ui, entry: &Entry, now_ms: i64) -> Option<NoticeAction> {
     let mut action = None;
     if !entry.message.is_empty() {
-        ui.add(egui::Label::new(&entry.message).wrap());
+        crate::ui::chat::markdown(ui, &entry.message, &|_| false);
     }
     if let Some(url) = &entry.url {
         ui.add_space(2.0);
         if ui
             .add(egui::Link::new(RichText::new(url).small()))
-            .on_hover_text("Open in the browser")
+            .on_hover_text("Open link with the default application")
             .clicked()
         {
             action = Some(NoticeAction::OpenUrl(entry.id));
@@ -717,6 +762,7 @@ mod tests {
             target: Some("term_a".into()),
             sender: Some("term_a".into()),
             agent_label: Some("fix-login".into()),
+            report_badge: None,
             count: 1,
             read: false,
         }
@@ -801,7 +847,7 @@ mod tests {
         let entries = vec![e];
         let mut last = None;
         click_label(label, |ui| {
-            if let Some(a) = panel.show(ui, &entries, false, false, 60_000) {
+            if let Some(a) = panel.show(ui, &entries, false, false, false, 60_000) {
                 last = Some(a);
             }
         });
@@ -849,7 +895,7 @@ mod tests {
         let mut panel = NotificationsPanel::default();
         panel.expanded.extend([1, 2]);
         click_label("Notifications", |ui| {
-            panel.show(ui, &[entry(2, Severity::Info)], false, false, 0)
+            panel.show(ui, &[entry(2, Severity::Info)], false, false, false, 0)
         });
         assert_eq!(panel.expanded, HashSet::from([2]));
     }
@@ -906,5 +952,17 @@ mod tests {
     fn the_collapsed_strip_opens_on_click() {
         let entries = vec![entry(1, Severity::Urgent), entry(2, Severity::Info)];
         assert!(click_label("2", |ui| collapsed_strip(ui, &entries, false)));
+    }
+
+    #[test]
+    fn permission_banner_buttons_return_separate_actions() {
+        assert_eq!(
+            click_label("Open System Settings", denied_banner),
+            Some(PermissionAction::OpenSettings)
+        );
+        assert_eq!(
+            click_label("Dismiss", denied_banner),
+            Some(PermissionAction::Dismiss)
+        );
     }
 }

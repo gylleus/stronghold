@@ -124,20 +124,28 @@ fn shorten(s: &str) -> String {
 }
 
 /// What the form holds.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq)]
 pub struct SpawnForm {
     pub mode: ModeName,
     pub repo_id: Option<String>,
     pub worktree_id: Option<String>,
     pub name: String,
     pub base_branch: String,
+    pub linear_issue: String,
     pub run_id: Option<String>,
     pub place: WorkerPlace,
     pub terminal: Option<String>,
     pub title: String,
-    pub agent: Agent,
+    /// None follows the saved, quota-aware default.
+    pub agent: Option<Agent>,
+    pub coordinator: bool,
+    pub spawn_settings: crate::spawn::SpawnSettings,
+    pub quotas: crate::quota::Quotas,
     pub model: String,
+    pub effort: Option<String>,
     pub prompt: String,
+    pub label: String,
+    pub link: String,
     /// Let Orca suffix a taken new worktree name instead of refusing it.
     pub allow_suffix: bool,
     /// The saved default model and effort of new dwarves, used when `model` is blank.
@@ -145,6 +153,17 @@ pub struct SpawnForm {
 }
 
 impl SpawnForm {
+    pub fn defaults(&self) -> crate::spawn::settings::SpawnDefaults {
+        self.spawn_settings.defaults(
+            &self.quotas,
+            &self.dwarves,
+            self.agent,
+            Some(self.model.trim().to_owned()).filter(|m| !m.is_empty()),
+            self.effort.clone(),
+            self.coordinator && self.mode != ModeName::Worker,
+        )
+    }
+
     /// The request the form describes, or what is missing.
     pub fn request(&self, catalog: &Catalog, clan: &SpawnClan) -> Result<SpawnRequest, String> {
         let worktree = || {
@@ -222,16 +241,19 @@ impl SpawnForm {
                 }
             }
         };
-        let mut model = Some(self.model.clone()).filter(|m| !m.trim().is_empty());
-        let mut effort = None;
-        self.dwarves.fill(self.agent, &mut model, &mut effort);
+        let defaults = self.defaults();
         Ok(SpawnRequest {
             target,
-            agent: self.agent,
-            model,
-            effort,
-            prompt: self.prompt.clone(),
-            label: None,
+            agent: defaults.agent,
+            model: defaults.model,
+            effort: defaults.effort,
+            prompt: if self.link.trim().is_empty() || self.prompt.contains(self.link.trim()) {
+                self.prompt.clone()
+            } else {
+                format!("{}\n\nSource link: {}", self.prompt, self.link.trim())
+            },
+            label: Some(self.label.trim().to_owned()).filter(|s| !s.is_empty()),
+            linear_issue: Some(self.linear_issue.trim().to_owned()).filter(|s| !s.is_empty()),
         })
     }
 
@@ -310,9 +332,127 @@ pub struct SpawnDialog {
     /// A sidebar repo name to preselect once the lists are loaded.
     wanted_repo: Option<String>,
     job: Option<SpawnJobView>,
+    prompts: Vec<String>,
+    history_index: Option<usize>,
+    history_draft: String,
+    kickoff: Option<crate::spawn::kickoff::Kickoff>,
+    resolve_kickoff_repo: bool,
+    kickoff_template: String,
+    generated_prompt: String,
 }
 
 impl SpawnDialog {
+    pub fn memory(&self) -> crate::persist::SpawnMemory {
+        crate::persist::SpawnMemory {
+            repo_id: self.form.repo_id.clone(),
+            worktree_id: self.form.worktree_id.clone(),
+            mode: self.form.mode.as_str().into(),
+            agent: self.form.agent.map(|agent| agent.as_str().into()),
+            prompts: self.prompts.clone(),
+        }
+    }
+
+    pub fn restore(&mut self, memory: crate::persist::SpawnMemory) {
+        self.form.repo_id = memory.repo_id;
+        self.form.worktree_id = memory.worktree_id;
+        self.form.mode = ModeName::parse(&memory.mode).unwrap_or_default();
+        self.form.agent = memory.agent.as_deref().and_then(Agent::parse);
+        self.prompts = memory
+            .prompts
+            .into_iter()
+            .filter(|p| !p.trim().is_empty())
+            .take(10)
+            .collect();
+    }
+
+    /// Opens a draft for review. No runner is called and no launch key is synthesized.
+    pub fn open_kickoff(&mut self, kickoff: crate::spawn::kickoff::Kickoff) {
+        self.open(kickoff.repo.as_deref());
+        // A source must resolve its own location, never silently inherit an unrelated repo.
+        self.form.repo_id = None;
+        self.form.worktree_id = None;
+        self.form.run_id = None;
+        self.form.terminal = None;
+        self.form.name = kickoff.worktree_name();
+        self.form.title = kickoff.label.clone();
+        self.form.label = kickoff.label.clone();
+        self.form.linear_issue = kickoff.linear_issue.clone();
+        self.form.link = kickoff.link.clone();
+        self.form.base_branch.clear();
+        self.form.allow_suffix = false;
+        self.kickoff_template = crate::playbook::Playbook::locate()
+            .and_then(|p| p.read(crate::playbook::KICKOFF))
+            .unwrap_or_else(|_| include_str!("../../playbook/KICKOFF-TEMPLATE.md").into());
+        self.form.prompt = kickoff.prompt(&self.kickoff_template, None);
+        self.generated_prompt = self.form.prompt.clone();
+        self.kickoff = Some(kickoff);
+        self.resolve_kickoff_repo = true;
+        self.history_index = None;
+    }
+
+    fn refresh_kickoff(&mut self) {
+        if self.form.prompt != self.generated_prompt {
+            return; // Preserve the user's edits.
+        }
+        if let Some(kickoff) = &self.kickoff {
+            let mut kickoff = kickoff.clone();
+            kickoff.label = self.form.label.clone();
+            kickoff.linear_issue = self.form.linear_issue.clone();
+            kickoff.link = self.form.link.clone();
+            let repo = self
+                .catalog()
+                .and_then(|c| c.repo(self.form.repo_id.as_deref()?));
+            self.form.prompt = kickoff.prompt(&self.kickoff_template, repo);
+            self.generated_prompt = self.form.prompt.clone();
+        }
+    }
+
+    fn recall_prompt(&mut self, older: bool) {
+        if self.prompts.is_empty() {
+            return;
+        }
+        let next = match (older, self.history_index) {
+            (true, None) => {
+                self.history_draft = self.form.prompt.clone();
+                Some(0)
+            }
+            (true, Some(i)) => Some((i + 1).min(self.prompts.len() - 1)),
+            (false, Some(0)) => None,
+            (false, Some(i)) => Some(i - 1),
+            (false, None) => return,
+        };
+        self.form.prompt =
+            next.map_or_else(|| self.history_draft.clone(), |i| self.prompts[i].clone());
+        self.history_index = next;
+        self.kickoff = None;
+    }
+
+    fn prompt_field(&mut self, ui: &mut egui::Ui) -> bool {
+        let id = ui.make_persistent_id("spawn_prompt");
+        let focused = ui.memory(|m| m.has_focus(id));
+        let browsing = self.history_index.is_some();
+        let up = focused
+            && (self.form.prompt.is_empty() || browsing)
+            && ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::ArrowUp));
+        let down = focused
+            && browsing
+            && ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::ArrowDown));
+        ui.horizontal(|ui| {
+            ui.label("Initial prompt");
+            let clicked = ui.add_enabled(!self.prompts.is_empty(), egui::Button::new("↑ Recent prompt"))
+                .on_hover_text("Last 10 launches, newest first. ↑ in an empty prompt recalls; ↓ returns to your draft.").clicked();
+            if up || clicked { self.recall_prompt(true); }
+            if down { self.recall_prompt(false); }
+            if let Some(i) = self.history_index { ui.weak(format!("{} / {}", i + 1, self.prompts.len())); }
+        });
+        let before = self.form.prompt.clone();
+        let submit = prompt_field(ui, &mut self.form.prompt);
+        if self.form.prompt != before {
+            self.history_index = None;
+        }
+        submit
+    }
+
     /// Opens the dialog, preselecting the repo the sidebar calls `repo` (if any), and reloads
     /// Orca's lists.
     pub fn open(&mut self, repo: Option<&str>) {
@@ -324,15 +464,14 @@ impl SpawnDialog {
             self.catalog = CatalogState::Unloaded;
         }
         self.wanted_repo = repo.map(str::to_owned);
-        if repo.is_some() && self.form.mode == ModeName::Worker {
-            self.form.mode = ModeName::Worktree;
-        }
+        self.resolve_kickoff_repo = false;
     }
 
     /// Sets the lists directly (tests, or a caller that already has them).
     pub fn set_catalog(&mut self, catalog: Catalog) {
         self.catalog = CatalogState::Ready(catalog);
         self.apply_wanted_repo();
+        self.refresh_kickoff();
     }
 
     pub fn catalog(&self) -> Option<&Catalog> {
@@ -348,6 +487,21 @@ impl SpawnDialog {
 
     /// The app launched `plan` as `job`.
     pub fn started(&mut self, job: JobId, plan: SpawnPlan) {
+        let prompt = plan.request.prompt.clone();
+        if !prompt.trim().is_empty() {
+            self.prompts.insert(0, prompt);
+            self.prompts.truncate(10);
+        }
+        self.form.prompt.clear();
+        self.form.name.clear();
+        self.form.label.clear();
+        self.form.title.clear();
+        self.form.linear_issue.clear();
+        self.form.link.clear();
+        self.history_index = None;
+        self.history_draft.clear();
+        self.kickoff = None;
+        self.generated_prompt.clear();
         self.job = Some(SpawnJobView::new(job, plan));
     }
 
@@ -361,10 +515,17 @@ impl SpawnDialog {
     }
 
     fn apply_wanted_repo(&mut self) {
-        let (Some(name), CatalogState::Ready(catalog)) = (&self.wanted_repo, &self.catalog) else {
+        let CatalogState::Ready(catalog) = &self.catalog else {
             return;
         };
-        if let Some(repo) = catalog.repo_for_sidebar(name) {
+        let repo = if std::mem::take(&mut self.resolve_kickoff_repo) {
+            self.kickoff.as_ref().and_then(|k| k.repo_in(catalog))
+        } else {
+            self.wanted_repo
+                .as_deref()
+                .and_then(|name| catalog.find_repo(name))
+        };
+        if let Some(repo) = repo {
             let id = repo.id.clone();
             let main = catalog.worktrees_of(&id).first().map(|w| w.id.clone());
             self.form.repo_id = Some(id);
@@ -412,6 +573,7 @@ impl SpawnDialog {
             .collapsible(false)
             .resizable(false)
             .default_width(620.0)
+            .default_height(form_height + 90.0)
             .show(ctx, |ui| launch = self.contents(ui, clan, form_height));
         if !open {
             self.open = false;
@@ -448,14 +610,23 @@ impl SpawnDialog {
         let mut launch = false;
         let mut plan = Err(String::new());
         egui::ScrollArea::vertical()
-            .max_height(form_height)
+            .max_height(form_height.min((ui.available_height() - 60.0).max(120.0)))
             .auto_shrink([false, true])
             .show(ui, |ui| {
                 ui.add_enabled_ui(!running, |ui| {
+                    self.quota_line(ui);
+                    if self.kickoff.is_some() {
+                        ui.weak("Review the kickoff and replace FILL IN before launching. Pick a worktree if the source has no known repo.");
+                    }
                     self.form_fields(ui, &catalog, clan);
-                    launch = prompt_field(ui, &mut self.form.prompt);
+                    self.refresh_kickoff();
+                    launch = self.prompt_field(ui);
                 });
-                plan = self.form.plan(&catalog, clan);
+                plan = if self.form.prompt.trim().is_empty() {
+                    Err("write a prompt".into())
+                } else {
+                    self.form.plan(&catalog, clan)
+                };
                 ui.add_space(4.0);
                 planned_commands(ui, &plan);
             });
@@ -482,6 +653,31 @@ impl SpawnDialog {
         if launch { plan.ok() } else { None }
     }
 
+    fn quota_line(&mut self, ui: &mut egui::Ui) {
+        let now = crate::control::server::now_ms();
+        ui.label(self.form.quotas.summary(now));
+        let warn = self
+            .form
+            .quotas
+            .claude_weekly()
+            .is_some_and(|w| w.used_percent >= crate::quota::WARN_PERCENT)
+            || self.form.spawn_settings.quota_active(&self.form.quotas);
+        if warn {
+            ui.horizontal_wrapped(|ui| {
+                ui.colored_label(ui.visuals().warn_fg_color, "Claude weekly quota is high.");
+                if ui.button("Use Codex").clicked() {
+                    self.form.agent = Some(Agent::Codex);
+                    self.form.model.clear();
+                    self.form.effort = None;
+                }
+            });
+        }
+        if let Some(note) = self.form.defaults().quota_note {
+            ui.weak(note);
+        }
+        ui.separator();
+    }
+
     fn form_fields(&mut self, ui: &mut egui::Ui, catalog: &Catalog, clan: &SpawnClan) {
         let form = &mut self.form;
         ui.horizontal(|ui| {
@@ -490,6 +686,12 @@ impl SpawnDialog {
                 ui.radio_value(&mut form.mode, mode, mode.label());
             }
         });
+        if form.mode != ModeName::Worker {
+            ui.checkbox(
+                &mut form.coordinator,
+                "Coordinator (plans and delegates work)",
+            );
+        }
         egui::Grid::new("spawn_form")
             .num_columns(2)
             .spacing([8.0, 6.0])
@@ -548,27 +750,75 @@ impl SpawnDialog {
                         ui.end_row();
                     }
                 }
+                ui.label("Label");
+                ui.add(
+                    egui::TextEdit::singleline(&mut form.label)
+                        .hint_text("optional dwarf label")
+                        .desired_width(480.0),
+                );
+                ui.end_row();
+                ui.label("Source link");
+                ui.add(
+                    egui::TextEdit::singleline(&mut form.link)
+                        .hint_text("optional source URL")
+                        .desired_width(480.0),
+                );
+                ui.end_row();
+                ui.label("Linear issue");
+                ui.add(
+                    egui::TextEdit::singleline(&mut form.linear_issue)
+                        .hint_text("optional: VROOM-123 or Linear URL"),
+                );
+                ui.end_row();
                 ui.label("Agent");
+                let previous_agent = form.agent;
                 ui.horizontal(|ui| {
+                    let default = form.spawn_settings.defaults(
+                        &form.quotas,
+                        &form.dwarves,
+                        None,
+                        Some(form.model.trim().to_owned()).filter(|m| !m.is_empty()),
+                        None,
+                        form.coordinator && form.mode != ModeName::Worker,
+                    );
+                    ui.radio_value(
+                        &mut form.agent,
+                        None,
+                        format!("Default ({})", default.agent.label()),
+                    );
                     for agent in Agent::ALL {
-                        ui.radio_value(&mut form.agent, agent, agent.label());
+                        ui.radio_value(&mut form.agent, Some(agent), agent.label());
                     }
-                    ui.label("Model");
-                    let model_locked =
-                        form.mode == ModeName::Worker && form.place == WorkerPlace::Terminal;
-                    let hint = if form.agent == Agent::Claude {
-                        form.dwarves.describe()
-                    } else {
-                        "default".into()
-                    };
-                    ui.add_enabled(
-                        !model_locked,
-                        egui::TextEdit::singleline(&mut form.model)
-                            .hint_text(hint)
-                            .desired_width(140.0),
-                    )
-                    .on_hover_text("Blank: the Dwarves default from Settings (Claude only)");
                 });
+                ui.end_row();
+                if previous_agent != form.agent {
+                    form.model.clear();
+                    form.effort = None;
+                }
+                ui.label("Model");
+                let model_locked =
+                    form.mode == ModeName::Worker && form.place == WorkerPlace::Terminal;
+                let agent = form.defaults().agent;
+                ui.add_enabled_ui(!model_locked, |ui| {
+                    let mut model = (!form.model.trim().is_empty()).then(|| form.model.clone());
+                    let before = (model.clone(), form.effort.clone());
+                    if agent == Agent::Codex {
+                        crate::ui::codex_model::picker(ui, "spawn", &mut model, &mut form.effort);
+                    } else {
+                        crate::ui::settings::king::spawn_model_picker(
+                            ui,
+                            &mut model,
+                            &mut form.effort,
+                        );
+                    }
+                    if before != (model.clone(), form.effort.clone())
+                        && (model.is_some() || form.effort.is_some())
+                    {
+                        form.agent = Some(agent);
+                    }
+                    form.model = model.unwrap_or_default();
+                });
+
                 ui.end_row();
             });
     }
@@ -743,7 +993,6 @@ fn terminal_picker(ui: &mut egui::Ui, clan: &SpawnClan, form: &mut SpawnForm) {
 
 /// The prompt box; true when ⌘↩ was pressed in it.
 fn prompt_field(ui: &mut egui::Ui, prompt: &mut String) -> bool {
-    ui.label("Initial prompt");
     let id = ui.make_persistent_id("spawn_prompt");
     let focused = ui.memory(|m| m.has_focus(id));
     let submit =
@@ -876,6 +1125,217 @@ mod tests {
     }
 
     #[test]
+    fn dialog_plan_uses_quota_defaults_and_explicit_override() {
+        let mut f = form(ModeName::NewWorktree);
+        f.repo_id = Some(REPO_ID.into());
+        f.name = "quota-test".into();
+        let bytes = serde_json::to_vec(&serde_json::json!({"ok":true,"result":{"rateLimits":{
+            "claude":{"status":"ok","weekly":{"usedPercent":83}}
+        }}}))
+        .unwrap();
+        f.quotas = crate::quota::Quotas::from_account_list(
+            &crate::orca::accounts::parse_account_list(&bytes).unwrap(),
+            1,
+        );
+        f.dwarves = crate::spawn::DwarfSettings {
+            model: Some("opus".into()),
+            effort: Some("xhigh".into()),
+            ..Default::default()
+        };
+        let request = f.request(&catalog(), &clan()).unwrap();
+        assert_eq!(request.agent, Agent::Codex);
+        assert_eq!(request.model, None);
+        f.coordinator = true;
+        let request = f.request(&catalog(), &clan()).unwrap();
+        assert_eq!(request.agent, Agent::Claude);
+        assert_eq!(request.model.as_deref(), Some("sonnet"));
+        assert_eq!(request.effort.as_deref(), Some("medium"));
+        f.spawn_settings.default_agent = Agent::Codex;
+        let request = f.request(&catalog(), &clan()).unwrap();
+        assert_eq!(request.agent, Agent::Codex);
+        assert_eq!((request.model, request.effort), (None, None));
+        f.agent = Some(Agent::Codex);
+        assert_eq!(f.request(&catalog(), &clan()).unwrap().agent, Agent::Codex);
+    }
+
+    #[test]
+    fn kickoff_resolves_repo_after_catalog_load_without_launching() {
+        let mut dialog = SpawnDialog::default();
+        dialog.form.repo_id = Some("unrelated".into());
+        dialog.form.worktree_id = Some("unrelated-worktree".into());
+        dialog.open_kickoff(crate::spawn::kickoff::Kickoff {
+            repo: Some("storefront".into()),
+            label: "HACK-77 repair".into(),
+            linear_issue: "HACK-77".into(),
+            link: "https://linear.app/example/issue/HACK-77".into(),
+            context: "Fix the checkout".into(),
+        });
+        assert!(dialog.form.repo_id.is_none());
+        dialog.set_catalog(catalog());
+        assert_eq!(dialog.form.repo_id.as_deref(), Some(REPO_ID));
+        assert_eq!(dialog.form.name, "hack-77-repair");
+        assert!(dialog.form.prompt.contains("# KICKOFF — HACK-77 repair"));
+        assert!(dialog.form.prompt.contains(REPO_ID));
+        assert!(dialog.form.prompt.contains("FILL IN"));
+        assert!(
+            dialog
+                .form
+                .prompt
+                .contains("https://linear.app/example/issue/HACK-77")
+        );
+        assert!(dialog.job().is_none());
+        let request = dialog.form.request(&catalog(), &clan()).unwrap();
+        assert_eq!(request.label.as_deref(), Some("HACK-77 repair"));
+        assert_eq!(request.linear_issue.as_deref(), Some("HACK-77"));
+        dialog.form.worktree_id = Some(WT_ID.into());
+        dialog.open(None);
+        dialog.set_catalog(catalog());
+        assert_eq!(dialog.form.worktree_id.as_deref(), Some(WT_ID));
+        dialog.form.prompt = "Karl edited this".into();
+        dialog.refresh_kickoff();
+        assert_eq!(dialog.form.prompt, "Karl edited this");
+        assert!(
+            dialog
+                .form
+                .request(&catalog(), &clan())
+                .unwrap()
+                .prompt
+                .contains("Source link:")
+        );
+    }
+
+    #[test]
+    fn unknown_source_never_inherits_the_previous_worktree() {
+        let mut dialog = SpawnDialog::default();
+        dialog.form.repo_id = Some(REPO_ID.into());
+        dialog.form.worktree_id = Some(WT_ID.into());
+        dialog.open_kickoff(crate::spawn::kickoff::Kickoff {
+            label: "Unknown report".into(),
+            ..Default::default()
+        });
+        dialog.set_catalog(catalog());
+        assert!(dialog.form.repo_id.is_none());
+        assert!(dialog.form.worktree_id.is_none());
+        assert!(dialog.form.plan(&catalog(), &clan()).is_err());
+    }
+
+    #[test]
+    fn launch_clears_draft_and_remembers_only_ten_submissions_and_explicit_agent() {
+        let mut dialog = SpawnDialog::default();
+        dialog.form.worktree_id = Some(WT_ID.into());
+        dialog.form.repo_id = Some(REPO_ID.into());
+        dialog.form.spawn_settings.default_agent = Agent::Codex;
+        assert_eq!(dialog.form.defaults().agent, Agent::Codex);
+        assert!(
+            dialog.memory().agent.is_none(),
+            "automatic agent is not pinned"
+        );
+        dialog.form.agent = Some(Agent::Codex);
+        for i in 0..12 {
+            dialog.form.prompt = format!("Prompt {i}");
+            dialog.form.name = "name".into();
+            dialog.form.label = "label".into();
+            let plan = dialog.form.plan(&catalog(), &clan()).unwrap();
+            dialog.started(i, plan);
+            assert!(dialog.form.prompt.is_empty());
+            assert!(dialog.form.name.is_empty());
+            assert!(dialog.form.label.is_empty());
+        }
+        let mut restored = SpawnDialog::default();
+        restored.restore(dialog.memory());
+        assert_eq!(restored.form.repo_id.as_deref(), Some(REPO_ID));
+        assert_eq!(restored.form.agent, Some(Agent::Codex));
+        assert_eq!(restored.form.mode, ModeName::Worktree);
+        assert_eq!(restored.prompts.len(), 10);
+        assert_eq!(restored.prompts[0], "Prompt 11");
+        assert_eq!(restored.prompts[9], "Prompt 2");
+        assert!(restored.form.prompt.is_empty());
+        assert!(restored.job().is_none());
+        restored.form.prompt = "Draft to keep".into();
+        restored.recall_prompt(true);
+        assert_eq!(restored.form.prompt, "Prompt 11");
+        restored.recall_prompt(true);
+        assert_eq!(restored.form.prompt, "Prompt 10");
+        restored.recall_prompt(false);
+        restored.recall_prompt(false);
+        assert_eq!(restored.form.prompt, "Draft to keep");
+        restored.form.agent = None;
+        assert!(restored.memory().agent.is_none());
+        dialog.restore(restored.memory());
+        assert_eq!(dialog.form.agent, None);
+    }
+
+    #[test]
+    fn empty_prompt_after_launch_cannot_launch_again_and_up_recalls() {
+        let mut dialog = SpawnDialog::default();
+        dialog.open(None);
+        dialog.set_catalog(catalog());
+        dialog.form.worktree_id = Some(WT_ID.into());
+        dialog.form.prompt = "Do this once".into();
+        let plan = dialog.form.plan(&catalog(), &clan()).unwrap();
+        dialog.started(1, plan);
+        dialog.on_event(&SpawnEvent::Done {
+            job: 1,
+            result: Ok(SpawnOutcome {
+                context: SpawnContext::default(),
+                verified: true,
+                notes: vec![],
+                model: None,
+                effort: None,
+            }),
+        });
+        assert!(
+            crate::ui::test_util::click_label("Launch", |ui| dialog.show(
+                ui.ctx(),
+                &clan(),
+                &Default::default()
+            ))
+            .is_none()
+        );
+        let ctx = egui::Context::default();
+        let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
+            ui.memory_mut(|m| m.request_focus(ui.make_persistent_id("spawn_prompt")));
+            dialog.prompt_field(ui);
+        });
+        output.textures_delta.clear();
+        let mut output = ctx.run_ui(
+            egui::RawInput {
+                events: vec![egui::Event::Key {
+                    key: egui::Key::ArrowUp,
+                    physical_key: None,
+                    pressed: true,
+                    repeat: false,
+                    modifiers: egui::Modifiers::NONE,
+                }],
+                ..Default::default()
+            },
+            |ui| {
+                assert!(!dialog.prompt_field(ui));
+            },
+        );
+        output.textures_delta.clear();
+        assert_eq!(dialog.form.prompt, "Do this once");
+    }
+
+    #[test]
+    fn form_includes_the_optional_linear_issue() {
+        let mut form = form(ModeName::NewWorktree);
+        let catalog = catalog();
+        form.repo_id = Some(catalog.repos[0].id.clone());
+        form.name = "linked-task".into();
+        form.linear_issue = " ENG-123 ".into();
+        let request = form.request(&catalog, &SpawnClan::default()).unwrap();
+        assert_eq!(request.linear_issue.as_deref(), Some("ENG-123"));
+        form.linear_issue.clear();
+        assert!(
+            form.request(&catalog, &SpawnClan::default())
+                .unwrap()
+                .linear_issue
+                .is_none()
+        );
+    }
+
+    #[test]
     fn form_builds_requests_per_mode() {
         let (catalog, clan) = (catalog(), clan());
         let mut f = form(ModeName::Worktree);
@@ -896,6 +1356,7 @@ mod tests {
         f.dwarves = crate::spawn::DwarfSettings {
             model: Some("fable".into()),
             effort: Some("high".into()),
+            ..Default::default()
         };
         let req = f.request(&catalog, &clan).unwrap();
         assert_eq!(req.model.as_deref(), Some("fable"));
@@ -903,10 +1364,10 @@ mod tests {
         f.model = "opus".into();
         let req = f.request(&catalog, &clan).unwrap();
         assert_eq!((req.model.as_deref(), req.effort), (Some("opus"), None));
-        f.agent = Agent::Codex;
+        f.agent = Some(Agent::Codex);
         f.model = String::new();
         assert_eq!(f.request(&catalog, &clan).unwrap().model, None);
-        f.agent = Agent::Claude;
+        f.agent = Some(Agent::Claude);
         f.dwarves = Default::default();
         assert_eq!(
             req.target,

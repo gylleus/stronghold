@@ -1,4 +1,4 @@
-//! The rest room shares the Ledger's dressed stone and the mine's cached cutout props.
+//! Sleeping bunks and a hearth occupy a dug branch of the working tunnels.
 use super::{
     layout::{Scene, Tunnel},
     sprites::Sprites,
@@ -24,7 +24,6 @@ pub(super) fn paint(
 ) {
     let px = scene.px;
     let chamber = room.chamber;
-    sprites.masonry(painter, chamber);
     let mut floors: Vec<f32> = Vec::new();
     for bed in &scene.beds {
         let y = bed.rect.bottom();
@@ -39,11 +38,6 @@ pub(super) fn paint(
             pos2(chamber.left() + 5.0 * px, floor),
         );
         sprites.passage(painter, entrance, px);
-        let doorway = Rect::from_min_size(
-            pos2(chamber.left() - 2.0 * px, floor - 17.0 * px),
-            vec2(10.0, 19.0) * px,
-        );
-        sprites.prop(painter, Prop::RestDoor, doorway, 1.0);
     }
 
     let scale = (alcove(chamber.width(), scene.cell()) / 64.0).min(px);

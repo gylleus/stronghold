@@ -6,9 +6,121 @@ use super::layout::*;
 use super::layout_tests::{id, node, run};
 use super::rooms::{GRACE_MS, RoomPlan};
 use super::{FarmView, GLIDE_S};
-use crate::model::{ClanSnapshot, NodeKind, NodeState};
+use crate::model::{ClanSnapshot, NodeId, NodeKind, NodeState};
 
 const RECT: Rect = Rect::from_min_max(Pos2::ZERO, Pos2::new(1280.0, 800.0));
+
+#[test]
+fn occupied_rest_room_shares_its_row_with_a_tunnel_to_its_right() {
+    let mut s = clan(1, 1);
+    let mut sleeper = node("sleeper", NodeKind::Terminal, None, NodeState::Idle);
+    sleeper.parked_at_ms = Some(1);
+    s.nodes.push(sleeper);
+    let mut plan = RoomPlan::default();
+    let scene = frame(&s, &mut plan, 0);
+    let rest = plan.room(&TunnelKey::RestingArea).unwrap();
+    assert!(rest.span < super::rooms::COLUMNS);
+    assert!(
+        plan.rooms
+            .iter()
+            .any(|room| room.key != TunnelKey::RestingArea
+                && room.level == rest.level
+                && room.col >= rest.col + rest.span),
+        "occupied rest room must leave usable cells to its right: {:?}",
+        plan.rooms
+    );
+    assert_laid_out(&scene);
+
+    // Saved plans from before this fix must not preserve a private bottom row forever.
+    let mut saved = serde_json::to_value(&plan).unwrap();
+    let fit = saved["fit"].as_object_mut().unwrap();
+    fit.remove("resting_slots");
+    fit.remove("resting_collapsed");
+    fit.insert("resting".into(), true.into());
+    saved["packed_tunnels"]["levels"] = 2.into();
+    let height = saved["packed_tunnels"]["heights"][0].clone();
+    saved["packed_tunnels"]["heights"] = serde_json::json!([height, height]);
+    let rest = saved["rooms"]
+        .as_array_mut()
+        .unwrap()
+        .iter_mut()
+        .find(|r| r["key"] == "RestingArea")
+        .unwrap();
+    rest["level"] = 1.into();
+    rest["col"] = 0.into();
+    let mut loaded: RoomPlan = serde_json::from_value(saved).unwrap();
+    frame(&s, &mut loaded, 1);
+    assert_eq!(loaded.rooms, plan.rooms);
+    assert_eq!(loaded.grid(), plan.grid());
+}
+
+#[test]
+fn collapsed_rest_room_releases_its_cells_immediately_and_waking_restores_the_dwarf() {
+    for width in [640.0, 1280.0, 2400.0] {
+        let mut s = clan(2, 2);
+        for i in 0..8 {
+            let mut sleeper = node(
+                &format!("sleeper-{i}"),
+                NodeKind::Terminal,
+                None,
+                NodeState::Idle,
+            );
+            sleeper.parked_at_ms = Some(1);
+            s.nodes.push(sleeper);
+        }
+        let rect = Rect::from_min_size(Pos2::ZERO, vec2(width, 1000.0));
+        let mut plan = RoomPlan::default();
+        let expanded = frame_in(&s, &mut plan, 0, rect);
+        assert_eq!(
+            expanded.beds.iter().filter(|b| b.sleeper.is_some()).count(),
+            8
+        );
+        plan.resting_collapsed = true;
+        let collapsed = frame_in(&s, &mut plan, 1, rect);
+        assert!(
+            plan.room(&TunnelKey::RestingArea).is_none(),
+            "no empty-room grace on collapse"
+        );
+        assert!(collapsed.beds.is_empty());
+        assert!(
+            !collapsed
+                .dwarves
+                .iter()
+                .any(|d| d.id.as_str().starts_with("sleeper"))
+        );
+        assert_eq!(
+            s.parked_nodes().count(),
+            8,
+            "display preference keeps sleepers reachable"
+        );
+        assert_laid_out(&collapsed);
+        // No cells, scale or row heights are reserved for the invisible resting area.
+        let mut clean = RoomPlan::default();
+        clean.resting_collapsed = true;
+        let mut awake_only = s.clone();
+        awake_only.nodes.retain(|n| !n.is_parked());
+        let expected = frame_in(&awake_only, &mut clean, 1, rect);
+        assert_eq!(plan.grid(), clean.grid());
+        assert_eq!(plan.rooms, clean.rooms);
+        assert_kept(&expected, &collapsed);
+        // The same parked flag update produced by either wake path brings the dwarf back.
+        s.nodes
+            .iter_mut()
+            .find(|n| n.id == id("sleeper-0"))
+            .unwrap()
+            .parked_at_ms = None;
+        let woken = frame_in(&s, &mut plan, 2, rect);
+        assert!(woken.dwarf(&id("sleeper-0")).is_some());
+        assert!(plan.resting_collapsed);
+        plan.resting_collapsed = false;
+        let restored = frame_in(&s, &mut plan, 3, rect);
+        assert_eq!(
+            restored.beds.iter().filter(|b| b.sleeper.is_some()).count(),
+            7
+        );
+        assert_laid_out(&restored);
+    }
+}
 
 #[test]
 fn empty_rest_room_expands_on_arrival_and_shrinks_when_the_last_sleeper_leaves() {
@@ -102,6 +214,7 @@ fn frame(s: &ClanSnapshot, plan: &mut RoomPlan, now_ms: i64) -> Scene {
 
 fn frame_in(s: &ClanSnapshot, plan: &mut RoomPlan, now_ms: i64, rect: Rect) -> Scene {
     let input = FarmInput {
+        attention: &[],
         snapshot: s,
         hidden: &BTreeSet::new(),
         pr_ready: &HashSet::new(),
@@ -506,4 +619,413 @@ fn small_groups_pack_side_by_side_and_keep_their_cells() {
     s.nodes.reverse();
     assert_eq!(frame(&s, &mut plan, 2).tunnels, after.tunnels);
     assert_laid_out(&after);
+}
+
+#[test]
+fn audience_shrinks_with_occupants_and_keeps_only_a_small_empty_room_during_grace() {
+    let mut s = clan(1, 4);
+    let mut queue = crate::attention::AttentionQueue::default();
+    for node in s.nodes.iter_mut().filter(|n| n.kind == NodeKind::Worker) {
+        node.terminal_handle = Some(node.id.to_string());
+        queue.enqueue(node, 1, 0);
+    }
+    let mut plan = RoomPlan::default();
+    let mut draw = |entries: &[crate::attention::Entry], now_ms| {
+        layout_in(
+            &FarmInput {
+                snapshot: &s,
+                attention: entries,
+                hidden: &BTreeSet::new(),
+                pr_ready: &HashSet::new(),
+                building: &HashSet::new(),
+                now_ms,
+            },
+            RECT,
+            &mut plan,
+        )
+    };
+    assert!(draw(&[], 0).audience.is_none());
+    let occupied = draw(queue.ordered_entries(), 1).audience.unwrap();
+    queue.remove(&NodeId(queue.ordered_entries()[0].node_id.clone()));
+    let smaller = draw(queue.ordered_entries(), 2).audience.unwrap();
+    assert!(smaller.width() < occupied.width());
+    let empty = draw(&[], 3).audience.unwrap();
+    assert!(empty.width() < smaller.width());
+    assert_eq!(draw(&[], 3 + GRACE_MS - 1).audience, Some(empty));
+    assert!(draw(&[], 3 + GRACE_MS).audience.is_none());
+}
+
+#[test]
+fn saved_attention_tunnel_is_removed_when_the_court_is_built() {
+    let mut s = clan(1, 1);
+    let mut plan = RoomPlan::default();
+    frame(&s, &mut plan, 0);
+    let mut old = plan.rooms[0].clone();
+    old.key = TunnelKey::AttentionQueue;
+    plan.rooms.push(old);
+    let mut plan: RoomPlan = serde_json::from_str(&serde_json::to_string(&plan).unwrap()).unwrap();
+    let node = s
+        .nodes
+        .iter_mut()
+        .find(|n| n.kind == NodeKind::Worker)
+        .unwrap();
+    node.terminal_handle = Some(node.id.to_string());
+    let mut queue = crate::attention::AttentionQueue::default();
+    queue.enqueue(node, 1, 0);
+    let scene = layout_in(
+        &FarmInput {
+            snapshot: &s,
+            attention: queue.ordered_entries(),
+            hidden: &BTreeSet::new(),
+            pr_ready: &HashSet::new(),
+            building: &HashSet::new(),
+            now_ms: 1,
+        },
+        RECT,
+        &mut plan,
+    );
+    assert!(scene.audience.is_some());
+    assert!(plan.room(&TunnelKey::AttentionQueue).is_none());
+    assert!(
+        scene
+            .tunnels
+            .iter()
+            .all(|t| t.key != TunnelKey::AttentionQueue)
+    );
+}
+
+#[test]
+fn audience_remains_joined_to_the_throne() {
+    let mut snapshot = clan(1, 4);
+    let mut queue = crate::attention::AttentionQueue::default();
+    for n in snapshot
+        .nodes
+        .iter_mut()
+        .filter(|n| n.kind == NodeKind::Worker)
+    {
+        n.terminal_handle = Some(n.id.to_string());
+        queue.enqueue(n, 1, 0);
+    }
+    let mut plan = RoomPlan::default();
+    let mut view = FarmView::new();
+    view.set_reduce_motion(false);
+    let mut before = frame(&snapshot, &mut plan, 0);
+    view.glide_rooms(&mut before, 0.0);
+    let input = FarmInput {
+        snapshot: &snapshot,
+        attention: queue.ordered_entries(),
+        hidden: &BTreeSet::new(),
+        pr_ready: &HashSet::new(),
+        building: &HashSet::new(),
+        now_ms: 1,
+    };
+    let target = layout_in(&input, RECT, &mut plan);
+    for time in [1.0, 1.1, 1.4, 1.9] {
+        let mut scene = target.clone();
+        view.glide_rooms(&mut scene, time);
+        let room = scene.audience.unwrap();
+        assert!((room.right() - scene.throne_hall.left()).abs() < 0.01);
+        assert!(!room.shrink(0.01).intersects(scene.throne_hall));
+    }
+    let room = target.audience.unwrap();
+    let from = super::attention::position(room, 0, 0, target.court_cell());
+    let to = super::attention::position(room, 0, 2, target.court_cell());
+    let path = super::motion::route(from, to, &Spot::Audience(3), &Spot::Audience(2), &target);
+    assert!(path.iter().all(|p| room.contains(*p)));
+    assert_eq!(path.first(), Some(&from));
+    assert_eq!(path.last(), Some(&to));
+}
+
+#[test]
+fn replacing_an_audience_occupant_keeps_the_work_room_plan() {
+    let mut s = clan(1, 4);
+    let mut queue = crate::attention::AttentionQueue::default();
+    let workers: Vec<_> = s
+        .nodes
+        .iter_mut()
+        .filter(|n| n.kind == NodeKind::Worker)
+        .map(|n| {
+            n.terminal_handle = Some(n.id.to_string());
+            n.clone()
+        })
+        .collect();
+    let mut plan = RoomPlan::default();
+    let mut previous = None;
+    for worker in workers.iter().take(3) {
+        queue.enqueue(worker, 1, 0);
+    }
+    for replacement in [None, Some(&workers[3])] {
+        if let Some(worker) = replacement {
+            queue.remove(&workers[0].id);
+            queue.enqueue(worker, 1, 0);
+        }
+        layout_in(
+            &FarmInput {
+                snapshot: &s,
+                attention: queue.ordered_entries(),
+                hidden: &BTreeSet::new(),
+                pr_ready: &HashSet::new(),
+                building: &HashSet::new(),
+                now_ms: 0,
+            },
+            RECT,
+            &mut plan,
+        );
+        if let Some(count) = previous {
+            assert_eq!(plan.rearranges, count);
+        }
+        previous = Some(plan.rearranges);
+    }
+}
+
+#[test]
+fn new_audience_appears_in_reserved_space_throughout_the_transition() {
+    for width in [176.0, 420.0, 1280.0] {
+        for envoy in [false, true] {
+            let mut snapshot = clan(1, 4);
+            if envoy {
+                snapshot
+                    .nodes
+                    .push(node("envoy", NodeKind::Envoy, None, NodeState::Working));
+            }
+            let mut queue = crate::attention::AttentionQueue::default();
+            for n in snapshot
+                .nodes
+                .iter_mut()
+                .filter(|n| n.kind == NodeKind::Worker)
+            {
+                n.terminal_handle = Some(n.id.to_string());
+                queue.enqueue(n, 1, 0);
+            }
+            let rect = Rect::from_min_size(Pos2::ZERO, vec2(width, 800.0));
+            let mut plan = RoomPlan::default();
+            let hidden = BTreeSet::new();
+            let pr_ready = HashSet::new();
+            let building = HashSet::new();
+            let mut input = FarmInput {
+                snapshot: &snapshot,
+                attention: &[],
+                hidden: &hidden,
+                pr_ready: &pr_ready,
+                building: &building,
+                now_ms: 0,
+            };
+            let mut before = layout_in(&input, rect, &mut plan);
+            let mut view = FarmView::new();
+            view.set_reduce_motion(false);
+            view.glide_rooms(&mut before, 0.0);
+            view.advance(&before, 0.0);
+            input.attention = queue.ordered_entries();
+            let target = layout_in(&input, rect, &mut plan);
+            for time in [1.0, 1.1, 1.4, 1.9] {
+                let mut drawn = target.clone();
+                view.glide_rooms(&mut drawn, time);
+                let placed = view.advance(&drawn, time);
+                for (dwarf, at) in drawn.dwarves.iter().zip(&placed) {
+                    if dwarf.spot == Spot::King {
+                        assert!(at.pos.distance(dwarf.pos) < 0.01);
+                    }
+                    if time == 1.0 && matches!(dwarf.spot, Spot::Audience(_)) {
+                        assert!(at.heading.is_some());
+                        assert!(drawn.tunnels.iter().any(|t| t.chamber.contains(at.pos)));
+                    }
+                }
+                let room = drawn.audience.unwrap();
+                assert!(room.left() >= rect.left(), "{width} {envoy}: {room:?}");
+                assert!(!room.intersects(drawn.storage));
+                for (actual, expected) in drawn.tunnels.iter().zip(&target.tunnels) {
+                    assert_eq!(actual.chamber, expected.chamber);
+                    assert_eq!(actual.label_top, expected.label_top);
+                    assert!(actual.chamber.top() >= drawn.gallery.bottom());
+                }
+                if let Some(comms) = drawn.comms {
+                    assert!(!room.intersects(comms.chamber));
+                }
+                assert!((room.right() - drawn.throne_hall.left()).abs() < 0.01);
+            }
+        }
+    }
+}
+
+#[test]
+fn court_relocations_move_rooms_and_occupants_together() {
+    for width in [176.0, 420.0, 576.0, 640.0, 1280.0, 2400.0] {
+        let mut snapshot = clan(1, 4);
+        let mut queue = crate::attention::AttentionQueue::default();
+        let worker = snapshot
+            .nodes
+            .iter_mut()
+            .find(|n| n.kind == NodeKind::Worker)
+            .unwrap();
+        worker.terminal_handle = Some(worker.id.to_string());
+        queue.enqueue(worker, 1, 0);
+        let rect = Rect::from_min_size(Pos2::ZERO, vec2(width, 800.0));
+        let mut plan = RoomPlan::default();
+        let hidden = BTreeSet::new();
+        let ready = HashSet::new();
+        let building = HashSet::new();
+        let draw = |s: &ClanSnapshot, plan: &mut RoomPlan| {
+            layout_in(
+                &FarmInput {
+                    snapshot: s,
+                    attention: queue.ordered_entries(),
+                    hidden: &hidden,
+                    pr_ready: &ready,
+                    building: &building,
+                    now_ms: 0,
+                },
+                rect,
+                plan,
+            )
+        };
+        let before = draw(&snapshot, &mut plan);
+        snapshot
+            .nodes
+            .push(node("envoy", NodeKind::Envoy, None, NodeState::Working));
+        let after = draw(&snapshot, &mut plan);
+        let mut empty_input = FarmInput {
+            snapshot: &snapshot,
+            attention: &[],
+            hidden: &hidden,
+            pr_ready: &ready,
+            building: &building,
+            now_ms: 1,
+        };
+        let empty_court = layout_in(&empty_input, rect, &mut plan);
+        empty_input.now_ms += GRACE_MS;
+        let expired = layout_in(&empty_input, rect, &mut plan);
+        assert!(empty_court.audience.is_some());
+        assert!(expired.audience.is_none());
+        for (from, target) in [
+            (&before, &after),
+            (&after, &before),
+            (&empty_court, &expired),
+        ] {
+            let mut view = FarmView::new();
+            view.set_reduce_motion(false);
+            view.glide_rooms(&mut from.clone(), 0.0);
+            view.advance(from, 0.0);
+            for dwarf in &from.dwarves {
+                view.tracks.get_mut(&dwarf.id).unwrap().walk = Some(super::motion::Walk::new(
+                    &[dwarf.pos - vec2(40.0, 0.0), dwarf.pos],
+                    rect,
+                    0.9,
+                ));
+            }
+            for time in [1.0, 1.1, 1.4, 1.9] {
+                let mut drawn = target.clone();
+                view.glide_rooms(&mut drawn, time);
+                assert_eq!(super::FrameShape::of(&drawn), super::FrameShape::of(target));
+                let placed = view.advance(&drawn, time);
+                for (dwarf, at) in drawn.dwarves.iter().zip(&placed) {
+                    if from.dwarf(&dwarf.id).is_some() {
+                        assert!(
+                            at.pos.distance(dwarf.pos) < 0.01,
+                            "{} at {width}: {:?} != {:?}",
+                            dwarf.id,
+                            at.pos,
+                            dwarf.pos
+                        );
+                    }
+                }
+                for (actual, expected) in drawn.tunnels.iter().zip(&target.tunnels) {
+                    assert_eq!(actual.chamber, expected.chamber);
+                    assert_eq!(actual.label_top, expected.label_top);
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn compact_audience_tracks_current_slots_even_after_a_large_saved_crowd() {
+    let mut snapshot = clan(1, 18);
+    let mut queue = crate::attention::AttentionQueue::default();
+    let mut reports = Vec::new();
+    for node in snapshot
+        .nodes
+        .iter_mut()
+        .filter(|n| n.kind == NodeKind::Worker)
+    {
+        node.terminal_handle = Some(node.id.to_string());
+        let report = crate::agent_reports::Report::new(
+            &serde_json::json!({"kind":"done", "summary":"Finished"}),
+            crate::review::mark::Origin {
+                terminal_handle: node.terminal_handle.clone(),
+                ..Default::default()
+            },
+            1,
+        )
+        .unwrap();
+        reports.push(crate::attention::Entry {
+            node_id: node.id.to_string(),
+            handle: node.id.to_string(),
+            label: node.label.clone(),
+            slot: 0,
+            queued_at_ms: 1,
+            report: Some(report),
+        });
+    }
+    let workers: Vec<_> = snapshot
+        .nodes
+        .iter()
+        .filter(|n| n.kind == NodeKind::Worker)
+        .collect();
+    let mut plan = RoomPlan::default();
+    let draw = |queue: &crate::attention::AttentionQueue, plan: &mut RoomPlan, now_ms| {
+        let entries: Vec<_> = reports
+            .iter()
+            .chain(queue.ordered_entries())
+            .cloned()
+            .collect();
+        layout_in(
+            &FarmInput {
+                snapshot: &snapshot,
+                attention: &entries,
+                hidden: &BTreeSet::new(),
+                pr_ready: &HashSet::new(),
+                building: &HashSet::new(),
+                now_ms,
+            },
+            RECT,
+            plan,
+        )
+    };
+    assert!(
+        draw(&queue, &mut plan, 0).audience.is_none(),
+        "reports need no Audience room"
+    );
+    queue.toggle_slot(workers[0], 2, 1);
+    let one = draw(&queue, &mut plan, 1);
+    assert!(
+        one.audience.unwrap().width() / RECT.width() <= 3.0 / 13.0 + 0.001,
+        "one slot gets its proportional share"
+    );
+    assert!(one.audience.unwrap().width() < RECT.width() * 0.28);
+    for node in &workers[1..] {
+        queue.enqueue(node, 2, 2);
+    }
+    let full = draw(&queue, &mut plan, 2);
+    assert!(
+        full.audience.unwrap().width() / full.court_cell()
+            > one.audience.unwrap().width() / one.court_cell()
+    );
+    plan = serde_json::from_str(&serde_json::to_string(&plan).unwrap()).unwrap();
+    for node in &workers[1..] {
+        queue.remove(&node.id);
+    }
+    let small = draw(&queue, &mut plan, 3);
+    let room = small.audience.unwrap();
+    assert!((room.width() - one.audience.unwrap().width()).abs() < 0.01);
+    assert!(
+        room.height() <= 3.21 * small.court_cell(),
+        "old capacity must shrink with the occupied slots"
+    );
+    queue.remove(&workers[0].id);
+    let empty = draw(&queue, &mut plan, 4);
+    if let Some(room) = empty.audience {
+        assert!((room.width() - one.audience.unwrap().width()).abs() < 0.01);
+        assert!(room.height() <= 3.21 * empty.court_cell());
+    }
+    assert!(draw(&queue, &mut plan, 4 + GRACE_MS).audience.is_none());
 }

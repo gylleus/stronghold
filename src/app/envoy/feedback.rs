@@ -25,8 +25,13 @@ impl AppEnvoy {
         let d = self.due_feedback(now)?;
         // JSON keeps multiline instructions and terminal control characters out of the
         // composer protocol. The full private draft is available through envoy_drafts.
+        let revise = if d.kind == DraftKind::LedgerProposal {
+            "envoy_revise_ledger with id, current revision and all revised Ledger proposal fields, rationale and slack_link"
+        } else {
+            "envoy_revise with id and current revision, revised text and rationale"
+        };
         let text = format!(
-            "Envoy draft feedback from {user}: {payload}. Read envoy_drafts, follow this instruction, then call envoy_revise with id and current revision, revised text and rationale. Keep the same draft; do not send it. If a decision is missing, set question for an inline answer. This notification may repeat; revise only if feedback is still pending.",
+            "Envoy draft feedback from {user}: {payload}. Read envoy_drafts, follow this instruction, then call {revise}. Keep the same draft; do not send it. If a decision is missing, set question for an inline answer. This notification may repeat; revise only if feedback is still pending.",
             user = crate::user::name(),
             payload = json!({"id":d.id,"revision":d.revision,"feedback":d.feedback,"question":d.question}),
         );

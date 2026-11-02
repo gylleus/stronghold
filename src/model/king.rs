@@ -7,6 +7,15 @@ use super::{Node, NodeId, NodeKind, NodeState};
 pub const KING_ID: &str = "king";
 pub const KING_LABEL: &str = "King";
 
+/// A wait for Karl cannot contribute a stale escalation to the clan's state.
+pub(super) fn waiting_state(state: NodeState) -> NodeState {
+    if state == NodeState::Stalled {
+        NodeState::Idle
+    } else {
+        state
+    }
+}
+
 /// The clan's most urgent state: NeedsInput if any node needs input, else Stalled if any is
 /// stalled (escalated), else Working if any works, else Idle. King nodes and parked agents
 /// are ignored.
@@ -47,6 +56,7 @@ pub(super) fn king_node(nodes: &[Node]) -> Node {
         String::new()
     };
     Node {
+        status_summary: None,
         id: NodeId::king(),
         kind: NodeKind::King,
         label: KING_LABEL.to_string(),

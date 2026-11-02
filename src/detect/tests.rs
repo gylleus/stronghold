@@ -27,6 +27,12 @@ fn choice(options: &[&str]) -> Option<PromptKind> {
     })
 }
 
+fn permission(options: &[&str]) -> Option<PromptKind> {
+    Some(PromptKind::Permission {
+        options: options.iter().map(|o| o.to_string()).collect(),
+    })
+}
+
 #[test]
 fn claude_prompts() {
     let cases = [
@@ -42,15 +48,27 @@ fn claude_prompts() {
         ),
         (
             screen!("claude_permission_bash_synthetic.txt"),
-            Some(PromptKind::Permission),
+            permission(&[
+                "Yes",
+                "Yes, and don't ask again for cargo test commands in /Users/dev/repo/stronghold",
+                "No, and tell Claude what to do differently (esc)",
+            ]),
         ),
         (
             screen!("claude_permission_edit_synthetic.txt"),
-            Some(PromptKind::Permission),
+            permission(&[
+                "Yes",
+                "Yes, allow all edits during this session (shift+tab)",
+                "No, and tell Claude what to do differently (esc)",
+            ]),
         ),
         (
             screen!("claude_plan_approval_synthetic.txt"),
-            Some(PromptKind::Permission),
+            permission(&[
+                "Yes, and auto-accept edits",
+                "Yes, and manually approve edits",
+                "No, keep planning",
+            ]),
         ),
     ];
     for (i, (text, expected)) in cases.into_iter().enumerate() {
@@ -64,11 +82,19 @@ fn codex_prompts() {
     let cases = [
         (
             screen!("codex_approval_command_synthetic.txt"),
-            Some(PromptKind::Permission),
+            permission(&[
+                "Yes, proceed (y)",
+                "Yes, and don't ask again for this command (a)",
+                "No, and tell Codex what to do differently (esc)",
+            ]),
         ),
         (
             screen!("codex_approval_edits_synthetic.txt"),
-            Some(PromptKind::Permission),
+            permission(&[
+                "Yes, proceed (y)",
+                "Yes, and don't ask again for these files (a)",
+                "No, and tell Codex what to do differently (esc)",
+            ]),
         ),
         (
             screen!("codex_model_switch_synthetic.txt"),
@@ -141,7 +167,14 @@ fn idle_and_working_screens_are_not_prompts() {
 #[test]
 fn only_the_bottom_counts() {
     let prompt = screen!("claude_permission_bash_synthetic.txt");
-    assert_eq!(detect(prompt, CLAUDE), Some(PromptKind::Permission));
+    assert_eq!(
+        detect(prompt, CLAUDE),
+        permission(&[
+            "Yes",
+            "Yes, and don't ask again for cargo test commands in /Users/dev/repo/stronghold",
+            "No, and tell Claude what to do differently (esc)"
+        ])
+    );
 
     // The same dialog scrolled above the window by later output.
     let mut scrolled = lines(prompt);
@@ -151,7 +184,14 @@ fn only_the_bottom_counts() {
     // Trailing blank rows do not push the dialog out of the window.
     let mut padded = lines(prompt);
     padded.extend(std::iter::repeat_n(" ".repeat(40), 50));
-    assert_eq!(detect_prompt(&padded, CLAUDE), Some(PromptKind::Permission));
+    assert_eq!(
+        detect_prompt(&padded, CLAUDE),
+        permission(&[
+            "Yes",
+            "Yes, and don't ask again for cargo test commands in /Users/dev/repo/stronghold",
+            "No, and tell Claude what to do differently (esc)"
+        ])
+    );
 
     // An input line below the dialog makes it history.
     let mut answered = lines(prompt);
@@ -165,7 +205,14 @@ fn only_the_bottom_counts() {
     assert_eq!(detect_prompt(&after, CODEX), None);
     let mut foreign = lines("❯ earlier text");
     foreign.extend(lines(codex));
-    assert_eq!(detect_prompt(&foreign, CODEX), Some(PromptKind::Permission));
+    assert_eq!(
+        detect_prompt(&foreign, CODEX),
+        permission(&[
+            "Yes, proceed (y)",
+            "Yes, and don't ask again for this command (a)",
+            "No, and tell Codex what to do differently (esc)"
+        ])
+    );
 }
 
 #[test]
@@ -246,7 +293,7 @@ fn menus_need_a_cursor_or_hint_and_numbering_from_one() {
     // Yes/No options without one are an approval.
     assert_eq!(
         detect("❯ 1. Yes\n  2. No\nEsc to cancel", None),
-        Some(PromptKind::Permission)
+        permission(&["Yes", "No"])
     );
 }
 
@@ -276,12 +323,14 @@ fn preview_detection() {
             "  4. Type something.\n  5. Chat about this\n\
              Enter to select · ↑/↓ to navigate · Esc to cancel",
             PromptKind::Choice {
-                options: vec!["Type something.".into(), "Chat about this".into()],
+                options: Vec::new(),
             },
         ),
         (
             "Esc to cancel · Tab to amend · ctrl+e to explain",
-            PromptKind::Permission,
+            PromptKind::Permission {
+                options: Vec::new(),
+            },
         ),
     ];
     for (preview, expected) in prompts {
@@ -305,6 +354,28 @@ mod claude_session_live {
             agent_identity: agent,
             preview: Some(preview.into()),
             ..Default::default()
+        }
+    }
+
+    #[test]
+    fn real_auto_mode_footers_survive_sparse_previews_but_not_shell_exit() {
+        // Existing captured screen and the live Envoy footer recorded below in the composer test.
+        let auto = screen!("claude_idle_after_clear.txt");
+        let envoy = screen!("claude_envoy_dont_ask.txt");
+        let dont_ask = envoy
+            .lines()
+            .find(|line| line.contains("don't ask on"))
+            .unwrap();
+        for preview in [auto, auto.lines().last().unwrap(), envoy, dont_ask] {
+            let mut terminal = term(None, preview);
+            terminal.session_identity = Some(AgentIdentity::Claude);
+            assert!(claude_session_live(&terminal), "{preview}");
+            terminal.preview = Some(format!("{preview}\n~/repo %"));
+            assert!(!claude_session_live(&terminal));
+            assert_eq!(
+                crate::detect::claude_session_unavailable(&terminal),
+                Some("screen ends in a shell prompt")
+            );
         }
     }
 
@@ -402,7 +473,7 @@ fn composer_state_reads_the_input_line_off_a_rendered_screen() {
     }
     // The live Envoy's screen during the stall: the finished-turn line, the composer and the
     // hint under it that Orca's preview kept instead of the composer.
-    let envoy = "⏺ Ignoring this one. It doesn't mention Karl or ask him for anything.\n\n✻ Cooked for 2s · done 3:12 PM\n\n────────\n❯\n────────\n  ⏵⏵ don't ask on (shift+tab to cycle) · ← for agents\nnew task? /clear to save 101.9k tokens\n";
+    let envoy = screen!("claude_envoy_dont_ask.txt");
     assert_eq!(composer_state(&lines(envoy), CLAUDE), ComposerState::Empty);
     let typed = envoy.replace("\n❯\n", "\n❯ half-written reply\n");
     assert_eq!(composer_state(&lines(&typed), CLAUDE), ComposerState::Text);
@@ -426,5 +497,108 @@ fn composer_state_reads_the_input_line_off_a_rendered_screen() {
     assert_eq!(
         composer_state(&lines("❯ Try harder\n  ? for shortcuts"), CLAUDE),
         ComposerState::Text
+    );
+}
+
+#[test]
+fn captured_tall_choice_keeps_options_above_the_tail_window() {
+    assert_eq!(
+        detect(screen!("claude_choice_preview_2026_10_19.txt"), CLAUDE),
+        choice(&["Create + launch", "Ticket only", "Change the draft"])
+    );
+}
+
+#[test]
+fn checkbox_menu_is_not_mistaken_for_a_composer() {
+    let text = screen!("claude_multiselect_synthetic.txt");
+    assert_eq!(
+        detect(text, CLAUDE),
+        Some(PromptKind::MultiSelect {
+            options: vec![
+                "[ ] Search".into(),
+                "[✓] Export".into(),
+                "[ ] Notifications".into(),
+                "Type something.".into()
+            ]
+        })
+    );
+    assert_eq!(composer_state(&lines(text), CLAUDE), ComposerState::Absent);
+}
+
+#[test]
+fn captured_recs_screen_is_now_idle() {
+    assert_eq!(
+        detect(screen!("claude_recs_idle_2026_10_19.txt"), CLAUDE),
+        None
+    );
+}
+
+#[test]
+fn tall_dialogs_stop_being_prompts_after_the_composer_returns() {
+    for fixture in [
+        screen!("claude_choice_preview_2026_10_19.txt"),
+        screen!("claude_multiselect_synthetic.txt"),
+    ] {
+        let mut answered = lines(fixture);
+        answered.extend(lines("────────\n❯\n────────\n? for shortcuts"));
+        assert_eq!(detect_prompt(&answered, CLAUDE), None);
+        assert_eq!(composer_state(&answered, CLAUDE), ComposerState::Empty);
+    }
+}
+
+#[test]
+fn checkbox_positions_and_number_separators() {
+    for marker in ["[ ]", "[x]", "[✓]", "☐", "☑", "☒"] {
+        for separator in [".", ")"] {
+            for before in [true, false] {
+                let option = |n, text| {
+                    if before {
+                        format!("{marker} {n}{separator} {text}")
+                    } else {
+                        format!("{n}{separator} {marker} {text}")
+                    }
+                };
+                let text = format!(
+                    "❯ {}\n  {}\nSpace to toggle · Enter to submit",
+                    option(1, "First"),
+                    option(2, "Second")
+                );
+                assert_eq!(
+                    detect(&text, CLAUDE),
+                    Some(PromptKind::MultiSelect {
+                        options: vec![format!("{marker} First"), format!("{marker} Second")]
+                    }),
+                    "{text}"
+                );
+                assert_eq!(composer_state(&lines(&text), CLAUDE), ComposerState::Absent);
+            }
+        }
+    }
+}
+
+#[test]
+fn clipped_menu_does_not_relabel_four_and_five_as_one_and_two() {
+    let text = "  4. Type something.\n  5. Chat about this\nEnter to select · ↑/↓ to navigate · Esc to cancel";
+    assert_eq!(detect(text, CLAUDE), choice(&[]));
+}
+
+#[test]
+fn captured_menu_preview_does_not_change_choice_to_permission() {
+    let text = screen!("claude_choice_preview_2026_10_19.txt")
+        .replace("Title: Recs editor", "Do you want to proceed?");
+    assert_eq!(
+        detect(&text, CLAUDE),
+        choice(&["Create + launch", "Ticket only", "Change the draft"])
+    );
+}
+
+#[test]
+fn permission_question_still_wins_over_generic_navigation_hints() {
+    assert_eq!(
+        detect(
+            "Do you want to allow this command?\n❯ 1. Yes\n  2. No\nEnter to select · ↑/↓ to navigate",
+            CLAUDE
+        ),
+        permission(&["Yes", "No"])
     );
 }

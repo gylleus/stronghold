@@ -1,4 +1,4 @@
-//! Read-only Ledger search. HTTP and file I/O belong on the pane's worker thread.
+//! Ledger transport and search. HTTP and file I/O belong on worker threads.
 
 use std::io::{BufRead, BufReader};
 use std::path::{Component, Path, PathBuf};
@@ -195,6 +195,37 @@ fn remote(query: &str, mode: Mode, endpoint: &str) -> Result<Vec<Hit>> {
         endpoint,
         search_request(query, mode),
     )?)?)
+}
+
+pub(crate) fn call_tool(name: &str, args: Value) -> Result<Value, String> {
+    call_tool_at(ENDPOINT, name, args)
+}
+
+fn call_tool_at(endpoint: &str, name: &str, args: Value) -> Result<Value, String> {
+    let result = remote_request(
+        endpoint,
+        request(2, "tools/call", json!({"name":name,"arguments":args})),
+    )
+    .map_err(|_| "Ledger connection failed")?;
+    if result["isError"] == true {
+        return Err("Ledger tool refused the request".into());
+    }
+    let value = if let Some(structured) = result.get("structuredContent") {
+        structured.get("result").unwrap_or(structured).clone()
+    } else {
+        let text = result["content"]
+            .as_array()
+            .ok_or("Missing Ledger result")?
+            .iter()
+            .filter_map(|c| c["text"].as_str())
+            .collect::<Vec<_>>()
+            .join("\n");
+        serde_json::from_str(&text).map_err(|_| "Invalid Ledger JSON result")?
+    };
+    if !value["error"].is_null() {
+        return Err("Ledger refused the change".into());
+    }
+    Ok(value)
 }
 
 pub(crate) fn tool_names(endpoint: &str) -> Result<Vec<String>> {

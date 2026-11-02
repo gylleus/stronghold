@@ -92,6 +92,23 @@ fn status_view() -> StatusView {
     })
 }
 
+#[test]
+fn claude_without_a_transcript_is_reported_as_unresolved_not_absent() {
+    let view = status_view();
+    let agent = view
+        .agents
+        .iter()
+        .find(|a| a.terminal_handle.as_deref() == Some(COORDINATOR))
+        .unwrap();
+    assert_eq!(agent.agent.as_deref(), Some("claude"));
+    assert_eq!(agent.session_status.as_deref(), Some("unresolved"));
+    assert!(agent.tokens.is_none());
+    assert_eq!(
+        agent.agent_process,
+        crate::orca::processes::AgentProcess::Unknown
+    );
+}
+
 #[derive(Default)]
 struct FakeScreens;
 
@@ -271,6 +288,7 @@ fn ping_lists_methods() {
     let h = Harness::new();
     let r = h.ok("ping", Value::Null);
     assert_eq!(r["protocol"], 1);
+    assert_eq!(r["window_commit"], env!("STRONGHOLD_GIT_COMMIT"));
     assert_eq!(r["ready"], true);
     assert!(
         r["methods"]["action"]
@@ -317,7 +335,10 @@ fn agents_filters() {
     let kinds = h.ok("agents", json!({"kind": ["coordinator", "terminal"]}));
     assert_eq!(kinds["count"], 2);
     assert_eq!(h.ok("agents", json!({"run": RUN}))["count"], 2);
-    assert_eq!(h.ok("agents", json!({"text": "HACK 77"}))["count"], 1);
+    assert_eq!(
+        h.ok("agents", json!({"text": "STOREFRONT WAVE"}))["count"],
+        2
+    );
     assert_eq!(h.ok("agents", json!({"live": false}))["count"], 0);
 
     assert_eq!(
@@ -560,22 +581,27 @@ fn every_action_reaches_the_handler() {
             from: Some("term_c".into()),
         },
         ControlCommand::Key {
+            from: None,
             agent: "a".into(),
             key: TerminalKey::Enter,
         },
         ControlCommand::Key {
+            from: None,
             agent: "a".into(),
             key: TerminalKey::Escape,
         },
         ControlCommand::Key {
+            from: None,
             agent: "a".into(),
             key: TerminalKey::Interrupt,
         },
         ControlCommand::Broadcast {
+            from: None,
             text: "stop".into(),
             runs: Some(vec![RUN.into()]),
         },
         ControlCommand::Broadcast {
+            from: None,
             text: "all".into(),
             runs: None,
         },
@@ -1109,4 +1135,133 @@ fn agent_message_is_an_action() {
     );
     let missing = ControlCommand::parse("agent_message", &json!({"from": "term_e"}));
     assert!(missing.unwrap().is_err());
+}
+
+#[test]
+fn gates_filter_and_resolution_validation() {
+    let h = Harness::new();
+    let mut view = status_view();
+    view.gates = crate::orca::gates::parse_gate_list(include_bytes!(
+        "../../tests/fixtures/orca/gate_list.json"
+    ))
+    .unwrap();
+    let run = view.gates[0].run_id.clone();
+    h.status.publish(view);
+    assert_eq!(
+        h.ok("gates", json!({"run_id":run}))["gates"]
+            .as_array()
+            .unwrap()
+            .len(),
+        1
+    );
+    assert_eq!(
+        h.ok("gates", json!({"run_id":"elsewhere"}))["gates"],
+        json!([])
+    );
+    assert!(
+        !h.call("resolve_gate", json!({"gate_id":"g", "resolution":" "}))
+            .ok
+    );
+    h.ok("resolve_gate", json!({"gate_id":"g", "resolution":"Blue"}));
+    assert!(
+        matches!(&h.commands.log.lock().unwrap()[0], ControlCommand::ResolveGate { gate_id, resolution, .. } if gate_id == "g" && resolution == "Blue")
+    );
+}
+
+#[test]
+fn prompt_views_retain_captured_choice_and_permission_options() {
+    for (screen, kind, first, count) in [
+        (
+            include_str!("../../tests/fixtures/screens/claude_choice_preview_2026_10_19.txt"),
+            "choice",
+            "Create + launch",
+            3,
+        ),
+        (
+            include_str!("../../tests/fixtures/screens/claude_multiselect_synthetic.txt"),
+            "multi_select",
+            "[ ] Search",
+            4,
+        ),
+        (
+            include_str!("../../tests/fixtures/screens/claude_permission_bash_synthetic.txt"),
+            "permission",
+            "Yes",
+            3,
+        ),
+    ] {
+        let lines = screen.lines().map(String::from).collect::<Vec<_>>();
+        let prompt =
+            crate::detect::detect_prompt(&lines, Some(&crate::orca::AgentIdentity::Claude))
+                .unwrap();
+        let view = view::PromptView::from(&prompt);
+        let json = serde_json::to_value(&view).unwrap();
+        assert_eq!(json["kind"], kind);
+        assert_eq!(json["options"][0], first);
+        assert_eq!(json["options"].as_array().unwrap().len(), count);
+    }
+}
+
+#[test]
+fn inspector_commands_preserve_the_action_contract() {
+    let params = json!({
+        "agent": "term:t1", "action": {"kind":"release_review_hold", "pr_url":"https://github.com/o/r/pull/1"},
+        "evidence":"Screen: answering a side question", "pass_id":"pass-1", "mode":"dry_run"
+    });
+    let command = ControlCommand::parse("inspector_fix", &params)
+        .unwrap()
+        .unwrap();
+    let ControlCommand::InspectorFix(request) = command else {
+        panic!("wrong command")
+    };
+    assert_eq!(serde_json::to_value(request).unwrap(), params);
+    assert_eq!(
+        ControlCommand::parse("inspector_undo", &json!({"correction_id":"fix-1"}))
+            .unwrap()
+            .unwrap(),
+        ControlCommand::InspectorUndo {
+            correction_id: "fix-1".into()
+        }
+    );
+    for params in [json!({}), json!({"action":{"kind":"merge_pr"}})] {
+        assert!(
+            ControlCommand::parse("inspector_fix", &params)
+                .unwrap()
+                .is_err()
+        );
+    }
+    assert!(
+        ControlCommand::parse("inspector_undo", &json!({}))
+            .unwrap()
+            .is_err()
+    );
+    for method in ["inspector_fix", "inspector_undo"] {
+        assert!(super::server::ACTION_METHODS.contains(&method));
+    }
+}
+
+#[test]
+fn lorekeeper_manual_action_parses_optional_mode() {
+    for dry_run in [None, Some(true), Some(false)] {
+        let params = dry_run.map(|v| json!({"dry_run":v})).unwrap_or(json!({}));
+        assert!(
+            matches!(ControlCommand::parse("run_lorekeeper", &params).unwrap().unwrap(),
+            ControlCommand::RunLorekeeper { dry_run: actual } if actual == dry_run)
+        );
+    }
+    assert!(
+        ControlCommand::parse("run_lorekeeper", &json!({"dry_run":"live"}))
+            .unwrap()
+            .is_err()
+    );
+    assert!(super::server::ACTION_METHODS.contains(&"run_lorekeeper"));
+}
+
+#[test]
+fn inspector_one_pass_command_is_an_action() {
+    assert!(matches!(
+        ControlCommand::parse("run_inspector", &serde_json::json!({})).unwrap(),
+        Ok(ControlCommand::RunInspector)
+    ));
+    assert!(super::server::ACTION_METHODS.contains(&"run_inspector"));
 }

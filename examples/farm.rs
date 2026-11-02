@@ -1,3 +1,6 @@
+//! `--file-activity read|search|write --rubble-shot` captures real cart events.
+//! `--parcel-index 0|1|2` captures successive cargo variants.
+//! Add `--cart-3d` to capture the shared cart inside a tunnel.
 //! The farm on a synthetic clan of 6 runs, loose terminals and subagents (about 30
 //! agents), one of each state, to check how it looks.
 //!
@@ -6,16 +9,28 @@
 //! E sends from the Envoy, D wobbles the hold for a new draft/arrival.
 //! `--envoy-punch-at-ms 24` freezes that wobble for a reproducible native capture.
 //! `--envoy-send --shot out.png` captures the outgoing beam and camera wobble.
+//! `--spend-output N` previews the daily gold pile with synthetic usage.
+//! `--hover X,Y` holds a synthetic pointer for tooltip screenshots.
+//! `--ship-it` captures the gem shelf, a delivery and a wrap-up farewell.
+//! `--gold-rain` adds output every three seconds in the Treasury's spend tooltip.
 //! `--outline fine|regular|bold` chooses ink width.
 //! `--scrying` shows the working rune priest; `--stopped` darkens the rune stone.
 //! `--bridge-down` and `--approval` show the Envoy receiver health; `--parked` parks three
 //! terminals in the resting area; `--parked-count N` sets an exact sleeping crowd.
+//! `--resting-collapsed` previews the compact sleeping-count chip.
+//! `--surface-shot` starts at a fixed courtyard camera for surface layout comparisons.
+//! `--3d` walks inside the hold; its shots include a chamber, ladder and lower floor.
+//! `--scale N` sets UI pixels per point for native DPI checks.
 //! `--dwarves N` keeps only the first N agents.
 //! `--workspace-counts 1,3,9` previews uneven workspace groups; `--size 600x800` resizes the view.
 //! `--lorekeeper` adds the librarian; `--lorekeeper-activity reading|writing|idle`
 //! selects its activity.
+//! `--inspector` shows the idle patrol; `--inspector-target NODE_ID` previews a live visit.
+//! `--audience N` puts N working dwarves in saved Audience slots for layout captures.
 //! `--taskmasters` shows coordinators in every state, plus a parked coordinator and attendant.
-//! The surface carries a heap per worktree: the
+//! `--rubble-shot --heaps N --heap-mib M` captures exactly N stale worktrees, each M MiB.
+//! Add `--cleanup-shot` to capture halfway through a synthetic cleanup.
+//! The surface carries worktree rubble: the
 //! agents' own and a few with nobody in them, or `--heaps N` of them; `--hammer` runs the worktree
 //! cleanup's hammer on one. Every few seconds one worker
 //! flips between working and waiting on the user, so dwarves walk; B broadcasts, S asks for a status
@@ -34,6 +49,12 @@
 
 use std::collections::HashSet;
 use std::time::{Duration, Instant};
+
+#[path = "support/parkour.rs"]
+mod parkour;
+
+#[path = "support/file_activity_proposal.rs"]
+mod file_activity_proposal;
 
 use eframe::egui;
 use stronghold::ledger::{Entry, Shelf};
@@ -87,6 +108,10 @@ fn main() -> eframe::Result {
             .position(|a| a == flag)
             .and_then(|i| args.get(i + 1).cloned())
     };
+    let audience_count = value("--audience")
+        .and_then(|n| n.parse().ok())
+        .unwrap_or(0);
+    let heap_bytes = value("--heap-mib").map(|v| v.parse::<u64>().expect("MiB") * 1024 * 1024);
     let parked = value("--parked-count")
         .map(|n| n.parse::<usize>().expect("a number of parked dwarves"))
         .unwrap_or_else(|| {
@@ -135,6 +160,8 @@ fn main() -> eframe::Result {
         .any(|a| a == "--palette-editor")
         .then(|| stronghold::ui::settings::art::PaletteEditor::load(Some(palette_path)));
     let librarian_activity = value("--lorekeeper-activity");
+    let inspector_target = value("--inspector-target");
+    let inspector_enabled = args.iter().any(|a| a == "--inspector") || inspector_target.is_some();
     let dwarves = args
         .iter()
         .position(|a| a == "--dwarves")
@@ -142,6 +169,20 @@ fn main() -> eframe::Result {
     let envoy_punch_at_s = value("--envoy-punch-at-ms")
         .map(|ms| ms.parse::<f64>().expect("punch age in milliseconds") / 1000.0);
     let focus_run = value("--focus-run");
+    let file_activity = value("--file-activity");
+    let activity_age = value("--activity-age-ms").map_or(
+        if file_activity
+            .as_ref()
+            .is_some_and(|s| s.starts_with("command-"))
+        {
+            0.12
+        } else {
+            0.4
+        },
+        |s| s.parse::<f64>().expect("activity age") / 1000.0,
+    );
+    let parcel_index =
+        value("--parcel-index").map_or(0, |s| s.parse::<usize>().expect("parcel index"));
     let workspace_counts = value("--workspace-counts");
     let window = value("--size").map_or(WINDOW, |size| {
         let (w, h) = size.split_once('x').expect("--size WIDTHxHEIGHT");
@@ -150,6 +191,7 @@ fn main() -> eframe::Result {
             h.parse().expect("window height"),
         ]
     });
+    let pixels_per_point = value("--scale").map(|v| v.parse::<f32>().expect("pixels per point"));
     eframe::run_native(
         "farm",
         eframe::NativeOptions {
@@ -157,10 +199,14 @@ fn main() -> eframe::Result {
                 .with_app_id(format!("stronghold-farm-{}x{}", window[0], window[1]))
                 .with_inner_size(window),
             persist_window: false,
+            persistence_path: Some(palette_cache.path().join("farm.ron")),
             ..Default::default()
         },
         Box::new(move |cc| {
             stronghold::ui::theme::install(&cc.egui_ctx);
+            if let Some(scale) = pixels_per_point {
+                cc.egui_ctx.set_pixels_per_point(scale);
+            }
             cc.egui_ctx.set_theme(if light {
                 egui::Theme::Light
             } else {
@@ -171,6 +217,17 @@ fn main() -> eframe::Result {
             } else {
                 clan()
             };
+            snapshot.inspector_enabled = inspector_enabled;
+            if let Some(target) = inspector_target {
+                snapshot.inspector_target = Some(NodeId(target));
+                snapshot.nodes.push(node(
+                    "Inspector",
+                    NodeKind::Inspector,
+                    None,
+                    NodeState::Working,
+                    "stronghold",
+                ));
+            }
             if args.iter().any(|a| a == "--lorekeeper") {
                 let mut librarian = node(
                     "Lorekeeper",
@@ -233,6 +290,15 @@ fn main() -> eframe::Result {
                     .unwrap()
                     .state = NodeState::Working;
             }
+            file_activity_proposal::fixture(&mut snapshot);
+            if args.iter().any(|a| a == "--command-surface")
+                && let Some(n) = snapshot
+                    .nodes
+                    .iter_mut()
+                    .find(|n| n.kind == NodeKind::Worker)
+            {
+                n.state = NodeState::NeedsInput;
+            }
             let mut clan = ClanView::new();
             clan.sync(&snapshot);
             clan.set_pr_ready(HashSet::from([
@@ -247,12 +313,94 @@ fn main() -> eframe::Result {
             }
             let hammer = hammer.map(|data| (WorktreePanel::new(&cc.egui_ctx), data));
             let worktrees = worktrees(&snapshot, heaps);
+            let audience: Vec<_> = snapshot
+                .nodes
+                .iter()
+                .filter(|n| {
+                    matches!(n.kind, NodeKind::Worker | NodeKind::Terminal)
+                        && n.state == NodeState::Working
+                })
+                .take(audience_count)
+                .enumerate()
+                .map(|(i, n)| stronghold::attention::Entry {
+                    node_id: n.id.to_string(),
+                    handle: n.terminal_handle.clone().unwrap_or_default(),
+                    label: n.label.clone(),
+                    slot: (i + 1) as u8,
+                    queued_at_ms: 1,
+                    report: None,
+                })
+                .collect();
             Ok(Box::new(Demo {
                 snapshot,
                 clan,
                 farm: {
                     // As in the app with the King's chat showing.
                     let mut farm = FarmView::new();
+                    farm.three_d.set_render_state(cc.wgpu_render_state.clone());
+                    farm.three_d.enabled = args.iter().any(|a| {
+                        a == "--3d"
+                            || a == "--surface-shot"
+                            || a == "--parkour"
+                            || a == "--scramble"
+                            || a == "--cart-3d"
+                    });
+                    if args.iter().any(|a| a == "--cart-3d") {
+                        farm.three_d.camera.position = [-6.0, 1.55 - 4.8, 7.0];
+                        farm.three_d.camera.look_yaw = if file_activity
+                            .as_deref()
+                            .is_some_and(|kind| kind.starts_with("command-"))
+                        {
+                            2.2
+                        } else {
+                            2.65
+                        };
+                        farm.three_d.camera.look_pitch = 0.08;
+                    }
+                    if args.iter().any(|a| a == "--surface-shot") {
+                        farm.three_d.camera.position = [-9.0, 6.35, 9.0];
+                        farm.three_d.camera.look_yaw = 0.0;
+                        farm.three_d.camera.look_pitch = -0.12;
+                    }
+                    if args.iter().any(|a| a == "--scramble") {
+                        farm.three_d
+                            .start_course(stronghold::ui::farm::three_d::parkour::Course::Scramble);
+                    }
+                    if args.iter().any(|a| a == "--parkour") {
+                        farm.three_d.start_parkour();
+                    }
+                    if let Some(output) = args
+                        .iter()
+                        .position(|s| s == "--spend-output")
+                        .and_then(|i| args.get(i + 1))
+                        .and_then(|s| s.parse::<u64>().ok())
+                    {
+                        let counts = stronghold::claude::TokenCounts {
+                            input: 1234,
+                            output,
+                            cache_read: output * 20,
+                            cache_creation: output / 2,
+                        };
+                        let day = stronghold::spend::Day {
+                            tokens: counts,
+                            providers: [("Claude".into(), counts)].into(),
+                            models: [("Claude / claude-opus-5-5".into(), counts)].into(),
+                            agents: [("Claude:demo".into(), counts)].into(),
+                            ..Default::default()
+                        };
+                        farm.spend = std::sync::Arc::new(
+                            stronghold::spend::Snapshot {
+                                days: [(stronghold::spend::today(), day)].into(),
+                                names: [("Claude:demo".into(), "Demo dwarf".into())].into(),
+                                ..Default::default()
+                            }
+                            .with_estimates(),
+                        );
+                    }
+                    if args.iter().any(|a| a == "--resting-collapsed") {
+                        farm.toggle_resting_area();
+                    }
+                    farm.set_attention(&audience);
                     farm.set_art(&art);
                     farm.set_reduce_motion(reduced_motion);
                     farm.set_king_focused(true);
@@ -268,8 +416,23 @@ fn main() -> eframe::Result {
                 art,
                 palette_editor,
                 _palette_cache: palette_cache,
+                scramble_survey: (args.iter().any(|a| a == "--scramble") && shot.is_some())
+                    .then(parkour::Survey::default),
+                parkour_pilot: (args.iter().any(|a| a == "--parkour") && shot.is_some())
+                    .then(parkour::Pilot::default),
                 shot,
+                ship_it: args.iter().any(|a| a == "--ship-it"),
                 voice_shots: args.iter().any(|a| a == "--voice-shots"),
+                gold_rain: args.iter().any(|a| a == "--gold-rain"),
+                hover: args.windows(2).find(|w| w[0] == "--hover").map(|w| {
+                    let (x, y) = w[1].split_once(',').expect("--hover X,Y");
+                    egui::pos2(x.parse().expect("hover x"), y.parse().expect("hover y"))
+                }),
+                gold_tick: 0,
+                three_d_shots: args.iter().any(|a| a == "--3d"),
+                climb_key: 0,
+                talking: None,
+                demo_draft: String::new(),
                 king_throw: args.iter().any(|a| a == "--king-throw"),
                 envoy_send: args.iter().any(|a| a == "--envoy-send"),
                 envoy_punch_at_s,
@@ -283,6 +446,14 @@ fn main() -> eframe::Result {
                 thinking: false,
                 hammer,
                 worktrees,
+                rubble_shot: args.iter().any(|a| a == "--rubble-shot"),
+                file_activity,
+                activity_age,
+                file_sent: 0,
+                file_sent_at: None,
+                parcel_index,
+                cleanup_shot: args.iter().any(|a| a == "--cleanup-shot"),
+                heap_bytes,
             }))
         }),
     )
@@ -296,10 +467,20 @@ struct Demo {
     clan: ClanView,
     farm: FarmView,
     shot: Option<String>,
+    parkour_pilot: Option<parkour::Pilot>,
+    scramble_survey: Option<parkour::Survey>,
+    gold_rain: bool,
+    hover: Option<egui::Pos2>,
+    gold_tick: u64,
+    three_d_shots: bool,
+    climb_key: u8,
+    talking: Option<NodeId>,
+    demo_draft: String,
     king_throw: bool,
     envoy_send: bool,
     envoy_punch_at_s: Option<f64>,
     voice_shots: bool,
+    ship_it: bool,
     /// Encode after capturing all frames so PNG compression cannot skip short effects.
     captures: Vec<(std::sync::Arc<egui::ColorImage>, &'static str)>,
     receipt_at_ms: Option<i64>,
@@ -313,7 +494,15 @@ struct Demo {
     stage: u8,
     /// The cleanup panel running the hammer, and the temporary data dir holding its marker.
     hammer: Option<(WorktreePanel, tempfile::TempDir)>,
-    /// One heap each on the surface.
+    rubble_shot: bool,
+    file_activity: Option<String>,
+    activity_age: f64,
+    file_sent: usize,
+    file_sent_at: Option<f64>,
+    parcel_index: usize,
+    cleanup_shot: bool,
+    heap_bytes: Option<u64>,
+    /// Synthetic stale worktrees.
     worktrees: Vec<Worktree>,
 }
 
@@ -327,13 +516,17 @@ fn worktrees(snapshot: &ClanSnapshot, count: Option<usize>) -> Vec<Worktree> {
         .filter_map(|n| n.worktree_path.clone())
         .map(|path| worktree(&path))
         .collect();
+    if count.is_some() {
+        out.clear();
+    }
     let count = count.unwrap_or(out.len() + 4);
-    out.truncate(count);
     for i in 0..count.saturating_sub(out.len()) {
-        out.push(worktree(&format!(
-            "/x/orca/workspaces/stronghold/{}",
-            STALE[i % STALE.len()]
-        )));
+        let name = if i == 0 {
+            STALE[0].to_string()
+        } else {
+            format!("{}-{i}", STALE[i % STALE.len()])
+        };
+        out.push(worktree(&format!("/x/orca/workspaces/stronghold/{name}")));
     }
     for (i, tree) in out.iter_mut().enumerate() {
         tree.created_at = Some(i as i64);
@@ -348,7 +541,7 @@ fn worktrees(snapshot: &ClanSnapshot, count: Option<usize>) -> Vec<Worktree> {
 }
 
 /// Synthetic planner verdicts; production uses the real cleanup evaluation.
-fn stale_plan(trees: &[Worktree]) -> stronghold::worktrees::Plan {
+fn stale_plan(trees: &[Worktree], bytes: Option<u64>) -> stronghold::worktrees::Plan {
     use stronghold::worktrees::{Plan, PlanEntry, Verdict};
     Plan {
         entries: trees
@@ -358,6 +551,7 @@ fn stale_plan(trees: &[Worktree]) -> stronghold::worktrees::Plan {
                 id: w.id.clone(),
                 name: w.name().into(),
                 path: w.path.clone(),
+                bytes,
                 verdict: Verdict {
                     remove: i % 3 != 2,
                     archivable: i % 3 == 2,
@@ -399,6 +593,9 @@ fn sweep_marker() -> tempfile::TempDir {
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |d| d.as_millis() as i64);
     let marker = SweepMarker {
+        owner_pid: Some(std::process::id()),
+        lease: "example".into(),
+        phase: None,
         started_at_ms: now_ms,
         updated_at_ms: now_ms + 3_600_000,
         total: 4,
@@ -520,12 +717,124 @@ impl Demo {
 }
 
 impl eframe::App for Demo {
+    fn raw_input_hook(&mut self, _ctx: &egui::Context, input: &mut egui::RawInput) {
+        if let Some(at) = self.hover {
+            input.events.retain(|event| {
+                !matches!(
+                    event,
+                    egui::Event::PointerMoved(_) | egui::Event::PointerGone
+                )
+            });
+            if _ctx.input(|i| i.pointer.hover_pos()) != Some(at) {
+                input.events.push(egui::Event::PointerMoved(at));
+            }
+        }
+        if let Some(pilot) = &mut self.parkour_pilot {
+            pilot.input(_ctx, input, &mut self.farm.three_d);
+            return;
+        }
+        if self.three_d_shots && self.shot.is_some() {
+            // Exercise the real ladder key path in the screenshot fixture. Other
+            // captures set camera positions to show different parts of the hold.
+            input.focused = true;
+            if self.stage == 20 && self.climb_key < 2 {
+                let at = input
+                    .screen_rect
+                    .unwrap_or(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(600.0, 800.0),
+                    ))
+                    .center();
+                input.events.push(egui::Event::PointerMoved(at));
+                input.events.push(egui::Event::PointerButton {
+                    pos: at,
+                    button: egui::PointerButton::Primary,
+                    pressed: self.climb_key == 0,
+                    modifiers: egui::Modifiers::NONE,
+                });
+                self.climb_key += 1;
+            }
+            if self.stage == 22 && self.climb_key == 0 {
+                input
+                    .events
+                    .push(egui::Event::MouseMoved(egui::vec2(120.0, -20.0)));
+                self.climb_key = 1;
+            }
+            if matches!(self.stage, 6 | 12 | 16 | 18 | 24) && self.climb_key < 2 {
+                let key = match self.stage {
+                    12 => egui::Key::Q,
+                    18 => egui::Key::Space,
+                    24 => egui::Key::Escape,
+                    _ => egui::Key::E,
+                };
+                input.events.push(egui::Event::Key {
+                    key,
+                    physical_key: Some(key),
+                    pressed: self.climb_key == 0,
+                    repeat: false,
+                    modifiers: egui::Modifiers::NONE,
+                });
+                self.climb_key += 1;
+            }
+        }
+    }
+
     fn persist_egui_memory(&self) -> bool {
         false
     }
-    fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+    fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
+        if self.shot.is_some()
+            && let Some(render) = frame.wgpu_render_state()
+        {
+            let _ = render.device.poll(eframe::wgpu::PollType::Poll);
+        }
+        if self.gold_rain {
+            let tick = ((self.started.elapsed().as_secs_f64() + 2.2) / 3.0) as u64;
+            if tick > self.gold_tick {
+                self.gold_tick = tick;
+                let spend = std::sync::Arc::make_mut(&mut self.farm.spend);
+                let day = spend.days.entry(stronghold::spend::today()).or_default();
+                day.tokens.output += 5_000;
+                day.providers.entry("Claude".into()).or_default().output += 5_000;
+                day.models
+                    .entry("Claude / claude-opus-5-5".into())
+                    .or_default()
+                    .output += 5_000;
+                day.agents.entry("Claude:demo".into()).or_default().output += 5_000;
+                *spend = std::mem::take(spend).with_estimates();
+            }
+        }
+        // Freeze only 3D effects for the impact capture; egui's clock stays monotonic.
+        self.farm.three_d.animation_time =
+            (self.three_d_shots && self.shot.is_some() && matches!(self.stage, 14 | 15))
+                .then_some(0.13846154);
+        if self.ship_it && self.shot.is_some() {
+            // Capture known animation frames even when concurrent builds slow rendering.
+            let time = match self.stage {
+                0..=2 => 10.0,
+                3 | 4 => 10.125,
+                5 => 10.8,
+                _ => 13.0,
+            };
+            ui.ctx().input_mut(|i| {
+                i.time = time;
+                i.pointer = Default::default();
+            });
+        }
         if let Some(time) = self.envoy_punch_at_s {
             // Freeze egui animation time; screenshot scheduling still uses wall time.
+            ui.ctx().input_mut(|i| i.time = time);
+        }
+        if self.shot.is_some() && self.file_activity.is_some() {
+            // Keep lighting identical across outcome captures as well as holding
+            // the requested activity frame during native GPU readback.
+            let time = self.file_sent_at.map_or(10.0, |at| {
+                if self.file_sent > self.parcel_index {
+                    at + self.activity_age
+                } else {
+                    at + self.started.elapsed().as_secs_f64()
+                }
+            });
             ui.ctx().input_mut(|i| i.time = time);
         }
         if self.envoy_send && self.stage == 0 && self.started.elapsed() >= Duration::from_secs(1) {
@@ -547,6 +856,10 @@ impl eframe::App for Demo {
             });
         self.farm.set_envoy_receipt(receipt);
         self.farm.set_ledger(demo_ledger());
+        if self.ship_it {
+            self.farm
+                .set_weekly_shipments(if self.stage < 2 { 5 } else { 6 });
+        }
         egui::CentralPanel::default()
             .frame(egui::Frame::NONE)
             .show(ui, |ui| {
@@ -557,19 +870,92 @@ impl eframe::App for Demo {
                     panel.tick(None, now_ms);
                     panel.cleanup_job()
                 });
+                let hammer = if self.cleanup_shot {
+                    let done = if self.started.elapsed() >= Duration::from_millis(600) {
+                        self.worktrees.len() / 2
+                    } else {
+                        0
+                    };
+                    Some(rubble::CleanupJob {
+                        total: self.worktrees.len(),
+                        done,
+                        current: self.worktrees.get(done).map(|w| w.id.clone()),
+                        cleared: self
+                            .worktrees
+                            .iter()
+                            .take(done)
+                            .map(|w| w.id.clone())
+                            .collect(),
+                    })
+                } else {
+                    hammer
+                };
                 self.farm.set_rubble(
                     rubble::sites(
                         &self.worktrees,
                         &self.snapshot.nodes,
-                        Some(&stale_plan(&self.worktrees)),
+                        Some(&stale_plan(&self.worktrees, self.heap_bytes)),
                     ),
                     hammer,
                 );
+                let proposal_rect = ui.available_rect_before_wrap();
+                if self.file_sent <= self.parcel_index
+                    && self
+                        .file_sent_at
+                        .map_or(self.started.elapsed() >= Duration::from_millis(800), |at| {
+                            ui.input(|i| i.time) - at >= 1.4
+                        })
+                    && let Some(kind) = &self.file_activity
+                {
+                    let kind = match kind.as_str() {
+                        "read" => stronghold::file_activity::Kind::Read,
+                        "search" => stronghold::file_activity::Kind::Search,
+                        "write" => stronghold::file_activity::Kind::Write,
+                        "command-success" => {
+                            stronghold::file_activity::Kind::Command { success: true }
+                        }
+                        "command-failure" => {
+                            stronghold::file_activity::Kind::Command { success: false }
+                        }
+                        _ => panic!(
+                            "--file-activity read|search|write|command-success|command-failure"
+                        ),
+                    };
+                    if let Some(node) = self
+                        .snapshot
+                        .nodes
+                        .iter()
+                        .find(|n| n.kind == NodeKind::Worker)
+                    {
+                        self.farm
+                            .file_activity(node.id.clone(), kind, ui.input(|i| i.time));
+                    }
+                    self.file_sent += 1;
+                    self.file_sent_at = Some(ui.input(|i| i.time));
+                }
                 let response = self.farm.show(ui, &self.snapshot, &mut self.clan);
+                file_activity_proposal::paint(ui, proposal_rect, &self.snapshot, &self.clan);
                 if let Some(id) = &response.clicked {
                     self.clan.click_node(id, false);
                 }
+                if let Some(id) = response.talk_requested {
+                    self.clan.set_selected(Some(&id));
+                    self.talking = Some(id);
+                }
             });
+        if let Some(id) = &self.talking {
+            let mut open = true;
+            egui::Window::new("Conversation preview").open(&mut open).default_width(420.0).show(ui.ctx(),|ui| {
+                let node=self.snapshot.node(id);
+                ui.heading(node.map_or(id.as_str(),|n|n.label.as_str()));
+                ui.label("This is a synthetic demo dwarf. In Stronghold, E opens this agent’s live chat.");
+                ui.separator();
+                ui.add(egui::TextEdit::multiline(&mut self.demo_draft).hint_text("Chat input preview").desired_rows(4));
+            });
+            if !open {
+                self.talking = None;
+            }
+        }
         if let Some(editor) = &mut self.palette_editor {
             egui::Window::new("Settings · Art")
                 .fixed_pos(egui::pos2(16.0, 16.0))
@@ -581,6 +967,19 @@ impl eframe::App for Demo {
                     }
                 });
         }
+        self.farm.three_d.finish_frame(ui.ctx());
+        if let Some(survey) = &mut self.scramble_survey {
+            survey.capture(
+                ui.ctx(),
+                self.shot.as_deref().unwrap(),
+                &mut self.farm.three_d,
+            );
+            return;
+        }
+        if let Some(pilot) = &mut self.parkour_pilot {
+            pilot.capture(ui.ctx(), self.shot.as_deref().unwrap(), &self.farm.three_d);
+            return;
+        }
         if self.shot.is_none() {
             if self.flipped_at.elapsed() >= FLIP_EVERY {
                 self.flip();
@@ -588,10 +987,14 @@ impl eframe::App for Demo {
             if ui.input(|i| i.key_pressed(egui::Key::K)) {
                 self.throw_tool(ui.input(|i| i.time));
             }
-            if ui.input(|i| i.key_pressed(egui::Key::E)) {
+            if !self.farm.three_d.walk_input_active(ui.ctx())
+                && ui.input(|i| i.key_pressed(egui::Key::E))
+            {
                 self.farm.envoy_activity(true, ui.input(|i| i.time));
             }
-            if ui.input(|i| i.key_pressed(egui::Key::D)) {
+            if !self.farm.three_d.walk_input_active(ui.ctx())
+                && ui.input(|i| i.key_pressed(egui::Key::D))
+            {
                 self.farm.envoy_activity(false, ui.input(|i| i.time));
             }
             if ui.input(|i| i.key_pressed(egui::Key::R)) {
@@ -625,7 +1028,7 @@ impl eframe::App for Demo {
             if b {
                 self.farm.pulse(Pulse::Broadcast);
             }
-            if st {
+            if st && !self.farm.three_d.walk_input_active(ui.ctx()) {
                 self.farm.pulse(Pulse::StatusReport);
             }
             if n {
@@ -651,6 +1054,132 @@ impl eframe::App for Demo {
             })
         });
         let captured = image.is_some();
+        if self.three_d_shots {
+            let suffixes = [
+                "", "chamber", "ladder", "below", "2d", "returned", "surface", "cave", "talk",
+                "jump", "captured", "look", "free",
+            ];
+            assert!(
+                self.stage != 18 || self.flipped_at.elapsed() < Duration::from_secs(5),
+                "native Space key did not jump"
+            );
+            let climbing = matches!(self.stage, 6 | 12);
+            let landed = (if self.stage == 12 {
+                self.farm.three_d.camera.position[1] > 6.3
+            } else {
+                self.farm.three_d.camera.position[1] < -3.2
+            }) && self.farm.three_d.camera.position[2] > -0.61
+                && self.farm.three_d.camera.look_yaw > 3.0;
+            assert!(
+                !climbing || self.flipped_at.elapsed() < Duration::from_secs(12) || landed,
+                "native ladder key did not reach the lower landing"
+            );
+            if self.stage.is_multiple_of(2)
+                && (if self.stage == 18 {
+                    self.farm.three_d.camera.position[1] > 2.15
+                } else {
+                    self.flipped_at.elapsed() >= Duration::from_millis(650)
+                })
+                && (!climbing || landed)
+            {
+                self.stage += 1;
+            } else if let Some(image) = image {
+                let index = self.stage as usize / 2;
+                self.captures.push((image, suffixes[index]));
+                let camera = &mut self.farm.three_d.camera;
+                match index {
+                    0 => {
+                        camera.position = [-7.0, 1.55, 12.0];
+                        camera.look_yaw = 0.6;
+                        camera.look_pitch = 0.08;
+                    }
+                    1 => {
+                        camera.position = [1.0, 1.55, -0.6];
+                        camera.look_yaw = 0.0;
+                        camera.look_pitch = 0.25;
+                    }
+                    2 => {
+                        stronghold::ui::keys::focus_hold(ui.ctx());
+                    }
+                    3 => {
+                        self.farm.three_d.enabled = false;
+                    }
+                    4 => {
+                        self.farm.three_d.enabled = true;
+                    }
+                    5 => {
+                        camera.position = [1.0, 1.55, -0.6];
+                        camera.look_yaw = 0.0;
+                        camera.look_pitch = -0.2;
+                        self.climb_key = 0;
+                        stronghold::ui::keys::focus_hold(ui.ctx());
+                    }
+                    6 => {
+                        camera.position = [-7.0, 1.55 - 4.8, 12.0];
+                        camera.look_yaw = 0.6;
+                        camera.look_pitch = 0.08;
+                    }
+                    7 => {
+                        camera.position = [-11.6, 1.55 - 4.8, 8.8];
+                        camera.look_yaw = 0.0;
+                        camera.look_pitch = 0.2;
+                        self.climb_key = 0;
+                        stronghold::ui::keys::focus_hold(ui.ctx());
+                    }
+                    8 => {
+                        assert!(
+                            self.talking.is_some(),
+                            "E must open a nearby dwarf conversation"
+                        );
+                        self.talking = None;
+                        camera.position = [1.0, 1.55, 3.0];
+                        camera.look_yaw = std::f32::consts::PI;
+                        camera.look_pitch = 0.0;
+                        self.climb_key = 0;
+                        stronghold::ui::keys::focus_hold(ui.ctx());
+                    }
+                    9 => {
+                        camera.look_yaw = std::f32::consts::PI;
+                        camera.look_pitch = 0.0;
+                        self.climb_key = 0;
+                    }
+                    10 => {
+                        assert!(
+                            self.farm.three_d.mouse_captured(),
+                            "click must capture cursor"
+                        );
+                        self.climb_key = 0;
+                    }
+                    11 => {
+                        assert!(
+                            self.farm.three_d.camera.look_yaw < 2.8,
+                            "raw mouse motion must turn without dragging"
+                        );
+                        self.climb_key = 0;
+                    }
+                    12 => assert!(
+                        !self.farm.three_d.mouse_captured(),
+                        "Escape must release cursor"
+                    ),
+                    _ => {}
+                }
+                self.stage += 1;
+                self.flipped_at = Instant::now();
+                if index + 1 == suffixes.len() {
+                    for (image, suffix) in &self.captures {
+                        self.save_shot(image, suffix);
+                    }
+                    ui.ctx().send_viewport_cmd(egui::ViewportCommand::Close);
+                }
+            }
+            if self.stage % 2 == 1 && !captured {
+                ui.ctx()
+                    .send_viewport_cmd(egui::ViewportCommand::Screenshot(egui::UserData::new(
+                        self.stage,
+                    )));
+            }
+            return;
+        }
         if self.voice_shots {
             if self.stage.is_multiple_of(2)
                 && self.flipped_at.elapsed() >= Duration::from_millis(600)
@@ -682,13 +1211,48 @@ impl eframe::App for Demo {
             return;
         }
         match self.stage {
-            0 if self.started.elapsed() >= Duration::from_millis(1200) => {
+            0 if if self.file_activity.is_some() {
+                self.file_sent > self.parcel_index
+                    && self
+                        .file_sent_at
+                        .is_some_and(|at| ui.input(|i| i.time) - at + 1e-6 >= self.activity_age)
+            } else {
+                self.started.elapsed() >= Duration::from_millis(1200)
+            } =>
+            {
                 self.stage = 1;
             }
             1 => {
                 if let Some(image) = image {
+                    if self.rubble_shot {
+                        self.save_shot(&image, "");
+                        ui.ctx().send_viewport_cmd(egui::ViewportCommand::Close);
+                        return;
+                    }
                     self.captures.push((image, ""));
-                    if self.king_throw {
+                    if self.ship_it {
+                        let target = self
+                            .snapshot
+                            .nodes
+                            .iter()
+                            .find(|n| n.kind == NodeKind::Terminal)
+                            .map(|n| n.id.clone());
+                        self.farm
+                            .celebrate_merge(target.clone(), ui.input(|i| i.time));
+                        if let Some(leaving) = self
+                            .snapshot
+                            .nodes
+                            .iter()
+                            .find(|n| n.kind == NodeKind::Worker && Some(&n.id) != target.as_ref())
+                            .map(|n| n.id.clone())
+                        {
+                            self.farm.prepare_wrap_up(leaving.clone());
+                            self.farm.confirm_wrap_up(&leaving);
+                            self.snapshot.nodes.retain(|n| n.id != leaving);
+                            self.clan.sync(&self.snapshot);
+                        }
+                        self.flipped_at = Instant::now();
+                    } else if self.king_throw {
                         self.throw_tool(ui.input(|i| i.time));
                     } else {
                         self.flip();
@@ -723,7 +1287,9 @@ impl eframe::App for Demo {
                     self.stage = 6;
                 }
             }
-            6 if self.flipped_at.elapsed() >= Duration::from_millis(1500) => {
+            6 if self.flipped_at.elapsed()
+                >= Duration::from_millis(if self.ship_it { 2700 } else { 1500 }) =>
+            {
                 self.stage = 7;
             }
             7 => {
@@ -769,6 +1335,7 @@ fn id(s: &str) -> NodeId {
 
 fn node(name: &str, kind: NodeKind, run: Option<&str>, state: NodeState, repo: &str) -> Node {
     Node {
+        status_summary: None,
         id: id(name),
         kind,
         label: name.to_string(),

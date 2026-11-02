@@ -87,6 +87,7 @@ fn request(target: SpawnTarget) -> SpawnRequest {
         effort: None,
         prompt: PROMPT.into(),
         label: None,
+        linear_issue: None,
     }
 }
 
@@ -787,6 +788,33 @@ fn codex_launch_with_approvals_on_ends_verify_with_a_warning() {
 }
 
 #[test]
+fn restricted_codex_launch_does_not_warn_about_intentional_sandbox() {
+    let mut req = request(existing());
+    req.agent = Agent::Codex;
+    let mut plan = build_plan(&req).unwrap();
+    restricted::install(&mut plan, "codex -a never --sandbox read-only").unwrap();
+    let mut fake = Fake::default()
+        .reply(
+            "terminal create",
+            Ok(result(orca_fixture!("terminal_create.json"))),
+        )
+        .reply(
+            "terminal wait",
+            Ok(result(orca_fixture!("terminal_wait_idle.json"))),
+        )
+        .screens(vec![screen!("spawn_codex_approvals_on.txt")]);
+    let (result, progress) = run(&plan, &mut fake);
+    let outcome = result.unwrap();
+    assert!(outcome.notes.is_empty());
+    let verify_end = progress
+        .iter()
+        .map(|Progress::Step { status, .. }| status)
+        .rfind(|s| s.is_finished())
+        .unwrap();
+    assert!(matches!(verify_end, StepStatus::Done(_)), "{verify_end:?}");
+}
+
+#[test]
 fn worker_and_bare_launches_use_looser_expectations() {
     let claude = Agent::Claude;
     // A worker's preamble is text Stronghold didn't write: typed but unsent → parked.
@@ -1419,7 +1447,7 @@ fn api_args_parse_and_resolve_per_mode() {
                          "prompt": "go", "agent": "Codex", "model": "o3"}),
     )
     .unwrap();
-    assert_eq!(a.agent, Agent::Codex);
+    assert_eq!(a.agent, Some(Agent::Codex));
     assert_eq!(SpawnArgs::parse(&a.to_params()).unwrap(), a, "round trip");
     let req = a.resolve(&c, &runs, &terminals).unwrap();
     assert_eq!(
@@ -1557,7 +1585,10 @@ fn a_spawn_selects_its_node_only_with_focus_new() {
     assert!(!off.focus_new, "off by default");
     assert_eq!(off.pending_select("term_new", 1_000), None);
 
-    let on = SpawnSettings { focus_new: true };
+    let on = SpawnSettings {
+        focus_new: true,
+        ..Default::default()
+    };
     assert_eq!(
         on.pending_select("term_new", 1_000),
         Some(PendingSelect::new("term_new", 1_000))
@@ -1974,6 +2005,7 @@ fn dwarves_default_fills_a_claude_dwarf_without_a_model() {
     let dwarves = DwarfSettings {
         model: Some(" fable ".into()),
         effort: Some("high".into()),
+        ..Default::default()
     };
     let fill = |agent, model: Option<&str>, effort: Option<&str>| {
         let (mut m, mut e) = (model.map(str::to_owned), effort.map(str::to_owned));
@@ -2004,7 +2036,8 @@ fn dwarves_default_fills_a_claude_dwarf_without_a_model() {
     assert_eq!(
         DwarfSettings {
             model: Some("opus".into()),
-            effort: None
+            effort: None,
+            ..Default::default()
         }
         .describe(),
         "opus"
@@ -2014,7 +2047,8 @@ fn dwarves_default_fills_a_claude_dwarf_without_a_model() {
     assert!(
         DwarfSettings {
             model: None,
-            effort: Some("turbo".into())
+            effort: Some("turbo".into()),
+            ..Default::default()
         }
         .validate()
         .is_err()
@@ -2059,14 +2093,18 @@ fn effort_reaches_claude_launches_and_worker_start() {
     );
     assert_eq!(plan.request.effort.as_deref(), Some("high"));
 
-    // Codex takes no effort.
+    // Codex uses a TOML config override, never Claude's --effort.
     req.agent = Agent::Codex;
     let plan = build_plan(&req).unwrap();
-    assert_eq!(plan.request.effort, None);
+    assert_eq!(plan.request.effort.as_deref(), Some("high"));
     let Step::CreateTerminal { command, .. } = &plan.steps[0] else {
         panic!()
     };
     assert!(!command.contains("--effort"), "{command}");
+    assert!(
+        command.contains("model_reasoning_effort=\"high\""),
+        "{command}"
+    );
 
     req.agent = Agent::Claude;
     req.effort = Some("turbo".into());
@@ -2100,4 +2138,194 @@ fn api_args_carry_effort() {
     let json = super::resolve::outcome_json(&outcome);
     assert_eq!(json["model"], "fable");
     assert_eq!(json["effort"], "high");
+}
+
+#[test]
+fn linear_issue_plans_link_before_launch_except_new_supervised_workers() {
+    let issue = "https://linear.app/example/issue/ENG-123/title";
+    for target in [
+        existing(),
+        new_worktree(),
+        worker(WorkerPlacement::Worktree {
+            worktree_id: WT_ID.into(),
+        }),
+        worker(WorkerPlacement::Terminal {
+            worktree_id: WT_ID.into(),
+            handle: "term_w".into(),
+        }),
+    ] {
+        let mut req = request(target);
+        req.linear_issue = Some(issue.into());
+        let plan = build_plan(&req).unwrap();
+        let first = plan.steps[0].orca_args(&plan.initial).unwrap().unwrap();
+        assert!(
+            first.contains(&format!("--linear-issue={issue}")),
+            "{first:?}"
+        );
+        assert_eq!(
+            &first[..2],
+            if matches!(req.target, SpawnTarget::NewWorktree { .. }) {
+                ["worktree", "create"]
+            } else {
+                ["worktree", "set"]
+            }
+        );
+    }
+    let mut req = request(worker(WorkerPlacement::NewWorktree {
+        repo_id: REPO_ID.into(),
+        name: "linked-worker".into(),
+    }));
+    let plain = build_plan(&req).unwrap();
+    req.linear_issue = Some("ENG-123".into());
+    let linked = build_plan(&req).unwrap();
+    assert!(matches!(linked.steps[0], Step::CreateTask { .. }));
+    assert!(matches!(linked.steps[1], Step::StartWorker(_)));
+    assert!(matches!(
+        linked.steps[2],
+        Step::LinkLinearIssue {
+            worktree_id: None,
+            ..
+        }
+    ));
+    assert_eq!(linked.steps[1], plain.steps[1]);
+    let Step::CreateTask { spec, .. } = &linked.steps[0] else {
+        unreachable!()
+    };
+    assert!(spec.contains("orca linear issue ENG-123 --full --json"));
+    assert!(!plain.display_lines().join("\n").contains("--linear-issue"));
+}
+
+#[test]
+fn linear_link_failure_blocks_existing_launch_and_preserves_started_worker_context() {
+    let mut req = request(existing());
+    req.linear_issue = Some("ENG-123".into());
+    let plan = build_plan(&req).unwrap();
+    let mut fake = Fake::default().reply(
+        "worktree set",
+        Err(api_error(orca_fixture!("error_invalid_argument.json"))),
+    );
+    assert!(run(&plan, &mut fake).0.is_err());
+    assert_eq!(fake.calls.len(), 1);
+
+    req.target = worker(WorkerPlacement::NewWorktree {
+        repo_id: REPO_ID.into(),
+        name: "linked-worker".into(),
+    });
+    let plan = build_plan(&req).unwrap();
+    let mut fake = Fake::default()
+        .reply(
+            "orchestration task-create",
+            Ok(result(orca_fixture!("task_create.json"))),
+        )
+        .reply(
+            "orchestration worker-start",
+            Ok(result(orca_fixture!("worker_start_ready.json"))),
+        )
+        .reply(
+            "worktree set",
+            Err(api_error(orca_fixture!("error_invalid_argument.json"))),
+        );
+    let failure = run(&plan, &mut fake).0.unwrap_err();
+    assert!(failure.context.handle.is_some());
+    assert_eq!(
+        failure.context.dispatch_id.as_deref(),
+        Some("dispatch_0a1b2c3d4e5f")
+    );
+    assert!(
+        fake.calls[2]
+            .iter()
+            .any(|arg| arg.starts_with("--worktree=id:") && arg.ends_with("/flaky-checkout"))
+    );
+    assert!(failure.message.starts_with("Link the Linear issue:"));
+}
+
+#[test]
+fn linear_issue_round_trips_api_args_and_blank_does_not_clear_a_link() {
+    let args = SpawnArgs::parse(&json!({"mode": "worktree", "worktree": WT_ID, "prompt": "go", "linear_issue": " ENG-123 "})).unwrap();
+    assert_eq!(args.to_params()["linear_issue"], "ENG-123");
+    let mut req = request(existing());
+    for issue in [None, Some("  ".into())] {
+        req.linear_issue = issue;
+        assert!(
+            !build_plan(&req)
+                .unwrap()
+                .display_lines()
+                .join("\n")
+                .contains("--linear-issue")
+        );
+    }
+    req.linear_issue = Some("null".into());
+    assert!(build_plan(&req).is_err());
+}
+
+#[test]
+fn spawn_params_keep_omitted_agent_distinct_from_explicit_claude() {
+    let omitted =
+        SpawnArgs::parse(&json!({"mode":"worktree", "worktree":"test", "coordinator":true}))
+            .unwrap();
+    assert_eq!(omitted.agent, None);
+    assert!(omitted.coordinator);
+    assert!(omitted.to_params().get("agent").is_none());
+    assert_eq!(SpawnArgs::parse(&omitted.to_params()).unwrap(), omitted);
+    let explicit =
+        SpawnArgs::parse(&json!({"mode":"worktree", "worktree":"test", "agent":"claude"})).unwrap();
+    assert_eq!(explicit.agent, Some(Agent::Claude));
+    assert_eq!(explicit.to_params()["agent"], "claude");
+    assert!(SpawnArgs::parse(&json!({"mode":"worker", "run_id":"run1", "worktree":"test", "prompt":"hi", "coordinator":true})).is_err());
+}
+
+#[test]
+fn codex_reasoning_reaches_new_worktrees_and_workers() {
+    let mut req = request(existing());
+    req.agent = Agent::Codex;
+    req.model = Some("gpt-6.1-sol".into());
+    req.effort = Some("ultra".into());
+    let plan = build_plan(&req).unwrap();
+    let Step::CreateTerminal { command, .. } = &plan.steps[0] else {
+        panic!()
+    };
+    assert_eq!(
+        command,
+        &format!(
+            "codex {CODEX_NEVER_ASK} --model gpt-6.1-sol -c 'model_reasoning_effort=\"ultra\"' '{PROMPT}'"
+        )
+    );
+    let expected_command = command.clone();
+    req.target = new_worktree();
+    let new_plan = build_plan(&req).unwrap();
+    assert!(new_plan.steps.iter().any(
+        |step| matches!(step, Step::CreateTerminal { command, .. } if command == &expected_command)
+    ));
+    req.target = worker(WorkerPlacement::Worktree {
+        worktree_id: WT_ID.into(),
+    });
+    let plan = build_plan(&req).unwrap();
+    let ctx = SpawnContext {
+        task_id: Some("task".into()),
+        ..Default::default()
+    };
+    let args = plan.steps[1].orca_args(&ctx).unwrap().unwrap();
+    assert!(args.contains(&"--model=gpt-6.1-sol".into()));
+    assert!(args.contains(&"--effort=ultra".into()));
+}
+
+#[test]
+fn codex_defaults_round_trip_without_changing_legacy_claude_settings() {
+    let legacy = serde_json::json!({"model":"opus", "effort":"high"});
+    let mut settings: DwarfSettings = serde_json::from_value(legacy).unwrap();
+    assert_eq!(settings.codex, Default::default());
+    settings.codex.model = Some("private/custom:v2".into());
+    settings.codex.effort = Some("ultra".into());
+    let decoded: DwarfSettings =
+        serde_json::from_str(&serde_json::to_string(&settings).unwrap()).unwrap();
+    assert_eq!(decoded, settings);
+    for (agent, expected) in [(Agent::Claude, "opus"), (Agent::Codex, "private/custom:v2")] {
+        let (mut model, mut effort) = (None, None);
+        decoded.fill(agent, &mut model, &mut effort);
+        assert_eq!(model.as_deref(), Some(expected));
+    }
+    let (mut model, mut effort) = (Some("explicit-model".into()), None);
+    decoded.fill(Agent::Codex, &mut model, &mut effort);
+    assert_eq!(model.as_deref(), Some("explicit-model"));
+    assert_eq!(effort, None);
 }

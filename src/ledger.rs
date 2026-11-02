@@ -34,7 +34,7 @@ pub struct Entry {
     pub title: String,
     /// The folder it is filed under (a repo's name, or `general`); empty at the top level.
     pub folder: String,
-    /// The frontmatter `type`: finding, decision or how-to.
+    /// The note type from its frontmatter.
     pub kind: Option<String>,
     /// Last change, in ms since the epoch.
     pub modified_ms: i64,

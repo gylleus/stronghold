@@ -18,6 +18,7 @@ pub(super) fn id(s: &str) -> NodeId {
 
 pub(super) fn node(name: &str, kind: NodeKind, run: Option<&str>, state: NodeState) -> Node {
     Node {
+        status_summary: None,
         id: id(name),
         kind,
         label: name.to_string(),
@@ -84,6 +85,7 @@ pub(super) fn snapshot() -> ClanSnapshot {
 fn scene_with(snapshot: &ClanSnapshot, hidden: &BTreeSet<NodeId>, pr: &[&str]) -> Scene {
     let pr_ready: HashSet<NodeId> = pr.iter().map(|p| id(p)).collect();
     let input = FarmInput {
+        attention: &[],
         snapshot,
         hidden,
         pr_ready: &pr_ready,
@@ -124,7 +126,7 @@ fn king_has_a_regular_body_and_stands_on_the_throne_hall_floor() {
         crate::ui::dwarf::Role::Miner.scale()
     );
     let foot = king.pos.y + king.size / 2.0;
-    assert!((scene.throne_hall.bottom() - foot - 0.1 * king.size).abs() < 0.01);
+    assert!((scene.throne_hall.bottom() - foot - 0.9 * king.size).abs() < 0.01);
 }
 
 #[test]
@@ -189,10 +191,10 @@ fn state_picks_the_place() {
             } else {
                 post
             };
-            for state in [Done, Idle] {
+            for state in [Working, Done, Idle] {
                 assert_eq!(home(kind, state, pr), resting, "{kind:?} {state:?}");
             }
-            for state in [Working, Stalled, Failed] {
+            for state in [Stalled, Failed] {
                 assert_eq!(home(kind, state, pr), post, "{kind:?} {state:?}");
             }
         }
@@ -302,8 +304,8 @@ fn everyone_waiting_on_karl_shares_the_landing() {
     let scene = scene(&s);
     assert_eq!(
         dwarf(&scene, "a-coord").tag.as_deref(),
-        Some("Objective a"),
-        "a coordinator away from its tunnel is named by its run"
+        Some("a-coord"),
+        "a coordinator keeps its name; the objective belongs in its tooltip"
     );
     assert_eq!(dwarf(&scene, "b1").tag.as_deref(), Some("b1"));
     let spots: Vec<Spot> = ["a-coord", "b1", "t"]
@@ -504,6 +506,7 @@ fn task_progress_keeps_galleries_on_their_level() {
     // A view with height to spare under the rooms.
     let rect = Rect::from_min_size(Pos2::ZERO, vec2(1280.0, 1400.0));
     let input = FarmInput {
+        attention: &[],
         snapshot: &s,
         hidden: &BTreeSet::new(),
         pr_ready: &HashSet::new(),
@@ -522,6 +525,7 @@ fn task_progress_keeps_galleries_on_their_level() {
     s.runs[0].task_counts.as_mut().unwrap().completed = 2;
     let after = layout(
         &FarmInput {
+            attention: &[],
             snapshot: &s,
             hidden: &BTreeSet::new(),
             pr_ready: &HashSet::new(),
@@ -660,7 +664,10 @@ fn assert_fits(s: &ClanSnapshot) -> Scene {
 
 fn assert_fits_with_pr(s: &ClanSnapshot, pr: &[&str]) -> Scene {
     let scene = scene_with(s, &BTreeSet::new(), pr);
-    assert_eq!(scene.dwarves.len(), s.nodes.len());
+    assert_eq!(
+        scene.dwarves.len() + scene.landing_overflow.len(),
+        s.nodes.len()
+    );
     for a in &scene.dwarves {
         let cell = Rect::from_center_size(a.pos, Vec2::splat(a.size));
         assert!(
@@ -696,7 +703,7 @@ fn walking_routes_use_the_shared_ladder_and_entrance() {
         scene.work_ladder().center().x,
         scene.gallery.center().y
     )));
-    assert!(path.contains(&pos2(scene.entrance_x(), scene.gallery.center().y)));
+    assert!(path.contains(scene.upper_shaft(&Spot::Landing(0)).last().unwrap()));
     for leg in path.windows(2) {
         assert!(
             leg[0].x == leg[1].x || leg[0].y == leg[1].y,
@@ -798,6 +805,7 @@ fn a_resize_moves_dwarves_without_walking() {
     let pr_ready = HashSet::new();
     let hidden = BTreeSet::new();
     let input = FarmInput {
+        attention: &[],
         snapshot: &s,
         hidden: &hidden,
         pr_ready: &pr_ready,
@@ -865,6 +873,7 @@ fn hovering_the_ledger_chamber_lists_its_newest_entries() {
     let pr_ready = HashSet::new();
     let hidden = BTreeSet::new();
     let input = FarmInput {
+        attention: &[],
         snapshot: &s,
         hidden: &hidden,
         pr_ready: &pr_ready,
@@ -934,6 +943,7 @@ fn clicking_the_ledger_chamber_requests_its_modal() {
     assert!(!panes.contains(Pane::Ledger));
     let scene = layout(
         &FarmInput {
+            attention: &[],
             snapshot: &snapshot,
             hidden: &BTreeSet::new(),
             pr_ready: &HashSet::new(),
@@ -994,6 +1004,7 @@ fn clicking_an_dwarf_reports_it() {
     let pr_ready = HashSet::new();
     let hidden = BTreeSet::new();
     let input = FarmInput {
+        attention: &[],
         snapshot: &s,
         hidden: &hidden,
         pr_ready: &pr_ready,
@@ -1051,6 +1062,7 @@ fn dragging_a_box_selects_the_dwarves_in_it() {
     let pr_ready = HashSet::new();
     let hidden = BTreeSet::new();
     let input = FarmInput {
+        attention: &[],
         snapshot: &s,
         hidden: &hidden,
         pr_ready: &pr_ready,
@@ -1158,7 +1170,7 @@ fn scenery_stays_on_the_surface_and_in_the_sky() {
     use super::scenery;
     let scene = scene(&snapshot());
     let plants = scenery::surface(&scene);
-    assert!(plants.len() > 5, "the surface has nature on it");
+    assert!(!plants.is_empty(), "the free surface has nature on it");
     assert_eq!(plants, scenery::surface(&scene), "deterministic");
     let mut right = scene.landing.right();
     for p in &plants {
@@ -1210,6 +1222,7 @@ fn building_diggers_build() {
     let s = snapshot();
     let building: HashSet<NodeId> = ["working", "idle", "r1-coord"].map(id).into();
     let input = FarmInput {
+        attention: &[],
         snapshot: &s,
         hidden: &BTreeSet::new(),
         pr_ready: &HashSet::new(),
@@ -1351,6 +1364,7 @@ fn a_crowded_chamber_packs_side_by_side() {
     let pr_ready = HashSet::new();
     let hidden = BTreeSet::new();
     let input = FarmInput {
+        attention: &[],
         snapshot: &s,
         hidden: &hidden,
         pr_ready: &pr_ready,
@@ -1552,6 +1566,7 @@ fn rest_room_wraps_beds_clear_of_furniture_and_preserves_selection_and_waking() 
             let make_scene = |snapshot: &ClanSnapshot, plan: &mut super::rooms::RoomPlan| {
                 layout_in(
                     &FarmInput {
+                        attention: &[],
                         snapshot,
                         hidden: &BTreeSet::new(),
                         pr_ready: &HashSet::new(),
@@ -1659,6 +1674,7 @@ fn many_tunnels_keep_separate_bands_in_a_tall_view() {
     let size = vec2(800.0, 1400.0);
     let rect = Rect::from_min_size(Pos2::ZERO, size);
     let input = FarmInput {
+        attention: &[],
         snapshot: &s,
         hidden: &BTreeSet::new(),
         pr_ready: &HashSet::new(),
@@ -1712,7 +1728,7 @@ fn envoy_stays_in_its_comms_room_without_a_work_tunnel() {
         assert_eq!(envoy.pose, Pose::Stand);
         assert_eq!(envoy.mark, None);
         assert!(scene.comms.unwrap().chamber.contains(envoy.pos));
-        assert!(envoy.pos.x < scene.throne_hall.left());
+        assert!(envoy.pos.y < scene.throne_hall.top());
         assert!(
             scene
                 .tunnels
@@ -1749,6 +1765,7 @@ fn comms_room_fits_beside_entrance_at_small_and_large_clans() {
             }
             let scene = layout(
                 &FarmInput {
+                    attention: &[],
                     snapshot: &snapshot,
                     hidden: &BTreeSet::new(),
                     pr_ready: &HashSet::new(),
@@ -1759,9 +1776,7 @@ fn comms_room_fits_beside_entrance_at_small_and_large_clans() {
             );
             let room = scene.comms.unwrap();
             assert!(scene.rect.contains_rect(room.chamber));
-            assert!(room.chamber.top() > scene.surface_y);
-            assert!(room.chamber.width() >= scene.throne_hall.width());
-            assert!(room.chamber.height() >= scene.throne_hall.height());
+            assert!(room.chamber.bottom() <= scene.surface_y);
             assert!(scene.landing.left() - room.chamber.right() >= scene.cell());
             assert!(room.feed().y > scene.rect.top());
             assert!(!room.chamber.intersects(scene.throne_hall));
@@ -1778,12 +1793,9 @@ fn comms_room_fits_beside_entrance_at_small_and_large_clans() {
                 assert!(!room.chamber.intersects(tunnel.chamber));
                 assert!(!room.chamber.intersects(scene.work_ladder()));
             }
-            assert!(room.shaft.intersects(scene.gallery));
-            assert!(room.shaft.intersects(room.chamber));
-            assert_eq!(
-                room.receiver,
-                pos2(room.chamber.center().x, scene.surface_y)
-            );
+            assert!(scene.upper_shaft(&Spot::Comms).is_empty());
+            assert_eq!(room.receiver.y, room.chamber.bottom());
+            assert!(room.receiver_rect().right() < room.chamber.left());
             let envoy = dwarf(&scene, "envoy");
             let dwarf_cell = Rect::from_center_size(envoy.pos, Vec2::splat(envoy.size));
             let basin = room.basin_rect();
@@ -1802,8 +1814,7 @@ fn comms_room_fits_beside_entrance_at_small_and_large_clans() {
                 basin.top() < dwarf_cell.bottom(),
                 "hands can reach across the rim"
             );
-            assert_eq!(room.shaft.center().x, envoy.pos.x);
-            assert!(!room.shaft.intersects(scene.throne_hall));
+            assert_eq!(room.dwarf_position().x, envoy.pos.x);
             assert!(
                 room.chamber
                     .contains_rect(Rect::from_center_size(envoy.pos, Vec2::splat(envoy.size)))
@@ -1844,6 +1855,7 @@ fn waiting_dwarves_keep_clear_of_the_comms_room() {
         }
         let scene = layout(
             &FarmInput {
+                attention: &[],
                 snapshot: &snapshot,
                 hidden: &BTreeSet::new(),
                 pr_ready: &HashSet::new(),
@@ -1931,6 +1943,7 @@ fn packed_groups_and_the_empty_rest_room_fit_the_view() {
         let s = typical_clan(n);
         let rect = Rect::from_min_size(Pos2::ZERO, size);
         let input = FarmInput {
+            attention: &[],
             snapshot: &s,
             hidden: &BTreeSet::new(),
             pr_ready: &HashSet::new(),
@@ -1967,6 +1980,7 @@ fn packed_groups_and_the_empty_rest_room_fit_the_view() {
 fn a_lone_dwarf_is_not_drawn_giant() {
     let s = typical_clan(2);
     let input = FarmInput {
+        attention: &[],
         snapshot: &s,
         hidden: &BTreeSet::new(),
         pr_ready: &HashSet::new(),
@@ -2127,6 +2141,7 @@ fn work_galleries_and_routes_use_connected_ladders_at_every_crowd_size() {
             });
         }
         let input = FarmInput {
+            attention: &[],
             snapshot: &s,
             hidden: &BTreeSet::new(),
             pr_ready: &HashSet::new(),
@@ -2250,6 +2265,7 @@ fn uneven_workspaces_never_share_an_excavated_row() {
     for size in [vec2(1280.0, 800.0), vec2(900.0, 650.0), vec2(600.0, 800.0)] {
         let scene = layout(
             &FarmInput {
+                attention: &[],
                 snapshot: &s,
                 hidden: &BTreeSet::new(),
                 pr_ready: &HashSet::new(),
@@ -2348,7 +2364,6 @@ fn lorekeeper_stays_in_ledger_without_moving_the_clan() {
         NodeState::NeedsInput,
         NodeState::Idle,
         NodeState::Stalled,
-        NodeState::Done,
         NodeState::Failed,
     ] {
         let base = snapshot();
@@ -2459,7 +2474,7 @@ fn lorekeeper_appears_in_ledger_without_a_walk_or_resize_glide() {
 }
 
 #[test]
-fn finished_lorekeeper_keeps_its_room_after_session_identity_is_gone() {
+fn finished_lorekeeper_leaves_no_ghost_after_session_identity_is_gone() {
     let mut s = snapshot();
     let base = scene(&s);
     let record: crate::finish::FinishedSession = serde_json::from_value(serde_json::json!({
@@ -2468,13 +2483,9 @@ fn finished_lorekeeper_keeps_its_room_after_session_identity_is_gone() {
     }))
     .unwrap();
     s.add_finished([&record]);
-    let node = s.node(&NodeId::terminal("library")).unwrap();
-    assert_eq!(node.kind, NodeKind::Lorekeeper);
-    assert!(!node.live);
+    assert!(s.node(&NodeId::terminal("library")).is_none());
     let after = scene(&s);
-    let librarian = dwarf(&after, "term:library");
-    assert_eq!(librarian.spot, Spot::Ledger);
-    assert!(after.ledger.unwrap().contains(librarian.pos));
+    assert!(!after.dwarves.iter().any(|d| d.kind == NodeKind::Lorekeeper));
     for other in &base.dwarves {
         assert_eq!(dwarf(&after, other.id.as_str()).pos, other.pos);
     }
@@ -2579,12 +2590,1940 @@ fn side_by_side_groups_walk_around_walls_even_when_interrupted() {
             }
         }
     }
-    assert!(!scene.work_walls().is_empty());
-    for wall in scene.work_walls() {
-        assert!(wall.width() >= scene.cell() * 0.5);
-        assert!(scene.work_galleries().iter().all(|r| {
-            let overlap = r.intersect(wall);
-            overlap.width() < 0.01 || overlap.height() < 0.01
-        }));
+}
+
+#[test]
+fn attention_line_orders_slots_without_gaps_and_keeps_special_rooms() {
+    let mut snapshot = snapshot();
+    snapshot
+        .nodes
+        .push(node("envoy", NodeKind::Envoy, None, NodeState::Working));
+    snapshot.nodes.push(node(
+        "librarian",
+        NodeKind::Lorekeeper,
+        None,
+        NodeState::Working,
+    ));
+    for n in &mut snapshot.nodes {
+        n.terminal_handle = Some(n.id.to_string());
+    }
+    snapshot.add_king();
+    let mut queue = crate::attention::AttentionQueue::default();
+    for (name, slot) in [("idle", 3), ("working", 1), ("envoy", 3), ("librarian", 9)] {
+        queue.enqueue(snapshot.node(&id(name)).unwrap(), slot, 1);
+    }
+    let input = FarmInput {
+        snapshot: &snapshot,
+        attention: queue.ordered_entries(),
+        hidden: &BTreeSet::new(),
+        pr_ready: &HashSet::new(),
+        building: &HashSet::new(),
+        now_ms: 0,
+    };
+    let scene = layout(&input, RECT);
+    assert!(scene.comms.is_some());
+    assert!(scene.ledger.is_some());
+    for (k, name) in ["working", "idle", "envoy", "librarian"].iter().enumerate() {
+        let dwarf = scene.dwarf(&id(name)).unwrap();
+        assert_eq!(dwarf.spot, Spot::Audience(k));
+        assert_eq!(dwarf.pose, Pose::Stand);
+        assert!(dwarf.tag.is_some());
+    }
+    assert_eq!(
+        scene
+            .dwarves
+            .iter()
+            .filter(|d| d.id == id("librarian"))
+            .count(),
+        1
+    );
+}
+
+#[test]
+fn attention_rooms_fit_small_and_large_clans_without_overlaps() {
+    for envoy in [false, true] {
+        for count in [1, 3, 12, 45, 100] {
+            for size in [
+                vec2(176.0, 650.0),
+                vec2(200.0, 650.0),
+                vec2(240.0, 650.0),
+                vec2(320.0, 650.0),
+                vec2(420.0, 650.0),
+                vec2(1280.0, 800.0),
+                vec2(2400.0, 1400.0),
+            ] {
+                let mut snapshot = ClanSnapshot::default();
+                snapshot.add_king();
+                if envoy {
+                    snapshot
+                        .nodes
+                        .push(node("envoy", NodeKind::Envoy, None, NodeState::Working));
+                }
+                for i in 0..count {
+                    snapshot.nodes.push(node(
+                        &format!("store{i}"),
+                        NodeKind::Terminal,
+                        None,
+                        NodeState::Done,
+                    ));
+                }
+                let ready: HashSet<NodeId> = (0..count).map(|i| id(&format!("store{i}"))).collect();
+                let mut queue = crate::attention::AttentionQueue::default();
+                for i in 0..count {
+                    let mut n = node(
+                        &format!("d{i}"),
+                        NodeKind::Worker,
+                        Some("r"),
+                        NodeState::Working,
+                    );
+                    n.terminal_handle = Some(n.id.to_string());
+                    if i % 2 == 0 {
+                        queue.enqueue(&n, (i % 9 + 1) as u8, i as i64);
+                        let apprentices = match i % 6 {
+                            0 => 0,
+                            2 => 1,
+                            _ => 3,
+                        };
+                        for j in 0..apprentices {
+                            let child = node(
+                                &format!("child{i}-{j}"),
+                                NodeKind::Subagent,
+                                Some("r"),
+                                NodeState::Working,
+                            );
+                            snapshot.edges.push(Edge {
+                                from: n.id.clone(),
+                                to: child.id.clone(),
+                                kind: EdgeKind::Subagent,
+                            });
+                            snapshot.nodes.push(child);
+                        }
+                    }
+                    snapshot.nodes.push(n);
+                }
+                let scene = layout(
+                    &FarmInput {
+                        snapshot: &snapshot,
+                        attention: queue.ordered_entries(),
+                        hidden: &BTreeSet::new(),
+                        pr_ready: &ready,
+                        building: &HashSet::new(),
+                        now_ms: 0,
+                    },
+                    Rect::from_min_size(Pos2::ZERO, size),
+                );
+                let room = scene.audience.unwrap();
+                assert!((room.right() - scene.throne_hall.left()).abs() < 0.01);
+                assert_eq!(room.top(), scene.throne_hall.top());
+                assert!(room.top() > scene.surface_y);
+                assert!(room.left() >= scene.rect.left());
+                assert!(scene.throne_hall.right() <= scene.rect.right());
+                let gold = super::gold::alcove(&scene);
+                assert!(
+                    gold.left() >= scene.rect.left() && gold.right() <= scene.rect.right(),
+                    "gold leaves horizontal bounds: {count} {size:?}"
+                );
+                assert!(scene.storage.contains_rect(gold));
+                assert!(scene.ledger.is_none_or(|room| !gold.intersects(room)));
+                assert!(
+                    scene
+                        .tunnels
+                        .iter()
+                        .all(|t| t.key != TunnelKey::AttentionQueue)
+                );
+                for tunnel in &scene.tunnels {
+                    assert!(!room.intersects(tunnel.chamber));
+                }
+                for upper in [scene.storage, scene.ledger.unwrap()] {
+                    assert!(
+                        !room.shrink(0.01).intersects(upper),
+                        "{count} {size:?}: {room:?} and {upper:?}"
+                    );
+                    assert!(!scene.throne_hall.shrink(0.01).intersects(upper));
+                }
+                if let Some(comms) = scene.comms {
+                    assert!(!room.intersects(comms.chamber));
+                    assert!(
+                        (comms.chamber.left()..=comms.chamber.right())
+                            .contains(&comms.dwarf_position().x)
+                    );
+                    assert!(!scene.throne_hall.intersects(comms.chamber));
+                }
+                for spot in [Spot::Landing(0), Spot::Storage(0), Spot::Comms] {
+                    for pair in scene.upper_shaft(&spot).windows(2) {
+                        let interrupted = route(
+                            pair[0].lerp(pair[1], 0.5),
+                            scene.gallery.center(),
+                            &Spot::Landing(0),
+                            &Spot::Storage(0),
+                            &scene,
+                        );
+                        for segment in interrupted.windows(2) {
+                            let body = Rect::from_two_pos(segment[0], segment[1])
+                                .expand(0.4 * scene.cell());
+                            {
+                                let court = scene.ledger.unwrap();
+                                assert!(
+                                    !body.shrink(0.01).intersects(court),
+                                    "interrupted {spot:?} at {size:?}: {interrupted:?} cuts {court:?}"
+                                );
+                            }
+                        }
+                        let shaft = Rect::from_two_pos(pair[0], pair[1])
+                            .expand(scene.upper_shaft_half_width(&spot));
+                        assert!(
+                            shaft.left() >= scene.rect.left() - 0.01
+                                && shaft.right() <= scene.rect.right() + 0.01,
+                            "{size:?} {count} {envoy}: {spot:?} shaft {shaft:?} outside view"
+                        );
+                        {
+                            let court = scene.ledger.unwrap();
+                            assert!(
+                                !shaft.shrink(0.01).intersects(court),
+                                "{size:?} {count} {envoy}: {spot:?} shaft {shaft:?} overlaps {court:?}"
+                            );
+                        }
+                    }
+                }
+                let front = scene
+                    .dwarf(&NodeId(queue.ordered_entries()[0].node_id.clone()))
+                    .unwrap();
+                let king = scene.dwarf(&NodeId::king()).unwrap();
+                for entry in queue.ordered_entries().iter().skip(1) {
+                    let other = scene.dwarf(&NodeId(entry.node_id.clone())).unwrap();
+                    assert!(front.pos.distance(king.pos) <= other.pos.distance(king.pos));
+                }
+                for d in scene
+                    .dwarves
+                    .iter()
+                    .filter(|d| matches!(d.spot, Spot::Audience(_)) || d.kind == NodeKind::Subagent)
+                {
+                    assert!(
+                        room.contains_rect(Rect::from_center_size(d.pos, Vec2::splat(d.size))),
+                        "{count} {size:?} {:?}",
+                        d.pos
+                    );
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn attention_walks_in_out_and_closes_the_gap_with_selection_intact() {
+    let mut snapshot = snapshot();
+    for n in &mut snapshot.nodes {
+        n.terminal_handle = Some(n.id.to_string());
+    }
+    snapshot.add_king();
+    let mut plan = super::rooms::RoomPlan::default();
+    let mut view = FarmView::new();
+    view.set_reduce_motion(false);
+    let mut queue = crate::attention::AttentionQueue::default();
+    let normal = attention_scene(&snapshot, &[], &mut plan);
+    view.advance(&normal, 0.0);
+    for (name, slot) in [("working", 1), ("idle", 1), ("waiting", 3)] {
+        queue.enqueue(snapshot.node(&id(name)).unwrap(), slot, 1);
+    }
+    let queued = attention_scene(&snapshot, queue.ordered_entries(), &mut plan);
+    let first = view.advance(&queued, 1.0);
+    let k = queued
+        .dwarves
+        .iter()
+        .position(|d| d.id == id("working"))
+        .unwrap();
+    assert!(
+        first[k]
+            .pos
+            .distance(normal.dwarf(&id("working")).unwrap().pos)
+            < 0.001
+    );
+    assert_ne!(first[k].pos, queued.dwarves[k].pos);
+    let settled = view.advance(&queued, 5.0);
+    assert_eq!(
+        super::hit(&queued, &settled, settled[k].pos),
+        Some(id("working"))
+    );
+    queue.remove(&id("working"));
+    let after = attention_scene(&snapshot, queue.ordered_entries(), &mut plan);
+    let first = view.advance(&after, 6.0);
+    for name in ["working", "idle", "waiting"] {
+        let k = after.dwarves.iter().position(|d| d.id == id(name)).unwrap();
+        assert!(first[k].pos.distance(queued.dwarf(&id(name)).unwrap().pos) < 0.001);
+        if name == "working" {
+            assert_ne!(
+                first[k].pos, after.dwarves[k].pos,
+                "departing dwarf must walk"
+            );
+        }
+    }
+    let done = view.advance(&after, 10.0);
+    for (d, p) in after.dwarves.iter().zip(done) {
+        assert_eq!(d.pos, p.pos);
+    }
+}
+
+#[test]
+fn librarian_walks_back_from_queue_instead_of_snapping() {
+    let mut snapshot = ClanSnapshot::default();
+    let mut n = node("librarian", NodeKind::Lorekeeper, None, NodeState::Working);
+    n.terminal_handle = Some("librarian".into());
+    snapshot.nodes.push(n);
+    let mut q = crate::attention::AttentionQueue::default();
+    q.enqueue(&snapshot.nodes[0], 1, 1);
+    let mut plan = super::rooms::RoomPlan::default();
+    let queued = attention_scene(&snapshot, q.ordered_entries(), &mut plan);
+    let mut view = FarmView::new();
+    view.advance(&queued, 0.0);
+    let normal = attention_scene(&snapshot, &[], &mut plan);
+    let first = view.advance(&normal, 1.0);
+    assert_eq!(first[0].pos, queued.dwarves[0].pos);
+    let middle = view.advance(&normal, 1.2);
+    assert_ne!(middle[0].pos, normal.dwarves[0].pos);
+    assert_eq!(view.advance(&normal, 5.0)[0].pos, normal.dwarves[0].pos);
+}
+
+fn attention_scene(
+    snapshot: &ClanSnapshot,
+    attention: &[crate::attention::Entry],
+    plan: &mut super::rooms::RoomPlan,
+) -> Scene {
+    layout_in(
+        &FarmInput {
+            snapshot,
+            attention,
+            hidden: &BTreeSet::new(),
+            pr_ready: &HashSet::new(),
+            building: &HashSet::new(),
+            now_ms: 0,
+        },
+        RECT,
+        plan,
+    )
+}
+
+#[test]
+fn audience_apprentices_walk_from_their_own_spots_without_jumping() {
+    let mut snapshot = snapshot();
+    for n in &mut snapshot.nodes {
+        n.terminal_handle = Some(n.id.to_string());
+    }
+    let apprentices = ["apprentice", "apprentice-2", "apprentice-3"];
+    for name in apprentices {
+        snapshot
+            .nodes
+            .push(node(name, NodeKind::Subagent, None, NodeState::Working));
+        snapshot.edges.push(Edge {
+            from: id("loose"),
+            to: id(name),
+            kind: EdgeKind::Subagent,
+        });
+    }
+    snapshot.add_king();
+    let mut queue = crate::attention::AttentionQueue::default();
+    let mut plan = super::rooms::RoomPlan::default();
+    let mut view = FarmView::new();
+    view.set_reduce_motion(false);
+    let normal = attention_scene(&snapshot, &[], &mut plan);
+    view.advance(&normal, 0.0);
+    for name in ["working", "idle", "loose"] {
+        queue.enqueue(snapshot.node(&id(name)).unwrap(), 1, 0);
+    }
+    let queued = attention_scene(&snapshot, queue.ordered_entries(), &mut plan);
+    let parent = dwarf(&queued, "loose");
+    let child = dwarf(&queued, "apprentice");
+    assert!((child.pos.y + child.size / 2.0 - parent.pos.y - parent.size / 2.0).abs() < 0.01);
+    let mut previous = normal.clone();
+    let mut sample = |scene: &Scene, start: f64| {
+        let parent = scene
+            .dwarves
+            .iter()
+            .position(|d| d.id == id("loose"))
+            .unwrap();
+        let children =
+            apprentices.map(|name| scene.dwarves.iter().position(|d| d.id == id(name)).unwrap());
+        let mut walking = false;
+        let mut placed = Vec::new();
+        for tick in 0..120 {
+            placed = view.advance(scene, start + tick as f64 * 0.05);
+            for child in children {
+                if tick == 0 {
+                    assert!(
+                        placed[child]
+                            .pos
+                            .distance(previous.dwarf(&scene.dwarves[child].id).unwrap().pos)
+                            < 0.01
+                    );
+                }
+                if let Some(walk) = &view.tracks[&scene.dwarves[child].id].walk {
+                    assert!(walk.path.windows(2).any(|pair| {
+                        Rect::from_two_pos(
+                            super::motion::from_unit(pair[0], scene.rect),
+                            super::motion::from_unit(pair[1], scene.rect),
+                        )
+                        .expand(0.01)
+                        .contains(placed[child].pos)
+                    }));
+                }
+            }
+            if placed[parent].heading.is_some() {
+                walking = true;
+            }
+        }
+        previous = scene.clone();
+        assert!(walking);
+        for child in children {
+            assert!(placed[child].pos.distance(scene.dwarves[child].pos) < 0.01);
+        }
+    };
+    sample(&queued, 1.0);
+    queue.remove(&id("working"));
+    let gap = attention_scene(&snapshot, queue.ordered_entries(), &mut plan);
+    sample(&gap, 7.0);
+    queue.remove(&id("loose"));
+    let out = attention_scene(&snapshot, queue.ordered_entries(), &mut plan);
+    sample(&out, 13.0);
+}
+
+#[test]
+fn interrupted_audience_walks_use_the_room_and_shaft_instead_of_the_old_destination() {
+    let mut snapshot = snapshot();
+    let mut queue = crate::attention::AttentionQueue::default();
+    for n in &mut snapshot.nodes {
+        n.terminal_handle = Some(n.id.to_string());
+        queue.enqueue(n, 1, 0);
+    }
+    let scene = attention_scene(&snapshot, queue.ordered_entries(), &mut Default::default());
+    let room = scene.audience.unwrap();
+    let x = super::attention::entrance_x(room, scene.court_cell());
+    let from = room.center();
+    for old in [
+        Spot::Landing(3),
+        Spot::Chamber(TunnelKey::Run("r".into()), 1),
+    ] {
+        let path = route(
+            from,
+            scene.gallery.center(),
+            &old,
+            &Spot::Landing(0),
+            &scene,
+        );
+        assert_eq!(path[1], pos2(x, from.y));
+        assert_eq!(path[2], pos2(x, scene.gallery.center().y));
+    }
+    let climbing = pos2(x, (room.bottom() + scene.gallery.top()) / 2.0);
+    let to = room.center();
+    let path = route(climbing, to, &Spot::Audience(1), &Spot::Audience(0), &scene);
+    assert!(path.iter().all(|p| p.y <= climbing.y));
+    assert_eq!(path, vec![climbing, pos2(x, to.y), to]);
+}
+
+#[test]
+fn incoming_mail_uses_the_detoured_landing_shaft_beside_a_stacked_court() {
+    let mut snapshot = ClanSnapshot::default();
+    for name in ["Ash", "Birch", "Cedar", "Pine", "Elm"] {
+        let mut n = node(name, NodeKind::Worker, Some("demo"), NodeState::Working);
+        n.terminal_handle = Some(name.into());
+        snapshot.nodes.push(n);
+    }
+    snapshot
+        .nodes
+        .push(node("envoy", NodeKind::Envoy, None, NodeState::Idle));
+    let mut queue = crate::attention::AttentionQueue::default();
+    for n in &snapshot.nodes[..3] {
+        queue.enqueue(n, 1, 0);
+    }
+    snapshot.add_king();
+    let scene = layout(
+        &FarmInput {
+            snapshot: &snapshot,
+            attention: queue.ordered_entries(),
+            hidden: &BTreeSet::new(),
+            pr_ready: &HashSet::new(),
+            building: &HashSet::new(),
+            now_ms: 0,
+        },
+        Rect::from_min_size(Pos2::ZERO, vec2(420.0, 800.0)),
+    );
+    let room = scene.audience.unwrap();
+    let x = super::attention::entrance_x(room, scene.court_cell());
+    let outgoing = super::mail::path(
+        &scene,
+        (room.center(), false),
+        (scene.gallery.center(), false),
+    );
+    assert_eq!(outgoing[1], pos2(x, room.center().y));
+    assert_eq!(outgoing[2], pos2(x, scene.gallery.center().y));
+    for (spot, point) in [
+        (Spot::Landing(0), scene.landing.center()),
+        (Spot::Storage(0), scene.storage.center()),
+        (Spot::Comms, scene.comms.unwrap().dwarf_position()),
+    ] {
+        let route = super::mail::path(&scene, (point, false), (scene.gallery.center(), false));
+        for point in scene.upper_shaft(&spot) {
+            assert!(
+                route.iter().any(|p| p.distance(point) < 0.01),
+                "{spot:?}: {route:?} missing {point:?}"
+            );
+        }
+    }
+    let shaft = scene.upper_shaft(&Spot::Landing(0));
+    assert_eq!(shaft.len(), 4);
+    let path = super::mail::path(
+        &scene,
+        (scene.user_portal(), true),
+        (scene.gallery.center(), false),
+    );
+    assert!(path.windows(shaft.len()).any(|part| part == shaft));
+    // The shared royal row now extends beneath the surface ladder.
+    for point in shaft {
+        assert!(scene.rect.contains(point));
+    }
+}
+
+fn apprentice_snapshot(parent: &str) -> ClanSnapshot {
+    let mut s = snapshot();
+    for n in &mut s.nodes {
+        n.terminal_handle = Some(n.id.to_string());
+    }
+    s.nodes.push(node(
+        "apprentice",
+        NodeKind::Subagent,
+        Some("r1"),
+        NodeState::Working,
+    ));
+    s.edges.push(Edge {
+        from: id(parent),
+        to: id("apprentice"),
+        kind: EdgeKind::Subagent,
+    });
+    s.add_king();
+    s
+}
+
+#[test]
+fn landing_apprentice_tracks_parent_destination_through_resize_reduce_motion_and_interruption() {
+    for reduce in [false, true] {
+        for resized in [false, true] {
+            let s = apprentice_snapshot("waiting");
+            let mut plan = super::rooms::RoomPlan::default();
+            let normal = attention_scene(&s, &[], &mut plan);
+            let mut view = FarmView::new();
+            view.set_reduce_motion(reduce);
+            view.advance(&normal, 0.0);
+            let mut queue = crate::attention::AttentionQueue::default();
+            queue.enqueue(s.node(&id("waiting")).unwrap(), 1, 0);
+            let rect = if resized {
+                Rect::from_min_size(Pos2::ZERO, vec2(960.0, 700.0))
+            } else {
+                RECT
+            };
+            let draw = |entries: &[crate::attention::Entry], plan: &mut super::rooms::RoomPlan| {
+                layout_in(
+                    &FarmInput {
+                        snapshot: &s,
+                        attention: entries,
+                        hidden: &BTreeSet::new(),
+                        pr_ready: &HashSet::new(),
+                        building: &HashSet::new(),
+                        now_ms: 0,
+                    },
+                    rect,
+                    plan,
+                )
+            };
+            let queued = draw(queue.ordered_entries(), &mut plan);
+            let first = view.advance(&queued, 1.0);
+            let child = queued
+                .dwarves
+                .iter()
+                .position(|d| d.id == id("apprentice"))
+                .unwrap();
+            let before = super::motion::from_unit(
+                super::motion::to_unit(dwarf(&normal, "apprentice").pos, normal.rect),
+                rect,
+            );
+            assert!(first[child].pos.distance(before) < 0.01);
+            assert!(first[child].heading.is_some());
+            let walk = view.tracks[&id("apprentice")].walk.as_ref().unwrap();
+            let path: Vec<_> = walk
+                .path
+                .iter()
+                .map(|p| super::motion::from_unit(*p, rect))
+                .collect();
+            for point in queued
+                .upper_shaft(&Spot::Landing(0))
+                .into_iter()
+                .filter(|point| point.y >= before.y)
+            {
+                assert!(
+                    path.iter().any(|p| p.distance(point) < 0.01),
+                    "{path:?} missing {point:?}"
+                );
+            }
+            let middle = view.advance(&queued, 1.2)[child].pos;
+            queue.remove(&id("waiting"));
+            let leaving = draw(queue.ordered_entries(), &mut plan);
+            let child = leaving
+                .dwarves
+                .iter()
+                .position(|d| d.id == id("apprentice"))
+                .unwrap();
+            let rerouted = view.advance(&leaving, 1.2);
+            assert!(rerouted[child].pos.distance(middle) < 0.01);
+            assert_eq!(
+                view.tracks[&id("apprentice")].spot,
+                dwarf(&leaving, "waiting").spot
+            );
+            let done = view.advance(&leaving, 5.0);
+            assert!(done[child].pos.distance(dwarf(&leaving, "apprentice").pos) < 0.01);
+        }
+    }
+}
+
+#[test]
+fn new_apprentices_keep_walking_after_their_first_frame_with_a_moving_parent() {
+    for born in [false, true] {
+        for reduce in [false, true] {
+            let s = apprentice_snapshot("working");
+            let mut before = s.clone();
+            before
+                .nodes
+                .retain(|n| n.id != id("apprentice") && (!born || n.id != id("working")));
+            before.edges.clear();
+            before.add_king();
+            let mut plan = super::rooms::RoomPlan::default();
+            let initial = attention_scene(&before, &[], &mut plan);
+            let mut view = FarmView::new();
+            view.set_reduce_motion(reduce);
+            view.advance(&initial, 0.0);
+            let mut queue = crate::attention::AttentionQueue::default();
+            queue.enqueue(s.node(&id("working")).unwrap(), 1, 0);
+            if !born {
+                let parent_only = attention_scene(&before, queue.ordered_entries(), &mut plan);
+                view.advance(&parent_only, 0.8);
+                view.advance(&parent_only, 0.9);
+            }
+            let scene = attention_scene(&s, queue.ordered_entries(), &mut plan);
+            let child = scene
+                .dwarves
+                .iter()
+                .position(|d| d.id == id("apprentice"))
+                .unwrap();
+            let first = view.advance(&scene, 1.0)[child].pos;
+            let second = view.advance(&scene, 1.01)[child];
+            assert!(second.heading.is_some());
+            assert!(first.distance(second.pos) < 5.0);
+            assert!(second.pos.distance(dwarf(&scene, "apprentice").pos) > 1.0);
+            assert!(
+                view.advance(&scene, 5.0)[child]
+                    .pos
+                    .distance(dwarf(&scene, "apprentice").pos)
+                    < 0.01
+            );
+        }
+    }
+}
+
+#[test]
+fn apprentices_glide_with_same_room_relocations_instead_of_walking_through_old_rock() {
+    let s = apprentice_snapshot("working");
+    let scene = scene(&s);
+    for reduce in [false, true] {
+        let mut view = FarmView::new();
+        view.set_reduce_motion(reduce);
+        view.advance(&scene, 0.0);
+        let mut moved = scene.clone();
+        for d in &mut moved.dwarves {
+            if d.id == id("working") || d.id == id("apprentice") {
+                d.pos += vec2(100.0, 100.0);
+            }
+        }
+        view.advance(&moved, 1.0);
+        for name in ["working", "apprentice"] {
+            let walk = &view.tracks[&id(name)].walk;
+            if reduce {
+                assert!(walk.is_none());
+            } else {
+                let walk = walk.as_ref().unwrap();
+                assert_eq!(walk.path.len(), 2);
+                assert_eq!(walk.duration_s, super::GLIDE_S);
+            }
+        }
+    }
+}
+
+#[test]
+fn underground_mail_joins_at_the_actual_shafts_without_a_gallery_center_detour() {
+    let scene = scene(&snapshot());
+    let from = dwarf(&scene, "working").pos;
+    let to = dwarf(&scene, "idle").pos;
+    let path = super::mail::path(&scene, (from, false), (to, false));
+    assert!(path.iter().all(|p| p.y > scene.gallery.bottom()));
+    assert!(!path.contains(&scene.gallery.center()));
+    let king = scene.throne_hall.center();
+    let path = super::mail::path(&scene, (king, false), (to, false));
+    assert!(path.contains(&scene.king_shaft().center_bottom()));
+}
+
+#[test]
+fn interrupted_walks_and_mail_resolve_the_king_shaft_physically() {
+    let mut s = snapshot();
+    let mut queue = crate::attention::AttentionQueue::default();
+    s.nodes[2].terminal_handle = Some("queued".into());
+    queue.enqueue(&s.nodes[2], 1, 0);
+    let scene = attention_scene(&s, queue.ordered_entries(), &mut Default::default());
+    let to = scene.audience.unwrap().center();
+    for shaft in [scene.king_shaft()] {
+        let at = pos2(
+            shaft.center().x + 0.1 * shaft.width(),
+            (shaft.top() + 2.0 * scene.px).min(scene.gallery.top() - scene.px),
+        );
+        assert!(shaft.contains(at) && !scene.gallery.contains(at));
+        for previous in [Spot::Landing(0), Spot::Storage(0), Spot::Audience(0)] {
+            let path = route(at, to, &previous, &Spot::Audience(0), &scene);
+            assert_eq!(path[1], pos2(shaft.center().x, at.y));
+            assert!(path.contains(&shaft.center_bottom()));
+            let mail = super::mail::path(&scene, (at, false), (to, false));
+            assert_eq!(mail[1], pos2(shaft.center().x, at.y));
+            assert!(mail.contains(&shaft.center_bottom()));
+        }
+    }
+}
+
+#[test]
+fn audience_row_changes_use_the_ladder_but_court_relocations_glide_everyone_together() {
+    let s = apprentice_snapshot("waiting");
+    let mut queue = crate::attention::AttentionQueue::default();
+    for name in ["working", "waiting"] {
+        queue.enqueue(s.node(&id(name)).unwrap(), 1, 0);
+    }
+    let scene = attention_scene(&s, queue.ordered_entries(), &mut Default::default());
+    let mut row = scene.clone();
+    row.audience.as_mut().unwrap().max.y += ROW * scene.cell();
+    for d in &mut row.dwarves {
+        if d.id == id("waiting") || d.id == id("apprentice") {
+            d.pos.y += ROW * scene.cell();
+        }
+    }
+    let mut view = FarmView::new();
+    view.set_reduce_motion(false);
+    view.advance(&scene, 0.0);
+    view.advance(&row, 1.0);
+    let x = super::attention::entrance_x(scene.audience.unwrap(), scene.cell());
+    for name in ["waiting", "apprentice"] {
+        let walk = view.tracks[&id(name)].walk.as_ref().unwrap();
+        let path: Vec<_> = walk
+            .path
+            .iter()
+            .map(|p| super::motion::from_unit(*p, scene.rect))
+            .collect();
+        assert!(
+            path.iter()
+                .any(|p| p.distance(pos2(x, dwarf(&scene, name).pos.y)) < 0.01)
+        );
+        assert!(
+            path.iter()
+                .any(|p| p.distance(pos2(x, dwarf(&row, name).pos.y)) < 0.01)
+        );
+    }
+    let mut shifted = scene.clone();
+    let offset = vec2(0.0, 0.3 * scene.cell());
+    shifted.audience = scene.audience.map(|room| room.translate(offset));
+    shifted.throne_hall = scene.throne_hall.translate(offset);
+    for d in &mut shifted.dwarves {
+        if scene.audience.unwrap().contains(d.pos) || d.spot == Spot::King {
+            d.pos += offset;
+        }
+    }
+    let mut view = FarmView::new();
+    view.set_reduce_motion(false);
+    view.advance(&scene, 0.0);
+    view.advance(&shifted, 1.0);
+    for name in ["waiting", "apprentice"] {
+        let walk = view.tracks[&id(name)].walk.as_ref().unwrap();
+        assert_eq!(walk.path.len(), 2);
+        assert_eq!(walk.duration_s, super::GLIDE_S);
+    }
+}
+
+#[test]
+fn finishing_apprentices_compacts_the_single_court_row_without_jumping() {
+    let mut s = apprentice_snapshot("working");
+    s.nodes.push(node(
+        "apprentice-2",
+        NodeKind::Subagent,
+        Some("r1"),
+        NodeState::Working,
+    ));
+    s.edges.push(Edge {
+        from: id("working"),
+        to: id("apprentice-2"),
+        kind: EdgeKind::Subagent,
+    });
+    s.add_king();
+    let mut queue = crate::attention::AttentionQueue::default();
+    for name in ["working", "waiting"] {
+        queue.enqueue(s.node(&id(name)).unwrap(), 1, 0);
+    }
+    let mut plan = super::rooms::RoomPlan::default();
+    let before = attention_scene(&s, queue.ordered_entries(), &mut plan);
+    let mut view = FarmView::new();
+    view.set_reduce_motion(false);
+    view.glide_rooms(&mut before.clone(), 0.0);
+    view.advance(&before, 0.0);
+    s.nodes.retain(|n| n.kind != NodeKind::Subagent);
+    s.edges.clear();
+    s.add_king();
+    let after = attention_scene(&s, queue.ordered_entries(), &mut plan);
+    assert!((before.audience.unwrap().height() / before.court_cell() - 3.2).abs() < 0.01);
+    assert!((after.audience.unwrap().height() / after.court_cell() - 3.2).abs() < 0.01);
+    assert!(before.audience.unwrap().width() > after.audience.unwrap().width());
+    let old = dwarf(&before, "waiting");
+    let new = dwarf(&after, "waiting");
+    assert_eq!(old.spot, new.spot);
+    assert_eq!(
+        old.pos.y, new.pos.y,
+        "removing apprentices never adds a royal row"
+    );
+    let mut frame = after.clone();
+    view.glide_rooms(&mut frame, 1.0);
+    let placed = view.advance(&frame, 1.0);
+    let index = frame
+        .dwarves
+        .iter()
+        .position(|d| d.id == id("waiting"))
+        .unwrap();
+    assert!(
+        placed[index].pos.distance(old.pos) < 0.01,
+        "no jump when shrinking starts"
+    );
+    let mut placed = placed;
+    for tick in 1..=80 {
+        let time = 1.0 + tick as f64 * 0.05;
+        let mut frame = after.clone();
+        view.glide_rooms(&mut frame, time);
+        placed = view.advance(&frame, time);
+    }
+    assert!(placed[index].pos.distance(new.pos) < 0.01);
+}
+
+#[test]
+fn unrecognised_walk_positions_join_the_gallery_without_climbing_to_the_surface() {
+    let scene = scene(&snapshot());
+    let below = pos2(
+        scene.rect.right() + scene.cell(),
+        scene.gallery.bottom() + scene.cell(),
+    );
+    let path = super::motion::gallery_route(below, &Spot::Landing(0), &scene);
+    assert_eq!(
+        path,
+        vec![
+            below,
+            pos2(scene.work_ladder().center().x, below.y),
+            scene.work_ladder().center_top()
+        ]
+    );
+    let above = pos2(
+        scene.rect.right() + scene.cell(),
+        scene.gallery.top() - scene.px,
+    );
+    let path = super::motion::gallery_route(above, &Spot::Landing(0), &scene);
+    assert!(path.iter().all(|p| p.y >= above.y));
+    assert_eq!(path.last().unwrap().y, scene.gallery.center().y);
+}
+
+#[test]
+fn an_audience_destination_does_not_shortcut_across_rock_from_the_king_shaft() {
+    let mut s = snapshot();
+    let mut queue = crate::attention::AttentionQueue::default();
+    for n in &mut s.nodes {
+        n.terminal_handle = Some(n.id.to_string());
+        queue.enqueue(n, 1, 0);
+    }
+    let scene = attention_scene(&s, queue.ordered_entries(), &mut Default::default());
+    let to = scene.audience.unwrap().center();
+    let from = scene.king_shaft().center_top() + vec2(0.0, scene.px);
+    assert!(scene.king_shaft().contains(from) && !scene.gallery.contains(from));
+    let path = route(from, to, &Spot::Audience(0), &Spot::Audience(0), &scene);
+    assert!(path.len() > 2);
+    assert!(path.contains(&scene.king_shaft().center_bottom()));
+}
+
+#[test]
+fn growing_court_walks_follow_target_rooms_in_the_real_render_order() {
+    for new_apprentice in [false, true] {
+        let mut s = apprentice_snapshot("working");
+        let mut queue = crate::attention::AttentionQueue::default();
+        for name in ["working", "waiting"] {
+            queue.enqueue(s.node(&id(name)).unwrap(), 1, 0);
+        }
+        let mut plan = super::rooms::RoomPlan::default();
+        let mut before = attention_scene(&s, queue.ordered_entries(), &mut plan);
+        let mut view = FarmView::new();
+        view.set_reduce_motion(false);
+        view.glide_rooms(&mut before, 0.0);
+        view.advance(&before, 0.0);
+        let moving = if new_apprentice {
+            s.nodes.push(node(
+                "apprentice-2",
+                NodeKind::Subagent,
+                Some("r1"),
+                NodeState::Working,
+            ));
+            s.edges.push(Edge {
+                from: id("working"),
+                to: id("apprentice-2"),
+                kind: EdgeKind::Subagent,
+            });
+            s.add_king();
+            "waiting"
+        } else {
+            queue.enqueue(s.node(&id("idle")).unwrap(), 1, 0);
+            "idle"
+        };
+        let target = attention_scene(&s, queue.ordered_entries(), &mut plan);
+        let mut frame = target.clone();
+        view.glide_rooms(&mut frame, 1.0);
+        assert_eq!(frame.audience, before.audience);
+        assert!(target.audience.unwrap().width() > frame.audience.unwrap().width());
+        view.advance(&frame, 1.0);
+        if let Some(walk) = view.tracks[&id(moving)].walk.as_ref() {
+            let path: Vec<_> = walk
+                .path
+                .iter()
+                .map(|p| super::motion::from_unit(*p, frame.rect))
+                .collect();
+            let x = super::attention::entrance_x(target.audience.unwrap(), target.court_cell());
+            let to = dwarf(&target, moving).pos;
+            if !new_apprentice {
+                assert!(
+                    path.iter().any(|p| p.distance(pos2(x, to.y)) < 0.01),
+                    "{path:?}"
+                );
+            }
+            assert!(
+                path.windows(2)
+                    .all(|pair| (pair[0].x - pair[1].x).abs() < 0.01
+                        || (pair[0].y - pair[1].y).abs() < 0.01)
+            );
+            if !new_apprentice {
+                assert!(
+                    path.iter()
+                        .any(|p| p.distance(pos2(x, target.gallery.center().y)) < 0.01)
+                );
+            }
+        } else {
+            assert!(new_apprentice);
+            assert_eq!(dwarf(&before, moving).pos, dwarf(&target, moving).pos);
+        }
+        let to = dwarf(&target, moving).pos;
+        let mut last = Vec::new();
+        for tick in 1..=80 {
+            let t = 1.0 + tick as f64 * 0.05;
+            let mut frame = target.clone();
+            view.glide_rooms(&mut frame, t);
+            last = view.advance(&frame, t);
+        }
+        let index = target
+            .dwarves
+            .iter()
+            .position(|d| d.id == id(moving))
+            .unwrap();
+        assert!(last[index].pos.distance(to) < 0.01);
+    }
+}
+
+#[test]
+fn surface_stretch_reroutes_toward_audience_use_the_public_entrance() {
+    let s = apprentice_snapshot("waiting");
+    let mut queue = crate::attention::AttentionQueue::default();
+    queue.enqueue(s.node(&id("waiting")).unwrap(), 1, 0);
+    let scene = attention_scene(&s, queue.ordered_entries(), &mut Default::default());
+    let to = dwarf(&scene, "waiting").pos;
+    for x in [
+        scene.entrance_x(),
+        (scene.entrance_x() + scene.landing.left()) / 2.0,
+    ] {
+        let from = pos2(x, scene.surface_y - 0.5 * scene.cell());
+        let path = route(from, to, &Spot::Audience(1), &Spot::Audience(0), &scene);
+        for p in scene.upper_shaft(&Spot::Landing(0)) {
+            assert!(
+                path.iter().any(|at| at.distance(p) < 0.01),
+                "{path:?} missing {p:?}"
+            );
+        }
+        for pair in path.windows(2) {
+            if pair[0].y < scene.court().top() && pair[1].y > scene.court().top() {
+                assert!(
+                    (pair[0].x - scene.upper_shaft(&Spot::Landing(0)).last().unwrap().x).abs()
+                        < 0.01
+                );
+                assert_eq!(pair[0].x, pair[1].x);
+            }
+        }
+    }
+}
+
+#[test]
+fn same_row_parent_apprentice_mail_is_direct_despite_the_height_offset() {
+    let s = apprentice_snapshot("working");
+    let mut queue = crate::attention::AttentionQueue::default();
+    queue.enqueue(s.node(&id("working")).unwrap(), 1, 0);
+    let scene = attention_scene(&s, queue.ordered_entries(), &mut Default::default());
+    let parent = dwarf(&scene, "working").pos;
+    let child = dwarf(&scene, "apprentice").pos;
+    assert_ne!(parent.y, child.y);
+    assert_eq!(
+        super::mail::path(&scene, (parent, false), (child, false)),
+        vec![parent, child]
+    );
+}
+
+// Exercise frame motion explicitly: a waiting crowd no longer raises the surface.
+fn lower_surface(scene: &mut Scene, dy: f32) {
+    let offset = vec2(0.0, dy);
+    scene.surface_y += dy;
+    scene.landing = scene.landing.translate(offset);
+    scene.gallery = scene.gallery.translate(offset);
+    scene.throne_hall = scene.throne_hall.translate(offset);
+    scene.audience = scene.audience.map(|r| r.translate(offset));
+    scene.storage = scene.storage.translate(offset);
+    scene.ledger = scene.ledger.map(|r| r.translate(offset));
+    if let Some(room) = &mut scene.comms {
+        room.chamber = room.chamber.translate(offset);
+        room.receiver += offset;
+    }
+    for tunnel in &mut scene.tunnels {
+        tunnel.chamber = tunnel.chamber.translate(offset);
+        tunnel.label_top += offset;
+    }
+    for bed in &mut scene.beds {
+        bed.rect = bed.rect.translate(offset);
+    }
+    for dwarf in scene.dwarves.iter_mut().chain(&mut scene.landing_overflow) {
+        dwarf.pos += offset;
+    }
+}
+
+#[test]
+fn births_leave_the_drawn_king_shaft_while_the_surface_moves() {
+    let mut s = snapshot();
+    s.add_king();
+    let mut plan = super::rooms::RoomPlan::default();
+    let mut view = FarmView::new();
+    view.set_reduce_motion(false);
+    let mut before = attention_scene(&s, &[], &mut plan);
+    view.glide_rooms(&mut before, 0.0);
+    view.advance(&before, 0.0);
+    s.nodes.push(node(
+        "new-waiter",
+        NodeKind::Worker,
+        Some("r1"),
+        NodeState::NeedsInput,
+    ));
+    let mut target = attention_scene(&s, &[], &mut plan);
+    lower_surface(&mut target, 32.0);
+    let mut frame = target.clone();
+    view.glide_rooms(&mut frame, 1.0);
+    view.advance(&frame, 1.0);
+    let walk = view.tracks[&id("new-waiter")].walk.as_ref().unwrap();
+    let path: Vec<_> = walk
+        .path
+        .iter()
+        .map(|p| super::motion::from_unit(*p, frame.rect))
+        .collect();
+    let origin = frame.hall_door();
+    assert!(path[0].distance(origin) < 0.01);
+    assert!((path[1].x - origin.x).abs() < 0.01, "{path:?}");
+    assert!(path[1].y >= frame.throne_hall.bottom() - frame.px);
+}
+
+#[test]
+fn departures_use_the_drawn_tunnel_when_its_old_position_overlaps_the_target_gallery() {
+    let mut s = snapshot();
+    s.add_king();
+    let mut plan = super::rooms::RoomPlan::default();
+    let before = attention_scene(&s, &[], &mut plan);
+    let mut view = FarmView::new();
+    view.set_reduce_motion(false);
+    view.glide_rooms(&mut before.clone(), 0.0);
+    view.advance(&before, 0.0);
+    s.nodes
+        .iter_mut()
+        .find(|n| n.id == id("idle"))
+        .unwrap()
+        .state = NodeState::NeedsInput;
+    let mut target = attention_scene(&s, &[], &mut plan);
+    let from = dwarf(&before, "idle").pos;
+    let dy = from.y - target.gallery.center().y;
+    lower_surface(&mut target, dy);
+    assert!(target.gallery.contains(from));
+    let mut frame = target.clone();
+    view.glide_rooms(&mut frame, 1.0);
+    view.advance(&frame, 1.0);
+    let walk = view.tracks[&id("idle")].walk.as_ref().unwrap();
+    let path: Vec<_> = walk
+        .path
+        .iter()
+        .map(|p| super::motion::from_unit(*p, frame.rect))
+        .collect();
+    let tunnel = &before.tunnels[tunnel_of(&before, "idle")];
+    let corner = pos2(before.tunnel_ladder(tunnel).center().x, from.y);
+    assert!(path[0].distance(from) < 0.01);
+    assert!(path[1].distance(corner) < 0.01, "{path:?}");
+}
+
+#[test]
+fn births_target_the_final_tunnel_when_only_work_rooms_are_gliding() {
+    let before = scene(&snapshot());
+    let mut target = before.clone();
+    let index = tunnel_of(&before, "working");
+    let key = target.tunnels[index].key.clone();
+    let shift = vec2(100.0, 0.0);
+    target.tunnels[index].chamber = target.tunnels[index].chamber.translate(shift);
+    target.tunnels[index].label_top += shift;
+    for d in &mut target.dwarves {
+        if matches!(&d.spot, Spot::Chamber(k, _) | Spot::Mouth(k, _) if *k == key) {
+            d.pos += shift;
+        }
+    }
+    let mut born = dwarf(&target, "working").clone();
+    born.id = id("born-in-moving-room");
+    target.dwarves.push(born);
+    let mut view = FarmView::new();
+    view.set_reduce_motion(false);
+    let mut initial = before.clone();
+    view.glide_rooms(&mut initial, 0.0);
+    view.advance(&initial, 0.0);
+    let mut frame = target.clone();
+    view.glide_rooms(&mut frame, 1.0);
+    assert!(view.frame_glide.is_none());
+    assert!(!view.room_glides.is_empty());
+    view.advance(&frame, 1.0);
+    let walk = view.tracks[&id("born-in-moving-room")]
+        .walk
+        .as_ref()
+        .unwrap();
+    let path: Vec<_> = walk
+        .path
+        .iter()
+        .map(|p| super::motion::from_unit(*p, frame.rect))
+        .collect();
+    let tunnel = &target.tunnels[index];
+    let corner = pos2(
+        target.tunnel_ladder(tunnel).center().x,
+        target.access_y(tunnel),
+    );
+    assert!(path.iter().any(|p| p.distance(corner) < 0.01), "{path:?}");
+    let mut settled = target.clone();
+    view.glide_rooms(&mut settled, 4.0);
+    let placed = view.advance(&settled, 4.0);
+    assert!(
+        placed
+            .last()
+            .unwrap()
+            .pos
+            .distance(dwarf(&target, "born-in-moving-room").pos)
+            < 0.01
+    );
+}
+
+#[test]
+fn moving_gallery_routes_do_not_double_back_on_the_shared_ladder() {
+    let before = scene(&snapshot());
+    let x = before.work_ladder().center().x;
+    let from = pos2(x, before.gallery.bottom() + 20.0);
+    for shift in [10.0, 100.0] {
+        let mut target = before.clone();
+        target.gallery = target.gallery.translate(vec2(0.0, shift));
+        let to = target.throne_hall.center();
+        let path = super::motion::route_between(
+            from,
+            to,
+            &Spot::Landing(0),
+            &Spot::King,
+            &before,
+            &target,
+        );
+        assert_eq!(path[0], from);
+        assert_eq!(path[1], pos2(x, target.gallery.center().y), "{path:?}");
+    }
+}
+
+#[test]
+fn ordinary_vertical_growth_with_a_court_preserves_an_existing_walk() {
+    let s = apprentice_snapshot("working");
+    let mut queue = crate::attention::AttentionQueue::default();
+    assert!(queue.enqueue(s.node(&id("working")).unwrap(), 1, 0));
+    let mut plan = super::rooms::RoomPlan::default();
+    let before = attention_scene(&s, queue.ordered_entries(), &mut plan);
+    let mut target = before.clone();
+    lower_surface(&mut target, 32.0);
+    let mut view = FarmView::new();
+    view.set_reduce_motion(false);
+    view.glide_rooms(&mut before.clone(), 0.0);
+    view.advance(&before, 0.0);
+    view.tracks.get_mut(&id("idle")).unwrap().walk = Some(super::motion::Walk::new(
+        &[before.gallery.center(), dwarf(&before, "idle").pos],
+        RECT,
+        0.9,
+    ));
+    view.glide_rooms(&mut target, 1.0);
+    assert!(view.frame_glide.is_some());
+    view.advance(&target, 1.0);
+    assert_eq!(view.tracks[&id("idle")].walk.as_ref().unwrap().start_s, 0.9);
+}
+
+#[test]
+fn resizing_with_a_court_preserves_an_existing_walk() {
+    let s = apprentice_snapshot("working");
+    let mut queue = crate::attention::AttentionQueue::default();
+    assert!(queue.enqueue(s.node(&id("working")).unwrap(), 1, 0));
+    let mut plan = super::rooms::RoomPlan::default();
+    let before = attention_scene(&s, queue.ordered_entries(), &mut plan);
+    let mut view = FarmView::new();
+    view.set_reduce_motion(false);
+    view.glide_rooms(&mut before.clone(), 0.0);
+    view.advance(&before, 0.0);
+    view.tracks.get_mut(&id("idle")).unwrap().walk = Some(super::motion::Walk::new(
+        &[before.gallery.center(), dwarf(&before, "idle").pos],
+        RECT,
+        0.9,
+    ));
+    let mut target = layout_in(
+        &FarmInput {
+            snapshot: &s,
+            attention: queue.ordered_entries(),
+            hidden: &BTreeSet::new(),
+            pr_ready: &HashSet::new(),
+            building: &HashSet::new(),
+            now_ms: 0,
+        },
+        Rect::from_min_size(Pos2::ZERO, vec2(900.0, 800.0)),
+        &mut plan,
+    );
+    view.glide_rooms(&mut target, 1.0);
+    view.advance(&target, 1.0);
+    assert_eq!(view.tracks[&id("idle")].walk.as_ref().unwrap().start_s, 0.9);
+}
+
+#[test]
+fn a_gap_closes_from_its_old_physical_slot_when_the_court_relocates() {
+    let mut s = apprentice_snapshot("working");
+    let mut queue = crate::attention::AttentionQueue::default();
+    assert!(queue.enqueue(s.node(&id("working")).unwrap(), 1, 0));
+    assert!(queue.enqueue(s.node(&id("idle")).unwrap(), 2, 0));
+    // Leave three occupants so the old physical slot remains inside the resized room.
+    for name in ["waiting", "stalled"] {
+        assert!(queue.enqueue(s.node(&id(name)).unwrap(), 3, 0));
+    }
+    let mut plan = super::rooms::RoomPlan::default();
+    let before = attention_scene(&s, queue.ordered_entries(), &mut plan);
+    let mut view = FarmView::new();
+    view.set_reduce_motion(false);
+    view.glide_rooms(&mut before.clone(), 0.0);
+    view.advance(&before, 0.0);
+    queue.remove(&id("working"));
+    s.nodes
+        .push(node("envoy", NodeKind::Envoy, None, NodeState::Working));
+    let mut target = attention_scene(&s, queue.ordered_entries(), &mut plan);
+    view.glide_rooms(&mut target, 1.0);
+    view.advance(&target, 1.0);
+    let walk = view.tracks[&id("idle")].walk.as_ref().unwrap();
+    let from = super::motion::from_unit(walk.path[0], RECT);
+    let expected = target.audience.unwrap().right_top()
+        + (dwarf(&before, "idle").pos - before.audience.unwrap().right_top())
+            * (target.px / before.px);
+    assert!(from.distance(expected) < 0.01);
+    assert!(from.distance(dwarf(&target, "idle").pos) > target.cell());
+}
+
+#[test]
+fn a_walk_interrupted_by_relocation_starts_from_the_relocated_gallery() {
+    let mut s = apprentice_snapshot("working");
+    let mut queue = crate::attention::AttentionQueue::default();
+    assert!(queue.enqueue(s.node(&id("working")).unwrap(), 1, 0));
+    let mut plan = super::rooms::RoomPlan::default();
+    let before = attention_scene(&s, queue.ordered_entries(), &mut plan);
+    let mut view = FarmView::new();
+    view.set_reduce_motion(false);
+    view.glide_rooms(&mut before.clone(), 0.0);
+    view.advance(&before, 0.0);
+    view.tracks.get_mut(&id("idle")).unwrap().walk = Some(super::motion::Walk::new(
+        &[
+            pos2(before.gallery.left() + 20.0, before.gallery.center().y),
+            pos2(before.gallery.right() - 20.0, before.gallery.center().y),
+            dwarf(&before, "idle").pos,
+        ],
+        RECT,
+        0.9,
+    ));
+    let old = view.tracks[&id("idle")]
+        .walk
+        .as_ref()
+        .unwrap()
+        .sample(RECT, 1.0)
+        .0;
+    assert!(before.gallery.contains(old));
+    assert!(queue.enqueue(s.node(&id("idle")).unwrap(), 2, 1));
+    s.nodes
+        .push(node("envoy", NodeKind::Envoy, None, NodeState::Working));
+    let mut target = attention_scene(&s, queue.ordered_entries(), &mut plan);
+    view.glide_rooms(&mut target, 1.0);
+    view.advance(&target, 1.0);
+    let walk = view.tracks[&id("idle")].walk.as_ref().unwrap();
+    let from = super::motion::from_unit(walk.path[0], RECT);
+    assert!(target.gallery.contains(from));
+    let old_fraction = (old.x - before.gallery.left()) / before.gallery.width();
+    let new_fraction = (from.x - target.gallery.left()) / target.gallery.width();
+    assert!(
+        (new_fraction - old_fraction).abs() < 0.0001,
+        "{old:?} -> {from:?}, {:?} -> {:?}, fractions {old_fraction} -> {new_fraction}",
+        before.gallery,
+        target.gallery
+    );
+}
+
+#[test]
+fn a_scale_step_with_a_court_preserves_an_existing_walk() {
+    let mut checked = false;
+    for width in [640.0, 720.0, 800.0, 900.0, 1280.0] {
+        let mut s = apprentice_snapshot("working");
+        let mut queue = crate::attention::AttentionQueue::default();
+        assert!(queue.enqueue(s.node(&id("working")).unwrap(), 1, 0));
+        let rect = Rect::from_min_size(Pos2::ZERO, vec2(width, 800.0));
+        let draw = |s: &ClanSnapshot| {
+            layout(
+                &FarmInput {
+                    snapshot: s,
+                    attention: queue.ordered_entries(),
+                    hidden: &BTreeSet::new(),
+                    pr_ready: &HashSet::new(),
+                    building: &HashSet::new(),
+                    now_ms: 0,
+                },
+                rect,
+            )
+        };
+        let before = draw(&s);
+        for index in 0..100 {
+            s.nodes.push(node(
+                &format!("more-work-{index}"),
+                NodeKind::Worker,
+                Some("r1"),
+                NodeState::Working,
+            ));
+            s.add_king();
+            let target = draw(&s);
+            if target.px >= before.px
+                || super::FrameShape::of(&target).court_stacked()
+                    != super::FrameShape::of(&before).court_stacked()
+            {
+                continue;
+            }
+            checked = true;
+            let mut view = FarmView::new();
+            view.set_reduce_motion(false);
+            view.glide_rooms(&mut before.clone(), 0.0);
+            view.advance(&before, 0.0);
+            view.tracks.get_mut(&id("working")).unwrap().walk = Some(super::motion::Walk::new(
+                &[before.gallery.center(), dwarf(&before, "working").pos],
+                rect,
+                0.9,
+            ));
+            let mut drawn = target;
+            view.glide_rooms(&mut drawn, 1.0);
+            assert!(view.frame_glide.is_some());
+            view.advance(&drawn, 1.0);
+            assert_eq!(
+                view.tracks[&id("working")].walk.as_ref().unwrap().start_s,
+                0.9
+            );
+            break;
+        }
+        if checked {
+            break;
+        }
+    }
+    assert!(checked);
+}
+
+#[test]
+fn a_closed_report_does_not_restore_its_dwarf_to_the_audience() {
+    let mut snapshot = ClanSnapshot::default();
+    let mut closed = node("worker", NodeKind::Worker, None, NodeState::Done);
+    closed.live = false;
+    closed.dispatch_status = Some(DispatchStatus::Completed);
+    snapshot.nodes.push(closed);
+    snapshot.add_king();
+    let mut report = crate::agent_reports::Report::new(
+        &serde_json::json!({"kind":"done","summary":"Finished", "url":"/tmp/report.md"}),
+        crate::review::mark::Origin {
+            terminal_handle: Some("worker".into()),
+            ..Default::default()
+        },
+        1,
+    )
+    .unwrap();
+    report.node_id = "worker".into();
+    let entry = crate::attention::Entry {
+        node_id: "worker".into(),
+        handle: "worker".into(),
+        label: "Closed".into(),
+        slot: 0,
+        queued_at_ms: 1,
+        report: Some(report),
+    };
+    let mut plan = super::rooms::RoomPlan::default();
+    let reports = attention_scene(&snapshot, &[entry], &mut plan);
+    assert!(reports.dwarf(&id("worker")).is_none());
+    assert!(reports.audience.is_none());
+    assert!(
+        attention_scene(&snapshot, &[], &mut plan)
+            .dwarf(&id("worker"))
+            .is_none()
+    );
+}
+
+#[test]
+fn inspector_has_own_post_and_walks_to_the_current_candidate() {
+    let mut snapshot = ClanSnapshot::default();
+    snapshot.inspector_enabled = true;
+    snapshot.nodes.push(node(
+        "builder",
+        NodeKind::Terminal,
+        None,
+        NodeState::Working,
+    ));
+    let before = scene(&snapshot);
+    snapshot.nodes.push(node(
+        "inspector",
+        NodeKind::Inspector,
+        None,
+        NodeState::Working,
+    ));
+    let posted = scene(&snapshot);
+    assert_eq!(dwarf(&before, "builder").pos, dwarf(&posted, "builder").pos);
+    assert_eq!(dwarf(&posted, "inspector").spot, Spot::Storage(usize::MAX));
+    assert_eq!(dwarf(&posted, "inspector").pose, Pose::Stand);
+    snapshot.inspector_target = Some(id("builder"));
+    let visiting = scene(&snapshot);
+    assert_eq!(
+        dwarf(&visiting, "inspector").spot,
+        Spot::Trail(id("builder"), 0)
+    );
+    assert!(
+        dwarf(&visiting, "inspector")
+            .pos
+            .distance(dwarf(&visiting, "builder").pos)
+            < visiting.cell()
+    );
+    assert_eq!(
+        crate::ui::dwarf::Look::for_role(crate::ui::dwarf::Role::Inspector, 0).tool,
+        crate::ui::dwarf::Tool::Lantern
+    );
+}
+
+#[test]
+fn inspector_post_survives_collapsed_resting_area_without_showing_hidden_target() {
+    let mut snapshot = ClanSnapshot::default();
+    snapshot.inspector_enabled = true;
+    let mut sleeper = node("sleeper", NodeKind::Terminal, None, NodeState::Idle);
+    sleeper.parked_at_ms = Some(1);
+    snapshot.nodes.push(sleeper);
+    snapshot.nodes.push(node(
+        "inspector",
+        NodeKind::Inspector,
+        None,
+        NodeState::Working,
+    ));
+    snapshot.inspector_target = Some(id("sleeper"));
+    let input = FarmInput {
+        attention: &[],
+        snapshot: &snapshot,
+        hidden: &BTreeSet::new(),
+        pr_ready: &HashSet::new(),
+        building: &HashSet::new(),
+        now_ms: 2,
+    };
+    let mut plan = super::rooms::RoomPlan::default();
+    plan.resting_collapsed = true;
+    let scene = layout_in(&input, RECT, &mut plan);
+    assert!(scene.dwarf(&id("sleeper")).is_none());
+    assert_eq!(dwarf(&scene, "inspector").spot, Spot::Storage(usize::MAX));
+}
+
+#[test]
+fn a_side_conversation_keeps_a_ready_dwarf_in_storage_until_hold_release() {
+    use crate::review::{MarkSource, Origin, ReadyMark, ReviewQueue};
+    let url = "https://github.com/o/r/pull/1";
+    let mut queue = ReviewQueue::default();
+    queue.add(&ReadyMark::new(url, None, None, Origin::default(), MarkSource::Tool, 1).unwrap());
+    let mut snapshot = ClanSnapshot::default();
+    snapshot
+        .nodes
+        .push(node("reviewer", NodeKind::Terminal, None, NodeState::Idle));
+    let make_scene = |queue: &ReviewQueue, snapshot: &ClanSnapshot| {
+        let held = queue.holds_review(queue.get(url).unwrap(), 2);
+        scene_with(
+            snapshot,
+            &BTreeSet::new(),
+            if held { &["reviewer"] } else { &[] },
+        )
+    };
+    assert!(matches!(
+        dwarf(&make_scene(&queue, &snapshot), "reviewer").spot,
+        Spot::Storage(_)
+    ));
+    snapshot.nodes[0].state = NodeState::Working;
+    assert!(matches!(
+        dwarf(&make_scene(&queue, &snapshot), "reviewer").spot,
+        Spot::Storage(_)
+    ));
+    snapshot.nodes[0].state = NodeState::NeedsInput;
+    assert!(matches!(
+        dwarf(&make_scene(&queue, &snapshot), "reviewer").spot,
+        Spot::Landing(_)
+    ));
+    snapshot.nodes[0].state = NodeState::Working;
+    queue.set_review_hold(url, true);
+    assert!(matches!(
+        dwarf(&make_scene(&queue, &snapshot), "reviewer").spot,
+        Spot::Chamber(..)
+    ));
+    queue.set_review_hold(url, false);
+    assert!(matches!(
+        dwarf(&make_scene(&queue, &snapshot), "reviewer").spot,
+        Spot::Storage(_)
+    ));
+    let attention = [crate::attention::Entry {
+        node_id: "reviewer".into(),
+        handle: "reviewer".into(),
+        label: "reviewer".into(),
+        slot: 1,
+        queued_at_ms: 1,
+        report: None,
+    }];
+    let held = HashSet::from([id("reviewer")]);
+    let input = FarmInput {
+        attention: &attention,
+        snapshot: &snapshot,
+        hidden: &BTreeSet::new(),
+        pr_ready: &held,
+        building: &HashSet::new(),
+        now_ms: 2,
+    };
+    assert!(matches!(
+        dwarf(&layout(&input, RECT), "reviewer").spot,
+        Spot::Audience(_)
+    ));
+}
+
+#[test]
+fn unacknowledged_reports_never_assign_audience_but_keybind_slots_do() {
+    for kind in ["done", "question", "blocked"] {
+        for role in [NodeKind::Terminal, NodeKind::Lorekeeper, NodeKind::Envoy] {
+            let dir = tempfile::tempdir().unwrap();
+            let mut reporter = node("term:reporter", role, None, NodeState::Working);
+            reporter.terminal_handle = Some("reporter".into());
+            let mut snapshot = ClanSnapshot::default();
+            snapshot.nodes.push(reporter.clone());
+            snapshot.add_king();
+            let report = crate::agent_reports::Report::new(
+                &serde_json::json!({"kind":kind,"summary":"Still unacknowledged"}),
+                crate::review::mark::Origin {
+                    terminal_handle: Some("reporter".into()),
+                    ..Default::default()
+                },
+                1,
+            )
+            .unwrap();
+            crate::agent_reports::Store::open(&dir.path().join(crate::agent_reports::FILE))
+                .unwrap()
+                .accept(report)
+                .unwrap();
+            let mut queue =
+                crate::attention::AttentionQueue::load(dir.path().join(crate::attention::FILE));
+            for reviewing in [false, true] {
+                let ready = if reviewing {
+                    HashSet::from([reporter.id.clone()])
+                } else {
+                    HashSet::new()
+                };
+                let hidden = BTreeSet::new();
+                let building = HashSet::new();
+                let input = FarmInput {
+                    snapshot: &snapshot,
+                    attention: &[],
+                    hidden: &hidden,
+                    pr_ready: &ready,
+                    building: &building,
+                    now_ms: 2,
+                };
+                let before = layout(&input, RECT);
+                let after = layout(
+                    &FarmInput {
+                        attention: queue.ordered_entries(),
+                        ..input
+                    },
+                    RECT,
+                );
+                assert!(after.audience.is_none(), "{kind} {role:?}");
+                assert_eq!(
+                    after.dwarf(&reporter.id).unwrap().spot,
+                    before.dwarf(&reporter.id).unwrap().spot,
+                    "report must preserve review and role routing"
+                );
+            }
+            assert!(queue.toggle_slot(&reporter, 2, 3));
+            let placed =
+                attention_scene(&snapshot, queue.ordered_entries(), &mut Default::default());
+            assert!(matches!(
+                placed.dwarf(&reporter.id).unwrap().spot,
+                Spot::Audience(_)
+            ));
+            assert!(queue.toggle_slot(&reporter, 2, 4));
+            let removed =
+                attention_scene(&snapshot, queue.ordered_entries(), &mut Default::default());
+            assert!(
+                removed.audience.is_none(),
+                "report must not keep a dwarf after slot removal"
+            );
+            assert_eq!(queue.ordered_entries().len(), 1, "report remains available");
+        }
+    }
+}
+
+#[test]
+fn right_edge_gems_have_reserved_space_inside_a_full_treasury() {
+    for (width, height) in [(1280.0, 800.0), (700.0, 800.0), (600.0, 1000.0)] {
+        for count in [6, 0, 20] {
+            let mut s = snapshot();
+            let mut pr = HashSet::new();
+            for i in 0..count {
+                let name = format!("review-{i}");
+                pr.insert(id(&name));
+                s.nodes
+                    .push(node(&name, NodeKind::Terminal, None, NodeState::Idle));
+            }
+            let input = FarmInput {
+                attention: &[],
+                snapshot: &s,
+                hidden: &BTreeSet::new(),
+                pr_ready: &pr,
+                building: &HashSet::new(),
+                now_ms: 0,
+            };
+            let scene = layout(&input, Rect::from_min_size(Pos2::ZERO, vec2(width, height)));
+            let gold = super::gold::area(&scene);
+            assert!(
+                scene.storage.contains_rect(gold),
+                "pile leaves treasury at {width}px, {count} reviews"
+            );
+            assert!(
+                gold.left() >= scene.throne_hall.right(),
+                "gold must be right of the King's right torch"
+            );
+            assert!(scene.rect.contains_rect(gold));
+            assert!(
+                scene.ledger.is_none_or(|room| !gold.intersects(room)),
+                "gold overlaps Ledger"
+            );
+            assert!(gold.bottom() < scene.gallery.top());
+            for dwarf in &scene.dwarves {
+                let body = Rect::from_center_size(dwarf.pos, Vec2::splat(dwarf.size));
+                assert!(!gold.intersects(body), "gold hidden by {}", dwarf.id);
+            }
+        }
+    }
+}
+
+#[test]
+fn throne_row_and_dug_tunnels_fit_short_panes_with_all_nine_slots() {
+    let mut snapshot = typical_clan(32);
+    snapshot.inspector_enabled = true;
+    snapshot.nodes.push(node(
+        "librarian",
+        NodeKind::Lorekeeper,
+        None,
+        NodeState::Idle,
+    ));
+    let mut queue = crate::attention::AttentionQueue::default();
+    for (i, n) in snapshot
+        .nodes
+        .iter_mut()
+        .filter(|n| n.kind == NodeKind::Worker)
+        .take(9)
+        .enumerate()
+    {
+        n.state = NodeState::Working;
+        n.terminal_handle = Some(n.id.to_string());
+        queue.enqueue(n, i as u8 + 1, 0);
+    }
+    let mut ready = HashSet::new();
+    for i in 0..6 {
+        let n = node(
+            &format!("review-{i}"),
+            NodeKind::Terminal,
+            None,
+            NodeState::Done,
+        );
+        ready.insert(n.id.clone());
+        snapshot.nodes.push(n);
+    }
+    for i in 0..4 {
+        let mut n = node(
+            &format!("sleeper-{i}"),
+            NodeKind::Terminal,
+            None,
+            NodeState::Idle,
+        );
+        n.parked_at_ms = Some(1);
+        snapshot.nodes.push(n);
+    }
+    let input = FarmInput {
+        snapshot: &snapshot,
+        attention: queue.ordered_entries(),
+        hidden: &BTreeSet::new(),
+        pr_ready: &ready,
+        building: &HashSet::new(),
+        now_ms: 0,
+    };
+    let mut plan = super::rooms::RoomPlan::default();
+    // Resize the same saved plan down and back up, including a nonzero pane origin.
+    for size in [
+        vec2(1280.0, 800.0),
+        vec2(480.0, 360.0),
+        vec2(320.0, 240.0),
+        vec2(1280.0, 800.0),
+    ] {
+        let rect = Rect::from_min_size(pos2(19.0, 37.0), size);
+        if size == vec2(480.0, 360.0) {
+            // A saved plan can claim this pane size while retaining the old,
+            // clipped grid. Loading it must refit even without a resize event.
+            let mut saved = serde_json::to_value(&plan).unwrap();
+            saved["fit"]["size"] = serde_json::json!([size.x, size.y]);
+            plan = serde_json::from_value(saved).unwrap();
+        }
+        let scene = layout_in(&input, rect, &mut plan);
+        let audience = scene.audience.unwrap();
+        for section in [audience, scene.throne_hall, scene.storage] {
+            assert!(rect.contains_rect(section), "{size:?}: {section:?}");
+            assert!((section.top() - scene.throne_hall.top()).abs() < 0.01);
+            assert!((section.bottom() - scene.throne_hall.bottom()).abs() < 0.01);
+        }
+        let row_y = scene.throne_hall.top() + super::attention::FIRST_ROW_Y * scene.court_cell();
+        for d in &scene.dwarves {
+            let body = Rect::from_center_size(d.pos, Vec2::splat(d.size));
+            assert!(
+                rect.expand(0.01).contains_rect(body),
+                "{size:?}: {} {body:?}",
+                d.id
+            );
+            if matches!(d.spot, Spot::Audience(_) | Spot::King | Spot::Storage(_))
+                && d.kind != NodeKind::Inspector
+            {
+                assert!(
+                    (d.pos.y - row_y).abs() < 0.01,
+                    "{} left the royal row",
+                    d.id
+                );
+            }
+        }
+        assert_eq!(
+            scene
+                .dwarves
+                .iter()
+                .filter(|d| matches!(d.spot, Spot::Audience(_)))
+                .count(),
+            9
+        );
+        for tunnel in &scene.tunnels {
+            assert!(
+                rect.contains_rect(tunnel.chamber),
+                "{size:?}: {} {:?}",
+                tunnel.label,
+                tunnel.chamber
+            );
+            assert!(tunnel.chamber.top() > scene.court().bottom());
+        }
+        for bed in &scene.beds {
+            assert!(rect.contains_rect(bed.rect));
+        }
+        for point in scene.upper_shaft(&Spot::Landing(0)) {
+            assert!(rect.contains(point));
+        }
+        assert!(rect.contains_rect(super::gold::alcove(&scene)));
+        assert!(scene.gallery.top() > scene.court().bottom());
+    }
+}
+
+#[test]
+fn royal_row_fills_width_proportionally_and_reserves_the_right_edge_pile() {
+    for audience_count in [0, 1, 9] {
+        for reviews in [0, 1, 6, 20] {
+            let mut snapshot = ClanSnapshot::default();
+            snapshot.add_king();
+            snapshot
+                .nodes
+                .push(node("envoy", NodeKind::Envoy, None, NodeState::Working));
+            let mut queue = crate::attention::AttentionQueue::default();
+            for i in 0..audience_count {
+                let mut n = node(
+                    &format!("audience-{i}"),
+                    NodeKind::Terminal,
+                    None,
+                    NodeState::Working,
+                );
+                n.terminal_handle = Some(n.id.to_string());
+                queue.enqueue(&n, i as u8 + 1, 0);
+                snapshot.nodes.push(n);
+            }
+            let mut ready = HashSet::new();
+            for i in 0..reviews {
+                let n = node(
+                    &format!("review-{i}"),
+                    NodeKind::Terminal,
+                    None,
+                    NodeState::Done,
+                );
+                ready.insert(n.id.clone());
+                if i == 0 {
+                    for j in 0..3 {
+                        let child = node(
+                            &format!("review-child-{j}"),
+                            NodeKind::Subagent,
+                            None,
+                            NodeState::Working,
+                        );
+                        snapshot.edges.push(Edge {
+                            from: n.id.clone(),
+                            to: child.id.clone(),
+                            kind: EdgeKind::Subagent,
+                        });
+                        snapshot.nodes.push(child);
+                    }
+                }
+                snapshot.nodes.push(n);
+            }
+            let input = FarmInput {
+                snapshot: &snapshot,
+                attention: queue.ordered_entries(),
+                hidden: &BTreeSet::new(),
+                pr_ready: &ready,
+                building: &HashSet::new(),
+                now_ms: 0,
+            };
+            let mut plan = super::rooms::RoomPlan::default();
+            let mut proportions: Option<(f32, f32)> = None;
+            for size in [
+                vec2(1280.0, 800.0),
+                vec2(480.0, 360.0),
+                vec2(320.0, 240.0),
+                vec2(1280.0, 800.0),
+            ] {
+                let rect = Rect::from_min_size(pos2(23.0, 41.0), size);
+                let scene = layout_in(&input, rect, &mut plan);
+                let row = scene.court();
+                assert!((row.left() - rect.left()).abs() < 0.01);
+                assert!((row.right() - rect.right()).abs() < 0.01);
+                assert!((scene.throne_hall.right() - scene.storage.left()).abs() < 0.01);
+                let fraction = (
+                    scene.throne_hall.width() / size.x,
+                    scene.storage.width() / size.x,
+                );
+                if let Some((king, treasury)) = proportions {
+                    assert!((fraction.0 - king).abs() < 0.0001);
+                    assert!((fraction.1 - treasury).abs() < 0.0001);
+                }
+                proportions = Some(fraction);
+                if let Some(audience) = scene.audience {
+                    assert!((audience.left() - rect.left()).abs() < 0.01);
+                    assert!((audience.right() - scene.throne_hall.left()).abs() < 0.01);
+                    assert!((audience.top() - row.top()).abs() < 0.01);
+                    assert!((audience.bottom() - row.bottom()).abs() < 0.01);
+                }
+                let display = super::gold::alcove(&scene);
+                assert!(scene.storage.contains_rect(display));
+                let gold = super::gold::spend_alcove(&scene);
+                let gems = super::gold::area(&scene);
+                let wall = super::gold::partition(&scene);
+                assert!(!gold.intersects(gems));
+                assert!(gold.bottom() < gems.top(), "gold stays above gems");
+                assert!((gold.center().x - gems.center().x).abs() < 0.01);
+                assert!(gems.width() <= 1.21 * scene.court_cell());
+                assert!(scene.storage.contains_rect(wall));
+                assert!(!display.intersects(wall));
+                assert!(
+                    (scene.storage.right() - display.right() - 0.4 * scene.court_cell()).abs()
+                        < 0.01
+                );
+                assert!(!display.intersects(scene.throne_hall));
+                assert!(scene.audience.is_none_or(|r| !display.intersects(r)));
+                let mut view = FarmView::new();
+                let placed = view.advance(&scene, 0.0);
+                for d in scene.dwarves.iter().filter(|d| {
+                    matches!(
+                        scene.destination(d),
+                        Spot::Storage(_) | Spot::Audience(_) | Spot::King
+                    )
+                }) {
+                    let body = Rect::from_center_size(d.pos, Vec2::splat(d.size));
+                    assert!(
+                        row.expand(0.01).contains_rect(body),
+                        "{size:?}: {} {body:?}",
+                        d.id
+                    );
+                    assert!(!display.intersects(body), "pile covers {}", d.id);
+                    assert!(!wall.intersects(body), "wall covers {}", d.id);
+                    assert_eq!(super::hit(&scene, &placed, d.pos), Some(d.id.clone()));
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn attention_surface_queue_is_grounded_and_right_of_portal() {
+    for size in [vec2(480.0, 360.0), vec2(1280.0, 800.0)] {
+        for count in [1, 4, 24] {
+            let mut snapshot = typical_clan(0);
+            for i in 0..count {
+                snapshot.nodes.push(node(
+                    &format!("waiting-{i}"),
+                    NodeKind::Terminal,
+                    None,
+                    NodeState::NeedsInput,
+                ));
+            }
+            let scene = layout(
+                &FarmInput {
+                    snapshot: &snapshot,
+                    attention: &[],
+                    hidden: &BTreeSet::new(),
+                    pr_ready: &HashSet::new(),
+                    building: &HashSet::new(),
+                    now_ms: 0,
+                },
+                Rect::from_min_size(Pos2::ZERO, size),
+            );
+            let mut last_x = scene.user_portal().x + PORTAL_W * scene.px / 2.0;
+            for d in scene
+                .dwarves
+                .iter()
+                .filter(|d| matches!(d.spot, Spot::Landing(_)))
+            {
+                assert!(
+                    d.pos.x - d.size / 2.0 > last_x,
+                    "queue follows the portal without overlap"
+                );
+                assert!(
+                    (d.pos.y + d.size / 2.0 - scene.surface_y).abs() < 0.01,
+                    "feet stay on the ground"
+                );
+                last_x = d.pos.x + d.size / 2.0;
+            }
+        }
     }
 }

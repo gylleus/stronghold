@@ -5,21 +5,36 @@
 //! [`sprites`] draws them; this module ties them to egui and handles input.
 
 pub mod art;
+mod attention;
 mod beams;
+mod carts;
+mod celebrations;
+mod command_pulses;
 mod comms;
+mod court_art;
+mod cycling;
 pub mod death;
 mod envoy_effects;
 mod excavation;
+mod gold;
 pub(crate) mod hammer;
+#[cfg(test)]
+mod hover_tests;
+mod inspector;
+mod landing;
 pub mod layout;
 #[cfg(test)]
 mod layout_tests;
 mod ledger;
 pub mod mail;
 pub mod motion;
+mod name_tags;
 pub mod nature;
 pub mod nav;
+mod objects;
+mod particles;
 mod pops;
+mod pr_cheer;
 mod resting;
 pub mod rooms;
 #[cfg(test)]
@@ -29,6 +44,8 @@ pub mod rubble;
 mod rubble_tests;
 pub mod scenery;
 pub mod sprites;
+mod surface;
+pub mod three_d;
 mod tool_throw;
 mod voice;
 mod world;
@@ -146,9 +163,12 @@ pub fn hop(dist: f32, radius: f32, width: f32, height: f32) -> f32 {
 pub struct FarmResponse {
     /// The dwarf clicked this frame.
     pub clicked: Option<NodeId>,
+    /// First-person E interaction: open this dwarf's conversation.
+    pub talk_requested: Option<NodeId>,
     /// Empty ground was clicked (clears the selection, as in the clan).
     pub clicked_empty: bool,
     pub open_envoy: bool,
+    pub open_reviews: bool,
     /// Open the read-only Ledger pane.
     pub open_ledger: bool,
     /// A thrown tool hit this frame.
@@ -187,8 +207,16 @@ pub struct Placed {
 
 #[derive(Default)]
 pub struct FarmView {
+    pub three_d: three_d::View,
+    pub spend: std::sync::Arc<crate::spend::Snapshot>,
+    gold_open: bool,
+    gold_dashboard: crate::ui::token_spend::Dashboard,
+    pub hide_plain_terminals: bool,
+    attention: Vec<crate::attention::Entry>,
+    ready_to_wrap: std::collections::BTreeSet<crate::model::NodeId>,
     sprites: Option<Sprites>,
     tracks: HashMap<NodeId, Track>,
+    inspector: inspector::Patrol,
     /// Dwarf whose context menu is open (the one right-clicked last).
     context_node: Option<NodeId>,
     /// Where a selection box being dragged started, in screen points.
@@ -206,6 +234,10 @@ pub struct FarmView {
     ripples: Vec<Ripple>,
     /// Dwarves that left the clan, falling to the bottom.
     falls: Vec<Fall>,
+    celebrations: celebrations::Celebrations,
+    pr_cheers: pr_cheer::Cheers,
+    file_activity: carts::Activity,
+    command_pulses: command_pulses::Pulses,
     throws: tool_throw::Throws,
     /// The King is working on something (his chat turn runs): he hops about.
     king_busy: bool,
@@ -240,9 +272,10 @@ pub struct FarmView {
     /// rect glides, a resize does not.
     shown_rect: Option<Rect>,
     advanced_rect: Option<Rect>,
+    advanced_audience: Option<(Pos2, f32)>,
     /// Reduce motion as set for tests; the system's setting otherwise.
     reduce_motion: Option<bool>,
-    /// A heap per open worktree on the surface, and the hammer; see [`rubble`].
+    /// One shared heap of stale worktrees on the surface, and the hammer; see [`rubble`].
     rubble: rubble::RubbleView,
     /// Dwarf pixel resolution and palette; see [`art`].
     art: ArtSettings,
@@ -316,6 +349,8 @@ struct FrameShape {
     gallery: Rect,
     landing: Rect,
     throne_hall: Rect,
+    /// Court size, anchored left of the throne hall.
+    audience: Option<Vec2>,
     storage: Rect,
     comms: Option<layout::CommsRoom>,
     ledger: Option<Rect>,
@@ -329,6 +364,7 @@ impl FrameShape {
             gallery: scene.gallery,
             landing: scene.landing,
             throne_hall: scene.throne_hall,
+            audience: scene.audience.map(|room| room.size()),
             storage: scene.storage,
             comms: scene.comms,
             ledger: scene.ledger,
@@ -345,11 +381,14 @@ impl FrameShape {
             gallery: rect(self.gallery, to.gallery),
             landing: rect(self.landing, to.landing),
             throne_hall: rect(self.throne_hall, to.throne_hall),
+            audience: match (self.audience, to.audience) {
+                (Some(a), Some(b)) => Some(a + (b - a) * t),
+                (_, to) => to,
+            },
             storage: rect(self.storage, to.storage),
             comms: match (self.comms, to.comms) {
                 (Some(a), Some(b)) => Some(layout::CommsRoom {
                     chamber: rect(a.chamber, b.chamber),
-                    shaft: rect(a.shaft, b.shaft),
                     receiver: a.receiver.lerp(b.receiver, t),
                     px: num(a.px, b.px),
                 }),
@@ -362,20 +401,68 @@ impl FrameShape {
         }
     }
 
+    fn court_stacked(self) -> bool {
+        self.throne_hall.top()
+            >= self
+                .storage
+                .bottom()
+                .max(self.comms.map_or(0.0, |room| room.chamber.bottom()))
+    }
+
+    fn relocate_from(self, at: Pos2, spot: &Spot, scene: &Scene) -> Pos2 {
+        if let (Some(old), Some(new)) = (self.audience_rect(), scene.audience)
+            && old.contains(at)
+        {
+            let moved = new.right_top()
+                + (at - old.right_top()) * (scene.throne_hall.height() / self.throne_hall.height());
+            if new.contains(moved) {
+                return moved;
+            }
+        }
+        if self.gallery.contains(at) {
+            return egui::emath::RectTransform::from_to(self.gallery, scene.gallery)
+                .transform_pos(at);
+        }
+        motion::spot_anchor(spot, scene)
+    }
+
+    fn audience_rect(self) -> Option<Rect> {
+        self.audience
+            .map(|size| Rect::from_min_size(self.throne_hall.left_top() - vec2(size.x, 0.0), size))
+    }
+
     /// Draws `scene` with this scale and band, its dwarves resized to the scale.
     fn apply(self, scene: &mut Scene) {
         let ratio = self.px / scene.px;
+        let court_ratio = self.throne_hall.height() / scene.throne_hall.height();
+        let court_ids: HashSet<_> = scene
+            .dwarves
+            .iter()
+            .filter(|d| {
+                matches!(
+                    scene.destination(d),
+                    Spot::King | Spot::Audience(_) | Spot::Storage(_)
+                )
+            })
+            .map(|d| d.id.clone())
+            .collect();
         for dwarf in &mut scene.dwarves {
-            dwarf.size *= ratio;
+            dwarf.size *= if court_ids.contains(&dwarf.id) {
+                court_ratio
+            } else {
+                ratio
+            };
         }
         scene.px = self.px;
         scene.surface_y = self.surface_y;
         scene.gallery = self.gallery;
         scene.landing = self.landing;
         scene.throne_hall = self.throne_hall;
+        scene.audience = self.audience_rect();
         scene.storage = self.storage;
         scene.comms = self.comms;
         scene.ledger = self.ledger;
+        landing::arrange(scene);
         if let Some((pos, size)) = ledger::librarian(scene) {
             for dwarf in &mut scene.dwarves {
                 if dwarf.spot == Spot::Ledger {
@@ -403,12 +490,22 @@ impl FrameGlide {
 }
 
 impl FarmView {
+    pub fn toggle_resting_area(&mut self) {
+        self.rooms.resting_collapsed = !self.rooms.resting_collapsed;
+    }
+
     pub fn new() -> Self {
         Self::default()
     }
 
-    /// Ripples a call of the King across the farm, from the next frame it is drawn. Calls
-    /// made while the farm is not shown are dropped then.
+    pub fn set_ready_to_wrap(&mut self, ids: std::collections::BTreeSet<crate::model::NodeId>) {
+        self.ready_to_wrap = ids;
+    }
+
+    pub fn set_attention(&mut self, entries: &[crate::attention::Entry]) {
+        self.attention = entries.to_vec();
+    }
+
     /// How the farm's figures are drawn (the Settings window's Art section).
     pub fn set_art(&mut self, art: &ArtSettings) {
         if self.art != *art {
@@ -467,13 +564,18 @@ impl FarmView {
         self.reduce_motion.unwrap_or_else(death::reduce_motion)
     }
 
+    /// Starts the King’s ripple on the next visible frame; hidden calls are dropped.
     pub fn pulse(&mut self, pulse: Pulse) {
         self.pending.push(pulse);
     }
 
     /// Shows the whole farm again.
     pub fn fit_to_screen(&mut self) {
-        self.camera = Camera::default();
+        if self.three_d.enabled {
+            self.three_d.reset_camera();
+        } else {
+            self.camera = Camera::default();
+        }
     }
 
     fn focus(
@@ -515,6 +617,12 @@ impl FarmView {
                 }
             }
         }
+        if let Focus::Nodes(ids) = &focus
+            && scene.landing_overflow.iter().any(|d| ids.contains(&d.id))
+            && let Some(marker) = landing::marker(scene)
+        {
+            bounds = bounds.union(marker);
+        }
         if bounds.is_finite() && bounds.is_positive() {
             match focus {
                 Focus::Nodes(_) => self.camera.pan_to(scene.rect, bounds.center()),
@@ -550,6 +658,57 @@ impl FarmView {
         self.pops.push(node, cue, now_s, still);
     }
 
+    pub fn set_weekly_shipments(&mut self, count: usize) {
+        self.celebrations.weekly = count;
+    }
+
+    /// A first review-queue arrival. Missing and parked dwarves use the Treasury.
+    pub fn celebrate_pr(&mut self, id: Option<NodeId>, now_s: f64) {
+        self.pr_cheers.push(id, now_s);
+    }
+
+    pub fn celebrate_merge(&mut self, id: Option<NodeId>, now_s: f64) {
+        // One carrier per batch keeps a busy merge queue quiet.
+        if !self.celebrations.deliveries.is_empty() {
+            return;
+        }
+        let body = id
+            .as_ref()
+            .and_then(|id| self.tracks.get(id))
+            .and_then(|t| t.body);
+        self.celebrations.deliveries.push(celebrations::Delivery {
+            from_spot: id
+                .as_ref()
+                .and_then(|id| self.tracks.get(id))
+                .map(|t| t.spot.clone()),
+            id,
+            body,
+            start_s: now_s,
+            still: self.still(),
+        });
+    }
+
+    pub fn prepare_wrap_up(&mut self, id: NodeId) {
+        let body = self.tracks.get(&id).and_then(|t| t.body);
+        self.celebrations.wrapping.insert(
+            id,
+            celebrations::Wrap {
+                confirmed: false,
+                body,
+            },
+        );
+    }
+
+    pub fn confirm_wrap_up(&mut self, id: &NodeId) {
+        if let Some(wrap) = self.celebrations.wrapping.get_mut(id) {
+            wrap.confirmed = true;
+        }
+    }
+
+    pub fn cancel_wrap_up(&mut self, id: &NodeId) {
+        self.celebrations.wrapping.remove(id);
+    }
+
     /// Marks only visible targets of an accepted King close. Their bodies are held when
     /// the snapshot removes them; no change to process shutdown or the snapshot itself.
     pub fn prepare_king_close(&mut self, ids: impl Iterator<Item = NodeId>, now_s: f64) {
@@ -563,6 +722,14 @@ impl FarmView {
         }
     }
 
+    pub fn file_activity(&mut self, actor: NodeId, kind: crate::file_activity::Kind, now_s: f64) {
+        if let crate::file_activity::Kind::Command { success } = kind {
+            self.command_pulses.push(actor, success, now_s);
+        } else {
+            self.file_activity.push(actor, kind, now_s);
+        }
+    }
+
     /// Draws the farm filling the available space and handles clicks, hover and the context
     /// menu. `clan` supplies the shared selection, filters, badges, tooltips and actions.
     pub fn show(
@@ -571,12 +738,65 @@ impl FarmView {
         snapshot: &ClanSnapshot,
         clan: &mut ClanView,
     ) -> FarmResponse {
+        self.pr_cheers.tick(ui.input(|i| i.time));
+        self.three_d.controls(ui);
+        egui::Window::new("Token spend")
+            .open(&mut self.gold_open)
+            .default_width(620.0)
+            .default_height(740.0)
+            .resizable(true)
+            .vscroll(true)
+            .show(ui.ctx(), |ui| self.gold_dashboard.show(ui, &self.spend));
+        if self.three_d.enabled {
+            self.three_d.rooms.resting_collapsed = self.rooms.resting_collapsed;
+            let hidden = clan.hidden().clone();
+            let pr_ready = clan.pr_ready().clone();
+            let building = clan.building().clone();
+            let input = FarmInput {
+                snapshot,
+                attention: &self.attention,
+                hidden: &hidden,
+                pr_ready: &pr_ready,
+                building: &building,
+                now_ms: now_ms(),
+            };
+            let gold = self
+                .spend
+                .days
+                .get(&crate::spend::today())
+                .map_or(0, |d| d.tokens.output);
+            let still = self.still();
+            let (response, open_gold) = self.three_d.show(
+                ui,
+                &input,
+                clan,
+                &self.art,
+                gold,
+                still,
+                &self.pr_cheers,
+                &mut self.file_activity,
+                &mut self.command_pulses,
+            );
+            self.gold_open |= open_gold;
+            return response;
+        }
         let (rect, response) = ui.allocate_exact_size(ui.available_size(), Sense::click_and_drag());
+        ui.interact(
+            rect,
+            crate::ui::keys::hold_focus_id(),
+            Sense::focusable_noninteractive(),
+        );
+        if response.clicked() || response.drag_started() {
+            crate::ui::keys::focus_hold(ui.ctx());
+        }
         self.navigate(ui, &response);
         let now_s = ui.input(|i| i.time);
+        let mut hidden = clan.hidden().clone();
+        hidden.extend(self.celebrations.departed.iter().cloned());
         let input = FarmInput {
+            attention: &self.attention,
             snapshot,
-            hidden: clan.hidden(),
+            hidden: &hidden,
             pr_ready: clan.pr_ready(),
             building: clan.building(),
             now_ms: now_ms(),
@@ -598,6 +818,7 @@ impl FarmView {
             .retain(|r| now_s - r.start_s < RIPPLE_S + ECHO_S + ARRIVAL_S);
         self.births.retain(|t| now_s - t < BIRTH_GLOW_S);
         self.falls.retain(|f| now_s - f.start_s < f.duration());
+        self.celebrations.tick(now_s, away);
         if away {
             self.throws.clear();
         }
@@ -612,12 +833,28 @@ impl FarmView {
             |id| self.tracks.get(id).and_then(|t| t.body),
         );
         self.bury(&scene, snapshot, now_s, death::reduce_motion);
+        self.file_activity.tick(now_s, |id| carts::room(&scene, id));
         let placed = self.advance(&scene, now_s);
         let still = self.still();
         let heaps = self.rubble.layout(&scene, now_s, away, still);
         if let Some(focus) = clan.take_focus() {
             self.focus(&scene, &placed, clan, focus);
         }
+        let mut pulse_transform = self.camera.transform(rect);
+        if scene.comms.is_some() {
+            pulse_transform = self.envoy_effects.transform(pulse_transform, now_s, still);
+        }
+        self.command_pulses.tick(now_s, |id| {
+            scene.dwarves.iter().zip(&placed).any(|(d, at)| {
+                &d.id == id
+                    && command_pulses::eligible(&scene, d)
+                    && !self.celebrations.hides(id)
+                    && rect.contains(
+                        pulse_transform
+                            * (at.pos - vec2(0.0, landing::lift(d, now_s, still) * d.size)),
+                    )
+            })
+        });
         let pops = self.pops.frames(now_s);
         let effects = Effects {
             still,
@@ -627,6 +864,9 @@ impl FarmView {
             king_focused: self.king_focused,
             envoy_receipt: self.envoy_receipt,
             pops: &pops,
+            celebrations: &self.celebrations,
+            pr_cheers: &self.pr_cheers,
+            command_pulses: &self.command_pulses,
         };
         let sprites = self.sprites.get_or_insert_with(|| Sprites::load(ui.ctx()));
         sprites.begin_frame(&self.art, scene.px, now_s);
@@ -644,17 +884,12 @@ impl FarmView {
             camera_transform = self.envoy_effects.transform(camera_transform, now_s, still);
         }
         let pointer = response.hover_pos().map(|p| camera_transform.inverse() * p);
+        let gold_hovered = pointer.is_some_and(|p| gold::hit(&scene, p));
+        let spend_hovered = pointer.is_some_and(|p| gold::spend_alcove(&scene).contains(p));
         let tray_hovered = pointer.is_some_and(|p| tray_hit(&scene, p));
         let hovered = pointer
-            .filter(|_| !tray_hovered)
+            .filter(|_| !tray_hovered && !gold_hovered)
             .and_then(|p| hit(&scene, &placed, p));
-        let heap_hovered = pointer
-            .filter(|_| !tray_hovered && hovered.is_none())
-            .and_then(|p| rubble::hit(&heaps, p))
-            .cloned();
-        let ledger_hovered = pointer
-            .filter(|_| !tray_hovered && hovered.is_none() && heap_hovered.is_none())
-            .is_some_and(|p| scene.ledger.is_some_and(|room| room.contains(p)));
         let portal_frame = world::portal_frame(
             now_s,
             mail::portal_flare(self.mail.tick(now_s), now_s),
@@ -674,6 +909,18 @@ impl FarmView {
             still,
         );
 
+        gold::paint(
+            &painter,
+            sprites,
+            &scene,
+            self.celebrations.weekly,
+            &self.spend,
+        );
+        let mut captions = if self.hide_plain_terminals {
+            Vec::new()
+        } else {
+            objects::paint(ui, &painter, sprites, &scene, snapshot, pointer)
+        };
         self.envoy_receipt.repaint(ui.ctx());
         comms::paint(
             &painter,
@@ -687,12 +934,14 @@ impl FarmView {
         );
         paint_calls(&painter, sprites, &scene, &effects, now_s, true);
         pops::paint(&painter, sprites, &scene, &placed, &pops, true);
+        inspector::paint_examination(&painter, &scene, &placed, now_s, still);
         self.dwarf_art.begin_frame();
         let mut figures = Figures {
             art: &self.art,
             dwarves: &mut self.dwarf_art,
         };
-        paint_dwarves(
+        attention::paint_slots(&painter, &scene, &self.attention, palette);
+        captions.extend(paint_dwarves(
             &painter,
             sprites,
             &mut figures,
@@ -703,7 +952,54 @@ impl FarmView {
             hovered.as_ref(),
             &effects,
             ui,
+        ));
+        let captions = name_tags::layout(&painter, captions, camera_transform);
+        let tags: Vec<_> = captions
+            .iter()
+            .filter(|tag| {
+                !tag.object
+                    && scene
+                        .dwarf(&tag.id)
+                        .is_none_or(|d| d.kind != crate::model::NodeKind::Inspector)
+            })
+            .map(|tag| (tag.id.clone(), camera_transform.inverse() * tag.rect))
+            .collect();
+        let hovered = hover_with_tags(
+            &scene,
+            hovered,
+            &tags,
+            pointer.filter(|_| !tray_hovered && !gold_hovered),
         );
+        let temple_hovered = hovered.is_none()
+            && pointer.is_some_and(|p| {
+                scene.comms.is_some_and(|room| {
+                    room.chamber.contains(p) || room.receiver_rect().contains(p)
+                })
+            });
+        let heap_hovered = pointer
+            .filter(|_| !tray_hovered && !temple_hovered && hovered.is_none())
+            .and_then(|p| rubble::hit(&heaps, p))
+            .cloned();
+        let ledger_hovered = pointer
+            .filter(|_| !tray_hovered && hovered.is_none() && heap_hovered.is_none())
+            .is_some_and(|p| scene.ledger.is_some_and(|room| room.contains(p)));
+        let reviews_hovered = pointer
+            .filter(|_| {
+                !tray_hovered
+                    && hovered.is_none()
+                    && heap_hovered.is_none()
+                    && !ledger_hovered
+                    && !spend_hovered
+            })
+            .is_some_and(|p| scene.storage.contains(p));
+        if reviews_hovered && !gold_hovered {
+            response
+                .clone()
+                .on_hover_cursor(egui::CursorIcon::PointingHand)
+                .on_hover_text_at_pointer("Open Reviews");
+        }
+        attention::paint_badges(&painter, &scene, &placed, &self.attention, palette);
+        attention::paint_ready(ui, &painter, &scene, &placed, &self.ready_to_wrap, palette);
         for (dwarf, at) in scene.dwarves.iter().zip(&placed) {
             if let Some(badge) = clan.unread(&dwarf.id) {
                 let center = at.pos + vec2(dwarf.size * 0.45, -dwarf.size * 0.45);
@@ -731,6 +1027,8 @@ impl FarmView {
         }
         pops::paint(&painter, sprites, &scene, &placed, &pops, false);
         paint_falls(&painter, &mut figures, &scene, &self.falls, now_s);
+        self.celebrations
+            .paint(&painter, &mut figures, &scene, now_s);
         mail::paint(
             &painter,
             sprites,
@@ -744,7 +1042,7 @@ impl FarmView {
             sprites,
             &scene,
             &heaps,
-            heap_hovered.as_ref().map(|t| t.site.id.as_str()),
+            heap_hovered.is_some(),
             palette,
             &self.art,
         );
@@ -752,6 +1050,7 @@ impl FarmView {
         self.envoy_effects
             .paint(&painter, sprites, &scene, &placed, now_s, still);
         self.throws.paint(&painter, &mut figures, &scene, now_s);
+
         self.voice.paint(
             &painter,
             &scene,
@@ -772,10 +1071,15 @@ impl FarmView {
             tray_hovered,
             self.envoy_receipt.offset,
         );
-        sprites
-            .world
-            .borrow_mut()
-            .map_scene(ui.ctx(), painter.layer_id(), first_shape);
+        carts::paint(
+            &painter,
+            sprites,
+            &scene,
+            &placed,
+            &self.file_activity,
+            now_s,
+            still,
+        );
         zoom::apply(
             ui.ctx(),
             painter.layer_id(),
@@ -783,7 +1087,43 @@ impl FarmView {
             camera_transform,
             painter.clip_rect(),
         );
-        if response.double_clicked() && hovered.is_none() && !tray_hovered && !ledger_hovered {
+        for (target, frame) in self.pr_cheers.frames(now_s, still) {
+            let dwarf = target.and_then(|id| {
+                scene
+                    .dwarves
+                    .iter()
+                    .position(|d| &d.id == id && !matches!(d.pose, Pose::Sleep))
+            });
+            let (center, size) = dwarf
+                .map_or((gold::area(&scene).center(), scene.cell()), |index| {
+                    (placed[index].pos, scene.dwarves[index].size)
+                });
+            let center = camera_transform * center;
+            if rect.contains(center) {
+                frame.paint(&painter, center, size * camera_transform.scaling);
+            }
+        }
+
+        for tag in &captions {
+            tag.paint(&painter);
+            if tag.object && response.hover_pos().is_some_and(|p| tag.rect.contains(p)) {
+                response.clone().on_hover_text_at_pointer(tag.name());
+            }
+        }
+        sprites
+            .world
+            .borrow_mut()
+            .map_scene(ui.ctx(), painter.layer_id(), first_shape);
+        let resting_toggle = self.resting_toggle(ui, &scene, camera_transform, snapshot);
+        if response.double_clicked()
+            && hovered.is_none()
+            && !temple_hovered
+            && !tray_hovered
+            && !ledger_hovered
+            && !gold_hovered
+            && !reviews_hovered
+            && !resting_toggle
+        {
             self.camera = Camera::default();
         }
 
@@ -792,6 +1132,8 @@ impl FarmView {
             || !self.ripples.is_empty()
             || !self.births.is_empty()
             || !self.falls.is_empty()
+            || self.celebrations.animating()
+            || self.pr_cheers.active()
             || self.throws.animating()
             || !self.mail.is_empty()
             || !self.beams.is_empty()
@@ -806,19 +1148,26 @@ impl FarmView {
                 || (a.pose == Pose::King && self.king_busy)
                 || a.mark == Some(layout::Mark::Stalled)
         });
-        if walking {
+        if walking || (!still && scene.dwarves.iter().any(landing::waiting)) {
             ui.ctx().request_repaint_after(WALK_FRAME);
         } else if !still || stepping || scene.comms.is_some() || scene.gallery.is_positive() {
             ui.ctx().request_repaint_after(STEP_FRAME);
         }
+        if self.file_activity.active() || self.command_pulses.active(now_s) {
+            ui.ctx()
+                .request_repaint_after(std::time::Duration::from_millis(33));
+        }
         daylight::schedule_repaint(ui.ctx());
 
-        if tray_hovered {
+        if tray_hovered || temple_hovered {
             response
                 .clone()
                 .on_hover_cursor(egui::CursorIcon::PointingHand)
                 .on_hover_text_at_pointer(format!(
-                    "Envoy inbox: {} waiting · outbox",
+                    "Envoy · {} · {} waiting · Open inbox",
+                    self.envoy_health
+                        .unwrap_or(crate::envoy::EnvoyHealth::Stopped)
+                        .label(),
                     self.envoy_pending
                 ));
         }
@@ -827,6 +1176,22 @@ impl FarmView {
                 .clone()
                 .on_hover_ui_at_pointer(|ui| clan.node_tooltip_ui(ui, id));
         }
+        if spend_hovered && response.clicked() {
+            self.gold_open = true;
+        }
+        ui.interact(
+            camera_transform * gold::alcove(&scene),
+            ui.id().with("treasury_details"),
+            Sense::hover(),
+        )
+        .on_hover_cursor(egui::CursorIcon::PointingHand)
+        .on_hover_ui(|ui| {
+            gold::details(ui, &self.spend, self.celebrations.weekly, scene.pr_ready);
+            if ui.button("Explore token usage").clicked() {
+                self.gold_open = true;
+            }
+        });
+
         if ledger_hovered {
             let now_ms = std::time::SystemTime::now()
                 .duration_since(std::time::UNIX_EPOCH)
@@ -847,20 +1212,32 @@ impl FarmView {
         if response.secondary_clicked() {
             self.context_node = hovered.clone();
         }
-        let boxed = self.box_select(ui, &response, &scene, &placed, camera_transform);
+        let (overflow_hovered, overflow_clicked) = landing::marker(&scene)
+            .map_or((false, None), |marker| {
+                landing::overflow_ui(ui, camera_transform * marker, &scene, clan)
+            });
+        let boxed = self.box_select(ui, &response, &scene, &placed, &tags, camera_transform);
         let menu = match &self.context_node {
             Some(id) => clan.node_menu(&response, id),
             None => Default::default(),
         };
         FarmResponse {
             bonk,
-            clicked: response.clicked().then(|| hovered.clone()).flatten(),
+            talk_requested: None,
+            clicked: overflow_clicked
+                .or_else(|| response.clicked().then(|| hovered.clone()).flatten()),
             clicked_empty: response.clicked()
+                && !overflow_hovered
                 && hovered.is_none()
                 && !tray_hovered
                 && !ledger_hovered
+                && !temple_hovered
+                && !gold_hovered
+                && !reviews_hovered
+                && !resting_toggle
                 && heap_hovered.is_none(),
-            open_envoy: response.clicked() && tray_hovered,
+            open_reviews: response.clicked() && reviews_hovered,
+            open_envoy: response.clicked() && (tray_hovered || temple_hovered),
             open_ledger: response.clicked() && ledger_hovered,
             hovered,
             close_requested: menu.close,
@@ -871,6 +1248,76 @@ impl FarmView {
         }
     }
 
+    /// The expanded header follows its room; the collapsed chip stays within reach even
+    /// when the camera is panned away. Neither reserves any cells in the mine grid.
+    fn resting_toggle(
+        &mut self,
+        ui: &mut Ui,
+        scene: &Scene,
+        transform: egui::emath::TSTransform,
+        snapshot: &ClanSnapshot,
+    ) -> bool {
+        let count = snapshot.parked_nodes().count();
+        let collapsed = self.rooms.resting_collapsed;
+        let (rect, text) = if collapsed {
+            (
+                Rect::from_min_size(
+                    scene.rect.left_bottom() + vec2(8.0, -34.0),
+                    vec2(90.0, 26.0),
+                ),
+                format!("▸ 💤 {count}"),
+            )
+        } else if let Some(room) = scene
+            .tunnels
+            .iter()
+            .find(|t| t.key == TunnelKey::RestingArea)
+        {
+            let top = transform * room.label_top;
+            let width = (room.chamber.width() * transform.scaling).min(240.0);
+            let height =
+                ((rooms::LABEL_GAP * scene.cell() - scene.px) * transform.scaling).min(22.0);
+            (
+                Rect::from_min_size(top - vec2(width / 2.0, 0.0), vec2(width, height)),
+                if height < 20.0 {
+                    format!("▾ Rest · {count}")
+                } else {
+                    format!("▾ Resting area · {count}")
+                },
+            )
+        } else {
+            return false;
+        };
+        // A normal button's minimum height would cover sleepers in a dense pane.
+        let response = if rect.height() < 22.0 {
+            let response = ui.interact(
+                rect,
+                ui.id().with("compact_resting_toggle"),
+                egui::Sense::click(),
+            );
+            let visuals = ui.style().interact(&response);
+            ui.painter().rect_filled(rect, 3.0, visuals.bg_fill);
+            ui.painter().text(
+                rect.center(),
+                Align2::CENTER_CENTER,
+                text,
+                FontId::proportional(rect.height() * 0.75),
+                visuals.text_color(),
+            );
+            response
+        } else {
+            ui.put(rect, egui::Button::new(text).truncate())
+        }
+        .on_hover_text(if collapsed {
+            "Expand resting area (z)"
+        } else {
+            "Collapse resting area (z)"
+        });
+        if response.clicked() {
+            self.toggle_resting_area();
+        }
+        response.hovered() || response.clicked()
+    }
+
     /// Starts, draws and finishes a selection box dragged with the primary button from empty
     /// ground, as in the clan. Returns the dwarves it covers once released.
     fn box_select(
@@ -879,6 +1326,7 @@ impl FarmView {
         response: &egui::Response,
         scene: &Scene,
         placed: &[Placed],
+        tags: &[(NodeId, Rect)],
         transform: egui::emath::TSTransform,
     ) -> Option<(Vec<NodeId>, bool)> {
         let pointer = ui.input(|i| i.pointer.latest_pos());
@@ -886,7 +1334,7 @@ impl FarmView {
             let origin = ui.input(|i| i.pointer.press_origin()).or(pointer);
             self.box_origin = origin.filter(|o| {
                 let p = transform.inverse() * *o;
-                !tray_hit(scene, p) && hit(scene, placed, p).is_none()
+                !tray_hit(scene, p) && hit(scene, placed, p).is_none() && hit_tag(tags, p).is_none()
             });
         }
         let origin = self.box_origin?;
@@ -953,17 +1401,45 @@ impl FarmView {
     /// Glides rooms whose place changed while the view kept its size (a rearrange, or a room
     /// dug deeper) from where they were drawn, and the scale and surface band with them, and
     /// draws `scene` with them where they are on the way. A resize, a return to the farm or
-    /// Reduce motion moves them at once.
+    /// Reduce motion moves them at once. At a fixed view size, court arrival/departure or
+    /// switches between beside and stacked placement, or comms changes while a court is shown,
+    /// place rooms and occupants at once and cancel old walks. A dwarf changing spot starts
+    /// a new walk in the relocated layout.
     pub fn glide_rooms(&mut self, scene: &mut Scene, now_s: f64) {
+        self.inspector.prepare(scene);
         let rect = scene.rect;
-        let steady = !self.away && self.shown_rect == Some(rect);
+        let target = FrameShape::of(scene);
+        let court_moved = self.shown_rect == Some(rect)
+            && self.frame_shape.is_some_and(|last| {
+                (last.audience.is_some() || target.audience.is_some())
+                    && (last.audience.is_some() != target.audience.is_some()
+                        || last.court_stacked() != target.court_stacked()
+                        || last.comms.is_some() != target.comms.is_some())
+            });
+        let steady = !self.away && self.shown_rect == Some(rect) && !court_moved;
         self.shown_rect = Some(rect);
+        if court_moved && let Some(last) = self.frame_shape {
+            let previous = self.frame_glide.map_or(last, |glide| glide.at(last, now_s));
+            self.advanced_rect = None;
+            for (id, track) in &mut self.tracks {
+                if let Some(dwarf) = scene.dwarf(id)
+                    && track.spot != *scene.destination(dwarf)
+                {
+                    let from = track.walk.as_ref().map_or_else(
+                        || motion::from_unit(track.at, rect),
+                        |walk| walk.sample(rect, now_s).0,
+                    );
+                    let pos = previous.relocate_from(from, &track.spot, scene);
+                    track.at = motion::to_unit(pos, rect);
+                }
+                track.walk = None;
+            }
+        }
         if !steady {
             self.room_glides.clear();
             self.frame_glide = None;
         }
         let mut still = None;
-        let target = FrameShape::of(scene);
         if let Some(last) = self.frame_shape
             && steady
             && last != target
@@ -1041,17 +1517,50 @@ impl FarmView {
         now_s: f64,
         reduce_motion: impl Fn() -> bool,
     ) {
-        if self.away {
-            return;
-        }
         let mut still = None;
+        let finished: Vec<_> = self
+            .celebrations
+            .wrapping
+            .iter()
+            .filter(|(id, wrap)| {
+                wrap.confirmed
+                    && snapshot
+                        .nodes
+                        .iter()
+                        .find(|n| &n.id == *id)
+                        .is_none_or(|n| !n.live || n.released_at_ms.is_some())
+            })
+            .map(|(id, _)| id.clone())
+            .collect();
+        for id in finished {
+            let wrap = self.celebrations.wrapping.remove(&id).unwrap();
+            let body = self.tracks.get(&id).and_then(|t| t.body).or(wrap.body);
+            self.celebrations.departed.insert(id);
+            if !self.away
+                && let Some(body) = body
+            {
+                let still = self
+                    .reduce_motion
+                    .unwrap_or_else(|| *still.get_or_insert_with(&reduce_motion));
+                self.celebrations.farewells.push(celebrations::Farewell {
+                    body,
+                    start_s: now_s,
+                    still,
+                });
+            }
+        }
         for (id, track) in &self.tracks {
-            if let Some(body) = track.body
+            if !self.away
+                && !self.celebrations.departed.contains(id)
+                && !self.celebrations.wrapping.contains_key(id)
+                && let Some(body) = track.body
                 && !self.throws.contains(id)
                 && scene.dwarf(id).is_none()
                 && !snapshot.nodes.iter().any(|n| &n.id == id)
             {
-                let still = *still.get_or_insert_with(&reduce_motion);
+                let still = self
+                    .reduce_motion
+                    .unwrap_or_else(|| *still.get_or_insert_with(&reduce_motion));
                 self.falls.push(Fall {
                     body,
                     start_s: now_s,
@@ -1059,6 +1568,11 @@ impl FarmView {
                 });
             }
         }
+        // Finished sessions can remain as fading history nodes for several minutes.
+        // Once their farewell ran, they must neither reappear nor fall a second time.
+        self.celebrations
+            .departed
+            .retain(|id| snapshot.nodes.iter().any(|n| &n.id == id));
     }
 
     /// Starts a walk for every dwarf whose spot changed, drops finished walks and gone dwarves,
@@ -1071,26 +1585,86 @@ impl FarmView {
         let fresh = self.seen.is_empty() || self.away;
         let steady = !fresh && self.advanced_rect == Some(scene.rect);
         self.advanced_rect = Some(scene.rect);
+        let target_frame = (self.frame_glide.is_some() || !self.room_glides.is_empty())
+            .then_some(self.frame_shape)
+            .flatten();
+        let (audience_room, audience_cell) = target_frame
+            .map(|frame| (frame.audience_rect(), frame.throne_hall.height() / 3.2))
+            .unwrap_or((scene.audience, scene.court_cell()));
+        let audience = audience_room.map(|room| (room.right_top(), audience_cell));
+        let audience_steady = self.advanced_audience == audience;
+        self.advanced_audience = audience;
+        // Depart through the drawn rooms and arrive through their destination layout.
+        let routing_scene = std::cell::OnceCell::new();
+        let room_shapes = &self.room_shapes;
+        let route_scene = || {
+            if let Some(frame) = target_frame {
+                routing_scene.get_or_init(|| {
+                    let mut target = scene.clone();
+                    frame.apply(&mut target);
+                    for tunnel in &mut target.tunnels {
+                        if let Some(shape) = room_shapes.get(&tunnel.key) {
+                            (tunnel.chamber, tunnel.label_top) = shape.screen(scene.rect);
+                        }
+                    }
+                    target
+                })
+            } else {
+                scene
+            }
+        };
+        let plan_route = |from, to, from_spot: &Spot, to_spot: &Spot| {
+            let target = route_scene();
+            if target_frame.is_none() {
+                route(from, to, from_spot, to_spot, scene)
+            } else {
+                motion::route_between(from, to, from_spot, to_spot, scene, target)
+            }
+        };
         let mut still = None;
         self.tracks
             .retain(|id, _| scene.dwarves.iter().any(|a| &a.id == id));
+        if !scene
+            .dwarves
+            .iter()
+            .any(|d| d.kind == crate::model::NodeKind::Inspector)
+        {
+            self.inspector = inspector::Patrol::default();
+        }
         let mut current: HashMap<&NodeId, Placed> = HashMap::new();
         let mut placed = Vec::with_capacity(scene.dwarves.len());
         for dwarf in &scene.dwarves {
-            // Subagents keep their place behind their parent wherever it walks.
+            if dwarf.kind == crate::model::NodeKind::Inspector {
+                let still = self.reduce_motion.unwrap_or_else(death::reduce_motion);
+                placed.push(self.inspector.advance(scene, dwarf, now_s, still));
+                continue;
+            }
+            let spot = scene.destination(dwarf);
+            // Place new apprentices with their parent; existing ones walk from their own spot.
             if let Spot::Trail(parent, _) = &dwarf.spot
                 && let (Some(p), Some(parent_dwarf)) = (current.get(parent), scene.dwarf(parent))
+                && (fresh || !self.seen.contains(&dwarf.id))
             {
                 let at = Placed {
-                    pos: p.pos + (dwarf.pos - parent_dwarf.pos),
+                    pos: if p.heading.is_some() {
+                        p.pos
+                    } else {
+                        p.pos + (dwarf.pos - parent_dwarf.pos)
+                    },
                     heading: p.heading,
                 };
                 self.tracks.insert(
                     dwarf.id.clone(),
                     Track {
-                        spot: dwarf.spot.clone(),
-                        at: motion::to_unit(dwarf.pos, scene.rect),
-                        walk: None,
+                        spot: spot.clone(),
+                        at: motion::to_unit(at.pos, scene.rect),
+                        walk: p.heading.map(|_| {
+                            Walk::new(
+                                &plan_route(at.pos, dwarf.pos, spot, spot),
+                                scene.rect,
+                                now_s,
+                            )
+                        }),
                         body: None,
                     },
                 );
@@ -1105,29 +1679,27 @@ impl FarmView {
                 .tracks
                 .entry(dwarf.id.clone())
                 .or_insert_with(|| Track {
-                    spot: dwarf.spot.clone(),
+                    spot: spot.clone(),
                     at: motion::to_unit(dwarf.pos, scene.rect),
                     walk: None,
                     body: None,
                 });
-            if dwarf.spot == Spot::Ledger {
-                track.spot = dwarf.spot.clone();
+            if dwarf.spot == Spot::Ledger && track.spot == Spot::Ledger && track.walk.is_none() {
                 track.at = motion::to_unit(dwarf.pos, scene.rect);
-                track.walk = None;
             } else if born {
-                let from = scene.throne_hall.center() + vec2(0.0, 0.3 * scene.cell());
-                let path = route(from, dwarf.pos, &Spot::King, &dwarf.spot, scene);
+                let from = scene.hall_door();
+                let path = plan_route(from, dwarf.pos, &Spot::King, spot);
                 track.walk = Some(Walk::new(&path, scene.rect, now_s));
                 self.births.push(now_s);
             }
-            if track.spot != dwarf.spot {
+            if track.spot != *spot {
                 let from = match &track.walk {
                     Some(walk) => walk.sample(scene.rect, now_s).0,
                     None => motion::from_unit(track.at, scene.rect),
                 };
-                let path = route(from, dwarf.pos, &track.spot, &dwarf.spot, scene);
+                let path = plan_route(from, dwarf.pos, &track.spot, spot);
                 track.walk = Some(Walk::new(&path, scene.rect, now_s));
-                track.spot = dwarf.spot.clone();
+                track.spot = spot.clone();
             } else if steady && track.walk.is_none() && dwarf.spot != Spot::Ledger {
                 let from = motion::from_unit(track.at, scene.rect);
                 if (from - dwarf.pos).length() > 0.5
@@ -1135,7 +1707,21 @@ impl FarmView {
                         self.reduce_motion.unwrap_or_else(death::reduce_motion)
                     })
                 {
-                    track.walk = Some(Walk::glide(from, dwarf.pos, scene.rect, now_s, GLIDE_S));
+                    track.walk = Some(
+                        if audience_steady
+                            && (from.y - dwarf.pos.y).abs() > 0.5
+                            && audience_room
+                                .is_some_and(|room| room.contains(from) && room.contains(dwarf.pos))
+                        {
+                            Walk::new(
+                                &plan_route(from, dwarf.pos, &track.spot, spot),
+                                scene.rect,
+                                now_s,
+                            )
+                        } else {
+                            Walk::glide(from, dwarf.pos, scene.rect, now_s, GLIDE_S)
+                        },
+                    );
                 }
             }
             track.at = motion::to_unit(dwarf.pos, scene.rect);
@@ -1185,7 +1771,8 @@ pub fn boxed_dwarves(scene: &Scene, placed: &[Placed], rect: Rect) -> Vec<NodeId
         .iter()
         .zip(placed)
         .filter(|(dwarf, at)| {
-            Rect::from_center_size(at.pos, Vec2::splat(dwarf.size)).intersects(rect)
+            dwarf.id.as_str() != inspector::IDLE_ID
+                && Rect::from_center_size(at.pos, Vec2::splat(dwarf.size)).intersects(rect)
         })
         .map(|(dwarf, _)| dwarf.id.clone())
         .collect()
@@ -1204,10 +1791,41 @@ fn hit(scene: &Scene, placed: &[Placed], pointer: Pos2) -> Option<NodeId> {
         .iter()
         .zip(placed)
         .rev()
-        .find(|(dwarf, at)| {
-            Rect::from_center_size(at.pos, Vec2::splat(dwarf.size)).contains(pointer)
+        .filter(|(dwarf, at)| {
+            let mut bounds = Rect::from_center_size(at.pos, Vec2::splat(dwarf.size));
+            if landing::waiting(dwarf) {
+                bounds.min.y -= 0.32 * dwarf.size;
+            }
+            dwarf.id.as_str() != inspector::IDLE_ID && bounds.contains(pointer)
         })
+        // Every other dwarf has priority over the visiting Inspector.
+        .min_by_key(|(dwarf, _)| dwarf.kind == crate::model::NodeKind::Inspector)
         .map(|(dwarf, _)| dwarf.id.clone())
+}
+
+/// Other dwarves' name tags also win over the Inspector's moving body.
+fn hover_with_tags(
+    scene: &Scene,
+    body: Option<NodeId>,
+    tags: &[(NodeId, Rect)],
+    pointer: Option<Pos2>,
+) -> Option<NodeId> {
+    if body.as_ref().is_some_and(|id| {
+        scene
+            .dwarf(id)
+            .is_none_or(|d| d.kind != crate::model::NodeKind::Inspector)
+    }) {
+        body
+    } else {
+        pointer.and_then(|p| hit_tag(tags, p)).or(body)
+    }
+}
+
+fn hit_tag(tags: &[(NodeId, Rect)], pointer: Pos2) -> Option<NodeId> {
+    tags.iter()
+        .rev()
+        .find(|(_, rect)| rect.contains(pointer))
+        .map(|(id, _)| id.clone())
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1249,21 +1867,18 @@ fn paint_ground(
     rubble_view.paint_heaps(painter, sprites, scene, heaps, palette, now_s);
     let plants = scenery::surface(scene);
     // Shafts up from the gallery to the landing, the throne hall and storage.
-    let gy = scene.gallery.center().y;
-    let up = |x: f32, top: f32| {
-        Rect::from_min_max(egui::pos2(x - 0.6 * a, top), egui::pos2(x + 0.6 * a, gy))
-    };
-    for shaft in [
-        up(scene.entrance_x(), scene.surface_y - px),
-        up(
-            scene.throne_hall.center().x,
-            scene.throne_hall.bottom() - px,
-        ),
-        up(scene.storage.center().x, scene.storage.bottom() - px),
-    ] {
-        sprites.passage(painter, shaft, px);
-        sprites.ladder(painter, shaft, px);
+    let king_shaft = scene.king_shaft();
+    sprites.passage(painter, king_shaft, px);
+    sprites.ladder(painter, king_shaft, px);
+    for spot in [Spot::Landing(0), Spot::Storage(0), Spot::Comms] {
+        sprites.shaft_path(
+            painter,
+            &scene.upper_shaft(&spot),
+            scene.upper_shaft_half_width(&spot),
+            px,
+        );
     }
+    attention::paint_access(painter, sprites, scene);
     let ladder = scene.work_ladder();
     sprites.passage(painter, ladder, px);
     for gallery in scene
@@ -1273,9 +1888,6 @@ fn paint_ground(
     {
         sprites.passage(painter, gallery, px);
         sprites.gallery(painter, gallery, px);
-    }
-    for wall in scene.work_walls() {
-        sprites.masonry(painter, wall);
     }
     for tunnel in &scene.tunnels {
         let local = scene.tunnel_ladder(tunnel);
@@ -1306,9 +1918,33 @@ fn paint_ground(
         sprites.deco(painter, plant.deco, plant.foot, px, 1.0);
     }
     ledger::paint(painter, sprites, scene, ledger_count);
-    sprites.masonry(painter, scene.throne_hall);
-    sprites.throne_hall(painter, scene.throne_hall, px);
-    sprites.masonry(painter, scene.storage);
+    sprites.court(painter, scene);
+    let shaft = scene.upper_shaft(&Spot::Landing(0));
+    sprites.shaft_path(
+        painter,
+        &shaft,
+        scene.upper_shaft_half_width(&Spot::Landing(0)),
+        scene.court_cell() / layout::CELL,
+    );
+    let court_px = scene.court_cell() / layout::CELL;
+    // The seat and red carpet share a floor with the treasury and Audience slots.
+    let seat = Rect::from_min_max(
+        scene.throne_hall.min,
+        scene.throne_hall.max - vec2(0.0, 0.8 * scene.court_cell()),
+    );
+    sprites.throne_hall(painter, seat, court_px);
+    attention::paint_room(painter, sprites, scene, palette);
+    gold::paint_partition(painter, scene);
+    label(
+        painter,
+        scene.throne_hall.center_top() + vec2(0.0, 2.0 * court_px),
+        Align2::CENTER_TOP,
+        "Throne room",
+        FontId::proportional((5.0 * court_px).clamp(9.0, 18.0)),
+        scene.throne_hall.width(),
+        court_px,
+        palette,
+    );
     for tunnel in &scene.tunnels {
         if tunnel.key == TunnelKey::RestingArea {
             resting::paint(painter, sprites, scene, tunnel, still);
@@ -1337,19 +1973,14 @@ fn paint_ground(
     // A single header line leaves the status bubbles clear of the name and task count.
     let font = FontId::monospace(9.0 + 2.0 * px);
     for tunnel in &scene.tunnels {
+        if tunnel.key == TunnelKey::RestingArea {
+            // The resting area's header is an interactive collapse button.
+            continue;
+        }
         let top = tunnel.label_top;
         let width = tunnel.chamber.width() + 0.4 * a;
         let title = match tunnel.tasks {
             Some((done, total)) => format!("{done}/{total} · {}", tunnel.label),
-            None if tunnel.key == TunnelKey::RestingArea
-                && scene.beds.iter().any(|b| b.sleeper.is_some()) =>
-            {
-                format!(
-                    "{} · {} parked",
-                    tunnel.label,
-                    scene.beds.iter().filter(|b| b.sleeper.is_some()).count()
-                )
-            }
             None => tunnel.label.clone(),
         };
         let text = label(
@@ -1382,41 +2013,17 @@ fn paint_ground(
         &crate::user::name(),
         FontId::monospace(10.0 + 2.0 * px),
     );
+    let px = court_px;
     label(
         painter,
-        scene.storage.left_top() + vec2(4.0 * px, 3.0 * px),
-        Align2::LEFT_TOP,
-        "Treasury · Ready for review",
-        font,
+        scene.storage.center_top() + vec2(0.0, 3.0 * px),
+        Align2::CENTER_TOP,
+        "Treasury",
+        FontId::monospace((5.0 * px).clamp(8.0, 18.0)),
         scene.storage.width(),
         px,
         palette,
     );
-    sprites.standing(
-        painter,
-        world::Prop::Chest,
-        scene.storage.left_bottom() + vec2(18.0, -3.0) * px,
-        px,
-        1.0,
-    );
-    // Each PR adds gold and one cut gem to the treasury.
-    for (i, dwarf) in scene
-        .dwarves
-        .iter()
-        .filter(|a| {
-            matches!(a.spot, layout::Spot::Storage(_)) && a.mark == Some(layout::Mark::PrReady)
-        })
-        .enumerate()
-    {
-        let (row, col) = (i / 4, i % 4);
-        let min = scene.storage.left_top()
-            + vec2(30.0 + col as f32 * 20.0, 13.0 + row as f32 * 12.0) * px;
-        sprites.pile(
-            painter,
-            Rect::from_min_size(min, vec2(18.0, 14.0) * px),
-            (dwarf::seed_of(dwarf.id.as_str()) % 3) as u8,
-        );
-    }
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1431,7 +2038,8 @@ fn paint_dwarves(
     hovered: Option<&NodeId>,
     effects: &Effects,
     ui: &Ui,
-) {
+) -> Vec<name_tags::Caption> {
+    let mut tags = Vec::new();
     let px = scene.px;
     let origin = king_center(scene);
     let max_r = farthest(scene, origin);
@@ -1440,6 +2048,9 @@ fn paint_dwarves(
     let palette = Palette::new(daylight::daylight());
     let hover = ui.visuals().widgets.hovered.fg_stroke.color;
     for (dwarf, at) in scene.dwarves.iter().zip(placed) {
+        if effects.celebrations.hides(&dwarf.id) {
+            continue;
+        }
         let walking = at.heading.is_some();
         let mut cell = Rect::from_center_size(at.pos, Vec2::splat(dwarf.size));
         if dwarf.kind == crate::model::NodeKind::Envoy {
@@ -1450,7 +2061,7 @@ fn paint_dwarves(
             Some(h) if h.x.abs() > 0.1 => h.x > 0.0,
             _ => dwarf.facing_right,
         };
-        if !walking {
+        if !walking && !landing::waiting(dwarf) {
             match dwarf.pose {
                 Pose::Dig | Pose::Build => {
                     cell = cell.translate(vec2(0.0, -((step % 2) as f32) * tpx))
@@ -1484,6 +2095,12 @@ fn paint_dwarves(
         ));
         // The name tag stays on the floor; a sleeper in bed lies on its mattress.
         let tag_at = cell.center_bottom();
+        if !walking {
+            cell = cell.translate(vec2(
+                0.0,
+                -landing::lift(dwarf, now_s, effects.still) * dwarf.size,
+            ));
+        }
         let bed = scene
             .beds
             .iter()
@@ -1549,11 +2166,45 @@ fn paint_dwarves(
             }
             continue;
         }
-        figures.body(painter, &figure, cell, px, now_s);
+        if let Some(frame) = effects
+            .pr_cheers
+            .frame(&dwarf.id, now_s, effects.still)
+            .filter(|frame| !frame.still && dwarf.pose != Pose::Sleep)
+        {
+            let pose = frame.pose();
+            figures.dwarves.paint_posed(
+                painter,
+                figures.art,
+                &art::PosedFigure {
+                    key: figure.key,
+                    look: &figure.look,
+                    pose: &pose,
+                    foot: cell.center_bottom() - vec2(0.0, frame.lift() * dwarf.size),
+                    height: dwarf.size,
+                    facing_right,
+                    alpha: dwarf.alpha,
+                    layer: art::DwarfLayer::Body,
+                },
+                px,
+            );
+        } else {
+            figures.body(painter, &figure, cell, px, now_s);
+        }
+        if let Some(frame) = effects
+            .command_pulses
+            .frame(&dwarf.id, now_s, effects.still)
+        {
+            let lift = effects
+                .pr_cheers
+                .frame(&dwarf.id, now_s, effects.still)
+                .map_or(0.0, |f| f.lift())
+                * dwarf.size;
+            frame.paint(painter, cell.center() - vec2(0.0, lift), dwarf.size);
+        }
         if let Some(bed) = bed {
             sprites.blanket(painter, bed.rect, cell, tpx, dwarf.alpha);
         }
-        if !walking && dwarf.pose == Pose::Dig {
+        if !walking && dwarf.pose == Pose::Dig && !landing::waiting(dwarf) {
             let seed = (dwarf.pos.x * 0.37 + dwarf.pos.y * 0.11).rem_euclid(1.0);
             let t = (now_s * 6.0).floor() / 6.0;
             sprites.dirt(painter, cell, facing_right, tpx, t, seed);
@@ -1561,10 +2212,16 @@ fn paint_dwarves(
         if !walking && dwarf.mark == Some(layout::Mark::Stalled) {
             sprites.bonk(painter, cell, tpx, step);
         }
-        if let Some(mark) = dwarf.mark
+        if let Some(mark) = dwarf
+            .mark
+            .or_else(|| landing::waiting(dwarf).then_some(layout::Mark::Alert))
             && !walking
         {
-            let size = (16.0 * px).max(layout::CELL * (tpx - 1.0).max(1.0));
+            let size = if landing::waiting(dwarf) {
+                dwarf.size
+            } else {
+                (16.0 * px).max(layout::CELL * (tpx - 1.0).max(1.0))
+            };
             let mut anchor = cell.center() + vec2(0.25 * dwarf.size, -tpx);
             if mark == layout::Mark::Sleep {
                 // Bedside snores stay under the ceiling, clear of the room's sign.
@@ -1592,16 +2249,21 @@ fn paint_dwarves(
         }
         if let Some(name) = &dwarf.tag {
             let selected = selection.contains(&dwarf.id);
-            let width = 2.0 * scene.cell() - 2.0 * px;
-            tag(
-                painter,
-                tag_at,
-                name,
-                px,
-                width,
-                selected.then_some(accent),
-                palette,
-            );
+            tags.push(name_tags::Caption {
+                id: dwarf.id.clone(),
+                object: false,
+                name: name.clone(),
+                top: tag_at,
+                bounds: name_tags::room_bounds(scene, at.pos),
+                font_size: 8.0 + 1.5 * px,
+                padding: px,
+                color: palette.label,
+                fill: Some(if selected {
+                    accent
+                } else {
+                    palette.label_shadow.gamma_multiply(0.75)
+                }),
+            });
         }
         let ring = cell.expand(px);
         if selection.contains(&dwarf.id) {
@@ -1610,6 +2272,7 @@ fn paint_dwarves(
             painter.rect_stroke(ring, 0.0, Stroke::new(1.0, hover), StrokeKind::Outside);
         }
     }
+    tags
 }
 
 /// Pixel rendering settings and cache for this frame's dwarves.
@@ -1635,13 +2298,14 @@ fn dwarf_look(dwarf: &layout::Dwarf) -> Look {
         NodeKind::Subagent => Role::Apprentice,
         NodeKind::Envoy => Role::RunePriest,
         NodeKind::Lorekeeper => Role::Librarian,
+        NodeKind::Inspector => Role::Inspector,
         NodeKind::Worker | NodeKind::Terminal => Role::Miner,
     };
     let mut look = Look::for_role(role, dwarf::seed_of(dwarf.id.as_str()));
     let coat = Coat::new(dwarf.agent.as_ref());
     art::dress(&mut look, coat);
     if dwarf.state == crate::model::NodeState::Stalled
-        && !matches!(role, Role::RunePriest | Role::Librarian)
+        && !matches!(role, Role::RunePriest | Role::Librarian | Role::Inspector)
     {
         look.hat = dwarf::Hat::Helmet;
     }
@@ -1651,6 +2315,12 @@ fn dwarf_look(dwarf: &layout::Dwarf) -> Look {
 /// What `dwarf` is doing. Only work moves: waiting, sleeping and failed dwarves hold
 /// a pose.
 fn dwarf_action(dwarf: &layout::Dwarf, walking: bool, carrying: bool, king_busy: bool) -> Action {
+    if dwarf.kind == crate::model::NodeKind::Inspector
+        && matches!(dwarf.spot, Spot::Trail(..))
+        && !walking
+    {
+        return Action::Read;
+    }
     use crate::model::NodeState;
     if dwarf.kind == crate::model::NodeKind::Envoy {
         return if dwarf.state == NodeState::Working {
@@ -1665,6 +2335,9 @@ fn dwarf_action(dwarf: &layout::Dwarf, walking: bool, carrying: bool, king_busy:
             Pose::Write => Action::Write,
             _ => Action::Still,
         };
+    }
+    if !walking && landing::waiting(dwarf) {
+        return Action::Wait;
     }
     match dwarf.pose {
         _ if walking && carrying => Action::Carry,
@@ -1706,6 +2379,7 @@ fn paint_falls(
             }
             crate::model::NodeKind::Envoy => Role::RunePriest,
             crate::model::NodeKind::Lorekeeper => Role::Librarian,
+            crate::model::NodeKind::Inspector => Role::Inspector,
             _ => Role::Miner,
         };
         let mut dwarf = Look::for_role(role, fall.body.seed);
@@ -1724,9 +2398,6 @@ fn paint_falls(
     }
 }
 
-/// Lines a name tag wraps onto before it is cut.
-const TAG_ROWS: usize = 2;
-
 /// Opacity of the plate behind a room's label.
 const LABEL_PLATE_ALPHA: f32 = 0.78;
 
@@ -1742,6 +2413,9 @@ struct Effects<'a> {
     king_focused: bool,
     envoy_receipt: crate::ui::envoy_receipt::ReceiptCue,
     pops: &'a [(NodeId, crate::ui::state_pop::PopFrame)],
+    celebrations: &'a celebrations::Celebrations,
+    pr_cheers: &'a pr_cheer::Cheers,
+    command_pulses: &'a command_pulses::Pulses,
 }
 
 /// Where the King sits.
@@ -1882,36 +2556,6 @@ fn label(
     );
     painter.galley(rect.min, galley, palette.label);
     rect
-}
-
-/// A dwarf's name tag under `top`: light text on a dark chip, or on `highlight` when the dwarf is
-/// selected.
-fn tag(
-    painter: &egui::Painter,
-    top: Pos2,
-    name: &str,
-    px: f32,
-    width: f32,
-    highlight: Option<egui::Color32>,
-    palette: Palette,
-) {
-    let font = FontId::proportional(8.0 + 1.5 * px);
-    let mut job = egui::text::LayoutJob::simple(name.to_string(), font, palette.label, 0.0);
-    job.wrap = egui::text::TextWrapping {
-        max_width: (width - 2.0 * px).max(8.0),
-        max_rows: TAG_ROWS,
-        break_anywhere: false,
-        overflow_character: Some('…'),
-    };
-    job.halign = egui::Align::Center;
-    let galley = painter.layout_job(job);
-    // Centered lines sit around x = 0 in the galley; place its rect's middle under `top`.
-    let text = galley.rect;
-    let origin = top - vec2(text.center().x, text.top());
-    let chip = text.translate(origin.to_vec2()).expand2(vec2(px, 0.0));
-    let fill = highlight.unwrap_or(palette.label_shadow.gamma_multiply(0.75));
-    painter.rect_filled(chip, 0.0, fill);
-    painter.galley(origin, galley, palette.label);
 }
 
 fn now_ms() -> i64 {

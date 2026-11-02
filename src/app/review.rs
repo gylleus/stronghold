@@ -1,5 +1,5 @@
 //! The app side of the review queue: ingests marks (control API and pending file), applies
-//! GitHub reads, notifies, saves, and draws the queue in the King panel,
+//! GitHub reads, notifies, saves, and draws the Reviews pane,
 //! the top bar and the clan's "PR" badges.
 
 use std::collections::HashSet;
@@ -12,6 +12,7 @@ use super::{StrongholdApp, now_ms, repaint_once};
 use crate::control::{ControlError, ErrorCode};
 use crate::model::NodeId;
 use crate::notify::{Incoming, Severity, Source};
+use crate::orca::review::{OpenRequest, OpenWhat};
 use crate::review::github::GhCli;
 use crate::review::mark::{self, Origin};
 use crate::review::poller::{GithubPoller, POLL_INTERVAL};
@@ -20,26 +21,25 @@ use crate::review::view::{
     AgentRef, ReviewRow, check_ready_origin, queue_json, resolve_agent, rows,
 };
 use crate::review::{ReadyMark, ReviewCommand};
-use crate::ui::review::{ReviewAction, SectionState};
+use crate::ui::review::ReviewAction;
 
 /// How often merged/closed and long-resolved entries are dropped.
 const PRUNE_EVERY_MS: i64 = 10_000;
 
 pub(super) struct AppReview {
-    queue: ReviewQueue,
+    pub(super) queue: ReviewQueue,
+    link_node: Option<NodeId>,
+    link_url: String,
     /// Where the queue is saved; `None` keeps it in memory.
-    path: Option<PathBuf>,
+    pub(super) path: Option<PathBuf>,
     poller: GithubPoller,
     /// The queue changed since it was last saved.
     dirty: bool,
     /// URLs last handed to the poller.
     watched: Vec<String>,
     last_prune_ms: i64,
-    /// Visible rows last frame, to open the section when the first one arrives.
-    last_count: usize,
-    /// Open the section (and scroll to it) on the next draw.
-    open_request: bool,
-    scroll_request: bool,
+    discovery_targets: Vec<crate::review::discovery::Target>,
+    seen_reports: HashSet<String>,
 }
 
 impl AppReview {
@@ -60,27 +60,37 @@ impl AppReview {
             queue.add(m);
         }
         let poller = GithubPoller::spawn(GhCli::default(), POLL_INTERVAL, Some(repaint_once(ctx)));
-        Self::with(queue, Some(path), poller, !taken.is_empty())
+        let mut review = Self::with(queue, Some(path.clone()), poller, !taken.is_empty());
+        // A dwarf's newest report replaces its previous report in the attention store.
+        // History preserves those earlier PR links, including handovers before this build.
+        match crate::history::History::new(path.parent().expect("queue parent")).read() {
+            Ok(history) => {
+                for report in history.events.into_iter().filter_map(|e| e.report) {
+                    if review.seen_reports.insert(report.id.clone()) {
+                        for mark in crate::review::discovery::report_marks(&report) {
+                            review.dirty |= review.queue.add(&mark) != AddOutcome::Unchanged;
+                        }
+                    }
+                }
+            }
+            Err(e) => log::warn!("review: reading historical report URLs: {e}"),
+        }
+        review
     }
 
     fn with(queue: ReviewQueue, path: Option<PathBuf>, poller: GithubPoller, dirty: bool) -> Self {
         Self {
             queue,
+            link_node: None,
+            link_url: String::new(),
             path,
             poller,
             dirty,
             watched: Vec::new(),
             last_prune_ms: 0,
-            last_count: 0,
-            open_request: false,
-            scroll_request: false,
+            discovery_targets: Vec::new(),
+            seen_reports: HashSet::new(),
         }
-    }
-
-    /// Opens and scrolls to the section on the next draw of the King panel.
-    pub(super) fn request_open(&mut self) {
-        self.open_request = true;
-        self.scroll_request = true;
     }
 }
 
@@ -105,24 +115,104 @@ impl StrongholdApp {
 
     /// Per frame: applies GitHub reads, prunes, keeps the poller's
     /// watch list current, notifies about new entries, marks clan nodes and saves.
-    pub(super) fn poll_review(&mut self) {
+    pub(super) fn poll_review(&mut self, ctx: &egui::Context) {
         let now = now_ms();
+        let mut rang = false;
+        for mark in self.review.poller.discoveries() {
+            self.review.dirty |= self.review.queue.add(&mark) != AddOutcome::Unchanged;
+        }
         for (url, result) in self.review.poller.updates() {
-            self.review.queue.apply_status(&url, result, now);
+            let agent = self
+                .review
+                .queue
+                .get(&url)
+                .and_then(|e| self.review_agent(&e.origin))
+                .filter(|a| a.live)
+                .map(|a| a.id);
+            if self.review.queue.apply_status(&url, result, now) {
+                self.farm.celebrate_merge(agent, ctx.input(|i| i.time));
+                rang = true;
+            }
             self.review.dirty = true;
+            self.overlays_changed = true;
         }
         if now - self.review.last_prune_ms >= PRUNE_EVERY_MS {
             self.review.last_prune_ms = now;
-            self.review.dirty |= self.review.queue.prune(now);
+            if let Some(data) = &self.data {
+                let targets = crate::review::discovery::targets(data);
+                if targets != self.review.discovery_targets {
+                    self.review.poller.discover(targets.clone());
+                    self.review.discovery_targets = targets;
+                }
+            }
+
+            // Reports are persisted by both report_to_karl and its deprecated alias, even
+            // while the window is offline. Replay each once, including historical reports.
+            if let Some(path) = &self.review.path {
+                for mark in mark::take_pending(&path.with_file_name(mark::PENDING_FILE)) {
+                    self.review.dirty |= self.review.queue.add(&mark) != AddOutcome::Unchanged;
+                }
+                match crate::agent_reports::Store::open(
+                    &path.with_file_name(crate::agent_reports::FILE),
+                ) {
+                    Ok(store) => {
+                        for report in store.reports {
+                            if self.review.seen_reports.insert(report.id.clone()) {
+                                for mark in crate::review::discovery::report_marks(&report) {
+                                    self.review.dirty |=
+                                        self.review.queue.add(&mark) != AddOutcome::Unchanged;
+                                }
+                            }
+                        }
+                    }
+                    Err(e) => log::warn!("review: reading report URLs: {e}"),
+                }
+            }
+            let archived = self.review.path.as_ref().map_or(Ok(()), |path| {
+                self.review.queue.archive_merges(
+                    &crate::history::History::new(path.parent().expect("queue parent")),
+                    now,
+                )
+            });
+            match archived {
+                Ok(()) => self.review.dirty |= self.review.queue.prune(now),
+                Err(e) => log::warn!("keeping review entries: history write failed: {e}"),
+            }
         }
         let urls = self.review.queue.poll_urls();
         if urls != self.review.watched {
             self.review.poller.watch(urls.clone());
             self.review.watched = urls;
         }
+        let arrivals = self.review.queue.take_celebrations(now);
+        if !arrivals.is_empty() {
+            self.review.dirty = true;
+            // Commit receipts before showing anything, including when the hold is hidden.
+            if self.save_review() {
+                let time = ctx.input(|i| i.time);
+                for entry in &arrivals {
+                    let agent = self
+                        .review_agent(&entry.origin)
+                        .filter(|a| {
+                            a.live
+                                && self
+                                    .snapshot
+                                    .as_ref()
+                                    .and_then(|s| s.node(&a.id))
+                                    .is_none_or(|n| !n.is_parked())
+                        })
+                        .map(|a| a.id);
+                    self.farm.celebrate_pr(agent, time);
+                }
+                ctx.request_repaint();
+            } else {
+                self.review.queue.retry_celebrations(&arrivals);
+            }
+        }
         let new = self.review.queue.take_new(now);
         if !new.is_empty() {
             self.review.dirty = true;
+            self.overlays_changed = true;
             if self.whip_window.whip().notify {
                 for entry in &new {
                     let notification = self.review_notification(entry);
@@ -130,29 +220,30 @@ impl StrongholdApp {
                 }
             }
         }
-        let rows = self.review_rows(now);
-        if rows.len() > self.review.last_count && self.review.last_count == 0 {
-            self.review.open_request = true;
+        self.farm
+            .set_weekly_shipments(self.review.queue.shipments.count(now));
+        if rang {
+            self.ship_bell();
+            ctx.request_repaint();
         }
-        self.review.last_count = rows.len();
-        let nodes: HashSet<NodeId> = rows
-            .iter()
-            .filter_map(|r| r.agent.as_ref().map(|a| a.id.clone()))
-            .collect();
-        self.clan.set_pr_ready(nodes);
+        let rows = self.review_rows(now);
+        self.clan
+            .set_pr_ready(held_review_nodes(&self.review.queue, &rows, now));
         self.save_review();
     }
 
-    fn save_review(&mut self) {
+    fn save_review(&mut self) -> bool {
         if !self.review.dirty {
-            return;
+            return true;
         }
-        self.review.dirty = false;
         if let Some(path) = &self.review.path
             && let Err(e) = self.review.queue.save(path)
         {
             log::warn!("review: saving {}: {e}", path.display());
+            return false;
         }
+        self.review.dirty = false;
+        true
     }
 
     fn review_notification(&self, entry: &crate::review::Entry) -> Incoming {
@@ -210,6 +301,7 @@ impl StrongholdApp {
             mark.origin
         );
         self.review.dirty = true;
+        self.overlays_changed = true;
         let url = mark.pr.url();
         // A new PR is read when it joins the watch list; a known one is read again now.
         if outcome != AddOutcome::New {
@@ -249,42 +341,158 @@ impl StrongholdApp {
             ));
         }
         self.review.dirty = true;
+        self.overlays_changed = true;
         self.save_review();
         Ok(json!({ "url": url, "resolved": if reviewed { "reviewed" } else { "dismissed" } }))
     }
 
-    /// The top bar's badge; a click opens the queue in the King panel.
     pub(super) fn review_badge(&mut self, ui: &mut egui::Ui) {
-        if crate::ui::review::review_badge(ui, self.review.last_count) {
+        let rows = self.review_rows(now_ms());
+        let ready = rows
+            .iter()
+            .filter(|r| r.section == crate::review::view::ReviewSection::Ready)
+            .count();
+        let needs_look = rows
+            .iter()
+            .filter(|r| r.section == crate::review::view::ReviewSection::NeedsLook)
+            .count();
+        if crate::ui::reviews::review_badge(ui, ready, needs_look) {
             self.open_review_queue();
         }
     }
 
-    /// Selects the King and opens the review section (badge, palette).
     pub(super) fn open_review_queue(&mut self) {
-        self.select_king();
-        self.review.request_open();
+        self.review_open_requested = true;
     }
 
-    /// What the King panel's review section draws this frame: its rows, the GitHub outage
-    /// note and whether to open and scroll to it (a pending request is taken).
-    pub(super) fn review_view(
-        &mut self,
-        now_ms: i64,
-    ) -> (Vec<ReviewRow>, Option<String>, SectionState) {
-        let state = SectionState {
-            open: std::mem::take(&mut self.review.open_request),
-            scroll: std::mem::take(&mut self.review.scroll_request),
+    pub(super) fn reviews_pane(&mut self, ui: &mut egui::Ui, now_ms: i64) {
+        let rows = self.review_rows(now_ms);
+        let action =
+            crate::ui::reviews::reviews(ui, &rows, self.review.queue.github_unavailable(), now_ms);
+        if let Some(id) = action.and_then(|a| self.apply_review_action(a)) {
+            self.select_and_focus(id);
+        }
+    }
+
+    pub(super) fn open_node_review(&mut self, id: &NodeId, what: OpenWhat) {
+        let handle = self
+            .snapshot
+            .as_ref()
+            .and_then(|s| s.node(id))
+            .and_then(|n| n.terminal_handle.clone());
+        let mut pr = None;
+        if what == OpenWhat::Pr {
+            let rows = self.review_rows(now_ms());
+            let matches: Vec<_> = rows
+                .iter()
+                .filter(|r| r.agent.as_ref().is_some_and(|a| &a.id == id))
+                .collect();
+            if matches.len() > 1 {
+                self.orca_review_feedback(Err(
+                    "Multiple PRs for this dwarf; choose one in the review queue".into(),
+                ));
+                return;
+            }
+            pr = matches
+                .first()
+                .and_then(|r| crate::review::PrRef::parse(&r.url));
+        }
+        self.submit_orca_review(handle, OpenRequest { what, pr });
+    }
+
+    fn submit_orca_review(&mut self, handle: Option<String>, request: OpenRequest) {
+        let handle = handle.or_else(|| request.pr.as_ref().map(|_| String::new()));
+        let Some(handle) = handle else {
+            self.orca_review_feedback(Err(
+                "No terminal for this review; select a live dwarf".into()
+            ));
+            return;
         };
-        let note = self.review.queue.github_unavailable().map(str::to_owned);
-        (self.review_rows(now_ms), note, state)
+        let request = crate::ui::terminal::ActionRequest {
+            action: crate::actions::Action::Review { handle, request },
+            kind: crate::ui::terminal::InputKind::Open,
+        };
+        let id = self.actions.submit(request.action.clone());
+        self.input.submitted(id, &request);
+    }
+
+    pub(super) fn orca_review_done(&mut self, result: &crate::actions::ActionResult) {
+        if matches!(result.action, crate::actions::Action::Review { .. }) {
+            self.orca_review_feedback(result.outcome.clone().map(|()| {
+                result
+                    .note
+                    .clone()
+                    .unwrap_or_else(|| "Opened in Orca".into())
+            }));
+        }
+    }
+
+    fn orca_review_feedback(&mut self, result: Result<String, String>) {
+        let (severity, message) = match result {
+            Ok(message) => (Severity::Info, message),
+            Err(message) => (Severity::Warn, message),
+        };
+        self.raise(Incoming::new(
+            Source::Review,
+            severity,
+            "Review in Orca",
+            &message,
+        ));
+    }
+
+    pub(super) fn orca_link_dialog(&mut self, ctx: &egui::Context) {
+        let Some(id) = self.review.link_node.clone() else {
+            return;
+        };
+        let mut open = true;
+        let mut submit = false;
+        egui::Window::new("Link in Orca")
+            .collapsible(false)
+            .open(&mut open)
+            .show(ctx, |ui| {
+                ui.label("Open a link beside this dwarf’s terminal");
+                ui.text_edit_singleline(&mut self.review.link_url);
+                let valid = crate::orca::review::validate_url(&self.review.link_url);
+                submit = ui
+                    .add_enabled(valid.is_ok(), egui::Button::new("Open in Orca"))
+                    .clicked();
+                if !self.review.link_url.is_empty()
+                    && let Err(error) = valid
+                {
+                    ui.label(error);
+                }
+            });
+        if submit {
+            self.open_node_review(&id, OpenWhat::Url(self.review.link_url.clone()));
+            self.review.link_url.clear();
+        }
+        if !open || submit {
+            self.review.link_node = None;
+        }
     }
 
     /// Applies a click in the review section; returns a node to select.
     pub(super) fn apply_review_action(&mut self, action: ReviewAction) -> Option<NodeId> {
         let now = now_ms();
         match action {
-            ReviewAction::Open(url) => open_in_browser(&url),
+            ReviewAction::StartDwarf(kickoff) => self.spawn.dialog.open_kickoff(kickoff),
+            ReviewAction::Open(url) => super::open_in_browser(&url),
+            ReviewAction::InOrca { url, diff } => {
+                let handle = self.review.queue.get(&url).and_then(|entry| {
+                    self.review_agent(&entry.origin)
+                        .and_then(|a| self.snapshot.as_ref()?.node(&a.id)?.terminal_handle.clone())
+                        .or_else(|| entry.origin.terminal_handle.clone())
+                });
+                self.submit_orca_review(
+                    handle,
+                    OpenRequest {
+                        what: if diff { OpenWhat::Diff } else { OpenWhat::Pr },
+                        pr: crate::review::PrRef::parse(&url),
+                    },
+                );
+            }
+            ReviewAction::NodeInOrca { id, what } => self.open_node_review(&id, what),
+            ReviewAction::LinkInOrca(id) => self.review.link_node = Some(id),
             ReviewAction::Dismiss(url) => {
                 let _ = self.review_resolve(&url, false, now);
             }
@@ -297,15 +505,8 @@ impl StrongholdApp {
     }
 }
 
-/// `open <url>` for GitHub URLs only.
-fn open_in_browser(url: &str) {
-    if crate::review::PrRef::parse(url).is_none() {
-        log::warn!("review: not opening {url:?}");
-        return;
-    }
-    if let Err(e) = std::process::Command::new("open").arg(url).spawn() {
-        log::warn!("review: open {url}: {e}");
-    }
+fn held_review_nodes(queue: &ReviewQueue, rows: &[ReviewRow], now: i64) -> HashSet<NodeId> {
+    crate::waiting::review_nodes(queue, rows, now)
 }
 
 #[cfg(test)]
@@ -348,5 +549,37 @@ mod tests {
         );
         assert_eq!(review.queue.visible(2).len(), 1);
         assert!(!pending.exists());
+    }
+    #[test]
+    fn released_review_rows_stay_listed_without_marking_their_node_ready() {
+        let url = "https://github.com/o/r/pull/1";
+        let id = NodeId::terminal("reviewer");
+        let mut queue = ReviewQueue::default();
+        queue
+            .add(&ReadyMark::new(url, None, None, Origin::default(), MarkSource::Tool, 1).unwrap());
+        let rows_for = |queue: &ReviewQueue| {
+            rows(queue, 2, |_| {
+                Some(AgentRef {
+                    id: id.clone(),
+                    label: "Reviewer".into(),
+                    live: true,
+                })
+            })
+        };
+        assert_eq!(
+            held_review_nodes(&queue, &rows_for(&queue), 2),
+            HashSet::from([id.clone()])
+        );
+        queue.set_review_hold(url, true);
+        let listed = rows_for(&queue);
+        assert_eq!(listed.len(), 1);
+        assert!(held_review_nodes(&queue, &listed, 2).is_empty());
+        queue.set_review_hold(url, false);
+        assert_eq!(
+            held_review_nodes(&queue, &rows_for(&queue), 2),
+            HashSet::from([id])
+        );
+        queue.dismiss(url, 2);
+        assert!(held_review_nodes(&queue, &listed, 2).is_empty());
     }
 }

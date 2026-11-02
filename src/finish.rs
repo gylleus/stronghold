@@ -4,13 +4,11 @@
 //! The MCP server checks the agent's git worktree ([`git_problems`]); the app checks the clan
 //! ([`clan_problems`]: workers belong to their coordinator, a coordinator's open tasks, a PR
 //! still in the user's review queue). Past the
-//! guards the app records a [`FinishedSession`] in `<data dir>/finished.jsonl`, closes the
+//! guards the app records a [`FinishedSession`] in `<data dir>/history.jsonl`, closes the
 //! terminal with the same plan as `close_agents`, and shows the node as done while it fades
 //! out. The worktree and branch are kept: removing them is the coordinator's post-merge cleanup
 //! or the user's call, never the leaving agent's.
 
-use std::fs::{self, OpenOptions};
-use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
@@ -23,10 +21,8 @@ use crate::control::protocol::Params;
 use crate::model::{ClanSnapshot, Node, NodeKind};
 use crate::review::mark::Origin;
 
-/// The record file in the data dir.
+/// Legacy record file, imported into history on load.
 pub const LOG_FILE: &str = "finished.jsonl";
-/// The record file is trimmed to its newest half past this size.
-const MAX_LOG_BYTES: u64 = 512 * 1024;
 /// How long after the reply the terminal is closed, so the agent receives it.
 pub const CLOSE_DELAY_MS: i64 = 2_000;
 /// Why a finish without `approval` is refused.
@@ -115,7 +111,7 @@ impl Approval {
 /// One agent session that ended itself.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct FinishedSession {
-    /// Keeps special-room residents in their room while the finished node fades.
+    /// Role identity; short-lived maintenance passes never become fading history nodes.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub kind: Option<NodeKind>,
     pub node_id: String,
@@ -138,11 +134,34 @@ pub struct FinishedSession {
     pub at_ms: i64,
 }
 
+impl FinishedSession {
+    /// Older finish rows may predate the role field; dedicated homes identify those too.
+    pub fn is_maintenance_pass(&self) -> bool {
+        matches!(self.kind, Some(NodeKind::Inspector | NodeKind::Lorekeeper))
+            || [
+                crate::inspector::session::HOME,
+                crate::lorekeeper::session::HOME,
+            ]
+            .iter()
+            .any(|home| {
+                self.branch
+                    .as_deref()
+                    .is_some_and(|b| b.rsplit('/').next() == Some(home))
+                    || self
+                        .worktree_path
+                        .as_deref()
+                        .is_some_and(|p| Path::new(p).file_name().is_some_and(|n| n == *home))
+            })
+    }
+}
+
 /// The finished sessions the app knows of, newest last, mirrored to a file.
 #[derive(Debug, Default)]
 pub struct FinishLog {
     path: Option<PathBuf>,
     entries: Vec<FinishedSession>,
+    /// Suppression receipts for a terminal still closing; never exposed as history.
+    maintenance: Vec<FinishedSession>,
 }
 
 impl FinishLog {
@@ -151,28 +170,46 @@ impl FinishLog {
         crate::claude::hook::data_dir().join(LOG_FILE)
     }
 
-    /// Loads the entries newer than `since_ms` from `path`; records are appended there.
+    /// Imports legacy `path` and loads recent finishes from its sibling history file.
     pub fn load(path: PathBuf, since_ms: i64) -> Self {
-        let entries = fs::read_to_string(&path)
-            .unwrap_or_default()
-            .lines()
-            .filter_map(|l| serde_json::from_str::<FinishedSession>(l).ok())
+        let history = crate::history::History::new(path.parent().expect("finish parent"));
+        if let Err(e) = history.migrate_finishes(&path) {
+            log::warn!("migrating finishes: {e}");
+        }
+        let (maintenance, entries) = history
+            .read()
+            .unwrap_or_else(|e| {
+                log::warn!("reading finishes: {e}");
+                Default::default()
+            })
+            .events
+            .into_iter()
+            .filter_map(|e| e.finish)
             .filter(|f| f.at_ms >= since_ms)
-            .collect();
+            .partition(FinishedSession::is_maintenance_pass);
         Self {
             path: Some(path),
             entries,
+            maintenance,
         }
     }
 
-    /// Records `finished`; a write error is logged, the entry is kept in memory.
-    pub fn record(&mut self, finished: FinishedSession) {
-        if let Some(path) = &self.path
-            && let Err(e) = append(path, &finished)
-        {
-            log::warn!("{}: {e}", path.display());
+    /// Persist before the caller closes the terminal. A failed write leaves it open for retry.
+    pub fn record(&mut self, finished: FinishedSession) -> std::io::Result<()> {
+        if let Some(path) = &self.path {
+            crate::history::History::new(path.parent().expect("finish parent"))
+                .append(&[crate::history::Event::finish(finished.clone())])?;
         }
-        self.entries.push(finished);
+        if finished.is_maintenance_pass() {
+            self.maintenance.push(finished);
+        } else {
+            self.entries.push(finished);
+        }
+        Ok(())
+    }
+
+    pub fn maintenance(&self) -> impl Iterator<Item = &FinishedSession> {
+        self.maintenance.iter()
     }
 
     /// Entries from the last `window_ms`.
@@ -185,22 +222,8 @@ impl FinishLog {
     /// Drops entries older than `window_ms` from memory (the file keeps them).
     pub fn prune(&mut self, now_ms: i64, window_ms: i64) {
         self.entries.retain(|f| now_ms - f.at_ms <= window_ms);
+        self.maintenance.retain(|f| now_ms - f.at_ms <= window_ms);
     }
-}
-
-fn append(path: &Path, finished: &FinishedSession) -> io::Result<()> {
-    if let Some(dir) = path.parent() {
-        fs::create_dir_all(dir)?;
-    }
-    if fs::metadata(path).is_ok_and(|m| m.len() > MAX_LOG_BYTES) {
-        let text = fs::read_to_string(path)?;
-        let lines: Vec<&str> = text.lines().collect();
-        let kept = lines[lines.len() / 2..].join("\n");
-        fs::write(path, format!("{kept}\n"))?;
-    }
-    let mut file = OpenOptions::new().create(true).append(true).open(path)?;
-    let line = serde_json::to_string(finished).map_err(io::Error::other)?;
-    writeln!(file, "{line}")
 }
 
 /// A `finish_session` call, carried to the app as the control API's `finish` params.

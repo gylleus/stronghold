@@ -36,6 +36,14 @@ pub struct StatusView {
     pub errors: Vec<String>,
     pub clan: ClanSummary,
     pub agents: Vec<AgentView>,
+    /// Ended dispatches available only through an explicit history listing.
+    #[serde(default)]
+    pub history: Vec<AgentView>,
+    #[serde(default)]
+    pub gates: Vec<crate::orca::gates::Gate>,
+    /// Manual audience slots and independent reports; populated after [`StatusView::build`].
+    #[serde(default)]
+    pub attention_queue: AttentionQueueView,
     pub whip: WhipView,
     pub quotas: QuotasView,
     /// The notification inbox, newest first.
@@ -54,6 +62,46 @@ pub struct StatusView {
     /// The raw poll data the `clan_data` method serves (for filled playbook templates).
     #[serde(skip)]
     pub clan_data: Option<Arc<ClanFacts>>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AttentionQueueView {
+    pub slots: Vec<AttentionEntryView>,
+    pub reports: Vec<AttentionEntryView>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AttentionEntryView {
+    pub slot: u8,
+    pub position_in_slot: usize,
+    pub node_id: String,
+    pub handle: String,
+    pub label: String,
+    pub state: Option<String>,
+    pub run_id: Option<String>,
+    pub task_id: Option<String>,
+    pub queued_at_ms: i64,
+    #[serde(flatten)]
+    pub report: Option<ReportView>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ReportView {
+    #[serde(default)]
+    pub item_id: Option<String>,
+    #[serde(default)]
+    pub envoy: Option<crate::agent_reports::EnvoyItem>,
+    pub kind: String,
+    #[serde(default)]
+    pub action: Option<String>,
+    #[serde(default)]
+    pub action_type: Option<String>,
+    #[serde(default)]
+    pub snoozed_until_ms: Option<i64>,
+    pub summary: String,
+    pub url: Option<String>,
+    pub agent_label: String,
+    pub age_ms: i64,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
@@ -147,6 +195,12 @@ pub struct AgentView {
     pub task_id: Option<String>,
     /// `claude` or `codex`.
     pub agent: Option<String>,
+    /// Process evidence is independent of transcript resolution.
+    #[serde(default)]
+    pub agent_process: crate::orca::processes::AgentProcess,
+    /// `resolved` or `unresolved` for Claude; null for other agents.
+    #[serde(default)]
+    pub session_status: Option<String>,
     pub branch: Option<String>,
     pub worktree: Option<String>,
     pub repo: String,
@@ -176,15 +230,17 @@ pub struct AgentView {
     pub dispatch_status: Option<String>,
     /// Last line Orca previews for the terminal (truncated).
     pub preview: Option<String>,
+    #[serde(default)]
+    pub status_summary: Option<crate::status_summary::Summary>,
 }
 
 /// What a waiting node asks for.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PromptView {
-    /// `permission`, `choice`, `confirm`, `freeform_question`, or `unknown` when only the
-    /// preview hinted at a prompt.
+    /// `permission`, `choice`, `multi_select`, `confirm`, `freeform_question`, or `unknown`
+    /// when the node is waiting without a parsed screen prompt.
     pub kind: String,
-    /// Menu options of a `choice` prompt.
+    /// Numbered options of a permission, choice or multi-select prompt.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub options: Vec<String>,
 }
@@ -192,7 +248,8 @@ pub struct PromptView {
 impl From<&PromptKind> for PromptView {
     fn from(kind: &PromptKind) -> Self {
         let (kind, options) = match kind {
-            PromptKind::Permission => ("permission", Vec::new()),
+            PromptKind::Permission { options } => ("permission", options.clone()),
+            PromptKind::MultiSelect { options } => ("multi_select", options.clone()),
             PromptKind::Choice { options } => ("choice", options.clone()),
             PromptKind::Confirm => ("confirm", Vec::new()),
             PromptKind::FreeformQuestion => ("freeform_question", Vec::new()),
@@ -283,6 +340,8 @@ impl From<&WhipLogItem> for WhipLogView {
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct QuotasView {
+    #[serde(default)]
+    pub spawn_guidance: Option<String>,
     /// 0 before the first fetch.
     pub fetched_at_ms: i64,
     pub error: Option<String>,
@@ -351,7 +410,7 @@ impl AlertView {
             at_ms: entry.at_ms,
             severity: entry.severity.name().into(),
             source: entry.source.name().into(),
-            title: entry.title.clone(),
+            title: entry.display_title(),
             message: entry.message.clone(),
             url: entry.url.clone(),
             agent: entry.agent_label.clone(),
@@ -426,15 +485,17 @@ pub fn kind_name(kind: NodeKind) -> &'static str {
         NodeKind::Terminal => "terminal",
         NodeKind::Envoy => "envoy",
         NodeKind::Lorekeeper => "lorekeeper",
+        NodeKind::Inspector => "inspector",
         NodeKind::Subagent => "subagent",
         NodeKind::King => "king",
     }
 }
 
 pub fn parse_kind(s: &str) -> Option<NodeKind> {
-    const ALL: [NodeKind; 8] = [
+    const ALL: [NodeKind; 9] = [
         NodeKind::Envoy,
         NodeKind::Lorekeeper,
+        NodeKind::Inspector,
         NodeKind::Coordinator,
         NodeKind::Attendant,
         NodeKind::Worker,
@@ -497,7 +558,21 @@ impl StatusView {
             polled_at_ms: inputs.data.map(|d| d.polled_at_ms),
             errors: inputs.data.map(|d| d.errors.clone()).unwrap_or_default(),
             clan,
+            gates: inputs
+                .data
+                .into_iter()
+                .flat_map(|d| d.gates.values())
+                .flatten()
+                .filter(|g| g.pending())
+                .cloned()
+                .collect(),
             agents,
+            history: snapshot
+                .history
+                .iter()
+                .map(|n| agent_view(n, snapshot, inputs))
+                .collect(),
+            attention_queue: AttentionQueueView::default(),
             whip: whip_view(inputs),
             quotas: quotas_view(inputs.quotas),
             alerts: inputs
@@ -517,6 +592,47 @@ impl StatusView {
             health: Default::default(),
             clan_data: inputs.data.map(|d| Arc::new(ClanFacts::from_clan(d))),
         }
+    }
+
+    pub fn set_attention_queue(&mut self, queue: &crate::attention::AttentionQueue) {
+        let mut slot = 0;
+        let mut position = 0;
+        let (reports, slots) = queue
+            .ordered_entries()
+            .iter()
+            .map(|entry| {
+                if entry.slot != slot {
+                    slot = entry.slot;
+                    position = 0;
+                }
+                position += 1;
+                let agent = self.agents.iter().find(|a| a.id == entry.node_id);
+                AttentionEntryView {
+                    slot,
+                    position_in_slot: position,
+                    node_id: entry.node_id.clone(),
+                    handle: entry.handle.clone(),
+                    label: agent.map_or_else(|| entry.label.clone(), |a| a.label.clone()),
+                    state: agent.map(|a| a.state.clone()),
+                    run_id: agent.and_then(|a| a.run_id.clone()),
+                    task_id: agent.and_then(|a| a.task_id.clone()),
+                    queued_at_ms: entry.queued_at_ms,
+                    report: entry.report.as_ref().map(|r| ReportView {
+                        item_id: Some(r.id.clone()),
+                        envoy: r.envoy.clone(),
+                        kind: r.kind.clone(),
+                        action: r.action.clone(),
+                        action_type: r.action_type.clone(),
+                        snoozed_until_ms: r.snoozed_until_ms,
+                        summary: r.summary_at(self.published_at_ms),
+                        url: r.url.clone(),
+                        agent_label: r.label.clone(),
+                        age_ms: (self.published_at_ms - r.at_ms).max(0),
+                    }),
+                }
+            })
+            .partition(|entry| entry.report.is_some());
+        self.attention_queue = AttentionQueueView { slots, reports };
     }
 
     /// An agent by node id (`term:…`), terminal handle, or case-insensitive label.
@@ -603,6 +719,24 @@ fn agent_view(node: &Node, snapshot: &ClanSnapshot, inputs: &ViewInputs<'_>) -> 
         run_objective,
         task_id: node.task_id.clone(),
         agent: node.agent.as_ref().map(|a| a.to_string()),
+        agent_process: node
+            .terminal_handle
+            .as_deref()
+            .and_then(|h| inputs.data.and_then(|d| d.terminal(h)))
+            .map(|t| t.agent_process.clone())
+            .unwrap_or_default(),
+        session_status: (node.agent == Some(crate::orca::AgentIdentity::Claude)).then(|| {
+            if node
+                .terminal_handle
+                .as_deref()
+                .and_then(|h| inputs.claude?.session_by_handle.get(h)?.session())
+                .is_some()
+            {
+                "resolved".into()
+            } else {
+                "unresolved".into()
+            }
+        }),
         branch: node.branch.clone(),
         worktree: node.worktree_path.clone(),
         repo: node_repo(node, snapshot),
@@ -625,6 +759,7 @@ fn agent_view(node: &Node, snapshot: &ClanSnapshot, inputs: &ViewInputs<'_>) -> 
         worker_state: node.worker_state.as_ref().map(|s| s.to_string()),
         dispatch_status: node.dispatch_status.as_ref().map(|s| s.to_string()),
         preview,
+        status_summary: node.status_summary.clone(),
     }
 }
 
@@ -724,6 +859,7 @@ fn whip_view(inputs: &ViewInputs<'_>) -> WhipView {
 
 fn quotas_view(quotas: &Quotas) -> QuotasView {
     QuotasView {
+        spawn_guidance: None,
         fetched_at_ms: quotas.fetched_at_ms,
         error: quotas.error.clone(),
         providers: quotas

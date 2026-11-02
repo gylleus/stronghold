@@ -4,6 +4,10 @@ A local API for reading the clan status and controlling the dashboard while Stro
 running. It is meant for the MCP server (which proxies to it) and for debugging with
 `stronghold ctl`.
 
+The MCP tools `automations`, `run_automation`, and `create_automation` call Orca directly
+and work without this socket or a running dashboard; see [MCP tools](mcp.md#tools).
+They add no control methods. The King still applies its normal action approval policy.
+
 ## Transport
 
 - **Unix domain socket** at `<data dir>/control.sock`. The data dir is
@@ -133,9 +137,25 @@ now. `current` is `null` until the app has read the fetch log.
 `dashboard.selected` is the primary selected node (whose panel is shown); `dashboard.selection`
 lists every node selected in the hold, several after a box select or Shift/Cmd-click.
 
+### `attention_queue`
+
+Returns `{slots: [...], reports: [...]}` from the app's live queue, also included as
+`status.attention_queue`. Only `slots`, assigned by the user's keybinds, controls Audience
+room membership. Slot rows are ordered by slot then enqueue time, with `slot`, one-based
+`position_in_slot`, `node_id`, `handle`, `label`, `state`, `run_id`, `task_id`, and epoch-ms
+`queued_at_ms`. Missing agents retain their saved label and have null state/run/task.
+
+`reports` lists unacknowledged question/blocked reports first, then done reports, newest
+first within each group. Rows also include `kind`, `summary`, `url`, `agent_label`, and
+`age_ms`; their `slot: 0` does not grant Audience membership. Reporting does not replace a
+manual slot: the same dwarf can appear in both sections. Empty sections are `[]`.
+This read works before the first poll. Queue edits publish on the next app update without
+waiting for Orca. There is no queue mutation method.
+
 ### `agents`
 
-Lists agents. Every param is an optional filter, and filters combine with AND:
+Lists active snapshot agents. `include_history: true` also includes ended dispatch attempts;
+it defaults to false. Other params are optional filters and combine with AND:
 
 | param | type | matches |
 |---|---|---|
@@ -161,9 +181,19 @@ Lists agents. Every param is an optional filter, and filters combine with AND:
     "released":false,"worker_state":null,"dispatch_status":null,"preview":"…"}]}}
 ```
 
+`agent_process` reports local PTY process evidence separately from session lookup:
+`{"state":"running","agent":"claude","foreground":true}`, `{"state":"absent"}`
+(no recognized agent process), or `{"state":"unknown"}` (not verified, including remote hosts).
+`session_status` is `resolved` or `unresolved` for Claude, and null for other agents.
+Null `tokens` or `last_output_ms` does not mean the agent is dead: Orca can retain a live
+PTY after losing its pane metadata. Process evidence is refreshed independently of that metadata.
+
 `needs_input` is set while the agent waits on the user, for example
-`{"kind":"choice","options":["1. Yes","2. No"]}`. The possible kinds are `permission`,
-`choice`, `confirm`, `freeform_question`, and `unknown` (only the preview hinted at a prompt).
+`{"kind":"choice","options":["Yes","No"]}`. The possible kinds are `permission`,
+`choice`, `multi_select`, `confirm`, `freeform_question`, and `unknown` (waiting without a parsed screen prompt).
+Permission, choice and multi-select prompts retain their numbered option labels in order.
+An incomplete menu omits options rather than renumbering its visible suffix. The answer pane
+keeps the raw screen, numbered keys and navigation controls available when parsing fails.
 `idle_secs` is computed when the response is built. `parent` is a worker's coordinator, or a
 subagent's terminal or parent subagent.
 
@@ -277,23 +307,21 @@ templates (`stronghold playbook attendant-brief`, MCP `attendant_brief`/`kickoff
 
 ### `review_queue`
 
-The PRs waiting for the user's review, newest mark first (see [Review queue](#review-queue)).
-Each entry has the PR (`url`, `repo` as `owner/repo`, `number`, `title`), the agent that
-marked it (`agent: {id, label, live}` when its terminal is a node, else `agent_handle`), the
-mark (`source`: `tool` \| `cli` \| `bus`, `summary`, `marked_ms`) and GitHub's state fetched for
-this request: `state` (`open` \| `draft` \| `merged` \| `closed`, `null` when verification fails), `ci`,
-`head_sha`, `ankra_verdict` with `ankra_on_head` (`false`: Ankra reviewed an older commit),
-`marker` (`ready` \| `not_ready`, the description's first line) with `marker_on_head`,
-`review_decision`, `error` (this PR could not be read) and `updated_since_review`.
-`github.available` is `false` if any queue entry could not be verified. Each entry includes
-`fetched_at_ms`; failed reads clear the old state and check results. Merged, closed and draft
-PRs are excluded immediately, without the UI's grace period.
+Returns the same rows as the Reviews dock tab, oldest mark first. Each entry includes
+`repo`, `number`, `title`, `summary`, the marking agent, `marked_ms`, GitHub `state`, `ci`,
+`head_sha`, `ankra_verdict`, `ankra_sha`, `ankra_on_head`, `marker`, `marker_sha`,
+`marker_on_head`, `review_decision`, `updated_since_review`, and `fetched_at_ms`.
 
-`status` (MCP `clan_status`) embeds a compact `review_queue` with URL, title, state, CI, head,
-Ankra/marker on head, fetch time and errors. These reads use the same GitHub reader as the UI
-poller, on the control connection thread. Results are reused only within one request. A time
-budget bounds the report; remaining lookups are explicitly unverified. The MCP fallback when
-the app is down still labels its saved queue as historical.
+`section` is `ready`, `needs_look`, or `not_ready`; `reason` explains warnings. Drafts and
+explicit not-ready markers stay in the collapsed Not ready section. Automatically discovered
+PRs are Ready when the PR-body ready marker names the current head; otherwise they need a look.
+Explicit tool/CLI marks retain their existing CI, Ankra and stale-marker checks. `count` includes all listed rows; `ready_count` and
+`needs_look_count` are the two badge numbers. Resolved entries are hidden; merged/closed
+entries leave after the existing grace period.
+
+The queue uses the existing background GitHub poller, without fetching again for this call.
+`github.available` and `github.error` describe a poller outage. `status` embeds a compact copy
+including section and reason. Review alerts still receive live PR evidence when requested.
 
 ```json
 {"v":1,"method":"review_queue"}
@@ -311,6 +339,17 @@ the app is down still labels its saved queue as historical.
 
 These methods change things. The terminal ones type into agents' terminals and the whip
 settings are saved to disk, so only use them deliberately.
+
+### `run_inspector`
+
+Starts one Inspector pass with the current model, mode and candidate cap. Takes no
+parameters, returns `{"outcome":"starting","mode":"live|dry_run"}`. Leaves the saved
+schedule and settings unchanged. The session refuses overlapping passes. Completion is
+recorded under `<data>/inspector/reports/`; a starting receipt is not a completed pass.
+
+```sh
+stronghold ctl run_inspector
+```
 
 ### `send`
 
@@ -671,12 +710,20 @@ marks its notifications read.
 
 ## Review queue
 
-PRs reach the queue only from `pr_ready`, called by a coordinator after verifying the gate or
-by a standalone terminal. Worker `merge_ready` bus messages remain hand-offs to coordinators
-and never create marks. A mark made while the app is down waits in `<data dir>/pr-ready.jsonl`
-(0600) and is taken on start. The app reads each queued PR with `gh pr view --json …`
-(read-only) every 3 minutes and at once when it joins. Drafts never show. Merged or closed PRs
-leave after 5 minutes. The queue is saved in `<data dir>/review-queue.json` (0600).
+PRs are discovered automatically from Orca worktree branches, including parked dwarves. The
+background poller caches one paginated open-PR listing per repository for 3 minutes and matches
+head repository and branch exactly. `report_to_karl` and its deprecated alias also register
+GitHub PR URLs in their summary or URL; explicit `PR #123` references can use the repository of
+an unambiguous full PR URL in the same report. Saved report history is replayed at startup.
+Discovery is idempotent and preserves explicit summaries, dismissals and reviews.
+
+`pr_ready` remains an optional explicit handover, with a summary, for coordinators after
+verifying the gate or standalone terminals. Worker `merge_ready` bus messages remain hand-offs
+to coordinators and never create marks. Pending registrations wait in `<data dir>/pr-ready.jsonl`
+(0600), consumed on start and every 10 seconds while running. The app reads each queued PR with `gh pr view --json …`
+(read-only) every 3 minutes and at once when it joins. Drafts stay in Not ready. Merged or closed PRs
+leave after 5 minutes. A ready-for-review toast fires when a PR enters Ready, after its checks
+are known. The queue is saved in `<data dir>/review-queue.json` (0600).
 
 Legacy bus marks are ignored on load. Existing worker-made tool/CLI marks without task or
 dispatch IDs cannot reliably be identified once their worker node is gone. Dismiss those
@@ -708,3 +755,70 @@ To script the API without the binary, use a raw socket:
 ```
 printf '{"v":1,"method":"status"}\n' | nc -U ~/Library/Application\ Support/Stronghold/control.sock
 ```
+
+### Decision gates
+
+- Read `gates` with optional `run_id`: returns `gates`, `polled_at_ms` and polling `errors`.
+  Gates include `id`, `run_id`, `task_id`, `question`, decoded `options`, `status` and `resolution`.
+  A failed poll keeps the last good gates and reports its error.
+- Action `resolve_gate` requires nonempty `gate_id` and `resolution`. Returns `{gate}` on
+  confirmed success; concurrent resolution of the same gate is rejected. The app resolves
+  off the UI thread, using the current run coordinator as Orca requires, then refreshes.
+  This is a human decision: King MCP calls require the usual action approval.
+
+Pending gates are polled alongside tasks for active runs, shown on coordinator details
+and in the King column, and notified once per gate at warning severity. Notifications
+select the coordinator. Seen IDs persist with dashboard state across normal restarts.
+Without a live recorded coordinator, the decision controls are disabled and resolution is
+refused. A successful resolution sends the coordinator a `king` status message with the
+user's answer. Its response also includes `coordinator_message_error` (null on delivery
+success); a delivery failure leaves the gate resolved and displays a warning to the user.
+
+### `spawn` Linear issue
+
+The optional `linear_issue` string accepts a key such as `VROOM-123` or a Linear issue URL.
+It links an existing worktree before launch or a new worktree on creation. A new run worker
+links just after `worker-start` returns; its task brief includes the explicit issue reference
+to cover that gap. A link failure returns an error with any already-started session context.
+
+### Orca review navigation
+
+The `open_in_orca` MCP tool uses `agent` with `screen: false` to resolve a node id, terminal
+handle or unique label. It then runs Orca navigation in the MCP process, so there is no new
+control mutation. See [Review in Orca](mcp.md#review-in-orca) for diff/PR/link behavior and
+worktree-resolution errors.
+
+### Window build freshness
+
+`ping.window_commit` is the commit compiled into the serving window, even when the MCP
+process uses a newer binary. `health.window_commit` reports the same identity; its
+`window_build` check warns when a newer commit is already installed. MCP `health` includes
+this in both its text and structured result.
+
+The window's update pill probes once a minute and when focused, off the UI thread. It reads
+`Contents/Resources/build.json` and the installed executable's mtime, then compares local
+main in the build's repository. The build records the main checkout path so deleting a
+feature worktree does not lose the source location. No repository is fetched automatically.
+The merge list excludes commits in a newer installed build; direct commits to main are
+also detected when there are no merge subjects.
+
+Only the window buttons install or restart; there is no control/MCP update action.
+**Restart** closes normally, saving the layout, then reopens the exact installed app bundle.
+**Install & restart** runs the main checkout's `scripts/install.sh` in a background worker,
+shows its log tail, and checks the installed commit before closing. Uncommitted source
+changes on main prevent installation (`.beads` exports are ignored). Failures keep the
+window open. Builds without a manifest cannot be identified as a newer installed commit.
+
+To inspect the compiled metadata without starting services or touching the data directory,
+use `stronghold --build-info`. To preview the pill states safely:
+
+```sh
+STRONGHOLD_DATA_DIR=/tmp/stronghold-update-demo cargo run --example restart_to_update -- --shot /tmp/stronghold-updates.png
+```
+
+![Update pill states with scratch data](assets/tests/restart-to-update.png)
+
+Agent rows also carry `status_summary`: null or an object with `text`,
+`updated_at_ms` (Unix milliseconds), and `source` (`auto`, `agent`, `report`, or
+`last message`, or `activity`). It is shared with the tooltip, details, chat header and MCP reads.
+See [dwarf progress summaries](dwarf-status-summaries.md).

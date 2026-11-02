@@ -18,9 +18,10 @@ const ALL_STATES: [NodeState; 6] = [
     NodeState::Done,
     NodeState::Failed,
 ];
-const ALL_KINDS: [NodeKind; 7] = [
+const ALL_KINDS: [NodeKind; 8] = [
     NodeKind::Envoy,
     NodeKind::Lorekeeper,
+    NodeKind::Inspector,
     NodeKind::Coordinator,
     NodeKind::Attendant,
     NodeKind::Worker,
@@ -273,7 +274,10 @@ pub fn repo_groups(snapshot: &ClanSnapshot) -> Vec<RepoGroup> {
         let repo = index.node(&node.id).unwrap_or(NO_REPO);
         let group = entry(&mut out, repo);
         *group.states.entry(node.state).or_insert(0) += 1;
-        if matches!(node.kind, NodeKind::Terminal | NodeKind::Lorekeeper) {
+        if matches!(
+            node.kind,
+            NodeKind::Terminal | NodeKind::Lorekeeper | NodeKind::Inspector
+        ) {
             group.loose.push(LooseRow {
                 id: node.id.clone(),
                 label: node.label.clone(),
@@ -606,23 +610,32 @@ fn runs_section(
         summary,
     } in runs
     {
-        let frame = egui::Frame::group(ui.style()).show(ui, |ui| {
-            ui.set_width(ui.available_width());
-            ui.horizontal(|ui| {
-                state_dot(ui, row.coordinator_state);
-                ui.add(egui::Label::new(RichText::new(title).strong()).truncate())
-                    .on_hover_ui(|ui| {
-                        ui.label(format!("{title}\n\nrun {}", row.id));
+        let clicked = egui::Frame::group(ui.style())
+            .show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                let heading = ui.vertical(|ui| {
+                    ui.horizontal(|ui| {
+                        state_dot(ui, row.coordinator_state);
+                        ui.add(egui::Label::new(RichText::new(title).strong()).truncate())
+                            .on_hover_ui(|ui| {
+                                ui.label(format!("{title}\n\nrun {}", row.id));
+                            });
                     });
-            });
-            ui.add(egui::Label::new(RichText::new(summary).small()).wrap());
-        });
-        let clicked = frame
-            .response
-            .interact(Sense::click())
-            .on_hover_cursor(egui::CursorIcon::PointingHand)
-            .on_hover_text("Focus this run")
-            .clicked();
+                    ui.add(egui::Label::new(RichText::new(summary).small()).wrap());
+                });
+                let clicked = heading
+                    .response
+                    .interact(Sense::click())
+                    .on_hover_cursor(egui::CursorIcon::PointingHand)
+                    .on_hover_text("Focus this run")
+                    .clicked();
+                if let Some(failures) = snapshot.run_failures.get(&row.id).filter(|f| !f.is_empty())
+                {
+                    failures_line(ui, &row.id, failures);
+                }
+                clicked
+            })
+            .inner;
         if clicked {
             response.focus_run = Some(row.id.clone());
             response.select = snapshot
@@ -630,6 +643,58 @@ fn runs_section(
                 .and_then(|r| r.coordinator.clone())
                 .or_else(|| snapshot.attendant(&row.id).cloned());
         }
+    }
+}
+
+/// Run-level failure details, kept separate from worker attempt history.
+fn failures_line(ui: &mut Ui, run: &str, failures: &[crate::whip::rules::failures::Failure]) {
+    let id = egui::Id::new(("run-failures", run));
+    let mut open = ui
+        .ctx()
+        .data_mut(|d| d.get_temp::<bool>(id).unwrap_or(false));
+    ui.horizontal_wrapped(|ui| {
+        ui.colored_label(
+            state_color(NodeState::Failed, ui.visuals().dark_mode),
+            format!("{} unresolved failures", failures.len()),
+        );
+        if ui
+            .small_button(if open {
+                "Hide failures"
+            } else {
+                "Show failures"
+            })
+            .clicked()
+        {
+            open = !open;
+            ui.ctx().data_mut(|d| d.insert_temp(id, open));
+        }
+    });
+    if open {
+        egui::ScrollArea::vertical()
+            .id_salt(id)
+            .max_height(280.0)
+            .show(ui, |ui| {
+                for failure in failures {
+                    ui.separator();
+                    ui.label(RichText::new(&failure.label).strong())
+                        .on_hover_text(&failure.task_id);
+                    ui.add(egui::Label::new(&failure.reason).wrap());
+                    ui.weak("Last output");
+                    ui.add(
+                        egui::Label::new(
+                            RichText::new(
+                                failure
+                                    .last_output
+                                    .as_deref()
+                                    .unwrap_or("No output available for this attempt"),
+                            )
+                            .monospace()
+                            .small(),
+                        )
+                        .wrap(),
+                    );
+                }
+            });
     }
 }
 

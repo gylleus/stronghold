@@ -53,7 +53,8 @@ pub fn refusal(node: &Node) -> Option<&'static str> {
         | NodeKind::Attendant
         | NodeKind::Worker
         | NodeKind::Terminal
-        | NodeKind::Lorekeeper => match &node.terminal_handle {
+        | NodeKind::Lorekeeper
+        | NodeKind::Inspector => match &node.terminal_handle {
             Some(_) if node.live => None,
             _ => Some("its terminal is gone; there is no session to keep"),
         },

@@ -1,0 +1,4 @@
+{"type":"user","message":{"content":"<bash-input>printf 'hello from Claude'</bash-input>"}}
+{"type":"user","message":{"content":"<bash-stdout>hello from Claude</bash-stdout><bash-stderr></bash-stderr>"}}
+{"type":"response_item","payload":{"type":"message","role":"user","content":[{"type":"input_text","text":"<user_shell_command>\n<command>\nprintf 'hello from Codex'\n</command>\n<result>\nExit code: 0\nDuration: 0.0500 seconds\nOutput:\nhello from Codex\n</result>\n</user_shell_command>"}]}}
+{"type":"assistant","message":{"id":"shell-suggestion","content":[{"type":"text","text":"Check the working tree with `! git status --short`.\n\nTo sign in, run `! gh auth login`."}]}}

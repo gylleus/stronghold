@@ -17,6 +17,7 @@ const GB: u64 = 1024 * 1024 * 1024;
 fn entry(repo: &str, name: &str, bytes: Option<u64>, remove: bool, reason: &str) -> PlanEntry {
     PlanEntry {
         unlisted: false,
+        wrap_up: Default::default(),
         id: format!("{repo}::{name}"),
         name: name.into(),
         repo: repo.into(),
@@ -189,6 +190,9 @@ fn main() -> eframe::Result {
     // SAFETY: set before any thread starts.
     unsafe { std::env::set_var("STRONGHOLD_DATA_DIR", data.path()) };
     let marker = SweepMarker {
+        owner_pid: Some(std::process::id()),
+        lease: "example".into(),
+        phase: None,
         started_at_ms: now_ms(),
         updated_at_ms: now_ms() + 3_600_000,
         total: 4,

@@ -1,5 +1,5 @@
 //! What the queue shows: one [`ReviewRow`] per listed PR with its agent resolved to a farm
-//! node, for the King panel, the control API (`review_queue`) and the MCP tool.
+//! node, for the Reviews pane, the control API (`review_queue`) and the MCP tool.
 
 use serde::Serialize;
 use serde_json::{Value, json};
@@ -78,9 +78,87 @@ pub fn check_ready_origin(
     Ok(())
 }
 
+/// Shared classification for the pane, badge, notifications and MCP.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ReviewSection {
+    Ready,
+    NeedsLook,
+    NotReady,
+}
+
+/// Explicit not-ready intent wins over warnings. Unknown or pending checks cannot be Ready.
+pub fn section(entry: &Entry) -> (ReviewSection, Option<&'static str>) {
+    use crate::review::github::MarkerKind;
+    use ReviewSection::*;
+    let Some(status) = &entry.status else {
+        return (NeedsLook, Some("Waiting for GitHub status"));
+    };
+    if status.state == PrState::Draft {
+        return (NotReady, Some("Draft"));
+    }
+    if status.state.is_gone() {
+        return (NotReady, Some(status.state.name()));
+    }
+    if status
+        .marker
+        .as_ref()
+        .is_some_and(|m| m.kind == MarkerKind::NotReady)
+    {
+        return (NotReady, Some("Marked not ready"));
+    }
+    if entry.error.is_some() {
+        return (NeedsLook, Some("GitHub status unavailable"));
+    }
+    if entry.source == crate::review::MarkSource::Discovered {
+        return if status.marker_on_head() == Some(true) {
+            (Ready, None)
+        } else {
+            (NeedsLook, Some("No ready marker on the current head"))
+        };
+    }
+    if matches!(status.ci, Ci::Failing { .. }) {
+        return (NeedsLook, Some("CI failing"));
+    }
+    if status.ankra_on_head() == Some(false) {
+        return (NeedsLook, Some("Ankra reviewed an old head"));
+    }
+    if status
+        .ankra
+        .as_ref()
+        .and_then(|a| a.verdict.as_deref())
+        .is_some_and(changes_requested)
+    {
+        return (NeedsLook, Some("Ankra: changes requested"));
+    }
+    if status.marker_on_head() == Some(false) {
+        return (NeedsLook, Some("Stale ready marker"));
+    }
+    if entry.updated_since_review() {
+        return (NeedsLook, Some("Pushed since review"));
+    }
+    match status.ci {
+        Ci::Passing { .. } => (Ready, None),
+        Ci::Pending { .. } => (NeedsLook, Some("CI running")),
+        _ => (NeedsLook, Some("No CI checks")),
+    }
+}
+
+pub fn changes_requested(verdict: &str) -> bool {
+    matches!(
+        verdict.to_ascii_lowercase().replace('_', " ").as_str(),
+        "changes requested" | "request changes" | "blocking"
+    )
+}
+
 /// One listed PR.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct ReviewRow {
+    pub section: ReviewSection,
+    pub reason: Option<&'static str>,
+    pub fetched_at_ms: Option<i64>,
+    pub ankra_sha: Option<String>,
+    pub marker_sha: Option<String>,
     pub url: String,
     /// `owner/repo`.
     pub repo: String,
@@ -93,6 +171,7 @@ pub struct ReviewRow {
     /// `tool`, `cli` or `bus`.
     pub source: &'static str,
     pub marked_ms: i64,
+    pub review_hold_released: bool,
     /// `None` until GitHub was read.
     pub state: Option<PrState>,
     pub ci: Option<Ci>,
@@ -117,7 +196,13 @@ impl ReviewRow {
             Some(_) => None,
             None => entry.origin.terminal_handle.clone(),
         };
+        let (section, reason) = section(entry);
         Self {
+            section,
+            reason,
+            fetched_at_ms: status.map(|s| s.fetched_at_ms),
+            ankra_sha: status.and_then(|s| s.ankra.as_ref()?.reviewed_sha.clone()),
+            marker_sha: status.and_then(|s| s.marker.as_ref()?.sha.clone()),
             url: entry.url(),
             repo: format!("{}/{}", entry.pr.owner, entry.pr.repo),
             number: entry.pr.number,
@@ -127,6 +212,7 @@ impl ReviewRow {
             agent_handle,
             source: entry.source.name(),
             marked_ms: entry.marked_ms,
+            review_hold_released: entry.review_hold_released,
             state: status.map(|s| s.state),
             ci: status.map(|s| s.ci),
             head_sha: status.map(|s| s.head_sha.clone()).filter(|h| !h.is_empty()),
@@ -200,7 +286,7 @@ impl ReviewRow {
     }
 }
 
-/// The listed rows, newest mark first, each with its agent resolved by `resolve`.
+/// The listed rows, oldest mark first, each with its agent resolved by `resolve`.
 pub fn rows(
     queue: &ReviewQueue,
     now_ms: i64,
@@ -217,6 +303,8 @@ pub fn rows(
 pub fn queue_json(rows: &[ReviewRow], github_unavailable: Option<&str>) -> Value {
     json!({
         "count": rows.len(),
+        "ready_count": rows.iter().filter(|r| r.section == ReviewSection::Ready).count(),
+        "needs_look_count": rows.iter().filter(|r| r.section == ReviewSection::NeedsLook).count(),
         "github": {
             "available": github_unavailable.is_none(),
             "error": github_unavailable,
@@ -230,6 +318,152 @@ mod tests {
     use super::*;
     use crate::clan::ClanData;
     use crate::orca::{AgentIdentity, Terminal};
+
+    fn entry() -> Entry {
+        let mark = crate::review::ReadyMark::new(
+            "https://github.com/o/r/pull/1",
+            None,
+            None,
+            Origin::default(),
+            crate::review::MarkSource::Tool,
+            1,
+        )
+        .unwrap();
+        let mut queue = ReviewQueue::default();
+        queue.add(&mark);
+        let mut entry = queue.get(&mark.pr.url()).unwrap().clone();
+        entry.status = Some(crate::review::github::PrStatus {
+            number: 1,
+            title: "Fixture".into(),
+            url: mark.pr.url(),
+            state: PrState::Open,
+            head_sha: "aaaaaaa111".into(),
+            ci: Ci::Passing { total: 18 },
+            ankra: None,
+            marker: None,
+            review_decision: None,
+            merged_at: None,
+            fetched_at_ms: 2,
+        });
+        entry
+    }
+
+    #[test]
+    fn sections_cover_ready_warnings_and_not_ready_precedence() {
+        use crate::review::github::{Ankra, Marker, MarkerKind};
+        use ReviewSection::*;
+        let base = entry();
+        assert_eq!(section(&base), (Ready, None));
+        let check = |mut e: Entry, expected| {
+            assert_eq!(section(&e).0, expected);
+            assert_eq!(ReviewRow::from_entry(&e, None).section, expected);
+            if expected == NeedsLook {
+                e.status.as_mut().unwrap().state = PrState::Draft;
+                assert_eq!(section(&e).0, NotReady, "draft takes precedence");
+                e.status.as_mut().unwrap().state = PrState::Open;
+                e.status.as_mut().unwrap().marker = Some(Marker {
+                    kind: MarkerKind::NotReady,
+                    sha: Some("bbbbbbb".into()),
+                    note: None,
+                });
+                assert_eq!(
+                    section(&e).0,
+                    NotReady,
+                    "explicit not_ready takes precedence even if stale"
+                );
+            }
+        };
+        for ci in [
+            Ci::Pending {
+                pending: 1,
+                total: 18,
+            },
+            Ci::Failing {
+                failed: 2,
+                total: 18,
+            },
+            Ci::None,
+        ] {
+            let mut e = base.clone();
+            e.status.as_mut().unwrap().ci = ci;
+            check(e, NeedsLook);
+        }
+        for (verdict, sha, expected) in [
+            ("comments", "aaaaaaa", Ready),
+            ("approved", "aaaaaaa", Ready),
+            ("changes requested", "aaaaaaa", NeedsLook),
+            ("blocking", "aaaaaaa", NeedsLook),
+            ("approved", "bbbbbbb", NeedsLook),
+        ] {
+            let mut e = base.clone();
+            e.status.as_mut().unwrap().ankra = Some(Ankra {
+                verdict: Some(verdict.into()),
+                reviewed_sha: Some(sha.into()),
+            });
+            check(e, expected);
+        }
+        for (kind, sha, expected) in [
+            (MarkerKind::Ready, "aaaaaaa", Ready),
+            (MarkerKind::Ready, "bbbbbbb", NeedsLook),
+            (MarkerKind::NotReady, "aaaaaaa", NotReady),
+        ] {
+            let mut e = base.clone();
+            e.status.as_mut().unwrap().marker = Some(Marker {
+                kind,
+                sha: Some(sha.into()),
+                note: None,
+            });
+            check(e, expected);
+        }
+        let mut e = base.clone();
+        e.error = Some("offline".into());
+        check(e, NeedsLook);
+        let mut e = base.clone();
+        e.resolution = Some(crate::review::queue::Resolution::Reviewed {
+            at_ms: 2,
+            head_sha: Some("bbbbbbb".into()),
+        });
+        check(e, NeedsLook);
+        let mut e = base;
+        e.status = None;
+        assert_eq!(section(&e).0, NeedsLook);
+    }
+
+    #[test]
+    fn queue_rows_are_oldest_first_and_mcp_carries_sections_and_counts() {
+        let mut queue = ReviewQueue::default();
+        for (n, at) in [(2, 20), (1, 10), (3, 30)] {
+            let mark = crate::review::ReadyMark::new(
+                &format!("https://github.com/o/r/pull/{n}"),
+                None,
+                None,
+                Origin::default(),
+                crate::review::MarkSource::Tool,
+                at,
+            )
+            .unwrap();
+            queue.add(&mark);
+            let mut status = entry().status.unwrap();
+            if n == 2 {
+                status.ci = Ci::Failing {
+                    failed: 1,
+                    total: 18,
+                };
+            }
+            if n == 3 {
+                status.state = PrState::Draft;
+            }
+            queue.apply_status(&mark.pr.url(), Ok(status), 30);
+        }
+        let rows = rows(&queue, 30, |_| None);
+        assert_eq!(rows.iter().map(|r| r.number).collect::<Vec<_>>(), [1, 2, 3]);
+        let json = queue_json(&rows, None);
+        assert_eq!(json["ready_count"], 1);
+        assert_eq!(json["needs_look_count"], 1);
+        assert_eq!(json["entries"][0]["section"], "ready");
+        assert_eq!(json["entries"][1]["section"], "needs_look");
+        assert_eq!(json["entries"][2]["section"], "not_ready");
+    }
 
     fn terminals() -> Vec<Terminal> {
         vec![

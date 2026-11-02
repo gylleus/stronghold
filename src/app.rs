@@ -5,27 +5,36 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use eframe::egui;
 
+mod attention;
 mod chat;
+mod chronicle;
 mod control;
 mod dictation;
 pub mod envoy;
 mod envoy_session;
 mod envoy_visuals;
+mod gates;
 mod health;
 mod input_focus;
+mod inspector;
 mod lifecycle;
+mod linear;
 mod lorekeeper;
 mod notifications;
 mod palette;
+mod pane_windows;
 mod panes;
 mod park;
 mod playbook;
+mod quick_commands;
 mod review;
 mod settings;
 mod spawn;
+mod status_summary;
 mod talk;
 mod traffic;
 mod whip_now;
+mod wrap_up;
 use crate::actions::{ActionRunner, OrcaExecutor};
 use crate::clan::ClanData;
 use crate::claude::{ClaudeData, ClaudeWorker, SubagentInfo};
@@ -62,8 +71,10 @@ pub struct StrongholdApp {
     farm: ui::farm::FarmView,
     /// Node selected in the clan, shared with the side panels.
     selected: Option<NodeId>,
-    /// A plain hold click waiting for its conversation input to be drawn.
-    hold_input_focus: Option<input_focus::Request>,
+    /// Selection focus applied after the dock panes finish drawing.
+    hold_focus_request: Option<input_focus::Request>,
+    /// Applied when Conversation draws in its own viewport.
+    conversation_focus_requested: bool,
     /// The nodes selected so far, for back/forward.
     history: ui::history::SelectionHistory,
     /// The dock's pane arrangement: sidebar, farm, details and conversation.
@@ -92,12 +103,16 @@ pub struct StrongholdApp {
     transcript: Option<ui::chat::TranscriptView>,
     /// The King's details: clan summary and the broadcast composer.
     king: ui::king::KingPanel,
+    /// Pending decisions and asynchronous resolution results.
+    gates: gates::AppGates,
     /// Runs terminal sends and tab switches off the UI thread.
     actions: ActionRunner,
     /// Input box drafts and send statuses, per terminal.
     input: ui::terminal::InputPanelState,
     /// Cmd+K node search.
     search: ui::search::SearchPalette,
+    quick_commands: quick_commands::AppQuickCommands,
+    linear: linear::AppLinear,
     /// Keyboard shortcut overlay.
     help_open: bool,
     /// Runs the whip on its own thread against the newest data.
@@ -119,6 +134,10 @@ pub struct StrongholdApp {
     finished: crate::finish::FinishLog,
     /// Agents the user parked in the resting area ([`crate::park`]).
     parking: crate::park::Parking,
+    /// Dwarves the user lined up to attend to next.
+    attention: crate::attention::AttentionQueue,
+    reports_panel: ui::agent_reports::Panel,
+    chronicle: chronicle::Chronicle,
     /// Self-finished terminals waiting to be closed, once the agent got its reply.
     finish_closes: Vec<lifecycle::PendingClose>,
     /// Asks or finished sessions changed: rebuild the snapshot.
@@ -135,12 +154,16 @@ pub struct StrongholdApp {
     /// Polls `orca account list` for plan quotas every few minutes.
     quota: QuotaPoller,
     quotas: Quotas,
+    quota_alerts: crate::quota::alerts::ThresholdAlerts,
+    spend: crate::spend::SpendWorker,
     /// Control API server, its published status view and commands in flight.
     control: control::AppControl,
     /// "Close session" confirmation dialog and the log of closes.
     close: ui::close::CloseDialog,
     /// Worktree count in the top bar, the cleanup panel and its hammer.
     worktrees: ui::worktrees::WorktreePanel,
+    wrap_up: wrap_up::WrapUp,
+    automations: ui::automations::AutomationsPanel,
     /// The farm drew the rubble (and the hammer breaking it) this frame, so the hammer skips the
     /// window's bottom edge.
     cleanup_in_farm: bool,
@@ -160,13 +183,17 @@ pub struct StrongholdApp {
     talk: talk::AppTalk,
     /// PRs agents marked ready for review, their GitHub state and the poller reading it.
     review: review::AppReview,
+    review_open_requested: bool,
     envoy_session: crate::envoy::session::Session,
     pub envoy_core: envoy::AppEnvoy,
     envoy_panel: ui::envoy::DraftsPanel,
     ledger_panel: ui::ledger::LedgerModal,
     lorekeeper: lorekeeper::AppLorekeeper,
+    inspector: inspector::AppInspector,
+    status_summaries: crate::status_summary::Service,
     /// Health checks for silent misconfigurations, and the badge showing them.
     health: health::AppHealth,
+    updates: ui::update::UpdatePill,
 }
 
 impl StrongholdApp {
@@ -210,14 +237,22 @@ impl StrongholdApp {
             control: control::AppControl::start(ctx),
             quota,
             quotas: Quotas::default(),
+            quota_alerts: crate::quota::alerts::ThresholdAlerts::load(
+                &crate::claude::hook::data_dir().join("quota-alerts.json"),
+            ),
             hotkey,
             poller,
             data: None,
             snapshot: None,
             clan: ClanView::new(),
-            farm: ui::farm::FarmView::new(),
+            farm: {
+                let mut farm = ui::farm::FarmView::new();
+                farm.three_d.set_render_state(cc.wgpu_render_state.clone());
+                farm
+            },
             selected: None,
-            hold_input_focus: None,
+            hold_focus_request: None,
+            conversation_focus_requested: false,
             history: ui::history::SelectionHistory::default(),
             panes: ui::dock::PaneLayout::default(),
             bring_forward: None,
@@ -231,6 +266,7 @@ impl StrongholdApp {
             claude_data: None,
             transcript: None,
             king: ui::king::KingPanel::default(),
+            gates: gates::AppGates::default(),
             actions,
             input: ui::terminal::InputPanelState::default(),
             whip,
@@ -240,25 +276,35 @@ impl StrongholdApp {
             whip_window,
             notifier,
             needs_input_detector: NeedsInputDetector::new(),
-            asks: crate::ask::Asks::new(),
+            asks: inspector::restored_asks(),
             finished: crate::finish::FinishLog::load(
                 crate::finish::FinishLog::default_path(),
                 now_ms() - crate::model::RELEASED_FADE_MS,
             ),
             parking: crate::park::Parking::load(crate::park::Parking::default_path()),
+            attention: crate::attention::AttentionQueue::load(
+                crate::attention::AttentionQueue::default_path(),
+            ),
             finish_closes: Vec::new(),
+            reports_panel: ui::agent_reports::Panel::default(),
+            chronicle: chronicle::Chronicle::new(crate::claude::hook::data_dir()),
             overlays_changed: true,
             traffic: Default::default(),
             envoy_items: envoy_visuals::Items::new(now_ms()),
             state_changes: Default::default(),
             notifications: notifications::AppNotifications::load(),
             search: ui::search::SearchPalette::default(),
+            quick_commands: quick_commands::AppQuickCommands::default(),
+            linear: linear::AppLinear::start(&cc.egui_ctx),
             help_open: false,
             frame_stats: ui::frame_stats::FrameStats::default(),
             close: ui::close::CloseDialog::default(),
             worktrees: ui::worktrees::WorktreePanel::new(ctx),
+            wrap_up: wrap_up::WrapUp::default(),
+            automations: ui::automations::AutomationsPanel::default(),
             cleanup_in_farm: false,
             playbook_watch: playbook::PlaybookWatch::spawn(repaint_once(ctx)),
+            spend: crate::spend::SpendWorker::spawn(repaint_once(ctx)),
             ledger: crate::ledger::ShelfWatch::spawn(
                 crate::ledger::default_dir(),
                 repaint_once(ctx),
@@ -269,11 +315,15 @@ impl StrongholdApp {
             dictation: dictation::AppDictation::new(ctx),
             talk,
             review: review::AppReview::start(ctx),
+            review_open_requested: false,
             envoy_core: envoy::AppEnvoy::start(ctx),
             envoy_panel: ui::envoy::DraftsPanel::default(),
             ledger_panel: ui::ledger::LedgerModal::default(),
             lorekeeper: lorekeeper::AppLorekeeper::new(&crate::claude::hook::data_dir()),
+            status_summaries: crate::status_summary::Service::new(&crate::claude::hook::data_dir()),
+            inspector: inspector::AppInspector::new(&crate::claude::hook::data_dir()),
             health: health::AppHealth::start(ctx),
+            updates: ui::update::UpdatePill::new(ctx),
         };
         app.talk_startup();
         app.restore_state(cc.storage);
@@ -283,6 +333,18 @@ impl StrongholdApp {
     /// Takes the newest plan quotas, if the poller has fetched again.
     fn poll_quota(&mut self) {
         if let Some(quotas) = self.quota.latest() {
+            let before = self.quota_alerts.clone();
+            let notices = self.quota_alerts.observe(&quotas, now_ms());
+            for notice in notices {
+                self.raise(notice);
+            }
+            if self.quota_alerts != before
+                && let Err(e) = self
+                    .quota_alerts
+                    .save(&crate::claude::hook::data_dir().join("quota-alerts.json"))
+            {
+                log::warn!("quota alerts: could not save receipts: {e}");
+            }
             self.quotas = quotas;
         }
     }
@@ -331,6 +393,7 @@ impl StrongholdApp {
             data: data.clone(),
             needs_input,
             parked: self.parking.handles(),
+            waiting_on_karl: snapshot.waiting_on_karl.clone(),
         });
     }
 
@@ -434,7 +497,6 @@ impl StrongholdApp {
         } else {
             self.terminal_contents(ui, now_ms);
         }
-        self.focus_clicked_input(ui.ctx());
     }
 
     /// The selected agent's screen and input box.
@@ -457,6 +519,10 @@ impl StrongholdApp {
             review_rows: &review_rows,
             state: &mut self.input,
             terminal,
+            sampled_prompt: node
+                .terminal_handle
+                .as_ref()
+                .and_then(|h| self.data.as_ref()?.needs_input.get(h)?.as_ref()),
             conversation: self.transcript.as_mut(),
             is_node: &is_node,
         };
@@ -490,10 +556,39 @@ impl StrongholdApp {
         {
             ui::clan_view::coordinator_gone_note(ui);
         }
+        let runs: Vec<_> = self
+            .snapshot
+            .as_ref()
+            .into_iter()
+            .flat_map(|s| &s.runs)
+            .filter(|r| r.coordinator.as_ref() == Some(&node.id))
+            .map(|r| r.id.clone())
+            .collect();
         let usage = self.claude_data.as_ref().and_then(|c| c.node_usage(node));
-        let response = ui::terminal::details_panel(ui, node, self.screen.as_ref(), usage, now_ms);
+        let card = self.snapshot.as_ref().and_then(|s| {
+            node.worktree_path
+                .as_ref()
+                .and_then(|p| s.worktree_cards.get(p))
+        });
+        let earlier_attempts = self
+            .snapshot
+            .as_ref()
+            .map(|s| s.earlier_attempts(node))
+            .unwrap_or_default();
+        let response = ui::terminal::details_panel(
+            ui,
+            node,
+            card,
+            self.screen.as_ref(),
+            usage,
+            now_ms,
+            &earlier_attempts,
+        );
         let id = node.id.clone();
         self.apply_terminal_response(id, response);
+        for run in runs {
+            self.gate_section(ui, Some(&run));
+        }
     }
 
     /// Runs what the user did in the selected node's details or conversation.
@@ -506,8 +601,13 @@ impl StrongholdApp {
             self.apply_review_action(action);
         }
         for request in &response.requests {
-            if let (crate::actions::Action::Send { handle, .. }, ui::terminal::InputKind::Text) =
-                (&request.action, request.kind)
+            self.attention_input(&request.action);
+            if let (
+                crate::actions::Action::Send { handle, .. }
+                | crate::actions::Action::Shell { handle, .. }
+                | crate::actions::Action::CompleteTodo { handle, .. },
+                ui::terminal::InputKind::Text | ui::terminal::InputKind::SuggestedCommand,
+            ) = (&request.action, request.kind)
             {
                 // Typing to a parked agent wakes it.
                 self.wake_for_message(&id.0);
@@ -535,17 +635,17 @@ impl StrongholdApp {
         }
     }
 
-    /// The King's details: the review queue, his header and clan summary, and broadcast.
+    /// The King's details: a Reviews link, his header and clan summary, and broadcast.
     fn king_details(&mut self, ui: &mut egui::Ui, now_ms: i64) {
-        let (review_rows, review_note, review_state) = self.review_view(now_ms);
+        self.gate_section(ui, None);
+        let count = self.review_rows(now_ms).len();
+        if ui
+            .link(format!("{count} PRs waiting · Open Reviews"))
+            .clicked()
+        {
+            self.open_review_queue();
+        }
         let playbook = self.playbook_status();
-        let review_action = ui::review::review_section(
-            ui,
-            &review_rows,
-            review_note.as_deref(),
-            now_ms,
-            review_state,
-        );
         let inputs = ui::king::KingInputs {
             snapshot: self.snapshot.as_ref(),
             whip: &self.whip_status,
@@ -557,12 +657,14 @@ impl StrongholdApp {
             ui::king::king_details(ui, &mut self.king, inputs, || Box::new(OrcaClient::new()));
         if self.king.broadcast.take_sent() {
             self.farm.pulse(ui::farm::Pulse::Broadcast);
+            for handle in self.king.broadcast.take_sent_targets() {
+                self.remove_attention(&NodeId::terminal(&handle));
+            }
         }
         if response.whip_stalled {
             self.request_whip_stalled(None);
         }
-        let review_select = review_action.and_then(|a| self.apply_review_action(a));
-        if let Some(id) = response.select.or(review_select) {
+        if let Some(id) = response.select {
             self.select_and_focus(id);
         } else if response.close {
             self.selected = None;
@@ -585,6 +687,7 @@ impl StrongholdApp {
             self.clan.focus_nodes(std::slice::from_ref(&id));
         }
         self.selected = Some(id);
+        self.request_hold_focus();
     }
 
     fn clear_filters(&mut self) {
@@ -597,42 +700,76 @@ impl StrongholdApp {
     /// Opens the command palette on its shortcut, draws it and applies the picked node or
     /// action.
     fn search_palette(&mut self, ctx: &egui::Context) {
+        if self.close.is_open() {
+            return;
+        }
         if ui::search::take_open_shortcut(ctx) {
             self.search.open();
+            self.load_quick_commands(ctx);
+        }
+        if self.search.is_open() {
+            for command in ui::keys::take_search_history_commands(ctx, self.whip_window.bindings())
+            {
+                self.run_key_command(ctx, command);
+            }
         }
         let cx = self.palette_context();
+        let was_open = self.search.is_open();
         let outcome = self.search.show(
             ctx,
             self.snapshot.as_ref(),
             self.data.as_ref(),
             self.clan.hidden(),
             &cx,
+            &self.linear.cache.issues,
         );
+        if was_open && !self.search.is_open() {
+            ui::keys::focus_hold(ctx);
+        }
         match outcome {
             Some(ui::search::SearchOutcome::Select(id)) => self.select_and_focus(id),
             Some(ui::search::SearchOutcome::ClearFiltersAndSelect(id)) => {
                 self.clear_filters();
                 self.select_and_focus(id);
             }
+            Some(ui::search::SearchOutcome::OpenLinear(key)) => self.open_linear(Some(key)),
             Some(ui::search::SearchOutcome::Run(action)) => self.run_palette_action(ctx, action),
+            Some(ui::search::SearchOutcome::RunQuickCommand { id, worktree }) => {
+                self.run_quick_command(ctx, id, worktree)
+            }
             None => {}
         }
     }
 
     /// Runs this frame's keyboard commands (j/k navigation etc.) unless the palette is open.
     fn keyboard(&mut self, ctx: &egui::Context) {
-        if self.search.is_open() {
+        if self.search.is_open() || self.close.is_open() {
             return;
         }
         self.worktrees.handle_escape(ctx);
-        for command in ui::keys::take_commands(ctx) {
+        self.focus_selected_input_shortcut(ctx);
+        for command in ui::keys::take_commands_with_walk(
+            ctx,
+            self.whip_window.bindings(),
+            self.farm.three_d.walk_input_active(ctx),
+        ) {
             self.run_key_command(ctx, command);
         }
-        ui::keys::help_window(ctx, &mut self.help_open);
+        let talk_hotkey = self.talk_hotkey_label();
+        ui::keys::help_window(
+            ctx,
+            &mut self.help_open,
+            self.whip_window.bindings(),
+            &talk_hotkey,
+        );
     }
 
     fn run_key_command(&mut self, ctx: &egui::Context, command: ui::keys::KeyCommand) {
         use ui::keys::KeyCommand;
+        if command == KeyCommand::ToggleReviews {
+            self.panes.toggle_reviews();
+            return;
+        }
         if command == KeyCommand::ToggleChat {
             self.toggle_chat();
             return;
@@ -661,7 +798,7 @@ impl StrongholdApp {
                 } else {
                     -1
                 };
-                ui::keys::step_node(&ui::keys::nav_order(snapshot, hidden), current, delta)
+                ui::keys::step_node(&self.farm.dwarf_order(snapshot, &self.clan), current, delta)
             }
             KeyCommand::NextRun | KeyCommand::PrevRun => {
                 let delta = if command == KeyCommand::NextRun {
@@ -682,6 +819,7 @@ impl StrongholdApp {
                     self.clan.set_selected(Some(&id));
                     self.clan.focus_repo(&repo);
                     self.selected = Some(id);
+                    self.request_hold_focus();
                 }
                 None
             }
@@ -693,19 +831,20 @@ impl StrongholdApp {
                 ui::keys::nav_order(snapshot, hidden).into_iter().next()
             }
             KeyCommand::FocusInput => {
-                if let Some(handle) = current
-                    .and_then(|id| snapshot.node(id))
-                    .and_then(ui::terminal::watch_handle)
-                {
-                    let id = ui::terminal::input_id(handle);
-                    ctx.memory_mut(|m| m.request_focus(id));
+                self.hold_focus_request = None;
+                self.conversation_focus_requested = self.selected_input().is_some();
+                if self.conversation_focus_requested {
+                    self.bring_forward = Some(ui::dock::Pane::Conversation);
                 }
                 None
             }
             KeyCommand::Escape => {
-                self.hold_input_focus = None;
-                if let Some(focused) = ctx.memory(|m| m.focused()) {
-                    ctx.memory_mut(|m| m.surrender_focus(focused));
+                self.hold_focus_request = None;
+                if ctx.memory(|m| {
+                    m.focused()
+                        .is_some_and(|id| id != ui::keys::hold_focus_id())
+                }) {
+                    ui::keys::focus_hold(ctx);
                 } else if self.help_open {
                     self.help_open = false;
                 } else if let Some(keep) =
@@ -731,11 +870,16 @@ impl StrongholdApp {
                 self.farm.fit_to_screen();
                 None
             }
+            KeyCommand::ToggleRestingArea => {
+                self.farm.toggle_resting_area();
+                None
+            }
             KeyCommand::ToggleHelp => {
                 self.help_open = !self.help_open;
                 None
             }
-            KeyCommand::ToggleChat
+            KeyCommand::ToggleReviews
+            | KeyCommand::ToggleChat
             | KeyCommand::OpenSettings
             | KeyCommand::HistoryBack
             | KeyCommand::HistoryForward => None,
@@ -746,6 +890,22 @@ impl StrongholdApp {
                 }
                 None
             }
+            KeyCommand::QueueSlot(slot) => {
+                match attention::queue_slot(
+                    &mut self.attention,
+                    current.and_then(|id| snapshot.node(id)),
+                    slot,
+                    now_ms(),
+                ) {
+                    attention::SlotOutcome::Jump(id) => Some(id),
+                    attention::SlotOutcome::Changed => {
+                        self.overlays_changed = true;
+                        self.farm.set_attention(self.attention.ordered_entries());
+                        None
+                    }
+                    attention::SlotOutcome::Unchanged => None,
+                }
+            }
             KeyCommand::Whip => {
                 let ids = ui::selection::whip_targets(current, &self.clan.selection());
                 if !ids.is_empty() {
@@ -755,9 +915,13 @@ impl StrongholdApp {
             }
         };
         if let Some(id) = target {
-            self.clan.set_selected(Some(&id));
-            self.clan.center_on(&id);
-            self.selected = Some(id);
+            self.select_and_focus(id);
+            if matches!(
+                command,
+                KeyCommand::NextNode | KeyCommand::PrevNode | KeyCommand::QueueSlot(_)
+            ) {
+                self.bring_forward = Some(ui::dock::Pane::Conversation);
+            }
         }
     }
 
@@ -879,7 +1043,12 @@ impl StrongholdApp {
         ui::widgets::app_title(ui);
         ui.separator();
         let can_back = self.history.can_back(self.selected.as_ref());
-        if let Some(step) = ui::history::history_buttons(ui, can_back, self.history.can_forward()) {
+        if let Some(step) = ui::history::history_buttons(
+            ui,
+            can_back,
+            self.history.can_forward(),
+            self.whip_window.bindings(),
+        ) {
             self.history_step(step);
         }
         if ui.button("Fit").clicked() {
@@ -891,6 +1060,7 @@ impl StrongholdApp {
             ui.separator();
             self.worktrees.top_bar(ui, &data.worktrees);
         }
+        self.automations.top_bar(ui);
         if let Some(freshness) = self.freshness(now_ms)
             && let Some(label) = crate::stale::age_label(freshness)
         {
@@ -917,8 +1087,14 @@ impl StrongholdApp {
         self.whip_window.gear_button(ui);
         self.whip_window.button(ui);
         self.notifications_bell(ui);
+        self.reports_panel
+            .button(ui, self.attention.ordered_entries());
         self.review_badge(ui);
+        if ui.button("Chronicle").clicked() {
+            self.panes.open_chronicle();
+        }
         self.health_badge(ui, now_ms);
+        self.updates.show(ui);
         self.close.log_menu(ui, now_ms);
         if let Some(data) = &self.data
             && let Some(first) = data.errors.first()
@@ -963,6 +1139,7 @@ impl StrongholdApp {
             self.clan.center_on(&id);
         }
         self.selected = Some(id);
+        self.request_hold_focus();
     }
 }
 
@@ -1013,6 +1190,26 @@ impl StrongholdApp {
         if self.worktrees.tick(worktrees, now_ms) {
             self.poller.send(PollerCommand::RefreshNow);
         }
+        let ready = self
+            .snapshot
+            .as_ref()
+            .map(|s| {
+                s.nodes
+                    .iter()
+                    .filter(|n| {
+                        crate::wrap_up::ready_to_wrap(
+                            n,
+                            self.attention.ordered_entries(),
+                            s,
+                            self.worktrees.stale_plan(),
+                            now_ms,
+                        )
+                    })
+                    .map(|n| n.id.clone())
+                    .collect()
+            })
+            .unwrap_or_default();
+        self.farm.set_ready_to_wrap(ready);
         self.worktrees
             .tick_auto(*self.whip_window.worktree_settings(), now_ms);
         if !std::mem::take(&mut self.cleanup_in_farm) {
@@ -1023,9 +1220,17 @@ impl StrongholdApp {
     /// Draws the dialog and submits a confirmed plan's steps, in order.
     fn close_dialog(&mut self, ctx: &egui::Context) {
         let terminals = self.data.as_ref().map_or(&[][..], |d| &d.terminals[..]);
-        let confirmed = self
-            .close
-            .show(ctx, self.snapshot.as_ref(), terminals, self.clan.hidden());
+        let was_open = self.close.is_open();
+        let confirmed = self.close.show(
+            ctx,
+            self.snapshot.as_ref(),
+            terminals,
+            self.clan.hidden(),
+            self.worktrees.stale_plan(),
+        );
+        if was_open && !self.close.is_open() {
+            ui::keys::focus_hold(ctx);
+        }
         if let Some((plan, labels)) = confirmed {
             log::info!("closing sessions: {:?}", plan.steps);
             let ids: Vec<_> = plan
@@ -1044,29 +1249,42 @@ impl StrongholdApp {
         let Some(state) = storage.and_then(PersistedState::load) else {
             return;
         };
-        if let Some(panes) = state
-            .panes
-            .as_deref()
-            .and_then(ui::dock::PaneLayout::decode)
-        {
+        if let Some(panes) = state.panes.as_deref().and_then(|saved| {
+            ui::dock::PaneLayout::decode_with_windows(saved, state.pane_windows.clone())
+        }) {
             self.panes = panes;
         }
+        self.spawn.dialog.restore(state.spawn);
         self.panes.notifications = state.notifications_panel;
+        self.gates.seen = state.seen_gates;
         self.chat_hidden = state.chat_hidden;
+        self.input.summary_collapsed = state.summary_collapsed;
         self.filter = state.filter;
         self.farm.set_rooms(state.farm_rooms);
+        self.farm.three_d.enabled = state.hold_3d;
+        self.farm.three_d.camera = state.hold_3d_camera;
+        self.farm.three_d.camera.sanitize();
+        self.farm.three_d.walk = state.hold_3d_walk;
+        self.farm.three_d.sanitize_walk();
         self.search
             .set_recents(ui::commands::Recents::from_keys(&state.recent_actions));
     }
 
     fn persisted_state(&self) -> PersistedState {
         PersistedState {
+            spawn: self.spawn.dialog.memory(),
+            seen_gates: self.gates.seen.clone(),
             chat_hidden: self.chat_hidden,
+            summary_collapsed: self.input.summary_collapsed,
             filter: self.filter.clone(),
             recent_actions: self.search.recents().keys(),
             panes: self.panes.encode(),
+            pane_windows: self.panes.windows().to_vec(),
             notifications_panel: self.panes.notifications,
             farm_rooms: self.farm.rooms().clone(),
+            hold_3d: self.farm.three_d.enabled,
+            hold_3d_camera: self.farm.three_d.camera.clone(),
+            hold_3d_walk: self.farm.three_d.walk.clone(),
             ..PersistedState::default()
         }
     }
@@ -1083,11 +1301,19 @@ impl eframe::App for StrongholdApp {
     }
 
     fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        if let Some(spend) = self.spend.latest() {
+            self.farm.spend = spend;
+        }
+        self.spend
+            .name_dwarves(self.snapshot.as_ref(), self.claude_data.as_ref());
         self.frame_stats.tick(ctx);
+        self.updates.poll(ctx);
+        self.poll_gates();
         if let Some(hotkey) = &mut self.hotkey {
             hotkey.poll(ctx);
         }
         let mut rebuild = self.envoy_session.poll();
+        rebuild |= self.automations.tick(ctx, now_ms());
         if let Some(data) = self.poller.latest() {
             log::debug!(
                 "snapshot: {} terminals, {} runs, {} workers, {} errors",
@@ -1096,6 +1322,8 @@ impl eframe::App for StrongholdApp {
                 data.workers.len(),
                 data.errors.len()
             );
+            self.inspector.session.poll();
+            self.inspector.session.reload();
             self.lorekeeper.session.poll();
             self.lorekeeper.session.reload();
             self.claude.watch_lorekeeper(
@@ -1108,8 +1336,13 @@ impl eframe::App for StrongholdApp {
             self.claude.send_terminals(data.terminals.clone());
             self.claude.watch_forwards(data.declared_coordinators());
             let mut data = data;
+            // An in-flight poll can still contain a gate whose resolution just succeeded.
+            for gates in data.gates.values_mut() {
+                gates.retain(|g| !self.gates.resolved.contains(&g.id));
+            }
             if let Some(claude) = &self.claude_data {
                 data.forwards.clone_from(&claude.forwards);
+                claude.apply_identities(&mut data.terminals);
             }
             if let Some(screen) = &self.screen
                 && let Some(old) = &self.data
@@ -1124,9 +1357,11 @@ impl eframe::App for StrongholdApp {
             }
             self.envoy_session.reconcile(&data);
             self.lorekeeper.session.reconcile(&data);
+            self.inspector.session.reconcile(&data);
             for message in self.traffic.inbox.update(&data.inbox, now_ms()) {
                 self.traffic.push(message);
             }
+            self.chronicle.observe(&data);
             self.data = Some(data);
             rebuild = true;
         }
@@ -1139,6 +1374,13 @@ impl eframe::App for StrongholdApp {
             );
             if let Some(data) = &mut self.data {
                 data.forwards.clone_from(&claude.forwards);
+                claude.apply_identities(&mut data.terminals);
+            }
+            if let Some(data) = &self.data {
+                self.poller
+                    .send(crate::poller::PollerCommand::SessionIdentities(
+                        data.terminals.clone(),
+                    ));
             }
             self.claude_data = Some(claude);
             rebuild = true;
@@ -1166,6 +1408,13 @@ impl eframe::App for StrongholdApp {
             self.screen = Some(update);
         }
         self.sync_envoy_core();
+        match self
+            .envoy_core
+            .reconcile_attention(&mut self.attention, now_ms())
+        {
+            Ok(changed) => rebuild |= changed,
+            Err(error) => log::warn!("Envoy attention items: {error}"),
+        }
         rebuild |= self.poll_whip();
         rebuild |= std::mem::take(&mut self.overlays_changed);
         self.poll_quota();
@@ -1181,15 +1430,30 @@ impl eframe::App for StrongholdApp {
             snapshot.mark_envoy(self.envoy_session.handle(), self.envoy_status());
             let librarian = self.lorekeeper.session.observed_handle(&data.terminals);
             snapshot.mark_lorekeeper(librarian);
+            snapshot.mark_inspector(self.inspector.session.observed_handle(&data.terminals));
+            snapshot.inspector_target = self
+                .snapshot
+                .as_ref()
+                .and_then(|s| s.inspector_target.clone());
+            self.automations
+                .snapshot
+                .label_nodes(&mut snapshot, &data.terminals);
             snapshot.lorekeeper_activity = self
                 .claude_data
                 .as_ref()
                 .and_then(|c| c.lorekeeper_activity.as_ref())
                 .filter(|(handle, _)| Some(handle.as_str()) == librarian)
                 .map(|(_, activity)| *activity);
+            if let Err(error) =
+                self.attention
+                    .refresh_reports(data, &snapshot, self.claude_data.as_ref())
+            {
+                log::warn!("agent reports: {error}");
+            }
             self.asks.prune(data, self.claude_data.as_ref());
             snapshot.mark_waiting(&self.asks.waiting(data, self.claude_data.as_ref()));
             self.finished.prune(now, crate::model::RELEASED_FADE_MS);
+            snapshot.add_finished(self.finished.maintenance());
             snapshot.add_finished(self.finished.recent(now, crate::model::RELEASED_FADE_MS));
             for gone in self.parking.prune_gone(data) {
                 log::info!(
@@ -1199,6 +1463,20 @@ impl eframe::App for StrongholdApp {
                 );
             }
             snapshot.mark_parked(self.parking.entries());
+            self.attention.reconcile(Some(data), &snapshot);
+            snapshot.apply_reports(self.attention.ordered_entries());
+            if let Some(previous) = &self.snapshot {
+                snapshot.waiting_on_karl = previous.waiting_on_karl.clone();
+            }
+            let waiting = crate::waiting::WaitingOnKarl::collect(
+                data,
+                &snapshot,
+                &self.review.queue,
+                self.attention.ordered_entries(),
+                now,
+            );
+            snapshot.apply_waiting_on_karl(waiting);
+            self.farm.set_attention(self.attention.ordered_entries());
             self.clan.set_hidden(&self.filter.hidden(&snapshot));
             self.clan.sync(&snapshot);
             if let Some(claude) = &self.claude_data {
@@ -1218,28 +1496,92 @@ impl eframe::App for StrongholdApp {
             self.whip_log.snapshot_changed();
             self.feed_whip();
             self.notify_needs_input();
+            self.notify_gates();
             self.spawn_select_pending();
         }
         self.poll_notifications(ctx);
         for message in self.claude.terminal_sends() {
             self.traffic.push(message);
         }
+        let file_events = self.claude.file_events();
+        let file_bindings = if file_events.is_empty() {
+            Vec::new()
+        } else {
+            self.claude_data
+                .as_ref()
+                .map(crate::file_activity::bindings)
+                .unwrap_or_default()
+        };
+        for event in file_events {
+            if !file_bindings.contains(&event.binding) {
+                continue;
+            }
+            if now_ms() - event.at_ms > 1500 {
+                continue;
+            }
+            let Some(data) = &self.data else { continue };
+            if !event.binding.current(&data.terminals) {
+                continue;
+            }
+            let Some(snapshot) = &self.snapshot else {
+                continue;
+            };
+            if let Some(crate::traffic::Endpoint::Node(id)) =
+                crate::traffic::resolve(snapshot, &event.binding.actor)
+            {
+                log::debug!(target: "stronghold::activity", "delivered actor={} kind={:?}", id.0, event.kind);
+                self.farm
+                    .file_activity(id, event.kind, ctx.input(|i| i.time));
+            }
+        }
         self.poll_traffic(ctx);
         self.poll_state_pops(ctx);
         self.poll_chat();
         self.talk_logic(ctx);
         let envoy_before = self.envoy_status();
+        self.poll_status_summaries(ctx);
         self.poll_control(ctx);
-        self.poll_review();
+        self.poll_review(ctx);
         self.poll_envoy();
+        self.linear.poll();
         self.poll_envoy_visuals(ctx);
         self.poll_lorekeeper(ctx);
+        self.poll_inspector(ctx);
         self.poll_health();
         self.overlays_changed |= envoy_before != self.envoy_status();
         self.poll_whip_now();
         self.poll_spawn();
+        self.poll_quick_commands();
         self.run_finish_closes();
         for result in self.actions.poll() {
+            if matches!(result.action, crate::actions::Action::CompleteTodo { .. }) {
+                self.reports_panel.error = result
+                    .outcome
+                    .as_ref()
+                    .err()
+                    .map(|e| format!("Could not complete todo: {e}"));
+                self.overlays_changed = true;
+            }
+            if result.outcome.is_ok()
+                && matches!(
+                    result.action,
+                    crate::actions::Action::CloseTerminal { .. }
+                        | crate::actions::Action::WorkerStop { .. }
+                )
+            {
+                self.remove_attention(&NodeId::terminal(result.action.handle()));
+                self.overlays_changed = true;
+            }
+            self.wrap_up_result(&result);
+            if result.outcome.is_ok()
+                && matches!(
+                    result.action,
+                    crate::actions::Action::AcknowledgeReport { .. }
+                )
+            {
+                self.overlays_changed = true;
+            }
+            self.orca_review_done(&result);
             self.control_action_done(&result);
             self.envoy_action_done(&result);
             if self.input.on_result(&result, now_ms()) {
@@ -1257,9 +1599,10 @@ impl eframe::App for StrongholdApp {
 
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         let now_ms = now_ms();
+        self.orca_link_dialog(ui.ctx());
         let ledger_open = self.ledger_panel.is_open();
-        if !ledger_open {
-            self.prepare_clicked_input(ui.ctx());
+        if !ledger_open && !self.panes.is_popped(ui::dock::Pane::Farm) {
+            self.prepare_hold_focus(ui.ctx());
         }
         self.ledger_modal(ui.ctx(), now_ms);
         self.talk_ui(ui.ctx());
@@ -1275,10 +1618,41 @@ impl eframe::App for StrongholdApp {
                     .inner_margin(egui::Margin::symmetric(10, 6)),
             )
             .show(ui, |ui| self.top_bar(ui, now_ms));
+        let toast_top = self
+            .notification_permission_banner(ui)
+            .unwrap_or(top_bar.response.rect.bottom());
+        self.chronicle.tick(ui.ctx(), now_ms);
+        let toast_top = self.away_card(ui).unwrap_or(toast_top);
         self.panes(ui, now_ms);
-        self.notification_toasts(ui.ctx(), top_bar.response.rect.bottom());
+        self.pane_windows(ui.ctx(), now_ms);
+        if !self.panes.is_popped(ui::dock::Pane::Farm) {
+            self.focus_hold(ui.ctx());
+        }
+        self.notification_toasts(ui.ctx(), toast_top);
         self.close_dialog(ui.ctx());
         self.worktree_cleanup(ui.ctx(), now_ms);
+        self.wrap_up_ui(ui.ctx());
+        let report_response = self.reports_panel.show(
+            ui.ctx(),
+            self.attention.ordered_entries(),
+            self.snapshot.as_ref().unwrap_or(&ClanSnapshot::default()),
+            Some(crate::ui::agent_reports::EnvoyReview {
+                panel: &mut self.envoy_panel,
+                drafts: self.envoy_core.drafts(),
+                inbox: self.envoy_core.inbox(),
+                dry_run: self.envoy_core.settings().dry_run,
+            }),
+        );
+        self.report_actions(ui.ctx(), report_response);
+        let terminals = self
+            .data
+            .as_ref()
+            .map_or(&[][..], |d| d.terminals.as_slice());
+        if let Some(handle) = self.automations.show(ui.ctx(), terminals) {
+            self.select_and_focus(NodeId::terminal(&handle));
+            self.actions
+                .submit(crate::actions::Action::Switch { handle });
+        }
         self.settings_window(ui.ctx(), now_ms);
         if self.whip_window.take_whip_stalled() {
             self.request_whip_stalled(None);
@@ -1287,6 +1661,9 @@ impl eframe::App for StrongholdApp {
         self.spawn_dialog(ui.ctx());
         self.record_selection();
         self.sync_screen_watch();
+        if !self.panes.is_popped(ui::dock::Pane::Farm) {
+            self.farm.three_d.finish_frame(ui.ctx());
+        }
     }
 }
 
@@ -1301,4 +1678,20 @@ fn now_ms() -> i64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map_or(0, |d| i64::try_from(d.as_millis()).unwrap_or(i64::MAX))
+}
+
+fn open_in_browser(url: &str) {
+    if !crate::notify::agent::is_web_url(url) {
+        log::warn!("browser: rejected a non-web link");
+        return;
+    }
+    let url = url.to_owned();
+    std::thread::spawn(move || {
+        if let Err(error) = std::process::Command::new("/usr/bin/open")
+            .arg(url)
+            .status()
+        {
+            log::warn!("browser: could not open link: {error}");
+        }
+    });
 }

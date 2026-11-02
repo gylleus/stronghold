@@ -29,8 +29,13 @@ pub const DUPLICATE_WINDOW_MS: i64 = 30 * 60_000;
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Source {
+    /// A provider usage window crossed a quota threshold.
+    Quota,
+    /// A new task decision for the user.
+    DecisionGate,
     /// A Lorekeeper run filed its report.
     Lorekeeper,
+    Inspector,
     /// An Envoy draft or channel-health transition.
     Envoy,
     /// An agent's `notify` tool call (or the control API's `notify`).
@@ -48,9 +53,12 @@ pub enum Source {
 impl Source {
     pub fn name(self) -> &'static str {
         match self {
+            Source::Quota => "quota",
+            Source::DecisionGate => "decision_gate",
             Source::Agent => "agent",
             Source::Envoy => "envoy",
             Source::Lorekeeper => "lorekeeper",
+            Source::Inspector => "inspector",
             Source::NeedsInput => "needs_input",
             Source::Escalation => "escalation",
             Source::Review => "review",
@@ -73,6 +81,7 @@ pub struct Incoming {
     pub source: Source,
     pub severity: Severity,
     pub title: String,
+    pub report_badge: Option<String>,
     pub message: String,
     /// A link to open when the user clicks it.
     pub url: Option<String>,
@@ -91,6 +100,7 @@ impl Incoming {
             source,
             severity,
             title: title.to_owned(),
+            report_badge: None,
             message: message.to_owned(),
             url: None,
             target: None,
@@ -188,7 +198,8 @@ impl NotificationCenter {
         {
             let entry = self.history.get_mut(id).expect("just found");
             entry.severity = entry.severity.max(n.severity);
-            entry.title = n.title;
+            entry.title = n.report_badge.clone().unwrap_or(n.title);
+            entry.report_badge = n.report_badge;
             entry.message = n.message;
             entry.url = n.url;
             entry.sender = n.sender;
@@ -242,7 +253,8 @@ impl NotificationCenter {
             first_at_ms: now_ms,
             source: n.source,
             severity: n.severity,
-            title: n.title,
+            title: n.report_badge.clone().unwrap_or(n.title),
+            report_badge: n.report_badge,
             message: n.message,
             url: n.url,
             target: n.target,
@@ -288,7 +300,8 @@ impl NotificationCenter {
             first_at_ms: sent_at_ms,
             source: n.source,
             severity: n.severity,
-            title: n.title,
+            title: n.report_badge.clone().unwrap_or(n.title),
+            report_badge: n.report_badge,
             message: n.message,
             url: n.url,
             target: n.target,
@@ -339,7 +352,8 @@ impl NotificationCenter {
                 e.source == n.source
                     && e.sender.as_deref() == Some(n.sender_key())
                     && e.severity == n.severity
-                    && e.title == n.title
+                    && e.title == *n.report_badge.as_ref().unwrap_or(&n.title)
+                    && e.report_badge == n.report_badge
                     && e.message == n.message
                     && e.url == n.url
             })

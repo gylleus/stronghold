@@ -2,7 +2,7 @@
 
 use super::{
     SettingsPane,
-    king::{KingDraft, model_picker},
+    king::{KingDraft, maintenance_model_picker},
     save_row,
 };
 use crate::lorekeeper::{Interval, Mode, Settings};
@@ -18,8 +18,8 @@ impl Draft {
         Self {
             settings: settings.clone(),
             model: KingDraft::new(&crate::chat::settings::KingSettings {
-                model: Some(settings.model.clone()),
-                ..Default::default()
+                model: (!settings.model.trim().is_empty()).then(|| settings.model.clone()),
+                effort: settings.effort.clone(),
             }),
         }
     }
@@ -30,8 +30,24 @@ pub(super) fn section(pane: &mut SettingsPane, ui: &mut egui::Ui) {
     egui::Grid::new("lorekeeper_settings")
         .num_columns(2)
         .show(ui, |ui| {
+            ui.label("Agent");
+            let draft = &mut pane.lorekeeper_draft;
+            egui::ComboBox::from_id_salt("lorekeeper_agent")
+                .selected_text(&draft.settings.agent)
+                .show_ui(ui, |ui| {
+                    for agent in ["claude", "codex"] {
+                        if ui
+                            .selectable_value(&mut draft.settings.agent, agent.into(), agent)
+                            .changed()
+                        {
+                            draft.model.settings.effort = None;
+                            draft.model.pick((agent == "claude").then_some("sonnet"));
+                        }
+                    }
+                });
+            ui.end_row();
             ui.label("Model");
-            model_picker(ui, "lorekeeper", &mut pane.lorekeeper_draft.model);
+            maintenance_model_picker(ui, "lorekeeper", &mut draft.model, &draft.settings.agent);
             ui.end_row();
             ui.label("Mode");
             ui.horizontal(|ui| {
@@ -69,7 +85,14 @@ pub(super) fn section(pane: &mut SettingsPane, ui: &mut egui::Ui) {
         .model
         .clone()
         .filter(|m| !m.trim().is_empty())
-        .unwrap_or_else(|| "sonnet".into());
+        .unwrap_or_else(|| {
+            if pane.lorekeeper_draft.settings.agent == "claude" {
+                "sonnet".into()
+            } else {
+                String::new()
+            }
+        });
+    pane.lorekeeper_draft.settings.effort = pane.lorekeeper_draft.model.settings.effort.clone();
     let changed = pane.lorekeeper_draft.settings != pane.applied.lorekeeper;
     let (save, revert) = save_row(ui, pane, changed, "Save for future runs");
     if revert {
@@ -81,4 +104,32 @@ pub(super) fn section(pane: &mut SettingsPane, ui: &mut egui::Ui) {
         pane.commit(next);
         pane.lorekeeper_draft = Draft::new(&pane.applied.lorekeeper);
     }
+    ui.separator();
+    if pane.lorekeeper_busy {
+        ui.label("Lorekeeper is already tending the Ledger.");
+    }
+    if let Some(last) = &pane.lorekeeper_last {
+        let time = jiff::Timestamp::from_millisecond(last.at_ms)
+            .map(|t| {
+                t.to_zoned(jiff::tz::TimeZone::system())
+                    .strftime("%Y-%m-%d %H:%M")
+                    .to_string()
+            })
+            .unwrap_or_else(|_| "unknown".into());
+        ui.label(format!("Last run: {time}"));
+        ui.label(&last.summary);
+    } else {
+        ui.weak("Last run: never");
+    }
+    if let Some(error) = &pane.lorekeeper_error {
+        ui.label(error);
+    }
+    if ui
+        .add_enabled(!pane.lorekeeper_busy, egui::Button::new("Run now"))
+        .on_disabled_hover_text("Lorekeeper is already tending the Ledger.")
+        .clicked()
+    {
+        pane.run_lorekeeper = true;
+    }
+    ui.weak("Run now uses the saved model and mode, even with the schedule off. It keeps the next scheduled run due at the same time.");
 }

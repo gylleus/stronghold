@@ -11,6 +11,8 @@ use crate::ui::keys::KeyCommand;
 pub enum ActionId {
     OpenChat,
     OpenLedger,
+    OpenLinear,
+    Automations,
     Dictate,
     TalkToKing,
     StopSpeaking,
@@ -26,6 +28,7 @@ pub enum ActionId {
     Settings,
     ToggleDryRun,
     FitFarm,
+    ToggleRestingArea,
     ResetPanes,
     ToggleNotifications,
     ClearFilters,
@@ -43,6 +46,9 @@ pub enum ActionId {
     HistoryBack,
     HistoryForward,
     OpenInOrca,
+    DiffInOrca,
+    PrInOrca,
+    LinkInOrca,
     TypeIntoTerminal,
     KeyboardHelp,
     OpenLog,
@@ -84,6 +90,20 @@ pub const ACTIONS: &[Action] = &[
         "open_ledger",
         "Open Ledger",
         "knowledge notes memory search ledger",
+        None,
+    ),
+    action(
+        ActionId::OpenLinear,
+        "open_linear",
+        "Linear issues",
+        "assigned tickets tasks project",
+        None,
+    ),
+    action(
+        ActionId::Automations,
+        "automations",
+        "Orca automations",
+        "scheduled agents cron runs run now",
         None,
     ),
     action(
@@ -138,9 +158,9 @@ pub const ACTIONS: &[Action] = &[
     action(
         ActionId::CloseSelected,
         "close_selected",
-        "Close selected…",
-        "kill session terminal end stop",
-        Some("x ⌫"),
+        "Close selected dwarves / whole tabs…",
+        "delete kill session terminal end stop",
+        Some("⌘⌦ / ⌫ / ⌦ / x"),
     ),
     action(
         ActionId::Broadcast,
@@ -152,9 +172,9 @@ pub const ACTIONS: &[Action] = &[
     action(
         ActionId::ReviewQueue,
         "review_queue",
-        "Review queue",
+        "Reviews",
         "pr pull request ready review github merge ankra queue",
-        None,
+        Some("⌘R"),
     ),
     action(
         ActionId::WhipSettings,
@@ -197,6 +217,13 @@ pub const ACTIONS: &[Action] = &[
         "Fit hold",
         "zoom screen view all center",
         Some("f"),
+    ),
+    action(
+        ActionId::ToggleRestingArea,
+        "toggle_resting_area",
+        "Collapse / expand resting area",
+        "parked dwarves sleep beds hide show rest",
+        Some("z"),
     ),
     action(
         ActionId::ResetPanes,
@@ -285,30 +312,30 @@ pub const ACTIONS: &[Action] = &[
     action(
         ActionId::NextNode,
         "next_node",
-        "Next node",
-        "navigate go",
-        Some("j"),
+        "Next dwarf",
+        "navigate go node hold",
+        Some("⌘] / j"),
     ),
     action(
         ActionId::PrevNode,
         "prev_node",
-        "Previous node",
-        "navigate go back",
-        Some("k"),
+        "Previous dwarf",
+        "navigate go back node hold",
+        Some("⌘[ / k"),
     ),
     action(
         ActionId::HistoryBack,
         "history_back",
         "Back",
         "history previous last return selection navigate go",
-        Some("⌘["),
+        Some("⌘⌫"),
     ),
     action(
         ActionId::HistoryForward,
         "history_forward",
         "Forward",
         "history next selection navigate go",
-        Some("⌘]"),
+        Some("⌘⇧⌫"),
     ),
     action(
         ActionId::OpenInOrca,
@@ -316,6 +343,27 @@ pub const ACTIONS: &[Action] = &[
         "Open in Orca",
         "terminal switch tab show",
         Some("o"),
+    ),
+    action(
+        ActionId::DiffInOrca,
+        "diff_in_orca",
+        "Uncommitted changes in Orca",
+        "diff review changed files worktree",
+        None,
+    ),
+    action(
+        ActionId::PrInOrca,
+        "pr_in_orca",
+        "PR in Orca",
+        "pull request review files browser",
+        None,
+    ),
+    action(
+        ActionId::LinkInOrca,
+        "link_in_orca",
+        "Link in Orca…",
+        "url browser worktree",
+        None,
     ),
     action(
         ActionId::TypeIntoTerminal,
@@ -357,6 +405,9 @@ impl ActionId {
 /// App state the actions' titles and enabled checks read.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ActionContext {
+    pub bindings: crate::ui::keys::bindings::Bindings,
+    pub quick_commands: Vec<QuickCommandEntry>,
+    pub quick_commands_hint: Option<String>,
     /// The first poll has arrived.
     pub has_data: bool,
     /// Nodes a whip or close of the selection would cover.
@@ -385,6 +436,9 @@ pub struct ActionContext {
 impl Default for ActionContext {
     fn default() -> Self {
         Self {
+            bindings: crate::ui::keys::bindings::Bindings::default(),
+            quick_commands: Vec::new(),
+            quick_commands_hint: None,
             has_data: false,
             whip_targets: 0,
             close_targets: 0,
@@ -400,6 +454,44 @@ impl Default for ActionContext {
             can_back: false,
             can_forward: false,
         }
+    }
+}
+
+/// The currently applied shortcut label, including an explicitly disabled action.
+pub fn shortcut(id: ActionId, cx: &ActionContext) -> Option<String> {
+    let command = match dispatch(id) {
+        Dispatch::Key(command) => Some(command),
+        Dispatch::OpenChat => Some(KeyCommand::ToggleChat),
+        Dispatch::ReviewQueue => Some(KeyCommand::ToggleReviews),
+        Dispatch::OpenSettings => Some(KeyCommand::OpenSettings),
+        _ => None,
+    };
+    if let Some(command) = command {
+        return Some(cx.bindings.label(command));
+    }
+    id.def().shortcut.map(str::to_owned)
+}
+
+/// Dynamic commands keep their target even while the clan snapshot changes.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct QuickCommandEntry {
+    pub id: String,
+    pub label: String,
+    pub worktree: Option<String>,
+    pub disabled_reason: Option<String>,
+}
+
+impl QuickCommandEntry {
+    pub fn title(&self) -> String {
+        format!("Quick command: {}", self.label)
+    }
+
+    pub fn reason(&self) -> Option<&str> {
+        self.disabled_reason.as_deref().or_else(|| {
+            self.worktree
+                .is_none()
+                .then_some("Select a dwarf in a worktree")
+        })
     }
 }
 
@@ -430,7 +522,9 @@ pub fn disabled_reason(id: ActionId, cx: &ActionContext) -> Option<&'static str>
     let reason = match id {
         WhipSelected if cx.whip_targets == 0 => "Select a node first",
         CloseSelected if cx.close_targets == 0 => "Select a node other than the King first",
-        OpenInOrca | TypeIntoTerminal if !cx.selected_terminal => {
+        OpenInOrca | DiffInOrca | PrInOrca | LinkInOrca | TypeIntoTerminal
+            if !cx.selected_terminal =>
+        {
             "Select a node with a terminal first"
         }
         StatusReport if !cx.chat_ready => "The King's chat is busy or not ready",
@@ -453,10 +547,15 @@ pub fn disabled_reason(id: ActionId, cx: &ActionContext) -> Option<&'static str>
 /// their key.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Dispatch {
+    DiffInOrca,
+    PrInOrca,
+    LinkInOrca,
     Key(KeyCommand),
     /// Select the King and focus his chat (unlike ⌘J, never closes it).
     OpenChat,
     OpenLedger,
+    OpenLinear,
+    Automations,
     /// Record until ⌘E or Stop, then put the text into the King's chat.
     Dictate,
     /// Record until the talk hotkey or Send, then send it to the King as a voice message.
@@ -494,6 +593,8 @@ pub fn dispatch(id: ActionId) -> Dispatch {
     match id {
         A::OpenChat => Dispatch::OpenChat,
         A::OpenLedger => Dispatch::OpenLedger,
+        A::OpenLinear => Dispatch::OpenLinear,
+        A::Automations => Dispatch::Automations,
         A::Dictate => Dispatch::Dictate,
         A::TalkToKing => Dispatch::TalkToKing,
         A::StopSpeaking => Dispatch::StopSpeaking,
@@ -509,6 +610,7 @@ pub fn dispatch(id: ActionId) -> Dispatch {
         A::Settings => Dispatch::OpenSettings,
         A::ToggleDryRun => Dispatch::ToggleDryRun,
         A::FitFarm => Dispatch::Key(KeyCommand::Fit),
+        A::ToggleRestingArea => Dispatch::Key(KeyCommand::ToggleRestingArea),
         A::ResetPanes => Dispatch::ResetPanes,
         A::ToggleNotifications => Dispatch::ToggleNotifications,
         A::ClearFilters => Dispatch::ClearFilters,
@@ -526,6 +628,9 @@ pub fn dispatch(id: ActionId) -> Dispatch {
         A::HistoryBack => Dispatch::Key(KeyCommand::HistoryBack),
         A::HistoryForward => Dispatch::Key(KeyCommand::HistoryForward),
         A::OpenInOrca => Dispatch::Key(KeyCommand::OpenInOrca),
+        A::DiffInOrca => Dispatch::DiffInOrca,
+        A::PrInOrca => Dispatch::PrInOrca,
+        A::LinkInOrca => Dispatch::LinkInOrca,
         A::TypeIntoTerminal => Dispatch::Key(KeyCommand::FocusInput),
         A::KeyboardHelp => Dispatch::Key(KeyCommand::ToggleHelp),
         A::OpenLog => Dispatch::OpenLog,
@@ -595,12 +700,14 @@ mod tests {
         // Esc and Enter act on the palette itself while it is open.
         let palette_keys = [KeyCommand::Escape, KeyCommand::OpenPanel];
         for command in KeyCommand::ALL {
-            if palette_keys.contains(&command) {
+            // Queue slots act on the canvas; their parameter has no palette action.
+            if palette_keys.contains(&command) || matches!(command, KeyCommand::QueueSlot(_)) {
                 continue;
             }
             let action = ACTIONS.iter().find(|a| match dispatch(a.id) {
                 Dispatch::Key(c) => c == command,
                 Dispatch::OpenChat => command == KeyCommand::ToggleChat,
+                Dispatch::ReviewQueue => command == KeyCommand::ToggleReviews,
                 Dispatch::OpenSettings => command == KeyCommand::OpenSettings,
                 _ => false,
             });
@@ -622,13 +729,23 @@ mod tests {
                 continue;
             };
             let key = label.split_whitespace().next().unwrap();
-            let event = match key.strip_prefix('⌘') {
-                Some(name) => Event::Key {
-                    key: Key::from_name(name).unwrap_or_else(|| panic!("{label}")),
+            let modified = key.strip_prefix('⌘').map(|name| {
+                name.strip_prefix('⇧')
+                    .map_or((name, Modifiers::COMMAND), |name| {
+                        (name, Modifiers::COMMAND | Modifiers::SHIFT)
+                    })
+            });
+            let event = match modified {
+                Some((name, modifiers)) => Event::Key {
+                    key: match name {
+                        "⌫" => Key::Backspace,
+                        "⌦" => Key::Delete,
+                        _ => Key::from_name(name).unwrap_or_else(|| panic!("{label}")),
+                    },
                     physical_key: None,
                     pressed: true,
                     repeat: false,
-                    modifiers: Modifiers::COMMAND,
+                    modifiers,
                 },
                 None => Event::Text(key.to_string()),
             };
@@ -642,6 +759,8 @@ mod tests {
         let cases = [
             (A::OpenChat, Dispatch::OpenChat),
             (A::OpenLedger, Dispatch::OpenLedger),
+            (A::OpenLinear, Dispatch::OpenLinear),
+            (A::Automations, Dispatch::Automations),
             (A::Dictate, Dispatch::Dictate),
             (A::TalkToKing, Dispatch::TalkToKing),
             (A::StopSpeaking, Dispatch::StopSpeaking),
@@ -657,6 +776,10 @@ mod tests {
             (A::Settings, Dispatch::OpenSettings),
             (A::ToggleDryRun, Dispatch::ToggleDryRun),
             (A::FitFarm, Dispatch::Key(KeyCommand::Fit)),
+            (
+                A::ToggleRestingArea,
+                Dispatch::Key(KeyCommand::ToggleRestingArea),
+            ),
             (A::ResetPanes, Dispatch::ResetPanes),
             (A::ToggleNotifications, Dispatch::ToggleNotifications),
             (A::ClearFilters, Dispatch::ClearFilters),
@@ -674,6 +797,9 @@ mod tests {
             (A::HistoryBack, Dispatch::Key(KeyCommand::HistoryBack)),
             (A::HistoryForward, Dispatch::Key(KeyCommand::HistoryForward)),
             (A::OpenInOrca, Dispatch::Key(KeyCommand::OpenInOrca)),
+            (A::DiffInOrca, Dispatch::DiffInOrca),
+            (A::PrInOrca, Dispatch::PrInOrca),
+            (A::LinkInOrca, Dispatch::LinkInOrca),
             (A::TypeIntoTerminal, Dispatch::Key(KeyCommand::FocusInput)),
             (A::KeyboardHelp, Dispatch::Key(KeyCommand::ToggleHelp)),
             (A::OpenLog, Dispatch::OpenLog),
@@ -696,6 +822,13 @@ mod tests {
         );
         assert!(disabled_reason(ActionId::CloseSelected, &cx).is_some());
         assert!(disabled_reason(ActionId::OpenInOrca, &cx).is_some());
+        for id in [
+            ActionId::DiffInOrca,
+            ActionId::PrInOrca,
+            ActionId::LinkInOrca,
+        ] {
+            assert!(disabled_reason(id, &cx).is_some());
+        }
         assert!(disabled_reason(ActionId::StatusReport, &cx).is_some());
         assert!(disabled_reason(ActionId::ClearFilters, &cx).is_some());
         assert_eq!(disabled_reason(ActionId::OpenChat, &cx), None);

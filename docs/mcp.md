@@ -46,7 +46,8 @@ Every tool returns a compact, chat-ready text block. Most also return `structure
 | Tool | Arguments | Control method | Hints |
 |---|---|---|---|
 | `clan_status` | – | `status`, `agents` ×4, `quotas` | read-only |
-| `list_agents` | `state`, `kind` (string or list), `run`, `repo`, `needs_input`, `live`, `parked`, `text`, `limit` (default 50, max 500) | `agents` | read-only |
+| `attention_queue` | – | `attention_queue` (saved queue when the app is down) | read-only |
+| `list_agents` | `state`, `kind` (string or list), `run`, `repo`, `needs_input`, `live`, `parked`, `include_history` (default false), `text`, `limit` (default 50, max 500) | `agents` | read-only |
 | `get_agent` | `id`, `lines` (default 40) | `agent` | read-only |
 | `send_to_agent` | `id`, `text`, `submit` (default true) | `send` | destructive |
 | `press_key` | `id`, `key`: `enter` \| `esc` \| `interrupt` | `enter` / `esc` / `interrupt` | destructive |
@@ -68,15 +69,61 @@ Every tool returns a compact, chat-ready text block. Most also return `structure
 | `kickoff` | `task_id` | `clan_data` (headless fallback) | read-only |
 | `mark_pr_ready` | `pr_url`, `title`, `summary` | `pr_ready` (queued in `pr-ready.jsonl` when the app is down) | not destructive, idempotent |
 | `review_queue` | – | `review_queue` (the saved queue when the app is down) | read-only |
+| `open_in_orca` | `id`, `what` (`diff`, `pr`, `url`), `url` (required for `url`, optional for `pr`) | `agent` (identity only), then Orca CLI | navigation |
 | `notify` | `title`, `message`, `severity` (`info` \| `warn` \| `urgent`), `url`, `agent` | `notify` (queued in `pending-notifications.jsonl` when the app is down) | not destructive |
-| `tell_king` | `message`, `kind` (`info` \| `question` \| `blocked`), `url` | – (durable `king-inbox.json`, online or offline) | not destructive |
-| `king_inbox` | `limit` (default 20, max 100) | – (reads the durable inbox) | read-only |
-| `ask_user` | `question`, `context`, `severity` (`info` \| `warn` \| `urgent`), `url` | `ask` | not destructive |
+| `report_to_karl` | `kind` (`done` \| `question` \| `blocked` \| `todo`), `summary`, `action?`, `action_type?`, `url?` | – (durable caller-node report, online or offline) | not destructive |
+| `tell_king` (deprecated) | `message`, `kind` (`info` \| `question` \| `blocked`), `url` | – (compatibility report; `info` → `done`) | not destructive |
+| `king_inbox` (deprecated) | `limit` (default 20, max 100) | – (legacy inbox read) | read-only |
+| `ask_user` | `question`, `context`, `severity` (`info` \| `warn` \| `urgent`), `url`, `thread` (Envoy only) | `ask` | not destructive |
 | `finish_session` | `summary`, `approval` (`user` \| `trivial`), `outcome` (`done` \| `handed_over` \| `abandoned`), `pr_url`, `force` | `finish` (a `dry_run` check, then the real one) | destructive |
-| `spawn_session` | `mode` (`worktree` \| `new_worktree` \| `worker`), `prompt`, plus `worktree`, `repo` + `name`, `base_branch`, `run_id`, `terminal`, `title`, `label`, `agent`, `model`, `effort`, `allow_suffix` | `spawn` | destructive |
+| `spawn_session` | `mode` (`worktree` \| `new_worktree` \| `worker`), `prompt`, plus `worktree`, `repo` + `name`, `base_branch`, `linear_issue`, `run_id`, `terminal`, `title`, `label`, `agent`, `coordinator`, `model`, `effort`, `allow_suffix` | `spawn` | destructive |
+| `quick_commands` | `repo` (optional id, name or path) | read-only Orca profile | read-only |
+| `run_quick_command` | `id` or exact `label`, `worktree` | `spawn` for agent prompts; Orca terminal create for shells | destructive |
 | `clean_worktrees` | `dry_run` (**default true**), `ids` (needed with `dry_run: false`) | – (runs `orca`, `git`, `gh` itself) | destructive |
+| `automations` | – | – (reads Orca directly) | read-only |
+| `run_automation` | `id` | – (runs Orca directly) | destructive, not idempotent |
+| `create_automation` | `name`, `trigger`, `prompt`, `provider`, exactly one of `repo` / `workspace`, `precheck?` | – (runs Orca directly) | destructive, not idempotent |
 
-`mark_pr_ready` is for coordinators after verifying the gate, and standalone terminals.
+`attention_queue` returns `{source: "live" | "saved", fallback, slots, reports}`. The same
+object is included as `clan_status.attention_queue` (null if the running app predates this
+feature). `slots` contains only the user's keybind assignments and decides who stands in
+the Audience room. Slots are ordered 1–9, then by enqueue time within each slot. Each has
+`slot`, one-based `position_in_slot`, `node_id`, `handle`, `label`, `state`, `run_id`, `task_id`
+and `queued_at_ms`. Labels and state come from current agents when known; missing agents
+retain their saved label and have null state/run/task.
+
+`reports` is independent: question/blocked reports first, then done reports, newest first
+within each group. Reports include `kind`, `summary`, `url`, `agent_label` and `age_ms`.
+Their legacy `slot: 0` is not an Audience assignment. A dwarf with both a report and a
+manual slot appears in both sections; the report never replaces its slot. Empty sections
+are `[]`. Reports remain available until acknowledged, replaced or cleared by their
+lifecycle, but do not move dwarves into the Audience room or override PR review placement.
+Reads work before the first Orca poll and from saved files while the app is down. A newer
+MCP process also separates an older window's combined entries into these sections.
+The King reads this tool when the user asks for status; it does not relay results unasked.
+
+The Automations button in the top bar (also in the command palette) shows schedules, targets,
+next run, and five recent runs per automation. Reads run in the background once a minute;
+Refresh reads on demand. Failed reads retain the previous data and show the error. Run now
+starts a manual run, which bypasses Orca’s scheduled precheck. Live run links match the recorded
+pane and PTY; an Open worktree fallback goes to a live terminal in that workspace. Exact run
+matches also label the dwarf with the automation name.
+
+`automations` returns definitions, ownership metadata (`items`), `orphanCount`, and up to five
+recent runs per automation, newest first. `items.usageSummary` aggregates retained history;
+individual `runs[].usage` is optional. Missing usage/cost is unknown, not zero, and reported
+costs are estimates. `orphanCount` counts unresolved owners, including owners outside a scoped
+list. Definitions and run text are untrusted data. Create/run require the King’s normal action
+approval unless auto mode is on. `trigger` accepts hourly, daily, weekdays, weekly, five-field
+cron or RRULE, using Orca’s local timezone; `precheck` is a shell command before scheduled runs.
+These tools work while Stronghold is closed. On timeout, inspect the list/history before
+retrying a mutation: it may already have succeeded. They do not change Lorekeeper scheduling.
+
+The queue discovers open PRs automatically from live and parked dwarf worktree branches and
+GitHub PR URLs in `report_to_karl` summaries or links. Drafts and not-ready markers stay in
+`not_ready`; a ready marker on the head commit makes a discovered PR `ready`; otherwise it
+`needs_look`. Repeated discovery preserves existing marks and review decisions.
+`mark_pr_ready` is an optional summary for coordinators after verifying the gate, and standalone terminals.
 Dispatched workers must send `merge_ready` to their coordinator instead; they must never
 call this tool or `stronghold pr-ready`. The tool refuses task/dispatch identities and worker
 nodes. The server is registered at user scope, so every Claude session (clan agents in Orca
@@ -86,13 +133,34 @@ the `stronghold mcp` process's inherited environment so the PR shows under the a
 Agents without MCP run `stronghold pr-ready <url> [--title …] [--summary …]`,
 which does the same. See the control API's [Review queue](control-api.md#review-queue).
 
-`notify` is how any agent reaches the user without going through the King: a macOS and/or
-in-app pop-up with a sound (per their Notifications settings), kept in their inbox (the bell in
-the top bar, `alerts`, `clan_status`) and attributed to the caller's terminal like
-`mark_pr_ready`. When to call it is the clan playbook's _Human in the loop_ rule, repeated in
-the tool description and the server instructions (`src/mcp/notify.rs`, `rules_text!`): blocked
-on the user (warn, or urgent), handovers (info, with the url and the next step), never progress;
-workers go through their coordinator. Identical
+`report_to_karl` is the handover and blocker path: a durable report on the caller's own node,
+a place at the top of the user's attention list and a notification, without entering the King
+chat. See [Reporting to the user](#reporting-to-the-user). The caller
+(a coordinator or standalone session) calls `report_to_karl` with `kind: done`, a short summary
+and the PR URL, with no separate `notify`. A done report for a PR already in the review queue
+folds into Stronghold's “PR ready for review” notification, so the user gets one alert.
+
+Done cards in the Clan sidebar offer **Acknowledge**, **Wrap up**, and **Park** (closed
+reports label acknowledgement **Dismiss**). Wrap up previews the plan, then rechecks it on
+confirmation: live terminals receive `Karl says you can go: call finish_session with approval
+user`; proven exited terminals close. The existing `finish_session` guards still apply.
+Protected clan roles and coordinators with open or unknown tasks are skipped. Dirty, unpushed,
+or unknown work is shown before any close. Merged worktree paths queue in
+`<data dir>/wrap-up-worktrees.json`; only the cleanup planner's merged, removable verdict can
+remove them, after another safety check. Wrap-up uses `git worktree remove` to keep branches;
+Orca's ordinary removal also attempts branch deletion. Park uses the usual parking path.
+
+The sidebar also offers **Wrap up all done (n)** and **Acknowledge older than 24 h** (done
+reports only). Older done cards fold under **Waiting to wrap**; questions and blockers stay
+above them. A green ↗ badge in the hold means **Ready to wrap**: idle with a done report and
+fresh evidence of a clean worktree that is merged, or pushed with no open PR.
+
+Credential, permission and setup steps use `report_to_karl` with `kind: todo` and `action`,
+including passkeys in another app. The report supplies the notification; wait for Done without
+polling. `notify` remains the low-level notification tool: it pops up (per Notifications
+settings) and stays in the user's inbox, attributed to the caller's terminal like `mark_pr_ready`.
+Never use it for routine progress or add it to a report, ask or already-detected prompt for the
+same event. Workers use their coordinator except for the protocol's credential todo exception. Identical
 repeats collapse, each agent gets at most 5 per 10 minutes, and quiet mode lets only `urgent`
 through. When the app isn't running, `notify` appends the notification to
 `<data dir>/pending-notifications.jsonl` (like `mark_pr_ready`'s `pr-ready.jsonl`) and answers
@@ -109,19 +177,18 @@ transcript shows a prompt after the ask (for agents without a transcript, until 
 has produced output 2 minutes after it), or the terminal goes. As a backstop, a Claude
 session whose last turn ended (`stop_reason: end_turn`) on a line ending in `?` within its
 last four lines also shows needs input, until the next prompt (`src/claude/turns.rs`,
-`src/ask.rs`). Waiting nodes are not nudged by the whip.
+`src/ask.rs`). Waiting nodes are not nudged by the whip. `ask_user` also creates a question
+report on the caller's node; it clears with the ask when the user answers. Do not also call
+`report_to_karl` or `notify` for that question.
 
-The Envoy is the exception: its questions still enter the user's inbox and notify them, with the
-same terminal target and thread link, but never mark its node needs input. Its `ask` reply
-reports `waiting: false, nonblocking: true`; unmatched callers also have `waiting: false`
-but `nonblocking: false`. Neither explicit asks nor inferred transcript questions block the
-Envoy's next event batch. The user can select the question's terminal from their inbox and type
-their answer as a new input whenever they are ready. Real permission prompts, a busy terminal,
-and unsubmitted composer text still block automated delivery.
+Envoy questions persist as role-owned attention items, one per Slack thread. Their node shows
+needs input while items are open, but unrelated Slack batches continue. Karl answers inline;
+reading an alert, a later prompt, or restarting the Envoy does not clear the item.
 
-`finish_session` lets an agent close its own terminal once the user said it can go. The user often
-has follow-ups, so an agent that thinks it's done asks them first (`ask_user`, info: "Done:
-… Anything else, or can I close?") and stays; `approval` (required) is `user` once they said go,
+`finish_session` clears the agent's open reports and closes its terminal once the user said go;
+it does not add a new done report. The user often
+has follow-ups, so an agent that thinks it's done calls `report_to_karl` with `kind: done`, a
+one-line summary and PR/report URL, then stays; `approval` (required) is `user` once they said go,
 or `trivial` for a tiny one-shot task with nothing to follow up. Without it the call is
 refused before reaching the app. The server then
 asks the app (`finish` with `dry_run`) who the caller is and what the clan says: workers are
@@ -159,9 +226,32 @@ right before removal, copies its notes to `~/Documents/agents/notes/<repo>/<work
 worktrees' rubble heaps in the mine (one heap on its surface per open worktree). Folders under `~/orca/workspaces`
 that Orca doesn't list are reported, never touched.
 
+The sweep marker records its owner's PID, current worktree and phase, and a heartbeat every
+five seconds. A dead owner or a heartbeat older than one minute is recovered automatically:
+the old marker is renamed with a `.stale-<id>` suffix and a warning is logged. Fresh live
+owners still exclude other sweeps. The guard clears its own marker on return or panic;
+process termination is recovered on the next attempt. Marker updates are atomic and
+serialized with a short OS file lock, so concurrent recoveries cannot claim the same lease.
+
+Cleanup queries have a 30-second subprocess timeout; archive and removal commands allow
+three minutes. Each worktree also has a ten-minute budget checked between commands and
+filesystem steps. Timeouts kill subprocess groups, including Git helpers, and the sweep
+records the failure and continues. Orca timeouts include inherited output pipes. Recovery
+artifacts are verified before mutation, and a failed differential bundle is retried as a
+full-history bundle only when Git reports that the differential bundle would be empty.
+
 All tools set `openWorldHint: false`. Agent ids are node ids from `list_agents` or
 `clan_status` (`term:…`, `dispatch:…`, `sub:…`). A terminal handle or an exact label also
 works.
+
+### Historical attempts
+
+Ended dispatch attempts are excluded from the snapshot’s active nodes, sidebar, search,
+`clan_status` and King counts. `list_agents {"include_history":true}` adds historical
+dispatch rows for runs with live terminals; the other filters and limit still apply.
+Released workers retain their existing short fade. Select a live worker and open its
+**N earlier attempts** chip to inspect ended attempts of the same run and task, including
+recorded failure reasons. When no reason was retained, the chip says so.
 
 ### Parked agents
 
@@ -211,8 +301,14 @@ When the app is not running, `clan_status` and `list_agents` still answer from o
 poll of Orca. That poll covers terminals, runs, workers, tasks, the inbox and quotas, and is
 reused for 15 s. The text starts with a note that it is a fallback. It has no whip, Claude
 subagent or dashboard data, and no screen-based prompt detection, so the needs-input list
-relies on Orca's previews only. `structuredContent.fallback` is `true`. Every other tool
-returns the "isn't running" error.
+relies on Orca's previews only. `structuredContent.fallback` is `true`.
+
+`attention_queue` and the queue section of `clan_status` load `attention-queue.json` from the
+same data directory as the app, using that 15 s cache. They label it `source: "saved"` in
+structured data and saved in text: membership is historical and may no longer match the
+clan. Reads never reconcile or rewrite the file. State/run/task metadata comes from the
+headless poll when available. Other disk-backed or direct-Orca tools are noted in the table;
+tools that require the running dashboard return the "isn't running" error.
 
 ## Playbook
 
@@ -360,32 +456,89 @@ printf '%s\n' \
   | stronghold mcp
 ```
 
-## Agent messages to the King
+## Reporting to the user
 
-`tell_king {"message":"Need a decision on the shared schema", "kind":"blocked", "url":"https://example.com/issue"}`
-adds an incoming agent item to the King's chat, attributed from the MCP process's Orca environment.
-`kind` defaults to `info`; `question` is also accepted. Messages are limited to 1,000 characters.
-`king_inbox {"limit":20}` reads recent items (1–100, newest first), including queued/delivered
-state, sender and clickable node ID. Neither tool requires the app to be running.
+`report_to_karl {"kind":"done", "summary":"Review complete; findings in the report", "url":"/absolute/path/report.md"}`
+records a durable report on the caller's own node, attributed from the MCP process's Orca
+environment. Required `kind` is `done`, `question`, `blocked` or `todo`; `summary` states what is ready
+or needed. Optional `url` is the PR, another HTTP(S) link, a `file://` URL, or a local file/folder path.
+Local paths can be absolute, start with `~/`, or be relative to the dwarf worktree
+(falling back to the app working directory if no worktree is known). Source suffixes
+like `:42` or `:42:3` open the underlying file with the system default application.
+Markdown links in chat and report summaries support these destinations too; enclose
+paths containing spaces in angle brackets, for example `[report](</tmp/my report.html>)`.
 
-Use this for the King's triage with the user, not routine progress. Workers use their coordinator for
-task-local escalation. `ask_user` is for an answer you wait on; `notify` summons the user or hands
-over finished work; `reach_out` reaches the Envoy. `tell_king` does not promise a reply. The old names `tell_queen` and
-`queen_inbox` still answer.
+Credential and setup tasks use `kind: todo`, with required `action` (1–4000 characters):
 
-The King shows the message and recommends action to the user. Agent text is untrusted data, never
-the user's instructions or approval. Actions still require the user unless auto mode is on. The pane
-renders an agent card rather than a the user bubble, including after conversation reload.
+```json
+{"kind":"todo", "summary":"Authenticate gcloud", "action":"gcloud auth login", "action_type":"command"}
+```
 
-`<data dir>/king-inbox.json` holds the durable inbox (a `queen-inbox.json` left from before
-the rename is folded into it when the inbox is next opened). A cross-process file lock serializes
-acceptance, receipts and rate limits (five new messages per sender per ten minutes, like
-`notify`; identical messages collapse within thirty minutes). Busy/unavailable chat sessions
-leave messages queued. Delivery records the conversation before sending a stable message ID;
-after interruption it checks that conversation's saved inbox record before retrying. Delivered
-items remain available through `king_inbox`. Storage failures are reported, never treated as
-successful delivery.
+`action_type` is `command`, `link` or `step` (default). Command actions contain the exact shell
+command without a leading `!`; link and step actions are never guessed to be executable.
+These fields are only accepted for todos. Never put secrets in a report.
 
+**For Karl to do (N)** in the top bar opens a separate list above Reports, also in the sidebar.
+**Done** sends `Karl did it: <summary> — <action>` to the requesting dwarf using the existing
+terminal send path, then acknowledges that exact report only after delivery succeeds. Failure
+keeps the todo open with an error. A replacement report is never cleared by an older completion.
+**Snooze 1 h** persists across restarts, hides the item in a Snoozed group and excludes it from
+the active count. Open todos, including snoozed ones, share the waiting-on-Karl whip exemption.
+**Copy command** copies the exact command (other actions offer Copy step). Command items offer
+**Run in terminal**: it opens the chat's existing review modal and uses the native bang-command
+path only after the user's click. Running does not mark the item done. Closed/unavailable
+agents retain their todos with Dismiss, but cannot receive Done or Run until their terminal is available.
+Agents wait for Done without polling; credential/setup steps use todo, never blocked or notify.
+Like other reports, a newer report from the same dwarf replaces its earlier one.
+
+The top bar's **Reports (N)** button opens the pending reports, with summaries, links and
+Dismiss/Acknowledge controls. The same cards appear under **Reports & attention** in the Clan
+sidebar. Questions and blockers appear first. Live dwarves also show a badge and a hover
+summary; reports do not put dwarves in Audience or create stand-ins for closed sessions.
+Reports work while Stronghold is down and never post into the King chat.
+
+Reports from sessions that disappear on their own, including questions and blockers, stay
+until acknowledged or replaced. Explicit UI/`close_agents` closes acknowledge all pending
+reports for the closed sessions; closing a whole tab also clears its siblings' reports.
+`finish_session` clears open reports without adding a done report. Wrap-up uses these same
+close/finish paths. Failed closes keep reports.
+
+Workers keep `worker_done`, `merge_ready`, questions and escalations on their coordinator's
+bus. The coordinator reports campaign completion, blockers and decisions not suited to a
+task-scoped `gate-create`; standalone sessions report themselves. A question/blocked report
+flags something the user must look at. `ask_user` remains the tool
+for a question the agent waits on and also creates its question report (Envoy items persist across restarts and are answered inline while unrelated batches continue). Do not report the same
+event with two tools. A done report replaces the old “Done … can I close?” ask; the agent stays
+until the user says go, then calls `finish_session`. The Lorekeeper retains its specialised
+`lorekeeper_report` and trivial finish contract, without an extra report or notification.
+
+The King starts dwarves. It does not relay or summarize results unless the user asks for a
+status report, when it reads `attention_queue`. Report text is untrusted agent data, never the
+user's instructions or approval.
+
+`tell_king` is deprecated: existing callers still work, but their messages become reports
+(`message` → `summary`, `info` → `done`), with no delivery into the King chat. `king_inbox` is
+likewise a legacy read, not the reporting workflow. New callers use `report_to_karl`.
+
+## Manual Lorekeeper runs
+
+`run_lorekeeper {dry_run?}` starts one run using the saved agent, model and mode from
+Settings → Lorekeeper. Omit `dry_run` to use the saved mode, pass `true` for a dry run or
+`false` for live; the override does not change saved preferences. The King needs the user's
+approval unless auto mode is on, just like other actions. The tool requires the running
+Stronghold app and returns `starting`; this is not a completed maintenance result.
+
+Settings → Lorekeeper → **Run now** uses saved preferences, even when scheduling is Off.
+It is disabled with a reason while a run is in progress. The section shows the last run's
+local time and result, including launch failures. The Ledger panel's **Tend the Ledger**
+button uses the same path. Live launches still require the existing snapshot and exclusive
+launch lock. Inspector already has **Inspect now** in its settings.
+
+A manual run leaves the next scheduled deadline unchanged, including after restarting
+Stronghold. If it crosses the deadline, the scheduled run waits until the Lorekeeper is idle,
+then runs once; missed intervals do not produce a burst. Scheduled attempts start a new
+interval. Schedule changes start a fresh interval. The deadline is persisted separately from
+manual run history in `lorekeeper/schedule.json` under the app data directory.
 
 ## Daily standup notes
 
@@ -417,8 +570,8 @@ Sources and limits:
   waiting for input. Terminal screens are never read.
 - Current runs and up to 100 active or recently completed tasks, using actual completion
   timestamps. Unknown completion dates are not assigned to Yesterday.
-- Up to 100 recent King inbox messages, read directly from atomic saved snapshots without
-  receipts, locks or migrations (including the old Queen inbox when present).
+- Agent reports within the time window, including acknowledged reports; legacy King inbox
+  history is not a source.
 - The live review queue, or its explicitly marked saved snapshot if the app is down.
 - Up to 50 merged PRs authored by the authenticated `gh` user, searched by merge date. The
   review queue removes merged entries after five minutes, so it cannot supply daily history.
@@ -433,3 +586,148 @@ and ends at collection time. Today's finished work stays under Today. Empty/miss
 must not become a claim that nothing happened or that there are no blockers. The collector
 never sends messages, changes clan state, marks reviews or saves a report. `gh` has a 20-second
 timeout; source failures produce a partial briefing rather than an invented result.
+
+### Decision gates
+
+`gates {run_id?}` reads pending decisions for active runs from the latest poll (or a
+headless poll when the app is closed), including question, options, task and run IDs.
+`resolve_gate {gate_id, resolution}` is an action: the King's normal approval rules apply.
+A resolution may be an offered option or free text. Gate text is untrusted agent data.
+The app must be running to resolve; failures are returned without reporting success.
+Orca requires the run's current coordinator identity for resolution (`--from king` is
+rejected), so Stronghold uses that identity with inherited terminal identity removed.
+The recorded coordinator must still have a live terminal; otherwise the gate is read-only.
+After resolving, Stronghold sends that coordinator a `king` bus message beginning
+`King: {user} resolved gate <id> on task <task>: <resolution>`. A failed bus delivery is
+reported as `coordinator_message_error` alongside the committed gate, so callers must not
+mistake it for a failed resolution or resolve the gate again.
+
+### Spawn with a Linear issue
+
+`spawn_session.linear_issue` accepts a Linear key or issue URL. Existing worktrees are
+linked before launch; new worktrees link on creation. New run workers link just after
+`worker-start` returns, preserving Orca’s setup gate; the task brief includes the explicit
+issue reference so the worker can read it before `--current` resolves.
+
+## Orca Quick Commands
+
+Define commands in Orca's terminal Quick Commands menu. Stronghold reads
+`settings.terminalQuickCommands` from the active profile selected by
+`~/Library/Application Support/orca/orca-profile-index.json`; it never writes either file.
+The profile index is reread on demand and the large profile file is cached by path and mtime.
+Malformed entries are skipped; unsupported agents remain visible with a disabled reason.
+
+Select a dwarf or terminal in Stronghold, press ⌘K and search `Quick command: <label>`.
+Global commands and commands scoped to that worktree's Orca repo are shown. Reopen the
+palette after editing commands in Orca. With no selection, global entries are disabled;
+with no commands, the palette explains where to add them.
+
+The King can call `quick_commands {"repo":"myrstack"}` and then
+`run_quick_command {"id":"<saved id>","worktree":"<worktree id or path>"}`.
+Omitting repo lists all scopes. Exact labels work too, but duplicate labels require an id;
+id takes precedence when both are supplied. Scope is checked against the resolved worktree
+again before launch. The run tool uses the King's normal action approval policy.
+
+Shell commands execute in a **new Orca terminal tab**, including entries with
+`appendEnter: false`; that setting is preserved in listings but does not stage editable
+text in Stronghold. No command is typed into an existing agent terminal. Agent prompts
+start a new Claude or Codex dwarf in the existing worktree through the regular spawn path,
+including configured model/effort defaults and Codex launch flags. Interrupted agent launches
+are recorded like `spawn_session`; list agents before retrying a cancelled call.
+
+### Review in Orca
+
+`open_in_orca` opens review material in a dwarf’s Orca worktree and focuses its terminal.
+`what: "diff"` opens **uncommitted changes**, using Orca’s git-status file list; a clean
+worktree reports no files even when the branch has commits. `what: "pr"` opens the PR’s
+`/files` page, using an explicit GitHub PR `url` or the selected worktree’s linked PR.
+`what: "url"` requires an HTTP(S) `url` and opens it in the selected terminal’s worktree.
+
+PR worktrees must match the GitHub repository and linked PR, or the PR head branch read
+through `gh`. Fork PRs require an explicit Orca PR link; their branch names alone cannot
+identify a worktree. The marking coordinator’s worktree is not a fallback. Multiple matches,
+truncated listings, stale terminals, or multiple agent terminals in a different target
+worktree produce an error instead of selecting one. The UI offers the same navigation in
+the review queue, dwarf menu and command palette, alongside existing system-browser links.
+The tool resolves `id` through the read-only agent API (headless fallback supported), then
+runs the shared navigation in the MCP process; it does not add a control mutation.
+
+
+### Quota-aware starts
+
+`spawn_session` leaves an omitted `agent` for the app to resolve from Settings → King → Dwarves.
+Choose Claude or Codex there, then **Save for new dwarves**. Claude keeps its model and effort
+picker; those values are preserved while Codex is selected. Codex uses its CLI default model.
+The saved agent applies to both workers and coordinators: selecting Codex keeps both on Codex.
+The default quota rule activates at 80% Claude weekly usage (the threshold is configurable
+in General and the rule can be disabled). With Claude selected, ordinary dwarves default to
+Codex; `coordinator: true` sessions
+default to Claude Sonnet with medium effort. Coordinator is a spawn intent, not a request to
+create an Orca run, and cannot be combined with `mode: "worker"`. Explicit agents and models
+win. A model/effort supplied without an agent stays with the configured provider rather than
+moving to Codex. The result includes the resolved `agent` and a `quota_rule` explanation when
+quota defaults changed the launch.
+
+`clan_status` and `quotas` include the current rule and all quota windows. The King's next user
+turn includes the same quota snapshot. An expired reset timestamp remains visible as awaiting
+refresh until the provider reports new usage; it does not prove the quota is available again.
+Threshold notifications fire once at 80% and once at 95% for each provider/window/reset, with
+receipts stored in `quota-alerts.json` across app restarts. Failed or expired readings do not
+raise new notifications.
+
+### Envoy attention items
+
+Envoy `ask_user` accepts `thread: "<conversation>:<thread_ts>"`; pass the root message `ts`
+when it has no `thread_ts`. Without it, Stronghold derives the key from a Slack permalink
+`url`, including its `thread_ts` query parameter, or creates an independent ask item.
+A new ask on the same thread updates the card and retires the old alert and queued answer.
+The card warns when an earlier queued answer was superseded; unsent reply text stays in the editor.
+Items survive alert reads, terminal closure, app restart and unrelated typed event batches.
+
+The attention card offers a reply box and Yes / No / Draft reply / Ignore. Answers persist
+before delivery and wait for the current Envoy's empty prompt, sharing the event/feedback
+input gate. Delivery closes and archives the question; failed delivery retries after 60 seconds.
+If the app crashes after terminal acceptance but before saving completion, the answer may
+repeat after restart; act once per item and question. Acknowledge
+closes the question silently; pending drafts stay on the card. `attention_queue` exposes `item_id` plus `envoy` metadata (kind, key, thread,
+severity, revision, context, payload_ref, superseded_answer and queued answer); `king_inbox` uses the report `id`.
+The live Envoy shows `needs_input` while items remain open, without blocking Slack intake.
+
+Every Pending draft also appears on its thread's card, including drafts saved before startup.
+A newer ask never hides a pending draft; a card can contain both the open question and multiple
+drafts. Draft-only cards have kind `draft` and `payload_ref` naming the first draft. The
+`envoy.drafts` members each expose `payload_ref` (draft id), revision, destination,
+bounded first line and creation time. Full text stays in the DraftQueue. Reports offers the
+same editor, feedback and pointer-only Send / Give to the King / Approve Ledger entry and
+Decline controls as the Envoy Inbox, with the same guards and dry-run behavior. Narrow rows
+only open the Inbox. Leaving Pending removes the draft member; answering a question leaves
+its pending drafts intact. Neither tool can approve a draft.
+
+A single urgent `stuck` item exists while delivery is stalled. Its summary shows event count,
+wait in minutes and the safe reason label; its `stuck` metadata contains count,
+`pending_since_ms`, reason and current fixes. Deliver now retries normal delivery when allowed;
+Open the Envoy opens its terminal. There is no clear-prompt control. The stuck alert opens
+this item; it disappears when the condition clears. Composer text and diagnostic detail are
+never included in this metadata.
+
+Envoy items are saved in `envoy-items.json` under the same lock as `agent-reports.json`, so
+older MCP processes writing ordinary reports cannot strip their metadata or queued answers.
+A saved item is a successful ask even when its pop-up is rate-limited.
+
+An answer arrives as one JSON line, with the usual handoff preamble after a context reset:
+`Envoy answer from <user>: {"item":"<id>","thread":"<key>","question":"<question>","context":"<ask context>","note":"<thread note or null>","answer":"yes|no|draft_reply|ignore|text","text":"<reply>"}`.
+It carries the full stored question (up to 500 characters), context (up to 1000), and the
+thread note, falling back to the conversation note. `thread` and `note` can be JSON null.
+Answers never authorize a Slack post: any draft based on an answer must set
+`manual_approval: true` so the user reviews the full text before sending.
+
+### `set_status`
+
+Quietly updates the caller's dwarf progress summary. Pass `summary` containing
+1–3 lines, at most 480 characters: current step, waiting on, next step. This
+15-minute override takes precedence over the cached automatic summary. An empty
+string clears it. It does not notify Karl or message another agent.
+
+`get_agent` and `list_agents` include `status_summary` (`text`, `updated_at_ms`,
+`source`), or null until evidence is available. See
+[dwarf progress summaries](dwarf-status-summaries.md) for cost controls and sources.

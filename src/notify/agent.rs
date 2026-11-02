@@ -20,9 +20,12 @@ const MAX_URL_CHARS: usize = 2_000;
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AgentNotice {
     pub title: String,
+    /// Reports carry a badge and fallback name separately, resolved again at delivery.
+    pub report_badge: Option<String>,
+    pub agent_label: Option<String>,
     pub message: String,
     pub severity: Severity,
-    /// An http(s) link the user can open from the notification.
+    /// A web or local file link the user can open from the notification.
     pub url: Option<String>,
     /// The node it is about (node id, terminal handle or label), when not the caller's own.
     pub agent: Option<String>,
@@ -51,8 +54,10 @@ impl AgentNotice {
         };
         let url = match url.map(str::trim).filter(|u| !u.is_empty()) {
             None => None,
-            Some(u) if !is_web_url(u) => {
-                return Err(format!("\"url\" {u:?} must be an http(s) link"));
+            Some(u) if crate::links::resolve(u, None).is_none() => {
+                return Err(format!(
+                    "\"url\" {u:?} must be an http(s) link or local file path"
+                ));
             }
             Some(u) if u.chars().count() > MAX_URL_CHARS => {
                 return Err("\"url\" is too long".into());
@@ -61,6 +66,8 @@ impl AgentNotice {
         };
         Ok(Self {
             title,
+            report_badge: None,
+            agent_label: None,
             message: clip(message.unwrap_or_default().trim(), MAX_MESSAGE_CHARS),
             severity,
             url,
@@ -80,6 +87,10 @@ impl AgentNotice {
             "severity": self.severity.name(),
             "origin": self.origin,
         });
+        if let Some(badge) = &self.report_badge {
+            params["report_badge"] = json!(badge);
+            params["agent_label"] = json!(self.agent_label);
+        }
         if let Some(url) = &self.url {
             params["url"] = json!(url);
         }
@@ -98,7 +109,7 @@ impl AgentNotice {
                 ControlError::invalid_params(format!("\"origin\" must be an object: {e}"))
             })?,
         };
-        Self::new(
+        let mut notice = Self::new(
             p.required_str("title")?,
             p.str("message")?,
             p.str("severity")?,
@@ -106,7 +117,16 @@ impl AgentNotice {
             p.str("agent")?,
             origin,
         )
-        .map_err(ControlError::invalid_params)
+        .map_err(ControlError::invalid_params)?;
+        notice.report_badge = p
+            .str("report_badge")?
+            .map(|badge| clip(badge.trim(), MAX_TITLE_CHARS))
+            .filter(|badge| !badge.is_empty());
+        notice.agent_label = p
+            .str("agent_label")?
+            .and_then(crate::model::label::display_label)
+            .map(str::to_owned);
+        Ok(notice)
     }
 
     /// Who sent it, for the per-agent limit: the caller's terminal, else its pane, else the
@@ -126,15 +146,28 @@ impl AgentNotice {
     /// caller's terminal.
     pub fn incoming(&self, node: Option<(&str, &str)>) -> Incoming {
         let handle = self.origin.terminal_handle.clone();
+        let label = node
+            .map(|(_, label)| label)
+            .and_then(crate::model::label::display_label)
+            .or(self
+                .agent_label
+                .as_deref()
+                .and_then(crate::model::label::display_label))
+            .unwrap_or("Dwarf");
+        let badge = self
+            .report_badge
+            .as_deref()
+            .or_else(|| legacy_report_badge(&self.title, self.sender().as_deref()));
         Incoming {
+            report_badge: badge.map(str::to_owned),
             source: Source::Agent,
             severity: self.severity,
-            title: self.title.clone(),
+            title: badge.map_or_else(|| self.title.clone(), |b| format!("{b} {label}")),
             message: self.message.clone(),
             url: self.url.clone(),
             target: node.map(|(id, _)| id.to_owned()).or_else(|| handle.clone()),
             sender: self.sender(),
-            agent_label: node.map(|(_, label)| label.to_owned()).or(handle),
+            agent_label: Some(label.to_owned()),
         }
     }
 }
@@ -186,7 +219,7 @@ pub fn outcome_reply(
     reply
 }
 
-/// Whether `url` is an http or https link (the only kind a notification opens).
+/// Whether `url` is an http or https link.
 pub fn is_web_url(url: &str) -> bool {
     let lower = url.trim().to_ascii_lowercase();
     ["http://", "https://"].iter().any(|scheme| {
@@ -202,6 +235,14 @@ fn clip(text: &str, max: usize) -> String {
         out.push('…');
     }
     out
+}
+
+/// Old reports froze their handle into the title. Ordinary agent-written titles stay intact.
+pub(crate) fn legacy_report_badge<'a>(title: &'a str, sender: Option<&str>) -> Option<&'a str> {
+    let (badge, label) = title.split_once(' ')?;
+    (matches!(badge, "✓" | "?" | "!")
+        && (label.starts_with("term_") || label.starts_with("term:") || Some(label) == sender))
+        .then_some(badge)
 }
 
 #[cfg(test)]
@@ -244,6 +285,28 @@ mod tests {
     }
 
     #[test]
+    fn report_badges_round_trip_without_coupling_notifications_to_report_kinds() {
+        let mut notice = AgentNotice::new("☐", None, None, None, None, origin()).unwrap();
+        notice.report_badge = Some("☐".into());
+        notice.agent_label = Some("Named dwarf".into());
+        let parsed = AgentNotice::from_params(&notice.to_params()).unwrap();
+        assert_eq!(parsed.incoming(None).title, "☐ Named dwarf");
+        let legacy = AgentNotice::new(
+            "? tab:leaf",
+            None,
+            None,
+            None,
+            None,
+            Origin {
+                pane_key: Some("tab:leaf".into()),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        assert_eq!(legacy.incoming(None).title, "? Dwarf");
+    }
+
+    #[test]
     fn bad_notices_are_refused() {
         let new = |title: &str, severity: Option<&str>, url: Option<&str>| {
             AgentNotice::new(title, None, severity, url, None, origin())
@@ -255,7 +318,7 @@ mod tests {
                 .contains("severity")
         );
         for url in [
-            "file:///etc/passwd",
+            "file://remote/etc/passwd",
             "javascript:alert(1)",
             "x-apple.systempreferences:",
             "https://",

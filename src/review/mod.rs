@@ -1,13 +1,9 @@
-//! The review queue: PRs agents finished and marked ready, shown in the King panel with their
-//! GitHub state until the user reviews them or they merge.
-//!
-//! Marks come from the `mark_pr_ready` MCP tool and `stronghold pr-ready` (both carry the
-//! caller's Orca identity). Only coordinators and standalone terminals may mark PRs; worker
-//! `merge_ready` messages go to their coordinators. The app reads each PR with
-//! `gh pr view` (read-only). Docs: `docs/control-api.md` (`pr_ready`, `review_queue`),
-//! `docs/mcp.md`.
+//! The review queue automatically discovers open PRs on dwarf worktree branches and in
+//! reports to Karl. Explicit marks add a handover summary; GitHub supplies readiness and
+//! closure state. Discovery and status reads run on the background GitHub poller.
 
 pub mod control;
+pub mod discovery;
 pub mod github;
 pub mod mark;
 pub mod poller;
@@ -174,3 +170,5 @@ mod tests {
         assert!(text.contains("/d/pr-ready.jsonl"), "{text}");
     }
 }
+
+pub mod shipments;

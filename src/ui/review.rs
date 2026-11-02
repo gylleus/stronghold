@@ -1,4 +1,4 @@
-//! The review queue in the King panel ("Ready for review (N)") and its top-bar badge.
+//! Review actions and compact PR links shared by dwarf headers and the Reviews pane.
 
 use eframe::egui::{self, Color32, RichText, Ui};
 
@@ -12,19 +12,20 @@ use crate::ui::clan_view::pr_color;
 pub enum ReviewAction {
     /// Open the PR in the browser.
     Open(String),
+    StartDwarf(crate::spawn::kickoff::Kickoff),
+    InOrca {
+        url: String,
+        diff: bool,
+    },
+    NodeInOrca {
+        id: NodeId,
+        what: crate::orca::review::OpenWhat,
+    },
+    LinkInOrca(NodeId),
     Dismiss(String),
     Reviewed(String),
     /// Select the agent's node.
     Select(NodeId),
-}
-
-/// How the section is drawn this frame.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-pub struct SectionState {
-    /// Force the section open (a row just arrived, or the badge or palette asked).
-    pub open: bool,
-    /// Scroll the section into view.
-    pub scroll: bool,
 }
 
 /// Compact links for one agent, using exactly the rows behind the clan's PR badge.
@@ -70,6 +71,32 @@ pub fn agent_pr_buttons(ui: &mut Ui, node: &NodeId, rows: &[ReviewRow]) -> Optio
     action
 }
 
+pub fn node_orca_menu(ui: &mut Ui, node: &NodeId) -> Option<ReviewAction> {
+    let mut action = None;
+    ui.menu_button("Review in Orca", |ui| {
+        for (label, what) in [
+            (
+                "Uncommitted changes in Orca",
+                crate::orca::review::OpenWhat::Diff,
+            ),
+            ("PR in Orca", crate::orca::review::OpenWhat::Pr),
+        ] {
+            if ui.button(label).clicked() {
+                action = Some(ReviewAction::NodeInOrca {
+                    id: node.clone(),
+                    what,
+                });
+                ui.close();
+            }
+        }
+        if ui.button("Link in Orca…").clicked() {
+            action = Some(ReviewAction::LinkInOrca(node.clone()));
+            ui.close();
+        }
+    });
+    action
+}
+
 fn pr_button_text(row: &ReviewRow) -> String {
     let repo = row.repo.rsplit('/').next().unwrap_or(&row.repo);
     let cue = row.state_note().or_else(|| row.ci.map(Ci::symbol));
@@ -104,250 +131,21 @@ fn pr_button(ui: &mut Ui, row: &ReviewRow, text: &str) -> bool {
     .clicked()
 }
 
-/// The "Ready for review (N)" section; `github_note` explains a GitHub outage.
-pub fn review_section(
-    ui: &mut Ui,
-    rows: &[ReviewRow],
-    github_note: Option<&str>,
-    now_ms: i64,
-    state: SectionState,
-) -> Option<ReviewAction> {
-    let mut action = None;
-    let title = RichText::new(format!("Ready for review ({})", rows.len())).strong();
-    let response = egui::CollapsingHeader::new(title)
-        .id_salt("king_review")
-        .default_open(!rows.is_empty())
-        .open(state.open.then_some(true))
-        .show(ui, |ui| {
-            if let Some(note) = github_note {
-                ui.colored_label(
-                    ui.visuals().warn_fg_color,
-                    "GitHub status unavailable",
-                )
-                .on_hover_text(note);
-            }
-            if rows.is_empty() {
-                ui.horizontal_top(|ui| {
-                    ui.add(crate::ui::art::portrait(ui.ctx(), crate::ui::art::Portrait::Still, 28.0));
-                    ui.add(
-                        egui::Label::new(
-                            RichText::new("Nothing waiting. Coordinators and standalone agents call mark_pr_ready when a PR is ready.").weak(),
-                        )
-                        .wrap(),
-                    );
-                });
-                return;
-            }
-            egui::ScrollArea::vertical()
-                .id_salt("king_review_rows")
-                .max_height(ui.ctx().content_rect().height() * 0.3)
-                .show(ui, |ui| {
-                    for row in rows {
-                        if let Some(a) = review_row(ui, row, now_ms) {
-                            action = Some(a);
-                        }
-                    }
-                });
-        });
-    if state.scroll {
-        response
-            .header_response
-            .scroll_to_me(Some(egui::Align::TOP));
-    }
-    action
-}
-
-fn review_row(ui: &mut Ui, row: &ReviewRow, now_ms: i64) -> Option<ReviewAction> {
-    let mut action = None;
-    let dark = ui.visuals().dark_mode;
-    egui::Frame::group(ui.style())
-        .inner_margin(egui::Margin::symmetric(6, 4))
-        .show(ui, |ui| {
-            ui.set_width(ui.available_width());
-            // Title and buttons on their own lines, so a narrow column cannot overlap them.
-            ui.horizontal(|ui| {
-                ui.label(RichText::new(&row.repo).weak().small());
-                let text = if row.title.is_empty() {
-                    format!("#{}", row.number)
-                } else {
-                    format!("#{} {}", row.number, row.title)
-                };
-                let link = ui
-                    .add(
-                        egui::Label::new(RichText::new(text).color(pr_color(dark)).strong())
-                            .truncate()
-                            .sense(egui::Sense::click()),
-                    )
-                    .on_hover_text(format!("{}\nclick to open in the browser", row.url));
-                if link.clicked() {
-                    action = Some(ReviewAction::Open(row.url.clone()));
-                }
-            });
-            ui.horizontal(|ui| {
-                if ui
-                    .small_button("Open")
-                    .on_hover_text(format!("Open {} in the browser", row.url))
-                    .clicked()
-                {
-                    action = Some(ReviewAction::Open(row.url.clone()));
-                }
-                if ui
-                    .small_button("Reviewed")
-                    .on_hover_text("Hide it until it is pushed to or marked ready again")
-                    .clicked()
-                {
-                    action = Some(ReviewAction::Reviewed(row.url.clone()));
-                }
-                if ui
-                    .small_button("Dismiss")
-                    .on_hover_text("Hide it until an agent marks it ready again")
-                    .clicked()
-                {
-                    action = Some(ReviewAction::Dismiss(row.url.clone()));
-                }
-            });
-            ui.horizontal_wrapped(|ui| {
-                let agent = ui.add(
-                    egui::Label::new(RichText::new(row.agent_text()).small())
-                        .sense(egui::Sense::click()),
-                );
-                match &row.agent {
-                    Some(a) => {
-                        if agent
-                            .on_hover_text(format!("{}\nclick to select its node", a.id))
-                            .clicked()
-                        {
-                            action = Some(ReviewAction::Select(a.id.clone()));
-                        }
-                    }
-                    None => {
-                        agent.on_hover_text("The marking terminal is not in the clan");
-                    }
-                }
-                sep(ui);
-                match (row.state, &row.error) {
-                    (None, Some(e)) => {
-                        ui.colored_label(
-                            ui.visuals().warn_fg_color,
-                            RichText::new("GitHub error").small(),
-                        )
-                        .on_hover_text(e);
-                    }
-                    (None, None) => {
-                        ui.label(RichText::new("reading GitHub…").small().weak());
-                    }
-                    (Some(_), _) => {
-                        if let Some(note) = row.state_note() {
-                            ui.label(RichText::new(note).small().strong());
-                            sep(ui);
-                        }
-                        if let Some(ci) = row.ci {
-                            ui.label(
-                                RichText::new(format!("CI {}", ci.symbol()))
-                                    .small()
-                                    .color(ci_color(ci, ui)),
-                            )
-                            .on_hover_text(ci.describe());
-                            sep(ui);
-                        }
-                        if let Some(text) = row.ankra_text() {
-                            let stale = row.ankra_on_head == Some(false);
-                            let label = RichText::new(text).small();
-                            let label = if stale {
-                                label.color(ui.visuals().warn_fg_color)
-                            } else {
-                                label
-                            };
-                            ui.label(label).on_hover_text(if stale {
-                                "Ankra reviewed an older commit than the PR head"
-                            } else {
-                                "Ankra's verdict"
-                            });
-                            sep(ui);
-                        }
-                        if let Some(text) = row.marker_text() {
-                            let stale = row.marker_on_head == Some(false);
-                            let label = RichText::new(text).small();
-                            let label = if stale {
-                                label.color(ui.visuals().warn_fg_color)
-                            } else {
-                                label
-                            };
-                            ui.label(label).on_hover_text(if stale {
-                                "The ready marker names an older commit than the PR head"
-                            } else {
-                                "The coordinator's ready marker (first line of the description)"
-                            });
-                            sep(ui);
-                        }
-                        if let Some(d) = &row.review_decision {
-                            ui.label(RichText::new(d.to_lowercase().replace('_', " ")).small());
-                            sep(ui);
-                        }
-                    }
-                }
-                if row.updated_since_review {
-                    ui.label(
-                        RichText::new("pushed since review")
-                            .small()
-                            .color(ui.visuals().warn_fg_color),
-                    );
-                    sep(ui);
-                }
-                ui.label(
-                    RichText::new(crate::ui::clan_view::format_age(now_ms - row.marked_ms))
-                        .small()
-                        .weak(),
-                )
-                .on_hover_text(format!("marked ready via {}", row.source));
-            });
-            if let Some(summary) = &row.summary {
-                ui.add(egui::Label::new(RichText::new(summary).small().weak()).truncate())
-                    .on_hover_text(summary);
-            }
-        });
-    action
-}
-
-fn sep(ui: &mut Ui) {
-    ui.label(RichText::new("·").small().weak());
-}
-
-fn ci_color(ci: Ci, ui: &Ui) -> Color32 {
-    match ci {
-        Ci::Passing { .. } => Color32::from_rgb(0x2d, 0xa4, 0x4e),
-        Ci::Failing { .. } => ui.visuals().error_fg_color,
-        Ci::Pending { .. } => ui.visuals().warn_fg_color,
-        Ci::None => ui.visuals().weak_text_color(),
-    }
-}
-
-/// The top bar's "Review N" badge (nothing when the queue is empty); true when clicked.
-pub fn review_badge(ui: &mut Ui, count: usize) -> bool {
-    if count == 0 {
-        return false;
-    }
-    let dark = ui.visuals().dark_mode;
-    let text = RichText::new(format!("Review {count}"))
-        .color(Color32::WHITE)
-        .strong();
-    ui.add(egui::Button::new(text).fill(pr_color(dark)))
-        .on_hover_text(format!(
-            "{count} PR{} ready for review: open the review queue in the King panel",
-            if count == 1 { "" } else { "s" }
-        ))
-        .clicked()
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::review::github::PrState;
     use crate::review::view::AgentRef;
+    use crate::ui::reviews::{review_badge, reviews};
     use crate::ui::test_util::click_label;
 
     fn row() -> ReviewRow {
         ReviewRow {
+            section: crate::review::view::ReviewSection::NeedsLook,
+            reason: Some("Stale ready marker"),
+            fetched_at_ms: Some(0),
+            ankra_sha: Some("abcdef123".into()),
+            marker_sha: Some("abcdef123".into()),
             url: "https://github.com/acme/api/pull/255".into(),
             repo: "acme/api".into(),
             number: 255,
@@ -361,6 +159,7 @@ mod tests {
             agent_handle: None,
             source: "tool",
             marked_ms: 0,
+            review_hold_released: false,
             state: Some(PrState::Open),
             ci: Some(Ci::Passing { total: 9 }),
             head_sha: Some("92b1c94".into()),
@@ -375,16 +174,22 @@ mod tests {
     }
 
     fn draw(ui: &mut Ui, rows: &[ReviewRow]) -> Option<ReviewAction> {
-        review_section(
-            ui,
-            rows,
-            None,
-            3_600_000,
-            SectionState {
-                open: true,
-                scroll: false,
-            },
-        )
+        reviews(ui, rows, None, 3_600_000)
+    }
+
+    #[test]
+    fn queue_opens_pr_in_orca_without_changing_browser_action() {
+        assert_eq!(
+            click_label("PR in Orca", |ui| draw(ui, &[row()])),
+            Some(ReviewAction::InOrca {
+                url: row().url,
+                diff: false
+            })
+        );
+        assert_eq!(
+            click_label("Open", |ui| draw(ui, &[row()])),
+            Some(ReviewAction::Open(row().url))
+        );
     }
 
     #[test]
@@ -471,11 +276,22 @@ mod tests {
     }
 
     #[test]
+    fn orphaned_review_can_be_handed_to_a_new_dwarf() {
+        let mut orphan = row();
+        orphan.agent = None;
+        let expected = crate::spawn::kickoff::Kickoff::review(&orphan);
+        assert_eq!(
+            click_label("Start dwarf", |ui| draw(ui, std::slice::from_ref(&orphan))),
+            Some(ReviewAction::StartDwarf(expected))
+        );
+    }
+
+    #[test]
     fn row_actions() {
         let rows = [row()];
         let url = rows[0].url.clone();
         assert_eq!(
-            click_label("#255 recs: gate legacy config retirement", |ui| draw(
+            click_label("api#255 recs: gate legacy config retirement", |ui| draw(
                 ui, &rows
             )),
             Some(ReviewAction::Open(url.clone()))
@@ -495,6 +311,33 @@ mod tests {
     }
 
     #[test]
+    fn narrow_review_rows_keep_actions_and_later_sections_in_view() {
+        let ctx = egui::Context::default();
+        for _ in 0..3 {
+            let mut output = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(320.0, 850.0),
+                    )),
+                    ..Default::default()
+                },
+                |ui| {
+                    draw(ui, &[row()]);
+                },
+            );
+            output.textures_delta.clear();
+            for label in ["Open", "PR in Orca", "Reviewed", "Dismiss", "Not ready (0)"] {
+                let at = crate::ui::test_util::text_center(&output, label).expect(label);
+                assert!(
+                    at.x >= 0.0 && at.x < 320.0 && at.y < 400.0,
+                    "{label}: {at:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
     fn draws_headless_in_every_state() {
         let mut unknown = row();
         unknown.agent = None;
@@ -509,20 +352,14 @@ mod tests {
         let ctx = egui::Context::default();
         for _ in 0..3 {
             let mut out = ctx.run_ui(egui::RawInput::default(), |ui| {
-                assert_eq!(
-                    review_section(ui, &rows, Some("gh auth login"), 0, SectionState::default()),
-                    None
-                );
-                assert_eq!(
-                    review_section(ui, &[], None, 0, SectionState::default()),
-                    None
-                );
-                assert!(!review_badge(ui, 0));
-                assert!(!review_badge(ui, 2));
+                assert_eq!(reviews(ui, &rows, Some("gh auth login"), 0), None);
+                assert_eq!(reviews(ui, &[], None, 0), None);
+                assert!(!review_badge(ui, 0, 0));
+                assert!(!review_badge(ui, 2, 0));
             });
             out.textures_delta.clear();
         }
-        assert!(click_label("Review 2", |ui| review_badge(ui, 2)));
+        assert!(click_label("Review 2", |ui| review_badge(ui, 2, 0)));
     }
 
     #[test]

@@ -7,7 +7,8 @@ use serde_json::{Map, Value, json};
 use crate::control::protocol::Params;
 use crate::control::server::now_ms;
 use crate::control::view::{
-    AgentView, AlertView, ClanSummary, PromptView, QuotasView, RunView, WhipLogView, WhipView,
+    AgentView, AlertView, AttentionEntryView, AttentionQueueView, ClanSummary, PromptView,
+    QuotasView, RunView, WhipLogView, WhipView,
 };
 use crate::control::{ControlError, ErrorCode};
 use crate::health::HealthReport;
@@ -42,7 +43,7 @@ pub struct ToolOutput {
 }
 
 impl ToolOutput {
-    fn ok(text: String, structured: Value) -> Self {
+    pub(super) fn ok(text: String, structured: Value) -> Self {
         Self {
             text,
             structured: structured.is_object().then_some(structured),
@@ -59,7 +60,7 @@ impl ToolOutput {
     }
 }
 
-enum Error {
+pub(super) enum Error {
     Args(String),
     Call(CallError),
 }
@@ -76,18 +77,18 @@ impl From<ControlError> for Error {
     }
 }
 
-type ToolResult = Result<ToolOutput, Error>;
+pub(super) type ToolResult = Result<ToolOutput, Error>;
 
 // ---------------------------------------------------------------------------
 // Definitions
 
-struct Hints {
+pub(super) struct Hints {
     read_only: bool,
     destructive: bool,
     idempotent: bool,
 }
 
-const READ: Hints = Hints {
+pub(super) const READ: Hints = Hints {
     read_only: true,
     destructive: false,
     idempotent: true,
@@ -99,7 +100,7 @@ const DASHBOARD: Hints = Hints {
     idempotent: true,
 };
 /// Acts on agents: types input, kills sessions, messages coordinators.
-const ACTS: Hints = Hints {
+pub(super) const ACTS: Hints = Hints {
     read_only: false,
     destructive: true,
     idempotent: false,
@@ -110,7 +111,13 @@ const SETTINGS: Hints = Hints {
     idempotent: true,
 };
 
-fn tool(name: &str, title: &str, description: &str, input: Value, hints: Hints) -> Value {
+pub(super) fn tool(
+    name: &str,
+    title: &str,
+    description: &str,
+    input: Value,
+    hints: Hints,
+) -> Value {
     let mut annotations = json!({
         "title": title,
         "readOnlyHint": hints.read_only,
@@ -129,7 +136,7 @@ fn tool(name: &str, title: &str, description: &str, input: Value, hints: Hints) 
     })
 }
 
-fn object(properties: Value, required: &[&str]) -> Value {
+pub(super) fn object(properties: Value, required: &[&str]) -> Value {
     let mut schema = json!({ "type": "object", "properties": properties });
     if !required.is_empty() {
         schema["required"] = json!(required);
@@ -152,7 +159,7 @@ const STATES: [&str; 6] = [
     "done",
     "failed",
 ];
-const KINDS: [&str; 7] = [
+const KINDS: [&str; 8] = [
     "coordinator",
     "attendant",
     "worker",
@@ -160,6 +167,7 @@ const KINDS: [&str; 7] = [
     "subagent",
     "envoy",
     "lorekeeper",
+    "inspector",
 ];
 
 fn one_or_many(values: &[&str], description: &str) -> Value {
@@ -185,6 +193,16 @@ pub fn definitions() -> Vec<Value> {
             READ,
         ),
         tool(
+            "attention_queue",
+            "Attention queue",
+            "Read separate slots and reports sections: slots are {user}'s keybind-assigned Audience \
+             entries; reports never assign Audience membership. Reports include summaries and links, \
+             with questions/blockers first, then done. Envoy items expose item_id, kind, thread, severity, queued answer, draft ids/destinations/first lines and stuck fixes; urgent items sort first. Closed reports stay until acknowledged. \
+             Works from saved data while Stronghold is down.",
+            object(json!({}), &[]),
+            READ,
+        ),
+        tool(
             "list_agents",
             "List agents",
             "Lists agents (coordinators, workers, loose terminals, subagents) as compact rows \
@@ -197,6 +215,7 @@ pub fn definitions() -> Vec<Value> {
                     "repo": { "type": "string", "description": "Repo name." },
                     "needs_input": { "type": "boolean", "description": "Waiting on {user} (or not)." },
                     "live": { "type": "boolean", "description": "Terminal still open (or not)." },
+                    "include_history": { "type": "boolean", "default": false, "description": "Include ended dispatch attempts excluded from the live clan." },
                     "parked": { "type": "boolean", "description": "Parked in the resting area (or not)." },
                     "text": { "type": "string", "description": "Case-insensitive substring of the label, branch or run objective." },
                     "limit": { "type": "integer", "minimum": 1, "maximum": MAX_LIST_LIMIT, "default": DEFAULT_LIST_LIMIT },
@@ -252,7 +271,8 @@ pub fn definitions() -> Vec<Value> {
         tool(
             "close_agents",
             "Close agent sessions",
-            "Kills agents' sessions: an active dispatch is stopped, then the terminal is closed. \
+            "Closes agents' sessions: an active dispatch is stopped, then the terminal is closed. \
+             Already-closed agents with pending reports are dismissed by acknowledging the report. \
              dry_run defaults to TRUE, which only returns the plan and its warnings. To really \
              close, show {user} the plan and call again with dry_run=false. Subagents and the \
              King cannot be closed. Parked agents are closed only when named here, with a \
@@ -354,7 +374,10 @@ pub fn definitions() -> Vec<Value> {
             "spawn_session",
             "Start a new dwarf",
             "Starts a new dwarf: a dedicated Claude or Codex agent session in Orca working on one \
-             task, with an initial prompt (\"make a new dwarf for X\" means this). Waits \
+             task, with an initial prompt (\"make a new dwarf for X\" means this). Include in the kickoff \
+             prompt: report done work and questions to {user} with report_to_karl; use kind todo with action for credential/setup steps, never tell_king, \
+             and never message the King. Browser QA is headless only: never open preview URLs or \
+             launch a visible browser unless {user} explicitly asks; attach screenshots and report the URL. Waits \
              until the prompt visibly started (answering the Bypass Permissions / folder trust \
              modals and submitting a parked prompt). Modes: \"worktree\" runs a fresh agent in \
              an existing worktree (give worktree: id, path, <repo>/<name> or name); \
@@ -376,10 +399,15 @@ pub fn definitions() -> Vec<Value> {
              Stronghold shows on its node and dwarf. It becomes the worktree's Orca name (all \
              agents in that worktree go by it) or, for a worker, its task's display name. To \
              rename an agent later, run `orca worktree set --worktree path:<path> \
-             --display-name <name>`. A Claude dwarf started without a model gets the Dwarves \
+             --display-name <name>`. Omit agent/model to follow the default agent in Settings → \
+             King → Dwarves, for workers and coordinators alike. With Codex selected, both use \
+             Codex. With Claude selected, the quota rule switches workers to Codex and \
+             coordinators to Claude Sonnet at medium effort when Claude weekly usage reaches \
+             the configured threshold (80% initially). A Claude dwarf without a model gets the Dwarves \
              default model and effort from Stronghold's Settings (King section), which {user} \
              uses to move the whole clan to one model; the result names the model used. An \
-             explicit model wins; Codex dwarves keep Codex's default.",
+             explicit agent or model wins; a model without an agent uses the saved provider. \
+             Codex dwarves use the saved Codex model and reasoning defaults. Read clan_status or quotas for the current default.",
             object(
                 json!({
                     "mode": { "type": "string", "enum": ["worktree", "new_worktree", "worker"] },
@@ -388,13 +416,15 @@ pub fn definitions() -> Vec<Value> {
                     "worktree": { "type": "string", "description": "Existing worktree: id, path, <repo>/<name> or name." },
                     "name": { "type": "string", "description": "Name of the new worktree." },
                     "base_branch": { "type": "string", "description": "Base ref of the new worktree (default: the repo's)." },
+                    "linear_issue": { "type": "string", "description": "Optional Linear issue key (VROOM-123) or URL to link to the worktree. New run workers link just after start; their task spec includes the issue reference." },
                     "run_id": { "type": "string", "description": "Run to add a worker to (worker mode)." },
                     "terminal": { "type": "string", "description": "Worker mode: agent id, handle or label of a live agent terminal to run the task in." },
                     "title": { "type": "string", "description": "Worker task title (default: the prompt's first line)." },
                     "label": { "type": "string", "description": "Short human name for the agent (2-4 words), shown on its dwarf in the hold. Sets the worktree's Orca display name, or a worker's task display name." },
-                    "agent": { "type": "string", "enum": ["claude", "codex"], "default": "claude" },
-                    "model": { "type": "string", "description": "Model alias or id, e.g. fable, opus, sonnet, gpt-6-astra. Default: the Dwarves default in Stronghold's Settings for a Claude dwarf, else the agent's own." },
-                    "effort": { "type": "string", "enum": ["low", "medium", "high", "xhigh", "max"], "description": "Claude only, with a model: --effort level (default: the Dwarves default's effort when the model is the default too, else the CLI's)." },
+                    "agent": { "type": "string", "enum": ["claude", "codex"], "description": "Omit to use Settings and quota-aware defaults. An explicit agent wins." },
+                    "coordinator": { "type": "boolean", "default": false, "description": "This session coordinates work (not worker mode). Uses the saved default agent, including Codex. For Claude coordinators at the weekly threshold, a missing model defaults to Sonnet with medium effort." },
+                    "model": { "type": "string", "description": "Model alias or id, e.g. fable, opus, sonnet, gpt-6-astra. An explicit model wins and uses the saved provider if agent is omitted; specify agent to use another provider. Otherwise Claude uses the Dwarves model in Settings (or quota Sonnet for coordinators), Codex uses its saved Dwarves defaults." },
+                    "effort": { "type": "string", "description": "Reasoning effort: Claude --effort or Codex -c model_reasoning_effort. Use a level supported by the selected model. Workers require an explicit or saved model. Defaults to the saved provider effort when using its saved model, otherwise the CLI default." },
                     "allow_suffix": { "type": "boolean", "default": false, "description": "New worktree: when the name or branch is taken, let Orca add a suffix (name-2) instead of failing. Only for a deliberate second copy." },
                 }),
                 &["mode", "prompt"],
@@ -475,6 +505,15 @@ pub fn definitions() -> Vec<Value> {
         ),
     ];
     tools.extend(crate::lorekeeper::mcp::definitions());
+    tools.push(tool(
+        "run_lorekeeper",
+        "Run Lorekeeper now",
+        "Start one Lorekeeper run using the saved model and mode, even when its schedule is off. Confirm with {user} first unless the King is in auto mode. Optional dry_run overrides the mode for this run only (false means live). Live runs retain the pre-run snapshot; concurrent runs are refused. The next scheduled deadline is unchanged. Requires the running Stronghold app; returns starting, not a completed report. See Settings → Lorekeeper for the last time and result.",
+        object(json!({"dry_run":{"type":"boolean"}}), &[]),
+        ACTS,
+    ));
+    tools.extend(crate::inspector::mcp::definitions());
+    tools.extend(super::gates::definitions());
     tools
 }
 
@@ -490,14 +529,27 @@ pub fn call(
 ) -> Option<ToolOutput> {
     let p = Params::new(args);
     let result = match name {
+        "gates" | "resolve_gate" => super::gates::call(control, origin, name, &p),
+        "run_lorekeeper" => (|| -> ToolResult {
+            let mut params = json!({});
+            if let Some(dry_run) = p.bool("dry_run")? {
+                params["dry_run"] = json!(dry_run);
+            }
+            let result = control.call("run_lorekeeper", params)?;
+            Ok(ToolOutput::ok(
+                "Lorekeeper is starting. See Settings → Lorekeeper for its result.".into(),
+                result,
+            ))
+        })(),
         "clan_status" => clan_status(control),
+        "attention_queue" => attention_queue(control),
         "list_agents" => list_agents(control, &p),
         "get_agent" => get_agent(control, &p),
         "send_to_agent" => send_to_agent(control, origin, &p),
-        "press_key" => press_key(control, &p),
+        "press_key" => press_key(control, origin, &p),
         "close_agents" => close_agents(control, origin, &p),
         "park_agents" => park_agents(control, &p),
-        "broadcast_to_coordinators" => broadcast(control, &p),
+        "broadcast_to_coordinators" => broadcast(control, origin, &p),
         "whip_status" => whip_status(control, &p),
         "set_whip" => set_whip(control, &p),
         "whip_agents" => whip_agents(control, &p),
@@ -540,7 +592,7 @@ fn error_text(e: Error) -> String {
 
 /// Runs `f` against the app, or against the headless fallback when the app isn't running.
 /// Returns whether the fallback answered.
-fn with_fallback<T>(
+pub(super) fn with_fallback<T>(
     control: &mut dyn Control,
     f: impl Fn(&mut dyn Control) -> Result<T, CallError>,
 ) -> Result<(T, bool), CallError> {
@@ -606,6 +658,14 @@ fn clan_status(control: &mut dyn Control) -> ToolResult {
     })?;
     let now = now_ms();
     let mut text = clan_text(&s, fallback, now);
+    let attention = s
+        .status
+        .get("attention_queue")
+        .map(|queue| attention_output(queue, fallback, now))
+        .transpose()?;
+    if let Some(attention) = &attention {
+        text.push_str(&format!("\n{}", attention.text));
+    }
     if let Some(queue) = s.status.get("review_queue") {
         text.push_str(&format!("\n{}", review_summary_text(queue)));
     }
@@ -615,6 +675,7 @@ fn clan_status(control: &mut dyn Control) -> ToolResult {
         "polled_at_ms": s.status.get("polled_at_ms"),
         "errors": s.status.get("errors"),
         "clan": s.clan,
+        "attention_queue": attention.and_then(|a| a.structured),
         "needs_input": s.waiting.iter().map(compact).collect::<Vec<_>>(),
         "stalled": s.stalled.iter().map(compact).collect::<Vec<_>>(),
         "parked": s.parked.iter().map(compact).collect::<Vec<_>>(),
@@ -625,6 +686,97 @@ fn clan_status(control: &mut dyn Control) -> ToolResult {
         "quotas": s.quotas,
     });
     Ok(ToolOutput::ok(text, structured))
+}
+
+fn attention_queue(control: &mut dyn Control) -> ToolResult {
+    let (queue, fallback) = with_fallback(control, |c| c.call("attention_queue", Value::Null))?;
+    attention_output(&queue, fallback, now_ms())
+}
+
+fn attention_output(queue: &Value, fallback: bool, now: i64) -> ToolResult {
+    // An open window may still serve the old combined queue after the MCP binary updates.
+    let sections: AttentionQueueView = if let Some(entries) = queue.get("entries") {
+        let entries: Vec<AttentionEntryView> = parse(entries)?;
+        let (reports, slots) = entries.into_iter().partition(|e| e.report.is_some());
+        AttentionQueueView { slots, reports }
+    } else {
+        parse(queue)?
+    };
+    let mut lines = vec![if fallback {
+        "Attention queue (saved; Stronghold isn't running, membership may be stale):".to_owned()
+    } else {
+        "Attention queue:".to_owned()
+    }];
+    lines.push(crate::user::fill(
+        "Slots ({user}'s keybind assignments; Audience room):",
+    ));
+    if sections.slots.is_empty() {
+        lines.push("Empty.".into());
+    }
+    for e in &sections.slots {
+        lines.push(format!(
+            "- {}.{} {} `{}` · {} · {} · queued {}",
+            e.slot,
+            e.position_in_slot,
+            truncate(&e.label, LABEL_CHARS),
+            e.node_id,
+            e.handle,
+            e.state.as_deref().unwrap_or("unknown"),
+            since(now, e.queued_at_ms),
+        ));
+    }
+    lines.push("Reports (do not assign Audience slots):".into());
+    if sections.reports.is_empty() {
+        lines.push("Empty.".into());
+    }
+    for e in &sections.reports {
+        if let Some(report) = &e.report {
+            if let Some(item) = &report.envoy {
+                lines.push(format!(
+                    "- Envoy item {} · {} · {} · {}{}{}",
+                    report.item_id.as_deref().unwrap_or("unknown"),
+                    item.kind.name(),
+                    item.thread.as_deref().unwrap_or(&item.key),
+                    item.severity.name(),
+                    if item.kind == crate::agent_reports::EnvoyItemKind::Draft {
+                        String::new()
+                    } else {
+                        format!(" · {}", report.summary)
+                    },
+                    if item.answer.is_some() {
+                        " · answer queued"
+                    } else {
+                        ""
+                    }
+                ));
+                for draft in &item.drafts {
+                    lines.push(format!(
+                        "  - draft {} · {} · {}",
+                        draft.payload_ref, draft.destination, draft.first_line
+                    ));
+                }
+                continue;
+            }
+            lines.push(format!(
+                "- {} {} `{}` · {} · {}{}",
+                report.kind,
+                e.label,
+                e.node_id,
+                since(now, e.queued_at_ms),
+                report.summary,
+                report
+                    .url
+                    .as_ref()
+                    .map(|u| format!(" · {u}"))
+                    .unwrap_or_default()
+            ));
+        }
+    }
+    Ok(ToolOutput::ok(
+        lines.join("\n"),
+        json!({"source": if fallback { "saved" } else { "live" }, "fallback": fallback,
+            "slots": sections.slots, "reports": sections.reports}),
+    ))
 }
 
 /// Live review evidence embedded in a status report.
@@ -762,6 +914,9 @@ fn clan_text(s: &Status, fallback: bool, now: i64) -> String {
     }
     if let Some(q) = &s.quotas {
         out.push(format!("Quotas: {}", quota_line(q, now)));
+        if let Some(guidance) = &q.spawn_guidance {
+            out.push(guidance.clone());
+        }
     }
     let errors = strings(s.status.get("errors"));
     if !errors.is_empty() {
@@ -828,7 +983,7 @@ fn runs_text(runs: &[RunView], coordinators: &[AgentView], now: i64) -> String {
     let mut out = vec![
         format!("Runs ({}):", runs.len()),
         "| Run | Objective | Coordinator | Tasks | Workers | Active | Flags |".into(),
-        "|---|---|---|---|---|---|---|".into(),
+        "|---|---|---|---|---|---|---|---|".into(),
     ];
     for r in sorted.iter().take(RUNS_SHOWN) {
         let coordinator = match &r.coordinator {
@@ -928,7 +1083,8 @@ fn quota_line(q: &QuotasView, now: i64) -> String {
     if q.providers.is_empty() {
         return q.error.clone().unwrap_or_else(|| "none reported".into());
     }
-    q.providers
+    let mut line = q
+        .providers
         .iter()
         .map(|p| {
             let windows: Vec<String> = p
@@ -945,7 +1101,11 @@ fn quota_line(q: &QuotasView, now: i64) -> String {
             format!("{} {}", p.name, windows.join(", "))
         })
         .collect::<Vec<_>>()
-        .join(" · ")
+        .join(" · ");
+    if let Some(error) = &q.error {
+        line.push_str(&format!(" (last known; refresh failed: {error})"));
+    }
+    line
 }
 
 fn list_agents(control: &mut dyn Control, p: &Params) -> ToolResult {
@@ -964,7 +1124,7 @@ fn list_agents(control: &mut dyn Control, p: &Params) -> ToolResult {
             filters.insert(key.into(), json!(v));
         }
     }
-    for key in ["needs_input", "live", "parked"] {
+    for key in ["needs_input", "live", "parked", "include_history"] {
         if let Some(v) = p.bool(key)? {
             filters.insert(key.into(), json!(v));
         }
@@ -991,8 +1151,8 @@ fn list_agents(control: &mut dyn Control, p: &Params) -> ToolResult {
                 String::new()
             }
         ));
-        out.push("| id | kind | state | label | run | idle |".into());
-        out.push("|---|---|---|---|---|---|".into());
+        out.push("| id | kind | state | label | run | idle | status |".into());
+        out.push("|---|---|---|---|---|---|---|".into());
         for a in shown {
             let mut state = a.state.clone();
             if !a.live && a.kind != "subagent" {
@@ -1002,13 +1162,20 @@ fn list_agents(control: &mut dyn Control, p: &Params) -> ToolResult {
                 state.push_str(" (parked)");
             }
             out.push(format!(
-                "| {} | {} | {} | {} | {} | {} |",
+                "| {} | {} | {} | {} | {} | {} | {} |",
                 a.id,
                 a.kind,
                 state,
                 cell(&truncate(&a.label, LABEL_CHARS)),
                 a.run_id.as_deref().unwrap_or("-"),
                 a.last_output_ms.map_or("-".into(), |t| since(now, t)),
+                a.status_summary
+                    .as_ref()
+                    .map_or("-".into(), |s| cell(&format!(
+                        "{} ({})",
+                        s.text,
+                        s.stamp(now)
+                    ))),
             ));
         }
     }
@@ -1039,6 +1206,7 @@ fn compact(a: &AgentView) -> Value {
         "stalled": a.stalled,
         "released": a.released,
         "parked": a.parked,
+        "status_summary": a.status_summary,
     })
 }
 
@@ -1124,6 +1292,9 @@ fn get_agent(control: &mut dyn Control, p: &Params) -> ToolResult {
             }
         ));
     }
+    if let Some(summary) = &a.status_summary {
+        out.push(format!("Status: {} ({})", summary.text, summary.stamp(now)));
+    }
     match result.get("screen") {
         Some(Value::Object(screen)) => {
             if let Some(e) = screen.get("error").and_then(Value::as_str) {
@@ -1171,7 +1342,7 @@ fn send_to_agent(control: &mut dyn Control, origin: &Origin, p: &Params) -> Tool
     Ok(ToolOutput::ok(text, result))
 }
 
-fn press_key(control: &mut dyn Control, p: &Params) -> ToolResult {
+fn press_key(control: &mut dyn Control, origin: &Origin, p: &Params) -> ToolResult {
     let id = p.required_str("id")?;
     let key = p.required_str("key")?;
     let method = match key.to_ascii_lowercase().as_str() {
@@ -1184,7 +1355,7 @@ fn press_key(control: &mut dyn Control, p: &Params) -> ToolResult {
             )));
         }
     };
-    let result = control.call(method, json!({ "id": id }))?;
+    let result = control.call(method, json!({ "id": id, "origin": origin }))?;
     let agent = result.get("agent").and_then(Value::as_str).unwrap_or(id);
     Ok(ToolOutput::ok(
         format!("Pressed {method} in {agent}."),
@@ -1309,15 +1480,15 @@ fn park_agents(control: &mut dyn Control, p: &Params) -> ToolResult {
     Ok(ToolOutput::ok(out.join("\n"), result))
 }
 
-fn broadcast(control: &mut dyn Control, p: &Params) -> ToolResult {
+fn broadcast(control: &mut dyn Control, origin: &Origin, p: &Params) -> ToolResult {
     let text = p.required_str("text")?;
     let runs = p.strings("runs")?.filter(|r| !r.is_empty());
     let all = p.bool("all")?.unwrap_or(false);
     let params = match (runs, all) {
         (Some(_), true) => return Err(Error::Args("give either runs or all, not both".into())),
         (None, false) => return Err(Error::Args("give runs (run ids) or all=true".into())),
-        (Some(runs), false) => json!({ "text": text, "runs": runs }),
-        (None, true) => json!({ "text": text, "all": true }),
+        (Some(runs), false) => json!({ "text": text, "runs": runs, "origin": origin }),
+        (None, true) => json!({ "text": text, "all": true, "origin": origin }),
     };
     let result = control.call("broadcast", params)?;
     let n = |k: &str| result.get(k).and_then(Value::as_u64).unwrap_or(0);
@@ -1463,9 +1634,13 @@ fn spawn_session(control: &mut dyn Control, args: &Value) -> ToolResult {
     Ok(ToolOutput::ok(spawn_text(&parsed, &result), result))
 }
 
-fn spawn_text(args: &crate::spawn::SpawnArgs, result: &Value) -> String {
+pub(super) fn spawn_text(args: &crate::spawn::SpawnArgs, result: &Value) -> String {
     let s = |k: &str| result.get(k).and_then(Value::as_str);
-    let agent = args.agent.label();
+    let chosen = s("agent")
+        .and_then(crate::spawn::Agent::parse)
+        .or(args.agent)
+        .unwrap_or_default();
+    let agent = chosen.label();
     let place = s("worktree_path").or(s("worktree_id")).unwrap_or("?");
     let mut out = vec![match s("handle") {
         Some(handle) => format!("Started {agent} in {handle} ({place})."),
@@ -1477,12 +1652,13 @@ fn spawn_text(args: &crate::spawn::SpawnArgs, result: &Value) -> String {
     if let (Some(task), Some(dispatch)) = (s("task_id"), s("dispatch_id")) {
         out.push(format!("Task {task}, dispatch {dispatch}."));
     }
-    if args.agent == crate::spawn::Agent::Claude {
-        out.push(match (s("model"), s("effort")) {
-            (Some(model), Some(effort)) => format!("Model: {model}, effort {effort}."),
-            (Some(model), None) => format!("Model: {model}."),
-            (None, _) => "Model: the CLI default (no Dwarves default set in Settings).".into(),
-        });
+    out.push(match (s("model"), s("effort")) {
+        (Some(model), Some(effort)) => format!("Model: {model}, effort {effort}."),
+        (Some(model), None) => format!("Model: {model}."),
+        (None, _) => format!("Model: the {agent} CLI default."),
+    });
+    if let Some(note) = s("quota_rule") {
+        out.push(note.to_owned());
     }
     let verified = result.get("verified").and_then(Value::as_bool) == Some(true);
     out.push(if verified {
@@ -1728,6 +1904,9 @@ fn quotas(control: &mut dyn Control) -> ToolResult {
                 .unwrap_or_default()
         ));
     }
+    if let Some(guidance) = &q.spawn_guidance {
+        out.push(guidance.clone());
+    }
     for p in &q.providers {
         out.push(format!(
             "{}{}:",
@@ -1774,6 +1953,7 @@ fn health(control: &mut dyn Control) -> ToolResult {
             n => format!("{n} problems"),
         }
     )];
+    out.push(format!("Window build: {}", report.window_commit));
     for check in &report.checks {
         let mut line = format!(
             "- [{}] {}: {}",
@@ -1814,7 +1994,7 @@ fn reset_text(in_ms: i64) -> String {
 /// What a waiting agent's prompt is, e.g. "choice: 1. Yes | 2. No".
 fn prompt_text(p: &PromptView) -> String {
     let kind = match p.kind.as_str() {
-        "unknown" => "a prompt (seen in the preview only)".to_owned(),
+        "unknown" => "an answer (screen prompt not parsed)".to_owned(),
         other => other.replace('_', " "),
     };
     if p.options.is_empty() {

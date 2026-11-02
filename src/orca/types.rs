@@ -261,7 +261,7 @@ fn lenient_u64<'de, D: Deserializer<'de>>(d: D) -> Result<Option<u64>, D::Error>
 }
 
 /// Accepts a string list either as a JSON array or as a string holding one.
-fn json_string_list<'de, D: Deserializer<'de>>(d: D) -> Result<Vec<String>, D::Error> {
+pub(super) fn json_string_list<'de, D: Deserializer<'de>>(d: D) -> Result<Vec<String>, D::Error> {
     let value = match Option::<Value>::deserialize(d)? {
         Some(Value::String(s)) => serde_json::from_str(&s).unwrap_or(Value::Null),
         Some(v) => v,
@@ -300,6 +300,11 @@ pub struct Terminal {
     pub handle: String,
     pub pty_id: Option<String>,
     pub incarnation_id: Option<String>,
+    /// Original pane identity when Orca retains a PTY without its pane.
+    pub recorded_pane_key: Option<String>,
+    /// Host process evidence, populated by the poller, never trusted from JSON.
+    #[serde(skip)]
+    pub agent_process: super::processes::AgentProcess,
     pub worktree_id: Option<String>,
     pub worktree_path: Option<String>,
     /// Full ref, e.g. `refs/heads/main`.
@@ -315,11 +320,38 @@ pub struct Terminal {
     pub preview: Option<String>,
     pub execution_host_id: Option<String>,
     pub agent_identity: Option<AgentIdentity>,
+    /// Identity from the mapped hook session or Codex rollout; never trusted from JSON.
+    #[serde(skip)]
+    pub session_identity: Option<AgentIdentity>,
     #[serde(deserialize_with = "boolish")]
     pub orphaned: bool,
 }
 
 impl Terminal {
+    /// One identity for display and automation. Process evidence can disprove stale metadata;
+    /// otherwise Orca wins, followed by the mapped hook session, then the Codex rollout.
+    /// Identity alone never authorizes input: callers must still check the live screen.
+    pub fn effective_identity(&self) -> Option<&AgentIdentity> {
+        use super::processes::AgentProcess;
+        match &self.agent_process {
+            AgentProcess::Absent => None,
+            AgentProcess::Running { agent, .. } => Some(agent),
+            AgentProcess::Unknown => self
+                .agent_identity
+                .as_ref()
+                .or(self.session_identity.as_ref()),
+        }
+    }
+
+    /// Reuse mapped evidence only for the same PTY incarnation.
+    pub fn copy_session_identity(&mut self, observed: &Self) {
+        self.session_identity = (self.handle == observed.handle
+            && self.incarnation_id == observed.incarnation_id
+            && self.pty_id == observed.pty_id)
+            .then(|| observed.session_identity.clone())
+            .flatten();
+    }
+
     /// Branch without the `refs/heads/` prefix.
     pub fn branch_name(&self) -> Option<&str> {
         let branch = self.branch.as_deref()?;

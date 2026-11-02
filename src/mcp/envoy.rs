@@ -6,11 +6,21 @@ use crate::review::mark::Origin;
 use serde_json::{Value, json};
 
 pub fn definitions() -> Vec<Value> {
+    let content_kind = json!({"type":"string","enum":["factual","commitment"],"description":"Factual: sourced status, links, recorded decisions or numbers, with no new promise or agreement. Commitment: accepting work, agreeing, approving, promising or any uncertainty. Defaults to commitment."});
     let string = json!({"type":"string"});
+    let ledger = json!({
+        "action":{"type":"string","enum":["write","edit"]}, "title":string,
+        "directory":string, "note_type":{"type":"string","enum":crate::envoy::ledger::NOTE_TYPES},
+        "body":string, "identifier":string, "operation":{"type":"string","enum":["append","prepend","find_replace","replace_section"]},
+        "content":string,"find_text":string,"section":string,"rationale":string,"slack_link":string
+    });
+    let mut ledger_revision = ledger.clone();
+    ledger_revision["id"] = string.clone();
+    ledger_revision["revision"] = json!({"type":"integer","minimum":0});
     let specs = [
         (
             "reach_out",
-            "Ask the Envoy to reach someone; replies arrive automatically. When {user} told you to send, quote their words in karl_asked (at most 500 characters); the draft waits for their Send click in the Envoy Inbox. Never post yourself if declined. Use ask_user for {user}.",
+            "Ask the Envoy to reach someone; replies arrive automatically. Supply only the message body, without a signature or requester preamble; the app adds AI attribution and approval status. When {user} told you to send, quote their words in karl_asked (at most 500 characters); the draft waits for their Send click in the Envoy Inbox. Never post yourself if declined. Use ask_user for {user}.",
             json!({"to":string,"ask":string,"why":string,"karl_asked":{"type":"string","minLength":1,"maxLength":500},"thread":string,"request_id":string,"urgency":{"type":"string","enum":["normal","soon","blocking"]},"expect_reply":{"type":"boolean"}}),
             vec!["to", "ask", "why"],
         ),
@@ -28,8 +38,8 @@ pub fn definitions() -> Vec<Value> {
         ),
         (
             "envoy_route",
-            "Route a queued request. Channels preserve the ask verbatim; person rewrites require a verified human DM and manual approval. Set manual_approval when the ask claims {user} approved; karl_asked always requires their Send click.",
-            json!({"id":string,"turn_id":{"type":"integer","minimum":1},"conversation":string,"destination_kind":{"type":"string","enum":["agent","person"]},"thread_ts":string,"draft_text":string,"rationale":string,"manual_approval":{"type":"boolean"}}),
+            "Route a queued request. Channels preserve the ask body except request preambles and trailing signatures; person rewrites require a verified human DM and manual approval. Set manual_approval when the ask claims {user} approved; karl_asked always requires their Send click.",
+            json!({"content_kind":content_kind,"id":string,"turn_id":{"type":"integer","minimum":1},"conversation":string,"destination_kind":{"type":"string","enum":["agent","person"]},"thread_ts":string,"draft_text":string,"rationale":string,"manual_approval":{"type":"boolean"}}),
             vec!["id", "conversation", "destination_kind", "rationale"],
         ),
         (
@@ -58,8 +68,8 @@ pub fn definitions() -> Vec<Value> {
         ),
         (
             "envoy_draft",
-            "Queue an answer under {user}'s destination approval policy. Set manual_approval for a recommended decision {user} hasn't made; it cannot auto-send. Rationale stays private. Set question to ask {user} inline; questions cannot auto-send.",
-            json!({"in_reply_to":{"type":"object","properties":{"conversation":string,"ts":string},"required":["conversation","ts"]},"thread_ts":string,"text":string,"rationale":string,"manual_approval":{"type":"boolean"},"question":string}),
+            "Queue an answer classified factual or commitment. Factual agent-comms replies may auto-send under policy; commitments always require Inbox approval. Supply the body only; the app adds the signature. Set manual_approval for a recommended decision {user} hasn't made; it cannot auto-send. Rationale stays private. Set question to ask {user} inline; questions cannot auto-send.",
+            json!({"content_kind":content_kind,"in_reply_to":{"type":"object","properties":{"conversation":string,"ts":string},"required":["conversation","ts"]},"thread_ts":string,"text":string,"rationale":string,"manual_approval":{"type":"boolean"},"question":string}),
             vec!["in_reply_to", "text", "rationale"],
         ),
         (
@@ -76,8 +86,8 @@ pub fn definitions() -> Vec<Value> {
         ),
         (
             "envoy_relay",
-            "Relay Slack context to an agent or coordinators, subject to dry-run and rate limits.",
-            json!({"to":string,"summary":string,"slack_link":string,"why":string}),
+            "Relay factual Slack context to a local agent or coordinators, subject to dry-run and rate limits. Must set content_kind: factual. Commitments are refused; draft those in the original Slack thread for Inbox approval.",
+            json!({"content_kind":content_kind,"to":string,"summary":string,"slack_link":string,"why":string}),
             vec!["to", "summary", "slack_link", "why"],
         ),
         (
@@ -85,6 +95,34 @@ pub fn definitions() -> Vec<Value> {
             "Queue a proposed task for {user}; approval hands it to the King.",
             json!({"summary":string,"repo":string,"why":string,"slack_link":string}),
             vec!["summary", "why", "slack_link"],
+        ),
+        (
+            "envoy_propose_ledger",
+            "Propose a Ledger write or edit for manual approval. Search first. Supply body for write; identifier, operation and content for edit (find_text or section when needed). Rationale stays private; slack_link is required.",
+            ledger,
+            vec![
+                "action",
+                "title",
+                "directory",
+                "note_type",
+                "rationale",
+                "slack_link",
+            ],
+        ),
+        (
+            "envoy_revise_ledger",
+            "Revise a Ledger proposal with pending feedback using all proposal fields and its current revision from envoy_drafts. History is retained; fresh manual approval is required.",
+            ledger_revision,
+            vec![
+                "id",
+                "revision",
+                "action",
+                "title",
+                "directory",
+                "note_type",
+                "rationale",
+                "slack_link",
+            ],
         ),
         (
             "envoy_note",

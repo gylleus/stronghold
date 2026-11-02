@@ -162,6 +162,7 @@ fn plan_node(
         NodeKind::Envoy => {
             return Err("the Envoy listens while idle; it does not need nudging".into());
         }
+        NodeKind::Inspector => return Err("the Inspector finishes its own inspection pass".into()),
         NodeKind::Lorekeeper => {
             return Err(
                 "the Lorekeeper finishes its own maintenance pass; it does not need nudging".into(),
@@ -175,6 +176,11 @@ fn plan_node(
         || node.worker_terminal_state == Some(WorkerTerminalState::Released)
     {
         return Err("released worker".into());
+    }
+    if let (Some(run), Some(task)) = (&node.run_id, &node.task_id)
+        && data.task_gated(run, task)
+    {
+        return Err("waiting on your decision gate".into());
     }
     let handle = node
         .terminal_handle
@@ -558,5 +564,27 @@ mod tests {
             .collect();
         assert!(needs_confirmation(&plans));
         assert!(!needs_confirmation(&plans[..CONFIRM_AT - 1]));
+    }
+
+    #[test]
+    fn manual_whip_skips_a_gated_worker() {
+        let mut data = clan("dispatched");
+        data.gates.insert(
+            RUN.into(),
+            vec![crate::orca::gates::Gate {
+                id: "gate".into(),
+                run_id: RUN.into(),
+                task_id: "t1".into(),
+                question: "Choose".into(),
+                options: vec![],
+                status: "pending".into(),
+                resolution: None,
+            }],
+        );
+        assert_eq!(
+            skip_reason(&data, NodeId::terminal(WORKER)),
+            "waiting on your decision gate"
+        );
+        assert!(plan(&data, &[NodeId::terminal(LOOSE)])[0].nudge().is_some());
     }
 }

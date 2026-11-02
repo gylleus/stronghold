@@ -11,7 +11,7 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 
 use super::activity::{ToolActivity, tool_calls};
 use super::sessions::SessionInfo;
@@ -22,7 +22,7 @@ use crate::model::{Node, NodeId, NodeKind};
 /// Model name Claude Code gives records it made up itself (errors, interruptions).
 const SYNTHETIC_MODEL: &str = "<synthetic>";
 
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TokenCounts {
     pub input: u64,
     pub output: u64,
@@ -36,7 +36,7 @@ impl TokenCounts {
         self.input + self.output + self.cache_read + self.cache_creation
     }
 
-    fn add(&mut self, other: &TokenCounts) {
+    pub(crate) fn add(&mut self, other: &TokenCounts) {
         self.input += other.input;
         self.output += other.output;
         self.cache_read += other.cache_read;
@@ -242,7 +242,7 @@ struct RawUsage {
 }
 
 /// `(message id, model, counts)` of an assistant record with usage.
-fn parse_usage(line: &str) -> Option<(String, String, TokenCounts)> {
+pub(crate) fn parse_usage(line: &str) -> Option<(String, String, TokenCounts)> {
     if !line.contains("\"usage\"") || !line.contains("\"assistant\"") {
         return None;
     }
@@ -568,6 +568,7 @@ mod tests {
 
     fn sample_node() -> Node {
         Node {
+            status_summary: None,
             id: NodeId::terminal("x"),
             kind: NodeKind::Terminal,
             label: "x".into(),

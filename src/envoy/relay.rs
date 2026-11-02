@@ -13,6 +13,8 @@ pub fn relay_prefix() -> String {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RelayRequest {
+    #[serde(default)]
+    pub content_kind: super::content::ContentKind,
     pub to: String,
     pub summary: String,
     pub slack_link: String,
@@ -65,6 +67,13 @@ impl RelayLimiter {
         if request.to.trim().is_empty() || request.summary.trim().is_empty() {
             return Err("Relay target and summary are required".into());
         }
+        if request.content_kind != super::content::ContentKind::Factual
+            || super::content::needs_approval(&request.summary)
+            || super::content::needs_approval(&request.why)
+            || super::content::needs_approval(&request.slack_link)
+        {
+            return Err("Relay requires factual context without commitments. Use envoy_draft in the original Slack thread with content_kind: commitment for Inbox approval; do not relay a promise on the user's behalf.".into());
+        }
         secrets::scan(&request.text())?;
         self.records
             .retain(|r| now_ms.saturating_sub(r.at_ms) < 3_600_000);
@@ -100,12 +109,39 @@ mod tests {
     use super::*;
     fn request(n: usize) -> RelayRequest {
         RelayRequest {
+            content_kind: super::super::content::ContentKind::Factual,
             to: format!("agent-{n}"),
             summary: format!("Update {n}"),
             slack_link: "https://example.slack.com/archives/C1/p1".into(),
             why: "Relevant task".into(),
         }
     }
+    #[test]
+    fn relay_commitments_are_refused_without_spending_budget() {
+        let mut limiter = RelayLimiter::default();
+        for field in ["summary", "why", "slack_link"] {
+            let mut value = serde_json::to_value(request(0)).unwrap();
+            value[field] = serde_json::json!("Karl will handle it");
+            let error = limiter
+                .reserve(serde_json::from_value(value).unwrap(), false, 0)
+                .unwrap_err();
+            assert!(error.contains("Inbox approval"));
+            assert!(limiter.records().is_empty());
+        }
+        let mut missing = serde_json::to_value(request(0)).unwrap();
+        missing.as_object_mut().unwrap().remove("content_kind");
+        assert!(
+            limiter
+                .reserve(serde_json::from_value(missing).unwrap(), true, 0)
+                .is_err()
+        );
+        let mut commitment = request(0);
+        commitment.content_kind = super::super::content::ContentKind::Commitment;
+        assert!(limiter.reserve(commitment, false, 0).is_err());
+        assert!(limiter.records().is_empty());
+        assert!(limiter.reserve(request(0), false, 0).is_ok());
+    }
+
     #[test]
     fn target_global_duplicate_and_restart_limits() {
         let mut limiter = RelayLimiter::default();

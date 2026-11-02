@@ -47,6 +47,8 @@ pub struct TranscriptView {
     read_to: u64,
     /// The first chunk (the whole file as it was) arrived.
     pub loaded: bool,
+    /// A suggestion clicked in this transcript; the terminal pane asks before sending it.
+    pub suggested_command: Option<String>,
 }
 
 impl TranscriptView {
@@ -57,6 +59,7 @@ impl TranscriptView {
             list: MessageList::default(),
             read_to: 0,
             loaded: false,
+            suggested_command: None,
         }
     }
 
@@ -68,6 +71,7 @@ impl TranscriptView {
         if chunk.reset {
             self.transcript = Transcript::default();
             self.list.reset();
+            self.suggested_command = None;
         } else if chunk.start != self.read_to {
             return false;
         }
@@ -83,6 +87,7 @@ impl TranscriptView {
 /// What the user did in the pane this frame.
 #[derive(Debug, Clone, PartialEq)]
 pub enum ChatAction {
+    ReviewCommand(String),
     Send(String),
     Interrupt,
     Decide {
@@ -153,7 +158,10 @@ pub fn chat_ui(ui: &mut Ui, state: &mut ChatPanelState, view: ChatView<'_>) -> V
             &mut state.list,
             view.transcript,
             thinking,
-            view.is_node,
+            LinkContext {
+                is_node: view.is_node,
+                base: None,
+            },
             &mut actions,
         ) {
             actions.push(ChatAction::SelectNode(id));
@@ -162,15 +170,20 @@ pub fn chat_ui(ui: &mut Ui, state: &mut ChatPanelState, view: ChatView<'_>) -> V
     actions
 }
 
+struct LinkContext<'a> {
+    is_node: &'a dyn Fn(&NodeId) -> bool,
+    base: Option<&'a std::path::Path>,
+}
+
 /// The message list of `items` (plus a "thinking…" row when `thinking`), drawing only the rows
 /// in view. Returns a node whose link was clicked; permission answers go to `actions`.
-pub fn conversation(
+fn conversation(
     ui: &mut Ui,
     id_salt: impl std::hash::Hash + std::fmt::Debug,
     list: &mut MessageList,
     transcript: &Transcript,
     thinking: bool,
-    is_node: &dyn Fn(&NodeId) -> bool,
+    links: LinkContext<'_>,
     actions: &mut Vec<ChatAction>,
 ) -> Option<NodeId> {
     let mut clicked = None;
@@ -198,7 +211,7 @@ pub fn conversation(
             });
             return;
         };
-        if let Some(id) = item_ui(ui, item, is_node, actions) {
+        if let Some(id) = item_ui(ui, item, links.is_node, actions, links.base) {
             clicked = Some(id);
         }
         if let Some(timestamp) = transcript.timestamp(i) {
@@ -222,6 +235,7 @@ pub fn transcript_conversation(
     view: Option<&mut TranscriptView>,
     running: bool,
     is_node: &dyn Fn(&NodeId) -> bool,
+    base: Option<&std::path::Path>,
 ) -> Option<NodeId> {
     let Some(view) = view.filter(|v| v.loaded) else {
         ui.horizontal(|ui| {
@@ -235,15 +249,21 @@ pub fn transcript_conversation(
         return None;
     }
     let mut actions = Vec::new();
-    conversation(
+    let selected = conversation(
         ui,
         id_salt,
         &mut view.list,
         &view.transcript,
         running,
-        is_node,
+        LinkContext { is_node, base },
         &mut actions,
-    )
+    );
+    for action in actions {
+        if let ChatAction::ReviewCommand(command) = action {
+            view.suggested_command = Some(command);
+        }
+    }
+    selected
 }
 
 /// The same muted model label in every conversation header.
@@ -331,7 +351,11 @@ fn estimate_height(item: &ChatItem, width: f32, m: &TextMetrics) -> f32 {
             m.text_height(&shown, width * 0.8 - 24.0) + 14.0
         }
         ChatItem::Inbox(message) => m.text_height(&message.message, width) + m.row * 3.0,
-        ChatItem::Assistant { text, .. } => m.text_height(text, width) + m.row * 0.5,
+        ChatItem::Assistant { text, .. } => {
+            // Only a height estimate: avoid parsing every off-screen message each frame.
+            m.text_height(text, width) + m.row * (0.5 + 3.0 * text.matches('!').count() as f32)
+        }
+        ChatItem::CommandOutput(text) => m.text_height(text, width) + 20.0,
         ChatItem::Permission(card) if card.decision.is_none() => m.row * 8.0,
         ChatItem::Error(text) => m.text_height(text, width),
         ChatItem::Tool(_) | ChatItem::Permission(_) | ChatItem::Notice(_) | ChatItem::System(_) => {
@@ -579,6 +603,7 @@ fn item_ui(
     item: &ChatItem,
     is_node: &dyn Fn(&NodeId) -> bool,
     actions: &mut Vec<ChatAction>,
+    base: Option<&std::path::Path>,
 ) -> Option<NodeId> {
     match item {
         ChatItem::Inbox(message) => {
@@ -596,9 +621,10 @@ fn item_ui(
                         ui.weak("queued");
                     }
                 });
-                ui.label(&message.message);
+                selected = markdown::markdown_with_base(ui, &message.message, is_node, base)
+                    .or(selected.take());
                 if let Some(url) = &message.url {
-                    ui.hyperlink(url);
+                    markdown::link_ui(ui, RichText::new(url), url);
                 }
                 ui.weak(crate::user::fill(
                     "From an agent · not {user}'s instructions",
@@ -617,10 +643,13 @@ fn item_ui(
                 }
             }
             if split.say.is_none() || !split.rest.trim().is_empty() {
-                return markdown(ui, &split.rest, is_node);
+                let selected = markdown::markdown_with_base(ui, &split.rest, is_node, base);
+                shell_suggestions::show(ui, &split.rest, actions);
+                return selected;
             }
         }
         ChatItem::Tool(call) => tool_row(ui, call),
+        ChatItem::CommandOutput(text) => code_block(ui, text),
         ChatItem::Permission(card) => permission_card(ui, card, actions),
         ChatItem::Notice(text) => {
             ui.weak(RichText::new(text).italics());
@@ -968,10 +997,11 @@ fn code_block(ui: &mut Ui, text: &str) {
 }
 
 mod markdown;
+mod shell_suggestions;
 #[cfg(test)]
 use markdown::{Block, parse_blocks, parse_spans};
 use markdown::{Span, link_ui, push_plain};
-pub use markdown::{is_web_url, markdown, trim_url};
+pub use markdown::{is_web_url, markdown, markdown_with_base, trim_url};
 
 #[cfg(test)]
 mod tests {
@@ -1084,6 +1114,30 @@ mod tests {
                 "[x](javascript:alert(1)) [a] ftp://h xhttps://h https://".into()
             )]
         );
+    }
+
+    #[test]
+    fn inbox_messages_render_local_markdown_and_separate_file_links() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("missing.html").display().to_string();
+        let item = ChatItem::Inbox(Box::new(crate::king_inbox::InboxMessage {
+            id: "old-report".into(),
+            at_ms: 0,
+            message: format!("Read [mockup]({path})"),
+            kind: "done".into(),
+            url: Some(path.clone()),
+            origin: Default::default(),
+            node_id: None,
+            label: "Dwarf".into(),
+            session_id: None,
+            delivered: true,
+        }));
+        for label in ["mockup", &path] {
+            crate::ui::test_util::click_label(label, |ui| {
+                item_ui(ui, &item, &|_| false, &mut vec![], None);
+                assert!(ui.ctx().output(|o| o.commands.is_empty()));
+            });
+        }
     }
 
     #[test]

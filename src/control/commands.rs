@@ -79,6 +79,12 @@ impl FilterChange {
 /// labels, resolved by the app against its current snapshot.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ControlCommand {
+    /// Apply the user-approved decision through the run coordinator.
+    ResolveGate {
+        from: Option<String>,
+        gate_id: String,
+        resolution: String,
+    },
     /// Inbox, drafting and relay requests, restricted to the persisted Envoy terminal.
     Envoy(crate::envoy::control::EnvoyCommand),
     /// Type `text` into the agent's terminal, then Enter when `enter`. `from` is the sender's
@@ -90,11 +96,13 @@ pub enum ControlCommand {
         from: Option<String>,
     },
     Key {
+        from: Option<String>,
         agent: String,
         key: TerminalKey,
     },
     /// A bus message to the coordinators of `runs` (`None`: every run).
     Broadcast {
+        from: Option<String>,
         text: String,
         runs: Option<Vec<String>>,
     },
@@ -140,11 +148,19 @@ pub enum ControlCommand {
     },
     /// Review queue methods (`pr_ready`, `review_queue`, …), answered by the app.
     Review(crate::review::ReviewCommand),
+    InspectorFix(crate::inspector::FixRequest),
+    RunInspector,
+    RunLorekeeper {
+        dry_run: Option<bool>,
+    },
+    InspectorUndo {
+        correction_id: String,
+    },
     /// Start a new agent session (existing worktree, new worktree, or a run's worker).
     Spawn(crate::spawn::SpawnArgs),
     /// A notification from an agent to the user, through the app's dispatcher.
     Notify(crate::notify::agent::AgentNotice),
-    /// An agent's question to the user (`ask_user`): notifies them; all but Envoy show waiting.
+    /// An agent's question to the user (`ask_user`): notifies them and persists an answerable item for the Envoy.
     Ask(crate::ask::AskRequest),
     /// An agent ending its own session (`finish_session`), or with `dry_run` checking whether
     /// it may.
@@ -167,13 +183,32 @@ impl ControlCommand {
         }
         let p = Params::new(params);
         let agent = || p.required_str("id").map(str::to_owned);
+        let sender = || -> Result<Option<String>, ControlError> {
+            match p.str("from")? {
+                Some(from) => Ok(Some(from.to_owned())),
+                None => Ok(crate::finish::origin_of(params)?.terminal_handle),
+            }
+        };
         let key = |key| {
             Ok(Self::Key {
+                from: sender()?,
                 agent: agent()?,
                 key,
             })
         };
         let result = match method {
+            "run_inspector" => Ok(Self::RunInspector),
+            "run_lorekeeper" => p
+                .bool("dry_run")
+                .map(|dry_run| Self::RunLorekeeper { dry_run }),
+            "inspector_fix" => serde_json::from_value(params.clone())
+                .map(Self::InspectorFix)
+                .map_err(|e| ControlError::invalid_params(e.to_string())),
+            "inspector_undo" => p
+                .required_str("correction_id")
+                .map(|id| Self::InspectorUndo {
+                    correction_id: id.to_owned(),
+                }),
             "send" => (|| {
                 let text = p
                     .str("text")?
@@ -184,10 +219,7 @@ impl ControlCommand {
                         "empty \"text\" without enter sends nothing",
                     ));
                 }
-                let from = match p.str("from")? {
-                    Some(from) => Some(from.to_owned()),
-                    None => crate::finish::origin_of(params)?.terminal_handle,
-                };
+                let from = sender()?;
                 Ok(Self::Send {
                     agent: agent()?,
                     text: text.to_owned(),
@@ -216,7 +248,11 @@ impl ControlCommand {
                         ));
                     }
                 };
-                Ok(Self::Broadcast { text, runs })
+                Ok(Self::Broadcast {
+                    text,
+                    runs,
+                    from: sender()?,
+                })
             })(),
             "whip_settings" => (|| {
                 let command = Self::WhipSettings {
@@ -299,6 +335,13 @@ impl ControlCommand {
                     _ => Ok(Self::Whip { agents, stalled }),
                 }
             })(),
+            "resolve_gate" => (|| {
+                Ok(Self::ResolveGate {
+                    from: sender()?,
+                    gate_id: p.required_str("gate_id")?.to_owned(),
+                    resolution: p.required_str("resolution")?.to_owned(),
+                })
+            })(),
             "spawn" => crate::spawn::SpawnArgs::parse(params).map(Self::Spawn),
             "notify" => crate::notify::agent::AgentNotice::from_params(params).map(Self::Notify),
             "ask" => crate::ask::AskRequest::from_params(params).map(Self::Ask),
@@ -319,7 +362,7 @@ impl ControlCommand {
             Self::Close { dry_run: false, .. } => CLOSE_REPLY_TIMEOUT,
             Self::Whip { .. } => WHIP_REPLY_TIMEOUT,
             Self::Spawn(_) => SPAWN_REPLY_TIMEOUT,
-            Self::Envoy(_) => ACTION_REPLY_TIMEOUT,
+            Self::Envoy(_) | Self::ResolveGate { .. } => ACTION_REPLY_TIMEOUT,
             _ => UI_REPLY_TIMEOUT,
         }
     }

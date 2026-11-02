@@ -17,8 +17,6 @@ pub(super) fn user_to_king() -> AgentMessage {
 pub(super) struct AppChat {
     session: ChatSession,
     panel: ChatPanelState,
-    inbox_polled: Option<std::time::Instant>,
-    inbox_error: Option<String>,
 }
 
 impl AppChat {
@@ -27,8 +25,6 @@ impl AppChat {
         Self {
             session: ChatSession::spawn(ChatConfig::from_env(king), Some(repaint_once(ctx))),
             panel: ChatPanelState::default(),
-            inbox_polled: None,
-            inbox_error: None,
         }
     }
 
@@ -50,6 +46,14 @@ impl AppChat {
         let mut select = None;
         for action in chat_ui(ui, &mut self.panel, view) {
             match action {
+                // The King has no interactive terminal: review by editing his draft.
+                ChatAction::ReviewCommand(command) => {
+                    if !self.panel.draft.is_empty() {
+                        self.panel.draft.push('\n');
+                    }
+                    self.panel.draft.push_str(&format!("! {command}"));
+                    self.panel.focus_input = true;
+                }
                 ChatAction::Send(text) => {
                     if self.session.send(&text) {
                         traffic.push(user_to_king());
@@ -74,6 +78,10 @@ impl AppChat {
 }
 
 impl AppChat {
+    pub(super) fn draft(&self) -> &str {
+        &self.panel.draft
+    }
+
     /// The input box's text, for dictation to insert into.
     pub(super) fn draft_mut(&mut self) -> &mut String {
         &mut self.panel.draft
@@ -118,33 +126,16 @@ impl AppChat {
 
 impl StrongholdApp {
     pub(super) fn poll_chat(&mut self) {
+        self.chat
+            .session
+            .set_quota_context(crate::chat::config::quota_context(
+                &self.quotas,
+                self.whip_window.spawn(),
+                super::now_ms(),
+            ));
         self.chat.session.poll();
         for message in self.chat.session.take_ledger_calls() {
             self.traffic.push(message);
-        }
-        if self
-            .chat
-            .inbox_polled
-            .is_none_or(|at| at.elapsed().as_secs() >= 1)
-        {
-            self.chat.inbox_polled = Some(std::time::Instant::now());
-            if let Some(path) = crate::king_inbox::default_path() {
-                let terminals = self
-                    .data
-                    .as_ref()
-                    .map_or(&[][..], |d| d.terminals.as_slice());
-                let result =
-                    self.chat
-                        .session
-                        .poll_ant_messages(&path, self.snapshot.as_ref(), terminals);
-                let error = result.err().map(|e| format!("King's inbox: {e}"));
-                if error != self.chat.inbox_error {
-                    if let Some(error) = &error {
-                        self.chat.session.transcript.push_error(error);
-                    }
-                    self.chat.inbox_error = error;
-                }
-            }
         }
     }
 
@@ -163,6 +154,7 @@ impl StrongholdApp {
 
     /// Selects the King, brings the conversation pane forward and focuses the chat's input.
     pub(super) fn open_chat(&mut self) {
+        self.hold_focus_request = None;
         self.chat_hidden = false;
         self.select_king();
         self.bring_forward = Some(crate::ui::dock::Pane::Conversation);
@@ -213,7 +205,14 @@ impl StrongholdApp {
         self.envoy_drafts_button(ui);
         let cx = self.palette_context();
         let status_disabled = commands::disabled_reason(ActionId::StatusReport, &cx);
-        let action = match quick_actions(ui, status_disabled) {
+        let action = match quick_actions(
+            ui,
+            status_disabled,
+            &self
+                .whip_window
+                .bindings()
+                .label(crate::ui::keys::KeyCommand::ToggleChat),
+        ) {
             Some(KingQuickAction::OpenChat) => ActionId::OpenChat,
             Some(KingQuickAction::StatusReport) => ActionId::StatusReport,
             None => return,

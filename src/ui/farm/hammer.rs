@@ -97,8 +97,8 @@ pub fn render(size: [usize; 2], outline: Outline) -> ColorImage {
     image
 }
 
-/// One stroke every 650 ms; contact is shared by the pose, shake and chips.
-pub const CYCLE_S: f64 = 0.65;
+/// One stroke every 370 ms (1.76× the original pace); contact is shared by the pose, shake and chips.
+pub const CYCLE_S: f64 = 0.37;
 pub const CONTACT: f32 = 0.44;
 pub const IMPACT_SPAN: f32 = 0.34;
 const TRAVEL_S: f64 = 0.24;
@@ -174,7 +174,7 @@ impl Demolisher {
                 self.from = if self.frame.is_some() {
                     self.foot
                 } else {
-                    to - vec2(45.0 * target.px, 0.0)
+                    to - vec2(12.0 * target.px, 0.0)
                 };
                 self.changed_s = now_s;
             }
@@ -209,7 +209,7 @@ impl Demolisher {
             crate::ui::dwarf::demolition(phase.unwrap(), contact_arm)
         };
         self.foot = if self.leaving {
-            self.from + vec2(age as f32 * 90.0 * target.px, 0.0)
+            self.from - vec2((age / LEAVE_S) as f32 * 12.0 * target.px, 0.0)
         } else if still {
             to
         } else {

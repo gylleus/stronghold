@@ -19,19 +19,27 @@ use crate::envoy::notes::ThreadNotes;
 use crate::envoy::relay::{RelayLimiter, RelayRequest};
 use crate::envoy::settings::EnvoySettings;
 use crate::envoy::worker::{Update, Work, Worker};
-use crate::envoy::{BridgeStatus, EnvoyIdentity, EnvoyStatus, POLL_STALE_MS, STUCK_AFTER_MS};
+use crate::envoy::{
+    BridgeStatus, EnvoyBlockReason, EnvoyFix, EnvoyIdentity, EnvoyStatus, EnvoyStuck,
+    POLL_STALE_MS, STUCK_AFTER_MS,
+};
 use crate::model::NodeKind;
 use crate::notify::{Incoming, Severity, Source};
 use crate::orca::TerminalInput;
 use crate::traffic::{AgentMessage, MessageKind};
 
+mod answers;
 mod cleanup;
 mod feedback;
 mod gateway;
+mod items;
+mod ledger;
 use crate::envoy::requests::{Requester, Requests};
 use gateway::GatewayAction;
 
 pub const DRAFTS_TARGET: &str = "envoy:drafts";
+const DISPATCH_PAUSED: &str =
+    "Dispatch paused after settings persistence failure; save settings again";
 const SHAKE_COOLDOWN_MS: i64 = 8_000;
 /// A stuck or stale warning is repeated this often while the condition lasts.
 const RENOTIFY_MS: i64 = 30 * 60_000;
@@ -45,6 +53,9 @@ pub struct AppEnvoy {
     cleanup: cleanup::Cleanup,
     cleanup_path: PathBuf,
     drafts: Option<DraftQueue>,
+    ledger_jobs: Vec<ledger::WriteJob>,
+    ledger_resolutions: Vec<ledger::ResolveJob>,
+    ledger_wake: Option<egui::Context>,
     requests: Option<Requests>,
     notes: Option<ThreadNotes>,
     notes_path: PathBuf,
@@ -72,6 +83,8 @@ pub struct AppEnvoy {
     forwarding: Option<(ActionId, Vec<InboundEvent>)>,
     feedback_forwarding: Option<(ActionId, String, u64)>,
     feedback_retry: HashMap<(String, u64), i64>,
+    answers: answers::Answers,
+    items_retry_ms: i64,
     relay_actions: HashMap<ActionId, AgentMessage>,
     outgoing: HashMap<String, String>,
     traffic_handle: Option<String>,
@@ -79,7 +92,8 @@ pub struct AppEnvoy {
     notices: HashSet<String>,
     /// The user's member id as Slack reported it; the settings' id until then.
     user_id: Option<String>,
-    blocked: Option<&'static str>,
+    blocked: Option<EnvoyBlockReason>,
+    blocked_detail: String,
     /// Since when events have waited with nothing typed (see [`STUCK_AFTER_MS`]).
     pending_since_ms: Option<i64>,
     /// The last poll result's time, or the session's enabling; a silent loop is stale.
@@ -90,6 +104,7 @@ pub struct AppEnvoy {
     wake_grace_until_ms: i64,
     pub shake_started_ms: Option<i64>,
     pub open_request: bool,
+    pub open_draft: Option<String>,
     pub error: Option<String>,
 }
 
@@ -116,6 +131,7 @@ impl AppEnvoy {
         bridge: PathBuf,
     ) -> Self {
         let mut core = Self::load(dir.clone());
+        core.ledger_wake = Some(ctx.clone());
         let wake = ctx.clone();
         if core.error.is_none() {
             core.worker = Some(Worker::spawn(
@@ -172,6 +188,9 @@ impl AppEnvoy {
                 .collect(),
             inbox,
             drafts: drafts.ok(),
+            ledger_jobs: Vec::new(),
+            ledger_resolutions: Vec::new(),
+            ledger_wake: None,
             requests: requests.ok(),
             notes: notes.ok(),
             notes_path,
@@ -196,6 +215,8 @@ impl AppEnvoy {
             forwarding: None,
             feedback_forwarding: None,
             feedback_retry: HashMap::new(),
+            answers: answers::Answers::new(dir.join(crate::agent_reports::FILE)),
+            items_retry_ms: 0,
             relay_actions: HashMap::new(),
             outgoing: HashMap::new(),
             traffic_handle: None,
@@ -203,6 +224,7 @@ impl AppEnvoy {
             notices: HashSet::new(),
             user_id: None,
             blocked: None,
+            blocked_detail: String::new(),
             pending_since_ms: None,
             last_polled_ms: None,
             stuck_notified_ms: None,
@@ -211,6 +233,7 @@ impl AppEnvoy {
             wake_grace_until_ms: 0,
             shake_started_ms: None,
             open_request: false,
+            open_draft: None,
             error,
         };
         core.inbox.delete(
@@ -324,17 +347,28 @@ impl AppEnvoy {
         if stuck > 0 {
             if due(self.stuck_notified_ms) {
                 let waited = now.saturating_sub(self.pending_since_ms.unwrap_or(now)) / 60_000;
-                let why = self.blocked.unwrap_or("waiting for the terminal");
-                out.push(
-                    Incoming::new(
-                        Source::Envoy,
-                        Severity::Warn,
-                        "Envoy events stuck",
-                        &format!(
-                            "{stuck} event(s) have waited {waited} min without reaching the Envoy terminal: {why}."
-                        ),
-                    )
-                    .with_target(DRAFTS_TARGET),
+                let why = self.blocked.unwrap_or(EnvoyBlockReason::Waiting).label();
+                let events = if stuck == 1 {
+                    "event has"
+                } else {
+                    "events have"
+                };
+                let mut notice = Incoming::new(
+                    Source::Envoy,
+                    Severity::Urgent,
+                    "Envoy events stuck",
+                    &format!(
+                        "{stuck} {events} waited {waited} min to reach the Envoy because {why}."
+                    ),
+                );
+                if let Some(handle) = self.handle.as_deref() {
+                    notice.target = Some(crate::model::NodeId::terminal(handle).0);
+                }
+                notice.agent_label = Some("Envoy".into());
+                out.push(notice);
+                log::warn!(
+                    "envoy: {stuck} events stuck for {waited} min: {why}; {}",
+                    self.blocked_detail
                 );
                 self.stuck_notified_ms = Some(now);
             }
@@ -390,7 +424,7 @@ impl AppEnvoy {
 
     /// Why the context must not be cleared right now, or `None`.
     pub(super) fn in_flight(&self) -> Option<&'static str> {
-        if self.forwarding.is_some() || self.feedback_forwarding.is_some() {
+        if self.forwarding.is_some() || self.feedback_forwarding.is_some() || self.answers.busy() {
             Some("batch in flight")
         } else if !self.gateway_actions.is_empty() {
             Some("gateway send in flight")
@@ -585,12 +619,10 @@ impl AppEnvoy {
             .filter(|d| {
                 d.status == DraftStatus::Pending
                     && d.auto_at_ms.is_some()
-                    && d.destination().is_some_and(|c| {
-                        matches!(
-                            settings.approval(c),
-                            crate::envoy::settings::ApprovalMode::Approve
-                        )
-                    })
+                    && matches!(
+                        settings.draft_approval(d),
+                        crate::envoy::settings::ApprovalMode::Approve
+                    )
             })
             .map(|d| d.id.clone())
             .collect();
@@ -673,6 +705,7 @@ impl AppEnvoy {
                     json!({"drafts":self.drafts().iter().filter(|d| status.map_or_else(|| self.cleanup.draft_open(d), |s| s==d.status)).collect::<Vec<_>>()}),
                 )
             }
+            "envoy_propose_ledger" | "envoy_revise_ledger" => self.ledger_request(method, args),
             "envoy_revise" => {
                 let revision = args["revision"]
                     .as_u64()
@@ -707,6 +740,7 @@ impl AppEnvoy {
                         required(args, "rationale")?.into(),
                         now_ms(),
                     );
+                    draft.content_kind = crate::envoy::content::ContentKind::from_args(args)?;
                     draft.slack_link = event.permalink.clone();
                     draft.manual_approval = match args.get("manual_approval") {
                         None => false,
@@ -742,12 +776,13 @@ impl AppEnvoy {
         king: impl FnOnce(&str) -> bool,
     ) -> Result<bool, String> {
         if self.dispatch_blocked {
-            return Err(
-                "Dispatch paused after settings persistence failure; save settings again".into(),
-            );
+            return Err(DISPATCH_PAUSED.into());
         }
         self.reconcile_requests()?;
         let draft = self.queue()?.get(id).cloned().ok_or("Unknown draft")?;
+        if draft.kind == DraftKind::LedgerProposal {
+            return Err("Use the Ledger approval action with its displayed revision".into());
+        }
         if let Some(link) = &draft.request {
             let request = self.requests_mut()?.get(&link.id)?;
             request.next_turn(Some(link.turn_id))?;
@@ -808,7 +843,7 @@ impl AppEnvoy {
     }
 
     fn poll_updates(&mut self) -> (Vec<Incoming>, Vec<AgentMessage>) {
-        let mut notifications = Vec::new();
+        let mut notifications = self.poll_ledger();
         if self
             .drafts
             .as_mut()
@@ -960,7 +995,7 @@ impl AppEnvoy {
                         .and(result)
                         .and_then(|destination| self.route(&command.args, &destination));
                     if let Ok(value) = &result {
-                        notifications.push(cleanup::draft_notice(&value["draft"]));
+                        notifications.push(self.draft_notice(&value["draft"]));
                     }
                     reply.send(result.map_err(ControlError::invalid_params));
                 }
@@ -1058,7 +1093,11 @@ impl AppEnvoy {
     }
 
     fn next_forward(&mut self, now: i64, dwarves: &[Dwarf]) -> Option<(Action, Vec<InboundEvent>)> {
-        if self.pending.is_empty() || self.forwarding.is_some() || now < self.forward_after_ms {
+        if self.pending.is_empty()
+            || self.forwarding.is_some()
+            || self.answers.busy()
+            || now < self.forward_after_ms
+        {
             return None;
         }
         let handle = self.handle.clone()?;
@@ -1159,6 +1198,10 @@ impl AppEnvoy {
         king: impl FnOnce(&str) -> bool,
     ) -> (String, Result<bool, String>) {
         match action {
+            crate::ui::envoy::DraftAction::StartDwarf(_) => (
+                String::new(),
+                Err("Launch drafts belong to the New dwarf dialog".into()),
+            ),
             crate::ui::envoy::DraftAction::DeleteRequest(id) => {
                 let result = self.delete_request(&id).map(|()| false);
                 (id, result)
@@ -1264,21 +1307,52 @@ impl AppEnvoy {
                     .map(|()| false);
                 (id, result)
             }
-            crate::ui::envoy::DraftAction::Approve { id, text } => {
+            crate::ui::envoy::DraftAction::ApproveLedger { id, revision } => {
+                let result = self.approve_ledger(&id, revision);
+                (id, result)
+            }
+            crate::ui::envoy::DraftAction::Approve { id, revision, text } => {
                 let result = self
-                    .envoy_edit(&id, &text)
+                    .validate_review(&id, revision)
+                    .and_then(|()| {
+                        if self.dispatch_blocked {
+                            return Err(DISPATCH_PAUSED.into());
+                        }
+                        let draft = self
+                            .drafts()
+                            .iter()
+                            .find(|d| d.id == id)
+                            .expect("validated draft");
+                        if draft.request.as_ref().is_some_and(|r| r.agent) && draft.text != text {
+                            return Err("Agent requests must keep their original text".into());
+                        }
+                        self.envoy_edit(&id, &text)
+                    })
                     .and_then(|()| self.envoy_approve(&id, None, king_ready, king));
                 (id, result)
             }
-            crate::ui::envoy::DraftAction::Reject(id) => {
+            crate::ui::envoy::DraftAction::Reject { id, revision } => {
                 let result = self
-                    .queue()
+                    .validate_review(&id, revision)
+                    .and_then(|()| self.queue())
                     .and_then(|q| q.reject(&id, now_ms()))
                     .map(|()| self.resolve_handled())
                     .map(|()| false);
                 (id, result)
             }
         }
+    }
+
+    fn validate_review(&self, id: &str, revision: u64) -> Result<(), String> {
+        let draft = self
+            .drafts()
+            .iter()
+            .find(|d| d.id == id)
+            .ok_or("Draft is no longer available")?;
+        if draft.status != DraftStatus::Pending || draft.revision != revision {
+            return Err("Draft changed; review the current version before acting".into());
+        }
+        Ok(())
     }
 
     fn queue(&mut self) -> Result<&mut DraftQueue, String> {
@@ -1296,6 +1370,9 @@ impl StrongholdApp {
     }
 
     pub(super) fn envoy_pane(&mut self, ui: &mut egui::Ui) {
+        if let Some(id) = self.envoy_core.open_draft.take() {
+            self.envoy_panel.open_draft(&id);
+        }
         self.envoy_panel
             .set_cleanup(&self.envoy_core.cleanup.drafts);
         self.envoy_panel
@@ -1309,23 +1386,37 @@ impl StrongholdApp {
             self.envoy_core.error.as_deref(),
         );
         if let Some(action) = action {
-            let pause = matches!(action, crate::ui::envoy::DraftAction::Pause(_));
-            let ready = self.chat_ready();
-            let chat = &mut self.chat;
-            let (id, result) = self
-                .envoy_core
-                .panel_action(action, ready, |text| chat.session_mut().send(text));
-            if matches!(result, Ok(true)) {
-                self.open_chat();
-            }
-            self.resolve_envoy_notifications();
-            if !pause || result.is_err() {
-                self.envoy_panel.result(&id, result.map(|_| ()));
-            }
-            if let Err(e) = self.envoy_core.reconcile_requests() {
-                self.envoy_core.error = Some(e);
-            }
+            self.apply_envoy_panel_action(action);
         }
+    }
+
+    pub(super) fn open_envoy_draft(&mut self, id: Option<String>) {
+        self.envoy_core.open_request = true;
+        self.envoy_core.open_draft = id;
+    }
+
+    pub(super) fn apply_envoy_panel_action(&mut self, action: crate::ui::envoy::DraftAction) {
+        if let crate::ui::envoy::DraftAction::StartDwarf(kickoff) = action {
+            self.spawn.dialog.open_kickoff(kickoff);
+            return;
+        }
+        let pause = matches!(action, crate::ui::envoy::DraftAction::Pause(_));
+        let ready = self.chat_ready();
+        let chat = &mut self.chat;
+        let (id, result) = self
+            .envoy_core
+            .panel_action(action, ready, |text| chat.session_mut().send(text));
+        if matches!(result, Ok(true)) {
+            self.open_chat();
+        }
+        self.resolve_envoy_notifications();
+        if !pause || result.is_err() {
+            self.envoy_panel.result(&id, result.map(|_| ()));
+        }
+        if let Err(e) = self.envoy_core.reconcile_requests() {
+            self.envoy_core.error = Some(e);
+        }
+        self.overlays_changed = true;
     }
 
     pub(super) fn control_envoy(
@@ -1359,6 +1450,15 @@ impl StrongholdApp {
             let error = ControlError::new(ErrorCode::Refused, e);
             reply.send(Err(error.clone()));
             return Err(error);
+        }
+        if matches!(
+            command.method.as_str(),
+            "envoy_propose_ledger" | "envoy_revise_ledger"
+        ) && command.args["action"] == "edit"
+        {
+            self.envoy_core
+                .resolve_ledger_with(command, reply, crate::ledger::search::call_tool);
+            return Ok(());
         }
         if command.method == "envoy_route" {
             match self.envoy_core.worker() {
@@ -1474,10 +1574,14 @@ impl StrongholdApp {
         if let Ok(value) = &result
             && matches!(
                 command.method.as_str(),
-                "envoy_draft" | "envoy_propose_task" | "envoy_revise"
+                "envoy_draft"
+                    | "envoy_propose_task"
+                    | "envoy_revise"
+                    | "envoy_propose_ledger"
+                    | "envoy_revise_ledger"
             )
         {
-            self.raise(cleanup::draft_notice(&value["draft"]));
+            self.raise(self.envoy_core.draft_notice(&value["draft"]));
         }
         self.envoy_core.resolve_handled();
         self.resolve_envoy_notifications();
@@ -1568,40 +1672,86 @@ impl StrongholdApp {
     }
 
     /// Why `handle` can't take typed input now, or `None` when it can.
-    fn target_blocked(&self, handle: &str) -> Option<&'static str> {
+    fn target_blocked(&self, handle: &str) -> Option<EnvoyBlockReason> {
         target_blocked(
             self.data.as_ref(),
             self.snapshot.as_ref(),
             handle,
-            self.input.text_pending(handle)
-                || self.control.typing_pending(handle)
-                || !self.input.draft(handle).is_empty(),
+            input_pending(&self.input, self.control.typing_pending(handle), handle),
         )
     }
 
+    pub fn envoy_stuck(&self, now: i64) -> Option<EnvoyStuck> {
+        self.envoy_core.diagnose_stuck(now)
+    }
+
+    pub fn fix_envoy_stuck(&mut self, fix: EnvoyFix) {
+        if let Some(node) = self.envoy_core.apply_stuck_fix(fix) {
+            self.select_and_focus(node);
+        }
+        if fix == EnvoyFix::DeliverNow {
+            self.forward_envoy();
+        }
+        self.resolve_envoy_notifications();
+    }
+
     fn forward_envoy(&mut self) {
+        if !self.envoy_core.pending.is_empty() {
+            self.envoy_core.blocked_detail = self.envoy_core.delivery_detail(
+                &self.input,
+                self.control
+                    .typing_since(self.envoy_core.handle.as_deref().unwrap_or_default()),
+                now_ms(),
+            );
+        }
         let blocked = match self.envoy_core.handle.as_deref() {
-            None => Some("no Envoy session"),
+            None => Some(EnvoyBlockReason::NoSession),
             Some(_) if !self.envoy_core.gateway_actions.is_empty() => {
-                Some("gateway send in flight")
+                Some(EnvoyBlockReason::GatewayPending)
             }
             Some(_)
                 if self.envoy_core.forwarding.is_some()
                     || self.envoy_core.feedback_forwarding.is_some() =>
             {
-                Some("batch in flight")
+                Some(EnvoyBlockReason::BatchPending)
             }
-            Some(_) if self.envoy_core.resetting.is_some() => Some("context reset in flight"),
+            Some(_) if self.envoy_core.resetting.is_some() => {
+                Some(EnvoyBlockReason::ContextResetPending)
+            }
             Some(handle) => self.target_blocked(handle),
         };
-        if (self.envoy_core.pending.is_empty() && !self.envoy_core.feedback_due(now_ms()))
+        let answer_pending = self
+            .envoy_core
+            .answers
+            .due(self.attention.ordered_entries(), now_ms())
+            .is_some();
+        if self
+            .envoy_core
+            .answers
+            .flush_completion(now_ms())
+            .unwrap_or_else(|e| {
+                log::warn!("saving Envoy answer completion: {e}");
+                false
+            })
+        {
+            let _ = self.attention.reload_reports();
+            self.overlays_changed = true;
+        }
+        if self.envoy_core.answers.busy() {
+            self.envoy_core.blocked = Some(EnvoyBlockReason::BatchPending);
+            return;
+        }
+        if (self.envoy_core.pending.is_empty()
+            && !self.envoy_core.feedback_due(now_ms())
+            && !answer_pending)
             || blocked.is_some()
         {
             if !self.envoy_core.pending.is_empty() && blocked != self.envoy_core.blocked {
                 log::info!(
-                    "envoy: {} event(s) waiting: {}",
+                    "envoy: {} event(s) waiting: {}; {}",
                     self.envoy_core.pending.len(),
-                    blocked.unwrap_or_default()
+                    blocked.map(EnvoyBlockReason::label).unwrap_or_default(),
+                    self.envoy_core.blocked_detail,
                 );
             }
             self.envoy_core.blocked = blocked;
@@ -1609,6 +1759,14 @@ impl StrongholdApp {
         }
         self.envoy_core.blocked = None;
         if self.envoy_reset() {
+            return;
+        }
+        if let Some((action, item, revision)) = self
+            .envoy_core
+            .next_answer(self.attention.ordered_entries(), now_ms())
+        {
+            let id = self.actions.submit(action);
+            self.envoy_core.answers.forwarding = Some((id, item, revision));
             return;
         }
         if let Some((action, draft, revision)) = self.envoy_core.next_feedback(now_ms()) {
@@ -1725,6 +1883,10 @@ impl StrongholdApp {
         self.envoy_core
             .forward_done(result, now_ms(), |message| traffic.send(message));
         self.envoy_core.feedback_done(result, now_ms());
+        if self.envoy_core.answer_done(result, now_ms()) {
+            let _ = self.attention.reload_reports();
+            self.overlays_changed = true;
+        }
         self.envoy_core.reset_done(result, now_ms());
     }
 }
@@ -1755,31 +1917,126 @@ fn apply_approval(
     }
 }
 
+impl AppEnvoy {
+    pub(super) fn current_stuck_fix(&self, fix: EnvoyFix, now: i64) -> Option<EnvoyFix> {
+        self.diagnose_stuck(now)
+            .filter(|stuck| stuck.fixes.contains(&fix))
+            .map(|_| fix)
+    }
+
+    fn apply_stuck_fix(&mut self, fix: EnvoyFix) -> Option<crate::model::NodeId> {
+        match fix {
+            EnvoyFix::DeliverNow => self.forward_after_ms = 0,
+            EnvoyFix::OpenEnvoy => {
+                return self.handle.as_deref().map(crate::model::NodeId::terminal);
+            }
+        }
+        None
+    }
+
+    fn delivery_detail(
+        &self,
+        input: &crate::ui::terminal::InputPanelState,
+        control_since: Option<i64>,
+        now: i64,
+    ) -> String {
+        let Some(handle) = self.handle.as_deref() else {
+            return "No Envoy terminal is configured.".into();
+        };
+        let mut parts = vec![format!("Terminal {handle}.")];
+        if let Some(at) = input.text_sends(handle).map(|(_, at)| at).min() {
+            parts.push(format!(
+                "UI text send queued {} s ago.",
+                now.saturating_sub(at).max(0) / 1000
+            ));
+        }
+        if let Some(at) = control_since {
+            parts.push(format!(
+                "Control text send queued {} s ago.",
+                now.saturating_sub(at).max(0) / 1000
+            ));
+        }
+        let ids = self
+            .forwarding
+            .as_ref()
+            .map(|(id, _)| ("event batch", *id))
+            .into_iter()
+            .chain(
+                self.feedback_forwarding
+                    .as_ref()
+                    .map(|(id, _, _)| ("feedback", *id)),
+            )
+            .chain(self.resetting.map(|id| ("context reset", id)))
+            .chain(self.gateway_actions.keys().map(|id| ("gateway send", *id)));
+        for (kind, id) in ids {
+            parts.push(format!("{kind} action {id} is pending."));
+        }
+        parts.join(" ")
+    }
+
+    fn diagnose_stuck(&self, now: i64) -> Option<EnvoyStuck> {
+        let count = self.stuck_events(now);
+        if count == 0 {
+            return None;
+        }
+        let reason = self.blocked.unwrap_or(EnvoyBlockReason::Waiting);
+        let fixes = if reason == EnvoyBlockReason::Waiting {
+            vec![EnvoyFix::DeliverNow, EnvoyFix::OpenEnvoy]
+        } else {
+            vec![EnvoyFix::OpenEnvoy]
+        };
+        Some(EnvoyStuck {
+            count,
+            waited_ms: now.saturating_sub(self.pending_since_ms.unwrap_or(now)),
+            reason,
+            detail: self.blocked_detail.clone(),
+            fixes,
+        })
+    }
+}
+
+fn input_pending(
+    input: &crate::ui::terminal::InputPanelState,
+    control_pending: bool,
+    handle: &str,
+) -> bool {
+    // Stronghold's local draft never reaches Orca with an event batch.
+    input.text_pending(handle) || control_pending
+}
+
 /// Why a terminal cannot accept a queued event batch.
 fn target_blocked(
     data: Option<&crate::clan::ClanData>,
     snapshot: Option<&crate::model::ClanSnapshot>,
     handle: &str,
     input_pending: bool,
-) -> Option<&'static str> {
+) -> Option<EnvoyBlockReason> {
     let Some(terminal) = data.and_then(|d| d.terminal(handle)) else {
-        return Some("terminal not listed");
+        return Some(EnvoyBlockReason::TerminalMissing);
     };
     let idle = snapshot.is_some_and(|s| {
         s.nodes.iter().any(|n| {
             n.terminal_handle.as_deref() == Some(handle)
                 && n.live
-                && n.state == crate::model::NodeState::Idle
+                && if n.kind == NodeKind::Envoy {
+                    let inputs = crate::model::StateInputs {
+                        needs_input: data.and_then(|d| d.screen_needs_input(handle)),
+                        ..crate::model::StateInputs::new(Some(terminal), None, s.built_at_ms)
+                    };
+                    crate::model::derive_state(&inputs) == crate::model::NodeState::Idle
+                } else {
+                    n.state == crate::model::NodeState::Idle
+                }
         })
     });
     if !idle {
-        return Some("not idle");
+        return Some(EnvoyBlockReason::Busy);
     }
     if input_pending {
-        return Some("input pending");
+        return Some(EnvoyBlockReason::InputPending);
     }
     let composer = data.and_then(|d| d.screen_composer(handle));
-    (!can_forward(terminal, true, false, composer)).then_some("no empty agent prompt")
+    (!can_forward(terminal, true, false, composer)).then_some(EnvoyBlockReason::PromptUnavailable)
 }
 
 /// Whether typed text would land in the agent's empty composer. `composer` is the sampled
@@ -1792,7 +2049,24 @@ pub fn can_forward(
     typing: bool,
     composer: Option<crate::detect::ComposerState>,
 ) -> bool {
-    if !idle || typing || terminal.orphaned || !terminal.writable {
+    if !idle
+        || typing
+        || !terminal.writable
+        || (terminal.orphaned && terminal.agent_process.agent().is_none())
+        || matches!(
+            terminal.agent_process,
+            crate::orca::processes::AgentProcess::Running {
+                foreground: false,
+                ..
+            }
+        )
+    {
+        return false;
+    }
+    if !matches!(
+        terminal.effective_identity(),
+        Some(crate::orca::AgentIdentity::Claude | crate::orca::AgentIdentity::Codex)
+    ) {
         return false;
     }
     if let Some(composer) = composer {
@@ -1804,7 +2078,7 @@ pub fn can_forward(
     if crate::detect::detect_in_preview(preview).is_some() {
         return false;
     }
-    let live = match terminal.agent_identity {
+    let live = match terminal.effective_identity() {
         Some(crate::orca::AgentIdentity::Claude) => crate::detect::claude_session_live(terminal),
         Some(crate::orca::AgentIdentity::Codex) => preview.lines().any(|l| l.trim() == "›"),
         _ => false,

@@ -7,12 +7,17 @@ use eframe::egui::{self, PointerButton, Ui};
 use crate::envoy::drafts::{Draft, DraftKind, DraftStatus, attribution};
 use crate::envoy::inbox::Inbox;
 
-pub const DRY_RUN_BANNER: &str = "Dry run: Send records the message; nothing is posted";
+pub const DRY_RUN_BANNER: &str = "Dry run: approvals are recorded; nothing is sent or written";
 
 #[derive(Debug, PartialEq, Eq)]
 pub enum DraftAction {
+    ApproveLedger {
+        id: String,
+        revision: u64,
+    },
     Approve {
         id: String,
+        revision: u64,
         text: String,
     },
     Feedback {
@@ -20,8 +25,12 @@ pub enum DraftAction {
         revision: u64,
         text: String,
     },
-    Reject(String),
+    Reject {
+        id: String,
+        revision: u64,
+    },
     DismissEvent(String),
+    StartDwarf(crate::spawn::kickoff::Kickoff),
     DismissRequest(String),
     DismissDraft(String),
     ClearHandled,
@@ -72,6 +81,9 @@ pub struct DraftsPanel {
     recorded_task: Option<String>,
     requests: Vec<crate::envoy::requests::Request>,
     clear_confirmation: Option<(Tab, PanelItems)>,
+    highlighted_draft: Option<String>,
+    scroll_to_draft: bool,
+    missing_draft: bool,
 }
 
 impl DraftsPanel {
@@ -88,7 +100,8 @@ impl DraftsPanel {
                 .iter()
                 .filter(|d| {
                     if inbox_tab {
-                        d.status == DraftStatus::Pending
+                        self.highlighted_draft.as_deref() == Some(&d.id)
+                            || d.status == DraftStatus::Pending
                             || (d.status == DraftStatus::Failed
                                 && !self.dismissed_failures.contains(&d.id))
                             || (d.status == DraftStatus::DryRunSent
@@ -107,11 +120,23 @@ impl DraftsPanel {
         }
     }
 
+    fn clear_items(&self, drafts: &[Draft], inbox: &Inbox) -> PanelItems {
+        let mut items = self.items(drafts, inbox);
+        items.drafts.retain(|id| {
+            !drafts.iter().any(|d| {
+                d.id == *id
+                    && d.kind == DraftKind::LedgerProposal
+                    && d.status == DraftStatus::Approved
+            })
+        });
+        items
+    }
+
     pub fn confirm_clear(&mut self, drafts: &[Draft], inbox: &Inbox) {
         if self.tab.is_none() {
             self.open(drafts);
         }
-        self.clear_confirmation = Some((self.tab.unwrap(), self.items(drafts, inbox)));
+        self.clear_confirmation = Some((self.tab.unwrap(), self.clear_items(drafts, inbox)));
     }
 
     pub fn set_dismissed_requests(&mut self, requests: BTreeSet<String>) {
@@ -144,6 +169,8 @@ impl DraftsPanel {
     }
 
     pub fn open(&mut self, drafts: &[Draft]) {
+        self.highlighted_draft = None;
+        self.missing_draft = false;
         self.tab = Some(
             if self
                 .requests
@@ -160,6 +187,13 @@ impl DraftsPanel {
                 Tab::Outbox
             },
         );
+    }
+
+    pub fn open_draft(&mut self, id: &str) {
+        self.tab = Some(Tab::Inbox);
+        self.highlighted_draft = Some(id.into());
+        self.scroll_to_draft = true;
+        self.missing_draft = false;
     }
 
     pub fn result(&mut self, id: &str, result: Result<(), String>) {
@@ -186,6 +220,15 @@ impl DraftsPanel {
         dry_run: bool,
         error: Option<&str>,
     ) -> Option<DraftAction> {
+        if self
+            .highlighted_draft
+            .as_ref()
+            .is_some_and(|id| !drafts.iter().any(|d| d.id == *id))
+        {
+            self.highlighted_draft = None;
+            self.scroll_to_draft = false;
+            self.missing_draft = true;
+        }
         self.edits.retain(|id, _| {
             drafts
                 .iter()
@@ -200,15 +243,14 @@ impl DraftsPanel {
         });
         let mut action = None;
         let now = ui.input(|i| i.time);
-        let ready = self.last_action_at.is_none_or(|at| now - at >= 0.6);
-        if !ready {
-            ui.ctx()
-                .request_repaint_after(std::time::Duration::from_millis(100));
-        }
+        let ready = self.cooldown_ready(ui);
         if self.tab.is_none() {
             self.open(drafts);
         }
         ui.heading("Envoy");
+        if self.missing_draft {
+            ui.label("This draft is no longer available.");
+        }
         if let Some(error) = self.errors.get("adopt") {
             ui.colored_label(ui.visuals().error_fg_color, error);
         }
@@ -220,14 +262,19 @@ impl DraftsPanel {
         if dry_run {
             ui.label(DRY_RUN_BANNER);
         } else {
-            ui.label("Send posts replies to Slack. Give to the King hands over tasks.");
+            ui.label("Send posts replies to Slack. Give to the King hands over tasks. Approve Ledger entry saves knowledge.");
         }
         if let Some(error) = error {
             ui.colored_label(ui.visuals().error_fg_color, error);
         }
         ui.horizontal(|ui| {
-            ui.selectable_value(&mut self.tab, Some(Tab::Inbox), "Inbox");
-            ui.selectable_value(&mut self.tab, Some(Tab::Outbox), "Outbox");
+            let inbox = ui.selectable_value(&mut self.tab, Some(Tab::Inbox), "Inbox");
+            let outbox = ui.selectable_value(&mut self.tab, Some(Tab::Outbox), "Outbox");
+            if inbox.clicked() || outbox.clicked() {
+                self.missing_draft = false;
+                self.highlighted_draft = None;
+                self.scroll_to_draft = false;
+            }
         });
         if self.tab == Some(Tab::Inbox) {
             if ui.button("Hide finished").on_hover_text(
@@ -268,7 +315,7 @@ impl DraftsPanel {
                 }
             } else if deliberate_click(
                 &ui.add_enabled(
-                    items.len() > 0,
+                    self.clear_items(drafts, inbox).len() > 0,
                     egui::Button::new(if self.tab == Some(Tab::Inbox) {
                         "Clear inbox"
                     } else {
@@ -373,8 +420,21 @@ impl DraftsPanel {
                             continue;
                         }
                         cards += 1;
+                        let highlighted = self.highlighted_draft.as_deref() == Some(&draft.id);
                         ui.push_id(&draft.id, |ui| {
-                            egui::Frame::group(ui.style()).show(ui, |ui| {
+                            let mut frame = egui::Frame::group(ui.style());
+                            if highlighted {
+                                frame = frame
+                                    .stroke(egui::Stroke::new(
+                                        2.0,
+                                        ui.visuals().selection.stroke.color,
+                                    ))
+                                    .fill(ui.visuals().selection.bg_fill.gamma_multiply(0.25));
+                            }
+                            let card = frame.show(ui, |ui| {
+                                if highlighted {
+                                    ui.strong("Selected draft");
+                                }
                                 if draft.status == DraftStatus::Pending {
                                     if let Some(next) =
                                         self.pending_card(ui, draft, inbox, dry_run, ready)
@@ -404,6 +464,10 @@ impl DraftsPanel {
                                     });
                                 }
                             });
+                            if highlighted && self.scroll_to_draft {
+                                card.response.scroll_to_me(Some(egui::Align::Center));
+                                self.scroll_to_draft = false;
+                            }
                         });
                         ui.add_space(8.0);
                     }
@@ -435,7 +499,9 @@ impl DraftsPanel {
                                     }
                                     if delete_button(
                                         ui,
-                                        ready,
+                                        ready
+                                            && !(draft.kind == DraftKind::LedgerProposal
+                                                && draft.status == DraftStatus::Approved),
                                         "Permanently delete this decision from history",
                                     ) {
                                         action = Some(DraftAction::DeleteDraft(draft.id.clone()));
@@ -446,6 +512,44 @@ impl DraftsPanel {
                         });
                 }
             });
+        if action.is_some() {
+            self.last_action_at = Some(now);
+        }
+        action
+    }
+
+    pub(crate) fn note_interaction(&mut self, ctx: &egui::Context) {
+        self.last_action_at = Some(ctx.input(|i| i.time));
+    }
+
+    fn cooldown_ready(&self, ui: &Ui) -> bool {
+        let ready = self
+            .last_action_at
+            .is_none_or(|at| ui.input(|i| i.time) - at >= 0.6);
+        if !ready {
+            ui.ctx()
+                .request_repaint_after(std::time::Duration::from_millis(100));
+        }
+        ready
+    }
+
+    pub fn attention_card(
+        &mut self,
+        ui: &mut Ui,
+        draft: &Draft,
+        inbox: &Inbox,
+        dry_run: bool,
+    ) -> Option<DraftAction> {
+        if dry_run {
+            ui.strong(DRY_RUN_BANNER);
+        }
+        let now = ui.input(|i| i.time);
+        let ready = self.cooldown_ready(ui);
+        let action = ui
+            .push_id(("attention-draft", &draft.id), |ui| {
+                self.pending_card(ui, draft, inbox, dry_run, ready)
+            })
+            .inner;
         if action.is_some() {
             self.last_action_at = Some(now);
         }
@@ -496,7 +600,11 @@ impl DraftsPanel {
             )
             .changed()
         };
-        let edited = if let Some(link) = &draft.request {
+        let edited = if let Some(proposal) = &draft.ledger {
+            ledger_details(ui, proposal);
+            ui.label(crate::envoy::ledger::provenance(draft, None));
+            false
+        } else if let Some(link) = &draft.request {
             ui.columns(2, |columns| {
                 columns[0].strong("Original ask");
                 columns[0].label(&link.original_ask);
@@ -506,7 +614,11 @@ impl DraftsPanel {
         } else {
             edit(ui, text)
         };
-        if draft.kind != DraftKind::TaskProposal && !text.trim_end().ends_with(&attribution()) {
+        if !matches!(
+            draft.kind,
+            DraftKind::TaskProposal | DraftKind::LedgerProposal
+        ) && !text.trim_end().ends_with(&attribution())
+        {
             ui.label(if draft.automatic {
                 crate::envoy::drafts::auto_attribution()
             } else {
@@ -520,6 +632,9 @@ impl DraftsPanel {
                 "The King will start the dwarf for this task."
             });
         }
+        if let Some(error) = &draft.error {
+            ui.colored_label(ui.visuals().error_fg_color, error);
+        }
         if let Some(error) = self.errors.get(&draft.id) {
             ui.colored_label(ui.visuals().error_fg_color, error);
         }
@@ -529,19 +644,21 @@ impl DraftsPanel {
             None
         };
         ui.horizontal_wrapped(|ui| {
-            let approve = if draft.kind == DraftKind::TaskProposal {
-                "Give to the King"
-            } else {
-                "Send"
+            let approve = match draft.kind {
+                DraftKind::TaskProposal => "Give to the King",
+                DraftKind::LedgerProposal => "Approve Ledger entry",
+                _ => "Send",
             };
             // Keyboard activation must never authorize an outbound message.
             let response = ui
                 .add_enabled(
-                    ready && draft.feedback.is_none(),
+                    ready && draft.feedback.is_none() && !draft.ledger_edit_applied,
                     egui::Button::new(approve),
                 )
                 .on_hover_text(if draft.kind == DraftKind::TaskProposal {
                     "Ask the King to start a dwarf for this task"
+                } else if draft.kind == DraftKind::LedgerProposal {
+                    "Write the displayed entry to the Ledger (record only in dry run)"
                 } else {
                     "Send this message to the displayed Slack destination"
                 });
@@ -549,27 +666,42 @@ impl DraftsPanel {
                 if draft.kind == DraftKind::TaskProposal && dry_run {
                     self.recorded_task = Some(draft.id.clone());
                 }
-                action = Some(DraftAction::Approve {
-                    id: draft.id.clone(),
-                    text: text.clone(),
+                action = Some(if draft.kind == DraftKind::LedgerProposal {
+                    DraftAction::ApproveLedger {
+                        id: draft.id.clone(),
+                        revision: draft.revision,
+                    }
+                } else {
+                    DraftAction::Approve {
+                        id: draft.id.clone(),
+                        revision: draft.revision,
+                        text: text.clone(),
+                    }
                 });
             }
             let response = ui
                 .add_enabled(
                     ready,
-                    egui::Button::new(if draft.kind == DraftKind::TaskProposal {
+                    egui::Button::new(if draft.kind == DraftKind::LedgerProposal {
+                        "Reject"
+                    } else if draft.kind == DraftKind::TaskProposal {
                         "Don't"
                     } else {
                         "Don't send"
                     }),
                 )
-                .on_hover_text(if draft.kind == DraftKind::TaskProposal {
+                .on_hover_text(if draft.kind == DraftKind::LedgerProposal {
+                    "Reject this proposal without writing to the Ledger"
+                } else if draft.kind == DraftKind::TaskProposal {
                     "Keep this task from being sent to the King"
                 } else {
                     "Do not send this message; cancel any scheduled send"
                 });
             if deliberate_click(&response) {
-                action = Some(DraftAction::Reject(draft.id.clone()));
+                action = Some(DraftAction::Reject {
+                    id: draft.id.clone(),
+                    revision: draft.revision,
+                });
             }
             ui.add_space(12.0);
             if delete_button(
@@ -686,6 +818,45 @@ fn request_actions(
     action
 }
 
+fn ledger_details(ui: &mut Ui, proposal: &crate::envoy::ledger::Proposal) {
+    if proposal.action == crate::envoy::ledger::LedgerAction::Write {
+        ui.strong(&proposal.title);
+        ui.label(format!(
+            "Folder: {} · Type: {}",
+            proposal.directory, proposal.note_type
+        ));
+        ui.label(proposal.text());
+    } else {
+        ui.label(format!(
+            "Folder: {} · Title: {}",
+            proposal.directory, proposal.title
+        ));
+        ui.strong(format!(
+            "Edit existing entry: {}",
+            proposal.identifier.as_deref().unwrap_or_default()
+        ));
+        let operation = match proposal.operation {
+            Some(crate::envoy::ledger::EditOperation::Append) => "Append",
+            Some(crate::envoy::ledger::EditOperation::Prepend) => "Prepend",
+            Some(crate::envoy::ledger::EditOperation::FindReplace) => {
+                "Find and replace (one match)"
+            }
+            Some(crate::envoy::ledger::EditOperation::ReplaceSection) => {
+                "Replace section (including subsections)"
+            }
+            None => "Edit",
+        };
+        ui.strong(operation);
+        if let Some(find) = &proposal.find_text {
+            ui.label(format!("Find:\n{find}"));
+        }
+        if let Some(section) = &proposal.section {
+            ui.label(format!("Section: {section}"));
+        }
+        ui.label(format!("New content:\n{}", proposal.text()));
+    }
+}
+
 fn revision_history(ui: &mut Ui, draft: &Draft) {
     if !draft.history.is_empty() {
         ui.collapsing(
@@ -693,7 +864,12 @@ fn revision_history(ui: &mut Ui, draft: &Draft) {
             |ui| {
                 for (i, previous) in draft.history.iter().enumerate().rev() {
                     ui.strong(format!("Version {}", i + 1));
-                    ui.label(&previous.text);
+                    if let Some(proposal) = &previous.ledger {
+                        ledger_details(ui, proposal);
+                        slack_link(ui, previous.slack_link.as_deref());
+                    } else {
+                        ui.label(&previous.text);
+                    }
                     ui.label(format!("Why: {}", previous.rationale));
                     if let Some(question) = &previous.question {
                         ui.label(format!("The Envoy asked: {question}"));
@@ -716,7 +892,16 @@ fn decided_card(ui: &mut Ui, draft: &Draft, inbox: &Inbox) {
     }
     approval(ui, draft);
     destination(ui, draft, inbox);
-    ui.label(&draft.text);
+    if let Some(proposal) = &draft.ledger {
+        ledger_details(ui, proposal);
+        ui.label(format!("Why: {}", draft.rationale));
+        ui.label(crate::envoy::ledger::provenance(draft, draft.approved_at));
+        if draft.status == DraftStatus::DryRunSent {
+            ui.label("Ledger entry recorded in dry run; nothing was written.");
+        }
+    } else {
+        ui.label(&draft.text);
+    }
     revision_history(ui, draft);
     if let Some(feedback) = &draft.feedback {
         ui.label(format!("Your instruction: {feedback}"));
@@ -804,6 +989,11 @@ fn recent_messages(
                 }
                 ui.push_id(event.id(), |ui| {
                     ui.horizontal_wrapped(|ui| {
+                        if ui.button("Start dwarf").clicked() {
+                            action = Some(DraftAction::StartDwarf(
+                                crate::spawn::kickoff::Kickoff::envoy(event),
+                            ));
+                        }
                         if ui
                             .button("Hide")
                             .on_hover_text("Hide this item from the inbox")
@@ -854,6 +1044,11 @@ fn deliberate_click(response: &egui::Response) -> bool {
 }
 
 fn destination(ui: &mut Ui, draft: &Draft, inbox: &Inbox) {
+    if draft.kind == DraftKind::LedgerProposal {
+        ui.strong("Ledger proposal");
+        slack_link(ui, draft.slack_link.as_deref());
+        return;
+    }
     if let Some(conversation) = &draft.conversation {
         ui.strong(format!("To {conversation}"));
         ui.label(
@@ -920,6 +1115,57 @@ mod tests {
     use super::*;
     use crate::envoy::drafts::ReplyTo;
     use crate::ui::test_util::{click_label, text_center};
+
+    #[test]
+    fn ledger_card_displays_full_entry_and_revision_bound_approval() {
+        let args = serde_json::json!({"action":"edit","title":"Release ownership","directory":"stronghold","note_type":"finding",
+            "identifier":"stronghold/release-ownership.md","operation":"find_replace","find_text":"Casey owns reviews.",
+            "content":"Avery owns reviews.\nContact Avery in the release channel.","rationale":"Confirmed by Avery.",
+            "slack_link":"https://example.slack.com/archives/C123/p1790000000000001"});
+        let (proposal, why, link) = crate::envoy::ledger::Proposal::parse(&args).unwrap();
+        let mut draft = Draft::ledger(proposal, why, link, 0);
+        draft.id = "ledger-fixture".into();
+        draft.revision = 4;
+        let mut h = Harness::new(vec![draft]);
+        assert!(h.visible("Ledger proposal"));
+        assert!(h.visible("Folder: stronghold · Title: Release ownership"));
+        assert!(h.visible("Edit existing entry: stronghold/release-ownership.md"));
+        assert!(!h.visible("Folder: stronghold · Type: finding"));
+        assert!(h.visible("Find:\nCasey owns reviews."));
+        assert!(
+            h.visible("New content:\nAvery owns reviews.\nContact Avery in the release channel.")
+        );
+        assert!(h.visible("Why: Confirmed by Avery."));
+        assert!(h.visible("Open Slack message"));
+        assert!(!h.visible("Send"));
+        assert_eq!(
+            h.click("Approve Ledger entry"),
+            Some(DraftAction::ApproveLedger {
+                id: "ledger-fixture".into(),
+                revision: 4
+            })
+        );
+        h.drafts[0].feedback = Some("Check the owner".into());
+        assert!(h.click("Approve Ledger entry").is_none());
+        h.drafts[0].feedback = None;
+        h.drafts[0].ledger_edit_applied = true;
+        assert!(h.click("Approve Ledger entry").is_none());
+        h.drafts[0].ledger_edit_applied = false;
+        h.drafts[0].error = Some("Outcome unknown; check the Ledger".into());
+        assert!(h.visible("Outcome unknown; check the Ledger"));
+        assert_eq!(
+            h.click("Reject"),
+            Some(DraftAction::Reject {
+                id: "ledger-fixture".into(),
+                revision: h.drafts[0].revision
+            })
+        );
+        h.drafts[0].status = DraftStatus::Approved;
+        h.click("Outbox");
+        assert!(h.visible("Sending · ledger-fixture"));
+        assert!(h.panel.clear_items(&h.drafts, &h.inbox).drafts.is_empty());
+        assert!(h.click("Delete").is_none());
+    }
 
     #[test]
     fn status_labels_explain_every_request_and_draft_state() {
@@ -1065,6 +1311,7 @@ mod tests {
             action,
             Some(DraftAction::Approve {
                 id: drafts[0].id.clone(),
+                revision: drafts[0].revision,
                 text: "Edited final text".into()
             })
         );
@@ -1077,7 +1324,10 @@ mod tests {
                 true,
                 None
             )),
-            Some(DraftAction::Reject(drafts[0].id.clone()))
+            Some(DraftAction::Reject {
+                id: drafts[0].id.clone(),
+                revision: drafts[0].revision
+            })
         );
     }
 
@@ -1301,6 +1551,8 @@ mod tests {
                 question,
                 feedback,
                 revised_ms: 2,
+                ledger: None,
+                slack_link: None,
             });
         h.drafts[0].feedback = None;
         h.drafts[0].question = None;
@@ -1316,6 +1568,7 @@ mod tests {
             h.click("Send"),
             Some(DraftAction::Approve {
                 id: h.drafts[0].id.clone(),
+                revision: h.drafts[0].revision,
                 text: "Could you send a link?".into()
             })
         );
@@ -1335,6 +1588,52 @@ mod tests {
         assert!(!h.visible("Send"));
         let mut empty = Harness::new(vec![]);
         assert!(empty.visible("Decisions (0)"));
+    }
+
+    #[test]
+    fn draft_link_scrolls_to_highlight_and_decided_or_missing_targets_are_safe() {
+        let drafts: Vec<_> = (0..8)
+            .map(|i| {
+                let mut draft = reply();
+                draft.id = format!("envoy-draft-{i}");
+                draft
+            })
+            .collect();
+        let mut h = Harness::new(drafts);
+        h.panel.open(&[]);
+        h.panel.open_draft("envoy-draft-7");
+        let mut visible_highlight = false;
+        for _ in 0..10 {
+            let output = h.frame(vec![]).0;
+            for shape in &output.shapes {
+                if let egui::Shape::Text(text) = &shape.shape
+                    && text.galley.text() == "Selected draft"
+                    && shape.clip_rect.contains(text.pos)
+                {
+                    visible_highlight = true;
+                }
+            }
+        }
+        assert!(h.panel.tab == Some(Tab::Inbox));
+        assert!(
+            visible_highlight,
+            "the selected card must scroll into the visible clip"
+        );
+        assert!(!h.panel.scroll_to_draft);
+
+        let mut decided = reply();
+        decided.status = DraftStatus::Sent;
+        let mut h = Harness::new(vec![decided]);
+        h.panel.open_draft("envoy-draft-1");
+        assert!(h.visible("Selected draft"));
+        assert!(!h.visible("Send"));
+        assert!(!h.visible("Give to the King"));
+        h.panel.open_draft("envoy-draft-missing");
+        assert!(h.visible("This draft is no longer available."));
+        assert!(h.panel.highlighted_draft.is_none());
+        assert!(!h.panel.scroll_to_draft);
+        h.click("Outbox");
+        assert!(!h.visible("This draft is no longer available."));
     }
 
     #[test]
@@ -1430,7 +1729,10 @@ mod tests {
         assert!(h.visible("Why: Unblock review"));
         assert_eq!(
             h.click("Don't send"),
-            Some(DraftAction::Reject("draft-1".into()))
+            Some(DraftAction::Reject {
+                id: "draft-1".into(),
+                revision: h.drafts[0].revision
+            })
         );
     }
 
@@ -1678,6 +1980,11 @@ mod tests {
             text_center(&output, "Latest message").unwrap().y
                 < text_center(&output, "Older message").unwrap().y
         );
+        let Some(DraftAction::StartDwarf(kickoff)) = h.click("Start dwarf") else {
+            panic!("expected a launch draft");
+        };
+        assert!(kickoff.context.contains("Private second line"));
+        assert_eq!(kickoff.link, "https://example.slack.com/archives/C123/p2");
         assert!(!h.visible("Private second line"));
         assert!(h.visible("Open Slack message"));
         assert!(!h.visible("Send"));

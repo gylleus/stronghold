@@ -77,7 +77,7 @@ fn collects_recent_completions_without_screens_or_writes_and_reports_missing_sou
     let root = tempfile::tempdir().unwrap();
     let inbox_path = root.path().join("inbox.json");
     let env = ReviewEnv {
-        king_inbox: Some(inbox_path.clone()),
+        agent_reports: Some(inbox_path.clone()),
         ..Default::default()
     };
     let output = collect(
@@ -164,34 +164,118 @@ fn standup_rejects_arguments_before_any_io() {
 }
 
 #[test]
-fn inbox_snapshot_keeps_receipts_and_legacy_files_untouched() {
+fn reports_snapshot_includes_acknowledged_reports_without_rewriting_them() {
     let dir = tempfile::tempdir().unwrap();
-    let path = dir.path().join(crate::king_inbox::FILE);
-    let old = dir.path().join("queen-inbox.json");
-    let message = |id, at| {
+    let path = dir.path().join(crate::agent_reports::FILE);
+    let report = |id, at, acknowledged| {
         json!({
-            "id": id, "at_ms": at, "message": "A reported blocker", "kind": "blocked",
-            "url": null, "origin": {}, "node_id": null, "label": "worker",
-            "session_id": null, "delivered": false
+            "id":id, "at_ms":at, "summary":"Reported result", "kind":"done",
+            "url":null,"origin":{"terminal_handle":id},"node_id":format!("term:{id}"),"label":"worker","acknowledged":acknowledged
         })
     };
-    let current = json!([message("new", 20), message("old", 9)]).to_string();
-    let legacy = json!([
-        message("new", 20),
-        message("legacy", 10),
-        message("future", 31)
+    let current = json!([
+        report("new", 20, false),
+        report("ack", 10, true),
+        report("old", 9, true),
+        report("future", 31, false)
     ])
     .to_string();
     std::fs::write(&path, &current).unwrap();
-    std::fs::write(&old, &legacy).unwrap();
-    let result = inbox_snapshot(&path, 10, 30);
+    let result = reports_snapshot(&path, 10, 30);
     let messages = result["messages"].as_array().unwrap();
     assert_eq!(messages.len(), 2);
     assert_eq!(messages[0]["at_ms"], 20);
     assert_eq!(messages[1]["at_ms"], 10);
     assert_eq!(std::fs::read_to_string(&path).unwrap(), current);
-    assert_eq!(std::fs::read_to_string(&old).unwrap(), legacy);
+    assert!(path.with_extension("lock").is_file());
     assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 2);
-    std::fs::write(&old, "broken JSON").unwrap();
-    assert_eq!(inbox_snapshot(&path, 10, 30)["incomplete"], true);
+    std::fs::write(&path, "broken JSON").unwrap();
+    assert_eq!(reports_snapshot(&path, 10, 30)["incomplete"], true);
+}
+
+#[test]
+fn reports_snapshot_includes_separately_stored_envoy_questions() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join(crate::agent_reports::FILE);
+    let ask = crate::ask::AskRequest::from_params(&json!({
+        "question":"Deploy Friday?", "thread":"C123:1791300000.000001",
+        "origin":{"terminal_handle":"envoy"}
+    }))
+    .unwrap();
+    let mut report = crate::agent_reports::Report::new(
+        &json!({"kind":"question", "summary":ask.question}),
+        ask.origin.clone(),
+        20,
+    )
+    .unwrap();
+    report.envoy = Some(crate::agent_reports::EnvoyItem::ask(
+        &ask,
+        report.id.clone(),
+    ));
+    crate::agent_reports::Store::open(&path)
+        .unwrap()
+        .accept(report)
+        .unwrap();
+    let items_path = path.with_file_name(crate::agent_reports::ENVOY_FILE);
+    let before = (
+        std::fs::read(&path).unwrap(),
+        std::fs::read(&items_path).unwrap(),
+    );
+    let result = reports_snapshot(&path, 10, 30);
+    assert_eq!(result["messages"].as_array().unwrap().len(), 1);
+    assert_eq!(result["messages"][0]["kind"], "question");
+    assert_eq!(result["messages"][0]["message"], "Deploy Friday?");
+    assert_eq!(result["incomplete"], false);
+    assert_eq!(
+        before,
+        (
+            std::fs::read(&path).unwrap(),
+            std::fs::read(&items_path).unwrap()
+        )
+    );
+}
+
+#[test]
+fn standup_reads_archived_reports_even_after_source_replacement() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join(crate::agent_reports::FILE);
+    let now: jiff::Zoned = "2026-10-23T12:00:00+02:00[Europe/Stockholm]"
+        .parse()
+        .unwrap();
+    let report = crate::agent_reports::Report::new(
+        &json!({"kind":"done", "summary":"Archived outcome"}),
+        crate::review::mark::Origin {
+            terminal_handle: Some("a".into()),
+            ..Default::default()
+        },
+        now.timestamp().as_millisecond() - 1000,
+    )
+    .unwrap();
+    let history = crate::history::History::new(dir.path());
+    history
+        .append(&[crate::history::Event::report(
+            &report,
+            crate::history::Kind::Report,
+            report.at_ms,
+        )])
+        .unwrap();
+    let before = std::fs::read(&history.path).unwrap();
+    let mut control = ReadsOnly {
+        facts: ClanFacts::default(),
+        calls: Vec::new(),
+    };
+    let output = collect(
+        &mut control,
+        &ReviewEnv {
+            agent_reports: Some(path.clone()),
+            ..Default::default()
+        },
+        None,
+        &now,
+        |_| Err("offline".into()),
+    );
+    let data = output.structured.unwrap();
+    assert_eq!(data["history"]["entries"][0]["summary"], "Archived outcome");
+    assert!(!path.exists());
+    assert_eq!(std::fs::read(&history.path).unwrap(), before);
 }

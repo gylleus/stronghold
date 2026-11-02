@@ -4,7 +4,8 @@
 //! - the `ask_user` MCP tool records a [`PendingAsk`] (and notifies the user straight away);
 //! - a Claude session whose last turn ended on a question ([`crate::claude::turns`]).
 //!
-//! Except for the Envoy (which keeps taking batches), either way the node shows NeedsInput
+//! Envoy asks live in role-owned reports; unrelated batches never answer those items.
+//! Other agents show NeedsInput for either source
 //! (see [`crate::model::ClanSnapshot::mark_waiting`]),
 //! which the dashboard and the needs-input notification pick up. An ask is answered once the
 //! transcript shows a prompt after it; for agents without a Claude transcript (Codex), once
@@ -12,6 +13,7 @@
 
 use std::collections::BTreeMap;
 
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use crate::clan::ClanData;
@@ -37,6 +39,7 @@ pub struct AskRequest {
     pub context: String,
     pub severity: Severity,
     pub url: Option<String>,
+    pub thread: Option<String>,
     pub origin: Origin,
 }
 
@@ -47,6 +50,7 @@ impl AskRequest {
             "context": self.context,
             "severity": self.severity.name(),
             "url": self.url,
+            "thread": self.thread,
             "origin": self.origin,
         })
     }
@@ -73,18 +77,31 @@ impl AskRequest {
                 "\"url\" {u:?} must be an http(s) link"
             )));
         }
+        let thread = p.str("thread")?.map(str::trim);
+        if let Some(thread) = thread {
+            let valid = thread.split_once(':').is_some_and(|(conversation, ts)| {
+                crate::envoy::slack::validate_conversation(conversation).is_ok()
+                    && crate::envoy::slack::validate_ts(ts).is_ok()
+            });
+            if !valid {
+                return Err(ControlError::invalid_params(
+                    "thread must be <conversation>:<thread_ts>",
+                ));
+            }
+        }
         Ok(Self {
             question,
             context: clip(p.str("context")?.unwrap_or_default(), MAX_CONTEXT_CHARS),
             severity,
             url: url.map(str::to_owned),
+            thread: thread.map(str::to_owned),
             origin: origin_of(params)?,
         })
     }
 }
 
 /// A question an agent asked the user with `ask_user`.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PendingAsk {
     pub question: String,
     pub at_ms: i64,
@@ -94,6 +111,7 @@ pub struct PendingAsk {
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Asks {
     by_handle: BTreeMap<String, PendingAsk>,
+    suppressed_through: BTreeMap<String, i64>,
 }
 
 impl Asks {
@@ -103,12 +121,32 @@ impl Asks {
 
     /// Records `ask` for `handle`, replacing an older one.
     pub fn insert(&mut self, handle: &str, ask: PendingAsk) {
+        self.suppressed_through.remove(handle);
         self.by_handle.insert(handle.to_owned(), ask);
     }
 
     /// Ends the ask of `handle` (its session finished).
     pub fn remove(&mut self, handle: &str) {
         self.by_handle.remove(handle);
+    }
+
+    /// Suppress the same transcript question as well as the explicit ask.
+    pub fn clear_stale(&mut self, handle: &str, at_ms: i64) {
+        self.by_handle.remove(handle);
+        self.suppressed_through.insert(handle.to_owned(), at_ms);
+    }
+
+    pub fn suppressed_through(&self, handle: &str) -> Option<i64> {
+        self.suppressed_through.get(handle).copied()
+    }
+
+    /// Refuses to overwrite a question raised after the correction.
+    pub fn restore(&mut self, handle: &str, ask: PendingAsk) -> bool {
+        if self.by_handle.contains_key(handle) {
+            return false;
+        }
+        self.insert(handle, ask);
+        true
     }
 
     pub fn get(&self, handle: &str) -> Option<&PendingAsk> {
@@ -144,6 +182,11 @@ impl Asks {
                 if let Some(q) = claude
                     .turn(&terminal.handle)
                     .and_then(|t| t.question.as_ref())
+                    .filter(|q| {
+                        self.suppressed_through
+                            .get(&terminal.handle)
+                            .is_none_or(|at| q.at_ms > *at)
+                    })
                 {
                     out.entry(terminal.handle.clone())
                         .or_insert_with(|| q.text.clone());
@@ -156,7 +199,12 @@ impl Asks {
 
 /// Whether `ask` no longer stands: its terminal left, the user answered in the transcript, or (with
 /// no transcript to read) the terminal went on well after it.
-fn answered(handle: &str, ask: &PendingAsk, data: &ClanData, claude: Option<&ClaudeData>) -> bool {
+pub(crate) fn answered(
+    handle: &str,
+    ask: &PendingAsk,
+    data: &ClanData,
+    claude: Option<&ClaudeData>,
+) -> bool {
     let Some(terminal) = data.terminal(handle) else {
         return true;
     };
@@ -316,5 +364,70 @@ mod tests {
             );
             assert_eq!(snapshot.king().unwrap().state, NodeState::Idle);
         }
+    }
+}
+
+#[cfg(test)]
+mod restore_tests {
+    use super::*;
+
+    #[test]
+    fn clearing_suppresses_only_the_old_transcript_question_and_restore_reopens_it() {
+        let mut asks = Asks::new();
+        let old = PendingAsk {
+            question: "Which branch?".into(),
+            at_ms: 1,
+        };
+        asks.insert("t1", old.clone());
+        let data = ClanData {
+            terminals: vec![crate::orca::Terminal {
+                handle: "t1".into(),
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+        let mut claude = ClaudeData {
+            session_by_handle: [(
+                "t1".into(),
+                crate::claude::SessionMatch::Unique(crate::claude::SessionInfo {
+                    session_id: "s1".into(),
+                    transcript_path: "/tmp/s1.jsonl".into(),
+                    dir: None,
+                    modified_ms: 0,
+                    cwd_from_transcript: None,
+                }),
+            )]
+            .into(),
+            turns: [(
+                "s1".into(),
+                crate::claude::Turn {
+                    last_prompt_ms: None,
+                    question: Some(crate::claude::OpenQuestion {
+                        text: old.question.clone(),
+                        at_ms: 2,
+                    }),
+                },
+            )]
+            .into(),
+            ..Default::default()
+        };
+        assert_eq!(asks.waiting(&data, Some(&claude))["t1"], old.question);
+        asks.clear_stale("t1", 10);
+        assert!(asks.waiting(&data, Some(&claude)).is_empty());
+        claude.turns.get_mut("s1").unwrap().question = Some(crate::claude::OpenQuestion {
+            text: "A new question?".into(),
+            at_ms: 11,
+        });
+        assert_eq!(asks.waiting(&data, Some(&claude))["t1"], "A new question?");
+        assert!(asks.restore("t1", old.clone()));
+        assert_eq!(asks.get("t1"), Some(&old));
+        assert!(!asks.suppressed_through.contains_key("t1"));
+        assert!(!asks.restore(
+            "t1",
+            PendingAsk {
+                question: "older".into(),
+                at_ms: 0
+            }
+        ));
     }
 }

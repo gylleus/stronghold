@@ -47,6 +47,8 @@ pub const READ_METHODS: &[&str] = &[
     "alerts",
     "clan_data",
     "review_queue",
+    "gates",
+    "attention_queue",
 ];
 /// Action methods, in the order `ping` lists them.
 pub const ACTION_METHODS: &[&str] = &[
@@ -62,6 +64,7 @@ pub const ACTION_METHODS: &[&str] = &[
     "esc",
     "interrupt",
     "broadcast",
+    "resolve_gate",
     "whip_settings",
     "select",
     "focus",
@@ -71,6 +74,10 @@ pub const ACTION_METHODS: &[&str] = &[
     "whip",
     "spawn",
     "pr_ready",
+    "inspector_fix",
+    "inspector_undo",
+    "run_lorekeeper",
+    "run_inspector",
     "notify",
     "ask",
     "finish",
@@ -135,9 +142,12 @@ fn dispatch(backend: &Backend, method: &str, params: &Value) -> Result<Value, Co
         "ping" => Ok(json!({
             "protocol": PROTOCOL_VERSION,
             "version": env!("CARGO_PKG_VERSION"),
+            "window_commit": env!("STRONGHOLD_GIT_COMMIT"),
             "ready": view.polled_at_ms.is_some(),
             "methods": {"read": READ_METHODS, "action": ACTION_METHODS},
         })),
+        "gates" => gates(&view, params),
+        "attention_queue" => to_value(&view.attention_queue),
         "agents" => agents(&view, params, now),
         "agent" => agent(backend, &view, params, now),
         "whip" => whip(&view, params),
@@ -172,6 +182,7 @@ pub(super) fn status(view: &StatusView) -> Value {
         "polled_at_ms": view.polled_at_ms,
         "errors": view.errors,
         "clan": view.clan,
+        "attention_queue": view.attention_queue,
         "whip": {
             "enabled": view.whip.enabled,
             "dry_run": view.whip.dry_run,
@@ -212,6 +223,22 @@ fn clan_data(view: &StatusView) -> Result<Value, ControlError> {
     }
 }
 
+fn gates(view: &StatusView, params: &Value) -> Result<Value, ControlError> {
+    require_data(view)?;
+    let p = Params::new(params);
+    let run = p.str("run_id")?;
+    let gates: Vec<_> = view
+        .gates
+        .iter()
+        .filter(|g| run.is_none_or(|id| id == g.run_id))
+        .collect();
+    Ok(json!({
+        "gates": gates,
+        "polled_at_ms": view.polled_at_ms,
+        "errors": view.errors,
+    }))
+}
+
 fn agents(view: &StatusView, params: &Value, now: i64) -> Result<Value, ControlError> {
     require_data(view)?;
     let p = Params::new(params);
@@ -246,6 +273,7 @@ fn agents(view: &StatusView, params: &Value, now: i64) -> Result<Value, ControlE
     let needs_input = p.bool("needs_input")?;
     let live = p.bool("live")?;
     let parked = p.bool("parked")?;
+    let include_history = p.bool("include_history")?.unwrap_or(false);
     let text = p.str("text")?.map(str::to_lowercase);
     let matches = |a: &&AgentView| {
         states
@@ -271,6 +299,7 @@ fn agents(view: &StatusView, params: &Value, now: i64) -> Result<Value, ControlE
     let list: Vec<AgentView> = view
         .agents
         .iter()
+        .chain(view.history.iter().filter(|_| include_history))
         .filter(matches)
         .map(|a| a.at(now))
         .collect();

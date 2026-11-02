@@ -4,8 +4,11 @@
 #![allow(dead_code)]
 
 pub mod actions;
+pub mod agent_input;
+pub mod agent_reports;
 pub mod app;
 pub mod ask;
+pub mod attention;
 pub mod broadcast;
 pub mod chat;
 pub mod clan;
@@ -15,12 +18,17 @@ pub mod codex;
 pub mod control;
 pub mod detect;
 pub mod envoy;
+pub mod file_activity;
 pub mod finish;
 pub mod health;
+pub mod history;
 pub mod hotkey;
+pub mod inspector;
 pub mod king_inbox;
 pub mod ledger;
 pub mod legacy;
+pub mod linear;
+pub mod links;
 pub mod logfile;
 pub mod mcp;
 pub mod model;
@@ -35,10 +43,14 @@ pub mod quota;
 pub mod review;
 pub mod spawn;
 pub mod stale;
+pub mod status_summary;
+mod subprocess;
 pub mod traffic;
 pub mod ui;
+pub mod update;
 pub mod user;
 pub mod voice;
+pub mod waiting;
 pub mod whip;
 pub mod worktrees;
 
@@ -49,3 +61,8 @@ pub const APP_NAME: &str = "Stronghold";
 
 pub mod lorekeeper;
 pub mod schedule;
+
+pub mod plain_terminal;
+pub mod wrap_up;
+
+pub mod spend;

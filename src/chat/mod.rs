@@ -36,7 +36,6 @@ pub struct ChatSession {
     pub state: SessionState,
     /// Messages to send once the session is ready (`STRONGHOLD_CHAT_SEND`, for smoke tests).
     queued: Vec<String>,
-    inbox_inflight: Option<String>,
     /// Where auto mode is saved (the chat directory).
     dir: std::path::PathBuf,
     auto_mode: bool,
@@ -53,6 +52,7 @@ pub struct ChatSession {
     history: Option<std::sync::mpsc::Receiver<Transcript>>,
     /// The King's Ledger calls as traffic, drained by [`take_ledger_calls`](Self::take_ledger_calls).
     ledger_calls: Vec<crate::traffic::AgentMessage>,
+    quota_context: String,
 }
 
 /// Environment variable with a message the chat sends as soon as it is ready; with it the
@@ -85,7 +85,6 @@ impl ChatSession {
             transcript: Transcript::default(),
             state: SessionState::Starting,
             queued,
-            inbox_inflight: None,
             dir,
             auto_mode,
             told_auto: None,
@@ -95,6 +94,7 @@ impl ChatSession {
             speak_replies: false,
             history,
             ledger_calls: Vec::new(),
+            quota_context: String::new(),
         }
     }
 
@@ -127,7 +127,6 @@ impl ChatSession {
             notice.push_str(&format!(" (effort {effort})"));
         }
         notice.push('…');
-        self.inbox_inflight = None;
         self.end_speech_turn();
         self.transcript.session_ended();
         self.transcript.push_system(notice);
@@ -208,7 +207,6 @@ impl ChatSession {
         match event {
             ChatEvent::State(state) => {
                 if !matches!(state, SessionState::Ready | SessionState::Starting) {
-                    self.inbox_inflight = None;
                     self.end_speech_turn();
                     self.transcript.session_ended();
                 }
@@ -247,17 +245,7 @@ impl ChatSession {
                 self.transcript.push_permission(request);
             }
             ChatEvent::AutoApproved(request) => self.transcript.mark_auto(&request),
-            ChatEvent::InboxSettled { id, error } => {
-                if self.inbox_inflight.as_deref() == Some(&id) {
-                    self.inbox_inflight = None;
-                    self.transcript.running = false;
-                }
-                if let Some(error) = error {
-                    self.transcript.push_error(error);
-                }
-            }
             ChatEvent::NewSession(id) => {
-                self.inbox_inflight = None;
                 log::info!("chat: new session {id}");
                 self.history = None;
                 self.transcript = Transcript::default();
@@ -297,59 +285,13 @@ impl ChatSession {
         self.state == SessionState::Ready && !self.transcript.running
     }
 
-    /// Import durable inbox items independently of whether the King is busy. Only an idle
-    /// session gets a wake-up turn; the supervisor commits its receipt and handles recovery.
-    pub fn poll_ant_messages(
-        &mut self,
-        path: &std::path::Path,
-        snapshot: Option<&crate::model::ClanSnapshot>,
-        terminals: &[crate::orca::Terminal],
-    ) -> std::io::Result<()> {
-        if self.history.is_some() {
-            return Ok(());
-        }
-        let mut inbox = crate::king_inbox::Inbox::open(path)?;
-        let session_id = session::SessionStore::saved(&self.dir).map(|r| r.session_id);
-        let mut changed = false;
-        for message in &mut inbox.messages {
-            if let Some(agent) = snapshot
-                .and_then(|s| crate::review::view::resolve_agent(&message.origin, s, terminals))
-                && (message.node_id.as_deref() != Some(agent.id.as_str())
-                    || message.label != agent.label)
-            {
-                message.node_id = Some(agent.id.0);
-                message.label = agent.label;
-                changed = true;
-            }
-            if !message.delivered
-                || (message.session_id.is_some() && message.session_id == session_id)
-            {
-                self.transcript.push_inbox(message);
-            }
-        }
-        if changed {
-            inbox.save()?;
-        }
-        if self.can_send()
-            && self.inbox_inflight.is_none()
-            && let Some(message) = inbox.messages.iter().find(|m| !m.delivered)
-        {
-            self.inbox_inflight = Some(message.id.clone());
-            self.transcript.running = true;
-            // Auto mode is host-owned. It is never read from an agent's payload.
-            let note = format!("{}\n\n", auto_mode::note(self.auto_mode));
-            self.handle.send(ChatCommand::Inbox {
-                path: path.into(),
-                id: message.id.clone(),
-                note,
-            });
-        }
-        Ok(())
-    }
-
     /// Whether typed turns are spoken ("Speak replies"), so they ask for a `<say>` line.
     pub fn set_speak_replies(&mut self, on: bool) {
         self.speak_replies = on;
+    }
+
+    pub fn set_quota_context(&mut self, context: String) {
+        self.quota_context = context;
     }
 
     /// Sends a user message; false when the session cannot take one now.
@@ -369,6 +311,9 @@ impl ChatSession {
             return false;
         }
         let mut outgoing = self.outgoing(text);
+        if !self.quota_context.is_empty() {
+            outgoing = format!("{}\n\n{outgoing}", self.quota_context);
+        }
         if voice {
             self.transcript.push_voice_user(text);
             outgoing = format!("{}\n\n{outgoing}", crate::user::fill(voice::VOICE_NOTE));

@@ -61,6 +61,7 @@ pub struct SpawnArgs {
     /// Name of the new worktree.
     pub name: Option<String>,
     pub base_branch: Option<String>,
+    pub linear_issue: Option<String>,
     pub run_id: Option<String>,
     /// Terminal handle a worker reuses (the app maps agent ids and labels to handles).
     pub terminal: Option<String>,
@@ -69,7 +70,9 @@ pub struct SpawnArgs {
     /// Short name Stronghold shows for the agent; see [`SpawnRequest::label`].
     pub label: Option<String>,
     pub prompt: String,
-    pub agent: Agent,
+    pub agent: Option<Agent>,
+    /// A coordinator session (not a worker attached to a run).
+    pub coordinator: bool,
     pub model: Option<String>,
     /// `--effort` level; only used with a model.
     pub effort: Option<String>,
@@ -96,10 +99,10 @@ impl SpawnArgs {
             ))
         })?;
         let agent = match p.str("agent")? {
-            None => Agent::default(),
-            Some(a) => Agent::parse(a).ok_or_else(|| {
+            None => None,
+            Some(a) => Some(Agent::parse(a).ok_or_else(|| {
                 invalid(format!("unknown agent {a:?}; use \"claude\" or \"codex\""))
-            })?,
+            })?),
         };
         let args = Self {
             mode,
@@ -107,12 +110,14 @@ impl SpawnArgs {
             worktree: opt("worktree")?,
             name: opt("name")?,
             base_branch: opt("base_branch")?,
+            linear_issue: opt("linear_issue")?,
             run_id: opt("run_id")?,
             terminal: opt("terminal")?,
             title: opt("title")?,
             label: opt("label")?,
             prompt: p.str("prompt")?.unwrap_or_default().trim().to_string(),
             agent,
+            coordinator: p.bool("coordinator")?.unwrap_or(false),
             model: opt("model")?,
             effort: opt("effort")?,
             allow_suffix: p.bool("allow_suffix")?.unwrap_or(false),
@@ -126,13 +131,19 @@ impl SpawnArgs {
         let mut params = json!({
             "mode": self.mode.as_str(),
             "prompt": self.prompt,
-            "agent": self.agent.as_str(),
         });
+        if let Some(agent) = self.agent {
+            params["agent"] = json!(agent.as_str());
+        }
+        if self.coordinator {
+            params["coordinator"] = json!(true);
+        }
         let fields = [
             ("repo", &self.repo),
             ("worktree", &self.worktree),
             ("name", &self.name),
             ("base_branch", &self.base_branch),
+            ("linear_issue", &self.linear_issue),
             ("run_id", &self.run_id),
             ("terminal", &self.terminal),
             ("title", &self.title),
@@ -153,6 +164,9 @@ impl SpawnArgs {
 
     /// Checks which fields the mode needs, before anything is looked up.
     pub fn check(&self) -> Result<(), String> {
+        if self.coordinator && self.mode == ModeName::Worker {
+            return Err("coordinator cannot be used with worker mode".into());
+        }
         match self.mode {
             ModeName::Worktree => {
                 if self.worktree.is_none() {
@@ -262,11 +276,12 @@ impl SpawnArgs {
         };
         Ok(SpawnRequest {
             target,
-            agent: self.agent,
+            agent: self.agent.unwrap_or_default(),
             model: self.model.clone(),
             effort: self.effort.clone(),
             prompt: self.prompt.clone(),
             label: self.label.clone(),
+            linear_issue: self.linear_issue.clone(),
         })
     }
 }

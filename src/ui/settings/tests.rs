@@ -72,7 +72,16 @@ fn each_section_renders_headless() {
         running_model: Some("claude-fable-5"),
         env_model: None,
     };
-    let cases: [(Section, &[&str]); 7] = [
+    let cases: [(Section, &[&str]); 8] = [
+        (
+            Section::Keyboard,
+            &[
+                "Save keybindings",
+                "Restore all defaults",
+                "Next dwarf",
+                "Cmd+Backspace",
+            ],
+        ),
         (
             Section::King,
             &[
@@ -330,6 +339,56 @@ fn dwarves_default_saves_in_the_king_section_and_keeps_the_kings_own() {
         SettingsPane::load(Some(path)).dwarves(),
         &DwarfSettings::default()
     );
+}
+
+#[test]
+fn dwarves_agent_choice_saves_reloads_and_preserves_claude_preferences() {
+    use crate::spawn::Agent;
+
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("settings.json");
+    let mut pane = SettingsPane::load(Some(path.clone()));
+    assert_eq!(pane.spawn().default_agent, Agent::Claude);
+    pane.king_draft.pick(Some("opus"));
+    pane.save_king().unwrap();
+    pane.dwarves_draft.pick(Some("sonnet"));
+    pane.dwarves_draft.settings.effort = Some("medium".into());
+    pane.save_dwarves().unwrap();
+    pane.set_focus_new(true);
+    pane.open_section(Section::King);
+    let status = WhipStatus::default();
+    let info = general();
+    let context = cx(&status, &info, KingStatus::default());
+
+    click_label("Codex", |ui| pane.show(ui.ctx(), &context));
+    assert_eq!(pane.dwarves_agent_draft, Agent::Codex);
+    assert_eq!(pane.spawn().default_agent, Agent::Claude, "unsaved draft");
+    assert!(
+        drawn(&mut pane, &context, &["sonnet"]).is_empty(),
+        "Claude picker is hidden"
+    );
+    let out = click_label("Save for new dwarves", |ui| pane.show(ui.ctx(), &context));
+    assert!(out.dwarves.is_some());
+    assert!(out.king.is_none());
+
+    let mut reloaded = SettingsPane::load(Some(path));
+    assert_eq!(reloaded.spawn().default_agent, Agent::Codex);
+    assert!(reloaded.spawn().focus_new);
+    assert_eq!(reloaded.spawn().claude_weekly_threshold, Some(80));
+    assert_eq!(reloaded.king().model.as_deref(), Some("opus"));
+    assert_eq!(reloaded.dwarves().model.as_deref(), Some("sonnet"));
+    assert_eq!(reloaded.dwarves().effort.as_deref(), Some("medium"));
+    reloaded.open_section(Section::King);
+    click_label("Claude", |ui| reloaded.show(ui.ctx(), &context));
+    assert_eq!(drawn(&mut reloaded, &context, &["sonnet"]), vec!["sonnet"]);
+    reloaded.open_section(Section::King);
+    assert_eq!(reloaded.dwarves_agent_draft, Agent::Codex);
+    click_label("Claude", |ui| reloaded.show(ui.ctx(), &context));
+    click_label("Save for new dwarves", |ui| {
+        reloaded.show(ui.ctx(), &context)
+    });
+    assert_eq!(reloaded.spawn().default_agent, Agent::Claude);
+    assert_eq!(reloaded.dwarves().model.as_deref(), Some("sonnet"));
 }
 
 #[test]
@@ -680,4 +739,96 @@ fn lorekeeper_defaults_safe_and_saves_future_run_preferences() {
         crate::lorekeeper::Interval::Weekly
     );
     assert!(!saved.whip().enabled);
+}
+
+#[test]
+fn inspector_defaults_safe_and_roundtrips_saved_preferences() {
+    let defaults = crate::whip::Settings::default();
+    assert_eq!(
+        defaults.inspector,
+        crate::inspector::settings::Settings::default()
+    );
+    assert!(!defaults.inspector.enabled);
+    assert_eq!(defaults.inspector.model, "haiku");
+    assert_eq!(
+        defaults.inspector.mode,
+        crate::inspector::settings::Mode::DryRun
+    );
+    assert_eq!(defaults.inspector.interval_min, 20);
+    assert_eq!(defaults.inspector.max_per_pass, 8);
+    let mut pane = SettingsPane::load(None);
+    pane.open_section(Section::Inspector);
+    let mut next = defaults;
+    next.inspector.enabled = true;
+    next.inspector.mode = crate::inspector::settings::Mode::Live;
+    next.inspector.max_per_pass = 3;
+    let decoded: crate::whip::Settings =
+        serde_json::from_value(serde_json::to_value(&next).unwrap()).unwrap();
+    assert_eq!(decoded.inspector, next.inspector);
+    assert_eq!(
+        crate::inspector::settings::Settings::default().period_ms(),
+        None
+    );
+}
+
+#[test]
+fn codex_dwarf_defaults_save_with_independent_claude_preferences() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("settings.json");
+    let mut pane = SettingsPane::load(Some(path.clone()));
+    pane.dwarves_draft.pick(Some("sonnet"));
+    pane.dwarves_codex_draft.model = Some("custom/model:v2".into());
+    pane.dwarves_codex_draft.effort = Some("ultra".into());
+    pane.dwarves_agent_draft = crate::spawn::Agent::Codex;
+    pane.save_dwarves().unwrap();
+    let loaded = SettingsPane::load(Some(path));
+    assert_eq!(loaded.dwarves().model.as_deref(), Some("sonnet"));
+    assert_eq!(
+        loaded.dwarves_codex_draft.model.as_deref(),
+        Some("custom/model:v2")
+    );
+    assert_eq!(loaded.dwarves_codex_draft.effort.as_deref(), Some("ultra"));
+}
+
+#[test]
+fn lorekeeper_run_now_uses_saved_preferences_with_schedule_off_and_shows_status() {
+    let mut pane = SettingsPane::load(None);
+    pane.open_section(Section::Lorekeeper);
+    let status = WhipStatus::default();
+    let info = general();
+    let context = cx(&status, &info, KingStatus::default());
+    pane.lorekeeper_last = Some(crate::schedule::Run {
+        at_ms: 1000,
+        summary: "Lorekeeper failed: test snapshot error".into(),
+    });
+    // Unsaved changes must not affect the run request's settings.
+    click_label("Live", |ui| pane.show(ui.ctx(), &context));
+    click_label("Run now", |ui| pane.show(ui.ctx(), &context));
+    assert!(std::mem::take(&mut pane.run_lorekeeper));
+    assert_eq!(pane.lorekeeper().mode, crate::lorekeeper::Mode::DryRun);
+    assert!(!pane.lorekeeper().enabled);
+    let time = jiff::Timestamp::from_millisecond(1000)
+        .unwrap()
+        .to_zoned(jiff::tz::TimeZone::system())
+        .strftime("%Y-%m-%d %H:%M")
+        .to_string();
+    let labels = [
+        format!("Last run: {time}"),
+        pane.lorekeeper_last.as_ref().unwrap().summary.clone(),
+    ];
+    assert_eq!(
+        drawn(&mut pane, &context, &[&labels[0], &labels[1]]),
+        labels
+    );
+    pane.lorekeeper_busy = true;
+    click_label("Run now", |ui| pane.show(ui.ctx(), &context));
+    assert!(!pane.run_lorekeeper);
+    assert_eq!(
+        drawn(
+            &mut pane,
+            &context,
+            &["Lorekeeper is already tending the Ledger."]
+        ),
+        ["Lorekeeper is already tending the Ledger."]
+    );
 }

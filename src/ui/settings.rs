@@ -1,5 +1,5 @@
 //! The Settings window: a section list on the left (King, Envoy, Whip, Notifications, Voice,
-//! Art, General) and the
+//! Keyboard, Art, General) and the
 //! chosen section's form. It owns the settings file: every save writes the whole file with the
 //! edited section replaced. Opened from the top bar's gear, the palette's "Settings…" and ⌘,;
 //! the "Whip…" button and "Whip settings…" open it on the Whip section.
@@ -7,6 +7,8 @@
 pub mod art;
 pub mod envoy;
 pub mod general;
+pub mod inspector;
+pub mod keyboard;
 pub mod king;
 pub mod lorekeeper;
 pub mod notifications;
@@ -36,22 +38,26 @@ pub enum Section {
     King,
     Envoy,
     Lorekeeper,
+    Inspector,
     Whip,
     Notifications,
     Voice,
+    Keyboard,
     Art,
     Worktrees,
     General,
 }
 
 impl Section {
-    pub const ALL: [Section; 9] = [
+    pub const ALL: [Section; 11] = [
         Section::King,
         Section::Envoy,
         Section::Lorekeeper,
+        Section::Inspector,
         Section::Whip,
         Section::Notifications,
         Section::Voice,
+        Section::Keyboard,
         Section::Art,
         Section::Worktrees,
         Section::General,
@@ -62,9 +68,11 @@ impl Section {
             Section::King => "King",
             Section::Envoy => "Envoy",
             Section::Lorekeeper => "Lorekeeper",
+            Section::Inspector => "Inspector",
             Section::Whip => "Whip",
             Section::Notifications => "Notifications",
             Section::Voice => "Voice",
+            Section::Keyboard => "Keyboard",
             Section::Art => "Art",
             Section::Worktrees => "Worktrees",
             Section::General => "General",
@@ -129,10 +137,24 @@ pub struct SettingsPane {
     whip_draft: WhipSettings,
     king_draft: king::KingDraft,
     dwarves_draft: king::KingDraft,
+    dwarves_codex_draft: KingSettings,
+    dwarves_agent_draft: crate::spawn::Agent,
     voice_draft: VoiceSettings,
+    keyboard_draft: crate::ui::keys::bindings::Settings,
+    bindings: crate::ui::keys::bindings::Bindings,
     notify_draft: NotifySettings,
     envoy_draft: envoy::EnvoyDraft,
     lorekeeper_draft: lorekeeper::Draft,
+    pub run_lorekeeper: bool,
+    pub lorekeeper_busy: bool,
+    pub lorekeeper_last: Option<crate::schedule::Run>,
+    pub lorekeeper_error: Option<String>,
+    inspector_draft: inspector::Draft,
+    pub inspect_now: bool,
+    pub inspector_undo: Option<String>,
+    pub inspector_corrections: Vec<serde_json::Value>,
+    pub inspector_status: String,
+    pub inspector_busy: bool,
     /// The General section's name field.
     user_draft: String,
     palette_editor: art::PaletteEditor,
@@ -159,10 +181,27 @@ impl SettingsPane {
             whip_draft: applied.whip.clone(),
             king_draft: king::KingDraft::new(&applied.king),
             dwarves_draft: king::KingDraft::new(&applied.dwarves.as_king()),
+            dwarves_codex_draft: applied.dwarves.codex.clone(),
+            dwarves_agent_draft: applied.spawn.default_agent,
             voice_draft: applied.voice.clone(),
+            keyboard_draft: applied.keyboard.clone(),
+            bindings: applied
+                .keyboard
+                .compile(&applied.voice.talk_hotkey)
+                .unwrap_or_default(),
             notify_draft: applied.notifications.clone(),
             envoy_draft: envoy::EnvoyDraft::new(&applied.envoy),
             lorekeeper_draft: lorekeeper::Draft::new(&applied.lorekeeper),
+            run_lorekeeper: false,
+            lorekeeper_busy: false,
+            lorekeeper_last: None,
+            lorekeeper_error: None,
+            inspector_draft: inspector::Draft::new(&applied.inspector),
+            inspect_now: false,
+            inspector_undo: None,
+            inspector_corrections: vec![],
+            inspector_status: String::new(),
+            inspector_busy: false,
             user_draft: applied.user.name.clone().unwrap_or_default(),
             palette_editor: art::PaletteEditor::load(
                 path.as_ref().map(|p| p.with_file_name("palettes.json")),
@@ -184,6 +223,10 @@ impl SettingsPane {
         &self.applied.king
     }
 
+    pub fn inspector(&self) -> &crate::inspector::settings::Settings {
+        &self.applied.inspector
+    }
+
     pub fn lorekeeper(&self) -> &crate::lorekeeper::Settings {
         &self.applied.lorekeeper
     }
@@ -196,8 +239,17 @@ impl SettingsPane {
         &self.applied.voice
     }
 
+    pub fn bindings(&self) -> &crate::ui::keys::bindings::Bindings {
+        &self.bindings
+    }
+
     pub fn spawn(&self) -> &SpawnSettings {
         &self.applied.spawn
+    }
+
+    /// Whether confirmed plain terminal lanterns are hidden in the hold.
+    pub fn hide_plain_terminals(&self) -> bool {
+        self.applied.hide_plain_terminals
     }
 
     /// The saved default model and effort of new dwarves.
@@ -222,10 +274,14 @@ impl SettingsPane {
         self.whip_draft = self.applied.whip.clone();
         self.king_draft = king::KingDraft::new(&self.applied.king);
         self.dwarves_draft = king::KingDraft::new(&self.applied.dwarves.as_king());
+        self.dwarves_codex_draft = self.applied.dwarves.codex.clone();
+        self.dwarves_agent_draft = self.applied.spawn.default_agent;
         self.voice_draft = self.applied.voice.clone();
+        self.keyboard_draft = self.applied.keyboard.clone();
         self.notify_draft = self.applied.notifications.clone();
         self.envoy_draft = envoy::EnvoyDraft::new(&self.applied.envoy);
         self.lorekeeper_draft = lorekeeper::Draft::new(&self.applied.lorekeeper);
+        self.inspector_draft = inspector::Draft::new(&self.applied.inspector);
         self.section = section;
         self.open = true;
     }
@@ -268,7 +324,11 @@ impl SettingsPane {
     pub fn gear_button(&mut self, ui: &mut egui::Ui) {
         if ui
             .button("⚙")
-            .on_hover_text("Settings: King model, whip, voice, paths (⌘,)")
+            .on_hover_text(format!(
+                "Settings: King model, whip, voice, keyboard, paths ({})",
+                self.bindings
+                    .label(crate::ui::keys::KeyCommand::OpenSettings)
+            ))
             .clicked()
         {
             self.open_settings();
@@ -323,6 +383,7 @@ impl SettingsPane {
             Section::King => king::section(self, ui, &cx.king, out),
             Section::Envoy => envoy::section(self, ui, out),
             Section::Lorekeeper => lorekeeper::section(self, ui),
+            Section::Inspector => inspector::section(self, ui),
             Section::Whip => {
                 out.whip = whip::form(self, ui);
                 ui.separator();
@@ -352,13 +413,24 @@ impl SettingsPane {
                     self.commit(settings);
                 }
             }
+            Section::Keyboard => keyboard::section(self, ui),
             Section::Worktrees => worktrees::section(self, ui, &cx.cleanup, out),
             Section::General => {
+                let mut show = !self.applied.hide_plain_terminals;
+                if ui.checkbox(&mut show, "Show plain terminals").on_hover_text(
+                    "Show known shell processes as small lanterns in the hold. They are not dwarves."
+                ).changed() {
+                    let mut settings = self.applied.clone();
+                    settings.hide_plain_terminals = !show;
+                    self.commit(settings);
+                }
                 self.user_name_ui(ui);
-                let focus_new = self.applied.spawn.focus_new;
-                if let Some(on) = general::section(ui, cx.general, self.path.as_deref(), focus_new)
+                if let Some(spawn) =
+                    general::section(ui, cx.general, self.path.as_deref(), &self.applied.spawn)
                 {
-                    self.set_focus_new(on);
+                    let mut next = self.applied.clone();
+                    next.spawn = spawn;
+                    self.commit(next);
                 }
             }
         }
@@ -425,12 +497,15 @@ impl SettingsPane {
             return None;
         }
         let mut next = self.applied.clone();
+        next.spawn.default_agent = self.dwarves_agent_draft;
         next.dwarves = DwarfSettings {
+            codex: self.dwarves_codex_draft.normalized(),
             model: king.model,
             effort: king.effort,
         };
         self.commit(next);
         self.dwarves_draft = king::KingDraft::new(&self.applied.dwarves.as_king());
+        self.dwarves_codex_draft = self.applied.dwarves.codex.clone();
         Some(self.applied.dwarves.clone())
     }
 
@@ -485,6 +560,10 @@ impl SettingsPane {
 
     fn save_voice(&mut self) -> Option<VoiceSettings> {
         if let Err(e) = self.voice_draft.validate() {
+            self.message = Some((true, e));
+            return None;
+        }
+        if let Err(e) = self.applied.keyboard.compile(&self.voice_draft.talk_hotkey) {
             self.message = Some((true, e));
             return None;
         }

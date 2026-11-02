@@ -1,0 +1,9 @@
+────────────────────────────────────
+ ☐ Features
+│ Which features should be included?
+❯ [ ] 1. Search
+  [✓] 2. Export
+  [ ] 3. Notifications
+  4. Type something.
+────────────────────────────────────
+Space to select · Enter to submit · Esc to cancel

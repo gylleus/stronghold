@@ -18,6 +18,9 @@ impl StrongholdApp {
             .and_then(crate::ui::terminal::watch_handle)
             .is_some();
         ActionContext {
+            bindings: self.whip_window.bindings().clone(),
+            quick_commands: self.quick_commands.entries.clone(),
+            quick_commands_hint: self.quick_commands.hint.clone(),
             has_data: self.snapshot.is_some(),
             whip_targets: whip_targets(current, &selection).len(),
             close_targets: close_targets(current, &selection).len(),
@@ -45,7 +48,9 @@ impl StrongholdApp {
         match commands::dispatch(id) {
             Dispatch::Key(command) => self.run_key_command(ctx, command),
             Dispatch::OpenChat => self.open_chat(),
+            Dispatch::Automations => self.automations.open = true,
             Dispatch::OpenLedger => self.ledger_panel.open_requested = true,
+            Dispatch::OpenLinear => self.open_linear(None),
             Dispatch::Dictate => self.start_dictation(),
             Dispatch::TalkToKing => self.start_talk(),
             Dispatch::StopSpeaking => self.stop_speaking(),
@@ -56,7 +61,22 @@ impl StrongholdApp {
                 self.select_king();
                 self.king.open_broadcast = true;
             }
-            Dispatch::ReviewQueue => self.open_review_queue(),
+            Dispatch::ReviewQueue => self.panes.toggle_reviews(),
+            Dispatch::DiffInOrca | Dispatch::PrInOrca => {
+                if let Some(node) = self.selected.clone() {
+                    let what = if id == ActionId::DiffInOrca {
+                        crate::orca::review::OpenWhat::Diff
+                    } else {
+                        crate::orca::review::OpenWhat::Pr
+                    };
+                    self.open_node_review(&node, what);
+                }
+            }
+            Dispatch::LinkInOrca => {
+                if let Some(node) = self.selected.clone() {
+                    self.apply_review_action(crate::ui::review::ReviewAction::LinkInOrca(node));
+                }
+            }
             Dispatch::WhipSettings => self.whip_window.open_window(),
             Dispatch::OpenSettings => self.open_settings(),
             Dispatch::ToggleDryRun => self.toggle_whip_dry_run(),

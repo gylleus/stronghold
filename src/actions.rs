@@ -30,6 +30,12 @@ pub enum Key {
     Left,
     Right,
     Tab,
+    ShiftTab,
+    /// A bare ASCII letter, without Enter.
+    Letter(char),
+    /// Ctrl plus an ASCII letter.
+    Ctrl(char),
+    Space,
     /// A digit key `0`–`9` (numbered choices in Claude/Codex prompts).
     Digit(u8),
 }
@@ -44,6 +50,13 @@ impl Key {
             Key::Right => "\x1b[C".into(),
             Key::Left => "\x1b[D".into(),
             Key::Tab => "\t".into(),
+            Key::ShiftTab => "\x1b[Z".into(),
+            Key::Letter(c) if c.is_ascii_alphabetic() => c.to_string(),
+            Key::Ctrl(c) if c.is_ascii_alphabetic() => {
+                char::from(c.to_ascii_uppercase() as u8 - b'A' + 1).to_string()
+            }
+            Key::Letter(_) | Key::Ctrl(_) => String::new(),
+            Key::Space => " ".into(),
             Key::Digit(d) => char::from(b'0' + d.min(9)).to_string(),
         }
     }
@@ -87,9 +100,19 @@ impl TerminalInput {
     }
 }
 
-/// Something to do in Orca.
+/// A terminal operation or local report dismissal.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Action {
+    /// Tell the requesting dwarf its todo is done, then acknowledge that exact report.
+    CompleteTodo { handle: String, report_id: String },
+    /// Dismiss an already-closed report-only agent locally.
+    AcknowledgeReport { node_id: String, report_id: String },
+    /// One shell submission; its mode key and pasted command cannot interleave with another action.
+    Shell {
+        handle: String,
+        command: String,
+        agent: crate::orca::AgentIdentity,
+    },
     /// `orca terminal send`.
     Send {
         handle: String,
@@ -97,6 +120,10 @@ pub enum Action {
     },
     /// `orca terminal switch`, then bring Orca's window to the front.
     Switch { handle: String },
+    Review {
+        handle: String,
+        request: crate::orca::review::OpenRequest,
+    },
     /// `orca orchestration worker-stop`: fence the dispatch (and close its supervised terminal).
     WorkerStop {
         dispatch_id: String,
@@ -112,8 +139,12 @@ impl Action {
     /// The terminal the action is about (a worker-stop without one: its dispatch id).
     pub fn handle(&self) -> &str {
         match self {
-            Action::Send { handle, .. }
+            Action::AcknowledgeReport { node_id, .. } => node_id,
+            Action::CompleteTodo { handle, .. }
+            | Action::Send { handle, .. }
+            | Action::Shell { handle, .. }
             | Action::Switch { handle }
+            | Action::Review { handle, .. }
             | Action::CloseTerminal { handle, .. } => handle,
             Action::WorkerStop {
                 handle,
@@ -123,12 +154,35 @@ impl Action {
         }
     }
 
-    /// The `orca` arguments the [`OrcaExecutor`] runs for this action (without `--json`).
+    /// Description used in close plans and control API results.
+    pub fn command(&self) -> String {
+        match self {
+            Self::CompleteTodo { handle, .. } => format!("Tell {handle} Karl completed the todo"),
+            Self::AcknowledgeReport { node_id, .. } => {
+                format!("Acknowledge report and dismiss closed agent {node_id}")
+            }
+            _ => format!("orca {}", self.cli_args().join(" ")),
+        }
+    }
+
+    /// The first Orca command (without `--json`); review navigation resolves its target first.
     pub fn cli_args(&self) -> Vec<String> {
         use crate::orca::commands;
         match self {
+            Action::AcknowledgeReport { .. } | Action::CompleteTodo { .. } => Vec::new(),
+            Action::Shell {
+                handle,
+                agent,
+                command,
+            } => crate::agent_input::shell_inputs(agent, command)
+                .ok()
+                .and_then(|inputs| inputs.into_iter().next())
+                .map_or_else(Vec::new, |input| {
+                    commands::terminal_send_args(handle, &input)
+                }),
             Action::Send { handle, input } => commands::terminal_send_args(handle, input),
             Action::Switch { handle } => commands::terminal_switch_args(handle),
+            Action::Review { .. } => commands::terminal_list_args(),
             Action::WorkerStop { dispatch_id, .. } => commands::worker_stop_args(dispatch_id),
             Action::CloseTerminal { handle, tab } => commands::terminal_close_args(handle, *tab),
         }
@@ -197,11 +251,15 @@ pub fn worker_stop_outcome(
 #[derive(Debug, Clone)]
 pub struct OrcaExecutor {
     client: OrcaClient,
+    reports_path: std::path::PathBuf,
 }
 
 impl OrcaExecutor {
     pub fn new(client: OrcaClient) -> Self {
-        Self { client }
+        Self {
+            client,
+            reports_path: crate::claude::hook::data_dir().join(crate::agent_reports::FILE),
+        }
     }
 }
 
@@ -218,6 +276,52 @@ impl ActionExecutor for OrcaExecutor {
 
     fn execute_noted(&self, action: &Action) -> Result<Option<String>, String> {
         match action {
+            Action::CompleteTodo { handle, report_id } => {
+                // Release the store lock before sending: the dwarf may immediately file its next report.
+                let report = crate::agent_reports::Store::open(&self.reports_path)
+                    .map_err(|e| e.to_string())?
+                    .reports
+                    .into_iter()
+                    .find(|r| &r.id == report_id && r.is_todo() && !r.acknowledged);
+                let Some(report) = report else {
+                    return Ok(Some("Todo already completed or replaced".into()));
+                };
+                self.execute(&Action::Send {
+                    handle: handle.clone(),
+                    input: TerminalInput::line(report.completion_message()),
+                })?;
+                crate::agent_reports::Store::open(&self.reports_path)
+                    .and_then(|mut store| store.acknowledge(report_id))
+                    .map_err(|e| format!("Message sent, but could not save completion: {e}"))?;
+                Ok(Some("Karl's completion delivered".into()))
+            }
+            Action::AcknowledgeReport { node_id, report_id } => {
+                crate::agent_reports::Store::open(&self.reports_path)
+                    .and_then(|mut store| {
+                        let origin = store
+                            .reports
+                            .iter()
+                            .find(|r| &r.id == report_id)
+                            .map(|r| r.origin.clone())
+                            .unwrap_or_default();
+                        store.acknowledge_agent(node_id, &origin)
+                    })
+                    .map_err(|error| error.to_string())?;
+                Ok(Some("Report acknowledged; closed agent dismissed".into()))
+            }
+            Action::Shell {
+                handle,
+                agent,
+                command,
+            } => {
+                for input in crate::agent_input::shell_inputs(agent, command)? {
+                    self.execute(&Action::Send {
+                        handle: handle.clone(),
+                        input,
+                    }).map_err(|error| format!("{error}. Check Screen before retrying: shell input may already have reached the CLI."))?;
+                }
+                Ok(None)
+            }
             Action::Send { handle, input } => {
                 let send = self
                     .client
@@ -240,18 +344,75 @@ impl ActionExecutor for OrcaExecutor {
                 // `terminal switch` only selects the tab inside Orca; it doesn't raise the window.
                 activate_orca().map(|()| None)
             }
-            Action::WorkerStop { dispatch_id, .. } => {
-                worker_stop_outcome(self.client.worker_stop(dispatch_id))
+            Action::Review { handle, request } => {
+                let note = self.client.open_review(handle, request)?;
+                activate_orca()?;
+                Ok(Some(note))
+            }
+            Action::WorkerStop {
+                dispatch_id,
+                handle,
+            } => {
+                let result = self.client.worker_stop(dispatch_id);
+                let mut handles: Vec<_> = handle.iter().cloned().collect();
+                if let Ok(stop) = &result
+                    && let Some(handle) = stop.close.as_ref().and_then(|c| c.handle.as_ref())
+                {
+                    handles.push(handle.clone());
+                }
+                let note = worker_stop_outcome(result)?;
+                self.acknowledge_closed(&handles, Some(dispatch_id), None)?;
+                Ok(note)
             }
             Action::CloseTerminal { handle, tab } => {
-                close_outcome(self.client.terminal_close(handle, *tab))
+                let mut handles = vec![handle.clone()];
+                let mut tab_id = None;
+                if *tab {
+                    let list = self.client.terminal_list().map_err(|e| e.to_string())?;
+                    if list.truncated {
+                        return Err("Cannot close tab: terminal list was truncated".into());
+                    }
+                    tab_id = list
+                        .terminals
+                        .iter()
+                        .find(|t| &t.handle == handle)
+                        .and_then(|t| t.tab_id.clone());
+                    if let Some(id) = &tab_id {
+                        handles.extend(
+                            list.terminals
+                                .iter()
+                                .filter(|t| t.tab_id.as_ref() == Some(id))
+                                .map(|t| t.handle.clone()),
+                        );
+                    }
+                }
+                let result = self.client.terminal_close(handle, *tab);
+                if *tab && let Ok(close) = &result {
+                    tab_id = tab_id.or_else(|| close.tab_id.clone());
+                }
+                let note = close_outcome(result)?;
+                self.acknowledge_closed(&handles, None, tab_id.as_deref())?;
+                Ok(note)
             }
         }
     }
 }
 
+impl OrcaExecutor {
+    fn acknowledge_closed(
+        &self,
+        handles: &[String],
+        dispatch: Option<&str>,
+        tab: Option<&str>,
+    ) -> Result<(), String> {
+        crate::agent_reports::Store::open(&self.reports_path)
+            .and_then(|mut store| store.acknowledge_closed(handles, dispatch, tab))
+            .map_err(|e| format!("Session closed, but clearing its reports failed: {e}"))
+    }
+}
+
 /// Brings Orca.app to the front (`open -b`, which never starts a second instance).
-fn activate_orca() -> Result<(), String> {
+pub(crate) fn activate_orca() -> Result<(), String> {
     let status = Command::new("open")
         .args(["-b", ORCA_BUNDLE_ID])
         .status()
@@ -369,6 +530,42 @@ mod tests {
     use super::*;
     use crate::orca::commands::terminal_send_args;
 
+    #[cfg(unix)]
+    #[test]
+    fn shell_executor_orders_mode_key_before_command_and_stops_on_refusal() {
+        use std::os::unix::fs::PermissionsExt;
+        for accepted in [true, false] {
+            let dir = tempfile::tempdir().unwrap();
+            let binary = dir.path().join("orca");
+            std::fs::write(
+                &binary,
+                format!(
+                    r#"#!/bin/sh
+printf '%s\n' "$*" >> "$0.log"
+printf '%s\n' '{{"ok":true,"result":{{"send":{{"accepted":{accepted}}}}}}}'
+"#
+                ),
+            )
+            .unwrap();
+            std::fs::set_permissions(&binary, std::fs::Permissions::from_mode(0o755)).unwrap();
+            let executor = OrcaExecutor::new(OrcaClient::with_binary(&binary));
+            let result = executor.execute(&Action::Shell {
+                handle: "test-terminal".into(),
+                command: "printf hi".into(),
+                agent: crate::orca::AgentIdentity::Claude,
+            });
+            assert_eq!(result.is_ok(), accepted);
+            let log = std::fs::read_to_string(dir.path().join("orca.log")).unwrap();
+            let calls: Vec<_> = log.lines().collect();
+            assert_eq!(calls.len(), if accepted { 2 } else { 1 });
+            assert!(calls[0].contains("--text=!"));
+            assert!(!calls[0].contains("--enter"));
+            if accepted {
+                assert!(calls[1].contains("--text=printf hi --enter"));
+            }
+        }
+    }
+
     #[derive(Clone, Default)]
     struct Fake {
         log: Arc<Mutex<Vec<Action>>>,
@@ -415,6 +612,7 @@ mod tests {
         assert_eq!(Key::Right.bytes(), "\u{1b}[C");
         assert_eq!(Key::Left.bytes(), "\u{1b}[D");
         assert_eq!(Key::Tab.bytes(), "\t");
+        assert_eq!(Key::Space.bytes(), " ");
         assert_eq!(Key::Digit(3).bytes(), "3");
         assert_eq!(Key::Digit(42).bytes(), "9");
     }
@@ -434,6 +632,35 @@ mod tests {
             vec!["--text=\u{1b}"]
         );
         assert_eq!(args(&TerminalInput::key(Key::Digit(1))), vec!["--text=1"]);
+        assert_eq!(args(&TerminalInput::key(Key::Space)), vec!["--text= "]);
+    }
+
+    #[test]
+    fn letters_shift_tab_and_control_chords_are_raw_single_keys() {
+        for c in 'a'..='z' {
+            for key in [
+                Key::Letter(c),
+                Key::Letter(c.to_ascii_uppercase()),
+                Key::Ctrl(c),
+            ] {
+                let input = TerminalInput::key(key);
+                assert!(!input.enter && !input.interrupt);
+                let args = terminal_send_args("t", &input);
+                assert_eq!(args.len(), 4);
+                assert_eq!(args[3], format!("--text={}", key.bytes()));
+            }
+            assert_eq!(Key::Letter(c).bytes(), c.to_string());
+            assert_eq!(Key::Ctrl(c).bytes().as_bytes(), &[c as u8 - b'a' + 1]);
+            assert_eq!(
+                Key::Ctrl(c).bytes(),
+                Key::Ctrl(c.to_ascii_uppercase()).bytes()
+            );
+        }
+        assert_eq!(Key::ShiftTab.bytes(), "\x1b[Z");
+        assert_eq!(
+            terminal_send_args("t", &TerminalInput::key(Key::ShiftTab))[3..],
+            ["--text=\x1b[Z"]
+        );
     }
 
     #[test]
@@ -600,5 +827,306 @@ mod tests {
         runner.submit(send("t1", "two"));
         runner.join();
         assert_eq!(fake.log.lock().unwrap().len(), 2);
+    }
+
+    #[test]
+    fn todo_done_delivers_once_and_only_acknowledges_after_acceptance() {
+        use crate::agent_reports::{Report, Store};
+        use std::os::unix::fs::PermissionsExt;
+        for (accepted, replace_during_send) in [(false, false), (true, false), (true, true)] {
+            let dir = tempfile::tempdir().unwrap();
+            let path = dir.path().join(crate::agent_reports::FILE);
+            let report = Report::new(
+                &serde_json::json!({"kind":"todo","summary":"Login", "action":"gcloud auth login"}),
+                crate::review::mark::Origin {
+                    terminal_handle: Some("agent".into()),
+                    ..Default::default()
+                },
+                1,
+            )
+            .unwrap();
+            Store::open(&path).unwrap().accept(report.clone()).unwrap();
+            let binary = dir.path().join("orca");
+            let log = dir.path().join("calls");
+            let replacement = Report::new(
+                &serde_json::json!({"kind":"question", "summary":"Next?"}),
+                report.origin.clone(),
+                2,
+            )
+            .unwrap();
+            let replacement_path = dir.path().join("replacement.json");
+            std::fs::write(
+                &replacement_path,
+                serde_json::to_vec(&vec![replacement.clone()]).unwrap(),
+            )
+            .unwrap();
+            let replace = if replace_during_send {
+                format!(
+                    "cp -f '{}' '{}'\n",
+                    replacement_path.display(),
+                    path.display()
+                )
+            } else {
+                String::new()
+            };
+            std::fs::write(&binary, format!("#!/bin/sh\n{replace}printf '%s\\n' \"$@\" >> '{}'\nprintf '%s\\n' '{{\"ok\":true,\"result\":{{\"send\":{{\"accepted\":{accepted}}}}}}}'\n", log.display())).unwrap();
+            std::fs::set_permissions(&binary, std::fs::Permissions::from_mode(0o700)).unwrap();
+            let executor = OrcaExecutor {
+                client: OrcaClient::with_binary(binary),
+                reports_path: path.clone(),
+            };
+            let action = Action::CompleteTodo {
+                handle: "agent".into(),
+                report_id: report.id.clone(),
+            };
+            assert_eq!(executor.execute(&action).is_ok(), accepted);
+            assert_eq!(
+                Store::open(&path).unwrap().reports[0].acknowledged,
+                accepted && !replace_during_send
+            );
+            let sent = std::fs::read_to_string(&log).unwrap();
+            assert!(sent.contains("Karl did it: Login — gcloud auth login"));
+            if accepted {
+                executor.execute(&action).unwrap();
+                assert_eq!(std::fs::read_to_string(&log).unwrap(), sent);
+                Store::open(&path).unwrap().accept(replacement).unwrap();
+                executor.execute(&action).unwrap();
+                assert!(!Store::open(&path).unwrap().reports[0].acknowledged);
+                assert_eq!(std::fs::read_to_string(&log).unwrap(), sent);
+            }
+        }
+    }
+
+    #[test]
+    fn tab_and_worker_closes_clear_only_their_own_reports() {
+        use crate::agent_reports::{Report, Store};
+        use std::os::unix::fs::PermissionsExt;
+        for (action, reply, cleared) in [
+            (
+                Action::CloseTerminal {
+                    handle: "agent".into(),
+                    tab: true,
+                },
+                r#"{"ok":true,"result":{"close":{"handle":"agent","tabId":"tab","closeMode":"tab"}}}"#,
+                vec!["term:agent", "term:sibling", "report:pane:tab:leaf"],
+            ),
+            (
+                Action::WorkerStop {
+                    dispatch_id: "dispatch".into(),
+                    handle: None,
+                },
+                r#"{"ok":true,"result":{"dispatchId":"dispatch","state":"stopped","processAction":"none"}}"#,
+                vec!["term:agent"],
+            ),
+            (
+                Action::WorkerStop {
+                    dispatch_id: "dispatch".into(),
+                    handle: Some("agent".into()),
+                },
+                r#"{"ok":true,"result":{"dispatchId":"dispatch","state":"stop_unknown"}}"#,
+                vec![],
+            ),
+            (
+                Action::CloseTerminal {
+                    handle: "agent".into(),
+                    tab: false,
+                },
+                r#"{"ok":false,"error":{"code":"terminal_not_found","message":"gone"}}"#,
+                vec!["term:agent"],
+            ),
+        ] {
+            let dir = tempfile::tempdir().unwrap();
+            let path = dir.path().join(crate::agent_reports::FILE);
+            for handle in ["agent", "sibling", "other", "pane"] {
+                let mut origin = crate::review::mark::Origin::default();
+                if handle == "pane" {
+                    origin.pane_key = Some("tab:leaf".into());
+                } else {
+                    origin.terminal_handle = Some(handle.into());
+                }
+                if handle == "agent" {
+                    origin.dispatch_id = Some("dispatch".into());
+                }
+                let report = Report::new(
+                    &serde_json::json!({"kind":"blocked","summary":"Pending"}),
+                    origin,
+                    1,
+                )
+                .unwrap();
+                Store::open(&path).unwrap().accept(report).unwrap();
+            }
+            let binary = dir.path().join("orca");
+            let list = r#"{"ok":true,"result":{"terminals":[{"handle":"agent","tabId":"tab"},{"handle":"sibling","tabId":"tab"},{"handle":"other","tabId":"elsewhere"}]}}"#;
+            std::fs::write(&binary, format!("#!/bin/sh\nif [ \"$1 $2\" = \"terminal list\" ]; then\nprintf '%s\\n' '{list}'\nelse\nprintf '%s\\n' '{reply}'\nfi\n")).unwrap();
+            std::fs::set_permissions(&binary, std::fs::Permissions::from_mode(0o700)).unwrap();
+            let executor = OrcaExecutor {
+                client: OrcaClient::with_binary(binary),
+                reports_path: path.clone(),
+            };
+            let result = executor.execute(&action);
+            assert_eq!(
+                result.is_ok(),
+                !cleared.is_empty(),
+                "{action:?}: {result:?}"
+            );
+            for report in Store::open(&path).unwrap().reports {
+                assert_eq!(
+                    report.acknowledged,
+                    cleared.contains(&report.node_id.as_str()),
+                    "{action:?}: {}",
+                    report.node_id
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn successful_close_acknowledges_all_pending_reports_and_failed_close_keeps_them() {
+        use crate::agent_reports::{Report, Store};
+        use std::os::unix::fs::PermissionsExt;
+        for succeeds in [true, false] {
+            let dir = tempfile::tempdir().unwrap();
+            let path = dir.path().join(crate::agent_reports::FILE);
+            {
+                let mut store = Store::open(&path).unwrap();
+                for (handle, kind) in [
+                    ("agent", "done"),
+                    ("agent", "question"),
+                    ("agent", "blocked"),
+                    ("other", "done"),
+                ] {
+                    store.reports.push(
+                        Report::new(
+                            &serde_json::json!({"kind":kind,"summary":"Pending"}),
+                            crate::review::mark::Origin {
+                                terminal_handle: Some(handle.into()),
+                                ..Default::default()
+                            },
+                            1,
+                        )
+                        .unwrap(),
+                    );
+                }
+                store.save().unwrap();
+            }
+            let binary = dir.path().join("orca");
+            let reply = if succeeds {
+                r#"{"ok":true,"result":{"close":{"handle":"agent","ptyKilled":true}}}"#
+            } else {
+                r#"{"ok":false,"error":{"code":"close_failed","message":"refused"}}"#
+            };
+            std::fs::write(&binary, format!("#!/bin/sh\nprintf '%s\\n' '{}'\n", reply)).unwrap();
+            std::fs::set_permissions(&binary, std::fs::Permissions::from_mode(0o700)).unwrap();
+            let executor = OrcaExecutor {
+                client: OrcaClient::with_binary(binary),
+                reports_path: path.clone(),
+            };
+            let outcome = executor.execute(&Action::CloseTerminal {
+                handle: "agent".into(),
+                tab: false,
+            });
+            assert_eq!(outcome.is_ok(), succeeds, "{outcome:?}");
+            let store = Store::open(&path).unwrap();
+            for report in &store.reports {
+                assert_eq!(
+                    report.acknowledged,
+                    succeeds && report.node_id == "term:agent",
+                    "{} {}",
+                    report.node_id,
+                    report.kind
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn closed_report_actions_persist_dismissal_without_contacting_orca() {
+        use crate::{
+            agent_reports::{Report, Store},
+            attention::AttentionQueue,
+            model::{ClanSnapshot, NodeId},
+        };
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join(crate::agent_reports::FILE);
+        for handle in ["ghost-a", "ghost-b", "live"] {
+            let mut report = Report::new(
+                &serde_json::json!({"kind":"done", "summary":"Finished"}),
+                crate::review::mark::Origin {
+                    terminal_handle: Some(handle.into()),
+                    ..Default::default()
+                },
+                1,
+            )
+            .unwrap();
+            report.label = format!("Last known {handle}");
+            Store::open(&path).unwrap().accept(report).unwrap();
+        }
+        let data = crate::clan::ClanData {
+            terminals: vec![crate::orca::Terminal {
+                handle: "live".into(),
+                connected: true,
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+        let mut queue = AttentionQueue::load(dir.path().join(crate::attention::FILE));
+        let mut previous_data = data.clone();
+        for handle in ["ghost-a", "ghost-b"] {
+            previous_data.terminals.push(crate::orca::Terminal {
+                handle: handle.into(),
+                connected: true,
+                ..Default::default()
+            });
+        }
+        let mut snapshot = ClanSnapshot::build(&previous_data, 10);
+        for node in &mut snapshot.nodes {
+            if node.id.as_str() != "term:live" {
+                node.live = false;
+                node.label = format!(
+                    "Last known {}",
+                    node.terminal_handle.as_deref().unwrap_or_default()
+                );
+            }
+        }
+        snapshot.apply_reports(queue.ordered_entries());
+        let ids = [NodeId::terminal("ghost-a"), NodeId::terminal("ghost-b")];
+        let plan = crate::close::plan_bulk_close(
+            ids.iter().map(|id| snapshot.node(id).unwrap()),
+            &snapshot,
+            &data.terminals,
+            Default::default(),
+        );
+        assert!(plan.can_run());
+        assert_eq!(plan.targets[0].label, "Last known ghost-a");
+        assert!(
+            Store::open(&path)
+                .unwrap()
+                .reports
+                .iter()
+                .all(|r| !r.acknowledged),
+            "planning must not acknowledge anything"
+        );
+        let executor = OrcaExecutor {
+            client: OrcaClient::with_binary(dir.path().join("orca-must-not-be-called")),
+            reports_path: path.clone(),
+        };
+        for action in plan.actions() {
+            assert!(action.command().contains("Acknowledge report"));
+            executor.execute(&action).unwrap();
+            executor.execute(&action).unwrap();
+        }
+        let mut after = ClanSnapshot::build(&data, 20);
+        queue.refresh_reports(&data, &after, None).unwrap();
+        after.apply_reports(queue.ordered_entries());
+        assert!(ids.iter().all(|id| after.node(id).is_none()));
+        assert!(after.node(&NodeId::terminal("live")).unwrap().live);
+        assert_eq!(queue.ordered_entries().len(), 1);
+        assert_eq!(queue.ordered_entries()[0].node_id, "term:live");
+        assert_eq!(
+            AttentionQueue::load(dir.path().join(crate::attention::FILE))
+                .ordered_entries()
+                .len(),
+            1
+        );
     }
 }

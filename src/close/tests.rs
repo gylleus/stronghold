@@ -3,6 +3,7 @@ use crate::model::{NodeState, RunSummary, TaskCounts};
 
 fn node(id: &str, kind: NodeKind, handle: Option<&str>) -> Node {
     Node {
+        status_summary: None,
         id: NodeId(id.to_string()),
         kind,
         label: id.to_string(),
@@ -413,4 +414,74 @@ fn a_parked_agent_is_closed_only_by_name_with_a_warning() {
         "{:?}",
         plan.warnings
     );
+}
+
+#[test]
+fn closed_report_agents_can_be_dismissed_individually_and_in_bulk() {
+    let entries: Vec<_> = ["ghost-a", "ghost-b"]
+        .into_iter()
+        .map(|handle| {
+            let report = crate::agent_reports::Report::new(
+                &serde_json::json!({"kind":"done", "summary":"Work finished"}),
+                crate::review::mark::Origin {
+                    terminal_handle: Some(handle.into()),
+                    ..Default::default()
+                },
+                1,
+            )
+            .unwrap();
+            crate::attention::Entry {
+                node_id: report.node_id.clone(),
+                handle: handle.into(),
+                label: report.label.clone(),
+                slot: 0,
+                queued_at_ms: 1,
+                report: Some(report),
+            }
+        })
+        .collect();
+    // A previously displayed stand-in can still be deleted during an upgrade/poll.
+    let mut snapshot = ClanSnapshot::default();
+    for entry in &entries {
+        let mut ghost = node(&entry.node_id, NodeKind::Terminal, Some(&entry.handle));
+        ghost.live = false;
+        snapshot.nodes.push(ghost);
+    }
+    snapshot.add_king();
+    snapshot.apply_reports(&entries);
+    let ghosts: Vec<_> = snapshot
+        .nodes
+        .iter()
+        .filter(|n| n.kind != NodeKind::King)
+        .collect();
+    for node in &ghosts {
+        let plan = plan_close(node, &snapshot, &[], PANE);
+        assert!(
+            plan.can_run(),
+            "closed report should be dismissible: {plan:?}"
+        );
+        assert!(plan.steps[0].command().contains("Acknowledge report"));
+        assert_eq!(crate::model::node_repo(node, &snapshot), "closed");
+        assert_eq!(
+            crate::model::RepoIndex::new(&snapshot).node(&node.id),
+            Some("closed")
+        );
+    }
+    let plan = plan_bulk_close(ghosts.iter().copied(), &snapshot, &[], PANE);
+    assert!(plan.can_run());
+    assert_eq!(plan.steps.len(), 2);
+    assert_eq!(bulk_candidates(&snapshot, &BTreeSet::new(), false).len(), 2);
+
+    let mut live = ghosts[0].clone();
+    live.live = true;
+    let mixed = plan_bulk_close([&live, ghosts[1]], &snapshot, &[], PANE);
+    assert!(mixed.can_run());
+    assert!(matches!(
+        mixed.steps[0],
+        CloseStep::AcknowledgeReport { .. }
+    ));
+    assert_eq!(mixed.steps[1], close("ghost-a", false));
+    live.live = false;
+    live.worktree_path = Some("/repo/known-repo".into());
+    assert_eq!(crate::model::node_repo(&live, &snapshot), "known-repo");
 }

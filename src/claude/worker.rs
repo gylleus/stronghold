@@ -30,6 +30,8 @@ const OUTPUT_BUFFER: usize = 4;
 /// One scan of Claude state for the current terminals.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct ClaudeData {
+    /// Terminal incarnations used for this scan; stale scans cannot identify a replacement.
+    pub identity_terminals: Vec<Terminal>,
     /// Session match per Claude terminal handle.
     pub session_by_handle: BTreeMap<String, SessionMatch>,
     /// Subagents per session id.
@@ -50,6 +52,32 @@ pub struct ClaudeData {
 }
 
 impl ClaudeData {
+    /// Carry session evidence alongside Orca metadata, without rewriting its identity.
+    pub fn apply_identities(&self, terminals: &mut [Terminal]) {
+        for terminal in terminals {
+            if !self.identity_terminals.iter().any(|observed| {
+                observed.handle == terminal.handle
+                    && observed.pty_id == terminal.pty_id
+                    && observed.incarnation_id == terminal.incarnation_id
+            }) {
+                terminal.session_identity = None;
+                continue;
+            }
+            terminal.session_identity = if self
+                .session_by_handle
+                .get(&terminal.handle)
+                .and_then(|m| m.session())
+                .is_some()
+            {
+                Some(crate::orca::AgentIdentity::Claude)
+            } else if self.codex.contains_key(&terminal.handle) {
+                Some(crate::orca::AgentIdentity::Codex)
+            } else {
+                None
+            };
+        }
+    }
+
     /// The conversation file already mapped to this terminal, for either agent provider.
     pub fn conversation_path(&self, handle: &str) -> Option<&std::path::Path> {
         if let Some(codex) = self.codex.get(handle) {
@@ -117,6 +145,7 @@ pub struct ClaudeWorker {
     history: Receiver<HistoryChunk>,
     sends: Receiver<AgentMessage>,
     commands: Sender<Command>,
+    file_activity: crate::file_activity::Inbox,
     thread: Option<JoinHandle<()>>,
 }
 
@@ -132,6 +161,8 @@ impl ClaudeWorker {
         // Unbounded too: each send is drawn once, unlike a scan a newer one replaces.
         let (sends_tx, sends_rx) = crossbeam_channel::unbounded();
         let (cmd_tx, cmd_rx) = crossbeam_channel::unbounded();
+        let file_activity = crate::file_activity::Inbox::default();
+        let activity_output = file_activity.clone();
         let thread = std::thread::Builder::new()
             .name("claude-worker".into())
             .spawn(move || {
@@ -139,7 +170,8 @@ impl ClaudeWorker {
                     data: data_tx,
                     history: history_tx,
                     sends: sends_tx,
-                    repaint,
+                    repaint: repaint.map(std::sync::Arc::from),
+                    file_activity: activity_output,
                 };
                 run_loop(config, &outputs, &cmd_rx);
             })
@@ -149,6 +181,7 @@ impl ClaudeWorker {
             history: history_rx,
             sends: sends_rx,
             commands: cmd_tx,
+            file_activity,
             thread: Some(thread),
         }
     }
@@ -183,6 +216,10 @@ impl ClaudeWorker {
     /// terminals made since the last call, as traffic (see [`SendWatch`] and [`LedgerWatch`]).
     pub fn terminal_sends(&self) -> Vec<AgentMessage> {
         self.sends.try_iter().collect()
+    }
+
+    pub fn file_events(&self) -> Vec<crate::file_activity::Event> {
+        self.file_activity.drain()
     }
 
     /// The pending transcript chunks, oldest first.
@@ -224,6 +261,7 @@ pub fn collect(
     let usage = usage.refresh(&sessions);
     let turns = turns.refresh(&sessions);
     ClaudeData {
+        identity_terminals: terminals.to_vec(),
         session_by_handle,
         subagents,
         usage,
@@ -236,10 +274,11 @@ pub fn collect(
 }
 
 struct Outputs {
+    file_activity: crate::file_activity::Inbox,
     data: Sender<ClaudeData>,
     history: Sender<HistoryChunk>,
     sends: Sender<AgentMessage>,
-    repaint: Option<Repaint>,
+    repaint: Option<std::sync::Arc<dyn Fn() + Send + Sync>>,
 }
 
 impl Outputs {
@@ -281,12 +320,15 @@ fn run_loop(config: ClaudeWorkerConfig, outputs: &Outputs, commands: &Receiver<C
     let mut handles: BTreeSet<String> = BTreeSet::new();
     let mut next_refresh = Instant::now();
     let mut watched: Option<Watched> = None;
+    let file_watch =
+        crate::file_activity::Worker::spawn(outputs.file_activity.clone(), outputs.repaint.clone());
+    let mut file_bindings = Vec::new();
 
     loop {
         if let Some(terms) = &terminals
             && Instant::now() >= next_refresh
         {
-            next_refresh = Instant::now() + config.refresh;
+            let scan_started = Instant::now();
             let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                 let hooks = load_hook_mappings(&config.session_map_path);
                 let now_ms = wall_clock_ms();
@@ -308,6 +350,8 @@ fn run_loop(config: ClaudeWorkerConfig, outputs: &Outputs, commands: &Receiver<C
             }));
             match result {
                 Ok((data, sends)) => {
+                    file_bindings = crate::file_activity::bindings(&data);
+                    file_watch.bind(file_bindings.clone());
                     for send in sends {
                         if outputs.sends.send(send).is_err() {
                             return;
@@ -330,6 +374,8 @@ fn run_loop(config: ClaudeWorkerConfig, outputs: &Outputs, commands: &Receiver<C
                 }
                 Err(_) => log::error!("claude scan panicked; continuing"),
             }
+            log::debug!(target: "stronghold::activity", "session-scan elapsed_ms={}", scan_started.elapsed().as_millis());
+            next_refresh = Instant::now() + config.refresh;
         }
 
         if let Some(w) = &mut watched
@@ -358,6 +404,8 @@ fn run_loop(config: ClaudeWorkerConfig, outputs: &Outputs, commands: &Receiver<C
                     if terminals.is_none() || new_handles != handles {
                         next_refresh = Instant::now();
                     }
+                    file_bindings.retain(|b| b.current(&terms));
+                    file_watch.bind(file_bindings.clone());
                     handles = new_handles;
                     terminals = Some(terms);
                 }
@@ -540,6 +588,31 @@ mod tests {
         }
     }
 
+    #[test]
+    fn file_activity_flows_without_opening_a_conversation_and_keeps_child_identity() {
+        let tree = Tree::new();
+        let worker = ClaudeWorker::spawn_with(config(&tree), None);
+        worker.send_terminals(vec![claude_terminal("t1")]);
+        wait_for(|| worker.latest());
+        // Allow the first activity scan to establish its EOF baseline.
+        std::thread::sleep(Duration::from_millis(300));
+        let path = tree.transcript("a1");
+        let mut f = fs::OpenOptions::new().append(true).open(&path).unwrap();
+        writeln!(f, "{}", json!({"message":{"content":[{"type":"tool_use","id":"edit1","name":"Edit","input":{}}]}})).unwrap();
+        writeln!(f, "{}", json!({"message":{"content":[{"type":"tool_result","tool_use_id":"edit1","is_error":false}]}})).unwrap();
+        let events = wait_for(|| {
+            let events = worker.file_events();
+            (!events.is_empty()).then_some(events)
+        });
+        assert_eq!(events.len(), 1);
+        assert_eq!(events[0].kind, crate::file_activity::Kind::Write);
+        assert_eq!(
+            events[0].binding.actor,
+            crate::model::NodeId::subagent(SESSION, "a1").0
+        );
+        assert_eq!(events[0].binding.owner, "t1");
+    }
+
     fn claude_terminal(handle: &str) -> Terminal {
         Terminal {
             handle: handle.into(),
@@ -569,6 +642,53 @@ mod tests {
             assert!(Instant::now() < deadline, "timed out");
             std::thread::park_timeout(Duration::from_millis(10));
         }
+    }
+
+    #[test]
+    fn hooked_terminal_without_orca_metadata_gets_chat_and_agent_identity() {
+        let tree = Tree::new();
+        let terminal = Terminal {
+            handle: "term_worker".into(),
+            tab_id: Some("tab".into()),
+            leaf_id: Some("leaf".into()),
+            worktree_path: Some(CWD.into()),
+            connected: true,
+            writable: true,
+            ..Default::default()
+        };
+        let mut hooks = HookMappings::default();
+        hooks.by_pane_key.insert("tab:leaf".into(), SESSION.into());
+        let data = collect(
+            &SessionLocator::new(tree.root()),
+            &mut SubagentWatcher::new(),
+            &mut UsageTracker::new(),
+            &mut TurnTracker::new(),
+            std::slice::from_ref(&terminal),
+            &hooks,
+            wall_clock_ms(),
+        );
+        let expected = tree
+            .root()
+            .join(encode_project_dir(Path::new(CWD)))
+            .join(format!("{SESSION}.jsonl"));
+        assert_eq!(
+            data.conversation_path("term_worker"),
+            Some(expected.as_path())
+        );
+        assert_eq!(data.subagent_count(), 2);
+
+        let clan = crate::clan::ClanData {
+            terminals: vec![terminal],
+            ..Default::default()
+        };
+        let snapshot =
+            crate::model::ClanSnapshot::build_with_claude(&clan, Some(&data), wall_clock_ms());
+        let node = snapshot
+            .nodes
+            .iter()
+            .find(|n| n.terminal_handle.as_deref() == Some("term_worker"))
+            .unwrap();
+        assert_eq!(node.agent, Some(AgentIdentity::Claude));
     }
 
     #[test]
@@ -664,6 +784,55 @@ mod tests {
             claude.conversation_path("claude"),
             Some(std::path::Path::new("/claude.jsonl"))
         );
+    }
+
+    #[test]
+    fn effective_identity_prefers_orca_then_hook_then_rollout_and_process_can_veto() {
+        use crate::orca::{AgentIdentity, processes::AgentProcess};
+        let mut data = ClaudeData::default();
+        data.codex.insert(
+            "agent".into(),
+            crate::codex::CodexSession {
+                rollout: crate::codex::RolloutMatch {
+                    rollout: crate::codex::Rollout {
+                        session_id: "codex".into(),
+                        cwd: "/repo".into(),
+                        path: "/rollout.jsonl".into(),
+                        modified_ms: 0,
+                    },
+                    ambiguous: false,
+                },
+                usage: None,
+            },
+        );
+        let mut terminal = Terminal {
+            handle: "agent".into(),
+            ..Default::default()
+        };
+        data.identity_terminals = vec![terminal.clone()];
+        data.apply_identities(std::slice::from_mut(&mut terminal));
+        assert_eq!(terminal.effective_identity(), Some(&AgentIdentity::Codex));
+        data.session_by_handle
+            .insert("agent".into(), SessionMatch::Unique(info("/claude.jsonl")));
+        data.apply_identities(std::slice::from_mut(&mut terminal));
+        assert_eq!(terminal.effective_identity(), Some(&AgentIdentity::Claude));
+        let mut replacement = terminal.clone();
+        replacement.pty_id = Some("replacement".into());
+        data.apply_identities(std::slice::from_mut(&mut replacement));
+        assert_eq!(replacement.effective_identity(), None);
+        terminal.agent_identity = Some(AgentIdentity::Codex);
+        assert_eq!(terminal.effective_identity(), Some(&AgentIdentity::Codex));
+        terminal.agent_process = AgentProcess::Absent;
+        assert_eq!(terminal.effective_identity(), None);
+        terminal.agent_process = AgentProcess::Running {
+            agent: AgentIdentity::Claude,
+            foreground: true,
+        };
+        assert_eq!(terminal.effective_identity(), Some(&AgentIdentity::Claude));
+        data.session_by_handle.clear();
+        data.codex.clear();
+        data.apply_identities(std::slice::from_mut(&mut terminal));
+        assert_eq!(terminal.session_identity, None);
     }
 
     #[test]

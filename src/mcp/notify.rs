@@ -20,23 +20,18 @@ use crate::review::mark::Origin;
 macro_rules! rules_text {
     () => {
         "When to call notify (the clan playbook's rules): \
-(1) Blocked on {user} for something they must do: a permission, credential, passkey or 2FA, prod \
-approval. Severity warn, or urgent if work is stalled and can't wait; say what you need and \
-what it unblocks. A question you wait on them to answer goes through ask_user instead. \
-Envoy questions also use ask_user: they reach {user}'s inbox while the Envoy keeps taking batches. \
-(2) Handover, you're done and the next move is {user}'s: a PR ready for their review (right after \
-merge_ready and mark_pr_ready; a coordinator after the ready marker), a merge waiting on them, a \
-run or campaign finished. Severity info, with the url and one line on what they need to do next; \
-a status, never a question about merging. Stronghold folds a PR handover into its own \
-\"PR ready for review\" notification, so {user} gets one. When you'd stay for their follow-ups \
-(you usually would), make the handover an ask_user (info, \"Done: ... Anything else, or can I \
-close?\") instead, not both. \
+(1) Credential, permission and setup steps go through report_to_karl {kind: todo, summary, action, action_type?}, \
+not notify. Use action_type: command for a shell command. Wait without polling for Karl's Done message. \
+A question you wait on them to answer goes through ask_user instead. \
+Envoy questions also use ask_user: they persist as answerable attention items and show needs input while the Envoy keeps taking batches. \
+(2) For a done handover, use report_to_karl {kind: done, summary, url?} and stay for follow-ups. \
+It records a durable report on your node, floats it to the top of {user}'s attention list and \
+notifies them. A PR-url done report folds into the PR-ready notification. \
 (3) Not for progress or routine status; one notification per event. A terminal waiting at a \
 prompt already shows as needs input and is notified by Stronghold; leaving, once {user} says so, is \
 finish_session, which records and tells {user} itself. \
 (4) Workers under a coordinator go through it (ask, escalation, merge_ready) and don't call \
-notify, except to summon {user} for a credential step; a standalone session with no coordinator \
-notifies {user} directly. \
+notify for routine work; credential steps use todo reports. Standalone sessions report directly to {user}. \
 (5) If Stronghold isn't running, notify queues the notification and {user} sees it in their inbox when \
 Stronghold starts. A handover can wait for that; a blocking ask that can't also gets the osascript \
 summon dialog."
@@ -79,7 +74,7 @@ pub fn definitions() -> Vec<Value> {
                 },
                 "url": {
                     "type": "string",
-                    "description": "An http(s) link {user} should open: the PR, issue, dashboard or doc.",
+                    "description": "A web or local file link {user} should open: the PR, issue, dashboard or doc.",
                 },
                 "agent": {
                     "type": "string",

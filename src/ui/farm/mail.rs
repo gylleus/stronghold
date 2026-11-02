@@ -1,6 +1,6 @@
 //! Sealed scrolls carried along the mine's passages. The user's messages appear in his rune
 //! portal; outside messages reach the priest through the receiver stone's rune conduit.
-//! Knowledge read from or filed in the Ledger travels its chamber's shaft in blue.
+//! Knowledge read from or filed in the surface archive travels through the public entrance in blue.
 
 use eframe::egui::{Align2, FontId, Painter, Pos2, Rect, Stroke, pos2, vec2};
 
@@ -84,22 +84,24 @@ pub fn path(scene: &Scene, from: (Pos2, bool), to: (Pos2, bool)) -> Vec<Pos2> {
     if from.1 && to.1 {
         return vec![from.0, to.0];
     }
-    let gy = scene.gallery.center().y;
-    let lx = scene.entrance_x();
+    if let Some(room) = scene.audience
+        && room.contains(from.0)
+        && room.contains(to.0)
+        && super::attention::row_at(room, from.0.y, scene.court_cell())
+            == super::attention::row_at(room, to.0.y, scene.court_cell())
+    {
+        return vec![from.0, to.0];
+    }
     let leg = |(p, surface): (Pos2, bool)| {
         if surface {
-            vec![p, pos2(lx, scene.surface_y), pos2(lx, gy)]
-        } else if p.y > scene.gallery.bottom() {
-            let x = scene.work_ladder().center().x;
-            vec![p, pos2(x, p.y), pos2(x, gy)]
+            let mut route = vec![p];
+            route.extend(scene.upper_shaft(&super::layout::Spot::Landing(0)));
+            route
         } else {
-            vec![p, pos2(p.x, gy)]
+            motion::gallery_route(p, &super::layout::Spot::Landing(0), scene)
         }
     };
-    let mut path = leg(from);
-    path.extend(leg(to).into_iter().rev());
-    path.dedup();
-    path
+    motion::join_routes(leg(from), leg(to))
 }
 
 /// Outside mail for the Envoy follows the rune conduit instead of the public entrance. Mail
@@ -246,7 +248,7 @@ mod tests {
     }
 
     #[test]
-    fn ledger_scrolls_travel_between_the_lectern_and_the_dwarf_by_the_chamber_shaft() {
+    fn ledger_scrolls_travel_between_the_surface_lectern_and_the_dwarf_via_the_entrance() {
         use crate::model::{NodeKind, NodeState};
         use crate::ui::farm::layout_tests::node;
 
@@ -270,7 +272,7 @@ mod tests {
             let worker = Endpoint::Node(id("working"));
             let read = flight_path(&scene, &placed, &message(&Endpoint::Ledger, &worker)).unwrap();
             assert_eq!(read[0], lectern);
-            assert_eq!(read[1], pos2(lectern.x, scene.gallery.center().y));
+            assert!(read.contains(&scene.upper_shaft(&super::super::layout::Spot::Landing(0))[0]));
             assert_eq!(read.last(), Some(&scene.dwarf(&id("working")).unwrap().pos));
             let mut filed =
                 flight_path(&scene, &placed, &message(&worker, &Endpoint::Ledger)).unwrap();
@@ -320,7 +322,14 @@ mod tests {
         let internal = flight_path(&scene, &placed, &message(&envoy, &worker)).unwrap();
         assert!(internal.iter().any(|p| p.y == scene.gallery.center().y));
         assert!(!internal.contains(&room.receiver));
-        assert!(internal.contains(&pos2(room.shaft.center().x, scene.gallery.center().y)));
+        assert!(
+            internal.contains(
+                scene
+                    .upper_shaft(&super::super::layout::Spot::Landing(0))
+                    .last()
+                    .unwrap()
+            )
+        );
         assert!(
             flight_path(
                 &scene,

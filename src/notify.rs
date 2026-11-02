@@ -20,10 +20,12 @@
 
 pub mod agent;
 pub mod dispatch;
+pub mod gates;
 pub mod history;
 #[cfg(target_os = "macos")]
 pub mod native;
 pub mod pending;
+pub mod permission;
 pub mod settings;
 
 use std::collections::{HashSet, VecDeque};
@@ -82,6 +84,7 @@ impl Post {
         }
         let mut title = n.title.clone();
         if n.source == Source::Agent
+            && n.report_badge.is_none()
             && let Some(agent) = &n.agent_label
         {
             title = format!("{agent}: {title}");

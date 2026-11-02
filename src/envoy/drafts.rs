@@ -1,4 +1,4 @@
-//! Durable approvals. An approved send is never retried automatically.
+//! Durable approvals. Approved sends and Ledger writes are never retried automatically.
 
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
@@ -7,18 +7,15 @@ use super::channel::{OutboundMessage, SendReceipt};
 use super::{inbox, secrets};
 
 pub const DRAFTS_FILE: &str = "envoy-drafts.json";
-const AUTO_ATTRIBUTION: &str =
-    "— {user}'s AI agent (the Envoy), authorized by {user}'s approval policy.";
-const ATTRIBUTION: &str = "— {user}'s AI agent (the Envoy), approved by {user}.";
 
 /// The footer of a draft the user approved.
 pub fn attribution() -> String {
-    crate::user::fill(ATTRIBUTION)
+    super::message::Attribution::Approved.footer()
 }
 
 /// The footer of a draft sent under an automatic approval policy.
 pub fn auto_attribution() -> String {
-    crate::user::fill(AUTO_ATTRIBUTION)
+    super::message::Attribution::Automatic.footer()
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -38,6 +35,7 @@ pub enum DraftKind {
     Reply,
     TaskProposal,
     Outgoing,
+    LedgerProposal,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -59,12 +57,8 @@ pub struct RequestLink {
 }
 impl RequestLink {
     pub fn verbatim(&self) -> String {
-        self.with_header("")
-    }
-
-    fn with_header(&self, instruction: &str) -> String {
         format!(
-            "Request from {}{instruction}:\n\n{}",
+            "Request from {}:\n\n{}",
             self.requester
                 .chars()
                 .map(|c| if c.is_control() { ' ' } else { c })
@@ -87,12 +81,18 @@ pub struct DraftRevision {
     pub question: Option<String>,
     pub feedback: Option<String>,
     pub revised_ms: i64,
+    #[serde(default)]
+    pub ledger: Option<super::ledger::Proposal>,
+    #[serde(default)]
+    pub slack_link: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Draft {
     pub id: String,
     pub kind: DraftKind,
+    #[serde(default)]
+    pub content_kind: super::content::ContentKind,
     pub status: DraftStatus,
     pub in_reply_to: Option<ReplyTo>,
     pub thread_ts: Option<String>,
@@ -100,6 +100,8 @@ pub struct Draft {
     pub rationale: String,
     pub repo: Option<String>,
     pub slack_link: Option<String>,
+    #[serde(default)]
+    pub ledger_edit_applied: bool,
     pub created_ms: i64,
     pub updated_ms: i64,
     pub error: Option<String>,
@@ -129,6 +131,8 @@ pub struct Draft {
     pub feedback: Option<String>,
     #[serde(default)]
     pub history: Vec<DraftRevision>,
+    #[serde(default)]
+    pub ledger: Option<super::ledger::Proposal>,
 }
 
 impl Draft {
@@ -158,6 +162,7 @@ impl Draft {
         Self {
             id: String::new(),
             kind: DraftKind::Reply,
+            content_kind: Default::default(),
             status: DraftStatus::Pending,
             in_reply_to: Some(in_reply_to),
             thread_ts,
@@ -181,6 +186,8 @@ impl Draft {
             question: None,
             feedback: None,
             history: Vec::new(),
+            ledger: None,
+            ledger_edit_applied: false,
         }
     }
 
@@ -194,6 +201,7 @@ impl Draft {
         Self {
             id: String::new(),
             kind: DraftKind::TaskProposal,
+            content_kind: Default::default(),
             status: DraftStatus::Pending,
             in_reply_to: None,
             thread_ts: None,
@@ -217,7 +225,22 @@ impl Draft {
             question: None,
             feedback: None,
             history: Vec::new(),
+            ledger: None,
+            ledger_edit_applied: false,
         }
+    }
+
+    pub fn ledger(
+        proposal: super::ledger::Proposal,
+        rationale: String,
+        link: String,
+        now: i64,
+    ) -> Self {
+        let mut draft = Self::proposal(proposal.text().into(), None, rationale, link, now);
+        draft.kind = DraftKind::LedgerProposal;
+        draft.manual_approval = true;
+        draft.ledger = Some(proposal);
+        draft
     }
 
     pub fn destination(&self) -> Option<&str> {
@@ -244,10 +267,15 @@ impl Draft {
     }
 
     pub fn allows_auto(&self) -> bool {
-        self.question.is_none()
+        self.content_kind == super::content::ContentKind::Factual
+            && !super::content::needs_approval(super::message::body(&self.text))
+            && self.question.is_none()
             && self.feedback.is_none()
             && !self.manual_approval
-            && self.kind != DraftKind::TaskProposal
+            && !matches!(
+                self.kind,
+                DraftKind::TaskProposal | DraftKind::LedgerProposal
+            )
             && self.request.as_ref().is_none_or(|r| {
                 r.karl_asked.is_none()
                     && r.agent
@@ -257,41 +285,23 @@ impl Draft {
 
     pub fn outbound(&self) -> Result<OutboundMessage, String> {
         self.validate()?;
+        if self.kind == DraftKind::LedgerProposal {
+            return Err("Ledger proposals cannot be sent to Slack".into());
+        }
         let conversation = self.destination().ok_or("Draft is a task proposal")?;
-        let mut text = self.text.clone();
-        let footer = if self.automatic {
-            auto_attribution()
+        let attribution = if self.automatic {
+            super::message::Attribution::Automatic
+        } else if self.approved_at.is_some() && self.approved_by.is_some() {
+            super::message::Attribution::Approved
         } else {
-            attribution()
+            super::message::Attribution::Unapproved
         };
-        let original_payload = self
+        let text = self
             .request
             .as_ref()
-            .is_some_and(|r| self.text == r.verbatim() || self.text == r.original_ask);
-        if let Some(link) = &self.request
-            && link.agent
-            && link.karl_asked.is_some()
-            && self.approved_at.is_some()
-            && let Some(approved_by) = &self.approved_by
-        {
-            text = link.with_header(&format!(" (on {approved_by}'s instruction)"));
-        }
-        // Source ask bytes are opaque; only normalize a composed draft's footer.
-        if !original_payload {
-            loop {
-                let trimmed = text.trim_end();
-                if let Some(body) = [attribution(), auto_attribution()]
-                    .iter()
-                    .find_map(|line| trimmed.strip_suffix(line))
-                {
-                    text = body.trim_end_matches('\n').to_owned();
-                } else {
-                    break;
-                }
-            }
-        }
-        text.push_str("\n\n");
-        text.push_str(&footer);
+            .filter(|r| r.agent)
+            .map_or(self.text.as_str(), |r| r.original_ask.as_str());
+        let text = super::message::render(text, attribution);
         Ok(OutboundMessage {
             conversation: conversation.into(),
             thread_ts: self.thread_ts.clone(),
@@ -311,6 +321,21 @@ impl Draft {
     }
 
     fn validate(&self) -> Result<(), String> {
+        match (&self.ledger, self.kind) {
+            (Some(proposal), DraftKind::LedgerProposal) => {
+                proposal.validate(
+                    &self.rationale,
+                    self.slack_link.as_deref().unwrap_or_default(),
+                )?;
+                if self.text != proposal.text() {
+                    return Err("Ledger content does not match the proposal".into());
+                }
+            }
+            (None, DraftKind::LedgerProposal) | (Some(_), _) => {
+                return Err("Ledger proposal kind mismatch".into());
+            }
+            (None, _) => {}
+        }
         if self.automatic && !self.allows_auto() {
             return Err("This draft requires manual approval".into());
         }
@@ -364,6 +389,8 @@ impl Draft {
 struct Saved {
     next_id: u64,
     drafts: Vec<Draft>,
+    #[serde(default)]
+    ledger_reservations: Vec<super::ledger::Reservation>,
 }
 
 pub struct DraftQueue {
@@ -416,8 +443,16 @@ impl DraftQueue {
         }
         for draft in &mut queue.saved.drafts {
             if draft.status == DraftStatus::Approved {
-                draft.status = DraftStatus::Failed;
-                draft.error = Some("Outcome unknown: app restarted mid-send; check delivery before creating another draft".into());
+                draft.status = if draft.kind == DraftKind::LedgerProposal {
+                    DraftStatus::Pending
+                } else {
+                    DraftStatus::Failed
+                };
+                draft.error = Some(if draft.kind == DraftKind::LedgerProposal {
+                    "Outcome unknown: app restarted during Ledger write; check the entry before approving again".into()
+                } else {
+                    "Outcome unknown: app restarted mid-send; check delivery before creating another draft".into()
+                });
                 interrupted = true;
             }
         }
@@ -438,6 +473,11 @@ impl DraftQueue {
         self.saved.drafts.iter().find(|d| d.id == id)
     }
     pub fn delete(&mut self, id: &str) -> Result<(), String> {
+        if self.get(id).is_some_and(|d| {
+            d.kind == DraftKind::LedgerProposal && d.status == DraftStatus::Approved
+        }) {
+            return Err("Wait for the Ledger write to finish before deleting this proposal".into());
+        }
         let old = self.saved.clone();
         self.saved.drafts.retain(|d| d.id != id);
         self.commit(old)
@@ -462,9 +502,34 @@ impl DraftQueue {
             return Ok(existing.clone());
         }
         draft.validate()?;
+        if let Some(proposal) = &draft.ledger {
+            self.check_ledger_title(&proposal.title, "", draft.created_ms)?;
+            if self
+                .saved
+                .ledger_reservations
+                .iter()
+                .filter(|r| draft.created_ms.saturating_sub(r.at_ms) < 3_600_000)
+                .count()
+                >= 6
+            {
+                return Err("Global Ledger proposal limit: six per hour".into());
+            }
+        }
         let old = self.saved.clone();
         self.saved.next_id += 1;
         draft.id = format!("envoy-draft-{}", self.saved.next_id);
+        if let Some(proposal) = &draft.ledger {
+            self.saved
+                .ledger_reservations
+                .retain(|r| draft.created_ms.saturating_sub(r.at_ms) < 3_600_000);
+            self.saved
+                .ledger_reservations
+                .push(super::ledger::Reservation {
+                    id: draft.id.clone(),
+                    title: proposal.title.trim().to_lowercase(),
+                    at_ms: draft.created_ms,
+                });
+        }
         self.saved.drafts.push(draft.clone());
         self.commit(old)?;
         Ok(draft)
@@ -503,6 +568,56 @@ impl DraftQueue {
         update: DraftUpdate<'_>,
         now: i64,
     ) -> Result<Draft, String> {
+        if self
+            .get(id)
+            .is_some_and(|d| d.kind == DraftKind::LedgerProposal)
+        {
+            return Err("Use envoy_revise_ledger for Ledger proposals".into());
+        }
+        self.revise_content(id, revision, update, None, now)
+    }
+
+    pub fn revise_ledger(
+        &mut self,
+        id: &str,
+        revision: u64,
+        proposal: super::ledger::Proposal,
+        rationale: &str,
+        link: &str,
+        now: i64,
+    ) -> Result<Draft, String> {
+        if self
+            .get(id)
+            .is_none_or(|d| d.kind != DraftKind::LedgerProposal)
+        {
+            return Err("Not a Ledger proposal".into());
+        }
+        if self.get(id).is_some_and(|d| d.feedback.is_none()) {
+            return Err("Ledger revisions require pending feedback".into());
+        }
+        self.check_ledger_title(&proposal.title, id, now)?;
+        let text = proposal.text().to_owned();
+        self.revise_content(
+            id,
+            revision,
+            DraftUpdate {
+                text: &text,
+                rationale,
+                question: None,
+            },
+            Some((proposal, link)),
+            now,
+        )
+    }
+
+    fn revise_content(
+        &mut self,
+        id: &str,
+        revision: u64,
+        update: DraftUpdate<'_>,
+        ledger: Option<(super::ledger::Proposal, &str)>,
+        now: i64,
+    ) -> Result<Draft, String> {
         let DraftUpdate {
             text,
             rationale,
@@ -520,7 +635,16 @@ impl DraftQueue {
             question: d.question.clone(),
             feedback: d.feedback.clone(),
             revised_ms: now,
+            ledger: d.ledger.clone(),
+            slack_link: d.slack_link.clone(),
         });
+        if let Some((proposal, link)) = ledger {
+            revised.ledger = Some(proposal);
+            revised.slack_link = Some(link.into());
+        }
+        revised.ledger_edit_applied = false;
+        revised.approved_at = None;
+        revised.approved_by = None;
         revised.text = text.into();
         revised.rationale = rationale.into();
         revised.question = question.map(str::to_owned);
@@ -532,11 +656,26 @@ impl DraftQueue {
         revised.automatic = false;
         revised.validate()?;
         *d = revised.clone();
+        if let Some(proposal) = &revised.ledger
+            && let Some(reservation) = self
+                .saved
+                .ledger_reservations
+                .iter_mut()
+                .find(|r| r.id == id)
+        {
+            reservation.title = proposal.title.trim().to_lowercase();
+        }
         self.commit(old)?;
         Ok(revised)
     }
 
     pub fn edit(&mut self, id: &str, text: &str, now: i64) -> Result<(), String> {
+        if self
+            .get(id)
+            .is_some_and(|d| d.kind == DraftKind::LedgerProposal)
+        {
+            return Err("Use feedback to revise a Ledger proposal".into());
+        }
         let old = self.saved.clone();
         let d = self.pending_mut(id)?;
         if d.feedback.is_some() {
@@ -568,6 +707,41 @@ impl DraftQueue {
         dry_run: bool,
         now: i64,
     ) -> Result<Draft, String> {
+        if self
+            .get(id)
+            .is_some_and(|d| d.kind == DraftKind::LedgerProposal)
+        {
+            return Err("Ledger approval requires the displayed revision".into());
+        }
+        self.approve(id, edited_text, dry_run, now)
+    }
+
+    pub fn approve_ledger(
+        &mut self,
+        id: &str,
+        revision: u64,
+        dry_run: bool,
+        now: i64,
+    ) -> Result<Draft, String> {
+        let draft = self.get(id).ok_or("Unknown proposal")?;
+        if draft.kind != DraftKind::LedgerProposal || draft.revision != revision {
+            return Err("Proposal changed; review the latest version first".into());
+        }
+        if draft.ledger_edit_applied {
+            return Err(
+                "Edit already applied; check the Ledger and request a revised proposal".into(),
+            );
+        }
+        self.approve(id, None, dry_run, now)
+    }
+
+    fn approve(
+        &mut self,
+        id: &str,
+        edited_text: Option<&str>,
+        dry_run: bool,
+        now: i64,
+    ) -> Result<Draft, String> {
         let old = self.saved.clone();
         let d = self.pending_mut(id)?;
         if d.feedback.is_some() {
@@ -578,6 +752,9 @@ impl DraftQueue {
             approved.text = text.into();
         }
         approved.validate()?;
+        if approved.kind == DraftKind::LedgerProposal {
+            approved.error = None;
+        }
         approved.status = if dry_run {
             DraftStatus::DryRunSent
         } else {
@@ -594,6 +771,26 @@ impl DraftQueue {
     }
 
     pub fn finish(&mut self, id: &str, result: Result<(), String>, now: i64) -> Result<(), String> {
+        self.finish_result(id, result, false, now)
+    }
+
+    pub fn finish_ledger(
+        &mut self,
+        id: &str,
+        result: Result<(), super::ledger::DeliveryError>,
+        now: i64,
+    ) -> Result<(), String> {
+        let edit_applied = matches!(result, Err(super::ledger::DeliveryError::ProvenanceAppend));
+        self.finish_result(id, result.map_err(|e| e.to_string()), edit_applied, now)
+    }
+
+    fn finish_result(
+        &mut self,
+        id: &str,
+        result: Result<(), String>,
+        edit_applied: bool,
+        now: i64,
+    ) -> Result<(), String> {
         let old = self.saved.clone();
         let d = self
             .saved
@@ -606,10 +803,28 @@ impl DraftQueue {
         }
         d.status = if result.is_ok() {
             DraftStatus::Sent
+        } else if d.kind == DraftKind::LedgerProposal {
+            DraftStatus::Pending
         } else {
             DraftStatus::Failed
         };
-        d.error = result.err();
+        d.ledger_edit_applied = edit_applied;
+        d.error = result.err().map(|error| {
+            if d.kind == DraftKind::LedgerProposal {
+                let advice = if edit_applied {
+                    "Check the entry; give feedback for a revised proposal before approving."
+                } else {
+                    "Check the entry before approving again; the outcome may be unknown."
+                };
+                if edit_applied {
+                    format!("{error}. {advice}")
+                } else {
+                    format!("Ledger write not confirmed: {error}. {advice}")
+                }
+            } else {
+                error
+            }
+        });
         d.updated_ms = now;
         self.commit(old)
     }
@@ -697,6 +912,26 @@ impl DraftQueue {
         self.commit(old)
     }
 
+    fn check_ledger_title(&self, title: &str, id: &str, now: i64) -> Result<(), String> {
+        let title = title.trim().to_lowercase();
+        if self
+            .saved
+            .ledger_reservations
+            .iter()
+            .any(|r| r.id != id && r.title == title && now.saturating_sub(r.at_ms) < 3_600_000)
+            || self.drafts().iter().any(|d| {
+                d.id != id
+                    && matches!(d.status, DraftStatus::Pending | DraftStatus::Approved)
+                    && d.ledger
+                        .as_ref()
+                        .is_some_and(|p| p.title.trim().to_lowercase() == title)
+            })
+        {
+            return Err("Duplicate Ledger proposal title".into());
+        }
+        Ok(())
+    }
+
     fn pending_mut(&mut self, id: &str) -> Result<&mut Draft, String> {
         let d = self
             .saved
@@ -725,7 +960,38 @@ impl DraftQueue {
 mod tests {
     use super::*;
     #[test]
-    fn instruction_header_and_approval_trail_require_a_durable_manual_click() {
+    fn approved_request_removes_dwarf_header_and_handwritten_signature() {
+        let ask = crate::user::fill("Review #209.\n\n— {user}'s AI agent");
+        let link = RequestLink {
+            id: "request".into(),
+            turn_id: 1,
+            original_ask: ask,
+            requester: "PR 209 Osprey review".into(),
+            why: "Review".into(),
+            agent: true,
+            karl_asked: Some("Send this review".into()),
+        };
+        let dir = tempfile::tempdir().unwrap();
+        let mut queue = DraftQueue::load(dir.path().join(DRAFTS_FILE)).unwrap();
+        let draft = queue
+            .create(Draft::outgoing(
+                "C123".into(),
+                None,
+                link.verbatim(),
+                "Review".into(),
+                link,
+                1,
+            ))
+            .unwrap();
+        let approved = queue.begin_approval(&draft.id, None, false, 2).unwrap();
+        assert_eq!(
+            approved.outbound().unwrap().text,
+            format!("Review #209.\n\n{}", attribution())
+        );
+    }
+
+    #[test]
+    fn approval_trail_requires_a_durable_manual_click_and_stays_private() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join(DRAFTS_FILE);
         let mut queue = DraftQueue::load(&path).unwrap();
@@ -755,7 +1021,10 @@ mod tests {
         assert!(queue.schedule(&draft.id, Some(2)).is_err());
         assert_eq!(
             draft.outbound().unwrap().text,
-            format!("Request from Build dwarf:\n\n{ask}\n\n{}", attribution())
+            format!(
+                "sha abc012def\n```rust\nlet n = 42;\n```\n\n{}",
+                super::super::message::Attribution::Unapproved.footer()
+            )
         );
         let mut forged = draft.clone();
         forged.automatic = true;
@@ -771,8 +1040,7 @@ mod tests {
         assert_eq!(
             outbound.text,
             format!(
-                "Request from Build dwarf (on {}'s instruction):\n\n{ask}\n\n{}",
-                crate::user::name(),
+                "sha abc012def\n```rust\nlet n = 42;\n```\n\n{}",
                 attribution()
             )
         );
@@ -808,7 +1076,7 @@ mod tests {
     }
 
     fn reply() -> Draft {
-        Draft::reply(
+        let mut draft = Draft::reply(
             ReplyTo {
                 conversation: "C123".into(),
                 ts: "1.000001".into(),
@@ -817,7 +1085,9 @@ mod tests {
             "Ready".into(),
             "Requested status".into(),
             1,
-        )
+        );
+        draft.content_kind = super::super::content::ContentKind::Factual;
+        draft
     }
     #[test]
     fn feedback_and_revisions_are_atomic_validated_and_never_auto_sent() {
@@ -980,6 +1250,21 @@ mod tests {
     }
 
     #[test]
+    fn unclassified_legacy_drafts_and_misclassified_commitments_cannot_schedule() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut queue = DraftQueue::load(dir.path().join(DRAFTS_FILE)).unwrap();
+        let mut legacy = serde_json::to_value(reply()).unwrap();
+        legacy.as_object_mut().unwrap().remove("content_kind");
+        let legacy: Draft = serde_json::from_value(legacy).unwrap();
+        let draft = queue.create(legacy).unwrap();
+        assert!(queue.schedule(&draft.id, Some(1)).is_err());
+        let mut promise = reply();
+        promise.text = "Karl will handle it".into();
+        let draft = queue.create(promise).unwrap();
+        assert!(queue.schedule(&draft.id, Some(1)).is_err());
+    }
+
+    #[test]
     fn manual_decisions_stay_manual_after_edit_and_restart() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join(DRAFTS_FILE);
@@ -1036,10 +1321,10 @@ mod tests {
         );
     }
     #[test]
-    fn attribution_inside_original_ask_remains_byte_identical() {
+    fn original_ask_is_retained_but_its_public_envelope_is_normalized() {
         for automatic in [false, true] {
             for footer in [attribution(), auto_attribution()] {
-                let ask = format!("Quote these literal bytes\n\n{footer}\n\n{footer}\n  ");
+                let ask = format!("Review abc012def\n\n{footer}\n\n{footer}\n  ");
                 let link = RequestLink {
                     id: "r".into(),
                     turn_id: 1,
@@ -1058,7 +1343,12 @@ mod tests {
                     link,
                     0,
                 );
+                draft.content_kind = super::super::content::ContentKind::Factual;
                 draft.automatic = automatic;
+                if !automatic {
+                    draft.approved_at = Some(1);
+                    draft.approved_by = Some(crate::user::name());
+                }
                 let footer = if automatic {
                     auto_attribution()
                 } else {
@@ -1066,8 +1356,10 @@ mod tests {
                 };
                 assert_eq!(
                     draft.outbound().unwrap().text,
-                    format!("{original}\n\n{footer}")
+                    format!("Review abc012def\n\n{footer}")
                 );
+                assert_eq!(draft.text, original);
+                assert_eq!(draft.request.as_ref().unwrap().verbatim(), original);
             }
         }
     }
@@ -1079,6 +1371,10 @@ mod tests {
                 let mut draft = reply();
                 draft.text = format!("Fixture body\n\n{footer}\n\n{footer}\n");
                 draft.automatic = automatic;
+                if !automatic {
+                    draft.approved_at = Some(1);
+                    draft.approved_by = Some(crate::user::name());
+                }
                 let expected = if automatic {
                     auto_attribution()
                 } else {

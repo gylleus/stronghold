@@ -3,6 +3,7 @@ use crate::model::RunSummary;
 
 fn node(id: &str, kind: NodeKind, run: Option<&str>) -> Node {
     Node {
+        status_summary: None,
         id: NodeId(id.to_string()),
         kind,
         label: id.to_string(),
@@ -471,4 +472,30 @@ fn repo_plus_button_asks_for_a_new_session_in_that_repo() {
     assert_ne!(repo, NO_REPO);
     assert!(repo_groups(&s).iter().any(|g| g.repo == repo));
     assert_eq!(response.focus_repo, None);
+}
+
+#[test]
+fn show_failures_expands_the_run_without_focusing_it() {
+    let mut snapshot = snapshot();
+    snapshot.run_failures.insert(
+        "alpha".into(),
+        vec![crate::whip::rules::failures::Failure {
+            attempt: "attempt".into(),
+            task_id: "task".into(),
+            label: "Checkout".into(),
+            reason: "Build failed".into(),
+            last_output: Some("Missing import".into()),
+            failed_at_ms: Some(1),
+        }],
+    );
+    let mut filter = ClanFilter::default();
+    let (response, expanded) = crate::ui::test_util::click_label("Show failures", |ui| {
+        let response = sidebar(ui, &snapshot, &mut filter);
+        let expanded = ui
+            .ctx()
+            .data_mut(|d| d.get_temp::<bool>(egui::Id::new(("run-failures", "alpha"))));
+        (response, expanded)
+    });
+    assert_eq!(expanded, Some(true));
+    assert!(response.focus_run.is_none());
 }

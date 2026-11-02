@@ -8,6 +8,8 @@
 //! thread and cadence, so slow clan calls never delay it; results arrive as [`ScreenUpdate`]s
 //! on a separate channel ([`Poller::latest_screen`]).
 
+mod cards;
+
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 use std::thread::JoinHandle;
@@ -40,7 +42,7 @@ pub struct PollerConfig {
     pub terminals: Duration,
     /// `run-list` and `worker-list`.
     pub runs_workers: Duration,
-    /// `task-list` for each active run.
+    /// `task-list` and `gate-list` for each active run.
     pub tasks: Duration,
     pub inbox: Duration,
     pub inbox_limit: u64,
@@ -75,6 +77,8 @@ impl Default for PollerConfig {
 pub enum PollerCommand {
     /// Poll everything now, regardless of cadence.
     RefreshNow,
+    /// Latest session evidence, tied to the terminal incarnation that was scanned.
+    SessionIdentities(Vec<Terminal>),
     /// Read this terminal's screen on the screen cadence, starting now; `None` stops reading.
     WatchScreen(Option<String>),
     /// Read the watched screen now (e.g. right after sending input), then resume the cadence.
@@ -85,18 +89,55 @@ pub enum PollerCommand {
 
 /// The Orca calls the poller makes, abstracted for tests.
 pub trait ClanSource: Send + 'static {
+    /// Local foreground agent evidence; unsupported sources leave identity unresolved.
+    fn agent_processes(
+        &self,
+        _terminals: &[Terminal],
+    ) -> Result<BTreeMap<String, crate::orca::processes::AgentProcess>, OrcaError> {
+        Ok(BTreeMap::new())
+    }
     fn terminals(&self) -> Result<Vec<Terminal>, OrcaError>;
+    fn plain_commands(&self, _data: &ClanData) -> BTreeMap<String, String> {
+        BTreeMap::new()
+    }
     fn runs(&self) -> Result<Vec<Run>, OrcaError>;
     fn workers(&self) -> Result<Vec<Worker>, OrcaError>;
     fn tasks(&self, run_id: &str) -> Result<Vec<Task>, OrcaError>;
     fn inbox(&self, limit: u64) -> Result<Vec<InboxMessage>, OrcaError>;
+    /// Pending decisions for one active run, fetched alongside its tasks.
+    fn gates(&self, _run_id: &str) -> Result<Vec<crate::orca::gates::Gate>, OrcaError> {
+        Ok(Vec::new())
+    }
     /// Orca's worktrees, for the names chosen for them; none by default.
     fn worktrees(&self) -> Result<Vec<Worktree>, OrcaError> {
         Ok(Vec::new())
     }
+    fn worktree_cards(&self) -> Result<Vec<Worktree>, OrcaError> {
+        Ok(Vec::new())
+    }
+    fn linear_issue(
+        &self,
+        _issue: &str,
+        _workspace: Option<&str>,
+    ) -> Result<Option<crate::orca::cards::LinearIssue>, OrcaError> {
+        Ok(None)
+    }
 }
 
 impl ClanSource for OrcaClient {
+    fn plain_commands(&self, data: &ClanData) -> BTreeMap<String, String> {
+        crate::plain_terminal::sample(self, data).unwrap_or_default()
+    }
+    fn gates(&self, run_id: &str) -> Result<Vec<crate::orca::gates::Gate>, OrcaError> {
+        self.gate_list(run_id)
+    }
+    fn agent_processes(
+        &self,
+        terminals: &[Terminal],
+    ) -> Result<BTreeMap<String, crate::orca::processes::AgentProcess>, OrcaError> {
+        OrcaClient::agent_processes(self, terminals)
+    }
+
     fn terminals(&self) -> Result<Vec<Terminal>, OrcaError> {
         self.terminal_list().map(|l| l.terminals)
     }
@@ -115,6 +156,22 @@ impl ClanSource for OrcaClient {
 
     fn worktrees(&self) -> Result<Vec<Worktree>, OrcaError> {
         self.worktree_list().map(|l| l.worktrees)
+    }
+
+    fn worktree_cards(&self) -> Result<Vec<Worktree>, OrcaError> {
+        self.clone()
+            .timeout(Duration::from_secs(5))
+            .worktree_ps()
+            .map(|l| l.worktrees)
+    }
+    fn linear_issue(
+        &self,
+        issue: &str,
+        workspace: Option<&str>,
+    ) -> Result<Option<crate::orca::cards::LinearIssue>, OrcaError> {
+        self.clone()
+            .timeout(Duration::from_secs(5))
+            .linear_issue(issue, workspace)
     }
 
     fn inbox(&self, limit: u64) -> Result<Vec<InboxMessage>, OrcaError> {
@@ -238,10 +295,10 @@ pub fn prompt_sample_candidates(
     let idle_ms = i64::try_from(idle_after.as_millis()).unwrap_or(i64::MAX);
     let mut candidates: Vec<&Terminal> = terminals
         .iter()
-        .filter(|t| t.connected && !t.orphaned)
+        .filter(|t| t.connected && (!t.orphaned || t.agent_process.agent().is_some()))
         .filter(|t| {
             matches!(
-                t.agent_identity,
+                t.effective_identity(),
                 Some(AgentIdentity::Claude | AgentIdentity::Codex)
             )
         })
@@ -332,7 +389,7 @@ impl PromptSampler {
             let agent = candidates
                 .iter()
                 .find(|t| &t.handle == handle)
-                .and_then(|t| t.agent_identity.as_ref());
+                .and_then(|t| t.effective_identity());
             match screens.read_screen(handle) {
                 Ok(read) => {
                     verdicts.insert(handle.clone(), detect_prompt(&read.tail, agent));
@@ -498,8 +555,10 @@ enum CallKey {
     Runs,
     Workers,
     Tasks(String),
+    Gates(String),
     Inbox,
     Worktrees,
+    AgentProcesses,
 }
 
 /// The poller's merge state: latest values plus outstanding errors. Pure apart from the calls
@@ -509,6 +568,9 @@ pub struct PollState {
     sampler: PromptSampler,
     data: ClanData,
     errors: BTreeMap<CallKey, String>,
+    process_evidence: BTreeMap<String, Terminal>,
+    session_evidence: BTreeMap<String, Terminal>,
+    process_checked_ms: Option<i64>,
 }
 
 impl PollState {
@@ -518,6 +580,9 @@ impl PollState {
             schedule: Schedule::new(config),
             data: ClanData::default(),
             errors: BTreeMap::new(),
+            process_evidence: BTreeMap::new(),
+            session_evidence: BTreeMap::new(),
+            process_checked_ms: None,
         }
     }
 
@@ -571,10 +636,16 @@ impl PollState {
         if due.terminals {
             let result = source.terminals();
             self.apply(CallKey::Terminals, "terminal list", result, |d, v| {
+                d.agent_history.extend(
+                    v.iter()
+                        .filter(|t| t.agent_identity.is_some())
+                        .map(|t| t.handle.clone()),
+                );
                 d.terminals = v;
                 d.terminals_polled_at_ms = Some(wall_ms);
             });
             if self.errors.contains_key(&CallKey::Terminals) {
+                self.data.plain_commands.clear();
                 self.data.failed_polls += 1;
             } else {
                 self.data.failed_polls = 0;
@@ -594,6 +665,62 @@ impl PollState {
                 d.worktrees = v;
             });
         }
+        if due.runs_workers {
+            // Clear on error: stale process evidence must never authorize input.
+            self.process_evidence.clear();
+            self.process_checked_ms = Some(wall_ms);
+            match source.agent_processes(&self.data.terminals) {
+                Ok(evidence) => {
+                    self.errors.remove(&CallKey::AgentProcesses);
+                    for terminal in &self.data.terminals {
+                        if let Some(process) = evidence.get(&terminal.handle) {
+                            let mut observed = terminal.clone();
+                            observed.agent_process = process.clone();
+                            self.process_evidence
+                                .insert(terminal.handle.clone(), observed);
+                        }
+                    }
+                }
+                Err(err) => {
+                    self.errors.insert(
+                        CallKey::AgentProcesses,
+                        describe_error("agent processes", &err),
+                    );
+                }
+            }
+        }
+        for terminal in &mut self.data.terminals {
+            terminal.agent_process = crate::orca::processes::AgentProcess::Unknown;
+            if self
+                .process_checked_ms
+                .is_some_and(|at| wall_ms.saturating_sub(at) <= 15_000)
+                && let Some(observed) = self.process_evidence.get(&terminal.handle)
+                && observed.incarnation_id == terminal.incarnation_id
+                && observed.pty_id == terminal.pty_id
+            {
+                terminal.agent_process = observed.agent_process.clone();
+                match &terminal.agent_process {
+                    crate::orca::processes::AgentProcess::Running { agent, .. } => {
+                        terminal.agent_identity = Some(agent.clone())
+                    }
+                    crate::orca::processes::AgentProcess::Absent => terminal.agent_identity = None,
+                    crate::orca::processes::AgentProcess::Unknown => {}
+                }
+            }
+        }
+        for terminal in &mut self.data.terminals {
+            terminal.session_identity = None;
+            if let Some(observed) = self.session_evidence.get(&terminal.handle) {
+                terminal.copy_session_identity(observed);
+            }
+        }
+        self.data.agent_history.extend(
+            self.data
+                .terminals
+                .iter()
+                .filter(|t| t.agent_identity.is_some())
+                .map(|t| t.handle.clone()),
+        );
         if due.tasks {
             self.poll_tasks(source, wall_ms);
         }
@@ -614,6 +741,9 @@ impl PollState {
         }
         self.data.polled_at_ms = wall_ms;
         self.data.errors = self.errors.values().cloned().collect();
+        if due.terminals && !self.errors.contains_key(&CallKey::Terminals) {
+            self.data.plain_commands = source.plain_commands(&self.data);
+        }
         Some(self.data.clone())
     }
 
@@ -626,9 +756,19 @@ impl PollState {
             ACTIVE_RUN_WINDOW,
         );
         self.data.tasks.retain(|id, _| active.contains(id));
+        self.data.gates.retain(|id, _| active.contains(id));
         self.errors
-            .retain(|key, _| !matches!(key, CallKey::Tasks(id) if !active.contains(id)));
+            .retain(|key, _| !matches!(key, CallKey::Tasks(id) | CallKey::Gates(id) if !active.contains(id)));
         for run_id in active {
+            let gates = source.gates(&run_id);
+            self.apply(
+                CallKey::Gates(run_id.clone()),
+                &format!("gate list for {run_id}"),
+                gates,
+                |d, v| {
+                    d.gates.insert(run_id.clone(), v);
+                },
+            );
             match source.tasks(&run_id) {
                 Ok(tasks) => {
                     self.errors.remove(&CallKey::Tasks(run_id.clone()));
@@ -664,7 +804,7 @@ impl PollState {
 /// Callback that wakes the UI after a snapshot or screen update is sent.
 pub type Repaint = Box<dyn Fn() + Send + Sync>;
 
-/// Handle to the poller threads (clan and screen). Dropping it shuts both down and joins them.
+/// Handle to the clan, screen and card pollers. Dropping it shuts down and joins them.
 pub struct Poller {
     snapshots: Receiver<ClanData>,
     screens: Receiver<ScreenUpdate>,
@@ -702,6 +842,7 @@ impl Poller {
                 )
             })
             .expect("spawn screen poller thread");
+        let cards = cards::CardPoller::spawn(source.clone());
         let clan_thread = std::thread::Builder::new()
             .name("orca-poller".into())
             .spawn(move || {
@@ -712,6 +853,7 @@ impl Poller {
                     repaint.as_deref(),
                     &snap_tx,
                     &cmd_rx,
+                    cards,
                 )
             })
             .expect("spawn poller thread");
@@ -745,7 +887,7 @@ impl Poller {
             PollerCommand::WatchScreen(_) | PollerCommand::RefreshScreen => {
                 let _ = self.screen_commands.send(cmd);
             }
-            PollerCommand::RefreshNow => {
+            PollerCommand::RefreshNow | PollerCommand::SessionIdentities(_) => {
                 let _ = self.commands.send(cmd);
             }
             PollerCommand::Shutdown => {
@@ -810,7 +952,8 @@ fn screen_loop(
         match command {
             Ok(PollerCommand::WatchScreen(handle)) => watch.set(handle, start.elapsed()),
             Ok(PollerCommand::RefreshScreen) => watch.refresh(start.elapsed()),
-            Ok(PollerCommand::RefreshNow) | Err(RecvTimeoutError::Timeout) => {}
+            Ok(PollerCommand::RefreshNow | PollerCommand::SessionIdentities(_))
+            | Err(RecvTimeoutError::Timeout) => {}
             Ok(PollerCommand::Shutdown) | Err(RecvTimeoutError::Disconnected) => return,
         }
     }
@@ -823,6 +966,7 @@ fn run_loop(
     repaint: Option<&Repaint>,
     snapshots: &Sender<ClanData>,
     commands: &Receiver<PollerCommand>,
+    mut cards: cards::CardPoller,
 ) {
     let start = Instant::now();
     let mut state = PollState::new(config);
@@ -831,21 +975,30 @@ fn run_loop(
             state.tick_with_screens(source, screens, start.elapsed(), wall_clock_ms())
         }));
         match result {
-            Ok(Some(snapshot)) => match snapshots.try_send(snapshot) {
-                Ok(()) => {
-                    if let Some(repaint) = repaint {
-                        repaint();
+            Ok(Some(mut snapshot)) => {
+                cards.enrich(&mut snapshot.worktrees);
+                match snapshots.try_send(snapshot) {
+                    Ok(()) => {
+                        if let Some(repaint) = repaint {
+                            repaint();
+                        }
                     }
+                    Err(TrySendError::Full(_)) => log::debug!("UI behind; dropped a clan snapshot"),
+                    Err(TrySendError::Disconnected(_)) => return,
                 }
-                Err(TrySendError::Full(_)) => log::debug!("UI behind; dropped a clan snapshot"),
-                Err(TrySendError::Disconnected(_)) => return,
-            },
+            }
             Ok(None) => {}
             Err(_) => log::error!("poll cycle panicked; continuing"),
         }
         let wait = state.next_due().saturating_sub(start.elapsed());
         match commands.recv_timeout(wait) {
             Ok(PollerCommand::RefreshNow) => state.force_all(),
+            Ok(PollerCommand::SessionIdentities(terminals)) => {
+                state.session_evidence = terminals
+                    .into_iter()
+                    .map(|t| (t.handle.clone(), t))
+                    .collect();
+            }
             // Routed to the screen thread by `Poller::send`.
             Ok(PollerCommand::WatchScreen(_) | PollerCommand::RefreshScreen) => {}
             Ok(PollerCommand::Shutdown) | Err(RecvTimeoutError::Disconnected) => return,
@@ -919,6 +1072,7 @@ mod tests {
         runs: usize,
         workers: usize,
         tasks: Vec<String>,
+        gates: Vec<String>,
         inbox: usize,
         screens: Vec<String>,
     }
@@ -934,10 +1088,14 @@ mod tests {
         terminals: Vec<Terminal>,
         runs: Vec<Run>,
         workers: Vec<Worker>,
+        process_evidence: BTreeMap<String, crate::orca::processes::AgentProcess>,
+        fail_processes: bool,
         fail_terminals: bool,
         fail_runs: bool,
         fail_tasks_for: Option<String>,
         fail_screen: bool,
+        fail_gates: bool,
+        gates: Vec<crate::orca::gates::Gate>,
         /// Screen rows per handle; others get a generic line.
         screen_rows: BTreeMap<String, Vec<String>>,
         calls: Calls,
@@ -950,6 +1108,29 @@ mod tests {
     }
 
     impl ClanSource for Fake {
+        fn agent_processes(
+            &self,
+            _: &[Terminal],
+        ) -> Result<BTreeMap<String, crate::orca::processes::AgentProcess>, OrcaError> {
+            self.with(|s| {
+                if s.fail_processes {
+                    Err(api_error("process scan unavailable"))
+                } else {
+                    Ok(s.process_evidence.clone())
+                }
+            })
+        }
+
+        fn gates(&self, run: &str) -> Result<Vec<crate::orca::gates::Gate>, OrcaError> {
+            self.with(|s| {
+                s.calls.gates.push(run.into());
+                if s.fail_gates {
+                    Err(api_error("gate list failed"))
+                } else {
+                    Ok(s.gates.clone())
+                }
+            })
+        }
         fn terminals(&self) -> Result<Vec<Terminal>, OrcaError> {
             self.with(|s| {
                 s.calls.terminals += 1;
@@ -1037,6 +1218,65 @@ mod tests {
     }
 
     #[test]
+    fn process_recovery_survives_polls_and_restart_but_not_incarnation_changes_or_scan_failure() {
+        use crate::orca::processes::AgentProcess;
+        let fake = Fake::default();
+        fake.with(|s| {
+            s.terminals = vec![Terminal {
+                handle: "coord".into(),
+                pty_id: Some("pty".into()),
+                incarnation_id: Some("one".into()),
+                connected: true,
+                writable: true,
+                orphaned: true,
+                ..Default::default()
+            }];
+            s.process_evidence.insert(
+                "coord".into(),
+                AgentProcess::Running {
+                    agent: AgentIdentity::Claude,
+                    foreground: true,
+                },
+            );
+        });
+        let mut poll = PollState::new(PollerConfig::default());
+        for seconds in [0, 2] {
+            let data = poll
+                .tick(&fake, Duration::from_secs(seconds), seconds as i64 * 1000)
+                .unwrap();
+            assert_eq!(
+                data.terminals[0].agent_identity,
+                Some(AgentIdentity::Claude)
+            );
+            assert!(crate::detect::claude_session_live(&data.terminals[0]));
+        }
+        let restarted = PollState::new(PollerConfig::default())
+            .tick(&fake, Duration::ZERO, 3000)
+            .unwrap();
+        assert!(crate::detect::claude_session_live(&restarted.terminals[0]));
+        fake.with(|s| s.terminals[0].incarnation_id = Some("replacement".into()));
+        let replaced = poll.tick(&fake, Duration::from_secs(4), 4000).unwrap();
+        assert_eq!(replaced.terminals[0].agent_process, AgentProcess::Unknown);
+        assert_eq!(replaced.terminals[0].agent_identity, None);
+        fake.with(|s| s.fail_processes = true);
+        let failed = poll.tick(&fake, Duration::from_secs(10), 10_000).unwrap();
+        assert_eq!(failed.terminals[0].agent_process, AgentProcess::Unknown);
+        assert!(!crate::detect::claude_session_live(&failed.terminals[0]));
+        fake.with(|s| {
+            s.fail_processes = false;
+            s.terminals[0].agent_identity = Some(AgentIdentity::Claude);
+            s.process_evidence
+                .insert("coord".into(), AgentProcess::Absent);
+        });
+        let exited = poll.tick(&fake, Duration::from_secs(20), 20_000).unwrap();
+        assert_eq!(exited.terminals[0].agent_identity, None);
+        assert!(
+            exited.agent_history.contains("coord"),
+            "exited agents must never become objects"
+        );
+    }
+
+    #[test]
     fn default_config_matches_spec() {
         let c = PollerConfig::default();
         assert_eq!(c.terminals, secs(2));
@@ -1091,6 +1331,7 @@ mod tests {
             assert_eq!(s.calls.runs, 2);
             assert_eq!(s.calls.workers, 2);
             assert_eq!(s.calls.tasks, vec!["r1", "r1"]);
+            assert_eq!(s.calls.gates, vec!["r1", "r1"]);
             assert_eq!(s.calls.inbox, 4);
         });
         assert_eq!(snapshots, 12);
@@ -1511,6 +1752,26 @@ mod tests {
     }
 
     #[test]
+    fn prompt_sampler_uses_session_identity_but_rejects_exited_agents() {
+        let mut terminals = vec![agent("hooked", None, None), agent("rollout", None, None)];
+        terminals[0].session_identity = Some(AgentIdentity::Claude);
+        terminals[1].session_identity = Some(AgentIdentity::Codex);
+        assert_eq!(
+            prompt_sample_candidates(&terminals, NOW_MS, secs(20)).len(),
+            2
+        );
+        terminals[0].agent_process = crate::orca::processes::AgentProcess::Absent;
+        assert_eq!(
+            prompt_sample_candidates(&terminals, NOW_MS, secs(20))[0].handle,
+            "rollout"
+        );
+        let mut replaced = terminals[1].clone();
+        replaced.pty_id = Some("new-pty".into());
+        replaced.copy_session_identity(&terminals[1]);
+        assert!(replaced.effective_identity().is_none());
+    }
+
+    #[test]
     fn prompt_sample_candidates_are_idle_live_agents() {
         let idle = Some(NOW_MS - 21_000);
         let terminals = vec![
@@ -1593,7 +1854,12 @@ mod tests {
             NOW_MS,
         );
         assert_eq!(fake.with(|s| s.calls.screens.len()), 5, "budget");
-        assert_eq!(verdicts.get("t1"), Some(&Some(PromptKind::Permission)));
+        assert_eq!(
+            verdicts.get("t1"),
+            Some(&Some(PromptKind::Permission {
+                options: vec!["Yes".into(), "No".into()]
+            }))
+        );
         assert_eq!(verdicts.get("t0"), Some(&None));
         assert_eq!(verdicts.len(), 5);
 
@@ -1699,5 +1965,34 @@ mod tests {
             slow.tick_with_screens(&fake, &fake, secs(10), NOW_MS + 10_000)
                 .is_some()
         );
+    }
+
+    #[test]
+    fn gates_keep_last_good_on_failure_then_prune_inactive_runs() {
+        let fake = Fake::default();
+        fake.with(|s| {
+            s.runs = vec![run("r1", None, Some(NOW_MS))];
+            s.gates = crate::orca::gates::parse_gate_list(include_bytes!(
+                "../tests/fixtures/orca/gate_list.json"
+            ))
+            .unwrap();
+        });
+        let mut state = PollState::new(PollerConfig::default());
+        let first = state.tick(&fake, secs(0), NOW_MS).unwrap();
+        assert_eq!(first.gates["r1"].len(), 1);
+        fake.with(|s| s.fail_gates = true);
+        let failed = state.tick(&fake, secs(10), NOW_MS).unwrap();
+        assert_eq!(first.gates, failed.gates);
+        assert!(failed.errors.iter().any(|e| e.contains("gate list for r1")));
+        fake.with(|s| {
+            s.fail_gates = false;
+            s.gates.clear();
+        });
+        let resolved = state.tick(&fake, secs(20), NOW_MS).unwrap();
+        assert!(resolved.gates["r1"].is_empty());
+        assert!(resolved.errors.is_empty());
+        fake.with(|s| s.runs.clear());
+        let inactive = state.tick(&fake, secs(30), NOW_MS).unwrap();
+        assert!(inactive.gates.is_empty());
     }
 }

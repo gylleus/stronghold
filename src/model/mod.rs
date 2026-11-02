@@ -1,7 +1,8 @@
 //! `ClanSnapshot`: runs, nodes and edges built from Orca and Claude data.
 
+mod history;
 mod king;
-mod label;
+pub(crate) mod label;
 mod repo;
 mod state;
 mod subagent;
@@ -87,6 +88,7 @@ pub enum NodeKind {
     Envoy,
     /// The short-lived Ledger maintenance session, identified by terminal handle.
     Lorekeeper,
+    Inspector,
     /// A Claude subagent under a terminal (M3).
     Subagent,
     /// The clan's hub, linked to every coordinator and loose terminal; broadcasts start here.
@@ -112,6 +114,7 @@ pub enum NodeState {
 pub struct Node {
     pub id: NodeId,
     pub kind: NodeKind,
+    /// Full display name. Renderers shorten it to fit; hover details retain the original.
     pub label: String,
     /// Set for live terminals and for workers (their last known terminal).
     pub terminal_handle: Option<String>,
@@ -126,6 +129,7 @@ pub struct Node {
     pub branch: Option<String>,
     pub last_output_ms: Option<i64>,
     pub preview: Option<String>,
+    pub status_summary: Option<crate::status_summary::Summary>,
     pub state: NodeState,
     pub worker_state: Option<WorkerState>,
     pub dispatch_status: Option<DispatchStatus>,
@@ -139,6 +143,17 @@ pub struct Node {
 }
 
 impl Node {
+    /// Ended dispatches without a terminal are past attempts, except released workers
+    /// still fading. Maintenance sessions also disappear when their pass ends.
+    pub fn is_history(&self) -> bool {
+        (matches!(self.kind, NodeKind::Inspector | NodeKind::Lorekeeper)
+            && (!self.live || self.released_at_ms.is_some() || self.state == NodeState::Done))
+            || (self.kind == NodeKind::Worker
+                && !self.live
+                && self.released_at_ms.is_none()
+                && dispatch_ended(self))
+    }
+
     pub fn is_parked(&self) -> bool {
         self.parked_at_ms.is_some()
     }
@@ -216,6 +231,12 @@ pub struct RunSummary {
 /// A point-in-time view of the whole clan.
 #[derive(Debug, Clone, Default)]
 pub struct ClanSnapshot {
+    pub run_failures: BTreeMap<String, Vec<crate::whip::rules::failures::Failure>>,
+    pub waiting_on_karl: crate::waiting::WaitingOnKarl,
+    pub worktree_cards: BTreeMap<String, crate::orca::spawn::Worktree>,
+    /// Hold presence is driven by the setting, independent of a pass terminal.
+    pub inspector_enabled: bool,
+    pub inspector_target: Option<NodeId>,
     /// Tool activity of the current Ledger maintenance session.
     pub lorekeeper_activity: Option<crate::traffic::ledger::lorekeeper::RecentActivity>,
     pub built_at_ms: i64,
@@ -223,11 +244,17 @@ pub struct ClanSnapshot {
     pub runs: Vec<RunSummary>,
     /// Live terminals in `terminal list` order, then non-live workers.
     pub nodes: Vec<Node>,
+    /// Past dispatches, excluded from presence, counts, search and edges.
+    pub history: Vec<Node>,
+    /// Confirmed plain terminals, separate from every dwarf workflow.
+    pub objects: Vec<Node>,
     pub edges: Vec<Edge>,
     /// Attendant node per run id, for runs whose recorded coordinator is an attendant
     /// forwarding to the real one; see [`crate::clan::RunRoles`].
     pub attendants: BTreeMap<String, NodeId>,
     index: HashMap<NodeId, usize>,
+    /// Pending report ids, used to dismiss closed report-only nodes.
+    pub pending_reports: HashMap<NodeId, String>,
 }
 
 impl ClanSnapshot {
@@ -273,12 +300,23 @@ impl ClanSnapshot {
         let worker_for_terminal = pick_worker_per_terminal(data);
 
         let mut nodes = Vec::new();
+        let mut objects = Vec::new();
         for terminal in &data.terminals {
+            let mut identified = terminal.clone();
+            if let Some(claude) = claude {
+                claude.apply_identities(std::slice::from_mut(&mut identified));
+            }
+            let terminal = &identified;
             let handle = terminal.handle.as_str();
-            let node = if let Some(run_id) = coordinator_run.get(handle) {
+            let mut node = if let Some(run_id) = coordinator_run.get(handle) {
                 let mut node =
                     terminal_node(terminal, NodeKind::Coordinator, now_ms, data, stalled);
                 node.run_id = Some((*run_id).to_string());
+                if let Some(objective) = data.run(run_id).and_then(|r| r.objective.as_deref())
+                    && let Some(objective) = label::display_label(objective)
+                {
+                    node.label = label::truncate_label(objective);
+                }
                 node
             } else if let Some(run_id) = attendant_run.get(handle) {
                 let mut node = terminal_node(terminal, NodeKind::Attendant, now_ms, data, stalled);
@@ -289,28 +327,56 @@ impl ClanSnapshot {
             } else {
                 terminal_node(terminal, NodeKind::Terminal, now_ms, data, stalled)
             };
-            nodes.push(node);
+            let has_session = claude
+                .and_then(|c| c.session_by_handle.get(handle))
+                .is_some_and(|m| !matches!(m, crate::claude::sessions::SessionMatch::None));
+            if !has_session && plain_terminal(&node, terminal, data) {
+                node.label = data.plain_commands[handle].clone();
+                objects.push(node);
+            } else {
+                nodes.push(node);
+            }
         }
 
         let live_runs: BTreeSet<String> = nodes.iter().filter_map(|n| n.run_id.clone()).collect();
 
+        let mut history = Vec::new();
         for worker in &data.workers {
             let Some(run_id) = worker.run_id.as_deref() else {
                 continue;
             };
             let handle = worker.agent_terminal_handle.as_deref();
-            // A live terminal is already shown, as this or a more recent dispatch.
-            if handle.is_some_and(|h| live.contains_key(h)) || !live_runs.contains(run_id) {
+            if !live_runs.contains(run_id) {
                 continue;
             }
             let mut node = worker_node(data, worker, None, now_ms, stalled);
+            node.preview = history::attempt_reason(data, worker);
+            // A reused terminal represents only its selected dispatch. Preserve ended
+            // attempts under dispatch ids so they can still be inspected.
+            if handle.is_some_and(|h| live.contains_key(h)) {
+                if dispatch_ended(&node)
+                    && !nodes
+                        .iter()
+                        .any(|n| n.run_id == node.run_id && n.dispatch_id == node.dispatch_id)
+                {
+                    history.push(node);
+                }
+                continue;
+            }
             if worker.terminal_state == Some(WorkerTerminalState::Released) {
                 match released_at_ms(worker) {
                     Some(at) if now_ms - at <= RELEASED_FADE_MS => node.released_at_ms = Some(at),
-                    _ => continue,
+                    _ => {
+                        history.push(node);
+                        continue;
+                    }
                 }
             }
-            nodes.push(node);
+            if node.is_history() {
+                history.push(node);
+            } else {
+                nodes.push(node);
+            }
         }
 
         let mut subagent_edges = Vec::new();
@@ -372,13 +438,34 @@ impl ClanSnapshot {
         edges.extend(subagent_edges);
 
         let mut snapshot = Self {
+            run_failures: data
+                .runs
+                .iter()
+                .map(|r| {
+                    (
+                        r.id.clone(),
+                        crate::whip::rules::failures::for_run(data, &r.id),
+                    )
+                })
+                .collect(),
+            waiting_on_karl: Default::default(),
+            worktree_cards: data
+                .worktrees
+                .iter()
+                .map(|w| (w.path.clone(), w.clone()))
+                .collect(),
             lorekeeper_activity: None,
+            inspector_enabled: false,
+            inspector_target: None,
             built_at_ms: now_ms,
             runs,
             nodes,
+            history,
+            objects,
             edges,
             attendants: run_attendants,
             index,
+            pending_reports: HashMap::new(),
         };
         snapshot.add_king();
         snapshot
@@ -388,7 +475,8 @@ impl ClanSnapshot {
     /// attendants whose run has no coordinator, replacing any earlier king, and reindexes. [`ClanSnapshot::build`] calls it; tests that assemble
     /// snapshots by hand can too.
     pub fn add_king(&mut self) {
-        self.nodes.retain(|n| n.kind != NodeKind::King);
+        self.nodes
+            .retain(|n| n.kind != NodeKind::King && !n.is_history());
         self.edges.retain(|e| e.kind != EdgeKind::King);
         let king = king::king_node(&self.nodes);
         let spokes: Vec<Edge> = self
@@ -402,6 +490,7 @@ impl ClanSnapshot {
                             | NodeKind::Terminal
                             | NodeKind::Envoy
                             | NodeKind::Lorekeeper
+                            | NodeKind::Inspector
                     ) || self.coordinator_gone(n))
             })
             .map(|n| Edge {
@@ -420,6 +509,23 @@ impl ClanSnapshot {
             .collect();
     }
 
+    /// Waiting is calm even when an older whip tick still calls the terminal stalled.
+    pub fn apply_waiting_on_karl(&mut self, waiting: crate::waiting::WaitingOnKarl) {
+        for node in &mut self.nodes {
+            if waiting.nodes.contains(&node.id) {
+                node.state = king::waiting_state(node.state);
+                if node.state != NodeState::NeedsInput {
+                    node.preview = Some(match node.preview.take() {
+                        Some(text) => format!("Waiting on Karl · {text}"),
+                        None => "Waiting on Karl".into(),
+                    });
+                }
+            }
+        }
+        self.waiting_on_karl = waiting;
+        self.add_king();
+    }
+
     /// Marks the live agent terminals in `waiting` (by handle: the question they wait on the user
     /// to answer) as NeedsInput, with the question as their preview. Done, failed and
     /// non-live nodes keep their state. Envoy questions never block intake; call
@@ -428,6 +534,9 @@ impl ClanSnapshot {
     pub fn mark_waiting(&mut self, waiting: &BTreeMap<String, String>) {
         if waiting.is_empty() {
             return;
+        }
+        for handle in waiting.keys() {
+            self.restore_object(handle);
         }
         for node in &mut self.nodes {
             let Some(question) = node
@@ -449,11 +558,22 @@ impl ClanSnapshot {
         self.add_king();
     }
 
+    fn restore_object(&mut self, handle: &str) {
+        if let Some(i) = self
+            .objects
+            .iter()
+            .position(|n| n.terminal_handle.as_deref() == Some(handle))
+        {
+            self.nodes.push(self.objects.remove(i));
+        }
+    }
+
     /// Identity follows the handle even when the agent rewrites its terminal title.
     pub fn mark_envoy(&mut self, handle: Option<&str>, status: crate::envoy::EnvoyStatus) {
         let Some(handle) = handle else {
             return;
         };
+        self.restore_object(handle);
         for node in &mut self.nodes {
             if node.live
                 && node.kind != NodeKind::Subagent
@@ -471,6 +591,7 @@ impl ClanSnapshot {
         let Some(handle) = handle else {
             return;
         };
+        self.restore_object(handle);
         for node in &mut self.nodes {
             if node.live
                 && node.kind != NodeKind::Subagent
@@ -478,6 +599,59 @@ impl ClanSnapshot {
             {
                 node.kind = NodeKind::Lorekeeper;
                 node.label = "Lorekeeper".into();
+            }
+        }
+        self.add_king();
+    }
+
+    pub fn mark_inspector(&mut self, handle: Option<&str>) {
+        let Some(handle) = handle else {
+            return;
+        };
+        self.restore_object(handle);
+        for node in &mut self.nodes {
+            if node.live
+                && node.kind != NodeKind::Subagent
+                && node.terminal_handle.as_deref() == Some(handle)
+            {
+                node.kind = NodeKind::Inspector;
+                node.label = "Inspector".into();
+            }
+        }
+        self.add_king();
+    }
+
+    /// Annotate existing dwarves. Reports outlive their sessions in the reports list;
+    /// they never create a stand-in or extend a released dwarf's lifetime in the hold.
+    pub fn apply_reports(&mut self, entries: &[crate::attention::Entry]) {
+        self.pending_reports.clear();
+        for entry in entries
+            .iter()
+            .filter(|e| e.report.as_ref().is_some_and(|r| !r.acknowledged))
+        {
+            self.restore_object(&entry.handle);
+        }
+        self.add_king();
+        for entry in entries {
+            let Some(report) = &entry.report else {
+                continue;
+            };
+            if report.acknowledged {
+                continue;
+            }
+            let id = NodeId(entry.node_id.clone());
+            if self.pending_reports.contains_key(&id) {
+                continue;
+            }
+            self.pending_reports.insert(id.clone(), report.id.clone());
+            if let Some(&i) = self.index.get(&id) {
+                let node = &mut self.nodes[i];
+                // Todos wait for a human task, not an answer at the CLI prompt. Preserve
+                // the real prompt state so Karl can still use native shell mode.
+                if report.needs_input() && !report.is_todo() && node.live {
+                    node.state = NodeState::NeedsInput;
+                }
+                node.preview = Some(report.summary_at(self.built_at_ms));
             }
         }
         self.add_king();
@@ -493,6 +667,14 @@ impl ClanSnapshot {
         let mut changed = false;
         for f in finished {
             let id = NodeId(f.node_id.clone());
+            if f.is_maintenance_pass() {
+                self.nodes.retain(|n| n.id != id);
+                self.objects.retain(|n| n.id != id);
+                self.edges.retain(|e| e.from != id && e.to != id);
+                // Reindex before reading another finish row after removing a node.
+                self.add_king();
+                continue;
+            }
             let summary = format!("{}: {}", f.outcome.verb(), f.summary);
             if let Some(&i) = self.index.get(&id) {
                 let node = &mut self.nodes[i];
@@ -507,12 +689,9 @@ impl ClanSnapshot {
                 continue;
             }
             self.nodes.push(Node {
+                status_summary: None,
                 id: id.clone(),
-                kind: if f.kind == Some(NodeKind::Lorekeeper) {
-                    NodeKind::Lorekeeper
-                } else {
-                    NodeKind::Terminal
-                },
+                kind: NodeKind::Terminal,
                 label: f.label.clone(),
                 terminal_handle: f.handle.clone(),
                 live: false,
@@ -711,17 +890,22 @@ fn terminal_node(
         ..StateInputs::new(Some(terminal), None, now_ms)
     };
     Node {
+        status_summary: None,
         id: NodeId::terminal(&terminal.handle),
         kind,
         label: data
             .worktree_name(terminal.worktree_path.as_deref())
-            .map_or_else(|| label::terminal_label(terminal), label::truncate_label),
+            .and_then(label::display_label)
+            .map_or_else(
+                || label::terminal_label(terminal),
+                |name| name.trim().to_string(),
+            ),
         terminal_handle: Some(terminal.handle.clone()),
         live: true,
         run_id: None,
         task_id: None,
         dispatch_id: None,
-        agent: terminal.agent_identity.clone(),
+        agent: terminal.effective_identity().cloned(),
         worktree_path: terminal.worktree_path.clone(),
         branch: terminal.branch_name().map(str::to_string),
         last_output_ms: terminal.last_output_at.as_ref().and_then(|t| t.epoch_ms()),
@@ -746,6 +930,7 @@ fn worker_node(
     let mut node = match terminal {
         Some(t) => terminal_node(t, NodeKind::Worker, now_ms, data, stalled),
         None => Node {
+            status_summary: None,
             id: NodeId::dispatch(worker.run_id.as_deref().unwrap_or(""), &worker.dispatch_id),
             kind: NodeKind::Worker,
             label: String::new(),
@@ -767,6 +952,16 @@ fn worker_node(
             parked_at_ms: None,
         },
     };
+    if node.worktree_path.is_none()
+        && let Some(worktree) = worker
+            .resource
+            .as_ref()
+            .and_then(|r| r.worktree_id.as_ref())
+            .and_then(|id| data.worktrees.iter().find(|w| &w.id == id))
+    {
+        node.worktree_path = Some(worktree.path.clone());
+        node.branch = worktree.branch_name().map(str::to_owned);
+    }
     node.kind = NodeKind::Worker;
     node.run_id = worker.run_id.clone();
     node.task_id = worker.task_id.clone();
@@ -774,7 +969,7 @@ fn worker_node(
     node.worker_state = worker.worker_state.clone();
     node.dispatch_status = worker.dispatch_status.clone();
     node.worker_terminal_state = worker.terminal_state.clone();
-    let worktree_name = data.worktree_name(terminal.and_then(|t| t.worktree_path.as_deref()));
+    let worktree_name = data.worktree_name(node.worktree_path.as_deref());
     node.label = label::worker_label(task, worktree_name, terminal, worker);
     node.state = derive_state(&StateInputs {
         needs_input: terminal.and_then(|t| data.screen_needs_input(&t.handle)),
@@ -788,4 +983,18 @@ fn worker_node(
         ..StateInputs::new(terminal, Some(worker), now_ms)
     });
     node
+}
+
+/// Unknown detection never removes a dwarf. A role, task, dispatch, current agent or any
+/// historical run/worker association overrides the process sampler's positive evidence.
+fn plain_terminal(node: &Node, terminal: &Terminal, data: &ClanData) -> bool {
+    data.errors.is_empty()
+        && node.kind == NodeKind::Terminal
+        && node.agent.is_none()
+        && !data.agent_history.contains(&terminal.handle)
+        && node.run_id.is_none()
+        && node.task_id.is_none()
+        && node.dispatch_id.is_none()
+        && data.plain_commands.contains_key(&terminal.handle)
+        && !data.terminal_has_assignment(&terminal.handle)
 }

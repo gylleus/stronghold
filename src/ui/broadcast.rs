@@ -32,6 +32,7 @@ pub struct BroadcastComposer {
     stage: Stage,
     /// A send was confirmed since [`BroadcastComposer::take_sent`] last looked.
     sent: bool,
+    sent_targets: Vec<String>,
 }
 
 impl Default for BroadcastComposer {
@@ -42,6 +43,7 @@ impl Default for BroadcastComposer {
             repo_filter: None,
             stage: Stage::Compose,
             sent: false,
+            sent_targets: Vec::new(),
         }
     }
 }
@@ -54,6 +56,10 @@ impl BroadcastComposer {
     /// Whether a send was confirmed since the last call (for the farm's ripple).
     pub fn take_sent(&mut self) -> bool {
         std::mem::take(&mut self.sent)
+    }
+
+    pub fn take_sent_targets(&mut self) -> Vec<String> {
+        std::mem::take(&mut self.sent_targets)
     }
 
     /// Draws the composer. `make_sender` is called once, when the user confirms a send.
@@ -279,6 +285,8 @@ impl BroadcastComposer {
                     plan.deliveries.clone(),
                     Some(Box::new(move || repaint.request_repaint())),
                 );
+                self.sent_targets
+                    .extend(plan.deliveries.iter().map(|d| d.coordinator_handle.clone()));
                 self.stage = Stage::Sending { plan, job };
                 self.sent = true;
             } else if ui.button("Back").clicked() {

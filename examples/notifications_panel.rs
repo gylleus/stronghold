@@ -1,7 +1,7 @@
 //! The notifications panel on synthetic entries: unread, read, a repeat and one expanded.
 //!
 //! `cargo run --example notifications_panel [--shot out.png] [--light]`: with `--shot`, saves a
-//! screenshot after a moment and exits.
+//! screenshot after a moment and exits. Add `--denied` to include the permission banner.
 
 use std::time::{Duration, Instant};
 
@@ -39,6 +39,7 @@ fn entry(
         target: agent.map(|a| format!("term_{a}")),
         sender: agent.map(|a| format!("term_{a}")),
         agent_label: agent.map(Into::into),
+        report_badge: None,
         count,
         read,
     }
@@ -46,7 +47,7 @@ fn entry(
 
 /// Oldest first, as the history keeps them.
 fn entries() -> Vec<Entry> {
-    vec![
+    let mut entries = vec![
         entry(
             1,
             95,
@@ -108,11 +109,21 @@ fn entries() -> Vec<Entry> {
             1,
             false,
         ),
-    ]
+    ];
+    entries[2].title = "✓".into();
+    entries[2].report_badge = Some("✓".into());
+    entries[2].agent_label = Some("Envoy DM scope fix".into());
+    entries[2].message = "Merged the scope fix; tests passed.".into();
+    entries[3].title = "!".into();
+    entries[3].report_badge = Some("!".into());
+    entries[3].agent_label = Some("Recs v2 editor PR".into());
+    entries[3].message = "Ready for your review.".into();
+    entries
 }
 
 struct Demo {
     panel: NotificationsPanel,
+    denied: bool,
     entries: Vec<Entry>,
     shot: Option<String>,
     since: Instant,
@@ -122,10 +133,19 @@ struct Demo {
 impl eframe::App for Demo {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
+        if self.denied {
+            egui::Panel::top("permission")
+                .frame(egui::Frame::NONE)
+                .show(ui, |ui| {
+                    // Static fixture: no settings, notification center, or live app actions.
+                    let _ = stronghold::ui::notifications::denied_banner(ui);
+                });
+        }
         egui::CentralPanel::default()
             .frame(egui::Frame::NONE)
             .show(ui, |ui| {
-                self.panel.show(ui, &self.entries, false, false, now_ms());
+                self.panel
+                    .show(ui, &self.entries, false, false, false, now_ms());
             });
         let Some(path) = &self.shot else { return };
         if !self.shooting && self.since.elapsed() > Duration::from_millis(1500) {
@@ -160,11 +180,18 @@ fn main() -> eframe::Result {
         .iter()
         .position(|a| a == "--shot")
         .and_then(|i| args.get(i + 1).cloned());
+    let denied = args.iter().any(|a| a == "--denied");
     let light = args.iter().any(|a| a == "--light");
     eframe::run_native(
         "notifications panel",
         eframe::NativeOptions {
-            viewport: egui::ViewportBuilder::default().with_inner_size(WINDOW),
+            persistence_path: std::env::var_os("STRONGHOLD_DATA_DIR")
+                .map(|dir| std::path::PathBuf::from(dir).join("notifications-example.ron")),
+            viewport: egui::ViewportBuilder::default().with_inner_size(if denied {
+                [900.0, 600.0]
+            } else {
+                WINDOW
+            }),
             ..Default::default()
         },
         Box::new(move |cc| {
@@ -176,6 +203,7 @@ fn main() -> eframe::Result {
             panel.expand(3);
             Ok(Box::new(Demo {
                 panel,
+                denied,
                 entries: entries(),
                 shot,
                 since: Instant::now(),

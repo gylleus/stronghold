@@ -175,7 +175,7 @@ fn route(core: &mut AppEnvoy, id: &str) -> Draft {
         &command(
             "envoy",
             "envoy_route",
-            json!({"id":id,"conversation":"C123","destination_kind":"agent","rationale":"Fixture"}),
+            json!({"id":id,"conversation":"C123","destination_kind":"agent","rationale":"Fixture","content_kind":"factual"}),
         ),
     )
     .unwrap();
@@ -234,6 +234,7 @@ fn gateway_mcp_to_event_route_approval_fast_reply_and_safe_terminal_delivery() {
     core.panel_action(
         crate::ui::envoy::DraftAction::Approve {
             id: draft.id.clone(),
+            revision: draft.revision,
             text: draft.text.clone(),
         },
         false,
@@ -245,7 +246,8 @@ fn gateway_mcp_to_event_route_approval_fast_reply_and_safe_terminal_delivery() {
     assert_eq!(
         sent.lock().unwrap()[0].text,
         format!(
-            "Request from dwarf:\n\n{ask}\n\n{}",
+            "{}\n\n{}",
+            ask.trim_end(),
             crate::envoy::drafts::attribution()
         )
     );
@@ -347,6 +349,7 @@ fn claimed_instruction_waits_for_click_under_auto_policy() {
     core.panel_action(
         crate::ui::envoy::DraftAction::Approve {
             id: draft.id.clone(),
+            revision: draft.revision,
             text: draft.text.clone(),
         },
         false,
@@ -365,10 +368,13 @@ fn claimed_instruction_waits_for_click_under_auto_policy() {
         })
         .collect();
     assert_eq!(sent.len(), 1);
-    assert!(sent[0].text.starts_with(&format!(
-        "Request from dwarf (on {}'s instruction):\n\nReview abc012def",
-        crate::user::name()
-    )));
+    assert_eq!(
+        sent[0].text,
+        format!(
+            "Review abc012def\n\n{}",
+            crate::envoy::drafts::attribution()
+        )
+    );
     let loaded = AppEnvoy::load(dir.path().into());
     assert_eq!(loaded.drafts()[0].approved_at, approved.approved_at);
     assert_eq!(loaded.drafts()[0].approved_by, approved.approved_by);
@@ -457,7 +463,10 @@ fn auto_veto_cancel_dry_run_and_restart_keep_manual_drafts_manual() {
         let id = submit(&mut core, "cancel ask");
         let draft = route(&mut core, &id);
         core.panel_action(
-            crate::ui::envoy::DraftAction::Reject(draft.id.clone()),
+            crate::ui::envoy::DraftAction::Reject {
+                id: draft.id.clone(),
+                revision: draft.revision,
+            },
             false,
             |_| false,
         )

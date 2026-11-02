@@ -106,6 +106,9 @@ impl HookMappings {
 
     /// Orca's pane key for a terminal, `<tabId>:<leafId>`.
     pub fn pane_key(terminal: &Terminal) -> Option<String> {
+        if terminal.orphaned {
+            return terminal.recorded_pane_key.clone();
+        }
         Some(format!(
             "{}:{}",
             terminal.tab_id.as_deref()?,
@@ -271,7 +274,9 @@ impl SessionLocator {
 
     /// Maps Claude terminals (by handle) to sessions as of `now_ms`.
     ///
-    /// Hook mappings win. Remaining terminals are grouped by worktree: a lone
+    /// Hook mappings also recover terminals whose Orca agent identity is absent.
+    /// Other explicit agent identities are never overridden. Only identified
+    /// Claude terminals enter the worktree heuristic: a lone
     /// terminal gets the newest recent session there; when several share a
     /// worktree, the most recently active terminal gets the newest session,
     /// the next gets the second newest, and so on, all marked ambiguous.
@@ -285,17 +290,34 @@ impl SessionLocator {
         let mut claimed: HashSet<String> = HashSet::new();
         let mut groups: BTreeMap<&str, Vec<&Terminal>> = BTreeMap::new();
 
-        let claude = terminals
-            .iter()
-            .filter(|t| t.agent_identity == Some(AgentIdentity::Claude));
-        for terminal in claude {
+        for terminal in terminals {
+            if terminal.agent_process == crate::orca::processes::AgentProcess::Absent {
+                continue;
+            }
+            let identified = match terminal.agent_identity.as_ref() {
+                Some(AgentIdentity::Claude) => true,
+                None => false,
+                _ => continue,
+            };
             let cwd = terminal.worktree_path.as_deref().filter(|p| !p.is_empty());
             let hooked = hooks
-                .and_then(|h| h.session_for(terminal))
+                .and_then(|h| {
+                    // A tab hook may belong to another split pane. When inferring
+                    // identity, require this pane's hook if its key is available.
+                    if !identified && let Some(key) = HookMappings::pane_key(terminal) {
+                        h.by_pane_key.get(&key).map(String::as_str)
+                    } else {
+                        h.session_for(terminal)
+                    }
+                })
                 .and_then(|id| self.find_session(id, cwd.map(Path::new)));
             if let Some(info) = hooked {
                 claimed.insert(info.session_id.clone());
                 out.insert(terminal.handle.clone(), SessionMatch::Unique(info));
+            } else if !identified {
+                // A recent transcript in a shell's worktree is not evidence
+                // that the shell is running Claude.
+                continue;
             } else if let Some(cwd) = cwd {
                 groups.entry(cwd).or_default().push(terminal);
             } else {
@@ -394,6 +416,28 @@ mod tests {
     const MIN_MS: i64 = 60 * 1000;
     const DAY_MS: i64 = 24 * 60 * MIN_MS;
     const WT: &str = "/Users/me/orca/workspaces/app/feature-x";
+
+    #[test]
+    fn detached_pty_uses_recorded_pane_hook_after_restart() {
+        let fake = Fake::new();
+        fake.session(WT, "coordinator", NOW_MS - DAY_MS, false);
+        fake.session(WT, "newer-worker", NOW_MS, false);
+        let terminal: Terminal = serde_json::from_value(serde_json::json!({
+            "handle": "coord", "worktreePath": WT, "agentIdentity": "claude",
+            "orphaned": true, "connected": true, "writable": true,
+            "tabId": "pty:detached", "leafId": "pty:detached",
+            "recordedPaneKey": "original-tab:original-leaf"
+        }))
+        .unwrap();
+        let hooks = HookMappings {
+            by_pane_key: [("original-tab:original-leaf".into(), "coordinator".into())].into(),
+            ..Default::default()
+        };
+        let mapped = fake
+            .locator()
+            .map_terminals_at(&[terminal], Some(&hooks), NOW_MS);
+        assert_eq!(chosen_id(&mapped["coord"]), Some("coordinator"));
+    }
 
     #[test]
     fn encodes_real_project_dirs() {
@@ -601,6 +645,72 @@ mod tests {
     }
 
     #[test]
+    fn unidentified_terminals_need_an_existing_hooked_session() {
+        let fake = Fake::new();
+        fake.session(WT, "recent", NOW_MS, false);
+        fake.session(WT, "hooked", NOW_MS - 30 * DAY_MS, false);
+        let unknown = |handle| Terminal {
+            agent_identity: None,
+            ..claude(handle, WT, None)
+        };
+        let mut hooks = HookMappings::default();
+        hooks
+            .by_pane_key
+            .insert("tab-exact:leaf-exact".into(), "hooked".into());
+        hooks
+            .by_pane_key
+            .insert("tab-missing:leaf-missing".into(), "deleted".into());
+        // A sibling pane's session must not identify an unknown shell.
+        hooks
+            .by_tab_id
+            .insert("tab-sibling".into(), "recent".into());
+        hooks
+            .by_tab_id
+            .insert("tab-tabonly".into(), "hooked".into());
+        let mut tabonly = unknown("tabonly");
+        tabonly.leaf_id = None;
+        let map = fake.locator().map_terminals_at(
+            &[
+                unknown("exact"),
+                unknown("missing"),
+                unknown("shell"),
+                unknown("sibling"),
+                tabonly,
+            ],
+            Some(&hooks),
+            NOW_MS,
+        );
+        assert_eq!(map.len(), 2);
+        assert_eq!(chosen_id(&map["exact"]), Some("hooked"));
+        assert_eq!(chosen_id(&map["tabonly"]), Some("hooked"));
+    }
+
+    #[test]
+    fn claude_hooks_do_not_override_other_agent_identities() {
+        let fake = Fake::new();
+        fake.session(WT, "old-claude", NOW_MS, false);
+        let mut hooks = HookMappings::default();
+        let terminals: Vec<_> = [AgentIdentity::Codex, AgentIdentity::Other("aider".into())]
+            .into_iter()
+            .enumerate()
+            .map(|(i, identity)| {
+                let mut terminal = claude(&format!("other-{i}"), WT, None);
+                hooks.by_pane_key.insert(
+                    HookMappings::pane_key(&terminal).unwrap(),
+                    "old-claude".into(),
+                );
+                terminal.agent_identity = Some(identity);
+                terminal
+            })
+            .collect();
+        assert!(
+            fake.locator()
+                .map_terminals_at(&terminals, Some(&hooks), NOW_MS)
+                .is_empty()
+        );
+    }
+
+    #[test]
     fn shared_worktree_is_ambiguous_and_assigned_by_recency() {
         let fake = Fake::new();
         fake.session(WT, "s-new", NOW_MS - MIN_MS, false);
@@ -704,13 +814,31 @@ mod tests {
     fn live_map_orca_terminals() {
         let terminals = OrcaClient::new().terminal_list().unwrap().terminals;
         let locator = SessionLocator::default();
+        let hooks = crate::claude::hook::load_hook_mappings(
+            &crate::claude::hook::default_session_map_path(),
+        );
         let started = std::time::Instant::now();
-        let map = locator.map_terminals(&terminals, None);
+        let map = locator.map_terminals(&terminals, Some(&hooks));
         let first = started.elapsed();
         let started = std::time::Instant::now();
-        let again = locator.map_terminals(&terminals, None);
+        let again = locator.map_terminals(&terminals, Some(&hooks));
         let cached = started.elapsed();
         assert_eq!(map, again);
+
+        for terminal in terminals.iter().filter(|t| t.agent_identity.is_none()) {
+            if let Some(id) =
+                HookMappings::pane_key(terminal).and_then(|key| hooks.by_pane_key.get(&key))
+                && locator
+                    .find_session(id, terminal.worktree_path.as_deref().map(Path::new))
+                    .is_some()
+            {
+                assert_eq!(
+                    map.get(&terminal.handle).and_then(chosen_id),
+                    Some(id.as_str())
+                );
+                println!("recovered unidentified terminal {}", terminal.handle);
+            }
+        }
 
         let (mut unique, mut ambiguous, mut none) = (0, 0, 0);
         for (handle, m) in &map {
