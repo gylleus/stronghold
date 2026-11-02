@@ -10,6 +10,7 @@
 //! `--envoy-punch-at-ms 24` freezes that wobble for a reproducible native capture.
 //! `--envoy-send --shot out.png` captures the outgoing beam and camera wobble.
 //! `--spend-output N` previews the daily gold pile with synthetic usage.
+//! `--hover X,Y` holds a synthetic pointer for tooltip screenshots.
 //! `--ship-it` captures the gem shelf, a delivery and a wrap-up farewell.
 //! `--gold-rain` adds output every three seconds in the Treasury's spend tooltip.
 //! `--outline fine|regular|bold` chooses ink width.
@@ -383,14 +384,18 @@ fn main() -> eframe::Result {
                         let day = stronghold::spend::Day {
                             tokens: counts,
                             providers: [("Claude".into(), counts)].into(),
-                            models: [("Claude / demo-model".into(), counts)].into(),
+                            models: [("Claude / claude-opus-5-5".into(), counts)].into(),
                             agents: [("Claude:demo".into(), counts)].into(),
-                        };
-                        farm.spend = std::sync::Arc::new(stronghold::spend::Snapshot {
-                            days: [(stronghold::spend::today(), day)].into(),
-                            names: [("Claude:demo".into(), "Demo dwarf".into())].into(),
                             ..Default::default()
-                        });
+                        };
+                        farm.spend = std::sync::Arc::new(
+                            stronghold::spend::Snapshot {
+                                days: [(stronghold::spend::today(), day)].into(),
+                                names: [("Claude:demo".into(), "Demo dwarf".into())].into(),
+                                ..Default::default()
+                            }
+                            .with_estimates(),
+                        );
                     }
                     if args.iter().any(|a| a == "--resting-collapsed") {
                         farm.toggle_resting_area();
@@ -419,6 +424,10 @@ fn main() -> eframe::Result {
                 ship_it: args.iter().any(|a| a == "--ship-it"),
                 voice_shots: args.iter().any(|a| a == "--voice-shots"),
                 gold_rain: args.iter().any(|a| a == "--gold-rain"),
+                hover: args.windows(2).find(|w| w[0] == "--hover").map(|w| {
+                    let (x, y) = w[1].split_once(',').expect("--hover X,Y");
+                    egui::pos2(x.parse().expect("hover x"), y.parse().expect("hover y"))
+                }),
                 gold_tick: 0,
                 three_d_shots: args.iter().any(|a| a == "--3d"),
                 climb_key: 0,
@@ -461,6 +470,7 @@ struct Demo {
     parkour_pilot: Option<parkour::Pilot>,
     scramble_survey: Option<parkour::Survey>,
     gold_rain: bool,
+    hover: Option<egui::Pos2>,
     gold_tick: u64,
     three_d_shots: bool,
     climb_key: u8,
@@ -708,6 +718,17 @@ impl Demo {
 
 impl eframe::App for Demo {
     fn raw_input_hook(&mut self, _ctx: &egui::Context, input: &mut egui::RawInput) {
+        if let Some(at) = self.hover {
+            input.events.retain(|event| {
+                !matches!(
+                    event,
+                    egui::Event::PointerMoved(_) | egui::Event::PointerGone
+                )
+            });
+            if _ctx.input(|i| i.pointer.hover_pos()) != Some(at) {
+                input.events.push(egui::Event::PointerMoved(at));
+            }
+        }
         if let Some(pilot) = &mut self.parkour_pilot {
             pilot.input(_ctx, input, &mut self.farm.three_d);
             return;
@@ -776,10 +797,11 @@ impl eframe::App for Demo {
                 day.tokens.output += 5_000;
                 day.providers.entry("Claude".into()).or_default().output += 5_000;
                 day.models
-                    .entry("Claude / demo-model".into())
+                    .entry("Claude / claude-opus-5-5".into())
                     .or_default()
                     .output += 5_000;
                 day.agents.entry("Claude:demo".into()).or_default().output += 5_000;
+                *spend = std::mem::take(spend).with_estimates();
             }
         }
         // Freeze only 3D effects for the impact capture; egui's clock stays monotonic.

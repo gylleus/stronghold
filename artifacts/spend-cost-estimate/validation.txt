@@ -1,0 +1,19 @@
+2026-11-02 · myr-t1u4 · Codex spend-cost-estimate
+
+cargo fmt --check: passed
+cargo test spend:: --lib: 18 passed (includes dashboard tests)
+cargo test ui::token_spend:: --lib: 6 passed
+cargo clippy --all-targets: passed; only existing src/ui/theme.rs warning
+cargo test: 2445 unit tests and 4 packaging tests passed; 15 unit tests and 1 doctest ignored
+An earlier full run hit a Claude worker timeout; isolated and full reruns passed.
+Follow-up: myr-t7ot. No Claude worker code changed.
+
+Native previews (synthetic data, no browser, no transcript reads):
+cargo run --example token_spend -- --shot artifacts/spend-cost-estimate/treasury.png
+cargo run --example token_spend -- --unpriced --light --shot artifacts/spend-cost-estimate/treasury-unpriced.png
+cargo run --example farm -- --spend-output 1500000 --rubble-shot --shot artifacts/spend-cost-estimate/farm.png
+cargo run --example farm -- --spend-output 1500000 --hover 1240,195 --rubble-shot --shot artifacts/spend-cost-estimate/farm-hover.png
+
+Inspected all four images. Cards and model/session rows show API estimates; unknown
+models remain visibly unpriced; the pile hover shows USD next to the token breakdown.
+Pile size and coin animation logic remain unchanged.

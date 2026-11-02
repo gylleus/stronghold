@@ -52,7 +52,7 @@ Live totals at the time of writing (all four token kinds summed):
   would count them again under the new session id. Cross-session deduplication isn't done.
 - **Truncated file.** If a transcript shrinks, it is re-read from the start. The seen-id set
   stops double counting, but tokens from removed lines stay in the total.
-- **Dollars aren't computed.** No authoritative price source exists on the machine. Orca's
+- **Dollars weren't computed in this spike.** No authoritative price source exists on the machine. Orca's
   bundle has a `MODEL_PRICING` table (per-MTok input/output/cacheRead/cacheWrite/cacheWrite1h,
   with a Sonnet long-context tier). It is an estimate, labelled `api_equivalent`, and it is
   already out of step with current model names: `claude-opus-5-5` falls back to `claude-opus-5`
@@ -67,7 +67,10 @@ Live totals at the time of writing (all four token kinds summed):
 
 1. Account quota chip in the top bar from `orca account list --json` `rateLimits`, polled slowly.
 2. Codex per-session usage: map Codex terminals to rollout files and read the last `token_count`.
-3. Optional dollar estimate if a maintained pricing source is adopted, labelled as an estimate.
+3. Implemented in myr-t1u4: the daily ledger now has an offline official-price table,
+   separate cache rates, explicit unpriced usage and clearly labelled API-equivalent estimates.
+   See [daily-spend.md](daily-spend.md#api-list-price-estimates-myr-t1u4) for assumptions
+   and checkpoint compatibility. The session-scoped tracker above remains token-only.
 
 ## Daily accounting follow-up
 

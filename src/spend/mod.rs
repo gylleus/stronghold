@@ -1,5 +1,6 @@
 //! Machine-wide, local-calendar-day usage. The worker owns all transcript and checkpoint IO.
 //! See docs/daily-spend.md for identity, delta and backfill semantics.
+pub mod pricing;
 mod worker;
 pub use worker::SpendWorker;
 #[cfg(test)]
@@ -29,6 +30,18 @@ pub struct Day {
     /// Provider/model, so identical model names from different providers remain distinct.
     pub models: BTreeMap<String, TokenCounts>,
     pub agents: BTreeMap<String, TokenCounts>,
+    /// Subset of model cache writes with an explicitly reported Claude 1h TTL.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub cache_write_1h: BTreeMap<String, u64>,
+    /// New records only: old checkpoints cannot reconstruct session/model attribution.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub agent_models: BTreeMap<String, BTreeMap<String, ModelUsage>>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct ModelUsage {
+    pub tokens: TokenCounts,
+    pub cache_write_1h: u64,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -37,6 +50,24 @@ pub struct Snapshot {
     pub names: BTreeMap<String, String>,
     pub scanning: bool,
     pub error: Option<String>,
+    pub costs: BTreeMap<String, pricing::Costs>,
+    pub all_time_cost: pricing::Costs,
+}
+
+impl Snapshot {
+    /// Run on the spend worker before publishing, or when building synthetic fixtures.
+    pub fn with_estimates(mut self) -> Self {
+        self.costs = self
+            .days
+            .iter()
+            .map(|(date, day)| (date.clone(), pricing::Costs::for_day(day)))
+            .collect();
+        self.all_time_cost = pricing::Costs::default();
+        for costs in self.costs.values() {
+            self.all_time_cost.add(costs);
+        }
+        self
+    }
 }
 
 pub fn today() -> String {
@@ -123,7 +154,9 @@ impl Ledger {
             names: self.names.clone(),
             scanning,
             error,
+            ..Default::default()
         }
+        .with_estimates()
     }
 
     fn record(
@@ -133,8 +166,9 @@ impl Ledger {
         provider: &str,
         model: &str,
         agent: String,
-        tokens: TokenCounts,
+        usage: ModelUsage,
     ) {
+        let tokens = usage.tokens;
         if tokens == TokenCounts::default() || !self.seen.insert(id) {
             return;
         }
@@ -144,10 +178,17 @@ impl Ledger {
             .entry(provider.into())
             .or_default()
             .add(&tokens);
-        day.models
-            .entry(format!("{provider} / {model}"))
+        let model = format!("{provider} / {model}");
+        day.models.entry(model.clone()).or_default().add(&tokens);
+        *day.cache_write_1h.entry(model.clone()).or_default() += usage.cache_write_1h;
+        let attributed = day
+            .agent_models
+            .entry(agent.clone())
             .or_default()
-            .add(&tokens);
+            .entry(model)
+            .or_default();
+        attributed.tokens.add(&tokens);
+        attributed.cache_write_1h += usage.cache_write_1h;
         day.agents.entry(agent).or_default().add(&tokens);
     }
 
@@ -168,6 +209,21 @@ impl Ledger {
                 timestamp: String,
                 #[serde(rename = "sessionId")]
                 session: Option<String>,
+                message: CacheMessage,
+            }
+            #[derive(Deserialize)]
+            struct CacheMessage {
+                usage: CacheUsage,
+            }
+            #[derive(Deserialize)]
+            struct CacheUsage {
+                #[serde(default)]
+                cache_creation: Option<CacheCreation>,
+            }
+            #[derive(Default, Deserialize)]
+            struct CacheCreation {
+                #[serde(default)]
+                ephemeral_1h_input_tokens: u64,
             }
             let Ok(v) = serde_json::from_str::<Stamp>(line) else {
                 return;
@@ -186,7 +242,17 @@ impl Ledger {
             } else {
                 format!("Claude:{session}")
             };
-            self.record(format!("claude:{id}"), day, provider, &model, agent, tokens);
+            let usage = ModelUsage {
+                tokens,
+                cache_write_1h: v
+                    .message
+                    .usage
+                    .cache_creation
+                    .unwrap_or_default()
+                    .ephemeral_1h_input_tokens
+                    .min(tokens.cache_creation),
+            };
+            self.record(format!("claude:{id}"), day, provider, &model, agent, usage);
             return;
         }
         if !line.contains("\"token_count\"")
@@ -255,7 +321,17 @@ impl Ledger {
                 } else {
                     &cursor.session
                 };
-                self.record(id, day, provider, model, format!("Codex:{session}"), tokens);
+                self.record(
+                    id,
+                    day,
+                    provider,
+                    model,
+                    format!("Codex:{session}"),
+                    ModelUsage {
+                        tokens,
+                        ..Default::default()
+                    },
+                );
             }
             _ => {}
         }
