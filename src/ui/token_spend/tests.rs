@@ -13,19 +13,23 @@ fn day(output: u64) -> Day {
         providers: [("Claude".into(), tokens)].into(),
         models: [("Claude / test-model".into(), tokens)].into(),
         agents: [("Claude:session".into(), tokens)].into(),
+        ..Default::default()
     }
 }
 
 fn snapshot() -> Arc<Snapshot> {
     let dates = dates_ending(today().parse().unwrap(), 3);
-    Arc::new(Snapshot {
-        days: [
-            (dates[0].clone(), day(100_000)),
-            (dates[2].clone(), day(200_000)),
-        ]
-        .into(),
-        ..Default::default()
-    })
+    Arc::new(
+        Snapshot {
+            days: [
+                (dates[0].clone(), day(100_000)),
+                (dates[2].clone(), day(200_000)),
+            ]
+            .into(),
+            ..Default::default()
+        }
+        .with_estimates(),
+    )
 }
 
 #[test]
@@ -101,14 +105,55 @@ fn chart_selects_a_day_and_new_snapshot_refreshes_all_time() {
     let date = today();
     click_label(&date[5..], |ui| dashboard.show(ui, &spend));
     assert!(dashboard.period == Period::Day(date.clone()));
-    let replacement = Arc::new(Snapshot {
-        days: [(date, day(400_000))].into(),
-        ..Default::default()
-    });
+    let replacement = Arc::new(
+        Snapshot {
+            days: [(date, day(400_000))].into(),
+            ..Default::default()
+        }
+        .with_estimates(),
+    );
     let ctx = egui::Context::default();
     ctx.run_ui(egui::RawInput::default(), |ui| {
         dashboard.show(ui, &replacement)
     })
     .drop_without_applying_deltas();
     assert_eq!(dashboard.all_time.tokens.output, 400_000);
+}
+
+#[test]
+fn cards_and_rows_show_priced_subtotals_and_unpriced_usage() {
+    let date = today();
+    let mut today_day = day(1_000_000);
+    today_day.models = [("Codex / gpt-6.1-sol".into(), today_day.tokens)].into();
+    today_day.agent_models.insert(
+        "Claude:session".into(),
+        [(
+            "Codex / gpt-6.1-sol".into(),
+            crate::spend::ModelUsage {
+                tokens: today_day.tokens,
+                cache_write_1h: 0,
+            },
+        )]
+        .into(),
+    );
+    let previous = dates_ending(date.parse().unwrap(), 2)[0].clone();
+    let spend = Arc::new(
+        Snapshot {
+            days: [(date, today_day), (previous, day(1_000_000))].into(),
+            ..Default::default()
+        }
+        .with_estimates(),
+    );
+    let mut dashboard = Dashboard::default();
+    let ctx = egui::Context::default();
+    let output = ctx.run_ui(egui::RawInput::default(), |ui| dashboard.show(ui, &spend));
+    assert!(text_center(&output, "≈ $23.50 · API list estimate").is_some());
+    assert!(text_center(&output, "≈ $23.50 + 1 unpriced model · API list estimate").is_some());
+    assert!(text_center(&output, "≈ $23.50").is_some());
+    output.drop_without_applying_deltas();
+    click_label("All time", |ui| dashboard.show(ui, &spend));
+    let output = ctx.run_ui(egui::RawInput::default(), |ui| dashboard.show(ui, &spend));
+    assert!(text_center(&output, "≈ $23.50 + unpriced history").is_some());
+    assert!(text_center(&output, "≈ $0.00 + 1 unpriced model").is_some());
+    output.drop_without_applying_deltas();
 }

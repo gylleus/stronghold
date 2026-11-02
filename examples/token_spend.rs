@@ -1,5 +1,5 @@
 //! Synthetic treasury preview: cargo run --example token_spend -- --shot /tmp/treasury.png
-//! Pass --light for light mode or --empty for a fresh install. Never reads real usage.
+//! Pass --light, --empty, or --unpriced to exercise incomplete pricing. Never reads real usage.
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -16,10 +16,11 @@ fn main() -> eframe::Result {
         .map(|w| w[1].clone());
     let light = args.iter().any(|a| a == "--light");
     let empty = args.iter().any(|a| a == "--empty");
+    let unpriced = args.iter().any(|a| a == "--unpriced");
     eframe::run_native(
         "Token spend preview",
         eframe::NativeOptions {
-            viewport: egui::ViewportBuilder::default().with_inner_size([660.0, 900.0]),
+            viewport: egui::ViewportBuilder::default().with_inner_size([660.0, 1100.0]),
             persist_window: false,
             ..Default::default()
         },
@@ -32,7 +33,11 @@ fn main() -> eframe::Result {
             });
             Ok(Box::new(Demo {
                 dashboard: Dashboard::default(),
-                spend: Arc::new(if empty { Snapshot::default() } else { sample() }),
+                spend: Arc::new(if empty {
+                    Snapshot::default()
+                } else {
+                    sample(unpriced)
+                }),
                 shot,
                 started: Instant::now(),
             }))
@@ -40,7 +45,7 @@ fn main() -> eframe::Result {
     )
 }
 
-fn sample() -> Snapshot {
+fn sample(unpriced: bool) -> Snapshot {
     let mut spend = Snapshot::default();
     let today = stronghold::spend::today()
         .parse::<jiff::civil::Date>()
@@ -53,7 +58,12 @@ fn sample() -> Snapshot {
         let mut day = Day::default();
         for (provider, model, name, factor) in [
             ("Claude", "claude-opus-4-6", "Stonecarver", 1),
-            ("Codex", "gpt-5.4", "Ironkeeper", 2),
+            (
+                "Codex",
+                if unpriced { "unknown" } else { "gpt-6.1-sol" },
+                "Ironkeeper",
+                2,
+            ),
         ] {
             let output = (40_000 + ((ago * 71_731 + factor * 29_417) % 220_000)) as u64;
             let tokens = TokenCounts {
@@ -70,11 +80,18 @@ fn sample() -> Snapshot {
             day.models.insert(format!("{provider} / {model}"), tokens);
             let id = format!("{provider}:demo-session");
             day.agents.insert(id.clone(), tokens);
+            day.agent_models.entry(id.clone()).or_default().insert(
+                format!("{provider} / {model}"),
+                stronghold::spend::ModelUsage {
+                    tokens,
+                    cache_write_1h: 0,
+                },
+            );
             spend.names.insert(id, name.into());
         }
         spend.days.insert(date, day);
     }
-    spend
+    spend.with_estimates()
 }
 
 struct Demo {

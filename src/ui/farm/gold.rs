@@ -1,7 +1,7 @@
 //! Separate token gold and weekly shipment gems in the partitioned Treasury.
 use super::{layout::Scene, sprites::Sprites, world};
 use crate::spend::{Snapshot, today};
-use crate::ui::token_spend::{compact, exact, token_kinds};
+use crate::ui::token_spend::{compact, estimate_label, exact, token_kinds};
 use eframe::egui::{self, Align2, Color32, FontId, Pos2, Rect, Stroke, Ui, pos2, vec2};
 
 /// A reserved display at the right end of the Treasury, beyond its review slots.
@@ -216,6 +216,9 @@ pub(super) fn details(ui: &mut Ui, spend: &Snapshot, shipped: usize, reviews: us
         compact(day.tokens.total())
     ))
     .on_hover_text(exact(&day.tokens));
+    let empty_cost = crate::spend::pricing::Costs::default();
+    estimate_label(ui, &spend.costs.get(&date).unwrap_or(&empty_cost).total);
+    ui.small("Not an invoice or subscription charge.");
     token_kinds(ui, &day.tokens);
     for (provider, counts) in &day.providers {
         ui.label(format!(

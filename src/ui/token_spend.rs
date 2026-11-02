@@ -9,6 +9,7 @@ use jiff::civil::Date;
 
 use super::icons;
 use crate::claude::TokenCounts;
+use crate::spend::pricing::{Costs, Estimate, PRICE_DATE};
 use crate::spend::{Day, Snapshot, today};
 
 /// Two decimal places at most, promoting a rounded 1000K to 1M (likewise M to B).
@@ -144,7 +145,14 @@ fn icon_label(ui: &mut Ui, icon: char, label: &str, color: Color32) {
     ));
 }
 
-fn total_card(ui: &mut Ui, title: &str, subtitle: &str, tokens: &TokenCounts, icon: char) {
+fn total_card(
+    ui: &mut Ui,
+    title: &str,
+    subtitle: &str,
+    tokens: &TokenCounts,
+    cost: &Estimate,
+    icon: char,
+) {
     let color = accent(ui);
     egui::Frame::group(ui.style())
         .fill(color.gamma_multiply(0.07))
@@ -162,8 +170,14 @@ fn total_card(ui: &mut Ui, title: &str, subtitle: &str, tokens: &TokenCounts, ic
             ui.weak("output tokens");
             ui.label(format!("{} all tokens", compact(tokens.total())))
                 .on_hover_text(exact(tokens));
+            estimate_label(ui, cost);
             ui.small(subtitle);
         });
+}
+
+pub(super) fn estimate_label(ui: &mut Ui, estimate: &Estimate) {
+    ui.label(format!("{} · API list estimate", estimate.label()))
+        .on_hover_text(estimate.detail());
 }
 
 pub(super) fn token_kinds(ui: &mut Ui, tokens: &TokenCounts) {
@@ -201,6 +215,8 @@ impl Dashboard {
         }
         let date = today();
         let empty = Day::default();
+        let empty_cost = Costs::default();
+        let today_cost = spend.costs.get(&date).unwrap_or(&empty_cost);
         let today_day = spend.days.get(&date).unwrap_or(&empty);
         ui.heading("The treasury");
         ui.weak("Claude + Codex · every local session");
@@ -211,6 +227,7 @@ impl Dashboard {
                 "Today",
                 &date,
                 &today_day.tokens,
+                &today_cost.total,
                 icons::HOURGLASS_HIGH,
             );
             let since = spend
@@ -224,6 +241,7 @@ impl Dashboard {
                 "All time",
                 &since,
                 &self.all_time.tokens,
+                &spend.all_time_cost.total,
                 icons::CROWN,
             );
         });
@@ -258,6 +276,11 @@ impl Dashboard {
             Period::AllTime => ("All recorded time", &self.all_time),
             Period::Day(date) => (date.as_str(), spend.days.get(date).unwrap_or(&empty)),
         };
+        let costs = match &self.period {
+            Period::Today => today_cost,
+            Period::AllTime => &spend.all_time_cost,
+            Period::Day(date) => spend.costs.get(date).unwrap_or(&empty_cost),
+        };
         ui.add_space(4.0);
         ui.strong(format!(
             "{label} · {} {}",
@@ -280,7 +303,7 @@ impl Dashboard {
                 ui,
                 provider,
                 provider,
-                counts,
+                (counts, None),
                 self.metric,
                 self.metric.count(&day.tokens),
                 provider_color(ui, provider),
@@ -292,15 +315,34 @@ impl Dashboard {
         egui::CollapsingHeader::new(format!("Models · {}", day.models.len()))
             .default_open(true)
             .show(ui, |ui| {
-                ranking(ui, &day.models, &BTreeMap::new(), self.metric, day, false);
+                ranking(
+                    ui,
+                    &day.models,
+                    &BTreeMap::new(),
+                    self.metric,
+                    day,
+                    &costs.models,
+                    false,
+                );
             });
         egui::CollapsingHeader::new(format!("Top dwarves · {} sessions", day.agents.len()))
             .default_open(true)
             .show(ui, |ui| {
-                ranking(ui, &day.agents, &spend.names, self.metric, day, true);
+                ranking(
+                    ui,
+                    &day.agents,
+                    &spend.names,
+                    self.metric,
+                    day,
+                    &costs.agents,
+                    true,
+                );
             });
         ui.add_space(8.0);
-        ui.weak("Gold = output tokens. All tokens includes cache reads. No dollar estimate.");
+        ui.weak(format!(
+            "Gold = output tokens · ≈ API list estimates · prices {PRICE_DATE}"
+        ));
+        ui.small("Not an invoice. Subscription usage is not billed this way.");
         ui.small("All time covers recorded history. Unavailable or deleted source history cannot be recovered.");
     }
 
@@ -413,11 +455,12 @@ fn ranked_row(
     ui: &mut Ui,
     label: &str,
     id: &str,
-    counts: &TokenCounts,
+    usage: (&TokenCounts, Option<&Estimate>),
     metric: Metric,
     total: u64,
     color: Color32,
 ) {
+    let (counts, estimate) = usage;
     let value = metric.count(counts);
     let share = value as f64 / total.max(1) as f64;
     ui.horizontal(|ui| {
@@ -425,6 +468,9 @@ fn ranked_row(
             RichText::new(format!("{}  ·  {:.0}%", compact(value), share * 100.0)).color(color),
         )
         .on_hover_text(exact(counts));
+        if let Some(estimate) = estimate {
+            ui.label(estimate.label()).on_hover_text(estimate.detail());
+        }
         ui.add(egui::Label::new(label).truncate())
             .on_hover_text(format!("{id}\n{}", exact(counts)));
     });
@@ -448,6 +494,7 @@ fn ranking(
     names: &BTreeMap<String, String>,
     metric: Metric,
     day: &Day,
+    costs: &BTreeMap<String, Estimate>,
     dwarves: bool,
 ) {
     let mut rows: Vec<_> = entries.iter().collect();
@@ -468,7 +515,7 @@ fn ranking(
             ui,
             label,
             id,
-            counts,
+            (counts, costs.get(id)),
             metric,
             metric.count(&day.tokens),
             color,
