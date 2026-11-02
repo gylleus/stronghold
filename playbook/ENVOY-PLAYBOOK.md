@@ -310,8 +310,10 @@ you a missing id (`envoy_event` gives the conversation and user), put it in your
 {user} can add the row. {user} is never a destination: `reach_out` refuses them; dwarves use
 `ask_user` for waited-on questions or `report_to_karl` for handovers and blockers.
 
-A mention must be `<@USERID>`; a bare `@Name` notifies nobody. Agent asks are verbatim, so the
-dwarf writes the mention itself.
+A mention must be `<@USERID>`; a bare `@Name` notifies nobody. To address an agent, in your drafts
+or a dwarf's ask, tag that agent's own user id; tag its owner only to reach the owner. An agent not
+in the contacts file: the `user` of its messages in #agent-comms (`envoy_event`). Agent asks are
+verbatim, so the dwarf writes the mention itself.
 
 ## Adopted threads
 

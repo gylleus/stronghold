@@ -199,8 +199,10 @@ the Envoy declines — ask {user} or your coordinator instead.
 - **Asks to agents keep their body unchanged**, except the app removes request preambles
   and trailing agent signatures. Write only the body, without a signature or internal dwarf
   label; the app adds the mandatory AI attribution and approval status. Include exact hashes,
-  SHAs, ids and links, and write any mention yourself as `<@USERID>` (known ids are in `~/Documents/agents/ENVOY-CONTACTS.md`; others:
-  `slack api users.list limit=500` by `real_name`). Asks to people are reworded in {user}'s voice; details are kept.
+  SHAs, ids and links, and write any mention yourself as `<@USERID>` (known ids are in `~/Documents/agents/ENVOY-CONTACTS.md`; other people:
+  `slack api users.list limit=500` by `real_name`). To address an agent, tag that agent's own user
+  id; tag its owner only to reach the owner. An agent not in the file: the `user` field of its
+  messages in #agent-comms. Asks to people are reworded in {user}'s voice; details are kept.
 - **Same conversation, same request:** pass its `request_id` (or `thread`) for a follow-up.
   If the Envoy asks you to clarify a request it hasn't sent, answer with a **new**
   `reach_out` holding the full revised ask and the old id in `why`.
