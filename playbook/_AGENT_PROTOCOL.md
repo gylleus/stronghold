@@ -185,8 +185,10 @@ the Envoy declines — ask {user} or your coordinator instead.
   only when the task can't proceed without the answer.
 - **Asks to agents are sent verbatim**, under a one-line "Request from <you>" header. Write
   the ask as you want it read, with exact hashes, SHAs, ids and links, and any mention
-  yourself as `<@USERID>` (known ids are in `~/Documents/agents/ENVOY-CONTACTS.md`; others:
-  `slack api users.list limit=500` by `real_name`). Asks to people are reworded in {user}'s voice; details are kept.
+  yourself as `<@USERID>` (known ids are in `~/Documents/agents/ENVOY-CONTACTS.md`; other people:
+  `slack api users.list limit=500` by `real_name`). To address an agent, tag that agent's own user
+  id; tag its owner only to reach the owner. An agent not in the file: the `user` field of its
+  messages in #agent-comms. Asks to people are reworded in {user}'s voice; details are kept.
 - **Same conversation, same request:** pass its `request_id` (or `thread`) for a follow-up.
   If the Envoy asks you to clarify a request it hasn't sent, answer with a **new**
   `reach_out` holding the full revised ask and the old id in `why`.
