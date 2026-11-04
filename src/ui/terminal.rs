@@ -1596,6 +1596,7 @@ mod tests {
             node.agent = Some(agent.clone());
             node.state = node_state;
             let screen = ScreenUpdate {
+                pending_prompt: None,
                 handle: "t1".into(),
                 lines: text.lines().map(String::from).collect(),
                 status: Some(TerminalStatus::Running),
@@ -1672,6 +1673,7 @@ mod tests {
         };
         let prompt = PromptKind::Permission { options: vec![] };
         let screen = ScreenUpdate {
+            pending_prompt: None,
             handle: "t1".into(),
             lines: vec!["❯".into()],
             status: None,
@@ -1679,6 +1681,7 @@ mod tests {
             error: None,
         };
         let failed_screen = ScreenUpdate {
+            pending_prompt: None,
             lines: vec![],
             error: Some("screen unavailable".into()),
             ..screen.clone()
@@ -1842,6 +1845,7 @@ mod tests {
         assert!(state.text_pending("t1"));
         assert!(state.on_result(
             &ActionResult {
+                prompt_outcome: None,
                 id: 1,
                 action: requests[0].action.clone(),
                 outcome: Ok(()),
@@ -2105,6 +2109,7 @@ mod tests {
     ) -> Vec<String> {
         let ctx = egui::Context::default();
         let screen = ScreenUpdate {
+            pending_prompt: None,
             handle: "t1".into(),
             lines: vec!["screen row".into()],
             status: None,
@@ -2293,6 +2298,7 @@ mod tests {
         node.state = state;
         node.agent = Some(crate::orca::AgentIdentity::Claude);
         let screen = ScreenUpdate {
+            pending_prompt: None,
             handle: "t1".into(),
             lines: text.lines().map(String::from).collect(),
             status: None,
@@ -2586,6 +2592,7 @@ mod tests {
 
     fn result(id: ActionId, request: &ActionRequest, outcome: Result<(), &str>) -> ActionResult {
         ActionResult {
+            prompt_outcome: None,
             id,
             action: request.action.clone(),
             outcome: outcome.map_err(str::to_owned),
@@ -2748,6 +2755,7 @@ mod tests {
         };
         assert!(input_block_reason(Some(&disconnected), None).is_some());
         let exited = ScreenUpdate {
+            pending_prompt: None,
             handle: "t1".into(),
             lines: vec![],
             status: Some(TerminalStatus::Exited),

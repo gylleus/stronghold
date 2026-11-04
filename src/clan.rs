@@ -51,6 +51,8 @@ pub struct ClanData {
     /// `Some` when the screen showed a prompt, `None` when it did not. A terminal that was not
     /// sampled, or has produced output since, is absent.
     pub needs_input: BTreeMap<String, Option<PromptKind>>,
+    /// Sampled live dialogs, independent of the broader NeedsInput state.
+    pub pending_prompts: BTreeMap<String, Option<crate::prompt::PendingPrompt>>,
     /// What the sampled screen's composer held, by handle, kept and pruned with
     /// [`ClanData::needs_input`]: the preview cannot tell (see
     /// [`crate::detect::composer_state`]).

@@ -213,6 +213,9 @@ pub struct AgentView {
     pub idle_secs: Option<i64>,
     /// Set while the node waits on the user.
     pub needs_input: Option<PromptView>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    /// Structured live dialog and its text provenance, when a screen sample exists.
+    pub pending_prompt: Option<crate::prompt::PendingPrompt>,
     pub stalled: bool,
     /// The whip escalated this node's terminal.
     pub escalated: bool,
@@ -237,6 +240,8 @@ pub struct AgentView {
 /// What a waiting node asks for.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PromptView {
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub question: String,
     /// `permission`, `choice`, `multi_select`, `confirm`, `freeform_question`, or `unknown`
     /// when the node is waiting without a parsed screen prompt.
     pub kind: String,
@@ -257,6 +262,7 @@ impl From<&PromptKind> for PromptView {
         Self {
             kind: kind.into(),
             options,
+            question: String::new(),
         }
     }
 }
@@ -673,15 +679,22 @@ fn agent_view(node: &Node, snapshot: &ClanSnapshot, inputs: &ViewInputs<'_>) -> 
     let prompt = handle
         .and_then(|h| inputs.data?.needs_input.get(h))
         .and_then(|v| v.as_ref());
-    let needs_input = match (node.state, prompt) {
+    let pending_prompt = handle
+        .and_then(|h| inputs.data?.pending_prompts.get(h))
+        .and_then(|p| p.clone());
+    let mut needs_input = match (node.state, prompt) {
         _ if node.is_parked() => None,
         (NodeState::NeedsInput, Some(kind)) => Some(PromptView::from(kind)),
         (NodeState::NeedsInput, None) => Some(PromptView {
             kind: "unknown".into(),
             options: Vec::new(),
+            question: String::new(),
         }),
         _ => None,
     };
+    if let (Some(view), Some(prompt)) = (&mut needs_input, &pending_prompt) {
+        view.question.clone_from(&prompt.question);
+    }
     let escalated = handle.is_some_and(|h| inputs.whip_status.escalated.contains(h));
     let parent = snapshot
         .edges
@@ -747,6 +760,7 @@ fn agent_view(node: &Node, snapshot: &ClanSnapshot, inputs: &ViewInputs<'_>) -> 
             .last_output_ms
             .map(|t| ((inputs.now_ms - t) / 1000).max(0)),
         needs_input,
+        pending_prompt,
         stalled: node.state == NodeState::Stalled && !node.is_parked(),
         escalated,
         tokens: inputs

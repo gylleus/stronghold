@@ -247,7 +247,9 @@ pub(crate) fn shrink_block(block: ContentBlock) -> ContentBlock {
             name,
             mut input,
         } => {
-            shrink_value(&mut input);
+            if !crate::prompt::is_prompt_tool(&name) {
+                shrink_value(&mut input);
+            }
             ContentBlock::ToolUse { id, name, input }
         }
         other => other,

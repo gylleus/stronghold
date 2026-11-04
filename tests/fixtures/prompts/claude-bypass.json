@@ -1,0 +1,20 @@
+{
+  "handle": "scratch",
+  "status": "running",
+  "source": "screen",
+  "limited": false,
+  "truncated": false,
+  "tail": [
+    "workspaces/myrstack/prompt-model                                                                                                                 2d7h",
+    "▶ python3 /scratch/prompt-model/capture-bypass/launch.py",
+    "────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────",
+    "  WARNING: Claude Code running in Bypass Permissions mode",
+    "  In Bypass Permissions mode, Claude Code will not ask for your approval before running potentially dangerous commands.",
+    "  This mode should only be used in a sandboxed container/VM that has restricted internet access and can easily be restored if damaged.",
+    "  By proceeding, you accept all responsibility for actions taken while running in Bypass Permissions mode.",
+    "  https://code.claude.com/docs/en/security",
+    "  ❯ No, exit",
+    "    Yes, I accept",
+    "  Enter to confirm · Esc to cancel"
+  ]
+}

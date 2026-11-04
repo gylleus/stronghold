@@ -1,0 +1,14 @@
+{
+  "handle": "scratch",
+  "status": "running",
+  "source": "screen",
+  "limited": false,
+  "truncated": false,
+  "tail": [
+    "Do you trust this folder?",
+    "/scratch/prompt-model",
+    "› 1. Yes, trust this folder",
+    "  2. No, exit",
+    "Press enter to confirm"
+  ]
+}

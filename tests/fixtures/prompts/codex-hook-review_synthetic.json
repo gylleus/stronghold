@@ -1,0 +1,14 @@
+{
+  "handle": "scratch",
+  "status": "running",
+  "source": "screen",
+  "limited": false,
+  "truncated": false,
+  "tail": [
+    "Hooks need review",
+    "Review hooks before running this session",
+    "› 1. Review hooks",
+    "  2. Skip hooks",
+    "Press enter to confirm"
+  ]
+}

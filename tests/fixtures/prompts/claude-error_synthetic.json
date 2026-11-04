@@ -1,0 +1,11 @@
+{
+  "handle": "scratch",
+  "status": "running",
+  "source": "screen",
+  "limited": false,
+  "truncated": false,
+  "tail": [
+    "API Error: 429 usage limit reached",
+    "Try again later"
+  ]
+}

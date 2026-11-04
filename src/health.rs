@@ -1,5 +1,5 @@
 //! The health doctor: checks for silent misconfigurations (whip left in dry run, `gh` or
-//! `orca` missing from the app's `PATH`, the session hook not installed, a dead Slack reply
+//! `orca` missing from the app's `PATH`, Claude hooks not installed, a dead Slack reply
 //! bridge, notifications denied, the King not running).
 //!
 //! The slow checks ([`Probes`]) run on the [`HealthWorker`] thread at startup and every
@@ -169,9 +169,9 @@ pub struct ToolProbe {
 
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct HookProbe {
-    /// Claude's settings have our `SessionStart` entry.
+    /// Claude's settings have the session and prompt hook entries.
     pub installed: bool,
-    /// The hook script exists in the data dir.
+    /// Both hook scripts exist in the data dir.
     pub script: bool,
     /// Claude's settings could not be read.
     pub error: Option<String>,
@@ -309,7 +309,7 @@ fn king_check(king: &KingFact) -> Check {
 }
 
 fn hook_check(p: &HookProbe) -> Check {
-    const NAME: &str = "Session hook";
+    const NAME: &str = "Claude hooks";
     const FIX: &str = "Run `stronghold install-hook`";
     if let Some(error) = &p.error {
         return Check::new(
@@ -333,7 +333,7 @@ fn hook_check(p: &HookProbe) -> Check {
             "hook",
             NAME,
             Level::Warn,
-            "not installed: terminals are matched to sessions by guesswork",
+            "session or prompt hook missing; pending text may be clipped",
         )
         .fix(FIX),
     }
@@ -486,7 +486,10 @@ fn probe_gh() -> ToolProbe {
 fn probe_hook(settings: &Path, data_dir: &Path) -> HookProbe {
     let script = data_dir
         .join(crate::claude::hook::HOOK_SCRIPT_NAME)
-        .is_file();
+        .is_file()
+        && data_dir
+            .join(crate::claude::hook::PROMPT_HOOK_SCRIPT_NAME)
+            .is_file();
     let parsed = match std::fs::read_to_string(settings) {
         Ok(text) if text.trim().is_empty() => Ok(Value::Null),
         Ok(text) => serde_json::from_str(&text).map_err(|e| e.to_string()),
@@ -789,12 +792,15 @@ mod tests {
             HookProbe::default(),
             "no settings file: not installed"
         );
-        std::fs::write(
-            &settings,
-            r#"{"hooks":{"SessionStart":[{"hooks":[{"command":"\"/d/stronghold-session-hook.sh\""}]}]}}"#,
-        )
-        .unwrap();
+        let mut entries = serde_json::json!({});
+        crate::claude::hook::install_hook_entry(&mut entries, "stronghold-session-hook.sh")
+            .unwrap();
+        crate::claude::hook::install_prompt_hook_entries(&mut entries, "stronghold-prompt-hook.sh")
+            .unwrap();
+        std::fs::write(&settings, entries.to_string()).unwrap();
         std::fs::write(dir.path().join("stronghold-session-hook.sh"), "").unwrap();
+        assert!(!probe_hook(&settings, dir.path()).script);
+        std::fs::write(dir.path().join("stronghold-prompt-hook.sh"), "").unwrap();
         let hook = probe_hook(&settings, dir.path());
         assert!(hook.installed && hook.script && hook.error.is_none());
         std::fs::write(&settings, "{not json").unwrap();

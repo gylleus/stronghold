@@ -1,9 +1,6 @@
-//! The `SessionStart` hook that records exact terminal-to-session mappings.
-//!
-//! `hooks/stronghold-session-hook.sh` appends one JSON line per Claude session
-//! start to `session-map.jsonl` in the Stronghold data dir; [`load_hook_mappings`]
-//! reads it back. `stronghold install-hook` / `uninstall-hook` copy the script
-//! and add or remove its entry in Claude's `settings.json`.
+//! Claude hooks for terminal-to-session mappings and full pending prompt input.
+//! Installation preserves unrelated settings while adding SessionStart, PreToolUse
+//! for the two prompt tools, and PermissionRequest recording.
 
 use std::collections::HashMap;
 use std::fs;
@@ -28,6 +25,12 @@ const OLD_HOOK_SCRIPT_NAME: &str = "myrstack-session-hook.sh";
 pub const SESSION_MAP_FILE: &str = "session-map.jsonl";
 
 const HOOK_EVENT: &str = "SessionStart";
+pub const PROMPT_HOOK_SCRIPT_NAME: &str = "stronghold-prompt-hook.sh";
+pub const PROMPT_HOOK_SCRIPT: &str = include_str!("../../hooks/stronghold-prompt-hook.sh");
+const PROMPT_EVENTS: [(&str, Option<&str>); 2] = [
+    ("PreToolUse", Some("AskUserQuestion|ExitPlanMode")),
+    ("PermissionRequest", None),
+];
 
 /// `$STRONGHOLD_DATA_DIR`, else `<platform data dir>/Stronghold`
 /// (`~/Library/Application Support/Stronghold` on macOS, as in the script).
@@ -125,7 +128,7 @@ fn is_our_hook(hook: &Value) -> bool {
 }
 
 /// Whether `settings` has our `SessionStart` entry.
-pub fn hook_installed(settings: &Value) -> bool {
+pub fn session_hook_installed(settings: &Value) -> bool {
     settings
         .pointer("/hooks/SessionStart")
         .and_then(Value::as_array)
@@ -134,6 +137,65 @@ pub fn hook_installed(settings: &Value) -> bool {
         .filter_map(|group| group.get("hooks").and_then(Value::as_array))
         .flatten()
         .any(is_our_hook)
+}
+
+/// Both mapping and pending-text hooks must be present after an upgrade.
+pub fn hook_installed(settings: &Value) -> bool {
+    session_hook_installed(settings) && prompt_hook_installed(settings)
+}
+
+pub fn prompt_hook_installed(settings: &Value) -> bool {
+    PROMPT_EVENTS.iter().all(|(event, matcher)| {
+        settings["hooks"][event]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .any(|group| {
+                group["matcher"].as_str() == *matcher
+                    && group["hooks"]
+                        .as_array()
+                        .into_iter()
+                        .flatten()
+                        .any(is_prompt_hook)
+            })
+    })
+}
+
+fn is_prompt_hook(hook: &Value) -> bool {
+    hook["command"]
+        .as_str()
+        .is_some_and(|c| c.contains(PROMPT_HOOK_SCRIPT_NAME))
+}
+
+pub fn install_prompt_hook_entries(settings: &mut Value, command: &str) -> Result<bool> {
+    let before = settings.clone();
+    let hooks = settings_object(settings)?
+        .entry("hooks")
+        .or_insert_with(|| json!({}))
+        .as_object_mut()
+        .context("settings hooks is not an object")?;
+    for (event, matcher) in PROMPT_EVENTS {
+        let groups = hooks
+            .entry(event)
+            .or_insert_with(|| json!([]))
+            .as_array_mut()
+            .context("hook event is not an array")?;
+        // Relocate only our commands; an Orca wildcard group keeps its own hooks and matcher.
+        groups.retain_mut(|group| {
+            let Some(list) = group.get_mut("hooks").and_then(Value::as_array_mut) else {
+                return true;
+            };
+            let had_ours = list.iter().any(is_prompt_hook);
+            list.retain(|hook| !is_prompt_hook(hook));
+            !had_ours || !list.is_empty()
+        });
+        let mut group = json!({"hooks":[{"type":"command","command":command}]});
+        if let Some(matcher) = matcher {
+            group["matcher"] = json!(matcher);
+        }
+        groups.push(group);
+    }
+    Ok(*settings != before)
 }
 
 fn settings_object(settings: &mut Value) -> Result<&mut Map<String, Value>> {
@@ -182,8 +244,8 @@ pub fn install_hook_entry(settings: &mut Value, command: &str) -> Result<bool> {
     Ok(changed)
 }
 
-/// Removes every hook of ours from `SessionStart`, dropping groups, the
-/// `SessionStart` key and the `hooks` key only when our removal emptied them.
+/// Removes our session and prompt hooks, dropping groups and event keys only
+/// when our removal emptied them.
 /// Returns whether anything changed.
 pub fn uninstall_hook_entry(settings: &mut Value) -> Result<bool> {
     let Some(root) = settings.as_object_mut() else {
@@ -192,28 +254,31 @@ pub fn uninstall_hook_entry(settings: &mut Value) -> Result<bool> {
     let Some(hooks) = root.get_mut("hooks").and_then(Value::as_object_mut) else {
         return Ok(false);
     };
-    let Some(groups) = hooks.get_mut(HOOK_EVENT).and_then(Value::as_array_mut) else {
-        return Ok(false);
-    };
-
     let mut changed = false;
-    groups.retain_mut(|group| {
-        let Some(list) = group.get_mut("hooks").and_then(Value::as_array_mut) else {
-            return true;
+    for event in [HOOK_EVENT, "PreToolUse", "PermissionRequest"] {
+        let Some(groups) = hooks.get_mut(event).and_then(Value::as_array_mut) else {
+            continue;
         };
-        let before = list.len();
-        list.retain(|h| !is_our_hook(h));
-        if list.len() == before {
-            return true;
+        let mut event_changed = false;
+        groups.retain_mut(|group| {
+            let Some(list) = group.get_mut("hooks").and_then(Value::as_array_mut) else {
+                return true;
+            };
+            let before = list.len();
+            list.retain(|h| !is_our_hook(h) && !is_prompt_hook(h));
+            if list.len() == before {
+                return true;
+            }
+            event_changed = true;
+            !list.is_empty()
+        });
+        if event_changed && groups.is_empty() {
+            hooks.shift_remove(event);
         }
-        changed = true;
-        !list.is_empty()
-    });
-    if changed && groups.is_empty() {
-        hooks.shift_remove(HOOK_EVENT);
-        if hooks.is_empty() {
-            root.shift_remove("hooks");
-        }
+        changed |= event_changed;
+    }
+    if changed && hooks.is_empty() {
+        root.shift_remove("hooks");
     }
     Ok(changed)
 }
@@ -323,15 +388,21 @@ fn parse_options(args: &[String]) -> Result<HookCliOptions> {
     })
 }
 
-/// Copies the script into `data_dir` and adds its entry to the settings file.
+/// Installs both scripts into `data_dir` and their three event entries.
 pub fn install(opts: &HookCliOptions, data_dir: &Path) -> Result<()> {
     let script = data_dir.join(HOOK_SCRIPT_NAME);
     let command = hook_command(&script);
     let mut settings = read_settings(&opts.settings)?.unwrap_or(Value::Object(Map::new()));
-    let changed = install_hook_entry(&mut settings, &command)?;
+    let prompt_script = data_dir.join(PROMPT_HOOK_SCRIPT_NAME);
+    let changed = install_hook_entry(&mut settings, &command)?
+        | install_prompt_hook_entries(&mut settings, &hook_command(&prompt_script))?;
 
     if opts.dry_run {
-        println!("[dry run] would write hook script to {}", script.display());
+        println!(
+            "[dry run] would write hook scripts to {} and {}",
+            script.display(),
+            prompt_script.display()
+        );
         if changed {
             println!("[dry run] would update {}:", opts.settings.display());
             println!("{}", serde_json::to_string_pretty(&settings)?);
@@ -343,25 +414,35 @@ pub fn install(opts: &HookCliOptions, data_dir: &Path) -> Result<()> {
 
     fs::create_dir_all(data_dir).with_context(|| format!("creating {}", data_dir.display()))?;
     write_atomic(&script, HOOK_SCRIPT.as_bytes())?;
+    write_atomic(&prompt_script, PROMPT_HOOK_SCRIPT.as_bytes())?;
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(&prompt_script, fs::Permissions::from_mode(0o755))
+            .with_context(|| format!("chmod {}", prompt_script.display()))?;
         fs::set_permissions(&script, fs::Permissions::from_mode(0o755))
             .with_context(|| format!("chmod {}", script.display()))?;
     }
-    println!("Installed hook script at {}", script.display());
+    println!(
+        "Installed hook scripts at {} and {}",
+        script.display(),
+        prompt_script.display()
+    );
     if changed {
         if let Some(backup) = save_settings(&opts.settings, &settings)? {
             println!("Backed up settings to {}", backup.display());
         }
-        println!("Added SessionStart hook to {}", opts.settings.display());
+        println!(
+            "Added session and prompt hooks to {}",
+            opts.settings.display()
+        );
     } else {
         println!("{} already has the hook", opts.settings.display());
     }
     Ok(())
 }
 
-/// Removes our entry from the settings file; the script is left in place.
+/// Removes our three event entries; the installed scripts are left in place.
 pub fn uninstall(opts: &HookCliOptions) -> Result<()> {
     let Some(mut settings) = read_settings(&opts.settings)? else {
         println!("{} does not exist; nothing to do", opts.settings.display());
@@ -379,7 +460,10 @@ pub fn uninstall(opts: &HookCliOptions) -> Result<()> {
     if let Some(backup) = save_settings(&opts.settings, &settings)? {
         println!("Backed up settings to {}", backup.display());
     }
-    println!("Removed SessionStart hook from {}", opts.settings.display());
+    println!(
+        "Removed session and prompt hooks from {}",
+        opts.settings.display()
+    );
     Ok(())
 }
 
@@ -405,6 +489,94 @@ mod tests {
         format!(
             r#"{{"paneKey":"{pane}","tabId":"{tab}","worktreeId":"w","sessionId":"{session}","transcriptPath":"/t","cwd":"/c","source":"startup","at":{at}}}"#
         )
+    }
+
+    #[test]
+    fn prompt_install_preserves_wildcard_hooks_and_uninstalls_only_ours() {
+        let orca = json!({"matcher":"*","hooks":[{"type":"command","command":"orca hook"}]});
+        let mut settings =
+            json!({"hooks":{"PreToolUse":[orca.clone()],"PermissionRequest":[orca.clone()]}});
+        install_hook_entry(&mut settings, CMD).unwrap();
+        assert!(!hook_installed(&settings));
+        assert!(install_prompt_hook_entries(&mut settings, "stronghold-prompt-hook.sh").unwrap());
+        assert!(hook_installed(&settings));
+        assert!(!install_prompt_hook_entries(&mut settings, "stronghold-prompt-hook.sh").unwrap());
+        for event in ["PreToolUse", "PermissionRequest"] {
+            assert_eq!(settings["hooks"][event][0], orca);
+        }
+        uninstall_hook_entry(&mut settings).unwrap();
+        assert_eq!(
+            settings,
+            json!({"hooks":{"PreToolUse":[orca.clone()],"PermissionRequest":[orca]}})
+        );
+    }
+
+    #[test]
+    fn prompt_install_keeps_unrelated_malformed_groups() {
+        let unrelated = json!([{"matcher":"*","extra":1}, "unexpected"]);
+        let mut settings = json!({"hooks":{"PreToolUse":unrelated.clone()}});
+        install_prompt_hook_entries(&mut settings, "stronghold-prompt-hook.sh").unwrap();
+        assert_eq!(
+            &settings["hooks"]["PreToolUse"].as_array().unwrap()[..2],
+            unrelated.as_array().unwrap()
+        );
+    }
+
+    #[test]
+    fn prompt_script_is_silent_private_atomic_and_ignores_bad_sessions() {
+        let dir = tempfile::tempdir().unwrap();
+        let script = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("hooks")
+            .join(PROMPT_HOOK_SCRIPT_NAME);
+        let run = |payload: &str| {
+            let mut child = Command::new("sh")
+                .arg(&script)
+                .env("STRONGHOLD_DATA_DIR", dir.path())
+                .stdin(Stdio::piped())
+                .stdout(Stdio::piped())
+                .stderr(Stdio::piped())
+                .spawn()
+                .unwrap();
+            child
+                .stdin
+                .take()
+                .unwrap()
+                .write_all(payload.as_bytes())
+                .unwrap();
+            let out = child.wait_with_output().unwrap();
+            assert!(out.status.success() && out.stdout.is_empty() && out.stderr.is_empty());
+        };
+        let first = r#"{"tool_name":"AskUserQuestion","session_id":"sample","tool_input":{"questions":[]}}"#;
+        run(first);
+        let path = dir.path().join("pending-prompts/sample.json");
+        assert_eq!(fs::read_to_string(&path).unwrap(), first);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            assert_eq!(
+                fs::metadata(&path).unwrap().permissions().mode() & 0o777,
+                0o600
+            );
+        }
+        let nested = r#"{"session_id":"sample","tool_input":{"session_id":"another-session"}}"#;
+        run(nested);
+        assert_eq!(fs::read_to_string(&path).unwrap(), nested);
+        assert!(
+            !dir.path()
+                .join("pending-prompts/another-session.json")
+                .exists()
+        );
+        let next = first.replace("AskUserQuestion", "ExitPlanMode");
+        run(&next);
+        assert_eq!(fs::read_to_string(&path).unwrap(), next);
+        run(r#"{"session_id":"../../escape"}"#);
+        run("not JSON");
+        assert_eq!(
+            fs::read_dir(dir.path().join("pending-prompts"))
+                .unwrap()
+                .count(),
+            1
+        );
     }
 
     #[test]
@@ -509,7 +681,7 @@ mod tests {
         let mut settings = json!({"hooks": {"SessionStart": [
             {"hooks": [{"type": "command", "command": old}]}
         ]}});
-        assert!(hook_installed(&settings));
+        assert!(session_hook_installed(&settings));
         let new = "\"/data/Stronghold/stronghold-session-hook.sh\"";
         assert!(install_hook_entry(&mut settings, new).unwrap());
         assert_eq!(
@@ -528,14 +700,14 @@ mod tests {
     }
 
     #[test]
-    fn hook_installed_finds_our_entry_only() {
+    fn session_hook_installed_finds_our_entry_only() {
         let mut settings = json!({"hooks": {"SessionStart": [
             {"hooks": [{"type": "command", "command": "other.sh"}]}
         ]}});
-        assert!(!hook_installed(&settings));
-        assert!(!hook_installed(&Value::Null));
+        assert!(!session_hook_installed(&settings));
+        assert!(!session_hook_installed(&Value::Null));
         install_hook_entry(&mut settings, "\"/x/stronghold-session-hook.sh\"").unwrap();
-        assert!(hook_installed(&settings));
+        assert!(session_hook_installed(&settings));
     }
 
     #[test]

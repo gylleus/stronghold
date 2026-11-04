@@ -81,6 +81,7 @@ fn only_live_writable_unparked_terminal_inputs_are_eligible() {
         assert_eq!(terminal_input(&node, excluded.as_ref(), None), None);
     }
     let mut screen = ScreenUpdate {
+        pending_prompt: None,
         handle: "worker".into(),
         lines: vec![],
         status: Some(TerminalStatus::Exited),

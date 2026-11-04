@@ -498,7 +498,7 @@ pub fn definitions() -> Vec<Value> {
             "Health",
             "Stronghold's health doctor: whether the whip is live or in dry run, `orca` and `gh` \
              are found (with versions) and Orca's runtime is reachable, the King is running, \
-             the Claude session hook is installed, notifications are allowed and the Slack \
+             the Claude session and prompt hooks are installed, notifications are allowed and the Slack \
              reply bridge's heartbeat is fresh. Each problem comes with a one-line fix.",
             object(json!({}), &[]),
             READ,
@@ -1261,7 +1261,26 @@ fn get_agent(control: &mut dyn Control, p: &Params) -> ToolResult {
         facts.push(format!("{} tokens", human_count(t.total)));
     }
     out.push(facts.join(" · "));
-    if let Some(prompt) = &a.needs_input {
+    if let Some(prompt) = &a.pending_prompt {
+        let question = if prompt.question.is_empty() {
+            match &prompt.answerability {
+                crate::prompt::Answerability::ViewOnly(reason) => reason.as_str(),
+                _ => "Waiting for input",
+            }
+        } else {
+            &prompt.question
+        };
+        out.push(format!("Pending prompt: {question}"));
+        if let Some(plan) = &prompt.plan {
+            out.push(plan.clone());
+        }
+        out.extend(
+            prompt
+                .options
+                .iter()
+                .map(|option| format!("{}. {}", option.id, option.label)),
+        );
+    } else if let Some(prompt) = &a.needs_input {
         out.push(format!("Needs input: {}", prompt_text(prompt)));
     }
     if a.stalled || a.escalated {
@@ -1997,10 +2016,18 @@ fn prompt_text(p: &PromptView) -> String {
         "unknown" => "an answer (screen prompt not parsed)".to_owned(),
         other => other.replace('_', " "),
     };
-    if p.options.is_empty() {
+    let question = if p.question.is_empty() {
         kind
     } else {
-        format!("{kind}: {}", p.options.join(" | "))
+        format!(
+            "{kind}: {}",
+            truncate(&crate::prompt::prose(&p.question), 120)
+        )
+    };
+    if p.options.is_empty() {
+        question
+    } else {
+        format!("{question}: {}", p.options.join(" | "))
     }
 }
 

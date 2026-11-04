@@ -38,7 +38,6 @@ mod wrap_up;
 use crate::actions::{ActionRunner, OrcaExecutor};
 use crate::clan::ClanData;
 use crate::claude::{ClaudeData, ClaudeWorker, SubagentInfo};
-use crate::detect::detect_prompt;
 use crate::hotkey::Hotkey;
 use crate::model::{ClanSnapshot, Node, NodeId, NodeKind, NodeState};
 use crate::notify::{NeedsInputDetector, Notifier};
@@ -1351,6 +1350,10 @@ impl eframe::App for StrongholdApp {
                     data.needs_input
                         .insert(screen.handle.clone(), verdict.clone());
                 }
+                if let Some(prompt) = old.pending_prompts.get(&screen.handle) {
+                    data.pending_prompts
+                        .insert(screen.handle.clone(), prompt.clone());
+                }
                 if let Some(composer) = old.composers.get(&screen.handle) {
                     data.composers.insert(screen.handle.clone(), *composer);
                 }
@@ -1382,6 +1385,30 @@ impl eframe::App for StrongholdApp {
                         data.terminals.clone(),
                     ));
             }
+            let sources = self
+                .data
+                .as_ref()
+                .into_iter()
+                .flat_map(|data| data.terminals.iter())
+                .filter(|t| {
+                    t.connected
+                        && claude.identity_terminals.iter().any(|observed| {
+                            observed.handle == t.handle
+                                && observed.incarnation_id == t.incarnation_id
+                                && observed.pty_id == t.pty_id
+                        })
+                })
+                .filter_map(|t| {
+                    let agent = t.effective_identity()?.clone();
+                    let path = claude.conversation_path(&t.handle)?.to_path_buf();
+                    Some((
+                        t.handle.clone(),
+                        (agent, crate::prompt::TranscriptRef { path }),
+                    ))
+                })
+                .collect();
+            self.poller
+                .send(crate::poller::PollerCommand::PromptSources(sources));
             self.claude_data = Some(claude);
             rebuild = true;
         }
@@ -1393,8 +1420,18 @@ impl eframe::App for StrongholdApp {
             if let Some(data) = &mut self.data {
                 let agent = data
                     .terminal(&update.handle)
-                    .and_then(|t| t.agent_identity.clone());
-                let verdict = detect_prompt(&update.lines, agent.as_ref());
+                    .and_then(|t| t.effective_identity().cloned());
+                let prompt = update
+                    .pending_prompt
+                    .as_deref()
+                    .cloned()
+                    .or_else(|| crate::prompt::parse_screen(&update.lines, agent.as_ref()));
+                if data.pending_prompts.get(&update.handle) != Some(&prompt) {
+                    data.pending_prompts
+                        .insert(update.handle.clone(), prompt.clone());
+                    rebuild = true;
+                }
+                let verdict = prompt.and_then(|p| p.legacy);
                 if data.needs_input.get(&update.handle) != Some(&verdict) {
                     data.needs_input.insert(update.handle.clone(), verdict);
                     rebuild = true;
@@ -1554,6 +1591,9 @@ impl eframe::App for StrongholdApp {
         self.poll_quick_commands();
         self.run_finish_closes();
         for result in self.actions.poll() {
+            for command in result.action.prompt_refresh() {
+                self.poller.send(command);
+            }
             if matches!(result.action, crate::actions::Action::CompleteTodo { .. }) {
                 self.reports_panel.error = result
                     .outcome

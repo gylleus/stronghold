@@ -1,0 +1,13 @@
+{
+  "handle": "scratch",
+  "status": "running",
+  "source": "screen",
+  "limited": false,
+  "truncated": false,
+  "tail": [
+    "Resume a session",
+    "› 1. Sample conversation",
+    "  2. Another conversation",
+    "Press enter to confirm"
+  ]
+}

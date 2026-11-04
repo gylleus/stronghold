@@ -103,6 +103,13 @@ impl TerminalInput {
 /// A terminal operation or local report dismissal.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Action {
+    /// Revalidates the live dialog on the action worker before every input step.
+    AnswerPrompt {
+        target: crate::prompt::PromptTarget,
+        fingerprint: crate::prompt::Fingerprint,
+        transcript: Option<crate::prompt::TranscriptRef>,
+        answer: crate::prompt::Answer,
+    },
     /// Tell the requesting dwarf its todo is done, then acknowledge that exact report.
     CompleteTodo { handle: String, report_id: String },
     /// Dismiss an already-closed report-only agent locally.
@@ -136,9 +143,21 @@ pub enum Action {
 }
 
 impl Action {
+    pub fn prompt_refresh(&self) -> Vec<crate::poller::PollerCommand> {
+        if let Self::AnswerPrompt { target, .. } = self {
+            vec![
+                crate::poller::PollerCommand::RefreshPrompt(target.handle.clone()),
+                crate::poller::PollerCommand::RefreshScreen,
+            ]
+        } else {
+            vec![]
+        }
+    }
+
     /// The terminal the action is about (a worker-stop without one: its dispatch id).
     pub fn handle(&self) -> &str {
         match self {
+            Action::AnswerPrompt { target, .. } => &target.handle,
             Action::AcknowledgeReport { node_id, .. } => node_id,
             Action::CompleteTodo { handle, .. }
             | Action::Send { handle, .. }
@@ -157,6 +176,9 @@ impl Action {
     /// Description used in close plans and control API results.
     pub fn command(&self) -> String {
         match self {
+            Self::AnswerPrompt { target, .. } => {
+                format!("Answer current prompt on {}", target.handle)
+            }
             Self::CompleteTodo { handle, .. } => format!("Tell {handle} Karl completed the todo"),
             Self::AcknowledgeReport { node_id, .. } => {
                 format!("Acknowledge report and dismiss closed agent {node_id}")
@@ -169,7 +191,9 @@ impl Action {
     pub fn cli_args(&self) -> Vec<String> {
         use crate::orca::commands;
         match self {
-            Action::AcknowledgeReport { .. } | Action::CompleteTodo { .. } => Vec::new(),
+            Action::AnswerPrompt { .. }
+            | Action::AcknowledgeReport { .. }
+            | Action::CompleteTodo { .. } => Vec::new(),
             Action::Shell {
                 handle,
                 agent,
@@ -200,10 +224,22 @@ pub struct ActionResult {
     pub outcome: Result<(), String>,
     /// What happened, when the executor said more than "ok" (e.g. "already closed").
     pub note: Option<String>,
+    /// None after a panic means delivery is unknown, never zero writes.
+    pub prompt_outcome: Option<crate::prompt::AnswerOutcome>,
 }
 
 /// Executes actions; runs on the runner's thread.
 pub trait ActionExecutor: Send + 'static {
+    fn execute_detailed(
+        &self,
+        action: &Action,
+    ) -> (
+        Result<Option<String>, String>,
+        Option<crate::prompt::AnswerOutcome>,
+    ) {
+        (self.execute_noted(action), None)
+    }
+
     fn execute(&self, action: &Action) -> Result<(), String>;
 
     /// Like [`ActionExecutor::execute`], with a short note on success. The runner calls this.
@@ -270,12 +306,47 @@ impl Default for OrcaExecutor {
 }
 
 impl ActionExecutor for OrcaExecutor {
+    fn execute_detailed(
+        &self,
+        action: &Action,
+    ) -> (
+        Result<Option<String>, String>,
+        Option<crate::prompt::AnswerOutcome>,
+    ) {
+        if let Action::AnswerPrompt {
+            target,
+            fingerprint,
+            transcript,
+            answer,
+        } = action
+        {
+            let outcome = crate::prompt::answer(
+                &crate::prompt::guard::OrcaPromptIo {
+                    client: &self.client,
+                },
+                target,
+                fingerprint,
+                transcript.as_ref(),
+                answer,
+            );
+            let result = if outcome.complete() {
+                Ok(Some(outcome.message()))
+            } else {
+                Err(outcome.message())
+            };
+            (result, Some(outcome))
+        } else {
+            (self.execute_noted(action), None)
+        }
+    }
+
     fn execute(&self, action: &Action) -> Result<(), String> {
         self.execute_noted(action).map(|_| ())
     }
 
     fn execute_noted(&self, action: &Action) -> Result<Option<String>, String> {
         match action {
+            Action::AnswerPrompt { .. } => self.execute_detailed(action).0,
             Action::CompleteTodo { handle, report_id } => {
                 // Release the store lock before sending: the dwarf may immediately file its next report.
                 let report = crate::agent_reports::Store::open(&self.reports_path)
@@ -445,10 +516,13 @@ impl ActionRunner {
             .name("orca-actions".into())
             .spawn(move || {
                 for (id, action) in job_rx {
-                    let noted = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                        executor.execute_noted(&action)
-                    }))
-                    .unwrap_or_else(|_| Err("action panicked".into()));
+                    let (noted, prompt_outcome) =
+                        std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                            executor.execute_detailed(&action)
+                        }))
+                        .unwrap_or_else(|_| {
+                            (Err("action panicked; input delivery unknown".into()), None)
+                        });
                     if let Err(err) = &noted {
                         log::warn!("action on {} failed: {err}", action.handle());
                     }
@@ -462,6 +536,7 @@ impl ActionRunner {
                             action,
                             outcome,
                             note,
+                            prompt_outcome,
                         })
                         .is_err()
                     {
@@ -713,7 +788,10 @@ printf '%s\n' '{{"ok":true,"result":{{"send":{{"accepted":{accepted}}}}}}}'
         runner.submit(send("t1", "boom"));
         runner.submit(send("t1", "after"));
         let first = runner.recv_timeout(Duration::from_secs(5)).unwrap();
-        assert_eq!(first.outcome, Err("action panicked".into()));
+        assert_eq!(
+            first.outcome,
+            Err("action panicked; input delivery unknown".into())
+        );
         let second = runner.recv_timeout(Duration::from_secs(5)).unwrap();
         assert_eq!(second.outcome, Ok(()));
         // The runner wakes the UI after sending each result, so the second wake
