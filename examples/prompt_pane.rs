@@ -137,7 +137,10 @@ fn main() {
         let pending = if fixture.is_empty() {
             None
         } else {
-            prompt::resolve(&rows, Some(&agent), &sources)
+            sources
+                .iter()
+                .find_map(|source| prompt::verify(&rows, Some(&agent), source).ok())
+                .or_else(|| prompt::resolve(&rows, Some(&agent), &[]))
         };
         if !fixture.is_empty() {
             assert!(pending.is_some(), "{fixture} must be live");

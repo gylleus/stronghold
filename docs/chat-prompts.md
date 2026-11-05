@@ -240,11 +240,16 @@ precedes its options, descriptions and previews inside a bounded scroll area.
 Checkboxes reflect verified screen state. ScreenOnly shows its reason and quoted
 verbatim rows, with no answer controls. Ordinary prose waits keep the composer.
 Only Screen has blind keys and native text entry during a prompt. Interrupt keeps
-its two-click guard. Cancel on a supported card uses the guarded action.
+its two-click guard. Cancel uses the guarded action only when `can_cancel` is true;
+Escape leaves a focused field or help first. Card sends and sampling share the
+trusted `prompt_conversation_path` lookup, checked against the current incarnation
+and PTY, independently of the conversation displayed for history.
 
 Accepted writes display “Sent, waiting for the agent…”; they are not proof of an
 answer. A newer successful screen read releases the send guard when the prompt disappears
-or changes; outcome feedback remains visible for at least four seconds. Attention clears only for complete positive writes followed by a read
+or changes, or confirms a checkbox toggle. Outcome feedback remains visible for
+at least four seconds, alongside outcomes of other terminal actions. Attention
+clears only for complete positive writes followed by a read
 with no prompt. If the user switches dwarves before that read, attention remains
 until the terminal is watched again. A partial or unknown delivery is never retried;
 its unchanged card stays disabled and offers Screen. Identical re-asks with no
@@ -261,8 +266,9 @@ Real session evidence read for this audit:
   question followed by a user reply. An async `{accepted:true}` is queue acceptance,
   not the user's answer.
 - Claude API-error metadata dated 2026-10-22 in session `33c2cefc-42af-4bd5-be3d-45a250da5060`: connection failure with readable `error.formatted` (DNS/ENOTFOUND), retry counters and a generic `error.message`. Consecutive retries collapse into one notice.
-- Checked-in native captures in `tests/fixtures/prompts/`, resolved against
-  `structured-sources.json`. Synthetic fixtures are not evidence of a live run.
+- Checked-in native captures in `tests/fixtures/prompts/`, verified against their
+  matching entry in the fixture bank `structured-sources.json`. Synthetic fixtures
+  are not evidence of a live run.
 
 | Terminal content | Chat behavior / audit result |
 |---|---|

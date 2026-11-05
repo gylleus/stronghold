@@ -57,6 +57,26 @@ const REPAINT_SOON: Duration = Duration::from_millis(1);
 /// How often UI state is saved while running (it is also saved on exit).
 const AUTOSAVE: Duration = Duration::from_secs(5);
 
+fn prompt_reference(
+    claude: &ClaudeData,
+    terminal: &crate::orca::Terminal,
+) -> Option<crate::prompt::TranscriptRef> {
+    if !terminal.connected
+        || !claude.identity_terminals.iter().any(|observed| {
+            observed.handle == terminal.handle
+                && observed.incarnation_id == terminal.incarnation_id
+                && observed.pty_id == terminal.pty_id
+        })
+    {
+        return None;
+    }
+    Some(crate::prompt::TranscriptRef {
+        path: claude
+            .prompt_conversation_path(&terminal.handle)?
+            .to_path_buf(),
+    })
+}
+
 /// Top-level application state.
 pub struct StrongholdApp {
     /// Global show-window hotkey; `None` if registration failed.
@@ -514,6 +534,8 @@ impl StrongholdApp {
             .as_deref()
             .and_then(|h| self.data.as_ref()?.terminals.iter().find(|t| t.handle == h));
         let review_rows = self.review_rows(now_ms);
+        let prompt_transcript =
+            terminal.and_then(|terminal| prompt_reference(self.claude_data.as_ref()?, terminal));
         let snapshot = self.snapshot.as_ref();
         let is_node = |id: &NodeId| snapshot.is_some_and(|s| s.node(id).is_some());
         let input = ui::terminal::PanelInput {
@@ -528,7 +550,7 @@ impl StrongholdApp {
                 .terminal_handle
                 .as_ref()
                 .and_then(|h| self.data.as_ref()?.pending_prompts.get(h)?.as_ref()),
-            prompt_transcript: None,
+            prompt_transcript: prompt_transcript.as_ref(),
             conversation: self.transcript.as_mut(),
             is_node: &is_node,
         };
@@ -1401,21 +1423,9 @@ impl eframe::App for StrongholdApp {
                 .as_ref()
                 .into_iter()
                 .flat_map(|data| data.terminals.iter())
-                .filter(|t| {
-                    t.connected
-                        && claude.identity_terminals.iter().any(|observed| {
-                            observed.handle == t.handle
-                                && observed.incarnation_id == t.incarnation_id
-                                && observed.pty_id == t.pty_id
-                        })
-                })
                 .filter_map(|t| {
                     let agent = t.effective_identity()?.clone();
-                    let path = claude.prompt_conversation_path(&t.handle)?.to_path_buf();
-                    Some((
-                        t.handle.clone(),
-                        (agent, crate::prompt::TranscriptRef { path }),
-                    ))
+                    Some((t.handle.clone(), (agent, prompt_reference(&claude, t)?)))
                 })
                 .collect();
             self.poller

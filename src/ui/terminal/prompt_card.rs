@@ -176,11 +176,7 @@ pub(super) fn show(ui: &mut egui::Ui, card: Card<'_>) {
 }
 
 fn can_cancel(prompt: &PendingPrompt) -> bool {
-    prompt.supported()
-        && prompt.input_mode == InputMode::Menu
-        && prompt.kind != Kind::Queued
-        && !(prompt.agent == Some(crate::orca::AgentIdentity::Codex)
-            && prompt.kind == Kind::Question)
+    prompt.supported() && prompt.input_mode == InputMode::Menu && prompt.can_cancel
 }
 
 fn subject(ui: &mut egui::Ui, prompt: &PendingPrompt) {
@@ -382,7 +378,11 @@ mod tests {
         } else {
             AgentIdentity::Claude
         };
-        let prompt = crate::prompt::resolve(&rows, Some(&agent), &sources).unwrap();
+        let prompt = sources
+            .iter()
+            .find_map(|source| crate::prompt::verify(&rows, Some(&agent), source).ok())
+            .or_else(|| crate::prompt::resolve(&rows, Some(&agent), &[]))
+            .unwrap();
         let screen = ScreenUpdate {
             pending_prompt: Some(Box::new(prompt.clone())),
             handle: "t1".into(),
@@ -601,8 +601,9 @@ mod tests {
                 );
             })
         };
-        render();
-        let output = render();
+        render().textures_delta.clear();
+        let mut output = render();
+        output.textures_delta.clear();
         assert!(
             text_center(
                 &output,

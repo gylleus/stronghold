@@ -115,6 +115,32 @@ fn escape_leaves_the_field_and_help_before_routing_prompt_cancel() {
     assert!(prompt_cancel_has_focus(&ctx, false));
 }
 
+#[test]
+fn prompt_reference_requires_a_trusted_source_for_the_current_incarnation() {
+    let terminal = Terminal {
+        incarnation_id: Some("current".into()),
+        ..terminal()
+    };
+    let mut data = crate::claude::ClaudeData {
+        identity_terminals: vec![terminal.clone()],
+        ..Default::default()
+    };
+    let reference =
+        |data: &crate::claude::ClaudeData| super::super::prompt_reference(data, &terminal);
+    assert!(reference(&data).is_none());
+    data.prompt_sources
+        .insert("worker".into(), "trusted.jsonl".into());
+    assert_eq!(
+        reference(&data).unwrap().path,
+        std::path::Path::new("trusted.jsonl")
+    );
+    data.identity_terminals[0].incarnation_id = Some("older".into());
+    assert!(reference(&data).is_none());
+    data.identity_terminals[0] = terminal.clone();
+    data.identity_terminals[0].pty_id = Some("older-pty".into());
+    assert!(reference(&data).is_none());
+}
+
 /// Drive the real hold and conversation widgets, including both dock drawing orders.
 struct Harness {
     ctx: egui::Context,

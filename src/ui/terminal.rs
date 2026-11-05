@@ -2312,7 +2312,10 @@ mod tests {
         ))
         .unwrap();
         let agent = crate::orca::AgentIdentity::Claude;
-        let pending = crate::prompt::resolve(&lines, Some(&agent), &sources).unwrap();
+        let pending = sources
+            .iter()
+            .find_map(|source| crate::prompt::verify(&lines, Some(&agent), source).ok())
+            .unwrap();
         let mut node = node(NodeKind::Worker, true, Some("t1"));
         node.agent = Some(agent.clone());
         let terminal = Terminal {
