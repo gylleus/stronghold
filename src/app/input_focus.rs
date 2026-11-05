@@ -60,49 +60,26 @@ fn focus_shortcut(
     }
 }
 
-fn prompt_cancel_has_focus(ctx: &egui::Context, help_open: bool) -> bool {
-    !help_open && ctx.memory(|m| m.focused().is_none_or(|id| id == ui::keys::hold_focus_id()))
+pub(super) fn escape(
+    ctx: &egui::Context,
+    help_open: &mut bool,
+    selected: &mut Option<NodeId>,
+    clan: &mut ui::clan_view::ClanView,
+) {
+    if ctx.memory(|m| {
+        m.focused()
+            .is_some_and(|id| id != ui::keys::hold_focus_id())
+    }) {
+        ui::keys::focus_hold(ctx);
+    } else if *help_open {
+        *help_open = false;
+    } else if let Some(keep) = ui::selection::after_escape(selected.as_ref(), &clan.selection()) {
+        clan.set_selected(keep.as_ref());
+        *selected = keep;
+    }
 }
 
 impl StrongholdApp {
-    pub(super) fn request_prompt_cancel(&mut self, ctx: &egui::Context) -> bool {
-        if !prompt_cancel_has_focus(ctx, self.help_open)
-            || self.input.show_screen
-            || self.input.show_scrollback
-            || self.transcript.is_none()
-            || self.clan.selection().len() > 1
-            || self.shows_chat()
-        {
-            return false;
-        }
-        let Some(node) = self.selected_node() else {
-            return false;
-        };
-        let Some(handle) = ui::terminal::watch_handle(node) else {
-            return false;
-        };
-        let live = self
-            .screen
-            .as_ref()
-            .filter(|s| s.handle == handle && s.error.is_none())
-            .map(|s| {
-                s.pending_prompt.is_some()
-                    || crate::detect::detect_prompt(&s.lines, node.agent.as_ref()).is_some()
-            })
-            .unwrap_or_else(|| {
-                self.data.as_ref().is_some_and(|data| {
-                    data.pending_prompts
-                        .get(handle)
-                        .is_some_and(Option::is_some)
-                        || data.needs_input.get(handle).is_some_and(Option::is_some)
-                })
-            });
-        if live {
-            self.input.cancel_requested = Some(handle.to_owned());
-        }
-        live
-    }
-
     pub(super) fn focus_selected_input_shortcut(&mut self, ctx: &egui::Context) {
         if self.search.is_open() || self.close.is_open() || self.ledger_panel.is_open() {
             return;

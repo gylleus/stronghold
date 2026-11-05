@@ -103,6 +103,12 @@ impl TerminalInput {
 /// A terminal operation or local report dismissal.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Action {
+    /// Chat composer input: refuse before any keys if a fresh screen has a prompt.
+    CheckedSend {
+        handle: String,
+        agent: Option<crate::orca::AgentIdentity>,
+        inputs: Vec<TerminalInput>,
+    },
     /// Revalidates the live dialog on the action worker before every input step.
     AnswerPrompt {
         target: crate::prompt::PromptTarget,
@@ -144,14 +150,15 @@ pub enum Action {
 
 impl Action {
     pub fn prompt_refresh(&self) -> Vec<crate::poller::PollerCommand> {
-        if let Self::AnswerPrompt { target, .. } = self {
-            vec![
-                crate::poller::PollerCommand::RefreshPrompt(target.handle.clone()),
-                crate::poller::PollerCommand::RefreshScreen,
-            ]
-        } else {
-            vec![]
-        }
+        let handle = match self {
+            Self::AnswerPrompt { target, .. } => &target.handle,
+            Self::CheckedSend { handle, .. } => handle,
+            _ => return vec![],
+        };
+        vec![
+            crate::poller::PollerCommand::RefreshPrompt(handle.clone()),
+            crate::poller::PollerCommand::RefreshScreen,
+        ]
     }
 
     /// The terminal the action is about (a worker-stop without one: its dispatch id).
@@ -161,6 +168,7 @@ impl Action {
             Action::AcknowledgeReport { node_id, .. } => node_id,
             Action::CompleteTodo { handle, .. }
             | Action::Send { handle, .. }
+            | Action::CheckedSend { handle, .. }
             | Action::Shell { handle, .. }
             | Action::Switch { handle }
             | Action::Review { handle, .. }
@@ -191,6 +199,7 @@ impl Action {
     pub fn cli_args(&self) -> Vec<String> {
         use crate::orca::commands;
         match self {
+            Action::CheckedSend { handle, .. } => commands::terminal_read_screen_args(handle),
             Action::AnswerPrompt { .. }
             | Action::AcknowledgeReport { .. }
             | Action::CompleteTodo { .. } => Vec::new(),
@@ -346,6 +355,27 @@ impl ActionExecutor for OrcaExecutor {
 
     fn execute_noted(&self, action: &Action) -> Result<Option<String>, String> {
         match action {
+            Action::CheckedSend {
+                handle,
+                agent,
+                inputs,
+            } => {
+                let screen = self
+                    .client
+                    .terminal_read_screen(handle)
+                    .map_err(|_| "Could not check the screen. Nothing was sent.".to_owned())?;
+                if screen.source != Some(crate::orca::ReadSource::Screen) {
+                    return Err("Could not check the screen. Nothing was sent.".into());
+                }
+                if crate::prompt::resolve(&screen.tail, agent.as_ref(), &[]).is_some() {
+                    return Err("A prompt appeared. Nothing was sent.".into());
+                }
+                for input in inputs {
+                    self.execute(&Action::Send { handle: handle.clone(), input: input.clone() })
+                        .map_err(|error| format!("{error}. Check Screen before retrying: input may already have reached the terminal."))?;
+                }
+                Ok(None)
+            }
             Action::AnswerPrompt { .. } => self.execute_detailed(action).0,
             Action::CompleteTodo { handle, report_id } => {
                 // Release the store lock before sending: the dwarf may immediately file its next report.
@@ -604,6 +634,46 @@ mod tests {
 
     use super::*;
     use crate::orca::commands::terminal_send_args;
+
+    #[cfg(unix)]
+    #[test]
+    fn checked_sends_read_first_and_refuse_prompts_or_unavailable_screens_without_keys() {
+        use serde_json::json;
+        use std::os::unix::fs::PermissionsExt;
+        let prompt: Vec<_> =
+            include_str!("../tests/fixtures/screens/claude_choice_ask_user_question.txt")
+                .lines()
+                .collect();
+        for (read, allowed, message) in [
+            (json!({"ok":true,"result":{"terminal":{"source":"screen","tail":["❯"],"status":"running"}}}).to_string(), true, ""),
+            (json!({"ok":true,"result":{"terminal":{"source":"screen","tail":prompt,"status":"running"}}}).to_string(), false, "A prompt appeared. Nothing was sent."),
+            (json!({"ok":true,"result":{"terminal":{"source":"stream","tail":["❯"]}}}).to_string(), false, "Could not check the screen. Nothing was sent."),
+            ("unreadable".into(), false, "Could not check the screen. Nothing was sent."),
+        ] {
+            for inputs in [vec![TerminalInput::line("hello")], vec![TerminalInput::line("/model")], vec![TerminalInput::key(Key::Escape)], crate::agent_input::shell_inputs(&crate::orca::AgentIdentity::Claude, "pwd").unwrap()] {
+                let dir = tempfile::tempdir().unwrap();
+                let binary = dir.path().join("orca");
+                std::fs::write(dir.path().join("orca.read"), &read).unwrap();
+                std::fs::write(&binary, r#"#!/bin/sh
+printf '%s\n' "$*" >> "$0.log"
+case "$*" in
+  *"terminal read"*) cat "$0.read" ;;
+  *) printf '%s\n' '{"ok":true,"result":{"send":{"accepted":true}}}' ;;
+esac
+"#).unwrap();
+                std::fs::set_permissions(&binary, std::fs::Permissions::from_mode(0o755)).unwrap();
+                let executor = OrcaExecutor::new(OrcaClient::with_binary(binary));
+                let action = Action::CheckedSend { handle: "t1".into(), agent: Some(crate::orca::AgentIdentity::Claude), inputs: inputs.clone() };
+                let outcome = executor.execute(&action);
+                if allowed { assert!(outcome.is_ok(), "{outcome:?}"); } else { assert_eq!(outcome, Err(message.into())); }
+                let log = std::fs::read_to_string(dir.path().join("orca.log")).unwrap();
+                let calls: Vec<_> = log.lines().collect();
+                assert_eq!(calls.len(), if allowed { 1 + inputs.len() } else { 1 });
+                assert!(calls[0].contains("terminal read") && calls[0].contains("--screen"));
+                assert!(!action.prompt_refresh().is_empty());
+            }
+        }
+    }
 
     #[cfg(unix)]
     #[test]

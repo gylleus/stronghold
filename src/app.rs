@@ -633,6 +633,7 @@ impl StrongholdApp {
             if let (
                 crate::actions::Action::Send { handle, .. }
                 | crate::actions::Action::Shell { handle, .. }
+                | crate::actions::Action::CheckedSend { handle, .. }
                 | crate::actions::Action::CompleteTodo { handle, .. },
                 ui::terminal::InputKind::Text | ui::terminal::InputKind::SuggestedCommand,
             ) = (&request.action, request.kind)
@@ -771,7 +772,6 @@ impl StrongholdApp {
 
     /// Runs this frame's keyboard commands (j/k navigation etc.) unless the palette is open.
     fn keyboard(&mut self, ctx: &egui::Context) {
-        self.input.cancel_requested = None;
         if self.search.is_open() || self.close.is_open() {
             return;
         }
@@ -813,9 +813,6 @@ impl StrongholdApp {
         }
         if command == KeyCommand::HistoryForward {
             self.history_step(ui::history::HistoryStep::Forward);
-            return;
-        }
-        if command == KeyCommand::Escape && self.request_prompt_cancel(ctx) {
             return;
         }
         let Some(snapshot) = &self.snapshot else {
@@ -872,19 +869,7 @@ impl StrongholdApp {
             }
             KeyCommand::Escape => {
                 self.hold_focus_request = None;
-                if ctx.memory(|m| {
-                    m.focused()
-                        .is_some_and(|id| id != ui::keys::hold_focus_id())
-                }) {
-                    ui::keys::focus_hold(ctx);
-                } else if self.help_open {
-                    self.help_open = false;
-                } else if let Some(keep) =
-                    ui::selection::after_escape(current, &self.clan.selection())
-                {
-                    self.clan.set_selected(keep.as_ref());
-                    self.selected = keep;
-                }
+                input_focus::escape(ctx, &mut self.help_open, &mut self.selected, &mut self.clan);
                 None
             }
             KeyCommand::OpenInOrca => {
@@ -1646,6 +1631,11 @@ impl eframe::App for StrongholdApp {
             self.orca_review_done(&result);
             self.control_action_done(&result);
             self.envoy_action_done(&result);
+            if result.outcome.is_ok()
+                && let crate::actions::Action::CheckedSend { handle, .. } = &result.action
+            {
+                self.remove_attention(&NodeId::terminal(handle));
+            }
             if self.input.on_result(&result, now_ms()) {
                 self.poller.send(PollerCommand::RefreshScreen);
             }

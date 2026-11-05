@@ -172,7 +172,6 @@ pub struct InputPanelState {
     drafts: HashMap<String, String>,
     statuses: HashMap<String, InputStatus>,
     answers: HashMap<String, AnswerStatus>,
-    pub(crate) cancel_requested: Option<String>,
     pending: HashMap<ActionId, Pending>,
     pub interrupt: InterruptGuard,
     /// Show the terminal's live screen instead of the conversation.
@@ -242,9 +241,10 @@ impl InputPanelState {
     pub fn submitted(&mut self, id: ActionId, request: &ActionRequest) {
         let handle = request.action.handle().to_owned();
         let sent_draft = match (&request.action, request.kind) {
-            (Action::Send { .. } | Action::Shell { .. }, InputKind::Text) => {
-                Some(self.draft(&handle).to_owned())
-            }
+            (
+                Action::Send { .. } | Action::Shell { .. } | Action::CheckedSend { .. },
+                InputKind::Text,
+            ) => Some(self.draft(&handle).to_owned()),
             _ => None,
         };
         if request.kind == InputKind::Answer {
@@ -700,9 +700,6 @@ pub fn terminal_panel(
     let pending = screen
         .filter(|s| s.error.is_none())
         .and_then(|s| s.pending_prompt.as_deref());
-    if pending.is_none() {
-        state.cancel_requested = None;
-    }
     let reading_prompt = screen.is_none_or(|s| s.error.is_some())
         && (sampled_pending.is_some() || sampled_prompt.is_some());
     let prompt_live = pending.is_some() || prompt.is_some() || reading_prompt;
@@ -722,9 +719,7 @@ pub fn terminal_panel(
     egui::Panel::bottom("terminal_input")
         .resizable(false)
         .show(ui, |ui| {
-            if raw_keys {
-                state.cancel_requested = None;
-            } else if let Some(pending) = pending {
+            if let Some(pending) = pending.filter(|_| !raw_keys) {
                 prompt_card::show(
                     ui,
                     prompt_card::Card {
@@ -739,15 +734,15 @@ pub fn terminal_panel(
                         requests: &mut response.requests,
                     },
                 );
-            } else if reading_prompt {
+            } else if !raw_keys && reading_prompt {
                 ui.weak("Reading the prompt…");
-            } else if prompt.is_some() {
+            } else if !raw_keys && prompt.is_some() {
                 ui.weak("The agent is waiting at a prompt. Reading the prompt…");
                 if ui.button("Open Screen").clicked() {
                     state.show_screen = true;
                     state.show_scrollback = false;
                 }
-            } else if needs_input {
+            } else if !raw_keys && needs_input {
                 ui.weak("The agent is waiting on a reply. Use the composer below.");
             }
             input_area(
@@ -773,6 +768,44 @@ pub fn terminal_panel(
         &mut response.requests,
     );
     route_shell_requests(node, shell_blocked, state, &mut response.requests);
+    if !raw_keys {
+        response.requests.retain_mut(|request| {
+            let inputs = match &request.action {
+                Action::Send { input, .. }
+                    if matches!(
+                        request.kind,
+                        InputKind::Text | InputKind::SuggestedCommand | InputKind::Escape
+                    ) =>
+                {
+                    Ok(vec![input.clone()])
+                }
+                Action::Shell { agent, command, .. } => {
+                    crate::agent_input::shell_inputs(agent, command)
+                }
+                _ => return true,
+            };
+            match inputs {
+                Ok(inputs) => {
+                    request.action = Action::CheckedSend {
+                        handle: handle.into(),
+                        agent: node.agent.clone(),
+                        inputs,
+                    };
+                    true
+                }
+                Err(message) => {
+                    state.statuses.insert(
+                        handle.into(),
+                        InputStatus::Err {
+                            kind: request.kind,
+                            message: message.into(),
+                        },
+                    );
+                    false
+                }
+            }
+        });
+    }
     let show_chat = conversation.is_some() && !state.show_screen;
     if !show_chat && !state.show_scrollback {
         if conversation.is_none() {
@@ -1048,7 +1081,7 @@ fn input_area(
         ui.memory(|m| m.has_focus(edit_id)) && ui.input_mut(|i| take_submit_enter(&mut i.events));
     let mut send_text = enter_pressed && can_send;
 
-    ui.add_enabled_ui(composer_enabled, |ui| {
+    ui.scope(|ui| {
         let focus_hint = ui.ctx().format_shortcut(&FOCUS_SHORTCUT);
         let response = ui
             .add(
@@ -1469,6 +1502,135 @@ mod tests {
             repeat: false,
             modifiers,
         }
+    }
+
+    #[test]
+    fn chat_sends_are_checked_even_without_a_screen_and_screen_input_stays_raw() {
+        let mut node = node(NodeKind::Worker, true, Some("t1"));
+        node.agent = Some(crate::orca::AgentIdentity::Claude);
+        let terminal = Terminal {
+            handle: "t1".into(),
+            connected: true,
+            writable: true,
+            ..Default::default()
+        };
+        for show_screen in [false, true] {
+            for (button, text, suggestion) in [
+                ("Send", "hello", false),
+                ("Send", "/model", false),
+                ("Send", "!pwd", false),
+                ("Run command", "pwd", true),
+                ("Esc", "draft", false),
+            ] {
+                let mut state = InputPanelState {
+                    show_screen,
+                    ..Default::default()
+                };
+                state.draft_mut("t1").push_str(text);
+                if suggestion {
+                    state.command_review = Some(("t1".into(), text.into()));
+                }
+                let mut view = loaded_view(1);
+                let response = click_settled_panel(button, |ui| {
+                    terminal_panel(
+                        ui,
+                        &node,
+                        None,
+                        PanelInput {
+                            state: &mut state,
+                            review_rows: &[],
+                            terminal: Some(&terminal),
+                            sampled_prompt: None,
+                            sampled_pending: None,
+                            prompt_transcript: None,
+                            conversation: Some(&mut view),
+                            is_node: &|_| false,
+                        },
+                        0,
+                    )
+                });
+                assert_eq!(response.requests.len(), 1, "{button}: {text}");
+                let request = &response.requests[0];
+                if show_screen {
+                    assert!(matches!(
+                        request.action,
+                        Action::Send { .. } | Action::Shell { .. }
+                    ));
+                } else {
+                    assert!(matches!(request.action, Action::CheckedSend { .. }));
+                    state.submitted(1, request);
+                    assert!(!state.on_result(
+                        &ActionResult {
+                            id: 1,
+                            action: request.action.clone(),
+                            outcome: Err("A prompt appeared. Nothing was sent.".into()),
+                            note: None,
+                            prompt_outcome: None
+                        },
+                        1
+                    ));
+                    assert_eq!(state.draft("t1"), text);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn an_arriving_prompt_keeps_typing_in_the_draft_and_enter_out_of_shortcuts() {
+        let ctx = egui::Context::default();
+        let mut state = InputPanelState::default();
+        let mut render = |prompt_live: bool, events| {
+            let mut commands = vec![];
+            let mut requests = vec![];
+            let mut output = ctx.run_ui(
+                egui::RawInput {
+                    events,
+                    ..Default::default()
+                },
+                |ui| {
+                    commands = crate::ui::keys::take_commands(ui.ctx());
+                    input_area(
+                        ui,
+                        "t1",
+                        &mut state,
+                        InputPolicy {
+                            blocked: None,
+                            composer_blocked: prompt_live.then_some("Answer the prompt above."),
+                            raw_keys: false,
+                            prompt_live,
+                        },
+                        0,
+                        &mut requests,
+                    );
+                },
+            );
+            output.textures_delta.clear();
+            assert!(requests.is_empty());
+            commands
+        };
+        render(false, vec![]);
+        ctx.memory_mut(|m| m.request_focus(input_id("t1")));
+        assert!(render(false, vec![egui::Event::Text("draft".into())]).is_empty());
+        render(true, vec![]);
+        assert!(
+            render(true, vec![egui::Event::Text("j".into())]).is_empty(),
+            "typing escaped to hold navigation"
+        );
+        assert!(
+            render(
+                true,
+                vec![egui::Event::Key {
+                    key: egui::Key::Enter,
+                    physical_key: None,
+                    pressed: true,
+                    repeat: false,
+                    modifiers: egui::Modifiers::NONE
+                }]
+            )
+            .is_empty()
+        );
+        assert_eq!(state.draft("t1"), "draftj");
+        assert!(ctx.memory(|m| m.has_focus(input_id("t1"))));
     }
 
     #[test]
@@ -2446,7 +2608,7 @@ mod tests {
             if frame >= 3 {
                 for label in [
                     "Open Screen",
-                    "Cancel (Esc)",
+                    "Cancel",
                     "Amber (warm)",
                     "Blue (cool)",
                     "Send answer",

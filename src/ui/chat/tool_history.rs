@@ -94,6 +94,30 @@ pub(super) fn text(call: &ToolCall) -> Option<String> {
         _ => return None,
     }
     if let Some(result) = &call.result {
+        if result.is_error
+            && matches!(name, "ExitPlanMode" | "AskUserQuestion")
+            && result
+                .text
+                .starts_with("The user doesn't want to proceed with this tool use.")
+        {
+            out.push_str(if name == "ExitPlanMode" {
+                "**Not approved**\n\n"
+            } else {
+                "**Not answered**\n\n"
+            });
+            let feedback = result
+                .text
+                .split_once("To tell you how to proceed, the user said:\n")
+                .map(|(_, text)| {
+                    text.split("\n\nNote: The user's next message")
+                        .next()
+                        .unwrap_or(text)
+                        .trim()
+                })
+                .unwrap_or("The user chose not to proceed.");
+            out.push_str(feedback);
+            return Some(out);
+        }
         out.push_str(if result.is_error {
             "**Error**\n\n"
         } else if name == "ExitPlanMode" {
@@ -162,6 +186,32 @@ mod tests {
     use super::*;
     use crate::chat::transcript::ToolOutcome;
     use serde_json::json;
+
+    #[test]
+    fn rejected_plans_and_questions_show_feedback_but_tool_failures_stay_errors() {
+        let mut call = ToolCall {
+            id: "rejected".into(), name: "ExitPlanMode".into(),
+            input: Some(json!({"plan":"Use blue.txt", "questions":[{"question":"Which file?"}]})),
+            result: Some(ToolOutcome { is_error: true, text: "The user doesn't want to proceed with this tool use. The tool use was rejected. To tell you how to proceed, the user said:\nUse green.txt instead of blue.txt. Do not implement yet.\n\nNote: The user's next message may contain a correction or preference.".into() }),
+            auto: false,
+        };
+        let rendered = text(&call).unwrap();
+        assert!(rendered.contains(
+            "**Not approved**\n\nUse green.txt instead of blue.txt. Do not implement yet."
+        ));
+        assert!(!rendered.contains("**Error**"));
+        call.name = "AskUserQuestion".into();
+        assert!(text(&call).unwrap().contains("**Not answered**"));
+        for name in ["ExitPlanMode", "AskUserQuestion", "report_to_karl"] {
+            call.name = name.into();
+            call.result.as_mut().unwrap().text = "Tool execution failed: disconnected".into();
+            assert!(
+                text(&call)
+                    .unwrap()
+                    .contains("**Error**\n\nTool execution failed: disconnected")
+            );
+        }
+    }
 
     #[test]
     fn provider_questions_keep_options_and_actual_answers() {

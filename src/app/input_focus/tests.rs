@@ -38,6 +38,22 @@ fn terminal() -> Terminal {
 }
 
 #[test]
+fn escape_from_the_hold_deselects_and_escape_from_a_field_only_leaves_the_field() {
+    let ctx = egui::Context::default();
+    let node = dwarf();
+    let mut clan = ui::clan_view::ClanView::new();
+    let mut selected = Some(node.id.clone());
+    clan.set_selected(selected.as_ref());
+    let mut help = false;
+    ctx.memory_mut(|m| m.request_focus(ui::terminal::input_id("worker")));
+    escape(&ctx, &mut help, &mut selected, &mut clan);
+    assert_eq!(selected, Some(node.id));
+    escape(&ctx, &mut help, &mut selected, &mut clan);
+    assert!(selected.is_none());
+    assert!(clan.selection().is_empty());
+}
+
+#[test]
 fn only_live_writable_unparked_terminal_inputs_are_eligible() {
     let node = dwarf();
     let terminal = terminal();
@@ -102,17 +118,6 @@ fn delayed_focus_is_cancelled_when_selection_changes() {
         Request::new(Some(dwarf().id)).apply(&ctx, selected.as_ref());
         assert_eq!(ctx.memory(|m| m.focused()), Some(previous));
     }
-}
-
-#[test]
-fn escape_leaves_the_field_and_help_before_routing_prompt_cancel() {
-    let ctx = egui::Context::default();
-    ctx.memory_mut(|m| m.request_focus(egui::Id::new("prompt answer")));
-    assert!(!prompt_cancel_has_focus(&ctx, false));
-    ui::keys::focus_hold(&ctx);
-    assert!(prompt_cancel_has_focus(&ctx, false));
-    assert!(!prompt_cancel_has_focus(&ctx, true));
-    assert!(prompt_cancel_has_focus(&ctx, false));
 }
 
 #[test]

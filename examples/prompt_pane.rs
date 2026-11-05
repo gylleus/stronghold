@@ -49,10 +49,16 @@ fn main() {
     let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle());
     let adapter = block_on(instance.request_adapter(&Default::default())).unwrap();
     let (device, queue) = block_on(adapter.request_device(&Default::default())).unwrap();
-    let sources: Vec<ExpectedPrompt> = serde_json::from_str(include_str!(
+    let mut sources: Vec<ExpectedPrompt> = serde_json::from_str(include_str!(
         "../tests/fixtures/prompts/structured-sources.json"
     ))
     .unwrap();
+    sources.push(
+        serde_json::from_str(include_str!(
+            "../tests/fixtures/prompts/claude-default-bash-source.json"
+        ))
+        .unwrap(),
+    );
     for (name, fixture, width, light, screen_tab, scroll) in [
         ("choice", "claude-second", 760, false, false, false),
         (
@@ -81,6 +87,14 @@ fn main() {
             true,
         ),
         ("bash", "claude-bash", 760, false, false, false),
+        (
+            "bash-normal-session",
+            "claude-default-bash",
+            760,
+            false,
+            false,
+            false,
+        ),
         ("diff", "claude-edit", 760, false, false, false),
         ("screen", "claude-long-plan", 760, false, true, false),
         ("back-to-chat", "claude-second", 760, false, false, false),

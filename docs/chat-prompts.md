@@ -270,8 +270,9 @@ precedes its options, descriptions and previews inside a bounded scroll area.
 Checkboxes reflect verified screen state. ScreenOnly shows its reason and quoted
 verbatim rows, with no answer controls. Ordinary prose waits keep the composer.
 Only Screen has blind keys and native text entry during a prompt. Interrupt keeps
-its two-click guard. Cancel uses the guarded action only when `can_cancel` is true;
-Escape leaves a focused field or help first. Card sends and sampling share the
+its two-click guard. Cancel is a button only, using the guarded action when
+`can_cancel` is true. Escape leaves a focused field or help, then deselects; it
+never answers a card. Card sends and sampling share the
 trusted `prompt_conversation_path` lookup, checked against the current incarnation
 and PTY, independently of the conversation displayed for history.
 
@@ -282,6 +283,23 @@ updates until the user scrolls up; the explanation and Open Screen stay visible.
 Claude cards offer conditional hook troubleshooting because a missing source
 does not prove that the hook is inactive. Multi-select controls have square
 checkboxes, and question progress appears only for multiple questions.
+
+All answer widgets share a root identity containing the prompt fingerprint, so
+pressing on one prompt and releasing on its replacement cannot answer the new
+prompt. View-only cards keep a stable scroll identity because they have no answer
+widgets. A newly arrived prompt leaves the composer editable and focused; Send
+is blocked and Enter is consumed, so continuing to type stays in the draft.
+
+Chat composer text, slash commands, shell flows, suggested commands and its Esc
+button use `Action::CheckedSend`. On the worker, a fresh screen read must succeed
+with source `Screen`, and `prompt::resolve(rows, agent, [])` must return no prompt
+before any keys are sent. A detected prompt refuses with “A prompt appeared.
+Nothing was sent.” Failed/non-screen reads also send nothing, and all refusals
+keep the draft and request a refresh. No prior screen sample is needed to submit.
+Screen text/raw keys and the two-click Interrupt stay unchecked. The read and
+send are separate Orca calls: a prompt can still appear between them, including
+between a shell mode key and its text. This narrows that race but cannot eliminate
+it without an atomic terminal-side operation; unknown delivery is never retried.
 
 Accepted writes display “Sent, waiting for the agent…”; they are not proof of an
 answer. A newer successful screen read releases the send guard when the prompt disappears
@@ -313,8 +331,10 @@ Real session evidence read for this audit:
 | Claude/Codex questions, previews, free text and notes | **Fixed:** full source prompt above options; guarded actions. Historical question text, options and recorded response render as conversation content. Async acceptance explicitly says queued; the later reply renders its recorded question and answer without transport JSON. |
 | Multi-select, multiple questions and review | **Fixed:** current/total progress, real selected state, guarded toggle/submit, and the captured review page. Static review rows are verbatim and may include preceding terminal context. |
 | Plan approval | **Fixed:** full source plan as Markdown. Claude's real `ExitPlanMode` can have empty input; historical approved-plan text is recovered from its result. Question/plan/report results retain complete text; technical tool results retain their existing cap. |
+| Rejected plans and unanswered questions | **Fixed:** captured Claude user-rejection results render “Not approved” / “Not answered” with recorded feedback, despite `is_error`; genuine tool execution failures retain Error. Verified against scratch sessions `556339e3-d8d6-44a1-a4fb-9f8bbf98ac37` and `07ffc23a-e66a-4bd7-acdd-09519f362eb9`. |
 | Bash and file permissions | **Fixed:** full source command/path/edit subject and options. Unsupported layouts are **shown as waiting** with ScreenOnly rows. Broader layout capture coverage remains `myr-74j0.3`. |
 | Errors and API failures | **Fixed:** recorded tool failures expose their error text above the expandable detail row; Claude system API/error records and Codex error/warning events become notices. A real Claude connection-error record was checked separately; Codex failure variants still need live capture in `myr-74j0.4`. |
+| Native error fallback wording | **Open:** error screens are not currently typed as `Kind::Error`, so the card uses the generic waiting explanation (`myr-74j0.4`). Hook advice now requires a detected native menu and does not appear on an error-only screen. |
 | Login, auth and password | **Shown as waiting:** model-recognized prompts show reason/rows and Screen; authentication redaction is preserved. Native text input stays available on Screen. Auth captures exist; no login was performed in this track. Notices that providers never record cannot become durable chat history (`myr-74j0.4`). |
 | Usage limits | **Shown as waiting** when recognized by the model; unsupported native content has no invented controls. **Open:** only synthetic limit fixtures were available, so real provider variants and durable notice sources remain `myr-74j0.4`. |
 | Compaction and context | **Fixed:** Claude meta compact-boundary records now survive the metadata filter; Codex durable compacted records show a notice; the matching transient event is ignored. Existing context gauge remains. Ephemeral progress/spinner text is not presented as a separate chat message. |

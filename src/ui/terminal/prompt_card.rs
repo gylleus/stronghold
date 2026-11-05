@@ -111,72 +111,59 @@ pub(super) fn show(ui: &mut egui::Ui, card: Card<'_>) {
         && prompt.supported()
         && prompt.input_mode == InputMode::Menu;
     let mut answer = None;
-    let cancel_requested = state.cancel_requested.take().as_deref() == Some(handle)
-        && !state.show_screen
-        && !state.show_scrollback;
     let view_only = !prompt.supported();
-    egui::Frame::group(ui.style()).show(ui, |ui| {
-        ui.set_width(ui.available_width());
-        let top = ui.cursor().top();
-        if let Answerability::ViewOnly(reason) = &prompt.answerability {
-            ui.label(match prompt.kind {
-                Kind::Auth | Kind::Password => "This dwarf needs you to sign in. Continue on the Screen tab.",
-                Kind::Error => "This dwarf hit an error. Check the Screen tab to continue.",
-                _ => "This dwarf is waiting for an answer. Stronghold can't confirm what it's asking, so answer it on the Screen tab.",
-            }).on_hover_text(reason);
-            if prompt.agent == Some(crate::orca::AgentIdentity::Claude)
-                && !matches!(prompt.kind, Kind::Auth | Kind::Password | Kind::Error)
-            {
-                ui.small("If the prompt hook isn't active, run stronghold install-hook and restart this session.");
-            }
-        }
-        egui::ScrollArea::vertical()
-            .id_salt(("prompt_card", handle, (!view_only).then_some(&prompt.fingerprint.0)))
-            .stick_to_bottom(view_only)
-            .max_height((max_height - (ui.cursor().top() - top)).max(60.0))
-            .show(ui, |ui| {
-                subject(ui, prompt);
-                if view_only {
-                    return;
+    let prompt_key = (!view_only).then_some(&prompt.fingerprint.0);
+    ui.push_id(("prompt_card_controls", handle, prompt_key), |ui| {
+        egui::Frame::group(ui.style()).show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            let top = ui.cursor().top();
+            view_only_notice(ui, prompt);
+            egui::ScrollArea::vertical()
+                .id_salt(("prompt_card", handle, prompt_key))
+                .stick_to_bottom(view_only)
+                .max_height((max_height - (ui.cursor().top() - top)).max(60.0))
+                .show(ui, |ui| {
+                    subject(ui, prompt);
+                    if view_only {
+                        return;
+                    }
+                    if prompt.input_mode != InputMode::Menu {
+                        ui.weak(
+                            "A text editor is already open in the terminal. Continue in Screen.",
+                        );
+                    } else {
+                        answer = options(ui, prompt, handle, state, enabled);
+                    }
+                });
+            ui.horizontal_wrapped(|ui| {
+                if can_cancel(prompt)
+                    && ui
+                        .add_enabled(enabled, egui::Button::new("Cancel"))
+                        .clicked()
+                {
+                    answer = Some(Answer::Cancel);
                 }
-                if prompt.input_mode != InputMode::Menu {
-                    ui.weak("A text editor is already open in the terminal. Continue in Screen.");
-                } else {
-                    answer = options(ui, prompt, handle, state, enabled);
+                if ui.button("Open Screen").clicked() {
+                    state.show_screen = true;
+                    state.show_scrollback = false;
                 }
             });
-        ui.horizontal_wrapped(|ui| {
-            if can_cancel(prompt)
-                && ui
-                    .add_enabled(enabled, egui::Button::new("Cancel (Esc)"))
-                    .clicked()
-            {
-                answer = Some(Answer::Cancel);
+            let stuck = waiting
+                && state.answers.get(handle).is_some_and(|status| {
+                    status.outcome.complete() && now_ms - status.at_ms >= 3_000
+                });
+            if stuck {
+                ui.weak("The same prompt is still showing. Check Screen before trying again.");
             }
-            if ui.button("Open Screen").clicked() {
-                state.show_screen = true;
-                state.show_scrollback = false;
+            if waiting {
+                ui.ctx()
+                    .request_repaint_after(std::time::Duration::from_millis(500));
+            }
+            if target.is_none() && prompt.supported() {
+                ui.weak("Waiting for Stronghold to reconnect to this dwarf before answering.");
             }
         });
-        let stuck = waiting
-            && state
-                .answers
-                .get(handle)
-                .is_some_and(|status| status.outcome.complete() && now_ms - status.at_ms >= 3_000);
-        if stuck {
-            ui.weak("The same prompt is still showing. Check Screen before trying again.");
-        }
-        if waiting {
-            ui.ctx()
-                .request_repaint_after(std::time::Duration::from_millis(500));
-        }
-        if target.is_none() && prompt.supported() {
-            ui.weak("Waiting for Stronghold to reconnect to this dwarf before answering.");
-        }
     });
-    if cancel_requested && enabled && can_cancel(prompt) {
-        answer = Some(Answer::Cancel);
-    }
     if let (Some(answer), Some(target)) = (answer, target) {
         requests.push(ActionRequest {
             action: Action::AnswerPrompt {
@@ -187,6 +174,22 @@ pub(super) fn show(ui: &mut egui::Ui, card: Card<'_>) {
             },
             kind: InputKind::Answer,
         });
+    }
+}
+
+fn view_only_notice(ui: &mut egui::Ui, prompt: &PendingPrompt) {
+    if let Answerability::ViewOnly(reason) = &prompt.answerability {
+        ui.label(match prompt.kind {
+                Kind::Auth | Kind::Password => "This dwarf needs you to sign in. Continue on the Screen tab.",
+                Kind::Error => "This dwarf hit an error. Check the Screen tab to continue.",
+                _ => "This dwarf is waiting for an answer. Stronghold can't confirm what it's asking, so answer it on the Screen tab.",
+            }).on_hover_text(reason);
+        if prompt.agent == Some(crate::orca::AgentIdentity::Claude)
+            && !matches!(prompt.kind, Kind::Auth | Kind::Password | Kind::Error)
+            && crate::detect::detect_prompt(&prompt.rows, prompt.agent.as_ref()).is_some()
+        {
+            ui.small("If the prompt hook isn't active, run stronghold install-hook and restart this session.");
+        }
     }
 }
 
@@ -436,6 +439,105 @@ mod tests {
     }
 
     #[test]
+    fn escape_from_the_hold_during_a_prompt_produces_only_the_selection_command() {
+        let (prompt, screen) = fixture("claude-second");
+        let terminal = terminal();
+        let ctx = egui::Context::default();
+        let mut state = InputPanelState::default();
+        let mut requests = vec![];
+        crate::ui::keys::focus_hold(&ctx);
+        let mut output = ctx.run_ui(
+            egui::RawInput {
+                events: vec![egui::Event::Key {
+                    key: egui::Key::Escape,
+                    physical_key: None,
+                    pressed: true,
+                    repeat: false,
+                    modifiers: egui::Modifiers::NONE,
+                }],
+                ..Default::default()
+            },
+            |ui| {
+                assert_eq!(
+                    crate::ui::keys::take_commands(ui.ctx()),
+                    vec![crate::ui::keys::KeyCommand::Escape]
+                );
+                show(
+                    ui,
+                    Card {
+                        prompt: &prompt,
+                        terminal: Some(&terminal),
+                        transcript: None,
+                        screen: Some(&screen),
+                        state: &mut state,
+                        blocked: None,
+                        max_height: 700.0,
+                        now_ms: 0,
+                        requests: &mut requests,
+                    },
+                );
+            },
+        );
+        output.textures_delta.clear();
+        assert!(requests.is_empty());
+    }
+
+    #[test]
+    fn releasing_a_click_on_a_replacement_prompt_sends_nothing() {
+        for label in ["Amber (warm)", "Cancel"] {
+            let (mut prompt, screen) = fixture("claude-second");
+            let terminal = terminal();
+            let ctx = egui::Context::default();
+            let mut state = InputPanelState::default();
+            let mut render = |prompt: &PendingPrompt, events| {
+                let mut requests = vec![];
+                let mut output = ctx.run_ui(
+                    egui::RawInput {
+                        events,
+                        ..Default::default()
+                    },
+                    |ui| {
+                        show(
+                            ui,
+                            Card {
+                                prompt,
+                                terminal: Some(&terminal),
+                                transcript: None,
+                                screen: Some(&screen),
+                                state: &mut state,
+                                blocked: None,
+                                max_height: 700.0,
+                                now_ms: 10,
+                                requests: &mut requests,
+                            },
+                        )
+                    },
+                );
+                output.textures_delta.clear();
+                (output, requests)
+            };
+            for _ in 0..3 {
+                render(&prompt, vec![]);
+            }
+            let pos = text_center(&render(&prompt, vec![]).0, label).unwrap();
+            let button = |pressed| egui::Event::PointerButton {
+                pos,
+                button: egui::PointerButton::Primary,
+                pressed,
+                modifiers: egui::Modifiers::NONE,
+            };
+            render(&prompt, vec![egui::Event::PointerMoved(pos)]);
+            assert!(render(&prompt, vec![button(true)]).1.is_empty());
+            prompt.fingerprint.0.push_str("replacement");
+            prompt.options[0].label = "Destroy files".into();
+            assert!(
+                render(&prompt, vec![button(false)]).1.is_empty(),
+                "{label} answered the replacement prompt"
+            );
+        }
+    }
+
+    #[test]
     fn view_only_copy_is_plain_and_hook_advice_is_conditional_and_claude_only() {
         for (agent, kind, expected, hook_hint) in [
             (
@@ -463,14 +565,14 @@ mod tests {
                 false,
             ),
         ] {
-            let (mut prompt, _) = fixture("claude-second");
+            let (mut prompt, screen) = fixture("claude-second");
             prompt.source = TextSource::ScreenOnly;
             prompt.answerability = Answerability::ViewOnly("Unverified controls".into());
             prompt.agent = Some(agent);
             prompt.kind = kind;
             prompt.question = None;
             prompt.options.clear();
-            prompt.rows = vec!["Native prompt".into()];
+            prompt.rows = screen.lines;
             let ctx = egui::Context::default();
             let mut state = InputPanelState::default();
             let terminal = terminal();
@@ -808,51 +910,6 @@ mod tests {
     }
 
     #[test]
-    fn cancel_requests_never_interrupt_codex_questions() {
-        for (name, expected) in [
-            ("claude-second", true),
-            ("codex-progress", false),
-            ("codex-async-isolated", false),
-        ] {
-            let (prompt, screen) = fixture(name);
-            let terminal = terminal();
-            let mut state = InputPanelState {
-                cancel_requested: Some("t1".into()),
-                ..Default::default()
-            };
-            let ctx = egui::Context::default();
-            let mut requests = vec![];
-            let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
-                show(
-                    ui,
-                    Card {
-                        prompt: &prompt,
-                        terminal: Some(&terminal),
-                        transcript: None,
-                        screen: Some(&screen),
-                        state: &mut state,
-                        blocked: None,
-                        max_height: 700.0,
-                        now_ms: 10,
-                        requests: &mut requests,
-                    },
-                );
-            });
-            output.textures_delta.clear();
-            assert_eq!(requests.len(), usize::from(expected), "{name}");
-            if expected {
-                assert!(matches!(
-                    requests[0].action,
-                    Action::AnswerPrompt {
-                        answer: Answer::Cancel,
-                        ..
-                    }
-                ));
-            }
-        }
-    }
-
-    #[test]
     fn multi_select_submit_text_and_queue_use_semantic_answers() {
         for (name, label, expected) in [
             (
@@ -982,12 +1039,7 @@ mod tests {
         let output = render(&prompt);
         assert!(text_center(&output, "verbatim native row").is_some());
         assert!(text_center(&output, "Open Screen").is_some());
-        for label in [
-            "Cancel (Esc)",
-            "Send answer",
-            "Submit selections",
-            "Blue (cool)",
-        ] {
+        for label in ["Cancel", "Send answer", "Submit selections", "Blue (cool)"] {
             assert!(text_center(&output, label).is_none());
         }
     }
