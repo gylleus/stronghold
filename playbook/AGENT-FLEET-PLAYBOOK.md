@@ -32,7 +32,8 @@ points at it.
  ├─ Stronghold: {user}'s desktop view of the whole clan (the dwarves' hold, terminals, alerts). It types each
  │  real bus event into the coordinator (`Clan event: …`) and its whip nudges stalled agents
  │  (`Stronghold: …` from `stronghold-whip`). No LLM watches the bus.
- └─ Envoy: one session Stronghold starts to read Slack for {user}, draft replies they approve,
+ └─ Envoy: one session Stronghold starts to read Slack for {user},
+    answer checked factual questions under policy, draft other replies for their approval,
     relay feedback to dwarves and route their `reach_out` requests. Not a worker; rules in `ENVOY-PLAYBOOK.md` (role `envoy`).
 ```
 

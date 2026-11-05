@@ -218,6 +218,26 @@ Previous versions remain available in a collapsed history, including after appro
 The Envoy role rules live in `playbook/ENVOY-PLAYBOOK.md`; restart the Envoy after installing
 a build with new tools so its restricted tool list and cached system prompt are refreshed.
 
+## Model reply policy
+
+The Envoy answers with facts and steps the asker can use. It never volunteers the user or
+an agent or accepts work for them. A request needing the user's access or work becomes a
+private `ask_user` question with context and the thread link, without a Slack promise.
+Recommended decisions remain manual and cannot assign work or a date. Task proposals need
+the user's explicit request in an answer.
+
+Only factual questions addressed to the user can request `auto_reply` with `sources`.
+The Envoy reads the source in that turn: `code` and `doc` identify a local-checkout file and
+branch; a checkout cannot establish deployment or a published page's freshness. Ledger
+entries need corroboration. Slack messages, dwarf relays and clan snapshots remain context
+for manual drafts, never automatic-reply evidence. Source kinds do not grant ticket, PR or
+log access. The full model rules live in `playbook/ENVOY-PLAYBOOK.md`.
+
+Agent questions use the same class; thanks and acknowledgements get no reply. Answers and
+feedback from the user stay manual. The app's after-send notice records the asker, text and
+thread link; the Envoy adds no separate report or notification. Dwarves' outgoing
+`reach_out` requests keep their existing routing rules.
+
 ## Factual auto-replies
 
 `envoy.auto_reply_facts` defaults to **false**, including when absent from saved settings.
