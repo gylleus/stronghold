@@ -36,9 +36,6 @@ impl<'a> Rows<'a> {
             .ok_or("Missing rule")
     }
 }
-fn compact(text: &str) -> String {
-    text.chars().filter(|c| !c.is_whitespace()).collect()
-}
 fn ungutter(row: &str) -> &str {
     row.trim().strip_prefix("│ ").unwrap_or(row.trim())
 }
@@ -55,36 +52,37 @@ fn rendered(text: &str) -> String {
     result
 }
 
-// Consume a contiguous suffix of source text, without looking for headings in payload.
-fn body(rows: &mut Rows<'_>, expected: &str) -> Check<()> {
-    let expected = compact(expected);
-    let mut visible = String::new();
+// Wrapping can hide whitespace at a row boundary, never inside a visible row.
+fn body(rows: &mut Rows<'_>, expected: &str) -> Check<bool> {
+    let mut remaining = vec![expected];
+    let mut consumed = false;
     let mut ellipsis = false;
     while let Some((_, row)) = rows.rows.last() {
         let mut part = ungutter(row);
-        if visible.is_empty()
-            && let Some(prefix) = part.strip_suffix('…')
-        {
+        if !consumed && let Some(prefix) = part.strip_suffix('…') {
             part = prefix;
             ellipsis = true;
-        }
-        let next = format!("{}{visible}", compact(part));
-        let matches = if ellipsis {
-            expected.contains(&next)
+            remaining = expected
+                .match_indices(part)
+                .map(|(at, _)| &expected[..at])
+                .collect();
         } else {
-            expected.ends_with(&next)
-        };
-        if next.is_empty() || !matches {
+            remaining = remaining
+                .into_iter()
+                .filter_map(|text| text.trim_end().strip_suffix(part))
+                .collect();
+        }
+        if part.is_empty() || remaining.is_empty() {
             return Err("Unexpected row in source text");
         }
-        visible = next;
+        consumed = true;
         rows.pop()?;
-        if expected.starts_with(&visible) && (ellipsis || visible == expected) {
-            break;
+        if remaining.iter().any(|text| text.trim().is_empty()) {
+            return Ok(!ellipsis);
         }
     }
-    (!visible.is_empty())
-        .then_some(())
+    consumed
+        .then_some(false)
         .ok_or("Visible text does not match source")
 }
 
@@ -129,10 +127,12 @@ fn finish(
         p.rows = lines.to_vec();
     }
     if let Some(subject) = p.permission.as_mut() {
-        subject.rows = [&subject.file, &subject.command, &subject.diff]
-            .into_iter()
-            .filter_map(|s| s.clone())
-            .collect();
+        if subject.rows.is_empty() {
+            subject.rows = [&subject.file, &subject.command, &subject.diff]
+                .into_iter()
+                .filter_map(|s| s.clone())
+                .collect();
+        }
         p.question = Some(format!(
             "Allow {}?",
             subject.tool.as_deref().unwrap_or("this tool")
@@ -187,8 +187,8 @@ fn take_option(
         glyph,
         option.id
     );
-    let expected = compact(&format!("{}{}", option.label, option.description));
-    let mut tail = String::new();
+    let expected = format!("{}\n{}", option.label, option.description);
+    let mut remaining = expected.as_str();
     loop {
         let (index, original) = rows.pop()?;
         let row = if preview {
@@ -241,7 +241,17 @@ fn take_option(
                 } else {
                     label.trim_end().into()
                 });
-            } else if compact(&format!("{label}{tail}")) != expected {
+            } else if label.trim() != remaining.trim()
+                && !(p.agent == Some(AgentIdentity::Codex)
+                    && remaining
+                        .trim_end()
+                        .split_once('\n')
+                        .is_some_and(|(name, description)| {
+                            label.strip_prefix(name).is_some_and(|rest| {
+                                rest.starts_with("  ") && rest.trim_start() == description
+                            })
+                        }))
+            {
                 return Err("Option text differs from source");
             }
             p.option_rows.push(index);
@@ -251,10 +261,10 @@ fn take_option(
         if !row.starts_with(&" ".repeat(column + 3)) {
             return Err("Unexpected row between options");
         }
-        tail = format!("{}{tail}", row.trim());
-        if !expected.ends_with(&compact(&tail)) {
-            return Err("Unexpected option continuation");
-        }
+        remaining = remaining
+            .trim_end()
+            .strip_suffix(row.trim())
+            .ok_or("Unexpected option continuation")?;
     }
 }
 
@@ -308,7 +318,7 @@ pub fn verify(
             })
         }
         (Some(AgentIdentity::Claude), "ExitPlanMode") => plan(lines, agent, expected),
-        (Some(AgentIdentity::Claude), "Bash" | "Write" | "Edit") => {
+        (Some(AgentIdentity::Claude), "Bash" | "Write" | "Edit" | "WebFetch") => {
             permission(lines, agent, expected)
         }
         (Some(AgentIdentity::Codex), "exec" | "exec_command") => command(lines, agent, expected),
@@ -659,17 +669,18 @@ fn permission(
         ..Default::default()
     });
     let mut rows = Rows::new(lines);
-    let footer = rows.pop()?.1.trim();
-    if !matches!(
-        footer,
-        "Esc to cancel · Tab to amend"
-            | "Esc to cancel · Tab to amend · ctrl+x ctrl+k twice to stop background agents"
-    ) {
+    if tool != "WebFetch"
+        && !matches!(
+            rows.pop()?.1.trim(),
+            "Esc to cancel · Tab to amend"
+                | "Esc to cancel · Tab to amend · ctrl+x ctrl+k twice to stop background agents"
+        )
+    {
         return Err("Permission footer mismatch");
     }
 
-    // These are complete captured option templates, not approval words extracted from rows.
-    let templates = [
+    // Native rule labels vary with the requested grant; preserve their complete wording.
+    let mut templates = vec![
         vec!["Yes", "No"],
         vec![
             "Yes",
@@ -677,6 +688,42 @@ fn permission(
             "No",
         ],
     ];
+    for count in 2..=4 {
+        let label = |offset: usize, id: usize| {
+            rows.rows
+                .get(rows.rows.len().checked_sub(offset)?)
+                .and_then(|(_, row)| {
+                    row.strip_prefix(&format!("   {id}. "))
+                        .or_else(|| row.strip_prefix(&format!(" ❯ {id}. ")))
+                })
+        };
+        let Some(no) = label(1, count).filter(|s| {
+            matches!(
+                *s,
+                "No" | "No, and tell Claude what to do differently"
+                    | "No, and tell Claude what to do differently (esc)"
+            )
+        }) else {
+            continue;
+        };
+        let mut template = vec!["Yes"];
+        for id in 2..count {
+            let Some(middle) = label(count - id + 1, id).filter(|s| {
+                (id == 2
+                    && (s.starts_with("Yes, and don’t ask again for: ")
+                        || (tool == "WebFetch" && s.starts_with("Yes, and don't ask again for "))))
+                    || *s
+                        == "Yes, and switch to auto mode · auto mode handles these prompts for you"
+            }) else {
+                break;
+            };
+            template.push(middle);
+        }
+        template.push(no);
+        if template.len() == count {
+            templates.push(template);
+        }
+    }
     let mut matched = None;
     for template in templates {
         let mut attempt = Rows {
@@ -702,9 +749,35 @@ fn permission(
             break;
         }
     }
-    let (mut rows, p) = matched.ok_or("Permission options mismatch")?;
-    if tool == "Bash" {
+    let (mut rows, mut p) = matched.ok_or("Permission options mismatch")?;
+    if tool == "WebFetch" {
+        let url = url::Url::parse(input["url"].as_str().ok_or("Missing URL")?)
+            .map_err(|_| "Invalid URL")?;
+        let host = url.host_str().ok_or("Missing URL host")?;
+        let request = format!(
+            "prompt: {}",
+            input["prompt"].as_str().ok_or("Missing fetch prompt")?
+        );
+        let address = format!("url: {url}");
+        rows.exact("Do you want to allow Claude to fetch this content?")?;
+        rows.rule('╌')?;
+        if !body(&mut rows, &request)? || !body(&mut rows, &address)? {
+            return Err("Incomplete fetch subject");
+        }
+        rows.rule('╌')?;
+        rows.exact(&format!("Claude wants to fetch content from {host}"))?;
+        rows.exact("Fetch")?;
+        rows.rule('─')?;
+        p.permission.as_mut().unwrap().rows = vec![address, request];
+    } else if tool == "Bash" {
         rows.exact("Do you want to proceed?")?;
+        if rows
+            .rows
+            .last()
+            .is_some_and(|(_, r)| r.trim() == "This command requires approval")
+        {
+            rows.exact("This command requires approval")?;
+        }
         if rows
             .rows
             .last()
@@ -722,26 +795,29 @@ fn permission(
             rows.exact("Ask rule Bash overrides auto mode for this command.")?;
         }
         rows.rule('╌')?;
-        body(
+        if !body(
             &mut rows,
             input["command"].as_str().ok_or("Missing command")?,
-        )?;
-        if !rows.rows.is_empty() {
-            rows.rule('╌')?;
-            body(
-                &mut rows,
-                input["description"]
-                    .as_str()
-                    .ok_or("Missing command description")?,
-            )?;
-            if !matches!(
-                rows.pop()?.1.trim(),
-                "Bash command" | "Bash command · from the general-purpose agent"
-            ) {
-                return Err("Bash heading mismatch");
-            }
-            rows.rule('─')?;
+        )? {
+            return Err("Incomplete command");
         }
+        rows.rule('╌')?;
+        body(
+            &mut rows,
+            input["description"]
+                .as_str()
+                .ok_or("Missing command description")?,
+        )?;
+        if rows.rows.last().is_some_and(|(_, r)| r.trim() == "Tip: auto mode handles these prompts for you — choose \"switch to auto mode\" below") {
+                rows.pop()?;
+            }
+        if !matches!(
+            rows.pop()?.1.trim(),
+            "Bash command" | "Bash command · from the general-purpose agent"
+        ) {
+            return Err("Bash heading mismatch");
+        }
+        rows.rule('─')?;
     } else {
         let question = rows.pop()?.1.trim();
         let allowed = if tool == "Edit" {
@@ -762,7 +838,7 @@ fn permission(
             input["new_string"].as_str()
         }
         .ok_or("Missing new content")?;
-        let mut visible = String::new();
+        let mut remaining = content;
         while let Some((_, row)) = rows.rows.last() {
             let row = row.trim_start();
             let n = row.bytes().take_while(|b| b.is_ascii_digit()).count();
@@ -777,30 +853,36 @@ fn permission(
                 };
                 r
             };
-            let next = format!("{}{visible}", compact(rest));
-            if !compact(content).ends_with(&next) {
-                return Err("File contents mismatch");
-            }
-            visible = next;
+            remaining = remaining
+                .trim_end()
+                .strip_suffix(rest.trim_end())
+                .ok_or("File contents mismatch")?;
             rows.pop()?;
         }
-        if visible.is_empty() || visible != compact(content) {
+        if !remaining.trim().is_empty() {
             return Err("Incomplete new file contents");
         }
-        let mut removed = String::new();
+        let mut removed = Vec::new();
         while let Some((_, row)) = rows.rows.last() {
             let row = row.trim_start();
             let n = row.bytes().take_while(|b| b.is_ascii_digit()).count();
             let Some(rest) = row.get(n..).and_then(|s| s.strip_prefix(" -")) else {
                 break;
             };
-            removed = format!("{}{removed}", compact(rest));
+            removed.push(rest);
             rows.pop()?;
         }
-        if tool == "Edit"
-            && removed != compact(input["old_string"].as_str().ok_or("Missing old content")?)
-        {
-            return Err("Old edit contents mismatch");
+        if tool == "Edit" {
+            let mut remaining = input["old_string"].as_str().ok_or("Missing old content")?;
+            for row in removed {
+                remaining = remaining
+                    .trim_end()
+                    .strip_suffix(row.trim_end())
+                    .ok_or("Old edit contents mismatch")?;
+            }
+            if !remaining.trim().is_empty() {
+                return Err("Incomplete old contents");
+            }
         }
         rows.rule('╌')?;
         let visible_path = rows.pop()?.1.trim();
@@ -904,18 +986,18 @@ fn command(
         false,
         false,
     )?;
-    body(&mut rows, &format!("$ {cmd}"))?;
-    if !rows.rows.is_empty() {
-        body(
-            &mut rows,
-            &format!(
-                "Reason: {}",
-                input["justification"].as_str().ok_or("Missing reason")?
-            ),
-        )?;
-        rows.exact("Environment: local")?;
-        rows.exact("Would you like to run the following command?")?;
+    if !body(&mut rows, &format!("$ {cmd}"))? {
+        return Err("Incomplete command");
     }
+    body(
+        &mut rows,
+        &format!(
+            "Reason: {}",
+            input["justification"].as_str().ok_or("Missing reason")?
+        ),
+    )?;
+    rows.exact("Environment: local")?;
+    rows.exact("Would you like to run the following command?")?;
     Ok(finish(p, lines, Some(expected), rows.start))
 }
 
@@ -1031,7 +1113,8 @@ fn queued(
     }
     rows.exact("› Ask Codex to do anything")?;
     rows.exact("⇧← to answer")?;
-    let count_row = rows.pop()?.1.trim();
+    let (count_at, count_raw) = rows.pop()?;
+    let count_row = count_raw.trim();
     let count = format!(
         "? {} {}",
         questions.len(),
@@ -1060,5 +1143,11 @@ fn queued(
             .collect::<Check<Vec<_>>>()?
             .join("\n\n"),
     );
-    Ok(finish(p, lines, Some(expected), rows.start))
+    let mut p = finish(p, lines, Some(expected), rows.start);
+    if let Some((head, _)) = count_raw.split_once(" · ") {
+        p.fingerprint_rows[count_at - rows.start] =
+            format!("{head}{}", &count_raw[count_raw.trim_end().len()..]);
+    }
+    p.refresh_fingerprint();
+    Ok(p)
 }

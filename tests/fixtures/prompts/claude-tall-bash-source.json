@@ -1,0 +1,8 @@
+{
+  "tool_name": "Bash",
+  "tool_input": {
+    "command": "ruby <<'RUBY'\nputs 'sample000'\nputs 'sample001'\nputs 'sample002'\nputs 'sample003'\nputs 'sample004'\nputs 'sample005'\nputs 'sample006'\nputs 'sample007'\nputs 'sample008'\nputs 'sample009'\nputs 'sample010'\nputs 'sample011'\nputs 'sample012'\nputs 'sample013'\nputs 'sample014'\nputs 'sample015'\nputs 'sample016'\nputs 'sample017'\nputs 'sample018'\nputs 'sample019'\nputs 'sample020'\nputs 'sample021'\nputs 'sample022'\nputs 'sample023'\nputs 'sample024'\nputs 'sample025'\nputs 'sample026'\nputs 'sample027'\nputs 'sample028'\nputs 'sample029'\nputs 'sample030'\nputs 'sample031'\nputs 'sample032'\nputs 'sample033'\nputs 'sample034'\nputs 'sample035'\nputs 'sample036'\nputs 'sample037'\nputs 'sample038'\nputs 'sample039'\nputs 'sample040'\nputs 'sample041'\nputs 'sample042'\nputs 'sample043'\nputs 'sample044'\nputs 'sample045'\nputs 'sample046'\nputs 'sample047'\nputs 'sample048'\nputs 'sample049'\nputs 'sample050'\nputs 'sample051'\nputs 'sample052'\nputs 'sample053'\nputs 'sample054'\nputs 'sample055'\nputs 'sample056'\nputs 'sample057'\nputs 'sample058'\nputs 'sample059'\nputs 'sample060'\nputs 'sample061'\nputs 'sample062'\nputs 'sample063'\nputs 'sample064'\nputs 'sample065'\nputs 'sample066'\nputs 'sample067'\nputs 'sample068'\nputs 'sample069'\nputs 'sample070'\nputs 'sample071'\nputs 'sample072'\nputs 'sample073'\nputs 'sample074'\nputs 'sample075'\nputs 'sample076'\nputs 'sample077'\nputs 'sample078'\nputs 'sample079'\nRUBY",
+    "description": "Run ruby script printing sample000 through sample079"
+  },
+  "cwd": "/scratch/prompt-rework4"
+}

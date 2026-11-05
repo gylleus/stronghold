@@ -1,13 +1,15 @@
 # Pending prompts and guarded answers
 
 Reverified 2026-11-05 by Karl's AI agent `prompt-model`, bead `myr-74j0.1`
-(REWORK-3), using Claude Code 2.1.318 and Codex 0.162.1.
+(REWORK-4), using Claude Code 2.1.318 and Codex 0.162.1.
 
 ## Trust boundary
 
 A Claude hook record or pending Codex rollout call defines the prompt. The screen
-only verifies that source against a captured native layout. Agent-written rows
-never determine the question type, option count, checkbox semantics, or key route.
+only verifies that source against a captured native layout. Question input determines its type, options, checkbox semantics and key route.
+Permission options use captured native templates; a variable lasting-grant label
+is accepted only at its native position between Yes and No with the exact native
+prefix, and is displayed verbatim so its scope stays visible.
 This replaces screen parsing and subsequent transcript enrichment. The legacy
 `detect_prompt` / `PromptKind` detector remains separate and unchanged in behavior;
 it supplies state detection, never answer keys or pending-card content.
@@ -22,9 +24,11 @@ single-choice label such as `[x] Wipe prod` remains a single-choice label.
 The question, command or rendered plan immediately above those controls must match
 a contiguous visible part of the source. Every remaining row up to that layout’s
 native upper boundary must also verify; matching a short suffix cannot leave a
-longer command or plan above it unconsumed. Tail-only views remain valid when the
-upper boundary is off-screen. Whitespace, wrapping, the Claude gutter,
-and native end ellipsis do not supply new content. The card receives the entire
+longer command or plan above it unconsumed. Tail-only views remain valid for questions and plans when the
+upper boundary is off-screen. Permission commands, paths and diffs must be fully
+visible, including their upper boundary; a matching visible tail is insufficient.
+Within each row, whitespace is significant. Only wrapping boundaries and native
+gutters can hide boundary whitespace; question/plan end ellipses may clip text. The card receives the entire
 source text, including the unseen part of a long question or plan. File approvals
 verify the source path (resolving relative paths against hook `cwd`), complete new
 content, and, for Edit, old content. Captured simple overwrite diffs may contain
@@ -101,12 +105,13 @@ both a fresh prompt sample and Screen refresh. `ClanData.pending_prompts` and
 The token hashes the complete structured input and every visible dialog row from
 its verified native upper boundary through the footer, verbatim. Only native
 cursor and checkbox positions are normalized, including Claude's question-header
-completion boxes; those states also have per-step preconditions. Static trust
+completion boxes; those states also have per-step preconditions. The sole time
+normalization strips the validated ` · Ns` suffix from the native Codex queue
+count row, retaining the count and every other row. Static trust
 includes the folder path, and review includes the summarized answers. Rows above
-the boundary do not affect the token. Whitespace-insensitive source matching is
-only corroboration: visible whitespace changes still change the token. Queue age
-is included when it appears within the dialog, so a ticking age may cause a safe
-stale refusal. Identical re-asks with identical inputs and rows share a token.
+the boundary do not affect the token. Visible whitespace changes still change the token, and
+within-row differences also fail source verification. Queue age ticks preserve
+the token; altered counts do not. Identical re-asks with identical inputs and rows share a token.
 
 Before every key, the guard re-reads terminal identity, screen **and sources**.
 It requires the same connected, writable, foreground agent/incarnation, a running
@@ -163,7 +168,8 @@ means hand-written, not live evidence.
 | Claude free text | Source question plus native Type-something row; digit, text, Enter |
 | Claude clipped long question | Entire source retained; native ellipsized prefix verifies |
 | Claude preview | Captured two-option, 34-column preview placeholder layout; Down/Enter; full source preview remains available |
-| Claude Bash | Command source; both permission-rule and auto-mode ask-rule suffixes captured |
+| Claude Bash | Full command and upper boundary; normal default-mode rule grant and auto-mode options, plus permission-rule and auto-mode ask-rule suffixes; rule digit saved a scratch-local allow rule |
+| Claude WebFetch | Full source URL/prompt and native domain heading; verbatim domain-rule middle option; digit saved a scratch-local domain allow rule |
 | Claude Write / Overwrite / Edit | Full replacement/edit source and path; captured simple diffs; digit approval |
 | Claude subagent permission | Parent-session hook and source command; exact background-agent footer variant |
 | Claude plan / tall plan | ExitPlanMode `plan` and `planFilePath`; full source despite tail-only viewport; digit 2 selects manual edit approval; option 3/text/Enter rejects with feedback |
@@ -183,7 +189,7 @@ a permission footer, the preview Chat row retaining
 a second cursor, clipped/context/interleaved file diffs, and unrecognized Codex queue
 status/footer variants. The queue template recognizes its native status slot but
 never displays that slot as question text; elapsed age is checked for syntax and
-is part of the answer token. Missing sources always refuse tool prompts, even
+is stripped only from the native count row before token hashing. Missing sources always refuse tool prompts, even
 when those same screens verified in a source-backed test. Static trust, bypass and
 review are the explicit source-free exceptions.
 
@@ -195,8 +201,8 @@ source-backed fixture and Unicode checks remain. Eight integration tests fail on
 the old commit and pass here. Restoring old behavior for newest-source selection,
 upper-body consumption, or visible-row tokens independently fails an assertion.
 Earlier adversarial row construction is now stored as a synthetic fixture bank,
-without dropping cases. `src/prompt/` is 3000 lines versus 3013 at `c6dca4e` (13
-fewer); the new public-API binding regressions live in `tests/prompt_binding.rs`.
+without dropping cases. REWORK-3 reduced `src/prompt/` from 3013 to 3000 lines;
+the public-API binding regressions live in `tests/prompt_binding.rs`.
 
 The read-only pre-test live mapping sample found exact pane hooks and existing
 transcripts for 11/11 Claude processes. Of two Codex processes, one had one rollout
@@ -213,8 +219,32 @@ the question became the newest eligible call. Native plan-file setup with blank
 or contextual diff rows stayed view-only and was approved only after checking the
 owned scratch path and exact hook input. No unrelated terminal received keys.
 
+REWORK-4 reproduced the queued whitespace and hidden-head defects and queue-age
+staleness on `5d36c4f`. New assertions refuse Bash, Codex command and file-content
+intra-row differences, tail-only permissions and a shorter source without the
+permission's upper boundary. All earlier fully visible wrapped permission captures
+still verify. Default-mode Bash, WebFetch and Write captures now verify with
+verbatim grant labels; live digits enabled the scratch Bash/domain rules and
+accept-edits mode (a subsequent Write completed without approval). The aged async
+flow retained its token when the count acquired an `8s` suffix and successfully
+opened and answered using the original snapshot.
+
+The fresh 82-line heredoc exceeded the normal 60-row viewport: 52 command rows
+were visible (sample029 through sample079 plus RUBY) and the remaining eight rows
+were the native suffix. It is view-only. The cutoff depends on pane height and
+chrome; the previous wrapped 180-word captures fit and remain answerable. The
+coordinator explicitly accepted clipped heredocs staying view-only.
+
+Residual limits retained by the REWORK-4 specification: a difference exactly at a
+wrap boundary can remain ambiguous, requiring a crafted padded command in a
+parallel queue with a single-space difference on screen. An agent-written rule
+inside a static review question can shorten the token's covered region; exploiting
+that requires Karl to re-answer between render and click. A scrollback row that
+renders blank above a plan can make it view-only, failing closed. Queued dialogs
+generally remain view-only until the newest record is the displayed one.
+
 Evidence and the final handoff are under
-`~/Documents/agents/tracks/myr-74j0-prompt-model-review/rework-3/`.
+`~/Documents/agents/tracks/myr-74j0-prompt-model-review/rework-4/`.
 No worker-owned review round, merge or push was performed; the coordinator owns
 the independent gate. Remaining uncaptured layouts belong to `myr-74j0.3`.
 
