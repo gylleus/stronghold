@@ -247,6 +247,9 @@ pub fn inbound(text: &str, user_name: &str, user_id: &str) -> Result<(), String>
             return Err("inbound behaviour-change request".into());
         }
     }
+    if phrase(text, ".env") {
+        return Err("inbound request concerns sensitive information".into());
+    }
     for p in [
         "password",
         "token",
@@ -259,6 +262,18 @@ pub fn inbound(text: &str, user_name: &str, user_id: &str) -> Result<(), String>
         "repo access",
         "customer data",
         "personal data",
+        "env file",
+        "environment variable",
+        "envrc",
+        "dev.vars",
+        "ssh",
+        "kubeconfig",
+        "which customers",
+        "customer list",
+        "customer email",
+        "customer name",
+        "email address",
+        "phone number",
     ] {
         if phrase_prefix(text, p) {
             return Err("inbound request concerns sensitive information".into());
@@ -434,13 +449,18 @@ pub fn outbound(
             "tomorrow",
             "tonight",
             "prefer",
+            "better",
+            "best",
+            "worse",
             "tror",
             "borde",
             "bör",
             "kanske",
             "imorgon",
         ],
-    ) || phrase(text, "next week")
+    ) || ["next week", "right call", "good fit", "bad idea"]
+        .iter()
+        .any(|p| phrase(text, p))
     {
         return Err("answer contains opinion, uncertainty or promise wording".into());
     }
@@ -836,6 +856,80 @@ mod tests {
         store.reserve(record(600, DAY + 3001)).unwrap();
         assert_eq!(store.records().len(), 511);
     }
+    #[test]
+    fn sensitive_asks_and_nonfactual_answers_are_held() {
+        for question in [
+            "What does the .env file contain for the cache?",
+            "Which customers have complained about the cache and what are their addresses?",
+        ] {
+            assert!(inbound(question, "Karl", "UKARL").is_err(), "{question}");
+        }
+        for term in [
+            ".env",
+            "env file",
+            "environment variable",
+            "envrc",
+            "dev.vars",
+            "ssh",
+            "kubeconfig",
+            "which customers",
+            "customer list",
+            "customer email",
+            "customer name",
+            "email address",
+            "phone number",
+        ] {
+            let question = format!("What is the {term}?");
+            assert!(inbound(&question, "Karl", "UKARL").is_err(), "{question}");
+        }
+        for question in [
+            "How does the Envoy work?",
+            "What environment does the cache use?",
+        ] {
+            assert!(inbound(question, "Karl", "UKARL").is_ok(), "{question}");
+        }
+        for question in ["What is in .env.local?", "What is in foo.env?"] {
+            assert!(inbound(question, "Karl", "UKARL").is_err(), "{question}");
+        }
+        for answer in [
+            "LGTM.",
+            "SGTM.",
+            "Looks good.",
+            "Ship it.",
+            "+1",
+            "This ships Friday.",
+            "The migration takes about two days.",
+            "The migration can take about two days.",
+            "There are around 5 hours left.",
+            "Option A is the right call here.",
+            "A is better.",
+            "A is best.",
+            "A is worse.",
+            "A is a good fit.",
+            "A is a bad idea.",
+            "The team is picking this up today.",
+            "The team is picking this up.",
+            "An agent is on this now.",
+            "An agent can pick up the task.",
+            "An agent picks up the task.",
+            "An agent is looking into the task.",
+        ] {
+            assert!(
+                outbound(answer, "UASKER", "Karl", "UKARL", "org").is_err(),
+                "{answer}"
+            );
+        }
+        for answer in [
+            "The cache key is a hash of the request payload, as defined in `src/cache.rs`.",
+            "The cache works by hashing the payload.",
+        ] {
+            assert!(
+                outbound(answer, "UASKER", "Karl", "UKARL", "org").is_ok(),
+                "{answer}"
+            );
+        }
+    }
+
     #[test]
     fn wording_links_and_slack_markup_handle_code_without_relaxing_urls() {
         for body in [
