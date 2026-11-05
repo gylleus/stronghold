@@ -82,7 +82,7 @@ fn main() {
         ),
         ("bash", "claude-bash", 760, false, false, false),
         ("diff", "claude-edit", 760, false, false, false),
-        ("screen", "claude-second", 760, false, true, false),
+        ("screen", "claude-long-plan", 760, false, true, false),
         ("back-to-chat", "claude-second", 760, false, false, false),
         (
             "screen-only",

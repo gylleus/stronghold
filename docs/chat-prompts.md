@@ -245,6 +245,14 @@ Escape leaves a focused field or help first. Card sends and sampling share the
 trusted `prompt_conversation_path` lookup, checked against the current incarnation
 and PTY, independently of the conversation displayed for history.
 
+Screen has no prompt card: the native screen fills the space above its composer
+and raw keys. View-only chat cards explain the wait in plain words, with the
+technical reason in a tooltip. Their native rows start at the bottom and follow
+updates until the user scrolls up; the explanation and Open Screen stay visible.
+Claude cards offer conditional hook troubleshooting because a missing source
+does not prove that the hook is inactive. Multi-select controls have square
+checkboxes, and question progress appears only for multiple questions.
+
 Accepted writes display “Sent, waiting for the agent…”; they are not proof of an
 answer. A newer successful screen read releases the send guard when the prompt disappears
 or changes, or confirms a checkbox toggle. Outcome feedback remains visible for

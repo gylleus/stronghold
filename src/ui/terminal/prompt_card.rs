@@ -1,7 +1,7 @@
 use super::*;
 use crate::prompt::{
     Answer, AnswerOutcome, Answerability, InputMode, Kind, OptionRole, PendingPrompt, PromptTarget,
-    Refusal, TextSource, TranscriptRef,
+    Refusal, TranscriptRef,
 };
 
 pub(super) struct Card<'a> {
@@ -32,7 +32,7 @@ pub(super) fn outcome_text(outcome: &AnswerOutcome) -> String {
             "Nothing was sent: {}.",
             match reason {
                 Refusal::Read(_) | Refusal::ScreenUnavailable => "the screen could not be verified",
-                Refusal::Unsupported => "this prompt is view-only",
+                Refusal::Unsupported => "answer this prompt on the Screen tab",
                 Refusal::InvalidAnswer => "this answer is not supported",
                 Refusal::EffectNotObserved => "the expected change was not observed",
                 Refusal::SendRejected => "the terminal rejected the input",
@@ -114,14 +114,29 @@ pub(super) fn show(ui: &mut egui::Ui, card: Card<'_>) {
     let cancel_requested = state.cancel_requested.take().as_deref() == Some(handle)
         && !state.show_screen
         && !state.show_scrollback;
+    let view_only = !prompt.supported();
     egui::Frame::group(ui.style()).show(ui, |ui| {
         ui.set_width(ui.available_width());
+        let top = ui.cursor().top();
+        if let Answerability::ViewOnly(reason) = &prompt.answerability {
+            ui.label(match prompt.kind {
+                Kind::Auth | Kind::Password => "This dwarf needs you to sign in. Continue on the Screen tab.",
+                Kind::Error => "This dwarf hit an error. Check the Screen tab to continue.",
+                _ => "This dwarf is waiting for an answer. Stronghold can't confirm what it's asking, so answer it on the Screen tab.",
+            }).on_hover_text(reason);
+            if prompt.agent == Some(crate::orca::AgentIdentity::Claude)
+                && !matches!(prompt.kind, Kind::Auth | Kind::Password | Kind::Error)
+            {
+                ui.small("If the prompt hook isn't active, run stronghold install-hook and restart this session.");
+            }
+        }
         egui::ScrollArea::vertical()
-            .id_salt(("prompt_card", handle, &prompt.fingerprint.0))
-            .max_height(max_height.max(60.0))
+            .id_salt(("prompt_card", handle, (!view_only).then_some(&prompt.fingerprint.0)))
+            .stick_to_bottom(view_only)
+            .max_height((max_height - (ui.cursor().top() - top)).max(60.0))
             .show(ui, |ui| {
                 subject(ui, prompt);
-                if prompt.source == TextSource::ScreenOnly {
+                if view_only {
                     return;
                 }
                 if prompt.input_mode != InputMode::Menu {
@@ -156,7 +171,7 @@ pub(super) fn show(ui: &mut egui::Ui, card: Card<'_>) {
                 .request_repaint_after(std::time::Duration::from_millis(500));
         }
         if target.is_none() && prompt.supported() {
-            ui.weak("Waiting for a live terminal identity before answering.");
+            ui.weak("Waiting for Stronghold to reconnect to this dwarf before answering.");
         }
     });
     if cancel_requested && enabled && can_cancel(prompt) {
@@ -180,7 +195,9 @@ fn can_cancel(prompt: &PendingPrompt) -> bool {
 }
 
 fn subject(ui: &mut egui::Ui, prompt: &PendingPrompt) {
-    if let (Some(current), Some(total)) = (prompt.progress.current, prompt.progress.total) {
+    if let (Some(current), Some(total)) = (prompt.progress.current, prompt.progress.total)
+        && total > 1
+    {
         ui.weak(format!("Question {current} of {total}"));
     }
     if prompt.progress.review {
@@ -199,9 +216,6 @@ fn subject(ui: &mut egui::Ui, prompt: &PendingPrompt) {
         for row in &permission.rows {
             monospace(ui, row);
         }
-    }
-    if let Answerability::ViewOnly(reason) = &prompt.answerability {
-        ui.label(reason);
     }
     if !prompt.rows.is_empty() {
         egui::Frame::new()
@@ -243,10 +257,25 @@ fn options(
                 }
                 OptionRole::Answer if prompt.kind == Kind::MultiSelect => {
                     let mut checked = option.selected;
-                    if ui
-                        .add_enabled(enabled, egui::Checkbox::new(&mut checked, &option.label))
-                        .changed()
-                    {
+                    let changed = ui
+                        .scope(|ui| {
+                            let widgets = &mut ui.visuals_mut().widgets;
+                            for visuals in [
+                                &mut widgets.inactive,
+                                &mut widgets.hovered,
+                                &mut widgets.active,
+                                &mut widgets.noninteractive,
+                            ] {
+                                visuals.corner_radius = egui::CornerRadius::same(2);
+                            }
+                            ui.add_enabled(
+                                enabled,
+                                egui::Checkbox::new(&mut checked, &option.label),
+                            )
+                            .changed()
+                        })
+                        .inner;
+                    if changed {
                         let options = prompt
                             .options
                             .iter()
@@ -359,6 +388,7 @@ fn monospace(ui: &mut egui::Ui, text: &str) {
 mod tests {
     use super::*;
     use crate::orca::AgentIdentity;
+    use crate::prompt::TextSource;
     use crate::ui::test_util::{click_label, text_center};
 
     fn fixture(name: &str) -> (PendingPrompt, ScreenUpdate) {
@@ -403,6 +433,169 @@ mod tests {
             writable: true,
             ..Default::default()
         }
+    }
+
+    #[test]
+    fn view_only_copy_is_plain_and_hook_advice_is_conditional_and_claude_only() {
+        for (agent, kind, expected, hook_hint) in [
+            (
+                AgentIdentity::Claude,
+                Kind::Question,
+                "This dwarf is waiting for an answer. Stronghold can't confirm what it's asking, so answer it on the Screen tab.",
+                true,
+            ),
+            (
+                AgentIdentity::Codex,
+                Kind::Question,
+                "This dwarf is waiting for an answer. Stronghold can't confirm what it's asking, so answer it on the Screen tab.",
+                false,
+            ),
+            (
+                AgentIdentity::Claude,
+                Kind::Auth,
+                "This dwarf needs you to sign in. Continue on the Screen tab.",
+                false,
+            ),
+            (
+                AgentIdentity::Codex,
+                Kind::Error,
+                "This dwarf hit an error. Check the Screen tab to continue.",
+                false,
+            ),
+        ] {
+            let (mut prompt, _) = fixture("claude-second");
+            prompt.source = TextSource::ScreenOnly;
+            prompt.answerability = Answerability::ViewOnly("Unverified controls".into());
+            prompt.agent = Some(agent);
+            prompt.kind = kind;
+            prompt.question = None;
+            prompt.options.clear();
+            prompt.rows = vec!["Native prompt".into()];
+            let ctx = egui::Context::default();
+            let mut state = InputPanelState::default();
+            let terminal = terminal();
+            for _ in 0..3 {
+                let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
+                    show(
+                        ui,
+                        Card {
+                            prompt: &prompt,
+                            terminal: Some(&terminal),
+                            transcript: None,
+                            screen: None,
+                            state: &mut state,
+                            blocked: None,
+                            max_height: 400.0,
+                            now_ms: 0,
+                            requests: &mut vec![],
+                        },
+                    )
+                });
+                output.textures_delta.clear();
+                assert!(text_center(&output, expected).is_some());
+                assert!(text_center(&output, "Unverified controls").is_none());
+                assert_eq!(text_center(&output, "If the prompt hook isn't active, run stronghold install-hook and restart this session.").is_some(), hook_hint);
+                assert!(text_center(&output, "Question 1 of 1").is_none());
+            }
+        }
+    }
+
+    #[test]
+    fn view_only_starts_at_live_rows_and_follows_updates_until_scrolled_up() {
+        let (mut prompt, _) = fixture("claude-second");
+        prompt.source = TextSource::ScreenOnly;
+        prompt.answerability = Answerability::ViewOnly("No matching structured source".into());
+        prompt.options.clear();
+        prompt.question = None;
+        prompt.rows = (0..40).map(|i| format!("Native row {i}")).collect();
+        let terminal = terminal();
+        let ctx = egui::Context::default();
+        let mut state = InputPanelState::default();
+        let mut frame = 0;
+        let mut render = |prompt: &PendingPrompt, events| {
+            frame += 1;
+            let mut output = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(700.0, 600.0),
+                    )),
+                    time: Some(frame as f64 / 10.0),
+                    events,
+                    ..Default::default()
+                },
+                |ui| {
+                    show(
+                        ui,
+                        Card {
+                            prompt,
+                            terminal: Some(&terminal),
+                            transcript: None,
+                            screen: None,
+                            state: &mut state,
+                            blocked: None,
+                            max_height: 160.0,
+                            now_ms: 10,
+                            requests: &mut vec![],
+                        },
+                    )
+                },
+            );
+            output.textures_delta.clear();
+            output
+        };
+        fn visible(output: &egui::FullOutput, label: &str) -> bool {
+            output.shapes.iter().any(|shape| match &shape.shape {
+                egui::Shape::Text(text) if text.galley.text() == label => shape
+                    .clip_rect
+                    .contains(text.pos + text.galley.rect.center().to_vec2()),
+                _ => false,
+            })
+        }
+        for _ in 0..4 {
+            render(&prompt, vec![]);
+        }
+        let output = render(&prompt, vec![]);
+        assert!(
+            visible(&output, "Native row 39"),
+            "live bottom row must be visible"
+        );
+        assert!(!visible(&output, "Native row 0"));
+        assert!(text_center(&output, "This dwarf is waiting for an answer. Stronghold can't confirm what it's asking, so answer it on the Screen tab.").is_some());
+        assert!(text_center(&output, "No matching structured source").is_none());
+        prompt.rows.push("New live row".into());
+        prompt.fingerprint.0.push('x');
+        for _ in 0..4 {
+            render(&prompt, vec![]);
+        }
+        let output = render(&prompt, vec![]);
+        assert!(visible(&output, "New live row"));
+        let pos = text_center(&output, "New live row").unwrap();
+        render(
+            &prompt,
+            vec![
+                egui::Event::PointerMoved(pos),
+                egui::Event::MouseWheel {
+                    unit: egui::MouseWheelUnit::Point,
+                    delta: egui::vec2(0.0, 400.0),
+                    modifiers: egui::Modifiers::NONE,
+                    phase: egui::TouchPhase::Move,
+                },
+            ],
+        );
+        for _ in 0..8 {
+            render(&prompt, vec![]);
+        }
+        assert!(!visible(&render(&prompt, vec![]), "New live row"));
+        prompt.rows.push("Newest live row".into());
+        prompt.fingerprint.0.push('y');
+        for _ in 0..4 {
+            render(&prompt, vec![]);
+        }
+        assert!(
+            !visible(&render(&prompt, vec![]), "Newest live row"),
+            "updates must preserve the user's scroll position"
+        );
     }
 
     #[test]

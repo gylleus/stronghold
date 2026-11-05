@@ -722,7 +722,9 @@ pub fn terminal_panel(
     egui::Panel::bottom("terminal_input")
         .resizable(false)
         .show(ui, |ui| {
-            if let Some(pending) = pending {
+            if raw_keys {
+                state.cancel_requested = None;
+            } else if let Some(pending) = pending {
                 prompt_card::show(
                     ui,
                     prompt_card::Card {
@@ -2418,6 +2420,45 @@ mod tests {
             assert!(crate::ui::test_util::text_center(&output, "Interrupt").is_some());
         }
         assert_eq!(state.draft("t1"), "this must not select an option");
+        state.show_screen = true;
+        let ctx = egui::Context::default();
+        for frame in 0..5 {
+            let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
+                let response = terminal_panel(
+                    ui,
+                    &node,
+                    Some(&screen),
+                    PanelInput {
+                        state: &mut state,
+                        terminal: Some(&terminal),
+                        review_rows: &[],
+                        sampled_prompt: None,
+                        sampled_pending: None,
+                        prompt_transcript: Some(&trusted),
+                        conversation: Some(&mut view),
+                        is_node: &|_| false,
+                    },
+                    0,
+                );
+                assert!(response.requests.is_empty());
+            });
+            output.textures_delta.clear();
+            if frame >= 3 {
+                for label in [
+                    "Open Screen",
+                    "Cancel (Esc)",
+                    "Amber (warm)",
+                    "Blue (cool)",
+                    "Send answer",
+                ] {
+                    assert!(
+                        crate::ui::test_util::text_center(&output, label).is_none(),
+                        "Screen still has card control: {label}"
+                    );
+                }
+                assert!(crate::ui::test_util::text_center(&output, "Keys…").is_some());
+            }
+        }
     }
 
     #[test]
