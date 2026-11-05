@@ -52,38 +52,73 @@ fn rendered(text: &str) -> String {
     result
 }
 
-// Wrapping can hide whitespace at a row boundary, never inside a visible row.
+// Prose may be rendered or clipped; executable subjects use the line matcher below.
 fn body(rows: &mut Rows<'_>, expected: &str) -> Check<bool> {
-    let mut remaining = vec![expected];
-    let mut consumed = false;
+    let compact = |text: &str| {
+        text.chars()
+            .filter(|c| !c.is_whitespace())
+            .collect::<String>()
+    };
+    let expected = compact(expected);
+    let mut visible = String::new();
     let mut ellipsis = false;
     while let Some((_, row)) = rows.rows.last() {
         let mut part = ungutter(row);
-        if !consumed && let Some(prefix) = part.strip_suffix('…') {
+        if visible.is_empty()
+            && let Some(prefix) = part.strip_suffix('…')
+        {
             part = prefix;
             ellipsis = true;
-            remaining = expected
-                .match_indices(part)
-                .map(|(at, _)| &expected[..at])
-                .collect();
-        } else {
-            remaining = remaining
-                .into_iter()
-                .filter_map(|text| text.trim_end().strip_suffix(part))
-                .collect();
         }
-        if part.is_empty() || remaining.is_empty() {
+        visible = format!("{}{visible}", compact(part));
+        if visible.is_empty()
+            || !(if ellipsis {
+                expected.contains(&visible)
+            } else {
+                expected.ends_with(&visible)
+            })
+        {
             return Err("Unexpected row in source text");
         }
-        consumed = true;
         rows.pop()?;
-        if remaining.iter().any(|text| text.trim().is_empty()) {
+        if expected.starts_with(&visible) && (ellipsis || visible == expected) {
             return Ok(!ellipsis);
         }
     }
-    consumed
+    (!visible.is_empty())
         .then_some(false)
         .ok_or("Visible text does not match source")
+}
+
+fn executable(parts: &[&str], expected: &str, wrap_width: usize) -> Check<()> {
+    let mut parts = parts.iter();
+    for mut line in expected.split_terminator('\n') {
+        loop {
+            let part = *parts.next().ok_or("Incomplete executable subject")?;
+            if part == line || part == line.trim_end_matches([' ', '\t']) {
+                break;
+            }
+            let rest = line.strip_prefix(part).ok_or("Executable line mismatch")?;
+            let width = part.len();
+            let next = rest.strip_prefix(' ').unwrap_or(rest);
+            // Captures wrap words before the edge, or split a word exactly at the edge.
+            if wrap_width == 0
+                || !line.is_ascii()
+                || part.is_empty()
+                || width > wrap_width
+                || (width < wrap_width
+                    && !(rest.starts_with(' ')
+                        && width + 1 + next.split(' ').next().unwrap_or("").len() > wrap_width))
+            {
+                return Err("Unexpected executable line break");
+            }
+            line = next;
+        }
+    }
+    if parts.next().is_some() {
+        return Err("Extra executable row");
+    }
+    Ok(())
 }
 
 fn normalize_header(row: &str, labels: &[String]) -> Check<String> {
@@ -761,9 +796,8 @@ fn permission(
         let address = format!("url: {url}");
         rows.exact("Do you want to allow Claude to fetch this content?")?;
         rows.rule('╌')?;
-        if !body(&mut rows, &request)? || !body(&mut rows, &address)? {
-            return Err("Incomplete fetch subject");
-        }
+        rows.exact(&request)?;
+        rows.exact(&address)?;
         rows.rule('╌')?;
         rows.exact(&format!("Claude wants to fetch content from {host}"))?;
         rows.exact("Fetch")?;
@@ -794,12 +828,45 @@ fn permission(
             rows.exact("/permissions to let auto mode decide")?;
             rows.exact("Ask rule Bash overrides auto mode for this command.")?;
         }
+        let width = rows
+            .rows
+            .last()
+            .ok_or("Missing command rule")?
+            .1
+            .chars()
+            .count()
+            .saturating_sub(4);
         rows.rule('╌')?;
-        if !body(
-            &mut rows,
+        let start = rows
+            .rows
+            .iter()
+            .rposition(|(_, row)| row.chars().all(|c| c == '╌'))
+            .ok_or("Missing command upper boundary")?
+            + 1;
+        let gutter = if rows
+            .rows
+            .get(start)
+            .is_some_and(|(_, r)| r.starts_with(" │"))
+        {
+            " │ "
+        } else {
+            " "
+        };
+        let parts = rows.rows[start..]
+            .iter()
+            .map(|(_, row)| {
+                row.strip_prefix(gutter)
+                    .or_else(|| (*row == gutter.trim_end()).then_some(""))
+                    .ok_or("Command gutter mismatch")
+            })
+            .collect::<Check<Vec<_>>>()?;
+        executable(
+            &parts,
             input["command"].as_str().ok_or("Missing command")?,
-        )? {
-            return Err("Incomplete command");
+            width,
+        )?;
+        while rows.rows.len() > start {
+            rows.pop()?;
         }
         rows.rule('╌')?;
         body(
@@ -838,7 +905,7 @@ fn permission(
             input["new_string"].as_str()
         }
         .ok_or("Missing new content")?;
-        let mut remaining = content;
+        let mut added = Vec::new();
         while let Some((_, row)) = rows.rows.last() {
             let row = row.trim_start();
             let n = row.bytes().take_while(|b| b.is_ascii_digit()).count();
@@ -853,15 +920,11 @@ fn permission(
                 };
                 r
             };
-            remaining = remaining
-                .trim_end()
-                .strip_suffix(rest.trim_end())
-                .ok_or("File contents mismatch")?;
+            added.push(rest);
             rows.pop()?;
         }
-        if !remaining.trim().is_empty() {
-            return Err("Incomplete new file contents");
-        }
+        added.reverse();
+        executable(&added, content, 0)?;
         let mut removed = Vec::new();
         while let Some((_, row)) = rows.rows.last() {
             let row = row.trim_start();
@@ -873,16 +936,12 @@ fn permission(
             rows.pop()?;
         }
         if tool == "Edit" {
-            let mut remaining = input["old_string"].as_str().ok_or("Missing old content")?;
-            for row in removed {
-                remaining = remaining
-                    .trim_end()
-                    .strip_suffix(row.trim_end())
-                    .ok_or("Old edit contents mismatch")?;
-            }
-            if !remaining.trim().is_empty() {
-                return Err("Incomplete old contents");
-            }
+            removed.reverse();
+            executable(
+                &removed,
+                input["old_string"].as_str().ok_or("Missing old content")?,
+                0,
+            )?;
         }
         rows.rule('╌')?;
         let visible_path = rows.pop()?.1.trim();
@@ -986,8 +1045,18 @@ fn command(
         false,
         false,
     )?;
-    if !body(&mut rows, &format!("$ {cmd}"))? {
-        return Err("Incomplete command");
+    let start = rows
+        .rows
+        .iter()
+        .rposition(|(_, row)| row.starts_with("  $ "))
+        .ok_or("Missing command start")?;
+    let parts = rows.rows[start..]
+        .iter()
+        .map(|(_, row)| row.strip_prefix("  ").ok_or("Command gutter mismatch"))
+        .collect::<Check<Vec<_>>>()?;
+    executable(&parts, &format!("$ {cmd}"), 0)?;
+    while rows.rows.len() > start {
+        rows.pop()?;
     }
     body(
         &mut rows,

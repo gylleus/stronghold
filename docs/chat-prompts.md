@@ -1,7 +1,7 @@
 # Pending prompts and guarded answers
 
 Reverified 2026-11-05 by Karl's AI agent `prompt-model`, bead `myr-74j0.1`
-(REWORK-4), using Claude Code 2.1.318 and Codex 0.162.1.
+(REWORK-5), using Claude Code 2.1.318 and Codex 0.162.1.
 
 ## Trust boundary
 
@@ -27,8 +27,16 @@ native upper boundary must also verify; matching a short suffix cannot leave a
 longer command or plan above it unconsumed. Tail-only views remain valid for questions and plans when the
 upper boundary is off-screen. Permission commands, paths and diffs must be fully
 visible, including their upper boundary; a matching visible tail is insufficient.
-Within each row, whitespace is significant. Only wrapping boundaries and native
-gutters can hide boundary whitespace; question/plan end ellipses may clip text. The card receives the entire
+Executable subjects match record lines in order, preserving newlines and leading
+indentation after stripping only the native gutter or line-number column. A short
+screen row cannot stand in for a newline-free record. Claude Bash wraps use the
+captured content budget (rule width minus four columns: 148 wide, 96 narrow); a
+continuation must reach that edge or leave insufficient room for the next word.
+Only the captured single separator space may be lost at a word wrap. Uncaptured
+file/Codex wrapping and non-ASCII Bash wrapping remain view-only. Trailing spaces
+at a record line end may be absent because Orca trims rows. Question text and rendered plan
+prose use whitespace-insensitive matching, retaining
+clipping and ellipsis behavior; inline bold, italics and links remain readable. The card receives the entire
 source text, including the unseen part of a long question or plan. File approvals
 verify the source path (resolving relative paths against hook `cwd`), complete new
 content, and, for Edit, old content. Captured simple overwrite diffs may contain
@@ -110,7 +118,7 @@ normalization strips the validated ` · Ns` suffix from the native Codex queue
 count row, retaining the count and every other row. Static trust
 includes the folder path, and review includes the summarized answers. Rows above
 the boundary do not affect the token. Visible whitespace changes still change the token, and
-within-row differences also fail source verification. Queue age ticks preserve
+executable newline, indentation and within-row differences also fail source verification. Queue age ticks preserve
 the token; altered counts do not. Identical re-asks with identical inputs and rows share a token.
 
 Before every key, the guard re-reads terminal identity, screen **and sources**.
@@ -237,14 +245,26 @@ coordinator explicitly accepted clipped heredocs staying view-only.
 
 Residual limits retained by the REWORK-4 specification: a difference exactly at a
 wrap boundary can remain ambiguous, requiring a crafted padded command in a
-parallel queue with a single-space difference on screen. An agent-written rule
+parallel queue with a single-space difference on screen. A trailing-space-after-
+backslash pair also remains indistinguishable after Orca trims that space: the
+regression suite records that residual explicitly. If the space is present in
+the supplied rows, the differing record is refused. An agent-written rule
 inside a static review question can shorten the token's covered region; exploiting
 that requires Karl to re-answer between render and click. A scrollback row that
 renders blank above a plan can make it view-only, failing closed. Queued dialogs
 generally remain view-only until the newest record is the displayed one.
 
+REWORK-5 separately reproduces T1 (short newline vs joined comment), T2
+(indentation), T2b (preserved backslash-space), T3 (file content), T4 (Codex command)
+and inline-markup plans against `e276989`. Matching sources verify; mismatching
+executable subjects resolve view-only and send zero keys. Restoring the old
+`trim_end` matcher kills the newline regression. Every earlier real capture still
+verifies, including wide and narrow wrapped Bash. Fresh guarded wrapped and
+multiline Bash calls, the latter with indentation and a blank line, wrote the
+expected scratch files. The API and `src/ui` are unchanged.
+
 Evidence and the final handoff are under
-`~/Documents/agents/tracks/myr-74j0-prompt-model-review/rework-4/`.
+`~/Documents/agents/tracks/myr-74j0-prompt-model-review/rework-5/`.
 No worker-owned review round, merge or push was performed; the coordinator owns
 the independent gate. Remaining uncaptured layouts belong to `myr-74j0.3`.
 
