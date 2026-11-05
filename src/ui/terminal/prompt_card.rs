@@ -1,0 +1,963 @@
+use super::*;
+use crate::prompt::{
+    Answer, AnswerOutcome, Answerability, InputMode, Kind, OptionRole, PendingPrompt, PromptTarget,
+    Refusal, TextSource, TranscriptRef,
+};
+
+pub(super) struct Card<'a> {
+    pub prompt: &'a PendingPrompt,
+    pub terminal: Option<&'a Terminal>,
+    pub transcript: Option<&'a TranscriptRef>,
+    pub screen: Option<&'a ScreenUpdate>,
+    pub state: &'a mut InputPanelState,
+    pub blocked: Option<&'a str>,
+    pub max_height: f32,
+    pub now_ms: i64,
+    pub requests: &'a mut Vec<ActionRequest>,
+}
+
+pub(super) fn outcome_text(outcome: &AnswerOutcome) -> String {
+    match &outcome.refusal {
+        Some(Refusal::DeliveryUnknown) => {
+            "Delivery unknown; check Screen. Nothing will be retried automatically.".into()
+        }
+        Some(_) if outcome.sent > 0 => format!(
+            "{} of {} steps were sent. Check Screen before continuing.",
+            outcome.sent, outcome.total
+        ),
+        Some(Refusal::Changed | Refusal::NoPrompt | Refusal::StateChanged | Refusal::Identity) => {
+            "The prompt changed. Nothing was sent.".into()
+        }
+        Some(reason) => format!(
+            "Nothing was sent: {}.",
+            match reason {
+                Refusal::Read(_) | Refusal::ScreenUnavailable => "the screen could not be verified",
+                Refusal::Unsupported => "this prompt is view-only",
+                Refusal::InvalidAnswer => "this answer is not supported",
+                Refusal::EffectNotObserved => "the expected change was not observed",
+                Refusal::SendRejected => "the terminal rejected the input",
+                _ => "the prompt could not be verified",
+            }
+        ),
+        None => "Sent, waiting for the agent…".into(),
+    }
+}
+
+pub(super) fn selection_observed(status: &AnswerStatus, prompt: &PendingPrompt) -> bool {
+    let Answer::SetSelection {
+        options,
+        advance: false,
+    } = &status.answer
+    else {
+        return false;
+    };
+    status.outcome.complete()
+        && prompt
+            .options
+            .iter()
+            .filter(|o| o.role == OptionRole::Answer)
+            .all(|o| o.selected == options.contains(&o.id))
+}
+
+fn waiting_for_read(
+    status: Option<&AnswerStatus>,
+    prompt: &PendingPrompt,
+    screen: Option<&ScreenUpdate>,
+) -> bool {
+    match status {
+        Some(
+            status @ AnswerStatus {
+                outcome,
+                fingerprint,
+                at_ms,
+                active: true,
+                ..
+            },
+        ) if *fingerprint == prompt.fingerprint => {
+            if screen.is_none_or(|s| s.error.is_some() || s.read_at_ms <= *at_ms) {
+                return true;
+            }
+            if outcome.refusal.is_some() {
+                return outcome.sent > 0 || outcome.refusal == Some(Refusal::DeliveryUnknown);
+            }
+            !selection_observed(status, prompt)
+        }
+        _ => false,
+    }
+}
+
+pub(super) fn show(ui: &mut egui::Ui, card: Card<'_>) {
+    let Card {
+        prompt,
+        terminal,
+        transcript,
+        screen,
+        state,
+        blocked,
+        max_height,
+        now_ms,
+        requests,
+    } = card;
+    let target = terminal.and_then(PromptTarget::from_terminal);
+    let handle = terminal.map_or("", |t| t.handle.as_str());
+    let waiting = state
+        .pending
+        .values()
+        .any(|p| p.handle == handle && p.kind == InputKind::Answer)
+        || waiting_for_read(state.answers.get(handle), prompt, screen);
+    let enabled = blocked.is_none()
+        && target.is_some()
+        && !waiting
+        && prompt.supported()
+        && prompt.input_mode == InputMode::Menu;
+    let mut answer = None;
+    let cancel_requested = state.cancel_requested.take().as_deref() == Some(handle)
+        && !state.show_screen
+        && !state.show_scrollback;
+    egui::Frame::group(ui.style()).show(ui, |ui| {
+        ui.set_width(ui.available_width());
+        egui::ScrollArea::vertical()
+            .id_salt(("prompt_card", handle, &prompt.fingerprint.0))
+            .max_height(max_height.max(60.0))
+            .show(ui, |ui| {
+                subject(ui, prompt);
+                if prompt.source == TextSource::ScreenOnly {
+                    return;
+                }
+                if prompt.input_mode != InputMode::Menu {
+                    ui.weak("A text editor is already open in the terminal. Continue in Screen.");
+                } else {
+                    answer = options(ui, prompt, handle, state, enabled);
+                }
+            });
+        ui.horizontal_wrapped(|ui| {
+            if can_cancel(prompt)
+                && ui
+                    .add_enabled(enabled, egui::Button::new("Cancel (Esc)"))
+                    .clicked()
+            {
+                answer = Some(Answer::Cancel);
+            }
+            if ui.button("Open Screen").clicked() {
+                state.show_screen = true;
+                state.show_scrollback = false;
+            }
+        });
+        let stuck = waiting
+            && state
+                .answers
+                .get(handle)
+                .is_some_and(|status| status.outcome.complete() && now_ms - status.at_ms >= 3_000);
+        if stuck {
+            ui.weak("The same prompt is still showing. Check Screen before trying again.");
+        }
+        if waiting {
+            ui.ctx()
+                .request_repaint_after(std::time::Duration::from_millis(500));
+        }
+        if target.is_none() && prompt.supported() {
+            ui.weak("Waiting for a live terminal identity before answering.");
+        }
+    });
+    if cancel_requested && enabled && can_cancel(prompt) {
+        answer = Some(Answer::Cancel);
+    }
+    if let (Some(answer), Some(target)) = (answer, target) {
+        requests.push(ActionRequest {
+            action: Action::AnswerPrompt {
+                target,
+                fingerprint: prompt.fingerprint.clone(),
+                transcript: transcript.cloned(),
+                answer,
+            },
+            kind: InputKind::Answer,
+        });
+    }
+}
+
+fn can_cancel(prompt: &PendingPrompt) -> bool {
+    prompt.supported()
+        && prompt.input_mode == InputMode::Menu
+        && prompt.kind != Kind::Queued
+        && !(prompt.agent == Some(crate::orca::AgentIdentity::Codex)
+            && prompt.kind == Kind::Question)
+}
+
+fn subject(ui: &mut egui::Ui, prompt: &PendingPrompt) {
+    if let (Some(current), Some(total)) = (prompt.progress.current, prompt.progress.total) {
+        ui.weak(format!("Question {current} of {total}"));
+    }
+    if prompt.progress.review {
+        ui.strong("Review your answers");
+    }
+    if let Some(question) = &prompt.question {
+        ui.add(egui::Label::new(egui::RichText::new(question).strong()).wrap());
+    }
+    if let Some(plan) = &prompt.plan {
+        crate::ui::chat::markdown_with_base(ui, plan, &|_| false, None);
+    }
+    if let Some(path) = &prompt.plan_path {
+        ui.weak(path);
+    }
+    if let Some(permission) = &prompt.permission {
+        for row in &permission.rows {
+            monospace(ui, row);
+        }
+    }
+    if let Answerability::ViewOnly(reason) = &prompt.answerability {
+        ui.label(reason);
+    }
+    if !prompt.rows.is_empty() {
+        egui::Frame::new()
+            .inner_margin(8.0)
+            .fill(ui.visuals().faint_bg_color)
+            .show(ui, |ui| {
+                for row in &prompt.rows {
+                    monospace(ui, row);
+                }
+            });
+    }
+}
+
+fn options(
+    ui: &mut egui::Ui,
+    prompt: &PendingPrompt,
+    handle: &str,
+    state: &mut InputPanelState,
+    enabled: bool,
+) -> Option<Answer> {
+    if prompt.kind == Kind::Queued {
+        return ui
+            .add_enabled(enabled, egui::Button::new("Open queued question"))
+            .clicked()
+            .then_some(Answer::OpenQueued);
+    }
+    let mut answer = None;
+    for option in &prompt.options {
+        ui.push_id(option.id, |ui| {
+            let enabled =
+                enabled && (option.key.is_some() || (prompt.choose_with_cursor && option.id <= 9));
+            let text_key = (handle.to_owned(), prompt.fingerprint.0.clone(), option.id);
+            match option.role {
+                OptionRole::FreeText => {
+                    ui.label(&option.label);
+                    let text = state.prompt_text.entry(text_key).or_default();
+                    answer = text_option(ui, prompt, option.id, text, enabled, "Send answer")
+                        .or(answer.take());
+                }
+                OptionRole::Answer if prompt.kind == Kind::MultiSelect => {
+                    let mut checked = option.selected;
+                    if ui
+                        .add_enabled(enabled, egui::Checkbox::new(&mut checked, &option.label))
+                        .changed()
+                    {
+                        let options = prompt
+                            .options
+                            .iter()
+                            .filter(|o| o.role == OptionRole::Answer)
+                            .filter(|o| {
+                                if o.id == option.id {
+                                    checked
+                                } else {
+                                    o.selected
+                                }
+                            })
+                            .map(|o| o.id)
+                            .collect();
+                        answer = Some(Answer::SetSelection {
+                            options,
+                            advance: false,
+                        });
+                    }
+                }
+                _ => {
+                    if ui
+                        .add_enabled(enabled, egui::Button::new(&option.label).wrap())
+                        .clicked()
+                    {
+                        answer = Some(if option.role == OptionRole::Chat {
+                            Answer::ChatAboutThis
+                        } else {
+                            Answer::Choose(option.id)
+                        });
+                    }
+                    if prompt.agent == Some(crate::orca::AgentIdentity::Codex)
+                        && prompt.kind == Kind::Question
+                        && prompt.progress.current.is_some()
+                        && option.role == OptionRole::Answer
+                    {
+                        ui.collapsing("Add a note", |ui| {
+                            let text = state.prompt_text.entry(text_key).or_default();
+                            answer =
+                                text_option(ui, prompt, option.id, text, enabled, "Send with note")
+                                    .or(answer.take());
+                        });
+                    }
+                }
+            }
+            if !option.description.is_empty() {
+                ui.add(egui::Label::new(&option.description).wrap());
+            }
+            if let Some(preview) = &option.preview {
+                monospace(ui, preview);
+            }
+            ui.add_space(4.0);
+        });
+    }
+    if prompt.kind == Kind::MultiSelect
+        && ui
+            .add_enabled(enabled, egui::Button::new("Submit selections"))
+            .clicked()
+    {
+        answer = Some(Answer::SetSelection {
+            options: prompt
+                .options
+                .iter()
+                .filter(|o| o.selected && o.role == OptionRole::Answer)
+                .map(|o| o.id)
+                .collect(),
+            advance: true,
+        });
+    }
+    answer
+}
+
+fn text_option(
+    ui: &mut egui::Ui,
+    prompt: &PendingPrompt,
+    option: u32,
+    text: &mut String,
+    enabled: bool,
+    label: &str,
+) -> Option<Answer> {
+    ui.add_enabled(
+        enabled,
+        egui::TextEdit::singleline(text)
+            .hint_text("Your answer")
+            .desired_width(f32::INFINITY),
+    );
+    if !ui
+        .add_enabled(enabled && !text.trim().is_empty(), egui::Button::new(label))
+        .clicked()
+    {
+        return None;
+    }
+    Some(if prompt.agent == Some(crate::orca::AgentIdentity::Codex) {
+        Answer::WithNote {
+            option,
+            text: text.clone(),
+        }
+    } else {
+        Answer::Text {
+            option,
+            text: text.clone(),
+        }
+    })
+}
+
+fn monospace(ui: &mut egui::Ui, text: &str) {
+    ui.add(egui::Label::new(egui::RichText::new(text).monospace()).wrap());
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::orca::AgentIdentity;
+    use crate::ui::test_util::{click_label, text_center};
+
+    fn fixture(name: &str) -> (PendingPrompt, ScreenUpdate) {
+        let path = format!(
+            "{}/tests/fixtures/prompts/{name}.json",
+            env!("CARGO_MANIFEST_DIR")
+        );
+        let value: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap();
+        let rows: Vec<String> = serde_json::from_value(value["tail"].clone()).unwrap();
+        let sources: Vec<crate::prompt::ExpectedPrompt> = serde_json::from_str(include_str!(
+            "../../../tests/fixtures/prompts/structured-sources.json"
+        ))
+        .unwrap();
+        let agent = if name.starts_with("codex") {
+            AgentIdentity::Codex
+        } else {
+            AgentIdentity::Claude
+        };
+        let prompt = crate::prompt::resolve(&rows, Some(&agent), &sources).unwrap();
+        let screen = ScreenUpdate {
+            pending_prompt: Some(Box::new(prompt.clone())),
+            handle: "t1".into(),
+            lines: rows,
+            status: Some(TerminalStatus::Running),
+            read_at_ms: 10,
+            error: None,
+        };
+        (prompt, screen)
+    }
+
+    fn terminal() -> Terminal {
+        Terminal {
+            handle: "t1".into(),
+            agent_identity: Some(AgentIdentity::Claude),
+            incarnation_id: Some("incarnation".into()),
+            connected: true,
+            writable: true,
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn option_click_is_a_guarded_answer_with_the_exact_card_token() {
+        let (prompt, screen) = fixture("claude-second");
+        assert!(prompt.supported());
+        let terminal = terminal();
+        let reference = TranscriptRef {
+            path: "session.jsonl".into(),
+        };
+        let mut state = InputPanelState::default();
+        let requests = click_label(&prompt.options[0].label, |ui| {
+            let mut requests = vec![];
+            show(
+                ui,
+                Card {
+                    prompt: &prompt,
+                    terminal: Some(&terminal),
+                    transcript: Some(&reference),
+                    screen: Some(&screen),
+                    state: &mut state,
+                    blocked: None,
+                    max_height: 700.0,
+                    now_ms: 10,
+                    requests: &mut requests,
+                },
+            );
+            requests
+        });
+        assert_eq!(
+            requests,
+            vec![ActionRequest {
+                kind: InputKind::Answer,
+                action: Action::AnswerPrompt {
+                    target: PromptTarget::from_terminal(&terminal).unwrap(),
+                    fingerprint: prompt.fingerprint.clone(),
+                    transcript: Some(reference),
+                    answer: Answer::Choose(prompt.options[0].id)
+                }
+            }]
+        );
+    }
+
+    #[test]
+    fn pending_answer_disables_a_second_click() {
+        let (prompt, screen) = fixture("claude-second");
+        let terminal = terminal();
+        let mut state = InputPanelState::default();
+        let request = ActionRequest {
+            kind: InputKind::Answer,
+            action: Action::AnswerPrompt {
+                target: PromptTarget::from_terminal(&terminal).unwrap(),
+                fingerprint: prompt.fingerprint.clone(),
+                transcript: None,
+                answer: Answer::Choose(1),
+            },
+        };
+        state.submitted(1, &request);
+        let requests = click_label(&prompt.options[0].label, |ui| {
+            let mut requests = vec![];
+            show(
+                ui,
+                Card {
+                    prompt: &prompt,
+                    terminal: Some(&terminal),
+                    transcript: None,
+                    screen: Some(&screen),
+                    state: &mut state,
+                    blocked: None,
+                    max_height: 700.0,
+                    now_ms: 10,
+                    requests: &mut requests,
+                },
+            );
+            requests
+        });
+        assert!(requests.is_empty());
+    }
+
+    #[test]
+    fn opening_orca_does_not_release_the_answer_guard_or_erase_feedback() {
+        for refusal in [None, Some(Refusal::DeliveryUnknown)] {
+            let (prompt, mut screen) = fixture("claude-second");
+            let terminal = terminal();
+            let mut state = InputPanelState::default();
+            let request = ActionRequest {
+                kind: InputKind::Answer,
+                action: Action::AnswerPrompt {
+                    target: PromptTarget::from_terminal(&terminal).unwrap(),
+                    fingerprint: prompt.fingerprint.clone(),
+                    transcript: None,
+                    answer: Answer::Choose(1),
+                },
+            };
+            state.submitted(1, &request);
+            state.on_result(
+                &ActionResult {
+                    id: 1,
+                    action: request.action,
+                    outcome: Ok(()),
+                    note: None,
+                    prompt_outcome: Some(AnswerOutcome {
+                        sent: 1,
+                        total: 1,
+                        refusal: refusal.clone(),
+                    }),
+                },
+                20,
+            );
+            let open = ActionRequest::open("t1");
+            state.submitted(2, &open);
+            state.on_result(
+                &ActionResult {
+                    id: 2,
+                    action: open.action,
+                    outcome: Ok(()),
+                    note: None,
+                    prompt_outcome: None,
+                },
+                21,
+            );
+            screen.read_at_ms = 30;
+            assert!(waiting_for_read(
+                state.answers.get("t1"),
+                &prompt,
+                Some(&screen)
+            ));
+            screen.pending_prompt = None;
+            assert_eq!(state.observe_prompt(&screen), refusal.is_none());
+            assert!(!waiting_for_read(
+                state.answers.get("t1"),
+                &prompt,
+                Some(&screen)
+            ));
+            assert!(state.answer_status("t1", 20 + OK_STATUS_MS - 1).is_some());
+            assert!(state.answer_status("t1", 20 + OK_STATUS_MS).is_none());
+        }
+    }
+
+    #[test]
+    fn an_answer_does_not_swallow_an_earlier_action_error() {
+        let (prompt, _) = fixture("claude-second");
+        let mut state = InputPanelState::default();
+        let open = ActionRequest::open("t1");
+        state.submitted(1, &open);
+        let answer = ActionRequest {
+            kind: InputKind::Answer,
+            action: Action::AnswerPrompt {
+                target: PromptTarget::from_terminal(&terminal()).unwrap(),
+                fingerprint: prompt.fingerprint,
+                transcript: None,
+                answer: Answer::Choose(1),
+            },
+        };
+        state.submitted(2, &answer);
+        state.on_result(
+            &ActionResult {
+                id: 1,
+                action: open.action,
+                outcome: Err("Orca unavailable".into()),
+                note: None,
+                prompt_outcome: None,
+            },
+            20,
+        );
+        assert!(matches!(state.status("t1"), Some(InputStatus::Err { .. })));
+        state.on_result(
+            &ActionResult {
+                id: 2,
+                action: answer.action,
+                outcome: Err("unknown".into()),
+                note: None,
+                prompt_outcome: Some(AnswerOutcome {
+                    sent: 0,
+                    total: 1,
+                    refusal: Some(Refusal::DeliveryUnknown),
+                }),
+            },
+            21,
+        );
+        let ctx = egui::Context::default();
+        let mut render = || {
+            ctx.run_ui(egui::RawInput::default(), |ui| {
+                input_area(
+                    ui,
+                    "t1",
+                    &mut state,
+                    InputPolicy {
+                        blocked: None,
+                        composer_blocked: None,
+                        raw_keys: true,
+                        prompt_live: true,
+                    },
+                    22,
+                    &mut vec![],
+                );
+            })
+        };
+        render();
+        let output = render();
+        assert!(
+            text_center(
+                &output,
+                "Delivery unknown; check Screen. Nothing will be retried automatically."
+            )
+            .is_some()
+        );
+        assert!(text_center(&output, "open in Orca failed: Orca unavailable").is_some());
+    }
+
+    #[test]
+    fn cancel_requests_never_interrupt_codex_questions() {
+        for (name, expected) in [
+            ("claude-second", true),
+            ("codex-progress", false),
+            ("codex-async-isolated", false),
+        ] {
+            let (prompt, screen) = fixture(name);
+            let terminal = terminal();
+            let mut state = InputPanelState {
+                cancel_requested: Some("t1".into()),
+                ..Default::default()
+            };
+            let ctx = egui::Context::default();
+            let mut requests = vec![];
+            let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
+                show(
+                    ui,
+                    Card {
+                        prompt: &prompt,
+                        terminal: Some(&terminal),
+                        transcript: None,
+                        screen: Some(&screen),
+                        state: &mut state,
+                        blocked: None,
+                        max_height: 700.0,
+                        now_ms: 10,
+                        requests: &mut requests,
+                    },
+                );
+            });
+            output.textures_delta.clear();
+            assert_eq!(requests.len(), usize::from(expected), "{name}");
+            if expected {
+                assert!(matches!(
+                    requests[0].action,
+                    Action::AnswerPrompt {
+                        answer: Answer::Cancel,
+                        ..
+                    }
+                ));
+            }
+        }
+    }
+
+    #[test]
+    fn multi_select_submit_text_and_queue_use_semantic_answers() {
+        for (name, label, expected) in [
+            (
+                "claude-multi",
+                "Search",
+                Answer::SetSelection {
+                    options: vec![1],
+                    advance: false,
+                },
+            ),
+            (
+                "claude-multi",
+                "Submit selections",
+                Answer::SetSelection {
+                    options: vec![],
+                    advance: true,
+                },
+            ),
+            (
+                "claude-second",
+                "Send answer",
+                Answer::Text {
+                    option: 3,
+                    text: "Custom".into(),
+                },
+            ),
+            (
+                "codex-progress",
+                "Send answer",
+                Answer::WithNote {
+                    option: 3,
+                    text: "Custom".into(),
+                },
+            ),
+            (
+                "codex-async-isolated",
+                "Open queued question",
+                Answer::OpenQueued,
+            ),
+        ] {
+            let (prompt, screen) = fixture(name);
+            let terminal = terminal();
+            let mut state = InputPanelState::default();
+            state.prompt_text.insert(
+                ("t1".into(), prompt.fingerprint.0.clone(), 3),
+                "Custom".into(),
+            );
+            let requests = click_label(label, |ui| {
+                let mut requests = vec![];
+                show(
+                    ui,
+                    Card {
+                        prompt: &prompt,
+                        terminal: Some(&terminal),
+                        transcript: None,
+                        screen: Some(&screen),
+                        state: &mut state,
+                        blocked: None,
+                        max_height: 700.0,
+                        now_ms: 10,
+                        requests: &mut requests,
+                    },
+                );
+                requests
+            });
+            assert_eq!(
+                requests,
+                vec![ActionRequest {
+                    kind: InputKind::Answer,
+                    action: Action::AnswerPrompt {
+                        target: PromptTarget::from_terminal(&terminal).unwrap(),
+                        fingerprint: prompt.fingerprint.clone(),
+                        transcript: None,
+                        answer: expected
+                    }
+                }],
+                "{name}"
+            );
+        }
+    }
+
+    #[test]
+    fn question_precedes_options_and_screen_only_has_no_answer_controls() {
+        let (mut prompt, screen) = fixture("claude-second");
+        let terminal = terminal();
+        let mut state = InputPanelState::default();
+        let ctx = egui::Context::default();
+        let mut render = |prompt: &PendingPrompt| {
+            let mut output = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(800.0, 900.0),
+                    )),
+                    ..Default::default()
+                },
+                |ui| {
+                    show(
+                        ui,
+                        Card {
+                            prompt,
+                            terminal: Some(&terminal),
+                            transcript: None,
+                            screen: Some(&screen),
+                            state: &mut state,
+                            blocked: None,
+                            max_height: 700.0,
+                            now_ms: 10,
+                            requests: &mut vec![],
+                        },
+                    );
+                },
+            );
+            output.textures_delta.clear();
+            output
+        };
+        render(&prompt);
+        let output = render(&prompt);
+        let question = text_center(&output, prompt.question.as_ref().unwrap()).unwrap();
+        let option = text_center(&output, &prompt.options[0].label).unwrap();
+        assert!(question.y < option.y);
+        prompt.source = TextSource::ScreenOnly;
+        prompt.answerability = Answerability::ViewOnly("Unknown native layout".into());
+        prompt.question = None;
+        prompt.options.clear();
+        prompt.rows = vec!["verbatim native row".into()];
+        let output = render(&prompt);
+        assert!(text_center(&output, "verbatim native row").is_some());
+        assert!(text_center(&output, "Open Screen").is_some());
+        for label in [
+            "Cancel (Esc)",
+            "Send answer",
+            "Submit selections",
+            "Blue (cool)",
+        ] {
+            assert!(text_center(&output, label).is_none());
+        }
+    }
+
+    #[test]
+    fn accepted_write_waits_for_a_new_screen_and_does_not_clear_attention_early() {
+        let (prompt, mut screen) = fixture("claude-second");
+        let mut state = InputPanelState::default();
+        state.answers.insert(
+            "t1".into(),
+            AnswerStatus {
+                outcome: AnswerOutcome {
+                    sent: 1,
+                    total: 1,
+                    refusal: None,
+                },
+                fingerprint: prompt.fingerprint.clone(),
+                answer: Answer::Choose(1),
+                at_ms: 20,
+                active: true,
+            },
+        );
+        assert!(waiting_for_read(
+            state.answers.get("t1"),
+            &prompt,
+            Some(&screen)
+        ));
+        assert!(!state.observe_prompt(&screen));
+        screen.read_at_ms = 30;
+        assert!(!state.observe_prompt(&screen));
+        assert!(waiting_for_read(
+            state.answers.get("t1"),
+            &prompt,
+            Some(&screen)
+        ));
+        screen.pending_prompt = None;
+        assert!(state.observe_prompt(&screen));
+        assert!(!state.answers.get("t1").unwrap().active);
+    }
+
+    #[test]
+    fn zero_write_refusal_keeps_attention_and_has_plain_feedback() {
+        let (prompt, mut screen) = fixture("claude-second");
+        let outcome = AnswerOutcome {
+            sent: 0,
+            total: 1,
+            refusal: Some(Refusal::Changed),
+        };
+        let mut state = InputPanelState::default();
+        state.answers.insert(
+            "t1".into(),
+            AnswerStatus {
+                outcome: outcome.clone(),
+                fingerprint: prompt.fingerprint,
+                answer: Answer::Choose(1),
+                at_ms: 0,
+                active: true,
+            },
+        );
+        screen.pending_prompt = None;
+        assert!(!state.observe_prompt(&screen));
+        assert_eq!(
+            outcome_text(&outcome),
+            "The prompt changed. Nothing was sent."
+        );
+        assert!(
+            outcome_text(&AnswerOutcome {
+                sent: 2,
+                total: 3,
+                refusal: Some(Refusal::Changed)
+            })
+            .starts_with("2 of 3 steps were sent")
+        );
+        assert!(
+            outcome_text(&AnswerOutcome {
+                sent: 0,
+                total: 1,
+                refusal: Some(Refusal::DeliveryUnknown)
+            })
+            .starts_with("Delivery unknown; check Screen")
+        );
+    }
+
+    #[test]
+    fn every_outcome_releases_its_status_after_a_new_prompt_read() {
+        for refusal in [
+            Refusal::Changed,
+            Refusal::DeliveryUnknown,
+            Refusal::StateChanged,
+        ] {
+            for sent in [0, 2] {
+                let (prompt, mut screen) = fixture("claude-second");
+                let mut state = InputPanelState::default();
+                state.answers.insert(
+                    "t1".into(),
+                    AnswerStatus {
+                        outcome: AnswerOutcome {
+                            sent,
+                            total: 3,
+                            refusal: Some(refusal.clone()),
+                        },
+                        fingerprint: prompt.fingerprint.clone(),
+                        answer: Answer::Choose(1),
+                        at_ms: 0,
+                        active: true,
+                    },
+                );
+                screen.pending_prompt = None;
+                assert!(!state.observe_prompt(&screen));
+                assert!(!state.answers.get("t1").unwrap().active);
+                screen.pending_prompt = Some(Box::new(prompt.clone()));
+                assert!(!waiting_for_read(
+                    state.answers.get("t1"),
+                    &prompt,
+                    Some(&screen)
+                ));
+            }
+        }
+    }
+
+    #[test]
+    fn checkbox_receipt_uses_screen_state_even_when_token_is_unchanged() {
+        let (mut prompt, mut screen) = fixture("claude-multi");
+        assert_eq!(prompt.kind, Kind::MultiSelect);
+        let option = prompt
+            .options
+            .iter()
+            .find(|o| o.role == OptionRole::Answer)
+            .unwrap()
+            .id;
+        let status = AnswerStatus {
+            outcome: AnswerOutcome {
+                sent: 1,
+                total: 1,
+                refusal: None,
+            },
+            fingerprint: prompt.fingerprint.clone(),
+            answer: Answer::SetSelection {
+                options: vec![option],
+                advance: false,
+            },
+            at_ms: 20,
+            active: true,
+        };
+        screen.read_at_ms = 30;
+        for o in &mut prompt.options {
+            o.selected = false;
+        }
+        assert!(waiting_for_read(Some(&status), &prompt, Some(&screen)));
+        prompt
+            .options
+            .iter_mut()
+            .find(|o| o.id == option)
+            .unwrap()
+            .selected = true;
+        assert!(!waiting_for_read(Some(&status), &prompt, Some(&screen)));
+        let mut state = InputPanelState::default();
+        state.answers.insert("t1".into(), status);
+        screen.pending_prompt = Some(Box::new(prompt));
+        assert!(
+            !state.observe_prompt(&screen),
+            "a checkbox does not resolve attention"
+        );
+        assert!(!state.answers["t1"].active);
+        assert!(state.answer_status("t1", 20 + OK_STATUS_MS).is_none());
+    }
+}

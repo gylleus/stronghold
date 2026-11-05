@@ -325,6 +325,8 @@ impl eframe::App for Pane {
                     state: &mut self.input,
                     terminal: Some(terminal),
                     sampled_prompt: None,
+                    sampled_pending: None,
+                    prompt_transcript: None,
                     conversation: view.as_mut().as_mut(),
                     is_node: &|_| false,
                 };

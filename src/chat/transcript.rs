@@ -435,7 +435,11 @@ impl Transcript {
                         .and_then(|&at| self.items.get_mut(at))
                     {
                         call.result = Some(ToolOutcome {
-                            text: text.clone(),
+                            text: if super::permissions::conversation_tool(&call.name) {
+                                text.clone()
+                            } else {
+                                super::history::cut(text.clone())
+                            },
                             is_error: *is_error,
                         });
                     }

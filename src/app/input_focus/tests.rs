@@ -104,6 +104,17 @@ fn delayed_focus_is_cancelled_when_selection_changes() {
     }
 }
 
+#[test]
+fn escape_leaves_the_field_and_help_before_routing_prompt_cancel() {
+    let ctx = egui::Context::default();
+    ctx.memory_mut(|m| m.request_focus(egui::Id::new("prompt answer")));
+    assert!(!prompt_cancel_has_focus(&ctx, false));
+    ui::keys::focus_hold(&ctx);
+    assert!(prompt_cancel_has_focus(&ctx, false));
+    assert!(!prompt_cancel_has_focus(&ctx, true));
+    assert!(prompt_cancel_has_focus(&ctx, false));
+}
+
 /// Drive the real hold and conversation widgets, including both dock drawing orders.
 struct Harness {
     ctx: egui::Context,
@@ -177,6 +188,8 @@ impl Harness {
                     state: &mut self.input,
                     terminal: Some(&self.terminal),
                     sampled_prompt: None,
+                    sampled_pending: None,
+                    prompt_transcript: None,
                     conversation: None,
                     is_node: &|_| false,
                     review_rows: &[],

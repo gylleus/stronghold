@@ -443,6 +443,8 @@ impl StrongholdApp {
             .and_then(ui::terminal::watch_handle)
             .map(str::to_owned);
         if handle != self.watched_screen {
+            self.input.show_screen = false;
+            self.input.show_scrollback = false;
             self.poller.send(PollerCommand::WatchScreen(handle.clone()));
             self.watched_screen = handle;
             self.screen = None;
@@ -522,6 +524,11 @@ impl StrongholdApp {
                 .terminal_handle
                 .as_ref()
                 .and_then(|h| self.data.as_ref()?.needs_input.get(h)?.as_ref()),
+            sampled_pending: node
+                .terminal_handle
+                .as_ref()
+                .and_then(|h| self.data.as_ref()?.pending_prompts.get(h)?.as_ref()),
+            prompt_transcript: None,
             conversation: self.transcript.as_mut(),
             is_node: &is_node,
         };
@@ -742,6 +749,7 @@ impl StrongholdApp {
 
     /// Runs this frame's keyboard commands (j/k navigation etc.) unless the palette is open.
     fn keyboard(&mut self, ctx: &egui::Context) {
+        self.input.cancel_requested = None;
         if self.search.is_open() || self.close.is_open() {
             return;
         }
@@ -783,6 +791,9 @@ impl StrongholdApp {
         }
         if command == KeyCommand::HistoryForward {
             self.history_step(ui::history::HistoryStep::Forward);
+            return;
+        }
+        if command == KeyCommand::Escape && self.request_prompt_cancel(ctx) {
             return;
         }
         let Some(snapshot) = &self.snapshot else {
@@ -1415,17 +1426,18 @@ impl eframe::App for StrongholdApp {
         if let Some(update) = self.poller.latest_screen()
             && Some(&update.handle) == self.watched_screen.as_ref()
         {
+            if self.input.observe_prompt(&update) {
+                self.remove_attention(&NodeId::terminal(&update.handle));
+            }
             // The selected terminal's screen is read every 500 ms, fresher than the poller's
             // background sampling, so its prompt verdict overrides the sampled one.
-            if let Some(data) = &mut self.data {
+            if update.error.is_none()
+                && let Some(data) = &mut self.data
+            {
                 let agent = data
                     .terminal(&update.handle)
                     .and_then(|t| t.effective_identity().cloned());
-                let prompt = update
-                    .pending_prompt
-                    .as_deref()
-                    .cloned()
-                    .or_else(|| crate::prompt::parse_screen(&update.lines, agent.as_ref()));
+                let prompt = update.pending_prompt.as_deref().cloned();
                 if data.pending_prompts.get(&update.handle) != Some(&prompt) {
                     data.pending_prompts
                         .insert(update.handle.clone(), prompt.clone());

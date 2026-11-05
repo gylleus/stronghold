@@ -198,3 +198,74 @@ STRONGHOLD_DATA_DIR=/tmp/stronghold-proof cargo run --example prompt_answer -- a
 
 Use only owned scratch terminals. The example sends nothing without its explicit
 `answer` command. Never run the development app against the real data directory.
+
+## Chat pane and history gap audit
+
+Audited 2026-11-05 by Karl's AI agent `chat-pane`, bead `myr-74j0.2`.
+The chat is the default on dwarf selection. Chat and Screen are visible tabs;
+Scrollback remains in `⋯`. A terminal without a mapped conversation explains why
+it shows Screen. Screen polling still runs independently of the pane layout.
+
+The pinned card reads the selected terminal's successful screen update. A fresh
+`None` retires sampled prompts; a sampled-only prompt says “Reading the prompt…”
+and has no controls. The complete source question, plan or permission subject
+precedes its options, descriptions and previews inside a bounded scroll area.
+Checkboxes reflect verified screen state. ScreenOnly shows its reason and quoted
+verbatim rows, with no answer controls. Ordinary prose waits keep the composer.
+Only Screen has blind keys and native text entry during a prompt. Interrupt keeps
+its two-click guard. Cancel on a supported card uses the guarded action.
+
+Accepted writes display “Sent, waiting for the agent…”; they are not proof of an
+answer. A newer successful screen read releases the send guard when the prompt disappears
+or changes; outcome feedback remains visible for at least four seconds. Attention clears only for complete positive writes followed by a read
+with no prompt. If the user switches dwarves before that read, attention remains
+until the terminal is watched again. A partial or unknown delivery is never retried;
+its unchanged card stays disabled and offers Screen. Identical re-asks with no
+intervening observed change remain indistinguishable, as documented above.
+
+Real session evidence read for this audit:
+
+- Claude scratch session `a6429608-ccc5-4a1d-bde5-50d62dc30002`, under
+  `~/.claude/projects/-private-tmp-myr-74j0-rework-2-claude/`: native choice,
+  multi-question, previews, file approvals, subagents and long-plan runs. The old
+  `/tmp/<session>.jsonl` reference no longer exists; the original transcript does.
+- Codex scratch rollout `01a1a938-2612-77d2-94b5-07d91bb098b1`, dated
+  2026-11-05: command approval, synchronous answer plus note, accepted async
+  question followed by a user reply. An async `{accepted:true}` is queue acceptance,
+  not the user's answer.
+- Claude API-error metadata dated 2026-10-22 in session `33c2cefc-42af-4bd5-be3d-45a250da5060`: connection failure with readable `error.formatted` (DNS/ENOTFOUND), retry counters and a generic `error.message`. Consecutive retries collapse into one notice.
+- Checked-in native captures in `tests/fixtures/prompts/`, resolved against
+  `structured-sources.json`. Synthetic fixtures are not evidence of a live run.
+
+| Terminal content | Chat behavior / audit result |
+|---|---|
+| Claude/Codex questions, previews, free text and notes | **Fixed:** full source prompt above options; guarded actions. Historical question text, options and recorded response render as conversation content. Async acceptance explicitly says queued; the later reply renders its recorded question and answer without transport JSON. |
+| Multi-select, multiple questions and review | **Fixed:** current/total progress, real selected state, guarded toggle/submit, and the captured review page. Static review rows are verbatim and may include preceding terminal context. |
+| Plan approval | **Fixed:** full source plan as Markdown. Claude's real `ExitPlanMode` can have empty input; historical approved-plan text is recovered from its result. Question/plan/report results retain complete text; technical tool results retain their existing cap. |
+| Bash and file permissions | **Fixed:** full source command/path/edit subject and options. Unsupported layouts are **shown as waiting** with ScreenOnly rows. Broader layout capture coverage remains `myr-74j0.3`. |
+| Errors and API failures | **Fixed:** recorded tool failures expose their error text above the expandable detail row; Claude system API/error records and Codex error/warning events become notices. A real Claude connection-error record was checked separately; Codex failure variants still need live capture in `myr-74j0.4`. |
+| Login, auth and password | **Shown as waiting:** model-recognized prompts show reason/rows and Screen; authentication redaction is preserved. Native text input stays available on Screen. Auth captures exist; no login was performed in this track. Notices that providers never record cannot become durable chat history (`myr-74j0.4`). |
+| Usage limits | **Shown as waiting** when recognized by the model; unsupported native content has no invented controls. **Open:** only synthetic limit fixtures were available, so real provider variants and durable notice sources remain `myr-74j0.4`. |
+| Compaction and context | **Fixed:** Claude meta compact-boundary records now survive the metadata filter; Codex durable compacted records show a notice; the matching transient event is ignored. Existing context gauge remains. Ephemeral progress/spinner text is not presented as a separate chat message. |
+| Background tasks and subagents | Existing task completion summaries and expandable tool/status rows remain visible. **Open:** ephemeral live progress and provider-specific lifecycle events are not fully represented; capture and normalize in `myr-74j0.4`. |
+| Queued messages | **Fixed:** verified Codex queued questions have an explicit guarded Open action and full question. **Open:** Claude ordinary queued-message transitions are `queue-operation` records rather than conversation messages; avoid duplicating the later delivered message when adding them (`myr-74j0.4`). |
+| Todo lists | **Fixed:** `TodoWrite` and Codex `update_plan` render task text and each recorded status as a list, rather than hidden JSON. |
+| Interrupted turns | Existing Claude interruption markers and Codex `turn_aborted` notices remain visible. Regression suite passes. |
+| `ask_user`, `report_to_karl`, ordinary prose questions | **Fixed:** ask/report text and recorded results render directly; broad `needs_input` without a concrete prompt shows a waiting note with an enabled composer. |
+
+Headless verification uses `examples/prompt_pane.rs`: it renders `terminal_panel`
+through egui/wgpu into textures, opens no OS window and submits no actions. It uses
+real captured source/screen pairs and simulated tab/scroll gestures. The refusal
+outcome and prose-history setup are explicit UI fixtures. Captures, inspected at
+both 760 px dark and 360 px light widths, are under
+`~/Documents/agents/tracks/myr-74j0-chat-pane-shots/`.
+
+```sh
+STRONGHOLD_DATA_DIR=/tmp/chat-pane-shot-data cargo run --example prompt_pane -- --shot /tmp/chat-pane-shots
+```
+
+UI regressions cover exact action token/target/source, no blind chat keys, blocked
+Send/Enter, question ordering, ScreenOnly, same-prompt waiting, checkbox readback,
+refusals/partial/unknown delivery, later identical re-asks, and tab navigation.
+These fixture checks do not claim a new end-to-end live guarded send; the prompt
+track's live receipts above verify that boundary.
