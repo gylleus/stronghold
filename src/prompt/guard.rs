@@ -3,7 +3,6 @@ use std::time::Duration;
 
 use super::*;
 use crate::actions::Key;
-use crate::chat::Transcript;
 use crate::orca::{
     OrcaClient, ReadSource, Terminal, TerminalInput, TerminalRead, TerminalSend, TerminalStatus,
     processes::AgentProcess,
@@ -52,7 +51,6 @@ pub enum Refusal {
     Changed,
     Unsupported,
     InvalidAnswer,
-    TextUnavailable,
     StateChanged,
     EffectNotObserved,
     SendRejected,
@@ -88,10 +86,7 @@ impl AnswerOutcome {
 pub trait PromptIo {
     fn identity(&self, handle: &str) -> Result<Terminal, String>;
     fn read_screen(&self, handle: &str) -> Result<TerminalRead, String>;
-    fn read_hook(&self, _source: &TranscriptRef) -> Option<HookPrompt> {
-        None
-    }
-    fn read_transcript(&self, source: &TranscriptRef) -> Result<Transcript, String>;
+    fn read_sources(&self, agent: &AgentIdentity, source: &TranscriptRef) -> Vec<ExpectedPrompt>;
     fn send(&self, handle: &str, input: &TerminalInput) -> Result<TerminalSend, String>;
     fn pause(&self) {
         std::thread::sleep(Duration::from_millis(20));
@@ -127,11 +122,8 @@ impl PromptIo for OrcaPromptIo<'_> {
             .map_err(|e| e.to_string())
     }
 
-    fn read_hook(&self, source: &TranscriptRef) -> Option<HookPrompt> {
-        load_hook(source, &crate::claude::hook::data_dir())
-    }
-    fn read_transcript(&self, source: &TranscriptRef) -> Result<Transcript, String> {
-        crate::chat::history::load(&source.path).map_err(|e| e.to_string())
+    fn read_sources(&self, agent: &AgentIdentity, source: &TranscriptRef) -> Vec<ExpectedPrompt> {
+        sources::load_sources(agent, source)
     }
     fn send(&self, handle: &str, input: &TerminalInput) -> Result<TerminalSend, String> {
         self.client
@@ -143,6 +135,7 @@ impl PromptIo for OrcaPromptIo<'_> {
 fn read(
     io: &dyn PromptIo,
     target: &PromptTarget,
+    reference: Option<&TranscriptRef>,
 ) -> Result<(TerminalRead, PendingPrompt), Refusal> {
     let terminal = io.identity(&target.handle).map_err(Refusal::Read)?;
     if terminal.handle != target.handle
@@ -161,7 +154,10 @@ fn read(
     {
         return Err(Refusal::ScreenUnavailable);
     }
-    let prompt = parse_screen(&screen.tail, Some(&target.agent)).ok_or(Refusal::NoPrompt)?;
+    let sources = reference
+        .map(|s| io.read_sources(&target.agent, s))
+        .unwrap_or_default();
+    let prompt = resolve(&screen.tail, Some(&target.agent), &sources).ok_or(Refusal::NoPrompt)?;
     Ok((screen, prompt))
 }
 
@@ -245,7 +241,7 @@ fn steps(prompt: &PendingPrompt, answer: &Answer) -> Result<Vec<Step>, Refusal> 
             .position(|o| o.cursor)
             .ok_or(Refusal::StateChanged)?;
         while at != to {
-            state.cursor = Some(prompt.options[at].id);
+            state.cursor = Some(prompt.options.get(at).ok_or(Refusal::StateChanged)?.id);
             let key = if at < to { Key::Down } else { Key::Up };
             add(steps, state, TerminalInput::key(key));
             if at < to { at += 1 } else { at -= 1 }
@@ -412,10 +408,37 @@ fn expected_after(
     screen: &TerminalRead,
     prompt: &PendingPrompt,
     next: &State,
-) -> Result<Vec<Fingerprint>, Refusal> {
-    let mut rows = screen.tail.clone();
+) -> Result<Fingerprint, Refusal> {
+    let mut rows = screen_window(&screen.tail).to_vec();
     while rows.last().is_some_and(|r| r.trim().is_empty()) {
         rows.pop();
+    }
+    if let Some(cursor) = next.cursor {
+        let glyph = if prompt.agent == Some(AgentIdentity::Claude) {
+            '❯'
+        } else {
+            '›'
+        };
+        for (option, &at) in prompt.options.iter().zip(&prompt.option_rows) {
+            let row = rows.get_mut(at).ok_or(Refusal::StateChanged)?;
+            let Some(number) = row.find(|c: char| c.is_ascii_digit()) else {
+                continue;
+            };
+            let width = row
+                .get(..number)
+                .ok_or(Refusal::StateChanged)?
+                .chars()
+                .count();
+            let prefix = if option.id == cursor {
+                format!("{}{glyph} ", " ".repeat(width.saturating_sub(2)))
+            } else {
+                " ".repeat(width)
+            };
+            *row = format!(
+                "{prefix}{}",
+                row.get(number..).ok_or(Refusal::StateChanged)?
+            );
+        }
     }
     if prompt.input_mode == InputMode::Menu && next.mode == InputMode::Text {
         let footer = rows.last_mut().ok_or(Refusal::NoPrompt)?;
@@ -439,28 +462,26 @@ fn expected_after(
     {
         let id = next.cursor.ok_or(Refusal::StateChanged)?;
         let option = prompt.option(id).ok_or(Refusal::InvalidAnswer)?;
-        let suffix = format!("{id}. {}", option.label);
-        let at = rows
+        let position = prompt
+            .options
             .iter()
-            .rposition(|r| r.trim_start_matches([' ', '❯']) == suffix)
+            .position(|o| o.id == option.id)
+            .ok_or(Refusal::InvalidAnswer)?;
+        let at = *prompt
+            .option_rows
+            .get(position)
             .ok_or(Refusal::StateChanged)?;
-        let prefix = rows[at].find(". ").ok_or(Refusal::StateChanged)? + 2;
-        rows[at].truncate(prefix);
-        rows[at].push_str(text);
+        let row = rows.get_mut(at).ok_or(Refusal::StateChanged)?;
+        let prefix = row.find(". ").ok_or(Refusal::StateChanged)? + 2;
+        *row = format!("{}{text}", row.get(..prefix).ok_or(Refusal::StateChanged)?);
     }
-    let mut fingerprints = vec![
-        parse_screen(&rows, prompt.agent.as_ref())
-            .ok_or(Refusal::NoPrompt)?
-            .fingerprint,
-    ];
-    // A newly inserted editor row can scroll exactly one old viewport row out.
-    if inserted && screen.truncated {
-        rows.remove(0);
-        if let Some(p) = parse_screen(&rows, prompt.agent.as_ref()) {
-            fingerprints.push(p.fingerprint);
+    let predicted = match &prompt.expected {
+        Some(expected) => {
+            verify(&rows, prompt.agent.as_ref(), expected).map_err(|_| Refusal::StateChanged)?
         }
-    }
-    Ok(fingerprints)
+        None => screen::parse_screen(&rows, prompt.agent.as_ref()).ok_or(Refusal::NoPrompt)?,
+    };
+    Ok(predicted.fingerprint)
 }
 
 fn run(
@@ -471,41 +492,25 @@ fn run(
     answer: &Answer,
     outcome: &mut AnswerOutcome,
 ) -> Result<(), Refusal> {
-    let (_, mut prompt) = read(io, target)?;
+    let (_, prompt) = read(io, target, transcript)?;
     if &prompt.fingerprint != fingerprint {
         return Err(Refusal::Changed);
-    }
-    if prompt.clipped {
-        if let Some(source) = transcript {
-            let hook = io.read_hook(source);
-            prompt = enrich(prompt, hook.as_ref(), None);
-            if !matches!(prompt.source, TextSource::Hook(_)) {
-                let transcript = io.read_transcript(source).ok();
-                prompt = enrich(prompt, None, transcript.as_ref());
-            }
-        }
-        if !matches!(
-            prompt.source,
-            TextSource::Hook(_) | TextSource::Transcript(_)
-        ) {
-            return Err(Refusal::TextUnavailable);
-        }
     }
     if !prompt.supported() {
         return Err(Refusal::Unsupported);
     }
     let steps = steps(&prompt, answer)?;
     outcome.total = steps.len();
-    let mut previous: Option<(State, Vec<Fingerprint>)> = None;
-    let mut expected = vec![fingerprint.clone()];
+    let mut previous: Option<(State, Fingerprint)> = None;
+    let mut expected = fingerprint.clone();
     for (index, step) in steps.iter().enumerate() {
         let mut matched = None;
         let mut ready = false;
         for attempt in 0..=25 {
-            let (screen, current) = read(io, target)?;
-            if !expected.contains(&current.fingerprint) {
+            let (screen, current) = read(io, target, transcript)?;
+            if expected != current.fingerprint {
                 if previous.as_ref().is_some_and(|(old, fp)| {
-                    fp.contains(&current.fingerprint) && old.matches(&screen, &current)
+                    fp == &current.fingerprint && old.matches(&screen, &current)
                 }) {
                     if attempt < 25 {
                         io.pause();

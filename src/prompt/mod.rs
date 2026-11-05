@@ -1,18 +1,18 @@
-//! Screen authority, transcript text, and guarded input for a pending CLI dialog.
+//! Structured prompt sources, bottom-anchored verification, and guarded input.
 
 mod fingerprint;
 pub mod guard;
 pub(crate) mod screen;
 mod sources;
-mod transcript;
+mod verify;
 
 use serde::{Deserialize, Serialize};
 
 use crate::orca::AgentIdentity;
 pub use guard::{Answer, AnswerOutcome, PromptIo, PromptTarget, Refusal, TranscriptRef, answer};
 pub use screen::{parse_screen, screen_window};
-pub use sources::{HookPrompt, enrich, load_hook, load_pending};
-pub use transcript::{is_prompt_tool, parse_pending};
+pub use sources::{ExpectedPrompt, HookPrompt, is_prompt_tool, load_hooks, load_pending, resolve};
+pub use verify::verify;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -35,10 +35,8 @@ pub enum Kind {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", content = "detail", rename_all = "snake_case")]
 pub enum TextSource {
-    Screen,
-    Hook(String),
-    Transcript(String),
-    ScreenFallback(String),
+    Structured,
+    ScreenOnly,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -79,7 +77,7 @@ pub struct Progress {
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PermissionSubject {
-    /// Verbatim screen rows, preserving command whitespace and diff line boundaries.
+    /// Structured tool input rendered for display.
     pub rows: Vec<String>,
     pub command: Option<String>,
     pub file: Option<String>,
@@ -103,15 +101,13 @@ pub struct Fingerprint(pub String);
 pub struct PendingPrompt {
     pub kind: Kind,
     pub question: Option<String>,
-    /// Complete shared screen window; use this when a structured field is absent.
+    /// Verbatim fallback or static-template rows; source-backed prompts leave this empty.
     pub rows: Vec<String>,
     pub options: Vec<PromptOption>,
     pub progress: Progress,
     pub permission: Option<PermissionSubject>,
     pub plan: Option<String>,
     pub plan_path: Option<String>,
-    /// The screen begins partway through the question or plan.
-    pub clipped_start: bool,
     pub source: TextSource,
     pub answerability: Answerability,
     pub fingerprint: Fingerprint,
@@ -119,12 +115,13 @@ pub struct PendingPrompt {
     /// The native dialog requires cursor movement and Enter instead of digit shortcuts.
     pub choose_with_cursor: bool,
     pub text: Option<String>,
-    pub clipped: bool,
     pub agent: Option<AgentIdentity>,
     #[serde(skip)]
     pub(crate) fingerprint_rows: Vec<String>,
     #[serde(skip)]
-    pub(crate) controls_verified: bool,
+    pub(crate) expected: Option<ExpectedPrompt>,
+    #[serde(skip)]
+    pub(crate) option_rows: Vec<usize>,
 }
 
 impl PendingPrompt {
@@ -137,17 +134,12 @@ impl PendingPrompt {
     }
 
     pub(crate) fn refresh_fingerprint(&mut self) {
-        self.fingerprint =
-            fingerprint::from_rows(&self.fingerprint_rows, self.agent.as_ref(), self.kind);
+        self.fingerprint = fingerprint::token(self);
     }
 }
 
 pub(crate) fn prose(text: &str) -> String {
     text.split_whitespace().collect::<Vec<_>>().join(" ")
-}
-
-pub(crate) fn clipped(text: &str) -> bool {
-    text.contains('…') || text.lines().any(|l| l.trim_end().ends_with("..."))
 }
 
 #[cfg(test)]

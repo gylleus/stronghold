@@ -5,6 +5,7 @@
 //! The legacy projection bounds history using a composer heuristic. Structured prompt
 //! parsing additionally recognizes modals and notes editors that reuse composer glyphs.
 
+mod legacy;
 use crate::orca::AgentIdentity;
 
 /// What kind of input a waiting terminal asks for.
@@ -34,18 +35,18 @@ impl PromptKind {
     }
 }
 
-pub use crate::prompt::screen::SCREEN_WINDOW;
-use crate::prompt::screen::{is_blank, is_input_line};
+pub use legacy::SCREEN_WINDOW;
+use legacy::{is_blank, is_input_line};
 const TAIL_ROWS: usize = 8;
 
 /// Legacy state projection of the structured screen parser.
 pub fn detect_prompt(lines: &[String], agent: Option<&AgentIdentity>) -> Option<PromptKind> {
-    crate::prompt::screen::detect_legacy(lines, agent)
+    legacy::detect_legacy(lines, agent)
 }
 
 /// Preview text skips the input-line cut used for full screens.
 pub fn detect_in_preview(preview: &str) -> Option<PromptKind> {
-    crate::prompt::screen::parse_preview(preview)
+    legacy::parse_preview(preview)
 }
 
 /// What the agent's composer on a rendered screen holds. Orca's terminal preview is not a

@@ -548,7 +548,15 @@ mod tests {
         };
         let first = r#"{"tool_name":"AskUserQuestion","session_id":"sample","tool_input":{"questions":[]}}"#;
         run(first);
-        let path = dir.path().join("pending-prompts/sample.json");
+        let records = || {
+            fs::read_dir(dir.path().join("pending-prompts/sample"))
+                .unwrap()
+                .flatten()
+                .map(|f| f.path())
+                .filter(|p| p.extension().is_some_and(|e| e == "json"))
+                .collect::<Vec<_>>()
+        };
+        let path = records().pop().unwrap();
         assert_eq!(fs::read_to_string(&path).unwrap(), first);
         #[cfg(unix)]
         {
@@ -560,22 +568,43 @@ mod tests {
         }
         let nested = r#"{"session_id":"sample","tool_input":{"session_id":"another-session"}}"#;
         run(nested);
-        assert_eq!(fs::read_to_string(&path).unwrap(), nested);
         assert!(
-            !dir.path()
-                .join("pending-prompts/another-session.json")
-                .exists()
+            records()
+                .iter()
+                .any(|p| fs::read_to_string(p).unwrap() == nested)
         );
+        assert!(!dir.path().join("pending-prompts/another-session").exists());
         let next = first.replace("AskUserQuestion", "ExitPlanMode");
         run(&next);
-        assert_eq!(fs::read_to_string(&path).unwrap(), next);
+        assert!(
+            records()
+                .iter()
+                .any(|p| fs::read_to_string(p).unwrap() == next)
+        );
+        assert_eq!(fs::read_to_string(&path).unwrap(), first);
+        assert_eq!(records().len(), 3);
+        let old = fs::File::open(&path).unwrap();
+        let expired = std::time::SystemTime::now() - std::time::Duration::from_secs(90_000);
+        old.set_times(fs::FileTimes::new().set_modified(expired))
+            .unwrap();
+        let foreign = dir.path().join("pending-prompts/foreign");
+        fs::create_dir(&foreign).unwrap();
+        fs::write(foreign.join("old.json"), "{}").unwrap();
+        fs::File::open(foreign.join("old.json"))
+            .unwrap()
+            .set_times(fs::FileTimes::new().set_modified(expired))
+            .unwrap();
+        run(first);
+        assert!(!path.exists());
+        assert_eq!(records().len(), 3);
+        assert!(foreign.join("old.json").exists());
         run(r#"{"session_id":"../../escape"}"#);
         run("not JSON");
         assert_eq!(
             fs::read_dir(dir.path().join("pending-prompts"))
                 .unwrap()
                 .count(),
-            1
+            2
         );
     }
 

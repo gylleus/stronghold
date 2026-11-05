@@ -16,5 +16,10 @@ session_id=$(tr '\n\r' '  ' <"$tmp" | awk '
     exit
   }')
 case "$session_id" in ''|*[!a-zA-Z0-9_-]*) exit 0 ;; esac
-mv -f "$tmp" "$dir/$session_id.json" || exit 0
+session_dir="$dir/$session_id"
+mkdir -p "$session_dir" || exit 0
+record=$(mktemp "$session_dir/.record.XXXXXX") || exit 0
+mv -f "$tmp" "$record.json" || exit 0
+rm -f "$record"
+find "$session_dir" -type f -mtime +0 -exec rm -f {} \;
 exit 0

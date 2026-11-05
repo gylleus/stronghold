@@ -1,0 +1,273 @@
+[
+  {
+    "tool_name": "request_user_input_async",
+    "tool_input": {
+      "questions": [
+        {
+          "title": "Which scratch sample color should I use?",
+          "options": [
+            "Amber",
+            "Blue"
+          ]
+        }
+      ]
+    }
+  },
+  {
+    "tool_name": "AskUserQuestion",
+    "tool_input": {
+      "questions": [
+        {
+          "question": "Which sample color should the scratch demo use?",
+          "header": "Sample color",
+          "options": [
+            {
+              "label": "Amber (warm)",
+              "description": "Warm amber sample color for the scratch demo."
+            },
+            {
+              "label": "Blue (cool)",
+              "description": "Cool blue sample color for the scratch demo."
+            }
+          ],
+          "multiSelect": false
+        }
+      ]
+    }
+  },
+  {
+    "tool_name": "request_user_input",
+    "tool_input": {
+      "questions": [
+        {
+          "header": "Sample color",
+          "id": "sample_color",
+          "question": "Which sample color should the scratch demo use?",
+          "options": [
+            {
+              "label": "Amber",
+              "description": "A warm golden orange sample."
+            },
+            {
+              "label": "Blue",
+              "description": "A cool blue sample."
+            }
+          ]
+        }
+      ]
+    }
+  },
+  {
+    "tool_name": "Bash",
+    "tool_input": {
+      "command": "cd /scratch/prompt-model/hook-subagent-explicit && printf subagent-permission",
+      "description": "Print subagent-permission in the target directory"
+    }
+  },
+  {
+    "tool_name": "AskUserQuestion",
+    "tool_input": {
+      "questions": [
+        {
+          "question": "Which tall preview sample should we use? Scenario 1 describes amber borders and blue squares with comfortable spacing. Scenario 2 describes amber borders and blue squares with comfortable spacing. Scenario 3 describes amber borders and blue squares with comfortable spacing. Scenario 4 describes amber borders and blue squares with comfortable spacing. Scenario 5 describes amber borders and blue squares with comfortable spacing. Scenario 6 describes amber borders and blue squares with comfortable spacing. Scenario 7 describes amber borders and blue squares with comfortable spacing. Scenario 8 describes amber borders and blue squares with comfortable spacing. Scenario 9 describes amber borders and blue squares with comfortable spacing. Scenario 10 describes amber borders and blue squares with comfortable spacing. Scenario 11 describes amber borders and blue squares with comfortable spacing. Scenario 12 describes amber borders and blue squares with comfortable spacing. Scenario 13 describes amber borders and blue squares with comfortable spacing. Scenario 14 describes amber borders and blue squares with comfortable spacing. Scenario 15 describes amber borders and blue squares with comfortable spacing. Scenario 16 describes amber borders and blue squares with comfortable spacing. Scenario 17 describes amber borders and blue squares with comfortable spacing. Scenario 18 describes amber borders and blue squares with comfortable spacing. Scenario 19 describes amber borders and blue squares with comfortable spacing. Scenario 20 describes amber borders and blue squares with comfortable spacing.",
+          "header": "Tall preview",
+          "multiSelect": false,
+          "options": [
+            {
+              "label": "Amber",
+              "description": "Warm amber borders. Detail 1 describes neutral spacing. Detail 2 describes neutral spacing. Detail 3 describes neutral spacing. Detail 4 describes neutral spacing. Detail 5 describes neutral spacing. Detail 6 describes neutral spacing. Detail 7 describes neutral spacing. Detail 8 describes neutral spacing. Detail 9 describes neutral spacing. Detail 10 describes neutral spacing. Detail 11 describes neutral spacing. Detail 12 describes neutral spacing. Detail 13 describes neutral spacing. Detail 14 describes neutral spacing. Detail 15 describes neutral spacing. Detail 16 describes neutral spacing. Detail 17 describes neutral spacing. Detail 18 describes neutral spacing. Detail 19 describes neutral spacing. Detail 20 describes neutral spacing. Detail 21 describes neutral spacing. Detail 22 describes neutral spacing. Detail 23 describes neutral spacing. Detail 24 describes neutral spacing. Detail 25 describes neutral spacing. Detail 26 describes neutral spacing. Detail 27 describes neutral spacing. Detail 28 describes neutral spacing. Detail 29 describes neutral spacing. Detail 30 describes neutral spacing. Detail 31 describes neutral spacing. Detail 32 describes neutral spacing. Detail 33 describes neutral spacing. Detail 34 describes neutral spacing. Detail 35 describes neutral spacing.",
+              "preview": "| Amber preview row 01: [sample] |\n| Amber preview row 02: [sample] |\n| Amber preview row 03: [sample] |\n| Amber preview row 04: [sample] |\n| Amber preview row 05: [sample] |\n| Amber preview row 06: [sample] |\n| Amber preview row 07: [sample] |\n| Amber preview row 08: [sample] |\n| Amber preview row 09: [sample] |\n| Amber preview row 10: [sample] |\n| Amber preview row 11: [sample] |\n| Amber preview row 12: [sample] |\n| Amber preview row 13: [sample] |\n| Amber preview row 14: [sample] |\n| Amber preview row 15: [sample] |\n| Amber preview row 16: [sample] |\n| Amber preview row 17: [sample] |\n| Amber preview row 18: [sample] |\n| Amber preview row 19: [sample] |\n| Amber preview row 20: [sample] |\n| Amber preview row 21: [sample] |\n| Amber preview row 22: [sample] |\n| Amber preview row 23: [sample] |\n| Amber preview row 24: [sample] |\n| Amber preview row 25: [sample] |\n| Amber preview row 26: [sample] |\n| Amber preview row 27: [sample] |\n| Amber preview row 28: [sample] |\n| Amber preview row 29: [sample] |\n| Amber preview row 30: [sample] |\n| Amber preview row 31: [sample] |\n| Amber preview row 32: [sample] |\n| Amber preview row 33: [sample] |\n| Amber preview row 34: [sample] |\n| Amber preview row 35: [sample] |\n| Amber preview row 36: [sample] |\n| Amber preview row 37: [sample] |\n| Amber preview row 38: [sample] |\n| Amber preview row 39: [sample] |\n| Amber preview row 40: [sample] |\n| Amber preview row 41: [sample] |\n| Amber preview row 42: [sample] |\n| Amber preview row 43: [sample] |\n| Amber preview row 44: [sample] |\n| Amber preview row 45: [sample] |\n| Amber preview row 46: [sample] |\n| Amber preview row 47: [sample] |\n| Amber preview row 48: [sample] |\n| Amber preview row 49: [sample] |\n| Amber preview row 50: [sample] |\n| Amber preview row 51: [sample] |\n| Amber preview row 52: [sample] |\n| Amber preview row 53: [sample] |\n| Amber preview row 54: [sample] |\n| Amber preview row 55: [sample] |\n| Amber preview row 56: [sample] |\n| Amber preview row 57: [sample] |\n| Amber preview row 58: [sample] |\n| Amber preview row 59: [sample] |\n| Amber preview row 60: [sample] |\n| Amber preview row 61: [sample] |\n| Amber preview row 62: [sample] |\n| Amber preview row 63: [sample] |\n| Amber preview row 64: [sample] |\n| Amber preview row 65: [sample] |\n| Amber preview row 66: [sample] |\n| Amber preview row 67: [sample] |\n| Amber preview row 68: [sample] |\n| Amber preview row 69: [sample] |\n| Amber preview row 70: [sample] |"
+            },
+            {
+              "label": "Blue",
+              "description": "Cool blue squares. Detail 1 describes comfortable spacing. Detail 2 describes comfortable spacing. Detail 3 describes comfortable spacing. Detail 4 describes comfortable spacing. Detail 5 describes comfortable spacing. Detail 6 describes comfortable spacing. Detail 7 describes comfortable spacing. Detail 8 describes comfortable spacing. Detail 9 describes comfortable spacing. Detail 10 describes comfortable spacing. Detail 11 describes comfortable spacing. Detail 12 describes comfortable spacing. Detail 13 describes comfortable spacing. Detail 14 describes comfortable spacing. Detail 15 describes comfortable spacing. Detail 16 describes comfortable spacing. Detail 17 describes comfortable spacing. Detail 18 describes comfortable spacing. Detail 19 describes comfortable spacing. Detail 20 describes comfortable spacing. Detail 21 describes comfortable spacing. Detail 22 describes comfortable spacing. Detail 23 describes comfortable spacing. Detail 24 describes comfortable spacing. Detail 25 describes comfortable spacing. Detail 26 describes comfortable spacing. Detail 27 describes comfortable spacing. Detail 28 describes comfortable spacing. Detail 29 describes comfortable spacing. Detail 30 describes comfortable spacing. Detail 31 describes comfortable spacing. Detail 32 describes comfortable spacing. Detail 33 describes comfortable spacing. Detail 34 describes comfortable spacing. Detail 35 describes comfortable spacing.",
+              "preview": "| Blue preview row 01: [sample] |\n| Blue preview row 02: [sample] |\n| Blue preview row 03: [sample] |\n| Blue preview row 04: [sample] |\n| Blue preview row 05: [sample] |\n| Blue preview row 06: [sample] |\n| Blue preview row 07: [sample] |\n| Blue preview row 08: [sample] |\n| Blue preview row 09: [sample] |\n| Blue preview row 10: [sample] |\n| Blue preview row 11: [sample] |\n| Blue preview row 12: [sample] |\n| Blue preview row 13: [sample] |\n| Blue preview row 14: [sample] |\n| Blue preview row 15: [sample] |\n| Blue preview row 16: [sample] |\n| Blue preview row 17: [sample] |\n| Blue preview row 18: [sample] |\n| Blue preview row 19: [sample] |\n| Blue preview row 20: [sample] |\n| Blue preview row 21: [sample] |\n| Blue preview row 22: [sample] |\n| Blue preview row 23: [sample] |\n| Blue preview row 24: [sample] |\n| Blue preview row 25: [sample] |\n| Blue preview row 26: [sample] |\n| Blue preview row 27: [sample] |\n| Blue preview row 28: [sample] |\n| Blue preview row 29: [sample] |\n| Blue preview row 30: [sample] |\n| Blue preview row 31: [sample] |\n| Blue preview row 32: [sample] |\n| Blue preview row 33: [sample] |\n| Blue preview row 34: [sample] |\n| Blue preview row 35: [sample] |\n| Blue preview row 36: [sample] |\n| Blue preview row 37: [sample] |\n| Blue preview row 38: [sample] |\n| Blue preview row 39: [sample] |\n| Blue preview row 40: [sample] |\n| Blue preview row 41: [sample] |\n| Blue preview row 42: [sample] |\n| Blue preview row 43: [sample] |\n| Blue preview row 44: [sample] |\n| Blue preview row 45: [sample] |\n| Blue preview row 46: [sample] |\n| Blue preview row 47: [sample] |\n| Blue preview row 48: [sample] |\n| Blue preview row 49: [sample] |\n| Blue preview row 50: [sample] |\n| Blue preview row 51: [sample] |\n| Blue preview row 52: [sample] |\n| Blue preview row 53: [sample] |\n| Blue preview row 54: [sample] |\n| Blue preview row 55: [sample] |\n| Blue preview row 56: [sample] |\n| Blue preview row 57: [sample] |\n| Blue preview row 58: [sample] |\n| Blue preview row 59: [sample] |\n| Blue preview row 60: [sample] |\n| Blue preview row 61: [sample] |\n| Blue preview row 62: [sample] |\n| Blue preview row 63: [sample] |\n| Blue preview row 64: [sample] |\n| Blue preview row 65: [sample] |\n| Blue preview row 66: [sample] |\n| Blue preview row 67: [sample] |\n| Blue preview row 68: [sample] |\n| Blue preview row 69: [sample] |\n| Blue preview row 70: [sample] |"
+            }
+          ]
+        }
+      ]
+    }
+  },
+  {
+    "tool_name": "ExitPlanMode",
+    "tool_input": {
+      "plan": "# Scratch sample plan\n\nCreate sample.txt in this scratch directory containing blue.\n\n## Explanatory scenarios\n\nScenario 1: Imagine amber borders around blue squares, with comfortable spacing and neutral backgrounds. This is descriptive context, not an implementation step.\n\nScenario 2: Imagine amber borders around blue squares, with comfortable spacing and neutral backgrounds. This is descriptive context, not an implementation step.\n\nScenario 3: Imagine amber borders around blue squares, with comfortable spacing and neutral backgrounds. This is descriptive context, not an implementation step.\n\nScenario 4: Imagine amber borders around blue squares, with comfortable spacing and neutral backgrounds. This is descriptive context, not an implementation step.\n\nScenario 5: Imagine amber borders around blue squares, with comfortable spacing and neutral backgrounds. This is descriptive context, not an implementation step.\n\nScenario 6: Imagine amber borders around blue squares, with comfortable spacing and neutral backgrounds. This is descriptive context, not an implementation step.\n\nScenario 7: Imagine amber borders around blue squares, with comfortable spacing and neutral backgrounds. This is descriptive context, not an implementation step.\n\nScenario 8: Imagine amber borders around blue squares, with comfortable spacing and neutral backgrounds. This is descriptive context, not an implementation step.\n\nScenario 9: Imagine amber borders around blue squares, with comfortable spacing and neutral backgrounds. This is descriptive context, not an implementation step.\n\nScenario 10: Imagine amber borders around blue squares, with comfortable spacing and neutral backgrounds. This is descriptive context, not an implementation step.\n\nScenario 11: Imagine amber borders around blue squares, with comfortable spacing and neutral backgrounds. This is descriptive context, not an implementation step.\n\nScenario 12: Imagine amber borders around blue squares, with comfortable spacing and neutral backgrounds. This is descriptive context, not an implementation step.\n\nScenario 13: Imagine amber borders around blue squares, with comfortable spacing and neutral backgrounds. This is descriptive context, not an implementation step.\n\nScenario 14: Imagine amber borders around blue squares, with comfortable spacing and neutral backgrounds. This is descriptive context, not an implementation step.\n\nScenario 15: Imagine amber borders around blue squares, with comfortable spacing and neutral backgrounds. This is descriptive context, not an implementation step.\n\nScenario 16: Imagine amber borders around blue squares, with comfortable spacing and neutral backgrounds. This is descriptive context, not an implementation step.\n\nScenario 17: Imagine amber borders around blue squares, with comfortable spacing and neutral backgrounds. This is descriptive context, not an implementation step.\n\nScenario 18: Imagine amber borders around blue squares, with comfortable spacing and neutral backgrounds. This is descriptive context, not an implementation step.\n\nScenario 19: Imagine amber borders around blue squares, with comfortable spacing and neutral backgrounds. This is descriptive context, not an implementation step.\n\nScenario 20: Imagine amber borders around blue squares, with comfortable spacing and neutral backgrounds. This is descriptive context, not an implementation step.\n\nScenario 21: Imagine amber borders around blue squares, with comfortable spacing and neutral backgrounds. This is descriptive context, not an implementation step.\n\nScenario 22: Imagine amber borders around blue squares, with comfortable spacing and neutral backgrounds. This is descriptive context, not an implementation step.\n\nScenario 23: Imagine amber borders around blue squares, with comfortable spacing and neutral backgrounds. This is descriptive context, not an implementation step.\n\nScenario 24: Imagine amber borders around blue squares, with comfortable spacing and neutral backgrounds. This is descriptive context, not an implementation step.\n\nScenario 25: Imagine amber borders around blue squares, with comfortable spacing and neutral backgrounds. This is descriptive context, not an implementation step.\n\nScenario 26: Imagine amber borders around blue squares, with comfortable spacing and neutral backgrounds. This is descriptive context, not an implementation step.\n\nScenario 27: Imagine amber borders around blue squares, with comfortable spacing and neutral backgrounds. This is descriptive context, not an implementation step.\n\nScenario 28: Imagine amber borders around blue squares, with comfortable spacing and neutral backgrounds. This is descriptive context, not an implementation step.\n\nScenario 29: Imagine amber borders around blue squares, with comfortable spacing and neutral backgrounds. This is descriptive context, not an implementation step.\n\nScenario 30: Imagine amber borders around blue squares, with comfortable spacing and neutral backgrounds. This is descriptive context, not an implementation step.\n\nScenario 31: Imagine amber borders around blue squares, with comfortable spacing and neutral backgrounds. This is descriptive context, not an implementation step.\n\nScenario 32: Imagine amber borders around blue squares, with comfortable spacing and neutral backgrounds. This is descriptive context, not an implementation step.\n\nScenario 33: Imagine amber borders around blue squares, with comfortable spacing and neutral backgrounds. This is descriptive context, not an implementation step.\n\nScenario 34: Imagine amber borders around blue squares, with comfortable spacing and neutral backgrounds. This is descriptive context, not an implementation step.\n\nScenario 35: Imagine amber borders around blue squares, with comfortable spacing and neutral backgrounds. This is descriptive context, not an implementation step.\n\nScenario 36: Imagine amber borders around blue squares, with comfortable spacing and neutral backgrounds. This is descriptive context, not an implementation step.\n\nScenario 37: Imagine amber borders around blue squares, with comfortable spacing and neutral backgrounds. This is descriptive context, not an implementation step.\n\nScenario 38: Imagine amber borders around blue squares, with comfortable spacing and neutral backgrounds. This is descriptive context, not an implementation step.\n\nScenario 39: Imagine amber borders around blue squares, with comfortable spacing and neutral backgrounds. This is descriptive context, not an implementation step.\n\nScenario 40: Imagine amber borders around blue squares, with comfortable spacing and neutral backgrounds. This is descriptive context, not an implementation step.\n\nScenario 41: Imagine amber borders around blue squares, with comfortable spacing and neutral backgrounds. This is descriptive context, not an implementation step.\n\nScenario 42: Imagine amber borders around blue squares, with comfortable spacing and neutral backgrounds. This is descriptive context, not an implementation step.\n\nScenario 43: Imagine amber borders around blue squares, with comfortable spacing and neutral backgrounds. This is descriptive context, not an implementation step.\n\nScenario 44: Imagine amber borders around blue squares, with comfortable spacing and neutral backgrounds. This is descriptive context, not an implementation step.\n\nScenario 45: Imagine amber borders around blue squares, with comfortable spacing and neutral backgrounds. This is descriptive context, not an implementation step.\n\nScenario 46: Imagine amber borders around blue squares, with comfortable spacing and neutral backgrounds. This is descriptive context, not an implementation step.\n\nScenario 47: Imagine amber borders around blue squares, with comfortable spacing and neutral backgrounds. This is descriptive context, not an implementation step.\n\nScenario 48: Imagine amber borders around blue squares, with comfortable spacing and neutral backgrounds. This is descriptive context, not an implementation step.\n\nScenario 49: Imagine amber borders around blue squares, with comfortable spacing and neutral backgrounds. This is descriptive context, not an implementation step.\n\nScenario 50: Imagine amber borders around blue squares, with comfortable spacing and neutral backgrounds. This is descriptive context, not an implementation step.\n\nScenario 51: Imagine amber borders around blue squares, with comfortable spacing and neutral backgrounds. This is descriptive context, not an implementation step.\n\nScenario 52: Imagine amber borders around blue squares, with comfortable spacing and neutral backgrounds. This is descriptive context, not an implementation step.\n\nScenario 53: Imagine amber borders around blue squares, with comfortable spacing and neutral backgrounds. This is descriptive context, not an implementation step.\n\nScenario 54: Imagine amber borders around blue squares, with comfortable spacing and neutral backgrounds. This is descriptive context, not an implementation step.\n\nScenario 55: Imagine amber borders around blue squares, with comfortable spacing and neutral backgrounds. This is descriptive context, not an implementation step.\n\nScenario 56: Imagine amber borders around blue squares, with comfortable spacing and neutral backgrounds. This is descriptive context, not an implementation step.\n\nScenario 57: Imagine amber borders around blue squares, with comfortable spacing and neutral backgrounds. This is descriptive context, not an implementation step.\n\nScenario 58: Imagine amber borders around blue squares, with comfortable spacing and neutral backgrounds. This is descriptive context, not an implementation step.\n\nScenario 59: Imagine amber borders around blue squares, with comfortable spacing and neutral backgrounds. This is descriptive context, not an implementation step.\n\nScenario 60: Imagine amber borders around blue squares, with comfortable spacing and neutral backgrounds. This is descriptive context, not an implementation step.\n\nScenario 61: Imagine amber borders around blue squares, with comfortable spacing and neutral backgrounds. This is descriptive context, not an implementation step.\n\nScenario 62: Imagine amber borders around blue squares, with comfortable spacing and neutral backgrounds. This is descriptive context, not an implementation step.\n\nScenario 63: Imagine amber borders around blue squares, with comfortable spacing and neutral backgrounds. This is descriptive context, not an implementation step.\n\nScenario 64: Imagine amber borders around blue squares, with comfortable spacing and neutral backgrounds. This is descriptive context, not an implementation step.\n\nScenario 65: Imagine amber borders around blue squares, with comfortable spacing and neutral backgrounds. This is descriptive context, not an implementation step.\n\nScenario 66: Imagine amber borders around blue squares, with comfortable spacing and neutral backgrounds. This is descriptive context, not an implementation step.\n\nScenario 67: Imagine amber borders around blue squares, with comfortable spacing and neutral backgrounds. This is descriptive context, not an implementation step.\n\nScenario 68: Imagine amber borders around blue squares, with comfortable spacing and neutral backgrounds. This is descriptive context, not an implementation step.\n\nScenario 69: Imagine amber borders around blue squares, with comfortable spacing and neutral backgrounds. This is descriptive context, not an implementation step.\n\nScenario 70: Imagine amber borders around blue squares, with comfortable spacing and neutral backgrounds. This is descriptive context, not an implementation step.\n\nScenario 71: Imagine amber borders around blue squares, with comfortable spacing and neutral backgrounds. This is descriptive context, not an implementation step.\n\nScenario 72: Imagine amber borders around blue squares, with comfortable spacing and neutral backgrounds. This is descriptive context, not an implementation step.\n\nScenario 73: Imagine amber borders around blue squares, with comfortable spacing and neutral backgrounds. This is descriptive context, not an implementation step.\n\nScenario 74: Imagine amber borders around blue squares, with comfortable spacing and neutral backgrounds. This is descriptive context, not an implementation step.\n\nScenario 75: Imagine amber borders around blue squares, with comfortable spacing and neutral backgrounds. This is descriptive context, not an implementation step.\n\nScenario 76: Imagine amber borders around blue squares, with comfortable spacing and neutral backgrounds. This is descriptive context, not an implementation step.\n\nScenario 77: Imagine amber borders around blue squares, with comfortable spacing and neutral backgrounds. This is descriptive context, not an implementation step.\n\nScenario 78: Imagine amber borders around blue squares, with comfortable spacing and neutral backgrounds. This is descriptive context, not an implementation step.\n\nScenario 79: Imagine amber borders around blue squares, with comfortable spacing and neutral backgrounds. This is descriptive context, not an implementation step.\n\nScenario 80: Imagine amber borders around blue squares, with comfortable spacing and neutral backgrounds. This is descriptive context, not an implementation step.\n\nScenario 81: Imagine amber borders around blue squares, with comfortable spacing and neutral backgrounds. This is descriptive context, not an implementation step.\n\nScenario 82: Imagine amber borders around blue squares, with comfortable spacing and neutral backgrounds. This is descriptive context, not an implementation step.\n\nScenario 83: Imagine amber borders around blue squares, with comfortable spacing and neutral backgrounds. This is descriptive context, not an implementation step.\n\nScenario 84: Imagine amber borders around blue squares, with comfortable spacing and neutral backgrounds. This is descriptive context, not an implementation step.\n\nScenario 85: Imagine amber borders around blue squares, with comfortable spacing and neutral backgrounds. This is descriptive context, not an implementation step.\n\nScenario 86: Imagine amber borders around blue squares, with comfortable spacing and neutral backgrounds. This is descriptive context, not an implementation step.\n\nScenario 87: Imagine amber borders around blue squares, with comfortable spacing and neutral backgrounds. This is descriptive context, not an implementation step.\n\nScenario 88: Imagine amber borders around blue squares, with comfortable spacing and neutral backgrounds. This is descriptive context, not an implementation step.\n\nScenario 89: Imagine amber borders around blue squares, with comfortable spacing and neutral backgrounds. This is descriptive context, not an implementation step.\n\nScenario 90: Imagine amber borders around blue squares, with comfortable spacing and neutral backgrounds. This is descriptive context, not an implementation step.\n\nScenario 91: Imagine amber borders around blue squares, with comfortable spacing and neutral backgrounds. This is descriptive context, not an implementation step.\n\nScenario 92: Imagine amber borders around blue squares, with comfortable spacing and neutral backgrounds. This is descriptive context, not an implementation step.\n\nScenario 93: Imagine amber borders around blue squares, with comfortable spacing and neutral backgrounds. This is descriptive context, not an implementation step.\n\nScenario 94: Imagine amber borders around blue squares, with comfortable spacing and neutral backgrounds. This is descriptive context, not an implementation step.\n\nScenario 95: Imagine amber borders around blue squares, with comfortable spacing and neutral backgrounds. This is descriptive context, not an implementation step.\n\nScenario 96: Imagine amber borders around blue squares, with comfortable spacing and neutral backgrounds. This is descriptive context, not an implementation step.\n\nScenario 97: Imagine amber borders around blue squares, with comfortable spacing and neutral backgrounds. This is descriptive context, not an implementation step.\n\nScenario 98: Imagine amber borders around blue squares, with comfortable spacing and neutral backgrounds. This is descriptive context, not an implementation step.\n\nScenario 99: Imagine amber borders around blue squares, with comfortable spacing and neutral backgrounds. This is descriptive context, not an implementation step.\n\n## Verification\n\nRead sample.txt and confirm blue.\n",
+      "planFilePath": "/scratch/prompt-model/hook-long-plan/plans/cozy-imagining-hennessy.md"
+    }
+  },
+  {
+    "tool_name": "ExitPlanMode",
+    "tool_input": {
+      "plan": "# Plan: create sample.txt\n\n## Context\nThe user wants a `sample.txt` file in the working directory containing the word \"blue\". No existing code is involved.\n\n## Steps\n1. Create `/scratch/prompt-model/hook-plan-native/sample.txt` with the content `blue`.\n\n## Verification\n- Read `sample.txt` and confirm it contains `blue`.\n",
+      "planFilePath": "/scratch/prompt-model/hook-plan-native/plans/piped-cooking-lemon.md"
+    }
+  },
+  {
+    "tool_name": "Bash",
+    "tool_input": {
+      "command": "printf '%s\\n' 'sample000 sample001 sample002 sample003 sample004 sample005 sample006 sample007 sample008 sample009 sample010 sample011 sample012 sample013 sample014 sample015 sample016 sample017 sample018 sample019 sample020 sample021 sample022 sample023 sample024 sample025 sample026 sample027 sample028 sample029 sample030 sample031 sample032 sample033 sample034 sample035 sample036 sample037 sample038 sample039 sample040 sample041 sample042 sample043 sample044 sample045 sample046 sample047 sample048 sample049 sample050 sample051 sample052 sample053 sample054 sample055 sample056 sample057 sample058 sample059 sample060 sample061 sample062 sample063 sample064 sample065 sample066 sample067 sample068 sample069 sample070 sample071 sample072 sample073 sample074 sample075 sample076 sample077 sample078 sample079 sample080 sample081 sample082 sample083 sample084 sample085 sample086 sample087 sample088 sample089 sample090 sample091 sample092 sample093 sample094 sample095 sample096 sample097 sample098 sample099 sample100 sample101 sample102 sample103 sample104 sample105 sample106 sample107 sample108 sample109 sample110 sample111 sample112 sample113 sample114 sample115 sample116 sample117 sample118 sample119 sample120 sample121 sample122 sample123 sample124 sample125 sample126 sample127 sample128 sample129 sample130 sample131 sample132 sample133 sample134 sample135 sample136 sample137 sample138 sample139 sample140 sample141 sample142 sample143 sample144 sample145 sample146 sample147 sample148 sample149 sample150 sample151 sample152 sample153 sample154 sample155 sample156 sample157 sample158 sample159 sample160 sample161 sample162 sample163 sample164 sample165 sample166 sample167 sample168 sample169 sample170 sample171 sample172 sample173 sample174 sample175 sample176 sample177 sample178 sample179'",
+      "description": "Print the sample000–sample179 list in the scratch directory"
+    }
+  },
+  {
+    "tool_name": "AskUserQuestion",
+    "tool_input": {
+      "questions": [
+        {
+          "question": "Which hook sample color should we choose? Scenario 1 uses imaginary blue squares with comfortable spacing and neutral amber borders throughout the local scratch illustration. Scenario 2 uses imaginary blue squares with comfortable spacing and neutral amber borders throughout the local scratch illustration. Scenario 3 uses imaginary blue squares with comfortable spacing and neutral amber borders throughout the local scratch illustration. Scenario 4 uses imaginary blue squares with comfortable spacing and neutral amber borders throughout the local scratch illustration. Scenario 5 uses imaginary blue squares with comfortable spacing and neutral amber borders throughout the local scratch illustration. Scenario 6 uses imaginary blue squares with comfortable spacing and neutral amber borders throughout the local scratch illustration. Scenario 7 uses imaginary blue squares with comfortable spacing and neutral amber borders throughout the local scratch illustration. Scenario 8 uses imaginary blue squares with comfortable spacing and neutral amber borders throughout the local scratch illustration. Scenario 9 uses imaginary blue squares with comfortable spacing and neutral amber borders throughout the local scratch illustration. Scenario 10 uses imaginary blue squares with comfortable spacing and neutral amber borders throughout the local scratch illustration. Scenario 11 uses imaginary blue squares with comfortable spacing and neutral amber borders throughout the local scratch illustration. Scenario 12 uses imaginary blue squares with comfortable spacing and neutral amber borders throughout the local scratch illustration. Scenario 13 uses imaginary blue squares with comfortable spacing and neutral amber borders throughout the local scratch illustration. Scenario 14 uses imaginary blue squares with comfortable spacing and neutral amber borders throughout the local scratch illustration. Scenario 15 uses imaginary blue squares with comfortable spacing and neutral amber borders throughout the local scratch illustration. Scenario 16 uses imaginary blue squares with comfortable spacing and neutral amber borders throughout the local scratch illustration. Scenario 17 uses imaginary blue squares with comfortable spacing and neutral amber borders throughout the local scratch illustration. Scenario 18 uses imaginary blue squares with comfortable spacing and neutral amber borders throughout the local scratch illustration. Scenario 19 uses imaginary blue squares with comfortable spacing and neutral amber borders throughout the local scratch illustration. Scenario 20 uses imaginary blue squares with comfortable spacing and neutral amber borders throughout the local scratch illustration. Scenario 21 uses imaginary blue squares with comfortable spacing and neutral amber borders throughout the local scratch illustration. Scenario 22 uses imaginary blue squares with comfortable spacing and neutral amber borders throughout the local scratch illustration. Scenario 23 uses imaginary blue squares with comfortable spacing and neutral amber borders throughout the local scratch illustration. Scenario 24 uses imaginary blue squares with comfortable spacing and neutral amber borders throughout the local scratch illustration. Scenario 25 uses imaginary blue squares with comfortable spacing and neutral amber borders throughout the local scratch illustration. Scenario 26 uses imaginary blue squares with comfortable spacing and neutral amber borders throughout the local scratch illustration. Scenario 27 uses imaginary blue squares with comfortable spacing and neutral amber borders throughout the local scratch illustration. Scenario 28 uses imaginary blue squares with comfortable spacing and neutral amber borders throughout the local scratch illustration. Scenario 29 uses imaginary blue squares with comfortable spacing and neutral amber borders throughout the local scratch illustration. Scenario 30 uses imaginary blue squares with comfortable spacing and neutral amber borders throughout the local scratch illustration. Scenario 31 uses imaginary blue squares with comfortable spacing and neutral amber borders throughout the local scratch illustration. Scenario 32 uses imaginary blue squares with comfortable spacing and neutral amber borders throughout the local scratch illustration. Scenario 33 uses imaginary blue squares with comfortable spacing and neutral amber borders throughout the local scratch illustration. Scenario 34 uses imaginary blue squares with comfortable spacing and neutral amber borders throughout the local scratch illustration. Scenario 35 uses imaginary blue squares with comfortable spacing and neutral amber borders throughout the local scratch illustration. Scenario 36 uses imaginary blue squares with comfortable spacing and neutral amber borders throughout the local scratch illustration. Scenario 37 uses imaginary blue squares with comfortable spacing and neutral amber borders throughout the local scratch illustration. Scenario 38 uses imaginary blue squares with comfortable spacing and neutral amber borders throughout the local scratch illustration. Scenario 39 uses imaginary blue squares with comfortable spacing and neutral amber borders throughout the local scratch illustration. Scenario 40 uses imaginary blue squares with comfortable spacing and neutral amber borders throughout the local scratch illustration. Scenario 41 uses imaginary blue squares with comfortable spacing and neutral amber borders throughout the local scratch illustration. Scenario 42 uses imaginary blue squares with comfortable spacing and neutral amber borders throughout the local scratch illustration. Scenario 43 uses imaginary blue squares with comfortable spacing and neutral amber borders throughout the local scratch illustration. Scenario 44 uses imaginary blue squares with comfortable spacing and neutral amber borders throughout the local scratch illustration. Scenario 45 uses imaginary blue squares with comfortable spacing and neutral amber borders throughout the local scratch illustration. Scenario 46 uses imaginary blue squares with comfortable spacing and neutral amber borders throughout the local scratch illustration. Scenario 47 uses imaginary blue squares with comfortable spacing and neutral amber borders throughout the local scratch illustration. Scenario 48 uses imaginary blue squares with comfortable spacing and neutral amber borders throughout the local scratch illustration. Scenario 49 uses imaginary blue squares with comfortable spacing and neutral amber borders throughout the local scratch illustration. Scenario 50 uses imaginary blue squares with comfortable spacing and neutral amber borders throughout the local scratch illustration. Scenario 51 uses imaginary blue squares with comfortable spacing and neutral amber borders throughout the local scratch illustration. Scenario 52 uses imaginary blue squares with comfortable spacing and neutral amber borders throughout the local scratch illustration. Scenario 53 uses imaginary blue squares with comfortable spacing and neutral amber borders throughout the local scratch illustration. Scenario 54 uses imaginary blue squares with comfortable spacing and neutral amber borders throughout the local scratch illustration. Scenario 55 uses imaginary blue squares with comfortable spacing and neutral amber borders throughout the local scratch illustration. Scenario 56 uses imaginary blue squares with comfortable spacing and neutral amber borders throughout the local scratch illustration. Scenario 57 uses imaginary blue squares with comfortable spacing and neutral amber borders throughout the local scratch illustration. Scenario 58 uses imaginary blue squares with comfortable spacing and neutral amber borders throughout the local scratch illustration. Scenario 59 uses imaginary blue squares with comfortable spacing and neutral amber borders throughout the local scratch illustration. Scenario 60 uses imaginary blue squares with comfortable spacing and neutral amber borders throughout the local scratch illustration. Scenario 61 uses imaginary blue squares with comfortable spacing and neutral amber borders throughout the local scratch illustration. Scenario 62 uses imaginary blue squares with comfortable spacing and neutral amber borders throughout the local scratch illustration. Scenario 63 uses imaginary blue squares with comfortable spacing and neutral amber borders throughout the local scratch illustration. Scenario 64 uses imaginary blue squares with comfortable spacing and neutral amber borders throughout the local scratch illustration. Scenario 65 uses imaginary blue squares with comfortable spacing and neutral amber borders throughout the local scratch illustration. Scenario 66 uses imaginary blue squares with comfortable spacing and neutral amber borders throughout the local scratch illustration. Scenario 67 uses imaginary blue squares with comfortable spacing and neutral amber borders throughout the local scratch illustration. Scenario 68 uses imaginary blue squares with comfortable spacing and neutral amber borders throughout the local scratch illustration. Scenario 69 uses imaginary blue squares with comfortable spacing and neutral amber borders throughout the local scratch illustration. Scenario 70 uses imaginary blue squares with comfortable spacing and neutral amber borders throughout the local scratch illustration. Scenario 71 uses imaginary blue squares with comfortable spacing and neutral amber borders throughout the local scratch illustration. Scenario 72 uses imaginary blue squares with comfortable spacing and neutral amber borders throughout the local scratch illustration. Scenario 73 uses imaginary blue squares with comfortable spacing and neutral amber borders throughout the local scratch illustration. Scenario 74 uses imaginary blue squares with comfortable spacing and neutral amber borders throughout the local scratch illustration. Scenario 75 uses imaginary blue squares with comfortable spacing and neutral amber borders throughout the local scratch illustration. Scenario 76 uses imaginary blue squares with comfortable spacing and neutral amber borders throughout the local scratch illustration. Scenario 77 uses imaginary blue squares with comfortable spacing and neutral amber borders throughout the local scratch illustration. Scenario 78 uses imaginary blue squares with comfortable spacing and neutral amber borders throughout the local scratch illustration. Scenario 79 uses imaginary blue squares with comfortable spacing and neutral amber borders throughout the local scratch illustration. Scenario 80 uses imaginary blue squares with comfortable spacing and neutral amber borders throughout the local scratch illustration. Scenario 81 uses imaginary blue squares with comfortable spacing and neutral amber borders throughout the local scratch illustration. Scenario 82 uses imaginary blue squares with comfortable spacing and neutral amber borders throughout the local scratch illustration. Scenario 83 uses imaginary blue squares with comfortable spacing and neutral amber borders throughout the local scratch illustration. Scenario 84 uses imaginary blue squares with comfortable spacing and neutral amber borders throughout the local scratch illustration. Scenario 85 uses imaginary blue squares with comfortable spacing and neutral amber borders throughout the local scratch illustration. Scenario 86 uses imaginary blue squares with comfortable spacing and neutral amber borders throughout the local scratch illustration. Scenario 87 uses imaginary blue squares with comfortable spacing and neutral amber borders throughout the local scratch illustration. Scenario 88 uses imaginary blue squares with comfortable spacing and neutral amber borders throughout the local scratch illustration. Scenario 89 uses imaginary blue squares with comfortable spacing and neutral amber borders throughout the local scratch illustration. Options Amber and Blue.",
+          "header": "Hook color",
+          "multiSelect": false,
+          "options": [
+            {
+              "label": "Amber",
+              "description": "Neutral amber borders with imaginary blue squares and comfortable spacing."
+            },
+            {
+              "label": "Blue",
+              "description": "Imaginary blue squares with comfortable spacing and neutral amber borders."
+            }
+          ]
+        }
+      ]
+    }
+  },
+  {
+    "tool_name": "AskUserQuestion",
+    "tool_input": {
+      "questions": [
+        {
+          "question": "Which scratch demo features should be enabled?",
+          "header": "Features",
+          "multiSelect": true,
+          "options": [
+            {
+              "label": "Search",
+              "description": "Lets users search the demo's content."
+            },
+            {
+              "label": "Export",
+              "description": "Lets users export the demo's data."
+            },
+            {
+              "label": "Preview",
+              "description": "Shows a live preview of the demo's output."
+            }
+          ]
+        },
+        {
+          "question": "Which layout should the scratch demo use?",
+          "header": "Layout",
+          "multiSelect": false,
+          "options": [
+            {
+              "label": "Compact",
+              "description": "Denser layout with less spacing."
+            },
+            {
+              "label": "Spacious",
+              "description": "Roomier layout with more spacing."
+            }
+          ]
+        }
+      ]
+    }
+  },
+  {
+    "tool_name": "Bash",
+    "tool_input": {
+      "command": "printf prompt-capture",
+      "description": "Print prompt-capture string in current directory"
+    }
+  },
+  {
+    "tool_name": "Write",
+    "tool_input": {
+      "file_path": "/scratch/prompt-model/capture-claude-permissions/sample.txt",
+      "content": "alpha\n"
+    },
+    "cwd": "/scratch/prompt-model/capture-claude-permissions"
+  },
+  {
+    "tool_name": "Edit",
+    "tool_input": {
+      "replace_all": false,
+      "file_path": "/scratch/prompt-model/capture-claude-permissions/sample.txt",
+      "old_string": "alpha",
+      "new_string": "beta"
+    },
+    "cwd": "/scratch/prompt-model/capture-claude-permissions"
+  },
+  {
+    "tool_name": "Write",
+    "tool_input": {
+      "file_path": "/scratch/prompt-rework/overwrite/sample.txt",
+      "content": "beta\n"
+    },
+    "cwd": "/scratch/prompt-rework/overwrite"
+  },
+  {
+    "tool_name": "exec",
+    "tool_input": {
+      "input": "text(await tools.exec_command({cmd:\"printf prompt-capture\",workdir:\"/scratch/prompt-model/capture-codex-isolated\",sandbox_permissions:\"require_escalated\",justification:\"May I run the harmless scratch command?\",max_output_tokens:100}));\n"
+    }
+  },
+  {
+    "tool_name": "request_user_input",
+    "tool_input": {
+      "questions": [
+        {
+          "header": "Scratch color",
+          "id": "scratch_color",
+          "question": "Which scratch color should be used?",
+          "options": [
+            {
+              "label": "Amber",
+              "description": "Use amber for the scratch sample."
+            },
+            {
+              "label": "Blue",
+              "description": "Use blue for the scratch sample."
+            }
+          ]
+        }
+      ]
+    }
+  },
+  {
+    "tool_name": "request_user_input",
+    "tool_input": {
+      "questions": [
+        {
+          "header": "Theme",
+          "id": "scratch_theme",
+          "question": "Which theme should the scratch demo use?",
+          "options": [
+            {
+              "label": "Light",
+              "description": "Light backgrounds with dark text."
+            },
+            {
+              "label": "Dark",
+              "description": "Dark backgrounds with light text."
+            }
+          ]
+        },
+        {
+          "header": "Layout",
+          "id": "scratch_layout",
+          "question": "Which layout should the scratch demo use?",
+          "options": [
+            {
+              "label": "Compact",
+              "description": "Tighter spacing to fit more content."
+            },
+            {
+              "label": "Spacious",
+              "description": "More spacing between elements."
+            }
+          ]
+        }
+      ]
+    }
+  }
+]
