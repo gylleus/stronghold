@@ -16,12 +16,20 @@ struct Demo {
     shot: Option<String>,
     since: Instant,
     shooting: bool,
+    settings: Option<stronghold::envoy::settings::EnvoySettings>,
 }
 
 impl eframe::App for Demo {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
         egui::CentralPanel::default().show(ui, |ui| {
+            if let Some(settings) = &mut self.settings {
+                ui.heading("Envoy settings");
+                ui.strong("Approval policies");
+                stronghold::ui::settings::envoy::auto_reply_checkbox(ui, settings);
+                ui.label("Checked factual answers to internal coworkers and bots. Commitments, offers and sensitive information always wait.");
+                return;
+            }
             if let Some(action) = self.panel.show(ui, &self.drafts, &self.inbox, true, None) {
                 let (id, status, text) = match action {
                     DraftAction::Approve { id, text, .. } => {
@@ -192,6 +200,21 @@ fn main() -> eframe::Result {
         .cloned();
     let outbox = args.iter().any(|a| a == "--outbox");
     let (mut drafts, inbox) = fixtures(outbox);
+    let settings_shot = args.iter().any(|a| a == "--settings");
+    let auto_shot = args.iter().any(|a| a == "--auto-replies");
+    let held_shot = args.iter().any(|a| a == "--held");
+    if auto_shot {
+        drafts.clear();
+    }
+    if held_shot {
+        drafts.truncate(1);
+        drafts[0].auto_reply = Some(
+            serde_json::from_value(
+                serde_json::json!({"hold":"answer contains commitment wording"}),
+            )
+            .unwrap(),
+        );
+    }
     let gateway = args.iter().any(|a| a == "--gateway");
     if gateway {
         let link=stronghold::envoy::drafts::RequestLink{id:"envoy-request-1".into(),turn_id:1,original_ask:"Please review abc012def at 2026-10-06T12:34:56Z.\nCount: 42\n```rust\nlet x = 17;\n```\n".into(),requester:"Build dwarf".into(),why:"Unblock the fixture release review".into(),agent:true,karl_asked:None};
@@ -254,8 +277,18 @@ fn main() -> eframe::Result {
             stronghold::ui::theme::install(&cc.egui_ctx);
             cc.egui_ctx.set_theme(egui::Theme::Dark);
             let mut panel = DraftsPanel::default();
-            if !args.iter().any(|a| a == "--ledger" || a == "--ledger-edit") {
+            if !auto_shot
+                && !held_shot
+                && !args.iter().any(|a| a == "--ledger" || a == "--ledger-edit")
+            {
                 panel.set_requests(&request_fixtures(outbox));
+            }
+            if auto_shot {
+                use stronghold::envoy::auto_reply::{Record, Source, SourceKind, Status};
+                panel.set_auto_replies(&[Record {
+                    draft_id:"envoy-draft-fixture".into(),event_id:"C123:1.000001".into(),conversation:"C123".into(),thread_root:"1.000001".into(),asker:"U123".into(),asker_name:"Avery (U123)".into(),asker_is_bot:false,
+                    question:"How does the cache choose its key?".into(),text:"The cache hashes the normalized query together with the index version. Entries expire after 15 minutes.".into(),sources:vec![Source{kind:SourceKind::Code,reference:"src/cache.rs:42".into()}],thread_link:"https://example.slack.com/archives/C123/p1".into(),status:Status::Sent,created_ms:stronghold::control::server::now_ms(),updated_ms:stronghold::control::server::now_ms(),notified:true,reason:None
+                }],true);
             }
             if outbox {
                 panel.open(&[]);
@@ -316,6 +349,10 @@ fn main() -> eframe::Result {
                 shot,
                 since: Instant::now(),
                 shooting: false,
+                settings: settings_shot.then(|| stronghold::envoy::settings::EnvoySettings {
+                    auto_reply_facts: true,
+                    ..Default::default()
+                }),
             }))
         }),
     )

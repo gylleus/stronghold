@@ -118,6 +118,8 @@ pub struct Draft {
     #[serde(default)]
     pub automatic: bool,
     #[serde(default)]
+    pub auto_reply: Option<super::auto_reply::Request>,
+    #[serde(default)]
     pub manual_approval: bool,
     #[serde(default)]
     pub approved_at: Option<i64>,
@@ -179,6 +181,7 @@ impl Draft {
             confirmed_send: false,
             auto_at_ms: None,
             automatic: false,
+            auto_reply: None,
             manual_approval: false,
             approved_at: None,
             approved_by: None,
@@ -218,6 +221,7 @@ impl Draft {
             confirmed_send: false,
             auto_at_ms: None,
             automatic: false,
+            auto_reply: None,
             manual_approval: false,
             approved_at: None,
             approved_by: None,
@@ -266,8 +270,25 @@ impl Draft {
         draft
     }
 
+    pub fn awaits_user(&self) -> bool {
+        self.status == DraftStatus::Pending
+            && self.auto_at_ms.is_none()
+            && !self.auto_reply.as_ref().is_some_and(|r| r.verifying)
+    }
+    fn invalidate_auto_reply(&mut self, reason: &str) {
+        if let Some(request) = &mut self.auto_reply {
+            request.invalidate(reason);
+        }
+        self.auto_at_ms = None;
+        self.automatic = false;
+    }
     pub fn allows_auto(&self) -> bool {
-        self.content_kind == super::content::ContentKind::Factual
+        (self.kind != DraftKind::Reply
+            || self
+                .auto_reply
+                .as_ref()
+                .is_some_and(|r| r.verified_for(self)))
+            && self.content_kind == super::content::ContentKind::Factual
             && !super::content::needs_approval(super::message::body(&self.text))
             && self.question.is_none()
             && self.feedback.is_none()
@@ -335,6 +356,11 @@ impl Draft {
                 return Err("Ledger proposal kind mismatch".into());
             }
             (None, _) => {}
+        }
+        if let Some(request) = &self.auto_reply {
+            for source in &request.sources {
+                secrets::scan(&source.reference)?;
+            }
         }
         if self.automatic && !self.allows_auto() {
             return Err("This draft requires manual approval".into());
@@ -433,10 +459,11 @@ impl DraftQueue {
         let mut interrupted = upgraded;
         for draft in &mut queue.saved.drafts {
             if draft.status == DraftStatus::Pending
-                && (draft.automatic || draft.auto_at_ms.is_some())
+                && (draft.automatic
+                    || draft.auto_at_ms.is_some()
+                    || draft.auto_reply.as_ref().is_some_and(|r| r.verifying))
             {
-                draft.auto_at_ms = None;
-                draft.automatic = false;
+                draft.invalidate_auto_reply("automatic reply paused after restart");
                 queue.restarted_automatic += 1;
                 interrupted = true;
             }
@@ -484,11 +511,7 @@ impl DraftQueue {
     }
 
     pub fn pending_count(&self) -> usize {
-        self.saved
-            .drafts
-            .iter()
-            .filter(|d| d.status == DraftStatus::Pending)
-            .count()
+        self.saved.drafts.iter().filter(|d| d.awaits_user()).count()
     }
 
     pub fn create(&mut self, mut draft: Draft) -> Result<Draft, String> {
@@ -552,6 +575,7 @@ impl DraftQueue {
         if d.revision != revision || d.feedback.is_some() {
             return Err("Draft changed; review the latest version first".into());
         }
+        d.invalidate_auto_reply("draft received feedback");
         d.feedback = Some(text.into());
         d.revision += 1;
         d.updated_ms = now;
@@ -653,7 +677,7 @@ impl DraftQueue {
         revised.updated_ms = now;
         revised.manual_approval = true;
         revised.auto_at_ms = None;
-        revised.automatic = false;
+        revised.invalidate_auto_reply("draft was revised");
         revised.validate()?;
         *d = revised.clone();
         if let Some(proposal) = &revised.ledger
@@ -682,19 +706,19 @@ impl DraftQueue {
             return Err("Waiting for the Envoy to revise this draft".into());
         }
         let mut edited = d.clone();
+        edited.invalidate_auto_reply("draft was edited");
         edited.text = text.into();
         edited.validate()?;
         *d = edited;
         d.updated_ms = now;
         d.revision += 1;
-        d.auto_at_ms = None;
-        d.automatic = false;
         self.commit(old)
     }
 
     pub fn reject(&mut self, id: &str, now: i64) -> Result<(), String> {
         let old = self.saved.clone();
         let d = self.pending_mut(id)?;
+        d.invalidate_auto_reply("draft was declined");
         d.status = DraftStatus::Rejected;
         d.updated_ms = now;
         self.commit(old)
@@ -748,6 +772,9 @@ impl DraftQueue {
             return Err("Waiting for the Envoy to revise this draft".into());
         }
         let mut approved = d.clone();
+        if approved.automatic && edited_text.is_some() {
+            return Err("Edit cancels automatic approval".into());
+        }
         if let Some(text) = edited_text {
             approved.text = text.into();
         }
@@ -860,11 +887,45 @@ impl DraftQueue {
         self.commit(old)
     }
 
+    pub(crate) fn auto_reply_state(
+        &mut self,
+        id: &str,
+        request: super::auto_reply::Request,
+    ) -> Result<(), String> {
+        let old = self.saved.clone();
+        self.pending_mut(id)?.auto_reply = Some(request);
+        self.commit(old)
+    }
+    pub(crate) fn cancel_auto_reply(
+        &mut self,
+        id: &str,
+        reason: &str,
+        acknowledged: bool,
+    ) -> Result<(), String> {
+        if let Some(d) = self.saved.drafts.iter_mut().find(|d| d.id == id) {
+            if d.status == DraftStatus::Approved && !acknowledged {
+                return Ok(());
+            }
+            if acknowledged && d.status == DraftStatus::Approved {
+                d.status = DraftStatus::Pending;
+            }
+            if d.status == DraftStatus::Pending {
+                d.invalidate_auto_reply(reason);
+            }
+        }
+        // A failed save must not restore permission to send in this process.
+        self.save()
+    }
+
     pub fn schedule(&mut self, id: &str, at: Option<i64>) -> Result<(), String> {
         let old = self.saved.clone();
         let d = self.pending_mut(id)?;
         if at.is_some() && !d.allows_auto() {
             return Err("This draft requires manual approval".into());
+        }
+        if at.is_none() {
+            d.invalidate_auto_reply("automatic reply paused");
+            return self.save();
         }
         d.auto_at_ms = at;
         d.automatic = at.is_some();
@@ -882,6 +943,7 @@ impl DraftQueue {
         if !matches!(d.status, DraftStatus::Pending | DraftStatus::Failed) {
             return Err("Only unsent drafts can be declined".into());
         }
+        d.invalidate_auto_reply("draft was declined");
         d.status = DraftStatus::Rejected;
         d.error = Some(reason.into());
         d.updated_ms = now;
@@ -1087,6 +1149,13 @@ mod tests {
             1,
         );
         draft.content_kind = super::super::content::ContentKind::Factual;
+        draft.auto_reply = Some(super::super::auto_reply::Request {
+            verified: Some(super::super::auto_reply::Verified {
+                revision: draft.revision,
+                thread: draft.thread_ts.clone(),
+            }),
+            ..Default::default()
+        });
         draft
     }
     #[test]

@@ -12,6 +12,15 @@ use std::path::PathBuf;
 use std::time::Duration;
 
 pub enum Work {
+    RefusalLink {
+        id: String,
+        event: InboundEvent,
+    },
+    VerifyAutoReply {
+        id: String,
+        revision: u64,
+        event: InboundEvent,
+    },
     Configure(Option<EnvoySettings>),
     Watches(Vec<super::slack::threads::Watch>),
     RecordedReplies(Vec<String>),
@@ -41,6 +50,18 @@ pub enum Work {
 }
 
 pub enum Update {
+    RefusalLink {
+        id: String,
+        result: Result<String, String>,
+    },
+    AutoReplyVerified {
+        id: String,
+        revision: u64,
+        result: Result<super::auto_reply::Identity, String>,
+    },
+    SendCancelled {
+        id: String,
+    },
     DeletedEvents {
         ids: Vec<String>,
         result: Result<(), String>,
@@ -191,9 +212,29 @@ impl Worker {
                         let _ = results.send(Update::DeletedEvents { ids, result });
                         wake();
                     }
+                    Ok(Work::RefusalLink { id, event }) => {
+                        let result = slack.auto_reply_link(&event);
+                        let _ = results.send(Update::RefusalLink { id, result });
+                        wake();
+                    }
+                    Ok(Work::VerifyAutoReply {
+                        id,
+                        revision,
+                        event,
+                    }) => {
+                        let result = slack.verify_auto_reply(&event);
+                        let _ = results.send(Update::AutoReplyVerified {
+                            id,
+                            revision,
+                            result,
+                        });
+                        wake();
+                    }
                     Ok(Work::Send { id, message }) => {
                         // Cancellation can overtake sends waiting in the command queue.
                         if worker_cancelled.lock().unwrap().remove(&id) {
+                            let _ = results.send(Update::SendCancelled { id });
+                            wake();
                             continue;
                         }
                         let result = slack.send(&message);
@@ -416,6 +457,9 @@ mod trim_tests {
                 Update::Sent { id, result } => {
                     assert_eq!(id, "already-started");
                     assert!(result.is_ok());
+                }
+                Update::SendCancelled { id } => {
+                    assert_eq!(id, "deleted");
                 }
                 Update::DeletedEvents { result, .. } => {
                     result.unwrap();

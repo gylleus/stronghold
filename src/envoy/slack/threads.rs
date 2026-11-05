@@ -401,6 +401,153 @@ impl<I: SlackIo> SlackChannel<I> {
         }
     }
 
+    pub fn verify_auto_reply(
+        &mut self,
+        event: &InboundEvent,
+    ) -> Result<crate::envoy::auto_reply::Identity, String> {
+        fn string<'a>(v: &'a Value, key: &str) -> Result<&'a str, String> {
+            v[key]
+                .as_str()
+                .filter(|s| !s.is_empty())
+                .ok_or_else(|| format!("identity field {key} missing"))
+        }
+        fn flag(v: &Value, key: &str) -> Result<bool, String> {
+            v[key]
+                .as_bool()
+                .ok_or_else(|| format!("identity field {key} missing"))
+        }
+        fn ok(v: Value) -> Result<Value, String> {
+            if v["ok"] == true {
+                Ok(v)
+            } else {
+                Err("Slack identity lookup failed".into())
+            }
+        }
+        let auth = ok(self.api("auth.test", &[])?)?;
+        let home = string(&auth, "team_id")?;
+        if event.conversation.starts_with('D') {
+            let peer = match self.dm_lookup(
+                "conversations.info",
+                &[("channel", event.conversation.clone())],
+            ) {
+                Ok(value) => {
+                    let value = ok(value)?;
+                    if !flag(&value["channel"], "is_im")? {
+                        return Err("destination is not a direct message".into());
+                    }
+                    string(&value["channel"], "user")?.to_owned()
+                }
+                Err(error) if scope_unavailable(&error) => self
+                    .retained_dm_recipient(&event.conversation)
+                    .ok_or("DM peer is not uniquely verified")?,
+                Err(_) => return Err("DM identity lookup failed".into()),
+            };
+            if peer != event.user {
+                return Err("DM peer differs from asker".into());
+            }
+        } else {
+            let value = ok(self.api(
+                "conversations.info",
+                &[("channel", event.conversation.clone())],
+            )?)?;
+            let channel = &value["channel"];
+            for field in [
+                "is_ext_shared",
+                "is_pending_ext_shared",
+                "is_org_shared",
+                "is_shared",
+                "is_mpim",
+                "is_im",
+            ] {
+                if flag(channel, field)? {
+                    return Err("channel is shared or not an internal channel".into());
+                }
+            }
+            if string(channel, "context_team_id")? != home {
+                return Err("channel belongs to another team".into());
+            }
+            let teams = channel["shared_team_ids"]
+                .as_array()
+                .ok_or("shared team identities missing")?;
+            if teams.len() != 1 || teams[0].as_str() != Some(home) {
+                return Err("channel team identities are not exclusively home".into());
+            }
+        }
+        let value = ok(self.api("users.info", &[("user", event.user.clone())])?)?;
+        let user = &value["user"];
+        if string(user, "team_id")? != home {
+            return Err("asker belongs to another team".into());
+        }
+        if user.get("is_stranger").is_some() && flag(user, "is_stranger")? {
+            return Err("asker is external".into());
+        }
+        for field in ["is_restricted", "is_ultra_restricted", "deleted"] {
+            if flag(user, field)? {
+                return Err("asker is a guest or deleted".into());
+            }
+        }
+        let asker_is_bot = flag(user, "is_bot")?;
+        let name = user["real_name"]
+            .as_str()
+            .or_else(|| user["name"].as_str())
+            .unwrap_or(&event.user);
+        let name = if crate::envoy::secrets::scan(name).is_ok() {
+            name
+        } else {
+            &event.user
+        };
+        let asker_name = format!(
+            "{} ({})",
+            name.chars()
+                .filter(|c| !c.is_control())
+                .take(100)
+                .collect::<String>(),
+            event.user
+        );
+        let thread_link = self.auto_reply_link(event)?;
+        Ok(crate::envoy::auto_reply::Identity {
+            asker_is_bot,
+            asker_name,
+            thread_link,
+        })
+    }
+
+    pub fn auto_reply_link(&mut self, event: &InboundEvent) -> Result<String, String> {
+        let thread_link = match &event.permalink {
+            Some(link) => link.clone(),
+            None => {
+                let value = self.api(
+                    "chat.getPermalink",
+                    &[
+                        ("channel", event.conversation.clone()),
+                        (
+                            "message_ts",
+                            event.thread_ts.clone().unwrap_or_else(|| event.ts.clone()),
+                        ),
+                    ],
+                )?;
+                if value["ok"] != true {
+                    return Err("thread link lookup failed".into());
+                }
+                value["permalink"]
+                    .as_str()
+                    .filter(|s| !s.is_empty())
+                    .ok_or("thread link missing")?
+                    .to_owned()
+            }
+        };
+        let link = url::Url::parse(&thread_link).map_err(|_| "thread link is invalid")?;
+        if link.scheme() != "https"
+            || !link.host_str().is_some_and(|h| h.ends_with(".slack.com"))
+            || !link.username().is_empty()
+            || link.password().is_some()
+        {
+            return Err("thread link is not a Slack link".into());
+        }
+        crate::envoy::secrets::scan(&thread_link)?;
+        Ok(thread_link)
+    }
+
     pub fn resolve_destination(
         &mut self,
         conversation: &str,

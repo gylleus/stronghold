@@ -29,6 +29,7 @@ use crate::orca::TerminalInput;
 use crate::traffic::{AgentMessage, MessageKind};
 
 mod answers;
+mod auto_reply;
 mod cleanup;
 mod feedback;
 mod gateway;
@@ -53,6 +54,8 @@ pub struct AppEnvoy {
     cleanup: cleanup::Cleanup,
     cleanup_path: PathBuf,
     drafts: Option<DraftQueue>,
+    auto_replies: Option<crate::envoy::auto_reply::Store>,
+    pending_refusal_links: std::collections::BTreeSet<String>,
     ledger_jobs: Vec<ledger::WriteJob>,
     ledger_resolutions: Vec<ledger::ResolveJob>,
     ledger_wake: Option<egui::Context>,
@@ -154,6 +157,8 @@ impl AppEnvoy {
         let cleanup_path = dir.join("envoy-inbox-cleanup.json");
         let cleanup = crate::envoy::inbox::load::<cleanup::Cleanup>(&cleanup_path);
         let drafts = DraftQueue::load(dir.join(crate::envoy::drafts::DRAFTS_FILE));
+        let auto_replies =
+            crate::envoy::auto_reply::Store::load(dir.join(crate::envoy::auto_reply::FILE));
         let requests = Requests::load(dir.join(crate::envoy::requests::REQUESTS_FILE));
         let relay_path = dir.join("envoy-relays.json");
         let relays = RelayLimiter::load(&relay_path);
@@ -165,6 +170,12 @@ impl AppEnvoy {
             .err()
             .map(|e| e.to_string())
             .or_else(|| drafts.as_ref().err().cloned())
+            .or_else(|| {
+                auto_replies
+                    .as_ref()
+                    .err()
+                    .map(|e| format!("Cannot read auto-reply store: {e}"))
+            })
             .or_else(|| relays.as_ref().err().cloned())
             .or_else(|| requests.as_ref().err().cloned())
             .or_else(|| cleanup.as_ref().err().map(ToString::to_string))
@@ -188,6 +199,8 @@ impl AppEnvoy {
                 .collect(),
             inbox,
             drafts: drafts.ok(),
+            pending_refusal_links: Default::default(),
+            auto_replies: auto_replies.ok(),
             ledger_jobs: Vec::new(),
             ledger_resolutions: Vec::new(),
             ledger_wake: None,
@@ -244,6 +257,9 @@ impl AppEnvoy {
                 .cloned()
                 .collect::<Vec<_>>(),
         );
+        if let Err(error) = core.reconcile_auto_replies(true) {
+            core.error = Some(error);
+        }
         core.resolve_handled();
         core
     }
@@ -291,6 +307,9 @@ impl AppEnvoy {
     }
 
     pub fn stop(&mut self) {
+        if let Err(error) = self.cancel_auto_replies("Envoy stopped") {
+            self.error = Some(error);
+        }
         self.handle = None;
         if let Some(worker) = &self.worker {
             let _ = worker.submit(Work::Configure(None));
@@ -613,6 +632,10 @@ impl AppEnvoy {
 
     pub fn configure(&mut self, settings: EnvoySettings) -> Result<(), String> {
         settings.validate_policies()?;
+        if !settings.auto_reply_facts {
+            self.settings.auto_reply_facts = false;
+            self.cancel_auto_replies("automatic factual replies are off")?;
+        }
         let cancel: Vec<_> = self
             .drafts()
             .iter()
@@ -707,6 +730,7 @@ impl AppEnvoy {
             }
             "envoy_propose_ledger" | "envoy_revise_ledger" => self.ledger_request(method, args),
             "envoy_revise" => {
+                self.hold_auto_reply(required(args, "id")?, "draft was revised")?;
                 let revision = args["revision"]
                     .as_u64()
                     .ok_or("revision must be an integer")?;
@@ -722,47 +746,18 @@ impl AppEnvoy {
                 )?;
                 Ok(json!({"draft": draft}))
             }
-            "envoy_draft" | "envoy_propose_task" => {
-                let draft = if method == "envoy_draft" {
-                    let target: ReplyTo = serde_json::from_value(args["in_reply_to"].clone())
-                        .map_err(|_| "in_reply_to requires conversation and ts")?;
-                    let event = self
-                        .inbox
-                        .get(&format!("{}:{}", target.conversation, target.ts))
-                        .ok_or("Draft must reply to a retained inbox event")?;
-                    let thread_ts = optional(args, "thread_ts")?
-                        .map(str::to_owned)
-                        .or_else(|| event.thread_ts.clone());
-                    let mut draft = Draft::reply(
-                        target,
-                        thread_ts,
-                        required(args, "text")?.into(),
-                        required(args, "rationale")?.into(),
-                        now_ms(),
-                    );
-                    draft.content_kind = crate::envoy::content::ContentKind::from_args(args)?;
-                    draft.slack_link = event.permalink.clone();
-                    draft.manual_approval = match args.get("manual_approval") {
-                        None => false,
-                        Some(value) => {
-                            value.as_bool().ok_or("manual_approval must be a boolean")?
-                        }
-                    };
-                    draft
-                } else {
-                    Draft::proposal(
-                        required(args, "summary")?.into(),
-                        optional(args, "repo")?.map(str::to_owned),
-                        required(args, "why")?.into(),
-                        required(args, "slack_link")?.into(),
-                        now_ms(),
-                    )
-                };
-                let mut draft = draft;
+            "envoy_draft" => self.create_reply(args),
+            "envoy_propose_task" => {
+                let mut draft = Draft::proposal(
+                    required(args, "summary")?.into(),
+                    optional(args, "repo")?.map(str::to_owned),
+                    required(args, "why")?.into(),
+                    required(args, "slack_link")?.into(),
+                    now_ms(),
+                );
                 draft.question = optional(args, "question")?.map(str::to_owned);
                 let draft = self.queue()?.create(draft)?;
-                self.schedule_draft(&draft.id)?;
-                Ok(json!({"draft":self.queue()?.get(&draft.id)}))
+                Ok(json!({"draft":draft}))
             }
             _ => Err("Unknown Envoy method".into()),
         }
@@ -863,6 +858,42 @@ impl AppEnvoy {
         let updates = self.worker.as_ref().map_or_else(Vec::new, Worker::updates);
         for update in updates {
             match update {
+                Update::RefusalLink { id, result } => {
+                    self.pending_refusal_links.remove(&id);
+                    if let Ok(link) = result
+                        && let Some(store) = &mut self.auto_replies
+                        && let Err(error) = store.refusal_link(&id, link)
+                    {
+                        self.error = Some(error);
+                    }
+                }
+                Update::AutoReplyVerified {
+                    id,
+                    revision,
+                    result,
+                } => match self.verified_auto_reply(&id, revision, result) {
+                    Ok(Some(notice)) => notifications.push(notice),
+                    Ok(None) => {}
+                    Err(error) => self.error = Some(error),
+                },
+                Update::SendCancelled { id } => {
+                    if let Some(worker) = &self.worker {
+                        worker.clear_cancelled(&id);
+                    }
+                    self.outgoing.remove(&id);
+                    if let Some(store) = &mut self.auto_replies
+                        && let Err(error) =
+                            store.finish(&id, crate::envoy::auto_reply::Status::Cancelled, now_ms())
+                    {
+                        self.error = Some(error);
+                    }
+                    if let Err(error) = self
+                        .queue()
+                        .and_then(|q| q.cancel_auto_reply(&id, "automatic send cancelled", true))
+                    {
+                        self.error = Some(error);
+                    }
+                }
                 Update::DeletedEvents { ids, result } => {
                     self.event_deletion_pending = false;
                     if let Err(error) = result.and_then(|()| self.events_deleted(&ids)) {
@@ -908,6 +939,16 @@ impl AppEnvoy {
                     self.notices = current;
                 }
                 Update::Sent { id, result } => {
+                    if let Some(store) = &mut self.auto_replies {
+                        let status = if result.is_ok() {
+                            crate::envoy::auto_reply::Status::Sent
+                        } else {
+                            crate::envoy::auto_reply::Status::Failed
+                        };
+                        if let Err(error) = store.finish(&id, status, now_ms()) {
+                            self.error = Some(error);
+                        }
+                    }
                     if let Some(worker) = &self.worker {
                         worker.clear_cancelled(&id);
                     }
@@ -1041,10 +1082,15 @@ impl AppEnvoy {
                 }
             }
         }
-        if let Err(e) = self.auto_approve(now_ms()) {
-            self.error = Some(e);
+        match self.auto_approve(now_ms()) {
+            Ok(notices) => notifications.extend(notices),
+            Err(e) => self.error = Some(e),
         }
         self.resolve_handled();
+        if let Err(error) = self.reconcile_auto_replies(false) {
+            self.error = Some(error);
+        }
+        notifications.extend(self.auto_reply_notices());
         notifications.extend(self.stall_notices(now_ms()));
         if self.error != self.error_notified {
             if let Some(error) = self.error.clone() {
@@ -1188,6 +1234,7 @@ impl AppEnvoy {
     }
 
     fn envoy_edit(&mut self, id: &str, text: &str) -> Result<(), String> {
+        self.hold_auto_reply(id, "draft was edited or sent manually")?;
         self.queue()?.edit(id, text, now_ms())
     }
 
@@ -1198,6 +1245,10 @@ impl AppEnvoy {
         king: impl FnOnce(&str) -> bool,
     ) -> (String, Result<bool, String>) {
         match action {
+            crate::ui::envoy::DraftAction::TurnOffAutoReply => (
+                "auto-reply".into(),
+                Err("Settings action requires the application".into()),
+            ),
             crate::ui::envoy::DraftAction::StartDwarf(_) => (
                 String::new(),
                 Err("Launch drafts belong to the New dwarf dialog".into()),
@@ -1302,7 +1353,8 @@ impl AppEnvoy {
             }
             crate::ui::envoy::DraftAction::Feedback { id, revision, text } => {
                 let result = self
-                    .queue()
+                    .hold_auto_reply(&id, "feedback requires manual approval")
+                    .and_then(|()| self.queue())
                     .and_then(|q| q.feedback(&id, revision, &text, now_ms()))
                     .map(|()| false);
                 (id, result)
@@ -1334,6 +1386,7 @@ impl AppEnvoy {
             crate::ui::envoy::DraftAction::Reject { id, revision } => {
                 let result = self
                     .validate_review(&id, revision)
+                    .and_then(|()| self.hold_auto_reply(&id, "draft was declined"))
                     .and_then(|()| self.queue())
                     .and_then(|q| q.reject(&id, now_ms()))
                     .map(|()| self.resolve_handled())
@@ -1378,6 +1431,10 @@ impl StrongholdApp {
         self.envoy_panel
             .set_dismissed_requests(self.envoy_core.dismissed_requests());
         self.envoy_panel.set_requests(self.envoy_core.requests());
+        self.envoy_panel.set_auto_replies(
+            self.envoy_core.auto_replies(),
+            self.envoy_core.settings().auto_reply_facts,
+        );
         let action = self.envoy_panel.show(
             ui,
             self.envoy_core.drafts(),
@@ -1396,6 +1453,11 @@ impl StrongholdApp {
     }
 
     pub(super) fn apply_envoy_panel_action(&mut self, action: crate::ui::envoy::DraftAction) {
+        if action == crate::ui::envoy::DraftAction::TurnOffAutoReply {
+            let settings = self.whip_window.turn_off_auto_reply();
+            self.apply_envoy_settings(&settings);
+            return;
+        }
         if let crate::ui::envoy::DraftAction::StartDwarf(kickoff) = action {
             self.spawn.dialog.open_kickoff(kickoff);
             return;
@@ -1572,6 +1634,8 @@ impl StrongholdApp {
             .request(&command)
             .map_err(ControlError::invalid_params);
         if let Ok(value) = &result
+            && serde_json::from_value::<Draft>(value["draft"].clone())
+                .is_ok_and(|d| d.awaits_user())
             && matches!(
                 command.method.as_str(),
                 "envoy_draft"

@@ -451,6 +451,13 @@ fn delete_pause_and_secret_rejection_never_submit_a_send() {
         );
         raw.manual_approval = false;
         raw.content_kind = crate::envoy::content::ContentKind::Factual;
+        raw.auto_reply = Some(crate::envoy::auto_reply::Request {
+            verified: Some(crate::envoy::auto_reply::Verified {
+                revision: 0,
+                thread: raw.thread_ts.clone(),
+            }),
+            ..Default::default()
+        });
         let draft = core.queue().unwrap().create(raw).unwrap();
         core.queue()
             .unwrap()

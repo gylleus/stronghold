@@ -11,6 +11,7 @@ pub const DRY_RUN_BANNER: &str = "Dry run: approvals are recorded; nothing is se
 
 #[derive(Debug, PartialEq, Eq)]
 pub enum DraftAction {
+    TurnOffAutoReply,
     ApproveLedger {
         id: String,
         revision: u64,
@@ -80,6 +81,8 @@ pub struct DraftsPanel {
     dismissed_requests: BTreeSet<String>,
     recorded_task: Option<String>,
     requests: Vec<crate::envoy::requests::Request>,
+    auto_replies: Vec<crate::envoy::auto_reply::Record>,
+    auto_reply_enabled: bool,
     clear_confirmation: Option<(Tab, PanelItems)>,
     highlighted_draft: Option<String>,
     scroll_to_draft: bool,
@@ -87,6 +90,87 @@ pub struct DraftsPanel {
 }
 
 impl DraftsPanel {
+    pub fn set_auto_replies(
+        &mut self,
+        records: &[crate::envoy::auto_reply::Record],
+        enabled: bool,
+    ) {
+        self.auto_replies = records.to_vec();
+        self.auto_reply_enabled = enabled;
+    }
+    fn auto_replies_section(&self, ui: &mut Ui) -> Option<DraftAction> {
+        let mut action = None;
+        if self.auto_replies.is_empty() && !self.auto_reply_enabled {
+            return None;
+        }
+        egui::CollapsingHeader::new("Auto-replies")
+            .default_open(true)
+            .show(ui, |ui| {
+                if self.auto_reply_enabled && ui.button("Turn off auto-send").clicked() {
+                    action = Some(DraftAction::TurnOffAutoReply);
+                }
+                if !self.auto_reply_enabled {
+                    ui.weak("Automatic factual replies are off.");
+                }
+                egui::ScrollArea::vertical()
+                    .id_salt("auto-reply-records")
+                    .max_height(340.0)
+                    .show(ui, |ui| {
+                        let mut records: Vec<_> = self.auto_replies.iter().collect();
+                        records.sort_by_key(|r| std::cmp::Reverse(r.updated_ms));
+                        if records.is_empty() {
+                            ui.weak("No automatic replies yet.");
+                        }
+                        for record in records {
+                            ui.group(|ui| {
+                                ui.strong(&record.asker_name);
+                                use crate::envoy::auto_reply::Status;
+                                ui.label(match record.status {
+                                    Status::Sent => "Sent",
+                                    Status::DryRun => "Would have sent · dry run",
+                                    Status::Reserved => {
+                                        "Scheduled or awaiting delivery confirmation"
+                                    }
+                                    Status::Failed => {
+                                        "Failed · delivery unconfirmed · will not retry"
+                                    }
+                                    Status::Cancelled => "Cancelled · not sent automatically",
+                                    Status::Refused => {
+                                        "Refused · secret-shaped value · no text retained"
+                                    }
+                                });
+                                if !record.question.is_empty() {
+                                    ui.label(format!("Asked: {}", record.question));
+                                }
+                                ui.label(&record.text);
+                                if let Some(reason) = &record.reason {
+                                    ui.weak(reason);
+                                }
+                                for source in &record.sources {
+                                    ui.monospace(format!(
+                                        "{:?}: {}",
+                                        source.kind, source.reference
+                                    ));
+                                }
+                                if !record.thread_link.is_empty() {
+                                    ui.hyperlink_to("Open Slack thread", &record.thread_link);
+                                }
+                                if let Ok(time) =
+                                    jiff::Timestamp::from_millisecond(record.updated_ms)
+                                {
+                                    ui.weak(
+                                        time.to_zoned(jiff::tz::TimeZone::system())
+                                            .strftime("%b %d %H:%M")
+                                            .to_string(),
+                                    );
+                                }
+                            });
+                        }
+                    });
+            });
+        action
+    }
+
     fn items(&self, drafts: &[Draft], inbox: &Inbox) -> PanelItems {
         let inbox_tab = self.tab == Some(Tab::Inbox);
         PanelItems {
@@ -248,6 +332,9 @@ impl DraftsPanel {
             self.open(drafts);
         }
         ui.heading("Envoy");
+        if let Some(next) = self.auto_replies_section(ui) {
+            action = Some(next);
+        }
         if self.missing_draft {
             ui.label("This draft is no longer available.");
         }
@@ -566,6 +653,12 @@ impl DraftsPanel {
     ) -> Option<DraftAction> {
         destination(ui, draft, inbox);
         ui.label(format!("Why: {}", draft.rationale));
+        if let Some(reason) = draft.auto_reply.as_ref().and_then(|r| r.hold.as_deref()) {
+            ui.label(format!("Held from auto-send: {reason}"));
+        }
+        if draft.auto_reply.as_ref().is_some_and(|r| r.verifying) {
+            ui.label("Checking automatic reply eligibility…");
+        }
         if let Some(link) = &draft.request {
             ui.strong(format!("Asked by {}", link.requester));
             instruction(ui, link.karl_asked.as_deref());
@@ -638,7 +731,10 @@ impl DraftsPanel {
         if let Some(error) = self.errors.get(&draft.id) {
             ui.colored_label(ui.visuals().error_fg_color, error);
         }
-        let mut action = if edited && draft.auto_at_ms.is_some() {
+        let mut action = if edited
+            && (draft.auto_at_ms.is_some()
+                || draft.auto_reply.as_ref().is_some_and(|r| r.verifying))
+        {
             Some(DraftAction::Pause(draft.id.clone()))
         } else {
             None
@@ -733,7 +829,10 @@ impl DraftsPanel {
                     .desired_width(f32::INFINITY)
                     .desired_rows(2),
             );
-            if response.changed() && draft.auto_at_ms.is_some() {
+            if response.changed()
+                && (draft.auto_at_ms.is_some()
+                    || draft.auto_reply.as_ref().is_some_and(|r| r.verifying))
+            {
                 action = Some(DraftAction::Pause(draft.id.clone()));
             }
             if ui
@@ -1511,6 +1610,24 @@ mod tests {
 
         fn visible(&mut self, label: &str) -> bool {
             text_center(&self.frame(vec![]).0, label).is_some()
+        }
+    }
+
+    #[test]
+    fn typing_while_auto_reply_verifies_cancels_authority() {
+        for target in [
+            "Visible reply",
+            "Give an instruction or answer the Envoy’s question…",
+        ] {
+            let mut draft = reply();
+            draft.auto_reply = Some(crate::envoy::auto_reply::Request {
+                verifying: true,
+                ..Default::default()
+            });
+            let mut h = Harness::new(vec![draft]);
+            h.click(target);
+            let action = h.frame(vec![egui::Event::Text(" edited".into())]).1;
+            assert_eq!(action, Some(DraftAction::Pause(h.drafts[0].id.clone())));
         }
     }
 

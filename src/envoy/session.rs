@@ -304,6 +304,7 @@ pub struct Session {
 impl Session {
     pub fn load(path: PathBuf, settings: &EnvoySettings) -> Self {
         let dry_run = settings.dry_run;
+        let auto_reply_facts = settings.auto_reply_facts;
         let mut settings = settings.clone();
         let mut restricted = false;
         let (handle, error) = match std::fs::read(&path) {
@@ -325,6 +326,7 @@ impl Session {
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => (None, None),
             Err(e) => (None, Some(format!("Cannot read {}: {e}", path.display()))),
         };
+        settings.auto_reply_facts &= auto_reply_facts;
         let mut session = Self {
             load_failed: error.is_some(),
             path,
@@ -360,12 +362,13 @@ impl Session {
         &self.settings
     }
 
-    /// Safety ON applies to this session; OFF requires a new launch.
+    /// Approval policies apply live; leaving dry-run requires a new launch.
     pub fn apply_policies(&mut self, settings: &EnvoySettings) -> Result<(), String> {
         settings.validate_policies()?;
         let old = self.settings.clone();
         self.settings.policies = settings.policies.clone();
         self.settings.auto_agent_facts = settings.auto_agent_facts;
+        self.settings.auto_reply_facts = settings.auto_reply_facts;
         self.settings.dry_run |= settings.dry_run;
         if let Err(e) = self.save() {
             self.settings = old;
@@ -1030,5 +1033,29 @@ mod tests {
             session.enable_dry_run().unwrap();
             assert_eq!(session.running_handle(), None);
         }
+    }
+    #[test]
+    fn automatic_reply_setting_applies_live_and_recovery_cannot_override_off() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("session.json");
+        saved(&path);
+        let mut settings = EnvoySettings::default();
+        let mut session = Session::load(path.clone(), &settings);
+        settings.auto_reply_facts = true;
+        session.apply_policies(&settings).unwrap();
+        assert!(session.settings().auto_reply_facts);
+        assert!(
+            Session::load(path.clone(), &settings)
+                .settings()
+                .auto_reply_facts
+        );
+        settings.auto_reply_facts = false;
+        assert!(
+            !Session::load(path.clone(), &settings)
+                .settings()
+                .auto_reply_facts
+        );
+        session.apply_policies(&settings).unwrap();
+        assert!(!session.settings().auto_reply_facts);
     }
 }

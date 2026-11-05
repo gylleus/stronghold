@@ -76,6 +76,13 @@ impl AppEnvoy {
     }
 
     pub(super) fn delete_draft(&mut self, id: &str) -> Result<(), String> {
+        if self
+            .queue()?
+            .get(id)
+            .is_some_and(|d| d.status == DraftStatus::Pending)
+        {
+            self.hold_auto_reply(id, "draft was deleted")?;
+        }
         let Some(draft) = self.queue()?.get(id).cloned() else {
             return Ok(());
         };

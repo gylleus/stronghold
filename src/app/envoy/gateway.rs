@@ -428,10 +428,11 @@ impl AppEnvoy {
         Ok(())
     }
 
-    pub(super) fn auto_approve(&mut self, now: i64) -> Result<(), String> {
+    pub(super) fn auto_approve(&mut self, now: i64) -> Result<Vec<Incoming>, String> {
         if self.dispatch_blocked {
-            return Ok(());
+            return Ok(Vec::new());
         }
+        let mut notices = Vec::new();
         let due: Vec<_> = self
             .drafts()
             .iter()
@@ -446,6 +447,27 @@ impl AppEnvoy {
                 .iter()
                 .find(|d| d.id == id)
                 .ok_or("Unknown draft")?;
+            if draft.kind == DraftKind::Reply {
+                let valid = draft
+                    .in_reply_to
+                    .as_ref()
+                    .and_then(|r| self.inbox.get(&format!("{}:{}", r.conversation, r.ts)))
+                    .ok_or_else(|| "event no longer retained".to_owned())
+                    .and_then(|event| self.check_auto_reply(event, draft))
+                    .and_then(|()| {
+                        self.auto_replies
+                            .as_ref()
+                            .is_some_and(|s| s.reserved(&id))
+                            .then_some(())
+                            .ok_or_else(|| "auto-reply reservation unavailable".to_owned())
+                    });
+                if let Err(reason) = valid {
+                    self.hold_auto_reply(&id, &reason)?;
+                    let draft = self.queue()?.get(&id).cloned().ok_or("draft disappeared")?;
+                    notices.push(self.draft_notice(&json!(draft)));
+                    continue;
+                }
+            }
             if matches!(self.settings.draft_approval(draft), ApprovalMode::Approve) {
                 self.queue()?.schedule(&id, None)?;
                 continue;
@@ -455,7 +477,8 @@ impl AppEnvoy {
                 return Err(error);
             }
         }
-        self.reconcile_requests()
+        self.reconcile_requests()?;
+        Ok(notices)
     }
 
     pub(super) fn record_replies(&mut self, inbox: &Inbox) -> Result<(), String> {
