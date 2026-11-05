@@ -4,6 +4,32 @@ pub fn scan(text: &str) -> Result<(), String> {
     if text.contains("-----BEGIN ") && text.contains("PRIVATE KEY-----") {
         return Err("Private key detected".into());
     }
+    for (at, _) in text.match_indices("eyJ") {
+        let value: String = text[at..]
+            .chars()
+            .take_while(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'))
+            .collect();
+        if value.len() >= 20 && value.split('.').filter(|s| !s.is_empty()).count() >= 3 {
+            return Err("JWT detected".into());
+        }
+    }
+    for (at, _) in text.match_indices("://") {
+        let scheme_len = text[..at]
+            .bytes()
+            .rev()
+            .take_while(|c| c.is_ascii_alphanumeric() || matches!(c, b'+' | b'-' | b'.'))
+            .count();
+        let value = text[at - scheme_len..]
+            .split(|c: char| c.is_whitespace() || matches!(c, '<' | '>' | '"' | '\'' | '`' | '|'))
+            .next()
+            .unwrap_or_default()
+            .trim_end_matches([')', ']', '}', ',', ';']);
+        if let Ok(url) = url::Url::parse(value)
+            && url.password().is_some()
+        {
+            return Err("Credentialed URL detected".into());
+        }
+    }
     let patterns = [
         ("xoxb-", 15, "Slack token"),
         ("xoxp-", 15, "Slack token"),
@@ -87,6 +113,7 @@ mod tests {
             "The api_key needs rotating.",
             "Please reset your password.",
             "The project is ready for review.",
+            "ssh://git@github.com/org/repo",
             "https://example.slack.com/archives/C123/p1790000000000000",
         ] {
             assert!(scan(value).is_ok(), "{value}");

@@ -54,11 +54,46 @@ pub fn needs_approval(text: &str) -> bool {
                 | "agreed"
                 | "authorize"
                 | "authorise"
-                | "by"
                 | "ska"
                 | "godkänner"
                 | "fixar"
         )
+    }) {
+        return true;
+    }
+    if words.windows(2).any(|w| {
+        w[0] == "by"
+            && (w[1].chars().next().is_some_and(|c| c.is_ascii_digit())
+                || [
+                    "monday",
+                    "tuesday",
+                    "wednesday",
+                    "thursday",
+                    "friday",
+                    "saturday",
+                    "sunday",
+                    "today",
+                    "tomorrow",
+                    "tonight",
+                    "next",
+                    "this",
+                    "end",
+                    "eod",
+                    "eow",
+                    "january",
+                    "february",
+                    "march",
+                    "april",
+                    "may",
+                    "june",
+                    "july",
+                    "august",
+                    "september",
+                    "october",
+                    "november",
+                    "december",
+                ]
+                .contains(&w[1].as_str()))
     }) {
         return true;
     }

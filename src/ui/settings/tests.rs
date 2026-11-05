@@ -39,26 +39,34 @@ fn cx<'a>(
 /// Draws the pane a few frames headlessly; returns which of `labels` the last frame drew.
 fn drawn(pane: &mut SettingsPane, cx: &PaneContext<'_>, labels: &[&str]) -> Vec<String> {
     let ctx = egui::Context::default();
-    let mut last = None;
-    for i in 0..3 {
+    let mut found = std::collections::BTreeSet::new();
+    for i in 0..12 {
         let input = egui::RawInput {
             screen_rect: Some(egui::Rect::from_min_size(
                 egui::Pos2::ZERO,
                 egui::vec2(1200.0, 900.0),
             )),
             time: Some(f64::from(i) / 60.0),
+            events: if i < 3 {
+                vec![]
+            } else {
+                crate::ui::test_util::scroll_down()
+            },
             ..Default::default()
         };
         let mut output = ctx.run_ui(input, |ui| {
             pane.show(ui.ctx(), cx);
         });
         output.textures_delta.clear();
-        last = Some(output);
+        for label in labels {
+            if text_center(&output, label).is_some() {
+                found.insert((*label).to_owned());
+            }
+        }
     }
-    let output = last.unwrap();
     labels
         .iter()
-        .filter(|l| text_center(&output, l).is_some())
+        .filter(|l| found.contains(**l))
         .map(|l| (*l).to_owned())
         .collect()
 }
@@ -637,7 +645,9 @@ fn envoy_save_reports_safety_on_and_explains_codex_restriction() {
     let mut safe = pane.envoy().clone();
     safe.dry_run = true;
     pane.envoy_draft = envoy::EnvoyDraft::new(&safe);
-    let out = click_label("Save Envoy settings", |ui| pane.show(ui.ctx(), &context));
+    let out = crate::ui::test_util::click_label_scrolling("Save Envoy settings", |ui| {
+        pane.show(ui.ctx(), &context)
+    });
     assert!(out.envoy.expect("save must reach the app").dry_run);
     assert!(Settings::load_from(&path).settings.envoy.dry_run);
 }

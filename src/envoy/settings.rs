@@ -25,8 +25,9 @@ pub struct EnvoySettings {
     #[serde(deserialize_with = "poll_secs")]
     pub poll_secs: u64,
     pub policies: Vec<Policy>,
-    /// Factual replies in the designated agent channel use a short veto window.
+    /// Verbatim dwarf asks in the designated agent channel use a short veto window.
     pub auto_agent_facts: bool,
+    pub auto_reply_facts: bool,
     /// A batch typed after this much quiet since the last one starts a fresh context; `0`
     /// resets before every batch. Bursts share one context.
     pub fresh_after_secs: u64,
@@ -76,8 +77,21 @@ impl EnvoySettings {
         let Some(conversation) = draft.destination() else {
             return ApprovalMode::Approve;
         };
+        if draft.kind == super::drafts::DraftKind::Reply {
+            if !self.auto_reply_facts {
+                return ApprovalMode::Approve;
+            }
+            return match self.selected_policy(conversation) {
+                Some(ApprovalMode::Approve) => ApprovalMode::Approve,
+                Some(ApprovalMode::Auto { veto_secs }) => ApprovalMode::Auto {
+                    veto_secs: (*veto_secs).max(15),
+                },
+                None => ApprovalMode::Auto { veto_secs: 15 },
+            };
+        }
         // Explicit destination policies retain precedence, including a manual override.
         if self.auto_agent_facts
+            && draft.request.as_ref().is_some_and(|r| r.agent)
             && conversation == AGENT_COMMS
             && !self.policies.iter().any(|p| p.destination == conversation)
         {
@@ -87,6 +101,11 @@ impl EnvoySettings {
     }
 
     pub fn approval(&self, conversation: &str) -> ApprovalMode {
+        self.selected_policy(conversation)
+            .cloned()
+            .unwrap_or_default()
+    }
+    fn selected_policy(&self, conversation: &str) -> Option<&ApprovalMode> {
         for selector in [
             conversation,
             if conversation.starts_with('D') {
@@ -97,10 +116,10 @@ impl EnvoySettings {
             "*",
         ] {
             if let Some(policy) = self.policies.iter().find(|p| p.destination == selector) {
-                return policy.mode.clone();
+                return Some(&policy.mode);
             }
         }
-        ApprovalMode::Approve
+        None
     }
 }
 
@@ -124,6 +143,7 @@ impl Default for EnvoySettings {
             poll_secs: 120,
             policies: Vec::new(),
             auto_agent_facts: true,
+            auto_reply_facts: false,
             fresh_after_secs: 300,
             reset_after_events: 40,
             reset_after_tokens: 80_000,
@@ -152,6 +172,7 @@ mod tests {
         assert_eq!(s.model.as_deref(), Some("opus"));
         assert!(s.dry_run);
         assert!(s.auto_agent_facts);
+        assert!(!s.auto_reply_facts);
         let disabled: EnvoySettings =
             serde_json::from_str(r#"{"auto_agent_facts":false}"#).unwrap();
         assert!(!disabled.auto_agent_facts);
