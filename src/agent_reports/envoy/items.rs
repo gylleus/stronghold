@@ -3,7 +3,7 @@
 use super::*;
 use crate::envoy::{
     EnvoyFix, EnvoyStuck,
-    drafts::{Draft, DraftKind, DraftStatus},
+    drafts::{Draft, DraftKind},
 };
 use std::collections::BTreeMap;
 
@@ -83,7 +83,7 @@ impl DerivedItems {
     pub fn new(drafts: Option<&[Draft]>, stuck: Option<&EnvoyStuck>, now: i64) -> Self {
         let drafts = drafts.map(|drafts| {
             let mut groups = DraftGroups::new();
-            for draft in drafts.iter().filter(|d| d.status == DraftStatus::Pending) {
+            for draft in drafts.iter().filter(|d| d.awaits_user()) {
                 let thread = draft_thread(draft);
                 let key = thread
                     .clone()

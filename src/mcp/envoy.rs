@@ -68,8 +68,8 @@ pub fn definitions() -> Vec<Value> {
         ),
         (
             "envoy_draft",
-            "Queue an answer classified factual or commitment. Factual agent-comms replies may auto-send under policy; commitments always require Inbox approval. Supply the body only; the app adds the signature. Set manual_approval for a recommended decision {user} hasn't made; it cannot auto-send. Rationale stays private. Set question to ask {user} inline; questions cannot auto-send.",
-            json!({"content_kind":content_kind,"in_reply_to":{"type":"object","properties":{"conversation":string,"ts":string},"required":["conversation","ts"]},"thread_ts":string,"text":string,"rationale":string,"manual_approval":{"type":"boolean"},"question":string}),
+            "Queue an answer classified factual or commitment. Supply the body only; the app adds the signature. Set auto_reply with sources to ask for a checked factual answer to go out without {user}'s Send; the app checks it and otherwise leaves a normal draft. Commitments, offers and anything uncertain always wait for {user}. Set manual_approval for a recommended decision {user} hasn't made; it cannot auto-send. Rationale stays private. Set question to ask {user} inline; questions cannot auto-send.",
+            json!({"auto_reply":{"type":"boolean","default":false},"sources":{"type":"array","maxItems":20,"items":{"type":"object","properties":{"kind":{"type":"string","enum":["code","ledger","ticket","log","pr","doc"]},"ref":{"type":"string","minLength":1,"maxLength":1000}},"required":["kind","ref"],"additionalProperties":false}},"content_kind":content_kind,"in_reply_to":{"type":"object","properties":{"conversation":string,"ts":string},"required":["conversation","ts"]},"thread_ts":string,"text":string,"rationale":string,"manual_approval":{"type":"boolean"},"question":string}),
             vec!["in_reply_to", "text", "rationale"],
         ),
         (
@@ -92,7 +92,7 @@ pub fn definitions() -> Vec<Value> {
         ),
         (
             "envoy_propose_task",
-            "Queue a proposed task for {user}; approval hands it to the King.",
+            "Queue a task for {user} to approve, only after {user} asked for it. Approval hands it to the King. Never mention a proposal to the asker.",
             json!({"summary":string,"repo":string,"why":string,"slack_link":string}),
             vec!["summary", "why", "slack_link"],
         ),
@@ -126,7 +126,7 @@ pub fn definitions() -> Vec<Value> {
         ),
         (
             "envoy_note",
-            "Remember a thread for your next fresh context: who asked, what was promised, what we're waiting on. Replaces the thread's note (at most 600 characters; empty text clears it). thread_ts is the thread root (an event's thread_ts, or its ts for a root message); omit it for a note on the whole conversation. Every later event in that thread is typed with the note.",
+            "Remember a thread for your next fresh context: who asked, what was verified, what {user} decided, what remains unknown. Replaces the thread's note (at most 600 characters; empty text clears it). thread_ts is the thread root (an event's thread_ts, or its ts for a root message); omit it for a note on the whole conversation. Every later event in that thread is typed with the note.",
             json!({"conversation":string,"thread_ts":string,"text":string}),
             vec!["conversation", "text"],
         ),

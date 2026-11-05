@@ -17,6 +17,24 @@ const LEDGER_URL: &str = "http://127.0.0.1:8643/mcp";
 /// The Ledger tools the Envoy gets: it looks things up and never writes.
 const LEDGER_TOOLS: [&str; 2] = ["search_notes", "read_note"];
 
+// Absolute globs also cover repositories outside the Envoy working directory.
+const DENIED_READ_PATHS: &[&str] = &[
+    "//**/.env*",
+    "//**/.envrc*",
+    "//**/.dev.vars*",
+    "//**/tokens.json",
+    "//**/*.pem",
+    "//**/id_rsa*",
+    "//**/id_ed25519*",
+    "//**/.netrc",
+    "//**/.npmrc",
+    "~/.ssh/**",
+    "~/.aws/**",
+    "~/.config/gcloud/**",
+    "~/.config/gh/**",
+    "~/.kube/**",
+];
+
 /// dontAsk denies calls; this list also hides the non-reader tools from the model.
 const DENIED_LEDGER_TOOLS: &[&str] = &[
     "basic_memory_diagnostics",
@@ -149,6 +167,7 @@ fn denied_tools() -> Vec<String> {
     ["Bash", "Monitor", "Write", "Edit", "NotebookEdit"]
         .into_iter()
         .map(str::to_owned)
+        .chain(DENIED_READ_PATHS.iter().map(|path| format!("Read({path})")))
         .chain(
             crate::mcp::server::tool_definitions()
                 .iter()
@@ -198,7 +217,7 @@ fn command(model: Option<&str>, prompt: &str, executable: &Path, system_prompt: 
     args.push("--allowedTools".into());
     args.extend(allowed_tools());
     args.push("--disallowedTools".into());
-    args.extend(denied_tools());
+    args.extend(denied_tools().iter().map(|tool| shell_quote(tool)));
     args.extend(["--".into(), shell_quote(prompt)]);
     args.join(" ")
 }
@@ -304,6 +323,7 @@ pub struct Session {
 impl Session {
     pub fn load(path: PathBuf, settings: &EnvoySettings) -> Self {
         let dry_run = settings.dry_run;
+        let auto_reply_facts = settings.auto_reply_facts;
         let mut settings = settings.clone();
         let mut restricted = false;
         let (handle, error) = match std::fs::read(&path) {
@@ -325,6 +345,7 @@ impl Session {
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => (None, None),
             Err(e) => (None, Some(format!("Cannot read {}: {e}", path.display()))),
         };
+        settings.auto_reply_facts &= auto_reply_facts;
         let mut session = Self {
             load_failed: error.is_some(),
             path,
@@ -360,12 +381,13 @@ impl Session {
         &self.settings
     }
 
-    /// Safety ON applies to this session; OFF requires a new launch.
+    /// Approval policies apply live; leaving dry-run requires a new launch.
     pub fn apply_policies(&mut self, settings: &EnvoySettings) -> Result<(), String> {
         settings.validate_policies()?;
         let old = self.settings.clone();
         self.settings.policies = settings.policies.clone();
         self.settings.auto_agent_facts = settings.auto_agent_facts;
+        self.settings.auto_reply_facts = settings.auto_reply_facts;
         self.settings.dry_run |= settings.dry_run;
         if let Err(e) = self.save() {
             self.settings = old;
@@ -730,6 +752,27 @@ mod tests {
         for name in ["Bash", "Monitor", "Write", "Edit", "NotebookEdit"] {
             assert!(denied.contains(&name));
         }
+        assert!(denied.contains(&"'Read(//**/.env*)'"));
+        assert!(denied.contains(&"'Read(~/.ssh/**)'"));
+        for rule in [
+            "Read(//**/.env*)",
+            "Read(//**/.envrc*)",
+            "Read(//**/.dev.vars*)",
+            "Read(//**/tokens.json)",
+            "Read(//**/*.pem)",
+            "Read(//**/id_rsa*)",
+            "Read(//**/id_ed25519*)",
+            "Read(//**/.netrc)",
+            "Read(//**/.npmrc)",
+            "Read(~/.ssh/**)",
+            "Read(~/.aws/**)",
+            "Read(~/.config/gcloud/**)",
+            "Read(~/.config/gh/**)",
+            "Read(~/.kube/**)",
+        ] {
+            assert!(denied.contains(&shell_quote(rule).as_str()), "{rule}");
+            assert!(!allowed.contains(&rule));
+        }
         assert!(allowed.contains(&"mcp__stronghold__envoy_propose_ledger"));
         assert!(allowed.contains(&"mcp__stronghold__envoy_revise_ledger"));
         for tool in DENIED_LEDGER_TOOLS {
@@ -1030,5 +1073,29 @@ mod tests {
             session.enable_dry_run().unwrap();
             assert_eq!(session.running_handle(), None);
         }
+    }
+    #[test]
+    fn automatic_reply_setting_applies_live_and_recovery_cannot_override_off() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("session.json");
+        saved(&path);
+        let mut settings = EnvoySettings::default();
+        let mut session = Session::load(path.clone(), &settings);
+        settings.auto_reply_facts = true;
+        session.apply_policies(&settings).unwrap();
+        assert!(session.settings().auto_reply_facts);
+        assert!(
+            Session::load(path.clone(), &settings)
+                .settings()
+                .auto_reply_facts
+        );
+        settings.auto_reply_facts = false;
+        assert!(
+            !Session::load(path.clone(), &settings)
+                .settings()
+                .auto_reply_facts
+        );
+        session.apply_policies(&settings).unwrap();
+        assert!(!session.settings().auto_reply_facts);
     }
 }

@@ -54,11 +54,64 @@ pub fn needs_approval(text: &str) -> bool {
                 | "agreed"
                 | "authorize"
                 | "authorise"
-                | "by"
                 | "ska"
                 | "godkänner"
                 | "fixar"
+                | "lgtm"
+                | "sgtm"
+                | "picking"
+                | "monday"
+                | "tuesday"
+                | "wednesday"
+                | "thursday"
+                | "friday"
+                | "saturday"
+                | "sunday"
+                | "måndag"
+                | "tisdag"
+                | "onsdag"
+                | "torsdag"
+                | "fredag"
+                | "lördag"
+                | "söndag"
+                | "today"
+                | "tonight"
+                | "idag"
         )
+    }) {
+        return true;
+    }
+    if text.contains("+1")
+        || words
+            .windows(2)
+            .any(|w| w[0] == "around" && w[1].chars().next().is_some_and(|c| c.is_ascii_digit()))
+    {
+        return true;
+    }
+    if words.windows(2).any(|w| {
+        w[0] == "by"
+            && (w[1].chars().next().is_some_and(|c| c.is_ascii_digit())
+                || [
+                    "tomorrow",
+                    "next",
+                    "this",
+                    "end",
+                    "eod",
+                    "eow",
+                    "january",
+                    "february",
+                    "march",
+                    "april",
+                    "may",
+                    "june",
+                    "july",
+                    "august",
+                    "september",
+                    "october",
+                    "november",
+                    "december",
+                ]
+                .contains(&w[1].as_str()))
     }) {
         return true;
     }
@@ -85,6 +138,15 @@ pub fn needs_approval(text: &str) -> bool {
         "kommer att",
         "tar det",
         "rulla tillbaka",
+        "looks good",
+        "ship it",
+        "this week",
+        "takes about",
+        "take about",
+        "pick up",
+        "picks up",
+        "on this",
+        "looking into",
     ]
     .iter()
     .any(|phrase| normalized.contains(&format!(" {phrase} ")))
@@ -93,6 +155,33 @@ pub fn needs_approval(text: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn schedule_wording_is_held() {
+        for date in [
+            "Monday",
+            "Tuesday",
+            "Wednesday",
+            "Thursday",
+            "Friday",
+            "Saturday",
+            "Sunday",
+            "måndag",
+            "tisdag",
+            "onsdag",
+            "torsdag",
+            "fredag",
+            "lördag",
+            "söndag",
+            "today",
+            "tonight",
+            "this week",
+            "idag",
+        ] {
+            let text = format!("This ships {date}.");
+            assert!(needs_approval(&text), "{text}");
+        }
+    }
 
     #[test]
     fn commitments_and_ambiguous_wording_are_held() {

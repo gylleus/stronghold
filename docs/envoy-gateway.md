@@ -218,20 +218,82 @@ Previous versions remain available in a collapsed history, including after appro
 The Envoy role rules live in `playbook/ENVOY-PLAYBOOK.md`; restart the Envoy after installing
 a build with new tools so its restricted tool list and cached system prompt are refreshed.
 
-## Factual agent replies
+## Model reply policy
 
-`envoy.auto_agent_facts` defaults to true, including for settings saved before the field
-existed. Settings → Envoy exposes **Auto-send facts in #agent-comms**. Factual replies and
-verbatim forwards to `C0BHZLG3X63` use `Auto { veto_secs: 15 }` unless an exact channel policy
-is present. This does not enable other channels or DMs, and does not infer bot identity.
-Disabling it cancels pending default timers; explicit destination policies remain in effect.
+The Envoy answers with facts and steps the asker can use. It never volunteers the user or
+an agent or accepts work for them. A request needing the user's access or work becomes a
+private `ask_user` question with context and the thread link, without a Slack promise.
+Recommended decisions remain manual and cannot assign work or a date. Task proposals need
+the user's explicit request in an answer.
 
-`envoy_draft` and `envoy_route` accept `content_kind: factual | commitment`. Missing values
-and legacy drafts default to commitment. Every automatic path requires factual classification
-and a conservative text guard; commitments wait in the Inbox even under a wildcard Auto
-policy. Questions, feedback and manual-approval flags still override Auto. The guard is a
-phrase backstop, not a semantic proof: the Envoy must classify intent and cite its facts.
-Quoted promises and some factual wording may also wait for approval.
+Only factual questions addressed to the user can request `auto_reply` with `sources`.
+The Envoy reads the source in that turn: `code` and `doc` identify a local-checkout file and
+branch; a checkout cannot establish deployment or a published page's freshness. Ledger
+entries need corroboration. Slack messages, dwarf relays and clan snapshots remain context
+for manual drafts, never automatic-reply evidence. Source kinds do not grant ticket, PR or
+log access. The full model rules live in `playbook/ENVOY-PLAYBOOK.md`.
+
+Agent questions use the same class; thanks and acknowledgements get no reply. Answers and
+feedback from the user stay manual. The app's after-send notice records the asker, text and
+thread link; the Envoy adds no separate report or notification. Dwarves' outgoing
+`reach_out` requests keep their existing routing rules.
+
+## Factual auto-replies
+
+`envoy.auto_reply_facts` defaults to **false**, including when absent from saved settings.
+The checkbox **Auto-send factual answers** applies live. Only `envoy_draft` can request
+this path, with `auto_reply: true`, `content_kind: factual`, and 1–20 sources (each a
+`{kind, ref}` pair; kinds: code, ledger, ticket, log, pr, doc). At least one must be
+independent of Ledger and Slack. References are bounded to 1,000 characters and checked
+for secrets, but the app cannot establish that the citations support the answer.
+
+The app screens the retained event's full text, freshness (24 hours), addressee, thread,
+question/action/approval wording and the answer's language, links, mentions, sensitive
+values and length. The first draft attempt spends that event's one shot, including manual
+and refused attempts. Each failed check becomes an ordinary pending draft with a private
+hold reason. Secret-shaped credentials are the exception: the call is refused without
+storing the text; a text-free refused record spends the shot and produces a warning.
+A later safe redraft needs manual approval. Refusals try a read-only thread-link lookup;
+if it fails, the warning identifies the asker and conversation without a link.
+
+The worker verifies home-team identity, internal channel sharedness and the asker. For
+D IDs only, a missing-scope error may use a unique retained peer, followed by strict user
+identity checks. Bots are allowed, guests and external users are not. A usable Slack
+thread link is required. Channel replies bind to the event's thread/root; DMs retain their
+existing threading. On success the app reserves a durable slot before scheduling a veto
+window of at least 15 seconds. Explicit Approve policies hold; Auto policies may extend
+the window. No older Reply policy bypasses these checks. `auto_agent_facts` now governs
+only factual, verbatim dwarf asks in #agent-comms.
+
+`envoy-auto-replies.json` owns first-attempt marks and reservations. Reservations count
+after failure, cancellation or restart: 2 per thread/day (1 for bot askers), 5 per asker/hour,
+10 globally/hour. Unthreaded DMs use the conversation as their thread key. Marks remain
+for 24 hours; records retain the newest 500 plus all records younger than a day.
+Revision/thread-bound verification and a reservation are rechecked before automatic send.
+Edits, manual Send, feedback, decline, pause, stop, setting-off and restart invalidate
+automatic eligibility. Queued sends acknowledge cancellation before returning to Pending;
+an already-started Slack call cannot be recalled, and its eventual receipt is recorded even
+if the draft was deleted. A failed cancellation write does not restore send authority in
+memory. Unknown or failed sends are never retried automatically.
+
+Records appear in the read-only **Auto-replies** section with explicit status, question, answer,
+sources, time and thread link. Its **Turn off auto-send** button saves/applies the kill switch.
+Dry runs say **Would have sent** and post nothing. These records and scheduled/verifying
+drafts never create approval attention. Held drafts do. An informational notification is
+handed over once in normal operation; a crash around handover can lose or repeat a notice.
+The durable Auto-replies section remains authoritative.
+
+The gate is a conservative wording backstop, not semantic proof. Only the triggering event
+is screened: later edits and other thread text seen by the model are not independently
+screened. Source truth remains the model's responsibility. Internal-channel guest membership
+is not enumerated. False positives deliberately cost a manual draft.
+
+`cargo run --example envoy_auto_gate -- fixtures.json` evaluates the same synchronous gate
+without services or Slack. Fixtures contain `event`, `draft`, and optional `settings`,
+`user_id`, `user_name`, `addressed`, `first`, `now_ms`. Set `settings.auto_reply_facts` and
+`settings.user_id` explicitly. The clock defaults to the event timestamp for historical
+replay; override `now_ms` to exercise stale/future-event holds. UI fixtures support
+`envoy_panel --auto-replies`, `--held`, and `--settings`, each with `--shot path.png`.
 
 `envoy_relay` is an internal agent-context transport, not a Slack forward. It requires
 `content_kind: factual` and checks all delivered fields. A commitment is refused with guidance

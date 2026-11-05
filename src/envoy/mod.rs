@@ -3,6 +3,7 @@
 //! only on their approval; the Envoy session reads, triages and drafts.
 
 pub mod addressee;
+pub mod auto_reply;
 pub mod channel;
 pub mod content;
 pub mod context;
