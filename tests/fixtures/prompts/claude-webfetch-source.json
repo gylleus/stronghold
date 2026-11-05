@@ -1,0 +1,8 @@
+{
+  "tool_name": "WebFetch",
+  "tool_input": {
+    "url": "https://example.com",
+    "prompt": "What is the page title? Reply with only the title text, nothing else."
+  },
+  "cwd": "/scratch/prompt-rework4"
+}

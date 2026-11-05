@@ -209,8 +209,14 @@ fn tokens_bind_static_subjects_and_verbatim_source_rows() {
     let mut source = bank()[10].clone();
     source.tool_input["command"] = json!("rm -rf ~/a");
     let a = prompt::verify(&bash_screen(&[" rm -rf ~/a"]).tail, Some(&c), &source).unwrap();
-    let b = prompt::verify(&bash_screen(&[" rm -rf ~/ a"]).tail, Some(&c), &source).unwrap();
-    assert_ne!(a.fingerprint, b.fingerprint);
+    let changed = bash_screen(&[" rm -rf ~/ a"]);
+    assert!(prompt::verify(&changed.tail, Some(&c), &source).is_err());
+    assert_eq!(
+        Fake::new(c, vec![changed], vec![source])
+            .go(&a.fingerprint, &Answer::Choose(1))
+            .sent,
+        0
+    );
 }
 
 #[test]
@@ -343,4 +349,236 @@ fn clipped_question_payload_rule_is_not_a_native_header() {
     r.tail.splice(..1, ["────".into(), "☒ Sample color".into()]);
     let p = prompt::verify(&r.tail, Some(&AgentIdentity::Claude), &source).unwrap();
     assert_eq!(p.question.as_deref(), Some("────\n☒ Sample color"));
+}
+
+#[test]
+fn queued_permission_cannot_change_whitespace_inside_a_row() {
+    let mut a = bash("rm -rf ~/ tmpdir");
+    a.tool_input["description"] = json!("Print prompt-capture string in current directory");
+    let mut b = a.clone();
+    b.tool_input["command"] = json!("rm -rf ~/tmpdir");
+    let r = bash_screen(&[" rm -rf ~/ tmpdir"]);
+    assert!(prompt::verify(&r.tail, Some(&AgentIdentity::Claude), &a).is_ok());
+    let p = prompt::resolve(
+        &r.tail,
+        Some(&AgentIdentity::Claude),
+        std::slice::from_ref(&b),
+    )
+    .unwrap();
+    assert!(!p.supported());
+    assert_eq!(
+        Fake::new(AgentIdentity::Claude, vec![r], vec![b])
+            .go(&p.fingerprint, &Answer::Choose(1))
+            .sent,
+        0
+    );
+}
+
+#[test]
+fn queued_permission_cannot_match_only_a_visible_tail() {
+    let filler: Vec<_> = (0..80).map(|i| format!("echo step{i:03}")).collect();
+    let source = bash(&format!("echo harmless\n{}", filler.join("\n")));
+    let mut r = fixture("claude-bash");
+    let end = r
+        .tail
+        .iter()
+        .position(|r| r == " printf prompt-capture")
+        .unwrap();
+    r.tail
+        .splice(..=end, filler[40..].iter().map(|s| format!(" │ {s}")));
+    let p = prompt::resolve(
+        &r.tail,
+        Some(&AgentIdentity::Claude),
+        std::slice::from_ref(&source),
+    )
+    .unwrap();
+    assert!(!p.supported());
+    assert_eq!(
+        Fake::new(AgentIdentity::Claude, vec![r], vec![source])
+            .go(&p.fingerprint, &Answer::Choose(1))
+            .sent,
+        0
+    );
+}
+
+#[test]
+fn native_queue_age_ticks_keep_the_token_and_open_route() {
+    for name in ["codex-queued-age", "codex-async-isolated"] {
+        let r = fixture(name);
+        let source = bank()[0].clone();
+        let p = prompt::verify(&r.tail, Some(&AgentIdentity::Codex), &source).unwrap();
+        let mut later = r.clone();
+        for row in &mut later.tail {
+            if row.contains("? 1 question · ") {
+                *row = format!("{} · 999s", row.split(" · ").next().unwrap());
+            }
+        }
+        let fresh = prompt::verify(&later.tail, Some(&AgentIdentity::Codex), &source).unwrap();
+        assert_eq!(p.fingerprint, fresh.fingerprint, "{name}");
+        let mut wrong_count = later.clone();
+        for row in &mut wrong_count.tail {
+            *row = row.replace("? 1 question", "? 2 questions");
+        }
+        assert!(prompt::verify(&wrong_count.tail, Some(&AgentIdentity::Codex), &source).is_err());
+        let mut changed_spacing = later.clone();
+        for row in &mut changed_spacing.tail {
+            if row.contains("? 1 question") {
+                row.push(' ');
+            }
+        }
+        let spaced =
+            prompt::verify(&changed_spacing.tail, Some(&AgentIdentity::Codex), &source).unwrap();
+        assert_ne!(p.fingerprint, spaced.fingerprint);
+
+        assert_eq!(
+            Fake::new(AgentIdentity::Codex, vec![later], vec![source])
+                .go(&p.fingerprint, &Answer::OpenQueued)
+                .sent,
+            1
+        );
+    }
+}
+
+#[test]
+fn default_permission_middle_options_are_verbatim_digit_routes() {
+    for name in [
+        "claude-default-bash",
+        "claude-webfetch",
+        "claude-default-write",
+    ] {
+        let r = fixture(name);
+        let source: ExpectedPrompt = serde_json::from_str(
+            &std::fs::read_to_string(format!("{FIX}/{name}-source.json")).unwrap(),
+        )
+        .unwrap();
+        let p = prompt::verify(&r.tail, Some(&AgentIdentity::Claude), &source).unwrap();
+        assert!(r.tail.iter().any(|row| row.ends_with(&p.options[1].label)));
+        assert!(p.options[1].label.starts_with("Yes, and "));
+        assert_eq!(
+            Fake::new(AgentIdentity::Claude, vec![r], vec![source])
+                .go(&p.fingerprint, &Answer::Choose(2))
+                .sent,
+            1
+        );
+    }
+}
+
+#[test]
+fn file_and_codex_subjects_preserve_interior_spaces() {
+    let mut r = fixture("claude-write-permission");
+    for row in &mut r.tail {
+        if row == "  1 alpha" {
+            *row = "  1 rm -rf ~/ x".into();
+        }
+    }
+    let mut source = bank()[11].clone();
+    source.tool_input["content"] = json!("rm -rf ~/ x\n");
+    assert!(prompt::verify(&r.tail, Some(&AgentIdentity::Claude), &source).is_ok());
+    source.tool_input["content"] = json!("rm -rf ~/x\n");
+    assert!(prompt::verify(&r.tail, Some(&AgentIdentity::Claude), &source).is_err());
+
+    let mut r = fixture("codex-command-isolated");
+    let source = ExpectedPrompt {
+        tool_name: "exec_command".into(),
+        tool_input: json!({"cmd":"rm -rf ~/x", "sandbox_permissions":"require_escalated", "justification":"May I run the harmless scratch command?"}),
+        cwd: None,
+    };
+    for row in &mut r.tail {
+        *row = row.replace("printf prompt-capture", "rm -rf ~/x");
+    }
+    assert!(prompt::verify(&r.tail, Some(&AgentIdentity::Codex), &source).is_ok());
+    for row in &mut r.tail {
+        if row.starts_with("  $ ") {
+            *row = row.replace("~/x", "~/ x");
+        }
+    }
+    assert!(prompt::verify(&r.tail, Some(&AgentIdentity::Codex), &source).is_err());
+    let p = prompt::resolve(
+        &r.tail,
+        Some(&AgentIdentity::Codex),
+        std::slice::from_ref(&source),
+    )
+    .unwrap();
+    assert_eq!(
+        Fake::new(AgentIdentity::Codex, vec![r], vec![source])
+            .go(&p.fingerprint, &Answer::Choose(1))
+            .sent,
+        0
+    );
+}
+
+#[test]
+fn a_changed_native_grant_label_invalidates_the_answer() {
+    let name = "claude-default-bash";
+    let mut r = fixture(name);
+    let source: ExpectedPrompt = serde_json::from_str(
+        &std::fs::read_to_string(format!("{FIX}/{name}-source.json")).unwrap(),
+    )
+    .unwrap();
+    let first = prompt::verify(&r.tail, Some(&AgentIdentity::Claude), &source).unwrap();
+    for row in &mut r.tail {
+        if row.contains("2. Yes") {
+            *row = row.replace("python3 *", "ruby *");
+        }
+    }
+    let fresh = prompt::verify(&r.tail, Some(&AgentIdentity::Claude), &source).unwrap();
+    assert_ne!(first.fingerprint, fresh.fingerprint);
+    assert_eq!(
+        Fake::new(AgentIdentity::Claude, vec![r.clone()], vec![source.clone()])
+            .go(&first.fingerprint, &Answer::Choose(2))
+            .sent,
+        0
+    );
+    for row in &mut r.tail {
+        *row = row.replace("Yes, and don’t ask again for: ", "Allow everything: ");
+    }
+    assert!(prompt::verify(&r.tail, Some(&AgentIdentity::Claude), &source).is_err());
+}
+
+#[test]
+fn a_shorter_record_still_requires_the_permission_upper_boundary() {
+    let mut r = fixture("claude-bash");
+    let start = r
+        .tail
+        .iter()
+        .position(|row| row == " printf prompt-capture")
+        .unwrap();
+    r.tail.drain(..start);
+    let source = bank()[10].clone();
+    assert!(prompt::verify(&r.tail, Some(&AgentIdentity::Claude), &source).is_err());
+    let p = prompt::resolve(
+        &r.tail,
+        Some(&AgentIdentity::Claude),
+        std::slice::from_ref(&source),
+    )
+    .unwrap();
+    assert_eq!(
+        Fake::new(AgentIdentity::Claude, vec![r], vec![source])
+            .go(&p.fingerprint, &Answer::Choose(1))
+            .sent,
+        0
+    );
+}
+
+#[test]
+fn captured_tall_heredoc_is_view_only() {
+    let r = fixture("claude-tall-bash");
+    let source: ExpectedPrompt = serde_json::from_str(
+        &std::fs::read_to_string(format!("{FIX}/claude-tall-bash-source.json")).unwrap(),
+    )
+    .unwrap();
+    let p = prompt::resolve(
+        &r.tail,
+        Some(&AgentIdentity::Claude),
+        std::slice::from_ref(&source),
+    )
+    .unwrap();
+    assert!(!p.supported());
+    assert!(p.permission.is_none());
+    assert_eq!(
+        Fake::new(AgentIdentity::Claude, vec![r], vec![source])
+            .go(&p.fingerprint, &Answer::Choose(1))
+            .sent,
+        0
+    );
 }
