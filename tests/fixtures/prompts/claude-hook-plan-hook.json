@@ -1,0 +1,9 @@
+{
+  "session_id": "scratch-session",
+  "hook_event_name": "PermissionRequest",
+  "tool_name": "ExitPlanMode",
+  "tool_input": {
+    "plan": "# Plan: create sample.txt\n\n## Context\nThe user wants a `sample.txt` file in the working directory containing the word \"blue\". No existing code is involved.\n\n## Steps\n1. Create `/scratch/prompt-model/hook-plan-native/sample.txt` with the content `blue`.\n\n## Verification\n- Read `sample.txt` and confirm it contains `blue`.\n",
+    "planFilePath": "/scratch/prompt-model/hook-plan-native/plans/piped-cooking-lemon.md"
+  }
+}

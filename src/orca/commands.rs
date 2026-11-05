@@ -81,6 +81,7 @@ pub fn terminal_read_screen_args(handle: &str) -> Vec<String> {
     let mut args = base(&["terminal", "read"]);
     args.push(flag("terminal", handle));
     args.push("--screen".into());
+    args.push("--limit=1000".into());
     args
 }
 
@@ -607,7 +608,13 @@ mod tests {
         );
         assert_eq!(
             terminal_read_screen_args("term_1"),
-            vec!["terminal", "read", "--terminal=term_1", "--screen"]
+            vec![
+                "terminal",
+                "read",
+                "--terminal=term_1",
+                "--screen",
+                "--limit=1000"
+            ]
         );
         assert_eq!(
             inbox_args(Some(50), None),

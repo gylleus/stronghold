@@ -1,0 +1,110 @@
+{
+  "handle": "fixture-claude-overwrite",
+  "status": "running",
+  "tail": [
+    "workspaces/myrstack/prompt-model                                                                                                                28m ⚑",
+    "▶ python3 /scratch/prompt-rework/overwrite/launch.py",
+    " ▐▛███▛█   Claude Code v2.1.318",
+    "▝▜██████▀  Haiku 5.5 · Claude Ultra",
+    " ▝▝   ▝▝   /scratch/prompt-rework/overwrite",
+    "❯ Read sample.txt then use Write to replace its entire contents with beta followed by a newline. Do not use Edit or Bash.",
+    "  Read 1 file (ctrl+o to expand)",
+    "⏺ Write(sample.txt)",
+    "────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────",
+    " Overwrite file",
+    " sample.txt",
+    "╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌",
+    "  1 -alpha",
+    "  1 +beta",
+    "╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌",
+    " Do you want to overwrite sample.txt?",
+    " ❯ 1. Yes",
+    "   2. No",
+    " Esc to cancel · Tab to amend"
+  ],
+  "truncated": false,
+  "limited": false,
+  "oldestCursor": "0",
+  "nextCursor": "209",
+  "latestCursor": "209",
+  "returnedLineCount": 19,
+  "tailRows": [
+    {
+      "wrapped": false,
+      "trailingSpaces": 2
+    },
+    {
+      "wrapped": false,
+      "trailingSpaces": 0
+    },
+    {
+      "wrapped": false,
+      "trailingSpaces": 0
+    },
+    {
+      "wrapped": false,
+      "trailingSpaces": 0
+    },
+    {
+      "wrapped": false,
+      "trailingSpaces": 0
+    },
+    {
+      "wrapped": false,
+      "trailingSpaces": 31
+    },
+    {
+      "wrapped": false,
+      "trailingSpaces": 0
+    },
+    {
+      "wrapped": false,
+      "trailingSpaces": 0
+    },
+    {
+      "wrapped": false,
+      "trailingSpaces": 0
+    },
+    {
+      "wrapped": false,
+      "trailingSpaces": 0
+    },
+    {
+      "wrapped": false,
+      "trailingSpaces": 0
+    },
+    {
+      "wrapped": false,
+      "trailingSpaces": 0
+    },
+    {
+      "wrapped": false,
+      "trailingSpaces": 141
+    },
+    {
+      "wrapped": false,
+      "trailingSpaces": 142
+    },
+    {
+      "wrapped": false,
+      "trailingSpaces": 0
+    },
+    {
+      "wrapped": false,
+      "trailingSpaces": 0
+    },
+    {
+      "wrapped": false,
+      "trailingSpaces": 0
+    },
+    {
+      "wrapped": false,
+      "trailingSpaces": 0
+    },
+    {
+      "wrapped": false,
+      "trailingSpaces": 0
+    }
+  ],
+  "source": "screen"
+}

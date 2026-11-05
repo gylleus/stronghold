@@ -1,5 +1,6 @@
 //! Terminal panel: the selected node's info, live screen and input box.
 
+mod prompt_card;
 mod scrollback;
 
 use std::collections::HashMap;
@@ -28,8 +29,6 @@ const STYLED_MIN_FONT_SIZE: f32 = 10.5;
 pub const INTERRUPT_CONFIRM_MS: i64 = 2_000;
 /// How long "sent ✓" stays visible.
 const OK_STATUS_MS: i64 = 4_000;
-/// Digit buttons shown while a node needs input.
-const CHOICE_DIGITS: std::ops::RangeInclusive<u8> = 1..=9;
 
 /// What the user did in the panel this frame.
 #[derive(Debug, Clone, Default, PartialEq)]
@@ -56,9 +55,9 @@ pub enum InputKind {
     Text,
     /// A reviewed agent suggestion; it must not clear an unrelated draft.
     SuggestedCommand,
+    Answer,
     Enter,
     Escape,
-    Digit(u8),
     Navigation(Key),
     Interrupt,
     /// Open in Orca.
@@ -68,10 +67,10 @@ pub enum InputKind {
 impl InputKind {
     fn done_label(self) -> String {
         match self {
+            InputKind::Answer => "Sent, waiting for the agent…".into(),
             InputKind::Text | InputKind::SuggestedCommand => "sent ✓".into(),
             InputKind::Enter => "Enter sent ✓".into(),
             InputKind::Escape => "Esc sent ✓".into(),
-            InputKind::Digit(d) => format!("{d} sent ✓"),
             InputKind::Navigation(_) => "key sent ✓".into(),
             InputKind::Interrupt => "interrupt sent ✓".into(),
             InputKind::Open => "opened in Orca ✓".into(),
@@ -122,6 +121,15 @@ pub enum InputStatus {
     Err { kind: InputKind, message: String },
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct AnswerStatus {
+    outcome: crate::prompt::AnswerOutcome,
+    fingerprint: crate::prompt::Fingerprint,
+    answer: crate::prompt::Answer,
+    at_ms: i64,
+    active: bool,
+}
+
 /// Interrupt needs two clicks on the same terminal within [`INTERRUPT_CONFIRM_MS`].
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct InterruptGuard {
@@ -163,6 +171,7 @@ struct Pending {
 pub struct InputPanelState {
     drafts: HashMap<String, String>,
     statuses: HashMap<String, InputStatus>,
+    answers: HashMap<String, AnswerStatus>,
     pending: HashMap<ActionId, Pending>,
     pub interrupt: InterruptGuard,
     /// Show the terminal's live screen instead of the conversation.
@@ -172,6 +181,7 @@ pub struct InputPanelState {
     scrollback: scrollback::Scrollback,
     /// Bound to the terminal selected when the suggestion was clicked.
     command_review: Option<(String, String)>,
+    prompt_text: HashMap<(String, String, u32), String>,
 }
 
 impl InputPanelState {
@@ -204,17 +214,45 @@ impl InputPanelState {
         })
     }
 
+    fn answer_status(&self, handle: &str, now_ms: i64) -> Option<&AnswerStatus> {
+        self.answers
+            .get(handle)
+            .filter(|status| status.active || now_ms - status.at_ms < OK_STATUS_MS)
+    }
+
+    /// A successful write only resolves attention after a newer read has no prompt.
+    pub fn observe_prompt(&mut self, screen: &ScreenUpdate) -> bool {
+        let Some(status) = self.answers.get_mut(&screen.handle) else {
+            return false;
+        };
+        if !status.active || screen.error.is_some() || screen.read_at_ms <= status.at_ms {
+            return false;
+        }
+        if screen.pending_prompt.as_ref().is_some_and(|p| {
+            p.fingerprint == status.fingerprint && !prompt_card::selection_observed(status, p)
+        }) {
+            return false;
+        }
+        status.active = false;
+        screen.pending_prompt.is_none() && status.outcome.complete() && status.outcome.sent > 0
+    }
+
     /// Records that `request` was queued as `id`.
     pub fn submitted(&mut self, id: ActionId, request: &ActionRequest) {
         let handle = request.action.handle().to_owned();
         let sent_draft = match (&request.action, request.kind) {
-            (Action::Send { .. } | Action::Shell { .. }, InputKind::Text) => {
-                Some(self.draft(&handle).to_owned())
-            }
+            (
+                Action::Send { .. } | Action::Shell { .. } | Action::CheckedSend { .. },
+                InputKind::Text,
+            ) => Some(self.draft(&handle).to_owned()),
             _ => None,
         };
-        self.statuses
-            .insert(handle.clone(), InputStatus::Pending(request.kind));
+        if request.kind == InputKind::Answer {
+            self.answers.remove(&handle);
+        } else {
+            self.statuses
+                .insert(handle.clone(), InputStatus::Pending(request.kind));
+        }
         self.pending.insert(
             id,
             Pending {
@@ -233,6 +271,30 @@ impl InputPanelState {
         let Some(pending) = self.pending.remove(&result.id) else {
             return false;
         };
+        if let Action::AnswerPrompt {
+            fingerprint,
+            answer,
+            ..
+        } = &result.action
+        {
+            self.answers.insert(
+                pending.handle,
+                AnswerStatus {
+                    outcome: result.prompt_outcome.clone().unwrap_or(
+                        crate::prompt::AnswerOutcome {
+                            sent: 0,
+                            total: 0,
+                            refusal: Some(crate::prompt::Refusal::DeliveryUnknown),
+                        },
+                    ),
+                    fingerprint: fingerprint.clone(),
+                    answer: answer.clone(),
+                    at_ms: now_ms,
+                    active: true,
+                },
+            );
+            return false;
+        }
         let status = match &result.outcome {
             Ok(()) => {
                 if let Some(sent) = &pending.sent_draft
@@ -251,7 +313,10 @@ impl InputPanelState {
             },
         };
         // Only the newest action's outcome is shown.
-        let newer_pending = self.pending.values().any(|p| p.handle == pending.handle);
+        let newer_pending = self
+            .pending
+            .values()
+            .any(|p| p.handle == pending.handle && p.kind != InputKind::Answer);
         if !newer_pending {
             self.statuses.insert(pending.handle.clone(), status);
         }
@@ -307,6 +372,8 @@ pub struct PanelInput<'a> {
     pub terminal: Option<&'a Terminal>,
     /// Last sampled prompt kind, used until the selected terminal has a live screen.
     pub sampled_prompt: Option<&'a PromptKind>,
+    pub sampled_pending: Option<&'a crate::prompt::PendingPrompt>,
+    pub prompt_transcript: Option<&'a crate::prompt::TranscriptRef>,
     /// The agent's conversation read from its session transcript, when it has one (Claude
     /// or Codex agents mapped to a session).
     pub conversation: Option<&'a mut TranscriptView>,
@@ -472,8 +539,7 @@ pub const CHAT_TAB: &str = "Chat";
 pub const SCREEN_TAB: &str = "Screen";
 
 /// The conversation column for `node`: a one-line title, then its conversation (the whole
-/// session, from its transcript) or live screen, and the input box. While the agent needs
-/// input, the live screen also shows above the input box, so its prompt can be answered.
+/// session, from its transcript) or live screen, with a verified prompt above the composer.
 pub fn terminal_panel(
     ui: &mut egui::Ui,
     node: &Node,
@@ -496,6 +562,8 @@ pub fn terminal_panel(
         state,
         terminal,
         sampled_prompt,
+        sampled_pending,
+        prompt_transcript,
         mut conversation,
         is_node,
         review_rows,
@@ -575,6 +643,34 @@ pub fn terminal_panel(
             });
         });
     }
+    ui.horizontal(|ui| {
+        if ui
+            .add_enabled_ui(has_chat, |ui| {
+                ui.selectable_label(
+                    has_chat && !state.show_screen && !state.show_scrollback,
+                    CHAT_TAB,
+                )
+            })
+            .inner
+            .clicked()
+        {
+            state.show_screen = false;
+            state.show_scrollback = false;
+        }
+        if ui
+            .add_enabled_ui(handle.is_some(), |ui| {
+                ui.selectable_label(
+                    (state.show_screen || !has_chat) && !state.show_scrollback,
+                    SCREEN_TAB,
+                )
+            })
+            .inner
+            .clicked()
+        {
+            state.show_screen = true;
+            state.show_scrollback = false;
+        }
+    });
     ui.separator();
 
     let agent = AgentKind::from_identity(node.agent.as_ref());
@@ -601,8 +697,18 @@ pub fn terminal_panel(
         Some(screen) => detect_prompt(&screen.lines, node.agent.as_ref()),
         None => sampled_prompt.cloned(),
     };
-    let needs_input = node.state == NodeState::NeedsInput || prompt.is_some();
-    let shell_blocked = shell_block_reason(node, prompt.as_ref(), blocked);
+    let pending = screen
+        .filter(|s| s.error.is_none())
+        .and_then(|s| s.pending_prompt.as_deref());
+    let reading_prompt = screen.is_none_or(|s| s.error.is_some())
+        && (sampled_pending.is_some() || sampled_prompt.is_some());
+    let prompt_live = pending.is_some() || prompt.is_some() || reading_prompt;
+    let needs_input = node.state == NodeState::NeedsInput || prompt_live;
+    let composer_blocked =
+        blocked.or(prompt_live.then_some("Answer the prompt above before sending a message."));
+    let shell_blocked = shell_block_reason(node, prompt.as_ref(), blocked).or(composer_blocked);
+    let card_height = ui.available_height() * 0.6;
+    let raw_keys = (state.show_screen || !has_chat) && !state.show_scrollback;
     if state
         .command_review
         .as_ref()
@@ -613,16 +719,45 @@ pub fn terminal_panel(
     egui::Panel::bottom("terminal_input")
         .resizable(false)
         .show(ui, |ui| {
-            if needs_input {
-                prompt_controls(
+            if let Some(pending) = pending.filter(|_| !raw_keys) {
+                prompt_card::show(
                     ui,
-                    handle,
-                    prompt.as_ref(),
-                    blocked.is_none(),
-                    &mut response.requests,
+                    prompt_card::Card {
+                        prompt: pending,
+                        terminal,
+                        transcript: prompt_transcript,
+                        screen,
+                        state,
+                        blocked,
+                        max_height: card_height,
+                        now_ms,
+                        requests: &mut response.requests,
+                    },
                 );
+            } else if !raw_keys && reading_prompt {
+                ui.weak("Reading the prompt…");
+            } else if !raw_keys && prompt.is_some() {
+                ui.weak("The agent is waiting at a prompt. Reading the prompt…");
+                if ui.button("Open Screen").clicked() {
+                    state.show_screen = true;
+                    state.show_scrollback = false;
+                }
+            } else if !raw_keys && needs_input {
+                ui.weak("The agent is waiting on a reply. Use the composer below.");
             }
-            input_area(ui, handle, state, blocked, now_ms, &mut response.requests);
+            input_area(
+                ui,
+                handle,
+                state,
+                InputPolicy {
+                    blocked,
+                    composer_blocked: if raw_keys { blocked } else { composer_blocked },
+                    raw_keys,
+                    prompt_live,
+                },
+                now_ms,
+                &mut response.requests,
+            );
         });
     command_review(
         ui,
@@ -633,22 +768,55 @@ pub fn terminal_panel(
         &mut response.requests,
     );
     route_shell_requests(node, shell_blocked, state, &mut response.requests);
+    if !raw_keys {
+        response.requests.retain_mut(|request| {
+            let inputs = match &request.action {
+                Action::Send { input, .. }
+                    if matches!(
+                        request.kind,
+                        InputKind::Text | InputKind::SuggestedCommand | InputKind::Escape
+                    ) =>
+                {
+                    Ok(vec![input.clone()])
+                }
+                Action::Shell { agent, command, .. } => {
+                    crate::agent_input::shell_inputs(agent, command)
+                }
+                _ => return true,
+            };
+            match inputs {
+                Ok(inputs) => {
+                    request.action = Action::CheckedSend {
+                        handle: handle.into(),
+                        agent: node.agent.clone(),
+                        inputs,
+                    };
+                    true
+                }
+                Err(message) => {
+                    state.statuses.insert(
+                        handle.into(),
+                        InputStatus::Err {
+                            kind: request.kind,
+                            message: message.into(),
+                        },
+                    );
+                    false
+                }
+            }
+        });
+    }
     let show_chat = conversation.is_some() && !state.show_screen;
     if !show_chat && !state.show_scrollback {
-        if conversation.is_none() && node.agent == Some(crate::orca::AgentIdentity::Claude) {
-            ui.weak("Claude detected; session transcript unresolved. Showing live screen.");
+        if conversation.is_none() {
+            ui.weak(if node.agent.is_some() {
+                "Session transcript unresolved. Showing Screen until chat is available."
+            } else {
+                "This terminal has no conversation. Showing Screen."
+            });
         }
         screen_view(ui, "terminal_screen", screen, agent, needs_input);
         return response;
-    }
-    if needs_input {
-        egui::Panel::bottom("terminal_live_screen")
-            .resizable(true)
-            .default_size(ui.available_height() * 0.4)
-            .show(ui, |ui| {
-                ui.weak("Live screen: the agent is waiting for an answer");
-                screen_view(ui, "terminal_screen_live", screen, agent, true);
-            });
     }
     if state.show_scrollback {
         state.scrollback.show(ui, handle);
@@ -803,7 +971,7 @@ fn command_review(
     }
 }
 
-/// View choices keep the screen preference when entering Scrollback, just as the tabs did.
+/// Scrollback preserves the selected tab for the return to live content.
 fn view_menu(ui: &mut egui::Ui, state: &mut InputPanelState, has_chat: bool) {
     let current = if state.show_scrollback {
         "Scrollback"
@@ -816,25 +984,6 @@ fn view_menu(ui: &mut egui::Ui, state: &mut InputPanelState, has_chat: bool) {
         egui::Button::new("⋯").min_size(egui::Vec2::splat(ui.spacing().interact_size.y)),
     )
     .ui(ui, |ui| {
-        if has_chat
-            && ui
-                .checkbox(&mut (current == CHAT_TAB), CHAT_TAB)
-                .on_hover_text("The whole conversation, from the session transcript")
-                .clicked()
-        {
-            state.show_screen = false;
-            state.show_scrollback = false;
-            ui.close();
-        }
-        if ui
-            .checkbox(&mut (current == SCREEN_TAB), SCREEN_TAB)
-            .on_hover_text("The terminal's live screen")
-            .clicked()
-        {
-            state.show_screen = true;
-            state.show_scrollback = false;
-            ui.close();
-        }
         if ui
             .checkbox(&mut (current == "Scrollback"), "Scrollback")
             .on_hover_text("Earlier terminal output retained by Orca")
@@ -886,99 +1035,6 @@ pub fn input_id(handle: &str) -> egui::Id {
     egui::Id::new(("terminal_input", handle))
 }
 
-/// Keep choices visible above tall screen previews; unknown layouts retain raw key controls.
-fn prompt_controls(
-    ui: &mut egui::Ui,
-    handle: &str,
-    prompt: Option<&PromptKind>,
-    enabled: bool,
-    requests: &mut Vec<ActionRequest>,
-) {
-    let options = prompt.map_or(&[][..], PromptKind::options);
-    if options.is_empty() {
-        ui.weak("Waiting for an answer — use the live screen and keys below.");
-    } else {
-        ui.strong(if matches!(prompt, Some(PromptKind::MultiSelect { .. })) {
-            "Select options, then press Enter to submit"
-        } else {
-            "Choose an answer"
-        });
-        egui::ScrollArea::vertical()
-            .id_salt(("prompt_options", handle))
-            .max_height(140.0)
-            .show(ui, |ui| {
-                for (index, option) in options.iter().enumerate() {
-                    let number = index + 1;
-                    let label = format!("{number}. {option}");
-                    // More than nine options require cursor navigation, not a multi-digit paste.
-                    if ui
-                        .add_enabled(enabled && number <= 9, egui::Button::new(label).wrap())
-                        .on_hover_text("Send this numbered key; use Enter to confirm if requested")
-                        .clicked()
-                    {
-                        let digit = number as u8;
-                        requests.push(ActionRequest::send(
-                            handle,
-                            InputKind::Digit(digit),
-                            TerminalInput::key(Key::Digit(digit)),
-                        ));
-                    }
-                }
-            });
-    }
-    ui.horizontal_wrapped(|ui| {
-        if prompt.is_none() {
-            for digit in CHOICE_DIGITS {
-                if ui
-                    .add_enabled(enabled, egui::Button::new(digit.to_string()))
-                    .clicked()
-                {
-                    requests.push(ActionRequest::send(
-                        handle,
-                        InputKind::Digit(digit),
-                        TerminalInput::key(Key::Digit(digit)),
-                    ));
-                }
-            }
-        }
-        if matches!(prompt, None | Some(PromptKind::Confirm)) {
-            for letter in ['y', 'n'] {
-                raw_key_button(
-                    ui,
-                    handle,
-                    &letter.to_string(),
-                    Key::Letter(letter),
-                    enabled,
-                    requests,
-                );
-            }
-        }
-        raw_key_button(ui, handle, "Shift-Tab", Key::ShiftTab, enabled, requests);
-        if matches!(
-            prompt,
-            Some(PromptKind::Confirm | PromptKind::FreeformQuestion)
-        ) {
-            return;
-        }
-        for (label, key) in [
-            ("↑", Key::Up),
-            ("↓", Key::Down),
-            ("←", Key::Left),
-            ("→", Key::Right),
-            ("Space", Key::Space),
-            ("Tab", Key::Tab),
-        ] {
-            if ui.add_enabled(enabled, egui::Button::new(label)).clicked() {
-                requests.push(ActionRequest::send(
-                    handle,
-                    InputKind::Navigation(key),
-                    TerminalInput::key(key),
-                ));
-            }
-        }
-    });
-}
-
 fn raw_key_button(
     ui: &mut egui::Ui,
     handle: &str,
@@ -996,29 +1052,36 @@ fn raw_key_button(
     }
 }
 
-/// The input box, key buttons and last-action status for `handle`.
+struct InputPolicy<'a> {
+    blocked: Option<&'a str>,
+    composer_blocked: Option<&'a str>,
+    raw_keys: bool,
+    prompt_live: bool,
+}
+
+/// The composer and terminal actions; raw keys require the Screen view.
 fn input_area(
     ui: &mut egui::Ui,
     handle: &str,
     state: &mut InputPanelState,
-    blocked: Option<&str>,
+    policy: InputPolicy<'_>,
     now_ms: i64,
     requests: &mut Vec<ActionRequest>,
 ) {
-    let enabled = blocked.is_none();
-    let disabled_text = blocked.unwrap_or_default();
+    let enabled = policy.blocked.is_none();
+    let composer_enabled = policy.composer_blocked.is_none();
+    let disabled_text = policy.composer_blocked.unwrap_or_default();
     let edit_id = input_id(handle);
     let text_pending = state.text_pending(handle);
-    let can_send = enabled && !text_pending && !state.draft(handle).trim().is_empty();
+    let can_send = composer_enabled && !text_pending && !state.draft(handle).trim().is_empty();
 
     ui.add_space(4.0);
     // Enter sends; take it before the text box sees it (Shift+Enter still inserts a newline).
-    let enter_pressed = enabled
-        && ui.memory(|m| m.has_focus(edit_id))
-        && ui.input_mut(|i| take_submit_enter(&mut i.events));
+    let enter_pressed =
+        ui.memory(|m| m.has_focus(edit_id)) && ui.input_mut(|i| take_submit_enter(&mut i.events));
     let mut send_text = enter_pressed && can_send;
 
-    ui.add_enabled_ui(enabled, |ui| {
+    ui.scope(|ui| {
         let focus_hint = ui.ctx().format_shortcut(&FOCUS_SHORTCUT);
         let response = ui
             .add(
@@ -1041,7 +1104,7 @@ fn input_area(
                 crate::ui::widgets::primary_button(ui, can_send, "Send"),
             )
             .on_hover_text("Send the text followed by Enter")
-            .on_disabled_hover_text(if enabled {
+            .on_disabled_hover_text(if composer_enabled {
                 "Type something first."
             } else {
                 disabled_text
@@ -1054,14 +1117,16 @@ fn input_area(
                 .on_disabled_hover_text(disabled_text)
                 .clicked()
         };
-        if key_button(ui, "⏎", "Send a bare Enter (accept the default choice)") {
+        if policy.raw_keys && key_button(ui, "⏎", "Send a bare Enter (accept the default choice)")
+        {
             requests.push(ActionRequest::send(
                 handle,
                 InputKind::Enter,
                 TerminalInput::enter_key(),
             ));
         }
-        if key_button(ui, "Esc", "Send the Escape key") {
+        if (policy.raw_keys || !policy.prompt_live) && key_button(ui, "Esc", "Send the Escape key")
+        {
             requests.push(ActionRequest::send(
                 handle,
                 InputKind::Escape,
@@ -1069,44 +1134,70 @@ fn input_area(
             ));
         }
 
-        raw_key_button(ui, handle, "Shift-Tab", Key::ShiftTab, enabled, requests);
-        ui.add_enabled_ui(enabled, |ui| {
-            ui.menu_button("Keys…", |ui| {
-                ui.label("Bare letters (without Enter)");
-                for letters in ['a'..='z', 'A'..='Z'] {
+        if policy.raw_keys {
+            raw_key_button(ui, handle, "Shift-Tab", Key::ShiftTab, enabled, requests);
+            ui.add_enabled_ui(enabled, |ui| {
+                ui.menu_button("Keys…", |ui| {
+                    ui.label("Bare letters (without Enter)");
+                    for letters in ['a'..='z', 'A'..='Z'] {
+                        ui.horizontal_wrapped(|ui| {
+                            for letter in letters {
+                                raw_key_button(
+                                    ui,
+                                    handle,
+                                    &letter.to_string(),
+                                    Key::Letter(letter),
+                                    true,
+                                    requests,
+                                );
+                            }
+                        });
+                    }
+                    ui.separator();
+                    ui.label("Ctrl chords");
                     ui.horizontal_wrapped(|ui| {
-                        for letter in letters {
-                            raw_key_button(
-                                ui,
-                                handle,
-                                &letter.to_string(),
-                                Key::Letter(letter),
-                                true,
-                                requests,
-                            );
+                        for letter in 'a'..='z' {
+                            if letter != 'c' {
+                                raw_key_button(
+                                    ui,
+                                    handle,
+                                    &format!("Ctrl-{}", letter.to_ascii_uppercase()),
+                                    Key::Ctrl(letter),
+                                    true,
+                                    requests,
+                                );
+                            }
                         }
                     });
-                }
-                ui.separator();
-                ui.label("Ctrl chords");
-                ui.horizontal_wrapped(|ui| {
-                    for letter in 'a'..='z' {
-                        if letter != 'c' {
-                            raw_key_button(
-                                ui,
-                                handle,
-                                &format!("Ctrl-{}", letter.to_ascii_uppercase()),
-                                Key::Ctrl(letter),
-                                true,
-                                requests,
-                            );
-                        }
-                    }
+                    ui.weak("Ctrl-C: use Interrupt (click twice)");
                 });
-                ui.weak("Ctrl-C: use Interrupt (click twice)");
             });
-        });
 
+            ui.horizontal_wrapped(|ui| {
+                for digit in 1..=9 {
+                    raw_key_button(
+                        ui,
+                        handle,
+                        &digit.to_string(),
+                        Key::Digit(digit),
+                        enabled,
+                        requests,
+                    );
+                }
+                for (label, key) in [
+                    ("↑", Key::Up),
+                    ("↓", Key::Down),
+                    ("←", Key::Left),
+                    ("→", Key::Right),
+                    ("Space", Key::Space),
+                    ("Tab", Key::Tab),
+                    ("y", Key::Letter('y')),
+                    ("n", Key::Letter('n')),
+                ] {
+                    raw_key_button(ui, handle, label, key, enabled, requests);
+                }
+            });
+        }
         let armed = state.interrupt.is_armed(handle, now_ms);
         let (label, hover) = if armed {
             ("Confirm interrupt", "Click again to send Ctrl-C")
@@ -1147,6 +1238,24 @@ fn input_area(
         ));
     }
 
+    if let Some(reason) = policy.composer_blocked {
+        ui.weak(reason);
+    }
+    if state
+        .pending
+        .values()
+        .any(|p| p.handle == handle && p.kind == InputKind::Answer)
+    {
+        ui.weak("Sending answer…");
+    } else if let Some(status) = state.answer_status(handle, now_ms) {
+        ui.label(if !status.active && status.outcome.complete() {
+            "Sent.".to_owned()
+        } else {
+            prompt_card::outcome_text(&status.outcome)
+        });
+        ui.ctx()
+            .request_repaint_after(std::time::Duration::from_millis(500));
+    }
     status_line(ui, state.status(handle), now_ms);
     ui.add_space(2.0);
 }
@@ -1396,6 +1505,135 @@ mod tests {
     }
 
     #[test]
+    fn chat_sends_are_checked_even_without_a_screen_and_screen_input_stays_raw() {
+        let mut node = node(NodeKind::Worker, true, Some("t1"));
+        node.agent = Some(crate::orca::AgentIdentity::Claude);
+        let terminal = Terminal {
+            handle: "t1".into(),
+            connected: true,
+            writable: true,
+            ..Default::default()
+        };
+        for show_screen in [false, true] {
+            for (button, text, suggestion) in [
+                ("Send", "hello", false),
+                ("Send", "/model", false),
+                ("Send", "!pwd", false),
+                ("Run command", "pwd", true),
+                ("Esc", "draft", false),
+            ] {
+                let mut state = InputPanelState {
+                    show_screen,
+                    ..Default::default()
+                };
+                state.draft_mut("t1").push_str(text);
+                if suggestion {
+                    state.command_review = Some(("t1".into(), text.into()));
+                }
+                let mut view = loaded_view(1);
+                let response = click_settled_panel(button, |ui| {
+                    terminal_panel(
+                        ui,
+                        &node,
+                        None,
+                        PanelInput {
+                            state: &mut state,
+                            review_rows: &[],
+                            terminal: Some(&terminal),
+                            sampled_prompt: None,
+                            sampled_pending: None,
+                            prompt_transcript: None,
+                            conversation: Some(&mut view),
+                            is_node: &|_| false,
+                        },
+                        0,
+                    )
+                });
+                assert_eq!(response.requests.len(), 1, "{button}: {text}");
+                let request = &response.requests[0];
+                if show_screen {
+                    assert!(matches!(
+                        request.action,
+                        Action::Send { .. } | Action::Shell { .. }
+                    ));
+                } else {
+                    assert!(matches!(request.action, Action::CheckedSend { .. }));
+                    state.submitted(1, request);
+                    assert!(!state.on_result(
+                        &ActionResult {
+                            id: 1,
+                            action: request.action.clone(),
+                            outcome: Err("A prompt appeared. Nothing was sent.".into()),
+                            note: None,
+                            prompt_outcome: None
+                        },
+                        1
+                    ));
+                    assert_eq!(state.draft("t1"), text);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn an_arriving_prompt_keeps_typing_in_the_draft_and_enter_out_of_shortcuts() {
+        let ctx = egui::Context::default();
+        let mut state = InputPanelState::default();
+        let mut render = |prompt_live: bool, events| {
+            let mut commands = vec![];
+            let mut requests = vec![];
+            let mut output = ctx.run_ui(
+                egui::RawInput {
+                    events,
+                    ..Default::default()
+                },
+                |ui| {
+                    commands = crate::ui::keys::take_commands(ui.ctx());
+                    input_area(
+                        ui,
+                        "t1",
+                        &mut state,
+                        InputPolicy {
+                            blocked: None,
+                            composer_blocked: prompt_live.then_some("Answer the prompt above."),
+                            raw_keys: false,
+                            prompt_live,
+                        },
+                        0,
+                        &mut requests,
+                    );
+                },
+            );
+            output.textures_delta.clear();
+            assert!(requests.is_empty());
+            commands
+        };
+        render(false, vec![]);
+        ctx.memory_mut(|m| m.request_focus(input_id("t1")));
+        assert!(render(false, vec![egui::Event::Text("draft".into())]).is_empty());
+        render(true, vec![]);
+        assert!(
+            render(true, vec![egui::Event::Text("j".into())]).is_empty(),
+            "typing escaped to hold navigation"
+        );
+        assert!(
+            render(
+                true,
+                vec![egui::Event::Key {
+                    key: egui::Key::Enter,
+                    physical_key: None,
+                    pressed: true,
+                    repeat: false,
+                    modifiers: egui::Modifiers::NONE
+                }]
+            )
+            .is_empty()
+        );
+        assert_eq!(state.draft("t1"), "draftj");
+        assert!(ctx.memory(|m| m.has_focus(input_id("t1"))));
+    }
+
+    #[test]
     fn focus_shortcut_moves_from_another_field_to_the_end_of_the_draft() {
         for modifiers in [
             egui::Modifiers::MAC_CMD | egui::Modifiers::COMMAND,
@@ -1442,7 +1680,19 @@ mod tests {
                             frame == 1
                         );
                         ui.add(egui::TextEdit::singleline(&mut other_text).id(other_id));
-                        input_area(ui, "t1", &mut state, None, 0, &mut requests);
+                        input_area(
+                            ui,
+                            "t1",
+                            &mut state,
+                            InputPolicy {
+                                blocked: None,
+                                composer_blocked: None,
+                                raw_keys: true,
+                                prompt_live: false,
+                            },
+                            0,
+                            &mut requests,
+                        );
                     },
                 );
                 output.textures_delta.clear();
@@ -1596,6 +1846,7 @@ mod tests {
             node.agent = Some(agent.clone());
             node.state = node_state;
             let screen = ScreenUpdate {
+                pending_prompt: None,
                 handle: "t1".into(),
                 lines: text.lines().map(String::from).collect(),
                 status: Some(TerminalStatus::Running),
@@ -1633,6 +1884,8 @@ mod tests {
                             state: &mut state,
                             terminal: Some(&terminal),
                             sampled_prompt: None,
+                            sampled_pending: None,
+                            prompt_transcript: None,
                             conversation: None,
                             is_node: &|_| false,
                         },
@@ -1672,6 +1925,7 @@ mod tests {
         };
         let prompt = PromptKind::Permission { options: vec![] };
         let screen = ScreenUpdate {
+            pending_prompt: None,
             handle: "t1".into(),
             lines: vec!["❯".into()],
             status: None,
@@ -1679,6 +1933,7 @@ mod tests {
             error: None,
         };
         let failed_screen = ScreenUpdate {
+            pending_prompt: None,
             lines: vec![],
             error: Some("screen unavailable".into()),
             ..screen.clone()
@@ -1702,6 +1957,8 @@ mod tests {
                         state: &mut state,
                         terminal: Some(&terminal),
                         sampled_prompt: Some(&prompt),
+                        sampled_pending: None,
+                        prompt_transcript: None,
                         conversation: None,
                         is_node: &|_| false,
                     },
@@ -1842,6 +2099,7 @@ mod tests {
         assert!(state.text_pending("t1"));
         assert!(state.on_result(
             &ActionResult {
+                prompt_outcome: None,
                 id: 1,
                 action: requests[0].action.clone(),
                 outcome: Ok(()),
@@ -1912,6 +2170,8 @@ mod tests {
                 state: &mut state,
                 terminal: None,
                 sampled_prompt: None,
+                sampled_pending: None,
+                prompt_transcript: None,
                 conversation: None,
                 is_node: &|_| false,
             };
@@ -1945,6 +2205,8 @@ mod tests {
                         state: &mut state,
                         terminal: None,
                         sampled_prompt: None,
+                        sampled_pending: None,
+                        prompt_transcript: None,
                         conversation: Some(&mut view),
                         is_node: &|_| false,
                     },
@@ -2005,6 +2267,8 @@ mod tests {
                 state: &mut state,
                 terminal: None,
                 sampled_prompt: None,
+                sampled_pending: None,
+                prompt_transcript: None,
                 conversation: None,
                 is_node: &|_| false,
             };
@@ -2105,6 +2369,7 @@ mod tests {
     ) -> Vec<String> {
         let ctx = egui::Context::default();
         let screen = ScreenUpdate {
+            pending_prompt: None,
             handle: "t1".into(),
             lines: vec!["screen row".into()],
             status: None,
@@ -2129,13 +2394,15 @@ mod tests {
                     state: &mut *state,
                     terminal: None,
                     sampled_prompt: None,
+                    sampled_pending: None,
+                    prompt_transcript: None,
                     conversation: Some(&mut *view),
                     is_node: &|_| false,
                 };
                 terminal_panel(ui, node, Some(&screen), input, 0);
             });
             output.textures_delta.clear();
-            let label = if i < 6 { click.map(|_| "⋯") } else { click };
+            let label = if i < 6 { None } else { click };
             let phase = i % 6;
             if let Some(label) = label
                 && (2..5).contains(&phase)
@@ -2177,7 +2444,7 @@ mod tests {
         let mut view = loaded_view(500);
         let texts = agent_pane(&node, &mut state, &mut view, None);
         let has = |t: &str| texts.iter().any(|x| x == t);
-        assert!(has("⋯") && !has(CHAT_TAB) && !has(SCREEN_TAB), "{texts:?}");
+        assert!(has("⋯") && has(CHAT_TAB) && has(SCREEN_TAB), "{texts:?}");
         assert!(has("answer 499"), "the newest reply is in view: {texts:?}");
         assert!(!has("question 0"), "only rows in view are drawn");
         assert!(!has("screen row"), "{texts:?}");
@@ -2191,287 +2458,233 @@ mod tests {
             agent_pane(&node, &mut state, &mut view, None)
         };
         assert!(texts.iter().any(|t| t == "screen row"), "{texts:?}");
+        let texts = agent_pane(&node, &mut state, &mut view, Some(CHAT_TAB));
+        assert!(!state.show_screen);
+        assert!(!texts.iter().any(|t| t == "screen row"));
+        assert!(texts.iter().any(|t| t == "answer 499"));
     }
 
     #[test]
-    fn view_dropdown_switches_all_views_and_closes_after_selection() {
-        for has_chat in [true, false] {
+    fn prompt_blocks_chat_send_and_enter_without_exposing_blind_keys() {
+        let raw: serde_json::Value = serde_json::from_str(include_str!(
+            "../../tests/fixtures/prompts/claude-second.json"
+        ))
+        .unwrap();
+        let lines: Vec<String> = serde_json::from_value(raw["tail"].clone()).unwrap();
+        let sources: Vec<crate::prompt::ExpectedPrompt> = serde_json::from_str(include_str!(
+            "../../tests/fixtures/prompts/structured-sources.json"
+        ))
+        .unwrap();
+        let agent = crate::orca::AgentIdentity::Claude;
+        let pending = sources
+            .iter()
+            .find_map(|source| crate::prompt::verify(&lines, Some(&agent), source).ok())
+            .unwrap();
+        let mut node = node(NodeKind::Worker, true, Some("t1"));
+        node.agent = Some(agent.clone());
+        let terminal = Terminal {
+            handle: "t1".into(),
+            connected: true,
+            writable: true,
+            agent_identity: Some(agent),
+            incarnation_id: Some("incarnation".into()),
+            ..Default::default()
+        };
+        let screen = ScreenUpdate {
+            pending_prompt: Some(Box::new(pending)),
+            handle: "t1".into(),
+            lines,
+            status: Some(TerminalStatus::Running),
+            read_at_ms: 0,
+            error: None,
+        };
+        let mut state = InputPanelState::default();
+        state
+            .draft_mut("t1")
+            .push_str("this must not select an option");
+        let mut view = loaded_view(1);
+        let trusted = crate::prompt::TranscriptRef {
+            path: "trusted-session.jsonl".into(),
+        };
+        let mut draw = |ui: &mut egui::Ui| {
+            terminal_panel(
+                ui,
+                &node,
+                Some(&screen),
+                PanelInput {
+                    state: &mut state,
+                    terminal: Some(&terminal),
+                    review_rows: &[],
+                    sampled_prompt: None,
+                    sampled_pending: None,
+                    prompt_transcript: Some(&trusted),
+                    conversation: Some(&mut view),
+                    is_node: &|_| false,
+                },
+                0,
+            )
+        };
+        let response = click_settled_panel("Send", &mut draw);
+        assert!(response.requests.is_empty());
+        let response = click_settled_panel("Amber (warm)", &mut draw);
+        assert!(
+            matches!(&response.requests[0].action, Action::AnswerPrompt { transcript: Some(reference), .. } if reference == &trusted)
+        );
+        let ctx = egui::Context::default();
+        for frame in 0..8 {
+            ctx.memory_mut(|m| m.request_focus(input_id("t1")));
+            let mut output = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(900.0, 1000.0),
+                    )),
+                    events: vec![egui::Event::Key {
+                        key: egui::Key::Enter,
+                        physical_key: None,
+                        pressed: true,
+                        repeat: false,
+                        modifiers: egui::Modifiers::NONE,
+                    }],
+                    ..Default::default()
+                },
+                |ui| {
+                    assert!(draw(ui).requests.is_empty());
+                },
+            );
+            output.textures_delta.clear();
+            if frame < 4 {
+                continue;
+            }
+            for label in [
+                "⏎",
+                "Esc",
+                "Keys…",
+                "Shift-Tab",
+                "↑",
+                "↓",
+                "Space",
+                "Tab",
+                "y",
+                "n",
+                "1",
+                "9",
+            ] {
+                assert!(
+                    crate::ui::test_util::text_center(&output, label).is_none_or(|pos| matches!(
+                        label,
+                        "y" | "n"
+                    ) && pos.y
+                        < 100.0),
+                    "blind key {label}"
+                );
+            }
+            assert!(crate::ui::test_util::text_center(&output, "Interrupt").is_some());
+        }
+        assert_eq!(state.draft("t1"), "this must not select an option");
+        state.show_screen = true;
+        let ctx = egui::Context::default();
+        for frame in 0..5 {
+            let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
+                let response = terminal_panel(
+                    ui,
+                    &node,
+                    Some(&screen),
+                    PanelInput {
+                        state: &mut state,
+                        terminal: Some(&terminal),
+                        review_rows: &[],
+                        sampled_prompt: None,
+                        sampled_pending: None,
+                        prompt_transcript: Some(&trusted),
+                        conversation: Some(&mut view),
+                        is_node: &|_| false,
+                    },
+                    0,
+                );
+                assert!(response.requests.is_empty());
+            });
+            output.textures_delta.clear();
+            if frame >= 3 {
+                for label in [
+                    "Open Screen",
+                    "Cancel",
+                    "Amber (warm)",
+                    "Blue (cool)",
+                    "Send answer",
+                ] {
+                    assert!(
+                        crate::ui::test_util::text_center(&output, label).is_none(),
+                        "Screen still has card control: {label}"
+                    );
+                }
+                assert!(crate::ui::test_util::text_center(&output, "Keys…").is_some());
+            }
+        }
+    }
+
+    #[test]
+    fn view_menu_contains_only_scrollback_and_preserves_draft_and_tab() {
+        for show_screen in [false, true] {
             let ctx = egui::Context::default();
-            let mut state = InputPanelState::default();
-            state.draft_mut("t1").push_str("keep my draft");
-            let mut time = 0.0;
-            let mut draw = |state: &mut InputPanelState, events| {
-                time += 1.0 / 60.0;
+            let mut state = InputPanelState {
+                show_screen,
+                ..Default::default()
+            };
+            state.draft_mut("t1").push_str("keep this draft");
+            let mut draw = |events| {
                 let mut output = ctx.run_ui(
                     egui::RawInput {
                         screen_rect: Some(egui::Rect::from_min_size(
                             egui::Pos2::ZERO,
                             egui::vec2(700.0, 900.0),
                         )),
-                        time: Some(time),
                         events,
                         ..Default::default()
                     },
-                    |ui| view_menu(ui, state, has_chat),
+                    |ui| view_menu(ui, &mut state, true),
                 );
                 output.textures_delta.clear();
                 output
             };
-            let choices = if has_chat {
-                vec![
-                    "Scrollback",
-                    CHAT_TAB,
-                    SCREEN_TAB,
-                    "Scrollback",
-                    SCREEN_TAB,
-                    CHAT_TAB,
-                    CHAT_TAB,
-                ]
-            } else {
-                vec!["Scrollback", SCREEN_TAB, SCREEN_TAB]
-            };
-            for choice in choices {
-                let previous_screen = state.show_screen;
-                for label in ["⋯", choice] {
-                    let mut output = draw(&mut state, vec![]);
-                    // Give the popup its sizing frame before locating a choice.
-                    for _ in 0..2 {
-                        output = draw(&mut state, vec![]);
-                    }
-                    if label != "⋯" {
-                        assert!(egui::Popup::is_any_open(&ctx));
-                        assert_eq!(
-                            crate::ui::test_util::text_center(&output, CHAT_TAB).is_some(),
-                            has_chat,
-                        );
-                    }
-                    let at = crate::ui::test_util::text_center(&output, label)
-                        .unwrap_or_else(|| panic!("{label} is visible"));
-                    draw(&mut state, vec![egui::Event::PointerMoved(at)]);
-                    for pressed in [true, false] {
-                        draw(
-                            &mut state,
-                            vec![egui::Event::PointerButton {
-                                pos: at,
-                                button: egui::PointerButton::Primary,
-                                pressed,
-                                modifiers: egui::Modifiers::NONE,
-                            }],
-                        );
-                    }
+            for label in ["⋯", "Scrollback"] {
+                draw(vec![]);
+                draw(vec![]);
+                let output = draw(vec![]);
+                if label == "Scrollback" {
+                    assert!(egui::Popup::is_any_open(&ctx));
+                    assert!(crate::ui::test_util::text_center(&output, CHAT_TAB).is_none());
+                    assert!(crate::ui::test_util::text_center(&output, SCREEN_TAB).is_none());
                 }
-                assert!(!egui::Popup::is_any_open(&ctx));
-                assert_eq!(state.show_scrollback, choice == "Scrollback");
-                assert_eq!(
-                    state.show_screen,
-                    match choice {
-                        SCREEN_TAB => true,
-                        CHAT_TAB => false,
-                        _ => previous_screen,
-                    }
-                );
-                assert_eq!(state.draft("t1"), "keep my draft");
+                let pos = crate::ui::test_util::text_center(&output, label).unwrap();
+                draw(vec![egui::Event::PointerMoved(pos)]);
+                for pressed in [true, false] {
+                    draw(vec![egui::Event::PointerButton {
+                        pos,
+                        button: egui::PointerButton::Primary,
+                        pressed,
+                        modifiers: egui::Modifiers::NONE,
+                    }]);
+                }
             }
+            assert!(state.show_scrollback);
+            assert_eq!(state.show_screen, show_screen);
+            assert_eq!(state.draft("t1"), "keep this draft");
+            assert!(!egui::Popup::is_any_open(&ctx));
         }
     }
 
-    /// While the agent waits for an answer, its live screen shows under the conversation.
+    /// A prose wait stays in chat with its composer available.
     #[test]
-    fn agent_pane_shows_the_live_screen_while_it_needs_input() {
+    fn agent_pane_shows_prose_wait_without_the_live_screen() {
         let mut node = node(NodeKind::Worker, true, Some("t1"));
         node.state = NodeState::NeedsInput;
         let mut state = InputPanelState::default();
         let mut view = loaded_view(50);
         let texts = agent_pane(&node, &mut state, &mut view, None);
-        assert!(texts.iter().any(|t| t == "screen row"), "{texts:?}");
+        assert!(!texts.iter().any(|t| t == "screen row"), "{texts:?}");
+        assert!(texts.iter().any(|t| t.contains("waiting on a reply")));
         assert!(texts.iter().any(|t| t == "answer 49"), "{texts:?}");
-    }
-
-    fn click_prompt(text: &str, state: NodeState, label: &str) -> TerminalPanelResponse {
-        let mut node = node(NodeKind::Worker, true, Some("t1"));
-        node.label = "Prompt fixture".into();
-        node.state = state;
-        node.agent = Some(crate::orca::AgentIdentity::Claude);
-        let screen = ScreenUpdate {
-            handle: "t1".into(),
-            lines: text.lines().map(String::from).collect(),
-            status: None,
-            read_at_ms: 0,
-            error: None,
-        };
-        let terminal = Terminal {
-            handle: "t1".into(),
-            connected: true,
-            writable: true,
-            ..Default::default()
-        };
-        let mut state = InputPanelState::default();
-        let mut view = loaded_view(50);
-        let ctx = egui::Context::default();
-        let mut events = Vec::new();
-        let mut response = TerminalPanelResponse::default();
-        // Bottom panels settle their heights over the first frames. Locate the button
-        // after that layout, then send move/press/release on successive frames.
-        for i in 0..8 {
-            let input = egui::RawInput {
-                screen_rect: Some(egui::Rect::from_min_size(
-                    egui::Pos2::ZERO,
-                    egui::vec2(1200.0, 900.0),
-                )),
-                time: Some(i as f64 / 60.0),
-                events: std::mem::take(&mut events),
-                ..Default::default()
-            };
-            let mut output = ctx.run_ui(input, |ui| {
-                response = terminal_panel(
-                    ui,
-                    &node,
-                    Some(&screen),
-                    PanelInput {
-                        review_rows: &[],
-                        state: &mut state,
-                        terminal: Some(&terminal),
-                        sampled_prompt: None,
-                        conversation: Some(&mut view),
-                        is_node: &|_| false,
-                    },
-                    0,
-                );
-            });
-            output.textures_delta.clear();
-            if (4..7).contains(&i) {
-                let at = crate::ui::test_util::text_center(&output, label)
-                    .expect("prompt control is visible");
-                events = if i == 4 {
-                    vec![egui::Event::PointerMoved(at)]
-                } else {
-                    vec![egui::Event::PointerButton {
-                        pos: at,
-                        button: egui::PointerButton::Primary,
-                        pressed: i == 5,
-                        modifiers: egui::Modifiers::NONE,
-                    }]
-                };
-            }
-        }
-        response
-    }
-
-    #[test]
-    fn captured_tall_choice_is_visible_and_click_sends_only_its_digit() {
-        let text =
-            include_str!("../../tests/fixtures/screens/claude_choice_preview_2026_10_19.txt");
-        // The fresh screen must expose choices even before the sampled node state catches up.
-        let response = click_prompt(text, NodeState::Idle, "2. Ticket only");
-        assert_eq!(
-            response.requests,
-            vec![ActionRequest::send(
-                "t1",
-                InputKind::Digit(2),
-                TerminalInput::key(Key::Digit(2))
-            )]
-        );
-    }
-
-    #[test]
-    fn confirmation_strip_sends_bare_letters_and_shift_tab() {
-        for (label, key) in [
-            ("y", Key::Letter('y')),
-            ("n", Key::Letter('n')),
-            ("Shift-Tab", Key::ShiftTab),
-        ] {
-            let response = click_prompt("Continue? [y/N]", NodeState::Idle, label);
-            assert_eq!(
-                response.requests,
-                [ActionRequest::send(
-                    "t1",
-                    InputKind::Navigation(key),
-                    TerminalInput::key(key)
-                )]
-            );
-        }
-    }
-
-    #[test]
-    fn multiselect_can_toggle_navigate_and_submit_separately() {
-        let text = include_str!("../../tests/fixtures/screens/claude_multiselect_synthetic.txt");
-        for (label, kind, input) in [
-            (
-                "2. [✓] Export",
-                InputKind::Digit(2),
-                TerminalInput::key(Key::Digit(2)),
-            ),
-            (
-                "Space",
-                InputKind::Navigation(Key::Space),
-                TerminalInput::key(Key::Space),
-            ),
-            (
-                "↓",
-                InputKind::Navigation(Key::Down),
-                TerminalInput::key(Key::Down),
-            ),
-            (
-                "Tab",
-                InputKind::Navigation(Key::Tab),
-                TerminalInput::key(Key::Tab),
-            ),
-            ("⏎", InputKind::Enter, TerminalInput::enter_key()),
-        ] {
-            let response = click_prompt(text, NodeState::NeedsInput, label);
-            assert_eq!(
-                response.requests,
-                vec![ActionRequest::send("t1", kind, input)],
-                "{label}"
-            );
-        }
-    }
-
-    #[test]
-    fn unknown_prompt_keeps_raw_screen_and_numbered_keys() {
-        let mut node = node(NodeKind::Worker, true, Some("t1"));
-        node.state = NodeState::NeedsInput;
-        let texts = agent_pane(
-            &node,
-            &mut InputPanelState::default(),
-            &mut loaded_view(50),
-            None,
-        );
-        assert!(texts.iter().any(|t| t == "screen row"));
-        assert!(texts.iter().any(|t| t.contains("use the live screen")));
-        for digit in ["1", "4", "9"] {
-            let response = click_prompt(
-                "Unrecognized prompt rendering",
-                NodeState::NeedsInput,
-                digit,
-            );
-            let digit = digit.parse().unwrap();
-            assert_eq!(
-                response.requests,
-                vec![ActionRequest::send(
-                    "t1",
-                    InputKind::Digit(digit),
-                    TerminalInput::key(Key::Digit(digit))
-                )]
-            );
-        }
-    }
-
-    #[test]
-    fn permission_options_are_shown_and_do_not_submit_a_default() {
-        let response = click_prompt(
-            include_str!("../../tests/fixtures/screens/claude_permission_bash_synthetic.txt"),
-            NodeState::NeedsInput,
-            "3. No, and tell Claude what to do differently (esc)",
-        );
-        assert_eq!(
-            response.requests,
-            vec![ActionRequest::send(
-                "t1",
-                InputKind::Digit(3),
-                TerminalInput::key(Key::Digit(3))
-            )]
-        );
     }
 
     #[test]
@@ -2512,6 +2725,8 @@ mod tests {
                 state: &mut state,
                 terminal: None,
                 sampled_prompt: None,
+                sampled_pending: None,
+                prompt_transcript: None,
                 conversation: None,
                 is_node: &|_| false,
             };
@@ -2542,7 +2757,7 @@ mod tests {
                 "{label} in chat"
             );
         }
-        for label in ["Whip", "Chat", "Screen", "Scrollback", "kind", "terminal"] {
+        for label in ["Whip", "Scrollback", "kind", "terminal"] {
             assert!(
                 text_center(&conversation, label).is_none(),
                 "{label} not in chat"
@@ -2586,6 +2801,7 @@ mod tests {
 
     fn result(id: ActionId, request: &ActionRequest, outcome: Result<(), &str>) -> ActionResult {
         ActionResult {
+            prompt_outcome: None,
             id,
             action: request.action.clone(),
             outcome: outcome.map_err(str::to_owned),
@@ -2675,14 +2891,17 @@ mod tests {
     fn older_result_does_not_hide_newer_pending_status() {
         let mut state = InputPanelState::default();
         let first = ActionRequest::send("t1", InputKind::Enter, TerminalInput::enter_key());
-        let second =
-            ActionRequest::send("t1", InputKind::Digit(2), TerminalInput::key(Key::Digit(2)));
+        let second = ActionRequest::send(
+            "t1",
+            InputKind::Navigation(Key::Digit(2)),
+            TerminalInput::key(Key::Digit(2)),
+        );
         state.submitted(1, &first);
         state.submitted(2, &second);
         state.on_result(&result(1, &first, Ok(())), 0);
         assert_eq!(
             state.status("t1"),
-            Some(&InputStatus::Pending(InputKind::Digit(2)))
+            Some(&InputStatus::Pending(InputKind::Navigation(Key::Digit(2))))
         );
     }
 
@@ -2748,6 +2967,7 @@ mod tests {
         };
         assert!(input_block_reason(Some(&disconnected), None).is_some());
         let exited = ScreenUpdate {
+            pending_prompt: None,
             handle: "t1".into(),
             lines: vec![],
             status: Some(TerminalStatus::Exited),

@@ -18,11 +18,41 @@ pub fn records(record: &Value) -> Vec<HistoryRecord> {
             crate::chat::history::COMPACTED_NOTICE.to_owned(),
         )],
         Some("response_item") => response(payload),
-        Some("event_msg") if payload["type"] == "turn_aborted" => {
-            vec![HistoryRecord::Notice("Interrupted".into())]
-        }
+        Some("event_msg") => match payload["type"].as_str() {
+            Some("turn_aborted") => vec![HistoryRecord::Notice("Interrupted".into())],
+            Some("error" | "warning") => payload["message"]
+                .as_str()
+                .or_else(|| payload["error"]["message"].as_str())
+                .map(|text| {
+                    HistoryRecord::Notice(format!(
+                        "Agent {}: {text}",
+                        payload["type"].as_str().unwrap_or("notice")
+                    ))
+                })
+                .into_iter()
+                .collect(),
+            _ => vec![],
+        },
         _ => vec![],
     }
+}
+
+fn question_reply(text: &str) -> Option<String> {
+    let body = crate::chat::history::tag(text, "send_user_message_question_reply")?;
+    let replies: Vec<Value> = serde_json::from_str(body).ok()?;
+    let rendered: Option<Vec<_>> = replies
+        .iter()
+        .map(|reply| {
+            Some(format!(
+                "{}\n\n{}",
+                reply["question"].as_str()?,
+                reply["answer"].as_str()?
+            ))
+        })
+        .collect();
+    rendered
+        .filter(|rows| !rows.is_empty())
+        .map(|rows| rows.join("\n\n"))
 }
 
 fn response(payload: &Value) -> Vec<HistoryRecord> {
@@ -44,7 +74,9 @@ fn response(payload: &Value) -> Vec<HistoryRecord> {
                         _ => vec![HistoryRecord::Prompt(text)],
                     }
                 }
-                Some("user") if !injected(&text) => vec![HistoryRecord::Prompt(text)],
+                Some("user") if !injected(&text) => {
+                    vec![HistoryRecord::Prompt(question_reply(&text).unwrap_or(text))]
+                }
                 Some("assistant") if payload["channel"] != "analysis" => {
                     vec![assistant(payload, None, vec![ContentBlock::Text(text)])]
                 }
@@ -153,6 +185,17 @@ mod tests {
     use crate::chat::history::{HistoryReader, parse_record};
     use crate::chat::{ChatItem, Transcript};
     use std::io::Write;
+
+    #[test]
+    fn async_replies_show_the_question_and_answer_without_transport_json() {
+        let result = records(
+            &json!({"type":"response_item", "payload":{"type":"message", "role":"user", "content":[{"type":"input_text", "text":"<send_user_message_question_reply>\n[{\"answer\":\"Square\",\"question\":\"Which shape?\",\"questionItemId\":\"internal\"}]\n</send_user_message_question_reply>"}]}}),
+        );
+        assert_eq!(
+            result,
+            vec![HistoryRecord::Prompt("Which shape?\n\nSquare".into())]
+        );
+    }
 
     #[test]
     fn details_model_tracks_actual_codex_turns() {

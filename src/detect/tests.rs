@@ -1,4 +1,5 @@
 use super::*;
+use crate::detect::legacy::{MenuOption, parse_option};
 
 macro_rules! screen {
     ($name:literal) => {

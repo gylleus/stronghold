@@ -38,6 +38,22 @@ fn terminal() -> Terminal {
 }
 
 #[test]
+fn escape_from_the_hold_deselects_and_escape_from_a_field_only_leaves_the_field() {
+    let ctx = egui::Context::default();
+    let node = dwarf();
+    let mut clan = ui::clan_view::ClanView::new();
+    let mut selected = Some(node.id.clone());
+    clan.set_selected(selected.as_ref());
+    let mut help = false;
+    ctx.memory_mut(|m| m.request_focus(ui::terminal::input_id("worker")));
+    escape(&ctx, &mut help, &mut selected, &mut clan);
+    assert_eq!(selected, Some(node.id));
+    escape(&ctx, &mut help, &mut selected, &mut clan);
+    assert!(selected.is_none());
+    assert!(clan.selection().is_empty());
+}
+
+#[test]
 fn only_live_writable_unparked_terminal_inputs_are_eligible() {
     let node = dwarf();
     let terminal = terminal();
@@ -81,6 +97,7 @@ fn only_live_writable_unparked_terminal_inputs_are_eligible() {
         assert_eq!(terminal_input(&node, excluded.as_ref(), None), None);
     }
     let mut screen = ScreenUpdate {
+        pending_prompt: None,
         handle: "worker".into(),
         lines: vec![],
         status: Some(TerminalStatus::Exited),
@@ -101,6 +118,32 @@ fn delayed_focus_is_cancelled_when_selection_changes() {
         Request::new(Some(dwarf().id)).apply(&ctx, selected.as_ref());
         assert_eq!(ctx.memory(|m| m.focused()), Some(previous));
     }
+}
+
+#[test]
+fn prompt_reference_requires_a_trusted_source_for_the_current_incarnation() {
+    let terminal = Terminal {
+        incarnation_id: Some("current".into()),
+        ..terminal()
+    };
+    let mut data = crate::claude::ClaudeData {
+        identity_terminals: vec![terminal.clone()],
+        ..Default::default()
+    };
+    let reference =
+        |data: &crate::claude::ClaudeData| super::super::prompt_reference(data, &terminal);
+    assert!(reference(&data).is_none());
+    data.prompt_sources
+        .insert("worker".into(), "trusted.jsonl".into());
+    assert_eq!(
+        reference(&data).unwrap().path,
+        std::path::Path::new("trusted.jsonl")
+    );
+    data.identity_terminals[0].incarnation_id = Some("older".into());
+    assert!(reference(&data).is_none());
+    data.identity_terminals[0] = terminal.clone();
+    data.identity_terminals[0].pty_id = Some("older-pty".into());
+    assert!(reference(&data).is_none());
 }
 
 /// Drive the real hold and conversation widgets, including both dock drawing orders.
@@ -176,6 +219,8 @@ impl Harness {
                     state: &mut self.input,
                     terminal: Some(&self.terminal),
                     sampled_prompt: None,
+                    sampled_pending: None,
+                    prompt_transcript: None,
                     conversation: None,
                     is_node: &|_| false,
                     review_rows: &[],

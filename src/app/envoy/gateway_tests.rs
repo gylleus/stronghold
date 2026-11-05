@@ -211,6 +211,7 @@ fn gateway_mcp_to_event_route_approval_fast_reply_and_safe_terminal_delivery() {
     core.gateway_actions.insert(1, record);
     core.gateway_done(
         &ActionResult {
+            prompt_outcome: None,
             id: 1,
             action,
             outcome: Ok(()),
@@ -268,6 +269,7 @@ fn gateway_mcp_to_event_route_approval_fast_reply_and_safe_terminal_delivery() {
     let mut traffic = Vec::new();
     core.gateway_done(
         &ActionResult {
+            prompt_outcome: None,
             id: 2,
             action,
             outcome: Ok(()),
@@ -1863,6 +1865,7 @@ fn deleting_request_removes_drafts_watch_and_notifies_after_restart() {
     core.gateway_actions.insert(42, record);
     core.gateway_done(
         &ActionResult {
+            prompt_outcome: None,
             id: 42,
             action,
             outcome: Ok(()),

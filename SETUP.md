@@ -137,16 +137,28 @@ Restart the Claude Code session so it loads the server. Ask it to call
 `clan_status` or `list_playbook`. The complete tool list is in
 [docs/mcp.md](docs/mcp.md).
 
-For exact matching between Orca terminals and Claude sessions, install the
-optional SessionStart hook:
+For exact session matching and full pending questions and plans, install the
+Claude hooks:
 
 ```bash
 stronghold install-hook
 ```
 
-It updates Claude Code's settings and writes the hook script into Stronghold's
-data directory. Start a new Claude session for the hook to run. Without it,
-Stronghold falls back to matching sessions heuristically.
+This idempotently adds `SessionStart`, `PreToolUse` (only `AskUserQuestion|ExitPlanMode`),
+and `PermissionRequest` entries while preserving other hooks, including Orca's.
+It installs two scripts in Stronghold's data directory. The prompt hook only saves
+input; it prints nothing and never approves or denies a tool. Pending payloads live
+in `pending-prompts/<session_id>.json` with mode 0600, atomically replacing the
+prior record. Only that latest record can verify a dialog; older per-session
+folders are ignored. Records older than a day are pruned across all sessions.
+Without an exact hook-recorded session mapping, tool prompts remain view-only.
+Reinstall after upgrading the prompt hook, then restart
+existing Claude sessions. Without the hook, tool prompts are view-only with verbatim
+screen rows; chat answers require a matching structured source.
+`stronghold uninstall-hook` removes all three entries. The health doctor (top-bar health badge or `stronghold ctl health`) reports
+missing hooks with the install command. For an isolated test, use
+`STRONGHOLD_DATA_DIR=/tmp/stronghold-test stronghold install-hook --settings /tmp/claude-test.json`
+and launch Claude with `--settings /tmp/claude-test.json` and the same data directory.
 
 ### Codex
 
@@ -162,7 +174,7 @@ args = ["mcp"]
 Restart the Codex session and ask it to call `clan_status` or `list_playbook`.
 This uses Codex's documented stdio `command`/`args` configuration; see the
 [official MCP guide](https://developers.openai.com/codex/mcp). The Claude
-SessionStart hook above is only for Claude Code.
+hooks above are only for Claude Code.
 
 If you override Stronghold's data directory or control socket, pass the same
 values to the app and each MCP server. In Claude Code, use the registration's
@@ -284,7 +296,7 @@ Quit Stronghold and disconnect its MCP server in your clients. Remove the
 `stronghold` registration from Claude Code and the `mcp_servers.stronghold`
 table (including its environment table, if present) from Codex's config.
 
-If you installed the Claude session hook, remove it **before** removing the app:
+If you installed the Claude hooks, remove them **before** removing the app:
 
 ```bash
 stronghold uninstall-hook
@@ -302,7 +314,7 @@ source, not executed on the maintainer's machine.
 ## Troubleshooting
 
 Start with the in-app **Health** panel. It checks Orca, the whip, King, GitHub
-CLI, session hook, notifications and Slack reply bridge.
+CLI, Claude hooks, notifications and Slack reply bridge.
 
 | Symptom | Check |
 | --- | --- |
@@ -316,7 +328,7 @@ CLI, session hook, notifications and Slack reply bridge.
 | MCP says Stronghold is not running | Open the app. Confirm app and MCP server use the same data directory and socket override. |
 | MCP playbook lookup fails | Check the source checkout still exists or point `STRONGHOLD_PLAYBOOK_DIR` at the playbook files. |
 | No automatic nudges | Check the whip's enabled/dry-run settings, cooldown and stall threshold. Dry run logs intended actions. |
-| Terminals match the wrong Claude sessions | Install the SessionStart hook and start new sessions. |
+| Terminals match the wrong Claude sessions | Install the Claude hooks and start new sessions. |
 | Notifications or microphone stopped working | Review macOS permissions after rebuilding; ad-hoc signing can cause permission prompts again. |
 | An old build opens | Open the installed app explicitly from `~/Applications`; another bundle from `just bundle` may share its bundle ID. |
 | Ledger meaning search is unavailable | Check basic-memory separately; local text search still works if note files are present. |

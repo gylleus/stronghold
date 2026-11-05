@@ -1,0 +1,29 @@
+{
+  "handle": "scratch",
+  "status": "running",
+  "source": "screen",
+  "limited": false,
+  "truncated": false,
+  "tail": [
+    "workspaces/myrstack/prompt-model                                                                                                                 2d7h",
+    "▶ python3 /scratch/prompt-model/capture-claude-permissions/launch.py",
+    " ▐▛███▛█   Claude Code v2.1.318",
+    "▝▜██████▀  Haiku 5.5 · Claude Ultra",
+    " ▝▝   ▝▝   /scratch/prompt-model/capture-claude-permissions",
+    "❯ Use Bash to run exactly printf prompt-capture in the current working directory.",
+    "⏺ Bash(printf prompt-capture)",
+    "  ⎿  Waiting…",
+    "────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────",
+    " Bash command",
+    " Print prompt-capture string in current directory",
+    "╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌",
+    " printf prompt-capture",
+    "╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌",
+    " Permission rule Bash requires confirmation for this command.",
+    " /permissions to update rules",
+    " Do you want to proceed?",
+    " ❯ 1. Yes",
+    "   2. No",
+    " Esc to cancel · Tab to amend"
+  ]
+}

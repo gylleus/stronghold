@@ -194,6 +194,11 @@ PTY after losing its pane metadata. Process evidence is refreshed independently 
 Permission, choice and multi-select prompts retain their numbered option labels in order.
 An incomplete menu omits options rather than renumbering its visible suffix. The answer pane
 keeps the raw screen, numbered keys and navigation controls available when parsing fails.
+`needs_input.question` adds the prompt's question text. `pending_prompt` independently
+carries the structured live dialog, full text provenance and guarded-answer fingerprint,
+even when the legacy state is not `needs_input`. See [pending prompts](chat-prompts.md)
+for fields, source matching and the answer API.
+
 `idle_secs` is computed when the response is built. `parent` is a worker's coordinator, or a
 subagent's terminal or parent subagent.
 
@@ -253,7 +258,7 @@ Returns the plan quotas from `orca account list`.
 Returns the health doctor's report, the list the top bar's health badge shows. The app checks
 whether the whip is live (or off, or in dry run), whether `orca` and `gh` are found from the
 app's `PATH` (with versions) and Orca's runtime is reachable, whether the King's chat
-process runs, whether the Claude `SessionStart` hook is installed, whether macOS allows
+process runs, whether the Claude session and prompt hooks are installed, whether macOS allows
 notifications (only from `Stronghold.app`), and how old the Slack reply bridge's heartbeat is
 (`off` when `~/.claude/slack-subscriptions/` doesn't exist). The slow checks run at startup and
 every 3 minutes; `checked_at_ms` is `null` until their first run finished, and until then only
@@ -273,7 +278,7 @@ report's `level` is the worst of them, with `off` counting as `ok`. `fix` is a o
    {"key":"gh","name":"gh","level":"ok",
     "detail":"gh version 2.92.0 (2026-04-28) (/opt/homebrew/bin/gh)","fix":null},
    {"key":"king","name":"King","level":"ok","detail":"chat process running","fix":null},
-   {"key":"hook","name":"Session hook","level":"ok","detail":"installed in Claude's settings",
+   {"key":"hook","name":"Claude hooks","level":"ok","detail":"installed in Claude's settings",
     "fix":null},
    {"key":"notifications","name":"Notifications","level":"ok","detail":"allowed","fix":null},
    {"key":"slack_bridge","name":"Slack reply bridge","level":"ok","detail":"heartbeat 12s ago",

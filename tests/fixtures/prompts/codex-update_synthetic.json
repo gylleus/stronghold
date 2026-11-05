@@ -1,0 +1,13 @@
+{
+  "handle": "scratch",
+  "status": "running",
+  "source": "screen",
+  "limited": false,
+  "truncated": false,
+  "tail": [
+    "Update available",
+    "› 1. Update now",
+    "  2. Skip",
+    "Press enter to confirm"
+  ]
+}

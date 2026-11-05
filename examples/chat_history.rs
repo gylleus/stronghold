@@ -226,6 +226,7 @@ fn agent_content(
     Content::Agent {
         node: Box::new(node),
         screen: ScreenUpdate {
+            pending_prompt: None,
             handle: handle.to_owned(),
             lines: screen.tail,
             status: screen.status,
@@ -324,6 +325,8 @@ impl eframe::App for Pane {
                     state: &mut self.input,
                     terminal: Some(terminal),
                     sampled_prompt: None,
+                    sampled_pending: None,
+                    prompt_transcript: None,
                     conversation: view.as_mut().as_mut(),
                     is_node: &|_| false,
                 };

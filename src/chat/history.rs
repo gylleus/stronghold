@@ -67,8 +67,35 @@ fn record_items(record: &Value, subagent: bool) -> Vec<HistoryRecord> {
     ) {
         return crate::codex::history::records(record);
     }
+    if record["isSidechain"] == true && !subagent {
+        return vec![];
+    }
+    if record["type"] == "system" {
+        match record["subtype"].as_str() {
+            Some("compact_boundary") => {
+                return vec![HistoryRecord::Notice(COMPACTED_NOTICE.to_owned())];
+            }
+            Some("api_error" | "error") => {
+                let message = record["error"]["formatted"]
+                    .as_str()
+                    .or_else(|| record["error"]["message"].as_str())
+                    .or_else(|| record["error"].as_str())
+                    .or_else(|| record["content"].as_str())
+                    .or_else(|| record["message"].as_str());
+                if let Some(message) = message {
+                    return vec![HistoryRecord::Notice(format!("Agent error: {message}"))];
+                }
+            }
+            Some("informational") if record["level"] == "warning" || record["level"] == "error" => {
+                if let Some(text) = record["content"].as_str() {
+                    return vec![HistoryRecord::Notice(text.to_owned())];
+                }
+            }
+            _ => {}
+        }
+    }
     let flag = |key| record.get(key).and_then(Value::as_bool) == Some(true);
-    if flag("isMeta") || (flag("isSidechain") && !subagent) || flag("isCompactSummary") {
+    if flag("isMeta") || flag("isCompactSummary") {
         return Vec::new();
     }
     match record.get("type").and_then(Value::as_str) {
@@ -89,11 +116,6 @@ fn record_items(record: &Value, subagent: bool) -> Vec<HistoryRecord> {
             })],
             _ => Vec::new(),
         },
-        Some("system")
-            if record.get("subtype").and_then(Value::as_str) == Some("compact_boundary") =>
-        {
-            vec![HistoryRecord::Notice(COMPACTED_NOTICE.to_owned())]
-        }
         _ => Vec::new(),
     }
 }
@@ -230,24 +252,17 @@ fn raw_tag<'a>(text: &'a str, name: &str) -> Option<&'a str> {
     Some(&text[start..end])
 }
 
-/// `block` with long tool results and input strings cut to [`MAX_KEPT_CHARS`].
+/// Trim technical inputs; results are capped after pairing with their tool name.
 pub(crate) fn shrink_block(block: ContentBlock) -> ContentBlock {
     match block {
-        ContentBlock::ToolResult {
-            tool_use_id,
-            text,
-            is_error,
-        } => ContentBlock::ToolResult {
-            tool_use_id,
-            text: cut(text),
-            is_error,
-        },
         ContentBlock::ToolUse {
             id,
             name,
             mut input,
         } => {
-            shrink_value(&mut input);
+            if !super::permissions::conversation_tool(&name) {
+                shrink_value(&mut input);
+            }
             ContentBlock::ToolUse { id, name, input }
         }
         other => other,
@@ -290,7 +305,12 @@ impl Transcript {
             }
             HistoryRecord::Message(message) => self.apply(message),
             HistoryRecord::Notice(text) if text == COMPACTED_NOTICE => self.compacted(),
-            HistoryRecord::Notice(text) => self.push_notice(text.clone()),
+            HistoryRecord::Notice(text) => {
+                if !matches!(self.items.last(), Some(super::ChatItem::Notice(previous)) if previous == text)
+                {
+                    self.push_notice(text.clone());
+                }
+            }
             HistoryRecord::System(text) => self.push_system(text.clone()),
             HistoryRecord::CommandOutput(text) => self
                 .items
@@ -670,6 +690,58 @@ mod tests {
         let result = &call.result.as_ref().unwrap().text;
         assert_eq!(result.chars().count(), MAX_KEPT_CHARS + 1);
         assert!(result.ends_with('…'));
+    }
+
+    #[test]
+    fn human_facing_tool_results_keep_the_full_plan_and_answer() {
+        let long = "complete plan or reply ".repeat(MAX_KEPT_CHARS);
+        for name in [
+            "ExitPlanMode",
+            "AskUserQuestion",
+            "mcp__stronghold__report_to_karl",
+            "request_user_input",
+        ] {
+            let t = transcript_of(&jsonl(&[
+                json!({"type":"assistant", "message":{"id":"m", "content":[{"type":"tool_use", "id":"t", "name":name, "input":{"summary":long}}]}}),
+                json!({"type":"user", "message":{"content":[{"type":"tool_result", "tool_use_id":"t", "content":long}]}}),
+            ]));
+            let call = t.tool_calls().next().unwrap();
+            assert_eq!(call.result.as_ref().unwrap().text, long);
+            assert_eq!(call.input.as_ref().unwrap()["summary"], long);
+        }
+    }
+
+    #[test]
+    fn important_meta_notices_survive_while_routine_events_stay_hidden() {
+        let t = transcript_of(&jsonl(&[
+            json!({"type":"system", "subtype":"compact_boundary", "isMeta":true}),
+            json!({"type":"system", "subtype":"api_error", "isMeta":true, "error":{"message":"Provider unavailable"}}),
+            json!({"type":"system", "subtype":"turn_duration", "durationMs":20}),
+        ]));
+        assert_eq!(
+            t.items,
+            vec![
+                ChatItem::Notice(COMPACTED_NOTICE.into()),
+                ChatItem::Notice("Agent error: Provider unavailable".into())
+            ]
+        );
+    }
+
+    #[test]
+    fn provider_compaction_pairs_and_repeated_errors_do_not_duplicate_notices() {
+        let t = transcript_of(&jsonl(&[
+            json!({"type":"compacted", "payload":{}}),
+            json!({"type":"event_msg", "payload":{"type":"context_compacted"}}),
+            json!({"type":"system", "subtype":"api_error", "error":{"message":"Connection error.", "formatted":"Cannot reach the API server (ENOTFOUND)"}}),
+            json!({"type":"system", "subtype":"api_error", "error":{"message":"Connection error.", "formatted":"Cannot reach the API server (ENOTFOUND)"}}),
+        ]));
+        assert_eq!(
+            t.items,
+            vec![
+                ChatItem::Notice(COMPACTED_NOTICE.into()),
+                ChatItem::Notice("Agent error: Cannot reach the API server (ENOTFOUND)".into())
+            ]
+        );
     }
 
     /// A transcript far bigger than any tail window loads whole: the first message is there.

@@ -16,6 +16,21 @@ pub fn own_tool(tool: &str) -> Option<&str> {
         .or_else(|| tool.strip_prefix(OLD_PREFIX))
 }
 
+/// Tool content that belongs in the conversation rather than a technical detail row.
+pub fn conversation_tool(name: &str) -> bool {
+    let name = name.rsplit(['.', ':']).next().unwrap_or(name);
+    let name = name.rsplit("__").next().unwrap_or(name);
+    matches!(
+        name,
+        "AskUserQuestion"
+            | "ExitPlanMode"
+            | "request_user_input"
+            | "request_user_input_async"
+            | "ask_user"
+            | "report_to_karl"
+    )
+}
+
 /// Stronghold MCP tools that only read state or move the dashboard's view; they run without a
 /// prompt. Everything else, including every tool that sends to agents, asks.
 pub const READ_ONLY_TOOLS: &[&str] = &[

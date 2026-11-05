@@ -358,9 +358,10 @@ fn estimate_height(item: &ChatItem, width: f32, m: &TextMetrics) -> f32 {
         ChatItem::CommandOutput(text) => m.text_height(text, width) + 20.0,
         ChatItem::Permission(card) if card.decision.is_none() => m.row * 8.0,
         ChatItem::Error(text) => m.text_height(text, width),
-        ChatItem::Tool(_) | ChatItem::Permission(_) | ChatItem::Notice(_) | ChatItem::System(_) => {
-            m.row
+        ChatItem::Tool(call) => {
+            tool_history::text(call).map_or(m.row, |text| m.text_height(&text, width) + m.row * 4.0)
         }
+        ChatItem::Permission(_) | ChatItem::Notice(_) | ChatItem::System(_) => m.row,
     }
 }
 
@@ -648,7 +649,12 @@ fn item_ui(
                 return selected;
             }
         }
-        ChatItem::Tool(call) => tool_row(ui, call),
+        ChatItem::Tool(call) => {
+            if let Some(text) = tool_history::text(call) {
+                return markdown::markdown_with_base(ui, &text, is_node, base);
+            }
+            tool_row(ui, call);
+        }
         ChatItem::CommandOutput(text) => code_block(ui, text),
         ChatItem::Permission(card) => permission_card(ui, card, actions),
         ChatItem::Notice(text) => {
@@ -839,6 +845,11 @@ fn tool_parts(call: &ToolCall) -> (String, String) {
 }
 
 fn tool_row(ui: &mut Ui, call: &ToolCall) {
+    if let Some(result) = &call.result
+        && result.is_error
+    {
+        ui.colored_label(ui.visuals().error_fg_color, truncate(&result.text, 320));
+    }
     let visuals = ui.visuals();
     let (icon, icon_color, color) = match &call.result {
         Some(r) if r.is_error => (
@@ -998,6 +1009,7 @@ fn code_block(ui: &mut Ui, text: &str) {
 
 mod markdown;
 mod shell_suggestions;
+mod tool_history;
 #[cfg(test)]
 use markdown::{Block, parse_blocks, parse_spans};
 use markdown::{Span, link_ui, push_plain};

@@ -243,6 +243,7 @@ mod tests {
         core.resetting = Some(1);
         core.reset_done(
             &ActionResult {
+                prompt_outcome: None,
                 id: 1,
                 action: reset,
                 outcome: Ok(()),
@@ -276,6 +277,7 @@ mod tests {
         core.answers.forwarding = Some((2, id, revision));
         assert!(core.answer_done(
             &ActionResult {
+                prompt_outcome: None,
                 id: 2,
                 action,
                 outcome: Ok(()),
@@ -303,6 +305,7 @@ mod tests {
         std::fs::create_dir(&path).unwrap();
         assert!(!core.answer_done(
             &ActionResult {
+                prompt_outcome: None,
                 id: 1,
                 action,
                 outcome: Ok(()),
@@ -361,6 +364,7 @@ mod tests {
         core.answers.forwarding = Some((1, id, revision));
         assert!(!core.answer_done(
             &ActionResult {
+                prompt_outcome: None,
                 id: 1,
                 action: action.clone(),
                 outcome: Err("offline".into()),
@@ -384,6 +388,7 @@ mod tests {
             .unwrap();
         assert!(core.answer_done(
             &ActionResult {
+                prompt_outcome: None,
                 id: 2,
                 action,
                 outcome: Ok(()),

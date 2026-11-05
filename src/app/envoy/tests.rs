@@ -532,6 +532,7 @@ fn submit_receipt_batch(core: &mut AppEnvoy, now: i64, id: ActionId) -> ActionRe
     let (action, batch) = core.next_forward(now, &[]).expect("pending batch");
     core.forwarding = Some((id, batch));
     ActionResult {
+        prompt_outcome: None,
         id,
         action,
         outcome: Ok(()),
@@ -560,6 +561,7 @@ fn local_composer_draft_does_not_block_or_get_submitted_with_events() {
     assert!(input_pending(&input, false, "envoy"));
     input.on_result(
         &ActionResult {
+            prompt_outcome: None,
             id: 1,
             action: request.action,
             outcome: Err("send failed".into()),
@@ -600,6 +602,7 @@ fn receipt_starts_only_after_matching_success_and_respects_cooldown() {
     assert_eq!(core.shake_started_ms, None, "submission is not delivery");
     core.forward_done(
         &ActionResult {
+            prompt_outcome: None,
             id: 2,
             ..result.clone()
         },
@@ -1074,6 +1077,7 @@ fn quiet_period_clears_the_context_and_hands_pending_events_over_with_a_preamble
     );
     core.reset_done(
         &ActionResult {
+            prompt_outcome: None,
             id: 7,
             action: Action::Send {
                 handle: "term_envoy".into(),
@@ -1200,6 +1204,7 @@ fn a_failed_clear_keeps_the_batch_in_the_old_context_and_retries_later() {
     core.resetting = Some(2);
     core.reset_done(
         &ActionResult {
+            prompt_outcome: None,
             id: 2,
             action: Action::Send {
                 handle: "term_envoy".into(),
@@ -2257,6 +2262,7 @@ fn feedback_round_trip_panel_terminal_mcp_revision_and_fresh_approval() {
     assert!(core.next_feedback(100).is_none());
     core.feedback_done(
         &ActionResult {
+            prompt_outcome: None,
             id: 900,
             note: None,
             action: action.clone(),
@@ -2269,6 +2275,7 @@ fn feedback_round_trip_panel_terminal_mcp_revision_and_fresh_approval() {
     core.feedback_forwarding = Some((901, draft, revision));
     core.feedback_done(
         &ActionResult {
+            prompt_outcome: None,
             id: 901,
             note: None,
             action,
@@ -2888,6 +2895,7 @@ fn deliver_now_skips_backoff_and_open_envoy_preserves_pending_work() {
     core.forwarding = Some((1, batch));
     core.forward_done(
         &ActionResult {
+            prompt_outcome: None,
             id: 1,
             action,
             outcome: Ok(()),

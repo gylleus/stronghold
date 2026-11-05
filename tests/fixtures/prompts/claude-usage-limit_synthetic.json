@@ -1,0 +1,13 @@
+{
+  "handle": "scratch",
+  "status": "running",
+  "source": "screen",
+  "limited": false,
+  "truncated": false,
+  "tail": [
+    "You have reached your usage limit",
+    "❯ 1. Wait until reset",
+    "  2. Change model",
+    "Enter to select · Esc to cancel"
+  ]
+}

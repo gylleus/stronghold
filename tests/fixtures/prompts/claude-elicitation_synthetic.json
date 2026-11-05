@@ -1,0 +1,14 @@
+{
+  "handle": "scratch",
+  "status": "running",
+  "source": "screen",
+  "limited": false,
+  "truncated": false,
+  "tail": [
+    "MCP server requests information",
+    "Which sample environment?",
+    "❯ 1. Sandbox",
+    "  2. Demo",
+    "Enter to select · Esc to cancel"
+  ]
+}

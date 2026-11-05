@@ -24,6 +24,7 @@ fn plan() -> ClosePlan {
 
 fn result(id: ActionId, outcome: Result<(), &str>, note: Option<&str>) -> ActionResult {
     ActionResult {
+        prompt_outcome: None,
         id,
         action: Action::CloseTerminal {
             handle: "t1".into(),

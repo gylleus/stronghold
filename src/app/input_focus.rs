@@ -60,6 +60,25 @@ fn focus_shortcut(
     }
 }
 
+pub(super) fn escape(
+    ctx: &egui::Context,
+    help_open: &mut bool,
+    selected: &mut Option<NodeId>,
+    clan: &mut ui::clan_view::ClanView,
+) {
+    if ctx.memory(|m| {
+        m.focused()
+            .is_some_and(|id| id != ui::keys::hold_focus_id())
+    }) {
+        ui::keys::focus_hold(ctx);
+    } else if *help_open {
+        *help_open = false;
+    } else if let Some(keep) = ui::selection::after_escape(selected.as_ref(), &clan.selection()) {
+        clan.set_selected(keep.as_ref());
+        *selected = keep;
+    }
+}
+
 impl StrongholdApp {
     pub(super) fn focus_selected_input_shortcut(&mut self, ctx: &egui::Context) {
         if self.search.is_open() || self.close.is_open() || self.ledger_panel.is_open() {

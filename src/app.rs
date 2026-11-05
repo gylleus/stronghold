@@ -38,7 +38,6 @@ mod wrap_up;
 use crate::actions::{ActionRunner, OrcaExecutor};
 use crate::clan::ClanData;
 use crate::claude::{ClaudeData, ClaudeWorker, SubagentInfo};
-use crate::detect::detect_prompt;
 use crate::hotkey::Hotkey;
 use crate::model::{ClanSnapshot, Node, NodeId, NodeKind, NodeState};
 use crate::notify::{NeedsInputDetector, Notifier};
@@ -57,6 +56,26 @@ const TICK: Duration = Duration::from_secs(1);
 const REPAINT_SOON: Duration = Duration::from_millis(1);
 /// How often UI state is saved while running (it is also saved on exit).
 const AUTOSAVE: Duration = Duration::from_secs(5);
+
+fn prompt_reference(
+    claude: &ClaudeData,
+    terminal: &crate::orca::Terminal,
+) -> Option<crate::prompt::TranscriptRef> {
+    if !terminal.connected
+        || !claude.identity_terminals.iter().any(|observed| {
+            observed.handle == terminal.handle
+                && observed.incarnation_id == terminal.incarnation_id
+                && observed.pty_id == terminal.pty_id
+        })
+    {
+        return None;
+    }
+    Some(crate::prompt::TranscriptRef {
+        path: claude
+            .prompt_conversation_path(&terminal.handle)?
+            .to_path_buf(),
+    })
+}
 
 /// Top-level application state.
 pub struct StrongholdApp {
@@ -444,6 +463,8 @@ impl StrongholdApp {
             .and_then(ui::terminal::watch_handle)
             .map(str::to_owned);
         if handle != self.watched_screen {
+            self.input.show_screen = false;
+            self.input.show_scrollback = false;
             self.poller.send(PollerCommand::WatchScreen(handle.clone()));
             self.watched_screen = handle;
             self.screen = None;
@@ -513,6 +534,8 @@ impl StrongholdApp {
             .as_deref()
             .and_then(|h| self.data.as_ref()?.terminals.iter().find(|t| t.handle == h));
         let review_rows = self.review_rows(now_ms);
+        let prompt_transcript =
+            terminal.and_then(|terminal| prompt_reference(self.claude_data.as_ref()?, terminal));
         let snapshot = self.snapshot.as_ref();
         let is_node = |id: &NodeId| snapshot.is_some_and(|s| s.node(id).is_some());
         let input = ui::terminal::PanelInput {
@@ -523,6 +546,11 @@ impl StrongholdApp {
                 .terminal_handle
                 .as_ref()
                 .and_then(|h| self.data.as_ref()?.needs_input.get(h)?.as_ref()),
+            sampled_pending: node
+                .terminal_handle
+                .as_ref()
+                .and_then(|h| self.data.as_ref()?.pending_prompts.get(h)?.as_ref()),
+            prompt_transcript: prompt_transcript.as_ref(),
             conversation: self.transcript.as_mut(),
             is_node: &is_node,
         };
@@ -605,6 +633,7 @@ impl StrongholdApp {
             if let (
                 crate::actions::Action::Send { handle, .. }
                 | crate::actions::Action::Shell { handle, .. }
+                | crate::actions::Action::CheckedSend { handle, .. }
                 | crate::actions::Action::CompleteTodo { handle, .. },
                 ui::terminal::InputKind::Text | ui::terminal::InputKind::SuggestedCommand,
             ) = (&request.action, request.kind)
@@ -840,19 +869,7 @@ impl StrongholdApp {
             }
             KeyCommand::Escape => {
                 self.hold_focus_request = None;
-                if ctx.memory(|m| {
-                    m.focused()
-                        .is_some_and(|id| id != ui::keys::hold_focus_id())
-                }) {
-                    ui::keys::focus_hold(ctx);
-                } else if self.help_open {
-                    self.help_open = false;
-                } else if let Some(keep) =
-                    ui::selection::after_escape(current, &self.clan.selection())
-                {
-                    self.clan.set_selected(keep.as_ref());
-                    self.selected = keep;
-                }
+                input_focus::escape(ctx, &mut self.help_open, &mut self.selected, &mut self.clan);
                 None
             }
             KeyCommand::OpenInOrca => {
@@ -1351,6 +1368,10 @@ impl eframe::App for StrongholdApp {
                     data.needs_input
                         .insert(screen.handle.clone(), verdict.clone());
                 }
+                if let Some(prompt) = old.pending_prompts.get(&screen.handle) {
+                    data.pending_prompts
+                        .insert(screen.handle.clone(), prompt.clone());
+                }
                 if let Some(composer) = old.composers.get(&screen.handle) {
                     data.composers.insert(screen.handle.clone(), *composer);
                 }
@@ -1382,19 +1403,42 @@ impl eframe::App for StrongholdApp {
                         data.terminals.clone(),
                     ));
             }
+            let sources = self
+                .data
+                .as_ref()
+                .into_iter()
+                .flat_map(|data| data.terminals.iter())
+                .filter_map(|t| {
+                    let agent = t.effective_identity()?.clone();
+                    Some((t.handle.clone(), (agent, prompt_reference(&claude, t)?)))
+                })
+                .collect();
+            self.poller
+                .send(crate::poller::PollerCommand::PromptSources(sources));
             self.claude_data = Some(claude);
             rebuild = true;
         }
         if let Some(update) = self.poller.latest_screen()
             && Some(&update.handle) == self.watched_screen.as_ref()
         {
+            if self.input.observe_prompt(&update) {
+                self.remove_attention(&NodeId::terminal(&update.handle));
+            }
             // The selected terminal's screen is read every 500 ms, fresher than the poller's
             // background sampling, so its prompt verdict overrides the sampled one.
-            if let Some(data) = &mut self.data {
+            if update.error.is_none()
+                && let Some(data) = &mut self.data
+            {
                 let agent = data
                     .terminal(&update.handle)
-                    .and_then(|t| t.agent_identity.clone());
-                let verdict = detect_prompt(&update.lines, agent.as_ref());
+                    .and_then(|t| t.effective_identity().cloned());
+                let prompt = update.pending_prompt.as_deref().cloned();
+                if data.pending_prompts.get(&update.handle) != Some(&prompt) {
+                    data.pending_prompts
+                        .insert(update.handle.clone(), prompt.clone());
+                    rebuild = true;
+                }
+                let verdict = crate::detect::detect_prompt(&update.lines, agent.as_ref());
                 if data.needs_input.get(&update.handle) != Some(&verdict) {
                     data.needs_input.insert(update.handle.clone(), verdict);
                     rebuild = true;
@@ -1554,6 +1598,9 @@ impl eframe::App for StrongholdApp {
         self.poll_quick_commands();
         self.run_finish_closes();
         for result in self.actions.poll() {
+            for command in result.action.prompt_refresh() {
+                self.poller.send(command);
+            }
             if matches!(result.action, crate::actions::Action::CompleteTodo { .. }) {
                 self.reports_panel.error = result
                     .outcome
@@ -1584,6 +1631,11 @@ impl eframe::App for StrongholdApp {
             self.orca_review_done(&result);
             self.control_action_done(&result);
             self.envoy_action_done(&result);
+            if result.outcome.is_ok()
+                && let crate::actions::Action::CheckedSend { handle, .. } = &result.action
+            {
+                self.remove_attention(&NodeId::terminal(handle));
+            }
             if self.input.on_result(&result, now_ms()) {
                 self.poller.send(PollerCommand::RefreshScreen);
             }
