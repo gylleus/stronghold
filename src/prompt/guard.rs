@@ -250,7 +250,7 @@ fn steps(prompt: &PendingPrompt, answer: &Answer) -> Result<Vec<Step>, Refusal> 
         Ok(())
     };
     match answer {
-        Answer::Cancel if prompt.kind != Kind::Queued => {
+        Answer::Cancel if prompt.can_cancel => {
             add(&mut steps, &state, TerminalInput::key(Key::Escape))
         }
         Answer::OpenQueued if prompt.kind == Kind::Queued => {
@@ -327,7 +327,9 @@ fn steps(prompt: &PendingPrompt, answer: &Answer) -> Result<Vec<Step>, Refusal> 
                 add(&mut steps, &state, TerminalInput::key(Key::Tab));
             }
         }
-        Answer::Advance if !prompt.progress.tabs.is_empty() => {
+        Answer::Advance
+            if prompt.agent == Some(AgentIdentity::Claude) && !prompt.progress.tabs.is_empty() =>
+        {
             add(&mut steps, &state, TerminalInput::key(Key::Tab))
         }
         Answer::Text { option, text } if prompt.agent == Some(AgentIdentity::Claude) => {

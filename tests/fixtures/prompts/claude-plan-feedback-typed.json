@@ -1,0 +1,206 @@
+{
+  "handle": "scratch",
+  "status": "running",
+  "tail": [
+    "────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────",
+    " Ready to code?",
+    " Here is Claude's plan:",
+    "╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌",
+    " Scratch plan",
+    " Create blue.txt containing blue.",
+    " Verify its contents.",
+    "╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌",
+    "────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────",
+    " Claude has written up a plan and is ready to execute. Would you like to proceed?",
+    "   1. Yes, and use auto mode",
+    "   2. Yes, manually approve edits",
+    " ❯ 3. Use green.txt instead of blue.txt. Do not implement yet.",
+    "      shift+tab to approve with this feedback",
+    " ctrl+g to edit in VS Code · plans/groovy-plotting-melody.md"
+  ],
+  "truncated": true,
+  "limited": false,
+  "oldestCursor": "2031",
+  "nextCursor": "4031",
+  "latestCursor": "4031",
+  "returnedLineCount": 44,
+  "tailRows": [
+    {
+      "wrapped": false,
+      "trailingSpaces": 0
+    },
+    {
+      "wrapped": false,
+      "trailingSpaces": 0
+    },
+    {
+      "wrapped": false,
+      "trailingSpaces": 0
+    },
+    {
+      "wrapped": false,
+      "trailingSpaces": 14
+    },
+    {
+      "wrapped": false,
+      "trailingSpaces": 0
+    },
+    {
+      "wrapped": false,
+      "trailingSpaces": 0
+    },
+    {
+      "wrapped": false,
+      "trailingSpaces": 0
+    },
+    {
+      "wrapped": false,
+      "trailingSpaces": 1
+    },
+    {
+      "wrapped": false,
+      "trailingSpaces": 1
+    },
+    {
+      "wrapped": false,
+      "trailingSpaces": 1
+    },
+    {
+      "wrapped": false,
+      "trailingSpaces": 1
+    },
+    {
+      "wrapped": false,
+      "trailingSpaces": 1
+    },
+    {
+      "wrapped": false,
+      "trailingSpaces": 1
+    },
+    {
+      "wrapped": false,
+      "trailingSpaces": 1
+    },
+    {
+      "wrapped": false,
+      "trailingSpaces": 1
+    },
+    {
+      "wrapped": false,
+      "trailingSpaces": 1
+    },
+    {
+      "wrapped": false,
+      "trailingSpaces": 1
+    },
+    {
+      "wrapped": false,
+      "trailingSpaces": 0
+    },
+    {
+      "wrapped": false,
+      "trailingSpaces": 0
+    },
+    {
+      "wrapped": false,
+      "trailingSpaces": 0
+    },
+    {
+      "wrapped": false,
+      "trailingSpaces": 0
+    },
+    {
+      "wrapped": false,
+      "trailingSpaces": 4
+    },
+    {
+      "wrapped": false,
+      "trailingSpaces": 73
+    },
+    {
+      "wrapped": false,
+      "trailingSpaces": 0
+    },
+    {
+      "wrapped": false,
+      "trailingSpaces": 0
+    },
+    {
+      "wrapped": false,
+      "trailingSpaces": 0
+    },
+    {
+      "wrapped": false,
+      "trailingSpaces": 0
+    },
+    {
+      "wrapped": false,
+      "trailingSpaces": 0
+    },
+    {
+      "wrapped": false,
+      "trailingSpaces": 0
+    },
+    {
+      "wrapped": false,
+      "trailingSpaces": 0
+    },
+    {
+      "wrapped": false,
+      "trailingSpaces": 0
+    },
+    {
+      "wrapped": false,
+      "trailingSpaces": 0
+    },
+    {
+      "wrapped": false,
+      "trailingSpaces": 0
+    },
+    {
+      "wrapped": false,
+      "trailingSpaces": 0
+    },
+    {
+      "wrapped": false,
+      "trailingSpaces": 0
+    },
+    {
+      "wrapped": false,
+      "trailingSpaces": 0
+    },
+    {
+      "wrapped": false,
+      "trailingSpaces": 0
+    },
+    {
+      "wrapped": false,
+      "trailingSpaces": 0
+    },
+    {
+      "wrapped": false,
+      "trailingSpaces": 0
+    },
+    {
+      "wrapped": false,
+      "trailingSpaces": 0
+    },
+    {
+      "wrapped": false,
+      "trailingSpaces": 0
+    },
+    {
+      "wrapped": false,
+      "trailingSpaces": 0
+    },
+    {
+      "wrapped": false,
+      "trailingSpaces": 0
+    },
+    {
+      "wrapped": false,
+      "trailingSpaces": 0
+    }
+  ],
+  "source": "screen"
+}

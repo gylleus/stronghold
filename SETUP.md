@@ -148,11 +148,11 @@ This idempotently adds `SessionStart`, `PreToolUse` (only `AskUserQuestion|ExitP
 and `PermissionRequest` entries while preserving other hooks, including Orca's.
 It installs two scripts in Stronghold's data directory. The prompt hook only saves
 input; it prints nothing and never approves or denies a tool. Pending payloads live
-in `pending-prompts/<session_id>/<unique-name>.json` with mode 0600. Readers try the
-newest 16 records, ignoring records older than a day or from another session. The
-script removes only its own session's files older than a day.
-
-Reinstall after upgrading from the former single-file prompt hook, then restart
+in `pending-prompts/<session_id>.json` with mode 0600, atomically replacing the
+prior record. Only that latest record can verify a dialog; older per-session
+folders are ignored. Records older than a day are pruned across all sessions.
+Without an exact hook-recorded session mapping, tool prompts remain view-only.
+Reinstall after upgrading the prompt hook, then restart
 existing Claude sessions. Without the hook, tool prompts are view-only with verbatim
 screen rows; chat answers require a matching structured source.
 `stronghold uninstall-hook` removes all three entries. The health doctor (top-bar health badge or `stronghold ctl health`) reports
