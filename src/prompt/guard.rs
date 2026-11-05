@@ -120,20 +120,13 @@ impl PromptIo for OrcaPromptIo<'_> {
         Ok(terminal)
     }
     fn read_screen(&self, handle: &str) -> Result<TerminalRead, String> {
-        #[derive(Deserialize)]
-        struct ScreenReply {
-            terminal: TerminalRead,
-        }
-        let mut args = crate::orca::commands::terminal_read_screen_args(handle);
-        // The preview budget can mark a tall native plan limited despite a complete live footer.
-        args.push("--limit=1000".into());
         self.client
             .clone()
             .timeout(Duration::from_secs(2))
-            .call::<ScreenReply, _>(&args)
-            .map(|r| r.terminal)
+            .terminal_read_screen(handle)
             .map_err(|e| e.to_string())
     }
+
     fn read_hook(&self, source: &TranscriptRef) -> Option<HookPrompt> {
         load_hook(source, &crate::claude::hook::data_dir())
     }
@@ -414,6 +407,62 @@ pub fn answer(
     outcome
 }
 
+/// Predict only native editor changes caused by our accepted key; every other row still matches.
+fn expected_after(
+    screen: &TerminalRead,
+    prompt: &PendingPrompt,
+    next: &State,
+) -> Result<Vec<Fingerprint>, Refusal> {
+    let mut rows = screen.tail.clone();
+    while rows.last().is_some_and(|r| r.trim().is_empty()) {
+        rows.pop();
+    }
+    if prompt.input_mode == InputMode::Menu && next.mode == InputMode::Text {
+        let footer = rows.last_mut().ok_or(Refusal::NoPrompt)?;
+        *footer = footer.replace(
+            " · Esc to cancel",
+            " · ctrl+g to edit in VS Code · Esc to cancel",
+        );
+    }
+    let inserted = prompt.input_mode == InputMode::Menu && next.mode == InputMode::Notes;
+    if inserted {
+        let footer = rows.last_mut().ok_or(Refusal::NoPrompt)?;
+        let indent = footer.len() - footer.trim_start().len();
+        *footer = format!(
+            "{}tab or esc to clear notes | enter to submit answer",
+            " ".repeat(indent)
+        );
+        rows.insert(rows.len() - 1, "›".into());
+    }
+    if next.mode == InputMode::Text
+        && let Buffer::Exact(text) = &next.buffer
+    {
+        let id = next.cursor.ok_or(Refusal::StateChanged)?;
+        let option = prompt.option(id).ok_or(Refusal::InvalidAnswer)?;
+        let suffix = format!("{id}. {}", option.label);
+        let at = rows
+            .iter()
+            .rposition(|r| r.trim_start_matches([' ', '❯']) == suffix)
+            .ok_or(Refusal::StateChanged)?;
+        let prefix = rows[at].find(". ").ok_or(Refusal::StateChanged)? + 2;
+        rows[at].truncate(prefix);
+        rows[at].push_str(text);
+    }
+    let mut fingerprints = vec![
+        parse_screen(&rows, prompt.agent.as_ref())
+            .ok_or(Refusal::NoPrompt)?
+            .fingerprint,
+    ];
+    // A newly inserted editor row can scroll exactly one old viewport row out.
+    if inserted && screen.truncated {
+        rows.remove(0);
+        if let Some(p) = parse_screen(&rows, prompt.agent.as_ref()) {
+            fingerprints.push(p.fingerprint);
+        }
+    }
+    Ok(fingerprints)
+}
+
 fn run(
     io: &dyn PromptIo,
     target: &PromptTarget,
@@ -447,21 +496,32 @@ fn run(
     }
     let steps = steps(&prompt, answer)?;
     outcome.total = steps.len();
-    let mut previous: Option<State> = None;
-    for step in steps {
+    let mut previous: Option<(State, Vec<Fingerprint>)> = None;
+    let mut expected = vec![fingerprint.clone()];
+    for (index, step) in steps.iter().enumerate() {
+        let mut matched = None;
         let mut ready = false;
         for attempt in 0..=25 {
             let (screen, current) = read(io, target)?;
-            if &current.fingerprint != fingerprint {
+            if !expected.contains(&current.fingerprint) {
+                if previous.as_ref().is_some_and(|(old, fp)| {
+                    fp.contains(&current.fingerprint) && old.matches(&screen, &current)
+                }) {
+                    if attempt < 25 {
+                        io.pause();
+                    }
+                    continue;
+                }
                 return Err(Refusal::Changed);
             }
             if step.before.matches(&screen, &current) {
                 ready = true;
+                matched = Some((screen, current));
                 break;
             }
             if previous
                 .as_ref()
-                .is_none_or(|old| !old.matches(&screen, &current))
+                .is_none_or(|(old, _)| !old.matches(&screen, &current))
             {
                 return Err(Refusal::StateChanged);
             }
@@ -472,6 +532,12 @@ fn run(
         if !ready {
             return Err(Refusal::EffectNotObserved);
         }
+        let next = if let Some(next) = steps.get(index + 1) {
+            let (screen, current) = matched.as_ref().unwrap();
+            expected_after(screen, current, &next.before)?
+        } else {
+            expected.clone()
+        };
         let receipt = io
             .send(&target.handle, &step.input)
             .map_err(|_| Refusal::DeliveryUnknown)?;
@@ -482,7 +548,8 @@ fn run(
             return Err(Refusal::DeliveryUnknown);
         }
         outcome.sent += 1;
-        previous = Some(step.before);
+        previous = Some((step.before.clone(), expected));
+        expected = next;
     }
     Ok(())
 }

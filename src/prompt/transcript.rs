@@ -73,7 +73,12 @@ pub(super) fn enrich_transcript(prompt: &mut PendingPrompt, transcript: &Transcr
 }
 
 pub(super) fn join_questions(prompt: &mut PendingPrompt, input: &Value) -> bool {
-    if prompt.question.trim().is_empty() {
+    if !prompt.controls_verified
+        || prompt
+            .question
+            .as_deref()
+            .is_none_or(|s| s.trim().is_empty())
+    {
         return false;
     }
     let Some(questions) = input["questions"].as_array() else {
@@ -98,9 +103,9 @@ pub(super) fn join_questions(prompt: &mut PendingPrompt, input: &Value) -> bool 
                 .filter(|o| o.role == OptionRole::Answer)
                 .collect();
             (if prompt.clipped_start {
-                prose(text).ends_with(&prose(&prompt.question))
+                prose(text).ends_with(&prose(prompt.question.as_deref().unwrap()))
             } else {
-                compatible(&prompt.question, text)
+                compatible(prompt.question.as_deref().unwrap(), text)
             }) && options.len() == visible.len()
                 && visible
                     .iter()
@@ -112,11 +117,13 @@ pub(super) fn join_questions(prompt: &mut PendingPrompt, input: &Value) -> bool 
         return false;
     }
     let (index, question) = candidates[0];
-    prompt.question = question["question"]
-        .as_str()
-        .or_else(|| question["title"].as_str())
-        .unwrap()
-        .into();
+    prompt.question = Some(
+        question["question"]
+            .as_str()
+            .or_else(|| question["title"].as_str())
+            .unwrap()
+            .into(),
+    );
     prompt.progress.current = Some(index + 1);
     prompt.progress.total = Some(questions.len());
     for (option, full) in prompt

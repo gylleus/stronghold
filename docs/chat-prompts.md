@@ -1,6 +1,6 @@
 # Pending prompts and guarded answers
 
-Verified 2026-11-04 by Karl's AI agent `prompt-model`, bead `myr-74j0.1`, against
+Reverified after structural rework 2026-11-05 by Karl's AI agent `prompt-model`, bead `myr-74j0.1`, against
 Claude Code 2.1.318 and Codex 0.162.1. Fixtures in `tests/fixtures/prompts/`
 include minimized, sanitized screen responses,
 `*-hook.json` hook payloads, and a pending transcript JSONL from owned scratch
@@ -15,9 +15,12 @@ transcript text. `enrich(prompt, hook, transcript)` uses the hook first.
 live session. `TranscriptRef { path }` identifies the conversation; its Claude
 session filename also identifies the pending-hook file.
 
-`PendingPrompt` contains `kind`, `question`, `options`, `progress`, `permission`,
+`PendingPrompt` contains `kind`, `question: Option<String>`, complete `rows`, `options`, `progress`, `permission`,
 `plan`, `plan_path`, `source`, `answerability`, `fingerprint`, `input_mode`, `text`,
 `agent`, `clipped`, `clipped_start`, and `choose_with_cursor`.
+If a question, command, diff or plan cannot be extracted without dropping payload rows,
+its field is absent: display the complete `rows` (or `permission.rows`). These are
+retained even for view-only dialogs. `screen_window(lines)` is shared by both read paths.
 Option IDs identify positions; `key: None` means there is no verified digit route.
 Trust, bypass and Claude preview dialogs use verified cursor navigation despite
 having no digit keys; `choose_with_cursor` records that screen-derived route.
@@ -55,62 +58,71 @@ Completed synchronous calls are excluded. Accepted asynchronous Codex calls rema
 eligible only when a matching live question is on screen. Plan Markdown is reduced
 to rendered prose for comparison with Claude's rendered plan.
 
-Tall native plans can lose their opening heading and show only the end. An
-ExitPlanMode **hook** can recover such a plan only when every visible plan row
-matches the nonempty normalized suffix and the native footer path matches
-`planFilePath`. There is no file reader. The screen-only fingerprint includes that
-suffix and footer path; a height change refuses the old click once. Ordinary plan
-prose wrapping at the same visible extent does not change the fingerprint. If the
-native opening has scrolled off while two delimiter rows remain, the frame stays
-view-only; suffix recovery requires exactly one closing delimiter.
+The guarded parser starts at the last nonblank footer and walks options upward to
+1, at one digit column. Only deeper-indented description rows may intervene, and
+only Claude's `❯` or Codex's `›` is a cursor. It does not cut at composer-like
+payload text. The legacy detector remains separate and retains its existing
+fixtures and classifications.
 
-A real question with 70-line option previews retained its full question at normal
-height (Claude replaced the large preview with a notice). At reduced height its
-beginning scrolled away, leaving a nonempty question suffix. The hook recovers it
-only when that suffix and all substantive option labels match. If no question rows
-are visible, labels alone cannot recover it: it stays view-only with an explicit
-note. That zero-question-row case is regression-tested by cropping the real capture;
-it was not observed in the normal or reduced-height captures. Cropped multi-select
-fixtures exercise the same refusal and hook-only suffix recovery. Source recovery from
-these suffix layouts requires a hook; transcript-only recovery stays conservative.
+There are three bounded native exceptions, approved by the coordinator from real
+captures: one exact Chat-about-this suffix directly below a solid rule; a bare Codex
+notes input directly above its exact notes footer; and the Claude review page ending
+with `1. Submit answers` and `2. Cancel`, with the review heading and a provider
+cursor. The multi-select's deeper-indented Next row is chrome. A composer below
+review options prevents the review grammar from matching.
 
-Every key re-reads both terminal identity and screen. The guard requires a connected,
-writable terminal of the same incarnation with the expected foreground agent,
-a running screen response, and no limited read. The action requests up to 1,000
-rows: the default preview budget marked the tall plan limited, while this larger
-bounded request returned the same visible rows without that flag. A response still
-marked limited is refused. Screen failure, missing prompt,
-changed fingerprint, unsupported controls, or missing full text sends zero steps
-before the first write. Later failure reports the exact accepted-step count.
-Live local identity coverage was 11/11: ten Claude terminals and one Codex terminal,
-including terminals whose Orca identity metadata was absent but process evidence
-was conclusive. No keys were sent to those other terminals. Remote process identity
-is not available through this local process probe and is refused.
+Claude permission classification starts with the approval line directly above the
+options. Bash/Tool use requires proceed; Create, Overwrite and Edit require the
+corresponding verb and matching subject basename. Multiple headings, extra payload
+delimiters, mismatches, and unknown headings stay view-only. The complete subject
+rows remain available; no shorter command or diff is exposed for ambiguous bounds.
+Codex command approvals retain every row from the first `$ ` through the row before
+the options, including subsequent command lines and any earlier dollar row in a
+reason. Checkbox state is read only immediately after `N. `, never from a label.
 
-Cursor and checkbox state are excluded from the fingerprint, but each navigation,
-checkbox toggle, text entry and Enter has explicit state preconditions. Stale
-checkbox frames are briefly polled without repeating a key; unexpected state stops
-the action. Verified digit submission is one step: there is no speculative extra Enter. Claude
-preview dialogs instead navigate to the target and verify its cursor before Enter.
-A real capture showed that digit 2 alone is accepted by Orca but ignored by this
-layout; the native Down + Enter route confirmed Blue in its tool result.
-Text insertion accepts no control characters. An existing text/notes edit mode
-cannot accidentally receive a digit answer. Options beyond nine are not answerable, including cursor routes.
+The fingerprint hashes the **entire shared screen window**, from its top through
+the footer, trimming trailing spaces only. Both poller and guard use the last 120
+nonblank rows, retaining blank rows inside that window, and the same bounded
+`--screen --limit=1000` read. Width changes, wrapping and background changes now
+invalidate a click once. There is no prose normalization or payload-based region
+selection. Cursor glyphs and checkbox state are normalized only on verified option
+rows; native tab-bar checkmarks are normalized too. The explicit preview exception
+is the right-hand gutter on verified native preview layouts, whose contents follow
+the cursor. Left-column text and all rows above the menu remain in the hash.
 
-Permission fingerprints include **all subject screen rows verbatim**, trimming
-trailing spaces only. This includes command, file, diff and tool arguments. A change
-in internal spaces or line boundaries changes the fingerprint. Coordinator-approved
-exception to the original wrapping requirement: resizing a permission dialog
-refuses the old click once; the next click uses the freshly displayed fingerprint.
-A real 180-word Bash command remained fully visible at widths 152 and 100. The old
-snapshot refused with zero steps; the refreshed snapshot accepted one. It wrapped
-but did not clip, so no clipped-command hook override was needed or enabled.
-Truly clipped permission subjects and option labels remain view-only. Transcripts never relax them. Permission frames with duplicate headings or
-footer-like or composer-like text inside the subject also remain view-only; every subject row stays
-in the fingerprint, including text that resembles dialog chrome. A permission
-heading left above a later composer also forces view-only status until that
-scrollback leaves the screen. Competing question headers or extra native plan
-delimiters similarly stay view-only.
+A real Overwrite-file prompt retained one fingerprint across five reads over 34.4
+seconds without any volatile rows. A separate Codex async series exposed two native
+volatile classes. With coordinator approval, exact `• Working (...)` and
+`• Waiting for background terminal (...)` timer rows are excluded only above the
+earliest dialog boundary; the existing Claude spinner classifier has the same
+boundary restriction. A matching row inside payload remains hashed. In the queued
+state only, an exact optional ` · <n>s` age on the native question-count row is
+removed when immediately between the queue header and answer hint. The count,
+indentation and every other row remain hashed. These are the only timer exceptions. After both exceptions, five live async reads
+over 35.6 seconds retained one fingerprint; OpenQueued and Choose each accepted
+one step.
+Tall plans can use a hook only when every visible row matches the full plan's
+nonempty suffix and the native footer path matches `planFilePath`; a normal full
+plan must match in full. Question suffixes likewise require visible text and every
+substantive label. A captured duplicated viewport (`claude-question-suffix`) now
+stays view-only: cutting at its old apparent footer would discard screen identity.
+Source joins cannot turn unverified controls into answerable ones.
+
+Every key re-reads terminal identity and screen. The guard requires a connected,
+writable terminal of the same incarnation, the expected foreground agent, a running
+screen response and `limited: false`. A limited read is refused even when the footer
+looks complete. Before the first write, changed fingerprint, missing prompt,
+unsupported controls or unavailable full text sends zero keys. Later failure reports
+accepted steps. There is no speculative Enter after a digit submission.
+
+Cursor movement, checkbox toggles and buffers have separate state preconditions.
+Text/notes entry predicts the exact native footer and buffer changes caused by its
+own accepted key, then checks the complete resulting fingerprint before continuing.
+Adding the Codex notes row may grow the screen or scroll exactly one old top row;
+both exact expected screens are checked. Unrelated changes still stop the action.
+Text insertion accepts no control characters, and an already-open editor cannot
+receive a new digit answer. Preview choices and unnumbered trust/bypass menus use
+cursor navigation and Enter. Positions above nine remain unavailable.
 
 Remaining races are explicit: another terminal writer or the CLI can change state
 between the last read and send; Orca has no compare-and-send operation. Reads use a
@@ -122,7 +134,9 @@ Busy unselected async questions may wait for sampling until the terminal is idle
 Text with repeated/trailing spaces or wrapping can fail the post-insertion buffer
 check safely, leaving it typed but unsubmitted. Preview layouts with wrapped
 footers have not been elicited; their key route remains an audit gap. These
-non-blocking layout and capture gaps are tracked in `myr-74j0.3`.
+non-blocking layout and capture gaps are tracked in `myr-74j0.3`. Unknown permission
+headings, wrapped native footers, repeated question viewports, and extra native
+plan delimiters fail closed and retain all rows.
 
 ## Capture matrix
 
@@ -137,11 +151,11 @@ renders it. “Partial” retains visible text with unavailable full text marked
 | Claude multi-select | `claude-multi`, `claude-after-digit` | Labels, descriptions, checked state; full | Digit toggles; cursor stays in place; Tab advances |
 | Claude multiple questions / review | `claude-progress`, `claude-review` | Tab names, question, review; full | Tab advances; review digit 1 submits |
 | Claude free text | `claude-free-text`, `claude-typed` | Free-text option and active buffer; full | Digit opens editor, literal text, Enter |
-| Claude option preview | `claude-preview-before`/`down`, `claude-tall-question`, `claude-question-suffix`; older `tests/fixtures/screens/claude_choice_preview_2026_10_19.txt` | Full hook preview and question recovery | Digits are ignored in preview dialogs; guarded Down + Enter accepted 2/2 steps and the latest transcript confirmed Blue; replay refused with zero keys |
+| Claude option preview | `claude-preview-before`/`down`, `claude-tall-question`, `claude-question-suffix` (duplicated viewport stays view-only); older `tests/fixtures/screens/claude_choice_preview_2026_10_19.txt` | Full hook preview and question recovery | Digits are ignored in preview dialogs; guarded Down + Enter accepted 2/2 steps and the latest transcript confirmed Blue; replay refused with zero keys |
 | Claude preview notes editor | `claude-preview-notes` | Full text when visible; editing mode is separate | New choice actions refused while notes editor is open |
 | Claude Chat about this | Real hook scratch capture, numbered option 4; `claude-preview-chat-before`/`down1`/`target` | Full | Digit 4 in ordinary dialogs; cursor navigation + Enter for unnumbered preview Chat |
 | Claude Bash | `claude-bash`, `claude-long-bash`, `claude-long-bash-narrow` | Command, explanatory text, verbatim subject rows; full | Digit 1 submits; resize refusal/fresh success verified |
-| Claude Write / Edit | `claude-write-permission`, `claude-edit` | Path and numbered diff; full when visible | Digit 1 submits |
+| Claude Write / Overwrite / Edit | `claude-write-permission`, `claude-overwrite`, `claude-edit` | Path and numbered diff; full when visible | Digit 1 submits |
 | Claude MCP tool | `claude-mcp` | Tool name/arguments; full | Digit 1 submits a scratch echo MCP call |
 | Claude subagent Bash | `claude-subagent-permission` and hook payload | Parent screen has `from the general-purpose agent`; hook has parent session and agent ID; full | Guarded digit 1 accepted; hook joined the subject |
 | Claude ExitPlanMode | `claude-hook-plan`, `claude-plan`, `claude-long-plan` | Native plan or suffix visible; hook supplies full Markdown | Guarded digit 2 selects manual edit approval; 16,389-character suffix recovery verified |
@@ -215,7 +229,7 @@ documents injected plan text. The captures above verify the installed version.
 ## Load-bearing facts checked
 
 The old detector discarded the rows above `first_row`, while the pane showed
-“Choose an answer”; the new legacy wrapper projects from the shared parser. Existing
+“Choose an answer”; legacy detection now runs separately from strict pending-prompt parsing. Existing
 state detection fixtures retain their classifications. Blind raw-key routes still
 exist because pane changes belong to the following track. `needs_input` still also
 means unanswered reports or prose questions, neither of which invents a live dialog.
@@ -228,8 +242,7 @@ a real parent-screen Bash dialog, parent-session hook record with agent ID, and
 one-step guarded answer were captured. Its tool call lives under the subagent
 transcript, so the hook closes the parent-transcript gap.
 
-The spawn verifier's older modal grammar is reused for legacy numbered trust and
-bypass recognition. Real current Claude menus are unnumbered and default to No;
+Real current Claude trust and bypass menus are unnumbered and default to No;
 the existing spawn path mishandles these independently. That issue is tracked as
 `myr-w677`; this track does not alter `src/spawn`.
 
@@ -257,3 +270,27 @@ verdicts are under `~/Documents/agents/tracks/myr-74j0-prompt-model-review/` and
 from the live Dolt bead `myr-74j0.1` (the passive JSONL export may lag). Unit tests exercise the shared parser,
 source matching, source age, full long input retention, key preconditions, failures
 and partial sends; mutation checks deliberately break the guard and require red tests.
+
+## REWORK-1 evidence
+
+The independent probe became five regression groups, all red against `af9d821` and
+all green after the structural rewrite. Added tests cover the native suffix/review
+exceptions, provider glyphs and same-column interruptions, matching overwrite
+approval/path, complete fields across every permission/question fixture, a screen
+over 120 rows, limited reads and unrelated changes during editor transitions.
+Three mutations restored the old last-cursor label projection, skipped approval/type
+agreement, and selected only the first two payload rules; each was killed by an
+assertion in its corresponding regression, rather than a compilation failure.
+
+Fresh owned-terminal E2E used the actual `OrcaExecutor` path: Claude overwrite
+accepted 1/1 steps and changed scratch `sample.txt` from alpha to beta; multi-select
+accepted 3/3, free text 3/3, and review 1/1. Codex command approval accepted 1/1 and
+notes on Blue accepted 4/4; async OpenQueued and the subsequent choice each
+accepted 1/1. The hook recovered the full 11,982-character Claude
+question and accepted 1/1; unlike the earlier timing audit, this fresh session had
+already persisted the call in raw JSONL before the answer. The source selected was
+still the matching hook, and no missing-persistence claim is made for this rerun.
+Old snapshots after completion returned zero-key `NoPrompt` refusals. Output captures,
+red-test logs, mutation logs and gate logs are in the `rework-1` subdirectory of the
+durable report directory above. No worker-owned review round was run for this
+rework; the coordinator owns the independent review and merge gate.

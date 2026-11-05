@@ -1,75 +1,83 @@
 use super::*;
 use crate::detect::PromptKind;
 
-pub fn parse_screen(lines: &[String], agent: Option<&AgentIdentity>) -> Option<PendingPrompt> {
-    let rows: Vec<&str> = lines.iter().map(|l| l.trim_end()).collect();
-    let end = rows.iter().rposition(|l| !is_blank(l))? + 1;
-    let rows = &rows[..end];
-    let tail: Vec<String> = rows
+/// Both the poller and guarded reads use the same 120 nonblank row window.
+/// Blank rows inside it remain payload, including blank command lines.
+pub fn screen_window(lines: &[String]) -> &[String] {
+    let end = lines
+        .iter()
+        .rposition(|r| !is_blank(r))
+        .map_or(0, |i| i + 1);
+    let start = lines[..end]
+        .iter()
+        .enumerate()
+        .rev()
+        .filter(|(_, r)| !is_blank(r))
+        .nth(119)
+        .map_or(0, |(i, _)| i);
+    &lines[start..end]
+}
+
+pub(crate) fn detect_legacy(lines: &[String], agent: Option<&AgentIdentity>) -> Option<PromptKind> {
+    let rows: Vec<_> = lines.iter().map(|r| r.trim_end()).collect();
+    let end = rows.iter().rposition(|r| !is_blank(r))? + 1;
+    let tail: Vec<_> = rows[..end]
         .iter()
         .rev()
-        .filter(|l| !is_blank(l))
+        .filter(|r| !is_blank(r))
         .take(TAIL_ROWS)
-        .map(|l| l.to_lowercase())
+        .map(|r| r.to_lowercase())
         .collect();
     let start = if contains_any(&tail, MENU_HINTS) {
         0
     } else {
         end.saturating_sub(SCREEN_WINDOW)
     };
-    let window = &rows[start..];
+    let window = &rows[start..end];
     let from = window
         .iter()
-        .rposition(|l| is_input_line(l, agent))
+        .rposition(|r| is_input_line(r, agent))
         .map_or(0, |i| i + 1);
-    let legacy = legacy_region(&window[from..]);
+    legacy_region(&window[from..])
+}
+
+pub(crate) fn parse_preview(text: &str) -> Option<PromptKind> {
+    legacy_region(&text.lines().collect::<Vec<_>>())
+}
+
+pub fn parse_screen(lines: &[String], agent: Option<&AgentIdentity>) -> Option<PendingPrompt> {
+    let rows: Vec<_> = screen_window(lines).iter().map(|r| r.trim_end()).collect();
+    let legacy = detect_legacy(lines, agent);
     let lower = rows.iter().map(|r| r.to_lowercase()).collect::<Vec<_>>();
-
-    if let Some(prompt) = special(rows, &lower, agent, legacy.clone()) {
-        return Some(prompt);
+    let mut p = if let Some(p) = special(&rows, &lower, agent) {
+        p
+    } else {
+        parse_dialog(&rows, agent, legacy)?
+    };
+    p.rows = rows.iter().map(|r| r.to_string()).collect();
+    if p.kind == Kind::Auth {
+        p.rows = redact(&p.rows.join("\n"))
+            .lines()
+            .map(str::to_owned)
+            .collect();
     }
-    let notes = tail.iter().any(|r| r.contains("tab or esc to clear notes"));
-    let preview_menu = agent == Some(&AgentIdentity::Claude)
-        && rows
-            .last()
-            .is_some_and(|row| row.contains("n to add notes"));
-    let from = rows
-        .iter()
-        .enumerate()
-        .rev()
-        .find(|(_, l)| {
-            is_input_line(l, agent)
-                && !(notes && l.trim() == "›")
-                && !(preview_menu
-                    && l.trim().trim_start_matches(CURSORS).trim() == "Chat about this")
-        })
-        .map_or(0, |(i, _)| i + 1);
-    if let Some(header) = rows[..from]
-        .iter()
-        .position(|row| is_permission_heading(row))
-    {
-        let mut prompt = parse_region(&rows[header..], agent, legacy, notes)?;
-        prompt.answerability =
-            Answerability::ViewOnly("Ambiguous permission dialog boundaries".into());
-        return Some(prompt);
+    if p.fingerprint_rows.is_empty() {
+        p.fingerprint_rows = rows.iter().map(|r| r.to_string()).collect();
     }
-    parse_region(&rows[from..], agent, legacy, notes)
+    if matches!(p.kind, Kind::Trust | Kind::Bypass) {
+        for row in p.fingerprint_rows.iter_mut().rev().skip(1).take(2) {
+            *row = row.replace('❯', " ");
+        }
+    }
+    p.refresh_fingerprint();
+    Some(p)
 }
 
-pub(crate) fn parse_preview(text: &str) -> Option<PendingPrompt> {
-    let rows = text.lines().map(str::trim_end).collect::<Vec<_>>();
-    parse_region(&rows, None, legacy_region(&rows), false)
-}
-
-fn empty(
-    kind: Kind,
-    question: String,
-    agent: Option<&AgentIdentity>,
-    legacy: Option<PromptKind>,
-) -> PendingPrompt {
+fn empty(kind: Kind, question: String, agent: Option<&AgentIdentity>) -> PendingPrompt {
     PendingPrompt {
         kind,
-        question,
+        question: Some(question),
+        rows: vec![],
         options: vec![],
         progress: Progress::default(),
         permission: None,
@@ -79,78 +87,584 @@ fn empty(
         source: TextSource::Screen,
         answerability: Answerability::ViewOnly("Unverified controls".into()),
         fingerprint: Fingerprint(String::new()),
+        fingerprint_rows: vec![],
+        controls_verified: false,
         input_mode: InputMode::Menu,
         choose_with_cursor: false,
         text: None,
         clipped: false,
         agent: agent.cloned(),
-        legacy,
     }
 }
 
 fn rule(row: &str) -> bool {
-    let row = row.trim();
-    row.chars().count() >= 3 && row.chars().all(|c| "─━╌-═│╭╮╰╯".contains(c))
+    let r = row.trim();
+    r.chars().count() >= 3 && r.chars().all(|c| "─━╌-═│╭╮╰╯".contains(c))
 }
-
+fn solid(row: &str) -> bool {
+    let r = row.trim();
+    r.len() >= 9 && r.chars().all(|c| c == '─')
+}
+fn body(rows: &[&str]) -> String {
+    rows.join("\n")
+}
 fn permission_heading(row: &str) -> &str {
     row.trim()
         .split_once(" · from the ")
-        .map_or(row.trim(), |(heading, _)| heading)
+        .map_or(row.trim(), |(h, _)| h)
 }
-
 fn is_permission_heading(row: &str) -> bool {
     matches!(
         permission_heading(row),
-        "Bash command" | "Create file" | "Edit file" | "Tool use"
-    ) || row
-        .trim()
-        .starts_with("Would you like to run the following command")
-        || row
-            .trim()
-            .starts_with("Would you like to make the following edits")
+        "Bash command"
+            | "Create file"
+            | "Overwrite file"
+            | "Edit file"
+            | "Tool use"
+            | "Would you like to run the following command?"
+            | "Would you like to make the following edits?"
+    )
 }
-
 fn footer(row: &str) -> bool {
     let r = row.trim().to_lowercase();
-    r.starts_with("enter to select")
-        || r.starts_with("enter to confirm")
-        || r.starts_with("enter select")
-        || r.starts_with("enter submit")
-        || r.starts_with("esc to ")
-        || r.starts_with("tab to ")
-        || r.starts_with("tab or esc")
-        || r.starts_with("press enter")
+    [
+        "enter to select",
+        "enter to confirm",
+        "enter select",
+        "enter submit",
+        "esc to cancel",
+        "esc to go back",
+        "tab to add notes",
+        "tab or esc to clear notes",
+        "press enter to confirm",
+        "ctrl+g to edit",
+    ]
+    .iter()
+    .any(|s| r.starts_with(s))
 }
 
-fn body(rows: &[&str]) -> String {
-    rows.iter()
-        .filter(|r| !rule(r))
-        .map(|r| r.trim().trim_start_matches('│').trim())
-        .collect::<Vec<_>>()
-        .join("\n")
+struct NativeOption<'a> {
+    column: usize,
+    number: u32,
+    cursor: bool,
+    label: &'a str,
+    checked: Option<bool>,
+}
+fn native_option(row: &str, glyph: char) -> Option<NativeOption<'_>> {
+    let column = row.chars().position(|c| c.is_ascii_digit())?;
+    let prefix: String = row.chars().take(column).collect();
+    if !prefix.chars().all(|c| c == ' ' || c == glyph) || prefix.matches(glyph).count() > 1 {
+        return None;
+    }
+    let rest = &row[prefix.len()..];
+    let (number, label) = rest.split_once(". ")?;
+    if number.is_empty() || !number.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    let checked = ["[ ]", "[x]", "[X]", "[✓]", "[✔]", "☐", "☑", "☒"]
+        .iter()
+        .find(|m| label.starts_with(**m))
+        .map(|m| !matches!(*m, "[ ]" | "☐"));
+    Some(NativeOption {
+        column,
+        number: number.parse().ok()?,
+        cursor: prefix.contains(glyph),
+        label,
+        checked,
+    })
+}
+
+struct NativeMenu {
+    options: Vec<usize>,
+    end: usize,
+    chat: Option<usize>,
+    preview: Option<usize>,
+    notes: bool,
+    review: bool,
+}
+fn native_menu(rows: &[&str], glyph: char) -> Option<NativeMenu> {
+    let last = rows.len().checked_sub(1)?;
+    let review = glyph == '❯'
+        && rows[last].trim_start_matches([' ', glyph]) == "2. Cancel"
+        && last > 0
+        && rows[last - 1].trim_start_matches([' ', glyph]) == "1. Submit answers"
+        && rows[..last - 1]
+            .iter()
+            .any(|r| r.trim() == "Review your answers");
+    if !review && !footer(rows[last]) {
+        return None;
+    }
+    let notes = rows[last].trim() == "tab or esc to clear notes | enter to submit answer";
+    let mut end = if review { rows.len() } else { last };
+    if notes {
+        if rows.get(end.checked_sub(1)?)?.trim() != "›" {
+            return None;
+        }
+        end -= 1;
+    }
+    let mut chat = None;
+    if glyph == '❯' && end >= 2 {
+        let r = rows[end - 1];
+        let label = native_option(r, glyph)
+            .map(|o| o.label)
+            .unwrap_or_else(|| r.trim_start_matches([' ', glyph]));
+        if label == "Chat about this" && solid(rows[end - 2]) {
+            chat = Some(end - 1);
+            end -= 2;
+        }
+    }
+    // Anchor at the bottom option, never at a cursor found in agent-written text.
+    let bottom = (0..end)
+        .rev()
+        .find(|&i| native_option(rows[i], glyph).is_some())?;
+    let option = native_option(rows[bottom], glyph)?;
+    let column = option.column;
+    let deeper = |r: &str| is_blank(r) || r.chars().take_while(|c| *c == ' ').count() > column;
+    if !rows[bottom + 1..end].iter().all(|r| deeper(r)) {
+        return None;
+    }
+    let mut options = vec![bottom];
+    let mut number = option.number;
+    for at in (0..bottom).rev() {
+        if number == 1 {
+            break;
+        }
+        if let Some(o) = native_option(rows[at], glyph).filter(|o| o.column == column) {
+            if o.number + 1 != number {
+                return None;
+            }
+            options.push(at);
+            number = o.number;
+        } else if !deeper(rows[at]) {
+            return None;
+        }
+    }
+    if number != 1 || options.len() < 2 {
+        return None;
+    }
+    options.reverse();
+    if let Some(at) = chat
+        && let Some(o) = native_option(rows[at], glyph)
+        && (o.column != column || o.number != options.len() as u32 + 1)
+    {
+        return None;
+    }
+    if review
+        && (options.len() != 2
+            || !options
+                .iter()
+                .any(|&i| native_option(rows[i], glyph).unwrap().cursor))
+    {
+        return None;
+    }
+    let preview = (glyph == '❯' && rows[last].contains("n to add notes"))
+        .then(|| {
+            rows[options[0]..end]
+                .iter()
+                .find_map(|r| r.chars().position(|c| c == '┌'))
+        })
+        .flatten();
+    Some(NativeMenu {
+        options,
+        end,
+        chat,
+        preview,
+        notes,
+        review,
+    })
+}
+
+fn parse_dialog(
+    rows: &[&str],
+    agent: Option<&AgentIdentity>,
+    legacy: Option<PromptKind>,
+) -> Option<PendingPrompt> {
+    let glyph = match agent {
+        Some(AgentIdentity::Claude) => '❯',
+        Some(AgentIdentity::Codex) => '›',
+        _ => '\0',
+    };
+    let Some(menu) = native_menu(rows, glyph) else {
+        return legacy.clone().map(|_| empty(Kind::Menu, body(rows), agent));
+    };
+    let first = menu.options[0];
+    let above = &rows[..first];
+    let approval = above.last().map(|r| r.trim()).unwrap_or("");
+    let mut p = empty(Kind::Menu, body(above), agent);
+    p.controls_verified = true;
+    p.fingerprint_rows = rows.iter().map(|r| r.to_string()).collect();
+    p.choose_with_cursor = menu.preview.is_some();
+    let mut option_rows = menu.options.clone();
+    if let Some(at) = menu.chat {
+        option_rows.push(at);
+    }
+    for (index, &at) in option_rows.iter().enumerate() {
+        let native = native_option(rows[at], glyph);
+        let left: String = rows[at]
+            .chars()
+            .take(menu.preview.unwrap_or(usize::MAX))
+            .collect();
+        let text = native_option(&left, glyph)
+            .map(|o| o.label)
+            .unwrap_or("Chat about this");
+        let checked = native.as_ref().and_then(|o| o.checked);
+        let text = strip_checkbox(text).unwrap_or(text);
+        let (label, inline) = if glyph == '›' {
+            text.split_once("  ").unwrap_or((text, ""))
+        } else {
+            (text, "")
+        };
+        let last = index + 1 == menu.options.len();
+        let role = if Some(at) == menu.chat {
+            OptionRole::Chat
+        } else if last
+            && (label.starts_with("Type something")
+                || (glyph == '›' && matches!(label, "None of the above" | "Other")))
+        {
+            OptionRole::FreeText
+        } else {
+            OptionRole::Answer
+        };
+        let end = menu.options.get(index + 1).copied().unwrap_or(menu.end);
+        let mut description = vec![inline.trim().to_owned()];
+        if at < end {
+            description.extend(
+                rows[at + 1..end]
+                    .iter()
+                    .map(|r| {
+                        r.chars()
+                            .take(menu.preview.unwrap_or(usize::MAX))
+                            .collect::<String>()
+                    })
+                    .filter(|r| !(last && checked.is_some() && r.trim() == "Next"))
+                    .map(|r| r.trim().to_owned()),
+            );
+        }
+        let cursor = native
+            .as_ref()
+            .map_or_else(|| rows[at].trim_start().starts_with(glyph), |o| o.cursor);
+        p.options.push(PromptOption {
+            id: index as u32 + 1,
+            label: label.trim().into(),
+            description: description.join("\n").trim().into(),
+            preview: None,
+            key: (!p.choose_with_cursor)
+                .then_some(index as u8 + 1)
+                .filter(|n| *n <= 9),
+            selected: checked == Some(true),
+            cursor,
+            role,
+        });
+        let mut normalized = left.replacen(glyph, " ", 1);
+        if let Some(o) = native
+            && o.checked.is_some()
+        {
+            let prefix = normalized.find(". ").unwrap() + 2;
+            let rest = &normalized[prefix..];
+            let end = if rest.starts_with('[') {
+                rest.find(']').unwrap() + 1
+            } else {
+                rest.chars().next().unwrap().len_utf8()
+            };
+            normalized = format!("{}[ ]{}", &normalized[..prefix], &rest[end..]);
+        }
+        p.fingerprint_rows[at] = normalized.trim_end().into();
+    }
+    if let Some(column) = menu.preview {
+        // Only the native preview gutter follows cursor movement; all left-column rows remain.
+        for at in first..menu.end {
+            p.fingerprint_rows[at] = p.fingerprint_rows[at]
+                .chars()
+                .take(column)
+                .collect::<String>()
+                .trim_end()
+                .into();
+        }
+        let preview = rows[first..menu.end]
+            .iter()
+            .map(|r| r.chars().skip(column).collect::<String>())
+            .collect::<Vec<_>>()
+            .join("\n");
+        if let Some(o) = p.options.iter_mut().find(|o| o.cursor) {
+            o.preview = Some(preview);
+        }
+        if p.options
+            .last()
+            .is_some_and(|o| o.role == OptionRole::Chat && o.cursor)
+        {
+            for o in p.options.iter_mut().rev().skip(1) {
+                o.cursor = false;
+            }
+        }
+    }
+    let tabs: Vec<_> = above
+        .iter()
+        .enumerate()
+        .filter(|(i, r)| {
+            glyph == '❯'
+                && *i > 0
+                && solid(rows[*i - 1])
+                && r.contains(['☐', '☒'])
+                && (r.trim().starts_with(['☐', '☒']) || r.trim().starts_with("← "))
+        })
+        .map(|(i, _)| i)
+        .collect();
+    let headings: Vec<_> = above
+        .iter()
+        .enumerate()
+        .filter(|(_, r)| is_permission_heading(r))
+        .map(|(i, _)| i)
+        .collect();
+    let plan = approval == "Implement this plan?"
+        || approval
+            == "Claude has written up a plan and is ready to execute. Would you like to proceed?";
+    if menu.review {
+        p.kind = Kind::Review;
+        p.progress.review = true;
+        p.answerability = Answerability::Supported;
+    } else if plan {
+        p.kind = Kind::Plan;
+        p.question = Some(approval.into());
+        parse_plan(&mut p, above, rows.last().unwrap());
+        if !headings.is_empty() {
+            p.answerability = Answerability::ViewOnly("Conflicting dialog headings".into());
+            p.controls_verified = false;
+        }
+    } else if approval.starts_with("Do you want to ")
+        || (glyph == '›'
+            && rows.last().unwrap().trim() == "Press enter to confirm or esc to cancel")
+    {
+        p.kind = Kind::Permission;
+        parse_permission(&mut p, above, &headings, glyph);
+    } else if glyph == '❯' && (menu.chat.is_some() || !tabs.is_empty()) {
+        p.kind = if menu
+            .options
+            .iter()
+            .any(|&i| native_option(rows[i], glyph).unwrap().checked.is_some())
+        {
+            Kind::MultiSelect
+        } else {
+            Kind::Question
+        };
+        if tabs.len() == 1 {
+            let at = tabs[0];
+            p.question = Some(
+                rows[at + 1..first]
+                    .iter()
+                    .map(|r| r.trim().trim_start_matches('│').trim())
+                    .collect::<Vec<_>>()
+                    .join("\n"),
+            );
+            p.progress.tabs = rows[at]
+                .trim_matches(['←', '→', ' '])
+                .split(['☐', '☒', '✔'])
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_owned)
+                .collect();
+            p.progress.total = Some(p.progress.tabs.iter().filter(|s| *s != "Submit").count());
+            p.fingerprint_rows[at] = p.fingerprint_rows[at].replace('☒', "☐");
+            p.answerability = Answerability::Supported;
+        } else if tabs.is_empty()
+            && !above
+                .iter()
+                .any(|r| footer(r) || is_input_line(r, agent) || parse_option(r).is_some())
+        {
+            p.question = Some(
+                above
+                    .iter()
+                    .map(|r| r.trim().trim_start_matches('│').trim())
+                    .collect::<Vec<_>>()
+                    .join("\n"),
+            );
+            p.clipped_start = true;
+        } else {
+            p.question = None;
+            p.controls_verified = false;
+            p.clipped_start = tabs.is_empty();
+        }
+    } else if glyph == '›'
+        && matches!(
+            approval,
+            "Select Model and Effort" | "Select Reasoning Level"
+        )
+    {
+        p.question = Some(approval.into());
+        p.answerability = Answerability::Supported;
+    } else if glyph == '›' {
+        let starts: Vec<_> = above
+            .iter()
+            .enumerate()
+            .filter(|(_, r)| {
+                r.trim().starts_with("Question ") || r.trim() == "• Queued follow-up inputs"
+            })
+            .map(|(i, _)| i)
+            .collect();
+        if let [at] = starts[..] {
+            p.kind = Kind::Question;
+            p.question = Some(body(&above[at + 1..]));
+            if let Some((a, b)) = rows[at]
+                .split_whitespace()
+                .nth(1)
+                .and_then(|s| s.split_once('/'))
+            {
+                p.progress.current = a.parse().ok();
+                p.progress.total = b.parse().ok();
+            }
+            p.answerability = Answerability::Supported;
+        }
+    }
+    if menu.notes {
+        p.input_mode = InputMode::Notes;
+    }
+    if matches!(p.kind, Kind::Question | Kind::MultiSelect)
+        && rows.last().unwrap().contains("ctrl+g to edit")
+    {
+        p.input_mode = InputMode::Text;
+        if let Some(o) = p.options.iter_mut().find(|o| o.cursor) {
+            o.role = OptionRole::FreeText;
+            p.text = (!o.label.starts_with("Type something")).then(|| o.label.clone());
+        }
+    }
+    p.clipped = p.clipped_start
+        || p.options
+            .iter()
+            .any(|o| o.role == OptionRole::Answer && clipped(&o.label))
+        || p.question.as_deref().is_some_and(clipped)
+        || p.plan.as_deref().is_some_and(clipped)
+        || p.permission
+            .as_ref()
+            .is_some_and(|s| s.rows.iter().any(|r| clipped(r)));
+    if p.clipped {
+        p.answerability = Answerability::ViewOnly("Only part of the prompt is visible".into());
+    }
+    if p.question.as_ref().is_none_or(|s| s.trim().is_empty()) {
+        p.answerability = Answerability::ViewOnly("Question boundaries are not visible".into());
+    }
+    Some(p)
+}
+
+fn parse_permission(p: &mut PendingPrompt, rows: &[&str], headings: &[usize], glyph: char) {
+    let mut subject = PermissionSubject {
+        rows: rows.iter().map(|r| r.to_string()).collect(),
+        ..Default::default()
+    };
+    p.question = None;
+    if let [at] = *headings {
+        subject.rows = rows[at..].iter().map(|r| r.to_string()).collect();
+        let heading = permission_heading(rows[at]);
+        let approval = rows.last().unwrap().trim();
+        if glyph == '›' && heading == "Would you like to run the following command?" {
+            // Reason text may itself start with '$'; retain the entire first-dollar suffix.
+            if let Some(start) =
+                (at + 1..rows.len()).find(|&i| rows[i].trim_start().starts_with("$ "))
+            {
+                subject.command = Some(body(&rows[start..]));
+                p.answerability = Answerability::Supported;
+            }
+        } else {
+            let expected = match heading {
+                "Bash command" | "Tool use" => Some("Do you want to proceed?".to_owned()),
+                "Create file" | "Overwrite file" | "Edit file" => {
+                    subject.file = rows.get(at + 1).map(|r| r.trim().to_owned());
+                    let file = subject
+                        .file
+                        .as_deref()
+                        .and_then(|s| std::path::Path::new(s).file_name())
+                        .and_then(|s| s.to_str());
+                    file.map(|f| {
+                        format!(
+                            "Do you want to {} {f}?",
+                            match heading {
+                                "Create file" => "create",
+                                "Overwrite file" => "overwrite",
+                                _ => "make this edit to",
+                            }
+                        )
+                    })
+                }
+                _ => None,
+            };
+            let boundaries: Vec<_> = (at + 1..rows.len() - 1)
+                .filter(|&i| rule(rows[i]))
+                .collect();
+            // More than two delimiters is ambiguous, so no shorter payload field is exposed.
+            if expected.as_deref() == Some(approval)
+                && let [start, end] = boundaries[..]
+            {
+                let payload = Some(body(&rows[start + 1..end]));
+                match heading {
+                    "Bash command" => subject.command = payload,
+                    "Tool use" => {
+                        subject.tool = rows.get(at + 1).map(|r| r.trim().into());
+                        subject.arguments = payload;
+                    }
+                    _ => subject.diff = payload,
+                }
+                p.question = Some(approval.into());
+                p.answerability = Answerability::Supported;
+            }
+        }
+    }
+    // The complete subject is the fallback when its type or boundaries are ambiguous.
+    if p.supported() && p.question.is_none() {
+        p.question = Some(rows[headings[0]].trim().into());
+    }
+    p.permission = Some(subject);
+}
+
+fn parse_plan(p: &mut PendingPrompt, rows: &[&str], footer: &str) {
+    p.plan_path = footer
         .trim()
-        .to_owned()
+        .strip_prefix("ctrl+g to edit")
+        .and_then(|r| r.rsplit_once(" · "))
+        .map(|(_, p)| p.to_owned());
+    if p.agent == Some(AgentIdentity::Codex) {
+        let starts: Vec<_> = rows
+            .iter()
+            .enumerate()
+            .filter(|(_, r)| **r == "• Proposed Plan")
+            .map(|(i, _)| i)
+            .collect();
+        if let [start] = starts[..] {
+            p.plan = Some(body(&rows[start + 1..rows.len() - 1]));
+            p.answerability = Answerability::Supported;
+        }
+    } else {
+        let boundaries: Vec<_> = rows
+            .iter()
+            .enumerate()
+            .filter(|(_, r)| r.trim().starts_with("╌╌╌") && rule(r))
+            .map(|(i, _)| i)
+            .collect();
+        if let [start, end] = boundaries[..] {
+            if start >= 2
+                && rows[start - 2].trim() == "Ready to code?"
+                && rows[start - 1].trim() == "Here is Claude's plan:"
+            {
+                p.plan = Some(body(&rows[start + 1..end]));
+                p.answerability = Answerability::Supported;
+            }
+        } else if let [end] = boundaries[..]
+            && p.plan_path.is_some()
+        {
+            p.plan = Some(body(&rows[..end]));
+            p.clipped_start = true;
+        }
+    }
 }
 
 fn special(
     rows: &[&str],
     lower: &[String],
     agent: Option<&AgentIdentity>,
-    legacy: Option<PromptKind>,
 ) -> Option<PendingPrompt> {
     let tail_start = rows.len().saturating_sub(60);
     let tail = &lower[tail_start..];
     let last = lower.last()?.trim();
     if is_freeform(last) {
-        let mut p = empty(
-            Kind::Password,
-            rows.last()?.trim().to_string(),
-            agent,
-            legacy,
-        );
+        let mut p = empty(Kind::Password, rows.last()?.trim().to_string(), agent);
         p.answerability = Answerability::ViewOnly("Enter secrets in Screen".into());
-        p.refresh_fingerprint();
         return Some(p);
     }
     if let Some(at) = tail.iter().rposition(|r| {
@@ -164,9 +678,9 @@ fn special(
                 && find_menu(&rows[at..], &lower[at..]).is_some());
         if !historical {
             let start = at.saturating_sub(2);
-            let mut p = empty(Kind::Auth, redact(&body(&rows[start..])), agent, legacy);
+            let mut p = empty(Kind::Auth, redact(&body(&rows[start..])), agent);
             p.answerability = Answerability::ViewOnly("Authentication requires Screen".into());
-            p.refresh_fingerprint();
+
             return Some(p);
         }
     }
@@ -182,16 +696,22 @@ fn special(
             && !rows[at..].iter().any(|r| is_input_line(r, agent))
             && find_menu(&rows[at..], &lower[at..]).is_none()
         {
-            let mut p = empty(Kind::Error, body(&rows[at..]), agent, legacy);
+            let mut p = empty(Kind::Error, body(&rows[at..]), agent);
             p.answerability = Answerability::ViewOnly("Resolve the error in Screen".into());
-            p.refresh_fingerprint();
+
             return Some(p);
         }
     }
     let unnumbered = rows
         .iter()
         .rposition(|r| r.trim().trim_start_matches(CURSORS).trim() == "No, exit");
-    if let Some(no) = unnumbered.filter(|n| rows.len() - n <= 5) {
+    if let Some(no) = unnumbered.filter(|n| {
+        agent == Some(&AgentIdentity::Claude)
+            && rows.len() - n == 3
+            && rows[*n..*n + 2]
+                .iter()
+                .all(|r| !r.trim_start().starts_with(['›', '>', '▶']))
+    }) {
         let bypass = tail.iter().any(|r| r.contains("bypass permissions mode"));
         let trust = tail
             .iter()
@@ -215,7 +735,6 @@ fn special(
                 if bypass { Kind::Bypass } else { Kind::Trust },
                 body(&rows[start..no]),
                 agent,
-                legacy,
             );
             p.choose_with_cursor = true;
             for (id, label) in ["No, exit", yes].into_iter().enumerate() {
@@ -231,7 +750,7 @@ fn special(
                 });
             }
             p.answerability = Answerability::Supported;
-            p.refresh_fingerprint();
+
             return Some(p);
         }
     }
@@ -248,9 +767,9 @@ fn special(
                 .find(|r| r.trim_start().starts_with('?'))
                 .map(|r| r.split('·').next().unwrap_or(r).trim())
                 .unwrap_or("Queued question");
-            let mut p = empty(Kind::Queued, count.to_string(), agent, legacy);
+            let mut p = empty(Kind::Queued, count.to_string(), agent);
             p.answerability = Answerability::Supported;
-            p.refresh_fingerprint();
+
             return Some(p);
         }
     }
@@ -273,491 +792,6 @@ fn redact(text: &str) -> String {
         })
         .collect::<Vec<_>>()
         .join("\n")
-}
-
-fn parse_region(
-    rows: &[&str],
-    agent: Option<&AgentIdentity>,
-    legacy: Option<PromptKind>,
-    notes: bool,
-) -> Option<PendingPrompt> {
-    let lower = rows.iter().map(|r| r.to_lowercase()).collect::<Vec<_>>();
-    let digit_column = |row: &str| row.chars().position(|c| c.is_ascii_digit());
-    let option_column = rows
-        .iter()
-        .rev()
-        .find(|row| parse_option(row).is_some_and(|o| o.cursor))
-        .or_else(|| rows.iter().rev().find(|row| parse_option(row).is_some()))
-        .and_then(|row| digit_column(row));
-    // Descriptions may contain numbered lists indented beyond the actual option column.
-    let menu_rows: Vec<_> = rows
-        .iter()
-        .map(|row| {
-            if parse_option(row).is_some() && digit_column(row) != option_column {
-                ""
-            } else {
-                *row
-            }
-        })
-        .collect();
-    let Some(menu) = find_menu(&menu_rows, &lower) else {
-        return legacy.clone().map(|kind| {
-            let prompt_kind = match kind {
-                PromptKind::Permission { .. } => Kind::Permission,
-                PromptKind::MultiSelect { .. } => Kind::MultiSelect,
-                PromptKind::Choice { .. } => Kind::Menu,
-                PromptKind::Confirm => Kind::Confirm,
-                PromptKind::FreeformQuestion => Kind::Password,
-            };
-            let mut p = empty(prompt_kind, body(rows), agent, legacy);
-            p.refresh_fingerprint();
-            p
-        });
-    };
-    let first = menu.first_row;
-    let headers: Vec<_> = rows[..first]
-        .iter()
-        .enumerate()
-        .filter_map(|(i, row)| is_permission_heading(row).then_some(i))
-        .collect();
-    let header = headers.first().copied();
-    let plan_opening = rows[..first]
-        .iter()
-        .position(|r| r.trim() == "Ready to code?" || *r == "• Proposed Plan");
-    let previous_footer = rows[..first].iter().rposition(|row| footer(row));
-    // Payload text can imitate headers and footers; never cut a permission subject there.
-    let ambiguous_permission = headers.len() > 1
-        || header.zip(previous_footer).is_some_and(|(h, f)| f > h)
-        || header.zip(plan_opening).is_some_and(|(h, p)| p < h)
-        || header.is_some_and(|h| {
-            rows[h..first].iter().any(|r| {
-                r.trim() == "Implement this plan?"
-                    || r.trim().starts_with("Claude has written up a plan")
-            })
-        });
-    if !ambiguous_permission && let Some(previous_footer) = previous_footer {
-        return parse_region(&rows[previous_footer + 1..], agent, legacy, notes);
-    }
-    let sync = rows[..first].iter().rposition(|row| {
-        if agent == Some(&AgentIdentity::Claude) {
-            return false;
-        }
-        let Some(fraction) = row
-            .trim()
-            .strip_prefix("Question ")
-            .and_then(|s| s.split_whitespace().next())
-        else {
-            return false;
-        };
-        fraction.split_once('/').is_some_and(|(a, b)| {
-            !a.is_empty()
-                && !b.is_empty()
-                && a.bytes().all(|c| c.is_ascii_digit())
-                && b.bytes().all(|c| c.is_ascii_digit())
-        })
-    });
-    let queued = rows[..first]
-        .iter()
-        .rposition(|r| r.contains("Queued follow-up inputs"));
-    let tab_rows: Vec<_> = (0..first)
-        .filter(|&at| {
-            let r = rows[at].trim();
-            agent != Some(&AgentIdentity::Codex)
-                && at > 0
-                && rule(rows[at - 1])
-                && (r.starts_with('☐') || r.starts_with('☒') || r.starts_with("← "))
-                && (r.contains('☐') || r.contains('☒'))
-        })
-        .collect();
-    let tabs = tab_rows.first().copied();
-    let plan = rows[..first].iter().rposition(|r| {
-        r.trim() == "Implement this plan?"
-            || r.trim().starts_with("Claude has written up a plan")
-            || (tabs.is_none() && sync.is_none() && r.trim().contains("Would you like to proceed?"))
-    });
-    let sync = sync.filter(|_| plan.is_none());
-    let tabs = tabs.filter(|_| plan.is_none());
-    let review = rows[..first]
-        .iter()
-        .rposition(|r| r.trim() == "Review your answers");
-    let start = header
-        .or(sync)
-        .or(queued)
-        .or(tabs)
-        .or(plan)
-        .or(review)
-        .unwrap_or_else(|| {
-            rows[..first]
-                .iter()
-                .rposition(|r| rule(r))
-                .map_or(0, |i| i + 1)
-        });
-    let mut p = empty(
-        if header.is_some() {
-            Kind::Permission
-        } else if review.is_some() {
-            Kind::Review
-        } else if plan.is_some() {
-            Kind::Plan
-        } else if matches!(legacy, Some(PromptKind::MultiSelect { .. })) {
-            Kind::MultiSelect
-        } else if sync.is_some() || tabs.is_some() || queued.is_some() {
-            Kind::Question
-        } else {
-            Kind::Menu
-        },
-        body(&rows[start..first]),
-        agent,
-        legacy,
-    );
-    if let Some(at) = sync {
-        if let Some(fraction) = rows[at].split_whitespace().nth(1)
-            && let Some((a, b)) = fraction.split_once('/')
-        {
-            p.progress.current = a.parse().ok();
-            p.progress.total = b.parse().ok();
-        }
-        p.question = body(&rows[at + 1..first]);
-    } else if let Some(at) = tabs {
-        let tab = rows[at].trim_matches(['←', '→', ' ']);
-        p.progress.tabs = tab
-            .split(['☐', '☒', '✔'])
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .map(str::to_owned)
-            .collect();
-        p.progress.total = Some(
-            p.progress
-                .tabs
-                .iter()
-                .filter(|s| s.as_str() != "Submit")
-                .count(),
-        );
-        p.question = body(&rows[at + 1..first]);
-    } else if let Some(at) = queued {
-        p.question = body(&rows[at + 1..first]);
-    }
-    // Claude question controls can survive after the question header scrolls away.
-    if tabs.is_none()
-        && matches!(p.kind, Kind::Menu | Kind::MultiSelect)
-        && agent == Some(&AgentIdentity::Claude)
-        && rows
-            .last()
-            .is_some_and(|row| row.contains("Enter to select"))
-        && rows.iter().any(|row| {
-            row.trim().trim_start_matches(CURSORS).trim() == "Chat about this"
-                || parse_option(row).is_some_and(|o| o.label == "Chat about this")
-        })
-    {
-        if p.kind == Kind::Menu {
-            p.kind = Kind::Question;
-        }
-        p.clipped_start = true;
-    }
-    p.progress.review = p.kind == Kind::Review;
-    let preview_column = rows[first..]
-        .iter()
-        .find_map(|row| row.chars().position(|c| c == '┌'));
-    p.choose_with_cursor = agent == Some(&AgentIdentity::Claude)
-        && preview_column.is_some()
-        && rows
-            .last()
-            .is_some_and(|row| row.contains("n to add notes"));
-    let parsed: Vec<(usize, MenuOption<'_>)> = menu_rows
-        .iter()
-        .enumerate()
-        .skip(first)
-        .filter_map(|(i, r)| parse_option(r).map(|o| (i, o)))
-        .collect();
-    for (position, (at, option)) in parsed.iter().enumerate() {
-        if option.number != position as u32 + 1 {
-            break;
-        }
-        let raw_label = strip_checkbox(option.label).unwrap_or(option.label).trim();
-        let is_last = position + 1 == parsed.len();
-        let before_chat = position + 2 == parsed.len()
-            && parsed
-                .last()
-                .is_some_and(|(_, o)| o.label == "Chat about this");
-        let free_text = match agent {
-            Some(AgentIdentity::Claude) => {
-                raw_label.starts_with("Type something") && (is_last || before_chat)
-            }
-            Some(AgentIdentity::Codex) => {
-                matches!(raw_label, "None of the above" | "Other") && is_last
-            }
-            _ => false,
-        };
-        let role = if free_text {
-            OptionRole::FreeText
-        } else if raw_label == "Chat about this"
-            && is_last
-            && rows.get(at.saturating_sub(1)).is_some_and(|row| rule(row))
-        {
-            OptionRole::Chat
-        } else {
-            OptionRole::Answer
-        };
-        let end = parsed.get(position + 1).map_or(rows.len(), |(i, _)| *i);
-        let option_row = preview_column.map_or_else(
-            || rows[*at].to_string(),
-            |column| rows[*at].chars().take(column).collect::<String>(),
-        );
-        let mut description = option_row
-            .split_once("  ")
-            .and_then(|_| {
-                let text = option_row
-                    .trim_start()
-                    .trim_start_matches(CURSORS)
-                    .trim_start();
-                let text = strip_checkbox(text).unwrap_or(text);
-                text.split_once(". ")
-                    .and_then(|(_, l)| l.trim().split_once("  ").map(|(_, d)| d.trim().to_owned()))
-            })
-            .unwrap_or_default();
-        if description.contains(['┌', '│']) {
-            description.clear();
-        }
-        let extra = rows[*at + 1..end]
-            .iter()
-            .map(|row| {
-                preview_column.map_or_else(
-                    || row.to_string(),
-                    |column| row.chars().take(column).collect::<String>(),
-                )
-            })
-            .take_while(|r| {
-                !rule(r)
-                    && !footer(r)
-                    && !r.contains("Chat about this")
-                    && !r.trim().starts_with('›')
-            })
-            .filter(|r| r.trim() != "Next" && !r.contains('│'))
-            .map(|r| r.trim().to_string())
-            .filter(|r| !r.is_empty())
-            .collect::<Vec<_>>()
-            .join("\n");
-        if !extra.is_empty() {
-            if !description.is_empty() {
-                description.push('\n');
-            }
-            description.push_str(&extra);
-        }
-        p.options.push(PromptOption {
-            id: option.number,
-            label: raw_label.to_owned(),
-            description,
-            preview: None,
-            key: (!p.choose_with_cursor)
-                .then(|| {
-                    u8::try_from(option.number)
-                        .ok()
-                        .filter(|n| (1..=9).contains(n))
-                })
-                .flatten(),
-            selected: rows[*at].contains("[✔]")
-                || rows[*at].contains("[✓]")
-                || rows[*at].contains("[x]")
-                || rows[*at].contains('☑'),
-            cursor: option.cursor,
-            role,
-        });
-    }
-    if p.choose_with_cursor
-        && let Some(row) = rows
-            .iter()
-            .find(|row| row.trim().trim_start_matches(CURSORS).trim() == "Chat about this")
-    {
-        let cursor = row.trim_start().starts_with(CURSORS);
-        if cursor {
-            for option in &mut p.options {
-                option.cursor = false;
-            }
-        }
-        p.options.push(PromptOption {
-            id: p.options.len() as u32 + 1,
-            label: "Chat about this".into(),
-            description: String::new(),
-            preview: None,
-            key: None,
-            selected: false,
-            cursor,
-            role: OptionRole::Chat,
-        });
-    }
-    if notes {
-        p.input_mode = InputMode::Notes;
-    }
-    if matches!(p.kind, Kind::Question | Kind::MultiSelect)
-        && rows.last().is_some_and(|r| r.contains("ctrl+g to edit"))
-    {
-        p.input_mode = InputMode::Text;
-        if let Some(o) = p.options.iter_mut().find(|o| o.cursor) {
-            o.role = OptionRole::FreeText;
-            p.text = (!o.label.starts_with("Type something")).then(|| o.label.clone());
-        }
-    }
-    let preview = rows[first..]
-        .iter()
-        .filter_map(|r| r.find('│').map(|i| r[i..].trim_matches(['│', ' '])))
-        .collect::<Vec<_>>()
-        .join("\n");
-    if !preview.is_empty()
-        && let Some(o) = p
-            .options
-            .iter_mut()
-            .find(|o| o.cursor && o.role == OptionRole::Answer)
-    {
-        o.preview = Some(preview);
-    }
-    if let Some(at) = header {
-        let subject_start = if ambiguous_permission { 0 } else { at };
-        let subject_rows = rows[subject_start..first]
-            .iter()
-            .map(|r| r.trim_end().to_string())
-            .collect::<Vec<_>>();
-        let mut subject = PermissionSubject {
-            rows: subject_rows,
-            ..Default::default()
-        };
-        let heading = permission_heading(rows[at]);
-        let rules: Vec<_> = (at + 1..first).filter(|i| rule(rows[*i])).collect();
-        let payload = if rules.len() >= 2 {
-            Some(body(&rows[rules[0] + 1..rules[1]]))
-        } else {
-            None
-        };
-        if heading == "Bash command" {
-            subject.command = payload.clone();
-        }
-        if heading.contains("run the following command") {
-            subject.command = rows[at..first]
-                .iter()
-                .filter_map(|r| r.trim().strip_prefix("$ "))
-                .next()
-                .map(str::to_owned);
-        }
-        if matches!(heading, "Edit file" | "Create file") {
-            subject.file = rows.get(at + 1).map(|r| r.trim().to_string());
-            subject.diff = payload.clone();
-        }
-        if heading == "Tool use" {
-            subject.tool = rows.get(at + 1).map(|r| r.trim().to_string());
-            subject.arguments = payload;
-        }
-        p.permission = Some(subject);
-        let boundary = if matches!(
-            heading,
-            "Bash command" | "Create file" | "Edit file" | "Tool use"
-        ) {
-            rules.len() >= 2
-        } else {
-            p.permission.as_ref().is_some_and(|s| s.command.is_some())
-        };
-        if boundary
-            && !p
-                .permission
-                .as_ref()
-                .unwrap()
-                .rows
-                .iter()
-                .any(|r| clipped(r))
-        {
-            p.answerability = Answerability::Supported;
-        }
-    } else if p.kind == Kind::Plan {
-        p.plan_path = rows
-            .last()
-            .filter(|row| row.trim().starts_with("ctrl+g to edit"))
-            .and_then(|row| row.rsplit_once(" · "))
-            .map(|(_, path)| path.trim().to_string());
-        if let Some(at) = rows[..first].iter().position(|r| *r == "• Proposed Plan") {
-            let question = plan.unwrap_or(first);
-            let end = (at + 1..question)
-                .rev()
-                .find(|i| !rows[*i].trim().is_empty())
-                .filter(|i| rows[*i].trim().starts_with("Worked for "))
-                .unwrap_or(question);
-            p.plan = Some(body(&rows[at + 1..end]));
-            p.answerability = Answerability::Supported;
-        } else {
-            let rules: Vec<_> = (0..first)
-                .filter(|i| rows[*i].trim().starts_with("╌╌╌"))
-                .collect();
-            let opening = (0..first).find(|i| {
-                rows[*i].trim() == "Ready to code?"
-                    && rows
-                        .get(i + 1)
-                        .is_some_and(|r| r.trim() == "Here is Claude's plan:")
-                    && rows.get(i + 2).is_some_and(|r| r.trim().starts_with("╌╌╌"))
-            });
-            if rules.len() == 2 && opening.is_some_and(|at| rules[0] == at + 2) {
-                p.plan = Some(body(&rows[rules[0] + 1..rules[1]]));
-                p.answerability = Answerability::Supported;
-            } else if p.plan_path.is_some()
-                && p.question.starts_with("Claude has written up a plan")
-                && let [end] = rules[..]
-            {
-                p.plan = Some(body(&rows[..end]));
-                p.clipped_start = true;
-            }
-        }
-    } else if matches!(p.kind, Kind::Question | Kind::MultiSelect | Kind::Review)
-        || p.question.starts_with("Select Model and Effort")
-        || p.question.starts_with("Select Reasoning Level")
-    {
-        p.answerability = Answerability::Supported;
-    }
-    if let Some(identity) = agent {
-        let agent = if *identity == AgentIdentity::Claude {
-            crate::spawn::Agent::Claude
-        } else {
-            crate::spawn::Agent::Codex
-        };
-        let dialog = rows[start..]
-            .iter()
-            .map(|r| r.to_string())
-            .collect::<Vec<_>>();
-        match crate::spawn::verify::classify_screen(
-            &dialog,
-            agent,
-            &crate::spawn::verify::Expect::Ready,
-        ) {
-            crate::spawn::verify::ScreenVerdict::TrustPrompt => p.kind = Kind::Trust,
-            crate::spawn::verify::ScreenVerdict::BypassModal => p.kind = Kind::Bypass,
-            _ => {}
-        }
-    }
-    p.clipped = p.clipped_start
-        || p.options
-            .iter()
-            .any(|o| o.role == OptionRole::Answer && clipped(&o.label))
-        || clipped(&p.question)
-        || p.plan.as_deref().is_some_and(clipped)
-        || p.permission
-            .as_ref()
-            .is_some_and(|s| s.rows.iter().any(|r| clipped(r)));
-    if p.clipped {
-        p.answerability = Answerability::ViewOnly(
-            if p.question.is_empty() && p.plan.is_none() {
-                "Question text is not visible on screen"
-            } else {
-                "Only part of the prompt is visible"
-            }
-            .into(),
-        );
-    }
-    if matches!(p.kind, Kind::Question | Kind::MultiSelect) && p.question.is_empty() {
-        p.answerability = Answerability::ViewOnly("Question text is not visible on screen".into());
-    }
-    if tab_rows.len() > 1 && matches!(p.kind, Kind::Question | Kind::MultiSelect) {
-        p.answerability = Answerability::ViewOnly("Ambiguous question dialog boundaries".into());
-    }
-    if ambiguous_permission {
-        p.answerability = Answerability::ViewOnly("Ambiguous permission dialog boundaries".into());
-    }
-    p.refresh_fingerprint();
-    Some(p)
 }
 
 /// Default detection window after trailing blanks are dropped; live menu footers extend it.

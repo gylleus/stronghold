@@ -1431,7 +1431,7 @@ impl eframe::App for StrongholdApp {
                         .insert(update.handle.clone(), prompt.clone());
                     rebuild = true;
                 }
-                let verdict = prompt.and_then(|p| p.legacy);
+                let verdict = crate::detect::detect_prompt(&update.lines, agent.as_ref());
                 if data.needs_input.get(&update.handle) != Some(&verdict) {
                     data.needs_input.insert(update.handle.clone(), verdict);
                     rebuild = true;

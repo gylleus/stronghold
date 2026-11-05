@@ -693,7 +693,10 @@ fn agent_view(node: &Node, snapshot: &ClanSnapshot, inputs: &ViewInputs<'_>) -> 
         _ => None,
     };
     if let (Some(view), Some(prompt)) = (&mut needs_input, &pending_prompt) {
-        view.question.clone_from(&prompt.question);
+        view.question = prompt
+            .question
+            .clone()
+            .unwrap_or_else(|| prompt.rows.join("\n"));
     }
     let escalated = handle.is_some_and(|h| inputs.whip_status.escalated.contains(h));
     let parent = snapshot

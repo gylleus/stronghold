@@ -39,6 +39,9 @@ pub fn enrich(
     hook: Option<&HookPrompt>,
     transcript: Option<&Transcript>,
 ) -> PendingPrompt {
+    if !prompt.controls_verified {
+        return prompt;
+    }
     if prompt.agent == Some(AgentIdentity::Claude)
         && let Some(record) = hook
     {
@@ -79,7 +82,12 @@ fn join_hook(prompt: &mut PendingPrompt, record: &HookPrompt) -> bool {
             let Some(full) = record.tool_input["command"].as_str() else {
                 return false;
             };
-            if !super::transcript::compatible(visible, full) {
+            let visible = visible
+                .lines()
+                .map(|r| r.trim_start().strip_prefix("│ ").unwrap_or(r))
+                .collect::<Vec<_>>()
+                .join("\n");
+            if !super::transcript::compatible(&visible, full) {
                 return false;
             }
             subject.command = Some(full.into());
@@ -90,6 +98,9 @@ fn join_hook(prompt: &mut PendingPrompt, record: &HookPrompt) -> bool {
 }
 
 pub(super) fn join_plan(prompt: &mut PendingPrompt, input: &Value) -> bool {
+    if !prompt.controls_verified {
+        return false;
+    }
     let Some(full) = input["plan"].as_str() else {
         return false;
     };

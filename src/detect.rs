@@ -40,12 +40,12 @@ const TAIL_ROWS: usize = 8;
 
 /// Legacy state projection of the structured screen parser.
 pub fn detect_prompt(lines: &[String], agent: Option<&AgentIdentity>) -> Option<PromptKind> {
-    crate::prompt::parse_screen(lines, agent).and_then(|p| p.legacy)
+    crate::prompt::screen::detect_legacy(lines, agent)
 }
 
 /// Preview text skips the input-line cut used for full screens.
 pub fn detect_in_preview(preview: &str) -> Option<PromptKind> {
-    crate::prompt::screen::parse_preview(preview).and_then(|p| p.legacy)
+    crate::prompt::screen::parse_preview(preview)
 }
 
 /// What the agent's composer on a rendered screen holds. Orca's terminal preview is not a
@@ -182,7 +182,7 @@ fn claude_titled(terminal: &crate::orca::Terminal) -> bool {
 
 /// Claude's working line: an optional spinner glyph, then one capitalised verb ending in `…`
 /// (`✢ Brewing…`, `Flummoxing…  6`). The glyph is often lost in a preview.
-fn is_spinner_row(row: &str) -> bool {
+pub(crate) fn is_spinner_row(row: &str) -> bool {
     let rest = row
         .trim_start()
         .trim_start_matches(CLAUDE_SPINNERS)

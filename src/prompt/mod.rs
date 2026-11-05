@@ -1,16 +1,16 @@
 //! Screen authority, transcript text, and guarded input for a pending CLI dialog.
 
+mod fingerprint;
 pub mod guard;
 pub(crate) mod screen;
 mod sources;
 mod transcript;
 
 use serde::{Deserialize, Serialize};
-use sha2::{Digest, Sha256};
 
 use crate::orca::AgentIdentity;
 pub use guard::{Answer, AnswerOutcome, PromptIo, PromptTarget, Refusal, TranscriptRef, answer};
-pub use screen::parse_screen;
+pub use screen::{parse_screen, screen_window};
 pub use sources::{HookPrompt, enrich, load_hook, load_pending};
 pub use transcript::{is_prompt_tool, parse_pending};
 
@@ -102,7 +102,9 @@ pub struct Fingerprint(pub String);
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PendingPrompt {
     pub kind: Kind,
-    pub question: String,
+    pub question: Option<String>,
+    /// Complete shared screen window; use this when a structured field is absent.
+    pub rows: Vec<String>,
     pub options: Vec<PromptOption>,
     pub progress: Progress,
     pub permission: Option<PermissionSubject>,
@@ -120,7 +122,9 @@ pub struct PendingPrompt {
     pub clipped: bool,
     pub agent: Option<AgentIdentity>,
     #[serde(skip)]
-    pub(crate) legacy: Option<crate::detect::PromptKind>,
+    pub(crate) fingerprint_rows: Vec<String>,
+    #[serde(skip)]
+    pub(crate) controls_verified: bool,
 }
 
 impl PendingPrompt {
@@ -133,36 +137,8 @@ impl PendingPrompt {
     }
 
     pub(crate) fn refresh_fingerprint(&mut self) {
-        let options: Vec<_> = self
-            .options
-            .iter()
-            .map(|o| {
-                (
-                    o.id,
-                    if o.role == OptionRole::FreeText {
-                        "<text>".into()
-                    } else {
-                        prose(&o.label)
-                    },
-                    prose(&o.description),
-                    o.key,
-                    o.role,
-                )
-            })
-            .collect();
-        let value = serde_json::json!({
-            "kind": self.kind,
-            "question": prose(&self.question),
-            "options": options,
-            "progress": self.progress,
-            "subject": self.permission.as_ref().map(|p| &p.rows),
-            "plan": self.plan.as_deref().map(prose),
-            "plan_path": self.plan_path,
-            "clipped_start": self.clipped_start,
-            "choose_with_cursor": self.choose_with_cursor,
-            "agent": self.agent,
-        });
-        self.fingerprint = Fingerprint(format!("{:x}", Sha256::digest(value.to_string())));
+        self.fingerprint =
+            fingerprint::from_rows(&self.fingerprint_rows, self.agent.as_ref(), self.kind);
     }
 }
 

@@ -269,13 +269,19 @@ impl ScreenWatch {
         let update = match source.read_screen(&handle) {
             Ok(read) => {
                 self.last_good = Some((read.tail.clone(), read.status.clone()));
-                let pending_prompt = self
+                let mut pending_prompt = self
                     .sources
                     .get(&handle)
                     .filter(|_| read.status == Some(TerminalStatus::Running))
                     .and_then(|(agent, reference)| {
                         crate::prompt::load_pending(&read.tail, Some(agent), Some(reference))
                     });
+                if read.limited
+                    && let Some(p) = &mut pending_prompt
+                {
+                    p.answerability =
+                        crate::prompt::Answerability::ViewOnly("Screen read was limited".into());
+                }
                 ScreenUpdate {
                     pending_prompt: pending_prompt.map(Box::new),
                     handle,
@@ -433,12 +439,19 @@ impl PromptSampler {
                     let reference = self
                         .sources
                         .get(handle)
-                        .filter(|_| read.status == Some(TerminalStatus::Running))
+                        .filter(|_| read.status == Some(TerminalStatus::Running) && !read.limited)
                         .map(|(_, reference)| reference);
-                    let prompt = crate::prompt::load_pending(&read.tail, agent, reference);
+                    let mut prompt = crate::prompt::load_pending(&read.tail, agent, reference);
+                    if read.limited
+                        && let Some(p) = &mut prompt
+                    {
+                        p.answerability = crate::prompt::Answerability::ViewOnly(
+                            "Screen read was limited".into(),
+                        );
+                    }
                     verdicts.insert(
                         handle.clone(),
-                        prompt.as_ref().and_then(|p| p.legacy.clone()),
+                        crate::detect::detect_prompt(&read.tail, agent),
                     );
                     self.pending_prompts.insert(handle.clone(), prompt);
                     composers.insert(

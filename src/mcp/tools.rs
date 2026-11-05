@@ -1262,17 +1262,18 @@ fn get_agent(control: &mut dyn Control, p: &Params) -> ToolResult {
     }
     out.push(facts.join(" · "));
     if let Some(prompt) = &a.pending_prompt {
-        let question = if prompt.question.is_empty() {
-            match &prompt.answerability {
-                crate::prompt::Answerability::ViewOnly(reason) => reason.as_str(),
-                _ => "Waiting for input",
-            }
-        } else {
-            &prompt.question
-        };
+        let question = prompt
+            .question
+            .clone()
+            .unwrap_or_else(|| prompt.rows.join("\n"));
         out.push(format!("Pending prompt: {question}"));
+        if let Some(subject) = &prompt.permission {
+            out.push(subject.rows.join("\n"));
+        }
         if let Some(plan) = &prompt.plan {
             out.push(plan.clone());
+        } else if prompt.kind == crate::prompt::Kind::Plan {
+            out.push(prompt.rows.join("\n"));
         }
         out.extend(
             prompt

