@@ -17,6 +17,24 @@ const LEDGER_URL: &str = "http://127.0.0.1:8643/mcp";
 /// The Ledger tools the Envoy gets: it looks things up and never writes.
 const LEDGER_TOOLS: [&str; 2] = ["search_notes", "read_note"];
 
+// Absolute globs also cover repositories outside the Envoy working directory.
+const DENIED_READ_PATHS: &[&str] = &[
+    "//**/.env*",
+    "//**/.envrc*",
+    "//**/.dev.vars*",
+    "//**/tokens.json",
+    "//**/*.pem",
+    "//**/id_rsa*",
+    "//**/id_ed25519*",
+    "//**/.netrc",
+    "//**/.npmrc",
+    "~/.ssh/**",
+    "~/.aws/**",
+    "~/.config/gcloud/**",
+    "~/.config/gh/**",
+    "~/.kube/**",
+];
+
 /// dontAsk denies calls; this list also hides the non-reader tools from the model.
 const DENIED_LEDGER_TOOLS: &[&str] = &[
     "basic_memory_diagnostics",
@@ -149,6 +167,7 @@ fn denied_tools() -> Vec<String> {
     ["Bash", "Monitor", "Write", "Edit", "NotebookEdit"]
         .into_iter()
         .map(str::to_owned)
+        .chain(DENIED_READ_PATHS.iter().map(|path| format!("Read({path})")))
         .chain(
             crate::mcp::server::tool_definitions()
                 .iter()
@@ -198,7 +217,7 @@ fn command(model: Option<&str>, prompt: &str, executable: &Path, system_prompt: 
     args.push("--allowedTools".into());
     args.extend(allowed_tools());
     args.push("--disallowedTools".into());
-    args.extend(denied_tools());
+    args.extend(denied_tools().iter().map(|tool| shell_quote(tool)));
     args.extend(["--".into(), shell_quote(prompt)]);
     args.join(" ")
 }
@@ -732,6 +751,27 @@ mod tests {
             .collect::<Vec<_>>();
         for name in ["Bash", "Monitor", "Write", "Edit", "NotebookEdit"] {
             assert!(denied.contains(&name));
+        }
+        assert!(denied.contains(&"'Read(//**/.env*)'"));
+        assert!(denied.contains(&"'Read(~/.ssh/**)'"));
+        for rule in [
+            "Read(//**/.env*)",
+            "Read(//**/.envrc*)",
+            "Read(//**/.dev.vars*)",
+            "Read(//**/tokens.json)",
+            "Read(//**/*.pem)",
+            "Read(//**/id_rsa*)",
+            "Read(//**/id_ed25519*)",
+            "Read(//**/.netrc)",
+            "Read(//**/.npmrc)",
+            "Read(~/.ssh/**)",
+            "Read(~/.aws/**)",
+            "Read(~/.config/gcloud/**)",
+            "Read(~/.config/gh/**)",
+            "Read(~/.kube/**)",
+        ] {
+            assert!(denied.contains(&shell_quote(rule).as_str()), "{rule}");
+            assert!(!allowed.contains(&rule));
         }
         assert!(allowed.contains(&"mcp__stronghold__envoy_propose_ledger"));
         assert!(allowed.contains(&"mcp__stronghold__envoy_revise_ledger"));
