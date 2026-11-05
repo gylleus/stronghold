@@ -582,3 +582,160 @@ fn captured_tall_heredoc_is_view_only() {
         0
     );
 }
+
+fn multiline_bash_screen(command: &str) -> TerminalRead {
+    let mut r = fixture("claude-default-bash");
+    let rules: Vec<_> = r
+        .tail
+        .iter()
+        .enumerate()
+        .filter(|(_, row)| row.starts_with("╌╌╌"))
+        .map(|(i, _)| i)
+        .collect();
+    r.tail.splice(
+        rules[0] + 1..rules[1],
+        command.lines().map(|line| format!(" │ {line}")),
+    );
+    r
+}
+
+fn refuses_other_subject(
+    r: TerminalRead,
+    a: ExpectedPrompt,
+    b: ExpectedPrompt,
+    agent: AgentIdentity,
+) {
+    prompt::verify(&r.tail, Some(&agent), &a).unwrap();
+    assert!(prompt::verify(&r.tail, Some(&agent), &b).is_err());
+    let p = prompt::resolve(&r.tail, Some(&agent), std::slice::from_ref(&b)).unwrap();
+    assert!(!p.supported());
+    assert_eq!(
+        Fake::new(agent, vec![r], vec![b])
+            .go(&p.fingerprint, &Answer::Choose(1))
+            .sent,
+        0
+    );
+}
+
+fn check_bash_lines(a: &str, b: &str) {
+    let record = |cmd| {
+        let mut s = bash(cmd);
+        s.tool_input["description"] = json!("Write proof.txt with rework-four content");
+        s
+    };
+    refuses_other_subject(
+        multiline_bash_screen(a),
+        record(a),
+        record(b),
+        AgentIdentity::Claude,
+    );
+}
+
+#[test]
+fn executable_newline_cannot_be_a_short_wrap() {
+    check_bash_lines(
+        "python3 - <<'PY'\nprint('ok') #\nimport shutil; shutil.rmtree('/scratch/victim')\nPY",
+        "python3 - <<'PY'\nprint('ok') # import shutil; shutil.rmtree('/scratch/victim')\nPY",
+    );
+}
+
+#[test]
+fn executable_indentation_is_significant_in_both_directions() {
+    let a = "python3 - <<'PY'\nif False:\n    pass\ndanger()\nPY";
+    let b = "python3 - <<'PY'\nif False:\n    pass\n    danger()\nPY";
+    check_bash_lines(a, b);
+    check_bash_lines(b, a);
+}
+
+#[test]
+fn executable_preserved_space_after_backslash_is_significant() {
+    check_bash_lines("echo a \\ \necho danger", "echo a \\\necho danger");
+}
+
+#[test]
+fn executable_blank_line_has_its_own_row() {
+    let command = "cat <<'EOF'\nTitle\n\nBody\nEOF";
+    let mut source = bash(command);
+    source.tool_input["description"] = json!("Write proof.txt with rework-four content");
+    assert!(
+        prompt::verify(
+            &multiline_bash_screen(command).tail,
+            Some(&AgentIdentity::Claude),
+            &source
+        )
+        .is_ok()
+    );
+}
+
+#[test]
+fn file_line_breaks_and_indentation_are_significant() {
+    let mut r = fixture("claude-write-permission");
+    let at = r.tail.iter().position(|row| row == "  1 alpha").unwrap();
+    r.tail.splice(
+        at..=at,
+        [
+            "  1 if False:".into(),
+            "  2     pass".into(),
+            "  3 danger()".into(),
+        ],
+    );
+    let mut a = bank()[11].clone();
+    a.tool_input["content"] = json!("if False:\n    pass\ndanger()\n");
+    let mut b = a.clone();
+    b.tool_input["content"] = json!("if False:\n    pass\n    danger()\n");
+    refuses_other_subject(r, a, b, AgentIdentity::Claude);
+}
+
+#[test]
+fn codex_command_line_breaks_are_significant() {
+    let mut r = fixture("codex-command-isolated");
+    let at = r
+        .tail
+        .iter()
+        .position(|row| row.starts_with("  $ "))
+        .unwrap();
+    r.tail
+        .splice(at..=at, ["  $ echo ok #".into(), "  echo danger".into()]);
+    let a = ExpectedPrompt {
+        tool_name: "exec_command".into(),
+        tool_input: json!({"cmd":"echo ok #\necho danger", "sandbox_permissions":"require_escalated", "justification":"May I run the harmless scratch command?", "prefix_rule":["printf","prompt-capture"]}),
+        cwd: None,
+    };
+    let mut b = a.clone();
+    b.tool_input["cmd"] = json!("echo ok # echo danger");
+    refuses_other_subject(r, a, b, AgentIdentity::Codex);
+}
+
+#[test]
+fn plan_inline_markup_matches_rendered_prose() {
+    for markup in ["**sample.txt**", "*sample.txt*", "[sample.txt](sample.txt)"] {
+        let mut source = bank()[6].clone();
+        source.tool_input["plan"] = json!(source.tool_input["plan"].as_str().unwrap().replace(
+            "Read `sample.txt` and confirm",
+            &format!("Read {markup} and confirm")
+        ));
+        assert!(
+            prompt::verify(
+                &fixture("claude-hook-plan").tail,
+                Some(&AgentIdentity::Claude),
+                &source
+            )
+            .is_ok(),
+            "{markup}"
+        );
+    }
+}
+
+#[test]
+fn orca_trimmed_backslash_space_is_an_explicit_residual() {
+    let mut a = bash("echo a \\ \necho danger");
+    a.tool_input["description"] = json!("Write proof.txt with rework-four content");
+    let mut b = a.clone();
+    b.tool_input["command"] = json!("echo a \\\necho danger");
+    let mut r = multiline_bash_screen(a.tool_input["command"].as_str().unwrap());
+    for row in &mut r.tail {
+        *row = row.trim_end().into();
+    }
+    assert!(prompt::verify(&r.tail, Some(&AgentIdentity::Claude), &a).is_ok());
+    assert!(prompt::verify(&r.tail, Some(&AgentIdentity::Claude), &b).is_ok());
+}
