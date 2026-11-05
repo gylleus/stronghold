@@ -228,9 +228,7 @@ fn captured_static_templates_and_no_source_exception() {
         let mut r = r;
         r.tail.push("unexpected".into());
         assert!(
-            !parse_screen(&r.tail, Some(&AgentIdentity::Claude))
-                .unwrap()
-                .supported()
+            !parse_screen(&r.tail, Some(&AgentIdentity::Claude)).is_some_and(|p| p.supported())
         );
     }
 }
@@ -753,7 +751,8 @@ fn adversarial_probe_rows_never_create_structure_without_a_source() {
     }
     add("S12/S15 revised preview", "claude-preview-before", r);
     for (label, name, r) in cases {
-        let p = parse_screen(&r.tail, Some(&agent(name))).unwrap();
+        let p = parse_screen(&r.tail, Some(&agent(name)))
+            .unwrap_or_else(|| screen::screen_only(&r.tail, Some(&agent(name)), "No live prompt"));
         assert!(!p.supported(), "{label}");
         assert!(
             p.options.is_empty()
@@ -978,4 +977,46 @@ fn captured_auto_mode_permission_rule_verifies() {
         .unwrap()
         .supported()
     );
+}
+
+#[test]
+fn normal_screens_are_not_pending_prompts() {
+    for file in std::fs::read_dir("tests/fixtures/screens")
+        .unwrap()
+        .flatten()
+    {
+        let name = file.file_name().to_string_lossy().to_string();
+        if !name.contains("idle") && !name.contains("working") {
+            continue;
+        }
+        let rows: Vec<String> = std::fs::read_to_string(file.path())
+            .unwrap()
+            .lines()
+            .map(str::to_owned)
+            .collect();
+        for candidate in [Some(agent(&name)), None] {
+            assert!(
+                load_pending(&rows, candidate.as_ref(), None).is_none(),
+                "{name} {candidate:?}"
+            );
+        }
+    }
+    for name in ["claude-initial", "claude-bypass"] {
+        assert!(
+            load_pending(&fixture(name).tail, Some(&AgentIdentity::Claude), None)
+                .unwrap()
+                .supported()
+        );
+    }
+    for name in [
+        "claude-second",
+        "codex-resume_synthetic",
+        "claude-login",
+        "codex-auth-screen",
+    ] {
+        let p = load_pending(&fixture(name).tail, Some(&agent(name)), None).unwrap();
+        assert!(!p.supported(), "{name}");
+        assert_eq!(p.source, TextSource::ScreenOnly);
+    }
+    assert!(load_pending(&["ordinary shell output".into()], None, None).is_none());
 }

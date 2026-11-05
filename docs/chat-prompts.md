@@ -38,7 +38,12 @@ input are harmless; differing inputs that both match refuse.
 `ExpectedPrompt { tool_name, tool_input, cwd }` holds complete structured input.
 `verify(rows, agent, expected)` is a pure function returning a verified
 `PendingPrompt` or a mismatch reason. `resolve(rows, agent, sources)` tries the
-candidate sources and provides the view-only fallback. `load_pending(rows, agent,
+candidate sources and provides the view-only fallback. `None` means no live
+prompt: idle composers, working spinners and ordinary output do not create cards.
+An unmatched screen becomes ScreenOnly only when legacy prompt detection or an
+exact login/error template identifies a prompt; detection supplies no card text
+or answer keys. Both samplers run without a transcript reference, so unmapped
+trust/bypass templates and source-free questions are still represented. `load_pending(rows, agent,
 reference)` reads sources on a worker thread, then calls that same resolver.
 `TranscriptRef { path }` identifies the mapped live conversation; the Claude
 filename stem identifies its hook-record directory. Both polling and guarded reads

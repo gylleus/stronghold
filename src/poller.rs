@@ -212,6 +212,7 @@ pub struct ScreenUpdate {
 /// [`ScreenSource`], so tests can drive it with a fake source and clock.
 #[derive(Debug, Clone)]
 pub struct ScreenWatch {
+    identities: BTreeMap<String, crate::orca::AgentIdentity>,
     sources: BTreeMap<String, (crate::orca::AgentIdentity, crate::prompt::TranscriptRef)>,
     interval: Duration,
     handle: Option<String>,
@@ -224,6 +225,7 @@ impl ScreenWatch {
     pub fn new(interval: Duration) -> Self {
         Self {
             interval,
+            identities: BTreeMap::new(),
             sources: BTreeMap::new(),
             handle: None,
             next_due: Duration::ZERO,
@@ -269,13 +271,15 @@ impl ScreenWatch {
         let update = match source.read_screen(&handle) {
             Ok(read) => {
                 self.last_good = Some((read.tail.clone(), read.status.clone()));
-                let mut pending_prompt = self
-                    .sources
+                let mapped = self.sources.get(&handle);
+                let agent = self
+                    .identities
                     .get(&handle)
-                    .filter(|_| read.status == Some(TerminalStatus::Running))
-                    .and_then(|(agent, reference)| {
-                        crate::prompt::load_pending(&read.tail, Some(agent), Some(reference))
-                    });
+                    .or_else(|| mapped.map(|(a, _)| a));
+                let reference = mapped.map(|(_, r)| r);
+                let mut pending_prompt = (read.status == Some(TerminalStatus::Running))
+                    .then(|| crate::prompt::load_pending(&read.tail, agent, reference))
+                    .flatten();
                 if read.limited
                     && let Some(p) = &mut pending_prompt
                 {
@@ -955,12 +959,18 @@ impl Poller {
                     .screen_commands
                     .send(PollerCommand::PromptSources(sources));
             }
+            PollerCommand::SessionIdentities(terminals) => {
+                let _ = self
+                    .screen_commands
+                    .send(PollerCommand::SessionIdentities(terminals.clone()));
+                let _ = self
+                    .commands
+                    .send(PollerCommand::SessionIdentities(terminals));
+            }
             PollerCommand::WatchScreen(_) | PollerCommand::RefreshScreen => {
                 let _ = self.screen_commands.send(cmd);
             }
-            PollerCommand::RefreshNow
-            | PollerCommand::SessionIdentities(_)
-            | PollerCommand::RefreshPrompt(_) => {
+            PollerCommand::RefreshNow | PollerCommand::RefreshPrompt(_) => {
                 let _ = self.commands.send(cmd);
             }
             PollerCommand::Shutdown => {
@@ -1024,13 +1034,19 @@ fn screen_loop(
         };
         match command {
             Ok(PollerCommand::PromptSources(sources)) => watch.sources = sources,
+            Ok(PollerCommand::SessionIdentities(terminals)) => {
+                watch.identities = terminals
+                    .iter()
+                    .filter_map(|t| {
+                        t.effective_identity()
+                            .cloned()
+                            .map(|a| (t.handle.clone(), a))
+                    })
+                    .collect();
+            }
             Ok(PollerCommand::WatchScreen(handle)) => watch.set(handle, start.elapsed()),
             Ok(PollerCommand::RefreshScreen) => watch.refresh(start.elapsed()),
-            Ok(
-                PollerCommand::RefreshNow
-                | PollerCommand::SessionIdentities(_)
-                | PollerCommand::RefreshPrompt(_),
-            )
+            Ok(PollerCommand::RefreshNow | PollerCommand::RefreshPrompt(_))
             | Err(RecvTimeoutError::Timeout) => {}
             Ok(PollerCommand::Shutdown) | Err(RecvTimeoutError::Disconnected) => return,
         }
@@ -1430,6 +1446,68 @@ mod tests {
             .step_by(100)
             .filter_map(|t| watch.tick(fake, ms(t), NOW_MS + t as i64))
             .collect()
+    }
+
+    #[test]
+    fn both_samplers_handle_unmapped_prompts_and_normal_screens() {
+        let fake = Fake::default();
+        let mut watch = ScreenWatch::new(ms(1));
+        watch.identities.insert("t1".into(), AgentIdentity::Claude);
+        watch.set(Some("t1".into()), ms(0));
+        let mut sampler = PromptSampler::new(&PollerConfig::default());
+        let mut t = terminal("t1");
+        t.agent_identity = Some(AgentIdentity::Claude);
+        let mut verdicts = BTreeMap::new();
+        let mut composers = BTreeMap::new();
+        let mut screens = vec![];
+        for file in std::fs::read_dir("tests/fixtures/screens")
+            .unwrap()
+            .flatten()
+        {
+            let name = file.file_name().to_string_lossy().to_string();
+            if name.contains("idle") || name.contains("working") {
+                screens.push((
+                    std::fs::read_to_string(file.path())
+                        .unwrap()
+                        .lines()
+                        .map(str::to_owned)
+                        .collect(),
+                    false,
+                    if name.starts_with("codex") {
+                        AgentIdentity::Codex
+                    } else {
+                        AgentIdentity::Claude
+                    },
+                ));
+            }
+        }
+        for name in ["claude-initial", "claude-bypass", "claude-second"] {
+            let read: TerminalRead = serde_json::from_str(
+                &std::fs::read_to_string(format!("tests/fixtures/prompts/{name}.json")).unwrap(),
+            )
+            .unwrap();
+            screens.push((read.tail, true, AgentIdentity::Claude));
+        }
+        for (i, (rows, pending, agent)) in screens.into_iter().enumerate() {
+            watch.identities.insert("t1".into(), agent.clone());
+            t.agent_identity = Some(agent);
+            fake.with(|s| {
+                s.screen_rows.insert("t1".into(), rows);
+            });
+            let update = watch.tick(&fake, ms(i as u64), NOW_MS).unwrap();
+            assert_eq!(update.pending_prompt.is_some(), pending);
+            sampler.next_due = Duration::ZERO;
+            sampler.forced.insert("t1".into());
+            sampler.tick(
+                &mut verdicts,
+                &mut composers,
+                &[t.clone()],
+                &fake,
+                ms(i as u64),
+                NOW_MS,
+            );
+            assert_eq!(sampler.pending_prompts["t1"].is_some(), pending);
+        }
     }
 
     #[test]

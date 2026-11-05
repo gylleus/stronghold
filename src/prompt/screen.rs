@@ -19,13 +19,55 @@ pub fn screen_window(lines: &[String]) -> &[String] {
 }
 
 pub fn parse_screen(lines: &[String], agent: Option<&AgentIdentity>) -> Option<PendingPrompt> {
-    if lines.iter().all(|r| r.trim().is_empty()) {
-        return None;
-    }
-    Some(
-        super::verify::static_prompt(lines, agent)
-            .unwrap_or_else(|| screen_only(lines, agent, "No matching structured source")),
-    )
+    super::verify::static_prompt(lines, agent).or_else(|| {
+        (auth_template(lines, agent)
+            || error_template(lines)
+            || crate::detect::detect_prompt(lines, agent).is_some())
+        .then(|| screen_only(lines, agent, "No matching structured source"))
+    })
+}
+
+fn auth_template(lines: &[String], agent: Option<&AgentIdentity>) -> bool {
+    let rows: Vec<_> = lines
+        .iter()
+        .map(|r| r.trim())
+        .filter(|r| !r.is_empty())
+        .collect();
+    let template: &[&str] = match agent {
+        Some(AgentIdentity::Claude) => &[
+            "Select login method:",
+            "1. Claude account with subscription · Individual, Team, or Enterprise",
+            "2. Anthropic Console account · API usage billing",
+            "3. 3rd-party platform · Amazon Bedrock, Microsoft Foundry, Google Vertex AI",
+        ],
+        Some(AgentIdentity::Codex) => &[
+            "Sign in with ChatGPT to use Codex as part of your paid plan",
+            "or connect an API key for usage-based billing",
+            "1. Sign in with ChatGPT",
+            "Usage included with Plus, Pro, Business, and Enterprise plans",
+            "2. Sign in with Device Code",
+            "Sign in from another device with a one-time code",
+            "3. Provide your own API key",
+            "Pay for what you use",
+            "Press enter to continue",
+        ],
+        _ => return false,
+    };
+    rows.len() >= template.len()
+        && rows[rows.len() - template.len()..]
+            .iter()
+            .zip(template)
+            .all(|(row, expected)| row.trim_start_matches(['❯', '>']).trim_start() == *expected)
+}
+
+fn error_template(lines: &[String]) -> bool {
+    let rows: Vec<_> = lines
+        .iter()
+        .map(|r| r.trim())
+        .filter(|r| !r.is_empty())
+        .collect();
+    rows.ends_with(&["API Error: 429 usage limit reached", "Try again later"])
+        || rows.ends_with(&["Error: request failed", "Try again later"])
 }
 
 pub(super) fn screen_only(
@@ -42,12 +84,7 @@ pub(super) fn screen_only(
         .cloned()
         .collect();
     p.rows.reverse();
-    let auth = p.rows.iter().any(|r| {
-        let r = r.trim().to_lowercase();
-        r == "select login method:"
-            || r.starts_with("sign in with chatgpt to use codex")
-            || r.starts_with("authentication failed")
-    });
+    let auth = auth_template(lines, agent);
     if auth {
         p.kind = Kind::Auth;
         for row in &mut p.rows {
