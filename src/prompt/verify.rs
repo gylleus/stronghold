@@ -5,10 +5,12 @@ type Check<T> = Result<T, &'static str>;
 
 struct Rows<'a> {
     rows: Vec<(usize, &'a str)>,
+    start: usize,
 }
 impl<'a> Rows<'a> {
     fn new(lines: &'a [String]) -> Self {
         Self {
+            start: lines.len(),
             rows: lines
                 .iter()
                 .enumerate()
@@ -18,7 +20,9 @@ impl<'a> Rows<'a> {
         }
     }
     fn pop(&mut self) -> Check<(usize, &'a str)> {
-        self.rows.pop().ok_or("Missing expected row")
+        let row = self.rows.pop().ok_or("Missing expected row")?;
+        self.start = row.0;
+        Ok(row)
     }
     fn exact(&mut self, expected: &str) -> Check<()> {
         (self.pop()?.1.trim() == expected)
@@ -84,6 +88,21 @@ fn body(rows: &mut Rows<'_>, expected: &str) -> Check<()> {
         .ok_or("Visible text does not match source")
 }
 
+fn normalize_header(row: &str, labels: &[String]) -> Check<String> {
+    let mut result = row.to_owned();
+    let mut at =
+        row.len() - row.trim_start().len() + if labels.len() > 1 { "←  ".len() } else { 0 };
+    for label in labels {
+        let end = at + "☐".len();
+        if !matches!(result.get(at..end), Some("☐" | "☒")) {
+            return Err("Header checkbox mismatch");
+        }
+        result.replace_range(at..end, "☐");
+        at = end + 1 + label.len() + 2;
+    }
+    Ok(result)
+}
+
 fn option(id: u32, label: &str, description: &str, role: OptionRole) -> PromptOption {
     PromptOption {
         id,
@@ -101,6 +120,7 @@ fn finish(
     mut p: PendingPrompt,
     lines: &[String],
     expected: Option<&ExpectedPrompt>,
+    start: usize,
 ) -> PendingPrompt {
     p.source = TextSource::Structured;
     p.answerability = Answerability::Supported;
@@ -121,6 +141,27 @@ fn finish(
     if p.kind == Kind::Plan {
         p.question = Some("Approve this plan?".into());
     }
+    p.fingerprint_rows = lines[start..].to_vec();
+    for (o, &at) in p.options.iter().zip(&p.option_rows) {
+        let row = &mut p.fingerprint_rows[at - start];
+        if o.cursor
+            && let Some(at) = row.find(['❯', '›'])
+        {
+            row.replace_range(at..at + row[at..].chars().next().unwrap().len_utf8(), " ");
+        }
+        if p.kind == Kind::MultiSelect
+            && let Some(at) = row.find(&format!("{}. [", o.id))
+        {
+            let at = at + format!("{}. [", o.id).len();
+            if let Some(end) = row[at..].find(']') {
+                row.replace_range(at..at + end, " ");
+            }
+        }
+    }
+    p.can_cancel = p
+        .fingerprint_rows
+        .last()
+        .is_some_and(|r| r.to_ascii_lowercase().contains("esc to cancel"));
     p.refresh_fingerprint();
     p
 }
@@ -188,6 +229,9 @@ fn take_option(
                     return Err("Missing checkbox at native position");
                 }
             }
+            if p.kind == Kind::Plan && option.role == OptionRole::FreeText && option.cursor {
+                p.input_mode = InputMode::Text;
+            }
             if option.role == OptionRole::FreeText && p.input_mode == InputMode::Text {
                 if !option.cursor {
                     return Err("Text editor cursor moved");
@@ -200,15 +244,6 @@ fn take_option(
             } else if compact(&format!("{label}{tail}")) != expected {
                 return Err("Option text differs from source");
             }
-            p.fingerprint_rows.push(format!(
-                "{plain}{}{}",
-                if multi { "[ ] " } else { "" },
-                if p.input_mode == InputMode::Text && option.role == OptionRole::FreeText {
-                    label.trim_end().to_string()
-                } else {
-                    format!("{}{}", option.label, option.description)
-                }
-            ));
             p.option_rows.push(index);
             p.options.push(option);
             return Ok(());
@@ -350,7 +385,7 @@ fn question_prompt(
     } else {
         return Err("Footer does not match layout");
     }
-    p.fingerprint_rows.push(footer.into());
+
     if claude {
         let chat_id = values.len() as u32 + if preview { 1 } else { 2 };
         if preview {
@@ -363,7 +398,6 @@ fn question_prompt(
             o.key = None;
             p.options.push(o);
             p.option_rows.push(at);
-            p.fingerprint_rows.push("  Chat about this".into());
         } else {
             take_option(
                 &mut rows,
@@ -434,11 +468,56 @@ fn question_prompt(
         preview,
     )?;
     body(&mut rows, text)?;
+    let mut verified_header = None;
+    if !rows.rows.is_empty() {
+        if claude {
+            let header = if questions.len() == 1 {
+                format!(
+                    "☐ {}",
+                    q["header"].as_str().ok_or("Missing question header")?
+                )
+            } else {
+                format!(
+                    "←  {}  ✔ Submit  →",
+                    questions
+                        .iter()
+                        .map(|q| format!("☐ {}", q["header"].as_str().unwrap_or("")))
+                        .collect::<Vec<_>>()
+                        .join("  ")
+                )
+            };
+            let (at, row) = rows.pop()?;
+            let normalized = normalize_header(row, &p.progress.tabs)?;
+            if normalized.trim() != header {
+                return Err("Question header mismatch");
+            }
+            verified_header = Some((at, normalized));
+            rows.rule('─')?;
+        } else if asynchronous {
+            rows.exact("• Queued follow-up inputs")?;
+        } else {
+            let header = rows.pop()?.1.trim();
+            let prefix = format!("Question {}/{} (", index + 1, questions.len());
+            let count = header
+                .strip_prefix(&prefix)
+                .and_then(|s| s.strip_suffix(" unanswered)"))
+                .and_then(|s| s.parse::<usize>().ok())
+                .ok_or("Question position mismatch")?;
+            if count == 0 || count > questions.len() {
+                return Err("Question count mismatch");
+            }
+        }
+    }
     // Descriptions hidden by the preview still come from the source for the card.
     for (o, v) in p.options.iter_mut().zip(values) {
         o.description = v["description"].as_str().unwrap_or("").into();
     }
-    Ok(finish(p, lines, Some(expected)))
+    let mut p = finish(p, lines, Some(expected), rows.start);
+    if let Some((at, header)) = verified_header {
+        p.fingerprint_rows[at - rows.start] = header;
+        p.refresh_fingerprint();
+    }
+    Ok(p)
 }
 
 fn preview_panel(rows: &mut Rows<'_>, options: &[PromptOption], mode: InputMode) -> Check<()> {
@@ -516,7 +595,7 @@ fn plan(
     {
         return Err("Plan path mismatch");
     }
-    p.fingerprint_rows.push(footer.into());
+
     rows.exact("shift+tab to approve with this feedback")?;
     take_options(
         &mut rows,
@@ -538,8 +617,18 @@ fn plan(
         .iter()
         .map(|(_, r)| rendered(ungutter(r)))
         .collect();
-    body(&mut Rows::new(&rendered_rows), &rendered(plan))?;
-    Ok(finish(p, lines, Some(expected)))
+    let mut rendered_body = Rows::new(&rendered_rows);
+    body(&mut rendered_body, &rendered(plan))?;
+    while rows.rows.len() > rendered_body.rows.len() {
+        rows.pop()?;
+    }
+    if !rows.rows.is_empty() {
+        rows.rule('╌')?;
+        rows.exact("Here is Claude's plan:")?;
+        rows.exact("Ready to code?")?;
+        rows.rule('─')?;
+    }
+    Ok(finish(p, lines, Some(expected), rows.start))
 }
 
 fn permission(
@@ -578,7 +667,7 @@ fn permission(
     ) {
         return Err("Permission footer mismatch");
     }
-    p.fingerprint_rows.push(footer.into());
+
     // These are complete captured option templates, not approval words extracted from rows.
     let templates = [
         vec!["Yes", "No"],
@@ -592,6 +681,7 @@ fn permission(
     for template in templates {
         let mut attempt = Rows {
             rows: rows.rows.clone(),
+            start: rows.start,
         };
         let mut candidate = p.clone();
         if take_options(
@@ -636,6 +726,22 @@ fn permission(
             &mut rows,
             input["command"].as_str().ok_or("Missing command")?,
         )?;
+        if !rows.rows.is_empty() {
+            rows.rule('╌')?;
+            body(
+                &mut rows,
+                input["description"]
+                    .as_str()
+                    .ok_or("Missing command description")?,
+            )?;
+            if !matches!(
+                rows.pop()?.1.trim(),
+                "Bash command" | "Bash command · from the general-purpose agent"
+            ) {
+                return Err("Bash heading mismatch");
+            }
+            rows.rule('─')?;
+        }
     } else {
         let question = rows.pop()?.1.trim();
         let allowed = if tool == "Edit" {
@@ -705,8 +811,16 @@ fn permission(
         ) {
             return Err("File path mismatch");
         }
+        rows.exact(if tool == "Edit" {
+            "Edit file"
+        } else if question.contains("overwrite") {
+            "Overwrite file"
+        } else {
+            "Create file"
+        })?;
+        rows.rule('─')?;
     }
-    Ok(finish(p, lines, Some(expected)))
+    Ok(finish(p, lines, Some(expected), rows.start))
 }
 
 fn file_path_matches(visible: &str, path: &str, cwd: Option<&str>) -> bool {
@@ -768,8 +882,6 @@ fn command(
     });
     let mut rows = Rows::new(lines);
     rows.exact("Press enter to confirm or esc to cancel")?;
-    p.fingerprint_rows
-        .push("Press enter to confirm or esc to cancel".into());
     take_options(
         &mut rows,
         &mut p,
@@ -793,7 +905,18 @@ fn command(
         false,
     )?;
     body(&mut rows, &format!("$ {cmd}"))?;
-    Ok(finish(p, lines, Some(expected)))
+    if !rows.rows.is_empty() {
+        body(
+            &mut rows,
+            &format!(
+                "Reason: {}",
+                input["justification"].as_str().ok_or("Missing reason")?
+            ),
+        )?;
+        rows.exact("Environment: local")?;
+        rows.exact("Would you like to run the following command?")?;
+    }
+    Ok(finish(p, lines, Some(expected), rows.start))
 }
 
 pub(super) fn static_prompt(
@@ -815,8 +938,6 @@ pub(super) fn static_prompt(
         let mut p = screen::empty(agent);
         p.kind = kind;
         p.choose_with_cursor = true;
-        p.fingerprint_rows
-            .push("Enter to confirm · Esc to cancel".into());
         let mut valid = true;
         for (id, label) in [(2, yes), (1, "No, exit")] {
             let Ok((at, row)) = rows.pop() else {
@@ -834,7 +955,6 @@ pub(super) fn static_prompt(
             o.cursor = row == cursor;
             p.options.push(o);
             p.option_rows.push(at);
-            p.fingerprint_rows.push(plain);
         }
         if valid && p.options.iter().filter(|o| o.cursor).count() == 1 {
             p.options.reverse();
@@ -847,7 +967,15 @@ pub(super) fn static_prompt(
                 }
                 .into(),
             );
-            return Some(finish(p, lines, None));
+            while rows
+                .rows
+                .last()
+                .is_some_and(|(_, r)| !r.trim().chars().all(|c| c == '─'))
+            {
+                rows.pop().ok()?;
+            }
+            rows.rule('─').ok()?;
+            return Some(finish(p, lines, None, rows.start));
         }
     }
     let mut rows = Rows::new(lines);
@@ -869,7 +997,15 @@ pub(super) fn static_prompt(
     {
         p.question = Some("Ready to submit your answers?".into());
         p.progress.review = true;
-        return Some(finish(p, lines, None));
+        while rows
+            .rows
+            .last()
+            .is_some_and(|(_, r)| !r.trim().chars().all(|c| c == '─'))
+        {
+            rows.pop().ok()?;
+        }
+        rows.rule('─').ok()?;
+        return Some(finish(p, lines, None, rows.start));
     }
     None
 }
@@ -924,6 +1060,5 @@ fn queued(
             .collect::<Check<Vec<_>>>()?
             .join("\n\n"),
     );
-    p.fingerprint_rows = vec![footer.into(), "⇧← to answer".into()];
-    Ok(finish(p, lines, Some(expected)))
+    Ok(finish(p, lines, Some(expected), rows.start))
 }

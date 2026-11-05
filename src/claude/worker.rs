@@ -34,6 +34,8 @@ pub struct ClaudeData {
     pub identity_terminals: Vec<Terminal>,
     /// Session match per Claude terminal handle.
     pub session_by_handle: BTreeMap<String, SessionMatch>,
+    /// Hook-confirmed Claude sessions eligible to supply answering records.
+    pub prompt_sources: BTreeMap<String, PathBuf>,
     /// Subagents per session id.
     pub subagents: BTreeMap<String, Vec<SubagentInfo>>,
     /// Token usage per session id, subagents included.
@@ -87,6 +89,14 @@ impl ClaudeData {
             .get(handle)?
             .session()
             .map(|s| s.transcript_path.as_path())
+    }
+
+    /// Answering requires stronger evidence than displaying conversation history.
+    pub fn prompt_conversation_path(&self, handle: &str) -> Option<&std::path::Path> {
+        if let Some(codex) = self.codex.get(handle) {
+            return (!codex.rollout.ambiguous).then_some(codex.rollout.rollout.path.as_path());
+        }
+        self.prompt_sources.get(handle).map(PathBuf::as_path)
     }
 
     pub fn subagent(&self, session_id: &str, agent_id: &str) -> Option<&SubagentInfo> {
@@ -250,6 +260,14 @@ pub fn collect(
     now_ms: i64,
 ) -> ClaudeData {
     let session_by_handle = locator.map_terminals_at(terminals, Some(hooks), now_ms);
+    let prompt_sources = terminals
+        .iter()
+        .filter_map(|t| {
+            let id = hooks.by_pane_key.get(&HookMappings::pane_key(t)?)?;
+            let mapped = session_by_handle.get(&t.handle)?.session()?;
+            (mapped.session_id == *id).then(|| (t.handle.clone(), mapped.transcript_path.clone()))
+        })
+        .collect();
     let mut seen = BTreeSet::new();
     let sessions: Vec<SessionInfo> = session_by_handle
         .values()
@@ -263,6 +281,7 @@ pub fn collect(
     ClaudeData {
         identity_terminals: terminals.to_vec(),
         session_by_handle,
+        prompt_sources,
         subagents,
         usage,
         turns,
@@ -675,6 +694,10 @@ mod tests {
             data.conversation_path("term_worker"),
             Some(expected.as_path())
         );
+        assert_eq!(
+            data.prompt_conversation_path("term_worker"),
+            Some(expected.as_path())
+        );
         assert_eq!(data.subagent_count(), 2);
 
         let clan = crate::clan::ClanData {
@@ -689,6 +712,30 @@ mod tests {
             .find(|n| n.terminal_handle.as_deref() == Some("term_worker"))
             .unwrap();
         assert_eq!(node.agent, Some(AgentIdentity::Claude));
+    }
+
+    #[test]
+    fn heuristic_history_match_cannot_supply_a_prompt_source() {
+        let session = SessionInfo {
+            session_id: "other".into(),
+            transcript_path: "/other.jsonl".into(),
+            dir: None,
+            modified_ms: 0,
+            cwd_from_transcript: None,
+        };
+        let data = ClaudeData {
+            session_by_handle: [(
+                "t1".into(),
+                SessionMatch::Ambiguous {
+                    candidates: vec![session.clone()],
+                    chosen: Some(session),
+                },
+            )]
+            .into(),
+            ..Default::default()
+        };
+        assert!(data.conversation_path("t1").is_some());
+        assert!(data.prompt_conversation_path("t1").is_none());
     }
 
     #[test]
@@ -707,6 +754,7 @@ mod tests {
             wall_clock_ms(),
         );
         assert_eq!(data.session_by_handle.len(), 1);
+        assert!(data.prompt_conversation_path("term_a").is_none());
         let session = data.session_by_handle["term_a"].session().unwrap();
         assert_eq!(session.session_id, SESSION);
         assert_eq!(data.subagent_count(), 2);

@@ -33,42 +33,27 @@ impl HookPrompt {
     }
 }
 
-/// Only mapped live sessions may supply sources. Retain concurrent subagent requests.
+/// The atomically replaced session slot is the only candidate, even if it cannot verify.
 pub fn load_hooks(source: &TranscriptRef, directory: &Path) -> Vec<HookPrompt> {
-    let Some(session) = source.path.file_stem().and_then(|s| s.to_str()) else {
-        return vec![];
+    let load = || {
+        let session = source.path.file_stem()?.to_str()?;
+        if session.is_empty()
+            || !session
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+        {
+            return None;
+        }
+        let path = directory
+            .join("pending-prompts")
+            .join(format!("{session}.json"));
+        if path.metadata().ok()?.modified().ok()?.elapsed().ok()? >= Duration::from_secs(86_400) {
+            return None;
+        }
+        let hook: HookPrompt = serde_json::from_slice(&std::fs::read(path).ok()?).ok()?;
+        (hook.session_id == session).then_some(hook)
     };
-    if session.is_empty()
-        || !session
-            .bytes()
-            .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
-    {
-        return vec![];
-    }
-    let directory = directory.join("pending-prompts").join(session);
-    let Ok(files) = std::fs::read_dir(directory) else {
-        return vec![];
-    };
-    let mut files: Vec<_> = files
-        .flatten()
-        .filter_map(|f| {
-            let m = f.metadata().ok()?;
-            let modified = m.modified().ok()?;
-            (m.is_file()
-                && f.path().extension().is_some_and(|e| e == "json")
-                && modified.elapsed().ok()? < Duration::from_secs(86_400))
-            .then_some((modified, f.path()))
-        })
-        .collect();
-    files.sort_by_key(|f| std::cmp::Reverse(f.0));
-    files
-        .into_iter()
-        .take(16)
-        .filter_map(|(_, path)| {
-            let hook: HookPrompt = serde_json::from_slice(&std::fs::read(path).ok()?).ok()?;
-            (hook.session_id == session).then_some(hook)
-        })
-        .collect()
+    load().into_iter().collect()
 }
 
 pub fn is_prompt_tool(name: &str) -> bool {
@@ -78,36 +63,16 @@ pub fn is_prompt_tool(name: &str) -> bool {
     )
 }
 
-/// Exactly one distinct input must verify; duplicate hooks for the same call are harmless.
+/// Sources are newest first. A mismatch never falls back to an older record.
 pub fn resolve(
     lines: &[String],
     agent: Option<&AgentIdentity>,
     sources: &[ExpectedPrompt],
 ) -> Option<PendingPrompt> {
-    if lines.iter().all(|r| r.trim().is_empty()) {
-        return None;
-    }
-    let mut matches = vec![];
-    for expected in sources {
-        if matches
-            .iter()
-            .any(|p: &PendingPrompt| p.expected.as_ref() == Some(expected))
-        {
-            continue;
-        }
-        if let Ok(p) = verify(lines, agent, expected) {
-            matches.push(p);
-        }
-    }
-    match matches.len() {
-        1 => matches.pop(),
-        0 => parse_screen(lines, agent),
-        _ => Some(screen::screen_only(
-            lines,
-            agent,
-            "Multiple distinct structured inputs match",
-        )),
-    }
+    sources
+        .first()
+        .and_then(|expected| verify(lines, agent, expected).ok())
+        .or_else(|| parse_screen(lines, agent))
 }
 
 pub(super) fn load_sources(agent: &AgentIdentity, source: &TranscriptRef) -> Vec<ExpectedPrompt> {
@@ -148,31 +113,21 @@ fn load_rollout(path: &Path) -> Option<Vec<ExpectedPrompt>> {
             }
             (Some("response_item"), Some("message")) if p["role"] == "user" => calls.clear(),
             (Some("response_item"), Some("function_call" | "custom_tool_call")) => {
-                let Some(name) = p["name"].as_str() else {
-                    continue;
-                };
+                let name = p["name"].as_str().unwrap_or("");
                 let name = name.rsplit(['.', ':']).next().unwrap_or(name);
-                if !matches!(
-                    name,
-                    "request_user_input" | "request_user_input_async" | "exec" | "exec_command"
-                ) {
-                    continue;
-                }
                 let input = if p["type"] == "function_call" {
                     serde_json::from_str(p["arguments"].as_str().unwrap_or("")).ok()
                 } else {
                     p["input"].as_str().map(|s| serde_json::json!({"input":s}))
                 };
-                if let (Some(input), Some(id)) = (input, p["call_id"].as_str()) {
-                    calls.push((
-                        id.into(),
-                        ExpectedPrompt {
-                            tool_name: name.into(),
-                            tool_input: input,
-                            cwd: None,
-                        },
-                    ));
-                }
+                calls.push((
+                    p["call_id"].as_str().unwrap_or("").into(),
+                    ExpectedPrompt {
+                        tool_name: name.into(),
+                        tool_input: input.unwrap_or(Value::Null),
+                        cwd: None,
+                    },
+                ));
             }
             (Some("response_item"), Some("function_call_output" | "custom_tool_call_output")) => {
                 let output = p["output"]
@@ -188,14 +143,7 @@ fn load_rollout(path: &Path) -> Option<Vec<ExpectedPrompt>> {
             _ => {}
         }
     }
-    Some(
-        calls
-            .into_iter()
-            .rev()
-            .take(16)
-            .map(|(_, call)| call)
-            .collect(),
-    )
+    Some(calls.pop().map(|(_, call)| call).into_iter().collect())
 }
 
 /// Accept only a single literal exec call; never evaluate rollout code or guess computed arguments.
@@ -262,7 +210,17 @@ mod tests {
             call("request_user_input_async", "async"),
             result("async"),
         ]);
-        assert_eq!(load_rollout(&path).unwrap().len(), 2);
+        assert_eq!(load_rollout(&path).unwrap().len(), 1);
+        write(vec![
+            call("request_user_input", "old"),
+            call("unrecognized", "new"),
+        ]);
+        assert_eq!(load_rollout(&path).unwrap()[0].tool_name, "unrecognized");
+        write(vec![
+            call("request_user_input", "old"),
+            json!({"type":"response_item","payload":{"type":"function_call","name":"exec_command","call_id":"bad","arguments":"not JSON"}}),
+        ]);
+        assert!(load_rollout(&path).unwrap()[0].tool_input.is_null());
         let mut rejected = result("async");
         rejected["payload"]["output"] = json!("{\"accepted\":false}");
         write(vec![call("request_user_input_async", "async"), rejected]);

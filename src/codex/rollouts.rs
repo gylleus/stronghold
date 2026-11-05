@@ -148,7 +148,7 @@ impl RolloutLocator {
     ) -> BTreeMap<String, RolloutMatch> {
         let mut groups: BTreeMap<&str, Vec<&Terminal>> = BTreeMap::new();
         for t in terminals {
-            if t.effective_identity() != Some(&AgentIdentity::Codex) {
+            if !t.connected || t.effective_identity() != Some(&AgentIdentity::Codex) {
                 continue;
             }
             if let Some(cwd) = t.worktree_path.as_deref().filter(|p| !p.is_empty()) {
@@ -170,7 +170,7 @@ impl RolloutLocator {
                 let b_ms = b.last_output_at.as_ref().and_then(|t| t.epoch_ms());
                 b_ms.cmp(&a_ms).then_with(|| a.handle.cmp(&b.handle))
             });
-            let ambiguous = group.len() > 1;
+            let ambiguous = group.len() != 1 || candidates.len() != 1;
             for (terminal, rollout) in group.into_iter().zip(candidates) {
                 out.insert(
                     terminal.handle.clone(),
@@ -358,7 +358,7 @@ pub(crate) mod tests {
         let map = locator.map_terminals(&terminals, NOW);
         assert_eq!(map.len(), 1);
         let m = &map["t1"];
-        assert!(!m.ambiguous);
+        assert!(m.ambiguous);
         assert_eq!(m.rollout.session_id, "new");
         assert_eq!(m.rollout.path, newest);
         assert_eq!(m.rollout.cwd, WT);

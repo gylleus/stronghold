@@ -87,7 +87,12 @@ pub(super) fn screen_only(
     let auth = auth_template(lines, agent);
     if auth {
         p.kind = Kind::Auth;
-        for row in &mut p.rows {
+        let count = if agent == Some(&AgentIdentity::Claude) {
+            4
+        } else {
+            9
+        };
+        for row in p.rows.iter_mut().rev().take(count) {
             let r = row.to_lowercase();
             if r.contains("http")
                 || r.contains("code:")
@@ -117,6 +122,7 @@ pub(super) fn empty(agent: Option<&AgentIdentity>) -> PendingPrompt {
         answerability: Answerability::ViewOnly("Unverified controls".into()),
         fingerprint: Fingerprint(String::new()),
         input_mode: InputMode::Menu,
+        can_cancel: false,
         choose_with_cursor: false,
         text: None,
         agent: agent.cloned(),

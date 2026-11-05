@@ -110,6 +110,8 @@ pub struct PendingPrompt {
     pub plan_path: Option<String>,
     pub source: TextSource,
     pub answerability: Answerability,
+    #[serde(default)]
+    pub can_cancel: bool,
     pub fingerprint: Fingerprint,
     pub input_mode: InputMode,
     /// The native dialog requires cursor movement and Enter instead of digit shortcuts.

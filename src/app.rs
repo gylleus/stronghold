@@ -1400,7 +1400,7 @@ impl eframe::App for StrongholdApp {
                 })
                 .filter_map(|t| {
                     let agent = t.effective_identity()?.clone();
-                    let path = claude.conversation_path(&t.handle)?.to_path_buf();
+                    let path = claude.prompt_conversation_path(&t.handle)?.to_path_buf();
                     Some((
                         t.handle.clone(),
                         (agent, crate::prompt::TranscriptRef { path }),
