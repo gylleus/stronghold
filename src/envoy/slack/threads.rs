@@ -178,7 +178,7 @@ impl<I: SlackIo> SlackChannel<I> {
                 if e.ts != thread.ts {
                     e.thread_ts = Some(thread.ts.clone());
                     if e.permalink.is_none()
-                        && e.user != self.settings.user_id
+                        && !self.is_own(&e.user)
                         && !state.seen.contains(&e.id())
                     {
                         let link = self.api(
@@ -321,11 +321,9 @@ impl<I: SlackIo> SlackChannel<I> {
             .as_array()
             .and_then(|messages| messages.iter().find(|m| m["ts"] == thread.ts))
             .ok_or("Thread root unavailable for review")?;
-        let first_line: String = root["text"]
-            .as_str()
-            .unwrap_or("(No text in thread root)")
+        let first_line: String = flatten::text(root)
             .lines()
-            .next()
+            .find(|line| !flatten::is_label(line))
             .unwrap_or("(Empty thread root)")
             .chars()
             .take(500)
@@ -390,7 +388,7 @@ impl<I: SlackIo> SlackChannel<I> {
                     && event.conversation == conversation
                     && !self.inbox.is_deleted(&event.id())
                     && is_member_id(&event.user)
-                    && !event.user.eq_ignore_ascii_case(&self.settings.user_id)
+                    && !self.is_own(&event.user)
             })
             .map(|event| event.user.to_ascii_uppercase())
             .collect();
