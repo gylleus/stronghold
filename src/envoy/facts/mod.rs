@@ -4,6 +4,7 @@ pub mod command;
 pub mod gate;
 pub mod helper;
 pub mod prompt;
+pub mod repos;
 pub mod run;
 pub mod store;
 pub mod verify;

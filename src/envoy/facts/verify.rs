@@ -139,14 +139,15 @@ fn verified(fact: &Fact, reads: &[Read]) -> bool {
             {
                 return false;
             }
-            evidence(class, call, &fact.reference, input, inputs)
+            evidence(class, call, &fact.reference, input, inputs, &quote)
                 .is_some_and(|e| e.iter().any(|e| norm(e).contains(&quote)))
         },
     )
 }
 
 /// Every number in the claim is a whole number of the quote, or an aligned part of one for a
-/// time or date, or the key its bound ref names (`#N`, a ticket key, a Slack ts).
+/// time or date, or the key its bound ref names (`#N`, a ticket key, a Slack ts). A hash or id
+/// in the claim must occur in the quote as a whole word.
 fn numbers_quoted(fact: &Fact, quote: &str) -> bool {
     let quote = quote.replace(',', "");
     let quoted: Vec<Run> = runs(&quote).into_iter().filter(|q| !q.in_word).collect();
@@ -158,13 +159,39 @@ fn numbers_quoted(fact: &Fact, quote: &str) -> bool {
             let key = t
                 .trim_start_matches(['(', '[', '{', '"', '\'', '`'])
                 .trim_end_matches(['.', ';', ':', '!', '?', ')', ']', '}', '"', '\'', '`']);
-            names_key(fact, key)
-                || runs(&t).iter().all(|r| {
-                    quoted
-                        .iter()
-                        .any(|q| q.letter == r.letter && within(q.text, r.text))
+            // The rest of the token, ids blanked out, keeps the number rule.
+            let mut ids = Vec::new();
+            let rest: String = key
+                .split_inclusive(|c: char| !c.is_ascii_alphanumeric())
+                .map(|piece| {
+                    let word = piece.trim_end_matches(|c: char| !c.is_ascii_alphanumeric());
+                    if id_word(word) {
+                        ids.push(word);
+                        format!(" {}", &piece[word.len()..])
+                    } else {
+                        piece.to_owned()
+                    }
                 })
+                .collect();
+            names_key(fact, key)
+                || ids
+                    .iter()
+                    .all(|id| occurs(&quote, id, |c| c.is_ascii_alphanumeric()))
+                    && runs(&rest).iter().all(|r| {
+                        quoted
+                            .iter()
+                            .any(|q| q.letter == r.letter && within(q.text, r.text))
+                    })
         })
+}
+
+/// A hash or id: digits inside a word, or 7+ hex characters with both letters and digits.
+fn id_word(word: &str) -> bool {
+    word.bytes().any(|b| b.is_ascii_digit())
+        && (runs(word).iter().any(|r| r.in_word)
+            || word.len() >= 7
+                && word.bytes().all(|b| b.is_ascii_hexdigit())
+                && word.bytes().any(|b| b.is_ascii_alphabetic()))
 }
 
 const JOINERS: [char; 5] = ['.', ':', '-', '/', 'T'];
@@ -254,6 +281,7 @@ fn class(call: &Call, roots: &[PathBuf]) -> Option<Class> {
         }
         Class::Lookup => match call.input["op"].as_str()? {
             "git_log" | "git_show" | "git_grep" => Some(Class::Git),
+            "gh_file" => Some(Class::GitHubFile),
             "pr_view" | "pr_list" => Some(Class::Pr),
             _ => None,
         },
@@ -264,7 +292,9 @@ fn class(call: &Call, roots: &[PathBuf]) -> Option<Class> {
 impl Class {
     fn proves(self, kind: Kind) -> bool {
         match kind {
-            Kind::Code | Kind::Doc => matches!(self, Class::File | Class::Git),
+            Kind::Code | Kind::Doc => {
+                matches!(self, Class::File | Class::Git | Class::GitHubFile)
+            }
             Kind::Pr => self == Class::Pr,
             Kind::Ticket => self == Class::Ticket,
             Kind::Log => self == Class::LogSearch,
@@ -291,14 +321,22 @@ fn evidence(
     reference: &str,
     input: &str,
     inputs: &[String],
+    quote: &str,
 ) -> Option<Vec<String>> {
     let reference = reference.trim();
     let op = call.input["op"].as_str().unwrap_or_default();
+    if class == Class::GitHubFile {
+        return github_evidence(call, reference);
+    }
     if matches!(class, Class::File | Class::Git)
         && let Some(cited) = branch_ref(reference)
     {
         let lined = code_path(reference).len() < reference.len();
-        return cited.and_then(|c| branch_evidence(class, call, op, c, lined));
+        return cited.and_then(|c| branch_evidence(class, call, op, c, lined, quote));
+    }
+    if op == "git_log" {
+        // A log binds only a branch or commit ref.
+        return None;
     }
     if matches!(class, Class::File | Class::Git) && call.name != "Grep" && op != "git_grep" {
         let path = call.input["file_path"]
@@ -435,7 +473,7 @@ fn evidence(
                 };
             named.then(|| chunks(&parsed))
         }
-        Class::File | Class::Git | Class::Lookup | Class::Unverified => None,
+        Class::File | Class::Git | Class::GitHubFile | Class::Lookup | Class::Unverified => None,
     }
 }
 
@@ -450,26 +488,31 @@ const DEFAULT_REVS: [&str; 6] = [
     "refs/remotes/origin/HEAD",
 ];
 
-/// A ref naming a branch, `<repo>@<rev>:<path>[:line]`, as `(repo, rev, path)`; `Some(None)`
-/// for a `<repo>@…` ref without that shape, which no read verifies.
+/// A ref naming a branch, `<repo>@<rev>:<path>[:line]`, or a commit, `<repo>@<default rev>`, as
+/// `(repo, rev, path)` with an empty path for a commit; `Some(None)` for any other `<repo>@…`
+/// ref, which no read verifies.
 fn branch_ref(reference: &str) -> Option<Option<(&str, &str, &str)>> {
     let (repo, rest) = code_path(reference).split_once('@')?;
     match rest.split_once(':') {
+        Some((_, "")) => Some(None),
         Some((rev, path)) => Some(Some((repo, rev, path))),
+        None if DEFAULT_REVS.contains(&rest) => Some(Some((repo, rest, ""))),
         // A path with `@` in a folder name (`node_modules/@scope/…`) has a `/` before it.
         None if !repo.contains('/') => Some(None),
         None => None,
     }
 }
 
-/// Only a git lookup on the ref's repo and exact path shows a default-branch file; a Read of a
-/// checkout with the same path never does. A log shows commits, not a line's content.
+/// Only a default-branch read of the ref's repo and exact path shows its file, and only a log
+/// of that path (none, for a commit ref) its commits; a Read of a checkout never does. A log
+/// binds one commit line at a time, the one whose sha the quote holds, and never a `:line`.
 fn branch_evidence(
     class: Class,
     call: &Call,
     op: &str,
     (repo, rev, path): (&str, &str, &str),
     lined: bool,
+    quote: &str,
 ) -> Option<Vec<String>> {
     let name = |r: &'_ str| {
         r.trim_end_matches('/')
@@ -478,15 +521,21 @@ fn branch_evidence(
             .unwrap_or(r)
             .to_owned()
     };
-    let same_repo = call.input["repo"]
-        .as_str()
-        .is_some_and(|r| name(r) == name(repo));
-    if class != Class::Git
-        || !DEFAULT_REVS.contains(&rev)
-        || !same_repo
-        || (op == "git_log" && lined)
-    {
+    // A relative `owner/name` is the GitHub form, never a clone.
+    let same_repo = (!repo.contains('/') || repo.starts_with('/'))
+        && call.input["repo"]
+            .as_str()
+            .is_some_and(|r| name(r) == name(repo));
+    if class != Class::Git || !DEFAULT_REVS.contains(&rev) || !same_repo {
         return None;
+    }
+    let input_path = call.input["path"].as_str().unwrap_or_default();
+    if op == "git_log" {
+        if lined || input_path != path {
+            return None;
+        }
+        let lines = commit_lines(&call.output, quote);
+        return (!lines.is_empty()).then_some(lines);
     }
     if op == "git_grep" {
         let lines: Vec<String> = call
@@ -497,7 +546,30 @@ fn branch_evidence(
             .collect();
         return (!lines.is_empty()).then_some(lines);
     }
-    (call.input["path"].as_str() == Some(path)).then(|| vec![call.output.clone()])
+    (input_path == path).then(|| vec![call.output.clone()])
+}
+
+/// `git log` lines (`<sha> <date> <subject>`) whose own sha the quote holds.
+fn commit_lines(output: &str, quote: &str) -> Vec<String> {
+    output
+        .lines()
+        .filter(|line| {
+            line.split_whitespace().next().is_some_and(|sha| {
+                (7..=64).contains(&sha.len())
+                    && sha.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+                    && occurs(quote, sha, |c| c.is_ascii_alphanumeric())
+            })
+        })
+        .map(str::to_owned)
+        .collect()
+}
+
+/// A `gh_file` read binds only the ref its header line names; the header itself isn't evidence.
+fn github_evidence(call: &Call, reference: &str) -> Option<Vec<String>> {
+    let (header, body) = call.output.split_once('\n')?;
+    let (repo, rest) = header.split_once('@')?;
+    let (cited_repo, cited_rest) = code_path(reference).split_once('@')?;
+    (repo.eq_ignore_ascii_case(cited_repo) && rest == cited_rest).then(|| vec![body.to_owned()])
 }
 
 /// Whether `path` is the file `reference` cites: the same path, or ending in a dir/file tail of

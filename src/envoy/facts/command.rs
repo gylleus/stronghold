@@ -11,9 +11,12 @@ use std::path::{Path, PathBuf};
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Class {
     File,
-    /// `fact_lookup`: git reads or PR reads, by `op`.
+    /// `fact_lookup`, classed by `op`.
     Lookup,
+    /// Default-branch reads of a local clone: `git_*`.
     Git,
+    /// `gh_file`: a file at GitHub's current default branch.
+    GitHubFile,
     Pr,
     Ticket,
     LogSearch,

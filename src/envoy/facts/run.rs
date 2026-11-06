@@ -139,9 +139,10 @@ pub fn execute(request: &Request, control: &Control) -> Outcome {
         command.env_remove(key);
     }
     let transcript = dir.join(TRANSCRIPT);
+    let checkouts = super::repos::local(&request.home, &request.job.github_owner);
     let ended = crate::subprocess::run_logged(
         &mut command,
-        super::prompt::input(&request.job, &request.thread).as_bytes(),
+        super::prompt::input(&request.job, &request.thread, &checkouts).as_bytes(),
         &transcript,
         TRANSCRIPT_BYTES,
         Duration::from_secs(request.settings.fact_timeout_secs.max(1)),

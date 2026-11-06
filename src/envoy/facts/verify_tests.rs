@@ -777,9 +777,38 @@ fn digits_inside_ids_and_hashes_are_not_numbers() {
     ] {
         assert!(!log(claim), "{claim}");
     }
-    for claim in ["p95 latency was 412ms", "the wait is 15m"] {
+    for claim in [
+        "p95 latency was 412ms",
+        "the wait is 15m",
+        "trace 9f3c2a1b ran",
+    ] {
         assert!(log(claim), "{claim}");
     }
+    for wrong in [
+        "trace 9f3c2a1c ran",
+        "trace 9ff3c2a1b ran",
+        "trace 9f3c2a1 ran",
+    ] {
+        assert!(!log(wrong), "{wrong}: a hash must occur as a whole word");
+    }
+}
+
+#[test]
+fn an_id_that_prefixes_another_in_its_token_leaves_no_digits_behind() {
+    let stream = call(
+        "t1",
+        "mcp__depict-logs__SearchIndexTool",
+        json!({"index": "app-logs-2026.01.15"}),
+        json!(json!({"hits": {"hits": [{"_source": {"pods": "12a3-12a34"}}]}}).to_string()),
+        false,
+    );
+    let f = fact(
+        Kind::Log,
+        "app-logs-2026.01.15",
+        r#"{"pods":"12a3-12a34"}"#,
+        "pods 12a3-12a34 restarted",
+    );
+    assert!(check(&stream, f, &[]));
 }
 
 #[test]
@@ -882,6 +911,14 @@ fn a_default_branch_ref_binds_only_a_git_read_of_that_repo_and_path() {
     );
     let main_ref = "infra@origin/main:monitoring/rules/checkout.yaml:4";
     assert!(check(&show, cited(main_ref), &[]));
+    assert!(
+        check(
+            &show,
+            cited("/home/k/repo/infra@origin/main:monitoring/rules/checkout.yaml:4"),
+            &[]
+        ),
+        "a ref naming the checkout root"
+    );
     let absolute = git(
         "git_show",
         "/home/k/repo/infra/",
@@ -1007,4 +1044,263 @@ fn a_worktree_read_never_verifies_a_default_branch_ref() {
         ),
         &roots
     ));
+}
+
+const LOG: &str = "a1b2c3d4e 2026-01-15T09:14:07Z Enroll acme in search cache (#41)\n\
+0f9e8d7c6 2026-01-15T10:31:42Z Revert search cache for acme (#43)\n\
+5e6f7a8b9 2026-01-15T13:05:18Z Update web to 0123456789abcdef0123456789abcdef01234567 (prod)";
+
+#[test]
+fn a_commit_ref_binds_only_a_pathless_log_of_that_repo() {
+    let quote = "a1b2c3d4e 2026-01-15T09:14:07Z Enroll acme in search cache";
+    let claim = "The search cache enrollment for acme was authored at 2026-01-15T09:14:07Z";
+    let cited = |reference: &str| fact(Kind::Code, reference, quote, claim);
+    let log = git("git_log", "/home/k/repo/infra", None, LOG);
+    assert!(check(&log, cited("infra@origin/main"), &[]));
+    let pathed = git("git_log", "infra", Some("clusters/web.yaml"), LOG);
+    assert!(
+        !check(&pathed, cited("infra@origin/main"), &[]),
+        "a log of one path"
+    );
+    assert!(check(
+        &pathed,
+        cited("infra@origin/main:clusters/web.yaml"),
+        &[]
+    ));
+    assert!(
+        !check(&pathed, cited("infra/clusters/web.yaml"), &[]),
+        "a plain path ref never binds a log"
+    );
+    for wrong in [
+        "web@origin/main",
+        "infra@feature-x",
+        "infra@origin/main:12",
+        "infra@origin/main:",
+        "infra@origin/main:clusters/web.yaml",
+        "infra/clusters/web.yaml",
+    ] {
+        assert!(!check(&log, cited(wrong), &[]), "{wrong}");
+    }
+    let show = git("git_show", "infra", Some("clusters/web.yaml"), LOG);
+    assert!(
+        !check(&show, cited("infra@origin/main"), &[]),
+        "commits come from logs"
+    );
+}
+
+#[test]
+fn a_commit_quote_binds_only_inside_the_line_of_its_sha() {
+    let log = git("git_log", "infra", None, LOG);
+    let bound = |quote: &str, claim: &str| {
+        check(
+            &log,
+            fact(Kind::Code, "infra@origin/main", quote, claim),
+            &[],
+        )
+    };
+    assert!(bound(
+        "0f9e8d7c6 2026-01-15T10:31:42Z Revert search cache",
+        "The revert was authored at 2026-01-15T10:31:42Z"
+    ));
+    assert!(bound(
+        "0f9e8d7c6 2026-01-15T10:31:42Z Revert search cache",
+        "Commit 0f9e8d7c6 reverted search cache"
+    ));
+    assert!(
+        !bound(
+            "2026-01-15T10:31:42Z Revert search cache for acme",
+            "The revert was authored at 2026-01-15T10:31:42Z"
+        ),
+        "no sha"
+    );
+    assert!(
+        !bound(
+            "Update web to 0123456789abcdef0123456789abcdef01234567",
+            "web moved to 0123456789abcdef0123456789abcdef01234567"
+        ),
+        "a sha in a subject is not the line's own"
+    );
+    assert!(
+        !bound(
+            "(#41) 0f9e8d7c6 2026-01-15T10:31:42Z Revert",
+            "The revert was authored at 2026-01-15T10:31:42Z"
+        ),
+        "a quote across two commit lines"
+    );
+    let odd = git(
+        "git_log",
+        "infra",
+        None,
+        "release1 2026-01-15T10:00:00Z Tag the release\n\
+1a2b3c4 2026-01-15T11:00:00Z Bump to 1a2b3c4d5e6f",
+    );
+    let odd_bound = |quote: &str, claim: &str| {
+        check(
+            &odd,
+            fact(Kind::Code, "infra@origin/main", quote, claim),
+            &[],
+        )
+    };
+    assert!(
+        !odd_bound(
+            "release1 2026-01-15T10:00:00Z Tag the release",
+            "The release was tagged at 2026-01-15T10:00:00Z"
+        ),
+        "a first word that isn't hex is no sha"
+    );
+    assert!(
+        !odd_bound(
+            "2026-01-15T11:00:00Z Bump to 1a2b3c4d5e6f",
+            "The bump was authored at 2026-01-15T11:00:00Z"
+        ),
+        "the line's sha only inside a longer hash"
+    );
+}
+
+#[test]
+fn a_commit_ref_never_binds_log_shaped_text_from_other_reads() {
+    let r = repo();
+    let changelog = r.root.join("web/CHANGELOG.md");
+    std::fs::write(&changelog, LOG).unwrap();
+    let read = call(
+        "t1",
+        "Read",
+        json!({"file_path": changelog, "repo": "infra"}),
+        json!(format!("     1\t{}", LOG.lines().next().unwrap())),
+        false,
+    );
+    let grep = git(
+        "git_grep",
+        "infra",
+        None,
+        "refs/remotes/origin/main:CHANGELOG.md:1:a1b2c3d4e 2026-01-15T09:14:07Z Enroll acme in search cache (#41)",
+    );
+    let file = gh("acme/infra", "main", "CHANGELOG.md", LOG);
+    let quote = "a1b2c3d4e 2026-01-15T09:14:07Z Enroll acme in search cache";
+    let claim = "The enrollment was authored at 2026-01-15T09:14:07Z";
+    for stream in [read, grep, file] {
+        let f = fact(Kind::Code, "infra@origin/main", quote, claim);
+        assert!(!check(&stream, f, std::slice::from_ref(&r.root)));
+    }
+}
+
+fn gh(repo: &str, branch: &str, path: &str, content: &str) -> String {
+    call(
+        "t1",
+        "mcp__stronghold__fact_lookup",
+        json!({"op": "gh_file", "repo": repo, "path": path}),
+        json!([{"type": "text", "text": format!("{repo}@{branch}:{path}\n{content}")}]),
+        false,
+    )
+}
+
+#[test]
+fn a_gh_file_ref_binds_only_the_read_whose_header_names_it() {
+    let quote = "- alert: CheckoutErrorRateHigh";
+    let claim = "The alert is defined in the checkout rules";
+    let cited = |reference: &str| fact(Kind::Code, reference, quote, claim);
+    let file = gh("acme/infra", "main", "monitoring/rules/checkout.yaml", RULE);
+    let fresh = "acme/infra@main:monitoring/rules/checkout.yaml:4";
+    assert!(check(&file, cited(fresh), &[]));
+    assert!(check(
+        &file,
+        cited("ACME/Infra@main:monitoring/rules/checkout.yaml"),
+        &[]
+    ));
+    for wrong in [
+        "acme/infra@develop:monitoring/rules/checkout.yaml:4",
+        "acme/infra@main:monitoring/rules/other.yaml:4",
+        "other/infra@main:monitoring/rules/checkout.yaml:4",
+        "infra@origin/main:monitoring/rules/checkout.yaml:4",
+        "monitoring/rules/checkout.yaml:4",
+        "infra/monitoring/rules/checkout.yaml:4",
+    ] {
+        assert!(!check(&file, cited(wrong), &[]), "{wrong}");
+    }
+    let header = "acme/infra@main:monitoring/rules/checkout.yaml";
+    assert!(
+        !check(
+            &file,
+            fact(Kind::Code, fresh, header, "It reads the checkout rules"),
+            &[]
+        ),
+        "the header is not evidence"
+    );
+}
+
+#[test]
+fn a_gh_file_ref_never_binds_a_git_read() {
+    let show = git(
+        "git_show",
+        "infra",
+        Some("monitoring/rules/checkout.yaml"),
+        RULE,
+    );
+    let grep = git(
+        "git_grep",
+        "infra",
+        None,
+        "refs/remotes/origin/main:monitoring/rules/checkout.yaml:4:      - alert: CheckoutErrorRateHigh",
+    );
+    let log = git("git_log", "infra", None, LOG);
+    let rule = (
+        "- alert: CheckoutErrorRateHigh",
+        "The alert is defined in the checkout rules",
+    );
+    let commit = (
+        "a1b2c3d4e 2026-01-15T09:14:07Z Enroll acme in search cache",
+        "The enrollment was authored at 2026-01-15T09:14:07Z",
+    );
+    for (read, reference, (quote, claim)) in [
+        (
+            &show,
+            "acme/infra@main:monitoring/rules/checkout.yaml:4",
+            rule,
+        ),
+        (
+            &grep,
+            "acme/infra@main:monitoring/rules/checkout.yaml:4",
+            rule,
+        ),
+        (
+            &show,
+            "acme/infra@origin/main:monitoring/rules/checkout.yaml:4",
+            rule,
+        ),
+        (
+            &grep,
+            "acme/infra@origin/main:monitoring/rules/checkout.yaml:4",
+            rule,
+        ),
+        (&log, "acme/infra@origin/main", commit),
+    ] {
+        let f = fact(Kind::Code, reference, quote, claim);
+        assert!(!check(read, f, &[]), "{reference}");
+    }
+    let f = fact(Kind::Code, "infra@origin/main", commit.0, commit.1);
+    assert!(check(&log, f, &[]), "the same log under its clone's name");
+}
+
+#[test]
+fn a_sha_of_one_digit_block_in_a_claim_must_match_its_letters_too() {
+    let log = git(
+        "git_log",
+        "infra",
+        None,
+        "1234abc 2026-01-15T10:00:00Z Fix the cache key",
+    );
+    let bound = |claim: &str| {
+        check(
+            &log,
+            fact(
+                Kind::Code,
+                "infra@origin/main",
+                "1234abc 2026-01-15T10:00:00Z Fix the cache key",
+                claim,
+            ),
+            &[],
+        )
+    };
+    assert!(bound("Commit 1234abc fixed the cache key"));
+    assert!(!bound("Commit 1234abd fixed the cache key"));
 }
