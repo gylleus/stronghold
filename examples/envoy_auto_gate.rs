@@ -101,6 +101,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 stronghold::envoy::inbox::timestamp_us(&f.event.ts).unwrap_or_default() / 1000
             }),
             findings: &[],
+            thread: &[],
         };
         let result = draft(&f).and_then(|draft| {
             let sources = draft

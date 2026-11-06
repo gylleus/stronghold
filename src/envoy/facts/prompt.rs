@@ -30,13 +30,17 @@ quote is 12 to 300 characters with at least 6 letters or digits, copied characte
 from one tool result of that source: one line, or consecutive lines from one git_show, gh_file or \
 Read result, without Read's line numbers (whitespace is normalized). When a number's line is \
 shorter than that, read the file with gh_file or git_show and quote that line with the lines \
-around it. Every number, time or date in the claim must occur in the quote as the quote writes \
-it: 0.25 not 25%, 2026-01-15 not Jan 15, 14:05 not 2:05 pm, no time-zone conversion. Keep commit \
-shas out of claims; the quote carries them. Text you sent a tool (a pattern, search or path) is \
+around it. A claim may contain only the numbers, times and dates its quote contains, message ts \
+values and percentages included, as the quote writes them: 0.25 not 25%, 2026-01-15 not Jan 15, \
+14:05 not 2:05 pm, no time-zone conversion. Keep commit shas out of claims; the quote carries \
+them. Text you sent a tool (a pattern, search or path) is \
 never evidence: quote more than you searched for, and from ticket, metric, Slack or Ledger reads \
-quote text that doesn't repeat your search. The app checks each fact mechanically, and a fact \
-that fails counts for nothing. So give each fact one narrow claim that restates its quote, and \
-split rather than combine: a PR's description and its mergedAt are two facts with two quotes.
+quote text that doesn't repeat your search. The app checks each fact mechanically, a fact that \
+fails counts for nothing, and the Envoy may state only numbers that passing facts quote. So give \
+one fact per quoted line (with the lines around it only when that line is too short) and one \
+narrow claim that restates it. Prefer several narrow facts over one summary: a rule's threshold \
+and its duration, or a PR's description and its mergedAt, are separate facts. For a rule, quote \
+the exact threshold or expression line.
 
 Prefer primary sources: code, PRs, tickets, logs and metrics. Ledger notes and Slack messages \
 are leads, never enough on their own: confirm what they say with a primary source when one \
@@ -198,6 +202,9 @@ mod tests {
         assert!(rules.contains("whether it has cleared"));
         assert!(rules.contains("Keep commit shas out of claims"));
         assert!(rules.contains("A git_log quote stays inside one output line, includes its sha"));
+        assert!(rules.contains("A claim may contain only the numbers, times and dates its quote"));
+        assert!(rules.contains("one fact per quoted line"));
+        assert!(rules.contains("quote the exact threshold or expression line"));
     }
 
     #[test]

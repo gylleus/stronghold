@@ -515,7 +515,7 @@ mod tests {
     }
 
     #[test]
-    fn an_origin_that_is_not_a_github_url_is_reported_not_skipped() {
+    fn an_origin_that_is_not_a_github_url_is_reported() {
         let dir = tempfile::tempdir().unwrap();
         for args in [
             &["init", "-b", "topic"][..],
@@ -544,6 +544,24 @@ mod tests {
             c.pr_errors
         );
         assert!(!c.pr_errors.iter().any(|e| e.contains("github.com-work")));
+    }
+
+    #[test]
+    fn a_missing_origin_is_one_error() {
+        let bare = tempfile::tempdir().unwrap();
+        let ok = Command::new("git")
+            .current_dir(bare.path())
+            .args(["init", "-b", "topic"])
+            .status()
+            .unwrap();
+        assert!(ok.success());
+        let mut c = candidate();
+        c.worktree = Some(bare.path().to_string_lossy().into());
+        collect(&mut c, &Ok(vec![]), &ReviewQueue::default(), &Fake, &[]);
+        assert_eq!(
+            c.pr_errors,
+            ["Git origin unavailable; branch PR lookup incomplete"]
+        );
     }
 
     struct Fake;

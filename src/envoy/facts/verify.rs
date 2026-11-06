@@ -149,40 +149,92 @@ fn verified(fact: &Fact, reads: &[Read]) -> bool {
 /// time or date, or the key its bound ref names (`#N`, a ticket key, a Slack ts). A hash or id
 /// in the claim must occur in the quote as a whole word.
 fn numbers_quoted(fact: &Fact, quote: &str) -> bool {
-    let quote = quote.replace(',', "");
-    let quoted: Vec<Run> = runs(&quote).into_iter().filter(|q| !q.in_word).collect();
-    fact.claim
-        .split_whitespace()
-        .map(|t| t.replace(',', ""))
-        .filter(|t| t.chars().any(|c| c.is_ascii_digit()))
-        .all(|t| {
-            let key = t
-                .trim_start_matches(['(', '[', '{', '"', '\'', '`'])
-                .trim_end_matches(['.', ';', ':', '!', '?', ')', ']', '}', '"', '\'', '`']);
-            // The rest of the token, ids blanked out, keeps the number rule.
-            let mut ids = Vec::new();
-            let rest: String = key
-                .split_inclusive(|c: char| !c.is_ascii_alphanumeric())
-                .map(|piece| {
-                    let word = piece.trim_end_matches(|c: char| !c.is_ascii_alphanumeric());
-                    if id_word(word) {
-                        ids.push(word);
-                        format!(" {}", &piece[word.len()..])
-                    } else {
-                        piece.to_owned()
-                    }
+    fact.claim.split_whitespace().all(|t| {
+        let key = without_thousands(t);
+        let key = key
+            .trim_start_matches(['(', '[', '{', '"', '\'', '`'])
+            .trim_end_matches(['.', ',', ';', ':', '!', '?', ')', ']', '}', '"', '\'', '`']);
+        names_key(fact, key) || unbacked(t, &[quote]).is_none()
+    })
+}
+
+/// The first number, hash or id in `text` found in none of `places`, as `numbers_quoted` matches
+/// a claim to its quote: a hash or id as a whole word, a number as a whole number or an aligned
+/// part of a time or date. `None` when every one is backed.
+pub fn unbacked(text: &str, places: &[&str]) -> Option<String> {
+    let places: Vec<String> = places.iter().map(|p| without_thousands(p)).collect();
+    let quoted: Vec<Run> = places
+        .iter()
+        .flat_map(|p| runs(p))
+        .filter(|q| !q.in_word)
+        .collect();
+    text.split_whitespace().find_map(|t| {
+        // Runs are ASCII digits, so no other numeric character (², ½, ①) could be matched.
+        if let Some(digit) = t.chars().find(|c| c.is_numeric() && !c.is_ascii_digit()) {
+            return Some(digit.to_string());
+        }
+        let token = without_thousands(t);
+        let (ids, rest) = split_ids(&token);
+        let id = ids.into_iter().find(|id| {
+            !places
+                .iter()
+                .any(|p| occurs(p, id, |c| c.is_ascii_alphanumeric()))
+        });
+        id.map(str::to_owned).or_else(|| {
+            runs(&rest)
+                .iter()
+                .find(|r| {
+                    !quoted
+                        .iter()
+                        .any(|q| q.letter == r.letter && within(q.text, r.text))
                 })
-                .collect();
-            names_key(fact, key)
-                || ids
-                    .iter()
-                    .all(|id| occurs(&quote, id, |c| c.is_ascii_alphanumeric()))
-                    && runs(&rest).iter().all(|r| {
-                        quoted
-                            .iter()
-                            .any(|q| q.letter == r.letter && within(q.text, r.text))
-                    })
+                .map(|r| {
+                    format!(
+                        "{}{}",
+                        r.letter.map(String::from).unwrap_or_default(),
+                        r.text
+                    )
+                })
         })
+    })
+}
+
+/// `text` without thousands separators: a comma with 1 to 3 digits of a whole number before it
+/// and exactly three digits after, so `10:31:42,123` and `0.2,500` keep theirs.
+fn without_thousands(text: &str) -> String {
+    let chars: Vec<char> = text.chars().collect();
+    let digit = |i: usize| chars.get(i).is_some_and(char::is_ascii_digit);
+    let group = |i: usize| {
+        let before = (1..=i).take_while(|k| digit(i - k)).count();
+        (1..=3).contains(&before)
+            && !(before < i && JOINERS.contains(&chars[i - before - 1]))
+            && (1..=3).all(|k| digit(i + k))
+            && !digit(i + 4)
+    };
+    chars
+        .iter()
+        .enumerate()
+        .filter(|&(i, &c)| !(c == ',' && group(i)))
+        .map(|(_, c)| c)
+        .collect()
+}
+
+/// The token's hashes and ids, and the rest of the token for the number rule.
+fn split_ids(token: &str) -> (Vec<&str>, String) {
+    let mut ids = Vec::new();
+    let rest = token
+        .split_inclusive(|c: char| !c.is_ascii_alphanumeric())
+        .map(|piece| {
+            let word = piece.trim_end_matches(|c: char| !c.is_ascii_alphanumeric());
+            if id_word(word) {
+                ids.push(word);
+                format!(" {}", &piece[word.len()..])
+            } else {
+                piece.to_owned()
+            }
+        })
+        .collect();
+    (ids, rest)
 }
 
 /// A hash or id: digits inside a word, or 7+ hex characters with both letters and digits.

@@ -604,6 +604,7 @@ fn numbers_inside_dates_times_and_decimals_are_not_whole_numbers() {
         "merged on 2026-01-15",
         "merged 2026-01-15T09:30:03Z",
         "PR #42 merged",
+        "PR #42, merged at 09:30",
     ] {
         assert!(pr(claim), "{claim}");
     }
@@ -790,6 +791,37 @@ fn digits_inside_ids_and_hashes_are_not_numbers() {
         "trace 9f3c2a1 ran",
     ] {
         assert!(!log(wrong), "{wrong}: a hash must occur as a whole word");
+    }
+}
+
+#[test]
+fn unbacked_names_the_first_number_or_id_no_place_holds() {
+    let places = [
+        r#""mergedAt":"2026-01-15T09:14:07Z""#,
+        "acme/web#41",
+        "48,217 documents, trace 9f3c2a1b, 95 requests",
+        "bounds [0.2,5] and [0.4,500]",
+        "logged 2026-01-15 10:31:42,123",
+    ];
+    assert_eq!(
+        unbacked(
+            "web#41 merged at 09:14 UTC on 2026-01-15; 48,217 (48217) documents, trace 9f3c2a1b, logged at 10:31:42.",
+            &places
+        ),
+        None
+    );
+    for (text, first) in [
+        ("trace 9f3c2a1 ran", "9f3c2a1"),
+        ("merged at 09:1 UTC", "09:1"),
+        ("p95 is high", "p95"),
+        ("95 requests, p95 high", "p95"),
+        ("about 20% failed after web#41", "20"),
+        ("web#42 merged", "42"),
+        ("threshold 0.25", "0.25"),
+        ("threshold 0.4500", "0.4500"),
+        ("fires above \u{ff10}.\u{ff12}", "\u{ff10}"),
+    ] {
+        assert_eq!(unbacked(text, &places).as_deref(), Some(first), "{text}");
     }
 }
 
