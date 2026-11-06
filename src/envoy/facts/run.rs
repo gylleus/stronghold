@@ -86,7 +86,10 @@ pub fn spawn(
     std::thread::Builder::new()
         .name(format!("envoy-{}", request.job.id))
         .spawn(move || {
-            let outcome = execute(&request, &control);
+            let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                execute(&request, &control)
+            }))
+            .unwrap_or_else(|_| Outcome::failed(Status::Failed, "fact-finder crashed"));
             done(request.job.id.clone(), outcome);
         })
         .expect("spawn fact-finder thread");
@@ -117,11 +120,10 @@ pub fn execute(request: &Request, control: &Control) -> Outcome {
             .as_object()
             .map(|o| o.keys().collect::<Vec<_>>())
     );
-    let mcp = dir.join(MCP_FILE);
-    if let Err(e) = write_private(&mcp, config.to_string().as_bytes()) {
+    let mcp = RemoveOnDrop(dir.join(MCP_FILE));
+    if let Err(e) = write_private(&mcp.0, config.to_string().as_bytes()) {
         return Outcome::failed(Status::Failed, format!("cannot write the MCP file: {e}"));
     }
-    let _mcp = RemoveOnDrop(mcp);
     let mut command = std::process::Command::new(&request.claude);
     command.args(launch.args()).current_dir(dir.join("work"));
     for key in super::command::scrubbed_env() {

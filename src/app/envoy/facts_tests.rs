@@ -381,3 +381,91 @@ fn findings_from_another_thread_an_unfinished_or_a_stale_job_do_not_count() {
         assert!(gate(&rig, sources).is_err(), "{job}");
     }
 }
+
+#[test]
+fn relabelled_remote_sources_do_not_pass_as_local_reads() {
+    let rig = rig();
+    for reference in [
+        "https://github.com/acme/web/pull/42",
+        "acme/web#42",
+        "ACME-123",
+        "https://example.com/doc",
+    ] {
+        for kind in [SourceKind::Doc, SourceKind::Code] {
+            assert!(
+                gate(&rig, vec![source(kind.clone(), reference)]).is_err(),
+                "{reference}"
+            );
+        }
+    }
+    assert_eq!(
+        gate(&rig, vec![source(SourceKind::Code, "web/src/cache.rs:42")]),
+        Ok(())
+    );
+}
+
+/// The Envoy session and core the way the app's settings save chains them.
+fn save(rig: &mut Rig, session: &mut crate::envoy::session::Session, settings: &EnvoySettings) {
+    session.apply_policies(settings).unwrap();
+    let _ = rig.core.configure(session.settings().clone());
+}
+
+#[test]
+fn a_settings_save_and_the_panel_switch_reach_running_helpers() {
+    let mut rig = rig();
+    let path = rig.dir.path().join("envoy-session.json");
+    let mut session = crate::envoy::session::Session::load(path, &rig.core.settings.clone());
+    rig.triage("find_facts").unwrap();
+    rig.find_facts().unwrap();
+    let mut off = rig.core.settings.clone();
+    off.fact_finders = false;
+    save(&mut rig, &mut session, &off);
+    assert_eq!(
+        rig.core.facts.running(),
+        0,
+        "the saved setting reached the core"
+    );
+    assert!(!rig.job().delivered);
+    let dir = tempfile::tempdir().unwrap();
+    let mut pane = crate::ui::settings::SettingsPane::load(Some(dir.path().join("settings.json")));
+    let mut on = rig.core.settings.clone();
+    on.fact_finders = true;
+    save(&mut rig, &mut session, &on);
+    rig.core.facts.find_facts_at.clear();
+    rig.triage("find_facts").unwrap();
+    rig.find_facts().unwrap();
+    assert_eq!(rig.core.facts.running(), 1);
+    let mut panel = pane.turn_off_auto_reply();
+    panel.user_id = USER.into();
+    save(&mut rig, &mut session, &panel);
+    assert_eq!(
+        rig.core.facts.running(),
+        0,
+        "Turn off auto-send stops them too"
+    );
+}
+
+#[test]
+fn a_failed_settings_save_still_stops_helpers() {
+    let mut rig = rig();
+    rig.triage("find_facts").unwrap();
+    rig.find_facts().unwrap();
+    rig.core.block_dispatch(true);
+    assert_eq!(rig.core.facts.running(), 0);
+    assert!(rig.job().delivered, "a stopped Envoy is never typed to");
+}
+
+#[test]
+fn unknown_ids_in_a_refusal_are_not_logged_as_dwarf_requests() {
+    let mut rig = rig();
+    let _ = rig.core.find_facts(
+        &json!({"event": "C0ALERTS1:9.000009", "question": "q", "why_not_local": "w"}),
+        &[],
+        Quota::default(),
+    );
+    let record = rig.log().pop().unwrap();
+    assert_eq!(
+        (record["kind"].as_str(), record["verdict"].as_str()),
+        (Some("unknown"), Some("find_facts_refused"))
+    );
+}

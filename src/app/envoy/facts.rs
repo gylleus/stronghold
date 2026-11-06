@@ -11,7 +11,7 @@ use crate::envoy::triage::{self, AppAddressee, Record, Relevance, Verdict};
 /// Typed events get this long, once the Envoy is idle again, to receive a verdict.
 const UNTRIAGED_AFTER_MS: i64 = 30_000;
 
-/// Where a run finds its programs; tests point `claude` at a script.
+/// Where a run finds its programs.
 pub(crate) struct Paths {
     pub claude: Option<PathBuf>,
     pub stronghold: PathBuf,
@@ -66,7 +66,7 @@ impl FactState {
         self.runs.len()
     }
 
-    /// Kills every helper process group now; for the app's exit.
+    /// Kills every helper process group without recording an end state.
     pub fn kill_all(&self) {
         for control in self.runs.values() {
             control.kill();
@@ -102,6 +102,9 @@ impl AppEnvoy {
             })
             .collect();
         self.facts.log.append(&records)?;
+        let hour_ago = now - 3_600_000;
+        self.facts.triaged_at.retain(|_, at| *at > hour_ago);
+        self.facts.find_facts_at.retain(|_, at| *at > hour_ago);
         for e in &entries {
             self.facts.triaged_at.insert(e.event.clone(), now);
             if e.verdict == Verdict::FindFacts {
@@ -136,11 +139,13 @@ impl AppEnvoy {
                 reason,
             };
         }
-        let thread = self
-            .requests()
-            .iter()
-            .find(|r| r.id == id)
-            .and_then(|r| r.thread.clone());
+        let request = self.requests().iter().find(|r| r.id == id);
+        let thread = request.and_then(|r| r.thread.clone());
+        let (kind, why) = if request.is_some() {
+            ("request", "a dwarf request")
+        } else {
+            ("unknown", "not a retained event or request")
+        };
         Record {
             at_ms: now,
             event: id.into(),
@@ -149,12 +154,12 @@ impl AppEnvoy {
                 .map(|t| t.conversation.clone())
                 .unwrap_or_default(),
             thread_ts: thread.map(|t| t.ts),
-            kind: "request".into(),
+            kind: kind.into(),
             user: String::new(),
             permalink: None,
             app_addressee: AppAddressee {
                 value: "unclear".into(),
-                why: "a dwarf request".into(),
+                why: why.into(),
             },
             relevance: Relevance::None,
             verdict,
@@ -196,19 +201,20 @@ impl AppEnvoy {
         quota: Quota,
     ) -> Result<Value, String> {
         let now = now_ms();
-        let result = Ask::parse(args).and_then(|ask| {
-            let event = self.inbox.get(&ask.event).cloned();
+        let id = args["event"].as_str().unwrap_or_default();
+        let result = (|| {
+            let event = self.inbox.get(id).cloned();
             let relevance = event
                 .as_ref()
                 .map_or(Relevance::None, |e| self.relevance(e, dwarves).0);
             let user_name = crate::user::name();
-            let model = admit(
-                &ask,
+            let (ask, model) = admit(
+                args,
                 &Inputs {
                     settings: &self.settings,
                     envoy_running: self.handle.is_some() && !self.dispatch_blocked,
                     event: event.as_ref(),
-                    find_facts_at: self.facts.find_facts_at.get(&ask.event).copied(),
+                    find_facts_at: self.facts.find_facts_at.get(id).copied(),
                     relevance,
                     user_id: self.user_id(),
                     user_name: &user_name,
@@ -225,7 +231,7 @@ impl AppEnvoy {
                 .clone()
                 .ok_or("claude is not installed")?;
             self.start_job(ask, &event, model, claude, now)
-        });
+        })();
         if let Err(reason) = &result
             && let Some(event) = args["event"].as_str().filter(|e| !e.trim().is_empty())
         {
@@ -318,6 +324,10 @@ impl AppEnvoy {
     /// Kills running helpers; `typed` results tell a still-running Envoy what happened.
     pub(super) fn stop_fact_finders(&mut self, typed: bool) {
         let now = now_ms();
+        if !typed {
+            self.facts.awaiting.clear();
+            self.facts.typing.clear();
+        }
         let reason = format!("stopped by {}", crate::user::name());
         for (id, control) in std::mem::take(&mut self.facts.runs) {
             control.kill();
@@ -449,6 +459,10 @@ impl AppEnvoy {
                 })
             })
             .collect()
+    }
+
+    pub(super) fn awaiting_triage(&self) -> bool {
+        !self.facts.awaiting.is_empty()
     }
 
     pub(super) fn typed(&mut self) {

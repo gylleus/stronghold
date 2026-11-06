@@ -156,9 +156,7 @@ impl EnvoyStatus {
             SessionState::Running => EnvoyHealth::Listening,
         }
     }
-}
 
-impl EnvoyStatus {
     /// The health label, with running fact-finders when there are any.
     pub fn label(&self) -> String {
         match self.fact_finders {

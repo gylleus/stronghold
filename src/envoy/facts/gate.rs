@@ -76,14 +76,15 @@ pub struct Inputs<'a> {
     pub now: i64,
 }
 
-/// The model to run, or why no helper starts.
-pub fn admit(ask: &Ask, i: &Inputs) -> Result<String, String> {
+/// The parsed ask and the model to run, or why no helper starts.
+pub fn admit(args: &Value, i: &Inputs) -> Result<(Ask, String), String> {
     if !i.settings.fact_finders {
         return Err("fact-finders are off".into());
     }
     if !i.envoy_running {
         return Err("Envoy is stopped or paused".into());
     }
+    let ask = Ask::parse(args)?;
     let event = i.event.ok_or("fact-finders answer Slack events only")?;
     if i.find_facts_at
         .is_none_or(|at| i.now.saturating_sub(at) > VERDICT_MS)
@@ -91,10 +92,7 @@ pub fn admit(ask: &Ask, i: &Inputs) -> Result<String, String> {
         return Err("no find_facts verdict for this event in the last hour".into());
     }
     if i.relevance == Relevance::None {
-        return Err(format!(
-            "event is not addressed to {} or an owned channel",
-            i.user_name
-        ));
+        return Err("event is neither addressed to the user nor in an owned channel".into());
     }
     if event.kind == EventKind::Pin
         || i.user_id.is_empty()
@@ -107,10 +105,12 @@ pub fn admit(ask: &Ask, i: &Inputs) -> Result<String, String> {
     if ts > i.now || i.now.saturating_sub(ts) > DAY {
         return Err("event is outside the 24-hour freshness window".into());
     }
-    if crate::envoy::addressee::addresses_others(&event.text, i.user_id) {
+    // Shared messages and link previews are someone else's words.
+    let own = crate::envoy::slack::flatten::own_text(&event.text);
+    if crate::envoy::addressee::addresses_others(own, i.user_id) {
         return Err("event addresses someone else".into());
     }
-    inbound(&event.text, i.user_name, i.user_id)?;
+    inbound(own, i.user_name, i.user_id)?;
     let recent: Vec<&Job> = i
         .jobs
         .iter()
@@ -142,11 +142,12 @@ pub fn admit(ask: &Ask, i: &Inputs) -> Result<String, String> {
     {
         crate::envoy::secrets::scan(text)?;
     }
-    Ok(if i.quota.over_threshold {
+    let model = if i.quota.over_threshold {
         "haiku".into()
     } else {
         i.settings.fact_model.clone()
-    })
+    };
+    Ok((ask, model))
 }
 
 #[cfg(test)]

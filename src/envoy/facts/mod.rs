@@ -41,7 +41,6 @@ impl Kind {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Status {
-    Queued,
     Running,
     Done,
     Failed,
@@ -50,7 +49,7 @@ pub enum Status {
 
 impl Status {
     pub fn active(self) -> bool {
-        matches!(self, Self::Queued | Self::Running)
+        self == Self::Running
     }
 }
 

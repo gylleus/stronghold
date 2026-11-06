@@ -50,6 +50,7 @@ pub(crate) const DENIED_READ_PATHS: &[&str] = &[
 
 /// Whether a path matches a [`DENIED_READ_PATHS`] rule, for reads that bypass Claude's rules.
 pub(crate) fn secret_path(path: &str) -> bool {
+    let path = path.to_lowercase();
     let parts: Vec<&str> = path.split('/').filter(|p| !p.is_empty()).collect();
     DENIED_READ_PATHS.iter().any(|rule| {
         if let Some(tail) = rule.strip_prefix("//**/") {
@@ -447,7 +448,7 @@ impl Session {
         self.settings.auto_agent_facts = settings.auto_agent_facts;
         self.settings.auto_reply_facts = settings.auto_reply_facts;
         self.settings.dry_run |= settings.dry_run;
-        // Fact-finders run outside the Envoy session, so their settings apply live.
+        // Fact-finders run outside the Envoy session.
         self.settings.fact_finders = settings.fact_finders;
         self.settings.fact_model = settings.fact_model.clone();
         self.settings.fact_effort = settings.fact_effort.clone();

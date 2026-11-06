@@ -126,7 +126,7 @@ pub fn definitions() -> Vec<Value> {
         ),
         (
             "envoy_triage",
-            "Record a verdict for every event in a batch, first, before acting on any of them. reason is at most 200 characters. The app logs each verdict with its own view of who the event is for; find_facts is required before envoy_find_facts.",
+            "Record a verdict for every event in a batch before acting on any. reason is at most 200 characters. The app logs each verdict with its own view of who the event is for; find_facts is required before envoy_find_facts.",
             json!({"verdicts":{"type":"array","minItems":1,"maxItems":50,"items":{"type":"object","properties":{"event":string,"verdict":{"type":"string","enum":["ignore","fyi","note","relay","answer","ask_karl","find_facts","request"]},"reason":{"type":"string","minLength":1,"maxLength":200}},"required":["event","verdict","reason"],"additionalProperties":false}}}),
             vec!["verdicts"],
         ),

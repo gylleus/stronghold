@@ -205,3 +205,12 @@ fn lookups_refuse_writes_other_owners_and_secret_files() {
         assert!(lookup(owner, &args).is_err(), "{args}");
     }
 }
+
+#[test]
+fn git_grep_drops_matches_in_secret_files() {
+    let output = "origin/main:src/cache.rs:3:token = load()\norigin/main:config/.env.prod:1:TOKEN=x\norigin/main:certs/Server.PEM:1:key";
+    assert_eq!(
+        without_secret_files(output),
+        "origin/main:src/cache.rs:3:token = load()"
+    );
+}

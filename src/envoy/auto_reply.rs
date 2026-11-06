@@ -211,7 +211,7 @@ pub fn check(
     }
     let independent = sources.iter().any(|s| match s.kind {
         SourceKind::Finding => finding(s).is_some_and(|f| f.kind.independent()),
-        SourceKind::Code | SourceKind::Doc => !slack_reference(&s.reference),
+        SourceKind::Code | SourceKind::Doc => local_reference(&s.reference),
         SourceKind::Ledger | SourceKind::Ticket | SourceKind::Log | SourceKind::Pr => false,
     });
     if !independent {
@@ -257,6 +257,24 @@ pub fn check(
         c.user_id,
         &c.settings.github_owner,
     )
+}
+
+/// A local file the Envoy read itself: not a link, a `repo#N` PR or a bare ticket key, which
+/// count only through a verified finding.
+fn local_reference(reference: &str) -> bool {
+    let r = reference.trim();
+    let ticket = r.split_once('-').is_some_and(|(team, n)| {
+        !team.is_empty()
+            && team
+                .bytes()
+                .all(|b| b.is_ascii_uppercase() || b.is_ascii_digit())
+            && !n.is_empty()
+            && n.bytes().all(|b| b.is_ascii_digit())
+    });
+    let pr = r
+        .split_once('#')
+        .is_some_and(|(_, n)| n.bytes().next().is_some_and(|b| b.is_ascii_digit()));
+    !slack_reference(r) && !r.contains("://") && !ticket && !pr
 }
 
 fn slack_reference(reference: &str) -> bool {

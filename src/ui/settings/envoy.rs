@@ -53,8 +53,9 @@ fn ids(text: &str) -> Vec<String> {
 fn fact_finder_rows(ui: &mut egui::Ui, draft: &mut EnvoyDraft) {
     let s = &mut draft.settings;
     ui.label("Fact-finder model");
-    ui.text_edit_singleline(&mut s.fact_model)
-        .on_hover_text("Model alias for helpers; haiku is used once Claude weekly quota passes the spawn threshold.");
+    ui.text_edit_singleline(&mut s.fact_model).on_hover_text(
+        "Model alias for fact-finders; haiku once Claude weekly quota passes the spawn threshold.",
+    );
     ui.end_row();
     ui.label("Fact-finder effort");
     egui::ComboBox::from_id_salt("envoy_fact_effort")
@@ -83,7 +84,7 @@ fn fact_finder_rows(ui: &mut egui::Ui, draft: &mut EnvoyDraft) {
 }
 
 pub(super) fn section(pane: &mut SettingsPane, ui: &mut egui::Ui, out: &mut super::PaneOutput) {
-    ui.weak("Policies and dry run ON apply immediately when saved. Other changes apply on the next Start.");
+    ui.weak("Policies, fact-finder settings, owned channels and dry run ON apply when saved. Other changes apply on the next Start.");
     let draft = &mut pane.envoy_draft;
     egui::Grid::new("envoy_settings")
         .num_columns(2)

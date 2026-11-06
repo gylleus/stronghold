@@ -27,7 +27,7 @@ pub fn definitions() -> Vec<Value> {
         }),
         json!({
             "name": "fact_slack",
-            "description": "Read Slack: conversations.replies (channel, ts) or conversations.history (channel, oldest?, latest?) return at most 200 messages from the last 7 days; conversations.info (channel), bots.info (bot) and users.info (user) return a few public fields. Only the asking conversation and public owned channels can be read.",
+            "description": "Read Slack: conversations.history (channel, oldest?, latest?) returns at most 200 messages from the last 7 days, conversations.replies (channel, ts) at most 200 of one thread; conversations.info (channel), bots.info (bot) and users.info (user) return a few public fields. Only the asking conversation and public owned channels can be read.",
             "inputSchema": {"type": "object", "additionalProperties": false, "properties": {
                 "method": {"type": "string", "enum": ["conversations.replies", "conversations.history", "conversations.info", "bots.info", "users.info"]},
                 "channel": string, "ts": string, "oldest": string, "latest": string,
@@ -85,6 +85,8 @@ fn lookup(owner: &str, args: &Value) -> Result<String, String> {
                 .is_some_and(|(o, _)| o.eq_ignore_ascii_case(owner));
         if ok {
             Ok(())
+        } else if owner.is_empty() {
+            Err("PR reads need the GitHub owner setting".to_owned())
         } else {
             Err(format!("PR reads take repo as {owner}/<name>"))
         }
@@ -109,15 +111,20 @@ fn lookup(owner: &str, args: &Value) -> Result<String, String> {
     }
     let grep = matches!(request, Lookup::GitGrep { .. });
     let output = crate::lorekeeper::lookup::execute(request).map_err(|e| format!("{e:#}"))?;
-    if !grep {
-        return Ok(output);
-    }
-    // `<ref>:<path>:<line>:<text>`; drop matches inside secret-shaped files.
-    Ok(output
+    Ok(if grep {
+        without_secret_files(&output)
+    } else {
+        output
+    })
+}
+
+/// `git grep` lines are `<ref>:<path>:<line>:<text>`; matches in secret-shaped files go.
+fn without_secret_files(output: &str) -> String {
+    output
         .lines()
         .filter(|line| line.split(':').nth(1).is_none_or(|path| !secret_path(path)))
         .collect::<Vec<_>>()
-        .join("\n"))
+        .join("\n")
 }
 
 fn read_slack(

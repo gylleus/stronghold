@@ -1848,8 +1848,8 @@ impl StrongholdApp {
             self.envoy_core.blocked = Some(EnvoyBlockReason::BatchPending);
             return;
         }
-        let dwarves = self.envoy_dwarves();
-        if blocked.is_none() {
+        if blocked.is_none() && self.envoy_core.awaiting_triage() {
+            let dwarves = self.envoy_dwarves();
             self.envoy_core.flush_untriaged(now_ms(), false, &dwarves);
         }
         if (self.envoy_core.pending.is_empty()
@@ -1873,6 +1873,7 @@ impl StrongholdApp {
         if self.envoy_reset() {
             return;
         }
+        let dwarves = self.envoy_dwarves();
         if let Some((action, item, revision)) = self
             .envoy_core
             .next_answer(self.attention.ordered_entries(), now_ms())

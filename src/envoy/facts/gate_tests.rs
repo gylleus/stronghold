@@ -19,8 +19,8 @@ fn event(text: &str) -> InboundEvent {
     }
 }
 
-fn ask() -> Ask {
-    Ask::parse(&json!({"event": "C0ALERTS1:1.1", "question": "What does the alert mean?", "why_not_local": "needs logs"})).unwrap()
+fn args() -> Value {
+    json!({"event": "C0ALERTS1:1.1", "question": "What does the alert mean?", "why_not_local": "needs logs"})
 }
 
 struct Case {
@@ -47,8 +47,12 @@ impl Case {
     }
 
     fn admit(&self) -> Result<String, String> {
+        self.admit_args(&args())
+    }
+
+    fn admit_args(&self, args: &Value) -> Result<String, String> {
         admit(
-            &ask(),
+            args,
             &Inputs {
                 settings: &self.settings,
                 envoy_running: self.running,
@@ -62,6 +66,7 @@ impl Case {
                 now: NOW,
             },
         )
+        .map(|(_, model)| model)
     }
 }
 
@@ -112,7 +117,7 @@ fn verdict_relevance_identity_and_age_are_checked() {
     unaddressed.relevance = Relevance::None;
     assert_eq!(
         unaddressed.admit().unwrap_err(),
-        "event is not addressed to Sam or an owned channel"
+        "event is neither addressed to the user nor in an owned channel"
     );
     let mut own = Case::new(QUESTION);
     own.event.as_mut().unwrap().user = USER.into();
@@ -196,20 +201,35 @@ fn arguments_are_bounded_and_scanned() {
     ] {
         assert!(Ask::parse(&args).is_err(), "{args}");
     }
-    let mut secret = ask();
-    secret.hints = vec!["ghp_123456789012345678901234567890".into()];
-    let case = Case::new(QUESTION);
-    let inputs = Inputs {
-        settings: &case.settings,
-        envoy_running: true,
-        event: case.event.as_ref(),
-        find_facts_at: case.verdict,
-        relevance: case.relevance,
-        user_id: USER,
-        user_name: "Sam",
-        jobs: &[],
-        quota: Quota::default(),
-        now: NOW,
-    };
-    assert!(admit(&secret, &inputs).is_err());
+    let mut secret = args();
+    secret["hints"] = json!(["ghp_123456789012345678901234567890"]);
+    assert!(Case::new(QUESTION).admit_args(&secret).is_err());
+    let mut off = Case::new(QUESTION);
+    off.settings.fact_finders = false;
+    assert_eq!(
+        off.admit_args(&json!({"event": "e"})).unwrap_err(),
+        "fact-finders are off",
+        "the setting refuses before argument checks"
+    );
+}
+
+#[test]
+fn shared_messages_and_previews_are_not_the_authors_words() {
+    let shared = format!(
+        "<@{USER}> fyi\n{}:\nwhat does this alert mean?",
+        crate::envoy::slack::flatten::SHARED_LABEL
+    );
+    assert!(
+        Case::new(&shared).admit().is_err(),
+        "a shared question is not the ask"
+    );
+    let forwarded = format!(
+        "<@{USER}> what does this alert mean?\n{}\n<@U000OTHER1> unrelated",
+        crate::envoy::slack::flatten::PREVIEW_LABEL
+    );
+    assert_eq!(
+        Case::new(&forwarded).admit().unwrap(),
+        "sonnet",
+        "a preview's mention isn't the author's"
+    );
 }

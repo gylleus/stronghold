@@ -3,7 +3,7 @@ use crate::envoy::facts::store::Store;
 use serde_json::json;
 use std::os::unix::fs::PermissionsExt;
 
-const PR: &str = r#"{"body":"Rolls back the card change.","number":42,"state":"MERGED","title":"Revert card hydration"}"#;
+const PR: &str = r#"{"body":"Rolls back the cache warmup.","number":42,"state":"MERGED","title":"Revert cache warmup"}"#;
 
 fn stream(answer: &str) -> String {
     let lines = [
@@ -16,8 +16,8 @@ fn stream(answer: &str) -> String {
         json!({"type": "result", "subtype": "success", "total_cost_usd": 0.12, "structured_output": {
             "answer": answer,
             "facts": [
-                {"claim": "the PR rolls back the card change", "kind": "pr", "ref": "acme/web#42", "quote": "Rolls back the card change."},
-                {"claim": "it shipped on 2026-11-04", "kind": "pr", "ref": "acme/web#42", "quote": "Rolls back the card change."},
+                {"claim": "the PR rolls back the cache warmup", "kind": "pr", "ref": "acme/web#42", "quote": "Rolls back the cache warmup."},
+                {"claim": "it shipped on 2026-01-14", "kind": "pr", "ref": "acme/web#42", "quote": "Rolls back the cache warmup."},
             ],
             "unknowns": ["when the alert resolved"],
         }}),
@@ -61,7 +61,7 @@ fn fixture(stream: &str, tail: &str) -> Fixture {
     let job = crate::envoy::facts::test_job("ff-1-1");
     store.insert(job.clone()).unwrap();
     let settings = EnvoySettings {
-        fact_timeout_secs: 1,
+        fact_timeout_secs: 20,
         ..EnvoySettings::default()
     };
     Fixture {
@@ -133,7 +133,8 @@ fn failures_and_timeouts_also_remove_the_mcp_file() {
         Some("helper ended without an answer")
     );
     assert!(!failed.job_dir().join(MCP_FILE).exists());
-    let slow = fixture("", "sleep 30");
+    let mut slow = fixture("", "sleep 30");
+    slow.request.settings.fact_timeout_secs = 1;
     let started = std::time::Instant::now();
     let outcome = execute(&slow.request, &Control::default());
     assert_eq!(outcome.status, Status::Timeout);

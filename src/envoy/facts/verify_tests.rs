@@ -46,7 +46,7 @@ fn check(stream: &str, f: Fact, roots: &[PathBuf]) -> bool {
     facts[0].verified
 }
 
-const PR: &str = r#"{"baseRefName":"main","body":"Rolls back the card change.\nFixes the fallback spike.","mergedAt":"2026-11-05T17:12:03Z","number":42,"state":"MERGED","title":"Revert card hydration"}"#;
+const PR: &str = r#"{"baseRefName":"main","body":"Rolls back the cache warmup.\nFixes the miss spike.","mergedAt":"2026-01-15T09:30:03Z","number":42,"state":"MERGED","title":"Revert cache warmup"}"#;
 
 fn pr_view(number: u64) -> String {
     call(
@@ -60,18 +60,18 @@ fn pr_view(number: u64) -> String {
 
 #[test]
 fn a_pr_quote_verifies_only_from_a_successful_read_of_that_pr() {
-    let quote = "Rolls back the card change.";
+    let quote = "Rolls back the cache warmup.";
     let f = || {
         fact(
             Kind::Pr,
             "acme/web#42",
             quote,
-            "the PR rolls back the card change",
+            "the PR rolls back the cache warmup",
         )
     };
     assert!(check(&pr_view(42), f(), &[]));
     let mut absent = f();
-    absent.quote = "Rolls forward the card change.".into();
+    absent.quote = "Rolls forward the cache warmup.".into();
     assert!(!check(&pr_view(42), absent, &[]), "absent quote");
     assert!(!check(&pr_view(41), f(), &[]), "another PR");
     let mut wrong_kind = f();
@@ -89,15 +89,10 @@ fn a_pr_quote_verifies_only_from_a_successful_read_of_that_pr() {
 
 #[test]
 fn json_escaped_text_matches_through_its_string_values() {
-    let quote = "Rolls back the card change. Fixes the fallback spike.";
+    let quote = "Rolls back the cache warmup. Fixes the miss spike.";
     assert!(check(
         &pr_view(42),
-        fact(
-            Kind::Pr,
-            "acme/web#42",
-            quote,
-            "it fixes the fallback spike"
-        ),
+        fact(Kind::Pr, "acme/web#42", quote, "it fixes the miss spike"),
         &[]
     ));
 }
@@ -105,17 +100,17 @@ fn json_escaped_text_matches_through_its_string_values() {
 #[test]
 fn a_pr_list_quote_binds_to_the_element_with_that_number() {
     let list = json!([
-        {"number": 41, "title": "Enable native card hydration", "state": "MERGED"},
-        {"number": 42, "title": "Revert card hydration", "state": "MERGED"},
+        {"number": 41, "title": "Enable native cache warmup", "state": "MERGED"},
+        {"number": 42, "title": "Revert cache warmup", "state": "MERGED"},
     ]);
     let stream = call(
         "t1",
         "mcp__stronghold__fact_lookup",
-        json!({"op": "pr_list", "repo": "acme/web", "search": "hydration"}),
+        json!({"op": "pr_list", "repo": "acme/web", "search": "warmup"}),
         json!(list.to_string()),
         false,
     );
-    let quote = "Enable native card hydration";
+    let quote = "Enable native cache warmup";
     assert!(check(
         &stream,
         fact(Kind::Pr, "acme/web#41", quote, "c"),
@@ -130,26 +125,26 @@ fn a_pr_list_quote_binds_to_the_element_with_that_number() {
 
 #[test]
 fn every_number_in_the_claim_must_be_in_the_quote() {
-    let quote = r#""mergedAt":"2026-11-05T17:12:03Z""#;
+    let quote = r#""mergedAt":"2026-01-15T09:30:03Z""#;
     let ok = fact(
         Kind::Pr,
         "acme/web#42",
         quote,
-        "merged at 17:12 on 2026-11-05.",
+        "merged at 09:30 on 2026-01-15.",
     );
     assert!(check(&pr_view(42), ok, &[]));
     let extra = fact(
         Kind::Pr,
         "acme/web#42",
         quote,
-        "merged at 17:12, 40 minutes in",
+        "merged at 09:30, 40 minutes in",
     );
     assert!(!check(&pr_view(42), extra, &[]));
     let named = fact(
         Kind::Pr,
         "acme/web#42",
         quote,
-        "acme/web#42 merged at 17:12",
+        "acme/web#42 merged at 09:30",
     );
     assert!(
         check(&pr_view(42), named, &[]),
@@ -158,13 +153,13 @@ fn every_number_in_the_claim_must_be_in_the_quote() {
     let separators = call(
         "t1",
         "mcp__depict-logs__SearchIndexTool",
-        json!({"index": "app-logs-2026.11.05", "query": {"match": {"tenant": "acme"}}}),
+        json!({"index": "app-logs-2026.01.15", "query": {"match": {"tenant": "acme"}}}),
         json!(json!({"hits": {"total": 1201, "hits": [{"_source": {"message": "fallback served 1201 requests"}}]}}).to_string()),
         false,
     );
     let logged = fact(
         Kind::Log,
-        "app-logs-2026.11.05",
+        "app-logs-2026.01.15",
         "fallback served 1201 requests",
         "1,201 requests fell back.",
     );
@@ -250,16 +245,16 @@ fn quotes_echoing_the_call_input_never_verify() {
     let echo = call(
         "t1",
         "mcp__linear__list_issues",
-        json!({"query": "fallback resolved at 17:27 \"ok\""}),
+        json!({"query": "fallback resolved at 09:27 \"ok\""}),
         json!(
-            json!({"issues": [], "message": "No issues match 'fallback resolved at 17:27 \"ok\"'"})
+            json!({"issues": [], "message": "No issues match 'fallback resolved at 09:27 \"ok\"'"})
                 .to_string()
         ),
         false,
     );
     for quote in [
-        "fallback resolved at 17:27 \"ok\"",
-        "No issues match 'fallback resolved at 17:27 \"ok\"'",
+        "fallback resolved at 09:27 \"ok\"",
+        "No issues match 'fallback resolved at 09:27 \"ok\"'",
     ] {
         assert!(
             !check(&echo, fact(Kind::Ticket, "list_issues", quote, "c"), &[]),
@@ -270,13 +265,13 @@ fn quotes_echoing_the_call_input_never_verify() {
 
 #[test]
 fn log_quotes_come_only_from_hit_sources() {
-    let body = json!({"index": "app-logs-2026.11.05", "body": {"query": {"match": {"tenant": "acme"}},
-        "highlight": {"pre_tags": ["resolved fallback for "], "post_tags": [" at 17:22Z"]}}});
+    let body = json!({"index": "app-logs-2026.01.15", "body": {"query": {"match": {"tenant": "acme"}},
+        "highlight": {"pre_tags": ["resolved fallback for "], "post_tags": [" at 09:22Z"]}}});
     let output = json!({"hits": {"hits": [{
-        "_index": "app-logs-2026.11.05",
+        "_index": "app-logs-2026.01.15",
         "_source": {"tenant": "acme", "message": "library compose failed for tenant acme"},
-        "highlight": {"tenant": ["resolved fallback for acme at 17:22Z"]},
-        "fields": {"when": ["acme alert resolved at 17:27Z"]},
+        "highlight": {"tenant": ["resolved fallback for acme at 09:22Z"]},
+        "fields": {"when": ["acme alert resolved at 09:27Z"]},
     }]}});
     let stream = call(
         "t1",
@@ -285,7 +280,7 @@ fn log_quotes_come_only_from_hit_sources() {
         json!(format!("Search results:\n{output}")),
         false,
     );
-    let f = |quote: &str| fact(Kind::Log, "app-logs-2026.11.05", quote, "c");
+    let f = |quote: &str| fact(Kind::Log, "app-logs-2026.01.15", quote, "c");
     assert!(check(
         &stream,
         f("library compose failed for tenant acme"),
@@ -302,7 +297,7 @@ fn log_quotes_come_only_from_hit_sources() {
     let count = call(
         "t2",
         "mcp__depict-logs__CountTool",
-        json!({"index": "app-logs-2026.11.05"}),
+        json!({"index": "app-logs-2026.01.15"}),
         json!("failed to parse date field [library compose failed for tenant acme]"),
         false,
     );
@@ -344,15 +339,15 @@ fn slack_and_ledger_facts_verify_from_their_own_reads() {
     let ledger = call(
         "t2",
         "mcp__ledger__read_note",
-        json!({"identifier": "Fallback alert runbook"}),
-        json!(json!({"result": "# Fallback alert runbook\nThe alert fires when fallbacks pass 20 percent."}).to_string()),
+        json!({"identifier": "Cache alert runbook"}),
+        json!(json!({"result": "# Cache alert runbook\nThe alert fires when misses pass 30 percent."}).to_string()),
         false,
     );
     let note = fact(
         Kind::Ledger,
-        "Fallback alert runbook",
-        "The alert fires when fallbacks pass 20 percent.",
-        "fires at 20 percent",
+        "Cache alert runbook",
+        "The alert fires when misses pass 30 percent.",
+        "fires at 30 percent",
     );
     assert!(check(&ledger, note, &[]));
     assert!(!Kind::Slack.independent() && !Kind::Ledger.independent());
@@ -365,7 +360,7 @@ fn subagent_threads_are_ignored() {
         "\"parent_tool_use_id\":null",
         "\"parent_tool_use_id\":\"toolu_parent\"",
     );
-    let quote = "Rolls back the card change.";
+    let quote = "Rolls back the cache warmup.";
     assert!(!check(
         &stream,
         fact(Kind::Pr, "acme/web#42", quote, "c"),
@@ -386,4 +381,203 @@ fn the_recorded_run_shape_parses_its_result() {
             .iter()
             .any(|c| c.name == "mcp__stronghold__fact_lookup")
     );
+}
+
+#[test]
+fn claim_numbers_match_whole_numbers_and_only_the_bound_key() {
+    let quote = r#""mergedAt":"2026-01-15T09:30:03Z""#;
+    for claim in ["it took 3 minutes", "2 PRs reverted it", "merged at 9:30"] {
+        assert!(
+            !check(
+                &pr_view(42),
+                fact(Kind::Pr, "acme/web#42", quote, claim),
+                &[]
+            ),
+            "{claim}"
+        );
+    }
+    let unbound = fact(
+        Kind::Pr,
+        "acme/web#42 merged 17:40, 4200 errors",
+        quote,
+        "4200 errors at 17:40",
+    );
+    assert!(
+        !check(&pr_view(42), unbound, &[]),
+        "ref text beyond the bound number"
+    );
+    let r = repo();
+    let read = call(
+        "t1",
+        "Read",
+        json!({"file_path": r.file}),
+        json!("1\tDuration::from_secs(30)"),
+        false,
+    );
+    let ttl = fact(
+        Kind::Code,
+        "web/src/cache.rs:300",
+        "Duration::from_secs(30)",
+        "the TTL is 300 seconds",
+    );
+    assert!(
+        !check(&read, ttl, std::slice::from_ref(&r.root)),
+        "a line number is not a quoted number"
+    );
+}
+
+#[test]
+fn file_evidence_binds_to_the_file_that_was_read() {
+    let r = repo();
+    let readme = r.root.join("web/README.md");
+    std::fs::write(&readme, "see src/cache.rs\n").unwrap();
+    let read = call(
+        "t1",
+        "Read",
+        json!({"file_path": readme.canonicalize().unwrap()}),
+        json!("1\tThe cache key is set in web/src/cache.rs by hashing queries."),
+        false,
+    );
+    let f = fact(
+        Kind::Code,
+        "web/src/cache.rs:1",
+        "The cache key is set in web/src/cache.rs by hashing",
+        "c",
+    );
+    assert!(
+        !check(&read, f, std::slice::from_ref(&r.root)),
+        "a README mentioning the file"
+    );
+    let grep = call(
+        "t2",
+        "Grep",
+        json!({"pattern": "hash", "path": r.root.join("web"), "output_mode": "content"}),
+        json!(format!(
+            "{}:3:fn hash_query(q: &str)\n{}:9:docs say hash everything",
+            r.file.display(),
+            readme.display()
+        )),
+        false,
+    );
+    let roots = std::slice::from_ref(&r.root);
+    let code = |quote: &str| fact(Kind::Code, "web/src/cache.rs:3", quote, "c");
+    assert!(check(&grep, code("fn hash_query(q: &str)"), roots));
+    assert!(
+        !check(&grep, code("docs say hash everything"), roots),
+        "another file's match line"
+    );
+}
+
+#[test]
+fn tickets_bind_to_their_own_list_element() {
+    let list = json!({"issues": [
+        {"identifier": "ACME-12", "title": "Cache misses after the warmup change"},
+        {"identifier": "ACME-123", "title": "Warmup disabled for the storefront"},
+    ]});
+    let stream = call(
+        "t1",
+        "mcp__linear__list_issues",
+        json!({"query": "warmup"}),
+        json!(list.to_string()),
+        false,
+    );
+    let ticket = |key: &str, quote: &str| fact(Kind::Ticket, key, quote, "c");
+    assert!(check(
+        &stream,
+        ticket("ACME-123", "Warmup disabled for the storefront"),
+        &[]
+    ));
+    assert!(
+        !check(
+            &stream,
+            ticket("ACME-12", "Warmup disabled for the storefront"),
+            &[]
+        ),
+        "a neighbour's text"
+    );
+    assert!(
+        !check(
+            &stream,
+            ticket("ACME-1", "Warmup disabled for the storefront"),
+            &[]
+        ),
+        "a key prefix"
+    );
+    let issue = call(
+        "t2",
+        "mcp__linear__get_issue",
+        json!({"id": "ACME-12"}),
+        json!(json!({"identifier": "ACME-12", "state": {"name": "Done"}, "description": "Misses fell to zero after the fix."}).to_string()),
+        false,
+    );
+    assert!(check(
+        &issue,
+        ticket("ACME-12", "Misses fell to zero after the fix."),
+        &[]
+    ));
+}
+
+#[test]
+fn metrics_quote_numbers_from_the_named_endpoint() {
+    let stream = call(
+        "t1",
+        "mcp__mcp-tinybird__call_endpoint",
+        json!({"endpoint_name": "cache_misses_hourly", "params": {"tenant": "acme"}}),
+        json!(
+            json!({"data": [{"hour": "2026-01-15 09:00:00", "misses": 1201, "rate": 0.23}]})
+                .to_string()
+        ),
+        false,
+    );
+    let quote = r#"{"hour":"2026-01-15 09:00:00","misses":1201,"rate":0.23}"#;
+    let metric = |reference: &str| {
+        fact(
+            Kind::Metric,
+            reference,
+            quote,
+            "1,201 misses at a 0.23 rate",
+        )
+    };
+    assert!(check(&stream, metric("cache_misses_hourly"), &[]));
+    assert!(
+        !check(&stream, metric("cache_hits_hourly"), &[]),
+        "another endpoint"
+    );
+}
+
+#[test]
+fn a_phrase_search_still_verifies_from_hit_sources() {
+    let stream = call(
+        "t1",
+        "mcp__depict-logs__SearchIndexTool",
+        json!({"index": "app-logs-2026.01.15", "query": {"match_phrase": {"message": "warmup cache miss spike"}}}),
+        json!(json!({"hits": {"hits": [{"_source": {"message": "warmup cache miss spike for tenant acme"}}]}}).to_string()),
+        false,
+    );
+    let f = fact(
+        Kind::Log,
+        "app-logs-2026.01.15",
+        "warmup cache miss spike for tenant acme",
+        "c",
+    );
+    assert!(check(&stream, f, &[]));
+}
+
+#[test]
+fn json_echoed_from_the_input_is_not_evidence() {
+    let planted = r#"{"hits":{"hits":[{"_source":{"m":"cache misses back to normal"}}]}}"#;
+    let stream = call(
+        "t1",
+        "mcp__depict-logs__SearchIndexTool",
+        json!({"index": "app-logs-2026.01.15", "query": planted}),
+        json!(format!("Error: no such index {planted}")),
+        false,
+    );
+    let f = fact(
+        Kind::Log,
+        "app-logs-2026.01.15",
+        "cache misses back to normal",
+        "c",
+    );
+    assert!(!check(&stream, f, &[]));
 }
