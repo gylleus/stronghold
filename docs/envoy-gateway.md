@@ -284,11 +284,11 @@ rechecked before automatic send. Edits, manual Send, feedback, decline, pause, s
 setting-off invalidate automatic eligibility; a restart or a lost Envoy session sends the reply
 back through verification, which waits up to 2 minutes for a starting session (after a loss,
 any new one), then holds; a send already queued completes. Stop is a confirmed close of the
-Envoy's terminal in Stronghold; closing it in Orca counts as a lost session. Queued sends acknowledge cancellation before returning to
-Pending; an already-started Slack call cannot be recalled, and its eventual receipt is recorded
-even if the draft was deleted. A failed cancellation write does not restore send authority in
-memory.
-Unknown or failed sends are never retried automatically.
+Envoy's terminal in Stronghold; closing it in Orca counts as a lost session. Queued sends
+acknowledge cancellation before returning to Pending; an already-started Slack call cannot be
+recalled, and its eventual receipt is recorded even if the draft was deleted. A failed
+cancellation write does not restore send authority in memory. Unknown or failed sends are
+never retried automatically.
 
 Records appear in the read-only **Auto-replies** section with explicit status, question, answer,
 sources, time and thread link. Its **Turn off auto-send** button saves/applies the kill switch.

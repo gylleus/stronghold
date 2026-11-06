@@ -229,7 +229,7 @@ enum Switch {
 }
 
 #[test]
-fn kill_switches_during_the_veto_and_a_running_helper() {
+fn each_kill_switch_stops_the_reply_or_helper_it_governs() {
     for switch in [
         Switch::AutoSendOff,
         Switch::FactFindersOff,

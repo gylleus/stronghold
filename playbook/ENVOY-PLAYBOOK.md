@@ -201,8 +201,8 @@ A missing path or an empty search is not verification. For automatic replies:
 - `finding` means `<job>#<fact id>` from an `Envoy fact-finder result:`. It counts only when
   the job is `done`, its event is in this draft's thread, and the app marked the fact
   verified with kind `code`, `doc`, `pr`, `ticket`, `log` or `metric`. A `code` or `doc`
-  finding whose ref reads `<repo>@origin/main:<path>` came from the default branch and counts
-  as main; one citing a checkout's file path only establishes that checkout's branch.
+  finding with ref `<repo>@origin/main:<path>` was read from origin's default branch; one
+  citing a checkout's file path shows only that checkout's branch.
 - `ledger` means an entry read and corroborated against another source. Entries are claims;
   the app refuses Ledger-only sources.
 

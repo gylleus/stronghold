@@ -359,9 +359,8 @@ impl AppEnvoy {
         Ok(())
     }
 
-    /// Re-checks replies that were automatic at a restart or a session loss, waiting up to
-    /// [`RESUME_WAIT_MS`] for a starting or replacement session or the user's Slack id; without a
-    /// running Envoy the check holds them.
+    /// Re-checks replies that were automatic at a restart or a session loss; once
+    /// [`RESUME_WAIT_MS`] passes without a running Envoy, the check holds them.
     pub fn resume_auto_replies(&mut self, starting: bool, now: i64) -> Vec<Incoming> {
         let Some(since) = self.drafts.as_mut().and_then(|q| q.resume_since(now)) else {
             return Vec::new();

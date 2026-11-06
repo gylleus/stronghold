@@ -438,7 +438,8 @@ fn evidence(
     }
 }
 
-/// The names a git lookup's revision goes by: it always reads origin's default branch.
+/// Rev spellings a cited ref may use for origin's default branch, the only branch git lookups
+/// read; `git_grep` prints it as `refs/remotes/origin/<branch>`.
 const DEFAULT_REVS: [&str; 5] = [
     "origin/HEAD",
     "origin/main",
@@ -473,7 +474,8 @@ fn branch_evidence(
     let same_repo = call.input["repo"]
         .as_str()
         .is_some_and(|r| name(r) == name(repo));
-    if class != Class::Git || !DEFAULT_REVS.contains(&rev) || !same_repo {
+    let default = DEFAULT_REVS.contains(&rev) || rev.starts_with("refs/remotes/origin/");
+    if class != Class::Git || !default || !same_repo {
         return None;
     }
     if op == "git_grep" {

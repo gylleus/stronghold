@@ -899,6 +899,11 @@ fn a_default_branch_ref_binds_only_a_git_read_of_that_repo_and_path() {
         "refs/remotes/origin/main:monitoring/rules/checkout.yaml:4:      - alert: CheckoutErrorRateHigh",
     );
     assert!(check(&grep, cited(main_ref), &[]));
+    let printed = "infra@refs/remotes/origin/main:monitoring/rules/checkout.yaml:4";
+    assert!(
+        check(&grep, cited(printed), &[]),
+        "the rev as git grep prints it"
+    );
     for wrong in [
         "infra@origin/main:monitoring/rules/other.yaml:4",
         "web@origin/main:monitoring/rules/checkout.yaml:4",

@@ -113,7 +113,6 @@ fn definition(tool: &str) -> Value {
         .unwrap_or_else(|| panic!("no {tool} tool"))
 }
 
-/// Copies the files of `from` into `to`, recursively.
 fn copy_dir(from: &Path, to: &Path) -> std::io::Result<()> {
     std::fs::create_dir_all(to)?;
     for entry in std::fs::read_dir(from)? {
@@ -132,7 +131,7 @@ fn schema(tool: &str) -> Value {
     definition(tool)["inputSchema"].clone()
 }
 
-/// The tools this replay asks about, as the live session lists them.
+/// The tool definitions the one-shot Envoy sees, as the live session lists them.
 fn tools() -> String {
     [
         "envoy_triage",
@@ -192,7 +191,7 @@ impl OneShot {
         let output = child.wait_with_output()?;
         let reply: Value = serde_json::from_slice(&output.stdout)?;
         println!(
-            "(Envoy turn: {:.1} s, ${:.4}, {} turns)",
+            "(Envoy turn: wall: {:.1} s, cost_usd: {:.4}, {} turns)",
             started.elapsed().as_secs_f64(),
             reply["total_cost_usd"].as_f64().unwrap_or_default(),
             reply["num_turns"]
@@ -283,9 +282,10 @@ fn main() -> Result<()> {
             },
             PathBuf::from,
         );
-        if !stronghold.is_file() {
-            return Err(format!("{} missing: cargo build first", stronghold.display()).into());
-        }
+        // The helper starts it from its own work dir.
+        let stronghold = stronghold
+            .canonicalize()
+            .map_err(|e| format!("{}: {e}; cargo build first", stronghold.display()))?;
         FactPaths {
             claude: stronghold::chat::config::find_claude().ok_or("claude not found")?,
             stronghold,
@@ -389,7 +389,10 @@ fn main() -> Result<()> {
             record.user,
             record.app_addressee.value,
             record.app_addressee.why,
-            serde_json::to_value(record.relevance).unwrap_or_default(),
+            serde_json::to_value(record.relevance)
+                .ok()
+                .and_then(|v| v.as_str().map(str::to_owned))
+                .unwrap_or_default(),
             record.verdict,
             record.reason
         );

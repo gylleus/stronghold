@@ -110,7 +110,6 @@ impl<'a> Capture<'a> {
         }
     }
 
-    /// Draws one frame.
     pub fn frame(&mut self, input: egui::RawInput, draw: impl FnMut(&mut egui::Ui)) {
         self.frame_finding(input, draw, None);
     }
