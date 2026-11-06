@@ -198,7 +198,7 @@ pub fn check(
     let finding = |s: &Source| {
         c.findings
             .iter()
-            .find(|f| s.kind == SourceKind::Finding && f.reference == s.reference.trim())
+            .find(|f| f.reference == s.reference.trim())
     };
     if let Some(s) = sources
         .iter()

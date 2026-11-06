@@ -447,11 +447,7 @@ impl AppEnvoy {
 
     /// Why the context must not be cleared right now, or `None`.
     pub(super) fn in_flight(&self) -> Option<&'static str> {
-        if self.forwarding.is_some()
-            || self.feedback_forwarding.is_some()
-            || self.facts.forwarding.is_some()
-            || self.answers.busy()
-        {
+        if self.typing() || self.answers.busy() {
             Some("batch in flight")
         } else if !self.gateway_actions.is_empty() {
             Some("gateway send in flight")
@@ -468,6 +464,13 @@ impl AppEnvoy {
         } else {
             None
         }
+    }
+
+    /// A batch, feedback or fact-finder result is being typed.
+    pub(super) fn typing(&self) -> bool {
+        self.forwarding.is_some()
+            || self.feedback_forwarding.is_some()
+            || self.facts.forwarding.is_some()
     }
 
     /// The `/clear` to type before the next batch when a reset is due and nothing is in
@@ -1815,13 +1818,7 @@ impl StrongholdApp {
             Some(_) if !self.envoy_core.gateway_actions.is_empty() => {
                 Some(EnvoyBlockReason::GatewayPending)
             }
-            Some(_)
-                if self.envoy_core.forwarding.is_some()
-                    || self.envoy_core.feedback_forwarding.is_some()
-                    || self.envoy_core.facts.forwarding.is_some() =>
-            {
-                Some(EnvoyBlockReason::BatchPending)
-            }
+            Some(_) if self.envoy_core.typing() => Some(EnvoyBlockReason::BatchPending),
             Some(_) if self.envoy_core.resetting.is_some() => {
                 Some(EnvoyBlockReason::ContextResetPending)
             }
@@ -1848,9 +1845,8 @@ impl StrongholdApp {
             self.envoy_core.blocked = Some(EnvoyBlockReason::BatchPending);
             return;
         }
-        if blocked.is_none() && self.envoy_core.awaiting_triage() {
-            let dwarves = self.envoy_dwarves();
-            self.envoy_core.flush_untriaged(now_ms(), false, &dwarves);
+        if blocked.is_none() {
+            self.flush_envoy_untriaged(false);
         }
         if (self.envoy_core.pending.is_empty()
             && !self.envoy_core.feedback_due(now_ms())
@@ -1873,33 +1869,44 @@ impl StrongholdApp {
         if self.envoy_reset() {
             return;
         }
-        let dwarves = self.envoy_dwarves();
         if let Some((action, item, revision)) = self
             .envoy_core
             .next_answer(self.attention.ordered_entries(), now_ms())
         {
-            self.envoy_core.flush_untriaged(now_ms(), true, &dwarves);
-            let id = self.actions.submit(action);
+            let id = self.type_to_envoy(action);
             self.envoy_core.answers.forwarding = Some((id, item, revision));
             return;
         }
         if let Some((action, job)) = self.envoy_core.next_fact_result(now_ms()) {
-            self.envoy_core.flush_untriaged(now_ms(), true, &dwarves);
-            let id = self.actions.submit(action);
+            let id = self.type_to_envoy(action);
             self.envoy_core.facts.forwarding = Some((id, job));
             return;
         }
         if let Some((action, draft, revision)) = self.envoy_core.next_feedback(now_ms()) {
-            self.envoy_core.flush_untriaged(now_ms(), true, &dwarves);
-            let id = self.actions.submit(action);
+            let id = self.type_to_envoy(action);
             self.envoy_core.feedback_forwarding = Some((id, draft, revision));
             return;
         }
+        let dwarves = self.envoy_dwarves();
         if let Some((action, batch)) = self.envoy_core.next_forward(now_ms(), &dwarves) {
-            self.envoy_core.flush_untriaged(now_ms(), true, &dwarves);
             log::info!("envoy: typing {} event(s)", batch.len());
-            let id = self.actions.submit(action);
+            let id = self.type_to_envoy(action);
             self.envoy_core.forwarding = Some((id, batch));
+        }
+    }
+
+    /// A typed line ends the Envoy's previous turn, so its events without a verdict are logged
+    /// first.
+    fn type_to_envoy(&mut self, action: Action) -> ActionId {
+        self.flush_envoy_untriaged(true);
+        self.actions.submit(action)
+    }
+
+    fn flush_envoy_untriaged(&mut self, next_line: bool) {
+        if self.envoy_core.untriaged_due(now_ms(), next_line) {
+            let dwarves = self.envoy_dwarves();
+            self.envoy_core
+                .flush_untriaged(now_ms(), next_line, &dwarves);
         }
     }
 

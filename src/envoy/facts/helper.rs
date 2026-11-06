@@ -10,7 +10,6 @@ use std::path::Path;
 
 const MAX_MESSAGES: usize = 200;
 const HISTORY_DAYS: i64 = 7;
-pub const NAMES: [&str; 2] = ["fact_lookup", "fact_slack"];
 
 pub fn definitions() -> Vec<Value> {
     let string = json!({"type": "string", "maxLength": 2000});
@@ -46,33 +45,19 @@ pub fn call(
     slack: &mut dyn SlackIo,
     now_ms: i64,
 ) -> ToolOutput {
-    let result = if NAMES.contains(&name) {
-        super::store::running(data_dir, run).and_then(|job| {
-            if name == "fact_lookup" {
-                lookup(&job.github_owner, args).map(Value::String)
-            } else {
-                read_slack(&job, args, slack, now_ms)
-            }
-        })
-    } else {
-        Err("This session is restricted to fact-finder reads".into())
+    let job = || super::store::running(data_dir, run);
+    let result = match name {
+        "fact_lookup" => {
+            job().and_then(|j| lookup(&j.github_owner, args).map(|t| (t, Value::Null)))
+        }
+        "fact_slack" => job()
+            .and_then(|j| read_slack(&j, args, slack, now_ms))
+            .map(|v| (serde_json::to_string_pretty(&v).unwrap_or_default(), v)),
+        _ => Err("This session is restricted to fact-finder reads".into()),
     };
     match result {
-        Ok(Value::String(text)) => ToolOutput {
-            text,
-            structured: None,
-            is_error: false,
-        },
-        Ok(value) => ToolOutput {
-            text: serde_json::to_string_pretty(&value).unwrap_or_default(),
-            structured: Some(value),
-            is_error: false,
-        },
-        Err(text) => ToolOutput {
-            text,
-            structured: None,
-            is_error: true,
-        },
+        Ok((text, structured)) => ToolOutput::ok(text, structured),
+        Err(text) => ToolOutput::error(text),
     }
 }
 
@@ -159,11 +144,7 @@ fn read_slack(
                 let oldest = match get("oldest") {
                     Some(ts) => {
                         validate_ts(ts)?;
-                        ts.split('.')
-                            .next()
-                            .unwrap_or("0")
-                            .parse::<i64>()
-                            .unwrap_or(0)
+                        (crate::envoy::inbox::timestamp_us(ts).unwrap_or(0) / 1_000_000)
                             .max(oldest_s)
                     }
                     None => oldest_s,
@@ -208,8 +189,11 @@ fn read_slack(
         }
         "conversations.info" => {
             let channel = channel()?;
-            readable(job, &channel, slack)?;
-            let c = &slack.api("conversations.info", &[("channel", channel)])?["channel"];
+            let info = match readable(job, &channel, slack)? {
+                Some(info) => info,
+                None => slack.api("conversations.info", &[("channel", channel)])?,
+            };
+            let c = &info["channel"];
             Ok(
                 json!({"id": c["id"], "name": c["name"], "is_private": c["is_private"], "topic": c["topic"]["value"], "purpose": c["purpose"]["value"]}),
             )
@@ -235,9 +219,14 @@ fn read_slack(
 }
 
 /// The asking conversation, or an owned channel Slack reports public.
-fn readable(job: &super::Job, channel: &str, slack: &mut dyn SlackIo) -> Result<(), String> {
+/// The owned channel's `conversations.info`, which the check already fetched.
+fn readable(
+    job: &super::Job,
+    channel: &str,
+    slack: &mut dyn SlackIo,
+) -> Result<Option<Value>, String> {
     if channel == job.conversation {
-        return Ok(());
+        return Ok(None);
     }
     if !job.allowed_conversations.iter().any(|c| c == channel) {
         return Err("only the asking conversation and owned channels can be read".into());
@@ -247,7 +236,7 @@ fn readable(job: &super::Job, channel: &str, slack: &mut dyn SlackIo) -> Result<
     if c["is_private"] != false || c["is_im"] == true || c["is_mpim"] == true {
         return Err("owned channel is not public".into());
     }
-    Ok(())
+    Ok(Some(info))
 }
 
 #[cfg(test)]

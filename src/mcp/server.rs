@@ -351,16 +351,7 @@ impl<C: Control> McpServer<C> {
                     &mut crate::envoy::slack::SlackCli,
                     now_ms(),
                 );
-                let mut result = json!({
-                    "content": [{ "type": "text", "text": output.text }],
-                    "isError": output.is_error,
-                });
-                if self.structured()
-                    && let Some(structured) = output.structured
-                {
-                    result["structuredContent"] = structured;
-                }
-                Ok(result)
+                Ok(self.tool_result(output))
             }
             other => Err((
                 METHOD_NOT_FOUND,
@@ -488,6 +479,10 @@ impl<C: Control> McpServer<C> {
             }
             _ => {}
         }
+        Ok(self.tool_result(output))
+    }
+
+    fn tool_result(&self, output: tools::ToolOutput) -> Value {
         let mut result = json!({
             "content": [{ "type": "text", "text": output.text }],
             "isError": output.is_error,
@@ -497,7 +492,7 @@ impl<C: Control> McpServer<C> {
         {
             result["structuredContent"] = structured;
         }
-        Ok(result)
+        result
     }
 
     /// Appends the interrupted spawns whose agents are still around to a clan listing.

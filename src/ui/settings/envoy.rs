@@ -61,8 +61,8 @@ fn fact_finder_rows(ui: &mut egui::Ui, draft: &mut EnvoyDraft) {
     egui::ComboBox::from_id_salt("envoy_fact_effort")
         .selected_text(&s.fact_effort)
         .show_ui(ui, |ui| {
-            for effort in ["low", "medium", "high"] {
-                ui.selectable_value(&mut s.fact_effort, effort.into(), effort);
+            for effort in crate::chat::settings::EFFORT_LEVELS {
+                ui.selectable_value(&mut s.fact_effort, (*effort).into(), *effort);
             }
         });
     ui.end_row();

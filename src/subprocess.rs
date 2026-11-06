@@ -106,14 +106,9 @@ pub(crate) fn run_logged(
     cancel: &std::sync::atomic::AtomicBool,
     pid: &std::sync::atomic::AtomicI32,
 ) -> io::Result<Ended> {
-    use std::os::unix::fs::OpenOptionsExt;
     use std::sync::Arc;
     use std::sync::atomic::{AtomicBool, Ordering};
-    let mut file = std::fs::OpenOptions::new()
-        .create(true)
-        .append(true)
-        .mode(0o600)
-        .open(log)?;
+    let mut file = crate::logfile::append(log)?;
     let mut child = command
         .process_group(0)
         .stdin(Stdio::piped())
@@ -122,8 +117,11 @@ pub(crate) fn run_logged(
         .spawn()?;
     let id = child.id() as i32;
     pid.store(id, Ordering::SeqCst);
-    let kill = || unsafe {
-        libc::killpg(id, libc::SIGKILL);
+    let kill = || {
+        unsafe {
+            libc::killpg(id, libc::SIGKILL);
+        }
+        pid.store(0, Ordering::SeqCst);
     };
     let mut stdin = child.stdin.take().expect("piped stdin");
     let input = input.to_vec();
@@ -169,13 +167,11 @@ pub(crate) fn run_logged(
         };
         if rc == 0 && info.si_pid == id && !overflow.load(Ordering::SeqCst) {
             kill();
-            pid.store(0, Ordering::SeqCst);
             break Ended::Exited(child.wait()?);
         }
         if rc != 0 {
             let error = io::Error::last_os_error();
             kill();
-            pid.store(0, Ordering::SeqCst);
             let _ = child.wait();
             return Err(error);
         }
@@ -190,7 +186,6 @@ pub(crate) fn run_logged(
         };
         if let Some(ended) = early {
             kill();
-            pid.store(0, Ordering::SeqCst);
             let _ = child.wait();
             break ended;
         }

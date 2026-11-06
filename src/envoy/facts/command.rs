@@ -101,7 +101,6 @@ const DENIED_TOOLS: &[&str] = &[
 ];
 
 pub struct Launch<'a> {
-    pub claude: &'a Path,
     /// The `stronghold` binary that serves `fact_lookup` and `fact_slack`.
     pub stronghold: &'a Path,
     pub data_dir: &'a Path,
@@ -112,11 +111,11 @@ pub struct Launch<'a> {
 
 impl Launch<'_> {
     pub fn job_dir(&self) -> PathBuf {
-        self.data_dir.join(super::DIR).join(&self.job.id)
+        super::job_dir(self.data_dir, &self.job.id)
     }
 
-    pub fn roots(&self) -> Vec<PathBuf> {
-        vec![self.home.join("repo"), self.home.join("orca/workspaces")]
+    pub fn roots(&self) -> [PathBuf; 2] {
+        crate::lorekeeper::lookup::roots(self.home)
     }
 
     /// The job dir holds the MCP file and transcript; no read root may contain it.
@@ -253,7 +252,6 @@ mod tests {
 
     fn launch<'a>(job: &'a Job, settings: &'a EnvoySettings) -> Launch<'a> {
         Launch {
-            claude: Path::new("/bin/claude"),
             stronghold: Path::new("/Applications/Stronghold.app/Contents/MacOS/stronghold"),
             data_dir: Path::new("/Users/k/Library/Application Support/Stronghold"),
             home: Path::new("/Users/k"),

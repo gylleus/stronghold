@@ -65,12 +65,7 @@ fn main() {
     let id = request.job.id.clone();
     store
         .finish(&id, stronghold::control::server::now_ms(), |j| {
-            j.status = outcome.status;
-            j.error = outcome.error.clone();
-            j.answer = outcome.answer.clone();
-            j.facts = outcome.facts.clone();
-            j.unknowns = outcome.unknowns.clone();
-            j.cost_usd = outcome.cost_usd;
+            outcome.apply(j)
         })
         .unwrap();
     let job = store.get(&id).unwrap();

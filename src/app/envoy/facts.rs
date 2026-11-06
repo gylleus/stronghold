@@ -233,9 +233,9 @@ impl AppEnvoy {
             self.start_job(ask, &event, model, claude, now)
         })();
         if let Err(reason) = &result
-            && let Some(event) = args["event"].as_str().filter(|e| !e.trim().is_empty())
+            && !id.trim().is_empty()
         {
-            let record = self.record(event, dwarves, "find_facts_refused".into(), reason, now);
+            let record = self.record(id, dwarves, "find_facts_refused".into(), reason, now);
             if let Err(e) = self.facts.log.append(&[record]) {
                 log::warn!("envoy triage log: {e}");
             }
@@ -307,14 +307,7 @@ impl AppEnvoy {
         let now = now_ms();
         while let Ok((id, outcome)) = self.facts.done_rx.try_recv() {
             self.facts.runs.remove(&id);
-            let result = self.facts.store.finish(&id, now, |job| {
-                job.status = outcome.status;
-                job.error = outcome.error;
-                job.answer = outcome.answer;
-                job.facts = outcome.facts;
-                job.unknowns = outcome.unknowns;
-                job.cost_usd = outcome.cost_usd;
-            });
+            let result = self.facts.store.finish(&id, now, |job| outcome.apply(job));
             if let Err(e) = result {
                 self.error = Some(e);
             }
@@ -375,15 +368,9 @@ impl AppEnvoy {
     }
 
     pub(super) fn fact_done(&mut self, result: &ActionResult, now: i64) {
-        if self
-            .facts
-            .forwarding
-            .as_ref()
-            .is_none_or(|(id, _)| *id != result.id)
-        {
+        let Some((_, job)) = self.facts.forwarding.take_if(|(id, _)| *id == result.id) else {
             return;
-        }
-        let (_, job) = self.facts.forwarding.take().expect("matching fact result");
+        };
         if result.outcome.is_ok() {
             self.context.forwarded(1, now);
             if let Err(e) = self.facts.store.delivered(&job) {
@@ -461,8 +448,11 @@ impl AppEnvoy {
             .collect()
     }
 
-    pub(super) fn awaiting_triage(&self) -> bool {
-        !self.facts.awaiting.is_empty()
+    pub(super) fn untriaged_due(&self, now: i64, next_line: bool) -> bool {
+        self.facts
+            .awaiting
+            .iter()
+            .any(|(_, at)| next_line || now.saturating_sub(*at) >= UNTRIAGED_AFTER_MS)
     }
 
     pub(super) fn typed(&mut self) {

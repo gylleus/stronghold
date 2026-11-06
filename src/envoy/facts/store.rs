@@ -103,28 +103,28 @@ impl Store {
         now: i64,
         change: impl FnOnce(&mut Job),
     ) -> Result<bool, String> {
-        let dir = self.dir(id);
-        let Some(job) = self.jobs.iter_mut().find(|j| j.id == id) else {
-            return Ok(false);
-        };
-        if !job.status.active() {
+        if !self.get(id).is_some_and(|j| j.status.active()) {
             return Ok(false);
         }
-        let mut next = job.clone();
-        change(&mut next);
-        next.finished_ms = Some(now);
-        save(&dir, &next)?;
-        *job = next;
+        self.update(id, |job| {
+            change(job);
+            job.finished_ms = Some(now);
+        })?;
         Ok(true)
     }
 
     pub fn delivered(&mut self, id: &str) -> Result<(), String> {
+        self.update(id, |job| job.delivered = true)
+    }
+
+    /// Saves the changed job before keeping it, so memory never runs ahead of disk.
+    fn update(&mut self, id: &str, change: impl FnOnce(&mut Job)) -> Result<(), String> {
         let dir = self.dir(id);
         let Some(job) = self.jobs.iter_mut().find(|j| j.id == id) else {
             return Ok(());
         };
         let mut next = job.clone();
-        next.delivered = true;
+        change(&mut next);
         save(&dir, &next)?;
         *job = next;
         Ok(())
@@ -152,7 +152,7 @@ pub fn running(data_dir: &Path, id: &str) -> Result<Job, String> {
     if !valid_id(id) {
         return Err("Invalid fact-finder run".into());
     }
-    let path = data_dir.join(super::DIR).join(id).join(JOB_FILE);
+    let path = super::job_dir(data_dir, id).join(JOB_FILE);
     match crate::envoy::inbox::load::<Option<Job>>(&path) {
         Ok(Some(job)) if job.id == id && job.status.active() => Ok(job),
         Ok(Some(_)) => Err("This fact-finder run has ended".into()),

@@ -162,10 +162,13 @@ fn default_ref(repo: &Path) -> Result<String> {
     Ok(name.to_owned())
 }
 
+/// The checkouts lookups and fact-finders may read.
+pub fn roots(home: &Path) -> [PathBuf; 2] {
+    [home.join("repo"), home.join("orca/workspaces")]
+}
+
 pub fn execute(request: Lookup) -> Result<String> {
-    let home = super::home()?;
-    let roots = [home.join("repo"), home.join("orca/workspaces")];
-    execute_in(request, &roots)
+    execute_in(request, &roots(&super::home()?))
 }
 
 fn execute_in(request: Lookup, roots: &[PathBuf]) -> Result<String> {

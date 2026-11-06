@@ -26,7 +26,6 @@ pub struct Request {
 impl Request {
     fn launch(&self) -> Launch<'_> {
         Launch {
-            claude: &self.claude,
             stronghold: &self.stronghold,
             data_dir: &self.data_dir,
             home: &self.home,
@@ -47,6 +46,16 @@ pub struct Outcome {
 }
 
 impl Outcome {
+    /// Records the run's result on its job.
+    pub fn apply(self, job: &mut Job) {
+        job.status = self.status;
+        job.error = self.error;
+        job.answer = self.answer;
+        job.facts = self.facts;
+        job.unknowns = self.unknowns;
+        job.cost_usd = self.cost_usd;
+    }
+
     fn failed(status: Status, error: impl Into<String>) -> Self {
         Self {
             status,

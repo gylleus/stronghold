@@ -1152,10 +1152,32 @@ mod tests {
         settings.fact_finders = false;
         settings.owned_channels = vec!["C0WNED1".into()];
         settings.fact_model = "haiku".into();
+        settings.fact_effort = "high".into();
+        settings.fact_timeout_secs = 60;
+        settings.fact_max_turns = 9;
+        settings.fact_budget_cents = 0;
         session.apply_policies(&settings).unwrap();
-        assert!(!session.settings().fact_finders);
-        assert_eq!(session.settings().owned_channels, ["C0WNED1"]);
-        assert_eq!(session.settings().fact_model, "haiku");
+        let live = session.settings();
+        assert_eq!(
+            (
+                live.fact_finders,
+                live.owned_channels.as_slice(),
+                live.fact_model.as_str(),
+                live.fact_effort.as_str(),
+                live.fact_timeout_secs,
+                live.fact_max_turns,
+                live.fact_budget_cents,
+            ),
+            (
+                false,
+                ["C0WNED1".to_owned()].as_slice(),
+                "haiku",
+                "high",
+                60,
+                9,
+                0
+            )
+        );
         let mut on = EnvoySettings::default();
         session.apply_policies(&on).unwrap();
         assert!(session.settings().fact_finders);

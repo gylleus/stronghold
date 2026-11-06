@@ -122,6 +122,10 @@ impl Job {
     }
 }
 
+pub fn job_dir(data_dir: &std::path::Path, id: &str) -> std::path::PathBuf {
+    data_dir.join(DIR).join(id)
+}
+
 /// A `conversations.replies` response as inbound events, through the ingest parser.
 pub fn thread_from_replies(
     replies: &Value,

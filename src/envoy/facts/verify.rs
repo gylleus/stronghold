@@ -83,12 +83,32 @@ pub fn parse(text: &str) -> Transcript {
 
 /// Marks each fact verified or not; `roots` are the helper's `--add-dir` roots.
 pub fn verify(facts: &mut [Fact], calls: &[Call], roots: &[PathBuf]) {
+    let roots: Vec<PathBuf> = roots.iter().filter_map(|r| r.canonicalize().ok()).collect();
+    let reads: Vec<Read> = calls
+        .iter()
+        .filter_map(|call| {
+            Some(Read {
+                class: class(call, &roots)?,
+                call,
+                input: norm(&call.input.to_string()),
+                inputs: leaves(&call.input).iter().map(|s| norm(s)).collect(),
+            })
+        })
+        .collect();
     for fact in facts {
-        fact.verified = verified(fact, calls, roots);
+        fact.verified = verified(fact, &reads);
     }
 }
 
-fn verified(fact: &Fact, calls: &[Call], roots: &[PathBuf]) -> bool {
+/// A call with what doesn't depend on the fact: its class and normalised input.
+struct Read<'a> {
+    class: Class,
+    call: &'a Call,
+    input: String,
+    inputs: Vec<String>,
+}
+
+fn verified(fact: &Fact, reads: &[Read]) -> bool {
     let quote = norm(&fact.quote);
     if quote.chars().count() < 12
         || quote.chars().filter(|c| c.is_alphanumeric()).count() < 6
@@ -96,29 +116,32 @@ fn verified(fact: &Fact, calls: &[Call], roots: &[PathBuf]) -> bool {
     {
         return false;
     }
-    calls.iter().any(|call| {
-        let Some(class) = class(call, roots) else {
-            return false;
-        };
-        if !class.proves(fact.kind) {
-            return false;
-        }
-        let input = norm(&call.input.to_string());
-        let inputs: Vec<String> = leaves(&call.input).iter().map(|s| norm(s)).collect();
-        if input.contains(&quote) || inputs.iter().any(|s| s.contains(&quote)) {
-            return false;
-        }
-        // Error-shaped replies from outside servers can wrap a caller-chosen string.
-        if class.wraps_input()
-            && inputs
-                .iter()
-                .any(|s| s.chars().count() >= 12 && quote.contains(s.as_str()))
-        {
-            return false;
-        }
-        evidence(class, call, &fact.reference, &input, &inputs)
-            .is_some_and(|e| e.iter().any(|e| norm(e).contains(&quote)))
-    })
+    reads.iter().any(
+        |Read {
+             class,
+             call,
+             input,
+             inputs,
+         }| {
+            let class = *class;
+            if !class.proves(fact.kind) {
+                return false;
+            }
+            if input.contains(&quote) || inputs.iter().any(|s| s.contains(&quote)) {
+                return false;
+            }
+            // Error-shaped replies from outside servers can wrap a caller-chosen string.
+            if class.wraps_input()
+                && inputs
+                    .iter()
+                    .any(|s| s.chars().count() >= 12 && quote.contains(s.as_str()))
+            {
+                return false;
+            }
+            evidence(class, call, &fact.reference, input, inputs)
+                .is_some_and(|e| e.iter().any(|e| norm(e).contains(&quote)))
+        },
+    )
 }
 
 /// Every number in the claim is a whole number of the quote (dates, times and decimals are one
@@ -207,7 +230,6 @@ fn class(call: &Call, roots: &[PathBuf]) -> Option<Class> {
             let path = Path::new(path).canonicalize().ok()?;
             roots
                 .iter()
-                .filter_map(|r| r.canonicalize().ok())
                 .any(|r| path.starts_with(r))
                 .then_some(Class::File)
         }
@@ -431,9 +453,7 @@ fn code_path(reference: &str) -> &str {
     }
 }
 
-fn norm(text: &str) -> String {
-    text.split_whitespace().collect::<Vec<_>>().join(" ")
-}
+use crate::prompt::prose as norm;
 
 fn leaves(value: &Value) -> Vec<String> {
     let mut out = Vec::new();
@@ -471,13 +491,11 @@ fn objects(value: &Value, each: &mut impl FnMut(&serde_json::Map<String, Value>)
 
 /// The JSON that makes up `text`, whole or after a label line, and its raw text.
 fn json_in(text: &str) -> Option<(Value, &str)> {
-    let start = if serde_json::from_str::<Value>(text).is_ok() {
-        0
-    } else {
-        text.find(['{', '['])?
-    };
-    let raw = &text[start..];
-    serde_json::from_str(raw).ok().map(|v| (v, raw))
+    let parse = |raw: &str| serde_json::from_str(raw).ok();
+    parse(text).map(|v| (v, text)).or_else(|| {
+        let raw = &text[text.find(['{', '['])?..];
+        parse(raw).map(|v| (v, raw))
+    })
 }
 
 #[cfg(test)]
