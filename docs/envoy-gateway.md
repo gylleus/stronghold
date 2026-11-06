@@ -253,7 +253,8 @@ for secrets, but the app cannot establish that the citations support the answer.
 
 The app screens the retained event's full text, freshness (24 hours), addressee, thread,
 question/action/approval wording and the answer's language, links, mentions, sensitive values
-and length. Factual answers use their own wording check: offers, approvals, estimates and
+and length. Questions and tags count only in the author's own words, not in shared messages or
+link previews. Factual answers use their own wording check: offers, approvals, estimates and
 future dates hold; past events and explanations pass. The first draft attempt spends that
 event's one shot, including manual and refused attempts. Each failed check becomes an ordinary
 pending draft with a private hold reason. Secret-shaped credentials are the exception: the

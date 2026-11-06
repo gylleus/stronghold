@@ -400,6 +400,9 @@ fn action_wording(sentence: &str) -> bool {
         return true;
     }
     let all = words(sentence);
+    if verdict(&all) {
+        return true;
+    }
     let past = all.iter().any(|w| PAST.contains(&w.as_str()));
     all.iter().enumerate().any(|(i, word)| {
         let Some(base) = action(word) else {
@@ -426,6 +429,12 @@ fn action_wording(sentence: &str) -> bool {
     })
 }
 
+/// "CI passed, so the merge is fine": a merge, revert… with a verdict on it.
+fn verdict(words: &[String]) -> bool {
+    words.iter().any(|w| action(w).is_some())
+        && words.iter().any(|w| VERDICTS.contains(&w.as_str()))
+}
+
 /// "Proceed with the merge", "Start the rollback": a command verb opening a sentence about one.
 fn run_command(sentence: &str) -> bool {
     let w = words(sentence);
@@ -443,6 +452,7 @@ fn relay_command(sentence: &str) -> bool {
         })
         .collect();
     run_command(sentence)
+        || verdict(&w)
         || (lead.len() >= 2
             && ["can", "may", "must", "could"].contains(&lead[0].as_str())
             && action(lead[1]) == Some(true))
@@ -455,6 +465,10 @@ fn relay_command(sentence: &str) -> bool {
             .position(|x| x == "you")
             .is_some_and(|at| w[at..].iter().any(|x| action(x) == Some(true)))
         || sentence
+            .replace(" -- ", ",")
+            .replace(" - ", ",")
+            .replace(" so ", ", so ")
+            .replace(" then ", ", then ")
             .split([',', '—', '–'])
             .scan(true, |opening_clause, clause| {
                 let first = *opening_clause;
@@ -610,6 +624,9 @@ fn deadline(text: &str) -> bool {
             || (dotted && digits <= 2 && !counted)
             || ["am", "pm", "h", "z", "st", "nd", "rd", "th"].contains(&suffix)
             || date(&next)
+            // "up by 5 pm": a time even after a quantity word.
+            || ["am", "pm", "utc", "cet", "cest", "gmt", "z"].contains(&after.as_str())
+            || MONTHS.contains(&after.as_str())
             || (suffix.is_empty()
                 && !counted
                 && (digits <= 2
@@ -816,6 +833,10 @@ mod lists {
     /// "Cleared to deploy": permission to release, not an action word.
     pub(super) const RELEASE_VERBS: &[&str] = &[
         "deploy", "ship", "release", "launch", "proceed", "go", "roll",
+    ];
+    /// With a merge, revert… in the same sentence, a verdict on it.
+    pub(super) const VERDICTS: &[&str] = &[
+        "fine", "ok", "okay", "safe", "good", "ready", "allowed", "unblocked",
     ];
     /// ", merge when green": a command clause.
     pub(super) const THEN_WORDS: &[&str] = &[

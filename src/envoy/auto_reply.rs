@@ -182,7 +182,7 @@ pub fn check(
     if !c.addressed {
         return hold("event is not addressed to the user");
     }
-    // Shared messages and link previews quote other people; only the author's words address.
+    // Shared messages and link previews quote others; only the author's own words can tag someone.
     let own = own_text(&event.text);
     if !super::addressee::mentions(own).is_empty()
         && !super::addressee::mentions_member(own, c.user_id, &Default::default())
@@ -888,6 +888,55 @@ mod tests {
                 "{answer}"
             );
         }
+    }
+
+    #[test]
+    fn a_name_in_a_link_preview_does_not_address_someone_else() {
+        let event = InboundEvent {
+            channel_kind: "slack".into(),
+            conversation: "D123".into(),
+            ts: "1700000000.000100".into(),
+            thread_ts: None,
+            user: "UASKER".into(),
+            user_name: "asker".into(),
+            text: "What does this alert mean?\nLink preview:\nOpened by @sam".into(),
+            kind: EventKind::Dm,
+            permalink: None,
+        };
+        let mut draft = Draft::reply(
+            crate::envoy::drafts::ReplyTo {
+                conversation: "D123".into(),
+                ts: event.ts.clone(),
+            },
+            None,
+            "The alert fires when the error rate stays above 5% for 10 minutes.".into(),
+            "Read in the rule file.".into(),
+            0,
+        );
+        draft.content_kind = super::super::content::ContentKind::Factual;
+        let sources = vec![Source {
+            kind: SourceKind::Code,
+            reference: "alerts/rules.yaml".into(),
+        }];
+        draft.auto_reply = Some(Request {
+            sources: sources.clone(),
+            ..Default::default()
+        });
+        let settings = EnvoySettings {
+            auto_reply_facts: true,
+            user_id: "UKARL".into(),
+            github_owner: "acme".into(),
+            ..Default::default()
+        };
+        let context = Context {
+            settings: &settings,
+            user_id: "UKARL",
+            user_name: "Karl",
+            addressed: true,
+            first: true,
+            now_ms: 1_700_000_000_100,
+        };
+        assert_eq!(check(&event, &draft, &sources, &context), Ok(()));
     }
 
     #[test]
