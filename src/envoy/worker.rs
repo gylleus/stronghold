@@ -45,6 +45,8 @@ pub enum Work {
     Thread {
         event: InboundEvent,
         note: Option<super::notes::ThreadNote>,
+        /// The thread's fact-finder jobs, as their result lines show them.
+        fact_finders: serde_json::Value,
         reply: Reply,
     },
 }
@@ -243,17 +245,22 @@ impl Worker {
                         }
                         wake();
                     }
-                    Ok(Work::Thread { event, note, reply }) => {
+                    Ok(Work::Thread {
+                        event,
+                        note,
+                        fact_finders,
+                        reply,
+                    }) => {
                         let cached = slack.inbox.thread(&event);
                         let result = slack.thread(&event);
                         reply.send(Ok(match result {
                             Ok(thread) => {
                                 let (thread, omitted) = trim_thread(thread);
-                                json!({"event": event, "note": note, "thread": thread, "omitted": omitted, "complete": true})
+                                json!({"event": event, "note": note, "thread": thread, "omitted": omitted, "complete": true, "fact_finders": fact_finders})
                             }
                             Err(error) => {
                                 let (thread, omitted) = trim_thread(cached);
-                                json!({"event": event, "note": note, "thread": thread, "omitted": omitted, "complete": false, "error": error})
+                                json!({"event": event, "note": note, "thread": thread, "omitted": omitted, "complete": false, "error": error, "fact_finders": fact_finders})
                             }
                         }));
                     }

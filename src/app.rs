@@ -1317,6 +1317,10 @@ impl eframe::App for StrongholdApp {
         AUTOSAVE
     }
 
+    fn on_exit(&mut self) {
+        self.envoy_core.facts.kill_all();
+    }
+
     fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         if let Some(spend) = self.spend.latest() {
             self.farm.spend = spend;

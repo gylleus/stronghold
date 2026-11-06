@@ -342,7 +342,11 @@ fn opt_string(v: &Value, k: &str) -> Option<String> {
     v[k].as_str().filter(|s| !s.is_empty()).map(str::to_owned)
 }
 
-fn event(v: &Value, conversation: &str, kind: EventKind) -> Result<InboundEvent, String> {
+pub(crate) fn event(
+    v: &Value,
+    conversation: &str,
+    kind: EventKind,
+) -> Result<InboundEvent, String> {
     validate_conversation(conversation)?;
     let ts = string(v, "ts");
     validate_ts(&ts)?;

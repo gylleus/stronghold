@@ -31,6 +31,7 @@ use crate::traffic::{AgentMessage, MessageKind};
 mod answers;
 mod auto_reply;
 mod cleanup;
+mod facts;
 mod feedback;
 mod gateway;
 mod items;
@@ -87,6 +88,7 @@ pub struct AppEnvoy {
     feedback_forwarding: Option<(ActionId, String, u64)>,
     feedback_retry: HashMap<(String, u64), i64>,
     answers: answers::Answers,
+    pub(crate) facts: facts::FactState,
     items_retry_ms: i64,
     relay_actions: HashMap<ActionId, AgentMessage>,
     outgoing: HashMap<String, String>,
@@ -229,6 +231,7 @@ impl AppEnvoy {
             feedback_forwarding: None,
             feedback_retry: HashMap::new(),
             answers: answers::Answers::new(dir.join(crate::agent_reports::FILE)),
+            facts: facts::FactState::load(&dir, now_ms()),
             items_retry_ms: 0,
             relay_actions: HashMap::new(),
             outgoing: HashMap::new(),
@@ -310,6 +313,7 @@ impl AppEnvoy {
         if let Err(error) = self.cancel_auto_replies("Envoy stopped") {
             self.error = Some(error);
         }
+        self.stop_fact_finders(false);
         self.handle = None;
         if let Some(worker) = &self.worker {
             let _ = worker.submit(Work::Configure(None));
@@ -443,7 +447,11 @@ impl AppEnvoy {
 
     /// Why the context must not be cleared right now, or `None`.
     pub(super) fn in_flight(&self) -> Option<&'static str> {
-        if self.forwarding.is_some() || self.feedback_forwarding.is_some() || self.answers.busy() {
+        if self.forwarding.is_some()
+            || self.feedback_forwarding.is_some()
+            || self.facts.forwarding.is_some()
+            || self.answers.busy()
+        {
             Some("batch in flight")
         } else if !self.gateway_actions.is_empty() {
             Some("gateway send in flight")
@@ -553,6 +561,7 @@ impl AppEnvoy {
         }
         let (_, batch) = self.forwarding.take().expect("matching action");
         if result.outcome.is_ok() {
+            self.typed();
             self.context.forwarded(batch.len(), now);
             // Progress: whatever still waits is measured from now.
             self.pending_since_ms = None;
@@ -571,6 +580,7 @@ impl AppEnvoy {
             }
             self.acknowledge(&batch);
         }
+        self.facts.typing.clear();
         if result.outcome.is_err() && self.handle.is_some() {
             for event in batch
                 .into_iter()
@@ -600,6 +610,7 @@ impl AppEnvoy {
         let now = now_ms();
         status.stuck_events = self.stuck_events(now);
         status.poll_stale = self.poll_stale(now);
+        status.fact_finders = self.facts.running();
     }
 
     pub fn pending_count(&self) -> usize {
@@ -631,6 +642,10 @@ impl AppEnvoy {
     }
 
     pub fn configure(&mut self, settings: EnvoySettings) -> Result<(), String> {
+        if self.settings.fact_finders && !settings.fact_finders {
+            self.settings.fact_finders = false;
+            self.stop_fact_finders(true);
+        }
         settings.validate_policies()?;
         if !settings.auto_reply_facts {
             self.settings.auto_reply_facts = false;
@@ -838,6 +853,7 @@ impl AppEnvoy {
     }
 
     fn poll_updates(&mut self) -> (Vec<Incoming>, Vec<AgentMessage>) {
+        self.poll_facts();
         let mut notifications = self.poll_ledger();
         if self
             .drafts
@@ -1174,6 +1190,7 @@ impl AppEnvoy {
         });
         self.pending = fresh.into();
         let mut batch: Vec<_> = self.pending.drain(..self.pending.len().min(20)).collect();
+        self.facts.typing = batch.iter().map(|e| (e.id(), now)).collect();
         let mut lines: Vec<String> = batch
             .iter()
             .map(|e| {
@@ -1571,6 +1588,25 @@ impl StrongholdApp {
                 }
             }
         }
+        if matches!(command.method.as_str(), "envoy_triage" | "envoy_find_facts") {
+            let dwarves = self.envoy_dwarves();
+            let result = if command.method == "envoy_triage" {
+                self.envoy_core.triage(&command.args, &dwarves)
+            } else {
+                let quota = crate::envoy::facts::gate::Quota {
+                    weekly_percent: self.quotas.claude_weekly().map(|w| w.used_percent),
+                    over_threshold: self.whip_window.spawn().quota_active(&self.quotas),
+                };
+                self.envoy_core.find_facts(&command.args, &dwarves, quota)
+            };
+            let error = result
+                .as_ref()
+                .err()
+                .cloned()
+                .map(ControlError::invalid_params);
+            reply.send(result.map_err(ControlError::invalid_params));
+            return error.map_or(Ok(()), Err);
+        }
         if command.method == "envoy_event" {
             let result = required(&command.args, "id").and_then(|id| {
                 self.envoy_core
@@ -1583,7 +1619,13 @@ impl StrongholdApp {
                 Ok(event) => match self.envoy_core.worker() {
                     Ok(worker) => {
                         let note = self.envoy_core.note_for(&event).cloned();
-                        let _ = worker.submit(Work::Thread { event, note, reply });
+                        let fact_finders = self.envoy_core.fact_finders_for(&event);
+                        let _ = worker.submit(Work::Thread {
+                            event,
+                            note,
+                            fact_finders,
+                            reply,
+                        });
                     }
                     Err(error) => reply.send(Err(ControlError::new(ErrorCode::Unavailable, error))),
                 },
@@ -1775,7 +1817,8 @@ impl StrongholdApp {
             }
             Some(_)
                 if self.envoy_core.forwarding.is_some()
-                    || self.envoy_core.feedback_forwarding.is_some() =>
+                    || self.envoy_core.feedback_forwarding.is_some()
+                    || self.envoy_core.facts.forwarding.is_some() =>
             {
                 Some(EnvoyBlockReason::BatchPending)
             }
@@ -1805,8 +1848,13 @@ impl StrongholdApp {
             self.envoy_core.blocked = Some(EnvoyBlockReason::BatchPending);
             return;
         }
+        let dwarves = self.envoy_dwarves();
+        if blocked.is_none() {
+            self.envoy_core.flush_untriaged(now_ms(), false, &dwarves);
+        }
         if (self.envoy_core.pending.is_empty()
             && !self.envoy_core.feedback_due(now_ms())
+            && !self.envoy_core.fact_due(now_ms())
             && !answer_pending)
             || blocked.is_some()
         {
@@ -1829,17 +1877,25 @@ impl StrongholdApp {
             .envoy_core
             .next_answer(self.attention.ordered_entries(), now_ms())
         {
+            self.envoy_core.flush_untriaged(now_ms(), true, &dwarves);
             let id = self.actions.submit(action);
             self.envoy_core.answers.forwarding = Some((id, item, revision));
             return;
         }
+        if let Some((action, job)) = self.envoy_core.next_fact_result(now_ms()) {
+            self.envoy_core.flush_untriaged(now_ms(), true, &dwarves);
+            let id = self.actions.submit(action);
+            self.envoy_core.facts.forwarding = Some((id, job));
+            return;
+        }
         if let Some((action, draft, revision)) = self.envoy_core.next_feedback(now_ms()) {
+            self.envoy_core.flush_untriaged(now_ms(), true, &dwarves);
             let id = self.actions.submit(action);
             self.envoy_core.feedback_forwarding = Some((id, draft, revision));
             return;
         }
-        let dwarves = self.envoy_dwarves();
         if let Some((action, batch)) = self.envoy_core.next_forward(now_ms(), &dwarves) {
+            self.envoy_core.flush_untriaged(now_ms(), true, &dwarves);
             log::info!("envoy: typing {} event(s)", batch.len());
             let id = self.actions.submit(action);
             self.envoy_core.forwarding = Some((id, batch));
@@ -1947,6 +2003,7 @@ impl StrongholdApp {
         self.envoy_core
             .forward_done(result, now_ms(), |message| traffic.send(message));
         self.envoy_core.feedback_done(result, now_ms());
+        self.envoy_core.fact_done(result, now_ms());
         if self.envoy_core.answer_done(result, now_ms()) {
             let _ = self.attention.reload_reports();
             self.overlays_changed = true;
@@ -2029,6 +2086,12 @@ impl AppEnvoy {
                 self.feedback_forwarding
                     .as_ref()
                     .map(|(id, _, _)| ("feedback", *id)),
+            )
+            .chain(
+                self.facts
+                    .forwarding
+                    .as_ref()
+                    .map(|(id, _)| ("fact-finder result", *id)),
             )
             .chain(self.resetting.map(|id| ("context reset", id)))
             .chain(self.gateway_actions.keys().map(|id| ("gateway send", *id)));

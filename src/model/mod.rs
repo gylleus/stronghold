@@ -580,7 +580,7 @@ impl ClanSnapshot {
                 && node.terminal_handle.as_deref() == Some(handle)
             {
                 node.kind = NodeKind::Envoy;
-                node.label = format!("Envoy · {}", status.health().label());
+                node.label = format!("Envoy · {}", status.label());
             }
         }
         self.add_king();

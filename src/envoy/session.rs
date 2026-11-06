@@ -18,7 +18,7 @@ const LEDGER_URL: &str = "http://127.0.0.1:8643/mcp";
 const LEDGER_TOOLS: [&str; 2] = ["search_notes", "read_note"];
 
 // Absolute globs also cover repositories outside the Envoy working directory.
-const DENIED_READ_PATHS: &[&str] = &[
+pub(crate) const DENIED_READ_PATHS: &[&str] = &[
     "//**/.env*",
     "//**/.envrc*",
     "//**/.dev.vars*",
@@ -28,6 +28,19 @@ const DENIED_READ_PATHS: &[&str] = &[
     "//**/id_ed25519*",
     "//**/.netrc",
     "//**/.npmrc",
+    "//**/*.key",
+    "//**/*.p12",
+    "//**/*.pfx",
+    "//**/credentials*.json",
+    "//**/*service-account*.json",
+    "//**/*.tfvars",
+    "//**/*.tfstate*",
+    "//**/kubeconfig*",
+    "//**/.git-credentials",
+    "//**/.pgpass",
+    "//**/.mcp.json",
+    "//**/.claude.json",
+    "//**/.claude/settings*.json",
     "~/.ssh/**",
     "~/.aws/**",
     "~/.config/gcloud/**",
@@ -35,8 +48,50 @@ const DENIED_READ_PATHS: &[&str] = &[
     "~/.kube/**",
 ];
 
+/// Whether a path matches a [`DENIED_READ_PATHS`] rule, for reads that bypass Claude's rules.
+pub(crate) fn secret_path(path: &str) -> bool {
+    let parts: Vec<&str> = path.split('/').filter(|p| !p.is_empty()).collect();
+    DENIED_READ_PATHS.iter().any(|rule| {
+        if let Some(tail) = rule.strip_prefix("//**/") {
+            let tail: Vec<&str> = tail.split('/').collect();
+            parts.len() >= tail.len()
+                && parts[parts.len() - tail.len()..]
+                    .iter()
+                    .zip(&tail)
+                    .all(|(part, pattern)| glob(pattern, part))
+        } else {
+            let dir = rule
+                .trim_start_matches("~/")
+                .trim_end_matches("/**")
+                .split('/')
+                .collect::<Vec<_>>();
+            parts.windows(dir.len()).any(|w| w == dir.as_slice())
+        }
+    })
+}
+
+/// `*` matches any run of characters; nothing else is special.
+fn glob(pattern: &str, name: &str) -> bool {
+    let mut pieces = pattern.split('*');
+    let first = pieces.next().unwrap_or_default();
+    let Some(mut rest) = name.strip_prefix(first) else {
+        return false;
+    };
+    let pieces: Vec<&str> = pieces.collect();
+    for (i, piece) in pieces.iter().enumerate() {
+        if i == pieces.len() - 1 {
+            return rest.ends_with(piece);
+        }
+        match rest.find(piece) {
+            Some(at) => rest = &rest[at + piece.len()..],
+            None => return false,
+        }
+    }
+    rest.is_empty()
+}
+
 /// dontAsk denies calls; this list also hides the non-reader tools from the model.
-const DENIED_LEDGER_TOOLS: &[&str] = &[
+pub(crate) const DENIED_LEDGER_TOOLS: &[&str] = &[
     "basic_memory_diagnostics",
     "delete_note",
     "read_content",
@@ -324,6 +379,7 @@ impl Session {
     pub fn load(path: PathBuf, settings: &EnvoySettings) -> Self {
         let dry_run = settings.dry_run;
         let auto_reply_facts = settings.auto_reply_facts;
+        let fact_finders = settings.fact_finders;
         let mut settings = settings.clone();
         let mut restricted = false;
         let (handle, error) = match std::fs::read(&path) {
@@ -346,6 +402,7 @@ impl Session {
             Err(e) => (None, Some(format!("Cannot read {}: {e}", path.display()))),
         };
         settings.auto_reply_facts &= auto_reply_facts;
+        settings.fact_finders &= fact_finders;
         let mut session = Self {
             load_failed: error.is_some(),
             path,
@@ -381,7 +438,8 @@ impl Session {
         &self.settings
     }
 
-    /// Approval policies apply live; leaving dry-run requires a new launch.
+    /// Approval policies and fact-finder settings apply live; leaving dry-run requires a new
+    /// launch.
     pub fn apply_policies(&mut self, settings: &EnvoySettings) -> Result<(), String> {
         settings.validate_policies()?;
         let old = self.settings.clone();
@@ -389,6 +447,14 @@ impl Session {
         self.settings.auto_agent_facts = settings.auto_agent_facts;
         self.settings.auto_reply_facts = settings.auto_reply_facts;
         self.settings.dry_run |= settings.dry_run;
+        // Fact-finders run outside the Envoy session, so their settings apply live.
+        self.settings.fact_finders = settings.fact_finders;
+        self.settings.fact_model = settings.fact_model.clone();
+        self.settings.fact_effort = settings.fact_effort.clone();
+        self.settings.fact_timeout_secs = settings.fact_timeout_secs;
+        self.settings.fact_max_turns = settings.fact_max_turns;
+        self.settings.fact_budget_cents = settings.fact_budget_cents;
+        self.settings.owned_channels = settings.owned_channels.clone();
         if let Err(e) = self.save() {
             self.settings = old;
             self.settings.dry_run |= settings.dry_run;
@@ -436,6 +502,7 @@ impl Session {
             dry_run: self.settings.dry_run,
             stuck_events: 0,
             poll_stale: false,
+            fact_finders: 0,
         }
     }
 
@@ -1074,6 +1141,51 @@ mod tests {
             assert_eq!(session.running_handle(), None);
         }
     }
+    #[test]
+    fn fact_finder_settings_apply_live_and_recovery_cannot_turn_them_back_on() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("session.json");
+        saved(&path);
+        let mut settings = EnvoySettings::default();
+        let mut session = Session::load(path.clone(), &settings);
+        settings.fact_finders = false;
+        settings.owned_channels = vec!["C0WNED1".into()];
+        settings.fact_model = "haiku".into();
+        session.apply_policies(&settings).unwrap();
+        assert!(!session.settings().fact_finders);
+        assert_eq!(session.settings().owned_channels, ["C0WNED1"]);
+        assert_eq!(session.settings().fact_model, "haiku");
+        let mut on = EnvoySettings::default();
+        session.apply_policies(&on).unwrap();
+        assert!(session.settings().fact_finders);
+        on.fact_finders = false;
+        assert!(!Session::load(path, &on).settings().fact_finders);
+    }
+
+    #[test]
+    fn secret_paths_match_like_the_read_denies() {
+        for path in [
+            "/Users/k/repo/app/.env.local",
+            "app/config/tokens.json",
+            "certs/server.key",
+            "infra/prod.tfstate.backup",
+            "ops/acme-service-account-prod.json",
+            "/Users/k/.ssh/id_ed25519",
+            "/Users/k/repo/tool/.claude/settings.local.json",
+            "deploy/kubeconfig-prod",
+        ] {
+            assert!(secret_path(path), "{path}");
+        }
+        for path in [
+            "src/env.rs",
+            "docs/tokens.md",
+            "keys/README.md",
+            "app/settings.json",
+        ] {
+            assert!(!secret_path(path), "{path}");
+        }
+    }
+
     #[test]
     fn automatic_reply_setting_applies_live_and_recovery_cannot_override_off() {
         let dir = tempfile::tempdir().unwrap();

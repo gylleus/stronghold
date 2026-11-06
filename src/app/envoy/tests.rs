@@ -1456,6 +1456,7 @@ fn events_waiting_too_long_turn_the_status_stuck_and_warn_once_per_half_hour() {
         dry_run: true,
         stuck_events: 0,
         poll_stale: false,
+        fact_finders: 0,
     };
     core.pending_since_ms = Some(now - STUCK_AFTER_MS);
     core.apply_status(&mut status);
@@ -1513,6 +1514,7 @@ fn a_silent_poll_loop_turns_the_status_stale_until_the_next_result() {
         dry_run: true,
         stuck_events: 0,
         poll_stale: false,
+        fact_finders: 0,
     };
     core.last_polled_ms = Some(now - POLL_STALE_MS);
     core.apply_status(&mut status);
@@ -1774,6 +1776,7 @@ fn envoy_asks_karl_then_delivers_a_new_event_before_the_answer() {
             dry_run: true,
             stuck_events: 0,
             poll_stale: false,
+            fact_finders: 0,
         },
     );
     let mut asks = Asks::new();
@@ -1940,6 +1943,7 @@ fn envoy_asks_karl_then_delivers_a_new_event_before_the_answer() {
             dry_run: true,
             stuck_events: 0,
             poll_stale: false,
+            fact_finders: 0,
         },
     );
     assert_eq!(

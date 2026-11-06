@@ -38,6 +38,7 @@ impl AppEnvoy {
         }
         let thread = self.inbox.thread(event);
         let thread: Vec<_> = thread.iter().collect();
+        let findings = self.findings_for(event, now_ms());
         let context = Context {
             settings: &self.settings,
             user_id: self.user_id(),
@@ -45,6 +46,7 @@ impl AppEnvoy {
             addressed: self.addressee(event, &thread, &[]).addressee == addressee::Addressee::User,
             first: store.first(&event.id(), request.attempt),
             now_ms: now_ms(),
+            findings: &findings,
         };
         auto_reply::check(event, draft, &request.sources, &context)
     }
@@ -91,6 +93,7 @@ impl AppEnvoy {
                 updated_ms: now_ms(),
                 notified: false,
                 reason: Some(reason.clone()),
+                findings: vec![],
             };
             let id = record.draft_id.clone();
             let missing_link = record.thread_link.is_empty();
@@ -256,6 +259,7 @@ impl AppEnvoy {
                 updated_ms: now_ms(),
                 notified: false,
                 reason: None,
+                findings: self.evidence(&draft.auto_reply.as_ref().unwrap().sources),
             };
             self.auto_replies
                 .as_mut()
@@ -364,8 +368,13 @@ impl AppEnvoy {
                     record.reason.as_deref().unwrap_or("secret-shaped value")
                 )
             } else {
+                let evidence: String = record
+                    .findings
+                    .iter()
+                    .map(|e| format!("Evidence: {}#{} ({})\n", e.job, e.fact, e.transcript))
+                    .collect();
                 format!(
-                    "{} asked: {}\n{}: {}",
+                    "{evidence}{} asked: {}\n{}: {}",
                     record.asker_name,
                     record.question,
                     if record.status == Status::DryRun {

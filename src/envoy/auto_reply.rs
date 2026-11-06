@@ -19,6 +19,22 @@ pub enum SourceKind {
     Log,
     Pr,
     Doc,
+    /// `<job>#<fact id>`: a fact-finder fact the app verified.
+    Finding,
+}
+
+/// A verified fact from a finished fact-finder job in the draft's thread.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Finding {
+    pub reference: String,
+    pub kind: super::facts::Kind,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Evidence {
+    pub job: String,
+    pub fact: String,
+    pub transcript: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -74,6 +90,7 @@ pub struct Context<'a> {
     pub addressed: bool,
     pub first: bool,
     pub now_ms: i64,
+    pub findings: &'a [Finding],
 }
 
 fn words(text: &str) -> Vec<String> {
@@ -178,10 +195,38 @@ pub fn check(
     {
         return hold("supply 1–20 bounded sources");
     }
-    if !sources
+    let finding = |s: &Source| {
+        c.findings
+            .iter()
+            .find(|f| s.kind == SourceKind::Finding && f.reference == s.reference.trim())
+    };
+    if let Some(s) = sources
         .iter()
-        .any(|s| s.kind != SourceKind::Ledger && !slack_reference(&s.reference))
+        .find(|s| s.kind == SourceKind::Finding && finding(s).is_none())
     {
+        return Err(format!(
+            "finding {} is not a verified fact from this thread",
+            s.reference
+        ));
+    }
+    let independent = sources.iter().any(|s| match s.kind {
+        SourceKind::Finding => finding(s).is_some_and(|f| f.kind.independent()),
+        SourceKind::Code | SourceKind::Doc => !slack_reference(&s.reference),
+        SourceKind::Ledger | SourceKind::Ticket | SourceKind::Log | SourceKind::Pr => false,
+    });
+    if !independent {
+        if let Some(s) = sources.iter().find(|s| {
+            matches!(
+                s.kind,
+                SourceKind::Ticket | SourceKind::Log | SourceKind::Pr
+            )
+        }) {
+            let kind = serde_json::to_value(&s.kind).unwrap_or_default();
+            return Err(format!(
+                "{} sources count only through a verified finding",
+                kind.as_str().unwrap_or_default()
+            ));
+        }
         return hold("sources need independent evidence beyond Ledger and Slack");
     }
     if c.user_id.is_empty()
@@ -194,10 +239,7 @@ pub fn check(
     if !c.addressed {
         return hold("event is not addressed to the user");
     }
-    let mentions = super::addressee::mentions(&event.text);
-    if !mentions.is_empty()
-        && !super::addressee::mentions_member(&event.text, c.user_id, &Default::default())
-    {
+    if super::addressee::addresses_others(&event.text, c.user_id) {
         return hold("event addresses someone else");
     }
     let expected = event
@@ -601,6 +643,8 @@ pub struct Record {
     pub updated_ms: i64,
     pub notified: bool,
     pub reason: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub findings: Vec<Evidence>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -787,6 +831,7 @@ mod tests {
             updated_ms: now,
             notified: false,
             reason: None,
+            findings: vec![],
         }
     }
     #[test]

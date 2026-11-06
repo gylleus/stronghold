@@ -9,6 +9,7 @@ pub mod content;
 pub mod context;
 pub mod control;
 pub mod drafts;
+pub mod facts;
 pub mod inbox;
 pub mod ledger;
 pub mod matching;
@@ -20,6 +21,7 @@ pub mod secrets;
 pub mod session;
 pub mod settings;
 pub mod slack;
+pub mod triage;
 pub mod worker;
 
 /// App-internal link; never a Slack send or a browser destination.
@@ -118,6 +120,7 @@ pub struct EnvoyStatus {
     pub stuck_events: usize,
     /// No Slack poll result for longer than [`POLL_STALE_MS`]: ingestion is wedged.
     pub poll_stale: bool,
+    pub fact_finders: usize,
 }
 
 /// Pending events older than this with nothing typed since are stuck.
@@ -155,6 +158,17 @@ impl EnvoyStatus {
     }
 }
 
+impl EnvoyStatus {
+    /// The health label, with running fact-finders when there are any.
+    pub fn label(&self) -> String {
+        match self.fact_finders {
+            0 => self.health().label().into(),
+            1 => format!("{} · 1 fact-finder running", self.health().label()),
+            n => format!("{} · {n} fact-finders running", self.health().label()),
+        }
+    }
+}
+
 impl EnvoyHealth {
     pub fn label(self) -> &'static str {
         match self {
@@ -181,6 +195,7 @@ mod tests {
             dry_run: true,
             stuck_events: 0,
             poll_stale: false,
+            fact_finders: 0,
         }
     }
 

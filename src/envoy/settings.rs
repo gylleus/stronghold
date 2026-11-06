@@ -36,6 +36,16 @@ pub struct EnvoySettings {
     /// Reset at the next idle point once the session's context (the last turn's input and
     /// cached tokens) passes this; `0` is off.
     pub reset_after_tokens: u64,
+    /// Read-only helpers the Envoy may start for factual questions; off also stops running ones.
+    pub fact_finders: bool,
+    pub fact_model: String,
+    pub fact_effort: String,
+    pub fact_timeout_secs: u64,
+    pub fact_max_turns: u32,
+    /// Per-run `--max-budget-usd` in cents; `0` is off.
+    pub fact_budget_cents: u32,
+    /// Conversation ids whose events are the user's area even when nobody tags them.
+    pub owned_channels: Vec<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -56,6 +66,9 @@ pub enum ApprovalMode {
 
 impl EnvoySettings {
     pub fn validate_policies(&self) -> Result<(), String> {
+        for channel in &self.owned_channels {
+            super::slack::validate_conversation(channel)?;
+        }
         let mut seen = std::collections::HashSet::new();
         for policy in &self.policies {
             if !seen.insert(&policy.destination) {
@@ -147,6 +160,13 @@ impl Default for EnvoySettings {
             fresh_after_secs: 300,
             reset_after_events: 40,
             reset_after_tokens: 80_000,
+            fact_finders: true,
+            fact_model: "sonnet".into(),
+            fact_effort: "low".into(),
+            fact_timeout_secs: 480,
+            fact_max_turns: 50,
+            fact_budget_cents: 200,
+            owned_channels: Vec::new(),
         }
     }
 }
@@ -186,6 +206,15 @@ mod tests {
         assert_eq!(s.fresh_after_secs, 300);
         assert_eq!(s.reset_after_events, 40);
         assert_eq!(s.reset_after_tokens, 80_000);
+        assert!(s.fact_finders && s.owned_channels.is_empty());
+        assert_eq!(
+            (s.fact_model.as_str(), s.fact_effort.as_str()),
+            ("sonnet", "low")
+        );
+        assert_eq!(
+            (s.fact_timeout_secs, s.fact_max_turns, s.fact_budget_cents),
+            (480, 50, 200)
+        );
         let s: EnvoySettings = serde_json::from_str(
             r#"{"fresh_after_secs":0,"reset_after_events":0,"reset_after_tokens":0}"#,
         )

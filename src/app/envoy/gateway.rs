@@ -749,6 +749,7 @@ impl StrongholdApp {
         if let Some(handle) = self.envoy_core.handle.clone()
             && self.envoy_core.forwarding.is_none()
             && self.envoy_core.feedback_forwarding.is_none()
+            && self.envoy_core.facts.forwarding.is_none()
             && !self.envoy_core.answers.busy()
             && self.envoy_core.gateway_actions.is_empty()
             && self.envoy_core.resetting.is_none()
@@ -855,7 +856,7 @@ impl StrongholdApp {
     }
 }
 
-fn safe_line(text: &str) -> String {
+pub(super) fn safe_line(text: &str) -> String {
     text.chars()
         .map(|c| if c.is_control() { ' ' } else { c })
         .collect()
