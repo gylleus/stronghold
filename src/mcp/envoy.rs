@@ -56,7 +56,7 @@ pub fn definitions() -> Vec<Value> {
         ),
         (
             "envoy_inbox",
-            "Read open inbound Slack events (default 20), with the notes of their threads; since is a Slack timestamp. New events are typed into your terminal, so you rarely need this.",
+            "Read open inbound Slack events (default 20), with the notes of their threads; since is a Slack timestamp. Includes relay records with queued/delivered/expired status, completion time and expiry reason. New events and relay outcomes are typed into your terminal, so you rarely need this.",
             json!({"since":string,"limit":{"type":"integer","minimum":1,"maximum":2000}}),
             vec![],
         ),
@@ -86,7 +86,7 @@ pub fn definitions() -> Vec<Value> {
         ),
         (
             "envoy_relay",
-            "Relay factual Slack context to a local agent or coordinators, subject to dry-run and rate limits. Must set content_kind: factual. Commitments are refused; draft those in the original Slack thread for Inbox approval.",
+            "Relay factual Slack context to a local agent or coordinators, subject to dry-run and rate limits. Must set content_kind: factual. Commitments are refused; draft those in the original Slack thread for Inbox approval. Accepted terminal relays return status: queued and relay_id, survive app restarts, and deliver automatically in order when the target is idle at an empty prompt with no pending input. Parked targets wait for wake. Relays expire after 24h or when the terminal is gone; delivery/expiry notes arrive in your next batch, and envoy_inbox exposes status, completed_at_ms and reason. Limits are charged once at acceptance. Do not retry queued relays or ask {user} to paste them; content and rate-limit refusals remain final.",
             json!({"content_kind":content_kind,"to":string,"summary":string,"slack_link":string,"why":string}),
             vec!["to", "summary", "slack_link", "why"],
         ),

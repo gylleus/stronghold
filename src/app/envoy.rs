@@ -36,6 +36,7 @@ mod feedback;
 mod gateway;
 mod items;
 mod ledger;
+mod relays;
 #[doc(hidden)]
 pub mod replay;
 use crate::envoy::requests::{Requester, Requests};
@@ -92,7 +93,9 @@ pub struct AppEnvoy {
     answers: answers::Answers,
     pub(crate) facts: facts::FactState,
     items_retry_ms: i64,
-    relay_actions: HashMap<ActionId, AgentMessage>,
+    relay_actions: HashMap<ActionId, (String, AgentMessage)>,
+    relay_notice_ids: Vec<String>,
+    relay_dirty: bool,
     outgoing: HashMap<String, String>,
     traffic_handle: Option<String>,
     forward_after_ms: i64,
@@ -241,6 +244,8 @@ impl AppEnvoy {
             facts: facts::FactState::load(&dir, now_ms()),
             items_retry_ms: 0,
             relay_actions: HashMap::new(),
+            relay_notice_ids: Vec::new(),
+            relay_dirty: false,
             outgoing: HashMap::new(),
             traffic_handle: None,
             forward_after_ms: 0,
@@ -273,6 +278,7 @@ impl AppEnvoy {
             core.error = Some(error);
         }
         core.resolve_handled();
+        core.recover_relays(now_ms());
         core
     }
 
@@ -642,7 +648,12 @@ impl AppEnvoy {
                 ));
             }
             self.acknowledge(&batch);
+            self.relays.acknowledge_notices(&self.relay_notice_ids);
+            if !self.relay_notice_ids.is_empty() {
+                self.save_relays();
+            }
         }
+        self.relay_notice_ids.clear();
         self.facts.typing.clear();
         if result.outcome.is_err() && self.handle.is_some() {
             for event in batch
@@ -779,7 +790,7 @@ impl AppEnvoy {
                 let mut notes: Vec<_> = events.iter().filter_map(|e| self.note_for(e)).collect();
                 notes.sort_by_key(|n| n.key());
                 notes.dedup_by_key(|n| n.key());
-                Ok(json!({"events":events, "notes":notes}))
+                Ok(json!({"events":events, "notes":notes, "relays":self.relays.records()}))
             }
             "envoy_note" => {
                 let conversation = required(args, "conversation")?;
@@ -1218,7 +1229,7 @@ impl AppEnvoy {
     }
 
     fn next_forward(&mut self, now: i64, dwarves: &[Dwarf]) -> Option<(Action, Vec<InboundEvent>)> {
-        if self.pending.is_empty()
+        if (self.pending.is_empty() && !self.relay_notices_due())
             || self.forwarding.is_some()
             || self.answers.busy()
             || now < self.forward_after_ms
@@ -1277,6 +1288,21 @@ impl AppEnvoy {
                     + &self.note_suffix(e)
             })
             .collect();
+        self.relay_notice_ids = self
+            .relays
+            .records()
+            .iter()
+            .filter(|r| r.notice_pending())
+            .take(20)
+            .map(|r| r.id.clone())
+            .collect();
+        lines.extend(
+            self.relays
+                .records()
+                .iter()
+                .filter(|r| self.relay_notice_ids.contains(&r.id))
+                .map(|r| r.notice()),
+        );
         if !old.is_empty() {
             lines.insert(
                 0,
@@ -1299,12 +1325,9 @@ impl AppEnvoy {
     fn reserve_relay(
         &mut self,
         request: RelayRequest,
-        ready: bool,
     ) -> Result<crate::envoy::relay::RelayRecord, String> {
-        if !self.settings.dry_run && !ready {
-            return Err(
-                "Relay target must be idle at an empty agent prompt with no pending input".into(),
-            );
+        if self.relay_dirty {
+            return Err("Relay storage unavailable".into());
         }
         let mut limiter = self.relays.clone();
         let record = limiter.reserve(request, self.settings.dry_run, now_ms())?;
@@ -1773,16 +1796,22 @@ impl StrongholdApp {
                             .ok_or("Relay target has no live terminal")?
                             .into();
                     }
-                    let ready =
-                        request.to == "coordinators" || self.envoy_target_ready(&request.to);
-                    self.envoy_core.reserve_relay(request, ready)
+                    self.envoy_core.reserve_relay(request)
                 });
             return match result {
                 Ok(record) if record.dry_run => {
                     reply.send(Ok(json!({"dry_run":true,"relay":record})));
                     Ok(())
                 }
-                Ok(record) => self.deliver_envoy_relay(&record.request, reply),
+                Ok(record) if record.request.to == "coordinators" => {
+                    self.deliver_envoy_broadcast(&record.request, reply)
+                }
+                Ok(record) => {
+                    reply.send(Ok(
+                        json!({"status":"queued", "relay_id":record.id, "relay":record}),
+                    ));
+                    Ok(())
+                }
                 Err(error) => {
                     let error = ControlError::new(ErrorCode::Refused, error);
                     reply.send(Err(error.clone()));
@@ -1815,67 +1844,36 @@ impl StrongholdApp {
         error.map_or(Ok(()), Err)
     }
 
-    fn deliver_envoy_relay(
+    fn deliver_envoy_broadcast(
         &mut self,
         request: &RelayRequest,
         reply: Reply,
     ) -> Result<(), ControlError> {
         let from = self.envoy_core.handle.clone().expect("authorized Envoy");
-        if request.to == "coordinators" {
-            let Some(snapshot) = &self.snapshot else {
-                let error = ControlError::new(ErrorCode::Unavailable, "Clan snapshot unavailable");
-                reply.send(Err(error.clone()));
-                return Err(error);
-            };
-            let selection = crate::broadcast::BroadcastSelection::new(
-                snapshot.runs.iter().map(|r| r.id.clone()),
-            );
-            let mut plan = crate::broadcast::plan_broadcast(snapshot, &selection, &request.text());
-            crate::envoy::relay::attribute_broadcast(&mut plan, &from, &request.text());
-            if plan.deliveries.is_empty() {
-                let error = ControlError::not_found("No live coordinators");
-                reply.send(Err(error.clone()));
-                return Err(error);
-            }
-            let traffic = self.traffic.sender();
-            std::thread::spawn(move || {
-                let mut sender = crate::orca::OrcaClient::new();
-                reply.send(Ok(crate::envoy::relay::deliver_broadcast(
-                    &mut sender,
-                    &plan,
-                    &traffic,
-                    &from,
-                )));
-            });
-            return Ok(());
-        }
-        let target = self.control_node(&request.to).and_then(|node| {
-            crate::ui::terminal::watch_handle(node)
-                .map(str::to_owned)
-                .ok_or_else(|| {
-                    ControlError::new(ErrorCode::Refused, "Relay target has no live terminal")
-                })
-        });
-        let handle = match target {
-            Ok(handle) => handle,
-            Err(error) => {
-                reply.send(Err(error.clone()));
-                return Err(error);
-            }
+        let Some(snapshot) = &self.snapshot else {
+            let error = ControlError::new(ErrorCode::Unavailable, "Clan snapshot unavailable");
+            reply.send(Err(error.clone()));
+            return Err(error);
         };
-        let message = AgentMessage::new(from, handle.clone(), MessageKind::Relay);
-        let ids = self.submit_control_actions(
-            vec![Action::Send {
-                handle: handle.clone(),
-                input: TerminalInput::line(request.text()),
-            }],
-            reply,
-            json!({"handle":handle,"sent":"relay"}),
-            false,
-        );
-        for id in ids {
-            self.envoy_core.relay_actions.insert(id, message.clone());
+        let selection =
+            crate::broadcast::BroadcastSelection::new(snapshot.runs.iter().map(|r| r.id.clone()));
+        let mut plan = crate::broadcast::plan_broadcast(snapshot, &selection, &request.text());
+        crate::envoy::relay::attribute_broadcast(&mut plan, &from, &request.text());
+        if plan.deliveries.is_empty() {
+            let error = ControlError::not_found("No live coordinators");
+            reply.send(Err(error.clone()));
+            return Err(error);
         }
+        let traffic = self.traffic.sender();
+        std::thread::spawn(move || {
+            let mut sender = crate::orca::OrcaClient::new();
+            reply.send(Ok(crate::envoy::relay::deliver_broadcast(
+                &mut sender,
+                &plan,
+                &traffic,
+                &from,
+            )));
+        });
         Ok(())
     }
 
@@ -1888,6 +1886,7 @@ impl StrongholdApp {
             self.traffic.sender().send(message);
         }
         self.resolve_envoy_notifications();
+        self.forward_relays();
         self.forward_envoy();
         self.forward_gateway();
     }
@@ -1902,7 +1901,12 @@ impl StrongholdApp {
             self.data.as_ref(),
             self.snapshot.as_ref(),
             handle,
-            input_pending(&self.input, self.control.typing_pending(handle), handle),
+            input_pending(&self.input, self.control.typing_pending(handle), handle)
+                || self
+                    .envoy_core
+                    .relay_actions
+                    .values()
+                    .any(|(_, m)| m.to == handle),
         )
     }
 
@@ -1967,7 +1971,8 @@ impl StrongholdApp {
         if (self.envoy_core.pending.is_empty()
             && !self.envoy_core.feedback_due(now_ms())
             && !self.envoy_core.fact_due(now_ms())
-            && !answer_pending)
+            && !answer_pending
+            && !self.envoy_core.relay_notices_due())
             || blocked.is_some()
         {
             if !self.envoy_core.pending.is_empty() && blocked != self.envoy_core.blocked {
@@ -2092,9 +2097,7 @@ impl StrongholdApp {
     }
 
     pub(super) fn envoy_action_done(&mut self, result: &ActionResult) {
-        if let Some(message) = self.envoy_core.relay_actions.remove(&result.id)
-            && result.outcome.is_ok()
-        {
+        if let Some(message) = self.envoy_core.relay_done(result, now_ms()) {
             self.traffic.sender().send(message);
         }
         let traffic = self.traffic.sender();

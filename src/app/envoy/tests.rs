@@ -343,16 +343,10 @@ fn fixture_to_mcp_to_panel_approval_dry_live_and_secret_block() {
 }
 
 #[test]
-fn refused_prompt_relays_do_not_spend_budget_and_text_stays_one_line() {
+fn busy_prompt_relays_are_accepted_and_text_stays_one_line() {
     let dir = tempfile::tempdir().unwrap();
     let mut core = AppEnvoy::load(dir.path().into());
     core.settings.dry_run = false;
-    let mut terminal = Terminal {
-        agent_identity: Some(AgentIdentity::Claude),
-        writable: true,
-        preview: Some("Do you want to proceed?\n❯ 1. Yes\n  2. No".into()),
-        ..Default::default()
-    };
     let request = RelayRequest {
         content_kind: crate::envoy::content::ContentKind::Factual,
         to: "term_worker".into(),
@@ -360,25 +354,9 @@ fn refused_prompt_relays_do_not_spend_budget_and_text_stays_one_line() {
         slack_link: "https://example.slack.com/message\n".into(),
         why: "Related\twork".into(),
     };
-    assert!(
-        core.reserve_relay(request.clone(), can_forward(&terminal, true, false, None))
-            .is_err()
-    );
-    terminal.preview = Some("Claude Code\n❯\n? for shortcuts".into());
-    assert!(
-        core.reserve_relay(request.clone(), can_forward(&terminal, false, false, None))
-            .is_err()
-    );
-    assert!(
-        core.reserve_relay(request.clone(), can_forward(&terminal, true, true, None))
-            .is_err()
-    );
-    assert!(core.relays().is_empty());
-    assert!(!core.relay_path.exists());
-    let record = core
-        .reserve_relay(request, can_forward(&terminal, true, false, None))
-        .unwrap();
+    let record = core.reserve_relay(request).expect("busy relay accepted");
     assert_eq!(core.relays().len(), 1);
+    assert!(core.relay_path.exists());
     let text = record.request.text();
     assert!(text.starts_with(&crate::envoy::relay::relay_prefix()));
     assert!(!text.chars().any(char::is_control));
@@ -1160,7 +1138,10 @@ fn size_guards_reset_mid_burst_but_never_while_a_send_is_in_flight() {
     core.outgoing.clear();
     core.relay_actions.insert(
         5,
-        AgentMessage::new("term_envoy", "term_dwarf", MessageKind::Relay),
+        (
+            "test-relay".into(),
+            AgentMessage::new("term_envoy", "term_dwarf", MessageKind::Relay),
+        ),
     );
     assert_eq!(core.in_flight(), Some("relay in flight"));
     assert_eq!(clear_action(&core, 300, None), None);
