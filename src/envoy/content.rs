@@ -836,7 +836,8 @@ mod lists {
     ];
     /// With a merge, revert… in the same sentence, a verdict on it.
     pub(super) const VERDICTS: &[&str] = &[
-        "fine", "ok", "okay", "safe", "good", "ready", "allowed", "unblocked",
+        "fine", "ok", "okay", "alright", "acceptable", "safe", "good", "ready", "allowed",
+        "unblocked",
     ];
     /// ", merge when green": a command clause.
     pub(super) const THEN_WORDS: &[&str] = &[

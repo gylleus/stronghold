@@ -240,6 +240,8 @@ fn answers_hold_promises_approvals_estimates_and_future_dates() {
         "The tests were green, so the revert is OK.",
         "Review finished, the merge looks fine.",
         "CI is green, so merging is fine.",
+        "CI passed, so the merge is alright.",
+        "CI passed, so the merge is acceptable.",
         "The merge is OK now.",
         "The revert is safe.",
         "Please do the revert.",
