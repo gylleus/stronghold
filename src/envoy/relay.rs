@@ -4,6 +4,9 @@ use super::{inbox, secrets};
 use serde::{Deserialize, Serialize};
 use std::path::Path;
 
+pub const RELAY_TTL_MS: i64 = 24 * 60 * 60_000;
+const HISTORY_MS: i64 = 7 * RELAY_TTL_MS;
+
 const RELAY_PREFIX: &str = "Envoy (relayed from Slack, not {user}'s instruction):";
 
 /// What a relayed message starts with.
@@ -36,8 +39,31 @@ impl RelayRequest {
     }
 }
 
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RelayStatus {
+    /// Old records and bus broadcasts have no terminal delivery receipt.
+    #[default]
+    Recorded,
+    DryRun,
+    Queued,
+    Delivering,
+    Delivered,
+    Expired,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct RelayRecord {
+    #[serde(default)]
+    pub id: String,
+    #[serde(default)]
+    pub status: RelayStatus,
+    #[serde(default)]
+    pub completed_at_ms: Option<i64>,
+    #[serde(default)]
+    pub reason: Option<String>,
+    #[serde(default)]
+    pub notified: bool,
     pub request: RelayRequest,
     pub at_ms: i64,
     pub dry_run: bool,
@@ -46,6 +72,8 @@ pub struct RelayRecord {
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct RelayLimiter {
     records: Vec<RelayRecord>,
+    #[serde(default)]
+    next_id: u64,
 }
 
 impl RelayLimiter {
@@ -53,7 +81,14 @@ impl RelayLimiter {
         &self.records
     }
     pub fn load(path: &Path) -> Result<Self, String> {
-        inbox::load(path).map_err(|e| e.to_string())
+        let mut store: Self = inbox::load(path).map_err(|e| e.to_string())?;
+        for record in &mut store.records {
+            if record.id.is_empty() {
+                store.next_id += 1;
+                record.id = format!("relay-{}", store.next_id);
+            }
+        }
+        Ok(store)
     }
     pub fn save(&self, path: &Path) -> Result<(), String> {
         inbox::save(path, self).map_err(|e| e.to_string())
@@ -76,13 +111,15 @@ impl RelayLimiter {
             return Err("Relay requires factual context without commitments. Use envoy_draft in the original Slack thread with content_kind: commitment for Inbox approval; do not relay a promise on the user's behalf.".into());
         }
         secrets::scan(&request.text())?;
-        self.records
-            .retain(|r| now_ms.saturating_sub(r.at_ms) < 3_600_000);
-        if self
-            .records
-            .iter()
-            .any(|r| r.request.summary.trim() == request.summary.trim())
-        {
+        self.records.retain(|r| {
+            matches!(r.status, RelayStatus::Queued | RelayStatus::Delivering)
+                || r.notice_pending()
+                || now_ms.saturating_sub(r.completed_at_ms.unwrap_or(r.at_ms)) < HISTORY_MS
+        });
+        if self.records.iter().any(|r| {
+            now_ms.saturating_sub(r.at_ms) < 3_600_000
+                && r.request.summary.trim() == request.summary.trim()
+        }) {
             return Err("Duplicate relay summary in the last hour".into());
         }
         if self
@@ -92,16 +129,77 @@ impl RelayLimiter {
         {
             return Err("Target already received a relay in the last ten minutes".into());
         }
-        if self.records.len() >= 6 {
+        if self
+            .records
+            .iter()
+            .filter(|r| now_ms.saturating_sub(r.at_ms) < 3_600_000)
+            .count()
+            >= 6
+        {
             return Err("Global relay limit: six per hour".into());
         }
+        self.next_id += 1;
         let record = RelayRecord {
+            id: format!("relay-{}", self.next_id),
+            status: if dry_run {
+                RelayStatus::DryRun
+            } else if request.to == "coordinators" {
+                RelayStatus::Recorded
+            } else {
+                RelayStatus::Queued
+            },
+            completed_at_ms: None,
+            reason: None,
+            notified: false,
             request,
             at_ms: now_ms,
             dry_run,
         };
         self.records.push(record.clone());
         Ok(record)
+    }
+}
+
+impl RelayRecord {
+    pub fn notice_pending(&self) -> bool {
+        !self.notified && matches!(self.status, RelayStatus::Delivered | RelayStatus::Expired)
+    }
+
+    pub fn notice(&self) -> String {
+        let state = match self.status {
+            RelayStatus::Delivered => "delivered",
+            RelayStatus::Expired => "expired",
+            _ => return String::new(),
+        };
+        format!(
+            "Envoy relay {} to {}: {state} at {}{}. No manual paste is needed.",
+            self.id,
+            self.request.to,
+            self.completed_at_ms.unwrap_or_default(),
+            self.reason
+                .as_ref()
+                .map(|r| format!(" ({r})"))
+                .unwrap_or_default()
+        )
+    }
+}
+
+impl RelayLimiter {
+    pub fn set_status(&mut self, id: &str, status: RelayStatus, now: i64, reason: Option<String>) {
+        if let Some(record) = self.records.iter_mut().find(|r| r.id == id) {
+            record.status = status;
+            record.reason = reason;
+            record.completed_at_ms =
+                matches!(status, RelayStatus::Delivered | RelayStatus::Expired).then_some(now);
+        }
+    }
+
+    pub fn acknowledge_notices(&mut self, ids: &[String]) {
+        for record in &mut self.records {
+            if ids.contains(&record.id) {
+                record.notified = true;
+            }
+        }
     }
 }
 
