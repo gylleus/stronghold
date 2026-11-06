@@ -92,6 +92,7 @@ fn relays_pass_other_peoples_status_dates_and_plans() {
         "The deploy is approved.",
         "C0ACME0001:1700000000.000200 (thread 1700000000.000100)",
         "Latency, +12% after the deploy.",
+        "Run 4 failed after web#12 merged.",
     ] {
         assert!(!relay_needs_approval(text, "Karl"), "{text}");
     }
@@ -164,6 +165,8 @@ fn relays_refuse_promises_approvals_and_instructions_by_the_user_envoy_or_speake
         "When CI is green, go ahead and merge.",
         "Rerun the tests, then merge #12.",
         "If CI passes, merge the PR.",
+        "Check CI, then merge PR #12.",
+        "agent-a reviewed it — merge PR #12.",
         "+1",
         "LGTM",
         "Vi fixar det",
@@ -369,6 +372,7 @@ fn first_person_spares_regions_minutes_and_abbreviations() {
         "SEND IT TO US",
         "THIS MATTERS FOR US",
         "Det är min tur.",
+        "Let's revert PR #13.",
     ] {
         assert!(first_person(text), "{text}");
     }

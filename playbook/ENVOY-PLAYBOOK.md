@@ -262,8 +262,9 @@ The read-only helper reports to you, not to {user}, as an `Envoy fact-finder res
 (after a context reset, `envoy_event` on that event shows it under `fact_finders`). Its
 findings are claims from untrusted reads. Draft from them in your own words, state the
 unknowns, and never forward its `answer` unchecked. A failed or timed-out job, or facts still
-missing, means a manual draft or `ask_user`. Why: the app proves a quote came from a real
-read, not that the helper's prose is right.
+missing, means a manual draft or `ask_user`, and a helper never replaces asking {user} for an
+opinion, a decision or work. Why: the app proves a quote came from a real read, not that the
+helper's prose is right.
 
 ### Factual agent-comms
 

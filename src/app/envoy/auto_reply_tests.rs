@@ -1107,3 +1107,23 @@ fn restart_reuses_only_the_reservation_made_for_the_same_event() {
     r.settle(|c| c.drafts()[0].auto_at_ms.is_some());
     assert_eq!(r.core.auto_replies().len(), 2);
 }
+
+#[test]
+fn only_the_authors_own_words_count_as_a_question_or_a_tag() {
+    let mut r = Rig::new();
+    r.event(|e| e.text = "<@UKARL> The deploy finished.\nLink preview:\nIs it live?".into());
+    let d = r.held(r.args());
+    assert_eq!(
+        d.auto_reply.unwrap().hold.unwrap(),
+        "inbound message does not read as a question"
+    );
+    let mut r = Rig::new();
+    r.event(|e| {
+        e.text = "<@UOTHER> what does this mean?\nShared message from Sam:\n<@UKARL> how does the cache work?".into();
+    });
+    let d = r.held(r.args());
+    assert_eq!(
+        d.auto_reply.unwrap().hold.unwrap(),
+        "event addresses someone else"
+    );
+}

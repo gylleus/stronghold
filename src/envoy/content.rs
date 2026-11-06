@@ -263,6 +263,8 @@ pub(super) fn first_person(text: &str) -> bool {
                 !region
             }
             "min" => !before(i).is_some_and(|b| b.chars().all(|c| c.is_ascii_digit())),
+            // "Let's" is "let us".
+            "s" => before(i).is_some_and(|b| b == "let"),
             _ => FIRST_PERSON.contains(&lower.as_str()),
         }
     })
@@ -428,7 +430,7 @@ fn action_wording(sentence: &str) -> bool {
 fn run_command(sentence: &str) -> bool {
     let w = words(sentence);
     opening(&w).is_some_and(|x| COMMAND_VERBS.contains(&x.as_str()))
-        && w.iter().any(|x| action(x).is_some())
+        && w.iter().any(|x| action(x) == Some(true))
 }
 
 /// Relays: commands and permissions to the dwarf, and the speaker's own approval.
@@ -817,7 +819,7 @@ mod lists {
     ];
     /// ", merge when green": a command clause.
     pub(super) const THEN_WORDS: &[&str] = &[
-        "when", "once", "after", "now", "it", "this", "the", "asap", "if",
+        "when", "once", "after", "now", "it", "this", "the", "pr", "asap", "if",
     ];
 }
 use lists::*;

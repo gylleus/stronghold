@@ -4,6 +4,7 @@ use super::channel::{EventKind, InboundEvent};
 use super::content::{opinion, words};
 use super::drafts::{Draft, DraftKind};
 use super::settings::EnvoySettings;
+use super::slack::flatten::own_text;
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
 
@@ -181,9 +182,10 @@ pub fn check(
     if !c.addressed {
         return hold("event is not addressed to the user");
     }
-    let mentions = super::addressee::mentions(&event.text);
-    if !mentions.is_empty()
-        && !super::addressee::mentions_member(&event.text, c.user_id, &Default::default())
+    // Shared messages and link previews quote other people; only the author's words address.
+    let own = own_text(&event.text);
+    if !super::addressee::mentions(own).is_empty()
+        && !super::addressee::mentions_member(own, c.user_id, &Default::default())
     {
         return hold("event addresses someone else");
     }
@@ -315,7 +317,8 @@ pub fn inbound(text: &str, user_name: &str, user_id: &str) -> Result<(), String>
             return Err("inbound imperative action request".into());
         }
     }
-    let plain = strip_mentions(text)
+    // A `?` inside a link preview doesn't make the author's message a question.
+    let plain = strip_mentions(own_text(text))
         .split_whitespace()
         .filter(|w| !w.contains("://") && !w.starts_with('<'))
         .collect::<Vec<_>>()
@@ -909,6 +912,8 @@ mod tests {
             "Recommendation: restart the pod first.",
             "Recommendations: restart the pod.",
             "The recommendation here is to restart.",
+            "Let's revert PR #13.",
+            "Let's merge PR #12 once CI is green.",
             "The recommendation is to restart the pod.",
             "Estimation: 3 days.",
             "ETAs are 2 days.",
