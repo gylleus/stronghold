@@ -360,10 +360,10 @@ pub(crate) fn event(
     if let Some(ts) = &thread_ts {
         validate_ts(ts)?;
     }
-    let user = string(v, "user");
-    let user_name = opt_string(v, "user_name")
-        .or_else(|| opt_string(v, "username"))
-        .unwrap_or_else(|| user.clone());
+    let user = opt_string(v, "user")
+        .or_else(|| opt_string(v, "bot_id"))
+        .unwrap_or_default();
+    let user_name = flatten::author(v).unwrap_or_else(|| user.clone());
     Ok(InboundEvent {
         channel_kind: "slack".into(),
         conversation: conversation.into(),
@@ -371,7 +371,7 @@ pub(crate) fn event(
         thread_ts,
         user,
         user_name,
-        text: string(v, "text"),
+        text: flatten::text(v),
         kind,
         permalink,
     })
@@ -519,8 +519,13 @@ impl<I: SlackIo> SlackChannel<I> {
         self.groups_error_logged = false;
     }
 
+    /// Whether `user` is the user's own member id; an empty (unresolved) id matches nobody.
+    fn is_own(&self, user: &str) -> bool {
+        !self.settings.user_id.is_empty() && user.eq_ignore_ascii_case(&self.settings.user_id)
+    }
+
     fn remember_own_thread(&mut self, e: &InboundEvent) {
-        if e.user == self.settings.user_id {
+        if self.is_own(&e.user) {
             let root = e.thread_ts.as_deref().unwrap_or(&e.ts);
             self.inbox
                 .user_threads
@@ -533,14 +538,14 @@ impl<I: SlackIo> SlackChannel<I> {
             return true;
         }
         self.remember_own_thread(&e);
-        if e.user != self.settings.user_id && !self.capture_reply(&e) {
+        if !self.is_own(&e.user) && !self.capture_reply(&e) {
             return false;
         }
         let fresh = self
             .inbox
             .first_enabled_ms
             .is_none_or(|start| timestamp_us(&e.ts).is_some_and(|ts| ts / 1000 >= start));
-        if fresh && e.user != self.settings.user_id && self.inbox.insert(e.clone()) {
+        if fresh && !self.is_own(&e.user) && self.inbox.insert(e.clone()) {
             batch.events.push(e);
         }
         true
@@ -1168,6 +1173,8 @@ impl<I: SlackIo> Channel for SlackChannel<I> {
 }
 
 pub mod backfill;
+
+pub mod flatten;
 
 pub mod threads;
 

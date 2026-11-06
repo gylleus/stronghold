@@ -13,6 +13,7 @@ struct Fake {
     bot: bool,
     app: bool,
     deleted: bool,
+    root: Option<Value>,
 }
 impl SlackSender for Fake {
     fn send(&mut self, _: &OutboundMessage) -> Result<SendReceipt, String> {
@@ -75,9 +76,12 @@ impl SlackIo for Fake {
             .any(|(key, value)| *key == "limit" && value == "1")
         {
             let ts = &params.iter().find(|(k, _)| *k == "ts").unwrap().1;
-            return Ok(
-                json!({"ok":true,"messages":[{"ts":ts,"text":"Root context\nSecond line"}]}),
-            );
+            let mut root = self
+                .root
+                .clone()
+                .unwrap_or_else(|| json!({"text":"Root context\nSecond line"}));
+            root["ts"] = json!(ts);
+            return Ok(json!({"ok":true,"messages":[root]}));
         }
         Ok(
             json!({"ok":true,"messages":[ {"ts":"2.000001","thread_ts":"1.000001","user":"UOTHER","text":"Fixture reply"}]}),
@@ -303,6 +307,17 @@ fn adoption_skips_envoy_labels_and_preview_only_reads_root_context() {
     );
     assert_eq!(channel.io.subscriptions, 0);
     assert!(channel.inbox.thread_watches.is_empty());
+    channel.io.root = Some(json!({"subtype":"bot_message","bot_id":"B1","text":"",
+        "attachments":[{"title":"Disk full on db-1","text":"97% used","fallback":"Disk full"}]}));
+    let preview = channel.binding_preview(&thread).unwrap();
+    assert_eq!(preview.first_line, "Disk full on db-1");
+    channel.io.root = Some(json!({"subtype":"bot_message","bot_id":"B1"}));
+    let preview = channel.binding_preview(&thread).unwrap();
+    assert_eq!(preview.first_line, "(Empty thread root)");
+    channel.io.root = Some(json!({"user":"U2","text":"",
+        "attachments":[{"is_share":true,"author_name":"Casey","text":"Deploy is stuck"}]}));
+    let preview = channel.binding_preview(&thread).unwrap();
+    assert_eq!(preview.first_line, "Deploy is stuck");
 }
 
 #[test]
