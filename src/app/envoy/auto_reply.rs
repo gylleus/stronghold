@@ -53,6 +53,7 @@ impl AppEnvoy {
             first: store.first(&event.id(), request.attempt),
             now_ms: now_ms(),
             findings: &findings,
+            thread: &thread,
         };
         auto_reply::check(event, draft, &request.sources, &context)
     }

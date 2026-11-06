@@ -28,8 +28,12 @@ pub enum SourceKind {
 /// A verified fact from a finished fact-finder job in the draft's thread.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Finding {
+    /// `<job>#<fact id>`.
     pub reference: String,
     pub kind: super::facts::Kind,
+    /// The fact's own ref, such as `owner/repo#N`.
+    pub fact_ref: String,
+    pub quote: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -93,6 +97,8 @@ pub struct Context<'a> {
     pub first: bool,
     pub now_ms: i64,
     pub findings: &'a [Finding],
+    /// The event's thread as the inbox holds it.
+    pub thread: &'a [&'a InboundEvent],
 }
 
 fn phrase(text: &str, pattern: &str) -> bool {
@@ -217,6 +223,11 @@ pub fn check(
         }
         return hold("sources need independent evidence beyond Ledger and Slack");
     }
+    let cited: Vec<&Finding> = sources
+        .iter()
+        .filter(|s| s.kind == SourceKind::Finding)
+        .filter_map(finding)
+        .collect();
     if c.user_id.is_empty()
         || event.user.is_empty()
         || event.user.eq_ignore_ascii_case(c.user_id)
@@ -239,6 +250,7 @@ pub fn check(
         return hold("reply thread differs from the event thread");
     }
     inbound(&event.text, c.user_name, c.user_id)?;
+    numbers_backed(event, &draft.text, &cited, c.thread)?;
     outbound(
         super::message::body(&draft.text),
         &event.user,
@@ -246,6 +258,36 @@ pub fn check(
         c.user_id,
         &c.settings.github_owner,
     )
+}
+
+/// A draft citing findings states only numbers, hashes and ids that a cited finding's quote or
+/// ref, the question, its thread's root or the asker's id holds.
+fn numbers_backed(
+    event: &InboundEvent,
+    text: &str,
+    cited: &[&Finding],
+    thread: &[&InboundEvent],
+) -> Result<(), String> {
+    if cited.is_empty() {
+        return Ok(());
+    }
+    let root = thread
+        .iter()
+        .find(|e| event.thread_ts.as_deref() == Some(e.ts.as_str()))
+        .map(|e| e.text.as_str());
+    let places: Vec<&str> = cited
+        .iter()
+        .flat_map(|f| [f.quote.as_str(), f.fact_ref.as_str()])
+        .chain([event.text.as_str(), event.user.as_str()])
+        .chain(root)
+        .collect();
+    match super::facts::verify::unbacked(super::message::body(text), &places) {
+        Some(number) => Err(format!(
+            "number or id {number} is in no cited verified finding, the question or its thread's \
+             root"
+        )),
+        None => Ok(()),
+    }
 }
 
 /// A local path: not a link or host, a `repo#N` PR or a ticket key, which count only through a
@@ -1012,6 +1054,7 @@ mod tests {
             first: true,
             now_ms: 1_700_000_000_100,
             findings: &[],
+            thread: &[],
         };
         assert_eq!(check(&event, &draft, &sources, &context), Ok(()));
     }

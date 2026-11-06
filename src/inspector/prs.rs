@@ -274,12 +274,13 @@ pub fn collect(
                 .push("Git origin unavailable; branch PR lookup incomplete".into());
             String::new()
         });
-        let repo = remote
-            .trim()
-            .trim_end_matches(".git")
-            .split("github.com")
-            .nth(1)
-            .map(|s| s.trim_start_matches([':', '/']));
+        let repo = crate::envoy::facts::repos::github_of(&remote);
+        if repo.is_none() && !remote.trim().is_empty() {
+            candidate
+                .pr_errors
+                .push("Git origin is not a GitHub repository URL; branch PR lookup skipped".into());
+        }
+        let repo = repo.as_deref();
         let refs = run_git(
             path,
             &[
@@ -511,6 +512,56 @@ mod tests {
         let rendered = super::super::dossier::render(&c, &[], &json!([])).unwrap();
         assert!(rendered.contains("missing_open_pr"));
         assert!(rendered.contains("in_review_queue"));
+    }
+
+    #[test]
+    fn an_origin_that_is_not_a_github_url_is_reported() {
+        let dir = tempfile::tempdir().unwrap();
+        for args in [
+            &["init", "-b", "topic"][..],
+            &[
+                "remote",
+                "add",
+                "origin",
+                "git@github.com-work:acme/web.git",
+            ],
+        ] {
+            let ok = Command::new("git")
+                .current_dir(dir.path())
+                .args(args)
+                .status()
+                .unwrap();
+            assert!(ok.success());
+        }
+        let mut c = candidate();
+        c.worktree = Some(dir.path().to_string_lossy().into());
+        collect(&mut c, &Ok(vec![]), &ReviewQueue::default(), &Fake, &[]);
+        assert!(
+            c.pr_errors
+                .iter()
+                .any(|e| e.contains("not a GitHub repository URL")),
+            "{:?}",
+            c.pr_errors
+        );
+        assert!(!c.pr_errors.iter().any(|e| e.contains("github.com-work")));
+    }
+
+    #[test]
+    fn a_missing_origin_is_one_error() {
+        let bare = tempfile::tempdir().unwrap();
+        let ok = Command::new("git")
+            .current_dir(bare.path())
+            .args(["init", "-b", "topic"])
+            .status()
+            .unwrap();
+        assert!(ok.success());
+        let mut c = candidate();
+        c.worktree = Some(bare.path().to_string_lossy().into());
+        collect(&mut c, &Ok(vec![]), &ReviewQueue::default(), &Fake, &[]);
+        assert_eq!(
+            c.pr_errors,
+            ["Git origin unavailable; branch PR lookup incomplete"]
+        );
     }
 
     struct Fake;

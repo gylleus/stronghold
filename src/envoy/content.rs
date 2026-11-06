@@ -430,6 +430,7 @@ fn action_wording(sentence: &str) -> bool {
                 && !(DEFINITE.contains(&prev)
                     || PREPOSITIONS.contains(&prev)
                     || COMPOUNDS.contains(&next)
+                    || (QUANTIFIERS.contains(&prev) && MEASURES.contains(&next))
                     || action(prev).is_some()))
     })
 }
@@ -711,6 +712,12 @@ mod lists {
     pub(super) const COMPOUNDS: &[&str] = &[
         "commit", "commits", "request", "requests", "queue", "conflict", "conflicts", "window",
         "train", "hash", "sha", "message", "button", "job", "pr",
+    ];
+    /// "only merge times", "each revert count": a measure of actions, after a quantifier only,
+    /// since "it's merge time" is a go-signal.
+    pub(super) const QUANTIFIERS: &[&str] = &["only", "no", "each", "every", "all"];
+    pub(super) const MEASURES: &[&str] = &[
+        "time", "times", "date", "dates", "windows", "count", "counts", "status",
     ];
     /// "approved by default" names no approver.
     pub(super) const BY_NOT_AGENT: &[&str] = &[

@@ -16,11 +16,15 @@ pub fn definitions() -> Vec<Value> {
     vec![
         json!({
             "name": "fact_lookup",
-            "description": "Read code or pull-request evidence through fixed git or GitHub operations. repo is owner/name for pr_view and pr_list (the configured owner only), or a bare Orca repository name or absolute worktree root under ~/repo or ~/orca/workspaces for git_log, git_show and git_grep, which read origin's default branch. git_grep searches literal text. Output is capped at 256 KiB.",
+            "description": "Read code or pull-request evidence through fixed git or GitHub operations. repo is owner/name for pr_view, pr_list and gh_file (the configured owner only), or a bare Orca repository name or absolute worktree root under ~/repo or ~/orca/workspaces for git_log, git_show and git_grep, which read the clone's default branch as of its last fetch. gh_file reads one file at GitHub's default branch now; its first output line names what it read. git_grep searches literal text. git_log dates are author dates in UTC. Output is capped at 256 KiB.",
             "inputSchema": {"type": "object", "additionalProperties": false, "properties": {
-                "op": {"type": "string", "enum": ["pr_view", "pr_list", "git_log", "git_show", "git_grep"]},
-                "repo": string, "number": {"type": "integer", "minimum": 1}, "search": string,
-                "limit": {"type": "integer", "minimum": 1, "maximum": 50}, "path": string, "pattern": string,
+                "op": {"type": "string", "enum": ["pr_view", "pr_list", "git_log", "git_show", "git_grep", "gh_file"]},
+                "repo": string,
+                "number": {"type": "integer", "minimum": 1, "description": "pr_view only"},
+                "search": {"type": "string", "maxLength": 2000, "description": "pr_list only, required: GitHub search syntax, e.g. merged:>=<ISO time>"},
+                "limit": {"type": "integer", "minimum": 1, "maximum": 50, "description": "git_log only"},
+                "path": {"type": "string", "maxLength": 2000, "description": "required for git_show and gh_file; optional for git_log and git_grep"},
+                "pattern": {"type": "string", "maxLength": 2000, "description": "git_grep only, required: one literal string"},
             }, "required": ["op", "repo"]},
             "annotations": {"readOnlyHint": true, "destructiveHint": false, "idempotentHint": true},
         }),
@@ -63,7 +67,7 @@ pub fn call(
 
 fn lookup(owner: &str, args: &Value) -> Result<String, String> {
     let request: Lookup = serde_json::from_value(args.clone()).map_err(|e| e.to_string())?;
-    let pr_repo = |repo: &str| {
+    let owner_repo = |repo: &str| {
         let ok = !owner.is_empty()
             && repo
                 .split_once('/')
@@ -71,16 +75,16 @@ fn lookup(owner: &str, args: &Value) -> Result<String, String> {
         if ok {
             Ok(())
         } else if owner.is_empty() {
-            Err("PR reads need the GitHub owner setting".to_owned())
+            Err("GitHub reads need the GitHub owner setting".to_owned())
         } else {
-            Err(format!("PR reads take repo as {owner}/<name>"))
+            Err(format!("GitHub reads take repo as {owner}/<name>"))
         }
     };
     match &request {
         Lookup::GitFetch { .. } => return Err("git_fetch changes refs; it is not a read".into()),
-        Lookup::PrView { repo, .. } => pr_repo(repo)?,
+        Lookup::PrView { repo, .. } => owner_repo(repo)?,
         Lookup::PrList { repo, search } => {
-            pr_repo(repo)?;
+            owner_repo(repo)?;
             let lower = search.to_ascii_lowercase();
             if ["repo:", "org:", "user:", "owner:"]
                 .iter()
@@ -91,6 +95,12 @@ fn lookup(owner: &str, args: &Value) -> Result<String, String> {
         }
         Lookup::GitShow { path, .. } if secret_path(path) => {
             return Err("that path may hold secrets".into());
+        }
+        Lookup::GhFile { repo, path } => {
+            owner_repo(repo)?;
+            if secret_path(path) {
+                return Err("that path may hold secrets".into());
+            }
         }
         _ => {}
     }

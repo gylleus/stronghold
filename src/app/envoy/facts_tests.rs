@@ -311,8 +311,39 @@ fn gate(rig: &Rig, sources: Vec<Source>) -> Result<(), String> {
             first: true,
             now_ms: now_ms(),
             findings: &findings,
+            thread: &[],
         },
     )
+}
+
+/// `text` as an automatic reply to the rig's event, through `check_auto_reply`.
+fn auto_gate(rig: &mut Rig, attempt: u64, text: &str, sources: Vec<Source>) -> Result<(), String> {
+    rig.core.settings.auto_reply_facts = true;
+    let mut draft = Draft::reply(
+        ReplyTo {
+            conversation: rig.event.conversation.clone(),
+            ts: rig.event.ts.clone(),
+        },
+        rig.event.thread_ts.clone(),
+        text.into(),
+        "verified".into(),
+        now_ms(),
+    );
+    draft.content_kind = crate::envoy::content::ContentKind::Factual;
+    draft.auto_reply = Some(AutoReply {
+        sources,
+        attempt,
+        ..Default::default()
+    });
+    rig.core.check_auto_reply(&rig.event, &draft)
+}
+
+fn quoted(id: &str, kind: Kind, reference: &str, quote: &str) -> Fact {
+    Fact {
+        reference: reference.into(),
+        quote: quote.into(),
+        ..fact(id, kind, true)
+    }
 }
 
 fn source(kind: SourceKind, reference: &str) -> Source {
@@ -355,6 +386,115 @@ fn the_auto_reply_gate_counts_only_verified_findings_from_this_thread() {
     let evidence = rig.core.evidence(&[finding("f1")]);
     assert_eq!(evidence[0].job, job);
     assert!(evidence[0].transcript.ends_with("transcript.jsonl"));
+}
+
+#[test]
+fn an_auto_reply_citing_findings_states_only_numbers_they_the_question_or_the_root_hold() {
+    let mut rig = rig();
+    let reply = |text: &str, age_s: i64, root: &InboundEvent| InboundEvent {
+        thread_ts: Some(root.ts.clone()),
+        kind: EventKind::ThreadReply,
+        ..event("C0ALERTS1", text, age_s)
+    };
+    let root = InboundEvent {
+        user: "U000ALERTS1".into(),
+        ..event(
+            "C0ALERTS1",
+            "CheckoutErrorRateHigh firing for acme: 87.4% of checkouts failing",
+            120,
+        )
+    };
+    let ask = reply(&format!("<@{USER}> what does this alert mean?"), 60, &root);
+    let aside = reply("the threshold is 0.3 I think", 90, &root);
+    for e in [&root, &aside, &ask] {
+        rig.core.inbox.insert(e.clone());
+    }
+    rig.event = ask;
+    let job = done_job(
+        &mut rig,
+        1,
+        now_ms(),
+        vec![
+            quoted(
+                "f1",
+                Kind::Pr,
+                "acme/web#41",
+                r#""mergedAt":"2026-01-15T09:14:07Z""#,
+            ),
+            quoted(
+                "f2",
+                Kind::Pr,
+                "acme/web#43",
+                r#""mergedAt":"2026-01-15T10:31:42Z""#,
+            ),
+            quoted(
+                "f3",
+                Kind::Code,
+                "acme/infra@main:rules/checkout.yaml",
+                "expr: rate(errors[5m]) / rate(requests[5m]) > 0.3\n  for: 20m",
+            ),
+        ],
+    );
+    let (attempt, _) = rig
+        .core
+        .auto_replies
+        .as_mut()
+        .unwrap()
+        .attempt(&rig.event.id(), now_ms())
+        .unwrap();
+    let cite = |ids: &[&str]| -> Vec<Source> {
+        ids.iter()
+            .map(|f| source(SourceKind::Finding, &format!("{job}#{f}")))
+            .collect()
+    };
+    let merges = "web#41 merged at 09:14 UTC on 2026-01-15 and its revert web#43 at 10:31:42.";
+    let rule = format!(
+        "`CheckoutErrorRateHigh` fires when more than 0.3 of checkouts fail over 5m for 20m. {merges}"
+    );
+    assert_eq!(
+        auto_gate(&mut rig, attempt, &rule, cite(&["f1", "f2"])),
+        Err(
+            "number or id 0.3 is in no cited verified finding, the question or its thread's root"
+                .into()
+        ),
+        "f3 is not cited, and another reply in the thread does not count"
+    );
+    assert_eq!(
+        auto_gate(&mut rig, attempt, &rule, cite(&["f1", "f2", "f3"])),
+        Ok(())
+    );
+    assert_eq!(
+        auto_gate(
+            &mut rig,
+            attempt,
+            &format!("<@U000COWORK1> The alert reports 87.4% of checkouts failing. {merges}"),
+            cite(&["f1", "f2"])
+        ),
+        Ok(()),
+        "the root's numbers and the asker's id"
+    );
+    assert_eq!(
+        auto_gate(
+            &mut rig,
+            attempt,
+            "Checkout errors stayed above 0.35 for 20m.",
+            cite(&["f1", "f3"])
+        ),
+        Err(
+            "number or id 0.35 is in no cited verified finding, the question or its thread's root"
+                .into()
+        )
+    );
+    assert_eq!(
+        auto_gate(
+            &mut rig,
+            attempt,
+            &rule,
+            vec![source(SourceKind::Code, "rules/checkout.yaml")]
+        ),
+        Ok(()),
+        "a draft citing no finding skips the number check"
+    );
 }
 
 #[test]

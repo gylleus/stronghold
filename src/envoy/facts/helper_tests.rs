@@ -214,3 +214,22 @@ fn git_grep_drops_matches_in_secret_files() {
         "origin/main:src/cache.rs:3:token = load()"
     );
 }
+
+#[test]
+fn gh_file_reads_only_the_configured_owner_and_no_secret_paths() {
+    let refused = |owner: &str, repo: &str, path: &str| {
+        lookup(owner, &json!({"op": "gh_file", "repo": repo, "path": path})).unwrap_err()
+    };
+    assert_eq!(
+        refused("acme", "other/web", "README.md"),
+        "GitHub reads take repo as acme/<name>"
+    );
+    assert_eq!(
+        refused("", "acme/web", "README.md"),
+        "GitHub reads need the GitHub owner setting"
+    );
+    assert_eq!(
+        refused("acme", "acme/web", "config/.env.production"),
+        "that path may hold secrets"
+    );
+}

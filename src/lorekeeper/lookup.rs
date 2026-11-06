@@ -38,17 +38,120 @@ pub enum Lookup {
         pattern: String,
         path: Option<String>,
     },
+    /// A file at GitHub's current default branch, headed `{repo}@{branch}:{path}`.
+    GhFile {
+        repo: String,
+        path: String,
+    },
 }
 
-fn github_repo(repo: &str) -> bool {
+pub(crate) fn github_repo(repo: &str) -> bool {
     repo.len() <= 200
         && repo.split_once('/').is_some_and(|(owner, name)| {
             [owner, name].iter().all(|s| {
                 !s.is_empty()
+                    && *s != "."
+                    && *s != ".."
                     && s.bytes()
                         .all(|b| b.is_ascii_alphanumeric() || b"_.-".contains(&b))
             })
         })
+}
+
+/// Only `[A-Za-z0-9._/-]`, in segments other than empty, `.` and `..`, so the path needs no
+/// escaping and can't add a query.
+fn api_path(path: &str) -> Result<&str> {
+    let segment = |s: &str| {
+        !s.is_empty()
+            && s != "."
+            && s != ".."
+            && s.bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b"._-".contains(&b))
+    };
+    ensure!(
+        path.len() <= 1024 && path.split('/').all(segment),
+        "Expected a repository file path of letters, digits and ._/-; read other paths with git_show"
+    );
+    Ok(path)
+}
+
+/// A branch name safe to put in a query and a `{repo}@{branch}:{path}` header.
+fn branch_name(branch: &str) -> bool {
+    !branch.is_empty()
+        && branch.len() <= 200
+        && branch
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b"._/-".contains(&b))
+}
+
+/// The branch in `{full_name} {default_branch}`, only for `repo` itself: GitHub redirects a
+/// renamed or transferred repository to another name.
+fn default_branch<'a>(repo: &str, found: &'a str) -> Result<&'a str> {
+    let (name, branch) = found.trim().split_once(' ').unwrap_or_default();
+    ensure!(
+        branch_name(branch),
+        "Default branch lookup failed: {}",
+        found.trim()
+    );
+    ensure!(
+        name.eq_ignore_ascii_case(repo),
+        "{repo} now resolves to {name}; read {name} by its own name"
+    );
+    Ok(branch)
+}
+
+/// The path GitHub read (a symlink resolves to its target), then the file.
+const FILE_JQ: &str = r#"if type != "object" or .type != "file" then error("not a file") elif .encoding != "base64" then error("file too large to read; search it with git_grep") else .path + "\n" + (.content | @base64d) end"#;
+
+fn github_file(repo: &str, path: &str) -> Result<String> {
+    ensure!(github_repo(repo), "Expected owner/name");
+    api_path(path)?;
+    let (status, found) = run(
+        gh().args([
+            "api",
+            &format!("repos/{repo}"),
+            "--jq",
+            r#".full_name + " " + .default_branch"#,
+        ]),
+        Duration::from_secs(45),
+    )?;
+    ensure!(
+        status.success(),
+        "Default branch lookup failed: {}",
+        found.trim()
+    );
+    let branch = default_branch(repo, &found)?;
+    let (status, output) = run(
+        gh().args([
+            "api",
+            &format!("repos/{repo}/contents/{path}?ref={branch}"),
+            "--jq",
+            FILE_JQ,
+        ]),
+        Duration::from_secs(45),
+    )
+    .map_err(|e| {
+        if format!("{e:#}").contains("256 KiB") {
+            anyhow::anyhow!("File exceeds 256 KiB; search it with git_grep")
+        } else {
+            e
+        }
+    })?;
+    ensure!(
+        status.success(),
+        "File read failed (status {status}): {output}"
+    );
+    headed(repo, branch, path, &output)
+}
+
+/// `{repo}@{branch}:{path}` over the file `FILE_JQ` printed, whose path must be the one asked for.
+fn headed(repo: &str, branch: &str, path: &str, output: &str) -> Result<String> {
+    let (read, content) = output.split_once('\n').unwrap_or((output, ""));
+    ensure!(
+        read == path,
+        "{path} resolves to {read}; read {read} by its own path"
+    );
+    Ok(format!("{repo}@{branch}:{path}\n{content}"))
 }
 
 fn checked_path(path: &str) -> Result<&str> {
@@ -212,17 +315,20 @@ fn execute_in(request: Lookup, roots: &[PathBuf]) -> Result<String> {
             c.args(["fetch", "--no-recurse-submodules", "origin"]);
             c
         }
+        Lookup::GhFile { repo, path } => return github_file(&repo, &path),
         Lookup::GitLog { repo, limit, path } => {
             let repo = repository(&repo, roots)?;
             let limit = limit.unwrap_or(20);
             ensure!((1..=50).contains(&limit), "Log limit must be 1..50");
             let mut c = git(&repo);
+            // Every date in UTC, ending in `Z`, whatever offset the author had.
+            c.env("TZ", "UTC");
             c.args([
                 "log",
                 "--no-ext-diff",
                 "--no-textconv",
                 "--format=%h %ad %s",
-                "--date=iso-strict",
+                "--date=format-local:%Y-%m-%dT%H:%M:%SZ",
                 &format!("-n{limit}"),
                 &default_ref(&repo)?,
             ]);
@@ -295,6 +401,7 @@ pub(crate) fn run(cmd: &mut Command, timeout: Duration) -> Result<(ExitStatus, S
         .env("GIT_SSH_COMMAND", "ssh -oBatchMode=yes")
         .env("GH_PROMPT_DISABLED", "1")
         .env("GH_PAGER", "cat")
+        .env("GH_NO_UPDATE_NOTIFIER", "1")
         .env("GIT_PAGER", "cat")
         .env("NO_COLOR", "1");
     let mut child = cmd.spawn().context("Could not start lookup")?;
@@ -353,47 +460,66 @@ pub(crate) fn run(cmd: &mut Command, timeout: Duration) -> Result<(ExitStatus, S
 mod tests {
     use super::*;
 
+    /// A repo whose one commit of `evidence.txt` is also `origin`'s default branch.
+    fn origin_repo(root: &Path, name: &str, evidence: &str, date: Option<&str>) -> PathBuf {
+        let repo = root.join(name);
+        std::fs::create_dir(&repo).unwrap();
+        let git_ok = |args: &[&str]| {
+            let mut c = git(&repo);
+            if let Some(date) = date {
+                c.env("GIT_AUTHOR_DATE", date);
+            }
+            assert!(c.args(args).output().unwrap().status.success(), "{args:?}");
+        };
+        git_ok(&["init", "--quiet", "-b", "main"]);
+        std::fs::write(repo.join("evidence.txt"), evidence).unwrap();
+        git_ok(&["add", "evidence.txt"]);
+        git_ok(&[
+            "-c",
+            "user.name=Test",
+            "-c",
+            "user.email=test@example.test",
+            "-c",
+            "commit.gpgsign=false",
+            "commit",
+            "--quiet",
+            "-m",
+            "fixture",
+        ]);
+        git_ok(&["update-ref", "refs/remotes/origin/main", "HEAD"]);
+        git_ok(&[
+            "symbolic-ref",
+            "refs/remotes/origin/HEAD",
+            "refs/remotes/origin/main",
+        ]);
+        repo
+    }
+
+    #[test]
+    fn log_dates_are_utc_whatever_the_authors_offset() {
+        let dir = tempfile::tempdir().unwrap();
+        let repo = origin_repo(dir.path(), "web", "x\n", Some("2026-01-15T09:30:04+01:00"));
+        let output = execute_in(
+            Lookup::GitLog {
+                repo: repo.to_string_lossy().into(),
+                limit: Some(1),
+                path: None,
+            },
+            &[dir.path().to_owned()],
+        )
+        .unwrap();
+        assert!(output.contains(" 2026-01-15T08:30:04Z fixture"), "{output}");
+    }
+
     #[test]
     fn named_repositories_and_literal_grep_preserve_boundaries() {
         let dir = tempfile::tempdir().unwrap();
-        let repo = dir.path().join("recommendations");
-        std::fs::create_dir(&repo).unwrap();
-        assert!(
-            git(&repo)
-                .args(["init", "--quiet", "-b", "main"])
-                .output()
-                .unwrap()
-                .status
-                .success()
-        );
-        std::fs::write(
-            repo.join("evidence.txt"),
+        let repo = origin_repo(
+            dir.path(),
+            "recommendations",
             "purchase\nbuildChunkEmbeddings\nliteral|alternative\n",
-        )
-        .unwrap();
-        for args in [
-            vec!["add", "evidence.txt"],
-            vec![
-                "-c",
-                "user.name=Test",
-                "-c",
-                "user.email=test@example.test",
-                "-c",
-                "commit.gpgsign=false",
-                "commit",
-                "--quiet",
-                "-m",
-                "fixture",
-            ],
-            vec!["update-ref", "refs/remotes/origin/main", "HEAD"],
-            vec![
-                "symbolic-ref",
-                "refs/remotes/origin/HEAD",
-                "refs/remotes/origin/main",
-            ],
-        ] {
-            assert!(git(&repo).args(args).output().unwrap().status.success());
-        }
+            None,
+        );
         let catalog = vec![crate::orca::spawn::Repo {
             path: repo.to_string_lossy().into(),
             ..Default::default()
@@ -489,5 +615,51 @@ mod tests {
                 .to_string()
                 .contains("256 KiB")
         );
+    }
+
+    #[test]
+    fn github_file_paths_and_branches_need_no_escaping() {
+        for good in ["README.md", "clusters/prod-1/stacks/rule.yaml", "a_b/c.d-e"] {
+            assert!(api_path(good).is_ok(), "{good}");
+        }
+        for bad in [
+            "", "/abs", "a//b", "a/./b", "a/../b", "a b", "a?ref=x", "a#x", "a%2F",
+        ] {
+            assert!(api_path(bad).is_err(), "{bad}");
+        }
+        assert!(branch_name("main") && branch_name("release/2026-11"));
+        assert_eq!(
+            default_branch("acme/web", "ACME/Web main\n").unwrap(),
+            "main"
+        );
+        let moved = default_branch("acme/web", "other/web main").unwrap_err();
+        assert_eq!(
+            moved.to_string(),
+            "acme/web now resolves to other/web; read other/web by its own name"
+        );
+        assert!(default_branch("acme/web", "acme/web").is_err());
+        for bad in ["", "a b", "a@b", "a:b", "a?b"] {
+            assert!(!branch_name(bad), "{bad}");
+        }
+    }
+
+    #[test]
+    fn a_github_file_is_headed_by_what_it_read_and_a_symlink_is_refused() {
+        assert_eq!(
+            headed("acme/web", "main", "docs/a.md", "docs/a.md\nline 1\nline 2").unwrap(),
+            "acme/web@main:docs/a.md\nline 1\nline 2"
+        );
+        let error = headed("acme/web", "main", "docs/link.md", "docs/target.md\nx").unwrap_err();
+        assert!(
+            error.to_string().contains("resolves to docs/target.md"),
+            "{error}"
+        );
+    }
+
+    #[test]
+    fn a_github_file_read_of_another_shape_is_refused_before_any_call() {
+        for (repo, path) in [("acme", "README.md"), ("acme/web", "a/../b")] {
+            assert!(github_file(repo, path).is_err(), "{repo} {path}");
+        }
     }
 }

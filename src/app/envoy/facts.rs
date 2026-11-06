@@ -424,6 +424,8 @@ impl AppEnvoy {
                     .map(|f| crate::envoy::auto_reply::Finding {
                         reference: format!("{}#{}", j.id, f.id),
                         kind: f.kind,
+                        fact_ref: f.reference.clone(),
+                        quote: f.quote.clone(),
                     })
             })
             .collect()

@@ -2,7 +2,8 @@
 //!
 //! `cargo run --example envoy_replay -- [--thread <conversations.replies JSON>] [--data <dir>]
 //! [--live-envoy] [--live-helper] [--stronghold <exe>] [--owner <github owner>]
-//! [--user-id <id>] [--channel <id>] [--asker-name <name>] [--envoy-model <model>]`
+//! [--user-id <id>] [--channel <id>] [--asker-name <name>] [--envoy-model <model>]
+//! [--fact-effort <low|medium|high|xhigh|max>]`
 //!
 //! `--live-envoy` asks a one-shot `claude -p` with the Envoy's system prompt and no tools for
 //! the `envoy_triage`, `envoy_find_facts` and `envoy_draft` arguments it would send;
@@ -243,10 +244,17 @@ fn main() -> Result<()> {
         .to_owned();
 
     println!("# Envoy replay of {}", Path::new(&thread_path).display());
+    let fact_effort =
+        value("--fact-effort").unwrap_or_else(|| EnvoySettings::default().fact_effort);
+    let helper = if live_helper {
+        format!("live at effort {fact_effort}")
+    } else {
+        "recorded".to_owned()
+    };
     println!(
-        "\nDry run, auto-send and fact-finders forced on; Envoy {}, fact-finder {}; data dir {}.",
+        "\nDry run, auto-send and fact-finders forced on; Envoy {}, fact-finder {helper}; \
+         data dir {}.",
         if live_envoy { "live" } else { "recorded" },
-        if live_helper { "live" } else { "recorded" },
         data.display()
     );
     let age = stronghold::control::server::now_ms() / 1000
@@ -307,6 +315,7 @@ fn main() -> Result<()> {
         dry_run: true,
         auto_reply_facts: true,
         fact_finders: true,
+        fact_effort,
         user_id: user_id.clone(),
         github_owner: owner,
         ..Default::default()

@@ -34,6 +34,16 @@ pub fn definitions() -> Vec<Value> {
     ]
 }
 
+/// Every fixed read but `gh_file`, whose owner and secret-path checks this server lacks.
+fn lookup(args: &Value) -> anyhow::Result<String> {
+    let lookup: super::lookup::Lookup = serde_json::from_value(args.clone())?;
+    anyhow::ensure!(
+        !matches!(lookup, super::lookup::Lookup::GhFile { .. }),
+        "gh_file is a fact-finder read"
+    );
+    super::lookup::execute(lookup)
+}
+
 pub fn call(origin: &Origin, name: &str, args: &Value) -> Option<ToolOutput> {
     if !matches!(name, "lorekeeper_report" | "lorekeeper_lookup") {
         return None;
@@ -63,8 +73,7 @@ pub fn call(origin: &Origin, name: &str, args: &Value) -> Option<ToolOutput> {
                 Some(serde_json::to_value(saved)?),
             ))
         } else {
-            let output = super::lookup::execute(serde_json::from_value(args.clone())?)?;
-            Ok((output, None))
+            Ok((lookup(args)?, None))
         }
     })();
     Some(match result {
@@ -79,4 +88,16 @@ pub fn call(origin: &Origin, name: &str, args: &Value) -> Option<ToolOutput> {
             is_error: true,
         },
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_lorekeeper_cannot_read_github_files() {
+        let error =
+            lookup(&json!({"op": "gh_file", "repo": "acme/web", "path": "README.md"})).unwrap_err();
+        assert!(error.to_string().contains("fact-finder read"), "{error}");
+    }
 }
