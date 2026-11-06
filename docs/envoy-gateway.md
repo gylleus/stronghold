@@ -277,14 +277,17 @@ only factual, verbatim dwarf asks in #agent-comms.
 
 `envoy-auto-replies.json` owns first-attempt marks and reservations. Reservations count after
 failure and cancellation: 2 per thread/day (1 for bot askers), 5 per asker/hour, 10
-globally/hour. A restart re-check reuses its draft's reservation. Unthreaded DMs use the
+globally/hour. A re-check reuses its draft's reservation. Unthreaded DMs use the
 conversation as their thread key. Marks remain for 24 hours; records retain the newest 500
 plus all records younger than a day. Revision/thread-bound verification and a reservation are
 rechecked before automatic send. Edits, manual Send, feedback, decline, pause, stop and
-setting-off invalidate automatic eligibility; a restart sends the reply back through
-verification. Queued sends acknowledge cancellation before returning to Pending; an
-already-started Slack call cannot be recalled, and its eventual receipt is recorded even if
-the draft was deleted. A failed cancellation write does not restore send authority in memory.
+setting-off invalidate automatic eligibility; a restart or a lost Envoy session sends the reply
+back through verification, which waits up to 2 minutes for a starting session (after a loss,
+any new one), then holds; a send already queued completes. Stop is a confirmed close of the
+Envoy's terminal in Stronghold; closing it in Orca counts as a lost session. Queued sends acknowledge cancellation before returning to
+Pending; an already-started Slack call cannot be recalled, and its eventual receipt is recorded
+even if the draft was deleted. A failed cancellation write does not restore send authority in
+memory.
 Unknown or failed sends are never retried automatically.
 
 Records appear in the read-only **Auto-replies** section with explicit status, question, answer,
@@ -292,7 +295,9 @@ sources, time and thread link. Its **Turn off auto-send** button saves/applies t
 Dry runs say **Would have sent** and post nothing. These records and scheduled/verifying
 drafts never create approval attention. Held drafts do. An informational notification is
 handed over once in normal operation; a crash around handover can lose or repeat a notice.
-The durable Auto-replies section remains authoritative.
+The durable Auto-replies section remains authoritative. The collapsed **Triage** section lists
+the last 50 records of `envoy-triage.jsonl` with filters for fact-finder verdicts, refusals,
+disagreements with the app's relevance and untriaged events.
 
 The gate is a conservative wording backstop, not semantic proof. Only the triggering event
 is screened: later edits and other thread text seen by the model are not independently

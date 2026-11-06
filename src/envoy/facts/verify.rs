@@ -294,6 +294,11 @@ fn evidence(
 ) -> Option<Vec<String>> {
     let reference = reference.trim();
     let op = call.input["op"].as_str().unwrap_or_default();
+    if matches!(class, Class::File | Class::Git)
+        && let Some(cited) = branch_ref(reference)
+    {
+        return branch_evidence(class, call, op, cited);
+    }
     if matches!(class, Class::File | Class::Git) && call.name != "Grep" && op != "git_grep" {
         let path = call.input["file_path"]
             .as_str()
@@ -431,6 +436,57 @@ fn evidence(
         }
         Class::File | Class::Git | Class::Lookup | Class::Unverified => None,
     }
+}
+
+/// The names a git lookup's revision goes by: it always reads origin's default branch.
+const DEFAULT_REVS: [&str; 5] = [
+    "origin/HEAD",
+    "origin/main",
+    "origin/master",
+    "main",
+    "master",
+];
+
+/// A `<repo>@<rev>:<path>[:line]` ref as `(repo, rev, path)`: a file on a branch, not in a
+/// checkout.
+fn branch_ref(reference: &str) -> Option<(&str, &str, &str)> {
+    let (repo, rest) = code_path(reference).split_once('@')?;
+    let (rev, path) = rest.split_once(':')?;
+    (!repo.is_empty() && !path.is_empty()).then_some((repo, rev, path))
+}
+
+/// Only a git lookup on the ref's repo and exact path shows a default-branch file; a Read of a
+/// checkout with the same path never does.
+fn branch_evidence(
+    class: Class,
+    call: &Call,
+    op: &str,
+    (repo, rev, path): (&str, &str, &str),
+) -> Option<Vec<String>> {
+    let name = |r: &str| {
+        r.trim_end_matches('/')
+            .rsplit('/')
+            .next()
+            .unwrap_or_default()
+            .to_owned()
+    };
+    let same_repo = call.input["repo"]
+        .as_str()
+        .is_some_and(|r| name(r) == name(repo));
+    if class != Class::Git || !DEFAULT_REVS.contains(&rev) || !same_repo {
+        return None;
+    }
+    if op == "git_grep" {
+        // `rev:path:line:text`
+        let lines: Vec<String> = call
+            .output
+            .lines()
+            .filter(|l| l.split(':').nth(1) == Some(path))
+            .map(str::to_owned)
+            .collect();
+        return (!lines.is_empty()).then_some(lines);
+    }
+    (call.input["path"].as_str() == Some(path)).then(|| vec![call.output.clone()])
 }
 
 /// Whether `path` is the file `reference` cites: the same path, or ending in a dir/file tail of

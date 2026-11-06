@@ -75,6 +75,10 @@ impl FactState {
 }
 
 impl AppEnvoy {
+    pub fn triage_records(&self) -> &[Record] {
+        self.facts.log.recent()
+    }
+
     pub(super) fn triage(&mut self, args: &Value, dwarves: &[Dwarf]) -> Result<Value, String> {
         let entries = triage::parse(args)?;
         let unknown: Vec<&str> = entries

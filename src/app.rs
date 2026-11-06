@@ -1250,6 +1250,7 @@ impl StrongholdApp {
         }
         if let Some((plan, labels)) = confirmed {
             log::info!("closing sessions: {:?}", plan.steps);
+            self.stop_envoy_if_closed(&plan);
             let ids: Vec<_> = plan
                 .actions()
                 .into_iter()
@@ -1642,6 +1643,11 @@ impl eframe::App for StrongholdApp {
             }
             if self.input.on_result(&result, now_ms()) {
                 self.poller.send(PollerCommand::RefreshScreen);
+            }
+            if result.outcome.is_err()
+                && let crate::actions::Action::CloseTerminal { handle, .. } = &result.action
+            {
+                self.envoy_core.close_failed(handle);
             }
             if self.close.on_result(&result, now_ms()) {
                 self.poller.send(PollerCommand::RefreshNow);

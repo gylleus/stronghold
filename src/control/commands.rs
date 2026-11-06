@@ -406,6 +406,12 @@ pub trait CommandHandler: Send + Sync {
 pub struct Reply(Sender<Result<Value, ControlError>>);
 
 impl Reply {
+    /// A reply and the receiver its outcome arrives on.
+    pub(crate) fn pair() -> (Self, Receiver<Result<Value, ControlError>>) {
+        let (tx, rx) = crossbeam_channel::bounded(1);
+        (Self(tx), rx)
+    }
+
     /// Sends the outcome; a caller that timed out and left is ignored.
     pub fn send(self, result: Result<Value, ControlError>) {
         let _ = self.0.send(result);
@@ -439,12 +445,9 @@ impl AppCommands {
 impl CommandHandler for AppCommands {
     fn execute(&self, command: ControlCommand) -> Result<Value, ControlError> {
         let timeout = command.reply_timeout();
-        let (reply_tx, reply_rx) = crossbeam_channel::bounded(1);
+        let (reply, reply_rx) = Reply::pair();
         self.tx
-            .send(PendingCommand {
-                command,
-                reply: Reply(reply_tx),
-            })
+            .send(PendingCommand { command, reply })
             .map_err(|_| ControlError::new(ErrorCode::Unavailable, "the app is shutting down"))?;
         if let Some(wake) = &self.wake {
             wake();

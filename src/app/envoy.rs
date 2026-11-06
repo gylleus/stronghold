@@ -36,6 +36,8 @@ mod feedback;
 mod gateway;
 mod items;
 mod ledger;
+#[doc(hidden)]
+pub mod replay;
 use crate::envoy::requests::{Requester, Requests};
 use gateway::GatewayAction;
 
@@ -107,6 +109,11 @@ pub struct AppEnvoy {
     stale_notified_ms: Option<i64>,
     last_tick_ms: Option<i64>,
     wake_grace_until_ms: i64,
+    /// The session the user stopped, and the terminal whose close ends it: the core stays off
+    /// until that session goes or the close fails.
+    stopped: Option<(String, String)>,
+    /// The session went away without a Stop; replies wait up to two minutes for the next.
+    session_lost: bool,
     pub shake_started_ms: Option<i64>,
     pub open_request: bool,
     pub open_draft: Option<String>,
@@ -247,6 +254,8 @@ impl AppEnvoy {
             stale_notified_ms: None,
             last_tick_ms: None,
             wake_grace_until_ms: 0,
+            stopped: None,
+            session_lost: false,
             shake_started_ms: None,
             open_request: false,
             open_draft: None,
@@ -278,6 +287,7 @@ impl AppEnvoy {
         self.worker()?
             .submit(Work::Configure(Some(settings.clone())))?;
         if self.handle.as_deref() != Some(&handle) {
+            self.session_lost = false;
             // A new session starts from its launch prompt: nothing to clear yet.
             self.context = ContextBudget::default();
             self.resetting = None;
@@ -314,6 +324,56 @@ impl AppEnvoy {
             self.error = Some(error);
         }
         self.stop_fact_finders(false);
+        self.session_lost = false;
+        self.detach();
+    }
+
+    /// A Stop: the close of `closing` ends session `handle`.
+    pub(super) fn stop_session(&mut self, handle: &str, closing: &str) {
+        self.stopped = Some((handle.into(), closing.into()));
+        self.stop();
+    }
+
+    /// The confirmed close of `closing` failed, so its session runs on.
+    pub(super) fn close_failed(&mut self, closing: &str) {
+        self.stopped.take_if(|(_, c)| c == closing);
+    }
+
+    /// Follows the session `identity` and its `running` handle: enables a new handle, detaches
+    /// from a lost one without cancelling, and re-checks replies waiting since a restart or a
+    /// loss. `dwarves` are only read on a loss.
+    pub(super) fn follow_session(
+        &mut self,
+        identity: Option<&str>,
+        running: Option<&str>,
+        settings: &EnvoySettings,
+        starting: bool,
+        dwarves: &[Dwarf],
+        now: i64,
+    ) -> (Option<String>, Vec<Incoming>) {
+        self.stopped.take_if(|(h, _)| identity != Some(h.as_str()));
+        let stopped = self.stopped.as_ref().map(|(h, _)| h.as_str());
+        let mut error = None;
+        match running {
+            Some(handle) if self.handle.as_deref() != Some(handle) && stopped != Some(handle) => {
+                error = self.set_enabled(handle.to_owned(), settings.clone()).err();
+            }
+            None if self.handle.is_some() => self.suspend(now, dwarves),
+            _ => {}
+        }
+        (error, self.resume_auto_replies(starting, now))
+    }
+
+    fn suspend(&mut self, now: i64, dwarves: &[Dwarf]) {
+        if let Err(error) = self.queue().and_then(DraftQueue::requeue_auto_replies) {
+            self.error = Some(error);
+        }
+        self.flush_untriaged(now, true, dwarves);
+        self.session_lost = true;
+        self.detach();
+    }
+
+    fn detach(&mut self) {
         self.handle = None;
         if let Some(worker) = &self.worker {
             let _ = worker.submit(Work::Configure(None));
@@ -1428,10 +1488,86 @@ impl AppEnvoy {
         Ok(())
     }
 
+    /// Types the next line due, in order: an answer, a fact-finder result, draft feedback, then
+    /// the next event batch.
+    pub(super) fn type_next(
+        &mut self,
+        entries: &[crate::attention::Entry],
+        dwarves: &[Dwarf],
+        now: i64,
+        mut submit: impl FnMut(Action) -> ActionId,
+    ) {
+        if let Some((action, item, revision)) = self.next_answer(entries, now) {
+            let id = self.submit_line(action, dwarves, now, &mut submit);
+            self.answers.forwarding = Some((id, item, revision));
+        } else if let Some((action, job)) = self.next_fact_result(now) {
+            let id = self.submit_line(action, dwarves, now, &mut submit);
+            self.facts.forwarding = Some((id, job));
+        } else if let Some((action, draft, revision)) = self.next_feedback(now) {
+            let id = self.submit_line(action, dwarves, now, &mut submit);
+            self.feedback_forwarding = Some((id, draft, revision));
+        } else if let Some((action, batch)) = self.next_forward(now, dwarves) {
+            log::info!("envoy: typing {} event(s)", batch.len());
+            let id = self.submit_line(action, dwarves, now, &mut submit);
+            self.forwarding = Some((id, batch));
+        }
+    }
+
+    /// A typed line ends the Envoy's previous turn, so its events without a verdict are logged
+    /// first.
+    fn submit_line(
+        &mut self,
+        action: Action,
+        dwarves: &[Dwarf],
+        now: i64,
+        submit: &mut impl FnMut(Action) -> ActionId,
+    ) -> ActionId {
+        self.flush_untriaged(now, true, dwarves);
+        submit(action)
+    }
+
+    /// Settles a typed line's action; true when it delivered an answer.
+    pub(super) fn typed_done(
+        &mut self,
+        result: &ActionResult,
+        now: i64,
+        mut delivered: impl FnMut(AgentMessage),
+    ) -> bool {
+        self.gateway_done(result, &mut delivered);
+        self.forward_done(result, now, &mut delivered);
+        self.feedback_done(result, now);
+        self.fact_done(result, now);
+        let answered = self.answer_done(result, now);
+        self.reset_done(result, now);
+        answered
+    }
+
     fn queue(&mut self) -> Result<&mut DraftQueue, String> {
         self.drafts
             .as_mut()
             .ok_or("Envoy draft store unavailable".into())
+    }
+
+    /// The worker fetches the event's thread and answers `reply`.
+    fn envoy_event(&self, args: &Value, reply: Reply) {
+        let result = required(args, "id")
+            .and_then(|id| self.inbox.get(id).cloned().ok_or("Unknown event".into()));
+        match result {
+            Ok(event) => match self.worker() {
+                Ok(worker) => {
+                    let note = self.note_for(&event).cloned();
+                    let fact_finders = self.fact_finders_for(&event);
+                    let _ = worker.submit(Work::Thread {
+                        event,
+                        note,
+                        fact_finders,
+                        reply,
+                    });
+                }
+                Err(error) => reply.send(Err(ControlError::new(ErrorCode::Unavailable, error))),
+            },
+            Err(error) => reply.send(Err(ControlError::invalid_params(error))),
+        }
     }
 }
 
@@ -1455,6 +1591,8 @@ impl StrongholdApp {
             self.envoy_core.auto_replies(),
             self.envoy_core.settings().auto_reply_facts,
         );
+        self.envoy_panel
+            .set_triage(self.envoy_core.triage_records());
         let action = self.envoy_panel.show(
             ui,
             self.envoy_core.drafts(),
@@ -1611,29 +1749,7 @@ impl StrongholdApp {
             return error.map_or(Ok(()), Err);
         }
         if command.method == "envoy_event" {
-            let result = required(&command.args, "id").and_then(|id| {
-                self.envoy_core
-                    .inbox
-                    .get(id)
-                    .cloned()
-                    .ok_or("Unknown event".into())
-            });
-            match result {
-                Ok(event) => match self.envoy_core.worker() {
-                    Ok(worker) => {
-                        let note = self.envoy_core.note_for(&event).cloned();
-                        let fact_finders = self.envoy_core.fact_finders_for(&event);
-                        let _ = worker.submit(Work::Thread {
-                            event,
-                            note,
-                            fact_finders,
-                            reply,
-                        });
-                    }
-                    Err(error) => reply.send(Err(ControlError::new(ErrorCode::Unavailable, error))),
-                },
-                Err(error) => reply.send(Err(ControlError::invalid_params(error))),
-            }
+            self.envoy_core.envoy_event(&command.args, reply);
             return Ok(());
         }
         if command.method == "envoy_relay" {
@@ -1846,7 +1962,7 @@ impl StrongholdApp {
             return;
         }
         if blocked.is_none() {
-            self.flush_envoy_untriaged(false);
+            self.flush_envoy_untriaged();
         }
         if (self.envoy_core.pending.is_empty()
             && !self.envoy_core.feedback_due(now_ms())
@@ -1869,44 +1985,20 @@ impl StrongholdApp {
         if self.envoy_reset() {
             return;
         }
-        if let Some((action, item, revision)) = self
-            .envoy_core
-            .next_answer(self.attention.ordered_entries(), now_ms())
-        {
-            let id = self.type_to_envoy(action);
-            self.envoy_core.answers.forwarding = Some((id, item, revision));
-            return;
-        }
-        if let Some((action, job)) = self.envoy_core.next_fact_result(now_ms()) {
-            let id = self.type_to_envoy(action);
-            self.envoy_core.facts.forwarding = Some((id, job));
-            return;
-        }
-        if let Some((action, draft, revision)) = self.envoy_core.next_feedback(now_ms()) {
-            let id = self.type_to_envoy(action);
-            self.envoy_core.feedback_forwarding = Some((id, draft, revision));
-            return;
-        }
         let dwarves = self.envoy_dwarves();
-        if let Some((action, batch)) = self.envoy_core.next_forward(now_ms(), &dwarves) {
-            log::info!("envoy: typing {} event(s)", batch.len());
-            let id = self.type_to_envoy(action);
-            self.envoy_core.forwarding = Some((id, batch));
-        }
+        let actions = &mut self.actions;
+        self.envoy_core.type_next(
+            self.attention.ordered_entries(),
+            &dwarves,
+            now_ms(),
+            |action| actions.submit(action),
+        );
     }
 
-    /// A typed line ends the Envoy's previous turn, so its events without a verdict are logged
-    /// first.
-    fn type_to_envoy(&mut self, action: Action) -> ActionId {
-        self.flush_envoy_untriaged(true);
-        self.actions.submit(action)
-    }
-
-    fn flush_envoy_untriaged(&mut self, next_line: bool) {
-        if self.envoy_core.untriaged_due(now_ms(), next_line) {
+    fn flush_envoy_untriaged(&mut self) {
+        if self.envoy_core.untriaged_due(now_ms(), false) {
             let dwarves = self.envoy_dwarves();
-            self.envoy_core
-                .flush_untriaged(now_ms(), next_line, &dwarves);
+            self.envoy_core.flush_untriaged(now_ms(), false, &dwarves);
         }
     }
 
@@ -1935,7 +2027,7 @@ impl StrongholdApp {
     }
 
     /// Live dwarves the Envoy may relay to, with what identifies their work.
-    fn envoy_dwarves(&self) -> Vec<Dwarf> {
+    pub(super) fn envoy_dwarves(&self) -> Vec<Dwarf> {
         let Some(snapshot) = &self.snapshot else {
             return Vec::new();
         };
@@ -2006,17 +2098,13 @@ impl StrongholdApp {
             self.traffic.sender().send(message);
         }
         let traffic = self.traffic.sender();
-        self.envoy_core
-            .gateway_done(result, |message| traffic.send(message));
-        self.envoy_core
-            .forward_done(result, now_ms(), |message| traffic.send(message));
-        self.envoy_core.feedback_done(result, now_ms());
-        self.envoy_core.fact_done(result, now_ms());
-        if self.envoy_core.answer_done(result, now_ms()) {
+        if self
+            .envoy_core
+            .typed_done(result, now_ms(), |message| traffic.send(message))
+        {
             let _ = self.attention.reload_reports();
             self.overlays_changed = true;
         }
-        self.envoy_core.reset_done(result, now_ms());
     }
 }
 

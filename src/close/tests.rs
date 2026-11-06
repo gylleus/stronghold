@@ -165,6 +165,29 @@ fn loose_terminal_closes_directly() {
 }
 
 #[test]
+fn a_plan_ends_a_terminal_by_its_own_close_or_a_whole_tab_close() {
+    let tabs = [terminal("t_e", "tab1"), terminal("t_s", "tab1")];
+    let envoy = node("envoy", NodeKind::Envoy, Some("t_e"));
+    let own = plan_close(&envoy, &snapshot(), &tabs, PANE);
+    assert_eq!(own.closing_step("t_e", &tabs), Some("t_e"));
+    let sibling = node("sibling", NodeKind::Terminal, Some("t_s"));
+    let tab = plan_close(
+        &sibling,
+        &snapshot(),
+        &tabs,
+        CloseOptions { whole_tab: true },
+    );
+    assert_eq!(tab.closing_step("t_e", &tabs), Some("t_s"));
+    let pane = plan_close(&sibling, &snapshot(), &tabs, PANE);
+    assert_eq!(pane.closing_step("t_e", &tabs), None);
+    let gone = node("envoy", NodeKind::Envoy, None);
+    assert_eq!(
+        plan_close(&gone, &snapshot(), &tabs, PANE).closing_step("t_e", &tabs),
+        None
+    );
+}
+
+#[test]
 fn subagent_is_refused() {
     let s = node("sub", NodeKind::Subagent, None);
     let plan = plan_close(&s, &snapshot(), &[], PANE);

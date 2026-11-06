@@ -28,24 +28,40 @@ impl StrongholdApp {
     }
 
     pub(super) fn sync_envoy_core(&mut self) {
-        match self.envoy_session.running_handle() {
-            Some(handle) if self.envoy_core.envoy_handle() != Some(handle) => {
-                if let Err(error) = self
-                    .envoy_core
-                    .set_enabled(handle.to_owned(), self.envoy_session.settings().clone())
-                {
-                    self.envoy_session.error = Some(error);
-                }
-            }
-            None if self.envoy_core.envoy_handle().is_some() => self.envoy_core.stop(),
-            _ => {}
-        }
         let starting = self.envoy_session.state() == SessionState::Starting;
-        for notice in self
-            .envoy_core
-            .resume_auto_replies(starting, super::now_ms())
-        {
+        let running = self.envoy_session.running_handle();
+        let lost = running.is_none() && self.envoy_core.envoy_handle().is_some();
+        let dwarves = if lost {
+            self.envoy_dwarves()
+        } else {
+            Vec::new()
+        };
+        let (error, notices) = self.envoy_core.follow_session(
+            self.envoy_session.handle(),
+            self.envoy_session.running_handle(),
+            self.envoy_session.settings(),
+            starting,
+            &dwarves,
+            super::now_ms(),
+        );
+        if let Some(error) = error {
+            self.envoy_session.error = Some(error);
+        }
+        for notice in notices {
             self.raise(notice);
+        }
+    }
+
+    /// A Stronghold close that ends the Envoy's terminal is a Stop: it cancels automatic replies
+    /// and helpers before the terminal goes. An Orca close counts as a lost session.
+    pub(super) fn stop_envoy_if_closed(&mut self, plan: &crate::close::ClosePlan) {
+        let Some(handle) = self.envoy_session.handle() else {
+            return;
+        };
+        let terminals = self.data.as_ref().map_or(&[][..], |d| &d.terminals[..]);
+        if let Some(closing) = plan.closing_step(handle, terminals) {
+            let (handle, closing) = (handle.to_owned(), closing.to_owned());
+            self.envoy_core.stop_session(&handle, &closing);
         }
     }
 
