@@ -247,9 +247,12 @@ thread link; the Envoy adds no separate report or notification. Dwarves' outgoin
 `envoy.auto_reply_facts` defaults to **false**, including when absent from saved settings.
 The checkbox **Auto-send factual answers** applies live. Only `envoy_draft` can request
 this path, with `auto_reply: true`, `content_kind: factual`, and 1–20 sources (each a
-`{kind, ref}` pair; kinds: code, ledger, ticket, log, pr, doc). At least one must be
-independent of Ledger and Slack. References are bounded to 1,000 characters and checked
-for secrets, but the app cannot establish that the citations support the answer.
+`{kind, ref}` pair; kinds: code, doc, ledger, ticket, log, pr, finding). At least one must
+be independent of Ledger and Slack: a `code` or `doc` local path, or a `finding`
+(`<job>#<fact id>`) whose fact-finder job is done, from this thread, under 24 hours old and
+app-verified with kind code, doc, pr, ticket, log or metric. Plain `pr`, `ticket` and `log`
+sources count only that way. References are bounded to 1,000 characters and checked for
+secrets; a finding proves its quote came from a real read, not that the answer follows.
 
 The app screens the retained event's full text, freshness (24 hours), addressee, thread,
 question/action/approval wording and the answer's language, links, mentions, sensitive values
