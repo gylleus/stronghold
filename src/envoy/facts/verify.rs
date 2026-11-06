@@ -385,11 +385,10 @@ fn evidence(
                     .as_str()
                     .is_some_and(|s| s.eq_ignore_ascii_case(key))
             });
-            let mut carries_key = false;
-            objects(&parsed, &mut |o| {
-                carries_key |= o
-                    .values()
-                    .any(|v| v.as_str().is_some_and(|s| s.eq_ignore_ascii_case(key)));
+            // Its own fields, not a parent's or child's identifier.
+            let carries_key = parsed.as_object().is_some_and(|o| {
+                o.values()
+                    .any(|v| v.as_str().is_some_and(|s| s.eq_ignore_ascii_case(key)))
             });
             let get = call.name.starts_with("mcp__linear__get_");
             if named_in_input || get && carries_key {

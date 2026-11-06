@@ -803,3 +803,20 @@ fn a_get_read_binds_only_the_ticket_it_returns() {
         &[]
     ));
 }
+
+#[test]
+fn a_related_tickets_identifier_does_not_bind_a_get_read() {
+    let issue = call(
+        "t1",
+        "mcp__linear__get_issue",
+        json!({"query": "warmup"}),
+        json!(json!({"identifier": "ACME-12", "parent": {"identifier": "ACME-999"}, "description": "Misses fell to zero after the fix."}).to_string()),
+        false,
+    );
+    let quote = "Misses fell to zero after the fix.";
+    assert!(!check(
+        &issue,
+        fact(Kind::Ticket, "ACME-999", quote, "ACME-999 is fixed"),
+        &[]
+    ));
+}
