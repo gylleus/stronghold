@@ -1320,3 +1320,124 @@ fn slack_render_requires_attribution_and_valid_destination() {
     message.conversation = "not a channel".into();
     assert!(post_message_params(&message).is_err());
 }
+
+pub(super) fn bot_alert_thread() -> Value {
+    serde_json::from_str(include_str!(
+        "../../../tests/fixtures/envoy/bot-alert-thread.json"
+    ))
+    .unwrap()
+}
+
+#[test]
+fn envoy_event_thread_shows_a_bot_roots_attachment_and_author() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut c = channel(dir.path());
+    let thread = bot_alert_thread();
+    let question = event(&thread["messages"][1], "C123", EventKind::Mention).unwrap();
+    c.io.replies = [thread].into();
+    let (kept, _) = super::super::worker::trim_thread(c.thread(&question).unwrap());
+    assert_eq!(
+        (kept[0].user.as_str(), kept[0].user_name.as_str()),
+        ("B0ALERTS01", "bot B0ALERTS01")
+    );
+    assert!(kept[0].text.starts_with(
+        "[FIRING:1] CheckoutErrorRateHigh prod-eu (monitoring/prometheus warning acme)"
+    ));
+    assert!(
+        kept[0]
+            .text
+            .contains("checkout: acme failing on 97.50% of requests")
+    );
+    assert_eq!(kept[1].text, "<@U0KARL0001> what does this mean?");
+}
+
+#[test]
+fn mentions_and_pr_links_inside_attachments_address_and_match() {
+    use crate::envoy::addressee::{Addressee, classify};
+    let dir = tempfile::tempdir().unwrap();
+    let mut c = channel(dir.path());
+    let history = json!({"messages":[{"ts":"1790000000.000009","subtype":"bot_message",
+        "bot_id":"B1","text":"","attachments":[{"title":"Review requested",
+        "title_link":"https://github.com/acme-org/widgets/pull/12",
+        "text":"<@U0KARL0001> please look"}]}]});
+    c.io.scripted
+        .insert("conversations.history".into(), [Ok(history)].into());
+    let mut batch = PollBatch::default();
+    c.history("C123", NOW, &mut batch).unwrap();
+    let e = &batch.events[0];
+    assert_eq!((e.user.as_str(), e.user_name.as_str()), ("B1", "bot B1"));
+    let verdict = classify(e, &[e], "U0KARL0001", false, &Default::default());
+    assert_eq!(verdict.addressee, Addressee::User);
+    assert!(super::super::matching::refs(&e.text).contains("widgets#12"));
+    c.resolve_prs(&batch.events);
+    assert!(c.io.methods.contains(&"pr_head widgets#12".to_owned()));
+}
+
+#[test]
+fn a_shared_message_quoting_the_user_does_not_address_them() {
+    use crate::envoy::addressee::{Addressee, classify};
+    let shared = json!({"ts":"1790000000.000013","user":"U0ASKER001",
+        "text":"<@U0SAM00001> what does this mean?",
+        "attachments":[{"is_msg_unfurl":true,"author_name":"Casey","text":"<@U0KARL0001> deploy is stuck"}]});
+    let e = event(&shared, "C123", EventKind::AgentComms).unwrap();
+    assert_eq!(e.user_name, "U0ASKER001");
+    assert!(e.text.contains("[user U0KARL0001] deploy is stuck"));
+    let verdict = classify(&e, &[&e], "U0KARL0001", false, &Default::default());
+    assert_eq!(verdict.addressee, Addressee::Other);
+}
+
+#[test]
+fn fields_and_files_reach_events_from_the_api_and_the_bridge() {
+    let api = event(
+        &json!({"ts":"1790000000.000003","user":"U2","text":"Nightly",
+            "attachments":[{"fields":[{"title":"Env","value":"prod"}]}],
+            "files":[{"name":"trace.log","mimetype":"text/plain"}]}),
+        "C123",
+        EventKind::AgentComms,
+    )
+    .unwrap();
+    assert_eq!(api.text, "Nightly\nEnv: prod\nFile: trace.log (text/plain)");
+    let line = br#"{"type":"message","channel":"C123","ts":"1790000000.000004","user":"B1","text":"Graph","files":["graph.png"]}"#;
+    let BridgeLine::Event(bridged) = parse_bridge_line(line).unwrap() else {
+        panic!("expected an event");
+    };
+    assert_eq!(bridged.text, "Graph\nFile: graph.png");
+    assert_eq!(bridged.user_name, "B1");
+}
+
+#[test]
+fn an_unresolved_user_id_never_makes_a_message_the_users_own() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut c = channel(dir.path());
+    c.settings.user_id.clear();
+    let anonymous = json!({"ts":"1790000000.000009","subtype":"bot_message","text":"No author"});
+    let anonymous = event(&anonymous, "C123", EventKind::AgentComms).unwrap();
+    assert_eq!(anonymous.user, "");
+    let mut batch = PollBatch::default();
+    assert!(c.ingest(anonymous, &mut batch));
+    assert_eq!(batch.events.len(), 1);
+    assert!(c.inbox.user_threads.is_empty());
+    c.settings.user_id = "U0KARL0001".into();
+    let own = json!({"ts":"1790000000.000011","user":"U0KARL0001","text":"Mine"});
+    let own = event(&own, "C123", EventKind::AgentComms).unwrap();
+    let mut batch = PollBatch::default();
+    assert!(c.ingest(own, &mut batch));
+    assert!(batch.events.is_empty());
+    assert!(c.inbox.user_threads.contains("C123:1790000000.000011"));
+    assert!(c.is_own("u0karl0001"));
+}
+
+#[test]
+fn own_posts_read_back_once_despite_their_section_and_footer_blocks() {
+    let body = format!("{}\n{}", "a".repeat(2_500), "b".repeat(1_000));
+    let message = OutboundMessage {
+        conversation: "C123".into(),
+        thread_ts: None,
+        text: format!("{body}\n\n{}", super::super::drafts::attribution()),
+    };
+    let params: BTreeMap<_, _> = post_message_params(&message).unwrap().into_iter().collect();
+    let posted = json!({"ts":"1790000000.000012","user":"U0KARL0001","text":params["text"],
+        "blocks":serde_json::from_str::<Value>(&params["blocks"]).unwrap()});
+    let read = event(&posted, "C123", EventKind::ThreadReply).unwrap();
+    assert_eq!(read.text, message.text);
+}
