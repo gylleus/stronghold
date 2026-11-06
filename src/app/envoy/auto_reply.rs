@@ -1,6 +1,11 @@
 use super::*;
 use crate::envoy::auto_reply::{self, Context, Identity, Record, Request, Status, Store, Verified};
 
+/// How long a restarted reply waits for a starting session or the user's Slack id.
+const RESUME_WAIT_MS: i64 = 120_000;
+/// A reply last changed longer ago may have been answered by a person meanwhile.
+const RESUME_MAX_AGE_MS: i64 = 30 * 60_000;
+
 fn scan_values(value: &Value) -> Result<(), String> {
     match value {
         Value::String(s) => crate::envoy::secrets::scan(s),
@@ -257,10 +262,17 @@ impl AppEnvoy {
                 notified: false,
                 reason: None,
             };
-            self.auto_replies
+            let store = self
+                .auto_replies
                 .as_mut()
-                .ok_or("auto-reply store unavailable")?
-                .reserve(record)?;
+                .ok_or("auto-reply store unavailable")?;
+            // A restart re-check keeps the reservation made before the restart.
+            let kept = store.records().iter().any(|r| {
+                r.draft_id == id && r.event_id == record.event_id && r.status == Status::Reserved
+            });
+            if !kept {
+                store.reserve(record)?;
+            }
             self.queue()?
                 .auto_reply_state(id, draft.auto_reply.clone().unwrap())?;
             self.schedule_draft(id)
@@ -319,9 +331,12 @@ impl AppEnvoy {
                     Some(Status::DryRun)
                 }
                 Some(d) if d.status == DraftStatus::Failed => Some(Status::Failed),
+                // A verifying draft keeps its reservation until its re-check settles.
                 Some(d)
                     if d.status == DraftStatus::Rejected
-                        || (d.status == DraftStatus::Pending && !d.automatic) =>
+                        || (d.status == DraftStatus::Pending
+                            && !d.automatic
+                            && !d.auto_reply.as_ref().is_some_and(|r| r.verifying)) =>
                 {
                     Some(Status::Cancelled)
                 }
@@ -335,6 +350,70 @@ impl AppEnvoy {
             }
         }
         Ok(())
+    }
+
+    /// Re-checks replies that were automatic when the app stopped, waiting up to
+    /// [`RESUME_WAIT_MS`] for a starting session or the user's Slack id; without a running Envoy
+    /// the check holds them.
+    pub fn resume_auto_replies(&mut self, starting: bool, now: i64) -> Vec<Incoming> {
+        let Some(since) = self.drafts.as_mut().and_then(|q| q.resume_since(now)) else {
+            return Vec::new();
+        };
+        // A starting session, or the user's Slack id still resolving, gets a moment.
+        let unready = (self.handle.is_none() && starting)
+            || (self.handle.is_some() && self.user_id().is_empty());
+        if unready && now.saturating_sub(since) < RESUME_WAIT_MS {
+            return Vec::new();
+        }
+        let ids = self
+            .drafts
+            .as_mut()
+            .map(DraftQueue::take_resume)
+            .unwrap_or_default();
+        let mut notices = Vec::new();
+        for id in ids {
+            let Some(draft) = self
+                .drafts()
+                .iter()
+                .find(|d| {
+                    d.id == id
+                        && d.status == DraftStatus::Pending
+                        && d.auto_reply.as_ref().is_some_and(|r| r.verifying)
+                })
+                .cloned()
+            else {
+                continue;
+            };
+            let result = if now.saturating_sub(draft.updated_ms) > RESUME_MAX_AGE_MS {
+                Err("automatic reply paused: too long passed before the restart re-check".into())
+            } else {
+                draft
+                    .in_reply_to
+                    .as_ref()
+                    .and_then(|r| self.inbox.get(&format!("{}:{}", r.conversation, r.ts)))
+                    .cloned()
+                    .ok_or_else(|| "event is no longer retained".to_owned())
+                    .and_then(|event| {
+                        self.check_auto_reply(&event, &draft)?;
+                        self.worker()?.submit(Work::VerifyAutoReply {
+                            id: id.clone(),
+                            revision: draft.revision,
+                            event,
+                        })
+                    })
+            };
+            if let Err(reason) = result {
+                match self.hold_auto_reply(&id, &reason) {
+                    Ok(()) => {
+                        if let Some(held) = self.drafts().iter().find(|d| d.id == id) {
+                            notices.push(self.draft_notice(&json!(held)));
+                        }
+                    }
+                    Err(error) => self.error = Some(error),
+                }
+            }
+        }
+        notices
     }
 
     pub(super) fn auto_reply_notices(&mut self) -> Vec<Incoming> {

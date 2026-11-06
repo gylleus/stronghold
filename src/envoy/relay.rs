@@ -67,10 +67,11 @@ impl RelayLimiter {
         if request.to.trim().is_empty() || request.summary.trim().is_empty() {
             return Err("Relay target and summary are required".into());
         }
+        let user = crate::user::name();
         if request.content_kind != super::content::ContentKind::Factual
-            || super::content::needs_approval(&request.summary)
-            || super::content::needs_approval(&request.why)
-            || super::content::needs_approval(&request.slack_link)
+            || [&request.summary, &request.why, &request.slack_link]
+                .into_iter()
+                .any(|field| super::content::relay_needs_approval(field, &user))
         {
             return Err("Relay requires factual context without commitments. Use envoy_draft in the original Slack thread with content_kind: commitment for Inbox approval; do not relay a promise on the user's behalf.".into());
         }
@@ -140,6 +141,19 @@ mod tests {
         assert!(limiter.reserve(commitment, false, 0).is_err());
         assert!(limiter.records().is_empty());
         assert!(limiter.reserve(request(0), false, 0).is_ok());
+    }
+
+    #[test]
+    fn other_agents_status_and_dates_reach_the_dwarf() {
+        let mut limiter = RelayLimiter::default();
+        let mut status = request(0);
+        status.summary = "agent-c: contract r2.1 is approved and is the build target. agent-a will post the date tonight; next update by 18:00Z, otherwise Monday.".into();
+        status.why = "Changes the contract revision this dwarf builds against.".into();
+        status.slack_link = "C0ACME0001:1700000000.000200 (thread 1700000000.000100)".into();
+        assert!(limiter.reserve(status, false, 0).is_ok());
+        let mut approval = request(1);
+        approval.summary = "Karl has approved the deploy; merge when green.".into();
+        assert!(limiter.reserve(approval, false, 0).is_err());
     }
 
     #[test]

@@ -174,6 +174,19 @@ impl Rig {
         assert!(d.auto_at_ms.is_some(), "{:?}", d.auto_reply);
         d
     }
+    /// A new process on the same data dir: same settings and Slack fake, no Envoy handle yet.
+    fn restart(&mut self) {
+        let mut core = AppEnvoy::load(self.dir.path().into());
+        core.settings = self.core.settings.clone();
+        core.worker = Some(Worker::spawn(
+            self.dir.path().join(crate::envoy::inbox::INBOX_FILE),
+            core.inbox.clone(),
+            self.fake.clone(),
+            self.dir.path().join("bridge"),
+            || {},
+        ));
+        self.core = core;
+    }
     fn held(&mut self, args: Value) -> Draft {
         self.request(args).unwrap();
         self.settle(|c| {
@@ -390,7 +403,7 @@ fn auto_reply_secrets_refuse_without_storage_and_spend_the_shot() {
 }
 
 #[test]
-fn auto_reply_second_draft_revise_restart_and_kill_switch_are_manual() {
+fn auto_reply_second_draft_revise_stop_and_kill_switch_are_manual() {
     let mut r = Rig::new();
     let d = r.scheduled();
     r.core.queue().unwrap().schedule(&d.id, None).unwrap();
@@ -422,16 +435,6 @@ fn auto_reply_second_draft_revise_restart_and_kill_switch_are_manual() {
     r.core.auto_approve(d.auto_at_ms.unwrap()).unwrap();
     assert!(r.core.drafts()[0].awaits_user());
     assert!(r.fake.sent.lock().unwrap().is_empty());
-    let mut r = Rig::new();
-    r.scheduled();
-    let restarted = AppEnvoy::load(r.dir.path().into());
-    assert!(restarted.drafts()[0].awaits_user());
-    assert!(!restarted.drafts()[0].allows_auto());
-    assert_eq!(restarted.auto_replies()[0].status, Status::Cancelled);
-    let mut r = Rig::new();
-    r.request(r.args()).unwrap();
-    let restarted = AppEnvoy::load(r.dir.path().into());
-    assert!(restarted.drafts()[0].awaits_user());
     let mut r = Rig::new();
     let d = r.scheduled();
     r.core.stop();
@@ -991,4 +994,116 @@ fn auto_reply_send_time_hold_preserves_reason_and_notifies_once() {
     );
     assert!(r.core.auto_approve(i64::MAX).unwrap().is_empty());
     assert!(r.fake.sent.lock().unwrap().is_empty());
+}
+
+#[test]
+fn scheduled_auto_reply_survives_restart_with_a_fresh_veto() {
+    for bot in [false, true] {
+        let mut r = Rig::new();
+        if bot {
+            let mut f = r.fake.clone();
+            let mut user = f.api("users.info", &[]).unwrap();
+            user["user"]["is_bot"] = json!(true);
+            r.fake
+                .answers
+                .lock()
+                .unwrap()
+                .insert("users.info".into(), Ok(user));
+        }
+        let before = r.scheduled();
+        r.restart();
+        let paused = r.core.drafts()[0].clone();
+        assert!(paused.auto_reply.as_ref().unwrap().verifying);
+        assert!(paused.auto_at_ms.is_none() && !paused.allows_auto());
+        assert!(!paused.awaits_user());
+        assert_eq!(paused.updated_ms, before.updated_ms);
+        assert_eq!(r.core.auto_replies()[0].status, Status::Reserved);
+        // The session is still starting: nothing is checked yet.
+        assert!(r.core.resume_auto_replies(true, now_ms()).is_empty());
+        assert!(r.core.drafts()[0].auto_reply.as_ref().unwrap().verifying);
+        r.core.handle = Some("envoy".into());
+        let resumed_at = now_ms();
+        assert!(r.core.resume_auto_replies(false, resumed_at).is_empty());
+        r.settle(|c| c.drafts()[0].auto_at_ms.is_some());
+        let d = r.core.drafts()[0].clone();
+        assert!(d.auto_at_ms.unwrap() >= resumed_at + 15_000, "{bot}");
+        assert_eq!(r.core.auto_replies().len(), 1, "{bot}");
+        assert_eq!(r.core.auto_replies()[0].status, Status::Reserved);
+        r.core.auto_approve(d.auto_at_ms.unwrap()).unwrap();
+        r.settle(|c| c.auto_replies()[0].status == Status::Sent);
+        assert_eq!(r.fake.sent.lock().unwrap().len(), 1, "{bot}");
+    }
+}
+
+#[test]
+fn restarted_auto_reply_holds_with_a_reason_when_it_cannot_resume() {
+    let reason = |r: &Rig| {
+        let d = &r.core.drafts()[0];
+        assert!(d.awaits_user() && !d.allows_auto(), "{d:?}");
+        assert!(r.fake.sent.lock().unwrap().is_empty());
+        d.auto_reply.as_ref().unwrap().hold.clone().unwrap()
+    };
+    // The Envoy isn't running after the restart.
+    let mut r = Rig::new();
+    r.scheduled();
+    r.restart();
+    let notices = r.core.resume_auto_replies(false, now_ms());
+    assert_eq!(notices.len(), 1);
+    assert_eq!(reason(&r), "Envoy is stopped or paused");
+    assert_eq!(r.core.auto_replies()[0].status, Status::Cancelled);
+    // The session is still starting after the wait.
+    let mut r = Rig::new();
+    r.scheduled();
+    r.restart();
+    let now = now_ms();
+    assert!(r.core.resume_auto_replies(true, now).is_empty());
+    assert_eq!(r.core.resume_auto_replies(true, now + 120_000).len(), 1);
+    assert_eq!(reason(&r), "Envoy is stopped or paused");
+    // Too long since the draft was written for a re-check.
+    let mut r = Rig::new();
+    r.scheduled();
+    r.restart();
+    r.core.handle = Some("envoy".into());
+    r.core.resume_auto_replies(false, now_ms() + 31 * 60_000);
+    assert!(reason(&r).contains("too long"));
+    // The setting was turned off while the app was down.
+    let mut r = Rig::new();
+    r.scheduled();
+    r.core.settings.auto_reply_facts = false;
+    r.restart();
+    r.core.handle = Some("envoy".into());
+    r.core.resume_auto_replies(false, now_ms());
+    assert_eq!(reason(&r), "automatic factual replies are off");
+    // Nothing waits a second time.
+    assert!(r.core.resume_auto_replies(false, now_ms()).is_empty());
+}
+
+#[test]
+fn restarted_auto_reply_waits_for_the_users_slack_id() {
+    let mut r = Rig::new();
+    r.scheduled();
+    r.restart();
+    r.core.handle = Some("envoy".into());
+    let user_id = std::mem::take(&mut r.core.settings.user_id);
+    let now = now_ms();
+    assert!(r.core.resume_auto_replies(false, now).is_empty());
+    assert!(r.core.drafts()[0].auto_reply.as_ref().unwrap().verifying);
+    r.core.settings.user_id = user_id;
+    r.core.resume_auto_replies(false, now + 1);
+    r.settle(|c| c.drafts()[0].auto_at_ms.is_some());
+}
+
+#[test]
+fn restart_reuses_only_the_reservation_made_for_the_same_event() {
+    let mut r = Rig::new();
+    r.scheduled();
+    let path = r.dir.path().join(auto_reply::FILE);
+    let mut saved: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+    saved["records"][0]["event_id"] = json!("C123:1.000001");
+    std::fs::write(&path, serde_json::to_vec(&saved).unwrap()).unwrap();
+    r.restart();
+    r.core.handle = Some("envoy".into());
+    r.core.resume_auto_replies(false, now_ms());
+    r.settle(|c| c.drafts()[0].auto_at_ms.is_some());
+    assert_eq!(r.core.auto_replies().len(), 2);
 }

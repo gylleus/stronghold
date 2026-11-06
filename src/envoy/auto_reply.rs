@@ -1,6 +1,7 @@
 //! App-owned eligibility and durable reservations for factual replies.
 
 use super::channel::{EventKind, InboundEvent};
+use super::content::{opinion, words};
 use super::drafts::{Draft, DraftKind};
 use super::settings::EnvoySettings;
 use serde::{Deserialize, Serialize};
@@ -76,12 +77,6 @@ pub struct Context<'a> {
     pub now_ms: i64,
 }
 
-fn words(text: &str) -> Vec<String> {
-    text.split(|c: char| !c.is_alphanumeric())
-        .filter(|w| !w.is_empty())
-        .map(str::to_lowercase)
-        .collect()
-}
 fn phrase(text: &str, pattern: &str) -> bool {
     let wanted = words(pattern);
     let found = words(text);
@@ -94,14 +89,6 @@ fn phrase_prefix(text: &str, pattern: &str) -> bool {
         && found
             .windows(wanted.len())
             .any(|w| w.iter().zip(&wanted).all(|(a, b)| a.starts_with(b)))
-}
-fn any_stem(text: &str, banned: &[&str]) -> bool {
-    words(text)
-        .iter()
-        .any(|w| banned.iter().any(|b| w.starts_with(b)))
-}
-fn any_word(text: &str, banned: &[&str]) -> bool {
-    words(text).iter().any(|w| banned.contains(&w.as_str()))
 }
 fn strip_mentions(mut text: &str) -> &str {
     loop {
@@ -417,50 +404,16 @@ pub fn outbound(
         return Err("answer contains hidden or control characters".into());
     }
     super::secrets::scan(text)?;
-    if super::content::needs_approval(text) {
+    if super::content::answer_needs_approval(text) {
         return Err("answer contains commitment wording".into());
     }
-    if any_word(
-        text,
-        &[
-            "i", "me", "my", "mine", "we", "us", "our", "jag", "mig", "min", "vi", "oss", "vår",
-        ],
-    ) {
+    if super::content::first_person(text) {
         return Err("answer uses first person".into());
     }
-    if any_stem(
-        text,
-        &[
-            "should",
-            "recommend",
-            "suggest",
-            "think",
-            "believe",
-            "probably",
-            "likely",
-            "maybe",
-            "perhaps",
-            "guess",
-            "estimate",
-            "eta",
-            "roughly",
-            "approximately",
-            "soon",
-            "tomorrow",
-            "tonight",
-            "prefer",
-            "better",
-            "best",
-            "worse",
-            "tror",
-            "borde",
-            "bör",
-            "kanske",
-            "imorgon",
-        ],
-    ) || ["next week", "right call", "good fit", "bad idea"]
-        .iter()
-        .any(|p| phrase(text, p))
+    if opinion(text)
+        || ["next week", "right call", "good fit", "bad idea"]
+            .iter()
+            .any(|p| phrase(text, p))
     {
         return Err("answer contains opinion, uncertainty or promise wording".into());
     }
@@ -507,6 +460,7 @@ pub fn outbound(
             if value.len() >= 32
                 && value.bytes().any(|c| c.is_ascii_uppercase())
                 && value.bytes().any(|c| c.is_ascii_lowercase())
+                && value.bytes().any(|c| c.is_ascii_digit())
                 && !(value.len() == 40 && value.bytes().all(|c| c.is_ascii_hexdigit()))
             {
                 return Err("answer contains a token-like value".into());
@@ -564,6 +518,9 @@ pub fn outbound(
             if host
                 .split_once('.')
                 .is_some_and(|(a, b)| !a.is_empty() && b.chars().any(char::is_alphabetic))
+                && !["e.g", "i.e", "a.m", "p.m"]
+                    .iter()
+                    .any(|abbreviation| host.eq_ignore_ascii_case(abbreviation))
             {
                 return Err("answer contains a schemeless host".into());
             }
@@ -925,6 +882,43 @@ mod tests {
         ] {
             assert!(
                 outbound(answer, "UASKER", "Karl", "UKARL", "org").is_ok(),
+                "{answer}"
+            );
+        }
+    }
+
+    #[test]
+    fn factual_explanations_of_alerts_and_past_incidents_pass() {
+        for answer in [
+            "`ApiFallbackShareHigh` fires when more than 20% of a tenant's recommendation requests fall back for 15 minutes. On 2026-01-15 it fired for the tenant at 10:02 UTC after api#12 rolled out; the revert in #13 and the fix in web#14 ended it, and the tenant has had 0 fallbacks since 14:19 UTC.",
+            "`SearchLatencyP99High` fires when p99 search latency stays above 800 ms for 10 min in europe-west1. It fired at 09:14 UTC+1 on Tuesday and cleared at 09:41 UTC+1 after the autoscaler added two pods.",
+            "`IngestionBacklogGrowingTooLong` pages when unprocessed webhooks for one tenant stay above 5,000 for 30 min. Today's page came from the US region: the queue in us-east1 grew to 7,412 at 03:10 UTC and drained at 04:02 UTC after the consumer restarted.",
+            "StorefrontsFallbackShareHighCritical is the paging variant of the same rule: it fires at 50% for 5 min instead of 20% for 15 min. It has not fired since it was added on 2026-10-28, and the dashboard groups the tenants by 5 per row.",
+            "The best sellers widget showed stale results for 40 min on Monday: the nightly catalog export started at 02:00 CET (UTC+1) and finished at 02:40 CET. Storefronts in the US reloaded at 02:41, i.e. right after the export; recommendations were unaffected, e.g. on product pages.",
+            "Larmet börjar när andelen överstiger 20 procent under 15 minuter.",
+        ] {
+            assert_eq!(
+                outbound(answer, "UASKER", "Karl", "UKARL", "acme"),
+                Ok(()),
+                "{answer}"
+            );
+        }
+        for answer in [
+            "Preferably restart the pod first.",
+            "Suggestion: restart the pod first.",
+            "Recommendation: restart the pod first.",
+            "Recommendations: restart the pod.",
+            "The recommendation here is to restart.",
+            "The recommendation is to restart the pod.",
+            "Estimation: 3 days.",
+            "ETAs are 2 days.",
+            "It lands sooner than planned.",
+            "Fix lands soonish.",
+            "Let US know.",
+            "It fired tonight and pages again tonight if unresolved.",
+        ] {
+            assert!(
+                outbound(answer, "UASKER", "Karl", "UKARL", "acme").is_err(),
                 "{answer}"
             );
         }
