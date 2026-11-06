@@ -3,6 +3,7 @@
 
 use super::command::{Class, class_of};
 use super::{Fact, Kind};
+use crate::prompt::prose as norm;
 use serde_json::Value;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -100,7 +101,7 @@ pub fn verify(facts: &mut [Fact], calls: &[Call], roots: &[PathBuf]) {
     }
 }
 
-/// A call with what doesn't depend on the fact: its class and normalised input.
+/// A call with what doesn't depend on the fact: its class and normalized input.
 struct Read<'a> {
     class: Class,
     call: &'a Call,
@@ -144,11 +145,11 @@ fn verified(fact: &Fact, reads: &[Read]) -> bool {
     )
 }
 
-/// Every number in the claim is a whole number of the quote (dates, times and decimals are one
-/// number each), or the key its bound ref names (`#N`, a ticket key, a Slack ts).
+/// Every number in the claim is a whole number of the quote, or an aligned part of one for a
+/// time or date, or the key its bound ref names (`#N`, a ticket key, a Slack ts).
 fn numbers_quoted(fact: &Fact, quote: &str) -> bool {
     let quote = quote.replace(',', "");
-    let quoted = runs(&quote);
+    let quoted: Vec<Run> = runs(&quote).into_iter().filter(|q| !q.in_word).collect();
     fact.claim
         .split_whitespace()
         .map(|t| t.replace(',', ""))
@@ -157,16 +158,31 @@ fn numbers_quoted(fact: &Fact, quote: &str) -> bool {
             let key = t
                 .trim_start_matches(['(', '[', '{', '"', '\'', '`'])
                 .trim_end_matches(['.', ';', ':', '!', '?', ')', ']', '}', '"', '\'', '`']);
-            names_key(fact, key) || runs(&t).iter().all(|r| quoted.iter().any(|q| within(q, r)))
+            names_key(fact, key)
+                || runs(&t).iter().all(|r| {
+                    quoted
+                        .iter()
+                        .any(|q| q.letter == r.letter && within(q.text, r.text))
+                })
         })
 }
 
 const JOINERS: [char; 5] = ['.', ':', '-', '/', 'T'];
 
+struct Run<'a> {
+    text: &'a str,
+    /// The letter right before it, as in `p95`.
+    letter: Option<char>,
+    /// Followed by a letter and another digit: part of a hash or id, not a number.
+    in_word: bool,
+}
+
 /// Maximal digit runs, joined across one `JOINERS` character between digits.
-fn runs(text: &str) -> Vec<&str> {
+fn runs(text: &str) -> Vec<Run<'_>> {
     let chars: Vec<(usize, char)> = text.char_indices().collect();
-    let digit = |i: usize| chars.get(i).is_some_and(|(_, c)| c.is_ascii_digit());
+    let at = |i: usize| chars.get(i).map(|(_, c)| *c);
+    let digit = |i: usize| at(i).is_some_and(|c| c.is_ascii_digit());
+    let letter = |i: usize| at(i).is_some_and(|c| c.is_ascii_alphabetic());
     let mut out = Vec::new();
     let mut i = 0;
     while i < chars.len() {
@@ -175,12 +191,15 @@ fn runs(text: &str) -> Vec<&str> {
             continue;
         }
         let mut j = i;
-        while digit(j + 1)
-            || (JOINERS.contains(&chars[j + 1..].first().map_or(' ', |c| c.1)) && digit(j + 2))
-        {
+        while digit(j + 1) || (at(j + 1).is_some_and(|c| JOINERS.contains(&c)) && digit(j + 2)) {
             j += 1;
         }
-        out.push(&text[chars[i].0..chars[j].0 + 1]);
+        let letters = (j + 1..chars.len()).take_while(|k| letter(*k)).count();
+        out.push(Run {
+            text: &text[chars[i].0..chars[j].0 + 1],
+            letter: i.checked_sub(1).filter(|p| letter(*p)).and_then(at),
+            in_word: (1..=4).contains(&letters) && digit(j + 1 + letters),
+        });
         i = j + 1;
     }
     out
@@ -360,13 +379,20 @@ fn evidence(
             if key.chars().count() < 4 {
                 return None;
             }
-            let single = call.name.starts_with("mcp__linear__get_")
-                || ["id", "issueId", "ts"].iter().any(|k| {
-                    call.input[*k]
-                        .as_str()
-                        .is_some_and(|s| s.eq_ignore_ascii_case(key))
-                });
-            if single {
+            // A single-entity read binds whole, but only to the entity it names.
+            let named_in_input = ["id", "issueId", "ts"].iter().any(|k| {
+                call.input[*k]
+                    .as_str()
+                    .is_some_and(|s| s.eq_ignore_ascii_case(key))
+            });
+            let mut carries_key = false;
+            objects(&parsed, &mut |o| {
+                carries_key |= o
+                    .values()
+                    .any(|v| v.as_str().is_some_and(|s| s.eq_ignore_ascii_case(key)));
+            });
+            let get = call.name.starts_with("mcp__linear__get_");
+            if named_in_input || get && carries_key {
                 return Some(chunks(&parsed));
             }
             // A list binds only the element that carries the key.
@@ -452,8 +478,6 @@ fn code_path(reference: &str) -> &str {
         _ => reference,
     }
 }
-
-use crate::prompt::prose as norm;
 
 fn leaves(value: &Value) -> Vec<String> {
     let mut out = Vec::new();

@@ -162,7 +162,7 @@ fn default_ref(repo: &Path) -> Result<String> {
     Ok(name.to_owned())
 }
 
-/// The checkouts lookups and fact-finders may read.
+/// The checkouts git reads may come from.
 pub fn roots(home: &Path) -> [PathBuf; 2] {
     [home.join("repo"), home.join("orca/workspaces")]
 }

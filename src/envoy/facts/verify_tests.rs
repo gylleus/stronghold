@@ -751,3 +751,55 @@ fn an_endpoint_binds_by_its_own_name_not_its_columns() {
         &[]
     ));
 }
+
+#[test]
+fn digits_inside_ids_and_hashes_are_not_numbers() {
+    let stream = call(
+        "t1",
+        "mcp__depict-logs__SearchIndexTool",
+        json!({"index": "app-logs-2026.01.15"}),
+        json!(json!({"hits": {"hits": [{"_source": {"job": "sync", "trace": "9f3c2a1b", "id": "550e8400-e29b-41d4", "lat": "p95 412ms", "wait": "15m"}}]}}).to_string()),
+        false,
+    );
+    let quote = r#"{"job":"sync","trace":"9f3c2a1b","id":"550e8400-e29b-41d4","lat":"p95 412ms","wait":"15m"}"#;
+    let log = |claim: &str| {
+        check(
+            &stream,
+            fact(Kind::Log, "app-logs-2026.01.15", quote, claim),
+            &[],
+        )
+    };
+    for claim in [
+        "it retried 3 times",
+        "9 jobs ran",
+        "41 workers",
+        "95 requests",
+    ] {
+        assert!(!log(claim), "{claim}");
+    }
+    for claim in ["p95 latency was 412ms", "the wait is 15m"] {
+        assert!(log(claim), "{claim}");
+    }
+}
+
+#[test]
+fn a_get_read_binds_only_the_ticket_it_returns() {
+    let issue = call(
+        "t1",
+        "mcp__linear__get_issue",
+        json!({"query": "warmup"}),
+        json!(json!({"identifier": "ACME-12", "state": {"name": "Done"}, "description": "Misses fell to zero after the fix."}).to_string()),
+        false,
+    );
+    let quote = "Misses fell to zero after the fix.";
+    assert!(check(
+        &issue,
+        fact(Kind::Ticket, "ACME-12", quote, "c"),
+        &[]
+    ));
+    assert!(!check(
+        &issue,
+        fact(Kind::Ticket, "ACME-999", quote, "ACME-999 is fixed"),
+        &[]
+    ));
+}

@@ -219,7 +219,8 @@ fn read_slack(
 }
 
 /// The asking conversation, or an owned channel Slack reports public.
-/// The owned channel's `conversations.info`, which the check already fetched.
+/// `None` for the asking conversation; for a public owned channel, the `conversations.info` the
+/// check fetched.
 fn readable(
     job: &super::Job,
     channel: &str,
