@@ -129,6 +129,8 @@ pub struct McpServer<C: Control> {
     /// The last successful `spawn_session`'s arguments and result, until [`Self::serve`] checked
     /// whether its call was cancelled.
     last_spawn: Option<(Value, Value)>,
+    /// The fact-finder job this process serves; it then offers only the helper's reads.
+    fact_run: Option<String>,
 }
 
 impl<C: Control> McpServer<C> {
@@ -141,7 +143,14 @@ impl<C: Control> McpServer<C> {
             review: review::ReviewEnv::from_env(),
             interrupted: crate::spawn::interrupted::default_path(),
             last_spawn: None,
+            fact_run: std::env::var(crate::envoy::facts::RUN_ENV).ok(),
         }
+    }
+
+    /// Serves fact-finder job `run` only.
+    pub fn with_fact_run(mut self, run: impl Into<String>) -> Self {
+        self.fact_run = Some(run.into());
+        self
     }
 
     /// Records interrupted spawns in `path` instead of the data dir's file.
@@ -282,6 +291,9 @@ impl<C: Control> McpServer<C> {
     }
 
     fn request(&mut self, method: &str, params: &Value) -> Result<Value, (i64, String)> {
+        if let Some(run) = self.fact_run.clone() {
+            return self.fact_request(&run, method, params);
+        }
         match method {
             "initialize" => Ok(self.initialize(params)),
             "ping" => Ok(json!({})),
@@ -308,6 +320,43 @@ impl<C: Control> McpServer<C> {
             }
             "resources/templates/list" => Ok(json!({ "resourceTemplates": [] })),
             other => Err((METHOD_NOT_FOUND, format!("method not found: {other}"))),
+        }
+    }
+
+    /// A helper session sees two read tools and nothing else: no prompts, resources or app calls.
+    fn fact_request(
+        &mut self,
+        run: &str,
+        method: &str,
+        params: &Value,
+    ) -> Result<Value, (i64, String)> {
+        match method {
+            "initialize" => {
+                let mut result = self.initialize(params);
+                result["instructions"] = json!("Read-only fact-finder tools.");
+                Ok(result)
+            }
+            "ping" => Ok(json!({})),
+            "tools/list" => Ok(json!({ "tools": crate::envoy::facts::helper::definitions() })),
+            "prompts/list" => Ok(json!({ "prompts": [] })),
+            "resources/list" => Ok(json!({ "resources": [] })),
+            "resources/templates/list" => Ok(json!({ "resourceTemplates": [] })),
+            "tools/call" => {
+                let name = params["name"].as_str().unwrap_or_default();
+                let output = crate::envoy::facts::helper::call(
+                    &crate::claude::hook::data_dir(),
+                    run,
+                    name,
+                    &params["arguments"],
+                    &mut crate::envoy::slack::SlackCli,
+                    now_ms(),
+                );
+                Ok(self.tool_result(output))
+            }
+            other => Err((
+                METHOD_NOT_FOUND,
+                format!("{other} is not available to fact-finders"),
+            )),
         }
     }
 
@@ -430,6 +479,10 @@ impl<C: Control> McpServer<C> {
             }
             _ => {}
         }
+        Ok(self.tool_result(output))
+    }
+
+    fn tool_result(&self, output: tools::ToolOutput) -> Value {
         let mut result = json!({
             "content": [{ "type": "text", "text": output.text }],
             "isError": output.is_error,
@@ -439,7 +492,7 @@ impl<C: Control> McpServer<C> {
         {
             result["structuredContent"] = structured;
         }
-        Ok(result)
+        result
     }
 
     /// Appends the interrupted spawns whose agents are still around to a clan listing.

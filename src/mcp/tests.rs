@@ -487,6 +487,8 @@ fn tools_list_has_every_tool_with_schemas_and_annotations() {
         "envoy_propose_task",
         "envoy_propose_ledger",
         "envoy_revise_ledger",
+        "envoy_triage",
+        "envoy_find_facts",
         "envoy_note",
         "clean_worktrees",
         "quick_commands",
@@ -3702,4 +3704,50 @@ fn progress_summary_is_exposed_in_get_and_list_agents() {
     let many = call(&mut server, "list_agents", json!({}));
     assert!(many.to_string().contains("Waiting on CI"));
     assert!(many.to_string().contains("updated_at_ms"));
+}
+
+#[test]
+fn a_fact_finder_session_sees_only_its_two_reads() {
+    let mut server = McpServer::new(FakeControl::default()).with_fact_run("ff-1-1");
+    let init = rpc(
+        &mut server,
+        "initialize",
+        json!({"protocolVersion": "2025-11-25"}),
+    );
+    assert_eq!(
+        init["result"]["instructions"],
+        "Read-only fact-finder tools."
+    );
+    let tools = rpc(&mut server, "tools/list", json!({}));
+    let names: Vec<_> = tools["result"]["tools"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|t| t["name"].as_str().unwrap().to_owned())
+        .collect();
+    assert_eq!(names, ["fact_lookup", "fact_slack"]);
+    for tool in ["clan_status", "envoy_draft", "notify", "report_to_karl"] {
+        let result = call(&mut server, tool, json!({}));
+        assert!(
+            is_error(&result) && text(&result).contains("restricted"),
+            "{tool}"
+        );
+    }
+    assert_eq!(
+        rpc(&mut server, "prompts/list", json!({}))["result"]["prompts"],
+        json!([])
+    );
+    assert!(rpc(&mut server, "prompts/get", json!({"name": "envoy"}))["error"].is_object());
+    assert!(
+        rpc(
+            &mut server,
+            "resources/read",
+            json!({"uri": "stronghold://playbook/x"})
+        )["error"]
+            .is_object()
+    );
+    assert!(server.control().calls.is_empty(), "nothing reaches the app");
+    let mut normal = McpServer::new(FakeControl::default());
+    let names = rpc(&mut normal, "tools/list", json!({}))["result"]["tools"].to_string();
+    assert!(!names.contains("fact_lookup") && !names.contains("fact_slack"));
 }

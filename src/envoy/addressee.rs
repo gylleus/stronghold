@@ -103,6 +103,11 @@ pub fn mentions_user(text: &str, user_id: &str) -> bool {
     mentions(text).iter().any(|m| m == &tag)
 }
 
+/// Someone is tagged and the user is not; group mentions don't count as the user.
+pub fn addresses_others(text: &str, user_id: &str) -> bool {
+    !mentions(text).is_empty() && !mentions_user(text, user_id)
+}
+
 pub fn mentions_member(text: &str, user_id: &str, groups: &BTreeSet<String>) -> bool {
     mentions_user(text, user_id)
         || mentions(text).iter().any(|tag| {

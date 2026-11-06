@@ -106,7 +106,12 @@ impl DraftsPanel {
         egui::CollapsingHeader::new("Auto-replies")
             .default_open(true)
             .show(ui, |ui| {
-                if self.auto_reply_enabled && ui.button("Turn off auto-send").clicked() {
+                if self.auto_reply_enabled
+                    && ui
+                        .button("Turn off auto-send")
+                        .on_hover_text("Also turns off fact-finders and stops running ones.")
+                        .clicked()
+                {
                     action = Some(DraftAction::TurnOffAutoReply);
                 }
                 if !self.auto_reply_enabled {

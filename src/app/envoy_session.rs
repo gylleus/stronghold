@@ -40,6 +40,13 @@ impl StrongholdApp {
             None if self.envoy_core.envoy_handle().is_some() => self.envoy_core.stop(),
             _ => {}
         }
+        let starting = self.envoy_session.state() == SessionState::Starting;
+        for notice in self
+            .envoy_core
+            .resume_auto_replies(starting, super::now_ms())
+        {
+            self.raise(notice);
+        }
     }
 
     pub(super) fn envoy_quick_actions(&mut self, ui: &mut eframe::egui::Ui) {

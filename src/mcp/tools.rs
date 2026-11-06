@@ -43,7 +43,7 @@ pub struct ToolOutput {
 }
 
 impl ToolOutput {
-    pub(super) fn ok(text: String, structured: Value) -> Self {
+    pub(crate) fn ok(text: String, structured: Value) -> Self {
         Self {
             text,
             structured: structured.is_object().then_some(structured),
@@ -51,7 +51,7 @@ impl ToolOutput {
         }
     }
 
-    fn error(text: String) -> Self {
+    pub(crate) fn error(text: String) -> Self {
         Self {
             text,
             structured: None,

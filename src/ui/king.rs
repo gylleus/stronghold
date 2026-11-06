@@ -475,7 +475,7 @@ pub fn envoy_control(ui: &mut Ui, status: crate::envoy::EnvoyStatus) -> Option<b
         .clicked();
     ui.weak(format!(
         "{} · {}",
-        status.health().label(),
+        status.label(),
         if status.dry_run { "dry run" } else { "live" }
     ));
     clicked.then_some(stopped)
@@ -495,6 +495,7 @@ mod envoy_tests {
             dry_run: true,
             stuck_events: 0,
             poll_stale: false,
+            fact_finders: 0,
         };
         assert_eq!(
             crate::ui::test_util::click_label("Start Envoy", |ui| envoy_control(ui, status)),

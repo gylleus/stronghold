@@ -9,6 +9,7 @@ pub(super) struct EnvoyDraft {
     settings: EnvoySettings,
     model: king::KingDraft,
     channels: String,
+    owned_channels: String,
 }
 
 impl EnvoyDraft {
@@ -20,6 +21,7 @@ impl EnvoyDraft {
                 ..Default::default()
             }),
             channels: settings.channels.join("\n"),
+            owned_channels: settings.owned_channels.join("\n"),
         }
     }
 
@@ -30,13 +32,9 @@ impl EnvoyDraft {
                 .poll_secs
                 .max(crate::envoy::settings::MIN_POLL_SECS),
             model: self.model.settings.normalized().model,
-            channels: self
-                .channels
-                .split(['\n', ','])
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-                .map(str::to_owned)
-                .collect(),
+            channels: ids(&self.channels),
+            owned_channels: ids(&self.owned_channels),
+            fact_model: self.settings.fact_model.trim().to_owned(),
             user_id: self.settings.user_id.trim().to_owned(),
             github_owner: self.settings.github_owner.trim().to_owned(),
             ..self.settings.clone()
@@ -44,8 +42,49 @@ impl EnvoyDraft {
     }
 }
 
+fn ids(text: &str) -> Vec<String> {
+    text.split(['\n', ','])
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned)
+        .collect()
+}
+
+fn fact_finder_rows(ui: &mut egui::Ui, draft: &mut EnvoyDraft) {
+    let s = &mut draft.settings;
+    ui.label("Fact-finder model");
+    ui.text_edit_singleline(&mut s.fact_model).on_hover_text(
+        "Model alias for fact-finders; haiku once Claude weekly quota passes the spawn threshold.",
+    );
+    ui.end_row();
+    ui.label("Fact-finder effort");
+    egui::ComboBox::from_id_salt("envoy_fact_effort")
+        .selected_text(&s.fact_effort)
+        .show_ui(ui, |ui| {
+            for effort in crate::chat::settings::EFFORT_LEVELS {
+                ui.selectable_value(&mut s.fact_effort, (*effort).into(), *effort);
+            }
+        });
+    ui.end_row();
+    ui.label("Fact-finder timeout (seconds)");
+    ui.add(egui::DragValue::new(&mut s.fact_timeout_secs).range(30..=3600));
+    ui.end_row();
+    ui.label("Fact-finder max turns");
+    ui.add(egui::DragValue::new(&mut s.fact_max_turns).range(1..=200));
+    ui.end_row();
+    ui.label("Fact-finder budget (cents)")
+        .on_hover_text("Per-run spending cap; 0 turns it off.");
+    ui.add(egui::DragValue::new(&mut s.fact_budget_cents).range(0..=10_000));
+    ui.end_row();
+    ui.label("Owned channels (IDs, one per line)").on_hover_text(crate::user::fill(
+        "Channels that are {user}'s area, such as their alerts: events there count for triage and fact-finders even when nobody tags {user}.",
+    ));
+    ui.add(egui::TextEdit::multiline(&mut draft.owned_channels).desired_rows(2));
+    ui.end_row();
+}
+
 pub(super) fn section(pane: &mut SettingsPane, ui: &mut egui::Ui, out: &mut super::PaneOutput) {
-    ui.weak("Policies and dry run ON apply immediately when saved. Other changes apply on the next Start.");
+    ui.weak("Policies, fact-finder settings, owned channels and dry run ON apply when saved. Other changes apply on the next Start.");
     let draft = &mut pane.envoy_draft;
     egui::Grid::new("envoy_settings")
         .num_columns(2)
@@ -108,10 +147,13 @@ pub(super) fn section(pane: &mut SettingsPane, ui: &mut egui::Ui, out: &mut supe
                     .speed(1_000),
             );
             ui.end_row();
+            fact_finder_rows(ui, draft);
         });
     ui.separator();
     ui.strong("Approval policies");
     auto_reply_checkbox(ui, &mut draft.settings);
+    ui.checkbox(&mut draft.settings.fact_finders, "Fact-finders")
+        .on_hover_text("Lets the Envoy start read-only helpers that look facts up in code, PRs, tickets, logs, metrics and Slack. Turning this off stops running ones when saved.");
     ui.checkbox(&mut draft.settings.auto_agent_facts, "Auto-send dwarves' asks in #agent-comms")
         .on_hover_text("Verbatim factual reach_out asks from dwarves use a 15-second veto window in #agent-comms. Replies use the separate factual-answer gate. Commitments and asks requested by the user require approval.");
     ui.weak("Other destinations: exact destination, then dm, then *. Commitments always require approval.");
@@ -209,6 +251,7 @@ impl SettingsPane {
     pub fn turn_off_auto_reply(&mut self) -> EnvoySettings {
         let mut next = self.applied.clone();
         next.envoy.auto_reply_facts = false;
+        next.envoy.fact_finders = false;
         self.commit(next);
         self.envoy_draft = EnvoyDraft::new(&self.applied.envoy);
         self.applied.envoy.clone()

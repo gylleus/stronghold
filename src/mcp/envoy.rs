@@ -62,14 +62,14 @@ pub fn definitions() -> Vec<Value> {
         ),
         (
             "envoy_event",
-            "Read an event and its Slack thread: the root and the latest 15 messages, each cut to 1,500 characters; omitted counts the rest.",
+            "Read an event and its Slack thread: the root and the latest 15 messages, each cut to 1,500 characters; omitted counts the rest. fact_finders lists the thread's fact-finder results.",
             json!({"id":string}),
             vec!["id"],
         ),
         (
             "envoy_draft",
-            "Queue an answer classified factual or commitment. Supply the body only; the app adds the signature. Set auto_reply with sources to ask for a checked factual answer to go out without {user}'s Send; the app checks it and otherwise leaves a normal draft. Commitments, offers and anything uncertain always wait for {user}. Set manual_approval for a recommended decision {user} hasn't made; it cannot auto-send. Rationale stays private. Set question to ask {user} inline; questions cannot auto-send.",
-            json!({"auto_reply":{"type":"boolean","default":false},"sources":{"type":"array","maxItems":20,"items":{"type":"object","properties":{"kind":{"type":"string","enum":["code","ledger","ticket","log","pr","doc"]},"ref":{"type":"string","minLength":1,"maxLength":1000}},"required":["kind","ref"],"additionalProperties":false}},"content_kind":content_kind,"in_reply_to":{"type":"object","properties":{"conversation":string,"ts":string},"required":["conversation","ts"]},"thread_ts":string,"text":string,"rationale":string,"manual_approval":{"type":"boolean"},"question":string}),
+            "Queue an answer classified factual or commitment. Supply the body only; the app adds the signature. Set auto_reply with sources to ask for a checked factual answer to go out without {user}'s Send; the app checks it and otherwise leaves a normal draft. A finding source is `<job>#<fact id>` from a fact-finder result; pr, ticket and log evidence counts only as a verified finding. Commitments, offers and anything uncertain always wait for {user}. Set manual_approval for a recommended decision {user} hasn't made; it cannot auto-send. Rationale stays private. Set question to ask {user} inline; questions cannot auto-send.",
+            json!({"auto_reply":{"type":"boolean","default":false},"sources":{"type":"array","maxItems":20,"items":{"type":"object","properties":{"kind":{"type":"string","enum":["code","ledger","ticket","log","pr","doc","finding"]},"ref":{"type":"string","minLength":1,"maxLength":1000}},"required":["kind","ref"],"additionalProperties":false}},"content_kind":content_kind,"in_reply_to":{"type":"object","properties":{"conversation":string,"ts":string},"required":["conversation","ts"]},"thread_ts":string,"text":string,"rationale":string,"manual_approval":{"type":"boolean"},"question":string}),
             vec!["in_reply_to", "text", "rationale"],
         ),
         (
@@ -123,6 +123,18 @@ pub fn definitions() -> Vec<Value> {
                 "rationale",
                 "slack_link",
             ],
+        ),
+        (
+            "envoy_triage",
+            "Record a verdict for every event in a batch before acting on any. reason is at most 200 characters. The app logs each verdict with its own view of who the event is for; find_facts is required before envoy_find_facts.",
+            json!({"verdicts":{"type":"array","minItems":1,"maxItems":50,"items":{"type":"object","properties":{"event":string,"verdict":{"type":"string","enum":["ignore","fyi","note","relay","answer","ask_karl","find_facts","request"]},"reason":{"type":"string","minLength":1,"maxLength":200}},"required":["event","verdict","reason"],"additionalProperties":false}}}),
+            vec!["verdicts"],
+        ),
+        (
+            "envoy_find_facts",
+            "Start a read-only fact-finder for a factual question you can't answer from the thread, the Ledger or a local read, after a find_facts verdict for the event. Returns a job id at once; the result is typed to you as an `Envoy fact-finder result:` line. Draft only after it arrives: a draft uses the event's one auto-reply attempt.",
+            json!({"event":string,"question":{"type":"string","minLength":1,"maxLength":500},"why_not_local":{"type":"string","minLength":1,"maxLength":300},"hints":{"type":"array","maxItems":5,"items":{"type":"string","maxLength":200}}}),
+            vec!["event", "question", "why_not_local"],
         ),
         (
             "envoy_note",

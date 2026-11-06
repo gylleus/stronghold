@@ -282,6 +282,15 @@ impl Draft {
         self.auto_at_ms = None;
         self.automatic = false;
     }
+    fn commitment_wording(&self) -> bool {
+        let body = super::message::body(&self.text);
+        if self.kind == DraftKind::Reply {
+            super::content::answer_needs_approval(body)
+        } else {
+            // Dwarf asks get no first-person or name check, so they keep the strict list.
+            super::content::needs_approval(body)
+        }
+    }
     pub fn allows_auto(&self) -> bool {
         (self.kind != DraftKind::Reply
             || self
@@ -289,7 +298,7 @@ impl Draft {
                 .as_ref()
                 .is_some_and(|r| r.verified_for(self)))
             && self.content_kind == super::content::ContentKind::Factual
-            && !super::content::needs_approval(super::message::body(&self.text))
+            && !self.commitment_wording()
             && self.question.is_none()
             && self.feedback.is_none()
             && !self.manual_approval
@@ -423,6 +432,8 @@ pub struct DraftQueue {
     path: PathBuf,
     saved: Saved,
     restarted_automatic: usize,
+    resume: Vec<String>,
+    resume_since_ms: Option<i64>,
 }
 
 impl DraftQueue {
@@ -455,17 +466,35 @@ impl DraftQueue {
             path,
             saved,
             restarted_automatic: 0,
+            resume: Vec::new(),
+            resume_since_ms: None,
         };
         let mut interrupted = upgraded;
         for draft in &mut queue.saved.drafts {
-            if draft.status == DraftStatus::Pending
-                && (draft.automatic
+            if draft.status != DraftStatus::Pending
+                || !(draft.automatic
                     || draft.auto_at_ms.is_some()
-                    || draft.auto_reply.as_ref().is_some_and(|r| r.verifying))
+                    || draft
+                        .auto_reply
+                        .as_ref()
+                        .is_some_and(|r| r.verifying || r.verified.is_some()))
             {
-                draft.invalidate_auto_reply("automatic reply paused after restart");
-                queue.restarted_automatic += 1;
-                interrupted = true;
+                continue;
+            }
+            interrupted = true;
+            match &mut draft.auto_reply {
+                // Re-checked in full once the Envoy runs again.
+                Some(request) if draft.kind == DraftKind::Reply => {
+                    request.verified = None;
+                    request.verifying = true;
+                    draft.auto_at_ms = None;
+                    draft.automatic = false;
+                    queue.resume.push(draft.id.clone());
+                }
+                _ => {
+                    draft.invalidate_auto_reply("automatic reply paused after restart");
+                    queue.restarted_automatic += 1;
+                }
             }
         }
         for draft in &mut queue.saved.drafts {
@@ -494,6 +523,13 @@ impl DraftQueue {
     }
     pub fn take_restarted_automatic(&mut self) -> usize {
         std::mem::take(&mut self.restarted_automatic)
+    }
+    /// When the replies awaiting a restart re-check started waiting; `None` when none wait.
+    pub(crate) fn resume_since(&mut self, now: i64) -> Option<i64> {
+        (!self.resume.is_empty()).then(|| *self.resume_since_ms.get_or_insert(now))
+    }
+    pub(crate) fn take_resume(&mut self) -> Vec<String> {
+        std::mem::take(&mut self.resume)
     }
 
     pub fn get(&self, id: &str) -> Option<&Draft> {
@@ -1331,6 +1367,72 @@ mod tests {
         promise.text = "Karl will handle it".into();
         let draft = queue.create(promise).unwrap();
         assert!(queue.schedule(&draft.id, Some(1)).is_err());
+    }
+
+    fn dwarf_ask(text: &str) -> Draft {
+        let link = RequestLink {
+            id: "request".into(),
+            turn_id: 1,
+            original_ask: text.into(),
+            requester: "Build dwarf".into(),
+            why: "Status".into(),
+            agent: true,
+            karl_asked: None,
+        };
+        let mut draft = Draft::outgoing(
+            "C0AGENTS".into(),
+            None,
+            link.verbatim(),
+            "Status".into(),
+            link,
+            1,
+        );
+        draft.content_kind = super::super::content::ContentKind::Factual;
+        draft
+    }
+
+    #[test]
+    fn dwarf_asks_keep_the_strict_wording_check() {
+        let text = "The revert in #13 ended the alert.";
+        let mut answer = reply();
+        answer.text = text.into();
+        assert!(answer.allows_auto());
+        assert!(!dwarf_ask(text).allows_auto());
+        assert!(dwarf_ask("Which build is live?").allows_auto());
+    }
+
+    #[test]
+    fn restart_rechecks_automatic_replies_and_pauses_dwarf_asks() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join(DRAFTS_FILE);
+        let mut queue = DraftQueue::load(&path).unwrap();
+        let answer = queue.create(reply()).unwrap();
+        queue.schedule(&answer.id, Some(5)).unwrap();
+        // Verified but not yet scheduled when the app stopped.
+        let checked = queue.create(reply()).unwrap();
+        let ask = queue.create(dwarf_ask("Which build is live?")).unwrap();
+        queue.schedule(&ask.id, Some(5)).unwrap();
+        let mut queue = DraftQueue::load(&path).unwrap();
+        let resumed = queue.get(&answer.id).unwrap();
+        assert!(resumed.auto_reply.as_ref().unwrap().verifying);
+        assert!(resumed.auto_reply.as_ref().unwrap().verified.is_none());
+        assert!(resumed.auto_at_ms.is_none() && !resumed.automatic);
+        assert_eq!(resumed.updated_ms, answer.updated_ms);
+        assert!(queue.get(&ask.id).unwrap().awaits_user());
+        assert_eq!(queue.take_restarted_automatic(), 1);
+        assert_eq!(queue.resume_since(7), Some(7));
+        assert_eq!(queue.resume_since(9), Some(7));
+        assert!(
+            queue
+                .get(&checked.id)
+                .unwrap()
+                .auto_reply
+                .as_ref()
+                .unwrap()
+                .verifying
+        );
+        assert_eq!(queue.take_resume(), [answer.id, checked.id]);
+        assert_eq!(queue.resume_since(10), None);
     }
 
     #[test]

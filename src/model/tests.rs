@@ -1106,6 +1106,7 @@ fn envoy_overlay_uses_handle_not_title_and_keeps_king_edge() {
         dry_run: true,
         stuck_events: 0,
         poll_stale: false,
+        fact_finders: 0,
     };
     snapshot.mark_envoy(Some(LOOSE), status);
     let envoy = snapshot
@@ -1145,6 +1146,7 @@ fn idle_envoy_has_no_automatic_or_manual_whip() {
             dry_run: true,
             stuck_events: 0,
             poll_stale: false,
+            fact_finders: 0,
         },
     );
     let plans = crate::whip::plan_manual_whip(&[NodeId::terminal("envoy")], &data, &snapshot, NOW);
@@ -1415,6 +1417,7 @@ fn special_roles_override_plain_process_evidence() {
             dry_run: false,
             stuck_events: 0,
             poll_stale: false,
+            fact_finders: 0,
         },
     );
     assert!(snapshot.objects.is_empty());

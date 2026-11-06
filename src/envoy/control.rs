@@ -21,6 +21,8 @@ pub const METHODS: &[&str] = &[
     "envoy_propose_ledger",
     "envoy_revise_ledger",
     "envoy_note",
+    "envoy_triage",
+    "envoy_find_facts",
 ];
 
 #[derive(Clone, PartialEq, Eq)]
