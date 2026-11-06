@@ -312,6 +312,14 @@ fn evidence(
         });
         return Some(vec![text.collect::<Vec<_>>().join("\n")]);
     }
+    if call.name == "Grep"
+        && call.input["path"]
+            .as_str()
+            .is_some_and(|p| Path::new(p).is_file() && names_file(p, reference))
+    {
+        // Grep over one file prints its lines without the path.
+        return Some(vec![call.output.clone()]);
+    }
     if matches!(class, Class::File | Class::Git) {
         // Grep prints `path:line:text`, git grep `ref:path:line:text`.
         let field = usize::from(op == "git_grep");

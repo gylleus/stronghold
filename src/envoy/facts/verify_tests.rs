@@ -820,3 +820,35 @@ fn a_related_tickets_identifier_does_not_bind_a_get_read() {
         &[]
     ));
 }
+
+#[test]
+fn a_grep_of_one_file_binds_through_its_path() {
+    let r = repo();
+    let grep = |path: &Path| {
+        call(
+            "t1",
+            "Grep",
+            json!({"pattern": "ttl", "path": path, "output_mode": "content", "-A": 2}),
+            json!("3:fn key() {\n4-    let ttl = 900;\n5-    severity: warning"),
+            false,
+        )
+    };
+    let roots = std::slice::from_ref(&r.root);
+    let f = |reference: &str| {
+        fact(
+            Kind::Code,
+            reference,
+            "severity: warning",
+            "it is a warning",
+        )
+    };
+    assert!(check(&grep(&r.file), f("web/src/cache.rs:5"), roots));
+    assert!(
+        !check(&grep(&r.file), f("web/src/other.rs:5"), roots),
+        "another file"
+    );
+    assert!(
+        !check(&grep(&r.root), f("web/src/cache.rs:5"), roots),
+        "a directory grep needs path prefixes"
+    );
+}
