@@ -223,6 +223,9 @@ impl Action {
 }
 
 /// Id the runner assigns to a submitted action, in submission order.
+/// A close that ended its session but failed to clear the session's reports.
+pub const CLOSED_BUT_REPORTS_FAILED: &str = "Session closed, but clearing its reports failed";
+
 pub type ActionId = u64;
 
 /// Outcome of one action.
@@ -508,7 +511,7 @@ impl OrcaExecutor {
     ) -> Result<(), String> {
         crate::agent_reports::Store::open(&self.reports_path)
             .and_then(|mut store| store.acknowledge_closed(handles, dispatch, tab))
-            .map_err(|e| format!("Session closed, but clearing its reports failed: {e}"))
+            .map_err(|e| format!("{CLOSED_BUT_REPORTS_FAILED}: {e}"))
     }
 }
 

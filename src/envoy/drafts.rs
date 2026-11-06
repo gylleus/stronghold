@@ -550,15 +550,20 @@ impl DraftQueue {
     /// need the session and keep their schedule.
     /// A failed write keeps the change in memory, so send authority isn't restored.
     pub(crate) fn requeue_auto_replies(&mut self) -> Result<(), String> {
-        let before = self.resume.len();
+        let mut requeued = false;
         for draft in &mut self.saved.drafts {
             if draft.automatic_pending() && draft.recheck_later() {
-                self.resume.push(draft.id.clone());
+                requeued = true;
+                if !self.resume.contains(&draft.id) {
+                    self.resume.push(draft.id.clone());
+                }
             }
         }
-        if self.resume.len() == before {
+        if !requeued {
             return Ok(());
         }
+        // A loss starts its own wait, even while an earlier one runs.
+        self.resume_since_ms = None;
         self.save()
     }
 

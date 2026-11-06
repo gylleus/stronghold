@@ -1996,7 +1996,7 @@ impl StrongholdApp {
     }
 
     fn flush_envoy_untriaged(&mut self) {
-        if self.envoy_core.untriaged_due(now_ms(), false) {
+        if self.envoy_core.untriaged_due(now_ms()) {
             let dwarves = self.envoy_dwarves();
             self.envoy_core.flush_untriaged(now_ms(), false, &dwarves);
         }

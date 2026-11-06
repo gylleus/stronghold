@@ -38,7 +38,7 @@ impl StrongholdApp {
         };
         let (error, notices) = self.envoy_core.follow_session(
             self.envoy_session.handle(),
-            self.envoy_session.running_handle(),
+            running,
             self.envoy_session.settings(),
             starting,
             &dwarves,

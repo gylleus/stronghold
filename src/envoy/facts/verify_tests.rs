@@ -904,8 +904,19 @@ fn a_default_branch_ref_binds_only_a_git_read_of_that_repo_and_path() {
         check(&grep, cited(printed), &[]),
         "the rev as git grep prints it"
     );
+    let log = git(
+        "git_log",
+        "infra",
+        Some("monitoring/rules/checkout.yaml"),
+        "a1b2c3d 2026-01-15T09:30:03+00:00 - alert: CheckoutErrorRateHigh added",
+    );
+    assert!(
+        !check(&log, cited(main_ref), &[]),
+        "a log doesn't show a line"
+    );
     for wrong in [
         "infra@origin/main:monitoring/rules/other.yaml:4",
+        "infra@main:monitoring/rules/checkout.yaml:4",
         "web@origin/main:monitoring/rules/checkout.yaml:4",
         "infra@feature-x:monitoring/rules/checkout.yaml:4",
         "infra@origin/main:rules/checkout.yaml:4",
@@ -925,20 +936,35 @@ fn a_worktree_read_never_verifies_a_default_branch_ref() {
         "t1",
         "Read",
         json!({"file_path": file}),
-        json!(format!("     4\t      - alert: CheckoutErrorRateHigh")),
+        json!("     4\t      - alert: CheckoutErrorRateHigh"),
         false,
     );
+    // A git lookup's repo and path fields, so only the class keeps it from binding.
+    let grep = call(
+        "t1",
+        "Grep",
+        json!({"pattern": "alert:", "path": file, "repo": "infra"}),
+        json!("      - alert: CheckoutErrorRateHigh"),
+        false,
+    );
+    let absolute = format!("infra@origin/main:{}:4", file.display());
     let quote = "- alert: CheckoutErrorRateHigh";
     let claim = "The alert is defined in the checkout rules";
     let roots = [r.root.clone()];
+    for main in [
+        "infra@origin/main:monitoring/rules/checkout.yaml:4",
+        "@origin/main:monitoring/rules/checkout.yaml:4",
+        "infra@origin/main/monitoring/rules/checkout.yaml:4",
+        "infra@main/monitoring/rules/checkout.yaml:4",
+    ] {
+        assert!(
+            !check(&read, fact(Kind::Code, main, quote, claim), &roots),
+            "{main}"
+        );
+    }
     assert!(!check(
-        &read,
-        fact(
-            Kind::Code,
-            "infra@origin/main:monitoring/rules/checkout.yaml:4",
-            quote,
-            claim
-        ),
+        &grep,
+        fact(Kind::Code, &absolute, quote, claim),
         &roots
     ));
     assert!(check(

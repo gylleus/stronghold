@@ -1644,8 +1644,9 @@ impl eframe::App for StrongholdApp {
             if self.input.on_result(&result, now_ms()) {
                 self.poller.send(PollerCommand::RefreshScreen);
             }
-            if result.outcome.is_err()
-                && let crate::actions::Action::CloseTerminal { handle, .. } = &result.action
+            if let (Err(error), crate::actions::Action::CloseTerminal { handle, .. }) =
+                (&result.outcome, &result.action)
+                && !error.starts_with(crate::actions::CLOSED_BUT_REPORTS_FAILED)
             {
                 self.envoy_core.close_failed(handle);
             }

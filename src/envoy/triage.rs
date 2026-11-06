@@ -166,7 +166,7 @@ impl Log {
         let mut recent = tail(&path);
         if recent.len() < RECENT {
             // Just after a rotation the newest records start in the previous file.
-            let mut older = tail(&crate::logfile::RotatingFile::rotated(&path, 1));
+            let mut older = tail(&RotatingFile::rotated(&path, 1));
             older.append(&mut recent);
             recent = older.split_off(older.len().saturating_sub(RECENT));
         }
@@ -385,7 +385,7 @@ mod tests {
         };
         let older: String = (0..40).map(line).collect();
         std::fs::write(
-            crate::logfile::RotatingFile::rotated(&path, 1),
+            RotatingFile::rotated(&path, 1),
             format!("{{\"cut\": 1}}\n{older}"),
         )
         .unwrap();

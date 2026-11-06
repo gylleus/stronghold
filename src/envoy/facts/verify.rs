@@ -297,7 +297,8 @@ fn evidence(
     if matches!(class, Class::File | Class::Git)
         && let Some(cited) = branch_ref(reference)
     {
-        return branch_evidence(class, call, op, cited);
+        let lined = code_path(reference).len() < reference.len();
+        return cited.and_then(|c| branch_evidence(class, call, op, c, lined));
     }
     if matches!(class, Class::File | Class::Git) && call.name != "Grep" && op != "git_grep" {
         let path = call.input["file_path"]
@@ -439,47 +440,59 @@ fn evidence(
 }
 
 /// Rev spellings a cited ref may use for origin's default branch, the only branch git lookups
-/// read; `git_grep` prints it as `refs/remotes/origin/<branch>`.
-const DEFAULT_REVS: [&str; 5] = [
-    "origin/HEAD",
+/// read; `git_grep` prints the long form.
+const DEFAULT_REVS: [&str; 6] = [
     "origin/main",
     "origin/master",
-    "main",
-    "master",
+    "origin/HEAD",
+    "refs/remotes/origin/main",
+    "refs/remotes/origin/master",
+    "refs/remotes/origin/HEAD",
 ];
 
-/// A `<repo>@<rev>:<path>[:line]` ref as `(repo, rev, path)`: a file on a branch, not in a
-/// checkout.
-fn branch_ref(reference: &str) -> Option<(&str, &str, &str)> {
+/// A ref naming a branch, `<repo>@<rev>:<path>[:line]`, as `(repo, rev, path)`; `Some(None)`
+/// for one that names a branch but doesn't parse, which no read verifies.
+fn branch_ref(reference: &str) -> Option<Option<(&str, &str, &str)>> {
     let (repo, rest) = code_path(reference).split_once('@')?;
-    let (rev, path) = rest.split_once(':')?;
-    (!repo.is_empty() && !path.is_empty()).then_some((repo, rev, path))
+    match rest.split_once(':') {
+        Some((rev, path)) => Some(Some((repo, rev, path))),
+        None if ["origin/", "refs/", "main/", "master/", "HEAD/"]
+            .iter()
+            .any(|b| rest.starts_with(b)) =>
+        {
+            Some(None)
+        }
+        None => None,
+    }
 }
 
 /// Only a git lookup on the ref's repo and exact path shows a default-branch file; a Read of a
-/// checkout with the same path never does.
+/// checkout with the same path never does. A log shows commits, not a line's content.
 fn branch_evidence(
     class: Class,
     call: &Call,
     op: &str,
     (repo, rev, path): (&str, &str, &str),
+    lined: bool,
 ) -> Option<Vec<String>> {
-    let name = |r: &str| {
+    let name = |r: &'_ str| {
         r.trim_end_matches('/')
             .rsplit('/')
             .next()
-            .unwrap_or_default()
+            .unwrap_or(r)
             .to_owned()
     };
     let same_repo = call.input["repo"]
         .as_str()
         .is_some_and(|r| name(r) == name(repo));
-    let default = DEFAULT_REVS.contains(&rev) || rev.starts_with("refs/remotes/origin/");
-    if class != Class::Git || !default || !same_repo {
+    if class != Class::Git
+        || !DEFAULT_REVS.contains(&rev)
+        || !same_repo
+        || (op == "git_log" && lined)
+    {
         return None;
     }
     if op == "git_grep" {
-        // `rev:path:line:text`
         let lines: Vec<String> = call
             .output
             .lines()

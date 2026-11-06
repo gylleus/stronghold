@@ -452,11 +452,11 @@ impl AppEnvoy {
             .collect()
     }
 
-    pub(super) fn untriaged_due(&self, now: i64, next_line: bool) -> bool {
+    pub(super) fn untriaged_due(&self, now: i64) -> bool {
         self.facts
             .awaiting
             .iter()
-            .any(|(_, at)| next_line || now.saturating_sub(*at) >= UNTRIAGED_AFTER_MS)
+            .any(|(_, at)| now.saturating_sub(*at) >= UNTRIAGED_AFTER_MS)
     }
 
     pub(super) fn typed(&mut self) {

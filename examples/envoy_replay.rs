@@ -285,7 +285,9 @@ fn main() -> Result<()> {
         // The helper starts it from its own work dir.
         let stronghold = stronghold
             .canonicalize()
-            .map_err(|e| format!("{}: {e}; cargo build first", stronghold.display()))?;
+            .ok()
+            .filter(|p| p.is_file())
+            .ok_or_else(|| format!("{} missing: cargo build first", stronghold.display()))?;
         FactPaths {
             claude: stronghold::chat::config::find_claude().ok_or("claude not found")?,
             stronghold,

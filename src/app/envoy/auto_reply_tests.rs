@@ -1159,7 +1159,7 @@ fn a_lost_session_resumes_with_a_fresh_veto_when_an_envoy_starts_within_two_minu
     assert!(!paused.allows_auto() && !paused.awaits_user());
     assert_eq!(r.core.auto_replies()[0].status, Status::Reserved);
     r.core.auto_approve(before.auto_at_ms.unwrap()).unwrap();
-    assert!(r.fake.sent.lock().unwrap().is_empty());
+    assert_eq!(r.core.drafts()[0].status, DraftStatus::Pending);
     let resumed = now_ms();
     assert!(follow(&mut r, None, resumed).is_empty(), "still waiting");
     assert!(follow(&mut r, Some("envoy-2"), resumed).is_empty());
@@ -1233,8 +1233,9 @@ fn a_failed_write_at_a_loss_still_takes_send_authority_away() {
     assert!(r.core.drafts()[0].auto_at_ms.is_none());
     follow(&mut r, Some("envoy"), now_ms());
     r.core.auto_approve(d.auto_at_ms.unwrap()).unwrap();
-    assert!(
-        r.fake.sent.lock().unwrap().is_empty(),
+    assert_eq!(
+        r.core.drafts()[0].status,
+        DraftStatus::Pending,
         "no send at the old deadline"
     );
 }
