@@ -222,10 +222,10 @@ impl Action {
     }
 }
 
-/// Id the runner assigns to a submitted action, in submission order.
-/// A close that ended its session but failed to clear the session's reports.
+/// Error prefix for a close that ended its session but failed to clear its reports.
 pub const CLOSED_BUT_REPORTS_FAILED: &str = "Session closed, but clearing its reports failed";
 
+/// Id the runner assigns to a submitted action, in submission order.
 pub type ActionId = u64;
 
 /// Outcome of one action.

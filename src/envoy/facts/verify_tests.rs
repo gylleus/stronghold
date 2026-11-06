@@ -939,7 +939,7 @@ fn a_worktree_read_never_verifies_a_default_branch_ref() {
         json!("     4\t      - alert: CheckoutErrorRateHigh"),
         false,
     );
-    // A git lookup's repo and path fields, so only the class keeps it from binding.
+    // Carries a git lookup's repo and path, so only the class keeps it from binding.
     let grep = call(
         "t1",
         "Grep",
