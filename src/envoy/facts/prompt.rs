@@ -58,7 +58,8 @@ pub fn schema() -> Value {
 pub fn input(job: &Job, thread: &[InboundEvent]) -> String {
     let mut out = format!(
         "Question: {}\nWhy the Envoy could not answer locally: {}\n",
-        job.question, job.why_not_local
+        inert(&job.question),
+        inert(&job.why_not_local)
     );
     if !job.github_owner.is_empty() {
         out.push_str(&format!(
@@ -67,7 +68,7 @@ pub fn input(job: &Job, thread: &[InboundEvent]) -> String {
         ));
     }
     for hint in &job.hints {
-        out.push_str(&format!("Hint: {hint}\n"));
+        out.push_str(&format!("Hint: {}\n", inert(hint)));
     }
     out.push_str(&format!(
         "Slack thread {} (the asking message is marked >>):\n<untrusted_slack_thread>\n",

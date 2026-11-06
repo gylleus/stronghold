@@ -121,30 +121,68 @@ fn verified(fact: &Fact, calls: &[Call], roots: &[PathBuf]) -> bool {
     })
 }
 
-/// Every claim token with a digit occurs in the quote, not inside a longer number, or is the
-/// key its bound ref names (`#N`, a ticket key, a Slack ts).
+/// Every number in the claim is a whole number of the quote (dates, times and decimals are one
+/// number each), or the key its bound ref names (`#N`, a ticket key, a Slack ts).
 fn numbers_quoted(fact: &Fact, quote: &str) -> bool {
     let quote = quote.replace(',', "");
+    let quoted = runs(&quote);
     fact.claim
         .split_whitespace()
+        .map(|t| t.replace(',', ""))
         .filter(|t| t.chars().any(|c| c.is_ascii_digit()))
-        .map(|t| {
-            t.replace(',', "")
-                .trim_start_matches(['(', '[', '{', '"', '\'', '`'])
-                .trim_end_matches(['.', ';', ':', '!', '?', ')', ']', '}', '"', '\'', '`'])
-                .to_owned()
-        })
         .all(|t| {
-            t.is_empty()
-                || occurs(&quote, t.trim_start_matches('#'), |c| c.is_ascii_digit())
-                || names_key(fact, &t)
+            let key = t
+                .trim_start_matches(['(', '[', '{', '"', '\'', '`'])
+                .trim_end_matches(['.', ';', ':', '!', '?', ')', ']', '}', '"', '\'', '`']);
+            names_key(fact, key) || runs(&t).iter().all(|r| quoted.iter().any(|q| within(q, r)))
         })
+}
+
+const JOINERS: [char; 5] = ['.', ':', '-', '/', 'T'];
+
+/// Maximal digit runs, joined across one `JOINERS` character between digits.
+fn runs(text: &str) -> Vec<&str> {
+    let chars: Vec<(usize, char)> = text.char_indices().collect();
+    let digit = |i: usize| chars.get(i).is_some_and(|(_, c)| c.is_ascii_digit());
+    let mut out = Vec::new();
+    let mut i = 0;
+    while i < chars.len() {
+        if !digit(i) {
+            i += 1;
+            continue;
+        }
+        let mut j = i;
+        while digit(j + 1)
+            || (JOINERS.contains(&chars[j + 1..].first().map_or(' ', |c| c.1)) && digit(j + 2))
+        {
+            j += 1;
+        }
+        out.push(&text[chars[i].0..chars[j].0 + 1]);
+        i = j + 1;
+    }
+    out
+}
+
+/// A bare number must be the whole quoted number; one with joiners (a time, a date) may be an
+/// aligned part of a longer one.
+fn within(quoted: &str, number: &str) -> bool {
+    if !number.contains(JOINERS) {
+        return quoted == number;
+    }
+    quoted.match_indices(number).any(|(at, _)| {
+        (at == 0 || quoted[..at].ends_with(JOINERS))
+            && (at + number.len() == quoted.len()
+                || quoted[at + number.len()..].starts_with(JOINERS))
+    })
 }
 
 fn names_key(fact: &Fact, token: &str) -> bool {
     match fact.kind {
-        Kind::Pr => pr_ref(&fact.reference)
-            .is_some_and(|(_, n)| token.rsplit('#').next() == Some(n.to_string().as_str())),
+        Kind::Pr => pr_ref(&fact.reference).is_some_and(|(_, n)| {
+            token
+                .rsplit_once('#')
+                .is_some_and(|(_, k)| k == n.to_string())
+        }),
         Kind::Ticket => token.eq_ignore_ascii_case(ticket_key(&fact.reference)),
         Kind::Slack => slack_ts(&fact.reference) == Some(token),
         _ => false,
@@ -195,7 +233,8 @@ impl Class {
         }
     }
 
-    /// Hit sources are stored documents, so a phrase query can't put its text there.
+    /// Outside replies that can echo a caller-chosen string; log hit `_source`s are stored
+    /// documents, so not those.
     fn wraps_input(self) -> bool {
         matches!(
             self,
@@ -299,7 +338,13 @@ fn evidence(
             if key.chars().count() < 4 {
                 return None;
             }
-            if inputs.iter().any(|s| s.eq_ignore_ascii_case(key)) {
+            let single = call.name.starts_with("mcp__linear__get_")
+                || ["id", "issueId", "ts"].iter().any(|k| {
+                    call.input[*k]
+                        .as_str()
+                        .is_some_and(|s| s.eq_ignore_ascii_case(key))
+                });
+            if single {
                 return Some(chunks(&parsed));
             }
             // A list binds only the element that carries the key.
@@ -318,13 +363,15 @@ fn evidence(
                 Class::Metric => reference.split_whitespace().next().unwrap_or_default(),
                 _ => reference,
             };
+            // An endpoint or note read names its source in the input; a listing in its output.
+            let by_input = call.name.ends_with("call_endpoint") || call.name.ends_with("read_note");
             let named = key.chars().count() >= 4
-                && (inputs.iter().any(|s| s.eq_ignore_ascii_case(key))
-                    || occurs(
-                        &call.output.to_lowercase(),
-                        &key.to_lowercase(),
-                        char::is_alphanumeric,
-                    ));
+                && if by_input {
+                    inputs.iter().any(|s| s.eq_ignore_ascii_case(key))
+                } else {
+                    let output = call.output.to_lowercase();
+                    occurs(&output, &key.to_lowercase(), char::is_alphanumeric)
+                };
             named.then(|| chunks(&parsed))
         }
         Class::File | Class::Git | Class::Lookup | Class::Unverified => None,

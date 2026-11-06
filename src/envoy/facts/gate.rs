@@ -105,12 +105,16 @@ pub fn admit(args: &Value, i: &Inputs) -> Result<(Ask, String), String> {
     if ts > i.now || i.now.saturating_sub(ts) > DAY {
         return Err("event is outside the 24-hour freshness window".into());
     }
-    // Shared messages and link previews are someone else's words.
-    let own = crate::envoy::slack::flatten::own_text(&event.text);
-    if crate::envoy::addressee::addresses_others(own, i.user_id) {
+    if crate::envoy::addressee::addresses_others(&event.text, i.user_id) {
         return Err("event addresses someone else".into());
     }
-    inbound(own, i.user_name, i.user_id)?;
+    inbound(&event.text, i.user_name, i.user_id)?;
+    // The author's own words, not a shared message or preview, must be the question.
+    inbound(
+        crate::envoy::slack::flatten::own_text(&event.text),
+        i.user_name,
+        i.user_id,
+    )?;
     let recent: Vec<&Job> = i
         .jobs
         .iter()

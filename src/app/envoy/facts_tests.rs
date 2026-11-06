@@ -387,8 +387,12 @@ fn relabelled_remote_sources_do_not_pass_as_local_reads() {
     let rig = rig();
     for reference in [
         "https://github.com/acme/web/pull/42",
+        "github.com/acme/web/pull/42",
         "acme/web#42",
         "ACME-123",
+        "acme-123",
+        "ACME-123 (Done)",
+        "linear.app/acme/issue/ACME-12/x",
         "https://example.com/doc",
     ] {
         for kind in [SourceKind::Doc, SourceKind::Code] {

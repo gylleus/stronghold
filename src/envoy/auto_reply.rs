@@ -259,22 +259,31 @@ pub fn check(
     )
 }
 
-/// A local file the Envoy read itself: not a link, a `repo#N` PR or a bare ticket key, which
-/// count only through a verified finding.
+/// A local path: not a link or host, a `repo#N` PR or a ticket key, which count only through a
+/// verified finding.
 fn local_reference(reference: &str) -> bool {
     let r = reference.trim();
-    let ticket = r.split_once('-').is_some_and(|(team, n)| {
-        !team.is_empty()
-            && team
-                .bytes()
-                .all(|b| b.is_ascii_uppercase() || b.is_ascii_digit())
-            && !n.is_empty()
-            && n.bytes().all(|b| b.is_ascii_digit())
-    });
+    let ticket = r
+        .split(|c: char| !(c.is_ascii_alphanumeric() || c == '-'))
+        .any(|word| {
+            word.split_once('-').is_some_and(|(team, n)| {
+                team.bytes().next().is_some_and(|b| b.is_ascii_alphabetic())
+                    && team.bytes().all(|b| b.is_ascii_alphanumeric())
+                    && !n.is_empty()
+                    && n.bytes().all(|b| b.is_ascii_digit())
+            })
+        });
     let pr = r
         .split_once('#')
         .is_some_and(|(_, n)| n.bytes().next().is_some_and(|b| b.is_ascii_digit()));
-    !slack_reference(r) && !r.contains("://") && !ticket && !pr
+    let host = r.split_once('/').is_some_and(|(first, _)| {
+        first.rsplit_once('.').is_some_and(|(name, tld)| {
+            !name.is_empty()
+                && (2..=6).contains(&tld.len())
+                && tld.bytes().all(|b| b.is_ascii_lowercase())
+        })
+    });
+    !slack_reference(r) && !r.contains("://") && !ticket && !pr && !host
 }
 
 fn slack_reference(reference: &str) -> bool {

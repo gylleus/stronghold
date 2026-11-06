@@ -581,3 +581,173 @@ fn json_echoed_from_the_input_is_not_evidence() {
     );
     assert!(!check(&stream, f, &[]));
 }
+
+#[test]
+fn numbers_inside_dates_times_and_decimals_are_not_whole_numbers() {
+    let stamp = r#""mergedAt":"2026-01-15T09:30:03Z""#;
+    let pr = |claim: &str| {
+        check(
+            &pr_view(42),
+            fact(Kind::Pr, "acme/web#42", stamp, claim),
+            &[],
+        )
+    };
+    for claim in [
+        "15 PRs reverted it",
+        "it took 30 minutes",
+        "42 requests failed",
+    ] {
+        assert!(!pr(claim), "{claim}");
+    }
+    for claim in [
+        "merged at 09:30",
+        "merged on 2026-01-15",
+        "merged 2026-01-15T09:30:03Z",
+        "PR #42 merged",
+    ] {
+        assert!(pr(claim), "{claim}");
+    }
+    let latency = call(
+        "t1",
+        "mcp__mcp-tinybird__call_endpoint",
+        json!({"endpoint_name": "cache_latency"}),
+        json!(
+            json!({"data": [{"note": "p95 is 2.5 ms over 1.5 retries", "rate": 0.3}]}).to_string()
+        ),
+        false,
+    );
+    let quote = "p95 is 2.5 ms over 1.5 retries";
+    for claim in ["5 ms at p95", "1 retry on average", "3 errors"] {
+        assert!(
+            !check(
+                &latency,
+                fact(Kind::Metric, "cache_latency", quote, claim),
+                &[]
+            ),
+            "{claim}"
+        );
+    }
+    assert!(check(
+        &latency,
+        fact(Kind::Metric, "cache_latency", quote, "p95 is 2.5 ms"),
+        &[]
+    ));
+}
+
+#[test]
+fn log_and_pr_evidence_needs_the_right_index_and_repo() {
+    let search = call(
+        "t1",
+        "mcp__depict-logs__SearchIndexTool",
+        json!({"index": "app-logs-2026.01.14"}),
+        json!(
+            json!({"hits": {"hits": [{"_source": {"message": "cache warmup finished for acme"}}]}})
+                .to_string()
+        ),
+        false,
+    );
+    let log = |index: &str| fact(Kind::Log, index, "cache warmup finished for acme", "c");
+    assert!(check(&search, log("app-logs-2026.01.14"), &[]));
+    assert!(
+        !check(&search, log("app-logs-2026.01.15"), &[]),
+        "another index"
+    );
+    let other_repo = call(
+        "t2",
+        "mcp__stronghold__fact_lookup",
+        json!({"op": "pr_view", "repo": "acme/api", "number": 42}),
+        json!([{"type": "text", "text": PR}]),
+        false,
+    );
+    let quote = "Rolls back the cache warmup.";
+    assert!(
+        !check(&other_repo, fact(Kind::Pr, "acme/web#42", quote, "c"), &[]),
+        "same number, other repo"
+    );
+}
+
+#[test]
+fn a_chunk_of_json_echoed_from_the_input_is_not_evidence() {
+    let planted = r#"{"hits":{"hits":[{"_source":{"m":"cache\u0020misses back to normal"}}]}}"#;
+    let stream = call(
+        "t1",
+        "mcp__depict-logs__SearchIndexTool",
+        json!({"index": "app-logs-2026.01.15", "query": planted}),
+        json!(planted),
+        false,
+    );
+    let quote = r#"{"m":"cache misses back to normal"}"#;
+    assert!(!check(
+        &stream,
+        fact(Kind::Log, "app-logs-2026.01.15", quote, "c"),
+        &[]
+    ));
+}
+
+#[test]
+fn a_bound_ticket_reply_wrapping_the_input_is_not_evidence() {
+    let stream = call(
+        "t1",
+        "mcp__linear__get_issue",
+        json!({"id": "ACME-12", "query": "warmup is resolved now"}),
+        json!(json!({"identifier": "ACME-12", "message": "No match for 'warmup is resolved now' in ACME-12"}).to_string()),
+        false,
+    );
+    let quote = "No match for 'warmup is resolved now' in ACME-12";
+    assert!(!check(
+        &stream,
+        fact(Kind::Ticket, "ACME-12", quote, "c"),
+        &[]
+    ));
+}
+
+#[test]
+fn a_query_naming_a_ticket_binds_only_that_tickets_element() {
+    let list = json!({"issues": [
+        {"identifier": "ACME-12", "title": "Cache misses after the warmup change"},
+        {"identifier": "ACME-13", "title": "Warmup disabled for the storefront"},
+    ]});
+    let stream = call(
+        "t1",
+        "mcp__linear__list_issues",
+        json!({"query": "ACME-12"}),
+        json!(list.to_string()),
+        false,
+    );
+    let ticket = |quote: &str| fact(Kind::Ticket, "ACME-12", quote, "c");
+    assert!(check(
+        &stream,
+        ticket("Cache misses after the warmup change"),
+        &[]
+    ));
+    assert!(!check(
+        &stream,
+        ticket("Warmup disabled for the storefront"),
+        &[]
+    ));
+}
+
+#[test]
+fn an_endpoint_binds_by_its_own_name_not_its_columns() {
+    let stream = call(
+        "t1",
+        "mcp__mcp-tinybird__call_endpoint",
+        json!({"endpoint_name": "cache_misses_hourly"}),
+        json!(
+            json!({"data": [{"error_rate": 0.02, "note": "warmup steady across regions"}]})
+                .to_string()
+        ),
+        false,
+    );
+    let quote = "warmup steady across regions";
+    assert!(!check(
+        &stream,
+        fact(Kind::Metric, "error_rate", quote, "c"),
+        &[]
+    ));
+    assert!(check(
+        &stream,
+        fact(Kind::Metric, "cache_misses_hourly", quote, "c"),
+        &[]
+    ));
+}
