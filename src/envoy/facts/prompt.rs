@@ -147,6 +147,8 @@ pub fn answer(value: &Value) -> Option<(String, Vec<Fact>, Vec<String>)> {
 mod tests {
     use super::*;
 
+    use crate::envoy::channel::EventKind;
+
     #[test]
     fn code_on_main_comes_from_git_lookups_cited_by_branch() {
         let rules = rules();
@@ -155,7 +157,6 @@ mod tests {
         assert!(rules.contains("unmerged worktree"));
         assert!(rules.contains("whether it has cleared"));
     }
-    use crate::envoy::channel::EventKind;
 
     #[test]
     fn the_thread_is_fenced_and_cannot_close_its_own_fence() {

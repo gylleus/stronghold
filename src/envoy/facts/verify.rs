@@ -451,17 +451,13 @@ const DEFAULT_REVS: [&str; 6] = [
 ];
 
 /// A ref naming a branch, `<repo>@<rev>:<path>[:line]`, as `(repo, rev, path)`; `Some(None)`
-/// for one that names a branch but doesn't parse, which no read verifies.
+/// for a `<repo>@…` ref without that shape, which no read verifies.
 fn branch_ref(reference: &str) -> Option<Option<(&str, &str, &str)>> {
     let (repo, rest) = code_path(reference).split_once('@')?;
     match rest.split_once(':') {
         Some((rev, path)) => Some(Some((repo, rev, path))),
-        None if ["origin/", "refs/", "main/", "master/", "HEAD/"]
-            .iter()
-            .any(|b| rest.starts_with(b)) =>
-        {
-            Some(None)
-        }
+        // A path with `@` in a folder name (`node_modules/@scope/…`) has a `/` before it.
+        None if !repo.contains('/') => Some(None),
         None => None,
     }
 }

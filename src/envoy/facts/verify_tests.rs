@@ -956,6 +956,8 @@ fn a_worktree_read_never_verifies_a_default_branch_ref() {
         "@origin/main:monitoring/rules/checkout.yaml:4",
         "infra@origin/main/monitoring/rules/checkout.yaml:4",
         "infra@main/monitoring/rules/checkout.yaml:4",
+        "infra@remotes/origin/main/monitoring/rules/checkout.yaml:4",
+        "infra@ origin/main/monitoring/rules/checkout.yaml:4",
     ] {
         assert!(
             !check(&read, fact(Kind::Code, main, quote, claim), &roots),
@@ -967,6 +969,34 @@ fn a_worktree_read_never_verifies_a_default_branch_ref() {
         fact(Kind::Code, &absolute, quote, claim),
         &roots
     ));
+    let scoped = r.root.join("web/node_modules/@acme/ui/index.ts");
+    std::fs::create_dir_all(scoped.parent().unwrap()).unwrap();
+    std::fs::write(
+        &scoped,
+        "export const alertName = 'CheckoutErrorRateHigh';\n",
+    )
+    .unwrap();
+    let scoped_read = call(
+        "t1",
+        "Read",
+        json!({"file_path": scoped}),
+        json!("     1\texport const alertName = 'CheckoutErrorRateHigh';"),
+        false,
+    );
+    let name = "export const alertName = 'CheckoutErrorRateHigh'";
+    assert!(
+        check(
+            &scoped_read,
+            fact(
+                Kind::Code,
+                "web/node_modules/@acme/ui/index.ts:1",
+                name,
+                claim
+            ),
+            &roots
+        ),
+        "a scoped package path is a plain path"
+    );
     assert!(check(
         &read,
         fact(
