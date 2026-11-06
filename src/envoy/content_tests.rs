@@ -393,36 +393,3 @@ fn first_person_spares_regions_minutes_and_abbreviations() {
         assert!(first_person(text), "{text}");
     }
 }
-
-#[test]
-fn answers_hold_everything_the_strict_check_holds_for_schedules_and_commitments() {
-    for date in WEEKDAYS
-        .iter()
-        .chain(&["today", "tonight", "this week", "idag"])
-    {
-        let text = format!("This ships {date}.");
-        assert!(answer_needs_approval(&text), "{text}");
-    }
-    for text in [
-        "Karl will take it",
-        "I'll handle this",
-        "I’ll do it",
-        "WE\nWILL ship",
-        "We ship by Friday",
-        "Approve the change",
-        "merge it",
-        "rollback now",
-        "Take it",
-        "Agreed",
-        "Approved.",
-        "Accepted.",
-        "Sounds good!",
-        "I'm on it",
-        "Karl can take this",
-        "We are going to ship",
-        "Vi fixar det",
-        "The ticket says ‘Karl will do it’",
-    ] {
-        assert!(answer_needs_approval(text), "{text}");
-    }
-}

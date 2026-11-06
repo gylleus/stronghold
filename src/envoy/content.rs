@@ -192,7 +192,8 @@ pub fn relay_needs_approval(text: &str, user_name: &str) -> bool {
         relay_command(&sentence)
             || (subject
                 && (vote
-                    || w.iter().any(|x| COMMITTING.contains(&x.as_str()))
+                    || w.iter()
+                        .any(|x| ALWAYS.contains(&x.as_str()) || COMMITTING.contains(&x.as_str()))
                     || APPROVAL_PHRASES.iter().any(|p| has_phrase(&w, p))
                     || has_phrase(&w, "going to")
                     || has_phrase(&w, "on it")))
@@ -204,7 +205,7 @@ pub fn relay_needs_approval(text: &str, user_name: &str) -> bool {
                 } else {
                     return false;
                 };
-                w[after.min(w.len())..]
+                w[after..]
                     .iter()
                     .find(|v| !AUXILIARIES.contains(&v.as_str()))
                     .is_some_and(|v| INSTRUCTS.contains(&v.as_str()))
@@ -225,11 +226,11 @@ pub(super) fn opinion(text: &str) -> bool {
                     .iter()
                     .take(2)
                     .any(|n| ["is", "was", "would"].contains(&n.as_str())))
-    }) || sentences(text).into_iter().any(|s| {
-        let w = words(s);
-        opening(&w).is_some_and(|x| ["recommendation", "suggestion"].contains(&x.as_str()))
-            || w == ["recommendations"]
-    })
+    }) || OPINION_PHRASES.iter().any(|p| has_phrase(&w, p))
+        // "Recommendation: restart", but not "Recommendation requests fell back".
+        || sentences(text)
+            .into_iter()
+            .any(|s| ADVICE.iter().any(|a| words(s) == [*a]))
 }
 
 /// First person, except `US` as a region ("in the US", `us-east1`) and `min` after a number.
@@ -247,7 +248,7 @@ pub(super) fn first_person(text: &str) -> bool {
     if let Some(from) = start {
         raw.push((&text[from..], None));
     }
-    let before = |i: usize| i.checked_sub(1).map(|j| raw[j].0.to_lowercase());
+    let before = |i: usize| i.checked_sub(1).map(|j| raw[j].0);
     raw.iter().enumerate().any(|(i, (word, next))| {
         let lower = word.to_lowercase();
         match lower.as_str() {
@@ -255,8 +256,7 @@ pub(super) fn first_person(text: &str) -> bool {
                 // "in the US", but not "SEND IT TO US".
                 let region = *next == Some('-')
                     || (*word == "US"
-                        && i.checked_sub(1).is_some_and(|j| {
-                            let prev = raw[j].0;
+                        && before(i).is_some_and(|prev| {
                             prev != prev.to_uppercase()
                                 && REGION_AFTER.contains(&prev.to_lowercase().as_str())
                         }));
@@ -264,7 +264,7 @@ pub(super) fn first_person(text: &str) -> bool {
             }
             "min" => !before(i).is_some_and(|b| b.chars().all(|c| c.is_ascii_digit())),
             // "Let's" is "let us".
-            "s" => before(i).is_some_and(|b| b == "let"),
+            "s" => before(i).is_some_and(|b| b.eq_ignore_ascii_case("let")),
             _ => FIRST_PERSON.contains(&lower.as_str()),
         }
     })
@@ -285,7 +285,7 @@ fn has_phrase(words: &[String], phrase: &str) -> bool {
 }
 
 /// `e.g.` and `i.e.` would otherwise read as sentence ends and as "I".
-pub(super) fn without_abbreviations(text: &str) -> String {
+fn without_abbreviations(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
     let mut rest = text;
     while let Some(c) = rest.chars().next() {
@@ -312,11 +312,17 @@ fn without_mentions(text: &str) -> String {
     while let Some(at) = rest.find('<') {
         out.push_str(&rest[..at]);
         let tag = &rest[at + 1..];
+        if !tag.starts_with(['@', '!', '#']) {
+            out.push('<');
+            rest = tag;
+            continue;
+        }
         match tag.find('>') {
-            Some(end) if tag.starts_with(['@', '!', '#']) => rest = &tag[end + 1..],
-            _ => {
+            Some(end) => rest = &tag[end + 1..],
+            None => {
                 out.push('<');
                 rest = tag;
+                break;
             }
         }
     }
@@ -385,22 +391,20 @@ fn approval(word: &str) -> bool {
 
 /// A base form, or any form of approve/accept: "Yes, approved", but not ", merged on 1 May".
 fn command_or_approval(word: &str) -> bool {
-    action(word) == Some(true) || (action(word).is_some() && approval(word))
+    action(word).is_some_and(|base| base || approval(word))
 }
 
 /// Revert/merge/approve… as a command, offer or approval rather than a past event or a noun.
 fn action_wording(sentence: &str) -> bool {
+    let all = words(sentence);
     let mut clauses = sentence.split(',');
     if clauses
         .next()
         .is_some_and(|first| opening(&words(first)).is_some_and(|w| action(w).is_some()))
         || clauses.any(|clause| opening(&words(clause)).is_some_and(|w| command_or_approval(w)))
-        || run_command(sentence)
+        || run_command(&all)
+        || verdict(&all)
     {
-        return true;
-    }
-    let all = words(sentence);
-    if verdict(&all) {
         return true;
     }
     let past = all.iter().any(|w| PAST.contains(&w.as_str()));
@@ -420,7 +424,8 @@ fn action_wording(sentence: &str) -> bool {
             || (word.ends_with("ing") && BE.contains(&prev))
             // Approve/accept read as the user's approval unless plainly a noun or someone
             // else's: "the approved PR", "approved by Sam".
-            || (approval(word) && !(DETERMINERS.contains(&prev) || approver_named))
+            || (approval(word)
+                && !(DEFINITE.contains(&prev) || ["a", "an"].contains(&prev) || approver_named))
             || (base
                 && !(DEFINITE.contains(&prev)
                     || PREPOSITIONS.contains(&prev)
@@ -436,9 +441,8 @@ fn verdict(words: &[String]) -> bool {
 }
 
 /// "Proceed with the merge", "Start the rollback": a command verb opening a sentence about one.
-fn run_command(sentence: &str) -> bool {
-    let w = words(sentence);
-    opening(&w).is_some_and(|x| COMMAND_VERBS.contains(&x.as_str()))
+fn run_command(w: &[String]) -> bool {
+    opening(w).is_some_and(|x| COMMAND_VERBS.contains(&x.as_str()))
         && w.iter().any(|x| action(x) == Some(true))
 }
 
@@ -451,7 +455,7 @@ fn relay_command(sentence: &str) -> bool {
             ["ok", "okay", "fine", "so", "then", "now", "just", "you"].contains(&x.as_str())
         })
         .collect();
-    run_command(sentence)
+    run_command(&w)
         || verdict(&w)
         || (lead.len() >= 2
             && ["can", "may", "must", "could"].contains(&lead[0].as_str())
@@ -473,7 +477,9 @@ fn relay_command(sentence: &str) -> bool {
             .scan(true, |opening_clause, clause| {
                 let first = *opening_clause;
                 // "Yes, approved": the first clause with words beyond fillers opens the sentence.
-                *opening_clause &= words(clause).iter().all(|x| LEADING.contains(&x.as_str()));
+                if first {
+                    *opening_clause = words(clause).iter().all(|x| LEADING.contains(&x.as_str()));
+                }
                 Some(relay_clause(clause, first))
             })
             .any(|refused| refused)
@@ -497,8 +503,9 @@ fn relay_clause(clause: &str, first_clause: bool) -> bool {
     ["lgtm", "sgtm", "agreed"].contains(&first)
         || vote
         || APPROVAL_PHRASES.iter().any(|p| {
-            let p: Vec<&str> = p.split(' ').collect();
-            opens.len() >= p.len() && opens.iter().zip(&p).all(|(a, b)| a == b)
+            p.split(' ')
+                .enumerate()
+                .all(|(i, x)| opens.get(i).is_some_and(|o| o == x))
         })
         || if first_clause {
             command_or_approval(first)
@@ -517,8 +524,6 @@ fn date_wording(sentence: &str) -> bool {
         return false;
     }
     if all.iter().any(|w| FUTURE.contains(&w.as_str()))
-        || has_phrase(&all, "going to")
-        || has_phrase(&all, "kommer att")
         || all.iter().enumerate().any(|(i, w)| {
             // "Friday's release", "the Monday launch": the date of something still to come.
             WEEKDAYS.contains(&w.as_str())
@@ -555,11 +560,9 @@ fn date_wording(sentence: &str) -> bool {
         !dates.is_empty()
             && (!past
                 || c.iter().any(|w| MODALS.contains(&w.as_str()))
-                || dates.iter().any(|&i| {
-                    i > 0
-                        && c[i] != "week"
-                        && (BEFORE_DATE.contains(&c[i - 1].as_str()) || c[i - 1] == "as")
-                }))
+                || dates
+                    .iter()
+                    .any(|&i| i > 0 && c[i] != "week" && BEFORE_DATE.contains(&c[i - 1].as_str())))
     })
 }
 
@@ -609,20 +612,21 @@ fn deadline(text: &str) -> bool {
                     && (["end", "weekend", "start"].contains(&after.as_str()) || ordinal(&after)));
         }
         let suffix = &next[digits..];
-        let counted = next_raw
-            .trim_end_matches(|c: char| ".,;!?)".contains(c))
-            .ends_with(['%', 'x'])
-            || UNITS.contains(&suffix)
-            || UNITS.contains(&after.as_str())
-            || QUANTITY.contains(&prev.as_str());
         // "delayed by 3 hours" is an estimate, whatever the unit.
-        let counted = counted && !DELAYS.contains(&prev.as_str());
+        let counted = !DELAYS.contains(&prev.as_str())
+            && (next_raw
+                .trim_end_matches(|c: char| ".,;!?)".contains(c))
+                .ends_with(['%', 'x'])
+                || UNITS.contains(&suffix)
+                || UNITS.contains(&after.as_str())
+                || QUANTITY.contains(&prev.as_str()));
         let dotted = suffix.len() == 3
             && suffix.starts_with('.')
             && suffix[1..].chars().all(|c| c.is_ascii_digit());
         suffix.starts_with(':')
             || (dotted && digits <= 2 && !counted)
-            || ["am", "pm", "h", "z", "st", "nd", "rd", "th"].contains(&suffix)
+            || ["am", "pm", "h", "z"].contains(&suffix)
+            || ordinal(&next)
             || date(&next)
             // "up by 5 pm": a time even after a quantity word.
             || ["am", "pm", "utc", "cet", "cest", "gmt", "z"].contains(&after.as_str())
@@ -697,9 +701,6 @@ mod lists {
     pub(super) const BE: &[&str] = &[
         "am", "is", "are", "m", "re", "s", "be", "been", "being", "was", "were", "got",
     ];
-    pub(super) const DETERMINERS: &[&str] = &[
-        "the", "a", "an", "its", "their", "this", "that", "these", "those",
-    ];
     /// "A revert of #13 fixes it" is advice; "the revert in #13" is history.
     pub(super) const DEFINITE: &[&str] = &["the", "its", "their", "this", "that", "these", "those"];
     pub(super) const PREPOSITIONS: &[&str] = &[
@@ -753,7 +754,7 @@ mod lists {
         "may", "might", "must", "should", "could", "would", "can", "to",
     ];
     pub(super) const BEFORE_DATE: &[&str] = &[
-        "to", "for", "until", "till", "before", "by", "next", "this", "coming",
+        "to", "for", "until", "till", "before", "by", "next", "this", "coming", "as",
     ];
     pub(super) const WEEKDAY_MODIFIED: &[&str] = &[
         "the", "a", "an", "of", "ahead", "pending", "upcoming", "with",
@@ -780,7 +781,10 @@ mod lists {
 
     // Opinion.
     /// Advice when it is what something "is", or opens a sentence: "Recommendation: restart".
-    pub(super) const ADVICE: &[&str] = &["recommendation", "recommendations", "suggestion"];
+    pub(super) const ADVICE: &[&str] = &["recommendation", "recommendations"];
+    pub(super) const OPINION_PHRASES: &[&str] = &[
+        "next week", "right call", "good fit", "bad idea",
+    ];
     pub(super) const OPINION: &[&str] = &[
         "should", "shouldn", "recommend", "recommends", "recommended", "recommending", "suggest",
         "suggests", "suggested", "suggesting", "suggestion", "suggestions", "think", "thinks",
@@ -807,13 +811,12 @@ mod lists {
         "go ahead", "ship it", "sign off", "signed off", "sounds good", "looks good",
         "good to go", "green light", "no objection", "no objections", "ok d",
     ];
+    /// With a subject, besides [`ALWAYS`]: "<user> can take it", "I'm taking this".
     pub(super) const COMMITTING: &[&str] = &[
-        "will", "ll", "shall", "can", "could", "would", "promise", "promises", "promised",
-        "commit", "committed", "commitment", "handle", "handles", "handled", "handling",
-        "approve", "approves", "approved", "approving", "accept", "accepts", "accepted",
-        "accepting", "agree", "agrees", "agreed", "merge", "merging", "revert", "rollback",
-        "authorize", "authorise", "signed", "okayed", "take", "takes", "taking", "pick",
-        "picking", "look", "looking", "gonna", "ska", "kan", "godkänner", "fixar", "tar",
+        "can", "could", "would", "commit", "committed", "handles", "handled", "approve",
+        "approves", "approved", "approving", "accept", "accepts", "accepted", "accepting",
+        "agrees", "merge", "merging", "revert", "rollback", "signed", "okayed", "take", "takes",
+        "taking", "pick", "look", "looking", "gonna", "kan", "tar",
     ];
     /// "<user> wants this merged": an instruction claimed for the user.
     pub(super) const INSTRUCTS: &[&str] = &[
@@ -878,6 +881,7 @@ mod tests {
         ] {
             let text = format!("This ships {date}.");
             assert!(needs_approval(&text), "{text}");
+            assert!(answer_needs_approval(&text), "{text}");
         }
     }
 
@@ -904,6 +908,7 @@ mod tests {
             "The ticket says ‘Karl will do it’",
         ] {
             assert!(needs_approval(text), "{text}");
+            assert!(answer_needs_approval(text), "{text}");
         }
         for text in [
             "PR #123 is merged: https://github.com/org/repo/pull/123",

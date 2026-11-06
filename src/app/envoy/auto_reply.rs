@@ -224,12 +224,7 @@ impl AppEnvoy {
             return Ok(None);
         }
         let attempt = (|| {
-            let target = draft.in_reply_to.as_ref().ok_or("reply target missing")?;
-            let event = self
-                .inbox
-                .get(&format!("{}:{}", target.conversation, target.ts))
-                .ok_or("event is no longer retained")?
-                .clone();
+            let event = self.reply_event(&draft)?;
             self.check_auto_reply(&event, &draft)?;
             let identity = result?;
             let request = draft.auto_reply.as_mut().unwrap();
@@ -262,27 +257,31 @@ impl AppEnvoy {
                 notified: false,
                 reason: None,
             };
-            let store = self
-                .auto_replies
+            self.auto_replies
                 .as_mut()
-                .ok_or("auto-reply store unavailable")?;
-            // A restart re-check keeps the reservation made before the restart.
-            let kept = store.records().iter().any(|r| {
-                r.draft_id == id && r.event_id == record.event_id && r.status == Status::Reserved
-            });
-            if !kept {
-                store.reserve(record)?;
-            }
+                .ok_or("auto-reply store unavailable")?
+                .reserve(record)?;
             self.queue()?
                 .auto_reply_state(id, draft.auto_reply.clone().unwrap())?;
             self.schedule_draft(id)
         })();
-        if let Err(reason) = attempt {
-            self.hold_auto_reply(id, &reason)?;
-            let draft = self.queue()?.get(id).cloned().ok_or("draft disappeared")?;
-            return Ok(Some(self.draft_notice(&json!(draft))));
-        }
-        Ok(None)
+        attempt.err().map_or(Ok(None), |reason| {
+            self.hold_with_notice(id, &reason).map(Some)
+        })
+    }
+
+    fn reply_event(&self, draft: &Draft) -> Result<InboundEvent, String> {
+        let target = draft.in_reply_to.as_ref().ok_or("reply target missing")?;
+        self.inbox
+            .get(&format!("{}:{}", target.conversation, target.ts))
+            .cloned()
+            .ok_or_else(|| "event is no longer retained".into())
+    }
+
+    fn hold_with_notice(&mut self, id: &str, reason: &str) -> Result<Incoming, String> {
+        self.hold_auto_reply(id, reason)?;
+        let draft = self.queue()?.get(id).cloned().ok_or("draft disappeared")?;
+        Ok(self.draft_notice(&json!(draft)))
     }
 
     pub(super) fn cancel_auto_replies(&mut self, reason: &str) -> Result<(), String> {
@@ -387,28 +386,18 @@ impl AppEnvoy {
             let result = if now.saturating_sub(draft.updated_ms) > RESUME_MAX_AGE_MS {
                 Err("automatic reply paused: too long passed before the restart re-check".into())
             } else {
-                draft
-                    .in_reply_to
-                    .as_ref()
-                    .and_then(|r| self.inbox.get(&format!("{}:{}", r.conversation, r.ts)))
-                    .cloned()
-                    .ok_or_else(|| "event is no longer retained".to_owned())
-                    .and_then(|event| {
-                        self.check_auto_reply(&event, &draft)?;
-                        self.worker()?.submit(Work::VerifyAutoReply {
-                            id: id.clone(),
-                            revision: draft.revision,
-                            event,
-                        })
+                self.reply_event(&draft).and_then(|event| {
+                    self.check_auto_reply(&event, &draft)?;
+                    self.worker()?.submit(Work::VerifyAutoReply {
+                        id: id.clone(),
+                        revision: draft.revision,
+                        event,
                     })
+                })
             };
             if let Err(reason) = result {
-                match self.hold_auto_reply(&id, &reason) {
-                    Ok(()) => {
-                        if let Some(held) = self.drafts().iter().find(|d| d.id == id) {
-                            notices.push(self.draft_notice(&json!(held)));
-                        }
-                    }
+                match self.hold_with_notice(&id, &reason) {
+                    Ok(notice) => notices.push(notice),
                     Err(error) => self.error = Some(error),
                 }
             }

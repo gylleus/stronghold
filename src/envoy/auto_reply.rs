@@ -413,11 +413,7 @@ pub fn outbound(
     if super::content::first_person(text) {
         return Err("answer uses first person".into());
     }
-    if opinion(text)
-        || ["next week", "right call", "good fit", "bad idea"]
-            .iter()
-            .any(|p| phrase(text, p))
-    {
+    if opinion(text) {
         return Err("answer contains opinion, uncertainty or promise wording".into());
     }
     if phrase(text, user_name) || (!user_id.is_empty() && text.contains(&format!("<@{user_id}"))) {
@@ -655,7 +651,15 @@ impl Store {
             keep
         });
     }
+    /// A draft re-checked after a restart keeps the reservation it already holds for its event.
     pub fn reserve(&mut self, record: Record) -> Result<(), String> {
+        if self.saved.records.iter().any(|r| {
+            r.draft_id == record.draft_id
+                && r.event_id == record.event_id
+                && r.status == Status::Reserved
+        }) {
+            return Ok(());
+        }
         let recent = |window| {
             self.saved.records.iter().filter(move |r| {
                 r.status != Status::Refused
@@ -948,6 +952,7 @@ mod tests {
             "StorefrontsFallbackShareHighCritical is the paging variant of the same rule: it fires at 50% for 5 min instead of 20% for 15 min. It has not fired since it was added on 2026-10-28, and the dashboard groups the tenants by 5 per row.",
             "The best sellers widget showed stale results for 40 min on Monday: the nightly catalog export started at 02:00 CET (UTC+1) and finished at 02:40 CET. Storefronts in the US reloaded at 02:41, i.e. right after the export; recommendations were unaffected, e.g. on product pages.",
             "Larmet börjar när andelen överstiger 20 procent under 15 minuter.",
+            "Recommendation requests fell back at 10:02 UTC after api#12 rolled out.",
         ] {
             assert_eq!(
                 outbound(answer, "UASKER", "Karl", "UKARL", "acme"),
