@@ -95,9 +95,13 @@ in the body blocks. Existing drafts and original asks remain stored for audit.
 
 Automatic draft cards show a countdown and Cancel. Editing pauses their automatic approval.
 The app checks secrets at creation and approval; dry-run prevents sending in either mode.
-Policies and dry-run ON apply when saved; live mode and other launch settings require the
-next Start. Changing approve to auto does not convert existing manual drafts. After an app restart, pending automatic drafts become manual and raise the normal draft-waiting notification; they never silently restart a countdown. Failed
-settings persistence blocks dispatch until repaired.
+Policies and dry-run ON apply when saved; live mode and other launch settings require the next
+Start. Changing approve to auto does not convert existing manual drafts. After an app restart,
+a pending automatic reply is re-checked in full once the Envoy runs (waiting up to two minutes
+for a starting session or the user's Slack id) and gets a fresh veto window, or holds with the
+reason; one last changed more than 30 minutes earlier holds. Other automatic drafts become
+manual and raise the normal draft-waiting notification. Failed settings persistence blocks
+dispatch until repaired.
 
 A supplied thread permalink is only a routing hint. Ordinary request watches and reply
 relays require a real, non-dry-run send receipt for that request; only replies newer than
@@ -248,13 +252,16 @@ independent of Ledger and Slack. References are bounded to 1,000 characters and 
 for secrets, but the app cannot establish that the citations support the answer.
 
 The app screens the retained event's full text, freshness (24 hours), addressee, thread,
-question/action/approval wording and the answer's language, links, mentions, sensitive
-values and length. The first draft attempt spends that event's one shot, including manual
-and refused attempts. Each failed check becomes an ordinary pending draft with a private
-hold reason. Secret-shaped credentials are the exception: the call is refused without
-storing the text; a text-free refused record spends the shot and produces a warning.
-A later safe redraft needs manual approval. Refusals try a read-only thread-link lookup;
-if it fails, the warning identifies the asker and conversation without a link.
+question/action/approval wording and the answer's language, links, mentions, sensitive values
+and length. Questions and tags count only in the author's own words, not in shared messages or
+link previews. Factual answers use their own wording check: offers, approvals, estimates and
+future dates hold; past events and explanations pass. The first draft attempt spends that
+event's one shot, including manual and refused attempts. Each failed check becomes an ordinary
+pending draft with a private hold reason. Secret-shaped credentials are the exception: the
+call is refused without storing the text; a text-free refused record spends the shot and
+produces a warning. A later safe redraft needs manual approval. Refusals try a read-only
+thread-link lookup; if it fails, the warning identifies the asker and conversation without a
+link.
 
 The worker verifies home-team identity, internal channel sharedness and the asker. For
 D IDs only, a missing-scope error may use a unique retained peer, followed by strict user
@@ -265,16 +272,17 @@ window of at least 15 seconds. Explicit Approve policies hold; Auto policies may
 the window. No older Reply policy bypasses these checks. `auto_agent_facts` now governs
 only factual, verbatim dwarf asks in #agent-comms.
 
-`envoy-auto-replies.json` owns first-attempt marks and reservations. Reservations count
-after failure, cancellation or restart: 2 per thread/day (1 for bot askers), 5 per asker/hour,
-10 globally/hour. Unthreaded DMs use the conversation as their thread key. Marks remain
-for 24 hours; records retain the newest 500 plus all records younger than a day.
-Revision/thread-bound verification and a reservation are rechecked before automatic send.
-Edits, manual Send, feedback, decline, pause, stop, setting-off and restart invalidate
-automatic eligibility. Queued sends acknowledge cancellation before returning to Pending;
-an already-started Slack call cannot be recalled, and its eventual receipt is recorded even
-if the draft was deleted. A failed cancellation write does not restore send authority in
-memory. Unknown or failed sends are never retried automatically.
+`envoy-auto-replies.json` owns first-attempt marks and reservations. Reservations count after
+failure and cancellation: 2 per thread/day (1 for bot askers), 5 per asker/hour, 10
+globally/hour. A restart re-check reuses its draft's reservation. Unthreaded DMs use the
+conversation as their thread key. Marks remain for 24 hours; records retain the newest 500
+plus all records younger than a day. Revision/thread-bound verification and a reservation are
+rechecked before automatic send. Edits, manual Send, feedback, decline, pause, stop and
+setting-off invalidate automatic eligibility; a restart sends the reply back through
+verification. Queued sends acknowledge cancellation before returning to Pending; an
+already-started Slack call cannot be recalled, and its eventual receipt is recorded even if
+the draft was deleted. A failed cancellation write does not restore send authority in memory.
+Unknown or failed sends are never retried automatically.
 
 Records appear in the read-only **Auto-replies** section with explicit status, question, answer,
 sources, time and thread link. Its **Turn off auto-send** button saves/applies the kill switch.
@@ -296,7 +304,8 @@ replay; override `now_ms` to exercise stale/future-event holds. UI fixtures supp
 `envoy_panel --auto-replies`, `--held`, and `--settings`, each with `--shot path.png`.
 
 `envoy_relay` is an internal agent-context transport, not a Slack forward. It requires
-`content_kind: factual` and checks all delivered fields. A commitment is refused with guidance
-to draft in the original Slack thread for Inbox approval. Existing dry-run, rate limits,
+`content_kind: factual` and checks all delivered fields. A promise, approval or instruction by the
+user, the Envoy or the speaker is refused with guidance to draft in the original Slack thread for
+Inbox approval; other people's status, dates and plans pass. Existing dry-run, rate limits,
 secret checks and attribution remain in force. Restart the Envoy after installing to load
 the updated tool definitions and system playbook.
