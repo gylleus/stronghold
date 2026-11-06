@@ -1,0 +1,59 @@
+{
+  "ok": true,
+  "messages": [
+    {
+      "subtype": "bot_message",
+      "text": "",
+      "attachments": [
+        {
+          "id": 1,
+          "color": "a30200",
+          "fallback": "[FIRING:1] CheckoutErrorRateHigh prod-eu (monitoring/prometheus warning acme) | <http://alertmanager.example.com:9093/#/alerts?receiver=slack>",
+          "text": ":warning: *Alert Firing on prod-eu*\n\n---\n*checkout: acme failing on 97.50% of requests* `warning`\n\n:memo: Sustained error share for 15m. Check the checkout dashboard's error panel; roll back the latest release if it started after the deploy.",
+          "title": "[FIRING:1] CheckoutErrorRateHigh prod-eu (monitoring/prometheus warning acme)",
+          "title_link": "http://alertmanager.example.com:9093/#/alerts?receiver=slack",
+          "mrkdwn_in": [
+            "fallback",
+            "pretext",
+            "text"
+          ]
+        }
+      ],
+      "type": "message",
+      "ts": "1790000000.000100",
+      "bot_id": "B0ALERTS01",
+      "thread_ts": "1790000000.000100",
+      "reply_count": 1,
+      "latest_reply": "1790000000.000200"
+    },
+    {
+      "user": "U0ASKER001",
+      "type": "message",
+      "ts": "1790000000.000200",
+      "text": "<@U0KARL0001> what does this mean?",
+      "thread_ts": "1790000000.000100",
+      "blocks": [
+        {
+          "type": "rich_text",
+          "block_id": "b1",
+          "elements": [
+            {
+              "type": "rich_text_section",
+              "elements": [
+                {
+                  "type": "user",
+                  "user_id": "U0KARL0001"
+                },
+                {
+                  "type": "text",
+                  "text": " what does this mean?"
+                }
+              ]
+            }
+          ]
+        }
+      ]
+    }
+  ],
+  "has_more": false
+}
