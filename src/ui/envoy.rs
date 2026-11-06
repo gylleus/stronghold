@@ -83,6 +83,8 @@ pub struct DraftsPanel {
     requests: Vec<crate::envoy::requests::Request>,
     auto_replies: Vec<crate::envoy::auto_reply::Record>,
     auto_reply_enabled: bool,
+    triage: Vec<crate::envoy::triage::Record>,
+    triage_filter: crate::envoy::triage::Filter,
     clear_confirmation: Option<(Tab, PanelItems)>,
     highlighted_draft: Option<String>,
     scroll_to_draft: bool,
@@ -97,6 +99,72 @@ impl DraftsPanel {
     ) {
         self.auto_replies = records.to_vec();
         self.auto_reply_enabled = enabled;
+    }
+    pub fn set_triage(&mut self, records: &[crate::envoy::triage::Record]) {
+        self.triage = records.to_vec();
+    }
+    fn triage_section(&mut self, ui: &mut Ui, inbox: &Inbox) {
+        use crate::envoy::triage::{Filter, Relevance};
+        if self.triage.is_empty() {
+            return;
+        }
+        egui::CollapsingHeader::new("Triage")
+            .id_salt("envoy_triage")
+            .default_open(false)
+            .show(ui, |ui| {
+                ui.horizontal_wrapped(|ui| {
+                    for filter in Filter::ALL {
+                        let count = self.triage.iter().filter(|r| filter.matches(r)).count();
+                        ui.selectable_value(
+                            &mut self.triage_filter,
+                            filter,
+                            format!("{} ({count})", filter.label()),
+                        );
+                    }
+                });
+                egui::ScrollArea::vertical()
+                    .id_salt("envoy-triage-records")
+                    .max_height(300.0)
+                    .show(ui, |ui| {
+                        let mut shown = 0;
+                        for record in self
+                            .triage
+                            .iter()
+                            .rev()
+                            .filter(|r| self.triage_filter.matches(r))
+                        {
+                            shown += 1;
+                            let who = inbox
+                                .get(&record.event)
+                                .map(|e| e.user_name.as_str())
+                                .filter(|n| !n.is_empty())
+                                .unwrap_or(if record.kind == "request" {
+                                    "dwarf request"
+                                } else {
+                                    &record.user
+                                });
+                            ui.strong(format!(
+                                "{who} · {} · {}",
+                                record.conversation,
+                                local_time(record.at_ms).unwrap_or_default()
+                            ));
+                            let relevance = match record.relevance {
+                                Relevance::Addressed => "addressed",
+                                Relevance::OwnedArea => "owned area",
+                                Relevance::None => "not addressed",
+                            };
+                            ui.horizontal_wrapped(|ui| {
+                                ui.label(format!("{relevance} · {}", record.verdict));
+                                ui.weak(&record.reason);
+                            });
+                            slack_link(ui, record.permalink.as_deref());
+                            ui.separator();
+                        }
+                        if shown == 0 {
+                            ui.weak("None match this filter.");
+                        }
+                    });
+            });
     }
     fn auto_replies_section(&self, ui: &mut Ui) -> Option<DraftAction> {
         let mut action = None;
@@ -160,14 +228,8 @@ impl DraftsPanel {
                                 if !record.thread_link.is_empty() {
                                     ui.hyperlink_to("Open Slack thread", &record.thread_link);
                                 }
-                                if let Ok(time) =
-                                    jiff::Timestamp::from_millisecond(record.updated_ms)
-                                {
-                                    ui.weak(
-                                        time.to_zoned(jiff::tz::TimeZone::system())
-                                            .strftime("%b %d %H:%M")
-                                            .to_string(),
-                                    );
+                                if let Some(time) = local_time(record.updated_ms) {
+                                    ui.weak(time);
                                 }
                             });
                         }
@@ -340,6 +402,7 @@ impl DraftsPanel {
         if let Some(next) = self.auto_replies_section(ui) {
             action = Some(next);
         }
+        self.triage_section(ui, inbox);
         if self.missing_draft {
             ui.label("This draft is no longer available.");
         }
@@ -1196,6 +1259,15 @@ fn destination(ui: &mut Ui, draft: &Draft, inbox: &Inbox) {
     }
 }
 
+fn local_time(ms: i64) -> Option<String> {
+    let time = jiff::Timestamp::from_millisecond(ms).ok()?;
+    Some(
+        time.to_zoned(jiff::tz::TimeZone::system())
+            .strftime("%b %d %H:%M")
+            .to_string(),
+    )
+}
+
 fn slack_link(ui: &mut Ui, link: Option<&str>) {
     if let Some(link) = link.filter(|s| crate::notify::agent::is_web_url(s)) {
         ui.hyperlink_to("Open Slack message", link)
@@ -1616,6 +1688,51 @@ mod tests {
         fn visible(&mut self, label: &str) -> bool {
             text_center(&self.frame(vec![]).0, label).is_some()
         }
+    }
+
+    #[test]
+    fn triage_section_lists_newest_first_and_switches_filters() {
+        use crate::envoy::triage::{AppAddressee, Record, Relevance};
+        let record = |at_ms, user: &str, verdict: &str, reason: &str| Record {
+            at_ms,
+            event: format!("C123:{at_ms}.000001"),
+            conversation: "C123".into(),
+            thread_ts: None,
+            kind: "mention".into(),
+            user: user.into(),
+            permalink: Some("https://example.slack.com/archives/C123/p1".into()),
+            app_addressee: AppAddressee {
+                value: "karl".into(),
+                why: "mentions Karl".into(),
+            },
+            relevance: Relevance::Addressed,
+            verdict: verdict.into(),
+            reason: reason.into(),
+        };
+        let mut h = Harness::new(vec![]);
+        h.panel.set_triage(&[
+            record(1, "U1", "find_facts", "asks what an alert means"),
+            record(
+                2,
+                "U2",
+                "find_facts_refused",
+                "event addresses someone else",
+            ),
+        ]);
+        assert!(
+            !h.visible("asks what an alert means"),
+            "collapsed by default"
+        );
+        h.click("Triage");
+        let output = h.frame(vec![]).0;
+        let y = |label| text_center(&output, label).unwrap().y;
+        assert!(y("event addresses someone else") < y("asks what an alert means"));
+        assert!(h.visible("Open Slack message"));
+        h.click("Refused (1)");
+        assert!(!h.visible("asks what an alert means"));
+        assert!(h.visible("event addresses someone else"));
+        h.click("Untriaged (0)");
+        assert!(h.visible("None match this filter."));
     }
 
     #[test]

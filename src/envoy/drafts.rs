@@ -282,6 +282,31 @@ impl Draft {
         self.auto_at_ms = None;
         self.automatic = false;
     }
+    /// Pending and on its way to an automatic send: scheduled, automatic, or a reply verifying
+    /// or verified.
+    fn automatic_pending(&self) -> bool {
+        self.status == DraftStatus::Pending
+            && (self.automatic
+                || self.auto_at_ms.is_some()
+                || self
+                    .auto_reply
+                    .as_ref()
+                    .is_some_and(|r| r.verifying || r.verified.is_some()))
+    }
+    /// Clears the verification so the reply is re-checked in full once the Envoy runs; false for
+    /// drafts that aren't automatic replies.
+    fn recheck_later(&mut self) -> bool {
+        match &mut self.auto_reply {
+            Some(request) if self.kind == DraftKind::Reply => {
+                request.verified = None;
+                request.verifying = true;
+                self.auto_at_ms = None;
+                self.automatic = false;
+                true
+            }
+            _ => false,
+        }
+    }
     fn commitment_wording(&self) -> bool {
         let body = super::message::body(&self.text);
         if self.kind == DraftKind::Reply {
@@ -471,30 +496,15 @@ impl DraftQueue {
         };
         let mut interrupted = upgraded;
         for draft in &mut queue.saved.drafts {
-            if draft.status != DraftStatus::Pending
-                || !(draft.automatic
-                    || draft.auto_at_ms.is_some()
-                    || draft
-                        .auto_reply
-                        .as_ref()
-                        .is_some_and(|r| r.verifying || r.verified.is_some()))
-            {
+            if !draft.automatic_pending() {
                 continue;
             }
             interrupted = true;
-            match &mut draft.auto_reply {
-                // Re-checked in full once the Envoy runs again.
-                Some(request) if draft.kind == DraftKind::Reply => {
-                    request.verified = None;
-                    request.verifying = true;
-                    draft.auto_at_ms = None;
-                    draft.automatic = false;
-                    queue.resume.push(draft.id.clone());
-                }
-                _ => {
-                    draft.invalidate_auto_reply("automatic reply paused after restart");
-                    queue.restarted_automatic += 1;
-                }
+            if draft.recheck_later() {
+                queue.resume.push(draft.id.clone());
+            } else {
+                draft.invalidate_auto_reply("automatic reply paused after restart");
+                queue.restarted_automatic += 1;
             }
         }
         for draft in &mut queue.saved.drafts {
@@ -524,12 +534,37 @@ impl DraftQueue {
     pub fn take_restarted_automatic(&mut self) -> usize {
         std::mem::take(&mut self.restarted_automatic)
     }
-    /// When the replies awaiting a restart re-check started waiting; `None` when none wait.
+    /// When the replies awaiting a re-check started waiting; `None` when none wait.
     pub(crate) fn resume_since(&mut self, now: i64) -> Option<i64> {
         (!self.resume.is_empty()).then(|| *self.resume_since_ms.get_or_insert(now))
     }
     pub(crate) fn take_resume(&mut self) -> Vec<String> {
+        // A new wait starts its own window.
+        self.resume_since_ms = None;
         std::mem::take(&mut self.resume)
+    }
+    pub(crate) fn resuming(&self, id: &str) -> bool {
+        self.resume.iter().any(|r| r == id)
+    }
+    /// Sends pending automatic replies back to a full re-check; other automatic drafts don't
+    /// need the session and keep their schedule.
+    /// A failed write keeps the change in memory, so send authority isn't restored.
+    pub(crate) fn requeue_auto_replies(&mut self) -> Result<(), String> {
+        let mut requeued = false;
+        for draft in &mut self.saved.drafts {
+            if draft.automatic_pending() && draft.recheck_later() {
+                requeued = true;
+                if !self.resume.contains(&draft.id) {
+                    self.resume.push(draft.id.clone());
+                }
+            }
+        }
+        if !requeued {
+            return Ok(());
+        }
+        // A loss starts its own wait, even while an earlier one runs.
+        self.resume_since_ms = None;
+        self.save()
     }
 
     pub fn get(&self, id: &str) -> Option<&Draft> {

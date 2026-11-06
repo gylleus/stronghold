@@ -1,7 +1,8 @@
 use super::*;
 use crate::envoy::auto_reply::{self, Context, Identity, Record, Request, Status, Store, Verified};
 
-/// How long a restarted reply waits for a starting session or the user's Slack id.
+/// How long a reply awaiting its re-check waits for a starting or replacement session or the
+/// user's Slack id.
 const RESUME_WAIT_MS: i64 = 120_000;
 /// A reply last changed longer ago may have been answered by a person meanwhile.
 const RESUME_MAX_AGE_MS: i64 = 30 * 60_000;
@@ -220,9 +221,12 @@ impl AppEnvoy {
         let Some(mut draft) = self.queue()?.get(id).cloned() else {
             return Ok(None);
         };
+        // Results wait for the resume's own re-check: one seen while no session runs would hold
+        // the reply.
         if draft.status != DraftStatus::Pending
             || draft.revision != revision
             || !draft.auto_reply.as_ref().is_some_and(|r| r.verifying)
+            || self.drafts.as_ref().is_some_and(|q| q.resuming(id))
         {
             return Ok(None);
         }
@@ -355,15 +359,15 @@ impl AppEnvoy {
         Ok(())
     }
 
-    /// Re-checks replies that were automatic when the app stopped, waiting up to
-    /// [`RESUME_WAIT_MS`] for a starting session or the user's Slack id; without a running Envoy
-    /// the check holds them.
+    /// Re-checks replies that were automatic at a restart or a session loss; once
+    /// [`RESUME_WAIT_MS`] passes without a running Envoy, the check holds them.
     pub fn resume_auto_replies(&mut self, starting: bool, now: i64) -> Vec<Incoming> {
         let Some(since) = self.drafts.as_mut().and_then(|q| q.resume_since(now)) else {
             return Vec::new();
         };
-        // A starting session, or the user's Slack id still resolving, gets a moment.
-        let unready = (self.handle.is_none() && starting)
+        // A starting or replacement session, or the user's Slack id still resolving, gets a
+        // moment.
+        let unready = (self.handle.is_none() && (starting || self.session_lost))
             || (self.handle.is_some() && self.user_id().is_empty());
         if unready && now.saturating_sub(since) < RESUME_WAIT_MS {
             return Vec::new();
@@ -388,7 +392,7 @@ impl AppEnvoy {
                 continue;
             };
             let result = if now.saturating_sub(draft.updated_ms) > RESUME_MAX_AGE_MS {
-                Err("automatic reply paused: too long passed before the restart re-check".into())
+                Err("automatic reply paused: too long passed before its re-check".into())
             } else {
                 self.reply_event(&draft).and_then(|event| {
                     self.check_auto_reply(&event, &draft)?;

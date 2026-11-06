@@ -661,6 +661,7 @@ impl StrongholdApp {
                 .prepare_king_close(plan.targets.iter().map(|t| t.id.clone()), now_s);
         }
         log::info!("control API: closing sessions: {:?}", plan.steps);
+        self.stop_envoy_if_closed(&plan);
         let ids = self.submit_control_actions(
             plan.actions(),
             reply,

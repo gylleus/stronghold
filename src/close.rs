@@ -115,6 +115,25 @@ impl ClosePlan {
     pub fn actions(&self) -> Vec<Action> {
         self.steps.iter().map(CloseStep::action).collect()
     }
+
+    /// The terminal whose close step ends `handle`: `handle` itself, or one closing its whole tab.
+    pub fn closing_step<'a>(&'a self, handle: &str, terminals: &[Terminal]) -> Option<&'a str> {
+        let tab = |h: &str| {
+            terminals
+                .iter()
+                .find(|t| t.handle == h)
+                .and_then(|t| t.tab_id.as_deref())
+        };
+        self.steps.iter().find_map(|step| match step {
+            CloseStep::CloseTerminal {
+                handle: h,
+                tab: whole,
+            } if h == handle || (*whole && tab(h).is_some() && tab(h) == tab(handle)) => {
+                Some(h.as_str())
+            }
+            _ => None,
+        })
+    }
 }
 
 /// Whether `node`'s dispatch still counts as running (not settled), so it needs fencing.

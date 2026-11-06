@@ -294,6 +294,12 @@ fn evidence(
 ) -> Option<Vec<String>> {
     let reference = reference.trim();
     let op = call.input["op"].as_str().unwrap_or_default();
+    if matches!(class, Class::File | Class::Git)
+        && let Some(cited) = branch_ref(reference)
+    {
+        let lined = code_path(reference).len() < reference.len();
+        return cited.and_then(|c| branch_evidence(class, call, op, c, lined));
+    }
     if matches!(class, Class::File | Class::Git) && call.name != "Grep" && op != "git_grep" {
         let path = call.input["file_path"]
             .as_str()
@@ -431,6 +437,67 @@ fn evidence(
         }
         Class::File | Class::Git | Class::Lookup | Class::Unverified => None,
     }
+}
+
+/// Rev spellings a cited ref may use for origin's default branch, the only branch git lookups
+/// read; `git_grep` prints the long form.
+const DEFAULT_REVS: [&str; 6] = [
+    "origin/main",
+    "origin/master",
+    "origin/HEAD",
+    "refs/remotes/origin/main",
+    "refs/remotes/origin/master",
+    "refs/remotes/origin/HEAD",
+];
+
+/// A ref naming a branch, `<repo>@<rev>:<path>[:line]`, as `(repo, rev, path)`; `Some(None)`
+/// for a `<repo>@…` ref without that shape, which no read verifies.
+fn branch_ref(reference: &str) -> Option<Option<(&str, &str, &str)>> {
+    let (repo, rest) = code_path(reference).split_once('@')?;
+    match rest.split_once(':') {
+        Some((rev, path)) => Some(Some((repo, rev, path))),
+        // A path with `@` in a folder name (`node_modules/@scope/…`) has a `/` before it.
+        None if !repo.contains('/') => Some(None),
+        None => None,
+    }
+}
+
+/// Only a git lookup on the ref's repo and exact path shows a default-branch file; a Read of a
+/// checkout with the same path never does. A log shows commits, not a line's content.
+fn branch_evidence(
+    class: Class,
+    call: &Call,
+    op: &str,
+    (repo, rev, path): (&str, &str, &str),
+    lined: bool,
+) -> Option<Vec<String>> {
+    let name = |r: &'_ str| {
+        r.trim_end_matches('/')
+            .rsplit('/')
+            .next()
+            .unwrap_or(r)
+            .to_owned()
+    };
+    let same_repo = call.input["repo"]
+        .as_str()
+        .is_some_and(|r| name(r) == name(repo));
+    if class != Class::Git
+        || !DEFAULT_REVS.contains(&rev)
+        || !same_repo
+        || (op == "git_log" && lined)
+    {
+        return None;
+    }
+    if op == "git_grep" {
+        let lines: Vec<String> = call
+            .output
+            .lines()
+            .filter(|l| l.split(':').nth(1) == Some(path))
+            .map(str::to_owned)
+            .collect();
+        return (!lines.is_empty()).then_some(lines);
+    }
+    (call.input["path"].as_str() == Some(path)).then(|| vec![call.output.clone()])
 }
 
 /// Whether `path` is the file `reference` cites: the same path, or ending in a dir/file tail of

@@ -852,3 +852,159 @@ fn a_grep_of_one_file_binds_through_its_path() {
         "a directory grep needs path prefixes"
     );
 }
+
+const RULE: &str = "groups:\n  - name: checkout\n    rules:\n      - alert: CheckoutErrorRateHigh\n        for: 15m\n";
+
+fn git(op: &str, repo: &str, path: Option<&str>, output: &str) -> String {
+    let mut input = json!({"op": op, "repo": repo});
+    if let Some(path) = path {
+        input["path"] = json!(path);
+    }
+    call(
+        "t1",
+        "mcp__stronghold__fact_lookup",
+        input,
+        json!([{"type": "text", "text": output}]),
+        false,
+    )
+}
+
+#[test]
+fn a_default_branch_ref_binds_only_a_git_read_of_that_repo_and_path() {
+    let quote = "- alert: CheckoutErrorRateHigh";
+    let claim = "The alert is defined in the checkout rules";
+    let cited = |reference: &str| fact(Kind::Code, reference, quote, claim);
+    let show = git(
+        "git_show",
+        "infra",
+        Some("monitoring/rules/checkout.yaml"),
+        RULE,
+    );
+    let main_ref = "infra@origin/main:monitoring/rules/checkout.yaml:4";
+    assert!(check(&show, cited(main_ref), &[]));
+    let absolute = git(
+        "git_show",
+        "/home/k/repo/infra/",
+        Some("monitoring/rules/checkout.yaml"),
+        RULE,
+    );
+    assert!(
+        check(&absolute, cited(main_ref), &[]),
+        "repo as a checkout root"
+    );
+    let grep = git(
+        "git_grep",
+        "infra",
+        None,
+        "refs/remotes/origin/main:monitoring/rules/checkout.yaml:4:      - alert: CheckoutErrorRateHigh",
+    );
+    assert!(check(&grep, cited(main_ref), &[]));
+    let printed = "infra@refs/remotes/origin/main:monitoring/rules/checkout.yaml:4";
+    assert!(
+        check(&grep, cited(printed), &[]),
+        "the rev as git grep prints it"
+    );
+    let log = git(
+        "git_log",
+        "infra",
+        Some("monitoring/rules/checkout.yaml"),
+        "a1b2c3d 2026-01-15T09:30:03+00:00 - alert: CheckoutErrorRateHigh added",
+    );
+    assert!(
+        !check(&log, cited(main_ref), &[]),
+        "a log doesn't show a line"
+    );
+    for wrong in [
+        "infra@origin/main:monitoring/rules/other.yaml:4",
+        "infra@main:monitoring/rules/checkout.yaml:4",
+        "web@origin/main:monitoring/rules/checkout.yaml:4",
+        "infra@feature-x:monitoring/rules/checkout.yaml:4",
+        "infra@origin/main:rules/checkout.yaml:4",
+    ] {
+        assert!(!check(&show, cited(wrong), &[]), "{wrong}");
+        assert!(!check(&grep, cited(wrong), &[]), "{wrong}");
+    }
+}
+
+#[test]
+fn a_worktree_read_never_verifies_a_default_branch_ref() {
+    let r = repo();
+    let file = r.root.join("wt-infra/monitoring/rules/checkout.yaml");
+    std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+    std::fs::write(&file, RULE).unwrap();
+    let read = call(
+        "t1",
+        "Read",
+        json!({"file_path": file}),
+        json!("     4\t      - alert: CheckoutErrorRateHigh"),
+        false,
+    );
+    // Carries a git lookup's repo and path, so only the class keeps it from binding.
+    let grep = call(
+        "t1",
+        "Grep",
+        json!({"pattern": "alert:", "path": file, "repo": "infra"}),
+        json!("      - alert: CheckoutErrorRateHigh"),
+        false,
+    );
+    let absolute = format!("infra@origin/main:{}:4", file.display());
+    let quote = "- alert: CheckoutErrorRateHigh";
+    let claim = "The alert is defined in the checkout rules";
+    let roots = [r.root.clone()];
+    for main in [
+        "infra@origin/main:monitoring/rules/checkout.yaml:4",
+        "@origin/main:monitoring/rules/checkout.yaml:4",
+        "infra@origin/main/monitoring/rules/checkout.yaml:4",
+        "infra@main/monitoring/rules/checkout.yaml:4",
+        "infra@remotes/origin/main/monitoring/rules/checkout.yaml:4",
+        "infra@ origin/main/monitoring/rules/checkout.yaml:4",
+    ] {
+        assert!(
+            !check(&read, fact(Kind::Code, main, quote, claim), &roots),
+            "{main}"
+        );
+    }
+    assert!(!check(
+        &grep,
+        fact(Kind::Code, &absolute, quote, claim),
+        &roots
+    ));
+    let scoped = r.root.join("web/node_modules/@acme/ui/index.ts");
+    std::fs::create_dir_all(scoped.parent().unwrap()).unwrap();
+    std::fs::write(
+        &scoped,
+        "export const alertName = 'CheckoutErrorRateHigh';\n",
+    )
+    .unwrap();
+    let scoped_read = call(
+        "t1",
+        "Read",
+        json!({"file_path": scoped}),
+        json!("     1\texport const alertName = 'CheckoutErrorRateHigh';"),
+        false,
+    );
+    let name = "export const alertName = 'CheckoutErrorRateHigh'";
+    assert!(
+        check(
+            &scoped_read,
+            fact(
+                Kind::Code,
+                "web/node_modules/@acme/ui/index.ts:1",
+                name,
+                claim
+            ),
+            &roots
+        ),
+        "a scoped package path is a plain path"
+    );
+    assert!(check(
+        &read,
+        fact(
+            Kind::Code,
+            "wt-infra/monitoring/rules/checkout.yaml:4",
+            quote,
+            claim
+        ),
+        &roots
+    ));
+}

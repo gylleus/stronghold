@@ -1127,3 +1127,178 @@ fn only_the_authors_own_words_count_as_a_question_or_a_tag() {
         "event addresses someone else"
     );
 }
+
+/// One logic tick's view of the session: its saved identity and, once it runs, the same handle.
+fn follow_as(
+    r: &mut Rig,
+    identity: Option<&str>,
+    running: Option<&str>,
+    now: i64,
+) -> Vec<Incoming> {
+    let settings = r.core.settings.clone();
+    let (error, notices) = r
+        .core
+        .follow_session(identity, running, &settings, false, &[], now);
+    assert_eq!(error, None);
+    notices
+}
+
+/// A session that runs as `running`, or is gone when `None`.
+fn follow(r: &mut Rig, running: Option<&str>, now: i64) -> Vec<Incoming> {
+    follow_as(r, running, running, now)
+}
+
+#[test]
+fn a_lost_session_resumes_with_a_fresh_veto_when_an_envoy_starts_within_two_minutes() {
+    let mut r = Rig::new();
+    let before = r.scheduled();
+    let lost = now_ms() - 60_000;
+    assert!(follow(&mut r, None, lost).is_empty());
+    let paused = r.core.drafts()[0].clone();
+    assert!(paused.auto_reply.as_ref().unwrap().verifying);
+    assert!(!paused.allows_auto() && !paused.awaits_user());
+    assert_eq!(r.core.auto_replies()[0].status, Status::Reserved);
+    r.core.auto_approve(before.auto_at_ms.unwrap()).unwrap();
+    assert_eq!(r.core.drafts()[0].status, DraftStatus::Pending);
+    let resumed = now_ms();
+    assert!(follow(&mut r, None, resumed).is_empty(), "still waiting");
+    assert!(follow(&mut r, Some("envoy-2"), resumed).is_empty());
+    r.settle(|c| c.drafts()[0].auto_at_ms.is_some());
+    let d = r.core.drafts()[0].clone();
+    assert!(d.auto_at_ms.unwrap() >= resumed + 15_000);
+    assert_eq!(r.core.auto_replies().len(), 1);
+    r.core.auto_approve(d.auto_at_ms.unwrap()).unwrap();
+    r.settle(|c| c.auto_replies()[0].status == Status::Sent);
+    assert_eq!(r.fake.sent.lock().unwrap().len(), 1);
+}
+
+#[test]
+fn a_lost_session_holds_its_reply_with_a_notice_after_two_minutes() {
+    let mut r = Rig::new();
+    r.scheduled();
+    let lost = now_ms();
+    assert!(follow(&mut r, None, lost).is_empty());
+    assert!(follow(&mut r, None, lost + 119_000).is_empty());
+    assert_eq!(follow(&mut r, None, lost + 120_000).len(), 1);
+    let d = &r.core.drafts()[0];
+    assert!(d.awaits_user());
+    assert_eq!(
+        d.auto_reply.as_ref().unwrap().hold.as_deref(),
+        Some("Envoy is stopped or paused")
+    );
+    assert_eq!(r.core.auto_replies()[0].status, Status::Cancelled);
+    assert!(r.fake.sent.lock().unwrap().is_empty());
+}
+
+#[test]
+fn a_second_loss_gets_its_own_two_minutes() {
+    let mut r = Rig::new();
+    r.scheduled();
+    let first = now_ms() - 3_600_000;
+    follow(&mut r, None, first);
+    follow(&mut r, Some("envoy-2"), first + 1_000);
+    r.settle(|c| c.drafts()[0].auto_at_ms.is_some());
+    let second = now_ms();
+    assert!(follow(&mut r, None, second).is_empty());
+    assert!(follow(&mut r, None, second + 119_000).is_empty());
+    assert!(r.core.drafts()[0].auto_reply.as_ref().unwrap().verifying);
+}
+
+#[test]
+fn a_stop_after_a_loss_cancels_the_waiting_reply() {
+    let mut r = Rig::new();
+    r.scheduled();
+    follow(&mut r, None, now_ms());
+    r.core.stop_session("envoy-2", "envoy-2");
+    let d = r.core.drafts()[0].clone();
+    assert!(d.awaits_user());
+    assert_eq!(d.auto_reply.unwrap().hold.as_deref(), Some("Envoy stopped"));
+    assert!(follow(&mut r, Some("envoy-3"), now_ms()).is_empty());
+    r.core.poll_updates();
+    assert!(r.core.drafts()[0].auto_at_ms.is_none(), "nothing resumes");
+}
+
+#[test]
+fn a_failed_write_at_a_loss_still_takes_send_authority_away() {
+    let mut r = Rig::new();
+    let d = r.scheduled();
+    let failure = r
+        .dir
+        .path()
+        .join(crate::envoy::drafts::DRAFTS_FILE)
+        .with_extension("json.tmp");
+    std::fs::create_dir(&failure).unwrap();
+    follow(&mut r, None, now_ms());
+    assert!(r.core.error.is_some());
+    assert!(r.core.drafts()[0].auto_at_ms.is_none());
+    follow(&mut r, Some("envoy"), now_ms());
+    r.core.auto_approve(d.auto_at_ms.unwrap()).unwrap();
+    assert_eq!(
+        r.core.drafts()[0].status,
+        DraftStatus::Pending,
+        "no send at the old deadline"
+    );
+}
+
+#[test]
+fn a_confirmed_close_keeps_the_envoy_off_until_its_terminal_goes_or_the_close_fails() {
+    let mut r = Rig::new();
+    r.scheduled();
+    r.core.stop_session("envoy", "envoy");
+    assert!(r.core.drafts()[0].awaits_user());
+    // The closing terminal is still listed, or its session is still recovering, for a moment.
+    follow(&mut r, Some("envoy"), now_ms());
+    follow_as(&mut r, Some("envoy"), None, now_ms());
+    follow(&mut r, Some("envoy"), now_ms());
+    assert_eq!(r.core.handle, None);
+    assert!(
+        r.request(r.args()).is_err(),
+        "the closing session's tools are refused"
+    );
+    follow(&mut r, None, now_ms());
+    follow(&mut r, Some("envoy-2"), now_ms());
+    assert_eq!(r.core.handle.as_deref(), Some("envoy-2"));
+    // A whole-tab close through a sibling: only that close's failure hands the session back.
+    r.core.stop_session("envoy-2", "sibling");
+    r.core.close_failed("envoy-2");
+    follow(&mut r, Some("envoy-2"), now_ms());
+    assert_eq!(r.core.handle, None);
+    r.core.close_failed("sibling");
+    follow(&mut r, Some("envoy-2"), now_ms());
+    assert_eq!(r.core.handle.as_deref(), Some("envoy-2"));
+}
+
+#[test]
+fn a_verification_in_flight_at_the_loss_waits_for_the_fresh_check() {
+    let mut r = Rig::new();
+    let (entered, release) = r.fake.pause("users.info");
+    r.request(r.args()).unwrap();
+    entered.recv_timeout(Duration::from_secs(5)).unwrap();
+    follow(&mut r, None, now_ms());
+    release.send(()).unwrap();
+    let deadline = Instant::now() + Duration::from_millis(300);
+    while Instant::now() < deadline {
+        r.core.poll_updates();
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    let request = r.core.drafts()[0].auto_reply.clone().unwrap();
+    assert!(request.verifying && request.hold.is_none(), "{request:?}");
+    follow(&mut r, Some("envoy-2"), now_ms());
+    r.settle(|c| c.drafts()[0].auto_at_ms.is_some());
+}
+
+#[test]
+fn an_automatic_send_already_queued_still_goes_out_after_a_loss() {
+    let mut r = Rig::new();
+    let d = r.scheduled();
+    // Holds the worker on a thread read, so the send waits in its queue.
+    let (entered, release) = r.fake.pause("conversations.replies");
+    let (reply, _result) = crate::control::Reply::pair();
+    r.core.envoy_event(&json!({"id": r.event.id()}), reply);
+    entered.recv_timeout(Duration::from_secs(5)).unwrap();
+    r.core.auto_approve(d.auto_at_ms.unwrap()).unwrap();
+    follow(&mut r, None, now_ms());
+    release.send(()).unwrap();
+    r.settle(|c| c.auto_replies()[0].status == Status::Sent);
+    assert_eq!(r.fake.sent.lock().unwrap().len(), 1);
+}

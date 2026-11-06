@@ -1,11 +1,9 @@
 //! Headless GPU screenshots of the real terminal pane; never creates a window or sends input.
 //! `STRONGHOLD_DATA_DIR=/tmp/prompt-pane cargo run --example prompt_pane -- --shot OUT_DIR`
-use eframe::{egui, egui_wgpu, wgpu};
-use std::{
-    future::Future,
-    sync::Arc,
-    task::{Context, Poll, Wake, Waker},
-};
+#[path = "support/headless.rs"]
+mod headless;
+
+use eframe::egui;
 use stronghold::{
     actions::{Action, ActionResult},
     chat::ChatItem,
@@ -20,24 +18,6 @@ use stronghold::{
     },
 };
 
-fn block_on<T>(future: impl Future<Output = T>) -> T {
-    struct Thread(std::thread::Thread);
-    impl Wake for Thread {
-        fn wake(self: Arc<Self>) {
-            self.0.unpark();
-        }
-    }
-    let waker = Waker::from(Arc::new(Thread(std::thread::current())));
-    let mut cx = Context::from_waker(&waker);
-    let mut future = std::pin::pin!(future);
-    loop {
-        match future.as_mut().poll(&mut cx) {
-            Poll::Ready(v) => return v,
-            Poll::Pending => std::thread::park(),
-        }
-    }
-}
-
 fn main() {
     let args: Vec<String> = std::env::args().collect();
     let at = args
@@ -46,9 +26,7 @@ fn main() {
         .expect("--shot OUT_DIR required");
     let out = args.get(at + 1).expect("output directory");
     std::fs::create_dir_all(out).unwrap();
-    let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle());
-    let adapter = block_on(instance.request_adapter(&Default::default())).unwrap();
-    let (device, queue) = block_on(adapter.request_device(&Default::default())).unwrap();
+    let gpu = headless::Gpu::new();
     let mut sources: Vec<ExpectedPrompt> = serde_json::from_str(include_str!(
         "../tests/fixtures/prompts/structured-sources.json"
     ))
@@ -239,146 +217,59 @@ fn main() {
             egui::Theme::Dark
         });
         let size = [width, 900];
-        let format = wgpu::TextureFormat::Rgba8Unorm;
-        let mut renderer = egui_wgpu::Renderer::new(&device, format, Default::default());
-        let mut jobs = vec![];
-        for frame in 0..12 {
-            let events = if (screen_tab || name == "back-to-chat") && (3..6).contains(&frame) {
-                let pos = egui::pos2(if screen_tab { 98.0 } else { 33.0 }, 54.0);
-                vec![if frame == 3 {
-                    egui::Event::PointerMoved(pos)
+        let inputs: Vec<_> = (0..12)
+            .map(|frame| {
+                let events = if (screen_tab || name == "back-to-chat") && (3..6).contains(&frame) {
+                    let pos = egui::pos2(if screen_tab { 98.0 } else { 33.0 }, 54.0);
+                    vec![if frame == 3 {
+                        egui::Event::PointerMoved(pos)
+                    } else {
+                        egui::Event::PointerButton {
+                            pos,
+                            button: egui::PointerButton::Primary,
+                            pressed: frame == 4,
+                            modifiers: egui::Modifiers::NONE,
+                        }
+                    }]
+                } else if scroll && frame == 7 {
+                    vec![
+                        egui::Event::PointerMoved(egui::pos2(width as f32 / 2.0, 500.0)),
+                        egui::Event::MouseWheel {
+                            unit: egui::MouseWheelUnit::Point,
+                            delta: egui::vec2(0.0, -20000.0),
+                            modifiers: egui::Modifiers::NONE,
+                            phase: egui::TouchPhase::Move,
+                        },
+                    ]
                 } else {
-                    egui::Event::PointerButton {
-                        pos,
-                        button: egui::PointerButton::Primary,
-                        pressed: frame == 4,
-                        modifiers: egui::Modifiers::NONE,
-                    }
-                }]
-            } else if scroll && frame == 7 {
-                vec![
-                    egui::Event::PointerMoved(egui::pos2(width as f32 / 2.0, 500.0)),
-                    egui::Event::MouseWheel {
-                        unit: egui::MouseWheelUnit::Point,
-                        delta: egui::vec2(0.0, -20000.0),
-                        modifiers: egui::Modifiers::NONE,
-                        phase: egui::TouchPhase::Move,
-                    },
-                ]
-            } else {
-                vec![]
-            };
-            let mut output = ctx.run_ui(
-                egui::RawInput {
-                    screen_rect: Some(egui::Rect::from_min_size(
-                        egui::Pos2::ZERO,
-                        egui::vec2(width as f32, 900.0),
-                    )),
-                    max_texture_side: Some(8192),
-                    time: Some(frame as f64 / 10.0),
-                    events,
-                    ..Default::default()
-                },
-                |ui| {
-                    egui::CentralPanel::default().show(ui, |ui| {
-                        let response = ui::terminal::terminal_panel(
-                            ui,
-                            &node,
-                            Some(&screen),
-                            PanelInput {
-                                state: &mut state,
-                                review_rows: &[],
-                                terminal: Some(&terminal),
-                                sampled_prompt: None,
-                                sampled_pending: None,
-                                prompt_transcript: None,
-                                conversation: Some(&mut view),
-                                is_node: &|_| false,
-                            },
-                            100,
-                        );
-                        assert!(response.requests.is_empty(), "capture never sends input");
-                    });
-                },
-            );
-            for (id, delta) in &output.textures_delta.set {
-                for patch in delta {
-                    renderer.update_texture(&device, &queue, *id, patch);
-                }
-            }
-            output.textures_delta.clear();
-            jobs = ctx.tessellate(output.shapes, output.pixels_per_point);
-        }
-        assert_eq!(state.show_screen, screen_tab, "tab interaction: {name}");
-        let extent = wgpu::Extent3d {
-            width: size[0],
-            height: size[1],
-            depth_or_array_layers: 1,
-        };
-        let texture = device.create_texture(&wgpu::TextureDescriptor {
-            label: Some("prompt pane capture"),
-            size: extent,
-            mip_level_count: 1,
-            sample_count: 1,
-            dimension: wgpu::TextureDimension::D2,
-            format,
-            usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
-            view_formats: &[],
-        });
-        let view = texture.create_view(&Default::default());
-        let screen = egui_wgpu::ScreenDescriptor {
-            size_in_pixels: size,
-            pixels_per_point: 1.0,
-        };
-        let mut encoder = device.create_command_encoder(&Default::default());
-        let commands = renderer.update_buffers(&device, &queue, &mut encoder, &jobs, &screen);
-        {
-            let pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-                label: None,
-                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                    view: &view,
-                    depth_slice: None,
-                    resolve_target: None,
-                    ops: wgpu::Operations {
-                        load: wgpu::LoadOp::Clear(wgpu::Color::BLACK),
-                        store: wgpu::StoreOp::Store,
-                    },
-                })],
-                ..Default::default()
-            });
-            renderer.render(&mut pass.forget_lifetime(), &jobs, &screen);
-        }
-        let stride = (size[0] * 4).div_ceil(256) * 256;
-        let buffer = device.create_buffer(&wgpu::BufferDescriptor {
-            label: None,
-            size: (stride * size[1]) as u64,
-            usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
-            mapped_at_creation: false,
-        });
-        encoder.copy_texture_to_buffer(
-            texture.as_image_copy(),
-            wgpu::TexelCopyBufferInfo {
-                buffer: &buffer,
-                layout: wgpu::TexelCopyBufferLayout {
-                    offset: 0,
-                    bytes_per_row: Some(stride),
-                    rows_per_image: Some(size[1]),
-                },
-            },
-            extent,
-        );
-        queue.submit(commands.into_iter().chain([encoder.finish()]));
-        buffer
-            .slice(..)
-            .map_async(wgpu::MapMode::Read, |r| r.unwrap());
-        device.poll(wgpu::PollType::wait_indefinitely()).unwrap();
-        let mapped = buffer.slice(..).get_mapped_range().unwrap();
-        let pixels: Vec<_> = mapped
-            .chunks(stride as usize)
-            .flat_map(|row| row[..size[0] as usize * 4].iter().copied())
+                    vec![]
+                };
+                headless::input(size, frame as f64 / 10.0, events)
+            })
             .collect();
         let path = format!("{out}/{name}.png");
-        image::save_buffer(&path, &pixels, size[0], size[1], image::ColorType::Rgba8).unwrap();
+        gpu.capture(&ctx, size, inputs, &path, |ui| {
+            egui::CentralPanel::default().show(ui, |ui| {
+                let response = ui::terminal::terminal_panel(
+                    ui,
+                    &node,
+                    Some(&screen),
+                    PanelInput {
+                        state: &mut state,
+                        review_rows: &[],
+                        terminal: Some(&terminal),
+                        sampled_prompt: None,
+                        sampled_pending: None,
+                        prompt_transcript: None,
+                        conversation: Some(&mut view),
+                        is_node: &|_| false,
+                    },
+                    100,
+                );
+                assert!(response.requests.is_empty(), "capture never sends input");
+            });
+        });
+        assert_eq!(state.show_screen, screen_tab, "tab interaction: {name}");
         println!(
             "{name}: {} → {path}",
             pending.as_ref().map_or("prose", |p| if p.supported() {
