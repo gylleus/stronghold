@@ -8,13 +8,14 @@ use crate::control::protocol::Params;
 use crate::control::server::now_ms;
 use crate::control::view::{
     AgentView, AlertView, AttentionEntryView, AttentionQueueView, ClanSummary, PromptView,
-    QuotasView, RunView, WhipLogView, WhipView,
+    QuotasView, ReportView, RunView, WhipLogView, WhipView,
 };
 use crate::control::{ControlError, ErrorCode};
 use crate::health::HealthReport;
 use crate::mcp::backend::{CallError, Control, NOT_RUNNING};
 use crate::quota::format_duration;
 use crate::review::mark::Origin;
+use crate::ui::clan_view::format_age;
 
 /// Agents `list_agents` returns by default, and at most.
 pub const DEFAULT_LIST_LIMIT: usize = 50;
@@ -198,8 +199,17 @@ pub fn definitions() -> Vec<Value> {
             "Read separate slots and reports sections: slots are {user}'s keybind-assigned Audience \
              entries; reports never assign Audience membership. Reports include summaries and links, \
              with questions/blockers first, then done. Envoy items expose item_id, kind, thread, severity, queued answer, draft ids/destinations/first lines and stuck fixes; urgent items sort first. Closed reports stay until acknowledged. \
-             Works from saved data while Stronghold is down.",
-            object(json!({}), &[]),
+             Every report shows its age, recent activity and any deadline. Envoy asks that expired (deadline passed, idle, \
+             superseded) leave the queue; they are counted, and listed with include_expired. Works from saved data while Stronghold is down.",
+            object(
+                json!({
+                    "sort": {"type": "string", "enum": ["priority", "newest", "oldest"], "default": "priority",
+                        "description": "priority: questions and blockers first (default). newest/oldest: by last activity."},
+                    "include_expired": {"type": "boolean", "default": false,
+                        "description": "Also list expired Envoy asks (kept 30 days)."},
+                }),
+                &[],
+            ),
             READ,
         ),
         tool(
@@ -542,7 +552,7 @@ pub fn call(
             ))
         })(),
         "clan_status" => clan_status(control),
-        "attention_queue" => attention_queue(control),
+        "attention_queue" => attention_queue(control, &p),
         "list_agents" => list_agents(control, &p),
         "get_agent" => get_agent(control, &p),
         "send_to_agent" => send_to_agent(control, origin, &p),
@@ -661,7 +671,7 @@ fn clan_status(control: &mut dyn Control) -> ToolResult {
     let attention = s
         .status
         .get("attention_queue")
-        .map(|queue| attention_output(queue, fallback, now))
+        .map(|queue| attention_output(queue, fallback, now, AttentionOptions::default()))
         .transpose()?;
     if let Some(attention) = &attention {
         text.push_str(&format!("\n{}", attention.text));
@@ -688,20 +698,89 @@ fn clan_status(control: &mut dyn Control) -> ToolResult {
     Ok(ToolOutput::ok(text, structured))
 }
 
-fn attention_queue(control: &mut dyn Control) -> ToolResult {
-    let (queue, fallback) = with_fallback(control, |c| c.call("attention_queue", Value::Null))?;
-    attention_output(&queue, fallback, now_ms())
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+enum Sort {
+    #[default]
+    Priority,
+    Newest,
+    Oldest,
 }
 
-fn attention_output(queue: &Value, fallback: bool, now: i64) -> ToolResult {
+#[derive(Debug, Default, Clone, Copy)]
+struct AttentionOptions {
+    sort: Sort,
+    include_expired: bool,
+}
+
+fn attention_queue(control: &mut dyn Control, p: &Params) -> ToolResult {
+    let sort = match p.str("sort")?.map(str::trim) {
+        None | Some("" | "priority") => Sort::Priority,
+        Some("newest") => Sort::Newest,
+        Some("oldest") => Sort::Oldest,
+        Some(other) => {
+            return Err(Error::Args(format!(
+                "unknown sort {other:?}; use priority, newest or oldest"
+            )));
+        }
+    };
+    let options = AttentionOptions {
+        sort,
+        include_expired: p.bool("include_expired")?.unwrap_or(false),
+    };
+    let (queue, fallback) = with_fallback(control, |c| c.call("attention_queue", Value::Null))?;
+    attention_output(&queue, fallback, now_ms(), options)
+}
+
+/// When a report began; an older app sends no `created_ms`.
+fn created(e: &AttentionEntryView, r: &ReportView) -> i64 {
+    if r.created_ms > 0 {
+        r.created_ms
+    } else {
+        e.queued_at_ms
+    }
+}
+
+fn last_activity(e: &AttentionEntryView) -> i64 {
+    e.report
+        .as_ref()
+        .map_or(e.queued_at_ms, |r| r.last_activity_ms.max(created(e, r)))
+}
+
+fn timing(e: &AttentionEntryView, r: &ReportView, now: i64) -> String {
+    crate::agent_reports::AskMeta {
+        created_ms: created(e, r),
+        last_activity_ms: last_activity(e),
+        deadline_ms: r.deadline_ms,
+        restored_ms: None,
+    }
+    .describe(now)
+}
+
+fn attention_output(
+    queue: &Value,
+    fallback: bool,
+    now: i64,
+    options: AttentionOptions,
+) -> ToolResult {
     // An open window may still serve the old combined queue after the MCP binary updates.
-    let sections: AttentionQueueView = if let Some(entries) = queue.get("entries") {
+    let mut sections: AttentionQueueView = if let Some(entries) = queue.get("entries") {
         let entries: Vec<AttentionEntryView> = parse(entries)?;
         let (reports, slots) = entries.into_iter().partition(|e| e.report.is_some());
-        AttentionQueueView { slots, reports }
+        AttentionQueueView {
+            slots,
+            reports,
+            expired: Vec::new(),
+        }
     } else {
         parse(queue)?
     };
+    match options.sort {
+        Sort::Priority => {}
+        Sort::Newest => sections
+            .reports
+            .sort_by_key(|e| std::cmp::Reverse(last_activity(e))),
+        Sort::Oldest => sections.reports.sort_by_key(last_activity),
+    }
     let mut lines = vec![if fallback {
         "Attention queue (saved; Stronghold isn't running, membership may be stale):".to_owned()
     } else {
@@ -733,11 +812,12 @@ fn attention_output(queue: &Value, fallback: bool, now: i64) -> ToolResult {
         if let Some(report) = &e.report {
             if let Some(item) = &report.envoy {
                 lines.push(format!(
-                    "- Envoy item {} · {} · {} · {}{}{}",
+                    "- Envoy item {} · {} · {} · {} · {}{}{}",
                     report.item_id.as_deref().unwrap_or("unknown"),
                     item.kind.name(),
                     item.thread.as_deref().unwrap_or(&item.key),
                     item.severity.name(),
+                    timing(e, report, now),
                     if item.kind == crate::agent_reports::EnvoyItemKind::Draft {
                         String::new()
                     } else {
@@ -762,7 +842,7 @@ fn attention_output(queue: &Value, fallback: bool, now: i64) -> ToolResult {
                 report.kind,
                 e.label,
                 e.node_id,
-                since(now, e.queued_at_ms),
+                timing(e, report, now),
                 report.summary,
                 report
                     .url
@@ -772,11 +852,44 @@ fn attention_output(queue: &Value, fallback: bool, now: i64) -> ToolResult {
             ));
         }
     }
-    Ok(ToolOutput::ok(
-        lines.join("\n"),
-        json!({"source": if fallback { "saved" } else { "live" }, "fallback": fallback,
-            "slots": sections.slots, "reports": sections.reports}),
-    ))
+    let expired = &sections.expired;
+    if options.include_expired {
+        lines.push("Expired Envoy asks (restore from Reports → Expired):".into());
+        if expired.is_empty() {
+            lines.push("Empty.".into());
+        }
+        for x in expired {
+            lines.push(format!(
+                "- {} · {} {} ago · {} · age {} · {}{}{}",
+                x.item_id,
+                x.reason.name(),
+                format_age(now - x.expired_at_ms),
+                x.thread.as_deref().unwrap_or(&x.key),
+                format_age(now - x.created_ms),
+                x.summary,
+                x.note
+                    .as_ref()
+                    .map(|n| format!(" · {n}"))
+                    .unwrap_or_default(),
+                if x.restorable {
+                    ""
+                } else {
+                    " · not restorable"
+                },
+            ));
+        }
+    } else if !expired.is_empty() {
+        lines.push(format!(
+            "Expired Envoy asks: {} (Reports → Expired)",
+            expired.len()
+        ));
+    }
+    let mut structured = json!({"source": if fallback { "saved" } else { "live" }, "fallback": fallback,
+        "slots": sections.slots, "reports": sections.reports, "expired_count": expired.len()});
+    if options.include_expired {
+        structured["expired"] = json!(expired);
+    }
+    Ok(ToolOutput::ok(lines.join("\n"), structured))
 }
 
 /// Live review evidence embedded in a status report.

@@ -46,7 +46,7 @@ Every tool returns a compact, chat-ready text block. Most also return `structure
 | Tool | Arguments | Control method | Hints |
 |---|---|---|---|
 | `clan_status` | – | `status`, `agents` ×4, `quotas` | read-only |
-| `attention_queue` | – | `attention_queue` (saved queue when the app is down) | read-only |
+| `attention_queue` | `sort` (`priority` \| `newest` \| `oldest`), `include_expired` (default false) | `attention_queue` (saved queue when the app is down) | read-only |
 | `list_agents` | `state`, `kind` (string or list), `run`, `repo`, `needs_input`, `live`, `parked`, `include_history` (default false), `text`, `limit` (default 50, max 500) | `agents` | read-only |
 | `get_agent` | `id`, `lines` (default 40) | `agent` | read-only |
 | `send_to_agent` | `id`, `text`, `submit` (default true) | `send` | destructive |
@@ -74,7 +74,7 @@ Every tool returns a compact, chat-ready text block. Most also return `structure
 | `report_to_karl` | `kind` (`done` \| `question` \| `blocked` \| `todo`), `summary`, `action?`, `action_type?`, `url?` | – (durable caller-node report, online or offline) | not destructive |
 | `tell_king` (deprecated) | `message`, `kind` (`info` \| `question` \| `blocked`), `url` | – (compatibility report; `info` → `done`) | not destructive |
 | `king_inbox` (deprecated) | `limit` (default 20, max 100) | – (legacy inbox read) | read-only |
-| `ask_user` | `question`, `context`, `severity` (`info` \| `warn` \| `urgent`), `url`, `thread` (Envoy only) | `ask` | not destructive |
+| `ask_user` | `question`, `context`, `severity` (`info` \| `warn` \| `urgent`), `url`; Envoy only: `thread`, `key`, `replaces`, `deadline` | `ask` | not destructive |
 | `finish_session` | `summary`, `approval` (`user` \| `trivial`), `outcome` (`done` \| `handed_over` \| `abandoned`), `pr_url`, `force` | `finish` (a `dry_run` check, then the real one) | destructive |
 | `spawn_session` | `mode` (`worktree` \| `new_worktree` \| `worker`), `prompt`, plus `worktree`, `repo` + `name`, `base_branch`, `linear_issue`, `run_id`, `terminal`, `title`, `label`, `agent`, `coordinator`, `model`, `effort`, `allow_suffix` | `spawn` | destructive |
 | `quick_commands` | `repo` (optional id, name or path) | read-only Orca profile | read-only |
@@ -93,7 +93,12 @@ and `queued_at_ms`. Labels and state come from current agents when known; missin
 retain their saved label and have null state/run/task.
 
 `reports` is independent: question/blocked reports first, then done reports, newest first
-within each group. Reports include `kind`, `summary`, `url`, `agent_label` and `age_ms`.
+within each group. Reports include `kind`, `summary`, `url`, `agent_label`, `age_ms`,
+`created_ms`, `last_activity_ms` and `deadline_ms`; the text shows `age 3d`, `active 5h ago`
+(when activity is over an hour newer) and `due in 4h` / `overdue`. `sort: newest | oldest`
+orders reports by last activity instead. `expired_count` counts expired Envoy asks (text:
+`Expired Envoy asks: n (Reports → Expired)`); `include_expired: true` lists them as `expired`
+(see [Envoy ask lifecycle](envoy-gateway.md#envoy-ask-lifecycle)).
 Their legacy `slot: 0` is not an Audience assignment. A dwarf with both a report and a
 manual slot appears in both sections; the report never replaces its slot. Empty sections
 are `[]`. Reports remain available until acknowledged, replaced or cleared by their
@@ -680,7 +685,10 @@ raise new notifications.
 Envoy `ask_user` accepts `thread: "<conversation>:<thread_ts>"`; pass the root message `ts`
 when it has no `thread_ts`. Without it, Stronghold derives the key from a Slack permalink
 `url`, including its `thread_ts` query parameter, or creates an independent ask item.
-A new ask on the same thread updates the card and retires the old alert and queued answer.
+A new ask on the same thread (any ts spelling, or a reply the inbox knows), the same `key` or
+naming the card in `replaces` updates the card and retires the old alert and queued answer.
+`deadline` (RFC 3339 with offset) expires the ask when it passes; a past deadline is refused.
+Stale asks expire on their own; see [Envoy ask lifecycle](envoy-gateway.md#envoy-ask-lifecycle).
 The card warns when an earlier queued answer was superseded; unsent reply text stays in the editor.
 Items survive alert reads, terminal closure, app restart and unrelated typed event batches.
 

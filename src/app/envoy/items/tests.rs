@@ -569,3 +569,92 @@ fn attention_keyboard_never_approves_and_cooldown_is_shared_with_inbox() {
     assert_eq!(core.drafts()[0].id, draft.id);
     assert_eq!(core.drafts()[0].status, DraftStatus::Pending);
 }
+
+mod ask_expiry {
+    use super::*;
+
+    const T0: i64 = 1_791_300_000_100;
+    const DAY: i64 = 86_400_000;
+    const MINUTE: i64 = 60_000;
+
+    fn saved_ask(dir: &std::path::Path) {
+        let mut report = crate::agent_reports::envoy::ask_report(
+            "Still needed?",
+            serde_json::json!({"thread": "C123:1791300000.1"}),
+            T0,
+        );
+        report.envoy.as_mut().unwrap().notification_id = Some(9);
+        Store::open(&dir.join(crate::agent_reports::FILE))
+            .unwrap()
+            .accept(report)
+            .unwrap();
+    }
+
+    fn loaded(dir: &std::path::Path) -> (AppEnvoy, AttentionQueue) {
+        saved_ask(dir);
+        (
+            AppEnvoy::load(dir.into()),
+            AttentionQueue::load(dir.join(crate::attention::FILE)),
+        )
+    }
+
+    #[test]
+    fn startup_holds_idle_expiry_for_ten_minutes_without_a_poll() {
+        let dir = tempfile::tempdir().unwrap();
+        let (mut core, mut attention) = loaded(dir.path());
+        let start = T0 + 4 * DAY;
+        assert_eq!(core.sweep_asks(&mut attention, 3, start).unwrap(), None);
+        assert_eq!(
+            core.sweep_asks(&mut attention, 3, start + 5 * MINUTE)
+                .unwrap(),
+            None
+        );
+        assert_eq!(attention.ordered_entries().len(), 1);
+        assert_eq!(
+            core.sweep_asks(&mut attention, 3, start + 10 * MINUTE)
+                .unwrap(),
+            Some(vec![9])
+        );
+        assert!(attention.ordered_entries().is_empty());
+        assert_eq!(attention.expired().len(), 1);
+    }
+
+    #[test]
+    fn a_reply_that_came_in_while_closed_keeps_the_ask_open() {
+        let dir = tempfile::tempdir().unwrap();
+        let (mut core, mut attention) = loaded(dir.path());
+        let start = T0 + 4 * DAY;
+        assert_eq!(core.sweep_asks(&mut attention, 3, start).unwrap(), None);
+        let reply = crate::envoy::channel::InboundEvent {
+            channel_kind: "channel".into(),
+            conversation: "C123".into(),
+            ts: "1791472800.000001".into(), // two days after the ask
+            thread_ts: Some("1791300000.100000".into()),
+            user: "U2".into(),
+            user_name: "Colleague".into(),
+            text: "Still on it".into(),
+            kind: crate::envoy::channel::EventKind::ThreadReply,
+            permalink: None,
+        };
+        let mut inbox = core.inbox().clone();
+        inbox.insert(reply.clone());
+        core.merge_polled(inbox, vec![reply]);
+        assert_eq!(
+            core.sweep_asks(&mut attention, 3, start + MINUTE / 2)
+                .unwrap(),
+            None,
+            "activity waits for the minute's sweep"
+        );
+        assert_eq!(
+            core.sweep_asks(&mut attention, 3, start + MINUTE).unwrap(),
+            Some(vec![]),
+            "the first poll ended the hold, and the reply resets idle"
+        );
+        let report = attention.ordered_entries()[0].report.clone().unwrap();
+        assert_eq!(attention.meta(&report).last_activity_ms, 1_791_472_800_000);
+        assert_eq!(
+            core.sweep_asks(&mut attention, 3, T0 + 5 * DAY).unwrap(),
+            Some(vec![9])
+        );
+    }
+}

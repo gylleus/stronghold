@@ -40,6 +40,12 @@ pub struct AskRequest {
     pub severity: Severity,
     pub url: Option<String>,
     pub thread: Option<String>,
+    /// Envoy only: the item key when there is no Slack thread.
+    pub key: Option<String>,
+    /// Envoy only: the open item this ask replaces, which keeps its id.
+    pub replaces: Option<String>,
+    /// Envoy only: the ask expires at this time.
+    pub deadline_ms: Option<i64>,
     pub origin: Origin,
 }
 
@@ -51,8 +57,21 @@ impl AskRequest {
             "severity": self.severity.name(),
             "url": self.url,
             "thread": self.thread,
+            "key": self.key,
+            "replaces": self.replaces,
+            "deadline": self.deadline_ms
+                .and_then(|ms| jiff::Timestamp::from_millisecond(ms).ok())
+                .map(|t| t.to_string()),
             "origin": self.origin,
         })
+    }
+
+    /// Whether it uses a parameter only the Envoy may pass.
+    pub fn envoy_only(&self) -> bool {
+        self.thread.is_some()
+            || self.key.is_some()
+            || self.replaces.is_some()
+            || self.deadline_ms.is_some()
     }
 
     pub fn from_params(params: &Value) -> Result<Self, ControlError> {
@@ -89,12 +108,44 @@ impl AskRequest {
                 ));
             }
         }
+        let key = p.str("key")?.map(str::trim);
+        if key.is_some_and(|k| {
+            k.is_empty()
+                || k.chars().count() > 120
+                || !k
+                    .chars()
+                    .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | ':' | '/' | '-'))
+        }) {
+            return Err(ControlError::invalid_params(
+                "key must be 1–120 characters of A–Z, a–z, 0–9 and . _ : / -",
+            ));
+        }
+        let replaces = p.str("replaces")?.map(str::trim);
+        if replaces.is_some_and(str::is_empty) {
+            return Err(ControlError::invalid_params("\"replaces\" is empty"));
+        }
+        let deadline_ms = p
+            .str("deadline")?
+            .map(|d| {
+                d.trim()
+                    .parse::<jiff::Timestamp>()
+                    .map(|t| t.as_millisecond())
+                    .map_err(|_| {
+                        ControlError::invalid_params(
+                            "deadline must be an RFC 3339 time with offset, e.g. 2026-11-10T09:00:00Z",
+                        )
+                    })
+            })
+            .transpose()?;
         Ok(Self {
             question,
             context: clip(p.str("context")?.unwrap_or_default(), MAX_CONTEXT_CHARS),
             severity,
             url: url.map(str::to_owned),
             thread: thread.map(str::to_owned),
+            key: key.map(str::to_owned),
+            replaces: replaces.map(str::to_owned),
+            deadline_ms,
             origin: origin_of(params)?,
         })
     }
@@ -364,6 +415,43 @@ mod tests {
             );
             assert_eq!(snapshot.king().unwrap().state, NodeState::Idle);
         }
+    }
+}
+
+#[cfg(test)]
+mod envoy_param_tests {
+    use super::*;
+
+    #[test]
+    fn keys_replaces_and_deadlines_are_validated() {
+        let parse = |extra: Value| {
+            let mut params = json!({"question":"Deploy?", "origin":{"terminal_handle":"envoy"}});
+            params
+                .as_object_mut()
+                .unwrap()
+                .extend(extra.as_object().unwrap().clone());
+            AskRequest::from_params(&params)
+        };
+        for extra in [
+            json!({"key":""}),
+            json!({"key":"has space"}),
+            json!({"key":"x".repeat(121)}),
+            json!({"key":"é"}),
+            json!({"replaces":"  "}),
+            json!({"deadline":"2026-11-10T09:00:00"}),
+            json!({"deadline":"tomorrow"}),
+        ] {
+            assert!(parse(extra.clone()).is_err(), "{extra}");
+        }
+        let ask = parse(
+            json!({"key":"REQ-1/a_b.c:d", "replaces":"card", "deadline":"2026-11-10T09:00:00Z"}),
+        )
+        .unwrap();
+        assert_eq!(ask.key.as_deref(), Some("REQ-1/a_b.c:d"));
+        assert_eq!(ask.replaces.as_deref(), Some("card"));
+        assert!(ask.envoy_only());
+        assert!(parse(json!({"key":"x".repeat(120)})).is_ok());
+        assert!(!parse(json!({})).unwrap().envoy_only());
     }
 }
 

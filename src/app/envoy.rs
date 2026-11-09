@@ -93,6 +93,13 @@ pub struct AppEnvoy {
     answers: answers::Answers,
     pub(crate) facts: facts::FactState,
     items_retry_ms: i64,
+    /// `(thread key, at_ms)` of new inbox events, for open asks' activity.
+    ask_activity: Vec<(String, i64)>,
+    /// When the ask expiry sweep may next run.
+    asks_due_ms: i64,
+    /// The idle rule waits for the first poll since start (or ten minutes), so replies that
+    /// arrived while the app was closed count first.
+    ask_idle_from_ms: Option<i64>,
     relay_actions: HashMap<ActionId, (String, AgentMessage)>,
     relay_notice_ids: Vec<String>,
     relay_dirty: bool,
@@ -243,6 +250,9 @@ impl AppEnvoy {
             answers: answers::Answers::new(dir.join(crate::agent_reports::FILE)),
             facts: facts::FactState::load(&dir, now_ms()),
             items_retry_ms: 0,
+            ask_activity: Vec::new(),
+            asks_due_ms: 0,
+            ask_idle_from_ms: None,
             relay_actions: HashMap::new(),
             relay_notice_ids: Vec::new(),
             relay_dirty: false,
@@ -592,6 +602,16 @@ impl AppEnvoy {
         inbox.resolve(self.cleanup.events.iter().cloned());
         self.acknowledged.retain(|id| inbox.get(id).is_some());
         inbox.mark_forwarded(&self.acknowledged.iter().cloned().collect::<Vec<_>>());
+        // The worker never batches the user's own messages (src/envoy/slack.rs `ingest`).
+        self.ask_activity.extend(events.iter().filter_map(|e| {
+            let root = e.thread_ts.as_deref().unwrap_or(&e.ts);
+            let key = crate::agent_reports::envoy::asks::canonical_thread(
+                &format!("{}:{root}", e.conversation),
+                &crate::agent_reports::envoy::asks::no_roots,
+            )?;
+            Some((key, crate::envoy::inbox::timestamp_us(&e.ts)? / 1_000))
+        }));
+        self.ask_idle_from_ms = Some(0);
         self.inbox = inbox;
         self.resolve_handled();
         self.error = None;

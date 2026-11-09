@@ -87,7 +87,7 @@ impl StrongholdApp {
         if let Some((id, revision, answer)) = response.envoy_answer {
             self.reports_panel.error = self
                 .attention
-                .answer_envoy(&id, &revision, answer)
+                .answer_envoy(&id, &revision, answer, super::now_ms())
                 .err()
                 .map(|e| format!("Could not queue answer: {e}"));
             self.overlays_changed = true;

@@ -78,6 +78,7 @@ fn thread_card_retains_all_drafts_across_new_asks_and_answer_completion() {
                     answer: "yes".into(),
                     text: "Please".into(),
                 },
+                0,
             )
             .unwrap();
         let queued = store.reports[0].clone();

@@ -3751,3 +3751,148 @@ fn a_fact_finder_session_sees_only_its_two_reads() {
     let names = rpc(&mut normal, "tools/list", json!({}))["result"]["tools"].to_string();
     assert!(!names.contains("fact_lookup") && !names.contains("fact_slack"));
 }
+
+mod ask_ages {
+    use super::*;
+
+    const HOUR: i64 = 3_600_000;
+
+    fn row(id: &str, created: i64, active: i64, deadline: Option<i64>) -> Value {
+        json!({"slot": 0, "position_in_slot": 1, "node_id": "role:envoy", "handle": "",
+            "label": "Envoy", "state": null, "run_id": null, "task_id": null,
+            "queued_at_ms": created, "kind": "question", "summary": format!("Question {id}?"),
+            "url": null, "agent_label": "Envoy", "age_ms": 0, "item_id": id,
+            "created_ms": created, "last_activity_ms": active, "deadline_ms": deadline,
+            "envoy": {"kind": "ask", "key": format!("key:{id}"), "thread": null,
+                "severity": "warn", "revision": id}})
+    }
+
+    fn queue(now: i64) -> Value {
+        // A plain report from an older window carries no created_ms.
+        let plain = json!({"slot": 0, "position_in_slot": 1, "node_id": "term:worker",
+            "handle": "worker", "label": "Worker", "state": "idle", "run_id": null,
+            "task_id": null, "queued_at_ms": now - 10 * 60_000, "kind": "done",
+            "summary": "Finished", "url": null, "agent_label": "Worker", "age_ms": 0});
+        json!({"slots": [], "reports": [
+            row("b", now - 2 * HOUR, now - 2 * HOUR, Some(now - 1)),
+            row("a", now - 72 * HOUR - HOUR / 2, now - 5 * HOUR - HOUR / 2, Some(now + 4 * HOUR + HOUR / 2)),
+            plain,
+        ], "expired": [{"item_id": "x", "revision": "rx", "summary": "Gone?", "key": "key:x",
+            "thread": null, "reason": "idle", "note": null, "expired_at_ms": now - HOUR - 60_000,
+            "created_ms": now - 96 * HOUR - 60_000, "last_activity_ms": now - 96 * HOUR,
+            "restorable": true}]})
+    }
+
+    fn order(result: &Value) -> Vec<String> {
+        result["structuredContent"]["reports"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|r| r["item_id"].as_str().unwrap_or("plain").to_owned())
+            .collect()
+    }
+
+    #[test]
+    fn reports_show_age_activity_deadline_and_sort_by_last_activity() {
+        let now = crate::control::server::now_ms();
+        let mut server =
+            McpServer::new(FakeControl::default().reply("attention_queue", Ok(queue(now))));
+        let result = call(&mut server, "attention_queue", json!({}));
+        let t = text(&result);
+        assert!(
+            t.contains("· warn · age 3d · active 5h ago · due in 4h · Question a?"),
+            "{t}"
+        );
+        assert!(t.contains("· warn · age 2h · overdue · Question b?"), "{t}");
+        assert!(t.contains("`term:worker` · age 10m · Finished"), "{t}");
+        assert!(
+            t.contains("Expired Envoy asks: 1 (Reports → Expired)"),
+            "{t}"
+        );
+        assert!(!t.contains("Gone?"));
+        assert_eq!(result["structuredContent"]["expired_count"], 1);
+        assert!(result["structuredContent"].get("expired").is_none());
+        assert_eq!(
+            result["structuredContent"]["reports"][1]["deadline_ms"],
+            json!(now + 4 * HOUR + HOUR / 2)
+        );
+        assert_eq!(
+            order(&result),
+            ["b", "a", "plain"],
+            "priority keeps the app's order"
+        );
+        for (sort, expected) in [
+            ("newest", ["plain", "b", "a"]),
+            ("oldest", ["a", "b", "plain"]),
+        ] {
+            let result = call(&mut server, "attention_queue", json!({"sort": sort}));
+            assert_eq!(order(&result), expected, "{sort}");
+        }
+        assert!(is_error(&call(
+            &mut server,
+            "attention_queue",
+            json!({"sort": "loudest"})
+        )));
+
+        let result = call(
+            &mut server,
+            "attention_queue",
+            json!({"include_expired": true}),
+        );
+        let t = text(&result);
+        assert!(
+            t.contains("- x · idle 1h ago · key:x · age 4d · Gone?"),
+            "{t}"
+        );
+        assert!(!t.contains("Expired Envoy asks: 1"));
+        assert_eq!(result["structuredContent"]["expired"][0]["revision"], "rx");
+    }
+
+    #[test]
+    fn saved_data_lists_expired_asks_while_the_app_is_down() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join(crate::agent_reports::FILE);
+        let now = crate::control::server::now_ms();
+        let ask = |question: &str| {
+            crate::agent_reports::envoy::ask_report(question, json!({}), now - HOUR)
+        };
+        {
+            let mut store = crate::agent_reports::Store::open(&path).unwrap();
+            store.accept(ask("Open?")).unwrap();
+            let gone = ask("Gone?");
+            let id = gone.id.clone();
+            store.accept(gone).unwrap();
+            store
+                .expire(&id, crate::agent_reports::ExpiryReason::Moot, None, now)
+                .unwrap();
+        }
+        let view = StatusView {
+            published_at_ms: now,
+            ..StatusView::default()
+        };
+        let mut server = McpServer::new(HeadlessControl::from_saved_attention(
+            view,
+            Arc::new(Screens),
+            dir.path().join(crate::attention::FILE),
+        ));
+        let result = call(
+            &mut server,
+            "attention_queue",
+            json!({"include_expired": true}),
+        );
+        assert_eq!(
+            result["structuredContent"]["reports"]
+                .as_array()
+                .unwrap()
+                .len(),
+            1
+        );
+        assert_eq!(
+            result["structuredContent"]["expired"][0]["summary"],
+            "Gone?"
+        );
+        assert!(text(&result).contains("· moot "), "{}", text(&result));
+        let status = call(&mut server, "clan_status", json!({}));
+        assert!(text(&status).contains("Expired Envoy asks: 1 (Reports → Expired)"));
+    }
+}

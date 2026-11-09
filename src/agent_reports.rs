@@ -13,7 +13,9 @@ use std::{
 pub const FILE: &str = "agent-reports.json";
 pub const ENVOY_FILE: &str = "envoy-items.json";
 pub mod envoy;
-pub use envoy::{EnvoyAnswer, EnvoyItem, EnvoyItemKind};
+pub use envoy::{
+    AskMeta, EnvoyAnswer, EnvoyAsks, EnvoyItem, EnvoyItemKind, ExpiredAsk, ExpiryReason,
+};
 pub const RULES: &str = "Report directly to {user} with report_to_karl {kind: done|question|blocked|todo, summary, action?, action_type?, url?}. Your persisted report appears in {user}'s Reports list and on your live node, and notifies them, even if Stronghold is offline. It never messages the King. Use todo for credential or setup steps, with action holding the exact command, link or step and action_type: command for shell commands. Done tells your dwarf to continue; wait without polling. Use ask_user for a question you wait on. {user} acknowledges reports; reports made through ask_user clear when that ask ends. Other reports stay until acknowledged, replaced or the session is explicitly closed or finishes.";
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -195,6 +197,9 @@ pub struct Store {
     path: PathBuf,
     _lock: File,
     pub reports: Vec<Report>,
+    pub asks: envoy::asks::EnvoyAsks,
+    /// As on disk, so a save that didn't change asks leaves the file to the build that wrote it.
+    asks_saved: std::cell::RefCell<envoy::asks::EnvoyAsks>,
 }
 impl Store {
     pub fn open(path: &Path) -> io::Result<Self> {
@@ -212,6 +217,8 @@ impl Store {
         lock.lock()?;
         let mut reports: Vec<Report> = crate::envoy::inbox::load(path)?;
         let items: Vec<Report> = crate::envoy::inbox::load(&path.with_file_name(ENVOY_FILE))?;
+        let asks_saved: envoy::asks::EnvoyAsks =
+            crate::envoy::inbox::load(&path.with_file_name(envoy::asks::ASKS_FILE))?;
         let migrate = reports
             .iter()
             .any(|r| r.envoy.is_some() || items.iter().any(|item| item.id == r.id));
@@ -225,8 +232,12 @@ impl Store {
                 report.label = "Dwarf".into();
             }
         }
+        let mut asks = asks_saved.clone();
+        asks.drop_reopened(&reports);
         let store = Self {
             reports,
+            asks,
+            asks_saved: asks_saved.into(),
             path: path.into(),
             _lock: lock,
         };
@@ -259,6 +270,14 @@ impl Store {
         self.archive()?;
         let (items, reports): (Vec<_>, Vec<_>) =
             self.reports.iter().partition(|r| r.envoy.is_some());
+        // Asks first: a crash between writes leaves an expired item open too, never lost.
+        if self.asks != *self.asks_saved.borrow() {
+            crate::envoy::inbox::save(
+                &self.path.with_file_name(envoy::asks::ASKS_FILE),
+                &envoy::asks::SavedAsks::new(&self.asks, &self.reports),
+            )?;
+            self.asks_saved.replace(self.asks.clone());
+        }
         // Old MCP processes rewrite the plain reports file and discard unknown fields.
         crate::envoy::inbox::save(&self.path.with_file_name(ENVOY_FILE), &items)?;
         crate::envoy::inbox::save(&self.path, &reports)?;

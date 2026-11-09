@@ -1464,6 +1464,18 @@ impl eframe::App for StrongholdApp {
             Ok(changed) => rebuild |= changed,
             Err(error) => log::warn!("Envoy attention items: {error}"),
         }
+        match self.envoy_core.sweep_asks(
+            &mut self.attention,
+            self.whip_window.envoy().ask_idle_days,
+            now_ms(),
+        ) {
+            Ok(Some(retired)) => {
+                self.notifications.retire(&retired);
+                rebuild = true;
+            }
+            Ok(None) => {}
+            Err(error) => log::warn!("Envoy ask expiry: {error}"),
+        }
         rebuild |= self.poll_whip();
         rebuild |= std::mem::take(&mut self.overlays_changed);
         self.poll_quota();

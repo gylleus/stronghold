@@ -5,7 +5,9 @@ use crate::{ask::AskRequest, notify::Severity};
 use serde::{Deserialize, Serialize};
 use std::io;
 
+pub mod asks;
 pub mod items;
+pub use asks::{AskMeta, EnvoyAsks, ExpiredAsk, ExpiryReason};
 pub use items::{EnvoyDraftItem, EnvoyStuckItem};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -56,15 +58,24 @@ pub struct EnvoyAnswer {
 }
 
 impl EnvoyItem {
+    /// Key precedence: the thread (canonical spelling), the caller's `key`, then this ask
+    /// alone. A reply ts maps to its root through [`EnvoyItem::rekey`].
     pub fn ask(ask: &AskRequest, revision: String) -> Self {
-        let thread = ask.thread.clone().or_else(|| {
-            crate::envoy::requests::Thread::from_link(ask.url.as_deref()?)
-                .ok()
-                .map(|thread| thread.key())
-        });
+        let thread = ask
+            .thread
+            .clone()
+            .or_else(|| {
+                crate::envoy::requests::Thread::from_link(ask.url.as_deref()?)
+                    .ok()
+                    .map(|thread| thread.key())
+            })
+            .and_then(|thread| asks::canonical_thread(&thread, &asks::no_roots));
         Self {
             kind: EnvoyItemKind::Ask,
-            key: thread.clone().unwrap_or_else(|| format!("ask:{revision}")),
+            key: thread
+                .clone()
+                .or_else(|| ask.key.as_ref().map(|key| format!("key:{key}")))
+                .unwrap_or_else(|| format!("ask:{revision}")),
             thread,
             severity: ask.severity,
             revision,
@@ -77,6 +88,26 @@ impl EnvoyItem {
             stuck: None,
         }
     }
+}
+
+/// An Envoy ask report as `ask_user` records it; `extra` adds ask params.
+#[cfg(test)]
+pub(crate) fn ask_report(question: &str, extra: serde_json::Value, at: i64) -> Report {
+    let mut params =
+        serde_json::json!({"question": question, "origin": {"terminal_handle": "envoy"}});
+    params
+        .as_object_mut()
+        .expect("params object")
+        .extend(extra.as_object().expect("extra object").clone());
+    let ask = AskRequest::from_params(&params).expect("valid ask");
+    let mut report = Report::new(
+        &serde_json::json!({"kind": "question", "summary": question}),
+        ask.origin.clone(),
+        at,
+    )
+    .expect("valid report");
+    report.envoy = Some(EnvoyItem::ask(&ask, report.id.clone()));
+    report
 }
 
 impl Report {
@@ -98,29 +129,61 @@ impl Report {
 
 impl Store {
     /// A thread keeps its card identity; its revision protects a newer ask from late delivery.
-    pub fn upsert_envoy(&mut self, mut report: Report) -> io::Result<(Report, Option<u64>)> {
-        let item = report.envoy.as_ref().expect("Envoy item");
-        let previous = self
-            .reports
-            .iter_mut()
-            .find(|r| r.envoy.as_ref().is_some_and(|old| old.key == item.key));
-        let mut notification = None;
-        if let Some(previous) = previous {
-            report.id = previous.id.clone();
-            report.envoy.as_mut().expect("Envoy item").drafts =
-                previous.envoy.as_ref().expect("Envoy item").drafts.clone();
-            notification = previous.envoy.as_ref().and_then(|e| e.notification_id);
-            report.envoy.as_mut().expect("Envoy item").superseded_answer = previous
-                .envoy
-                .as_ref()
-                .is_some_and(|old| old.answer.is_some() || old.superseded_answer);
-            previous.acknowledged = true;
+    pub fn upsert_envoy(&mut self, report: Report) -> io::Result<(Report, Vec<u64>)> {
+        self.upsert_ask(report, None, None)
+    }
+
+    /// The `replaces` card, then open cards with the same key oldest first, fold into this ask.
+    /// Returns the saved ask and the alerts of the cards it replaced.
+    pub fn upsert_ask(
+        &mut self,
+        report: Report,
+        replaces: Option<&str>,
+        deadline_ms: Option<i64>,
+    ) -> io::Result<(Report, Vec<u64>)> {
+        let key = report.envoy.as_ref().expect("Envoy item").key.clone();
+        let replaced = replaces
+            .map(|id| {
+                self.reports
+                    .iter()
+                    .position(|r| r.id == id && asks::is_open_ask(r))
+                    .ok_or_else(|| {
+                        io::Error::new(
+                            io::ErrorKind::InvalidInput,
+                            "replaces must name an open Envoy ask",
+                        )
+                    })
+            })
+            .transpose()?;
+        let mut targets: Vec<usize> = (0..self.reports.len())
+            .filter(|&i| {
+                Some(i) != replaced
+                    && !self.reports[i].acknowledged
+                    && self.reports[i].envoy.as_ref().is_some_and(|e| e.key == key)
+            })
+            .collect();
+        targets.sort_by_key(|&i| self.reports[i].at_ms);
+        targets.splice(0..0, replaced);
+        let previous: Vec<Report> = targets.iter().map(|&i| self.reports[i].clone()).collect();
+        for &i in &targets {
+            self.reports[i].acknowledged = true;
         }
         self.archive()?;
-        self.reports.retain(|r| r.id != report.id);
+        self.reports
+            .retain(|r| !previous.iter().any(|p| p.id == r.id));
+        self.asks.meta.insert(
+            report.id.clone(),
+            AskMeta {
+                deadline_ms,
+                ..AskMeta::at(report.at_ms)
+            },
+        );
+        let mut cards = previous;
+        cards.push(report);
+        let (report, alerts) = self.fold(cards);
         self.reports.push(report.clone());
         self.save()?;
-        Ok((report, notification))
+        Ok((report, alerts))
     }
 
     pub fn queue_envoy_answer(
@@ -128,6 +191,7 @@ impl Store {
         id: &str,
         revision: &str,
         answer: EnvoyAnswer,
+        now: i64,
     ) -> io::Result<()> {
         if !matches!(
             answer.answer.as_str(),
@@ -149,6 +213,7 @@ impl Store {
         if item.answer.is_none() {
             item.answer = Some(answer);
             item.superseded_answer = false;
+            self.note_answer(id, now);
             self.save()?;
         }
         Ok(())
@@ -178,6 +243,8 @@ impl Store {
             } else {
                 self.reports.retain(|r| r.id != id);
             }
+            // A draft card left under this id is no longer the ask.
+            self.asks.meta.remove(id);
             self.save()?;
         }
         Ok(())
@@ -262,13 +329,14 @@ mod tests {
                     answer: "yes".into(),
                     text: String::new(),
                 },
+                0,
             )
             .unwrap();
         let (new, old_alert) = store
             .upsert_envoy(report("Newest?", Some("C123:1791300000.000001"), None, 3))
             .unwrap();
         assert_eq!(new.id, original_id);
-        assert_eq!(old_alert, Some(41));
+        assert_eq!(old_alert, [41]);
         assert_eq!(store.reports.len(), 2);
         assert_eq!(new.summary, "Newest?");
         assert_ne!(new.envoy.as_ref().unwrap().revision, revision);
@@ -282,7 +350,8 @@ mod tests {
                     EnvoyAnswer {
                         answer: "no".into(),
                         text: String::new()
-                    }
+                    },
+                    0,
                 )
                 .is_err()
         );
@@ -296,6 +365,7 @@ mod tests {
                     answer: "no".into(),
                     text: String::new(),
                 },
+                0,
             )
             .unwrap();
         assert!(
@@ -334,6 +404,7 @@ mod tests {
                         answer: "yes".into(),
                         text: "Friday".into(),
                     },
+                    0,
                 )
                 .unwrap();
             expected = store.reports[0].clone();
@@ -450,6 +521,7 @@ mod tests {
                     answer: "text".into(),
                     text: "Use option B".into(),
                 },
+                0,
             )
             .unwrap();
         let mut data = crate::clan::ClanData::default();

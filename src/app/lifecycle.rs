@@ -39,25 +39,33 @@ impl StrongholdApp {
         let now = now_ms();
         let node = self.caller(&ask.origin).cloned();
         let envoy = envoy_caller(node.as_ref(), &ask.origin, self.envoy_core.envoy_handle());
-        if ask.thread.is_some() && !envoy {
-            return Err(ControlError::invalid_params(
-                "thread is only supported for Envoy asks",
-            ));
-        }
+        check_envoy_params(&ask, envoy, now)?;
         let path = crate::agent_reports::default_path();
         let recorded = if envoy {
-            let report = question_report(node.as_ref(), &ask, now, envoy).ok_or_else(|| {
+            let report = question_report(node.as_ref(), &ask, now, Some(self.envoy_core.inbox()))
+                .ok_or_else(|| {
                 ControlError::invalid_params("Envoy question needs a caller identity")
             })?;
             let report = path
                 .as_deref()
                 .ok_or_else(|| std::io::Error::other("No report store"))
-                .and_then(|path| self.notifications.record_envoy_question(path, report))
-                .map_err(|e| {
-                    ControlError::new(
-                        ErrorCode::Unavailable,
-                        format!("Could not save Envoy question: {e}"),
+                .and_then(|path| {
+                    self.notifications.record_envoy_question(
+                        path,
+                        report,
+                        ask.replaces.as_deref(),
+                        ask.deadline_ms,
                     )
+                })
+                .map_err(|e| {
+                    if e.kind() == std::io::ErrorKind::InvalidInput {
+                        ControlError::invalid_params(e.to_string())
+                    } else {
+                        ControlError::new(
+                            ErrorCode::Unavailable,
+                            format!("Could not save Envoy question: {e}"),
+                        )
+                    }
                 })?;
             Some(report)
         } else {
@@ -304,7 +312,7 @@ fn record_question_report(
     now: i64,
 ) {
     if let Some(path) = path
-        && let Some(report) = question_report(node, ask, now, false)
+        && let Some(report) = question_report(node, ask, now, None)
         && let Err(error) =
             crate::agent_reports::Store::open(path).and_then(|mut store| store.accept(report))
     {
@@ -321,16 +329,31 @@ fn clear_finished_reports(path: Option<&std::path::Path>, node: &Node, origin: &
     }
 }
 
+fn check_envoy_params(ask: &AskRequest, envoy: bool, now: i64) -> Result<(), ControlError> {
+    if ask.envoy_only() && !envoy {
+        return Err(ControlError::invalid_params(
+            "thread, key, replaces and deadline are only supported for Envoy asks",
+        ));
+    }
+    if ask.deadline_ms.is_some_and(|deadline| deadline <= now) {
+        return Err(ControlError::invalid_params(
+            "the deadline has passed; don't ask",
+        ));
+    }
+    Ok(())
+}
+
 fn envoy_caller(node: Option<&Node>, origin: &Origin, handle: Option<&str>) -> bool {
     node.is_some_and(|n| n.kind == NodeKind::Envoy)
         || handle.is_some_and(|h| origin.terminal_handle.as_deref() == Some(h))
 }
 
+/// `envoy` carries the inbox that maps a reply ts to its thread root.
 fn question_report(
     node: Option<&Node>,
     ask: &AskRequest,
     now: i64,
-    envoy: bool,
+    envoy: Option<&crate::envoy::inbox::Inbox>,
 ) -> Option<crate::agent_reports::Report> {
     let mut report = crate::agent_reports::Report::for_node(
         "question",
@@ -340,8 +363,10 @@ fn question_report(
         node,
         now,
     )?;
-    if envoy {
-        report.envoy = Some(crate::agent_reports::EnvoyItem::ask(ask, report.id.clone()));
+    if let Some(inbox) = envoy {
+        let mut item = crate::agent_reports::EnvoyItem::ask(ask, report.id.clone());
+        item.rekey(&crate::agent_reports::envoy::asks::inbox_roots(inbox));
+        report.envoy = Some(item);
         report.label = "Envoy".into();
     } else {
         report.from_ask = true;
@@ -475,6 +500,9 @@ mod tests {
         };
         let request = AskRequest {
             thread: None,
+            key: None,
+            replaces: None,
+            deadline_ms: None,
             question: "May I proceed?".into(),
             context: String::new(),
             severity: Severity::Warn,
@@ -502,7 +530,13 @@ mod tests {
             let (_, waiting) = prepare_ask(&mut asks, Some(node), &request, 100);
             assert_eq!(waiting, kind != NodeKind::Envoy, "{kind:?}");
             assert!(
-                question_report(Some(node), &request, 1, node.kind == NodeKind::Envoy).is_some()
+                question_report(
+                    Some(node),
+                    &request,
+                    1,
+                    (node.kind == NodeKind::Envoy).then_some(&Default::default())
+                )
+                .is_some()
             );
             snapshot.mark_waiting(&asks.waiting(&data, None));
             assert_eq!(
@@ -528,6 +562,9 @@ mod report_tests {
     fn request() -> AskRequest {
         AskRequest {
             thread: None,
+            key: None,
+            replaces: None,
+            deadline_ms: None,
             question: "Which path?".into(),
             context: String::new(),
             severity: Severity::Warn,
@@ -556,12 +593,51 @@ mod report_tests {
     fn envoy_question_creates_a_durable_report() {
         let mut envoy = node();
         envoy.kind = NodeKind::Envoy;
-        let report = question_report(Some(&envoy), &request(), 1, true);
+        let report = question_report(Some(&envoy), &request(), 1, Some(&Default::default()));
         assert!(
             report.is_some(),
             "Envoy questions must persist independently of alerts"
         );
     }
+    #[test]
+    fn envoy_only_params_and_past_deadlines_are_refused() {
+        let ask = |extra: serde_json::Value| {
+            let mut params = json!({"question":"Deploy?", "origin":{"terminal_handle":"envoy"}});
+            params
+                .as_object_mut()
+                .unwrap()
+                .extend(extra.as_object().unwrap().clone());
+            AskRequest::from_params(&params).unwrap()
+        };
+        let due = "2026-11-10T09:00:00Z"
+            .parse::<jiff::Timestamp>()
+            .unwrap()
+            .as_millisecond();
+        for extra in [
+            json!({"thread":"C123:1791300000.000001"}),
+            json!({"key":"REQ-1"}),
+            json!({"replaces":"card"}),
+            json!({"deadline":"2026-11-10T09:00:00Z"}),
+        ] {
+            assert!(
+                check_envoy_params(&ask(extra.clone()), false, due - 1).is_err(),
+                "{extra}"
+            );
+            assert!(check_envoy_params(&ask(extra), true, due - 1).is_ok());
+        }
+        let deadline = ask(json!({"deadline":"2026-11-10T10:00:00+01:00"}));
+        assert_eq!(deadline.deadline_ms, Some(due));
+        assert_eq!(
+            AskRequest::from_params(&deadline.to_params()).unwrap(),
+            deadline
+        );
+        for now in [due, due + 1] {
+            let error = check_envoy_params(&deadline, true, now).unwrap_err();
+            assert!(error.message.contains("deadline has passed"), "{now}");
+        }
+        assert!(check_envoy_params(&ask(json!({})), false, due).is_ok());
+    }
+
     #[test]
     fn envoy_handle_identifies_question_before_snapshot_exists() {
         let ask = AskRequest::from_params(&json!({
@@ -571,7 +647,7 @@ mod report_tests {
         .unwrap();
         let envoy = envoy_caller(None, &ask.origin, Some("envoy"));
         assert!(envoy);
-        let report = question_report(None, &ask, 1, envoy).unwrap();
+        let report = question_report(None, &ask, 1, Some(&Default::default())).unwrap();
         assert!(report.envoy.is_some());
         assert!(!report.from_ask);
         assert_eq!(report.label, "Envoy");
@@ -584,7 +660,7 @@ mod report_tests {
     fn questions_still_notify_without_identity_or_with_invalid_report_urls() {
         let mut ask = request();
         ask.origin = Origin::default();
-        assert!(question_report(None, &ask, 1, false).is_none());
+        assert!(question_report(None, &ask, 1, None).is_none());
         let mut asks = crate::ask::Asks::new();
         assert_eq!(
             prepare_ask(&mut asks, None, &ask, 1).0.message,
@@ -599,7 +675,7 @@ mod report_tests {
                 &json!({"question":"Which?","url":url,"origin":request().origin}),
             )
             .unwrap();
-            let report = question_report(Some(&node()), &ask, 1, false).unwrap();
+            let report = question_report(Some(&node()), &ask, 1, None).unwrap();
             assert_eq!(report.url, None);
             assert!(report.from_ask);
             assert_eq!(
@@ -652,7 +728,7 @@ mod report_tests {
         ask.question = "x".repeat(600);
         let mut node = node();
         node.label = "Worker".into();
-        let report = question_report(Some(&node), &ask, 1, false).unwrap();
+        let report = question_report(Some(&node), &ask, 1, None).unwrap();
         assert_eq!(report.summary.chars().count(), 500);
         assert_eq!(report.node_id, node.id.as_str());
         assert_eq!(report.label, "Worker");

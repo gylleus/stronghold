@@ -1763,6 +1763,9 @@ fn envoy_asks_karl_then_delivers_a_new_event_before_the_answer() {
     let mut asks = Asks::new();
     let request = AskRequest {
         thread: None,
+        key: None,
+        replaces: None,
+        deadline_ms: None,
         question: question.into(),
         context: "Elion asked in Slack; awaiting Karl's decision.".into(),
         url: Some("https://example.slack.com/archives/C123/p1791300000000001".into()),

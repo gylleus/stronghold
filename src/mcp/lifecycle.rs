@@ -81,7 +81,10 @@ pub fn definitions() -> Vec<Value> {
                         "default": "warn",
                         "description": "info for a nonblocking question; warn when work waits on the answer; urgent only when it's stalled and can't wait (it gets through {user}'s quiet mode).",
                     },
-                    "thread": {"type":"string", "description":"Envoy only: <conversation>:<thread_ts>. Reuse for follow-ups; otherwise derived from a Slack permalink url."},
+                    "thread": {"type":"string", "description":"Envoy only: <conversation>:<thread_ts>. Reuse for follow-ups; otherwise derived from a Slack permalink url. A newer ask in the same thread replaces the open one."},
+                    "key": {"type":"string", "description":"Envoy only: item key when there is no Slack thread, such as a request id or ticket (up to 120 of A-Z a-z 0-9 . _ : / -). A newer ask with the same key replaces the open one."},
+                    "replaces": {"type":"string", "description":"Envoy only: item_id of the open ask this one replaces; it keeps that id."},
+                    "deadline": {"type":"string", "description":"Envoy only: RFC 3339 time with offset (2026-11-10T09:00:00Z) after which the ask no longer matters; it expires then. Don't ask when it has already passed."},
                     "url": {
                         "type": "string",
                         "description": "An http(s) link that helps them answer: the PR, issue or doc.",
