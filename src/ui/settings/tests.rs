@@ -109,8 +109,9 @@ fn each_section_renders_headless() {
                 "Poll interval (seconds)",
                 "Channels (IDs, one per line)",
                 "Save Envoy settings",
-                "Daily ask recheck (local hour)",
-                "Policies, fact-finder settings, owned channels, the daily ask recheck and dry run ON apply when saved. Other changes apply on the next Start.",
+                "Policies, fact-finder settings, owned channels, ask expiry and recheck, and dry run ON apply when saved. Other changes apply on the next Start.",
+                "Expire idle asks after",
+                "Daily recheck (local hour)",
             ],
         ),
         (

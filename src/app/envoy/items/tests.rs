@@ -44,6 +44,7 @@ fn another_attention_action_blocks_send_after_its_card_disappears() {
                 response = crate::ui::agent_reports::rows_with_envoy(
                     ui,
                     entries,
+                    attention.asks(),
                     &Default::default(),
                     STUCK_AFTER_MS,
                     false,
@@ -135,6 +136,7 @@ fn click(
         crate::ui::agent_reports::rows_with_envoy(
             ui,
             attention.ordered_entries(),
+            attention.asks(),
             &Default::default(),
             20,
             false,
@@ -336,6 +338,7 @@ fn compact_row_has_no_approval_and_stuck_buttons_return_only_current_fixes() {
         crate::ui::agent_reports::rows_at(
             ui,
             attention.ordered_entries(),
+            attention.asks(),
             &Default::default(),
             20,
             false,
@@ -368,6 +371,7 @@ fn compact_row_has_no_approval_and_stuck_buttons_return_only_current_fixes() {
             crate::ui::agent_reports::rows_at(
                 ui,
                 attention.ordered_entries(),
+                attention.asks(),
                 &Default::default(),
                 180_000,
                 false,
@@ -520,6 +524,7 @@ fn attention_keyboard_never_approves_and_cooldown_is_shared_with_inbox() {
                 response = Some(crate::ui::agent_reports::rows_with_envoy(
                     ui,
                     attention.ordered_entries(),
+                    attention.asks(),
                     &Default::default(),
                     20,
                     false,

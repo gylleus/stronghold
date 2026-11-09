@@ -677,7 +677,7 @@ impl DraftsPanel {
         self.last_action_at = Some(ctx.input(|i| i.time));
     }
 
-    fn cooldown_ready(&self, ui: &Ui) -> bool {
+    pub(crate) fn cooldown_ready(&self, ui: &Ui) -> bool {
         let ready = self
             .last_action_at
             .is_none_or(|at| ui.input(|i| i.time) - at >= 0.6);

@@ -580,3 +580,27 @@ fn expired_envoy_asks_leave_the_queue_and_the_envoys_needs_input() {
         assert_eq!(queue.expired().len(), usize::from(expired));
     }
 }
+
+#[test]
+fn expired_asks_list_oldest_expiry_first_whatever_the_stored_order() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join(crate::agent_reports::FILE);
+    let mut store = crate::agent_reports::Store::open(&path).unwrap();
+    for at in [5, 3] {
+        let report =
+            crate::agent_reports::envoy::ask_report("Q?", serde_json::json!({"key": "k"}), at);
+        store.asks.expired.push(crate::agent_reports::ExpiredAsk {
+            report,
+            meta: crate::agent_reports::AskMeta::at(at),
+            expired_at_ms: at,
+            reason: crate::agent_reports::ExpiryReason::Superseded,
+            note: None,
+            absorbed: true,
+        });
+    }
+    store.save().unwrap();
+    drop(store);
+    let queue = AttentionQueue::load(dir.path().join(FILE));
+    let order: Vec<_> = queue.expired().iter().map(|e| e.expired_at_ms).collect();
+    assert_eq!(order, [3, 5]);
+}

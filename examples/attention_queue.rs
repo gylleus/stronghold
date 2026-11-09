@@ -295,6 +295,7 @@ impl eframe::App for Demo {
                 stronghold::ui::agent_reports::rows_with_envoy(
                     ui,
                     self.queue.ordered_entries(),
+                    self.queue.asks(),
                     &self.snapshot,
                     stronghold::control::server::now_ms(),
                     false,

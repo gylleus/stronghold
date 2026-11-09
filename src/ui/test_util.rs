@@ -23,14 +23,36 @@ pub fn text_center(output: &egui::FullOutput, label: &str) -> Option<Pos2> {
 /// Draws `draw` in a fresh context, clicks the text `label` and returns what `draw` returned
 /// in the frame the click landed. Panics when `label` is not drawn.
 pub fn click_label<T>(label: &str, draw: impl FnMut(&mut Ui) -> T) -> T {
-    click_with_scroll(label, draw, false)
+    click_labels(&[label], draw)
 }
 
 pub fn click_label_scrolling<T>(label: &str, draw: impl FnMut(&mut Ui) -> T) -> T {
-    click_with_scroll(label, draw, true)
+    click_with_scroll(&[label], draw, true, 0)
+        .0
+        .expect("a click landed")
 }
 
-fn click_with_scroll<T>(label: &str, mut draw: impl FnMut(&mut Ui) -> T, scroll: bool) -> T {
+/// Clicks each of `labels` in turn in one context, so an opened section stays open.
+pub fn click_labels<T>(labels: &[&str], draw: impl FnMut(&mut Ui) -> T) -> T {
+    click_with_scroll(labels, draw, false, 0)
+        .0
+        .expect("a click landed")
+}
+
+/// The frame drawn once animations settle after clicking each of `labels`; none just draws.
+pub fn after_clicks(labels: &[&str], draw: impl FnMut(&mut Ui)) -> egui::FullOutput {
+    click_with_scroll(labels, draw, false, 10)
+        .1
+        .expect("frames ran")
+}
+
+/// What `draw` returned when the last click landed, and the last of `settle` frames after it.
+fn click_with_scroll<T>(
+    labels: &[&str],
+    mut draw: impl FnMut(&mut Ui) -> T,
+    scroll: bool,
+    settle: usize,
+) -> (Option<T>, Option<egui::FullOutput>) {
     let ctx = egui::Context::default();
     let mut time = 0.0;
     let mut frame = |events: Vec<Event>, out: &mut Option<T>| {
@@ -46,23 +68,31 @@ fn click_with_scroll<T>(label: &str, mut draw: impl FnMut(&mut Ui) -> T, scroll:
         output
     };
     let mut out = None;
-    // Windows skip drawing in their first (sizing) frame.
-    let at = (0..if scroll { 12 } else { 3 })
-        .find_map(|i| {
-            let events = if i < 3 { vec![] } else { scroll_down() };
-            text_center(&frame(events, &mut out), label)
-        })
-        .unwrap_or_else(|| panic!("{label:?} is not drawn"));
-    let button = |pressed| Event::PointerButton {
-        pos: at,
-        button: PointerButton::Primary,
-        pressed,
-        modifiers: egui::Modifiers::NONE,
-    };
-    frame(vec![Event::PointerMoved(at)], &mut out);
-    frame(vec![button(true)], &mut out);
-    frame(vec![button(false)], &mut out);
-    out.expect("a frame ran")
+    for label in labels {
+        // Windows skip drawing in their first (sizing) frame, and an opening section animates.
+        let at = (0..12)
+            .find_map(|i| {
+                let events = if scroll && i >= 3 {
+                    scroll_down()
+                } else {
+                    vec![]
+                };
+                text_center(&frame(events, &mut out), label)
+            })
+            .unwrap_or_else(|| panic!("{label:?} is not drawn"));
+        let button = |pressed| Event::PointerButton {
+            pos: at,
+            button: PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        };
+        frame(vec![Event::PointerMoved(at)], &mut out);
+        frame(vec![button(true)], &mut out);
+        frame(vec![button(false)], &mut out);
+    }
+    let clicked = out.take();
+    let settled = (0..settle).map(|_| frame(vec![], &mut out)).last();
+    (clicked, settled)
 }
 
 pub fn scroll_down() -> Vec<Event> {
