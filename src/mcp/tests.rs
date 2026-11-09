@@ -489,6 +489,9 @@ fn tools_list_has_every_tool_with_schemas_and_annotations() {
         "envoy_revise_ledger",
         "envoy_triage",
         "envoy_find_facts",
+        "envoy_asks",
+        "envoy_thread",
+        "envoy_close_ask",
         "envoy_note",
         "clean_worktrees",
         "quick_commands",
@@ -524,6 +527,8 @@ fn tools_list_has_every_tool_with_schemas_and_annotations() {
         "envoy_inbox",
         "envoy_event",
         "envoy_drafts",
+        "envoy_asks",
+        "envoy_thread",
     ];
     let destructive = [
         "resolve_gate",

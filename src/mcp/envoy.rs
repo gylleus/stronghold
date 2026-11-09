@@ -137,6 +137,24 @@ pub fn definitions() -> Vec<Value> {
             vec!["event", "question", "why_not_local"],
         ),
         (
+            "envoy_asks",
+            "List your open asks to {user}, oldest first: item_id, revision, key, thread, question, created and last activity times, deadline and an age line. Set include_expired for the asks closed in the last 30 days, with reason and note.",
+            json!({"include_expired":{"type":"boolean","default":false}}),
+            vec![],
+        ),
+        (
+            "envoy_thread",
+            "Read an ask's Slack thread live by its thread from envoy_asks (`<conversation>:<ts>`): the root and the latest 15 messages, each cut to 1,500 characters; omitted counts the rest. A reply's ts reads its root's thread; a DM adds its later top-level messages. Only open or expired asks' threads.",
+            json!({"thread":string}),
+            vec!["thread"],
+        ),
+        (
+            "envoy_close_ask",
+            "Close an open ask the thread shows answered or moot, or one a newer ask replaced, with a one-line note. Pass the revision envoy_asks listed, so the close is refused if a newer question took over the id. {user} can restore it from Reports. Refused for items that aren't open asks and for asks with an answer waiting for you.",
+            json!({"item_id":string,"revision":string,"reason":{"type":"string","enum":["answered","moot","superseded"]},"note":{"type":"string","maxLength":300}}),
+            vec!["item_id", "reason"],
+        ),
+        (
             "envoy_note",
             "Remember a thread for your next fresh context: who asked, what was verified, what {user} decided, what remains unknown. Replaces the thread's note (at most 600 characters; empty text clears it). thread_ts is the thread root (an event's thread_ts, or its ts for a root message); omit it for a note on the whole conversation. Every later event in that thread is typed with the note.",
             json!({"conversation":string,"thread_ts":string,"text":string}),
@@ -145,7 +163,7 @@ pub fn definitions() -> Vec<Value> {
     ];
     specs.into_iter().map(|(name,description,properties,required)| json!({
         "name":name,"description":description,"inputSchema":{"type":"object","properties":properties,"required":required,"additionalProperties":false},
-        "annotations":{"readOnlyHint":matches!(name,"envoy_inbox"|"envoy_event"|"envoy_drafts"|"envoy_request"|"reach_out_status"),"idempotentHint":matches!(name,"envoy_inbox"|"envoy_event"|"envoy_drafts"|"envoy_request"|"reach_out_status"|"envoy_note"),"destructiveHint":false,"openWorldHint":name=="envoy_relay"||name=="envoy_event"}
+        "annotations":{"readOnlyHint":matches!(name,"envoy_inbox"|"envoy_event"|"envoy_drafts"|"envoy_request"|"reach_out_status"|"envoy_asks"|"envoy_thread"),"idempotentHint":matches!(name,"envoy_inbox"|"envoy_event"|"envoy_drafts"|"envoy_request"|"reach_out_status"|"envoy_note"|"envoy_asks"|"envoy_thread"),"destructiveHint":false,"openWorldHint":matches!(name,"envoy_relay"|"envoy_event"|"envoy_thread")}
     })).collect()
 }
 

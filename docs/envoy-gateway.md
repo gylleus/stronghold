@@ -257,6 +257,32 @@ the draft card an expired one left. Reasons `karl_replied`, `answered` and `moot
 as `expired` (`item_id`, `revision`, `summary`, `key`, `thread`, `reason`, `note`,
 `expired_at_ms`, `created_ms`, `last_activity_ms`, `restorable`).
 
+**The user replied.** While the Envoy runs and the user's Slack id is known, the app reads
+each open threaded ask's thread on the Envoy worker (`conversations.replies`, thread replies
+only): once per ask after start, then at most every 30 minutes, at once after an inbox event in
+the thread or a first post there by the user or the app, one read at a time and 2 s apart. A message by the user's id newer than `max(at_ms, restored_ms)` expires the ask as
+`karl_replied`, unless it is the receipt of a draft sent without the user's Send (`automatic`)
+or, with no receipt, its text carries the `<user>'s AI agent` signature or was cut: those are
+automatic replies and agents posting as the user. A draft the user sent counts. When the read
+shows the ask's ts is a reply, the app re-keys the ask to the root through `sweep`, folding it
+into the root's open ask, if any, and reads the root next.
+
+**Envoy tools.** `envoy_asks {include_expired?}` lists open asks (`item_id`, `revision`,
+`question`, `key`, `thread`, times, deadline, the `age` line) and, on request, the expired ones
+kept 30 days. `envoy_thread {thread}` reads an open or expired ask's thread live through the
+worker like `envoy_event` (root and latest 15, cut to 1,500 characters), following a reply ts to
+its root; a DM adds its later top-level messages for the Envoy to judge.
+`envoy_close_ask {item_id, revision?, reason: answered|moot|superseded, note?}` expires an open
+ask through `expire`, restorably.
+
+**Daily recheck.** `ask_recheck` (default on) and `ask_recheck_hour` (default 7, local time)
+apply when saved. When the latest local `hour:00` slot is newer than `envoy-recheck.json`'s
+`last_slot`, the app types one `Envoy recheck: N open asks. …` line through the Envoy's input
+gate, after answers, fact-finder results, feedback and event batches. It waits for a session
+launched with the ask tools (`envoy-session.json` records them) and for every open ask's first
+thread read; a slot missed while the app was closed runs at the next chance; with no open ask
+the slot is recorded without typing; a failed type retries after a minute.
+
 ## Development verification
 
 `cargo test` uses fake Slack senders, temporary bridge/data directories and fake terminal

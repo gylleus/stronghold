@@ -162,11 +162,18 @@ impl Inbox {
     }
 
     pub fn thread(&self, event: &InboundEvent) -> Vec<InboundEvent> {
-        let root = event.thread_ts.as_deref().unwrap_or(&event.ts);
+        self.thread_at(
+            &event.conversation,
+            event.thread_ts.as_deref().unwrap_or(&event.ts),
+        )
+    }
+
+    /// The retained events of thread `root` in `conversation`.
+    pub fn thread_at(&self, conversation: &str, root: &str) -> Vec<InboundEvent> {
         self.events
             .iter()
             .filter(|e| {
-                e.conversation == event.conversation
+                e.conversation == conversation
                     && (e.ts == root || e.thread_ts.as_deref() == Some(root))
             })
             .cloned()

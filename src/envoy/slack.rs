@@ -865,14 +865,85 @@ impl<I: SlackIo> SlackChannel<I> {
 
     pub fn thread(&mut self, event: &InboundEvent) -> Result<Vec<InboundEvent>, String> {
         let root = event.thread_ts.as_deref().unwrap_or(&event.ts);
+        self.replies(&event.conversation, root)
+    }
+
+    /// The root ts and messages of the thread `ts` is in, following a reply to its root.
+    pub fn read_thread(
+        &mut self,
+        conversation: &str,
+        ts: &str,
+    ) -> Result<(String, Vec<InboundEvent>), String> {
+        let at = timestamp_us(ts);
+        let mut thread = self.replies(conversation, ts)?;
+        let Some(root) = thread
+            .iter()
+            .find(|e| timestamp_us(&e.ts) == at)
+            .and_then(|e| e.thread_ts.clone())
+            .filter(|root| timestamp_us(root) != at)
+        else {
+            return Ok((ts.to_owned(), thread));
+        };
+        if !thread
+            .iter()
+            .any(|e| timestamp_us(&e.ts) == timestamp_us(&root))
+        {
+            thread = self.replies(conversation, &root)?;
+        }
+        Ok((root, thread))
+    }
+
+    /// Adds a DM's top-level messages after `root` to its thread, since DM answers seldom use the
+    /// thread. A failed read only logs.
+    pub fn add_later_dm_messages(
+        &mut self,
+        conversation: &str,
+        root: &str,
+        thread: &mut Vec<InboundEvent>,
+    ) {
+        if !conversation.starts_with('D') {
+            return;
+        }
+        let later = self
+            .api(
+                "conversations.history",
+                &[
+                    ("channel", conversation.into()),
+                    ("oldest", root.into()),
+                    ("limit", "100".into()),
+                ],
+            )
+            .and_then(|v| {
+                v["messages"]
+                    .as_array()
+                    .ok_or_else(|| "Slack history missing messages".to_owned())?
+                    .iter()
+                    .map(|m| self::event(m, conversation, EventKind::Dm))
+                    .collect::<Result<Vec<_>, _>>()
+            });
+        match later {
+            Ok(later) => {
+                for e in later {
+                    if !thread.iter().any(|t| t.ts == e.ts) {
+                        thread.push(e);
+                    }
+                }
+                thread.sort_by_key(|e| timestamp_us(&e.ts));
+            }
+            Err(e) => log::warn!("envoy: DM history after {conversation}:{root}: {e}"),
+        }
+    }
+
+    /// `conversations.replies` for `ts` in `conversation`, every page, oldest first.
+    pub fn replies(&mut self, conversation: &str, ts: &str) -> Result<Vec<InboundEvent>, String> {
         let mut cursor = String::new();
         let mut result = BTreeMap::new();
         for _ in 0..100 {
             let v = self.api(
                 "conversations.replies",
                 &[
-                    ("channel", event.conversation.clone()),
-                    ("ts", root.into()),
+                    ("channel", conversation.into()),
+                    ("ts", ts.into()),
                     ("limit", "100".into()),
                     ("cursor", cursor.clone()),
                 ],
@@ -881,7 +952,7 @@ impl<I: SlackIo> SlackChannel<I> {
                 .as_array()
                 .ok_or("Slack thread missing messages")?
             {
-                let e = self::event(m, &event.conversation, EventKind::ThreadReply)?;
+                let e = self::event(m, conversation, EventKind::ThreadReply)?;
                 result.insert(e.ts.clone(), e);
             }
             cursor = v["response_metadata"]["next_cursor"]

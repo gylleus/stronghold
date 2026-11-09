@@ -4,6 +4,8 @@ use serde_json::Value;
 
 /// Characters of flattened text kept per message.
 const MAX_CHARS: usize = 4_000;
+/// Ends a text cut at [`MAX_CHARS`].
+pub const CUT: &str = "…(cut)";
 
 /// Starts the line before a shared message: `Shared message:` or `Shared message from <name>:`.
 pub const SHARED_LABEL: &str = "Shared message";
@@ -36,7 +38,7 @@ pub(super) fn text(message: &Value) -> String {
     let mut out = out.pieces.join("\n");
     if let Some((at, _)) = out.char_indices().nth(MAX_CHARS) {
         out.truncate(at);
-        out.push_str("…(cut)");
+        out.push_str(CUT);
     }
     out
 }

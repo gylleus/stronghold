@@ -49,6 +49,27 @@ pub enum Work {
         fact_finders: serde_json::Value,
         reply: Reply,
     },
+    /// `envoy_thread`: the thread `conversation:ts`, answered through `reply`.
+    ThreadAt {
+        conversation: String,
+        ts: String,
+        note: Option<super::notes::ThreadNote>,
+        reply: Reply,
+    },
+    /// Open ask `item`'s thread `<conversation>:<ts>`, read to see whether the user replied.
+    AskThread {
+        item: String,
+        thread: String,
+    },
+}
+
+/// A read of an open ask's thread, for the app's check whether the user replied.
+pub struct ThreadRead {
+    pub item: String,
+    /// The ask's thread, `<conversation>:<ts>`.
+    pub thread: String,
+    /// The thread's root ts and messages.
+    pub result: Result<(String, Vec<InboundEvent>), String>,
 }
 
 pub enum Update {
@@ -100,6 +121,7 @@ pub enum Update {
         reply: Reply,
         result: Result<super::requests::BindingPreview, String>,
     },
+    AskThread(ThreadRead),
     /// The user's member id as `auth.test` reports it, resolved on each configure.
     UserId(String),
     /// Failed polls still prove that the worker is alive.
@@ -251,18 +273,43 @@ impl Worker {
                         fact_finders,
                         reply,
                     }) => {
-                        let cached = slack.inbox.thread(&event);
-                        let result = slack.thread(&event);
-                        reply.send(Ok(match result {
-                            Ok(thread) => {
-                                let (thread, omitted) = trim_thread(thread);
-                                json!({"event": event, "note": note, "thread": thread, "omitted": omitted, "complete": true, "fact_finders": fact_finders})
+                        let live = slack.thread(&event);
+                        reply.send(Ok(thread_reply(
+                            json!({"event": event, "note": note, "fact_finders": fact_finders}),
+                            live,
+                            || slack.inbox.thread(&event),
+                        )));
+                    }
+                    Ok(Work::ThreadAt {
+                        conversation,
+                        ts,
+                        note,
+                        reply,
+                    }) => {
+                        let (root, live) = match slack.read_thread(&conversation, &ts) {
+                            Ok((root, mut thread)) => {
+                                slack.add_later_dm_messages(&conversation, &root, &mut thread);
+                                (root, Ok(thread))
                             }
-                            Err(error) => {
-                                let (thread, omitted) = trim_thread(cached);
-                                json!({"event": event, "note": note, "thread": thread, "omitted": omitted, "complete": false, "error": error, "fact_finders": fact_finders})
-                            }
+                            Err(error) => (ts.clone(), Err(error)),
+                        };
+                        reply.send(Ok(thread_reply(
+                            json!({"key": format!("{conversation}:{root}"), "note": note}),
+                            live,
+                            || slack.inbox.thread_at(&conversation, &ts),
+                        )));
+                    }
+                    Ok(Work::AskThread { item, thread }) => {
+                        let result = thread
+                            .split_once(':')
+                            .ok_or_else(|| format!("Bad thread {thread}"))
+                            .and_then(|(conversation, ts)| slack.read_thread(conversation, ts));
+                        let _ = results.send(Update::AskThread(ThreadRead {
+                            item,
+                            thread,
+                            result,
                         }));
+                        wake();
                     }
                     Err(crossbeam_channel::RecvTimeoutError::Disconnected) => break,
                     Err(crossbeam_channel::RecvTimeoutError::Timeout) => {}
@@ -339,7 +386,7 @@ impl Worker {
 
     pub fn submit(&self, work: Work) -> Result<(), String> {
         self.tx.send(work).map_err(|e| {
-            if let Work::Thread { reply, .. } = e.0 {
+            if let Work::Thread { reply, .. } | Work::ThreadAt { reply, .. } = e.0 {
                 reply.send(Err(ControlError::new(
                     ErrorCode::Unavailable,
                     "Envoy worker stopped",
@@ -379,7 +426,28 @@ fn poll_error_update(
     })
 }
 
-/// Thread messages `envoy_event` returns: the root and the latest ones.
+/// `head` with the thread a tool returns: the live read trimmed, or what the inbox kept when the
+/// read failed.
+fn thread_reply(
+    mut head: serde_json::Value,
+    live: Result<Vec<InboundEvent>, String>,
+    cached: impl FnOnce() -> Vec<InboundEvent>,
+) -> serde_json::Value {
+    let (thread, error) = match live {
+        Ok(thread) => (thread, None),
+        Err(error) => (cached(), Some(error)),
+    };
+    let (thread, omitted) = trim_thread(thread);
+    head["thread"] = json!(thread);
+    head["omitted"] = json!(omitted);
+    head["complete"] = json!(error.is_none());
+    if let Some(error) = error {
+        head["error"] = json!(error);
+    }
+    head
+}
+
+/// Thread messages kept: the root and the latest ones.
 const THREAD_KEEP: usize = 15;
 /// Characters kept of each thread message.
 const THREAD_TEXT: usize = 1_500;
