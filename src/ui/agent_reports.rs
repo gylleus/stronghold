@@ -4,7 +4,7 @@ use crate::{
     agent_reports::{EnvoyAsks, ExpiredAsk, ExpiryReason, Report},
     attention::Entry,
     model::{ClanSnapshot, NodeId},
-    ui::clan_view::format_age,
+    ui::clan_view::{format_age, format_ago},
 };
 use eframe::egui::{self, Ui};
 
@@ -236,7 +236,7 @@ pub fn rows_with_envoy(
     )
 }
 
-/// Expired Envoy asks, newest expiry first.
+/// Expired Envoy asks (oldest first), listed newest first.
 fn expired_section(
     ui: &mut Ui,
     expired: &[ExpiredAsk],
@@ -247,15 +247,12 @@ fn expired_section(
     if expired.is_empty() {
         return;
     }
-    // A replaced ask is listed when its replacement was asked, which can predate older entries.
-    let mut expired: Vec<_> = expired.iter().collect();
-    expired.sort_by_key(|e| std::cmp::Reverse(e.expired_at_ms));
     ui.separator();
     // A fixed id: the count in the title changes as rows are restored or dismissed.
     egui::CollapsingHeader::new(format!("Expired ({})", expired.len()))
         .id_salt("envoy_expired")
         .show(ui, |ui| {
-            for entry in expired {
+            for entry in expired.iter().rev() {
                 expired_row(ui, entry, now, ready, response);
             }
         });
@@ -268,8 +265,8 @@ fn expired_row(ui: &mut Ui, entry: &ExpiredAsk, now: i64, ready: bool, response:
             ui.horizontal_wrapped(|ui| {
                 ui.strong(expiry_reason(entry));
                 ui.weak(format!(
-                    "expired {} ago · age {}",
-                    format_age(now - entry.expired_at_ms),
+                    "expired {} · age {}",
+                    format_ago(now, entry.expired_at_ms),
                     format_age(now - entry.meta.created_ms)
                 ));
             });
@@ -611,8 +608,8 @@ fn row(
                 }
             } else {
                 ui.weak(format!(
-                    "queued {} ago",
-                    format_age(clock.now - entry.queued_at_ms)
+                    "queued {}",
+                    format_ago(clock.now, entry.queued_at_ms)
                 ));
             }
         });
@@ -1220,11 +1217,20 @@ mod tests {
         }
     }
 
+    fn open_panel() -> Panel {
+        Panel {
+            open: true,
+            ..Panel::default()
+        }
+    }
+
     fn expired(reason: ExpiryReason, question: &str, absorbed: bool, now: i64) -> ExpiredAsk {
-        let mut report = envoy_entry().report.unwrap();
-        report.summary = question.into();
         ExpiredAsk {
-            report,
+            report: crate::agent_reports::envoy::ask_report(
+                question,
+                serde_json::json!({"thread": "C123:1791300000.000001"}),
+                1,
+            ),
             meta: AskMeta {
                 created_ms: now - 4 * DAY_MS,
                 last_activity_ms: now - 3 * DAY_MS - 2 * HOUR,
@@ -1292,9 +1298,13 @@ mod tests {
         let report = ask.report.as_mut().unwrap();
         report.summary = "Busy ask?".into();
         let mut asks = EnvoyAsks::default();
-        asks.meta
-            .insert(report.id.clone(), AskMeta::at(report.at_ms));
-        asks.meta.get_mut(&report.id).unwrap().last_activity_ms = now - 1;
+        asks.meta.insert(
+            report.id.clone(),
+            AskMeta {
+                last_activity_ms: now - 1,
+                ..AskMeta::at(report.at_ms)
+            },
+        );
         // As the queue orders them: questions first.
         let entries = vec![
             report_entry(
@@ -1328,10 +1338,7 @@ mod tests {
 
         let entries = &[entries[0].clone(), entries[2].clone()];
         let snapshot = ClanSnapshot::default();
-        let mut panel = Panel {
-            open: true,
-            ..Panel::default()
-        };
+        let mut panel = open_panel();
         for (label, sort, first, second) in [
             ("Oldest", Sort::Oldest, "Old question", "Recent done"),
             ("Newest", Sort::Newest, "Recent done", "Old question"),
@@ -1348,7 +1355,6 @@ mod tests {
 
     #[test]
     fn expiry_reasons_read_in_plain_words() {
-        let now = NOW;
         for (reason, text) in [
             (ExpiryReason::KarlReplied, "Karl replied in the thread"),
             (ExpiryReason::DeadlinePassed, "Deadline passed"),
@@ -1358,9 +1364,9 @@ mod tests {
             (ExpiryReason::Moot, "No longer relevant (Envoy recheck)"),
             (ExpiryReason::Other, "Expired"),
         ] {
-            assert_eq!(expiry_reason(&expired(reason, "Q?", false, now)), text);
+            assert_eq!(expiry_reason(&expired(reason, "Q?", false, NOW)), text);
         }
-        let mut one_day = expired(ExpiryReason::Idle, "Q?", false, now);
+        let mut one_day = expired(ExpiryReason::Idle, "Q?", false, NOW);
         one_day.meta.last_activity_ms = one_day.expired_at_ms - DAY_MS - HOUR;
         assert_eq!(expiry_reason(&one_day), "No activity for 1 day");
     }
@@ -1369,10 +1375,7 @@ mod tests {
     fn expired_section_routes_restore_and_dismiss_and_never_restores_an_absorbed_ask() {
         let now = crate::control::server::now_ms();
         let snapshot = ClanSnapshot::default();
-        let mut panel = Panel {
-            open: true,
-            ..Panel::default()
-        };
+        let mut panel = open_panel();
         let mut idle = expired(ExpiryReason::Idle, "Ship the fix today?", false, now);
         idle.note = Some("Thread went quiet".into());
         let target = (idle.report.id.clone(), idle.revision().to_owned());
@@ -1426,18 +1429,14 @@ mod tests {
         let now = crate::control::server::now_ms();
         let mut older = expired(ExpiryReason::Superseded, "Older?", true, now);
         older.expired_at_ms = now - 5 * HOUR;
-        // Stored after the newer one, as a late fold records a replaced ask.
         let mut asks = EnvoyAsks {
             expired: vec![
-                expired(ExpiryReason::DeadlinePassed, "Newer?", false, now),
                 older,
+                expired(ExpiryReason::DeadlinePassed, "Newer?", false, now),
             ],
             ..EnvoyAsks::default()
         };
-        let mut panel = Panel {
-            open: true,
-            ..Panel::default()
-        };
+        let mut panel = open_panel();
         let snapshot = ClanSnapshot::default();
         let output = after_clicks(&["Expired (2)"], |ui| {
             panel.show(ui.ctx(), &[], &asks, &snapshot, None);
@@ -1470,30 +1469,27 @@ mod tests {
             ..EnvoyAsks::default()
         };
         let inbox = crate::envoy::inbox::Inbox::default();
-        for (button, (cooldown, clicks)) in ["Dismiss", "Restore"]
-            .into_iter()
-            .flat_map(|b| [(b, (false, 2)), (b, (true, 1))])
-        {
-            let mut drafts = crate::ui::envoy::DraftsPanel::default();
-            let mut panel = Panel {
-                open: true,
-                ..Panel::default()
-            };
-            let mut clicked = 0;
-            click_labels(&["Expired (1)", button, button], |ui| {
-                let review = cooldown.then_some(EnvoyReview {
-                    panel: &mut drafts,
-                    drafts: &[],
-                    inbox: &inbox,
-                    dry_run: true,
+        for button in ["Dismiss", "Restore"] {
+            for (cooldown, clicks) in [(false, 2), (true, 1)] {
+                let mut drafts = crate::ui::envoy::DraftsPanel::default();
+                let mut panel = open_panel();
+                let mut clicked = 0;
+                click_labels(&["Expired (1)", button, button], |ui| {
+                    let review = cooldown.then_some(EnvoyReview {
+                        panel: &mut drafts,
+                        drafts: &[],
+                        inbox: &inbox,
+                        dry_run: true,
+                    });
+                    let response =
+                        panel.show(ui.ctx(), &[], &asks, &ClanSnapshot::default(), review);
+                    clicked += usize::from(
+                        response.dismiss_expired.is_some() || response.restore_expired.is_some(),
+                    );
+                    response.record_interaction(&mut drafts, ui.ctx());
                 });
-                let response = panel.show(ui.ctx(), &[], &asks, &ClanSnapshot::default(), review);
-                clicked += usize::from(
-                    response.dismiss_expired.is_some() || response.restore_expired.is_some(),
-                );
-                response.record_interaction(&mut drafts, ui.ctx());
-            });
-            assert_eq!(clicked, clicks, "{button}, cooldown {cooldown}");
+                assert_eq!(clicked, clicks, "{button}, cooldown {cooldown}");
+            }
         }
     }
 

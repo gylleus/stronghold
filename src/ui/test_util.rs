@@ -23,35 +23,36 @@ pub fn text_center(output: &egui::FullOutput, label: &str) -> Option<Pos2> {
 /// Draws `draw` in a fresh context, clicks the text `label` and returns what `draw` returned
 /// in the frame the click landed. Panics when `label` is not drawn.
 pub fn click_label<T>(label: &str, draw: impl FnMut(&mut Ui) -> T) -> T {
-    click_with_scroll(&[label], draw, false)
-        .0
-        .expect("a click landed")
+    click_labels(&[label], draw)
 }
 
 pub fn click_label_scrolling<T>(label: &str, draw: impl FnMut(&mut Ui) -> T) -> T {
-    click_with_scroll(&[label], draw, true)
+    click_with_scroll(&[label], draw, true, 0)
         .0
         .expect("a click landed")
 }
 
 /// Clicks each of `labels` in turn in one context, so an opened section stays open.
 pub fn click_labels<T>(labels: &[&str], draw: impl FnMut(&mut Ui) -> T) -> T {
-    click_with_scroll(labels, draw, false)
+    click_with_scroll(labels, draw, false, 0)
         .0
         .expect("a click landed")
 }
 
-/// The frame drawn after clicking each of `labels` in turn; none just draws.
+/// The frame drawn once animations settle after clicking each of `labels`; none just draws.
 pub fn after_clicks(labels: &[&str], draw: impl FnMut(&mut Ui)) -> egui::FullOutput {
-    click_with_scroll(labels, draw, false).1
+    click_with_scroll(labels, draw, false, 10)
+        .1
+        .expect("frames ran")
 }
 
-/// What `draw` returned when the last click landed, and the frame drawn after it.
+/// What `draw` returned when the last click landed, and the last of `settle` frames after it.
 fn click_with_scroll<T>(
     labels: &[&str],
     mut draw: impl FnMut(&mut Ui) -> T,
     scroll: bool,
-) -> (Option<T>, egui::FullOutput) {
+    settle: usize,
+) -> (Option<T>, Option<egui::FullOutput>) {
     let ctx = egui::Context::default();
     let mut time = 0.0;
     let mut frame = |events: Vec<Event>, out: &mut Option<T>| {
@@ -90,9 +91,8 @@ fn click_with_scroll<T>(
         frame(vec![button(false)], &mut out);
     }
     let clicked = out.take();
-    // Let the click's animation finish.
-    let settled = (0..10).map(|_| frame(vec![], &mut out)).last();
-    (clicked, settled.expect("frames ran"))
+    let settled = (0..settle).map(|_| frame(vec![], &mut out)).last();
+    (clicked, settled)
 }
 
 pub fn scroll_down() -> Vec<Event> {

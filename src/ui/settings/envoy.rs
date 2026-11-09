@@ -155,7 +155,7 @@ pub(super) fn section(pane: &mut SettingsPane, ui: &mut egui::Ui, out: &mut supe
         .num_columns(2)
         .show(ui, |ui| {
             ui.label("Expire idle asks after").on_hover_text(
-                "An open Envoy question with no activity for this many days moves to Reports → Expired, where Restore reopens it; 0 = never.",
+                "Days without activity before an open Envoy ask moves to Reports → Expired. 0 = never.",
             );
             ui.add(
                 egui::DragValue::new(&mut draft.settings.ask_idle_days)

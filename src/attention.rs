@@ -84,6 +84,8 @@ impl AttentionQueue {
     pub(crate) fn set_store(&mut self, store: crate::agent_reports::Store) {
         self.reports = Self::report_entries(store.reports);
         self.asks = store.asks;
+        // A replaced ask expires when its replacement was asked, which can predate others.
+        self.asks.expired.sort_by_key(|e| e.expired_at_ms);
         self.reorder();
     }
 
