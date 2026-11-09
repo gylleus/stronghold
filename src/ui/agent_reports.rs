@@ -33,8 +33,7 @@ pub struct Response {
     pub envoy_draft_action: Option<crate::ui::envoy::DraftAction>,
     pub open_envoy_draft: Option<String>,
     pub envoy_fix: Option<crate::envoy::EnvoyFix>,
-    /// An expired ask's `(id, revision)`.
-    pub restore_envoy: Option<(String, String)>,
+    pub restore_expired: Option<(String, String)>,
     pub dismiss_expired: Option<(String, String)>,
 }
 
@@ -52,7 +51,7 @@ impl Response {
 
 /// Order of the Reports window; Newest and Oldest go by last activity.
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
-pub enum Sort {
+enum Sort {
     #[default]
     Priority,
     Newest,
@@ -72,13 +71,13 @@ fn sorted(entries: &[Entry], asks: &EnvoyAsks, sort: Sort) -> Vec<Entry> {
     };
     match sort {
         Sort::Priority => {}
-        Sort::Newest => reports.sort_by_key(|e| std::cmp::Reverse(activity(e))),
-        Sort::Oldest => reports.sort_by_key(activity),
+        Sort::Newest => reports.sort_by_cached_key(|e| std::cmp::Reverse(activity(e))),
+        Sort::Oldest => reports.sort_by_cached_key(activity),
     }
     reports
 }
 
-/// When rows are drawn, and the asks' freshness their age lines read.
+/// Draw time and ask freshness for age lines.
 #[derive(Clone, Copy)]
 struct Clock<'a> {
     now: i64,
@@ -86,7 +85,6 @@ struct Clock<'a> {
 }
 
 impl Clock<'_> {
-    /// `age 3d`, then `active 5h ago` and `due in 4h` or `overdue` when known.
     fn age(self, report: &Report) -> String {
         self.asks.meta(report).describe(self.now)
     }
@@ -238,7 +236,7 @@ pub fn rows_with_envoy(
     )
 }
 
-/// Envoy asks that closed unanswered, newest expiry first.
+/// Expired Envoy asks, newest expiry first.
 fn expired_section(
     ui: &mut Ui,
     expired: &[ExpiredAsk],
@@ -249,12 +247,15 @@ fn expired_section(
     if expired.is_empty() {
         return;
     }
+    // A replaced ask is listed when its replacement was asked, which can predate older entries.
+    let mut expired: Vec<_> = expired.iter().collect();
+    expired.sort_by_key(|e| std::cmp::Reverse(e.expired_at_ms));
     ui.separator();
     // A fixed id: the count in the title changes as rows are restored or dismissed.
     egui::CollapsingHeader::new(format!("Expired ({})", expired.len()))
         .id_salt("envoy_expired")
         .show(ui, |ui| {
-            for entry in expired.iter().rev() {
+            for entry in expired {
                 expired_row(ui, entry, now, ready, response);
             }
         });
@@ -262,7 +263,7 @@ fn expired_section(
 
 fn expired_row(ui: &mut Ui, entry: &ExpiredAsk, now: i64, ready: bool, response: &mut Response) {
     let target = || (entry.report.id.clone(), entry.revision().to_owned());
-    ui.push_id(target(), |ui| {
+    ui.push_id((&entry.report.id, entry.revision()), |ui| {
         egui::Frame::group(ui.style()).show(ui, |ui| {
             ui.horizontal_wrapped(|ui| {
                 ui.strong(expiry_reason(entry));
@@ -277,14 +278,13 @@ fn expired_row(ui: &mut Ui, entry: &ExpiredAsk, now: i64, ready: bool, response:
                 ui.weak(format!("Note: {note}"));
             }
             ui.horizontal_wrapped(|ui| {
-                // An absorbed ask's id lives on in the card that replaced it.
                 if !entry.absorbed
                     && ui
                         .add_enabled(ready, egui::Button::new("Restore").small())
                         .on_hover_text("Reopen this question in Reports")
                         .clicked()
                 {
-                    response.restore_envoy = Some(target());
+                    response.restore_expired = Some(target());
                 }
                 if ui
                     .add_enabled(ready, egui::Button::new("Dismiss").small())
@@ -566,12 +566,6 @@ fn row(
                     response.acknowledge.push(id.clone());
                 }
             });
-            if entry.report.is_none() {
-                ui.weak(format!(
-                    "queued {} ago",
-                    format_age(clock.now - entry.queued_at_ms)
-                ));
-            }
             if let Some(report) = &entry.report {
                 if ui.small_button("Start dwarf").clicked() {
                     response.start_dwarf =
@@ -615,6 +609,11 @@ fn row(
                     response.open = Some(url.clone());
                     response.open_node = Some(id.clone());
                 }
+            } else {
+                ui.weak(format!(
+                    "queued {} ago",
+                    format_age(clock.now - entry.queued_at_ms)
+                ));
             }
         });
     });
@@ -1239,27 +1238,6 @@ mod tests {
         }
     }
 
-    /// The last of a few headless frames of `draw`.
-    fn drawn(mut draw: impl FnMut(&mut Ui)) -> egui::FullOutput {
-        let ctx = egui::Context::default();
-        let frame = |i: u8| {
-            let mut output = ctx.run_ui(
-                egui::RawInput {
-                    screen_rect: Some(egui::Rect::from_min_size(
-                        egui::Pos2::ZERO,
-                        egui::vec2(1200.0, 900.0),
-                    )),
-                    time: Some(f64::from(i) / 60.0),
-                    ..Default::default()
-                },
-                &mut draw,
-            );
-            output.textures_delta.clear();
-            output
-        };
-        (0..3).map(frame).last().unwrap()
-    }
-
     #[test]
     fn every_row_shows_its_age_and_an_ask_its_activity_and_deadline() {
         let mut ask = envoy_entry();
@@ -1290,7 +1268,7 @@ mod tests {
             ask,
             slot,
         ];
-        let output = drawn(|ui| {
+        let output = after_clicks(&[], |ui| {
             rows_at(ui, &entries, &asks, &ClanSnapshot::default(), NOW, false);
         });
         for text in [
@@ -1317,16 +1295,17 @@ mod tests {
         asks.meta
             .insert(report.id.clone(), AskMeta::at(report.at_ms));
         asks.meta.get_mut(&report.id).unwrap().last_activity_ms = now - 1;
+        // As the queue orders them: questions first.
         let entries = vec![
-            report_entry(
-                serde_json::json!({"kind":"done", "summary":"Recent done"}),
-                now - HOUR,
-            ),
             report_entry(
                 serde_json::json!({"kind":"question", "summary":"Old question"}),
                 now - 2 * HOUR,
             ),
             ask,
+            report_entry(
+                serde_json::json!({"kind":"done", "summary":"Recent done"}),
+                now - HOUR,
+            ),
         ];
         let order = |sort| {
             sorted(&entries, &asks, sort)
@@ -1336,7 +1315,7 @@ mod tests {
         };
         assert_eq!(
             order(Sort::Priority),
-            ["Recent done", "Old question", "Busy ask?"]
+            ["Old question", "Busy ask?", "Recent done"]
         );
         assert_eq!(
             order(Sort::Newest),
@@ -1347,7 +1326,7 @@ mod tests {
             ["Old question", "Recent done", "Busy ask?"]
         );
 
-        let entries = &entries[..2];
+        let entries = &[entries[0].clone(), entries[2].clone()];
         let snapshot = ClanSnapshot::default();
         let mut panel = Panel {
             open: true,
@@ -1356,7 +1335,7 @@ mod tests {
         for (label, sort, first, second) in [
             ("Oldest", Sort::Oldest, "Old question", "Recent done"),
             ("Newest", Sort::Newest, "Recent done", "Old question"),
-            ("Priority", Sort::Priority, "Recent done", "Old question"),
+            ("Priority", Sort::Priority, "Old question", "Recent done"),
         ] {
             let output = after_clicks(&[label], |ui| {
                 panel.show(ui.ctx(), entries, &asks, &snapshot, None);
@@ -1402,11 +1381,11 @@ mod tests {
         let mut show =
             |ui: &mut Ui, asks: &EnvoyAsks| panel.show(ui.ctx(), &[], asks, &snapshot, None);
         let restored = click_labels(&["Expired (1)", "Restore"], |ui| show(ui, &asks));
-        assert_eq!(restored.restore_envoy, Some(target.clone()));
+        assert_eq!(restored.restore_expired, Some(target.clone()));
         assert!(restored.dismiss_expired.is_none());
         let dismissed = click_labels(&["Expired (1)", "Dismiss"], |ui| show(ui, &asks));
         assert_eq!(dismissed.dismiss_expired, Some(target));
-        assert!(dismissed.restore_envoy.is_none());
+        assert!(dismissed.restore_expired.is_none());
         let output = after_clicks(&["Expired (1)"], |ui| {
             show(ui, &asks);
         });
@@ -1423,7 +1402,6 @@ mod tests {
             );
         }
 
-        // Replaced by a newer ask in its thread (absorbed) vs closed as superseded by the Envoy.
         for absorbed in [true, false] {
             let asks = EnvoyAsks {
                 expired: vec![expired(
@@ -1446,12 +1424,13 @@ mod tests {
     #[test]
     fn expired_section_lists_newest_first_and_stays_open_as_rows_leave() {
         let now = crate::control::server::now_ms();
-        let mut older = expired(ExpiryReason::DeadlinePassed, "Older?", false, now);
+        let mut older = expired(ExpiryReason::Superseded, "Older?", true, now);
         older.expired_at_ms = now - 5 * HOUR;
+        // Stored after the newer one, as a late fold records a replaced ask.
         let mut asks = EnvoyAsks {
             expired: vec![
-                older,
                 expired(ExpiryReason::DeadlinePassed, "Newer?", false, now),
+                older,
             ],
             ..EnvoyAsks::default()
         };
@@ -1465,7 +1444,7 @@ mod tests {
         });
         let y = |text| text_center(&output, text).unwrap().y;
         assert!(y("Newer?") < y("Older?"));
-        // The first Dismiss is the newer row's; the app drops it, as here.
+        // The first Dismiss is the newer row's; drop it as the store would.
         let output = after_clicks(&["Expired (2)", "Dismiss"], |ui| {
             let response = panel.show(ui.ctx(), &[], &asks, &snapshot, None);
             if let Some((id, revision)) = response.dismiss_expired {
@@ -1491,14 +1470,17 @@ mod tests {
             ..EnvoyAsks::default()
         };
         let inbox = crate::envoy::inbox::Inbox::default();
-        for (cooldown, dismissals) in [(false, 2), (true, 1)] {
+        for (button, (cooldown, clicks)) in ["Dismiss", "Restore"]
+            .into_iter()
+            .flat_map(|b| [(b, (false, 2)), (b, (true, 1))])
+        {
             let mut drafts = crate::ui::envoy::DraftsPanel::default();
             let mut panel = Panel {
                 open: true,
                 ..Panel::default()
             };
-            let mut dismissed = 0;
-            click_labels(&["Expired (1)", "Dismiss", "Dismiss"], |ui| {
+            let mut clicked = 0;
+            click_labels(&["Expired (1)", button, button], |ui| {
                 let review = cooldown.then_some(EnvoyReview {
                     panel: &mut drafts,
                     drafts: &[],
@@ -1506,10 +1488,12 @@ mod tests {
                     dry_run: true,
                 });
                 let response = panel.show(ui.ctx(), &[], &asks, &ClanSnapshot::default(), review);
-                dismissed += usize::from(response.dismiss_expired.is_some());
+                clicked += usize::from(
+                    response.dismiss_expired.is_some() || response.restore_expired.is_some(),
+                );
                 response.record_interaction(&mut drafts, ui.ctx());
             });
-            assert_eq!(dismissed, dismissals, "cooldown {cooldown}");
+            assert_eq!(clicked, clicks, "{button}, cooldown {cooldown}");
         }
     }
 
@@ -1554,7 +1538,7 @@ mod tests {
         assert!(text_center(&output, "No pending reports.").is_some());
         assert!(text_center(&output, "Ship it?").is_some());
 
-        queue.restore_envoy(&id, &revision, 3).unwrap();
+        queue.restore_expired(&id, &revision, 3).unwrap();
         assert!(queue.expired().is_empty());
         click_label("Reports (1)", |ui| {
             panel.button(ui, queue.ordered_entries())

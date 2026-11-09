@@ -100,10 +100,10 @@ impl StrongholdApp {
                 .map(|e| format!("Could not acknowledge: {e}"));
             self.overlays_changed = true;
         }
-        if let Some((id, revision)) = response.restore_envoy {
+        if let Some((id, revision)) = response.restore_expired {
             self.reports_panel.error = self
                 .attention
-                .restore_envoy(&id, &revision, super::now_ms())
+                .restore_expired(&id, &revision, super::now_ms())
                 .err()
                 .map(|e| format!("Could not restore: {e}"));
             self.overlays_changed = true;

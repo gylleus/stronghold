@@ -23,19 +23,25 @@ pub fn text_center(output: &egui::FullOutput, label: &str) -> Option<Pos2> {
 /// Draws `draw` in a fresh context, clicks the text `label` and returns what `draw` returned
 /// in the frame the click landed. Panics when `label` is not drawn.
 pub fn click_label<T>(label: &str, draw: impl FnMut(&mut Ui) -> T) -> T {
-    click_with_scroll(&[label], draw, false).0
+    click_with_scroll(&[label], draw, false)
+        .0
+        .expect("a click landed")
 }
 
 pub fn click_label_scrolling<T>(label: &str, draw: impl FnMut(&mut Ui) -> T) -> T {
-    click_with_scroll(&[label], draw, true).0
+    click_with_scroll(&[label], draw, true)
+        .0
+        .expect("a click landed")
 }
 
 /// Clicks each of `labels` in turn in one context, so an opened section stays open.
 pub fn click_labels<T>(labels: &[&str], draw: impl FnMut(&mut Ui) -> T) -> T {
-    click_with_scroll(labels, draw, false).0
+    click_with_scroll(labels, draw, false)
+        .0
+        .expect("a click landed")
 }
 
-/// The frame drawn after clicking each of `labels` in turn.
+/// The frame drawn after clicking each of `labels` in turn; none just draws.
 pub fn after_clicks(labels: &[&str], draw: impl FnMut(&mut Ui)) -> egui::FullOutput {
     click_with_scroll(labels, draw, false).1
 }
@@ -45,7 +51,7 @@ fn click_with_scroll<T>(
     labels: &[&str],
     mut draw: impl FnMut(&mut Ui) -> T,
     scroll: bool,
-) -> (T, egui::FullOutput) {
+) -> (Option<T>, egui::FullOutput) {
     let ctx = egui::Context::default();
     let mut time = 0.0;
     let mut frame = |events: Vec<Event>, out: &mut Option<T>| {
@@ -83,8 +89,8 @@ fn click_with_scroll<T>(
         frame(vec![button(true)], &mut out);
         frame(vec![button(false)], &mut out);
     }
-    let clicked = out.take().expect("a frame ran");
-    // Lets the click's animation, such as a section opening, finish.
+    let clicked = out.take();
+    // Let the click's animation finish.
     let settled = (0..10).map(|_| frame(vec![], &mut out)).last();
     (clicked, settled.expect("frames ran"))
 }
