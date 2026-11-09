@@ -100,6 +100,22 @@ impl StrongholdApp {
                 .map(|e| format!("Could not acknowledge: {e}"));
             self.overlays_changed = true;
         }
+        if let Some((id, revision)) = response.restore_envoy {
+            self.reports_panel.error = self
+                .attention
+                .restore_envoy(&id, &revision, super::now_ms())
+                .err()
+                .map(|e| format!("Could not restore: {e}"));
+            self.overlays_changed = true;
+        }
+        if let Some((id, revision)) = response.dismiss_expired {
+            self.reports_panel.error = self
+                .attention
+                .dismiss_expired(&id, &revision)
+                .err()
+                .map(|e| format!("Could not dismiss: {e}"));
+            self.overlays_changed = true;
+        }
         if let Some(kickoff) = response.start_dwarf {
             self.spawn.dialog.open_kickoff(kickoff);
         }

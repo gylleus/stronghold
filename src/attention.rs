@@ -97,6 +97,10 @@ impl AttentionQueue {
         &self.asks.expired
     }
 
+    pub fn asks(&self) -> &crate::agent_reports::EnvoyAsks {
+        &self.asks
+    }
+
     fn report_entries(reports: Vec<crate::agent_reports::Report>) -> Vec<Entry> {
         reports
             .into_iter()
@@ -351,6 +355,26 @@ impl AttentionQueue {
             .ok_or_else(|| io::Error::other("No report store"))?;
         crate::agent_reports::Store::open(&path)?.close_envoy_item(id, revision)?;
         self.reload_reports()
+    }
+
+    pub fn restore_envoy(&mut self, id: &str, revision: &str, now: i64) -> io::Result<()> {
+        let path = self
+            .reports_path()
+            .ok_or_else(|| io::Error::other("No report store"))?;
+        let mut store = crate::agent_reports::Store::open(&path)?;
+        store.restore(id, revision, now)?;
+        self.set_store(store);
+        Ok(())
+    }
+
+    pub fn dismiss_expired(&mut self, id: &str, revision: &str) -> io::Result<()> {
+        let path = self
+            .reports_path()
+            .ok_or_else(|| io::Error::other("No report store"))?;
+        let mut store = crate::agent_reports::Store::open(&path)?;
+        store.dismiss(id, revision)?;
+        self.set_store(store);
+        Ok(())
     }
 
     pub fn reload_reports(&mut self) -> io::Result<()> {

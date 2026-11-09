@@ -1710,6 +1710,7 @@ impl eframe::App for StrongholdApp {
         let report_response = self.reports_panel.show(
             ui.ctx(),
             self.attention.ordered_entries(),
+            self.attention.asks(),
             self.snapshot.as_ref().unwrap_or(&ClanSnapshot::default()),
             Some(crate::ui::agent_reports::EnvoyReview {
                 panel: &mut self.envoy_panel,
