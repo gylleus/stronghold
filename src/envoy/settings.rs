@@ -48,6 +48,10 @@ pub struct EnvoySettings {
     pub owned_channels: Vec<String>,
     /// An open ask expires after this many days without activity; `0` is off.
     pub ask_idle_days: u32,
+    /// Once a day the app asks the Envoy to recheck its open asks.
+    pub ask_recheck: bool,
+    /// Local hour of the daily recheck; values past 23 mean 23.
+    pub ask_recheck_hour: u8,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -170,6 +174,8 @@ impl Default for EnvoySettings {
             fact_budget_cents: 200,
             owned_channels: Vec::new(),
             ask_idle_days: 3,
+            ask_recheck: true,
+            ask_recheck_hour: 7,
         }
     }
 }
@@ -211,6 +217,8 @@ mod tests {
         assert_eq!(s.reset_after_tokens, 80_000);
         assert!(s.fact_finders && s.owned_channels.is_empty());
         assert_eq!(s.ask_idle_days, 3);
+        assert!(s.ask_recheck);
+        assert_eq!(s.ask_recheck_hour, 7);
         assert_eq!(
             (s.fact_model.as_str(), s.fact_effort.as_str()),
             ("sonnet", "low")

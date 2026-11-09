@@ -84,7 +84,7 @@ fn fact_finder_rows(ui: &mut egui::Ui, draft: &mut EnvoyDraft) {
 }
 
 pub(super) fn section(pane: &mut SettingsPane, ui: &mut egui::Ui, out: &mut super::PaneOutput) {
-    ui.weak("Policies, fact-finder settings, owned channels and dry run ON apply when saved. Other changes apply on the next Start.");
+    ui.weak("Policies, fact-finder settings, owned channels, the daily ask recheck and dry run ON apply when saved. Other changes apply on the next Start.");
     let draft = &mut pane.envoy_draft;
     egui::Grid::new("envoy_settings")
         .num_columns(2)
@@ -146,6 +146,18 @@ pub(super) fn section(pane: &mut SettingsPane, ui: &mut egui::Ui, out: &mut supe
                     .range(0..=1_000_000)
                     .speed(1_000),
             );
+            ui.end_row();
+            ui.label("Daily ask recheck (local hour)")
+                .on_hover_text("Once a day from this hour, when asks are open, the app asks the Envoy to reread their threads and close the answered or moot ones. A recheck missed while Stronghold was closed runs at the next chance.");
+            ui.horizontal(|ui| {
+                ui.checkbox(&mut draft.settings.ask_recheck, "");
+                ui.add_enabled(
+                    draft.settings.ask_recheck,
+                    egui::DragValue::new(&mut draft.settings.ask_recheck_hour)
+                        .range(0..=23)
+                        .suffix(":00"),
+                );
+            });
             ui.end_row();
             fact_finder_rows(ui, draft);
         });

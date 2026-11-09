@@ -29,6 +29,7 @@ use crate::orca::TerminalInput;
 use crate::traffic::{AgentMessage, MessageKind};
 
 mod answers;
+mod asks;
 mod auto_reply;
 mod cleanup;
 mod facts;
@@ -36,6 +37,7 @@ mod feedback;
 mod gateway;
 mod items;
 mod ledger;
+mod recheck;
 mod relays;
 #[doc(hidden)]
 pub mod replay;
@@ -100,6 +102,8 @@ pub struct AppEnvoy {
     /// The idle rule waits for the first poll since start (or ten minutes), so replies that
     /// arrived while the app was closed count first.
     ask_idle_from_ms: Option<i64>,
+    replies: asks::ReplyChecks,
+    recheck: recheck::Recheck,
     relay_actions: HashMap<ActionId, (String, AgentMessage)>,
     relay_notice_ids: Vec<String>,
     relay_dirty: bool,
@@ -253,6 +257,8 @@ impl AppEnvoy {
             ask_activity: Vec::new(),
             asks_due_ms: 0,
             ask_idle_from_ms: None,
+            replies: Default::default(),
+            recheck: recheck::Recheck::load(dir.join(recheck::FILE)),
             relay_actions: HashMap::new(),
             relay_notice_ids: Vec::new(),
             relay_dirty: false,
@@ -542,11 +548,12 @@ impl AppEnvoy {
         }
     }
 
-    /// A batch, feedback or fact-finder result is being typed.
+    /// A batch, feedback, fact-finder result or recheck is being typed.
     pub(super) fn typing(&self) -> bool {
         self.forwarding.is_some()
             || self.feedback_forwarding.is_some()
             || self.facts.forwarding.is_some()
+            || self.recheck.forwarding.is_some()
     }
 
     /// The `/clear` to type before the next batch when a reset is due and nothing is in
@@ -602,15 +609,31 @@ impl AppEnvoy {
         inbox.resolve(self.cleanup.events.iter().cloned());
         self.acknowledged.retain(|id| inbox.get(id).is_some());
         inbox.mark_forwarded(&self.acknowledged.iter().cloned().collect::<Vec<_>>());
-        // The worker never batches the user's own messages (src/envoy/slack.rs `ingest`).
-        self.ask_activity.extend(events.iter().filter_map(|e| {
-            let root = e.thread_ts.as_deref().unwrap_or(&e.ts);
-            let key = crate::agent_reports::envoy::asks::canonical_thread(
-                &format!("{}:{root}", e.conversation),
+        let canonical = |thread: &str| {
+            crate::agent_reports::envoy::asks::canonical_thread(
+                thread,
                 &crate::agent_reports::envoy::asks::no_roots,
-            )?;
-            Some((key, crate::envoy::inbox::timestamp_us(&e.ts)? / 1_000))
-        }));
+            )
+        };
+        // The worker never batches the user's own messages (src/envoy/slack.rs `ingest`).
+        let activity: Vec<_> = events
+            .iter()
+            .filter_map(|e| {
+                let root = e.thread_ts.as_deref().unwrap_or(&e.ts);
+                let key = canonical(&format!("{}:{root}", e.conversation))?;
+                Some((key, crate::envoy::inbox::timestamp_us(&e.ts)? / 1_000))
+            })
+            .collect();
+        // Threads with new events, or that the user or the app newly posted in, may hold a reply.
+        self.replies.due.extend(
+            activity.iter().map(|(key, _)| key.clone()).chain(
+                inbox
+                    .user_threads
+                    .difference(&self.inbox.user_threads)
+                    .filter_map(|t| canonical(t)),
+            ),
+        );
+        self.ask_activity.extend(activity);
         self.ask_idle_from_ms = Some(0);
         self.inbox = inbox;
         self.resolve_handled();
@@ -1175,6 +1198,17 @@ impl AppEnvoy {
                     }
                     reply.send(result.map_err(ControlError::invalid_params));
                 }
+                Update::AskThread {
+                    item,
+                    conversation,
+                    ts,
+                    result,
+                } => self.thread_read(asks::ThreadRead {
+                    item,
+                    conversation,
+                    ts,
+                    result,
+                }),
                 Update::UserId(id) => {
                     self.user_id = Some(id);
                 }
@@ -1531,8 +1565,8 @@ impl AppEnvoy {
         Ok(())
     }
 
-    /// Types the next line due, in order: an answer, a fact-finder result, draft feedback, then
-    /// the next event batch.
+    /// Types the next line due, in order: an answer, a fact-finder result, draft feedback, the
+    /// next event batch, then the daily ask recheck.
     pub(super) fn type_next(
         &mut self,
         entries: &[crate::attention::Entry],
@@ -1553,6 +1587,10 @@ impl AppEnvoy {
             log::info!("envoy: typing {} event(s)", batch.len());
             let id = self.submit_line(action, dwarves, now, &mut submit);
             self.forwarding = Some((id, batch));
+        } else if let Some((action, slot)) = self.next_recheck(entries, now) {
+            log::info!("envoy: typing the daily ask recheck");
+            let id = self.submit_line(action, dwarves, now, &mut submit);
+            self.recheck.forwarding = Some((id, slot));
         }
     }
 
@@ -1580,6 +1618,7 @@ impl AppEnvoy {
         self.forward_done(result, now, &mut delivered);
         self.feedback_done(result, now);
         self.fact_done(result, now);
+        self.recheck_done(result, now);
         let answered = self.answer_done(result, now);
         self.reset_done(result, now);
         answered
@@ -1795,6 +1834,19 @@ impl StrongholdApp {
             self.envoy_core.envoy_event(&command.args, reply);
             return Ok(());
         }
+        if command.method == "envoy_thread" {
+            self.envoy_core
+                .envoy_thread(&command.args, &self.attention, reply);
+            return Ok(());
+        }
+        if matches!(command.method.as_str(), "envoy_asks" | "envoy_close_ask") {
+            let result = self
+                .envoy_ask_tool(&command)
+                .map_err(ControlError::invalid_params);
+            let error = result.as_ref().err().cloned();
+            reply.send(result);
+            return error.map_or(Ok(()), Err);
+        }
         if command.method == "envoy_relay" {
             let result = serde_json::from_value::<RelayRequest>(command.args.clone())
                 .map_err(|_| "Relay requires to, summary, slack_link and why".to_owned())
@@ -1906,6 +1958,7 @@ impl StrongholdApp {
             self.traffic.sender().send(message);
         }
         self.resolve_envoy_notifications();
+        self.poll_ask_threads();
         self.forward_relays();
         self.forward_envoy();
         self.forward_gateway();
@@ -1988,11 +2041,16 @@ impl StrongholdApp {
         if blocked.is_none() {
             self.flush_envoy_untriaged();
         }
+        self.envoy_core.recheck.session_ready = self.envoy_session.has_tool("envoy_asks");
+        let recheck_due = self
+            .envoy_core
+            .recheck_due(self.attention.ordered_entries(), now_ms());
         if (self.envoy_core.pending.is_empty()
             && !self.envoy_core.feedback_due(now_ms())
             && !self.envoy_core.fact_due(now_ms())
             && !answer_pending
-            && !self.envoy_core.relay_notices_due())
+            && !self.envoy_core.relay_notices_due()
+            && !recheck_due)
             || blocked.is_some()
         {
             if !self.envoy_core.pending.is_empty() && blocked != self.envoy_core.blocked {
@@ -2212,6 +2270,7 @@ impl AppEnvoy {
                     .as_ref()
                     .map(|(id, _)| ("fact-finder result", *id)),
             )
+            .chain(self.recheck.forwarding.map(|(id, _)| ("ask recheck", id)))
             .chain(self.resetting.map(|id| ("context reset", id)))
             .chain(self.gateway_actions.keys().map(|id| ("gateway send", *id)));
         for (kind, id) in ids {

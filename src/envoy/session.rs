@@ -355,6 +355,9 @@ struct SavedSession {
     settings: EnvoySettings,
     #[serde(default)]
     restricted: bool,
+    /// The Envoy tools the session was launched with; it can't gain any without a restart.
+    #[serde(default)]
+    tools: Vec<String>,
 }
 
 #[derive(Debug)]
@@ -368,6 +371,7 @@ pub struct Session {
     handle: Option<String>,
     persisted: bool,
     restricted: bool,
+    tools: Vec<String>,
     recovering: bool,
     load_failed: bool,
     receiver: Option<Receiver<Event>>,
@@ -383,10 +387,12 @@ impl Session {
         let fact_finders = settings.fact_finders;
         let mut settings = settings.clone();
         let mut restricted = false;
+        let mut tools = Vec::new();
         let (handle, error) = match std::fs::read(&path) {
             Ok(bytes) => match serde_json::from_slice::<SavedSession>(&bytes) {
                 Ok(saved) if !saved.handle.is_empty() => {
                     restricted = saved.restricted && saved.settings.agent == "claude";
+                    tools = saved.tools;
                     settings = saved.settings;
                     (Some(saved.handle), None)
                 }
@@ -410,6 +416,7 @@ impl Session {
             recovering: handle.is_some(),
             persisted: handle.is_some(),
             restricted,
+            tools,
             handle,
             receiver: None,
             created_at_ms: 0,
@@ -439,6 +446,11 @@ impl Session {
         &self.settings
     }
 
+    /// Whether the running session was launched with Envoy tool `name`.
+    pub fn has_tool(&self, name: &str) -> bool {
+        self.running_handle().is_some() && self.tools.iter().any(|t| t == name)
+    }
+
     /// Approval policies and fact-finder settings apply live; leaving dry-run requires a new
     /// launch.
     pub fn apply_policies(&mut self, settings: &EnvoySettings) -> Result<(), String> {
@@ -456,6 +468,9 @@ impl Session {
         self.settings.fact_max_turns = settings.fact_max_turns;
         self.settings.fact_budget_cents = settings.fact_budget_cents;
         self.settings.owned_channels = settings.owned_channels.clone();
+        // The daily recheck is typed by the app; the session never sees it.
+        self.settings.ask_recheck = settings.ask_recheck;
+        self.settings.ask_recheck_hour = settings.ask_recheck_hour;
         if let Err(e) = self.save() {
             self.settings = old;
             self.settings.dry_run |= settings.dry_run;
@@ -479,6 +494,7 @@ impl Session {
                 handle: handle.clone(),
                 settings: self.settings.clone(),
                 restricted: self.restricted,
+                tools: self.tools.clone(),
             }),
         );
         self.persisted = result.is_ok();
@@ -564,6 +580,7 @@ impl Session {
                     self.created_at_ms = now_ms();
                     self.handle = Some(handle);
                     self.restricted = false;
+                    self.tools.clear();
                     // Persist current safety settings before enabling ingestion.
                     if let Err(error) = self.save() {
                         self.error = Some(error);
@@ -573,6 +590,9 @@ impl Session {
                 Some(Ok(Event::Done(result))) => {
                     self.receiver = None;
                     self.restricted = result.is_ok();
+                    if result.is_ok() {
+                        self.tools = super::control::METHODS.iter().map(|&m| m.into()).collect();
+                    }
                     if let Err(error) = self.save().and(result) {
                         self.error = Some(error);
                     }
@@ -843,6 +863,9 @@ mod tests {
         }
         assert!(allowed.contains(&"mcp__stronghold__envoy_propose_ledger"));
         assert!(allowed.contains(&"mcp__stronghold__envoy_revise_ledger"));
+        for tool in ["envoy_asks", "envoy_thread", "envoy_close_ask"] {
+            assert!(allowed.contains(&format!("mcp__stronghold__{tool}").as_str()));
+        }
         for tool in DENIED_LEDGER_TOOLS {
             let name = format!("mcp__ledger__{tool}");
             assert!(denied.contains(&name.as_str()), "{name}");
@@ -894,9 +917,43 @@ mod tests {
                 handle: "envoy-terminal".into(),
                 settings: EnvoySettings::default(),
                 restricted: true,
+                tools: Vec::new(),
             }),
         )
         .unwrap();
+    }
+
+    #[test]
+    fn a_session_has_only_the_tools_it_was_launched_with() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("session.json");
+        let data = ClanData {
+            terminals_polled_at_ms: Some(1),
+            terminals: vec![Terminal {
+                handle: "envoy-terminal".into(),
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+        saved(&path);
+        let mut older = Session::load(path.clone(), &EnvoySettings::default());
+        older.reconcile(&data);
+        assert_eq!(older.running_handle(), Some("envoy-terminal"));
+        assert!(!older.has_tool("envoy_asks"), "launched by an older build");
+        let mut session = Session::load(dir.path().join("new.json"), &EnvoySettings::default());
+        let (tx, rx) = mpsc::channel();
+        session.receiver = Some(rx);
+        tx.send(Event::Created {
+            handle: "envoy-terminal".into(),
+        })
+        .unwrap();
+        tx.send(Event::Done(Ok(()))).unwrap();
+        session.poll();
+        assert!(session.has_tool("envoy_asks"));
+        let mut recovered = Session::load(dir.path().join("new.json"), &EnvoySettings::default());
+        assert!(!recovered.has_tool("envoy_asks"), "not running yet");
+        recovered.reconcile(&data);
+        assert!(recovered.has_tool("envoy_asks") && recovered.has_tool("envoy_close_ask"));
     }
 
     #[test]

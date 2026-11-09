@@ -49,6 +49,19 @@ pub enum Work {
         fact_finders: serde_json::Value,
         reply: Reply,
     },
+    /// `envoy_thread`: the thread `conversation:ts`, answered through `reply`.
+    ThreadAt {
+        conversation: String,
+        ts: String,
+        note: Option<super::notes::ThreadNote>,
+        reply: Reply,
+    },
+    /// Open ask `item`'s thread, read to see whether the user replied.
+    AskThread {
+        item: String,
+        conversation: String,
+        ts: String,
+    },
 }
 
 pub enum Update {
@@ -99,6 +112,12 @@ pub enum Update {
         requester: Box<super::requests::Requester>,
         reply: Reply,
         result: Result<super::requests::BindingPreview, String>,
+    },
+    AskThread {
+        item: String,
+        conversation: String,
+        ts: String,
+        result: Result<Vec<InboundEvent>, String>,
     },
     /// The user's member id as `auth.test` reports it, resolved on each configure.
     UserId(String),
@@ -264,6 +283,38 @@ impl Worker {
                             }
                         }));
                     }
+                    Ok(Work::ThreadAt {
+                        conversation,
+                        ts,
+                        note,
+                        reply,
+                    }) => {
+                        reply.send(Ok(match slack.read_thread(&conversation, &ts) {
+                            Ok((root, thread)) => {
+                                let (thread, omitted) = trim_thread(thread);
+                                json!({"key": format!("{conversation}:{root}"), "note": note, "thread": thread, "omitted": omitted, "complete": true})
+                            }
+                            Err(error) => {
+                                let (thread, omitted) =
+                                    trim_thread(slack.inbox.thread_at(&conversation, &ts));
+                                json!({"key": format!("{conversation}:{ts}"), "note": note, "thread": thread, "omitted": omitted, "complete": false, "error": error})
+                            }
+                        }));
+                    }
+                    Ok(Work::AskThread {
+                        item,
+                        conversation,
+                        ts,
+                    }) => {
+                        let result = slack.read_thread(&conversation, &ts).map(|(_, t)| t);
+                        let _ = results.send(Update::AskThread {
+                            item,
+                            conversation,
+                            ts,
+                            result,
+                        });
+                        wake();
+                    }
                     Err(crossbeam_channel::RecvTimeoutError::Disconnected) => break,
                     Err(crossbeam_channel::RecvTimeoutError::Timeout) => {}
                 }
@@ -339,7 +390,7 @@ impl Worker {
 
     pub fn submit(&self, work: Work) -> Result<(), String> {
         self.tx.send(work).map_err(|e| {
-            if let Work::Thread { reply, .. } = e.0 {
+            if let Work::Thread { reply, .. } | Work::ThreadAt { reply, .. } = e.0 {
                 reply.send(Err(ControlError::new(
                     ErrorCode::Unavailable,
                     "Envoy worker stopped",
@@ -379,7 +430,7 @@ fn poll_error_update(
     })
 }
 
-/// Thread messages `envoy_event` returns: the root and the latest ones.
+/// Thread messages `envoy_event` and `envoy_thread` return: the root and the latest ones.
 const THREAD_KEEP: usize = 15;
 /// Characters kept of each thread message.
 const THREAD_TEXT: usize = 1_500;

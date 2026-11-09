@@ -23,6 +23,9 @@ pub const METHODS: &[&str] = &[
     "envoy_note",
     "envoy_triage",
     "envoy_find_facts",
+    "envoy_asks",
+    "envoy_thread",
+    "envoy_close_ask",
 ];
 
 #[derive(Clone, PartialEq, Eq)]

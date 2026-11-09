@@ -1441,3 +1441,51 @@ fn own_posts_read_back_once_despite_their_section_and_footer_blocks() {
     let read = event(&posted, "C123", EventKind::ThreadReply).unwrap();
     assert_eq!(read.text, message.text);
 }
+
+#[test]
+fn a_thread_read_by_a_reply_ts_follows_its_root_and_dms_add_later_messages() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut slack = channel(dir.path());
+    let msg = |ts: &str, thread: Option<&str>, user: &str| json!({"ts": ts, "thread_ts": thread, "user": user, "text": "x"});
+    let reply = msg("1790000100.000002", Some("1790000000.000001"), "U1");
+    let root = msg("1790000000.000001", Some("1790000000.000001"), "U1");
+    slack.io.scripted.insert(
+        "conversations.replies".into(),
+        VecDeque::from([
+            Ok(json!({"messages": [reply.clone()]})),
+            Ok(json!({"messages": [root.clone(), reply.clone()]})),
+        ]),
+    );
+    let (key, thread) = slack.read_thread("C123", "1790000100.000002").unwrap();
+    assert_eq!(key, "1790000000.000001");
+    assert_eq!(thread.len(), 2);
+    let asked: Vec<_> = slack
+        .io
+        .calls
+        .iter()
+        .filter(|(m, _)| m == "conversations.replies")
+        .map(|(_, p)| p.iter().find(|(k, _)| k == "ts").unwrap().1.clone())
+        .collect();
+    assert_eq!(asked, ["1790000100.000002", "1790000000.000001"]);
+
+    slack.io.scripted.insert(
+        "conversations.replies".into(),
+        VecDeque::from([Ok(
+            json!({"messages": [msg("1790000000.000001", None, "U1")]}),
+        )]),
+    );
+    slack.io.scripted.insert(
+        "conversations.history".into(),
+        VecDeque::from([Ok(
+            json!({"messages": [msg("1790000200.000003", None, "U0KARL0001")]}),
+        )]),
+    );
+    let (key, thread) = slack.read_thread("D123", "1790000000.000001").unwrap();
+    assert_eq!(key, "1790000000.000001");
+    let users: Vec<_> = thread.iter().map(|e| e.user.as_str()).collect();
+    assert_eq!(
+        users,
+        ["U1", "U0KARL0001"],
+        "the DM's later top-level answer"
+    );
+}
