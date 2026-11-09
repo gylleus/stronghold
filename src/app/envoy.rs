@@ -1199,17 +1199,7 @@ impl AppEnvoy {
                     }
                     reply.send(result.map_err(ControlError::invalid_params));
                 }
-                Update::AskThread {
-                    item,
-                    conversation,
-                    ts,
-                    result,
-                } => self.thread_read(asks::ThreadRead {
-                    item,
-                    conversation,
-                    ts,
-                    result,
-                }),
+                Update::AskThread(read) => self.thread_read(read),
                 Update::UserId(id) => {
                     self.user_id = Some(id);
                 }

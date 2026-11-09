@@ -89,6 +89,25 @@ pub struct ExpiredAskView {
     pub restorable: bool,
 }
 
+impl From<&crate::agent_reports::ExpiredAsk> for ExpiredAskView {
+    fn from(e: &crate::agent_reports::ExpiredAsk) -> Self {
+        let item = e.report.envoy.as_ref();
+        Self {
+            item_id: e.report.id.clone(),
+            revision: e.revision().to_owned(),
+            summary: e.report.summary.clone(),
+            key: item.map(|i| i.key.clone()).unwrap_or_default(),
+            thread: item.and_then(|i| i.thread.clone()),
+            reason: e.reason,
+            note: e.note.clone(),
+            expired_at_ms: e.expired_at_ms,
+            created_ms: e.meta.created_ms,
+            last_activity_ms: e.meta.last_activity_ms,
+            restorable: !e.absorbed,
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AttentionEntryView {
     pub slot: u8,
@@ -675,22 +694,7 @@ impl StatusView {
             .iter()
             // Only the app's sweep prunes; a saved-data read may be older.
             .filter(|e| e.kept(self.published_at_ms))
-            .map(|e| {
-                let item = e.report.envoy.as_ref();
-                ExpiredAskView {
-                    item_id: e.report.id.clone(),
-                    revision: e.revision().to_owned(),
-                    summary: e.report.summary.clone(),
-                    key: item.map(|i| i.key.clone()).unwrap_or_default(),
-                    thread: item.and_then(|i| i.thread.clone()),
-                    reason: e.reason,
-                    note: e.note.clone(),
-                    expired_at_ms: e.expired_at_ms,
-                    created_ms: e.meta.created_ms,
-                    last_activity_ms: e.meta.last_activity_ms,
-                    restorable: !e.absorbed,
-                }
-            })
+            .map(ExpiredAskView::from)
             .collect();
         self.attention_queue = AttentionQueueView {
             slots,

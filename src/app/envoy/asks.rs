@@ -5,6 +5,7 @@ use super::*;
 use crate::agent_reports::envoy::asks::{canonical_thread, is_open_ask, no_roots};
 use crate::agent_reports::{ExpiryReason, Report, Store};
 use crate::attention::{AttentionQueue, Entry};
+use crate::envoy::worker::ThreadRead;
 
 /// An open ask's thread is read at most this often without new activity in it.
 const READ_EVERY_MS: i64 = 30 * 60_000;
@@ -18,28 +19,13 @@ pub(super) struct ReplyChecks {
     read_ms: HashMap<String, i64>,
     /// Canonical thread keys with activity since their asks were last read.
     pub(super) due: HashSet<String>,
-    /// The item whose thread is being read.
-    reading: Option<String>,
+    /// A thread read is running.
+    reading: bool,
     next_ms: i64,
     /// A Slack poll arrived since start, so the user's id is as resolved as it gets.
     pub(super) polled: bool,
     /// Reads waiting to be applied to the store.
     pub(super) done: Vec<ThreadRead>,
-}
-
-pub(super) struct ThreadRead {
-    pub item: String,
-    pub conversation: String,
-    pub ts: String,
-    pub result: Result<Vec<InboundEvent>, String>,
-}
-
-#[derive(Debug, PartialEq, Eq)]
-enum Verdict {
-    Replied,
-    /// The ask is keyed on a reply; its thread starts at this root ts (µs).
-    Root(i64),
-    Open,
 }
 
 pub(super) fn open_asks(entries: &[Entry]) -> impl Iterator<Item = &Report> {
@@ -49,35 +35,20 @@ pub(super) fn open_asks(entries: &[Entry]) -> impl Iterator<Item = &Report> {
         .filter(|r| is_open_ask(r))
 }
 
-/// What a read of an ask's thread at `key_ts` shows: the user's reply after `since_ms`, the
-/// thread's root when `key_ts` is a reply, or neither.
-fn judge(
-    key_ts: &str,
-    since_ms: i64,
-    user: &str,
-    thread: &[InboundEvent],
-    drafts: &[Draft],
-) -> Verdict {
-    let key = timestamp_us(key_ts);
-    if let Some(root) = thread
-        .iter()
-        .find(|e| timestamp_us(&e.ts) == key)
-        .and_then(|e| timestamp_us(e.thread_ts.as_deref()?))
-        .filter(|root| Some(*root) != key)
-    {
-        return Verdict::Root(root);
-    }
-    let replied = thread.iter().any(|e| {
-        !user.is_empty()
-            && e.user.eq_ignore_ascii_case(user)
-            && timestamp_us(&e.ts).is_some_and(|ts| ts > since_ms.saturating_mul(1_000))
-            && users_own(e, drafts)
-    });
-    if replied {
-        Verdict::Replied
-    } else {
-        Verdict::Open
-    }
+/// An open ask's thread, unless its answer waits for delivery.
+fn ask_thread(report: &Report) -> Option<&str> {
+    let item = report.envoy.as_ref().filter(|i| i.answer.is_none())?;
+    item.thread.as_deref()
+}
+
+/// Whether `thread` holds the user's own reply after `since_ms`.
+fn replied(since_ms: i64, user: &str, thread: &[InboundEvent], drafts: &[Draft]) -> bool {
+    !user.is_empty()
+        && thread.iter().any(|e| {
+            e.user.eq_ignore_ascii_case(user)
+                && timestamp_us(&e.ts).is_some_and(|ts| ts > since_ms.saturating_mul(1_000))
+                && users_own(e, drafts)
+        })
 }
 
 /// A message under the user's id is their own reply when it is a draft they sent, or no agent
@@ -107,17 +78,15 @@ impl AppEnvoy {
     pub(super) fn read_ask_threads(&mut self, entries: &[Entry], now: i64) {
         if self.handle.is_none()
             || self.user_id().is_empty()
-            || self.replies.reading.is_some()
+            || self.replies.reading
             || now < self.replies.next_ms
         {
             return;
         }
+        // Nothing due or a failed submit waits like a read, sparing a rescan every frame.
+        self.replies.next_ms = now + READ_SPACING_MS;
         let threads: HashMap<&str, &str> = open_asks(entries)
-            .filter_map(|r| {
-                let item = r.envoy.as_ref()?;
-                item.answer.is_none().then_some(())?;
-                Some((r.id.as_str(), item.thread.as_deref()?))
-            })
+            .filter_map(|r| Some((r.id.as_str(), ask_thread(r)?)))
             .collect();
         let checks = &mut self.replies;
         checks
@@ -140,22 +109,17 @@ impl AppEnvoy {
         else {
             return;
         };
-        let Some((conversation, ts)) = thread.split_once(':') else {
-            return;
-        };
+        let (item, thread) = (id.to_owned(), thread.to_owned());
         let work = Work::AskThread {
-            item: id.to_owned(),
-            conversation: conversation.to_owned(),
-            ts: ts.to_owned(),
+            item: item.clone(),
+            thread: thread.clone(),
         };
-        let (id, thread) = (id.to_owned(), thread.to_owned());
         if self.worker().and_then(|w| w.submit(work)).is_err() {
             return;
         }
         self.replies.due.remove(&thread);
-        self.replies.read_ms.insert(id.clone(), now);
-        self.replies.reading = Some(id);
-        self.replies.next_ms = now + READ_SPACING_MS;
+        self.replies.read_ms.insert(item, now);
+        self.replies.reading = true;
     }
 
     /// Every open threaded ask was read once this run, or no read can run: no session, or no
@@ -164,19 +128,15 @@ impl AppEnvoy {
         self.handle.is_none()
             || (self.user_id().is_empty() && self.replies.polled)
             || (!self.user_id().is_empty()
-                && self.replies.reading.is_none()
+                && !self.replies.reading
                 && self.replies.done.is_empty()
-                && open_asks(entries).all(|r| {
-                    r.envoy.as_ref().is_none_or(|i| {
-                        i.thread.is_none()
-                            || i.answer.is_some()
-                            || self.replies.read_ms.contains_key(&r.id)
-                    })
-                }))
+                && open_asks(entries)
+                    .filter(|r| ask_thread(r).is_some())
+                    .all(|r| self.replies.read_ms.contains_key(&r.id)))
     }
 
     pub(super) fn thread_read(&mut self, read: ThreadRead) {
-        self.replies.reading.take_if(|id| *id == read.item);
+        self.replies.reading = false;
         self.replies.done.push(read);
     }
 
@@ -191,40 +151,38 @@ impl AppEnvoy {
             return Ok(None);
         }
         let mut store = Store::open(&self.answers.path)?;
-        let mut replied = Vec::new();
+        let mut expired = Vec::new();
         // `(conversation, reply ts) -> root ts`, in µs.
         let mut roots = HashMap::new();
         for read in std::mem::take(&mut self.replies.done) {
-            let thread = match read.result {
-                Ok(thread) => thread,
+            let (root, thread) = match read.result {
+                Ok(read) => read,
                 Err(error) => {
                     log::warn!("envoy: reading ask {}'s thread: {error}", read.item);
                     continue;
                 }
             };
-            let key = format!("{}:{}", read.conversation, read.ts);
             let Some(report) = store.reports.iter().find(|r| {
-                r.id == read.item
-                    && is_open_ask(r)
-                    && r.envoy
-                        .as_ref()
-                        .is_some_and(|i| i.answer.is_none() && i.thread.as_deref() == Some(&key))
+                r.id == read.item && is_open_ask(r) && ask_thread(r) == Some(read.thread.as_str())
             }) else {
                 continue;
             };
-            let meta = store.asks.meta(report);
-            let since = report.at_ms.max(meta.restored_ms.unwrap_or(i64::MIN));
-            match judge(&read.ts, since, self.user_id(), &thread, self.drafts()) {
-                Verdict::Replied => replied.push(read.item),
-                Verdict::Root(root) => {
+            let (conversation, ts) = read.thread.split_once(':').expect("thread key");
+            match (timestamp_us(ts), timestamp_us(&root)) {
+                // Keyed on a reply: move to the root, which is read next.
+                (Some(ts), Some(root)) if ts != root => {
+                    roots.insert((conversation.to_owned(), ts), root);
                     self.replies
                         .due
-                        .extend(canonical_thread(&key, &|_, _| Some(root)));
-                    if let Some(ts) = timestamp_us(&read.ts) {
-                        roots.insert((read.conversation, ts), root);
+                        .extend(canonical_thread(&read.thread, &|_, _| Some(root)));
+                }
+                _ => {
+                    let meta = store.asks.meta(report);
+                    let since = report.at_ms.max(meta.restored_ms.unwrap_or(i64::MIN));
+                    if replied(since, self.user_id(), &thread, self.drafts()) {
+                        expired.push(read.item);
                     }
                 }
-                Verdict::Open => {}
             }
         }
         let mut alerts = Vec::new();
@@ -238,7 +196,7 @@ impl AppEnvoy {
                 changed = true;
             }
         }
-        for id in replied {
+        for id in expired {
             match store.expire(&id, ExpiryReason::KarlReplied, None, now) {
                 Ok(alert) => {
                     alerts.extend(alert);
@@ -258,11 +216,10 @@ impl AppEnvoy {
 
     /// `envoy_asks`: open asks oldest first and, when asked, the expired ones still kept.
     pub(super) fn list_asks(&self, args: &Value, now: i64) -> Result<Value, String> {
-        let include_expired = match args.get("include_expired") {
-            None | Some(Value::Null) => false,
-            Some(Value::Bool(include)) => *include,
-            Some(_) => return Err("include_expired must be a boolean".into()),
-        };
+        let include_expired = crate::control::protocol::Params::new(args)
+            .bool("include_expired")
+            .map_err(|e| e.to_string())?
+            .unwrap_or(false);
         let store = Store::open(&self.answers.path).map_err(|e| e.to_string())?;
         let mut asks: Vec<_> = store.open_asks().collect();
         asks.sort_by_key(|(_, meta)| meta.created_ms);
@@ -287,22 +244,7 @@ impl AppEnvoy {
                     .expired
                     .iter()
                     .filter(|e| e.kept(now))
-                    .map(|e| {
-                        let item = e.report.envoy.as_ref();
-                        crate::control::view::ExpiredAskView {
-                            item_id: e.report.id.clone(),
-                            revision: e.revision().to_owned(),
-                            summary: e.report.summary.clone(),
-                            key: item.map(|i| i.key.clone()).unwrap_or_default(),
-                            thread: item.and_then(|i| i.thread.clone()),
-                            reason: e.reason,
-                            note: e.note.clone(),
-                            expired_at_ms: e.expired_at_ms,
-                            created_ms: e.meta.created_ms,
-                            last_activity_ms: e.meta.last_activity_ms,
-                            restorable: !e.absorbed,
-                        }
-                    })
+                    .map(crate::control::view::ExpiredAskView::from)
                     .collect::<Vec<_>>()
             );
         }
@@ -350,13 +292,8 @@ impl AppEnvoy {
     /// `envoy_thread`: the worker reads an open or expired ask's thread and answers `reply`.
     pub(super) fn envoy_thread(&self, args: &Value, attention: &AttentionQueue, reply: Reply) {
         let thread = required(args, "thread").and_then(|thread| {
-            let key = canonical_thread(thread, &no_roots)
-                .filter(|k| {
-                    k.split_once(':').is_some_and(|(conversation, _)| {
-                        crate::envoy::slack::validate_conversation(conversation).is_ok()
-                    })
-                })
-                .ok_or("thread must be <conversation>:<ts>")?;
+            let key =
+                canonical_thread(thread, &no_roots).ok_or("thread must be <conversation>:<ts>")?;
             let mut asks = open_asks(attention.ordered_entries())
                 .chain(attention.expired().iter().map(|e| &e.report));
             if !asks.any(|r| r.envoy.as_ref().and_then(|i| i.thread.as_deref()) == Some(&key)) {

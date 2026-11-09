@@ -54,86 +54,58 @@ fn signed(text: &str) -> String {
 #[test]
 fn only_the_users_own_reply_after_the_ask_counts() {
     let since = ASKED;
-    let judged =
-        |thread: &[InboundEvent], drafts: &[Draft]| judge(ROOT, since, KARL, thread, drafts);
+    let replied = |thread: &[InboundEvent], drafts: &[Draft]| replied(since, KARL, thread, drafts);
     let root = message(ROOT, "UASKER", "Can you check?");
     let after = "1791300120.000001";
-    assert_eq!(
-        judged(&[root.clone(), message(after, "ukarl", "Done")], &[]),
-        Verdict::Replied,
+    assert!(
+        replied(&[root.clone(), message(after, "ukarl", "Done")], &[]),
         "member ids compare without case"
     );
-    assert_eq!(
-        judged(
+    assert!(
+        !replied(
             &[root.clone(), message("1791300030.000001", KARL, "Soon")],
             &[]
         ),
-        Verdict::Open,
         "a reply before the ask"
     );
-    assert_eq!(
-        judged(&[root.clone(), message(after, "UOTHER", "Done")], &[]),
-        Verdict::Open
-    );
-    assert_eq!(
-        judge(
-            ROOT,
+    assert!(!replied(
+        &[root.clone(), message(after, "UOTHER", "Done")],
+        &[]
+    ));
+    assert!(
+        !super::replied(
             1_791_300_180_000,
             KARL,
             &[root.clone(), message(after, KARL, "Done")],
             &[]
         ),
-        Verdict::Open,
         "a reply before the ask was restored"
     );
     let mut long = message(after, KARL, &"x".repeat(4_000));
     long.text.push_str(crate::envoy::slack::flatten::CUT);
-    assert_eq!(
-        judged(&[root.clone(), long], &[]),
-        Verdict::Open,
+    assert!(
+        !replied(&[root.clone(), long], &[]),
         "a cut text may have lost its signature"
     );
     let auto = message(after, KARL, &signed("Checked: it shipped."));
-    assert_eq!(
-        judged(&[root.clone(), auto.clone()], &[sent(after, true)]),
-        Verdict::Open,
+    assert!(
+        !replied(&[root.clone(), auto.clone()], &[sent(after, true)]),
         "an automatic reply posted as the user"
     );
-    assert_eq!(
-        judged(&[root.clone(), auto.clone()], &[]),
-        Verdict::Open,
+    assert!(
+        !replied(&[root.clone(), auto.clone()], &[]),
         "an agent posting as the user, or a send whose receipt hasn't landed"
     );
-    assert_eq!(
-        judged(&[root.clone(), auto], &[sent(after, false)]),
-        Verdict::Replied,
+    assert!(
+        replied(&[root.clone(), auto], &[sent(after, false)]),
         "a draft the user sent"
     );
-    assert_eq!(
-        judge(ROOT, since, "", &[root, message(after, "", "x")], &[]),
-        Verdict::Open
-    );
-}
-
-#[test]
-fn an_ask_keyed_on_a_reply_learns_its_root() {
-    let reply = "1791300050.000200";
-    // Slack answers a reply's ts with the reply alone or with its whole thread.
-    for thread in [
-        vec![message(reply, "UASKER", "Follow-up")],
-        vec![
-            message(ROOT, "UASKER", "Root"),
-            message(reply, "UASKER", "Follow-up"),
-        ],
-    ] {
-        assert_eq!(
-            judge(reply, ASKED, KARL, &thread, &[]),
-            Verdict::Root(1_791_300_000_100_000)
-        );
-    }
-    let mut root = message(ROOT, "UASKER", "Root");
-    root.thread_ts = None;
-    assert_eq!(judge(ROOT, ASKED, KARL, &[root], &[]), Verdict::Open);
+    assert!(!super::replied(
+        since,
+        "",
+        &[root, message(after, "", "x")],
+        &[]
+    ));
 }
 
 struct Rig {
@@ -174,11 +146,12 @@ impl Rig {
         self.core
             .read_ask_threads(self.attention.ordered_entries(), now);
         self.commands.try_iter().find_map(|work| match work {
-            Work::AskThread { item, ts, .. } => Some((item, ts)),
+            Work::AskThread { item, thread } => Some((item, thread.split_once(':')?.1.to_owned())),
             _ => None,
         })
     }
 
+    /// The worker's read of thread `ts`: its messages, and its root as Slack's `thread_ts` names it.
     fn answer(
         &mut self,
         item: &str,
@@ -186,13 +159,17 @@ impl Rig {
         thread: Vec<InboundEvent>,
         now: i64,
     ) -> Option<Vec<u64>> {
+        let root = thread
+            .iter()
+            .find(|e| e.ts == ts)
+            .and_then(|e| e.thread_ts.clone())
+            .unwrap_or_else(|| ts.to_owned());
         self.updates
-            .send(Update::AskThread {
+            .send(Update::AskThread(ThreadRead {
                 item: item.into(),
-                conversation: "C123".into(),
-                ts: ts.into(),
-                result: Ok(thread),
-            })
+                thread: format!("C123:{ts}"),
+                result: Ok((root, thread)),
+            }))
             .unwrap();
         self.core.poll_updates();
         self.core
@@ -293,19 +270,20 @@ fn each_thread_is_read_at_most_every_half_hour_unless_it_moves() {
     let (b, b_ts) = rig.read(start + READ_SPACING_MS).unwrap();
     assert_ne!(a, b);
     rig.answer(&b, &b_ts, Vec::new(), start + READ_SPACING_MS);
-    for at in (3_000..READ_EVERY_MS).step_by(7_000) {
+    for at in (3_000..20 * MINUTE).step_by(7_000) {
         assert_eq!(
             rig.read(start + at),
             None,
             "nothing is due within half an hour"
         );
     }
+    // An inbox event in a's thread makes it due at once.
     let mut event = message("1791300400.000001", "UASKER", "Any news?");
     event.thread_ts = Some(a_ts.clone());
     let mut inbox = rig.core.inbox().clone();
     inbox.insert(event.clone());
     rig.core.merge_polled(inbox, vec![event]);
-    let at = start + 10 * MINUTE;
+    let at = start + 20 * MINUTE;
     assert_eq!(
         rig.read(at).map(|r| r.0),
         Some(a.clone()),
@@ -401,23 +379,29 @@ fn closing_a_listed_revision_refuses_a_newer_question() {
     );
 }
 
+fn refused(rig: &mut Rig, args: Value) -> String {
+    rig.core
+        .close_ask(&args, &mut rig.attention, ASKED)
+        .map(|_| ())
+        .unwrap_err()
+}
+
 #[test]
 fn closing_refuses_bad_reasons_long_notes_other_items_and_queued_answers() {
     let mut rig = Rig::new(&[("Ship it?", THREAD, ASKED)]);
     let id = rig.open()[0].id.clone();
-    let mut close = |args: Value| {
-        rig.core
-            .close_ask(&args, &mut rig.attention, ASKED)
-            .map(|_| ())
-            .unwrap_err()
-    };
     assert!(
-        close(json!({"item_id": id, "reason": "idle"})).contains("answered, moot or superseded")
+        refused(&mut rig, json!({"item_id": id, "reason": "idle"}))
+            .contains("answered, moot or superseded")
     );
     assert!(
-        close(json!({"item_id": id, "reason": "moot", "note": "x".repeat(301)})).contains("300")
+        refused(
+            &mut rig,
+            json!({"item_id": id, "reason": "moot", "note": "x".repeat(301)})
+        )
+        .contains("300")
     );
-    assert!(close(json!({"reason": "moot"})).contains("item_id"));
+    assert!(refused(&mut rig, json!({"reason": "moot"})).contains("item_id"));
     let path = rig.core.answers.path.clone();
     let mut store = Store::open(&path).unwrap();
     let report = Report::new(
@@ -445,14 +429,14 @@ fn closing_refuses_bad_reasons_long_notes_other_items_and_queued_answers() {
         .unwrap();
     drop(store);
     rig.attention.reload_reports().unwrap();
-    let mut close = |args: Value| {
-        rig.core
-            .close_ask(&args, &mut rig.attention, ASKED)
-            .map(|_| ())
-            .unwrap_err()
-    };
-    assert!(close(json!({"item_id": plain, "reason": "moot"})).contains("No open Envoy ask"));
-    assert!(close(json!({"item_id": id, "reason": "moot"})).contains("waiting for delivery"));
+    assert!(
+        refused(&mut rig, json!({"item_id": plain, "reason": "moot"}))
+            .contains("No open Envoy ask")
+    );
+    assert!(
+        refused(&mut rig, json!({"item_id": id, "reason": "moot"}))
+            .contains("waiting for delivery")
+    );
     assert_eq!(rig.open().len(), 1);
 }
 

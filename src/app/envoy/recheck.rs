@@ -28,7 +28,7 @@ pub(super) struct Recheck {
 /// The date of the latest `hour`:00 local at or before `now`.
 fn slot(now: i64, tz: &TimeZone, hour: u8) -> Option<Date> {
     let local = Timestamp::from_millisecond(now).ok()?.to_zoned(tz.clone());
-    if local.hour() >= i8::try_from(hour.min(23)).ok()? {
+    if local.hour() >= hour.min(23) as i8 {
         Some(local.date())
     } else {
         local.date().yesterday().ok()
@@ -114,14 +114,9 @@ impl AppEnvoy {
     }
 
     pub(super) fn recheck_done(&mut self, result: &ActionResult, now: i64) {
-        if self
-            .recheck
-            .forwarding
-            .is_none_or(|(id, _)| id != result.id)
-        {
+        let Some((_, slot)) = self.recheck.forwarding.take_if(|(id, _)| *id == result.id) else {
             return;
-        }
-        let (_, slot) = self.recheck.forwarding.take().expect("matching recheck");
+        };
         if result.outcome.is_ok() {
             self.context.forwarded(1, now);
             self.recheck.done(slot, now);

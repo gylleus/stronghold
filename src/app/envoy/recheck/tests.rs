@@ -196,22 +196,17 @@ fn the_recheck_waits_for_a_session_with_the_tools_and_the_first_reads() {
     assert!(!rig.due(now), "the ask's thread is not read yet");
     rig.core
         .read_ask_threads(rig.attention.ordered_entries(), now);
-    let Some(Work::AskThread {
-        item,
-        conversation,
-        ts,
-    }) = commands.try_iter().next()
-    else {
+    let Some(Work::AskThread { item, thread }) = commands.try_iter().next() else {
         panic!("a thread read");
     };
     assert!(!rig.due(now), "the read is running");
+    let root = thread.split_once(':').unwrap().1.to_owned();
     updates
-        .send(Update::AskThread {
+        .send(Update::AskThread(crate::envoy::worker::ThreadRead {
             item,
-            conversation,
-            ts,
-            result: Ok(Vec::new()),
-        })
+            thread,
+            result: Ok((root, Vec::new())),
+        }))
         .unwrap();
     rig.core.poll_updates();
     assert!(!rig.due(now), "the read waits to be applied");

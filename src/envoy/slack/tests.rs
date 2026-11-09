@@ -1456,9 +1456,7 @@ fn a_thread_read_by_a_reply_ts_follows_its_root_and_dms_add_later_messages() {
             Ok(json!({"messages": [root.clone(), reply.clone()]})),
         ]),
     );
-    let (key, thread) = slack
-        .read_thread("C123", "1790000100.000002", true)
-        .unwrap();
+    let (key, thread) = slack.read_thread("C123", "1790000100.000002").unwrap();
     assert_eq!(key, "1790000000.000001");
     assert_eq!(thread.len(), 2);
     let asked: Vec<_> = slack
@@ -1482,9 +1480,8 @@ fn a_thread_read_by_a_reply_ts_follows_its_root_and_dms_add_later_messages() {
             json!({"messages": [msg("1790000200.000003", None, "U0KARL0001")]}),
         )]),
     );
-    let (key, thread) = slack
-        .read_thread("D123", "1790000000.000001", true)
-        .unwrap();
+    let (key, mut thread) = slack.read_thread("D123", "1790000000.000001").unwrap();
+    slack.add_later_dm_messages("D123", &key, &mut thread);
     assert_eq!(key, "1790000000.000001");
     let users: Vec<_> = thread.iter().map(|e| e.user.as_str()).collect();
     assert_eq!(
@@ -1507,12 +1504,7 @@ fn a_thread_read_by_a_reply_ts_follows_its_root_and_dms_add_later_messages() {
             json!({"messages": [msg("1790000000.000001", None, "U1")]}),
         )]),
     );
-    slack
-        .read_thread("D123", "1790000000.000001", false)
-        .unwrap();
-    assert_eq!(
-        history(&slack),
-        before,
-        "the reply check reads only the thread"
-    );
+    let (key, mut thread) = slack.read_thread("C123", "1790000000.000001").unwrap();
+    slack.add_later_dm_messages("C123", &key, &mut thread);
+    assert_eq!(history(&slack), before, "only DMs read later messages");
 }
