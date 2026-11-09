@@ -451,8 +451,7 @@ impl Session {
         self.running_handle().is_some() && self.tools.iter().any(|t| t == name)
     }
 
-    /// Approval policies and fact-finder settings apply live; leaving dry-run requires a new
-    /// launch.
+    /// Settings outside the launch apply live; leaving dry-run requires a new launch.
     pub fn apply_policies(&mut self, settings: &EnvoySettings) -> Result<(), String> {
         settings.validate_policies()?;
         let old = self.settings.clone();
@@ -468,7 +467,7 @@ impl Session {
         self.settings.fact_max_turns = settings.fact_max_turns;
         self.settings.fact_budget_cents = settings.fact_budget_cents;
         self.settings.owned_channels = settings.owned_channels.clone();
-        // The daily recheck is typed by the app; the session never sees it.
+        // The recheck is scheduled outside the Envoy session.
         self.settings.ask_recheck = settings.ask_recheck;
         self.settings.ask_recheck_hour = settings.ask_recheck_hour;
         if let Err(e) = self.save() {

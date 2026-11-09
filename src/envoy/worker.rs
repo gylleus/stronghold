@@ -289,7 +289,7 @@ impl Worker {
                         note,
                         reply,
                     }) => {
-                        reply.send(Ok(match slack.read_thread(&conversation, &ts) {
+                        reply.send(Ok(match slack.read_thread(&conversation, &ts, true) {
                             Ok((root, thread)) => {
                                 let (thread, omitted) = trim_thread(thread);
                                 json!({"key": format!("{conversation}:{root}"), "note": note, "thread": thread, "omitted": omitted, "complete": true})
@@ -306,7 +306,8 @@ impl Worker {
                         conversation,
                         ts,
                     }) => {
-                        let result = slack.read_thread(&conversation, &ts).map(|(_, t)| t);
+                        // Only the thread: a later DM message may be about anything else.
+                        let result = slack.read_thread(&conversation, &ts, false).map(|(_, t)| t);
                         let _ = results.send(Update::AskThread {
                             item,
                             conversation,
@@ -430,7 +431,7 @@ fn poll_error_update(
     })
 }
 
-/// Thread messages `envoy_event` and `envoy_thread` return: the root and the latest ones.
+/// Thread messages kept: the root and the latest ones.
 const THREAD_KEEP: usize = 15;
 /// Characters kept of each thread message.
 const THREAD_TEXT: usize = 1_500;

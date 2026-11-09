@@ -34,6 +34,8 @@ impl Rig {
         core.handle = Some("term_envoy".into());
         core.recheck.tz = TimeZone::UTC;
         core.recheck.session_ready = true;
+        // Polled without a user id: no thread read can hold the recheck.
+        core.replies.polled = true;
         let attention = AttentionQueue::load(dir.path().join(crate::attention::FILE));
         Self {
             dir,
@@ -186,6 +188,8 @@ fn the_recheck_waits_for_a_session_with_the_tools_and_the_first_reads() {
     rig.core.recheck.session_ready = false;
     assert!(!rig.due(now), "an Envoy launched before the ask tools");
     rig.core.recheck.session_ready = true;
+    rig.core.replies.polled = false;
+    assert!(!rig.due(now), "the user's id may still come");
     rig.core.user_id = Some("UKARL".into());
     let (worker, commands, updates) = Worker::test_pair();
     rig.core.worker = Some(worker);

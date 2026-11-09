@@ -1456,7 +1456,9 @@ fn a_thread_read_by_a_reply_ts_follows_its_root_and_dms_add_later_messages() {
             Ok(json!({"messages": [root.clone(), reply.clone()]})),
         ]),
     );
-    let (key, thread) = slack.read_thread("C123", "1790000100.000002").unwrap();
+    let (key, thread) = slack
+        .read_thread("C123", "1790000100.000002", true)
+        .unwrap();
     assert_eq!(key, "1790000000.000001");
     assert_eq!(thread.len(), 2);
     let asked: Vec<_> = slack
@@ -1480,12 +1482,37 @@ fn a_thread_read_by_a_reply_ts_follows_its_root_and_dms_add_later_messages() {
             json!({"messages": [msg("1790000200.000003", None, "U0KARL0001")]}),
         )]),
     );
-    let (key, thread) = slack.read_thread("D123", "1790000000.000001").unwrap();
+    let (key, thread) = slack
+        .read_thread("D123", "1790000000.000001", true)
+        .unwrap();
     assert_eq!(key, "1790000000.000001");
     let users: Vec<_> = thread.iter().map(|e| e.user.as_str()).collect();
     assert_eq!(
         users,
         ["U1", "U0KARL0001"],
         "the DM's later top-level answer"
+    );
+    let history = |slack: &SlackChannel<Fake>| {
+        slack
+            .io
+            .calls
+            .iter()
+            .filter(|(m, _)| m == "conversations.history")
+            .count()
+    };
+    let before = history(&slack);
+    slack.io.scripted.insert(
+        "conversations.replies".into(),
+        VecDeque::from([Ok(
+            json!({"messages": [msg("1790000000.000001", None, "U1")]}),
+        )]),
+    );
+    slack
+        .read_thread("D123", "1790000000.000001", false)
+        .unwrap();
+    assert_eq!(
+        history(&slack),
+        before,
+        "the reply check reads only the thread"
     );
 }

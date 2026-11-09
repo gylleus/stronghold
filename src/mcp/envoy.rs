@@ -138,7 +138,7 @@ pub fn definitions() -> Vec<Value> {
         ),
         (
             "envoy_asks",
-            "List your open asks to {user}, oldest first: item_id, key, thread, question, created and last activity times, deadline and an age line. Set include_expired for the asks closed in the last 30 days, with reason and note.",
+            "List your open asks to {user}, oldest first: item_id, revision, key, thread, question, created and last activity times, deadline and an age line. Set include_expired for the asks closed in the last 30 days, with reason and note.",
             json!({"include_expired":{"type":"boolean","default":false}}),
             vec![],
         ),
@@ -150,7 +150,7 @@ pub fn definitions() -> Vec<Value> {
         ),
         (
             "envoy_close_ask",
-            "Close an open ask the thread shows answered or moot, or one a newer ask replaced, with a one-line note. Pass the revision envoy_asks listed; a newer question under the same id is refused. {user} can restore it from Reports. Refused for items that aren't open asks and for asks with an answer waiting for you.",
+            "Close an open ask the thread shows answered or moot, or one a newer ask replaced, with a one-line note. Pass the revision envoy_asks listed, so the close is refused if a newer question took over the id. {user} can restore it from Reports. Refused for items that aren't open asks and for asks with an answer waiting for you.",
             json!({"item_id":string,"revision":string,"reason":{"type":"string","enum":["answered","moot","superseded"]},"note":{"type":"string","maxLength":300}}),
             vec!["item_id", "reason"],
         ),

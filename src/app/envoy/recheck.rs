@@ -102,7 +102,7 @@ impl AppEnvoy {
         let open = open_asks(entries).count();
         let asks = if open == 1 { "ask" } else { "asks" };
         let text = format!(
-            "Envoy recheck: {open} open {asks}. Run the daily recheck from your playbook (Keeping asks current): list them with envoy_asks, read each thread with envoy_thread, close the answered or moot ones with envoy_close_ask and a one-line note, and leave the rest open."
+            "Envoy recheck: {open} open {asks}. Run the daily recheck in your playbook's Keeping asks current (envoy_asks, envoy_thread, envoy_close_ask)."
         );
         Some((
             Action::Send {

@@ -868,12 +868,13 @@ impl<I: SlackIo> SlackChannel<I> {
         self.replies(&event.conversation, root)
     }
 
-    /// The thread `ts` belongs to and its root ts: a reply's ts leads to its root's thread. In a
-    /// DM, where answers seldom go in the thread, the top-level messages since the root too.
+    /// The root ts and messages of the thread `ts` is in, following a reply to its root. With
+    /// `dm_later`, a DM adds its later top-level messages, since DM answers seldom use the thread.
     pub fn read_thread(
         &mut self,
         conversation: &str,
         ts: &str,
+        dm_later: bool,
     ) -> Result<(String, Vec<InboundEvent>), String> {
         let at = timestamp_us(ts);
         let mut thread = self.replies(conversation, ts)?;
@@ -892,7 +893,7 @@ impl<I: SlackIo> SlackChannel<I> {
             }
             root = parent;
         }
-        if conversation.starts_with('D') {
+        if dm_later && conversation.starts_with('D') {
             let v = self.api(
                 "conversations.history",
                 &[

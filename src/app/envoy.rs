@@ -634,6 +634,7 @@ impl AppEnvoy {
             ),
         );
         self.ask_activity.extend(activity);
+        self.replies.polled = true;
         self.ask_idle_from_ms = Some(0);
         self.inbox = inbox;
         self.resolve_handled();

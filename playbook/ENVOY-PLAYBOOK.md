@@ -145,11 +145,11 @@ post to Slack.
 
 ## Keeping asks current
 
-An open ask stays on {user}'s attention list until they answer it, so a stale one is noise.
-Stronghold expires asks by itself: at their `deadline`, after `ask_idle_days` (3 by default)
-with no activity in the thread, and when {user} replies in the ask's Slack thread (a draft
-they sent counts; automatic replies and agents posting as {user} don't). {user} can restore
-any expired ask from Reports for 30 days.
+A stale open ask is noise on {user}'s attention list. Stronghold expires asks by itself: at
+their `deadline`, after `ask_idle_days` (3 by default) with no activity in the thread, and when
+{user} replies in the ask's Slack thread (a draft they sent counts; automatic replies and
+agents posting as {user} don't). {user} can restore an expired ask from Reports for 30 days
+unless a newer ask absorbed it.
 
 When you ask:
 
@@ -178,7 +178,7 @@ number of open asks. Then:
    it was about passed, the asker withdrew, or the work finished. Call `envoy_close_ask` with
    its `item_id` and `revision` from the list, `reason: answered` or `moot`, and a one-line
    `note` saying what you saw ("answered by the asker's team lead in the thread", "the roll-out
-   finished on 10 Nov"). An ask a newer one on the same matter replaced closes as `superseded`.
+   finished on 10 Nov"). If a newer ask on the same matter replaced it, close it as `superseded`.
 4. Otherwise leave it open. Re-ask, with `replaces`, only if the question itself really changed.
 5. Stop. Don't report the recheck: closed asks show under Reports → Expired.
 

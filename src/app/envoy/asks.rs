@@ -21,8 +21,8 @@ pub(super) struct ReplyChecks {
     /// The item whose thread is being read.
     reading: Option<String>,
     next_ms: i64,
-    /// `(conversation, reply ts) -> root ts` (µs) the reads found.
-    roots: HashMap<(String, i64), i64>,
+    /// A Slack poll arrived since start, so the user's id is as resolved as it gets.
+    pub(super) polled: bool,
     /// Reads waiting to be applied to the store.
     pub(super) done: Vec<ThreadRead>,
 }
@@ -105,6 +105,13 @@ impl AppEnvoy {
     /// Starts the next due read of an open ask's thread: never read this run, read over
     /// [`READ_EVERY_MS`] ago, or active since; one at a time, [`READ_SPACING_MS`] apart.
     pub(super) fn read_ask_threads(&mut self, entries: &[Entry], now: i64) {
+        if self.handle.is_none()
+            || self.user_id().is_empty()
+            || self.replies.reading.is_some()
+            || now < self.replies.next_ms
+        {
+            return;
+        }
         let threads: HashMap<&str, &str> = open_asks(entries)
             .filter_map(|r| {
                 let item = r.envoy.as_ref()?;
@@ -119,13 +126,6 @@ impl AppEnvoy {
         checks
             .due
             .retain(|key| threads.values().any(|t| *t == key.as_str()));
-        if self.handle.is_none()
-            || self.user_id().is_empty()
-            || self.replies.reading.is_some()
-            || now < self.replies.next_ms
-        {
-            return;
-        }
         let checks = &self.replies;
         let Some((id, thread)) = threads
             .iter()
@@ -158,11 +158,13 @@ impl AppEnvoy {
         self.replies.next_ms = now + READ_SPACING_MS;
     }
 
-    /// Every open ask's thread was read once this run, so a recheck starts from current asks.
+    /// Every open threaded ask was read once this run, or no read can run: no session, or no
+    /// user id once Slack was polled.
     pub(super) fn first_reads_done(&self, entries: &[Entry]) -> bool {
         self.handle.is_none()
-            || self.user_id().is_empty()
-            || (self.replies.reading.is_none()
+            || (self.user_id().is_empty() && self.replies.polled)
+            || (!self.user_id().is_empty()
+                && self.replies.reading.is_none()
                 && self.replies.done.is_empty()
                 && open_asks(entries).all(|r| {
                     r.envoy.as_ref().is_none_or(|i| {
@@ -190,7 +192,8 @@ impl AppEnvoy {
         }
         let mut store = Store::open(&self.answers.path)?;
         let mut replied = Vec::new();
-        let mut rekey = false;
+        // `(conversation, reply ts) -> root ts`, in µs.
+        let mut roots = HashMap::new();
         for read in std::mem::take(&mut self.replies.done) {
             let thread = match read.result {
                 Ok(thread) => thread,
@@ -214,26 +217,19 @@ impl AppEnvoy {
             match judge(&read.ts, since, self.user_id(), &thread, self.drafts()) {
                 Verdict::Replied => replied.push(read.item),
                 Verdict::Root(root) => {
+                    self.replies
+                        .due
+                        .extend(canonical_thread(&key, &|_, _| Some(root)));
                     if let Some(ts) = timestamp_us(&read.ts) {
-                        self.replies
-                            .roots
-                            .insert((read.conversation.clone(), ts), root);
+                        roots.insert((read.conversation, ts), root);
                     }
-                    self.replies.due.insert(format!(
-                        "{}:{}.{:06}",
-                        read.conversation,
-                        root / 1_000_000,
-                        root % 1_000_000
-                    ));
-                    rekey = true;
                 }
                 Verdict::Open => {}
             }
         }
         let mut alerts = Vec::new();
         let mut changed = false;
-        if rekey {
-            let roots = &self.replies.roots;
+        if !roots.is_empty() {
             let roots = |conversation: &str, ts: i64| -> Option<i64> {
                 roots.get(&(conversation.to_owned(), ts)).copied()
             };
@@ -250,7 +246,7 @@ impl AppEnvoy {
                 }
                 // Folded into another ask by the re-key above.
                 Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
-                Err(e) => return Err(e),
+                Err(e) => log::warn!("envoy: expiring ask {id}: {e}"),
             }
         }
         if !changed {
@@ -361,10 +357,7 @@ impl AppEnvoy {
                     })
                 })
                 .ok_or("thread must be <conversation>:<ts>")?;
-            let mut asks = attention
-                .ordered_entries()
-                .iter()
-                .filter_map(|e| e.report.as_ref())
+            let mut asks = open_asks(attention.ordered_entries())
                 .chain(attention.expired().iter().map(|e| &e.report));
             if !asks.any(|r| r.envoy.as_ref().and_then(|i| i.thread.as_deref()) == Some(&key)) {
                 return Err("Not an ask's thread: pass a thread from envoy_asks".into());
