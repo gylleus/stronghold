@@ -48,6 +48,7 @@ pub struct AttentionQueue {
     path: Option<PathBuf>,
     entries: Vec<Entry>,
     reports: Vec<Entry>,
+    asks: crate::agent_reports::EnvoyAsks,
     ordered: Vec<Entry>,
 }
 
@@ -63,21 +64,37 @@ impl AttentionQueue {
             .unwrap_or_default();
         entries.retain(|e| (1..=9).contains(&e.slot));
         entries.sort_by_key(|e| (e.slot, e.queued_at_ms));
-        let reports =
-            crate::agent_reports::Store::open(&path.with_file_name(crate::agent_reports::FILE))
-                .map(|store| store.reports)
-                .unwrap_or_else(|e| {
-                    log::warn!("loading agent reports: {e}");
-                    Vec::new()
-                });
+        let store =
+            crate::agent_reports::Store::open(&path.with_file_name(crate::agent_reports::FILE));
         let mut queue = Self {
             path: Some(path),
             entries,
-            reports: Self::report_entries(reports),
-            ordered: Vec::new(),
+            ..Self::default()
         };
-        queue.reorder();
+        match store {
+            Ok(store) => queue.set_store(store),
+            Err(e) => {
+                log::warn!("loading agent reports: {e}");
+                queue.reorder();
+            }
+        }
         queue
+    }
+
+    pub(crate) fn set_store(&mut self, store: crate::agent_reports::Store) {
+        self.reports = Self::report_entries(store.reports);
+        self.asks = store.asks;
+        self.reorder();
+    }
+
+    /// Creation, activity and deadline of a report's item; plain reports date from `at_ms`.
+    pub fn meta(&self, report: &crate::agent_reports::Report) -> crate::agent_reports::AskMeta {
+        self.asks.meta(report)
+    }
+
+    /// Envoy asks that closed without an answer, oldest first.
+    pub fn expired(&self) -> &[crate::agent_reports::ExpiredAsk] {
+        &self.asks.expired
     }
 
     fn report_entries(reports: Vec<crate::agent_reports::Report>) -> Vec<Entry> {
@@ -201,8 +218,7 @@ impl AttentionQueue {
         if let Some(path) = self.reports_path() {
             let mut store = crate::agent_reports::Store::open(&path)?;
             store.snooze(id, now)?;
-            self.reports = Self::report_entries(store.reports);
-            self.reorder();
+            self.set_store(store);
         }
         Ok(())
     }
@@ -302,9 +318,7 @@ impl AttentionQueue {
         if changed {
             store.save()?;
         }
-        let reports = Self::report_entries(store.reports);
-        self.reports = reports;
-        self.reorder();
+        self.set_store(store);
         Ok(())
     }
 
@@ -322,11 +336,12 @@ impl AttentionQueue {
         id: &str,
         revision: &str,
         answer: crate::agent_reports::EnvoyAnswer,
+        now: i64,
     ) -> io::Result<()> {
         let path = self
             .reports_path()
             .ok_or_else(|| io::Error::other("No report store"))?;
-        crate::agent_reports::Store::open(&path)?.queue_envoy_answer(id, revision, answer)?;
+        crate::agent_reports::Store::open(&path)?.queue_envoy_answer(id, revision, answer, now)?;
         self.reload_reports()
     }
 
@@ -340,8 +355,7 @@ impl AttentionQueue {
 
     pub fn reload_reports(&mut self) -> io::Result<()> {
         if let Some(path) = self.reports_path() {
-            self.reports = Self::report_entries(crate::agent_reports::Store::open(&path)?.reports);
-            self.reorder();
+            self.set_store(crate::agent_reports::Store::open(&path)?);
         }
         Ok(())
     }

@@ -136,12 +136,21 @@ impl AppNotifications {
         &mut self,
         path: &std::path::Path,
         report: crate::agent_reports::Report,
+        replaces: Option<&str>,
+        deadline_ms: Option<i64>,
     ) -> std::io::Result<crate::agent_reports::Report> {
-        let (report, superseded) = crate::agent_reports::Store::open(path)?.upsert_envoy(report)?;
-        if let Some(id) = superseded {
-            self.dirty |= self.center.history.mark_read(id);
-        }
+        let (report, superseded) =
+            crate::agent_reports::Store::open(path)?.upsert_ask(report, replaces, deadline_ms)?;
+        self.retire(&superseded);
         Ok(report)
+    }
+
+    /// Marks alerts read and drops their toasts.
+    pub(super) fn retire(&mut self, alerts: &[u64]) {
+        for &id in alerts {
+            self.dirty |= self.center.history.mark_read(id);
+            self.toasts.remove(id);
+        }
     }
 
     /// Changes whenever the inbox does.
@@ -173,8 +182,7 @@ impl AppNotifications {
         {
             return;
         }
-        self.dirty |= self.center.history.mark_read(id);
-        self.toasts.remove(id);
+        self.retire(&[id]);
     }
 
     fn read_entry_action(&mut self, action: &NoticeAction) {
@@ -183,8 +191,7 @@ impl AppNotifications {
             | NoticeAction::Activate { id, .. }
             | NoticeAction::OpenUrl(id) => self.mark_opened(id),
             NoticeAction::Dismiss(id) => {
-                self.dirty |= self.center.history.mark_read(id);
-                self.toasts.remove(id);
+                self.retire(&[id]);
             }
             _ => {}
         }
@@ -513,10 +520,7 @@ impl StrongholdApp {
             .filter(|e| !e.read && self.envoy_core.notice_resolved(e))
             .map(|e| e.id)
             .collect();
-        for id in ids {
-            notes.dirty |= notes.center.history.mark_read(id);
-            notes.toasts.remove(id);
-        }
+        notes.retire(&ids);
         notes.save();
     }
 
@@ -811,7 +815,9 @@ mod envoy_item_tests {
                 &ask,
                 report.id.clone(),
             ));
-            let report = notifications.record_envoy_question(&path, report).unwrap();
+            let report = notifications
+                .record_envoy_question(&path, report, None, None)
+                .unwrap();
             let (notice, _) =
                 crate::app::lifecycle::prepare_ask(&mut Default::default(), None, &ask, now);
             let id = notifications

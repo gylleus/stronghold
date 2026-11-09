@@ -198,6 +198,65 @@ thread (else its conversation) has one; request lines do the same for their boun
 `envoy_inbox` returns the `notes` of the events it lists, `envoy_event` and `envoy_request`
 return `note`.
 
+## Envoy ask lifecycle
+
+An Envoy `ask_user` question is a `Report` with an `EnvoyItem` of kind `ask` in
+`envoy-items.json`. Its freshness lives beside it in `envoy-asks.json`, written only by builds
+that know it and only when it changes, under the report store's lock (older `stronghold mcp`
+processes rewrite the report files and drop fields they don't know):
+
+```json
+{"meta": {"<report id>": {"created_ms": 0, "last_activity_ms": 0, "deadline_ms": null, "restored_ms": null}},
+ "expired": [{"report": {"…": "the full Report"}, "meta": {"…": "as above"}, "expired_at_ms": 0,
+              "reason": "idle", "note": null, "absorbed": false}]}
+```
+
+Missing meta falls back to the report's `at_ms`. Meta of closed items is pruned on write.
+
+**Keys.** A thread is keyed `<conversation>:<seconds>.<6-digit micros>`, so `1791300000.1` and
+`1791300000.100000` name one thread, and a reply ts maps to its root when a root resolver knows
+it (the inbox's `thread_ts`, or any resolver passed to the sweep). Without a thread, `ask_user`'s `key`
+(1–120 of `A-Za-z0-9._:/-`) keys the item as `key:<key>`; otherwise the ask stands alone
+(`ask:<revision>`). `key`, `replaces` and `deadline` are Envoy-only, like `thread`.
+
+**Supersede.** A new ask folds the `replaces` card (an open ask's `item_id`) and every open card
+with its key into one card: it keeps the first card's id and every card's drafts, takes the newest question
+and revision, keeps `created_ms` from the first ask and sets `last_activity_ms` to now. Each
+replaced ask is kept as an expired entry with reason `superseded` and `absorbed: true`, viewable
+but not restorable because its id lives on. The sweep folds existing duplicates the same way
+(oldest ask's id survives, same-key draft cards give it their drafts) and skips a thread whose
+card has a queued answer until it is delivered.
+
+**Activity** (`last_activity_ms`) moves on with the ask or a superseding ask, a new inbox event
+in the thread (the user's own messages never enter the inbox), a draft joining the card, the
+user's queued answer, and Restore. It never moves back.
+
+**Expiry** applies to open asks without a queued answer: `deadline_passed` when
+`now >= deadline_ms`; `idle` when `now - last_activity_ms >= ask_idle_days` days (Envoy setting,
+default 3, `0` off). The app sweeps on its first frame and then at most once a minute from the
+Envoy reconcile; idle expiry waits for the first Slack poll since start (or ten minutes) so
+replies that arrived while the app was closed count. Expiring moves the report into the expired
+list, retires its alert, and leaves pending drafts as a draft card under the same id, as
+Acknowledge does. Expired asks leave the attention queue, the badge, the Envoy's needs input
+and every clan count; they stay 30 days.
+
+**Store API** (`src/agent_reports/envoy/asks.rs`), for the Reports panel and the Envoy tools:
+
+| Call | Effect |
+|---|---|
+| `upsert_ask(report, replaces, deadline_ms)` | supersede/fold as above; returns the alerts to retire |
+| `expire(id, reason, note, now)` | open ask → expired list; refuses a queued answer; returns the alert to retire |
+| `restore(id, revision, now)` | reopens a non-absorbed entry under its id, taking over its thread's draft card; `restored_ms = last_activity_ms = now`, deadline cleared; refused while an open ask holds the id or thread |
+| `dismiss(id, revision)` | deletes one expired entry |
+| `sweep(now, idle_days, roots, activity)` | collapse, activity `(thread key, at_ms)` bumps, 30-day prune, deadline and idle expiry; `Some(alerts)` when changed |
+| `open_asks()`, `asks.meta(report)`, `asks.expired` | listing; `AskMeta::describe(now)` gives the `age · active · due` text |
+
+Expired entries are addressed by `(id, revision)`: an id repeats when a later ask takes over
+the draft card an expired one left. Reasons `karl_replied`, `answered` and `moot` are set through
+`expire`; an explicit `superseded` close is restorable. `attention_queue` serves the expired list
+as `expired` (`item_id`, `revision`, `summary`, `key`, `thread`, `reason`, `note`,
+`expired_at_ms`, `created_ms`, `last_activity_ms`, `restorable`).
+
 ## Development verification
 
 `cargo test` uses fake Slack senders, temporary bridge/data directories and fake terminal

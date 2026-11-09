@@ -534,3 +534,49 @@ fn failed_run_attention_is_per_run_and_acknowledges_without_hiding_other_reports
             .any(|e| e.failure_run() == Some("two"))
     );
 }
+
+#[test]
+fn expired_envoy_asks_leave_the_queue_and_the_envoys_needs_input() {
+    let dir = tempfile::tempdir().unwrap();
+    let report = crate::agent_reports::envoy::ask_report(
+        "Ship it?",
+        serde_json::json!({"thread": "C123:1791300000.000001"}),
+        1,
+    );
+    let id = report.id.clone();
+    let store_path = dir.path().join(crate::agent_reports::FILE);
+    crate::agent_reports::Store::open(&store_path)
+        .unwrap()
+        .accept(report)
+        .unwrap();
+    let data = ClanData {
+        terminals: vec![crate::orca::Terminal {
+            handle: "envoy".into(),
+            connected: true,
+            ..Default::default()
+        }],
+        ..Default::default()
+    };
+    let mut queue = AttentionQueue::load(dir.path().join(FILE));
+    for expired in [false, true] {
+        if expired {
+            crate::agent_reports::Store::open(&store_path)
+                .unwrap()
+                .expire(&id, crate::agent_reports::ExpiryReason::Idle, None, 2)
+                .unwrap();
+        }
+        let mut snapshot = ClanSnapshot::build(&data, 10);
+        for node in &mut snapshot.nodes {
+            node.kind = NodeKind::Envoy;
+        }
+        queue.refresh_reports(&data, &snapshot, None).unwrap();
+        snapshot.apply_reports(queue.ordered_entries());
+        let waiting = |state| (state == NodeState::NeedsInput) != expired;
+        assert!(waiting(
+            snapshot.node(&NodeId::terminal("envoy")).unwrap().state
+        ));
+        assert!(waiting(snapshot.king().unwrap().state));
+        assert_eq!(queue.ordered_entries().is_empty(), expired);
+        assert_eq!(queue.expired().len(), usize::from(expired));
+    }
+}

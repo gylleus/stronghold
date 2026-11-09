@@ -141,6 +141,7 @@ mod tests {
                     answer: answer.into(),
                     text: "Guidance\nwith \"quotes\" and \u{1b}".into(),
                 },
+                0,
             )
             .unwrap();
         (

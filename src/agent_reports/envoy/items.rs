@@ -49,7 +49,7 @@ impl Report {
 }
 
 pub fn draft_thread(draft: &Draft) -> Option<String> {
-    draft
+    let key = draft
         .destination()
         .zip(
             draft
@@ -57,18 +57,14 @@ pub fn draft_thread(draft: &Draft) -> Option<String> {
                 .as_deref()
                 .or_else(|| draft.in_reply_to.as_ref().map(|r| r.ts.as_str())),
         )
-        .map(|(conversation, ts)| {
-            crate::envoy::requests::Thread {
-                conversation: conversation.into(),
-                ts: ts.into(),
-            }
-            .key()
-        })
+        .map(|(conversation, ts)| format!("{conversation}:{ts}"))
         .or_else(|| {
             crate::envoy::requests::Thread::from_link(draft.slack_link.as_deref()?)
                 .ok()
                 .map(|t| t.key())
-        })
+        })?;
+    // Asks key by the canonical spelling; a draft must land on the same card.
+    super::asks::canonical_thread(&key, &super::asks::no_roots).or(Some(key))
 }
 
 type DraftGroups = BTreeMap<String, (Option<String>, Vec<EnvoyDraftItem>)>;
@@ -295,6 +291,7 @@ impl Store {
         }
         self.archive()?;
         self.reports = next;
+        self.note_drafts();
         self.save()?;
         Ok(true)
     }

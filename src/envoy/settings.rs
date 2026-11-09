@@ -46,6 +46,8 @@ pub struct EnvoySettings {
     pub fact_budget_cents: u32,
     /// Conversation ids whose events are the user's area even when nobody tags them.
     pub owned_channels: Vec<String>,
+    /// An open ask expires after this many days without activity; `0` is off.
+    pub ask_idle_days: u32,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -167,6 +169,7 @@ impl Default for EnvoySettings {
             fact_max_turns: 50,
             fact_budget_cents: 200,
             owned_channels: Vec::new(),
+            ask_idle_days: 3,
         }
     }
 }
@@ -207,6 +210,7 @@ mod tests {
         assert_eq!(s.reset_after_events, 40);
         assert_eq!(s.reset_after_tokens, 80_000);
         assert!(s.fact_finders && s.owned_channels.is_empty());
+        assert_eq!(s.ask_idle_days, 3);
         assert_eq!(
             (s.fact_model.as_str(), s.fact_effort.as_str()),
             ("sonnet", "low")
