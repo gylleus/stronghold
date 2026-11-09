@@ -84,6 +84,8 @@ impl AttentionQueue {
     pub(crate) fn set_store(&mut self, store: crate::agent_reports::Store) {
         self.reports = Self::report_entries(store.reports);
         self.asks = store.asks;
+        // A replaced ask expires when its replacement was asked, which can predate others.
+        self.asks.expired.sort_by_key(|e| e.expired_at_ms);
         self.reorder();
     }
 
@@ -95,6 +97,10 @@ impl AttentionQueue {
     /// Envoy asks that closed without an answer, oldest first.
     pub fn expired(&self) -> &[crate::agent_reports::ExpiredAsk] {
         &self.asks.expired
+    }
+
+    pub fn asks(&self) -> &crate::agent_reports::EnvoyAsks {
+        &self.asks
     }
 
     fn report_entries(reports: Vec<crate::agent_reports::Report>) -> Vec<Entry> {
@@ -338,19 +344,33 @@ impl AttentionQueue {
         answer: crate::agent_reports::EnvoyAnswer,
         now: i64,
     ) -> io::Result<()> {
-        let path = self
-            .reports_path()
-            .ok_or_else(|| io::Error::other("No report store"))?;
-        crate::agent_reports::Store::open(&path)?.queue_envoy_answer(id, revision, answer, now)?;
-        self.reload_reports()
+        self.change_store(|s| s.queue_envoy_answer(id, revision, answer, now))
     }
 
     pub fn close_envoy(&mut self, id: &str, revision: &str) -> io::Result<()> {
+        self.change_store(|s| s.close_envoy_item(id, revision))
+    }
+
+    pub fn restore_expired(&mut self, id: &str, revision: &str, now: i64) -> io::Result<()> {
+        self.change_store(|s| s.restore(id, revision, now))
+    }
+
+    /// An entry already gone counts as dismissed.
+    pub fn dismiss_expired(&mut self, id: &str, revision: &str) -> io::Result<()> {
+        self.change_store(|s| s.dismiss(id, revision).map(drop))
+    }
+
+    fn change_store(
+        &mut self,
+        change: impl FnOnce(&mut crate::agent_reports::Store) -> io::Result<()>,
+    ) -> io::Result<()> {
         let path = self
             .reports_path()
             .ok_or_else(|| io::Error::other("No report store"))?;
-        crate::agent_reports::Store::open(&path)?.close_envoy_item(id, revision)?;
-        self.reload_reports()
+        let mut store = crate::agent_reports::Store::open(&path)?;
+        change(&mut store)?;
+        self.set_store(store);
+        Ok(())
     }
 
     pub fn reload_reports(&mut self) -> io::Result<()> {

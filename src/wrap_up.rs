@@ -154,14 +154,6 @@ pub fn old_done(entry: &Entry, now: i64) -> bool {
             .as_ref()
             .is_some_and(|r| now.saturating_sub(r.at_ms) > DAY_MS)
 }
-pub fn age(at: i64, now: i64) -> String {
-    let minutes = now.saturating_sub(at).max(0) / 60_000;
-    if minutes < 60 {
-        format!("{minutes} min")
-    } else {
-        format!("{} h", minutes / 60)
-    }
-}
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum TerminalState {

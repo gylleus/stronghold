@@ -231,6 +231,7 @@ impl eframe::App for Demo {
                 ui::agent_reports::rows_at(
                     &mut columns[0],
                     &self.entries,
+                    &Default::default(),
                     &self.snapshot,
                     now(),
                     true,
@@ -248,6 +249,7 @@ impl eframe::App for Demo {
                 ui::agent_reports::rows_at(
                     &mut columns[0],
                     &self.entries[2..3],
+                    &Default::default(),
                     &self.snapshot,
                     now(),
                     false,

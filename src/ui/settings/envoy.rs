@@ -84,7 +84,7 @@ fn fact_finder_rows(ui: &mut egui::Ui, draft: &mut EnvoyDraft) {
 }
 
 pub(super) fn section(pane: &mut SettingsPane, ui: &mut egui::Ui, out: &mut super::PaneOutput) {
-    ui.weak("Policies, fact-finder settings, owned channels and dry run ON apply when saved. Other changes apply on the next Start.");
+    ui.weak("Policies, fact-finder settings, owned channels, ask expiry and dry run ON apply when saved. Other changes apply on the next Start.");
     let draft = &mut pane.envoy_draft;
     egui::Grid::new("envoy_settings")
         .num_columns(2)
@@ -148,6 +148,21 @@ pub(super) fn section(pane: &mut SettingsPane, ui: &mut egui::Ui, out: &mut supe
             );
             ui.end_row();
             fact_finder_rows(ui, draft);
+        });
+    ui.separator();
+    ui.strong("Asks");
+    egui::Grid::new("envoy_ask_settings")
+        .num_columns(2)
+        .show(ui, |ui| {
+            ui.label("Expire idle asks after").on_hover_text(
+                "Days without activity before an open Envoy ask moves to Reports → Expired. 0 = never.",
+            );
+            ui.add(
+                egui::DragValue::new(&mut draft.settings.ask_idle_days)
+                    .range(0..=365)
+                    .suffix(" days"),
+            );
+            ui.end_row();
         });
     ui.separator();
     ui.strong("Approval policies");

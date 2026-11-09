@@ -240,7 +240,12 @@ impl StrongholdApp {
             .id_salt("agent_reports")
             .max_height(260.0)
             .show(ui, |ui| {
-                crate::ui::agent_reports::rows(ui, self.attention.ordered_entries(), snapshot)
+                crate::ui::agent_reports::rows(
+                    ui,
+                    self.attention.ordered_entries(),
+                    self.attention.asks(),
+                    snapshot,
+                )
             })
             .inner;
         let mut whip_pick = None;

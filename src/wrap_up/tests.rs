@@ -180,8 +180,6 @@ fn age_boundary_and_questions_never_fold_or_bulk_ack() {
     let (_, mut e, _, _) = fixture();
     assert!(!old_done(&e[0], DAY_MS));
     assert!(old_done(&e[0], DAY_MS + 1));
-    assert_eq!(age(0, 42 * 60 * 60 * 1000), "42 h");
-    assert_eq!(age(100, 0), "0 min");
     for kind in ["question", "blocked"] {
         e[0].report.as_mut().unwrap().kind = kind.into();
         assert!(!old_done(&e[0], DAY_MS * 2));
