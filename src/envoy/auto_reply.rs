@@ -1477,9 +1477,14 @@ mod tests {
             );
         }
         use crate::envoy::content::wording_tests::{
-            DISGUISED_HOLD, QUESTIONS_HOLD, QUESTIONS_PASS, RECEIVING_PASS, REVIEW_5_HOLD,
+            DISGUISED_HOLD, GAPS_HOLD, QUESTIONS_HOLD, QUESTIONS_PASS, RECEIVING_PASS,
+            REVIEW_5_HOLD, REVIEW_7_PASS,
         };
-        for reply in QUESTIONS_PASS.iter().chain(RECEIVING_PASS) {
+        for reply in QUESTIONS_PASS
+            .iter()
+            .chain(RECEIVING_PASS)
+            .chain(REVIEW_7_PASS)
+        {
             assert_eq!(
                 ruling_check("<@UKARL> how does it work?", reply, vec![]),
                 Ok(()),
@@ -1490,6 +1495,7 @@ mod tests {
             .iter()
             .chain(DISGUISED_HOLD)
             .chain(REVIEW_5_HOLD)
+            .chain(GAPS_HOLD)
         {
             assert!(
                 ruling_check("<@UKARL> how does it work?", reply, vec![]).is_err(),
