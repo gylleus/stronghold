@@ -74,6 +74,9 @@ fn response(payload: &Value) -> Vec<HistoryRecord> {
                         _ => vec![HistoryRecord::Prompt(text)],
                     }
                 }
+                Some("user") if crate::chat::agent_traffic::is_agent_traffic(payload, &text) => {
+                    vec![HistoryRecord::AgentTraffic(text)]
+                }
                 Some("user") if !injected(&text) => {
                     vec![HistoryRecord::Prompt(question_reply(&text).unwrap_or(text))]
                 }

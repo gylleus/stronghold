@@ -18,6 +18,8 @@ const INTERRUPTED_NOTE: &str = "[Request interrupted by user]";
 #[derive(Debug, Clone, PartialEq)]
 pub enum ChatItem {
     User(String),
+    /// Orchestration and agent delivery traffic, hidden by default.
+    AgentTraffic(String),
     /// An incoming agent message, never a the user bubble.
     Inbox(Box<crate::king_inbox::InboxMessage>),
     /// The user's message spoken with hold-to-talk (drawn with a 🎤 marker).

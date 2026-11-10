@@ -28,6 +28,8 @@ pub enum HistoryRecord {
     },
     /// A prompt: typed by the user or sent by another agent.
     Prompt(String),
+    /// Agent delivery traffic retained for optional inspection.
+    AgentTraffic(String),
     Inbox(Box<crate::king_inbox::InboxMessage>),
     /// A prompt the user spoke to the King.
     VoicePrompt(String),
@@ -149,8 +151,19 @@ fn user_records(record: &Value) -> Vec<HistoryRecord> {
             content: results,
         }));
     }
-    let text = text.join("\n");
-    if let Some(record) = prompt_record(&text) {
+    let mut prompt = Vec::new();
+    for part in text {
+        if super::agent_traffic::is_agent_traffic(record, part) {
+            if let Some(record) = prompt_record(&prompt.join("\n")) {
+                out.push(record);
+            }
+            prompt.clear();
+            out.push(HistoryRecord::AgentTraffic(part.trim().to_owned()));
+        } else {
+            prompt.push(part);
+        }
+    }
+    if let Some(record) = prompt_record(&prompt.join("\n")) {
         out.push(record);
     }
     out
@@ -299,6 +312,9 @@ impl Transcript {
         match record {
             HistoryRecord::Timed { .. } => unreachable!(),
             HistoryRecord::Inbox(message) => self.push_inbox(message),
+            HistoryRecord::AgentTraffic(text) => {
+                self.items.push(super::ChatItem::AgentTraffic(text.clone()))
+            }
             HistoryRecord::Prompt(text) => self.items.push(super::ChatItem::User(text.clone())),
             HistoryRecord::VoicePrompt(text) => {
                 self.items.push(super::ChatItem::VoiceUser(text.clone()));
