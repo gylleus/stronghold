@@ -181,7 +181,9 @@ fn timed_clause(raw: &[String], past: bool) -> bool {
             || (hour
                 && (HOUR_BEFORE.contains(&prev) || (i == 0 && ["works", "is"].contains(&next)))
                 && !COUNTED.contains(&next))
-            || ["noon", "midday", "later"].contains(&t.as_str())
+            // "Later." or "at noon", but not "later versions".
+            || (["noon", "midday", "later"].contains(&t.as_str())
+                && (next.is_empty() || ["today", "tonight", "this"].contains(&next)))
             || (prev == "in" && number && DURATIONS.contains(&next));
         time && !(prev == "since"
             || (past && ["at", "on", "the", "during", "from"].contains(&prev)))

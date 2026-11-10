@@ -769,3 +769,11 @@ fn ruling_reads_replies_to_asks_of_the_user() {
         assert!(!accepts(reply) && ruling(reply).is_none(), "{reply}");
     }
 }
+
+#[test]
+fn later_is_a_time_only_at_the_end_of_a_clause() {
+    for text in ["Later.", "At noon.", "I can check later today."] {
+        assert!(ruling(text).is_some(), "{text}");
+    }
+    assert_eq!(ruling("Later versions of the SDK drop the flag."), None);
+}

@@ -1,5 +1,6 @@
 //! Headless captures of the Envoy pane's Triage audit over sanitized records:
-//! `cargo run --example envoy_triage_audit -- OUT_DIR`.
+//! `cargo run --example envoy_triage_audit -- OUT_DIR`. `--ruling` instead captures
+//! Settings → Envoy's approval rows and the Inbox's Automatic sends.
 #[path = "support/headless.rs"]
 mod headless;
 
@@ -132,9 +133,120 @@ fn records(now: i64) -> Vec<Record> {
         .collect()
 }
 
+/// Settings → Envoy's approval rows and the Inbox's Automatic sends, in both themes.
+fn ruling(out: &str) {
+    use stronghold::envoy::auto_reply::{Record as Sent, Source, SourceKind, Status};
+    use stronghold::envoy::settings::{AGENT_COMMS, EnvoySettings, Rule};
+    let now = stronghold::control::server::now_ms();
+    let sent = |n: i64, rule: Rule, status: Status, to: &str, text: &str| Sent {
+        draft_id: format!("envoy-draft-{n}"),
+        event_id: String::new(),
+        conversation: AGENT_COMMS.into(),
+        thread_root: "1790000000.000100".into(),
+        asker: String::new(),
+        asker_name: to.into(),
+        asker_is_bot: false,
+        question: String::new(),
+        text: text.into(),
+        sources: Vec::new(),
+        thread_link: "https://example.slack.com/archives/C0BHZLG3X63/p1790000000000100".into(),
+        status,
+        created_ms: now - n * 600_000,
+        updated_ms: now - n * 600_000,
+        notified: true,
+        reason: None,
+        findings: Vec::new(),
+        rule,
+        requester: Some("Build dwarf".into()),
+        karl_asked: None,
+    };
+    let mut answer = sent(
+        2,
+        Rule::Factual,
+        Status::Sent,
+        "Avery (U0COWORK01)",
+        "The cache key is a hash of the normalized query and the index version.",
+    );
+    answer.requester = None;
+    answer.question = "How does the cache choose its key?".into();
+    answer.sources = vec![Source {
+        kind: SourceKind::Code,
+        reference: "src/cache.rs".into(),
+    }];
+    let mut quoted = sent(
+        1,
+        Rule::Ruling,
+        Status::Sent,
+        "Avery's agent",
+        "#12 merged at 09:00 UTC; can you rerun the e2e suite?",
+    );
+    quoted.karl_asked = Some("send it to Avery's agent".into());
+    let records = vec![
+        quoted,
+        answer,
+        sent(
+            3,
+            Rule::DwarfAsk,
+            Status::DryRun,
+            "Riley's agent",
+            "Which branch carries the fallback fix?",
+        ),
+    ];
+    let gpu = headless::Gpu::new();
+    for theme in [egui::Theme::Dark, egui::Theme::Light] {
+        let name = if theme == egui::Theme::Dark {
+            "dark"
+        } else {
+            "light"
+        };
+        let ctx = egui::Context::default();
+        stronghold::ui::theme::install(&ctx);
+        ctx.set_theme(theme);
+        let mut settings = EnvoySettings::default();
+        let mut draw = |ui: &mut egui::Ui| {
+            egui::CentralPanel::default().show(ui, |ui| {
+                ui.strong("Approval policies");
+                stronghold::ui::settings::envoy::approval_rows(ui, &mut settings);
+            });
+        };
+        let mut capture = headless::Capture::new(&gpu, &ctx, [560, 300]);
+        for f in 0..3 {
+            capture.frame(
+                headless::input([560, 300], f as f64 * 0.1, vec![]),
+                &mut draw,
+            );
+        }
+        let path = format!("{out}/ruling-settings-{name}.png");
+        capture.save(&path);
+        println!("{path}");
+        // A renderer only knows the textures of its own context.
+        let ctx = egui::Context::default();
+        stronghold::ui::theme::install(&ctx);
+        ctx.set_theme(theme);
+        let mut panel = DraftsPanel::default();
+        panel.set_auto_replies(&records, true);
+        let inbox = Inbox::default();
+        let mut draw = |ui: &mut egui::Ui| {
+            egui::CentralPanel::default().show(ui, |ui| {
+                assert!(panel.show(ui, &[], &inbox, false, None).is_none());
+            });
+        };
+        let mut capture = headless::Capture::new(&gpu, &ctx, SIZE);
+        for f in 0..3 {
+            capture.frame(headless::input(SIZE, f as f64 * 0.1, vec![]), &mut draw);
+        }
+        let path = format!("{out}/ruling-automatic-sends-{name}.png");
+        capture.save(&path);
+        println!("{path}");
+    }
+}
+
 fn main() {
     let out = std::env::args().nth(1).expect("output directory");
     std::fs::create_dir_all(&out).unwrap();
+    if std::env::args().any(|a| a == "--ruling") {
+        return ruling(&out);
+    }
     let data = tempfile::tempdir().unwrap();
     // SAFETY: set before any thread starts.
     unsafe { std::env::set_var("STRONGHOLD_DATA_DIR", data.path()) };
