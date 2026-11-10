@@ -658,17 +658,99 @@ fn ruling_known_holds() {
         "PR #12: merged",
         "Status: merged",
         "Merged on 3 May; May 12 is the next freeze.",
-        "Any ETA on #34?",
-        "Should I rebase #12 on main?",
-        "When will #34 land?",
-        "Can we get a review on #12?",
-        "Is the freeze still at 18:00?",
         "The dashboard looks like this: https://github.com/org/repo/pull/12",
         "We confirmed the repro on main.",
         "Which owner should I ask about the alert?",
         "Assigned ACME-12 to myself.",
-        "Can you rerun the e2e suite on it?",
+        "Can you review #12 today?",
+        "Sam is out today, can you review #12?",
     ] {
+        assert!(ruling(text).is_some(), "{text}");
+    }
+}
+
+/// Questions to other agents and named third parties' plans commit the user to nothing.
+pub(crate) const QUESTIONS_PASS: &[&str] = &[
+    "A nudge for Sam on #12: is #11 staying, or will he revert it? #13 and #14 wait on that \
+     answer. It's getting time-sensitive: Dana is building deploy-on-merge today, and once it \
+     lands, merging #13 deploys it.",
+    "When will #34 land?",
+    "Any ETA on #34?",
+    "Should I rebase #12?",
+    "Can we get a review on #12?",
+    "Is the freeze still at 18:00?",
+    "Does that work for you?",
+    "Will Sam's agent pick up VROOM-12, or should it go to the queue?",
+    "Alex will review #12 on Friday.",
+];
+
+/// Offers, permissions and the user's own commitments, in questions or not.
+pub(crate) const QUESTIONS_HOLD: &[&str] = &[
+    "Shall I take it?",
+    "Can I take VROOM-12?",
+    "Want me to fix it?",
+    "Free at 14:00 to pair?",
+    "Should we ship Friday?",
+    "We'll ship Friday, OK?",
+    "Ships Friday.",
+    "Done by EOD.",
+    "Karl will review it Friday.",
+    "He'll take it.",
+    "Yes, he can make it.",
+];
+
+/// Agent asks open with the tag of the agent addressed; that tag is no third party.
+fn addressed(texts: &[&str]) -> Vec<String> {
+    texts.iter().map(|t| format!("<@UAGENT> {t}")).collect()
+}
+
+#[test]
+fn ruling_passes_questions_and_third_parties_plans() {
+    for text in addressed(QUESTIONS_PASS) {
+        assert_eq!(ruling(&text), None, "{text}");
+    }
+    for text in QUESTIONS_PASS.iter().chain(&[
+        "Should I rebase #12 on main?",
+        "Can you rerun the e2e suite on it?",
+        "Is it still at 18:00?",
+        "Is Sam reviewing #12 today?",
+        "Sam reviewed #12. He will merge it on Friday.",
+        "<@USAM> reviewed #12; he will merge it on Friday.",
+        "Could I get the staging URL?",
+    ]) {
+        assert_eq!(ruling(text), None, "{text}");
+    }
+}
+
+#[test]
+fn ruling_holds_offers_permissions_and_the_users_commitments_in_questions() {
+    for text in addressed(QUESTIONS_HOLD) {
+        assert!(ruling(&text).is_some(), "{text}");
+    }
+    assert!(ruling("<@UAGENT> Go for step 1 today: resize one member at a time.").is_some());
+    for text in QUESTIONS_HOLD.iter().chain(&[
+        // A tag question's statement is a statement.
+        "Ships Friday, OK?",
+        "Done by EOD, right?",
+        // A time put to the reader or the user, not asked about a thing.
+        "Does 14:00 work for you?",
+        "Is Friday OK?",
+        "Can we pair at 14:00?",
+        "Is anyone free at 14:00 to pair?",
+        "Take it?",
+        "Is it OK to merge #12?",
+        "Can I look at it?",
+        // "he" is the user unless someone else is named, and the user isn't.
+        "A nudge on #12. He will merge it on Friday.",
+        "Karl and Sam reviewed #12. He will merge it on Friday.",
+        // Third parties' plans that involve the user, or that no person makes.
+        "Sam will review it with Karl on Friday.",
+        "Sam will review it with me on Friday.",
+        "Deploy will run at 14:00.",
+        "Storefront will ship Friday.",
+        "It is building #12 today.",
+        "Sam's PR ships Friday.",
+    ]) {
         assert!(ruling(text).is_some(), "{text}");
     }
 }

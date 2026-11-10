@@ -342,9 +342,15 @@ it:
   letters, symbols and emoji), tags of the user, `answer_needs_approval` wording (a `#123`
   opening a clause reads as its subject), clock and relative times not tied to a past verb,
   opinion and uncertainty, bare yes/no answers, votes, permissions and claims of work, and a
-  user, first-person, "he"/"she" or Envoy subject with a commitment, decision, availability or
-  instruction word. It is a wording backstop over word lists: `src/envoy/content_tests.rs`
-  pins each entry with a fixture, including the known holds.
+  user, first-person, "he"/"she" or Envoy subject with a commitment, decision, availability,
+  offer or instruction word. It reads each clause for who speaks: the word and time lists skip
+  question clauses (in a sentence a `?` ends, those opening with a question word, else the
+  last) and clauses whose subject is a named third party (another user's tag or a capitalised
+  name before a `PERSON_VERBS` verb, or "he"/"she" once such a person, and not the user, is
+  named earlier). A question still holds when it puts a time or date to anyone but a thing
+  ("the freeze", "it", `#12`) or a third party, and the subject checks still run on it. It is a
+  wording backstop over word lists: `src/envoy/content_tests.rs` pins each entry with a
+  fixture, including the known holds.
 - `auto_reply::sensitive` holds sensitive topics, email addresses, phone- and token-like
   values, local paths and raw `<!…>` controls.
 

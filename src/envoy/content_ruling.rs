@@ -3,7 +3,8 @@
 use super::*;
 
 /// Commitments, decisions, opinions and times in the user's name, bare answers, tags of the user
-/// and disguised text hold. Returns why.
+/// and disguised text hold. Returns why. Questions and named third parties' plans skip the word
+/// lists; offers and the user's own commitments in them still hold.
 pub fn ruling_needs_approval(text: &str, user_name: &str, user_id: &str) -> Option<&'static str> {
     // Look-alike letters ("аgreed") and hidden marks defeat the word lists.
     if disguised(text) {
@@ -18,22 +19,307 @@ pub fn ruling_needs_approval(text: &str, user_name: &str, user_id: &str) -> Opti
     let text = text.replace(['\u{fe0f}', '\u{20e3}'], "");
     // "#12 merged" names a PR, so "merged" is not an opening command.
     let text = pr_refs(&text);
-    if answer_needs_approval(&text) {
+    let read = Reading::new(&text, user_name, user_id);
+    if answer_needs_approval(&read.own) {
         return Some("answer contains commitment wording");
     }
-    if sentences(&text).into_iter().any(timed) {
+    if read.proposes || sentences(&read.own).into_iter().any(timed) {
         return Some("answer contains a time that is not in the past");
     }
-    if opinion(&text) || uncertain(&text) {
+    if opinion(&read.opinions) || uncertain(&text) {
         return Some("answer contains opinion, uncertainty or promise wording");
     }
     if answers(&text, user_name) {
         return Some("answer is a bare yes, no or vote");
     }
-    if speaks_for(&text, user_name) {
+    if speaks_for(&read.spoken, user_name) {
         return Some("answer speaks for the user");
     }
     None
+}
+
+/// The message by who speaks in each clause: the user (or no one), a question, or a named third
+/// party.
+struct Reading {
+    /// For the word lists: questions and third parties blanked.
+    own: String,
+    /// For [`speaks_for`]: third parties blanked.
+    spoken: String,
+    /// For [`opinion`]: [`QUESTION_ASKS`] blanked from questions ("Any ETA on #34?").
+    opinions: String,
+    /// A question puts a time or date to anyone but a thing or a third party: "Free at 14:00 to
+    /// pair?", "Should we ship Friday?"; "Is the freeze still at 18:00?" asks.
+    proposes: bool,
+}
+
+impl Reading {
+    fn new(text: &str, user_name: &str, user_id: &str) -> Self {
+        let text = without_abbreviations(text);
+        let user = words(user_name);
+        let mut read = Reading {
+            own: text.clone(),
+            spoken: text.clone(),
+            opinions: text.clone(),
+            proposes: false,
+        };
+        for (sentence, asks) in asked_sentences(&text) {
+            let base = sentence.as_ptr() as usize - text.as_ptr() as usize;
+            for (span, question) in clauses(sentence, asks) {
+                let clause = &sentence[span.clone()];
+                let at = base + span.start..base + span.end;
+                if question {
+                    blank_words(&mut read.opinions, at.clone(), QUESTION_ASKS);
+                }
+                if third_party(&text, at.start, clause, &user, user_id) {
+                    blank(&mut read.own, at.clone());
+                    blank(&mut read.spoken, at);
+                } else if question {
+                    blank(&mut read.own, at);
+                    read.proposes |= !thing(&tokens(clause)) && dated(clause);
+                }
+            }
+        }
+        read
+    }
+}
+
+fn blank(text: &mut String, at: std::ops::Range<usize>) {
+    let spaces = " ".repeat(at.len());
+    text.replace_range(at, &spaces);
+}
+
+fn blank_words(text: &mut String, at: std::ops::Range<usize>, list: &[&str]) {
+    let found: Vec<_> = tokens(&text[at.clone()])
+        .into_iter()
+        .filter(|t| !t.tag && list.contains(&t.lower.as_str()))
+        .map(|t| at.start + t.at..at.start + t.at + t.raw.len())
+        .collect();
+    for word in found {
+        blank(text, word);
+    }
+}
+
+/// The sentences of `text`, each with whether a `?` ends it.
+fn asked_sentences(text: &str) -> Vec<(&str, bool)> {
+    sentences(text)
+        .into_iter()
+        .map(|s| {
+            let end = s.as_ptr() as usize - text.as_ptr() as usize + s.len();
+            (s, text[end..].starts_with('?'))
+        })
+        .collect()
+}
+
+/// The clauses of a sentence (split at commas, semicolons, dashes and before and/but/then/while/
+/// or/so), each with whether it is a question: in a sentence `asks` ends, the clauses that open
+/// with a [`QUESTION_WORDS`] word, else the last ("We'll ship Friday, OK?" asks only "OK").
+fn clauses(sentence: &str, asks: bool) -> Vec<(std::ops::Range<usize>, bool)> {
+    let mut spans = Vec::new();
+    let mut start = 0;
+    let mut word = None;
+    for (at, c) in sentence.char_indices().chain([(sentence.len(), ' ')]) {
+        if c.is_alphanumeric() {
+            word.get_or_insert(at);
+            continue;
+        }
+        if let Some(from) = word.take() {
+            let w = sentence[from..at].to_lowercase();
+            if from > start && (CLAUSE_WORDS.contains(&w.as_str()) || w == "so") {
+                spans.push(start..from);
+                start = from;
+            }
+        }
+        if matches!(c, ',' | ';' | '—' | '–') {
+            spans.push(start..at);
+            start = at + c.len_utf8();
+        }
+    }
+    spans.push(start..sentence.len());
+    let openers: Vec<Option<String>> = spans
+        .iter()
+        .map(|span| opener(&tokens(&sentence[span.clone()])))
+        .collect();
+    let asked = openers
+        .iter()
+        .flatten()
+        .any(|o| QUESTION_WORDS.contains(&o.as_str()));
+    let last = spans
+        .iter()
+        .rposition(|span| sentence[span.clone()].contains(char::is_alphanumeric));
+    spans
+        .into_iter()
+        .enumerate()
+        .map(|(i, span)| {
+            let question = asks
+                && if asked {
+                    openers[i]
+                        .as_ref()
+                        .is_some_and(|o| QUESTION_WORDS.contains(&o.as_str()))
+                } else {
+                    Some(i) == last
+                };
+            (span, question)
+        })
+        .collect()
+}
+
+/// A word with its case, or a Slack user tag's id.
+struct Token<'a> {
+    raw: &'a str,
+    lower: String,
+    at: usize,
+    tag: bool,
+}
+
+fn tokens(text: &str) -> Vec<Token<'_>> {
+    let mut out = Vec::new();
+    let mut at = 0;
+    while let Some(c) = text[at..].chars().next() {
+        let rest = &text[at..];
+        if let Some((id, len)) = rest.strip_prefix("<@").and_then(|tag| {
+            let end = tag.find('>')?;
+            Some((&tag[..tag[..end].find('|').unwrap_or(end)], end + 3))
+        }) {
+            out.push(Token {
+                raw: id,
+                lower: id.to_lowercase(),
+                at,
+                tag: true,
+            });
+            at += len;
+        } else if c.is_alphanumeric() {
+            let raw = &rest[..rest
+                .find(|c: char| !c.is_alphanumeric())
+                .unwrap_or(rest.len())];
+            out.push(Token {
+                raw,
+                lower: raw.to_lowercase(),
+                at,
+                tag: false,
+            });
+            at += raw.len();
+        } else {
+            at += c.len_utf8();
+        }
+    }
+    out
+}
+
+/// Conjunctions, fillers and bullet numbers before a clause's first word.
+fn filler(x: &Token) -> bool {
+    let w = x.lower.as_str();
+    !x.tag
+        && (CLAUSE_WORDS.contains(&w)
+            || LEADING.contains(&w)
+            || w.chars().all(|c| c.is_ascii_digit()))
+}
+
+/// The first word, past fillers and the tag of whoever is addressed.
+fn opener(t: &[Token]) -> Option<String> {
+    t.iter()
+        .find(|x| !(x.tag || filler(x)))
+        .map(|x| x.lower.clone())
+}
+
+/// The subject: the first word past fillers and question words, or a tag that does the work
+/// ("<@U1> reviewed it"); a tag that opens an address is skipped.
+fn subject(t: &[Token]) -> Option<usize> {
+    (0..t.len()).find(|&i| {
+        let x = &t[i];
+        !(filler(x)
+            || (!x.tag && QUESTION_WORDS.contains(&x.lower.as_str()))
+            || (x.tag && !works(t, i)))
+    })
+}
+
+/// The subject is a thing: "the freeze", "it", "#12".
+fn thing(t: &[Token]) -> bool {
+    subject(t).is_some_and(|i| {
+        let w = t[i].lower.as_str();
+        DEFINITE.contains(&w)
+            || w == "it"
+            || w.strip_prefix("pr")
+                .is_some_and(|n| n.starts_with(|c: char| c.is_ascii_digit()))
+    })
+}
+
+/// A time or date not tied to the past, in any of the hard rule's forms.
+fn dated(clause: &str) -> bool {
+    timed(clause) || date_wording(clause) || deadline(clause)
+}
+
+/// The clause's subject is someone other than the user: a tag, a name with a verb from
+/// [`PERSON_VERBS`] ("Dana is building…"), or "he"/"she" after another person is named and the
+/// user isn't. A clause that also names the user, first person or the Envoy is not.
+fn third_party(text: &str, at: usize, clause: &str, user: &[String], user_id: &str) -> bool {
+    if words(clause)
+        .iter()
+        .any(|x| user.contains(x) || x == "envoy" || SELF.contains(&x.as_str()))
+        || first_person(clause)
+    {
+        return false;
+    }
+    let t = tokens(clause);
+    subject(&t).is_some_and(|i| match t[i].lower.as_str() {
+        "he" | "she" => {
+            let before = &text[..at + t[i].at];
+            let earlier = tokens(before);
+            (0..earlier.len()).any(|j| person(&earlier, j, user, user_id, true))
+                && !earlier
+                    .iter()
+                    .any(|x| user.contains(&x.lower) || (x.tag && x.raw == user_id))
+        }
+        _ => person(&t, i, user, user_id, false),
+    })
+}
+
+/// Whether word `i` is someone other than the user: another user's tag or a capitalised name,
+/// before a verb from [`PERSON_VERBS`] or, when `cued`, after a word from [`PERSON_CUES`].
+fn person(t: &[Token], i: usize, user: &[String], user_id: &str, cued: bool) -> bool {
+    let x = &t[i];
+    let w = x.lower.as_str();
+    let mut rest = x.raw.chars().skip(1);
+    let other = if x.tag {
+        !user_id.is_empty() && x.raw != user_id
+    } else {
+        x.raw.starts_with(|c: char| c.is_uppercase())
+            && x.raw.chars().count() > 1
+            && rest.all(char::is_lowercase)
+            && !(user.contains(&x.lower)
+                || NOT_NAMES.contains(&w)
+                || ASSIGNS.contains(&w)
+                || WEEKDAYS.contains(&w)
+                || MONTHS.contains(&w)
+                || FIRST_PERSON.contains(&w))
+    };
+    other
+        && ((cued
+            && i.checked_sub(1)
+                .is_some_and(|j| PERSON_CUES.contains(&t[j].lower.as_str())))
+            || works(t, i))
+}
+
+/// After word `i`, past any be/will, a verb from [`PERSON_VERBS`]: "Dana is building".
+fn works(t: &[Token], i: usize) -> bool {
+    t[i + 1..]
+        .iter()
+        .map(|n| n.lower.as_str())
+        .find(|n| !(BE.contains(n) || ["will", "ll"].contains(n)))
+        .is_some_and(|v| PERSON_VERBS.contains(&v))
+}
+
+/// An elliptical question opening with an offer or availability word: "Take it?", "Free at
+/// 14:00 to pair?"; its subject is the user.
+fn implied(s: &Spoken) -> bool {
+    s.asks
+        && clauses(s.sentence, true)
+            .into_iter()
+            .filter(|(_, question)| *question)
+            .filter_map(|(span, _)| opener(&tokens(&s.sentence[span])))
+            .any(|o| {
+                let o = o.as_str();
+                !QUESTION_WORDS.contains(&o) && (COMMITTING.contains(&o) || IN_NAME.contains(&o))
+            })
 }
 
 /// Whether `inbound` asks the user to act, decide or be available: "Free at 14:00?".
@@ -198,10 +484,9 @@ fn uncertain(text: &str) -> bool {
     let w = words(text);
     w.iter().any(|x| UNCERTAIN.contains(&x.as_str()))
         || UNCERTAIN_PHRASES.iter().any(|p| has_phrase(&w, p))
-        || sentences(text).into_iter().any(|s| {
-            let end = s.as_ptr() as usize - text.as_ptr() as usize + s.len();
+        || asked_sentences(text).into_iter().any(|(s, asks)| {
             let w = words(s);
-            !text[end..].starts_with('?')
+            !asks
                 && w.iter().enumerate().any(|(i, x)| {
                     let next = w.get(i + 1).map_or("", String::as_str);
                     let digit = |s: &str| s.starts_with(|c: char| c.is_ascii_digit());
@@ -277,7 +562,9 @@ fn speaks_for(text: &str, user_name: &str) -> bool {
         && all.windows(user.len()).any(|x| x == user)
         && all.iter().any(|x| ASSIGNS.contains(&x.as_str())))
         || any_spoken(text, user_name, true, |s| {
-            (s.subject && (commits(s) || in_name(s))) || instructs(s)
+            ((s.subject || implied(s))
+                && (commits(s) || in_name(s) || OFFERS.iter().any(|p| has_phrase(s.words, p))))
+                || instructs(s)
         })
 }
 
@@ -440,6 +727,29 @@ mod vocab {
         "fix", "deploy", "merge", "run", "review", "restart", "approve", "send", "create",
         "update", "add", "remove", "delete", "take", "check", "look", "ping", "ship",
     ];
+    /// Opening a question clause: "When will #34 land?", "Can we get a review?"
+    pub(super) const QUESTION_WORDS: &[&str] = &[
+        "who", "what", "when", "where", "which", "why", "how", "whose", "is", "are", "was",
+        "were", "am", "do", "does", "did", "can", "could", "will", "would", "should", "shall",
+        "has", "have", "had", "may", "must",
+    ];
+    /// In a question, asking for advice or an estimate rather than giving one: "Should I rebase
+    /// #12?", "Any ETA on #34?"
+    pub(super) const QUESTION_ASKS: &[&str] = &["should", "eta", "etas"];
+    /// Offering the user's work: "Want me to fix it?"
+    pub(super) const OFFERS: &[&str] = &[
+        "want me", "want us", "need me", "need us", "like me", "like us",
+    ];
+    /// After a name, a person's own work: "Dana is building…", "Andreas will review #12…".
+    pub(super) const PERSON_VERBS: &[&str] = &[
+        "review", "reviews", "reviewing", "reviewed", "build", "builds", "building",
+    ];
+    /// Before a name, a person: "A nudge for Sam".
+    pub(super) const PERSON_CUES: &[&str] = &["for", "with", "ask", "asked", "ping", "cc"];
+    /// Capitalised, but no third party's name.
+    pub(super) const NOT_NAMES: &[&str] = &[
+        "he", "she", "it", "this", "that", "they", "there", "here", "team",
+    ];
     /// Accented letters allowed in automatic sends; look-alikes such as ı and ſ are not.
     pub(super) const ACCENTED: &str = "åäöÅÄÖéÉèÈêÊëËüÜïÏîÎôÔûÛàÀâÂáÁíÍóÓúÚçÇñÑæÆøØßšŠčČłŁřŘžŽęĘąĄśŚźŹżŻćĆńŃőŐűŰğĞşŞ";
 }
@@ -455,6 +765,9 @@ mod vocab_tests {
 
     fn held(text: &str) -> bool {
         ruling_needs_approval(text, "Karl", "UKARL").is_some()
+    }
+    fn not_a_name(w: &str) -> String {
+        format!("{} is building #12. He will merge it on Friday.", title(w))
     }
     fn title(w: &str) -> String {
         let mut c = w.chars();
@@ -484,6 +797,13 @@ mod vocab_tests {
             (RELATIVE_TIMES, |p| format!("CI reruns {p}.")),
             (ASSIGNS, |w| format!("Karl: {w}.")),
             (super::super::SELF, |w| format!("Assigned to {w}.")),
+            (OFFERS, |p| format!("{} to fix #12?", title(p))),
+            // Not someone else, so "he" stays the user.
+            (NOT_NAMES, not_a_name),
+            (ASSIGNS, not_a_name),
+            (super::super::WEEKDAYS, not_a_name),
+            (super::super::MONTHS, not_a_name),
+            (super::super::FIRST_PERSON, not_a_name),
         ];
         for (list, sentence) in cases {
             for entry in *list {
@@ -524,6 +844,22 @@ mod vocab_tests {
         for c in ACCENTED.chars() {
             let text = format!("Tomasz {c}ab merged #12.");
             assert!(!held(&text), "{c}: {text}");
+        }
+        let passes: &[Case] = &[
+            (QUESTION_WORDS, |w| {
+                format!("{} the freeze at 18:00?", title(w))
+            }),
+            (QUESTION_ASKS, |w| format!("Is the {w} on #12 known?")),
+            (PERSON_VERBS, |w| format!("Sam will {w} #12 on Friday.")),
+            (PERSON_CUES, |c| {
+                format!("A note {c} Sam on #12. He will merge it on Friday.")
+            }),
+        ];
+        for (list, sentence) in passes {
+            for entry in *list {
+                let text = sentence(entry);
+                assert!(!held(&text), "{entry}: {text}");
+            }
         }
     }
 

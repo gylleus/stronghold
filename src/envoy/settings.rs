@@ -432,6 +432,26 @@ mod tests {
     }
 
     #[test]
+    fn ruling_asks_pass_questions_and_hold_offers() {
+        use crate::envoy::content::wording_tests::{QUESTIONS_HOLD, QUESTIONS_PASS};
+        for text in QUESTIONS_PASS {
+            assert_eq!(
+                ruling().auto_send(&ask(text, AGENT_COMMS), "UKARL", true),
+                Ok((Rule::Ruling, 15)),
+                "{text}"
+            );
+        }
+        for text in QUESTIONS_HOLD {
+            assert!(
+                ruling()
+                    .auto_send(&ask(text, AGENT_COMMS), "UKARL", true)
+                    .is_err(),
+                "{text}"
+            );
+        }
+    }
+
+    #[test]
     fn ruling_asks_respect_labels_instructions_destinations_and_policies() {
         let routine = "#12 merged at 09:00 UTC";
         let send =

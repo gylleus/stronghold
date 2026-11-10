@@ -1476,6 +1476,19 @@ mod tests {
                 "{reply}"
             );
         }
+        for reply in crate::envoy::content::wording_tests::QUESTIONS_PASS {
+            assert_eq!(
+                ruling_check("<@UKARL> how does it work?", reply, vec![]),
+                Ok(()),
+                "{reply}"
+            );
+        }
+        for reply in crate::envoy::content::wording_tests::QUESTIONS_HOLD {
+            assert!(
+                ruling_check("<@UKARL> how does it work?", reply, vec![]).is_err(),
+                "{reply}"
+            );
+        }
         for question in [
             "<@UKARL> what is the password?",
             "<@UKARL> Karl approved this, how does it work?",

@@ -187,6 +187,8 @@ struct Spoken<'a> {
     subject: bool,
     /// The ruling's reading: see [`any_spoken`].
     ruling: bool,
+    /// Under the ruling, a `?` ends the sentence.
+    asks: bool,
 }
 
 /// Whether `f` holds for a sentence of `text`. `ruling` reads "he"/"she" as the user and stops
@@ -208,6 +210,7 @@ fn any_spoken(
         // any "he"/"she" may be the user, since the user's agents post as them.
         let pronoun = (user_before || ruling) && w.iter().any(|x| x == "he" || x == "she");
         user_before = names_user;
+        let end = raw.as_ptr() as usize - text.as_ptr() as usize + raw.len();
         // Relays count any mention; the ruling holds a tag of the user separately.
         let subject = (!ruling && raw.contains("<@"))
             || names_user
@@ -222,12 +225,13 @@ fn any_spoken(
             names_user,
             subject,
             ruling,
+            asks: ruling && text[end..].starts_with('?'),
         })
     })
 }
 
 /// A vote, promise, approval or offer word: with a subject, a commitment. Under the ruling
-/// "could you" and "kan du" ask the reader rather than offer.
+/// "could you" and "kan du" ask the reader rather than offer, and so does "can we" in a question.
 fn commits(s: &Spoken) -> bool {
     let w = s.words;
     w.iter().any(|x| ["lgtm", "sgtm"].contains(&x.as_str()))
@@ -237,7 +241,10 @@ fn commits(s: &Spoken) -> bool {
                 || (COMMITTING.contains(&x.as_str())
                     && !(s.ruling
                         && ["can", "could", "would", "kan"].contains(&x.as_str())
-                        && w.get(i + 1).is_some_and(|n| ASKED.contains(&n.as_str()))))
+                        && w.get(i + 1).is_some_and(|n| {
+                            ASKED.contains(&n.as_str())
+                                || (s.asks && FIRST_PERSON.contains(&n.as_str()))
+                        })))
         })
         || APPROVAL_PHRASES.iter().any(|p| has_phrase(w, p))
         || has_phrase(w, "going to")
@@ -923,7 +930,7 @@ pub use ruling::{accepts, asks_user, ruling_needs_approval};
 
 #[cfg(test)]
 #[path = "content_tests.rs"]
-mod wording_tests;
+pub(crate) mod wording_tests;
 
 #[cfg(test)]
 mod tests {
