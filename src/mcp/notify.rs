@@ -144,7 +144,7 @@ fn notify(
     };
     let text = reply_text(&reply);
     let is_error = reply["outcome"] == "rate_limited";
-    let mut structured = reply;
+    let mut structured = receipt(&reply);
     structured["origin"] = json!(notice.origin);
     ToolOutput {
         text,
@@ -172,8 +172,7 @@ fn queue(pending: Option<&Path>, notice: &AgentNotice) -> ToolOutput {
     ToolOutput {
         text:
             "Stronghold isn't running, so the notification is queued; {user} will see it in their \
-               inbox when Stronghold starts. If it is a blocking ask that can't wait, also summon \
-               them with the osascript dialog."
+               inbox when Stronghold starts."
                 .into(),
         structured: Some(json!({
             "outcome": "queued",
@@ -182,6 +181,26 @@ fn queue(pending: Option<&Path>, notice: &AgentNotice) -> ToolOutput {
         })),
         is_error: false,
     }
+}
+
+/// Delivery receipt for MCP callers; node metadata stays in the notification store.
+pub(crate) fn receipt(reply: &Value) -> Value {
+    let mut out = serde_json::Map::new();
+    for key in [
+        "outcome",
+        "id",
+        "delivery",
+        "quiet",
+        "count",
+        "retry_after_ms",
+        "unknown_agent",
+        "error",
+    ] {
+        if let Some(value) = reply.get(key) {
+            out.insert(key.into(), value.clone());
+        }
+    }
+    Value::Object(out)
 }
 
 pub(crate) fn reply_text(reply: &Value) -> String {

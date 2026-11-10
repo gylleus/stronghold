@@ -2041,6 +2041,8 @@ fn notify_sends_the_notice_with_the_callers_identity() {
         )]
     );
     assert_eq!(r["structuredContent"]["id"], 4);
+    assert!(r["structuredContent"].get("agent").is_none());
+    assert_eq!(r["structuredContent"]["delivery"]["native"], true);
     assert_eq!(
         r["structuredContent"]["origin"]["terminal_handle"],
         "term_442fcb9f"
@@ -3031,6 +3033,18 @@ fn reports_capture_all_pr_urls_even_when_the_next_report_replaces_them() {
     ] {
         let reply = call(&mut server, tool, args);
         assert!(!is_error(&reply), "{}", text(&reply));
+        assert_eq!(
+            reply["structuredContent"]["notification"],
+            json!({"outcome":"queued"})
+        );
+        assert!(reply["structuredContent"]["report"]["id"].is_string());
+        assert_eq!(
+            reply["structuredContent"]["report"]
+                .as_object()
+                .unwrap()
+                .len(),
+            1
+        );
     }
     assert_eq!(
         crate::agent_reports::Store::open(&path)
@@ -3664,11 +3678,14 @@ fn set_status_is_attributed_persistent_clearable_and_does_not_notify() {
     let root = dir.path().join("status-summaries");
     let cached = crate::status_summary::load(&root, "term_442fcb9f").unwrap();
     assert!(cached.explicit.unwrap().text.contains("#10604"));
-    assert!(!is_error(&call(
-        &mut server,
-        "set_status",
-        json!({"summary":""})
-    )));
+    assert_eq!(
+        reply["structuredContent"],
+        json!({"outcome":"recorded", "handle":"term_442fcb9f", "override_minutes":15})
+    );
+    let cleared = call(&mut server, "set_status", json!({"summary":""}));
+    assert!(!is_error(&cleared));
+    assert_eq!(cleared["structuredContent"]["override_minutes"], 0);
+    assert_eq!(text(&cleared), "Automatic status updates restored.");
     assert!(
         crate::status_summary::load(&root, "term_442fcb9f")
             .unwrap()
@@ -3899,5 +3916,48 @@ mod ask_ages {
         assert!(text(&result).contains("· moot "), "{}", text(&result));
         let status = call(&mut server, "clan_status", json!({}));
         assert!(text(&status).contains("Expired Envoy asks: 1 (Reports → Expired)"));
+    }
+}
+
+#[test]
+fn compact_report_receipt_keeps_id_and_delivery_without_echoing_the_report() {
+    for notification in [
+        json!({"outcome":"delivered","id":42,"agent":{"label":"Dwarf"},"delivery":{"native":true}}),
+        json!({"outcome":"rate_limited","retry_after_ms":1200}),
+        json!({"error":"notification failed"}),
+    ] {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join(crate::agent_reports::FILE);
+        let mut server = McpServer::new(
+            FakeControl::default()
+                .reply(
+                    "agent",
+                    Ok(json!({"agent":{"id":" term:known ","label":"Research"}})),
+                )
+                .reply("notify", Ok(notification.clone())),
+        )
+        .with_review_env(review::ReviewEnv {
+            origin: agent_origin(),
+            agent_reports: Some(path.clone()),
+            ..Default::default()
+        });
+        let reply = call(
+            &mut server,
+            "report_to_karl",
+            json!({"kind":"done","summary":"Research is done"}),
+        );
+        let store = crate::agent_reports::Store::open(&path).unwrap();
+        assert_eq!(store.reports[0].node_id, "term:known");
+        let receipt = &reply["structuredContent"];
+        assert_eq!(receipt["report"]["id"], store.reports[0].id);
+        assert_eq!(receipt["report"].as_object().unwrap().len(), 1);
+        assert_eq!(receipt["notification"]["outcome"], notification["outcome"]);
+        assert_eq!(
+            receipt["notification"]["retry_after_ms"],
+            notification["retry_after_ms"]
+        );
+        assert_eq!(receipt["notification"]["error"], notification["error"]);
+        assert!(receipt["notification"].get("agent").is_none());
+        assert!(text(&reply).contains("Report recorded for Karl"));
     }
 }

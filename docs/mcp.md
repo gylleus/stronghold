@@ -145,6 +145,21 @@ chat. See [Reporting to the user](#reporting-to-the-user). The caller
 and the PR URL, with no separate `notify`. A done report for a PR already in the review queue
 folds into Stronghold's “PR ready for review” notification, so the user gets one alert.
 
+Chat shows reports and notifications as collapsed, one-line tool rows (for example,
+“Reported to Karl: Research is done”). Click to inspect the input and response; errors use
+an error marker without expanding raw output. Questions and plan approvals keep their
+conversation presentation.
+
+Common write tools return a short text receipt and compact structured data:
+
+- `report_to_karl`: `outcome`, `report.id`, and `notification` delivery receipt. The full
+  report remains available through `king_inbox` and `attention_queue`.
+- `notify`: `outcome`, `id`, `origin`, and applicable delivery, quiet-mode, duplicate count,
+  retry, unknown-agent or error fields; no repeated agent metadata.
+- `mark_pr_ready`: `url`, `origin`, `queued`, and `app` containing `outcome` and `count`
+  (null while queued); no repeated agent metadata.
+- `set_status`: `outcome`, `handle`, and `override_minutes` (15 when set, 0 when cleared).
+
 Done cards in the Clan sidebar offer **Acknowledge**, **Wrap up**, and **Park** (closed
 reports label acknowledgement **Dismiss**). Wrap up previews the plan, then rechecks it on
 confirmation: live terminals receive `Karl says you can go: call finish_session with approval
