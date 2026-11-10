@@ -6,6 +6,19 @@ use super::*;
 /// and disguised text hold. Returns why. Questions and named third parties' plans skip the word
 /// lists; offers and the user's own commitments in them still hold.
 pub fn ruling_needs_approval(text: &str, user_name: &str, user_id: &str) -> Option<&'static str> {
+    // "Karl Lind": "Karl" or "Lind" alone names the user too.
+    let parts: Vec<&str> = user_name.split_whitespace().collect();
+    let parts = if parts.len() > 1 && user_name != crate::user::FALLBACK {
+        parts
+    } else {
+        Vec::new()
+    };
+    std::iter::once(user_name)
+        .chain(parts)
+        .find_map(|name| hard_rule(text, name, user_id))
+}
+
+fn hard_rule(text: &str, user_name: &str, user_id: &str) -> Option<&'static str> {
     // Look-alike letters ("аgreed") and hidden marks defeat the word lists.
     if disguised(text) {
         return Some("answer contains hidden or look-alike characters");
@@ -20,7 +33,11 @@ pub fn ruling_needs_approval(text: &str, user_name: &str, user_id: &str) -> Opti
     // "#12 merged" names a PR, so "merged" is not an opening command.
     let text = pr_refs(&text);
     let read = Reading::new(&text, user_name, user_id);
-    if read.commits || answer_needs_approval(&read.own) {
+    let all = words(&without_mentions(&text));
+    if read.commits
+        || answer_needs_approval(&read.own)
+        || OFFERED.iter().any(|p| has_phrase(&all, p))
+    {
         return Some("answer contains commitment wording");
     }
     if read.proposes || sentences(&read.own).into_iter().any(timed) {
@@ -421,7 +438,8 @@ fn implied(s: &Spoken) -> bool {
                             && (COMMITTING.contains(&o)
                                 || IN_NAME.contains(&o)
                                 || ALWAYS.contains(&o)
-                                || IMPLIES.contains(&o))
+                                || IMPLIES.contains(&o)
+                                || TAKES_ON.contains(&o))
                     }))
     })
 }
@@ -666,10 +684,32 @@ fn speaks_for(text: &str, user_name: &str) -> bool {
         && all.windows(user.len()).any(|x| x == user)
         && all.iter().any(|x| ASSIGNS.contains(&x.as_str())))
         || any_spoken(text, user_name, true, |s| {
-            ((s.subject || implied(s))
-                && (commits(s) || in_name(s) || OFFERS.iter().any(|p| has_phrase(s.words, p))))
+            let implied = implied(s);
+            ((s.subject || implied)
+                && (commits(s)
+                    || in_name(s)
+                    || OFFERS.iter().any(|p| has_phrase(s.words, p))
+                    || takes_on(s, implied)))
                 || instructs(s)
         })
+}
+
+/// A verb from [`TAKES_ON`] after the subject, a modal or "be" ("How about I fix it?", "Must
+/// ship now"), or opening a sentence whose subject is `implied` ("Fix it now?"). "A fix", "the
+/// cache fix" and the order "Restart me" take nothing on.
+fn takes_on(s: &Spoken, implied: bool) -> bool {
+    let w = s.words;
+    w.iter().enumerate().any(|(i, x)| {
+        TAKES_ON.contains(&x.as_str())
+            && i.checked_sub(1).map_or(implied, |j| {
+                let p = w[j].as_str();
+                VERB_AFTER.contains(&p)
+                    || s.user.iter().any(|u| u == p)
+                    || MODALS.contains(&p)
+                    || BE.contains(&p)
+                    || (implied && LEADING.contains(&p))
+            })
+    })
 }
 
 /// With a subject, a decision, agreement, availability or work in that subject's name.
@@ -869,6 +909,22 @@ mod vocab {
     ];
     /// Opening an elliptical question, the user's offer: "Pair on it?"
     pub(super) const IMPLIES: &[&str] = &["pair", "join", "help"];
+    /// Anywhere, an offer or promise of the user's work: "Mind if I grab VROOM-12?", "Have it
+    /// done, ok?"
+    pub(super) const OFFERED: &[&str] = &[
+        "have it done", "have it sorted", "have it handled", "have it ready", "mind if i",
+        "mind if we", "how about i", "how about we", "why don t i", "why don t we", "what if i",
+        "what if we", "any objections if", "keen to", "eager to", "up for pairing",
+        "want to pair", "want a hand", "need a hand", "why not",
+    ];
+    /// With the user, first person or no subject, taking work on: "Fix it now?", "Must ship
+    /// now", "Restarting prod now?", "Får jag ta VROOM-12?"
+    pub(super) const TAKES_ON: &[&str] = &[
+        "grab", "grabbing", "fix", "fixing", "restart", "restarting", "ship", "shipping",
+        "deploy", "deploying", "roll", "ta",
+    ];
+    /// Before a [`TAKES_ON`] word, its subject: "How about I fix it?", "I'd fix it".
+    pub(super) const VERB_AFTER: &[&str] = &["i", "we", "he", "she", "jag", "vi", "d"];
     /// A person's own work: "Dana is building…", "Alex will review #12…".
     pub(super) const PERSON_VERBS: &[&str] = &["review", "reviewing", "build", "building"];
     /// Before a name, a person: "A nudge for Sam".
@@ -946,6 +1002,9 @@ mod vocab_tests {
             (ACCEPTS, |w| format!("Is the freeze at 18:00 {w}?")),
             (IMPLIES, |w| format!("{} on it?", title(w))),
             (ELIDED, |w| format!("Will {} it, ok?", title(w))),
+            (OFFERED, |p| format!("{} #12?", title(p))),
+            (TAKES_ON, |w| format!("Does it help if I {w} #12?")),
+            (VERB_AFTER, |w| format!("Does it help if we {w} fix #12?")),
             (super::super::NOT_RECEIVED, |w| {
                 format!("Could we get a {w} on #12?")
             }),

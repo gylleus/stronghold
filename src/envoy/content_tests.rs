@@ -962,6 +962,100 @@ pub(crate) const REVIEW_5_HOLD: &[&str] = &[
     "Is the freeze still at 18:00 (#12 ships Friday)?",
 ];
 
+/// Offers and commitments REWORK-1 left passing (REVIEW-4 m6, REVIEW-5's pre-existing gaps).
+pub(crate) const GAPS_HOLD: &[&str] = &[
+    "Have it done, ok?",
+    "Have it sorted, ok?",
+    "Have it handled, anything else?",
+    "Must ship now, ok?",
+    "May ship now, ok?",
+    "Restarting prod now?",
+    "Shipping it now?",
+    "Deploying #12 now?",
+    "Fixing it now?",
+    "Fix it now?",
+    "Grab it?",
+    "Roll it back?",
+    "Mind if I grab VROOM-12?",
+    "OK if I grab it?",
+    "Is it alright if I grab VROOM-12?",
+    "Alright if I grab it?",
+    "Does it help if I fix it?",
+    "May I fix it?",
+    "Får jag ta VROOM-12?",
+    "Keen to review!",
+    "Up for pairing on #12?",
+    "How about I fix it?",
+    "Want to pair on #12?",
+    "Want a hand with the migration?",
+    "Need a hand with #12?",
+    "Why not?",
+    "Why don't I fix it?",
+    "Any objections if we deploy #12 now?",
+    "What if we ship after CI?",
+];
+
+/// One text per OFFERED, TAKES_ON and VERB_AFTER entry that only that entry holds.
+const SOLE_HOLD: &[&str] = &[
+    "Have it ready, ok?",
+    "Mind if I join?",
+    "Mind if we join?",
+    "How about I join?",
+    "How about we join?",
+    "Why don't I join?",
+    "Why don't we join?",
+    "What if I join?",
+    "What if we join?",
+    "Any objections if we wait?",
+    "Eager to help!",
+    "Grabbing it now?",
+    "Restart it now?",
+    "May deploy now, ok?",
+    "OK if we deploy #12?",
+    "I'd fix it, ok?",
+    "Should he fix it?",
+    "Should she fix it?",
+    "Får vi ta det?",
+];
+
+#[test]
+fn ruling_holds_the_offers_rework_1_left_passing() {
+    for text in three_ways(GAPS_HOLD).iter().chain(&three_ways(SOLE_HOLD)) {
+        assert!(ruling(text).is_some(), "{text}");
+    }
+}
+
+#[test]
+fn ruling_reads_either_part_of_the_users_name_as_the_user() {
+    for text in [
+        "Lind will review #12 on Friday.",
+        "Karl will review #12 on Friday.",
+        "Lind decided to go with B.",
+        "Owner: Lind",
+    ] {
+        assert!(
+            ruling_needs_approval(text, "Karl Lind", "UKARL").is_some(),
+            "{text}"
+        );
+    }
+    for text in QUESTIONS_PASS.iter().chain(RECEIVING_PASS) {
+        assert_eq!(
+            ruling_needs_approval(text, "Karl Lind", "UKARL"),
+            None,
+            "{text}"
+        );
+    }
+    // The fallback name names no one: "the" is no user.
+    assert_eq!(
+        ruling_needs_approval(
+            "The decision is in the Ledger.",
+            crate::user::FALLBACK,
+            "UKARL"
+        ),
+        None
+    );
+}
+
 /// Review 4's questions that ask for something.
 pub(crate) const RECEIVING_PASS: &[&str] = &[
     "Can I have the staging URL?",
