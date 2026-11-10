@@ -2737,6 +2737,8 @@ fn auto_agent_facts_only_schedules_verbatim_dwarf_asks_and_disable_cancels_them(
     use crate::envoy::settings::{AGENT_COMMS, ApprovalMode};
     let dir = tempfile::tempdir().unwrap();
     let mut core = AppEnvoy::load(dir.path().into());
+    // Today's dwarf-ask path; the ruling's own tests cover it on.
+    core.settings.ruling = false;
     let link = crate::envoy::drafts::RequestLink {
         id: "test-request".into(),
         turn_id: 1,
@@ -2756,8 +2758,8 @@ fn auto_agent_facts_only_schedules_verbatim_dwarf_asks_and_disable_cancels_them(
     );
     draft.content_kind = crate::envoy::content::ContentKind::Factual;
     assert_eq!(
-        core.settings.draft_approval(&draft),
-        ApprovalMode::Auto { veto_secs: 15 }
+        core.settings.auto_send(&draft, "", true),
+        Ok((crate::envoy::settings::Rule::DwarfAsk, 15))
     );
     let draft = core.queue().unwrap().create(draft).unwrap();
     core.schedule_draft(&draft.id).unwrap();

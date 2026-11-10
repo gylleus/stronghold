@@ -171,19 +171,20 @@ impl DraftsPanel {
         if self.auto_replies.is_empty() && !self.auto_reply_enabled {
             return None;
         }
-        egui::CollapsingHeader::new("Auto-replies")
+        egui::CollapsingHeader::new("Automatic sends")
+            .id_salt("auto-replies")
             .default_open(true)
             .show(ui, |ui| {
                 if self.auto_reply_enabled
                     && ui
                         .button("Turn off auto-send")
-                        .on_hover_text("Also turns off fact-finders and stops running ones.")
+                        .on_hover_text("Turns off the ruling, automatic factual answers, dwarves' automatic asks and fact-finders, and stops running ones.")
                         .clicked()
                 {
                     action = Some(DraftAction::TurnOffAutoReply);
                 }
                 if !self.auto_reply_enabled {
-                    ui.weak("Automatic factual replies are off.");
+                    ui.weak("The ruling and automatic factual answers are off.");
                 }
                 egui::ScrollArea::vertical()
                     .id_salt("auto-reply-records")
@@ -192,13 +193,16 @@ impl DraftsPanel {
                         let mut records: Vec<_> = self.auto_replies.iter().collect();
                         records.sort_by_key(|r| std::cmp::Reverse(r.updated_ms));
                         if records.is_empty() {
-                            ui.weak("No automatic replies yet.");
+                            ui.weak("No automatic sends yet.");
                         }
                         for record in records {
                             ui.group(|ui| {
-                                ui.strong(&record.asker_name);
+                                ui.strong(format!(
+                                    "To {} · {}",
+                                    record.asker_name, record.conversation
+                                ));
                                 use crate::envoy::auto_reply::Status;
-                                ui.label(match record.status {
+                                let status = match record.status {
                                     Status::Sent => "Sent",
                                     Status::DryRun => "Would have sent · dry run",
                                     Status::Reserved => {
@@ -211,7 +215,12 @@ impl DraftsPanel {
                                     Status::Refused => {
                                         "Refused · secret-shaped value · no text retained"
                                     }
-                                });
+                                };
+                                ui.label(format!("{status} · {}", record.rule.label()));
+                                if let Some(requester) = &record.requester {
+                                    ui.label(format!("Asked by {requester}"));
+                                }
+                                instruction(ui, record.karl_asked.as_deref());
                                 if !record.question.is_empty() {
                                     ui.label(format!("Asked: {}", record.question));
                                 }
@@ -721,7 +730,12 @@ impl DraftsPanel {
     ) -> Option<DraftAction> {
         destination(ui, draft, inbox);
         ui.label(format!("Why: {}", draft.rationale));
-        if let Some(reason) = draft.auto_reply.as_ref().and_then(|r| r.hold.as_deref()) {
+        if let Some(reason) = draft
+            .auto_reply
+            .as_ref()
+            .and_then(|r| r.hold.as_deref())
+            .or(draft.hold.as_deref())
+        {
             ui.label(format!("Held from auto-send: {reason}"));
         }
         if draft.auto_reply.as_ref().is_some_and(|r| r.verifying) {
@@ -780,11 +794,15 @@ impl DraftsPanel {
             DraftKind::TaskProposal | DraftKind::LedgerProposal
         ) && !text.trim_end().ends_with(&attribution())
         {
-            ui.label(if draft.automatic {
-                crate::envoy::drafts::auto_attribution()
-            } else {
-                attribution()
-            });
+            ui.label(
+                if draft.automatic && draft.rule == Some(crate::envoy::settings::Rule::Ruling) {
+                    crate::envoy::message::Attribution::Ruling.footer()
+                } else if draft.automatic {
+                    crate::envoy::drafts::auto_attribution()
+                } else {
+                    attribution()
+                },
+            );
         }
         if draft.kind == DraftKind::TaskProposal {
             ui.label(if dry_run {

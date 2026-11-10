@@ -3,7 +3,7 @@
 use super::*;
 use crate::envoy::drafts::RequestLink;
 use crate::envoy::requests::{ReachOut, Request, Requester, Requests, Status, Thread};
-use crate::envoy::settings::ApprovalMode;
+use crate::envoy::settings::Rule;
 use crate::envoy::slack::threads::Watch;
 
 pub(super) enum GatewayAction {
@@ -135,6 +135,22 @@ impl AppEnvoy {
             None => false,
             Some(value) => value.as_bool().ok_or("manual_approval must be a boolean")?,
         };
+        // Outside #agent-comms the ruling posts only where this request already posted.
+        let own_thread = request.thread.is_some()
+            && request.reply_after_us.is_some()
+            && request.thread == destination.thread;
+        draft.internal_route = agent
+            && destination.internal.is_ok()
+            && (conversation == crate::envoy::settings::AGENT_COMMS || own_thread);
+        if agent && !draft.internal_route {
+            draft.hold = Some(match &destination.internal {
+                Err(reason) => reason.clone(),
+                Ok(()) if request.thread.is_some() => {
+                    "the request has not posted in this thread".into()
+                }
+                Ok(()) => "top-level posts outside #agent-comms need approval".into(),
+            });
+        }
         let draft = self.queue()?.create(draft)?;
         self.schedule_draft(&draft.id)?;
         self.reconcile_requests()?;
@@ -420,12 +436,79 @@ impl AppEnvoy {
             .drafts()
             .iter()
             .find(|d| d.id == id)
-            .ok_or("Unknown draft")?;
-        if let ApprovalMode::Auto { veto_secs } = self.settings.draft_approval(draft) {
-            self.queue()?
-                .schedule(id, Some(now_ms().saturating_add(veto_secs as i64 * 1000)))?;
+            .ok_or("Unknown draft")?
+            .clone();
+        let user_id = self.user_id().to_owned();
+        let mut decision = self.settings.auto_send(&draft, &user_id, true);
+        // An ask's durable record comes before its schedule, so every automatic send is listed.
+        if draft.kind != DraftKind::Reply
+            && let Ok((rule, veto)) = decision
+        {
+            decision = match self.record_ask(&draft, rule) {
+                // A full ruling window leaves today's paths, under the same hard rule.
+                Err(reason) if rule == Rule::Ruling && reason.ends_with("limit reached") => self
+                    .settings
+                    .auto_send(&draft, &user_id, false)
+                    .and_then(|(rule, veto)| self.record_ask(&draft, rule).map(|()| (rule, veto))),
+                result => result.map(|()| (rule, veto)),
+            };
         }
-        Ok(())
+        match decision {
+            Ok((rule, veto)) => self.queue()?.schedule_rule(
+                id,
+                Some(now_ms().saturating_add(veto as i64 * 1000)),
+                Some(rule),
+            ),
+            Err(reason) if self.settings.ruling && draft.kind == DraftKind::Outgoing => {
+                self.queue()?.hold(id, &reason)
+            }
+            Err(_) => Ok(()),
+        }
+    }
+
+    /// Reserves the durable record of an ask about to be scheduled under `rule`.
+    fn record_ask(&mut self, draft: &Draft, rule: Rule) -> Result<(), String> {
+        let link = draft.request.as_ref().ok_or("ask has no request")?;
+        let label = |text: &str| -> String {
+            let clean: String = text.chars().filter(|c| !c.is_control()).take(100).collect();
+            if crate::envoy::secrets::scan(&clean).is_ok() {
+                clean
+            } else {
+                "a redacted label".into()
+            }
+        };
+        let to = self
+            .requests()
+            .iter()
+            .find(|r| r.id == link.id)
+            .map_or(link.requester.clone(), |r| r.to.clone());
+        let now = now_ms();
+        let record = crate::envoy::auto_reply::Record {
+            draft_id: draft.id.clone(),
+            event_id: String::new(),
+            conversation: draft.destination().unwrap_or_default().into(),
+            thread_root: draft.thread_ts.clone().unwrap_or_default(),
+            asker: String::new(),
+            asker_name: label(&to),
+            asker_is_bot: false,
+            question: String::new(),
+            text: draft.sent_body().into(),
+            sources: Vec::new(),
+            thread_link: String::new(),
+            status: crate::envoy::auto_reply::Status::Reserved,
+            created_ms: now,
+            updated_ms: now,
+            notified: false,
+            reason: None,
+            findings: Vec::new(),
+            rule,
+            requester: Some(label(&link.requester)),
+            karl_asked: link.karl_asked.clone(),
+        };
+        self.auto_replies
+            .as_mut()
+            .ok_or("auto-reply store unavailable")?
+            .reserve(record)
     }
 
     pub(super) fn auto_approve(&mut self, now: i64) -> Result<Vec<Incoming>, String> {
@@ -468,8 +551,40 @@ impl AppEnvoy {
                     continue;
                 }
             }
-            if matches!(self.settings.draft_approval(draft), ApprovalMode::Approve) {
+            let ruling = draft.rule == Some(Rule::Ruling);
+            let ask = draft.kind != DraftKind::Reply;
+            let scheduled = draft.rule.is_some();
+            let decision = if ruling && ask && self.handle.is_none() {
+                Err("Envoy is stopped or paused".to_owned())
+            } else {
+                self.settings
+                    .auto_send(draft, self.user_id(), ruling || !scheduled)
+                    .and_then(|(rule, _)| {
+                        // The footer and the limits were decided for the old rule.
+                        if !scheduled || (rule == Rule::Ruling) == ruling {
+                            Ok(())
+                        } else {
+                            Err("the rule that allowed this send changed".into())
+                        }
+                    })
+                    .and_then(|()| {
+                        if ruling
+                            && ask
+                            && !self.auto_replies.as_ref().is_some_and(|s| s.reserved(&id))
+                        {
+                            Err("automatic-send record unavailable".into())
+                        } else {
+                            Ok(())
+                        }
+                    })
+            };
+            if let Err(reason) = decision {
                 self.queue()?.schedule(&id, None)?;
+                if ruling && ask {
+                    self.queue()?.hold(&id, &reason)?;
+                    let draft = self.queue()?.get(&id).cloned().ok_or("draft disappeared")?;
+                    notices.push(self.draft_notice(&json!(draft)));
+                }
                 continue;
             }
             if let Err(error) = self.envoy_approve(&id, None, false, |_| false) {

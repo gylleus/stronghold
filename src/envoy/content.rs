@@ -172,43 +172,98 @@ pub fn answer_needs_approval(text: &str) -> bool {
 /// Relays reach the user's own dwarves: a promise, approval or instruction by the user, the
 /// Envoy or the speaker holds; other people's status, dates and plans pass.
 pub fn relay_needs_approval(text: &str, user_name: &str) -> bool {
+    any_spoken(text, user_name, false, |s| {
+        relay_command(s.sentence) || (s.subject && commits(s, false)) || instructs(s, false)
+    })
+}
+
+/// One sentence as the subject checks read it.
+struct Spoken<'a> {
+    sentence: &'a str,
+    words: &'a [String],
+    user: &'a [String],
+    names_user: bool,
+    /// "he"/"she" after a sentence naming the user, or anywhere under the ruling.
+    pronoun: bool,
+    /// The user, a pronoun, a counted mention, first person or the Envoy.
+    subject: bool,
+}
+
+/// Whether `f` holds for a sentence of `text`. `ruling` reads "he"/"she" as the user and stops
+/// counting other people's mentions as subjects.
+fn any_spoken(
+    text: &str,
+    user_name: &str,
+    ruling: bool,
+    mut f: impl FnMut(&Spoken) -> bool,
+) -> bool {
     let text = without_abbreviations(text);
     let user = words(user_name);
-    let named = |w: &[String]| !user.is_empty() && w.windows(user.len()).any(|x| x == user);
     let mut user_before = false;
     sentences(&text).into_iter().any(|raw| {
         let sentence = without_mentions(raw);
         let w = words(&sentence);
-        let names_user = named(&w);
-        // A pronoun after the user's name: "Sam reviewed it. He approved it."
-        let pronoun = user_before && w.iter().any(|x| x == "he" || x == "she");
+        let names_user = !user.is_empty() && w.windows(user.len()).any(|x| x == user);
+        // A pronoun after the user's name: "Sam reviewed it. He approved it." Under the ruling
+        // the user's agents post as the user, so "he" is the user anywhere.
+        let pronoun = (user_before || ruling) && w.iter().any(|x| x == "he" || x == "she");
         user_before = names_user;
-        let subject = raw.contains("<@")
+        // Relays count any mention; the ruling holds a tag of the user separately.
+        let subject = (!ruling && raw.contains("<@"))
             || names_user
             || pronoun
             || w.iter().any(|x| x == "envoy")
-            || first_person(&sentence);
-        let vote = w.iter().any(|x| ["lgtm", "sgtm"].contains(&x.as_str())) || plus_one(&sentence);
-        relay_command(&sentence)
-            || (subject
-                && (vote
-                    || w.iter()
-                        .any(|x| ALWAYS.contains(&x.as_str()) || COMMITTING.contains(&x.as_str()))
-                    || APPROVAL_PHRASES.iter().any(|p| has_phrase(&w, p))
-                    || has_phrase(&w, "going to")
-                    || has_phrase(&w, "on it")))
-            || (0..w.len()).any(|i| {
-                let after = if names_user && w[i..].starts_with(&user) {
-                    i + user.len()
-                } else if ["i", "we"].contains(&w[i].as_str()) {
-                    i + 1
-                } else {
-                    return false;
-                };
-                w[after..]
-                    .iter()
-                    .find(|v| !AUXILIARIES.contains(&v.as_str()))
-                    .is_some_and(|v| INSTRUCTS.contains(&v.as_str()))
+            || first_person(&sentence)
+            || (ruling && w.iter().any(|x| SELF.contains(&x.as_str())));
+        f(&Spoken {
+            sentence: &sentence,
+            words: &w,
+            user: &user,
+            names_user,
+            pronoun,
+            subject,
+        })
+    })
+}
+
+/// A vote, promise, approval or offer word: with a subject, a commitment. With `asks`,
+/// "could you" and "kan du" ask the reader rather than offer.
+fn commits(s: &Spoken, asks: bool) -> bool {
+    let w = s.words;
+    w.iter().any(|x| ["lgtm", "sgtm"].contains(&x.as_str()))
+        || plus_one(s.sentence)
+        || w.iter().enumerate().any(|(i, x)| {
+            ALWAYS.contains(&x.as_str())
+                || (COMMITTING.contains(&x.as_str())
+                    && !(asks
+                        && ["can", "could", "would", "kan"].contains(&x.as_str())
+                        && w.get(i + 1).is_some_and(|n| ASKED.contains(&n.as_str()))))
+        })
+        || APPROVAL_PHRASES.iter().any(|p| has_phrase(w, p))
+        || has_phrase(w, "going to")
+        || has_phrase(w, "on it")
+}
+
+/// The user, "I" or "we" followed by an instruction verb: "<user> wants this merged". Under the
+/// `ruling`, "he"/"she" count too, and first person may ask ("We need the id").
+fn instructs(s: &Spoken, ruling: bool) -> bool {
+    let w = s.words;
+    (0..w.len()).any(|i| {
+        let (after, first) = if s.names_user && w[i..].starts_with(s.user) {
+            (i + s.user.len(), false)
+        } else if ruling && s.pronoun && ["he", "she"].contains(&w[i].as_str()) {
+            (i + 1, false)
+        } else if ["i", "we"].contains(&w[i].as_str()) {
+            (i + 1, true)
+        } else {
+            return false;
+        };
+        w[after..]
+            .iter()
+            .find(|v| !AUXILIARIES.contains(&v.as_str()))
+            .is_some_and(|v| {
+                INSTRUCTS.contains(&v.as_str())
+                    && !(first && ruling && REQUESTS.contains(&v.as_str()))
             })
     })
 }
@@ -825,6 +880,12 @@ mod lists {
         "agrees", "merge", "merging", "revert", "rollback", "signed", "okayed", "take", "takes",
         "taking", "pick", "look", "looking", "gonna", "kan", "tar",
     ];
+    /// First person beyond [`FIRST_PERSON`], for the ruling.
+    pub(super) const SELF: &[&str] = &["myself", "ourselves", "mine", "ours"];
+    /// After can/could/would, these are asked rather than offered to: "Could you confirm…".
+    pub(super) const ASKED: &[&str] = &["you", "u", "du", "ni", "anyone", "someone", "somebody"];
+    /// After first person under the ruling, instruction verbs that ask: "We need the id".
+    pub(super) const REQUESTS: &[&str] = &["need", "needs", "ask", "asks", "asked", "requested"];
     /// "<user> wants this merged": an instruction claimed for the user.
     pub(super) const INSTRUCTS: &[&str] = &[
         "want", "wants", "wanted", "ask", "asks", "asked", "tell", "told", "instructed",
@@ -855,6 +916,10 @@ mod lists {
     ];
 }
 use lists::*;
+
+#[path = "content_ruling.rs"]
+mod ruling;
+pub use ruling::{accepts, asks_user, ruling_needs_approval};
 
 #[cfg(test)]
 #[path = "content_tests.rs"]

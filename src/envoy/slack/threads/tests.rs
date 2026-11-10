@@ -205,12 +205,15 @@ fn routing_verifies_dm_recipient_and_refuses_karl() {
     channel.settings.user_id = "UKARL".into();
     assert!(
         channel
-            .resolve_destination("D123")
+            .resolve_destination("D123", None)
             .unwrap_err()
             .contains("ask_user")
     );
     assert_eq!(
-        channel.resolve_destination("C123").unwrap().conversation,
+        channel
+            .resolve_destination("C123", None)
+            .unwrap()
+            .conversation,
         "C123"
     );
 }
@@ -281,13 +284,13 @@ fn dm_person_classification_rejects_bots_and_app_users() {
     let dir = tempfile::tempdir().unwrap();
     let mut channel = channel(dir.path());
     channel.io.recipient = Some("UPERSON".into());
-    assert!(channel.resolve_destination("D123").unwrap().person);
+    assert!(channel.resolve_destination("D123", None).unwrap().person);
     channel.io.bot = true;
-    assert!(!channel.resolve_destination("D123").unwrap().person);
+    assert!(!channel.resolve_destination("D123", None).unwrap().person);
     channel.io.bot = false;
     channel.io.app = true;
-    assert!(!channel.resolve_destination("D123").unwrap().person);
-    assert!(!channel.resolve_destination("C123").unwrap().person);
+    assert!(!channel.resolve_destination("D123", None).unwrap().person);
+    assert!(!channel.resolve_destination("C123", None).unwrap().person);
 }
 
 #[test]
@@ -340,7 +343,7 @@ fn dm_scope_failure_uses_retained_sender_and_caches_the_failure() {
         channel.io.conversation_error = Some(format!("Slack API: {code}"));
         channel.inbox.insert(reply(2));
         for _ in 0..2 {
-            assert!(channel.resolve_destination("D123").unwrap().person);
+            assert!(channel.resolve_destination("D123", None).unwrap().person);
         }
         assert_eq!(
             channel
@@ -362,7 +365,7 @@ fn dm_scope_failure_uses_retained_sender_and_caches_the_failure() {
         );
         assert_eq!(channel.io.user_lookups, ["UOTHER", "UOTHER"]);
         channel.configure(channel.settings.clone());
-        assert!(channel.resolve_destination("D123").unwrap().person);
+        assert!(channel.resolve_destination("D123", None).unwrap().person);
         assert_eq!(
             channel
                 .io
@@ -386,7 +389,7 @@ fn dm_scope_failure_without_unique_recipient_names_im_read() {
         event.user = user.into();
         channel.inbox.insert(event);
         if user != "UOTHER" {
-            let error = channel.resolve_destination("D123").unwrap_err();
+            let error = channel.resolve_destination("D123", None).unwrap_err();
             assert!(error.contains("im:read"), "{error}");
             assert!(error.contains("recipient"), "{error}");
         }
@@ -401,13 +404,13 @@ fn dm_scope_fallback_still_rejects_bots_and_apps() {
     channel.io.conversation_error = Some("Slack API: missing_scope".into());
     channel.inbox.insert(reply(2));
     channel.io.bot = true;
-    assert!(!channel.resolve_destination("D123").unwrap().person);
+    assert!(!channel.resolve_destination("D123", None).unwrap().person);
     channel.io.bot = false;
     channel.io.app = true;
-    assert!(!channel.resolve_destination("D123").unwrap().person);
+    assert!(!channel.resolve_destination("D123", None).unwrap().person);
     channel.io.app = false;
     channel.io.deleted = true;
-    assert!(!channel.resolve_destination("D123").unwrap().person);
+    assert!(!channel.resolve_destination("D123", None).unwrap().person);
 }
 
 #[test]
@@ -419,14 +422,14 @@ fn dm_user_scope_failure_names_users_read_and_is_cached() {
         channel.io.user_error = Some(format!("Slack API: {code}"));
         channel.inbox.insert(reply(2));
         for _ in 0..2 {
-            let error = channel.resolve_destination("D123").unwrap_err();
+            let error = channel.resolve_destination("D123", None).unwrap_err();
             assert!(error.contains("users:read"), "{error}");
             assert!(error.contains(code), "{error}");
         }
         assert_eq!(channel.io.calls, ["conversations.info", "users.info"]);
         channel.io.user_error = None;
         channel.configure(channel.settings.clone());
-        assert!(channel.resolve_destination("D123").unwrap().person);
+        assert!(channel.resolve_destination("D123", None).unwrap().person);
     }
 }
 
@@ -439,7 +442,7 @@ fn dm_lookup_transient_errors_do_not_fall_back_or_cache() {
     for _ in 0..2 {
         assert!(
             channel
-                .resolve_destination("D123")
+                .resolve_destination("D123", None)
                 .unwrap_err()
                 .contains("internal_error")
         );
@@ -460,18 +463,18 @@ fn dm_scope_fallback_uses_pending_replies_but_not_other_conversations_or_deleted
     channel.inbox.insert(unrelated);
     assert!(
         channel
-            .resolve_destination("D123")
+            .resolve_destination("D123", None)
             .unwrap_err()
             .contains("im:read")
     );
     channel.watches(vec![watch("r", "D123")]).unwrap();
     channel.capture_reply(&reply(3));
-    assert!(channel.resolve_destination("D123").unwrap().person);
+    assert!(channel.resolve_destination("D123", None).unwrap().person);
     assert_eq!(channel.io.user_lookups, ["UOTHER"]);
     channel.inbox.delete(&[reply(3).id()]);
     assert!(
         channel
-            .resolve_destination("D123")
+            .resolve_destination("D123", None)
             .unwrap_err()
             .contains("im:read")
     );

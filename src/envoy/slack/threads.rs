@@ -11,6 +11,10 @@ const MAX_PENDING: usize = 1000;
 pub struct ResolvedDestination {
     pub conversation: String,
     pub person: bool,
+    /// Whether the channel is internal and unshared and, outside #agent-comms, the checked
+    /// `thread`'s root author is a home-team member.
+    pub internal: Result<(), String>,
+    pub thread: Option<Thread>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -403,26 +407,7 @@ impl<I: SlackIo> SlackChannel<I> {
         &mut self,
         event: &InboundEvent,
     ) -> Result<crate::envoy::auto_reply::Identity, String> {
-        fn string<'a>(v: &'a Value, key: &str) -> Result<&'a str, String> {
-            v[key]
-                .as_str()
-                .filter(|s| !s.is_empty())
-                .ok_or_else(|| format!("identity field {key} missing"))
-        }
-        fn flag(v: &Value, key: &str) -> Result<bool, String> {
-            v[key]
-                .as_bool()
-                .ok_or_else(|| format!("identity field {key} missing"))
-        }
-        fn ok(v: Value) -> Result<Value, String> {
-            if v["ok"] == true {
-                Ok(v)
-            } else {
-                Err("Slack identity lookup failed".into())
-            }
-        }
-        let auth = ok(self.api("auth.test", &[])?)?;
-        let home = string(&auth, "team_id")?;
+        let home = self.home_team()?;
         if event.conversation.starts_with('D') {
             let peer = match self.dm_lookup(
                 "conversations.info",
@@ -444,46 +429,10 @@ impl<I: SlackIo> SlackChannel<I> {
                 return Err("DM peer differs from asker".into());
             }
         } else {
-            let value = ok(self.api(
-                "conversations.info",
-                &[("channel", event.conversation.clone())],
-            )?)?;
-            let channel = &value["channel"];
-            for field in [
-                "is_ext_shared",
-                "is_pending_ext_shared",
-                "is_org_shared",
-                "is_shared",
-                "is_mpim",
-                "is_im",
-            ] {
-                if flag(channel, field)? {
-                    return Err("channel is shared or not an internal channel".into());
-                }
-            }
-            if string(channel, "context_team_id")? != home {
-                return Err("channel belongs to another team".into());
-            }
-            let teams = channel["shared_team_ids"]
-                .as_array()
-                .ok_or("shared team identities missing")?;
-            if teams.len() != 1 || teams[0].as_str() != Some(home) {
-                return Err("channel team identities are not exclusively home".into());
-            }
+            self.internal_channel(&event.conversation, &home)?;
         }
-        let value = ok(self.api("users.info", &[("user", event.user.clone())])?)?;
+        let value = self.home_member(&event.user, &home)?;
         let user = &value["user"];
-        if string(user, "team_id")? != home {
-            return Err("asker belongs to another team".into());
-        }
-        if user.get("is_stranger").is_some() && flag(user, "is_stranger")? {
-            return Err("asker is external".into());
-        }
-        for field in ["is_restricted", "is_ultra_restricted", "deleted"] {
-            if flag(user, field)? {
-                return Err("asker is a guest or deleted".into());
-            }
-        }
         let asker_is_bot = flag(user, "is_bot")?;
         let name = user["real_name"]
             .as_str()
@@ -508,6 +457,89 @@ impl<I: SlackIo> SlackChannel<I> {
             asker_name,
             thread_link,
         })
+    }
+
+    fn home_team(&mut self) -> Result<String, String> {
+        let auth = ok(self.api("auth.test", &[])?)?;
+        Ok(string(&auth, "team_id")?.to_owned())
+    }
+
+    /// A home-team channel that no other team shares.
+    fn internal_channel(&mut self, conversation: &str, home: &str) -> Result<(), String> {
+        let value = ok(self.api("conversations.info", &[("channel", conversation.into())])?)?;
+        let channel = &value["channel"];
+        for field in [
+            "is_ext_shared",
+            "is_pending_ext_shared",
+            "is_org_shared",
+            "is_shared",
+            "is_mpim",
+            "is_im",
+        ] {
+            if flag(channel, field)? {
+                return Err("channel is shared or not an internal channel".into());
+            }
+        }
+        if string(channel, "context_team_id")? != home {
+            return Err("channel belongs to another team".into());
+        }
+        let teams = channel["shared_team_ids"]
+            .as_array()
+            .ok_or("shared team identities missing")?;
+        if teams.len() != 1 || teams[0].as_str() != Some(home) {
+            return Err("channel team identities are not exclusively home".into());
+        }
+        Ok(())
+    }
+
+    /// `user`'s profile, when they are a home-team member who is neither a guest, external
+    /// nor deleted.
+    fn home_member(&mut self, user: &str, home: &str) -> Result<Value, String> {
+        let value = ok(self.api("users.info", &[("user", user.into())])?)?;
+        let profile = &value["user"];
+        if string(profile, "team_id")? != home {
+            return Err("asker belongs to another team".into());
+        }
+        if profile.get("is_stranger").is_some() && flag(profile, "is_stranger")? {
+            return Err("asker is external".into());
+        }
+        for field in ["is_restricted", "is_ultra_restricted", "deleted"] {
+            if flag(profile, field)? {
+                return Err("asker is a guest or deleted".into());
+            }
+        }
+        Ok(value)
+    }
+
+    /// An agent route the ruling may send to: an internal channel and, outside #agent-comms,
+    /// a thread whose root author is a home-team member.
+    fn internal_route(
+        &mut self,
+        conversation: &str,
+        thread: Option<&Thread>,
+    ) -> Result<(), String> {
+        if conversation.starts_with('D') {
+            return Err("DMs are not agent channels".into());
+        }
+        let home = self.home_team()?;
+        self.internal_channel(conversation, &home)?;
+        if let Some(thread) = thread.filter(|_| conversation != crate::envoy::settings::AGENT_COMMS)
+        {
+            let value = ok(self.api(
+                "conversations.replies",
+                &[
+                    ("channel", thread.conversation.clone()),
+                    ("ts", thread.ts.clone()),
+                    ("limit", "1".into()),
+                ],
+            )?)?;
+            let root = value["messages"]
+                .as_array()
+                .and_then(|m| m.iter().find(|m| m["ts"] == thread.ts.as_str()))
+                .ok_or("thread root missing")?;
+            self.home_member(string(root, "user")?, &home)?;
+        }
+        Ok(())
     }
 
     pub fn auto_reply_link(&mut self, event: &InboundEvent) -> Result<String, String> {
@@ -549,6 +581,7 @@ impl<I: SlackIo> SlackChannel<I> {
     pub fn resolve_destination(
         &mut self,
         conversation: &str,
+        thread: Option<Thread>,
     ) -> Result<ResolvedDestination, String> {
         super::super::requests::refuse_user(conversation, &self.settings.user_id)?;
         validate_conversation(conversation)?;
@@ -580,10 +613,34 @@ impl<I: SlackIo> SlackChannel<I> {
                 && info["user"]["is_app_user"] != true
                 && info["user"]["deleted"] != true;
         }
+        let internal = self.internal_route(conversation, thread.as_ref());
         Ok(ResolvedDestination {
             conversation: conversation.into(),
             person,
+            internal,
+            thread,
         })
+    }
+}
+
+fn string<'a>(v: &'a Value, key: &str) -> Result<&'a str, String> {
+    v[key]
+        .as_str()
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| format!("identity field {key} missing"))
+}
+
+fn flag(v: &Value, key: &str) -> Result<bool, String> {
+    v[key]
+        .as_bool()
+        .ok_or_else(|| format!("identity field {key} missing"))
+}
+
+fn ok(v: Value) -> Result<Value, String> {
+    if v["ok"] == true {
+        Ok(v)
+    } else {
+        Err("Slack identity lookup failed".into())
     }
 }
 

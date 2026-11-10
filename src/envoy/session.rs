@@ -384,6 +384,7 @@ impl Session {
     pub fn load(path: PathBuf, settings: &EnvoySettings) -> Self {
         let dry_run = settings.dry_run;
         let auto_reply_facts = settings.auto_reply_facts;
+        let ruling = settings.ruling;
         let fact_finders = settings.fact_finders;
         let mut settings = settings.clone();
         let mut restricted = false;
@@ -409,6 +410,7 @@ impl Session {
             Err(e) => (None, Some(format!("Cannot read {}: {e}", path.display()))),
         };
         settings.auto_reply_facts &= auto_reply_facts;
+        settings.ruling &= ruling;
         settings.fact_finders &= fact_finders;
         let mut session = Self {
             load_failed: error.is_some(),
@@ -458,6 +460,7 @@ impl Session {
         self.settings.policies = settings.policies.clone();
         self.settings.auto_agent_facts = settings.auto_agent_facts;
         self.settings.auto_reply_facts = settings.auto_reply_facts;
+        self.settings.ruling = settings.ruling;
         self.settings.dry_run |= settings.dry_run;
         // Fact-finders run outside the Envoy session.
         self.settings.fact_finders = settings.fact_finders;

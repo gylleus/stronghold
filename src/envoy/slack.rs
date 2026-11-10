@@ -194,21 +194,18 @@ impl SlackIo for SlackCli {
 }
 
 /// Pure rendering seam shared by every Slack send, including dry-run tests.
-fn post_message_params(message: &OutboundMessage) -> Result<Vec<(&'static str, String)>, String> {
-    use super::message::Attribution;
+pub(crate) fn post_message_params(
+    message: &OutboundMessage,
+) -> Result<Vec<(&'static str, String)>, String> {
     validate_conversation(&message.conversation)?;
     super::secrets::scan(&message.text)?;
-    let attribution = [
-        Attribution::Approved,
-        Attribution::Automatic,
-        Attribution::Unapproved,
-    ]
-    .into_iter()
-    .find(|a| {
-        let footer = a.footer();
-        message.text == footer || message.text.ends_with(&format!("\n{footer}"))
-    })
-    .ok_or("Outbound attribution is required")?;
+    let attribution = super::message::Attribution::ALL
+        .into_iter()
+        .find(|a| {
+            let footer = a.footer();
+            message.text == footer || message.text.ends_with(&format!("\n{footer}"))
+        })
+        .ok_or("Outbound attribution is required")?;
     let footer = attribution.footer();
     let mut remaining = message.text.strip_suffix(&footer).unwrap().trim_end();
     let mut blocks = Vec::new();

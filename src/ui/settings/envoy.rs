@@ -178,11 +178,14 @@ pub(super) fn section(pane: &mut SettingsPane, ui: &mut egui::Ui, out: &mut supe
         });
     ui.separator();
     ui.strong("Approval policies");
+    ruling_rows(ui, &mut draft.settings);
     auto_reply_checkbox(ui, &mut draft.settings);
+    covered(ui, &draft.settings);
     ui.checkbox(&mut draft.settings.fact_finders, "Fact-finders")
         .on_hover_text("Lets the Envoy start read-only helpers that look facts up in code, PRs, tickets, logs, metrics and Slack. Turning this off stops running ones when saved.");
     ui.checkbox(&mut draft.settings.auto_agent_facts, "Auto-send dwarves' asks in #agent-comms")
         .on_hover_text("Verbatim factual reach_out asks from dwarves use a 15-second veto window in #agent-comms. Replies use the separate factual-answer gate. Commitments and asks requested by the user require approval.");
+    covered(ui, &draft.settings);
     ui.weak("Other destinations: exact destination, then dm, then *. Commitments always require approval.");
     let mut remove = None;
     for (i, policy) in draft.settings.policies.iter_mut().enumerate() {
@@ -269,6 +272,19 @@ impl SettingsPane {
     }
 }
 
+/// The ruling's checkbox and what still waits for the user.
+pub fn ruling_rows(ui: &mut egui::Ui, settings: &mut EnvoySettings) {
+    ui.checkbox(&mut settings.ruling, "Ruling: auto-send routine messages")
+        .on_hover_text(crate::user::fill("Replies to coworkers and their agents, and dwarves' asks in #agent-comms or in a thread their request already posted in, send after a veto window. The app still holds commitments, decisions, approvals and opinions in {user}'s name, sensitive content and tags of {user}, whatever the Envoy's label. Turning this off cancels pending ruling sends immediately when saved."));
+    ui.weak(crate::user::fill("Still waits for {user}: commitments, decisions or opinions in their name, anything outside the company, and anything sensitive or uncertain."));
+}
+
+fn covered(ui: &mut egui::Ui, settings: &EnvoySettings) {
+    if settings.ruling {
+        ui.weak("Covered by the ruling.");
+    }
+}
+
 pub fn auto_reply_checkbox(ui: &mut egui::Ui, settings: &mut EnvoySettings) {
     ui.checkbox(&mut settings.auto_reply_facts, "Auto-send factual answers")
         .on_hover_text("Checked factual answers to internal coworkers and bots addressed to you can send after a veto window. Never sends commitments, offers, opinions, sensitive information or replies to external users. Turning this off cancels pending automatic replies immediately when saved.");
@@ -278,6 +294,8 @@ impl SettingsPane {
     pub fn turn_off_auto_reply(&mut self) -> EnvoySettings {
         let mut next = self.applied.clone();
         next.envoy.auto_reply_facts = false;
+        next.envoy.ruling = false;
+        next.envoy.auto_agent_facts = false;
         next.envoy.fact_finders = false;
         self.commit(next);
         self.envoy_draft = EnvoyDraft::new(&self.applied.envoy);

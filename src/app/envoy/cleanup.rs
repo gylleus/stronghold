@@ -184,6 +184,8 @@ impl AppEnvoy {
                 // Request deletion is already durable; draft cleanup can retry after cancellation.
                 if sending && let Some(worker) = &self.worker {
                     worker.cancel_send(id);
+                } else if let Some(store) = &mut self.auto_replies {
+                    store.finish(id, crate::envoy::auto_reply::Status::Cancelled, now_ms())?;
                 }
                 self.queue()?.delete(id)?;
                 self.outgoing.remove(id);

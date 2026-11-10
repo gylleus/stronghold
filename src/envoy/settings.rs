@@ -2,6 +2,8 @@
 
 use serde::{Deserialize, Serialize};
 
+use super::drafts::{Draft, DraftKind};
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct EnvoySettings {
@@ -28,6 +30,8 @@ pub struct EnvoySettings {
     /// Verbatim dwarf asks in the designated agent channel use a short veto window.
     pub auto_agent_facts: bool,
     pub auto_reply_facts: bool,
+    /// Routine sends skip approval; [`super::content::ruling_needs_approval`] still holds them.
+    pub ruling: bool,
     /// A batch typed after this much quiet since the last one starts a fresh context; `0`
     /// resets before every batch. Bursts share one context.
     pub fresh_after_secs: u64,
@@ -89,24 +93,97 @@ impl EnvoySettings {
         }
         Ok(())
     }
-    pub fn draft_approval(&self, draft: &super::drafts::Draft) -> ApprovalMode {
-        if !draft.allows_auto() {
-            return ApprovalMode::Approve;
-        }
-        let Some(conversation) = draft.destination() else {
-            return ApprovalMode::Approve;
-        };
-        if draft.kind == super::drafts::DraftKind::Reply {
-            if !self.auto_reply_facts {
-                return ApprovalMode::Approve;
+    /// The rule and veto that let a draft send without approval, or why it waits. Without
+    /// `ruling_branch` only the paths that exist without the ruling are tried.
+    pub fn auto_send(
+        &self,
+        draft: &Draft,
+        user_id: &str,
+        ruling_branch: bool,
+    ) -> Result<(Rule, u64), String> {
+        draft.auto_eligible()?;
+        let conversation = draft.destination().ok_or("draft has no destination")?;
+        let body = draft.sent_body();
+        if self.ruling {
+            if user_id.is_empty() {
+                return Err("the user's Slack id is unknown".into());
             }
-            return match self.selected_policy(conversation) {
-                Some(ApprovalMode::Approve) => ApprovalMode::Approve,
-                Some(ApprovalMode::Auto { veto_secs }) => ApprovalMode::Auto {
-                    veto_secs: (*veto_secs).max(15),
-                },
-                None => ApprovalMode::Auto { veto_secs: 15 },
+            if let Some(reason) =
+                super::content::ruling_needs_approval(body, &crate::user::name(), user_id)
+            {
+                return Err(reason.into());
+            }
+            super::auto_reply::sensitive(body)?;
+        }
+        if draft.kind == DraftKind::Reply {
+            if !self.ruling {
+                if !self.auto_reply_facts {
+                    return Err("automatic factual replies are off".into());
+                }
+                if draft.commitment_wording() {
+                    return Err("answer contains commitment wording".into());
+                }
+            }
+            let rule = if self.ruling {
+                Rule::Ruling
+            } else {
+                Rule::Factual
             };
+            return match self.selected_policy(conversation) {
+                Some(ApprovalMode::Approve) => {
+                    Err("destination policy requires manual approval".into())
+                }
+                Some(ApprovalMode::Auto { veto_secs }) => Ok((rule, (*veto_secs).max(15))),
+                None => Ok((rule, 15)),
+            };
+        }
+        let ruling = if self.ruling && ruling_branch {
+            match self.ruling_route(draft, body, conversation, user_id) {
+                Ok(veto) => return Ok((Rule::Ruling, veto)),
+                Err(reason) => Some(reason),
+            }
+        } else {
+            None
+        };
+        // Says why the ruling didn't send it rather than what today's path says.
+        self.without_ruling(draft, conversation)
+            .map_err(|e| ruling.unwrap_or(e))
+    }
+
+    fn ruling_route(
+        &self,
+        draft: &Draft,
+        body: &str,
+        conversation: &str,
+        user_id: &str,
+    ) -> Result<u64, String> {
+        if !draft.internal_route {
+            return Err(draft
+                .hold
+                .clone()
+                .unwrap_or_else(|| "top-level posts outside #agent-comms need approval".into()));
+        }
+        let veto = match self.selected_policy(conversation) {
+            Some(ApprovalMode::Approve) => return Err(POLICY_HOLDS.into()),
+            Some(ApprovalMode::Auto { veto_secs }) => (*veto_secs).max(15),
+            None => 15,
+        };
+        super::auto_reply::ask_shape(body, &self.github_owner, user_id)?;
+        Ok(veto)
+    }
+
+    /// Today's paths for outgoing drafts: the strict wording list, then dwarves' asks in the
+    /// agent channel, then destination policies.
+    fn without_ruling(&self, draft: &Draft, conversation: &str) -> Result<(Rule, u64), String> {
+        if draft
+            .request
+            .as_ref()
+            .is_some_and(|r| r.karl_asked.is_some())
+        {
+            return Err("asked on the user's instruction".into());
+        }
+        if draft.commitment_wording() {
+            return Err("ask contains commitment wording".into());
         }
         // Explicit destination policies retain precedence, including a manual override.
         if self.auto_agent_facts
@@ -114,9 +191,12 @@ impl EnvoySettings {
             && conversation == AGENT_COMMS
             && !self.policies.iter().any(|p| p.destination == conversation)
         {
-            return ApprovalMode::Auto { veto_secs: 15 };
+            return Ok((Rule::DwarfAsk, 15));
         }
-        self.approval(conversation)
+        match self.approval(conversation) {
+            ApprovalMode::Auto { veto_secs } => Ok((Rule::Policy, veto_secs)),
+            ApprovalMode::Approve => Err(POLICY_HOLDS.into()),
+        }
     }
 
     pub fn approval(&self, conversation: &str) -> ApprovalMode {
@@ -144,6 +224,30 @@ impl EnvoySettings {
 
 pub const AGENT_COMMS: &str = "C0BHZLG3X63";
 
+const POLICY_HOLDS: &str = "destination policy requires approval";
+
+/// What let an automatic send skip approval.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Rule {
+    Ruling,
+    #[default]
+    Factual,
+    DwarfAsk,
+    Policy,
+}
+
+impl Rule {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Ruling => "ruling",
+            Self::Factual => "factual answers",
+            Self::DwarfAsk => "dwarf ask",
+            Self::Policy => "destination policy",
+        }
+    }
+}
+
 pub const MIN_POLL_SECS: u64 = 30;
 
 fn poll_secs<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<u64, D::Error> {
@@ -163,6 +267,7 @@ impl Default for EnvoySettings {
             policies: Vec::new(),
             auto_agent_facts: true,
             auto_reply_facts: false,
+            ruling: true,
             fresh_after_secs: 300,
             reset_after_events: 40,
             reset_after_tokens: 80_000,
