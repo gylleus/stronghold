@@ -231,7 +231,8 @@ fn any_spoken(
 }
 
 /// A vote, promise, approval or offer word: with a subject, a commitment. Under the ruling
-/// "could you" and "kan du" ask the reader rather than offer, and so does "can we" in a question.
+/// "could you" and "kan du" ask the reader rather than offer, and so does "can we get" in a
+/// question.
 fn commits(s: &Spoken) -> bool {
     let w = s.words;
     w.iter().any(|x| ["lgtm", "sgtm"].contains(&x.as_str()))
@@ -243,7 +244,9 @@ fn commits(s: &Spoken) -> bool {
                         && ["can", "could", "would", "kan"].contains(&x.as_str())
                         && w.get(i + 1).is_some_and(|n| {
                             ASKED.contains(&n.as_str())
-                                || (s.asks && FIRST_PERSON.contains(&n.as_str()))
+                                || (s.asks
+                                    && FIRST_PERSON.contains(&n.as_str())
+                                    && w.get(i + 2).is_some_and(|v| RECEIVES.contains(&v.as_str())))
                         })))
         })
         || APPROVAL_PHRASES.iter().any(|p| has_phrase(w, p))
@@ -891,6 +894,11 @@ mod lists {
     pub(super) const SELF: &[&str] = &["myself", "ourselves", "ours"];
     /// After can/could/would, the one being asked: "Could you confirm…".
     pub(super) const ASKED: &[&str] = &["you", "u", "du", "ni", "anyone", "someone", "somebody"];
+    /// In a question under the ruling, after "can we" or "could I", receiving rather than
+    /// offering: "Can we get a review?"
+    pub(super) const RECEIVES: &[&str] = &[
+        "get", "have", "see", "borrow", "ask", "know", "få", "se", "låna",
+    ];
     /// After first person under the ruling, instruction verbs that ask: "We need the id".
     pub(super) const REQUESTS: &[&str] = &["need", "needs", "ask", "asks", "asked", "requested"];
     /// "<user> wants this merged": an instruction claimed for the user.

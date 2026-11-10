@@ -1476,14 +1476,17 @@ mod tests {
                 "{reply}"
             );
         }
-        for reply in crate::envoy::content::wording_tests::QUESTIONS_PASS {
+        use crate::envoy::content::wording_tests::{
+            DISGUISED_HOLD, QUESTIONS_HOLD, QUESTIONS_PASS, RECEIVING_PASS,
+        };
+        for reply in QUESTIONS_PASS.iter().chain(RECEIVING_PASS) {
             assert_eq!(
                 ruling_check("<@UKARL> how does it work?", reply, vec![]),
                 Ok(()),
                 "{reply}"
             );
         }
-        for reply in crate::envoy::content::wording_tests::QUESTIONS_HOLD {
+        for reply in QUESTIONS_HOLD.iter().chain(DISGUISED_HOLD) {
             assert!(
                 ruling_check("<@UKARL> how does it work?", reply, vec![]).is_err(),
                 "{reply}"

@@ -343,14 +343,18 @@ it:
   opening a clause reads as its subject), clock and relative times not tied to a past verb,
   opinion and uncertainty, bare yes/no answers, votes, permissions and claims of work, and a
   user, first-person, "he"/"she" or Envoy subject with a commitment, decision, availability,
-  offer or instruction word. It reads each clause for who speaks: the word and time lists skip
-  question clauses (in a sentence a `?` ends, those opening with a question word, else the
-  last) and clauses whose subject is a named third party (another user's tag or a capitalised
-  name before a `PERSON_VERBS` verb, or "he"/"she" once such a person, and not the user, is
-  named earlier). A question still holds when it puts a time or date to anyone but a thing
-  ("the freeze", "it", `#12`) or a third party, and the subject checks still run on it. It is a
-  wording backstop over word lists: `src/envoy/content_tests.rs` pins each entry with a
-  fixture, including the known holds.
+  offer or instruction word. It reads each clause for who speaks. The word and time lists skip
+  question clauses: in a sentence a `?` ends, those opening with a question word or with an
+  auxiliary before its subject ("Can we…"), else the last ("We'll ship Friday, OK?" asks only
+  "OK"). An auxiliary with no subject after it ("Will do", "Can take it") is the user speaking.
+  The lists also skip clauses whose subject is a named third party: another user's tag or a
+  capitalised name doing `PERSON_VERBS` work ("Dana is building", "Alex will review"), or, in a
+  question, "he"/"she" once such a person, and not the user, is named earlier. A question still
+  holds when it puts a time or date to anyone, unless it asks about a thing ("Is the freeze
+  still at 18:00?") with no one's time in it, and the subject checks still run on it; there
+  "can we" asks only before a receiving verb ("Can we get a review?"). It is a wording
+  backstop over word lists: `src/envoy/content_tests.rs` pins each entry with a fixture,
+  including the known holds.
 - `auto_reply::sensitive` holds sensitive topics, email addresses, phone- and token-like
   values, local paths and raw `<!…>` controls.
 

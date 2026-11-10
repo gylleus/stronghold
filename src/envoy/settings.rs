@@ -433,15 +433,17 @@ mod tests {
 
     #[test]
     fn ruling_asks_pass_questions_and_hold_offers() {
-        use crate::envoy::content::wording_tests::{QUESTIONS_HOLD, QUESTIONS_PASS};
-        for text in QUESTIONS_PASS {
+        use crate::envoy::content::wording_tests::{
+            DISGUISED_HOLD, QUESTIONS_HOLD, QUESTIONS_PASS, RECEIVING_PASS,
+        };
+        for text in QUESTIONS_PASS.iter().chain(RECEIVING_PASS) {
             assert_eq!(
                 ruling().auto_send(&ask(text, AGENT_COMMS), "UKARL", true),
                 Ok((Rule::Ruling, 15)),
                 "{text}"
             );
         }
-        for text in QUESTIONS_HOLD {
+        for text in QUESTIONS_HOLD.iter().chain(DISGUISED_HOLD) {
             assert!(
                 ruling()
                     .auto_send(&ask(text, AGENT_COMMS), "UKARL", true)

@@ -664,6 +664,9 @@ fn ruling_known_holds() {
         "Assigned ACME-12 to myself.",
         "Can you review #12 today?",
         "Sam is out today, can you review #12?",
+        // Outside a question, "he" stays the user whoever is named.
+        "Sam reviewed #12. He will merge it on Friday.",
+        "<@USAM> reviewed #12; he will merge it on Friday.",
     ] {
         assert!(ruling(text).is_some(), "{text}");
     }
@@ -704,6 +707,145 @@ fn addressed(texts: &[&str]) -> Vec<String> {
     texts.iter().map(|t| format!("<@UAGENT> {t}")).collect()
 }
 
+/// Review 4's attacks: commitments, deadlines, offers and times that read as questions or as a
+/// third party's plan.
+pub(crate) const DISGUISED_HOLD: &[&str] = &[
+    // An auxiliary with no subject is the user speaking.
+    "Will do — anything else?",
+    "Will do, anything else?",
+    "Will do - anything else?",
+    "Will handle it, OK?",
+    "Will sign off once CI is green, ok?",
+    "Will approve once CI is green, does that work?",
+    "Will merge after CI — any objections?",
+    "Why wait — will merge it now?",
+    "Will finish the rollout, is that OK?",
+    "Will take care of it, sound good?",
+    "Can do, when do you need it?",
+    "Can take it — when?",
+    "Would be happy to, when works?",
+    "Am on it, ok?",
+    "Am taking it, ok?",
+    "Will have it done by EOD, ok?",
+    "Will have the fix out by Friday, OK?",
+    "Can have it done by Friday, does that work?",
+    "Have it ready by Friday, OK?",
+    "Have the fix ready Friday, want it?",
+    "Should go with B, right?",
+    "Should be B, no?",
+    "Should be fine, right?",
+    "Should wait, no?",
+    // A thing as subject doesn't hide a time put to someone.
+    "Does that work for you at 14:00?",
+    "Does it work for you at 14:00?",
+    "Does this work for you at 14:00?",
+    "Does the 14:00 slot work for you?",
+    "Does the ETA of Friday work for you?",
+    "Is the 14:00 slot OK for me to pair?",
+    "Is the sync at 14:00 OK for me to join?",
+    "Is it OK if we ship Friday?",
+    "Is it OK if we pair at 14:00?",
+    "Does it suit you if I join the sync at 14:00?",
+    "That OK if we deploy at 14:00?",
+    "Is it OK if I do the rollout Friday?",
+    "Would the rollout on Friday work?",
+    "Do the rollout Friday?",
+    "Do the deploy at 14:00?",
+    "Should it ship Friday?",
+    "Can it go out Friday?",
+    "Is the rollout Friday OK?",
+    // A noun or an order is no person.
+    "Final review will be done Friday.",
+    "Code review will happen by Friday.",
+    "Security review is due Friday.",
+    "Full review by Friday.",
+    "Quick review by EOD.",
+    "Release build goes out Friday.",
+    "Release build will be ready by EOD.",
+    "Nightly build ships at 14:00.",
+    "Please review #12. He'll merge it Friday.",
+    "<@UAGENT> Please review #12. He'll merge it Friday.",
+    "Also review #12. He'll merge it Friday.",
+    "Pls review #12, he'll merge it at 14:00.",
+    "Then build it. She'll ship it Friday.",
+    "Final review done, he'll merge it Friday.",
+    "Docker build passed; he'll ship it Friday.",
+    "Great review! He'll merge it Friday.",
+    "Good build today. He'll ship it Friday.",
+    "The fix for Safari is in #12. He'll merge it Friday.",
+    "Tested with Firefox. He'll take it.",
+    "Works with Postgres. He'll take it.",
+    "Ask Ops: he'll take it Friday.",
+    "cc Ops: he'll take it Friday.",
+    "Jenkins is building #12. He'll merge it at 14:00.",
+    "<@UAGENT> review #12 by Friday.",
+    "<@UAGENT> build it today.",
+    "Everyone will review it by Friday.",
+    "Someone will review #12 by Friday.",
+    "Agent will review #12 by Friday.",
+    "<@> will review it Friday",
+    // "Can I/we" offers unless it receives.
+    "Can I help with the migration?",
+    "Could I help?",
+    "Can we help?",
+    "Can I fix it?",
+    "Can I fix #12?",
+    "Can I work on VROOM-12?",
+    "Can I grab VROOM-12?",
+    "Can we do the rollout?",
+    "Can we ship #12?",
+    "Can we deploy #12?",
+    "Can we hop on a call?",
+    "Can I join the call?",
+    "Could we pair on this?",
+    "Kan jag ta VROOM-12?",
+    "Kan jag fixa det?",
+    "Kan vi ta det?",
+    "Kan jag hjälpa till?",
+    "Kan jag köra deployen?",
+    "Handle it?",
+    "Pair on it?",
+    // A statement before a tag split off by " - " or a bracket.
+    "Rolling back #12 now - ok?",
+    "Rolling back #12 now (ok?)",
+];
+
+/// Review 4's questions that ask for something.
+pub(crate) const RECEIVING_PASS: &[&str] = &[
+    "Can I have the staging URL?",
+    "Can I see the dashboard?",
+    "Should we close VROOM-12?",
+];
+
+#[test]
+fn ruling_holds_review_4_disguises_and_passes_receiving_questions() {
+    for text in DISGUISED_HOLD {
+        assert!(ruling(text).is_some(), "{text}");
+    }
+    for text in RECEIVING_PASS {
+        assert_eq!(ruling(text), None, "{text}");
+    }
+}
+
+/// A long ask with many "he" clauses reads in one pass.
+#[test]
+fn ruling_reads_long_asks_in_linear_time() {
+    let texts = [
+        format!("{}he{}", "Is ".repeat(1000), ", he".repeat(8000)),
+        format!("Sam is building it{}", ", he".repeat(8700)),
+    ];
+    let started = std::time::Instant::now();
+    for text in &texts {
+        assert!(text.len() > 30_000);
+        let _ = ruling(text);
+    }
+    assert!(
+        started.elapsed() < std::time::Duration::from_secs(10),
+        "{:?}",
+        started.elapsed()
+    );
+}
+
 #[test]
 fn ruling_passes_questions_and_third_parties_plans() {
     for text in addressed(QUESTIONS_PASS) {
@@ -714,8 +856,6 @@ fn ruling_passes_questions_and_third_parties_plans() {
         "Can you rerun the e2e suite on it?",
         "Is it still at 18:00?",
         "Is Sam reviewing #12 today?",
-        "Sam reviewed #12. He will merge it on Friday.",
-        "<@USAM> reviewed #12; he will merge it on Friday.",
         "Could I get the staging URL?",
     ]) {
         assert_eq!(ruling(text), None, "{text}");
