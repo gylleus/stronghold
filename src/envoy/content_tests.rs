@@ -954,6 +954,12 @@ pub(crate) const REVIEW_5_HOLD: &[&str] = &[
     "Why not merge it now?",
     "Why not ship it?",
     "Why not just revert?",
+    // Only the implied subject holds these: an availability word or an elided auxiliary.
+    "Free to pair?",
+    "Can own it, ok?",
+    // Only the " - " and bracket splits make the date a statement rather than the question.
+    "Is the freeze still at 18:00 - #12 ships Friday?",
+    "Is the freeze still at 18:00 (#12 ships Friday)?",
 ];
 
 /// Review 4's questions that ask for something.
