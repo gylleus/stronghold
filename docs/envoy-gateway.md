@@ -347,14 +347,17 @@ it:
   question clauses: in a sentence a `?` ends, those opening with a question word or with an
   auxiliary before its subject ("Can we…"), else the last ("We'll ship Friday, OK?" asks only
   "OK"). An auxiliary with no subject after it ("Will do", "Can take it") is the user speaking.
-  The lists also skip clauses whose subject is a named third party: another user's tag or a
-  capitalised name doing `PERSON_VERBS` work ("Dana is building", "Alex will review"), or, in a
-  question, "he"/"she" once such a person, and not the user, is named earlier. A question still
-  holds when it puts a time or date to anyone, unless it asks about a thing ("Is the freeze
-  still at 18:00?") with no one's time in it, and the subject checks still run on it; there
-  "can we" asks only before a receiving verb ("Can we get a review?"). It is a wording
-  backstop over word lists: `src/envoy/content_tests.rs` pins each entry with a fixture,
-  including the known holds.
+  The lists also skip clauses whose subject is a named third party: a capitalised name (not an
+  acknowledgement, adverb, determiner or role) with "will"/"'ll" review or build, or "is"
+  reviewing or building ("Alex will review", "Dana is building"); another user's tag only with
+  "is …-ing" (an opening tag is the addressee); or, in a question, "he"/"she" once such a
+  person, and not the user, is named earlier. A question with no subject ("Any ETA on #34?")
+  keeps its commitment wording ("On it?"). A question still holds when it puts a time or date
+  to anyone, unless it asks about a thing ("Is the freeze still at 18:00?") and nothing in the
+  sentence asks for anyone's time; the subject checks still run on it, and there "can we"
+  asks only before a receiving verb and a thing to read ("Can we get a review?"). It is a
+  wording backstop over word lists: `src/envoy/content_tests.rs` pins each entry with a
+  fixture, including the known holds.
 - `auto_reply::sensitive` holds sensitive topics, email addresses, phone- and token-like
   values, local paths and raw `<!…>` controls.
 

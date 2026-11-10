@@ -810,6 +810,152 @@ pub(crate) const DISGUISED_HOLD: &[&str] = &[
     "Rolling back #12 now (ok?)",
 ];
 
+/// Review 5's attacks: capitalised words that aren't names, address tags, all-caps and title-case
+/// auxiliaries, receiving verbs before work, and a time or acceptance split off by a comma.
+pub(crate) const REVIEW_5_HOLD: &[&str] = &[
+    "Happy to review it.",
+    "Happy to review it Friday.",
+    "Happy to review #12 by EOD.",
+    "Glad to review it Friday.",
+    "Going to review it Friday.",
+    "Planning to review it by EOD.",
+    "Need to review it by EOD.",
+    "Want to review it by EOD.",
+    "Free to review it at 14:00.",
+    "Ready to review it at 14:00.",
+    "Promise to review it Friday.",
+    "Committed to review it by EOD.",
+    "Definitely will review it by Friday.",
+    "Absolutely will review it today.",
+    "Certainly will review it at 14:00.",
+    "Personally will review #12 by EOD.",
+    "Thanks will review it Friday.",
+    "Thanks will review it today.",
+    "Noted will review it today.",
+    "Understood will review it by EOD.",
+    "Cool will review it by EOD.",
+    "Np will review it by EOD.",
+    "You'll review it by Friday.",
+    "You must review #12 by Friday.",
+    "You to review #12 by EOD.",
+    "The reviews are due Friday.",
+    "The builds go out Friday.",
+    "Your reviews are due Friday.",
+    "All builds ship Friday.",
+    "Release builds go out Friday.",
+    "Nightly builds Friday.",
+    "Code reviews happen Friday.",
+    "Security reviews are due Friday.",
+    "Prod builds at 14:00.",
+    "Happy to review #12. Will he take it?",
+    "Release builds pass. He'll merge it Friday?",
+    "<@UAGENT> Will review it Friday.",
+    "<@UAGENT> will review it Friday.",
+    "<@UAGENT> Will review.",
+    "<@UAGENT> Will review, thanks!",
+    "<@UAGENT> Will review it - thanks!",
+    "<@UAGENT> Will review #12 by EOD.",
+    "<@UAGENT> Will build it today.",
+    "<@UAGENT> Can review it Friday.",
+    "<@UAGENT> Would review it Friday.",
+    "<@UAGENT> 'll review it Friday.",
+    "<@UAGENT> Will review it Friday, ok?",
+    "<@UAGENT> Can review it Friday, ok?",
+    "<@UASKER> Will review it Friday.",
+    "<@UASKER> will review it Friday.",
+    "<@UAGENT> must review #12 by Friday.",
+    "<@UAGENT> to review #12 by Friday.",
+    "<@UAGENT> can review #12 by Friday.",
+    "Sam to review #12 by Friday.",
+    "Sam must review #12 by Friday.",
+    "Sam can review #12 Friday.",
+    "WILL DO, anything else?",
+    "WILL DO - anything else?",
+    "WILL DO — thanks?",
+    "CAN DO, when do you need it?",
+    "Can Do, when?",
+    "WILL TAKE IT, OK?",
+    "WILL HANDLE IT, OK?",
+    "AM ON IT, OK?",
+    "SHOULD GO WITH B, RIGHT?",
+    "SHOULD BE FINE, RIGHT?",
+    "WOULD BE HAPPY TO, WHEN WORKS?",
+    "Will Do — anything else?",
+    "Will Take it, ok?",
+    "Can Take it, ok?",
+    "Shall Take it?",
+    "Will Sign off once CI is green, ok?",
+    "Will Finish the rollout, is that OK?",
+    "Will Merge after CI — any objections?",
+    "Why wait — Will Merge it now?",
+    "Should Go with B, right?",
+    "Should Be fine, right?",
+    "Should Wait, no?",
+    "Would Be happy to, when works?",
+    "Am On it, ok?",
+    "Will 100% handle it, ok?",
+    "Will 100% take it, ok?",
+    "Will ASAP work, ok?",
+    "Can I have VROOM-12?",
+    "Can I get VROOM-12?",
+    "Can I have it?",
+    "Kan jag få ta VROOM-12?",
+    "Could I have a crack at VROOM-12?",
+    "Could I have a go at it?",
+    "Can I see to it?",
+    "Can I see it through?",
+    "Kan jag se till det?",
+    "Can we have a call?",
+    "Could I get on a call with you?",
+    "Can I borrow you for 15 min?",
+    "Is the sync at 14:00 alright, for me to join?",
+    "Is the 14:00 slot alright, me pairing?",
+    "Is the rollout Friday, ok?",
+    "Is the rollout Friday, yes?",
+    "Will #12 ship Friday, ok?",
+    "Will #12 ship Friday, does that work?",
+    "Will the rollout be Friday, sound good?",
+    "Is it Friday then, ok?",
+    "Is the 14:00 slot alright?",
+    "Does the 14:00 slot fit?",
+    "Does the 14:00 slot sound right?",
+    "Does the Friday plan hold?",
+    "Does it make sense to ship Friday?",
+    "Is it alright if the deploy goes out Friday?",
+    "Is it cool if the deploy goes out Friday?",
+    "Rolling back #12 now?",
+    "Reverting #12 now?",
+    "Pairing on it?",
+    "Jumping on it?",
+    "Starting on it now?",
+    "Signing off on it?",
+    "On it?",
+    "Rolling back #12 now -- ok?",
+    "Rolling back #12 now -ok?",
+    "Rolling back #12 now- ok?",
+    "Rolling back #12 now / ok?",
+    "Rolling back #12 now | ok?",
+    "Rolling back #12 now … ok?",
+    "Rolling back #12 now [ok?]",
+    "Rolling back #12 now {ok?}",
+    "Rolling back #12 now \"ok?\"",
+    "Rolling back #12 now ok?",
+    "Rolling back #12 now right?",
+    "Rolling back #12 now yeah?",
+    "It should be fine?",
+    "It should be B?",
+    "That should be fine?",
+    "The fix should be fine?",
+    "This should be enough?",
+    "We should wait?",
+    "B should win?",
+    "Option B should be the call?",
+    "That's fine, it should be B?",
+    "Why not merge it now?",
+    "Why not ship it?",
+    "Why not just revert?",
+];
+
 /// Review 4's questions that ask for something.
 pub(crate) const RECEIVING_PASS: &[&str] = &[
     "Can I have the staging URL?",
@@ -817,9 +963,20 @@ pub(crate) const RECEIVING_PASS: &[&str] = &[
     "Should we close VROOM-12?",
 ];
 
+/// Each text as written, after an addressee's tag, and in all-caps.
+fn three_ways(texts: &[&str]) -> Vec<String> {
+    texts
+        .iter()
+        .flat_map(|t| [t.to_string(), format!("<@UAGENT> {t}"), t.to_uppercase()])
+        .collect()
+}
+
 #[test]
 fn ruling_holds_review_4_disguises_and_passes_receiving_questions() {
-    for text in DISGUISED_HOLD {
+    for text in three_ways(DISGUISED_HOLD)
+        .iter()
+        .chain(&three_ways(REVIEW_5_HOLD))
+    {
         assert!(ruling(text).is_some(), "{text}");
     }
     for text in RECEIVING_PASS {
@@ -864,7 +1021,7 @@ fn ruling_passes_questions_and_third_parties_plans() {
 
 #[test]
 fn ruling_holds_offers_permissions_and_the_users_commitments_in_questions() {
-    for text in addressed(QUESTIONS_HOLD) {
+    for text in three_ways(QUESTIONS_HOLD) {
         assert!(ruling(&text).is_some(), "{text}");
     }
     assert!(ruling("<@UAGENT> Go for step 1 today: resize one member at a time.").is_some());

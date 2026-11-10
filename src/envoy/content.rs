@@ -246,12 +246,19 @@ fn commits(s: &Spoken) -> bool {
                             ASKED.contains(&n.as_str())
                                 || (s.asks
                                     && FIRST_PERSON.contains(&n.as_str())
-                                    && w.get(i + 2).is_some_and(|v| RECEIVES.contains(&v.as_str())))
+                                    && receives(&w[i + 2..]))
                         })))
         })
         || APPROVAL_PHRASES.iter().any(|p| has_phrase(w, p))
         || has_phrase(w, "going to")
         || has_phrase(w, "on it")
+}
+
+/// After "can we" or "could I", a receiving verb and a thing to read: "get a review", "have the
+/// staging URL", but not "have VROOM-12", "have a go at it" or "få ta det".
+fn receives(w: &[String]) -> bool {
+    let at = |i: usize| w.get(i).map_or("", String::as_str);
+    RECEIVES.contains(&at(0)) && RECEIVED_BEFORE.contains(&at(1)) && !NOT_RECEIVED.contains(&at(2))
 }
 
 /// The user, "I" or "we" followed by an instruction verb: "<user> wants this merged". Under the
@@ -898,6 +905,12 @@ mod lists {
     /// offering: "Can we get a review?"
     pub(super) const RECEIVES: &[&str] = &[
         "get", "have", "see", "borrow", "ask", "know", "få", "se", "låna",
+    ];
+    /// Before the thing received: "get a review", "have the URL".
+    pub(super) const RECEIVED_BEFORE: &[&str] = &["the", "a", "an", "some", "any", "your", "en", "ett"];
+    /// Received, but the user's work or time: "have a go at it", "get a call".
+    pub(super) const NOT_RECEIVED: &[&str] = &[
+        "go", "crack", "stab", "look", "hand", "call", "chat", "sync", "minute", "moment", "word",
     ];
     /// After first person under the ruling, instruction verbs that ask: "We need the id".
     pub(super) const REQUESTS: &[&str] = &["need", "needs", "ask", "asks", "asked", "requested"];
