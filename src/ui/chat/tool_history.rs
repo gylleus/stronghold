@@ -51,12 +51,8 @@ pub(super) fn text(call: &ToolCall) -> Option<String> {
             }
             out.push_str("\n\n");
         }
-        "ask_user" | "report_to_karl" => {
-            out.push_str(if name == "ask_user" {
-                "**Question**\n\n"
-            } else {
-                "**Report**\n\n"
-            });
+        "ask_user" => {
+            out.push_str("**Question**\n\n");
             for field in [
                 "question", "context", "summary", "message", "body", "action", "url",
             ] {
@@ -202,7 +198,7 @@ mod tests {
         assert!(!rendered.contains("**Error**"));
         call.name = "AskUserQuestion".into();
         assert!(text(&call).unwrap().contains("**Not answered**"));
-        for name in ["ExitPlanMode", "AskUserQuestion", "report_to_karl"] {
+        for name in ["ExitPlanMode", "AskUserQuestion"] {
             call.name = name.into();
             call.result.as_mut().unwrap().text = "Tool execution failed: disconnected".into();
             assert!(
@@ -256,7 +252,7 @@ mod tests {
     }
 
     #[test]
-    fn reports_are_prose_and_other_tools_keep_their_rows() {
+    fn reports_and_other_tools_use_collapsible_rows() {
         let mut call = ToolCall {
             id: "r".into(),
             name: "mcp__stronghold__report_to_karl".into(),
@@ -264,7 +260,7 @@ mod tests {
             result: None,
             auto: false,
         };
-        assert!(text(&call).unwrap().contains("Reopen Stronghold"));
+        assert!(text(&call).is_none());
         call.name = "Bash".into();
         assert!(text(&call).is_none());
     }

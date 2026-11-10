@@ -828,6 +828,16 @@ pub fn tool_label(call: &ToolCall) -> String {
 
 /// A tool call's short name, and what follows it: ` · summary` and ` · auto`.
 fn tool_parts(call: &ToolCall) -> (String, String) {
+    if let Some(label) = receipt_label(call) {
+        return (
+            label,
+            if call.auto {
+                " · auto".into()
+            } else {
+                String::new()
+            },
+        );
+    }
     let mut rest = String::new();
     if let Some(summary) = call
         .input
@@ -844,12 +854,57 @@ fn tool_parts(call: &ToolCall) -> (String, String) {
     (short_tool_name(&call.name), rest)
 }
 
-fn tool_row(ui: &mut Ui, call: &ToolCall) {
-    if let Some(result) = &call.result
-        && result.is_error
-    {
-        ui.colored_label(ui.visuals().error_fg_color, truncate(&result.text, 320));
-    }
+/// Reports and notifications read as one line; only a completed call claims success.
+fn receipt_label(call: &ToolCall) -> Option<String> {
+    let name = call.name.rsplit(['.', ':']).next().unwrap_or(&call.name);
+    let name = name.rsplit("__").next().unwrap_or(name);
+    let success = call.result.as_ref().is_some_and(|r| !r.is_error);
+    let (label, field) = match name {
+        "report_to_karl" => (
+            if success {
+                "Reported to {user}"
+            } else {
+                "Report to {user}"
+            },
+            "summary",
+        ),
+        "notify" => ("Notification", "title"),
+        "set_status" => (
+            if success {
+                "Status updated"
+            } else {
+                "Update status"
+            },
+            "summary",
+        ),
+        "mark_pr_ready" => (
+            if success {
+                "PR marked ready"
+            } else {
+                "Mark PR ready"
+            },
+            "pr_url",
+        ),
+        _ => return None,
+    };
+    let summary = call
+        .input
+        .as_ref()
+        .and_then(|input| input[field].as_str())
+        .unwrap_or("");
+    let summary = truncate(
+        &summary.split_whitespace().collect::<Vec<_>>().join(" "),
+        160,
+    );
+    let label = crate::user::fill(label);
+    Some(if summary.is_empty() {
+        label
+    } else {
+        format!("{label}: {summary}")
+    })
+}
+
+fn tool_row(ui: &mut Ui, call: &ToolCall) -> egui::CollapsingResponse<()> {
     let visuals = ui.visuals();
     let (icon, icon_color, color) = match &call.result {
         Some(r) if r.is_error => (
@@ -898,7 +953,7 @@ fn tool_row(ui: &mut Ui, call: &ToolCall) {
                     ui.weak("running…");
                 }
             }
-        });
+        })
 }
 
 fn permission_card(ui: &mut Ui, card: &PermissionCard, actions: &mut Vec<ChatAction>) {
@@ -1423,6 +1478,101 @@ mod tests {
             }
         }
         (actions, text)
+    }
+
+    #[test]
+    fn tool_receipts_expand_and_collapse_on_click_without_leaking_errors() {
+        use crate::chat::transcript::ToolOutcome;
+        for name in [
+            "mcp__stronghold__report_to_karl",
+            "functions.mcp__stronghold__notify",
+            "set_status",
+            "mark_pr_ready",
+            "Bash",
+        ] {
+            for is_error in [false, true] {
+                let call = ToolCall {
+                    id: "receipt".into(),
+                    name: name.into(),
+                    auto: false,
+                    input: Some(
+                        json!({"summary":"Research is done", "title":"Research is done", "pr_url":"https://github.com/o/r/pull/1"}),
+                    ),
+                    result: Some(ToolOutcome {
+                        text: "raw-receipt-marker".into(),
+                        is_error,
+                    }),
+                };
+                let ctx = egui::Context::default();
+                ctx.global_style_mut(|style| style.animation_time = 0.0);
+                let mut header = egui::Rect::NOTHING;
+                for (frame, expanded) in [false, true, false].into_iter().enumerate() {
+                    let pos = header.center();
+                    let events = if frame == 0 {
+                        vec![]
+                    } else {
+                        vec![
+                            egui::Event::PointerMoved(pos),
+                            egui::Event::PointerButton {
+                                pos,
+                                button: egui::PointerButton::Primary,
+                                pressed: true,
+                                modifiers: Default::default(),
+                            },
+                            egui::Event::PointerButton {
+                                pos,
+                                button: egui::PointerButton::Primary,
+                                pressed: false,
+                                modifiers: Default::default(),
+                            },
+                        ]
+                    };
+                    let mut output = ctx.run_ui(
+                        egui::RawInput {
+                            screen_rect: Some(egui::Rect::from_min_size(
+                                egui::Pos2::ZERO,
+                                egui::vec2(700.0, 900.0),
+                            )),
+                            events,
+                            ..Default::default()
+                        },
+                        |ui| {
+                            header = tool_row(ui, &call).header_response.rect;
+                        },
+                    );
+                    output.textures_delta.clear();
+                    let text = output
+                        .shapes
+                        .iter()
+                        .filter_map(|s| match &s.shape {
+                            egui::epaint::Shape::Text(t) => Some(t.galley.text()),
+                            _ => None,
+                        })
+                        .collect::<Vec<_>>()
+                        .join("\n");
+                    assert_eq!(
+                        text.contains("raw-receipt-marker"),
+                        expanded,
+                        "{name}, error={is_error}, frame={frame}: {text}"
+                    );
+                    assert_eq!(tool_status_mark(&call), if is_error { "✗" } else { "✓" });
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn report_receipts_are_collapsed_in_the_conversation() {
+        let mut t = Transcript::default();
+        t.apply(&parse_line(r#"{"type":"assistant","message":{"id":"m","content":[{"type":"tool_use","id":"r","name":"mcp__stronghold__report_to_karl","input":{"summary":"Research is done"}}]}}"#).unwrap());
+        t.apply(&parse_line(r#"{"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"r","content":"{\"outcome\":\"recorded\",\"report\":{\"id\":\"receipt-secret\"}}"}]}}"#).unwrap());
+        let (_, text) = draw(&t, false, vec![]);
+        assert!(
+            text.contains("Reported to Karl: Research is done"),
+            "{text}"
+        );
+        assert!(!text.contains("receipt-secret"), "{text}");
+        assert!(!text.contains("Response"), "{text}");
     }
 
     #[test]
