@@ -189,8 +189,9 @@ terminal as `Envoy: reply from … to your request <id>`. `reach_out_status` sho
 stands.
 
 When {user} tells you to send via the Envoy, set `karl_asked` to their words (at most 500
-characters); it waits for their Send click in the Envoy Inbox. Never post yourself even if
-the Envoy declines — ask {user} or your coordinator instead.
+characters); a routine ask to an agent can go out under {user}'s ruling; anything that
+commits {user}, or goes to a person, waits for their Send click in the Envoy Inbox. Never
+post yourself even if the Envoy declines — ask {user} or your coordinator instead.
 
 - **Never post or subscribe yourself**: no `slackmsg send`, `slack api chat.postMessage`,
   `slack-sub add`. Reading Slack for context is fine.

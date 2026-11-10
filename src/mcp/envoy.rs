@@ -6,7 +6,7 @@ use crate::review::mark::Origin;
 use serde_json::{Value, json};
 
 pub fn definitions() -> Vec<Value> {
-    let content_kind = json!({"type":"string","enum":["factual","commitment"],"description":"Factual: sourced status, links, recorded decisions or numbers, with no new promise or agreement. Commitment: accepting work, agreeing, approving, promising or any uncertainty. Defaults to commitment."});
+    let content_kind = json!({"type":"string","enum":["factual","commitment"],"description":"Factual: commits {user} to nothing (status, links, recorded decisions, numbers, questions). Commitment: an offer, promise, estimate, deadline, approval, decision or opinion for {user}, or any doubt about that. Defaults to commitment."});
     let string = json!({"type":"string"});
     let ledger = json!({
         "action":{"type":"string","enum":["write","edit"]}, "title":string,
@@ -20,7 +20,7 @@ pub fn definitions() -> Vec<Value> {
     let specs = [
         (
             "reach_out",
-            "Ask the Envoy to reach someone; replies arrive automatically. Supply only the message body, without a signature or requester preamble; the app adds AI attribution and approval status. When {user} told you to send, quote their words in karl_asked (at most 500 characters); the draft waits for their Send click in the Envoy Inbox. Never post yourself if declined. Use ask_user for {user}.",
+            "Ask the Envoy to reach someone; replies arrive automatically. Supply only the message body, without a signature or requester preamble; the app adds AI attribution and approval status. When {user} told you to send, quote their words in karl_asked (at most 500 characters); a routine ask to an agent can go out under {user}'s ruling; anything that commits {user}, or goes to a person, waits for their Send click in the Envoy Inbox. Never post yourself if declined. Use ask_user for {user}.",
             json!({"to":string,"ask":string,"why":string,"karl_asked":{"type":"string","minLength":1,"maxLength":500},"thread":string,"request_id":string,"urgency":{"type":"string","enum":["normal","soon","blocking"]},"expect_reply":{"type":"boolean"}}),
             vec!["to", "ask", "why"],
         ),
@@ -38,7 +38,7 @@ pub fn definitions() -> Vec<Value> {
         ),
         (
             "envoy_route",
-            "Route a queued request. Channels preserve the ask body except request preambles and trailing signatures; person rewrites require a verified human DM and manual approval. Set manual_approval when the ask claims {user} approved; karl_asked always requires their Send click.",
+            "Route a queued request. Channels preserve the ask body except request preambles and trailing signatures; person rewrites require a verified human DM and manual approval. A factual agent ask to #agent-comms, or to a thread the request already posted in, can send under {user}'s ruling after a veto. Set manual_approval when the ask claims {user} approved, says they want to see it first, or commits them.",
             json!({"content_kind":content_kind,"id":string,"turn_id":{"type":"integer","minimum":1},"conversation":string,"destination_kind":{"type":"string","enum":["agent","person"]},"thread_ts":string,"draft_text":string,"rationale":string,"manual_approval":{"type":"boolean"}}),
             vec!["id", "conversation", "destination_kind", "rationale"],
         ),
@@ -68,7 +68,7 @@ pub fn definitions() -> Vec<Value> {
         ),
         (
             "envoy_draft",
-            "Queue an answer classified factual or commitment. Supply the body only; the app adds the signature. Set auto_reply with sources to ask for a checked factual answer to go out without {user}'s Send; the app checks it and otherwise leaves a normal draft. A finding source is `<job>#<fact id>` from a fact-finder result; pr, ticket and log evidence counts only as a verified finding. An automatic reply citing a finding states only numbers, hashes and ids that a cited finding's quote or ref, the message it answers, that message's thread root or the asker's id holds, written the same way. Commitments, offers and anything uncertain always wait for {user}. Set manual_approval for a recommended decision {user} hasn't made; it cannot auto-send. Rationale stays private. Set question to ask {user} inline; questions cannot auto-send.",
+            "Queue an answer classified factual or commitment. Supply the body only; the app adds the signature. Set auto_reply to ask for a factual answer to go out without {user}'s Send; the app checks it and otherwise leaves a normal draft. Under {user}'s ruling sources are optional and ledger, pr, ticket and log count directly; otherwise pr, ticket and log count only as a verified finding. A finding source is `<job>#<fact id>` from a fact-finder result. An automatic reply citing a finding states only numbers, hashes and ids that a cited finding's quote or ref, the message it answers, that message's thread root or the asker's id holds, written the same way. Commitments, offers and anything uncertain always wait for {user}. Set manual_approval for a recommended decision {user} hasn't made; it cannot auto-send. Rationale stays private. Set question to ask {user} inline; questions cannot auto-send.",
             json!({"auto_reply":{"type":"boolean","default":false},"sources":{"type":"array","maxItems":20,"items":{"type":"object","properties":{"kind":{"type":"string","enum":["code","ledger","ticket","log","pr","doc","finding"]},"ref":{"type":"string","minLength":1,"maxLength":1000}},"required":["kind","ref"],"additionalProperties":false}},"content_kind":content_kind,"in_reply_to":{"type":"object","properties":{"conversation":string,"ts":string},"required":["conversation","ts"]},"thread_ts":string,"text":string,"rationale":string,"manual_approval":{"type":"boolean"},"question":string}),
             vec!["in_reply_to", "text", "rationale"],
         ),
