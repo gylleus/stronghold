@@ -96,7 +96,8 @@ pub fn call(
                 None => json!({"error":error.to_string()}),
             },
         };
-        Ok(json!({"outcome":"recorded", "report":report, "notification":notification}))
+        Ok(json!({"outcome":"recorded", "report":{"id":report.id},
+            "notification":super::notify::receipt(&notification)}))
     };
     Some(match run() {
         Ok(value) => ToolOutput {
@@ -105,7 +106,10 @@ pub fn call(
                 value.to_string()
             } else {
                 format!(
-                    "Report recorded for {{user}}.{}",
+                    "Report recorded for {{user}}; notification {}.{}",
+                    value["notification"]["outcome"]
+                        .as_str()
+                        .unwrap_or("failed"),
                     if name == "tell_king" {
                         " tell_king is deprecated; use report_to_karl."
                     } else {
@@ -194,7 +198,11 @@ fn live_label(control: &mut dyn Control, id: &str, report: &mut Report) -> bool 
         return false;
     };
     report.label = label.into();
-    if let Some(id) = agent["id"].as_str() {
+    if let Some(id) = agent["id"]
+        .as_str()
+        .map(str::trim)
+        .filter(|id| !id.is_empty())
+    {
         report.node_id = id.into();
     }
     true

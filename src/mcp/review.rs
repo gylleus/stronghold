@@ -141,11 +141,21 @@ fn mark_pr_ready(control: &mut dyn Control, env: &ReviewEnv, args: &Value) -> To
     match mark::submit(control, env.pending.as_deref(), &mark) {
         Ok(submitted) => {
             let (queued, reply) = match &submitted {
-                mark::Submitted::App(reply) => (false, reply.clone()),
+                mark::Submitted::App(reply) => (
+                    false,
+                    json!({"outcome":reply["outcome"], "count":reply["count"]}),
+                ),
                 mark::Submitted::Queued(_) => (true, Value::Null),
             };
             ToolOutput {
-                text: crate::review::submitted_text(&mark, &submitted),
+                text: if queued {
+                    format!(
+                        "Marked {} ready; Stronghold isn't running, so it is queued until it starts.",
+                        mark.pr
+                    )
+                } else {
+                    format!("Marked {} ready for review.", mark.pr)
+                },
                 structured: Some(json!({
                     "url": mark.pr.url(),
                     "origin": mark.origin,
@@ -440,10 +450,12 @@ mod tests {
             json!({"pr_url": format!("{URL}/files"), "title": "gate legacy config", "summary": "CI green"}),
         );
         assert_eq!(r["isError"], false, "{}", text(&r));
+        assert_eq!(text(&r), "Marked acme/api#255 ready for review.");
+        assert_eq!(r["structuredContent"]["url"], URL);
+        assert_eq!(r["structuredContent"]["queued"], false);
         assert_eq!(
-            text(&r),
-            "Marked acme/api#255 ready for review from term_442fcb9f, shown under \
-             api-255. Stronghold's review queue now lists 1 PR."
+            r["structuredContent"]["app"],
+            json!({"outcome":"new", "count":1})
         );
         let (method, params) = &server.control().calls[0];
         assert_eq!(method, "pr_ready");
@@ -802,7 +814,7 @@ mod tests {
             json!({"pr_url": URL, "summary": "green"}),
         );
         assert_eq!(r["isError"], false, "{}", text(&r));
-        assert!(text(&r).ends_with("now lists 1 PR."), "{}", text(&r));
+        assert_eq!(text(&r), "Marked acme/api#255 ready for review.");
         {
             let queue = app.queue.lock().unwrap();
             let entry = queue.get(URL).unwrap();

@@ -30,6 +30,7 @@ pub fn call(control: &mut dyn Control, env: &ReviewEnv, args: &Value) -> ToolOut
             .ok_or("No data directory")?
             .join("status-summaries");
         let text = super::bounded(text);
+        let cleared = text.is_empty();
         let now = crate::control::server::now_ms();
         super::update(&root, handle, |c| {
             c.explicit = (!text.is_empty()).then_some(super::Summary {
@@ -42,11 +43,18 @@ pub fn call(control: &mut dyn Control, env: &ReviewEnv, args: &Value) -> ToolOut
             }
         })
         .map_err(|e| e.to_string())?;
-        Ok(json!({"outcome":"recorded","handle":handle,"override_minutes":15}))
+        Ok(
+            json!({"outcome":"recorded","handle":handle,"override_minutes":if cleared { 0 } else { 15 }}),
+        )
     })();
     match result {
         Ok(value) => ToolOutput {
-            text: "Status updated.".into(),
+            text: if value["override_minutes"] == 0 {
+                "Automatic status updates restored."
+            } else {
+                "Status updated for 15 minutes."
+            }
+            .into(),
             structured: Some(value),
             is_error: false,
         },
