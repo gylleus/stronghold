@@ -1104,6 +1104,51 @@ mod tests {
         }
     }
     #[test]
+    fn records_saved_before_the_ruling_load_as_factual_replies() {
+        let mut saved = serde_json::to_value(record(1, 1000)).unwrap();
+        for field in ["rule", "requester", "karl_asked"] {
+            saved.as_object_mut().unwrap().remove(field);
+        }
+        let loaded: Record = serde_json::from_value(saved).unwrap();
+        assert_eq!(loaded.rule, crate::envoy::settings::Rule::Factual);
+        assert!(loaded.requester.is_none() && loaded.karl_asked.is_none());
+    }
+
+    #[test]
+    fn ruling_windows_share_four_per_thread_and_leave_dwarf_asks_unlimited() {
+        use crate::envoy::settings::Rule;
+        let dir = tempfile::tempdir().unwrap();
+        let mut store = Store::load(dir.path().join(FILE)).unwrap();
+        let in_thread = |n: usize, rule: Rule, ask: bool| {
+            let mut r = record(n, 100_000);
+            r.thread_root = "same".into();
+            r.asker_is_bot = true;
+            r.rule = rule;
+            r.requester = ask.then(|| "Build dwarf".into());
+            r
+        };
+        // A bot asker gets one factual reply per thread, but the ruling allows four sends,
+        // replies and asks together.
+        store.reserve(in_thread(0, Rule::Ruling, false)).unwrap();
+        store.reserve(in_thread(1, Rule::Ruling, true)).unwrap();
+        store.reserve(in_thread(2, Rule::Ruling, false)).unwrap();
+        store.reserve(in_thread(3, Rule::Ruling, true)).unwrap();
+        assert_eq!(
+            store.reserve(in_thread(4, Rule::Ruling, true)),
+            Err("thread automatic-send limit reached".into())
+        );
+        store.reserve(in_thread(5, Rule::DwarfAsk, true)).unwrap();
+        // Dwarf asks don't count against a factual reply's thread.
+        let mut other = Store::load(dir.path().join("other.json")).unwrap();
+        other.reserve(in_thread(6, Rule::DwarfAsk, true)).unwrap();
+        other.reserve(in_thread(7, Rule::Factual, false)).unwrap();
+        assert_eq!(
+            other.reserve(in_thread(8, Rule::Factual, false)),
+            Err("thread auto-reply limit reached".into())
+        );
+    }
+
+    #[test]
     fn one_shot_marks_survive_restart_and_expire_only_after_freshness_window() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join(FILE);

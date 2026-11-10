@@ -185,7 +185,7 @@ fn timed_clause(raw: &[String], past: bool) -> bool {
             || (prev == "in" && number && DURATIONS.contains(&next));
         time && !(prev == "since"
             || (past && ["at", "on", "the", "during", "from"].contains(&prev)))
-    }) || RELATIVE_TIMES.iter().any(|p| has_phrase(&raw, p))
+    }) || RELATIVE_TIMES.iter().any(|p| has_phrase(raw, p))
 }
 
 /// Uncertainty beyond [`opinion`]; "could" and "may" don't count inside a question ("Could
@@ -362,9 +362,9 @@ mod vocab {
     pub(super) const PICKS: &[&str] = &["option", "choice", "variant", "alternative"];
     /// Opening a sentence, a claim of work: "Took ACME-12", "Got it".
     pub(super) const CLAIMS: &[&str] = &["took", "got", "grabbed", "claimed", "claiming"];
-    /// A sentence of only these takes something on: "Me.", "I am.", "<user> does."
+    /// A sentence of only these takes something on: "Me.", "I'm in.", "<user> does."
     pub(super) const SUBJECT_ONLY: &[&str] = &[
-        "me", "us", "i", "we", "am", "are", "is", "does", "will", "do", "m", "re", "s",
+        "me", "us", "i", "we", "am", "are", "is", "does", "will", "do", "m", "re", "s", "in",
     ];
     pub(super) const QUEUED: &[&str] = &[
         "on my list", "on our list", "my queue", "our queue", "my plate",

@@ -152,6 +152,7 @@ impl crate::envoy::slack::SlackSender for FakeSlack {
         &mut self,
         message: &crate::envoy::channel::OutboundMessage,
     ) -> Result<crate::envoy::channel::SendReceipt, String> {
+        crate::envoy::slack::post_message_params(message)?;
         self.sent.lock().unwrap().push(message.clone());
         Ok(crate::envoy::channel::SendReceipt {
             conversation: message.conversation.clone(),
@@ -2734,7 +2735,7 @@ fn commitments_questions_and_unknown_classification_wait_even_under_wildcard_aut
 
 #[test]
 fn auto_agent_facts_only_schedules_verbatim_dwarf_asks_and_disable_cancels_them() {
-    use crate::envoy::settings::{AGENT_COMMS, ApprovalMode};
+    use crate::envoy::settings::AGENT_COMMS;
     let dir = tempfile::tempdir().unwrap();
     let mut core = AppEnvoy::load(dir.path().into());
     // Today's dwarf-ask path; the ruling's own tests cover it on.

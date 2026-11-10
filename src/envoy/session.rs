@@ -1292,4 +1292,21 @@ mod tests {
         session.apply_policies(&settings).unwrap();
         assert!(!session.settings().auto_reply_facts);
     }
+
+    #[test]
+    fn the_ruling_applies_live_and_recovery_cannot_override_off() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("session.json");
+        saved(&path);
+        let mut settings = EnvoySettings::default();
+        let mut session = Session::load(path.clone(), &settings);
+        assert!(session.settings().ruling);
+        settings.ruling = false;
+        assert!(!Session::load(path.clone(), &settings).settings().ruling);
+        session.apply_policies(&settings).unwrap();
+        assert!(!session.settings().ruling);
+        settings.ruling = true;
+        session.apply_policies(&settings).unwrap();
+        assert!(session.settings().ruling);
+    }
 }

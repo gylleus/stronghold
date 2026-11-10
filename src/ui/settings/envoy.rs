@@ -315,6 +315,7 @@ mod tests {
         pane.envoy_draft.settings.agent = "codex".into();
         pane.envoy_draft.settings.dry_run = false;
         pane.envoy_draft.settings.auto_agent_facts = false;
+        pane.envoy_draft.settings.ruling = false;
         pane.envoy_draft.settings.poll_secs = 30;
         pane.envoy_draft.channels = " C_TEST \n C_OTHER\n".into();
         pane.envoy_draft.model.pick_custom("test-model");
@@ -327,6 +328,22 @@ mod tests {
         assert_eq!(loaded.king(), pane.king());
         assert!(!loaded.envoy().dry_run);
         assert!(!loaded.envoy().auto_agent_facts);
+        assert!(!loaded.envoy().ruling);
+    }
+
+    #[test]
+    fn the_kill_switch_turns_off_every_automatic_send() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut pane = SettingsPane::load(Some(dir.path().join("settings.json")));
+        assert!(pane.envoy().ruling && pane.envoy().auto_agent_facts);
+        let off = pane.turn_off_auto_reply();
+        assert!(!off.ruling && !off.auto_reply_facts && !off.auto_agent_facts);
+        assert!(!off.fact_finders);
+        assert!(
+            !SettingsPane::load(Some(dir.path().join("settings.json")))
+                .envoy()
+                .ruling
+        );
     }
 
     #[test]

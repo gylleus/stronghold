@@ -1164,6 +1164,33 @@ impl DraftQueue {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn drafts_saved_before_the_ruling_still_load() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join(DRAFTS_FILE);
+        let mut queue = DraftQueue::load(&path).unwrap();
+        let draft = queue
+            .create(Draft::reply(
+                ReplyTo {
+                    conversation: "C123".into(),
+                    ts: "1.000001".into(),
+                },
+                None,
+                "CI passed".into(),
+                "fixture".into(),
+                1,
+            ))
+            .unwrap();
+        let mut saved: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+        for field in ["rule", "internal_route", "hold"] {
+            saved["drafts"][0].as_object_mut().unwrap().remove(field);
+        }
+        std::fs::write(&path, saved.to_string()).unwrap();
+        let loaded = DraftQueue::load(&path).unwrap();
+        assert_eq!(loaded.get(&draft.id), Some(&draft));
+    }
     #[test]
     fn approved_request_removes_dwarf_header_and_handwritten_signature() {
         let ask = crate::user::fill("Review #209.\n\n— {user}'s AI agent");

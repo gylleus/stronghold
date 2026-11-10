@@ -1242,7 +1242,9 @@ fn outbound_paths_render_one_context_signature_and_an_accessible_fallback() {
             automatic.automatic = true;
             automatic.approved_at = None;
             automatic.approved_by = None;
-            states.push((automatic, Attribution::Automatic));
+            states.push((automatic.clone(), Attribution::Automatic));
+            automatic.rule = Some(crate::envoy::settings::Rule::Ruling);
+            states.push((automatic, Attribution::Ruling));
         }
         for (draft, attribution) in states {
             let message = draft.outbound().unwrap();

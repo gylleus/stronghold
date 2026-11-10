@@ -120,6 +120,10 @@ mod tests {
             Attribution::Unapproved.footer(),
             crate::user::fill("_🤖 {user}'s AI agent_")
         );
+        assert_eq!(
+            Attribution::Ruling.footer(),
+            crate::user::fill("_🤖 {user}'s AI agent · sent under {user}'s ruling without review_")
+        );
     }
 
     #[test]
@@ -133,12 +137,9 @@ mod tests {
             "_🤖 {user}'s AI agent · approved by {user}_",
             "*🤖 {user}'s AI agent · authorized by {user}'s policy*",
             "— {user}'s AI agent (the Envoy), approved by {user}.",
+            "_🤖 {user}'s AI agent · sent under {user}'s ruling without review_",
         ];
-        for attribution in [
-            Attribution::Approved,
-            Attribution::Automatic,
-            Attribution::Unapproved,
-        ] {
+        for attribution in Attribution::ALL {
             for variant in variants {
                 let variant = crate::user::fill(variant);
                 let input = format!("Review #209.\n\n{variant}\n\n{variant}  \n");
