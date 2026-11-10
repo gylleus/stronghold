@@ -2,6 +2,7 @@
 //! stream-json mode), with the stronghold MCP tools, shown in the app's conversation column. It is not an
 //! Orca terminal, so it never appears in the farm.
 
+pub mod agent_traffic;
 pub mod auto_mode;
 pub mod config;
 pub mod context;

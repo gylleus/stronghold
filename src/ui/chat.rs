@@ -187,24 +187,56 @@ fn conversation(
     actions: &mut Vec<ChatAction>,
 ) -> Option<NodeId> {
     let mut clicked = None;
-    let items = &transcript.items;
+    let id = ui.make_persistent_id(&id_salt);
+    let hidden = transcript
+        .items
+        .iter()
+        .filter(|item| matches!(item, ChatItem::AgentTraffic(_)))
+        .count();
+    let mut show = ui.data(|data| {
+        data.get_temp::<bool>(id.with("agent_traffic"))
+            .unwrap_or(false)
+    });
+    if hidden > 0 {
+        let label = if show {
+            "Hide agent messages".to_owned()
+        } else {
+            format!("{hidden} agent messages hidden")
+        };
+        if ui
+            .add(egui::Button::new(RichText::new(label).small().weak()).frame(false))
+            .clicked()
+        {
+            show = !show;
+            ui.data_mut(|data| data.insert_temp(id.with("agent_traffic"), show));
+            list.reset();
+        }
+    }
+    let items: Vec<_> = transcript
+        .items
+        .iter()
+        .enumerate()
+        .filter(|(_, item)| show || !matches!(item, ChatItem::AgentTraffic(_)))
+        .collect();
     let now = jiff::Zoned::now();
     let timestamp_height =
         ui.text_style_height(&egui::TextStyle::Small) + ui.spacing().item_spacing.y;
     let len = items.len() + usize::from(thinking);
     let metrics = TextMetrics::of(ui);
     let estimate = |i: usize, width: f32| {
-        items
+        items.get(i).map_or(metrics.row, |(_, item)| {
+            estimate_height(item, width, &metrics)
+        }) + if items
             .get(i)
-            .map_or(metrics.row, |item| estimate_height(item, width, &metrics))
-            + if transcript.timestamp(i).is_some() {
-                timestamp_height
-            } else {
-                0.0
-            }
+            .is_some_and(|(source, _)| transcript.timestamp(*source).is_some())
+        {
+            timestamp_height
+        } else {
+            0.0
+        }
     };
     list.show(ui, id_salt, len, &estimate, &mut |ui, i| {
-        let Some(item) = items.get(i) else {
+        let Some((source, item)) = items.get(i) else {
             ui.horizontal(|ui| {
                 ui.spinner();
                 ui.weak(WORKING);
@@ -214,7 +246,7 @@ fn conversation(
         if let Some(id) = item_ui(ui, item, links.is_node, actions, links.base) {
             clicked = Some(id);
         }
-        if let Some(timestamp) = transcript.timestamp(i) {
+        if let Some(timestamp) = transcript.timestamp(*source) {
             message_timestamp(
                 ui,
                 timestamp,
@@ -355,6 +387,7 @@ fn estimate_height(item: &ChatItem, width: f32, m: &TextMetrics) -> f32 {
             // Only a height estimate: avoid parsing every off-screen message each frame.
             m.text_height(text, width) + m.row * (0.5 + 3.0 * text.matches('!').count() as f32)
         }
+        ChatItem::AgentTraffic(text) => m.text_height(text, width),
         ChatItem::CommandOutput(text) => m.text_height(text, width) + 20.0,
         ChatItem::Permission(card) if card.decision.is_none() => m.row * 8.0,
         ChatItem::Error(text) => m.text_height(text, width),
@@ -632,6 +665,9 @@ fn item_ui(
                 ));
             });
             return selected;
+        }
+        ChatItem::AgentTraffic(text) => {
+            ui.label(RichText::new(text).small().weak());
         }
         ChatItem::User(text) => user_bubble(ui, text),
         ChatItem::VoiceUser(text) => user_bubble(ui, &voice_bubble_text(text)),
@@ -1434,6 +1470,101 @@ mod tests {
         };
         assert!(text.starts_with("status?"));
         assert!(state.draft.is_empty());
+    }
+
+    #[test]
+    fn orchestration_fixture_is_hidden_in_chat() {
+        let mut transcript = Transcript::default();
+        transcript.push_user("Please check the task.");
+        for line in include_str!("../../tests/fixtures/chat-system-traffic/claude.jsonl")
+            .lines()
+            .chain(include_str!("../../tests/fixtures/chat-system-traffic/codex.jsonl").lines())
+        {
+            for record in crate::chat::history::parse_line(line) {
+                transcript.apply_history(&record);
+            }
+        }
+        transcript.items.push(ChatItem::Assistant {
+            text: "The task is complete.".into(),
+            streaming: false,
+        });
+        let (_, text) = draw(&transcript, false, vec![]);
+        assert!(!text.contains("You have 1"), "{text}");
+        assert!(!text.contains("Stronghold: run"), "{text}");
+        assert!(text.contains("5 agent messages hidden"), "{text}");
+        assert!(text.contains("Please check the task."), "{text}");
+        assert!(text.contains("The task is complete."), "{text}");
+    }
+
+    #[test]
+    fn agent_traffic_toggle_expands_collapses_and_keeps_local_user_words() {
+        let ctx = egui::Context::default();
+        let mut view = TranscriptView::new("fixture.jsonl".into());
+        view.loaded = true;
+        view.transcript.push_user("King: my own words");
+        view.transcript
+            .items
+            .push(ChatItem::AgentTraffic("bus payload marker".into()));
+        let mut button = egui::Pos2::ZERO;
+        for expanded in [false, true, false] {
+            let events = if button == egui::Pos2::ZERO {
+                vec![]
+            } else {
+                vec![
+                    egui::Event::PointerMoved(button),
+                    egui::Event::PointerButton {
+                        pos: button,
+                        button: egui::PointerButton::Primary,
+                        pressed: true,
+                        modifiers: Default::default(),
+                    },
+                    egui::Event::PointerButton {
+                        pos: button,
+                        button: egui::PointerButton::Primary,
+                        pressed: false,
+                        modifiers: Default::default(),
+                    },
+                ]
+            };
+            // Settle one frame after the click, including the virtual list's height reset.
+            let mut output = None;
+            for events in [events, vec![]] {
+                let mut frame = ctx.run_ui(
+                    egui::RawInput {
+                        events,
+                        screen_rect: Some(egui::Rect::from_min_size(
+                            egui::Pos2::ZERO,
+                            egui::vec2(700.0, 900.0),
+                        )),
+                        ..Default::default()
+                    },
+                    |ui| {
+                        transcript_conversation(
+                            ui,
+                            "toggle-test",
+                            Some(&mut view),
+                            false,
+                            &any_node,
+                            None,
+                        );
+                    },
+                );
+                frame.textures_delta.clear();
+                output = Some(frame);
+            }
+            let output = output.unwrap();
+            let label = if expanded {
+                "Hide agent messages"
+            } else {
+                "1 agent messages hidden"
+            };
+            button = crate::ui::test_util::text_center(&output, label).expect("traffic toggle");
+            assert_eq!(
+                crate::ui::test_util::text_center(&output, "bus payload marker").is_some(),
+                expanded
+            );
+            assert!(crate::ui::test_util::text_center(&output, "King: my own words").is_some());
+        }
     }
 
     /// Frames of the pane with `transcript`; returns the actions and all text drawn.
