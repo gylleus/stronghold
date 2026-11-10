@@ -60,7 +60,7 @@ fn rig_with(helper: Helper, extra: impl FnOnce(&InboundEvent) -> Vec<InboundEven
     let settings = EnvoySettings {
         dry_run: true,
         auto_reply_facts: true,
-        // The factual-answer path end to end; the ruling's own tests cover it on.
+        // The factual-answer path, not the ruling.
         ruling: false,
         fact_finders: true,
         user_id: USER.into(),

@@ -178,7 +178,7 @@ impl DraftsPanel {
                 if self.auto_reply_enabled
                     && ui
                         .button("Turn off auto-send")
-                        .on_hover_text("Turns off the ruling, automatic factual answers, dwarves' automatic asks and fact-finders, and stops running ones.")
+                        .on_hover_text("Turns off the ruling, automatic factual answers, dwarves' automatic asks and fact-finders; running fact-finders stop.")
                         .clicked()
                 {
                     action = Some(DraftAction::TurnOffAutoReply);

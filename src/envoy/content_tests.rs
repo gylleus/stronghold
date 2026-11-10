@@ -425,7 +425,7 @@ fn ruling(text: &str) -> Option<&'static str> {
 }
 
 #[test]
-fn ruling_holds_the_specs_commitments_and_passes_its_facts() {
+fn ruling_holds_commitments_and_passes_facts() {
     for text in [
         "Karl will take this",
         "I'll handle it",
@@ -651,7 +651,7 @@ fn ruling_passes_status_facts_and_routine_asks() {
     }
 }
 
-/// Today's answer and opinion wording, which the spec makes part of the hard rule.
+/// Known false holds from the answer and opinion wording the hard rule includes.
 #[test]
 fn ruling_known_holds() {
     for text in [

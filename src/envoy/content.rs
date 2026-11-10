@@ -205,7 +205,7 @@ fn any_spoken(
         let w = words(&sentence);
         let names_user = !user.is_empty() && w.windows(user.len()).any(|x| x == user);
         // A pronoun after the user's name: "Sam reviewed it. He approved it." Under the ruling
-        // the user's agents post as the user, so "he" is the user anywhere.
+        // any "he"/"she" may be the user, since the user's agents post as them.
         let pronoun = (user_before || ruling) && w.iter().any(|x| x == "he" || x == "she");
         user_before = names_user;
         // Relays count any mention; the ruling holds a tag of the user separately.
@@ -880,9 +880,9 @@ mod lists {
         "agrees", "merge", "merging", "revert", "rollback", "signed", "okayed", "take", "takes",
         "taking", "pick", "look", "looking", "gonna", "kan", "tar",
     ];
-    /// First person beyond [`FIRST_PERSON`], for the ruling.
+    /// First person beyond [`FIRST_PERSON`].
     pub(super) const SELF: &[&str] = &["myself", "ourselves", "ours"];
-    /// After can/could/would, these are asked rather than offered to: "Could you confirm…".
+    /// After can/could/would, the one being asked: "Could you confirm…".
     pub(super) const ASKED: &[&str] = &["you", "u", "du", "ni", "anyone", "someone", "somebody"];
     /// After first person under the ruling, instruction verbs that ask: "We need the id".
     pub(super) const REQUESTS: &[&str] = &["need", "needs", "ask", "asks", "asked", "requested"];

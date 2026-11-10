@@ -2738,7 +2738,7 @@ fn auto_agent_facts_only_schedules_verbatim_dwarf_asks_and_disable_cancels_them(
     use crate::envoy::settings::AGENT_COMMS;
     let dir = tempfile::tempdir().unwrap();
     let mut core = AppEnvoy::load(dir.path().into());
-    // Today's dwarf-ask path; the ruling's own tests cover it on.
+    // The dwarf-ask path, not the ruling.
     core.settings.ruling = false;
     let link = crate::envoy::drafts::RequestLink {
         id: "test-request".into(),

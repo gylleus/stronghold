@@ -1455,3 +1455,22 @@ fn factual_answers_off_leaves_ruling_replies_and_both_off_cancels_them() {
         Some("the ruling is off")
     );
 }
+
+#[test]
+fn a_reply_whose_rule_changes_during_its_veto_holds_with_a_notice() {
+    let mut r = Rig::with(false);
+    let d = r.scheduled();
+    assert_eq!(d.rule, Some(crate::envoy::settings::Rule::Factual));
+    let mut settings = r.core.settings.clone();
+    settings.ruling = true;
+    r.core.configure(settings).unwrap();
+    let notices = r.core.auto_approve(d.auto_at_ms.unwrap()).unwrap();
+    let held = &r.core.drafts()[0];
+    assert!(held.awaits_user());
+    assert_eq!(
+        held.auto_reply.as_ref().unwrap().hold.as_deref(),
+        Some("the rule that allowed this send changed")
+    );
+    assert_eq!(notices.len(), 1);
+    assert!(r.fake.sent.lock().unwrap().is_empty());
+}

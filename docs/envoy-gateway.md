@@ -335,7 +335,8 @@ thread link; the Envoy adds no separate report or notification. Dwarves' outgoin
 
 `envoy.ruling` (Settings → Envoy, **Ruling: auto-send routine messages**) defaults to **true**,
 including when absent from saved settings, and applies live. While it is on, two app checks
-bind every automatic send in either lane, whatever rule or policy allows it:
+bind every automatic send, for replies and dwarves' asks alike, whatever rule or policy allows
+it:
 
 - `content::ruling_needs_approval` holds disguised text (an allowlist of ASCII, common accented
   letters, symbols and emoji), tags of the user, `answer_needs_approval` wording (a `#123`
@@ -351,7 +352,7 @@ Replies (`envoy_draft`) keep the identity lookup, freshness, one shot per event,
 own thread, the inbound screen (hidden text, secrets, behaviour change, sensitive asks,
 claimed approval) and the answer checks; `auto_reply_facts` is not required, sources are
 optional and Ledger, PR, ticket and log sources count directly. Question, action-request and
-imperative wording no longer refuses a reply, but after an ask of the user's time or work a
+imperative wording does not refuse a reply, but after an ask of the user's time or work a
 reply that names a time or work in progress holds. A thread takes 4 ruling sends a day for any
 asker, replies and asks together.
 
@@ -360,14 +361,14 @@ thread the request already posted in (a confirmed send), the worker verified the
 internal and unshared (and, outside #agent-comms, the thread root's author a home-team member),
 no Approve policy matches (exact, `dm`, then `*`), and the ask is at most 1,500 characters,
 links only to allowed destinations and tags anyone but the user. `karl_asked` neither blocks
-nor loosens it. Otherwise the ask falls through to today's paths (the strict wording list,
+nor loosens it. Otherwise the ask falls through to the paths without the ruling (the strict wording list,
 `auto_agent_facts` in #agent-comms, destination policies), still under the hard rule and the
 sensitive screen; a full ruling window falls through the same way, so it doesn't cap
 #agent-comms asks those paths would send. Person destinations always wait. Without the user's
 Slack id every automatic ask holds. Dry run never confirms a send, so dry-run follow-ups
 outside #agent-comms show as held.
 
-Turning the ruling off cancels scheduled ruling sends in both lanes; Stop cancels them, and a
+Turning the ruling off cancels scheduled ruling sends for replies and asks; Stop cancels them, and a
 ruling ask due while no Envoy session runs holds. **Turn off auto-send** turns off the ruling,
 automatic factual answers, dwarves' automatic asks and fact-finders.
 

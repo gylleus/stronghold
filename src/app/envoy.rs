@@ -1771,7 +1771,6 @@ impl StrongholdApp {
         if command.method == "envoy_route" {
             match self.envoy_core.worker() {
                 Ok(worker) => {
-                    // Only a thread the request posted in can take the ruling.
                     let thread = command.args["id"].as_str().and_then(|id| {
                         let requests = self.envoy_core.requests();
                         let request = requests.iter().find(|r| r.id == id)?;

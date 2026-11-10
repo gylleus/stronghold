@@ -430,7 +430,7 @@ fn auto_veto_cancel_dry_run_and_restart_keep_manual_drafts_manual() {
                 destination: "*".into(),
                 mode: ApprovalMode::Auto { veto_secs: 60 },
             }],
-            // Today's policy path; without the user's id the ruling holds every ask.
+            // Without the user's id the ruling holds every ask.
             ruling: false,
             ..Default::default()
         };
@@ -608,7 +608,7 @@ fn reply_fallback_rejects_reused_requester_and_coordinator_incarnations() {
 fn policy_precedence_zero_veto_secret_scan_and_cancel_are_enforced() {
     let dir = tempfile::tempdir().unwrap();
     let mut core = AppEnvoy::load(dir.path().into());
-    // Today's policy path; without the user's id the ruling holds every ask.
+    // Without the user's id the ruling holds every ask.
     core.settings.ruling = false;
     let (worker, commands, _updates) = Worker::test_pair();
     core.worker = Some(worker);
@@ -1143,7 +1143,7 @@ fn injected_person_label_cannot_rewrite_channel_asks_and_rewrites_stay_manual() 
 fn restart_pauses_automatic_drafts_and_notifies_once() {
     let dir = tempfile::tempdir().unwrap();
     let mut core = AppEnvoy::load(dir.path().into());
-    // Today's policy path; without the user's id the ruling holds every ask.
+    // Without the user's id the ruling holds every ask.
     core.settings.ruling = false;
     core.handle = Some("envoy".into());
     core.settings.policies = vec![Policy {

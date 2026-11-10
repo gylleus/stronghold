@@ -298,7 +298,7 @@ fn gate(rig: &Rig, sources: Vec<Source>) -> Result<(), String> {
     });
     let mut settings = rig.core.settings.clone();
     settings.auto_reply_facts = true;
-    // Today's source rules; the ruling makes sources optional.
+    // The ruling makes sources optional.
     settings.ruling = false;
     let findings = rig.core.findings_for(&rig.event, now_ms());
     crate::envoy::auto_reply::check(

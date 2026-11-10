@@ -34,8 +34,7 @@ pub fn ruling_needs_approval(text: &str, user_name: &str, user_id: &str) -> Opti
     None
 }
 
-/// Whether `inbound` asks the user to act, decide or be available; a reply to it that
-/// [`accepts`] holds ("Free at 14:00?" → "At 3pm.").
+/// Whether `inbound` asks the user to act, decide or be available: "Free at 14:00?".
 pub fn asks_user(inbound: &str, user_name: &str) -> bool {
     let text = without_mentions(inbound);
     let w = words(&text);
@@ -317,7 +316,6 @@ fn in_name(s: &Spoken) -> bool {
 /// Word lists for the ruling.
 #[rustfmt::skip]
 mod vocab {
-    /// With a subject, a decision, agreement, availability or work in its name.
     pub(super) const IN_NAME: &[&str] = &[
         "decide", "decided", "deciding", "decision", "decisions", "choose", "chose", "chosen",
         "choosing", "picked", "opt", "opted", "confirmed", "own", "owning", "owner", "assigned",

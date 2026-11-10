@@ -11,8 +11,7 @@ const MAX_PENDING: usize = 1000;
 pub struct ResolvedDestination {
     pub conversation: String,
     pub person: bool,
-    /// Whether the channel is internal and unshared and, outside #agent-comms, the checked
-    /// `thread`'s root author is a home-team member.
+    /// The ruling's route check for this destination.
     pub internal: Result<(), String>,
     pub thread: Option<Thread>,
 }
@@ -431,7 +430,7 @@ impl<I: SlackIo> SlackChannel<I> {
         } else {
             self.internal_channel(&event.conversation, &home)?;
         }
-        let value = self.home_member(&event.user, &home)?;
+        let value = self.home_member(&event.user, &home, "asker")?;
         let user = &value["user"];
         let asker_is_bot = flag(user, "is_bot")?;
         let name = user["real_name"]
@@ -493,19 +492,19 @@ impl<I: SlackIo> SlackChannel<I> {
     }
 
     /// `user`'s profile, when they are a home-team member who is neither a guest, external
-    /// nor deleted.
-    fn home_member(&mut self, user: &str, home: &str) -> Result<Value, String> {
+    /// nor deleted; `who` names them in the refusal.
+    fn home_member(&mut self, user: &str, home: &str, who: &str) -> Result<Value, String> {
         let value = ok(self.api("users.info", &[("user", user.into())])?)?;
         let profile = &value["user"];
         if string(profile, "team_id")? != home {
-            return Err("asker belongs to another team".into());
+            return Err(format!("{who} belongs to another team"));
         }
         if profile.get("is_stranger").is_some() && flag(profile, "is_stranger")? {
-            return Err("asker is external".into());
+            return Err(format!("{who} is external"));
         }
         for field in ["is_restricted", "is_ultra_restricted", "deleted"] {
             if flag(profile, field)? {
-                return Err("asker is a guest or deleted".into());
+                return Err(format!("{who} is a guest or deleted"));
             }
         }
         Ok(value)
@@ -537,7 +536,7 @@ impl<I: SlackIo> SlackChannel<I> {
                 .as_array()
                 .and_then(|m| m.iter().find(|m| m["ts"] == thread.ts.as_str()))
                 .ok_or("thread root missing")?;
-            self.home_member(string(root, "user")?, &home)?;
+            self.home_member(string(root, "user")?, &home, "thread root author")?;
         }
         Ok(())
     }

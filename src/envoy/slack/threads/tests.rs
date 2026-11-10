@@ -532,7 +532,7 @@ fn agent_routes_are_internal_only_in_unshared_home_channels_with_a_member_root()
     guest["is_restricted"] = json!(true);
     assert_eq!(
         resolve(home.clone(), guest, Some(thread)),
-        Err("asker is a guest or deleted".into())
+        Err("thread root author is a guest or deleted".into())
     );
     let dir = tempfile::tempdir().unwrap();
     let mut dm = channel(dir.path());

@@ -6,6 +6,8 @@ use crate::envoy::requests::{ReachOut, Request, Requester, Requests, Status, Thr
 use crate::envoy::settings::Rule;
 use crate::envoy::slack::threads::Watch;
 
+const RULE_CHANGED: &str = "the rule that allowed this send changed";
+
 pub(super) enum GatewayAction {
     Requests(Vec<(String, u64, String)>),
     Reply {
@@ -445,7 +447,7 @@ impl AppEnvoy {
             && let Ok((rule, veto)) = decision
         {
             decision = match self.record_ask(&draft, rule) {
-                // A full ruling window leaves today's paths, under the same hard rule.
+                // A full ruling window falls back to the other paths, still under the hard rule.
                 Err(reason) if rule == Rule::Ruling && reason.ends_with("limit reached") => self
                     .settings
                     .auto_send(&draft, &user_id, false)
@@ -551,11 +553,11 @@ impl AppEnvoy {
                 self.settings
                     .auto_send(draft, self.user_id(), ruling || !scheduled)
                     .and_then(|(rule, _)| {
-                        // The footer and the limits were decided for the old rule.
+                        // The footer and limits were reserved under the scheduled rule.
                         if !scheduled || (rule == Rule::Ruling) == ruling {
                             Ok(())
                         } else {
-                            Err("the rule that allowed this send changed".into())
+                            Err(RULE_CHANGED.into())
                         }
                     })
                     .and_then(|()| {
@@ -570,7 +572,7 @@ impl AppEnvoy {
                     })
             };
             if let Err(reason) = decision {
-                if ruling && ask {
+                if (ruling && ask) || reason == RULE_CHANGED {
                     notices.push(self.hold_with_notice(&id, &reason)?);
                 } else {
                     self.queue()?.schedule(&id, None)?;

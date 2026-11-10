@@ -297,8 +297,6 @@ pub fn check(
     let body = super::message::body(&draft.text);
     if ruling {
         screen(&event.text, c.user_name, c.user_id)?;
-        // A reply to an ask of the user that names a time or work in progress reads as
-        // acceptance.
         if super::content::asks_user(own_text(&event.text), c.user_name)
             && super::content::accepts(body)
         {
@@ -929,8 +927,8 @@ impl Store {
             keep
         });
     }
-    /// A draft re-checked after a restart keeps the reservation it already holds for its event,
-    /// under the rule it is re-checked for.
+    /// A re-checked draft keeps the reservation it already holds for its event, under its
+    /// current rule.
     pub fn reserve(&mut self, record: Record) -> Result<(), String> {
         if let Some(at) = self.saved.records.iter().position(|r| {
             r.draft_id == record.draft_id
@@ -945,7 +943,7 @@ impl Store {
         use super::settings::Rule;
         let ruling = record.rule == Rule::Ruling;
         let reply = record.requester.is_none();
-        // Dwarf-ask and policy sends count against nothing, as before the ruling.
+        // Dwarf-ask and policy sends count against no limit.
         let limited = |r: &Record| r.requester.is_none() || r.rule == Rule::Ruling;
         if reply || ruling {
             let recent = |window| {
@@ -1018,11 +1016,11 @@ impl Store {
     /// Fills the thread link of `id`'s record when it has none.
     pub fn record_link(&mut self, id: &str, link: String) -> Result<(), String> {
         self.change(|s| {
-            if let Some(r) = s
-                .records
-                .iter_mut()
-                .find(|r| r.draft_id == id && r.thread_link.is_empty())
-            {
+            if let Some(r) = s.records.iter_mut().rfind(|r| {
+                r.draft_id == id
+                    && r.thread_link.is_empty()
+                    && matches!(r.status, Status::Sent | Status::Refused)
+            }) {
                 r.thread_link = link;
             }
         })

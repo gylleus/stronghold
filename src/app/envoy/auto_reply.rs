@@ -341,10 +341,12 @@ impl AppEnvoy {
         id: &str,
         receipt: &crate::envoy::channel::SendReceipt,
     ) {
-        let unlinked = self
-            .auto_replies()
-            .iter()
-            .any(|r| r.draft_id == id && r.requester.is_some() && r.thread_link.is_empty());
+        let unlinked = self.auto_replies().iter().any(|r| {
+            r.draft_id == id
+                && r.requester.is_some()
+                && r.thread_link.is_empty()
+                && r.status == Status::Sent
+        });
         if !unlinked {
             return;
         }

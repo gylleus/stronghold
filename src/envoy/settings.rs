@@ -132,7 +132,7 @@ impl EnvoySettings {
             return self
                 .veto_floor(conversation)
                 .map(|veto| (rule, veto))
-                .ok_or_else(|| "destination policy requires manual approval".into());
+                .ok_or_else(|| POLICY_HOLDS.into());
         }
         let ruling = if self.ruling && ruling_branch {
             match self.ruling_route(draft, body, conversation, user_id) {
@@ -142,7 +142,7 @@ impl EnvoySettings {
         } else {
             None
         };
-        // Says why the ruling didn't send it rather than what today's path says.
+        // Report the ruling's reason, not the fallback's.
         self.without_ruling(draft, conversation)
             .map_err(|e| ruling.unwrap_or(e))
     }
@@ -171,8 +171,8 @@ impl EnvoySettings {
         }
     }
 
-    /// Today's paths for outgoing drafts: the strict wording list, then dwarves' asks in the
-    /// agent channel, then destination policies.
+    /// The paths without the ruling: the strict wording list, then dwarves' asks in the agent
+    /// channel, then destination policies.
     fn without_ruling(&self, draft: &Draft, conversation: &str) -> Result<(Rule, u64), String> {
         if draft
             .request
@@ -223,7 +223,7 @@ impl EnvoySettings {
 
 pub const AGENT_COMMS: &str = "C0BHZLG3X63";
 
-const POLICY_HOLDS: &str = "destination policy requires approval";
+const POLICY_HOLDS: &str = "destination policy requires manual approval";
 pub(crate) const TOP_LEVEL_HOLDS: &str = "top-level posts outside #agent-comms need approval";
 
 /// What let an automatic send skip approval.
@@ -483,7 +483,7 @@ mod tests {
             send(&wildcard, &ask(routine, AGENT_COMMS)),
             Ok((Rule::DwarfAsk, 15))
         );
-        // Off the ruling's routes: today's paths, with the ruling's reason when they hold.
+        // Off the ruling's routes: the other paths, with the ruling's reason when they hold.
         let mut top_level = ask(routine, "C123");
         top_level.internal_route = false;
         assert_eq!(
