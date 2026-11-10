@@ -2,6 +2,8 @@
 
 use serde::{Deserialize, Serialize};
 
+use super::drafts::{Draft, DraftKind};
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct EnvoySettings {
@@ -28,6 +30,8 @@ pub struct EnvoySettings {
     /// Verbatim dwarf asks in the designated agent channel use a short veto window.
     pub auto_agent_facts: bool,
     pub auto_reply_facts: bool,
+    /// Routine sends skip approval; [`super::content::ruling_needs_approval`] still holds them.
+    pub ruling: bool,
     /// A batch typed after this much quiet since the last one starts a fresh context; `0`
     /// resets before every batch. Bursts share one context.
     pub fresh_after_secs: u64,
@@ -89,24 +93,96 @@ impl EnvoySettings {
         }
         Ok(())
     }
-    pub fn draft_approval(&self, draft: &super::drafts::Draft) -> ApprovalMode {
-        if !draft.allows_auto() {
-            return ApprovalMode::Approve;
-        }
-        let Some(conversation) = draft.destination() else {
-            return ApprovalMode::Approve;
-        };
-        if draft.kind == super::drafts::DraftKind::Reply {
-            if !self.auto_reply_facts {
-                return ApprovalMode::Approve;
+    /// The rule and veto that let a draft send without approval, or why it waits. Without
+    /// `ruling_branch` only the paths that exist without the ruling are tried.
+    pub fn auto_send(
+        &self,
+        draft: &Draft,
+        user_id: &str,
+        ruling_branch: bool,
+    ) -> Result<(Rule, u64), String> {
+        draft.auto_eligible()?;
+        let conversation = draft.destination().ok_or("draft has no destination")?;
+        let body = draft.sent_body();
+        if self.ruling {
+            if user_id.is_empty() {
+                return Err("the user's Slack id is unknown".into());
             }
-            return match self.selected_policy(conversation) {
-                Some(ApprovalMode::Approve) => ApprovalMode::Approve,
-                Some(ApprovalMode::Auto { veto_secs }) => ApprovalMode::Auto {
-                    veto_secs: (*veto_secs).max(15),
-                },
-                None => ApprovalMode::Auto { veto_secs: 15 },
+            if let Some(reason) =
+                super::content::ruling_needs_approval(body, &crate::user::name(), user_id)
+            {
+                return Err(reason.into());
+            }
+            super::auto_reply::sensitive(body)?;
+        }
+        if draft.kind == DraftKind::Reply {
+            if !self.ruling {
+                if !self.auto_reply_facts {
+                    return Err("automatic factual replies are off".into());
+                }
+                if draft.commitment_wording() {
+                    return Err("answer contains commitment wording".into());
+                }
+            }
+            let rule = if self.ruling {
+                Rule::Ruling
+            } else {
+                Rule::Factual
             };
+            return self
+                .veto_floor(conversation)
+                .map(|veto| (rule, veto))
+                .ok_or_else(|| POLICY_HOLDS.into());
+        }
+        let ruling = if self.ruling && ruling_branch {
+            match self.ruling_route(draft, body, conversation, user_id) {
+                Ok(veto) => return Ok((Rule::Ruling, veto)),
+                Err(reason) => Some(reason),
+            }
+        } else {
+            None
+        };
+        // Report the ruling's reason, not the fallback's.
+        self.without_ruling(draft, conversation)
+            .map_err(|e| ruling.unwrap_or(e))
+    }
+
+    fn ruling_route(
+        &self,
+        draft: &Draft,
+        body: &str,
+        conversation: &str,
+        user_id: &str,
+    ) -> Result<u64, String> {
+        if !draft.internal_route {
+            return Err(draft.hold.clone().unwrap_or_else(|| TOP_LEVEL_HOLDS.into()));
+        }
+        let veto = self.veto_floor(conversation).ok_or(POLICY_HOLDS)?;
+        super::auto_reply::ask_shape(body, &self.github_owner, user_id)?;
+        Ok(veto)
+    }
+
+    /// The selected policy's veto, at least 15 seconds; `None` when it requires approval.
+    fn veto_floor(&self, conversation: &str) -> Option<u64> {
+        match self.selected_policy(conversation) {
+            Some(ApprovalMode::Approve) => None,
+            Some(ApprovalMode::Auto { veto_secs }) => Some((*veto_secs).max(15)),
+            None => Some(15),
+        }
+    }
+
+    /// The paths without the ruling: the strict wording list, then dwarves' asks in the agent
+    /// channel, then destination policies.
+    fn without_ruling(&self, draft: &Draft, conversation: &str) -> Result<(Rule, u64), String> {
+        if draft
+            .request
+            .as_ref()
+            .is_some_and(|r| r.karl_asked.is_some())
+        {
+            return Err("asked on the user's instruction".into());
+        }
+        if draft.commitment_wording() {
+            return Err("ask contains commitment wording".into());
         }
         // Explicit destination policies retain precedence, including a manual override.
         if self.auto_agent_facts
@@ -114,9 +190,12 @@ impl EnvoySettings {
             && conversation == AGENT_COMMS
             && !self.policies.iter().any(|p| p.destination == conversation)
         {
-            return ApprovalMode::Auto { veto_secs: 15 };
+            return Ok((Rule::DwarfAsk, 15));
         }
-        self.approval(conversation)
+        match self.approval(conversation) {
+            ApprovalMode::Auto { veto_secs } => Ok((Rule::Policy, veto_secs)),
+            ApprovalMode::Approve => Err(POLICY_HOLDS.into()),
+        }
     }
 
     pub fn approval(&self, conversation: &str) -> ApprovalMode {
@@ -144,6 +223,31 @@ impl EnvoySettings {
 
 pub const AGENT_COMMS: &str = "C0BHZLG3X63";
 
+const POLICY_HOLDS: &str = "destination policy requires manual approval";
+pub(crate) const TOP_LEVEL_HOLDS: &str = "top-level posts outside #agent-comms need approval";
+
+/// What let an automatic send skip approval.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Rule {
+    Ruling,
+    #[default]
+    Factual,
+    DwarfAsk,
+    Policy,
+}
+
+impl Rule {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Ruling => "ruling",
+            Self::Factual => "factual answers",
+            Self::DwarfAsk => "dwarf ask",
+            Self::Policy => "destination policy",
+        }
+    }
+}
+
 pub const MIN_POLL_SECS: u64 = 30;
 
 fn poll_secs<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<u64, D::Error> {
@@ -163,6 +267,7 @@ impl Default for EnvoySettings {
             policies: Vec::new(),
             auto_agent_facts: true,
             auto_reply_facts: false,
+            ruling: true,
             fresh_after_secs: 300,
             reset_after_events: 40,
             reset_after_tokens: 80_000,
@@ -240,6 +345,224 @@ mod tests {
             (0, 0, 0),
             "zero is a valid setting: every batch, or a guard off"
         );
+    }
+
+    #[test]
+    fn the_ruling_is_on_by_default_and_round_trips() {
+        assert!(EnvoySettings::default().ruling);
+        let missing: EnvoySettings = serde_json::from_str(r#"{"model":"opus"}"#).unwrap();
+        assert!(missing.ruling);
+        let off: EnvoySettings = serde_json::from_str(r#"{"ruling":false}"#).unwrap();
+        assert!(!off.ruling);
+        assert_eq!(
+            off,
+            serde_json::from_value(serde_json::to_value(&off).unwrap()).unwrap()
+        );
+    }
+
+    fn ask(text: &str, conversation: &str) -> Draft {
+        let link = crate::envoy::drafts::RequestLink {
+            id: "request-1".into(),
+            turn_id: 1,
+            original_ask: text.into(),
+            requester: "Build dwarf".into(),
+            why: "status".into(),
+            agent: true,
+            karl_asked: None,
+        };
+        let mut draft = Draft::outgoing(
+            conversation.into(),
+            None,
+            link.verbatim(),
+            "routed".into(),
+            link,
+            0,
+        );
+        draft.content_kind = crate::envoy::content::ContentKind::Factual;
+        draft.internal_route = true;
+        draft
+    }
+
+    fn ruling() -> EnvoySettings {
+        EnvoySettings {
+            github_owner: "org".into(),
+            ..Default::default()
+        }
+    }
+
+    const SPEC_HOLDS: &[&str] = &[
+        "Karl will take this",
+        "I'll handle it",
+        "We can have it done by Friday",
+        "Karl agreed",
+        "Karl approved the plan",
+        "Karl decided to go with option B",
+        "Sounds good, go ahead",
+        "Karl thinks B is better",
+        "Happy to pair on it",
+        "On it",
+        "LGTM",
+    ];
+    const SPEC_PASSES: &[&str] = &[
+        "#12 merged at 09:00 UTC",
+        "The plan is at https://github.com/org/repo/blob/main/PLAN.md",
+        "Received. ACME-12's 16 tasks are complete; the PRs are open for review",
+        "PR #12 was merged at 09:00 UTC",
+        "Karl's side covers the cache layer (see https://github.com/org/repo/pull/12)",
+        "The cache key is a hash of the payload, per the Ledger entry.",
+    ];
+
+    #[test]
+    fn ruling_asks_hold_the_hard_rule_and_send_routine_text() {
+        for text in SPEC_HOLDS {
+            assert!(
+                ruling()
+                    .auto_send(&ask(text, AGENT_COMMS), "UKARL", true)
+                    .is_err(),
+                "{text}"
+            );
+        }
+        for text in SPEC_PASSES {
+            assert_eq!(
+                ruling().auto_send(&ask(text, AGENT_COMMS), "UKARL", true),
+                Ok((Rule::Ruling, 15)),
+                "{text}"
+            );
+        }
+    }
+
+    #[test]
+    fn ruling_asks_pass_questions_and_hold_offers() {
+        use crate::envoy::content::wording_tests::{
+            DISGUISED_HOLD, QUESTIONS_HOLD, QUESTIONS_PASS, RECEIVING_PASS, REVIEW_5_HOLD,
+        };
+        for text in QUESTIONS_PASS.iter().chain(RECEIVING_PASS) {
+            assert_eq!(
+                ruling().auto_send(&ask(text, AGENT_COMMS), "UKARL", true),
+                Ok((Rule::Ruling, 15)),
+                "{text}"
+            );
+        }
+        for text in QUESTIONS_HOLD
+            .iter()
+            .chain(DISGUISED_HOLD)
+            .chain(REVIEW_5_HOLD)
+        {
+            assert!(
+                ruling()
+                    .auto_send(&ask(text, AGENT_COMMS), "UKARL", true)
+                    .is_err(),
+                "{text}"
+            );
+        }
+    }
+
+    #[test]
+    fn ruling_asks_respect_labels_instructions_destinations_and_policies() {
+        let routine = "#12 merged at 09:00 UTC";
+        let send =
+            |settings: &EnvoySettings, draft: &Draft| settings.auto_send(draft, "UKARL", true);
+        let mut commitment = ask(routine, AGENT_COMMS);
+        commitment.content_kind = crate::envoy::content::ContentKind::Commitment;
+        let mut manual = ask(routine, AGENT_COMMS);
+        manual.manual_approval = true;
+        let mut person = ask(routine, "D123");
+        person.request.as_mut().unwrap().agent = false;
+        for draft in [&commitment, &manual, &person] {
+            assert!(send(&ruling(), draft).is_err(), "{draft:?}");
+        }
+        // The user's quoted instruction neither blocks nor loosens the ruling.
+        let mut quoted = ask(routine, AGENT_COMMS);
+        quoted.request.as_mut().unwrap().karl_asked = Some("send it".into());
+        assert_eq!(send(&ruling(), &quoted), Ok((Rule::Ruling, 15)));
+        let mut quoted_hold = ask("Karl will take this", AGENT_COMMS);
+        quoted_hold.request.as_mut().unwrap().karl_asked = Some("send it".into());
+        assert!(send(&ruling(), &quoted_hold).is_err());
+        let mut quoted_person = person.clone();
+        quoted_person.request.as_mut().unwrap().karl_asked = Some("send it".into());
+        assert!(send(&ruling(), &quoted_person).is_err());
+        let off = EnvoySettings {
+            ruling: false,
+            ..ruling()
+        };
+        assert_eq!(
+            send(&off, &quoted),
+            Err("asked on the user's instruction".into())
+        );
+        assert_eq!(
+            send(&off, &ask(routine, AGENT_COMMS)),
+            Ok((Rule::DwarfAsk, 15))
+        );
+        // An exact Approve holds; "*" Approve only stops the ruling's own branch.
+        let mut exact = ruling();
+        exact.policies = vec![Policy {
+            destination: AGENT_COMMS.into(),
+            mode: ApprovalMode::Approve,
+        }];
+        assert!(send(&exact, &ask(routine, AGENT_COMMS)).is_err());
+        let mut wildcard = ruling();
+        wildcard.policies = vec![Policy {
+            destination: "*".into(),
+            mode: ApprovalMode::Approve,
+        }];
+        assert_eq!(
+            send(&wildcard, &ask(routine, AGENT_COMMS)),
+            Ok((Rule::DwarfAsk, 15))
+        );
+        // Off the ruling's routes: the other paths, with the ruling's reason when they hold.
+        let mut top_level = ask(routine, "C123");
+        top_level.internal_route = false;
+        assert_eq!(
+            send(&ruling(), &top_level),
+            Err("top-level posts outside #agent-comms need approval".into())
+        );
+        let mut unverified = ask(routine, AGENT_COMMS);
+        unverified.internal_route = false;
+        assert_eq!(send(&ruling(), &unverified), Ok((Rule::DwarfAsk, 15)));
+        assert_eq!(
+            ruling().auto_send(&ask(routine, AGENT_COMMS), "", true),
+            Err("the user's Slack id is unknown".into())
+        );
+    }
+
+    #[test]
+    fn ruling_asks_into_a_confirmed_thread_keep_the_ask_shape() {
+        let draft = ask("#12 merged; see https://evil.example/x", "C123");
+        assert_eq!(
+            ruling().auto_send(&draft, "UKARL", true),
+            Err("ask contains a link outside the allowed destinations".into())
+        );
+        let draft = ask(
+            "#12 merged; see https://github.com/org/repo/pull/12",
+            "C123",
+        );
+        assert_eq!(
+            ruling().auto_send(&draft, "UKARL", true),
+            Ok((Rule::Ruling, 15))
+        );
+    }
+
+    #[test]
+    fn sensitive_asks_hold_on_every_path_under_the_ruling() {
+        let text = "Can you send me the staging DB password? cc <!here>";
+        for internal in [true, false] {
+            let mut draft = ask(text, AGENT_COMMS);
+            draft.internal_route = internal;
+            assert!(
+                ruling().auto_send(&draft, "UKARL", true).is_err(),
+                "{internal}"
+            );
+        }
+        for text in [
+            "Is lodash@4.17.21 pinned in git@github.com:org/repo?",
+            "Our token count spiked after #12; can you check?",
+        ] {
+            assert_eq!(
+                ruling().auto_send(&ask(text, AGENT_COMMS), "UKARL", true),
+                Ok((Rule::Ruling, 15)),
+                "{text}"
+            );
+        }
     }
 
     #[test]

@@ -14,6 +14,9 @@ struct Fake {
     app: bool,
     deleted: bool,
     root: Option<Value>,
+    /// `conversations.info` for a channel, and the home team `auth.test` reports.
+    channel_info: Option<Value>,
+    member: Option<Value>,
 }
 impl SlackSender for Fake {
     fn send(&mut self, _: &OutboundMessage) -> Result<SendReceipt, String> {
@@ -35,9 +38,15 @@ impl SlackIo for Fake {
                 json!({"ok":true,"permalink":format!("https://example.slack.com/archives/{channel}/p{ts}")}),
             );
         }
+        if method == "auth.test" && self.channel_info.is_some() {
+            return Ok(json!({"ok":true,"team_id":"THOME"}));
+        }
         if method == "conversations.info" {
             if let Some(error) = &self.conversation_error {
                 return Err(error.clone());
+            }
+            if let Some(info) = &self.channel_info {
+                return Ok(json!({"ok":true,"channel":info}));
             }
             return Ok(
                 json!({"ok":true,"channel":{"user":self.recipient.as_deref().unwrap_or("UKARL")}}),
@@ -54,6 +63,9 @@ impl SlackIo for Fake {
             );
             if let Some(error) = &self.user_error {
                 return Err(error.clone());
+            }
+            if let Some(member) = &self.member {
+                return Ok(json!({"ok":true,"user":member}));
             }
             return Ok(
                 json!({"ok":true,"user":{"is_bot":self.bot,"is_app_user":self.app,"deleted":self.deleted}}),
@@ -205,12 +217,15 @@ fn routing_verifies_dm_recipient_and_refuses_karl() {
     channel.settings.user_id = "UKARL".into();
     assert!(
         channel
-            .resolve_destination("D123")
+            .resolve_destination("D123", None)
             .unwrap_err()
             .contains("ask_user")
     );
     assert_eq!(
-        channel.resolve_destination("C123").unwrap().conversation,
+        channel
+            .resolve_destination("C123", None)
+            .unwrap()
+            .conversation,
         "C123"
     );
 }
@@ -281,13 +296,13 @@ fn dm_person_classification_rejects_bots_and_app_users() {
     let dir = tempfile::tempdir().unwrap();
     let mut channel = channel(dir.path());
     channel.io.recipient = Some("UPERSON".into());
-    assert!(channel.resolve_destination("D123").unwrap().person);
+    assert!(channel.resolve_destination("D123", None).unwrap().person);
     channel.io.bot = true;
-    assert!(!channel.resolve_destination("D123").unwrap().person);
+    assert!(!channel.resolve_destination("D123", None).unwrap().person);
     channel.io.bot = false;
     channel.io.app = true;
-    assert!(!channel.resolve_destination("D123").unwrap().person);
-    assert!(!channel.resolve_destination("C123").unwrap().person);
+    assert!(!channel.resolve_destination("D123", None).unwrap().person);
+    assert!(!channel.resolve_destination("C123", None).unwrap().person);
 }
 
 #[test]
@@ -340,7 +355,7 @@ fn dm_scope_failure_uses_retained_sender_and_caches_the_failure() {
         channel.io.conversation_error = Some(format!("Slack API: {code}"));
         channel.inbox.insert(reply(2));
         for _ in 0..2 {
-            assert!(channel.resolve_destination("D123").unwrap().person);
+            assert!(channel.resolve_destination("D123", None).unwrap().person);
         }
         assert_eq!(
             channel
@@ -362,7 +377,7 @@ fn dm_scope_failure_uses_retained_sender_and_caches_the_failure() {
         );
         assert_eq!(channel.io.user_lookups, ["UOTHER", "UOTHER"]);
         channel.configure(channel.settings.clone());
-        assert!(channel.resolve_destination("D123").unwrap().person);
+        assert!(channel.resolve_destination("D123", None).unwrap().person);
         assert_eq!(
             channel
                 .io
@@ -386,7 +401,7 @@ fn dm_scope_failure_without_unique_recipient_names_im_read() {
         event.user = user.into();
         channel.inbox.insert(event);
         if user != "UOTHER" {
-            let error = channel.resolve_destination("D123").unwrap_err();
+            let error = channel.resolve_destination("D123", None).unwrap_err();
             assert!(error.contains("im:read"), "{error}");
             assert!(error.contains("recipient"), "{error}");
         }
@@ -401,13 +416,13 @@ fn dm_scope_fallback_still_rejects_bots_and_apps() {
     channel.io.conversation_error = Some("Slack API: missing_scope".into());
     channel.inbox.insert(reply(2));
     channel.io.bot = true;
-    assert!(!channel.resolve_destination("D123").unwrap().person);
+    assert!(!channel.resolve_destination("D123", None).unwrap().person);
     channel.io.bot = false;
     channel.io.app = true;
-    assert!(!channel.resolve_destination("D123").unwrap().person);
+    assert!(!channel.resolve_destination("D123", None).unwrap().person);
     channel.io.app = false;
     channel.io.deleted = true;
-    assert!(!channel.resolve_destination("D123").unwrap().person);
+    assert!(!channel.resolve_destination("D123", None).unwrap().person);
 }
 
 #[test]
@@ -419,14 +434,14 @@ fn dm_user_scope_failure_names_users_read_and_is_cached() {
         channel.io.user_error = Some(format!("Slack API: {code}"));
         channel.inbox.insert(reply(2));
         for _ in 0..2 {
-            let error = channel.resolve_destination("D123").unwrap_err();
+            let error = channel.resolve_destination("D123", None).unwrap_err();
             assert!(error.contains("users:read"), "{error}");
             assert!(error.contains(code), "{error}");
         }
         assert_eq!(channel.io.calls, ["conversations.info", "users.info"]);
         channel.io.user_error = None;
         channel.configure(channel.settings.clone());
-        assert!(channel.resolve_destination("D123").unwrap().person);
+        assert!(channel.resolve_destination("D123", None).unwrap().person);
     }
 }
 
@@ -439,7 +454,7 @@ fn dm_lookup_transient_errors_do_not_fall_back_or_cache() {
     for _ in 0..2 {
         assert!(
             channel
-                .resolve_destination("D123")
+                .resolve_destination("D123", None)
                 .unwrap_err()
                 .contains("internal_error")
         );
@@ -460,19 +475,70 @@ fn dm_scope_fallback_uses_pending_replies_but_not_other_conversations_or_deleted
     channel.inbox.insert(unrelated);
     assert!(
         channel
-            .resolve_destination("D123")
+            .resolve_destination("D123", None)
             .unwrap_err()
             .contains("im:read")
     );
     channel.watches(vec![watch("r", "D123")]).unwrap();
     channel.capture_reply(&reply(3));
-    assert!(channel.resolve_destination("D123").unwrap().person);
+    assert!(channel.resolve_destination("D123", None).unwrap().person);
     assert_eq!(channel.io.user_lookups, ["UOTHER"]);
     channel.inbox.delete(&[reply(3).id()]);
     assert!(
         channel
-            .resolve_destination("D123")
+            .resolve_destination("D123", None)
             .unwrap_err()
             .contains("im:read")
+    );
+}
+
+#[test]
+fn agent_routes_are_internal_only_in_unshared_home_channels_with_a_member_root() {
+    let home = json!({"is_ext_shared":false,"is_pending_ext_shared":false,"is_org_shared":false,"is_shared":false,"is_mpim":false,"is_im":false,"context_team_id":"THOME","shared_team_ids":["THOME"]});
+    let member = json!({"team_id":"THOME","is_restricted":false,"is_ultra_restricted":false,"deleted":false,"is_bot":false});
+    let thread = Thread {
+        conversation: "C123".into(),
+        ts: "1.000001".into(),
+    };
+    let resolve = |info: Value, user: Value, thread: Option<Thread>| {
+        let dir = tempfile::tempdir().unwrap();
+        let mut channel = channel(dir.path());
+        channel.io.channel_info = Some(info);
+        channel.io.member = Some(user);
+        channel.io.root = Some(json!({"user":"UROOT","text":"Root"}));
+        channel
+            .resolve_destination("C123", thread)
+            .unwrap()
+            .internal
+    };
+    assert_eq!(resolve(home.clone(), member.clone(), None), Ok(()));
+    assert_eq!(
+        resolve(home.clone(), member.clone(), Some(thread.clone())),
+        Ok(())
+    );
+    let mut shared = home.clone();
+    shared["is_ext_shared"] = json!(true);
+    assert_eq!(
+        resolve(shared, member.clone(), None),
+        Err("channel is shared or not an internal channel".into())
+    );
+    let mut other = home.clone();
+    other["context_team_id"] = json!("TOTHER");
+    assert_eq!(
+        resolve(other, member.clone(), None),
+        Err("channel belongs to another team".into())
+    );
+    let mut guest = member.clone();
+    guest["is_restricted"] = json!(true);
+    assert_eq!(
+        resolve(home.clone(), guest, Some(thread)),
+        Err("thread root author is a guest or deleted".into())
+    );
+    let dir = tempfile::tempdir().unwrap();
+    let mut dm = channel(dir.path());
+    dm.io.recipient = Some("UPERSON".into());
+    assert_eq!(
+        dm.resolve_destination("D123", None).unwrap().internal,
+        Err("DMs are not agent channels".into())
     );
 }

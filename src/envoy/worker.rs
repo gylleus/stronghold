@@ -12,7 +12,8 @@ use std::path::PathBuf;
 use std::time::Duration;
 
 pub enum Work {
-    RefusalLink {
+    /// The permalink of `event`'s thread, for the auto-reply record `id`.
+    RecordLink {
         id: String,
         event: InboundEvent,
     },
@@ -28,6 +29,8 @@ pub enum Work {
     Remove(super::requests::Thread),
     Resolve {
         command: super::control::EnvoyCommand,
+        /// The request's thread, whose root author an internal route needs checked.
+        thread: Option<super::requests::Thread>,
         reply: Reply,
     },
     BindingPreview {
@@ -73,7 +76,7 @@ pub struct ThreadRead {
 }
 
 pub enum Update {
-    RefusalLink {
+    RecordLink {
         id: String,
         result: Result<String, String>,
     },
@@ -199,9 +202,14 @@ impl Worker {
                         let _ = results.send(Update::Removed { thread, result });
                         wake();
                     }
-                    Ok(Work::Resolve { command, reply }) => {
+                    Ok(Work::Resolve {
+                        command,
+                        thread,
+                        reply,
+                    }) => {
                         let result = slack.resolve_destination(
                             command.args["conversation"].as_str().unwrap_or_default(),
+                            thread,
                         );
                         let _ = results.send(Update::Resolved {
                             command,
@@ -236,9 +244,9 @@ impl Worker {
                         let _ = results.send(Update::DeletedEvents { ids, result });
                         wake();
                     }
-                    Ok(Work::RefusalLink { id, event }) => {
+                    Ok(Work::RecordLink { id, event }) => {
                         let result = slack.auto_reply_link(&event);
-                        let _ = results.send(Update::RefusalLink { id, result });
+                        let _ = results.send(Update::RecordLink { id, result });
                         wake();
                     }
                     Ok(Work::VerifyAutoReply {

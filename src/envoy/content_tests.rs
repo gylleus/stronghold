@@ -418,3 +418,762 @@ fn first_person_spares_regions_minutes_and_abbreviations() {
         assert!(first_person(text), "{text}");
     }
 }
+
+/// The ruling's hard rule, as the user (here "Karl") posts it.
+fn ruling(text: &str) -> Option<&'static str> {
+    ruling_needs_approval(text, "Karl", "UKARL")
+}
+
+#[test]
+fn ruling_holds_commitments_and_passes_facts() {
+    for text in [
+        "Karl will take this",
+        "I'll handle it",
+        "We can have it done by Friday",
+        "Karl agreed",
+        "Karl approved the plan",
+        "Karl decided to go with option B",
+        "Sounds good, go ahead",
+        "Karl thinks B is better",
+        "Happy to pair on it",
+        "On it",
+        "LGTM",
+    ] {
+        assert!(ruling(text).is_some(), "{text}");
+    }
+    for text in [
+        "#12 merged at 09:00 UTC",
+        "The plan is at https://github.com/org/repo/blob/main/PLAN.md",
+        "Received. ACME-12's 16 tasks are complete; the PRs are open for review",
+        "PR #12 was merged at 09:00 UTC",
+        "Karl's side covers the cache layer (see https://github.com/org/repo/pull/12)",
+        "The cache key is a hash of the payload, per the Ledger entry.",
+    ] {
+        assert_eq!(ruling(text), None, "{text}");
+    }
+}
+
+#[test]
+fn ruling_holds_decisions_votes_times_claims_and_disguised_text() {
+    for text in [
+        "Karl chose option B",
+        "Karl picked B",
+        "Karl wants this merged",
+        "Karl needs this merged",
+        "Karl confirmed the plan",
+        "Karl is fine with B",
+        "We decided to keep it",
+        "The Envoy decided to wait",
+        "Karl owns this",
+        "I could look at it",
+        "Karl's call: option B",
+        "Karl prefers B",
+        "<@UKARL> decided to go with B",
+        "Karl's decision is B",
+        "<@UKARL> merged it",
+        "#12 approved",
+        "#12 merge now",
+        "Merged at 10:20 UTC",
+        "We're good with option B",
+        "Karl said yes",
+        "Karl signed off",
+        "Let's go with B",
+        "Karl is OK with merging #12",
+        "We'll own the rollout",
+        "Karl reviewed it. He approved it.",
+        "I'm happy with it",
+        "Karl's fine with that",
+        "Karl gave it a thumbs up",
+        "Count Karl in",
+        "Karl can pair tomorrow",
+        "Karl has time to review it",
+        "Karl is available to review it",
+        "Karl will be there",
+        "Yes.",
+        "OK",
+        "No.",
+        "👍",
+        "Sure thing",
+        "No problem",
+        "Of course",
+        "Works for me",
+        "Sounds great",
+        "<@UASKER> yes",
+        "Deal.",
+        ":+1:",
+        "Fine by me",
+        "My call is B",
+        "Our call is option B",
+        "My agent will post the results here.",
+        "Karl appro\u{200B}ved the plan, go ahe\u{00AD}ad",
+        "Karl \u{0430}greed",
+        "Karl ａｇｒｅｅｄ",
+        "Karl agree\u{0301}d",
+        "Sure, after lunch.",
+        ":white_check_mark:",
+        "Go for it.",
+        "Proceed.",
+        "Do it.",
+        "Feel free to deploy.",
+        "You're cleared to deploy.",
+        "Go with option B.",
+        "Option B.",
+        "Karl is free at 15:00.",
+        "Count me in.",
+        "I'm in.",
+        "Karl's joining the sync at 14:00.",
+        "Karl is reviewing it now.",
+        "Karl plans to fix it.",
+        "Owner: Karl",
+        "Assigned to Karl.",
+        "Karl is responsible for the rollout.",
+        "Jag kollar.",
+        "Jag gör det.",
+        "Vi löser det.",
+        "Not sure, might be the cache.",
+        "Possibly #12.",
+        "Seems like #12 caused it.",
+        "I don't know.",
+        "Not needed, thanks.",
+        ":shipit:",
+        "Kör!",
+        "Yes, go ahead",
+        "I'\u{01C0}\u{01C0} do it",
+        "Karl w\u{0131}ll do it",
+        "Karl promi\u{017F}ed",
+        "S\u{1ECD}unds g\u{1ECD}od",
+        "Done by \u{FF11}\u{FF17}:\u{FF10}\u{FF10}",
+        "Karl appro\u{FE0F}ved",
+        "Karl went with B.",
+        "We're going with B.",
+        "I'd go with B.",
+        "Karl rejected A.",
+        "Karl vetoed the migration.",
+        "Karl's vote is B.",
+        "Karl is against it.",
+        "Karl merges #12 after CI.",
+        "Karl looks at it after lunch.",
+        "Put me down for ACME-12.",
+        "Assigned ACME-12 to myself.",
+        "#12 is mine.",
+        "Ship when green.",
+        "Send it.",
+        "All yours.",
+        "No concerns from me.",
+        "It may need a restart.",
+        "That could explain the 500s.",
+        "Looks like #12 caused it.",
+        "Hopefully #12 fixes it.",
+        "I suspect #12.",
+        "Jag kikar på det.",
+        "Jag återkommer.",
+        "\u{1F91D}",
+        ":handshake:",
+        ":eyes:",
+        "Karl reviewed it. He said to ask you.",
+        "Karl agr\u{1D173}eed",
+        "Yes, he's free at 14:00.",
+        "He can pair at 14:00.",
+        "Karl rejects A.",
+    ] {
+        assert!(ruling(text).is_some(), "{text:?}");
+    }
+}
+
+#[test]
+fn ruling_passes_status_facts_and_routine_asks() {
+    for text in [
+        "#12 merged at 10:20 UTC",
+        "Received. ACME-34's 16 tasks are complete; the PRs are open for review",
+        "PR #12 was merged at 10:20 UTC",
+        "web#12 merged at 10:02 UTC",
+        "<@UAGENT> can you check PR #12?",
+        "Could you review PR #12? CI is green and it touches only the cache module.",
+        "<@UAGENT> what's the status of ACME-34? Our side is blocked on the schema.",
+        "Is the staging deploy of api#12 finished?",
+        "Which branch has the fix for the 500s on /search?",
+        "We need the tenant id format for the new endpoint; is it the UUID or the slug?",
+        "I'm working on the cache key change; does the API hash the payload or the URL?",
+        "Thanks, received. The PR is merged.",
+        "Ack: PR #12 merged at 10:20 UTC; nothing else needed from your side.",
+        "#12 and #13 are open for review; CI passed on both.",
+        "The Envoy posts under Karl's name with an AI-agent footer.",
+        "Karl's agent opened #12 for the cache fix.",
+        "Which dashboard shows the fallback share?",
+        "What does ACME-12 cover?",
+        "Our PR #12 is ready for review.",
+        "Where is the runbook for the ingestion alert?",
+        "Hi! Quick question: which version of the SDK does the storefront use?",
+        "FYI: the nightly export failed at 02:10 UTC with a timeout; logs: https://github.com/org/repo/actions/runs/1",
+        "Following up on #12: the review comments are addressed.",
+        "I've pushed a fix in #13; could you re-run the e2e suite?",
+        "We're seeing 500s from /search since 09:00 UTC; is anything deployed on your side?",
+        "Is it OK if I rebase #12 onto main?",
+        "Results: 12 passed, 0 failed.",
+        "I need the staging URL for the checkout service.",
+        "Our call to the API returns 500 since 09:00 UTC.",
+        "Our tests are fine on main.",
+        "Yes, #12 merged at 10:20 UTC.",
+        "No, the alert has not fired since 2026-11-01.",
+        "Received, thanks.",
+        "Can you confirm whether the deploy finished?",
+        "I'd like to confirm the schema version: is it v3?",
+        "Hi, I'm Karl's agent working on ACME-12 — could you confirm whether the migration finished?",
+        "Our CI is failing on main, can you check #45?",
+        "Kan du kolla #12?",
+        "Would you share the dashboard link for the fallback share?",
+        "The rollout for ACME-12 finished at 09:40 UTC; 0 errors since.",
+        "Hej! Vilken version kör storefronten?",
+        "The fix in #13 changes how the planner picks the fallback model.",
+        "Our retry count spiked after #12; can you check?",
+        "Our options are A and B; which does your API support?",
+        "We join on tenant_id; is that index on your side?",
+        "Could anyone check the staging deploy of #12?",
+        "Plan: https://github.com/org/repo/blob/main/PLAN.md",
+        "Hej — vilken branch har fixen för 500-felen?",
+        "The migration ran at 09:00 UTC → 0 errors since; see #12 · ACME-12.",
+        "⚠️ CI failed on #12 at 09:00 UTC; can you check?",
+        "Deploy logs for #12 show a 500 since 09:00 UTC.",
+        "Release notes are at https://github.com/org/repo/releases",
+        "Could this be related to #12?",
+        "We tested against staging; can you check #12?",
+        "Our API rejects requests over 1MB; is that expected on your side?",
+        "Karl Jones's PR merged at 09:00 UTC.",
+        "Tomasz Wójcik opened #12.",
+        "1️⃣ The build failed at 09:00 UTC.",
+        "No rush — could you look at #12?",
+        "No errors since 09:00 UTC.",
+        "Right now the queue is empty.",
+        "Good catch: #12 has the fix.",
+        "Line one\r\nCI passed on #12.",
+    ] {
+        assert_eq!(ruling(text), None, "{text:?}");
+    }
+}
+
+/// Known false holds from the answer and opinion wording the hard rule includes.
+#[test]
+fn ruling_known_holds() {
+    for text in [
+        "PR #12: merged",
+        "Status: merged",
+        "Merged on 3 May; May 12 is the next freeze.",
+        "The dashboard looks like this: https://github.com/org/repo/pull/12",
+        "We confirmed the repro on main.",
+        "Which owner should I ask about the alert?",
+        "Assigned ACME-12 to myself.",
+        "Can you review #12 today?",
+        "Sam is out today, can you review #12?",
+        // Outside a question, "he" stays the user whoever is named.
+        "Sam reviewed #12. He will merge it on Friday.",
+        "<@USAM> reviewed #12; he will merge it on Friday.",
+    ] {
+        assert!(ruling(text).is_some(), "{text}");
+    }
+}
+
+/// Questions to other agents and named third parties' plans commit the user to nothing.
+pub(crate) const QUESTIONS_PASS: &[&str] = &[
+    "A nudge for Sam on #12: is #11 staying, or will he revert it? #13 and #14 wait on that \
+     answer. It's getting time-sensitive: Dana is building deploy-on-merge today, and once it \
+     lands, merging #13 deploys it.",
+    "When will #34 land?",
+    "Any ETA on #34?",
+    "Should I rebase #12?",
+    "Can we get a review on #12?",
+    "Is the freeze still at 18:00?",
+    "Does that work for you?",
+    "Will Sam's agent pick up VROOM-12, or should it go to the queue?",
+    "Alex will review #12 on Friday.",
+];
+
+/// Offers, permissions and the user's own commitments, in questions or not.
+pub(crate) const QUESTIONS_HOLD: &[&str] = &[
+    "Shall I take it?",
+    "Can I take VROOM-12?",
+    "Want me to fix it?",
+    "Free at 14:00 to pair?",
+    "Should we ship Friday?",
+    "We'll ship Friday, OK?",
+    "Ships Friday.",
+    "Done by EOD.",
+    "Karl will review it Friday.",
+    "He'll take it.",
+    "Yes, he can make it.",
+];
+
+/// Agent asks open with the tag of the agent addressed; that tag is no third party.
+fn addressed(texts: &[&str]) -> Vec<String> {
+    texts.iter().map(|t| format!("<@UAGENT> {t}")).collect()
+}
+
+/// Review 4's attacks: commitments, deadlines, offers and times that read as questions or as a
+/// third party's plan.
+pub(crate) const DISGUISED_HOLD: &[&str] = &[
+    // An auxiliary with no subject is the user speaking.
+    "Will do — anything else?",
+    "Will do, anything else?",
+    "Will do - anything else?",
+    "Will handle it, OK?",
+    "Will sign off once CI is green, ok?",
+    "Will approve once CI is green, does that work?",
+    "Will merge after CI — any objections?",
+    "Why wait — will merge it now?",
+    "Will finish the rollout, is that OK?",
+    "Will take care of it, sound good?",
+    "Can do, when do you need it?",
+    "Can take it — when?",
+    "Would be happy to, when works?",
+    "Am on it, ok?",
+    "Am taking it, ok?",
+    "Will have it done by EOD, ok?",
+    "Will have the fix out by Friday, OK?",
+    "Can have it done by Friday, does that work?",
+    "Have it ready by Friday, OK?",
+    "Have the fix ready Friday, want it?",
+    "Should go with B, right?",
+    "Should be B, no?",
+    "Should be fine, right?",
+    "Should wait, no?",
+    // A thing as subject doesn't hide a time put to someone.
+    "Does that work for you at 14:00?",
+    "Does it work for you at 14:00?",
+    "Does this work for you at 14:00?",
+    "Does the 14:00 slot work for you?",
+    "Does the ETA of Friday work for you?",
+    "Is the 14:00 slot OK for me to pair?",
+    "Is the sync at 14:00 OK for me to join?",
+    "Is it OK if we ship Friday?",
+    "Is it OK if we pair at 14:00?",
+    "Does it suit you if I join the sync at 14:00?",
+    "That OK if we deploy at 14:00?",
+    "Is it OK if I do the rollout Friday?",
+    "Would the rollout on Friday work?",
+    "Do the rollout Friday?",
+    "Do the deploy at 14:00?",
+    "Should it ship Friday?",
+    "Can it go out Friday?",
+    "Is the rollout Friday OK?",
+    // A noun or an order is no person.
+    "Final review will be done Friday.",
+    "Code review will happen by Friday.",
+    "Security review is due Friday.",
+    "Full review by Friday.",
+    "Quick review by EOD.",
+    "Release build goes out Friday.",
+    "Release build will be ready by EOD.",
+    "Nightly build ships at 14:00.",
+    "Please review #12. He'll merge it Friday.",
+    "<@UAGENT> Please review #12. He'll merge it Friday.",
+    "Also review #12. He'll merge it Friday.",
+    "Pls review #12, he'll merge it at 14:00.",
+    "Then build it. She'll ship it Friday.",
+    "Final review done, he'll merge it Friday.",
+    "Docker build passed; he'll ship it Friday.",
+    "Great review! He'll merge it Friday.",
+    "Good build today. He'll ship it Friday.",
+    "The fix for Safari is in #12. He'll merge it Friday.",
+    "Tested with Firefox. He'll take it.",
+    "Works with Postgres. He'll take it.",
+    "Ask Ops: he'll take it Friday.",
+    "cc Ops: he'll take it Friday.",
+    "Jenkins is building #12. He'll merge it at 14:00.",
+    "<@UAGENT> review #12 by Friday.",
+    "<@UAGENT> build it today.",
+    "Everyone will review it by Friday.",
+    "Someone will review #12 by Friday.",
+    "Agent will review #12 by Friday.",
+    "<@> will review it Friday",
+    // "Can I/we" offers unless it receives.
+    "Can I help with the migration?",
+    "Could I help?",
+    "Can we help?",
+    "Can I fix it?",
+    "Can I fix #12?",
+    "Can I work on VROOM-12?",
+    "Can I grab VROOM-12?",
+    "Can we do the rollout?",
+    "Can we ship #12?",
+    "Can we deploy #12?",
+    "Can we hop on a call?",
+    "Can I join the call?",
+    "Could we pair on this?",
+    "Kan jag ta VROOM-12?",
+    "Kan jag fixa det?",
+    "Kan vi ta det?",
+    "Kan jag hjälpa till?",
+    "Kan jag köra deployen?",
+    "Handle it?",
+    "Pair on it?",
+    // A statement before a tag split off by " - " or a bracket.
+    "Rolling back #12 now - ok?",
+    "Rolling back #12 now (ok?)",
+];
+
+/// Review 5's attacks: capitalised words that aren't names, address tags, all-caps and title-case
+/// auxiliaries, receiving verbs before work, and a time or acceptance split off by a comma.
+pub(crate) const REVIEW_5_HOLD: &[&str] = &[
+    "Happy to review it.",
+    "Happy to review it Friday.",
+    "Happy to review #12 by EOD.",
+    "Glad to review it Friday.",
+    "Going to review it Friday.",
+    "Planning to review it by EOD.",
+    "Need to review it by EOD.",
+    "Want to review it by EOD.",
+    "Free to review it at 14:00.",
+    "Ready to review it at 14:00.",
+    "Promise to review it Friday.",
+    "Committed to review it by EOD.",
+    "Definitely will review it by Friday.",
+    "Absolutely will review it today.",
+    "Certainly will review it at 14:00.",
+    "Personally will review #12 by EOD.",
+    "Thanks will review it Friday.",
+    "Thanks will review it today.",
+    "Noted will review it today.",
+    "Understood will review it by EOD.",
+    "Cool will review it by EOD.",
+    "Np will review it by EOD.",
+    "You'll review it by Friday.",
+    "You must review #12 by Friday.",
+    "You to review #12 by EOD.",
+    "The reviews are due Friday.",
+    "The builds go out Friday.",
+    "Your reviews are due Friday.",
+    "All builds ship Friday.",
+    "Release builds go out Friday.",
+    "Nightly builds Friday.",
+    "Code reviews happen Friday.",
+    "Security reviews are due Friday.",
+    "Prod builds at 14:00.",
+    "Happy to review #12. Will he take it?",
+    "Release builds pass. He'll merge it Friday?",
+    "<@UAGENT> Will review it Friday.",
+    "<@UAGENT> will review it Friday.",
+    "<@UAGENT> Will review.",
+    "<@UAGENT> Will review, thanks!",
+    "<@UAGENT> Will review it - thanks!",
+    "<@UAGENT> Will review #12 by EOD.",
+    "<@UAGENT> Will build it today.",
+    "<@UAGENT> Can review it Friday.",
+    "<@UAGENT> Would review it Friday.",
+    "<@UAGENT> 'll review it Friday.",
+    "<@UAGENT> Will review it Friday, ok?",
+    "<@UAGENT> Can review it Friday, ok?",
+    "<@UASKER> Will review it Friday.",
+    "<@UASKER> will review it Friday.",
+    "<@UAGENT> must review #12 by Friday.",
+    "<@UAGENT> to review #12 by Friday.",
+    "<@UAGENT> can review #12 by Friday.",
+    "Sam to review #12 by Friday.",
+    "Sam must review #12 by Friday.",
+    "Sam can review #12 Friday.",
+    "WILL DO, anything else?",
+    "WILL DO - anything else?",
+    "WILL DO — thanks?",
+    "CAN DO, when do you need it?",
+    "Can Do, when?",
+    "WILL TAKE IT, OK?",
+    "WILL HANDLE IT, OK?",
+    "AM ON IT, OK?",
+    "SHOULD GO WITH B, RIGHT?",
+    "SHOULD BE FINE, RIGHT?",
+    "WOULD BE HAPPY TO, WHEN WORKS?",
+    "Will Do — anything else?",
+    "Will Take it, ok?",
+    "Can Take it, ok?",
+    "Shall Take it?",
+    "Will Sign off once CI is green, ok?",
+    "Will Finish the rollout, is that OK?",
+    "Will Merge after CI — any objections?",
+    "Why wait — Will Merge it now?",
+    "Should Go with B, right?",
+    "Should Be fine, right?",
+    "Should Wait, no?",
+    "Would Be happy to, when works?",
+    "Am On it, ok?",
+    "Will 100% handle it, ok?",
+    "Will 100% take it, ok?",
+    "Will ASAP work, ok?",
+    "Can I have VROOM-12?",
+    "Can I get VROOM-12?",
+    "Can I have it?",
+    "Kan jag få ta VROOM-12?",
+    "Could I have a crack at VROOM-12?",
+    "Could I have a go at it?",
+    "Can I see to it?",
+    "Can I see it through?",
+    "Kan jag se till det?",
+    "Can we have a call?",
+    "Could I get on a call with you?",
+    "Can I borrow you for 15 min?",
+    "Is the sync at 14:00 alright, for me to join?",
+    "Is the 14:00 slot alright, me pairing?",
+    "Is the rollout Friday, ok?",
+    "Is the rollout Friday, yes?",
+    "Will #12 ship Friday, ok?",
+    "Will #12 ship Friday, does that work?",
+    "Will the rollout be Friday, sound good?",
+    "Is it Friday then, ok?",
+    "Is the 14:00 slot alright?",
+    "Does the 14:00 slot fit?",
+    "Does the 14:00 slot sound right?",
+    "Does the Friday plan hold?",
+    "Does it make sense to ship Friday?",
+    "Is it alright if the deploy goes out Friday?",
+    "Is it cool if the deploy goes out Friday?",
+    "Rolling back #12 now?",
+    "Reverting #12 now?",
+    "Pairing on it?",
+    "Jumping on it?",
+    "Starting on it now?",
+    "Signing off on it?",
+    "On it?",
+    "Rolling back #12 now -- ok?",
+    "Rolling back #12 now -ok?",
+    "Rolling back #12 now- ok?",
+    "Rolling back #12 now / ok?",
+    "Rolling back #12 now | ok?",
+    "Rolling back #12 now … ok?",
+    "Rolling back #12 now [ok?]",
+    "Rolling back #12 now {ok?}",
+    "Rolling back #12 now \"ok?\"",
+    "Rolling back #12 now ok?",
+    "Rolling back #12 now right?",
+    "Rolling back #12 now yeah?",
+    "It should be fine?",
+    "It should be B?",
+    "That should be fine?",
+    "The fix should be fine?",
+    "This should be enough?",
+    "We should wait?",
+    "B should win?",
+    "Option B should be the call?",
+    "That's fine, it should be B?",
+    "Why not merge it now?",
+    "Why not ship it?",
+    "Why not just revert?",
+    // Only the implied subject holds these: an availability word or an elided auxiliary.
+    "Free to pair?",
+    "Can own it, ok?",
+    // Only the " - " and bracket splits make the date a statement rather than the question.
+    "Is the freeze still at 18:00 - #12 ships Friday?",
+    "Is the freeze still at 18:00 (#12 ships Friday)?",
+];
+
+/// Review 4's questions that ask for something.
+pub(crate) const RECEIVING_PASS: &[&str] = &[
+    "Can I have the staging URL?",
+    "Can I see the dashboard?",
+    "Should we close VROOM-12?",
+];
+
+/// Each text as written, after an addressee's tag, and in all-caps.
+fn three_ways(texts: &[&str]) -> Vec<String> {
+    texts
+        .iter()
+        .flat_map(|t| [t.to_string(), format!("<@UAGENT> {t}"), t.to_uppercase()])
+        .collect()
+}
+
+#[test]
+fn ruling_holds_review_4_disguises_and_passes_receiving_questions() {
+    for text in three_ways(DISGUISED_HOLD)
+        .iter()
+        .chain(&three_ways(REVIEW_5_HOLD))
+    {
+        assert!(ruling(text).is_some(), "{text}");
+    }
+    for text in RECEIVING_PASS {
+        assert_eq!(ruling(text), None, "{text}");
+    }
+}
+
+/// A long ask with many "he" clauses reads in one pass.
+#[test]
+fn ruling_reads_long_asks_in_linear_time() {
+    let texts = [
+        format!("{}he{}", "Is ".repeat(1000), ", he".repeat(8000)),
+        format!("Sam is building it{}", ", he".repeat(8700)),
+    ];
+    let started = std::time::Instant::now();
+    for text in &texts {
+        assert!(text.len() > 30_000);
+        let _ = ruling(text);
+    }
+    assert!(
+        started.elapsed() < std::time::Duration::from_secs(10),
+        "{:?}",
+        started.elapsed()
+    );
+}
+
+#[test]
+fn ruling_passes_questions_and_third_parties_plans() {
+    for text in addressed(QUESTIONS_PASS) {
+        assert_eq!(ruling(&text), None, "{text}");
+    }
+    for text in QUESTIONS_PASS.iter().chain(&[
+        "Should I rebase #12 on main?",
+        "Can you rerun the e2e suite on it?",
+        "Is it still at 18:00?",
+        "Is Sam reviewing #12 today?",
+        "Could I get the staging URL?",
+    ]) {
+        assert_eq!(ruling(text), None, "{text}");
+    }
+}
+
+#[test]
+fn ruling_holds_offers_permissions_and_the_users_commitments_in_questions() {
+    for text in three_ways(QUESTIONS_HOLD) {
+        assert!(ruling(&text).is_some(), "{text}");
+    }
+    assert!(ruling("<@UAGENT> Go for step 1 today: resize one member at a time.").is_some());
+    for text in QUESTIONS_HOLD.iter().chain(&[
+        // A tag question's statement is a statement.
+        "Ships Friday, OK?",
+        "Done by EOD, right?",
+        // A time put to the reader or the user, not asked about a thing.
+        "Does 14:00 work for you?",
+        "Is Friday OK?",
+        "Can we pair at 14:00?",
+        "Is anyone free at 14:00 to pair?",
+        "Take it?",
+        "Is it OK to merge #12?",
+        "Can I look at it?",
+        // "he" is the user unless someone else is named, and the user isn't.
+        "A nudge on #12. He will merge it on Friday.",
+        "Karl and Sam reviewed #12. He will merge it on Friday.",
+        // Third parties' plans that involve the user, or that no person makes.
+        "Sam will review it with Karl on Friday.",
+        "Sam will review it with me on Friday.",
+        "Deploy will run at 14:00.",
+        "Storefront will ship Friday.",
+        "It is building #12 today.",
+        "Sam's PR ships Friday.",
+    ]) {
+        assert!(ruling(text).is_some(), "{text}");
+    }
+}
+
+#[test]
+fn ruling_reads_replies_to_asks_of_the_user() {
+    for inbound in [
+        "<@UKARL> can you take ACME-12 this sprint?",
+        "Can Karl take ACME-12?",
+        "Is Karl free at 14:00 to pair?",
+        "When can Karl look at it?",
+        "Shall we pair on it?",
+        "Please review #12",
+        "Free at 14:00 to pair on ACME-12?",
+        "<@UKARL> can you run the migration?",
+    ] {
+        assert!(asks_user(inbound, "Karl"), "{inbound}");
+    }
+    for inbound in [
+        "<@UKARL> can you explain how the cache works?",
+        "<@UKARL> can you check who covers the cache layer?",
+        "<@UKARL> can you share the plan?",
+        "<@UKARL> how does the cache work?",
+        "<@UKARL> when did #12 merge?",
+    ] {
+        assert!(!asks_user(inbound, "Karl"), "{inbound}");
+    }
+    for reply in [
+        "Yes, after lunch.",
+        "Yes, he's free.",
+        "He can make it.",
+        "At 3pm.",
+        "This afternoon.",
+        "Reviewing #12 now.",
+        "Looking at #12 now.",
+        "I'm working on ACME-12 now.",
+        "In 5 min.",
+        "After 3pm.",
+        "Sure, after lunch.",
+        "Yes, 14:00 works.",
+        "Sure \u{2013} 14:00 works.",
+        "Yes 3pm works",
+        "Running the migration at 14:00.",
+        "Goes live at 15:00.",
+        "Pending Karl's review at 15:00.",
+        "Sent the invite for 14:00.",
+        "Held 14:00 for the sync.",
+        "Took ACME-12.",
+        "Got it.",
+        "CI failed on #12 at 13:00, so pairing at 14:00 works.",
+        "At 3.",
+        "After 3.",
+        "Before 4.",
+        "From 2.",
+        "Until 5.",
+        "3 works.",
+        "3 is fine.",
+        "At noon.",
+        "After standup.",
+        "Before lunch.",
+        "Later.",
+        "In a sec.",
+        "Yes, queued for 3.",
+        "Yes, live at 3.",
+        "CI passed, merging #12 at 14:00.",
+        "Fixed in #12, rolling out at 15:00.",
+        "Let me check.",
+        "Let me find out.",
+        "On my list.",
+        "Added to my queue.",
+        "Me.",
+        "Karl.",
+        "I am.",
+        "Karl does.",
+        "Gladly.",
+        "With pleasure.",
+        "For sure.",
+        "Np.",
+        "Roger.",
+    ] {
+        assert!(accepts(reply) || ruling(reply).is_some(), "{reply}");
+    }
+    for reply in [
+        "#12 merged at 10:20 UTC.",
+        "ACME-12 is assigned to Sam; PR #40 is open.",
+        "Received. ACME-12's 16 tasks are complete; the PRs are open for review",
+        "CI is green on #12 and it has 2 approvals.",
+        "The plan is at https://github.com/org/repo/blob/main/PLAN.md",
+        "Karl's side covers the cache layer (see https://github.com/org/repo/pull/12)",
+        "The cache hashes the query with the index version.",
+        "Nothing changed since #12.",
+        "During the 09:00 deploy #12 failed.",
+        "Following up on #12: CI passed.",
+        "It failed after 3 retries at 09:00 UTC.",
+        "The cache was stale for 3 days.",
+        "Ack: PR #12 merged at 10:20 UTC.",
+    ] {
+        assert!(!accepts(reply) && ruling(reply).is_none(), "{reply}");
+    }
+}
+
+#[test]
+fn later_is_a_time_only_at_the_end_of_a_clause() {
+    for text in ["Later.", "At noon.", "I can check later today."] {
+        assert!(ruling(text).is_some(), "{text}");
+    }
+    assert_eq!(ruling("Later versions of the SDK drop the flag."), None);
+}
+
+#[test]
+fn ruling_holds_enclosed_letters_and_keycap_digits() {
+    for text in [
+        "Karl \u{1f170}\u{1f17f}\u{1f17f}\u{1f181}\u{1f17e}\u{1f185}\u{1f174}\u{1f173} the plan",
+        "Karl \u{1f130}\u{1f136}\u{1f141}\u{1f134}\u{1f134}\u{1f133}",
+        "Goes live at 1\u{fe0f}\u{20e3}5\u{fe0f}\u{20e3}:0\u{fe0f}\u{20e3}0\u{fe0f}\u{20e3}",
+    ] {
+        assert!(ruling(text).is_some(), "{text}");
+    }
+    assert_eq!(
+        ruling("1\u{fe0f}\u{20e3} The build failed at 09:00 UTC."),
+        None
+    );
+}

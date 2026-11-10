@@ -384,6 +384,7 @@ impl Session {
     pub fn load(path: PathBuf, settings: &EnvoySettings) -> Self {
         let dry_run = settings.dry_run;
         let auto_reply_facts = settings.auto_reply_facts;
+        let ruling = settings.ruling;
         let fact_finders = settings.fact_finders;
         let mut settings = settings.clone();
         let mut restricted = false;
@@ -409,6 +410,7 @@ impl Session {
             Err(e) => (None, Some(format!("Cannot read {}: {e}", path.display()))),
         };
         settings.auto_reply_facts &= auto_reply_facts;
+        settings.ruling &= ruling;
         settings.fact_finders &= fact_finders;
         let mut session = Self {
             load_failed: error.is_some(),
@@ -458,6 +460,7 @@ impl Session {
         self.settings.policies = settings.policies.clone();
         self.settings.auto_agent_facts = settings.auto_agent_facts;
         self.settings.auto_reply_facts = settings.auto_reply_facts;
+        self.settings.ruling = settings.ruling;
         self.settings.dry_run |= settings.dry_run;
         // Fact-finders run outside the Envoy session.
         self.settings.fact_finders = settings.fact_finders;
@@ -1288,5 +1291,22 @@ mod tests {
         );
         session.apply_policies(&settings).unwrap();
         assert!(!session.settings().auto_reply_facts);
+    }
+
+    #[test]
+    fn the_ruling_applies_live_and_recovery_cannot_override_off() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("session.json");
+        saved(&path);
+        let mut settings = EnvoySettings::default();
+        let mut session = Session::load(path.clone(), &settings);
+        assert!(session.settings().ruling);
+        settings.ruling = false;
+        assert!(!Session::load(path.clone(), &settings).settings().ruling);
+        session.apply_policies(&settings).unwrap();
+        assert!(!session.settings().ruling);
+        settings.ruling = true;
+        session.apply_policies(&settings).unwrap();
+        assert!(session.settings().ruling);
     }
 }

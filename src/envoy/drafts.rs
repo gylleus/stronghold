@@ -135,6 +135,16 @@ pub struct Draft {
     pub history: Vec<DraftRevision>,
     #[serde(default)]
     pub ledger: Option<super::ledger::Proposal>,
+    /// What lets the draft send automatically; set only while `automatic` or after such a send.
+    #[serde(default)]
+    pub rule: Option<super::settings::Rule>,
+    /// An agent route to #agent-comms or a thread the request already posted in, in a channel
+    /// verified internal.
+    #[serde(default)]
+    pub internal_route: bool,
+    /// Why an outgoing draft isn't sending automatically.
+    #[serde(default)]
+    pub hold: Option<String>,
 }
 
 impl Draft {
@@ -191,6 +201,9 @@ impl Draft {
             history: Vec::new(),
             ledger: None,
             ledger_edit_applied: false,
+            rule: None,
+            internal_route: false,
+            hold: None,
         }
     }
 
@@ -231,6 +244,9 @@ impl Draft {
             history: Vec::new(),
             ledger: None,
             ledger_edit_applied: false,
+            rule: None,
+            internal_route: false,
+            hold: None,
         }
     }
 
@@ -279,8 +295,12 @@ impl Draft {
         if let Some(request) = &mut self.auto_reply {
             request.invalidate(reason);
         }
+        if self.rule == Some(super::settings::Rule::Ruling) && self.kind == DraftKind::Outgoing {
+            self.hold = Some(reason.into());
+        }
         self.auto_at_ms = None;
         self.automatic = false;
+        self.rule = None;
     }
     /// Pending and on its way to an automatic send: scheduled, automatic, or a reply verifying
     /// or verified.
@@ -302,40 +322,83 @@ impl Draft {
                 request.verifying = true;
                 self.auto_at_ms = None;
                 self.automatic = false;
+                self.rule = None;
                 true
             }
             _ => false,
         }
     }
-    fn commitment_wording(&self) -> bool {
+    pub(super) fn commitment_wording(&self) -> bool {
         let body = super::message::body(&self.text);
         if self.kind == DraftKind::Reply {
             super::content::answer_needs_approval(body)
         } else {
-            // Dwarf asks get no first-person or name check, so they keep the strict list.
+            // Outside the ruling, dwarf asks get no first-person or name check, so they keep
+            // the strict list.
             super::content::needs_approval(body)
         }
     }
-    pub fn allows_auto(&self) -> bool {
-        (self.kind != DraftKind::Reply
-            || self
+
+    /// The footer of an automatic send: the ruling's or the policy's.
+    pub fn automatic_attribution(&self) -> Option<super::message::Attribution> {
+        self.automatic
+            .then_some(if self.rule == Some(super::settings::Rule::Ruling) {
+                super::message::Attribution::Ruling
+            } else {
+                super::message::Attribution::Automatic
+            })
+    }
+
+    /// The body that posts: an agent ask's original text, without preamble or signature.
+    pub fn sent_body(&self) -> &str {
+        super::message::body(
+            self.request
+                .as_ref()
+                .filter(|r| r.agent)
+                .map_or(self.text.as_str(), |r| r.original_ask.as_str()),
+        )
+    }
+
+    /// Eligibility apart from wording and `karl_asked`.
+    pub fn auto_eligible(&self) -> Result<(), &'static str> {
+        if self.kind == DraftKind::Reply
+            && !self
                 .auto_reply
                 .as_ref()
-                .is_some_and(|r| r.verified_for(self)))
-            && self.content_kind == super::content::ContentKind::Factual
-            && !self.commitment_wording()
-            && self.question.is_none()
-            && self.feedback.is_none()
-            && !self.manual_approval
-            && !matches!(
+                .is_some_and(|r| r.verified_for(self))
+        {
+            return Err("reply is not verified");
+        }
+        if self.content_kind != super::content::ContentKind::Factual
+            || self.question.is_some()
+            || self.feedback.is_some()
+            || self.manual_approval
+            || matches!(
                 self.kind,
                 DraftKind::TaskProposal | DraftKind::LedgerProposal
             )
-            && self.request.as_ref().is_none_or(|r| {
-                r.karl_asked.is_none()
-                    && r.agent
-                    && (self.text == r.original_ask || self.text == r.verbatim())
-            })
+        {
+            return Err("this draft requires manual approval");
+        }
+        match &self.request {
+            Some(r) if !r.agent => Err("person destinations wait for the user"),
+            Some(r) if self.text != r.original_ask && self.text != r.verbatim() => {
+                Err("agent asks must keep their original text")
+            }
+            _ => Ok(()),
+        }
+    }
+
+    pub fn allows_auto(&self) -> bool {
+        self.auto_eligible().is_ok()
+            && if self.rule == Some(super::settings::Rule::Ruling) {
+                // No user id here; scheduling and the due-time re-check ran the full rule.
+                super::content::ruling_needs_approval(self.sent_body(), &crate::user::name(), "")
+                    .is_none()
+            } else {
+                self.request.as_ref().is_none_or(|r| r.karl_asked.is_none())
+                    && !self.commitment_wording()
+            }
     }
 
     pub fn outbound(&self) -> Result<OutboundMessage, String> {
@@ -344,19 +407,14 @@ impl Draft {
             return Err("Ledger proposals cannot be sent to Slack".into());
         }
         let conversation = self.destination().ok_or("Draft is a task proposal")?;
-        let attribution = if self.automatic {
-            super::message::Attribution::Automatic
+        let attribution = if let Some(automatic) = self.automatic_attribution() {
+            automatic
         } else if self.approved_at.is_some() && self.approved_by.is_some() {
             super::message::Attribution::Approved
         } else {
             super::message::Attribution::Unapproved
         };
-        let text = self
-            .request
-            .as_ref()
-            .filter(|r| r.agent)
-            .map_or(self.text.as_str(), |r| r.original_ask.as_str());
-        let text = super::message::render(text, attribution);
+        let text = super::message::render(self.sent_body(), attribution);
         Ok(OutboundMessage {
             conversation: conversation.into(),
             thread_ts: self.thread_ts.clone(),
@@ -988,18 +1046,44 @@ impl DraftQueue {
         self.save()
     }
 
+    /// Schedules or pauses `id`, keeping the rule it was scheduled under.
     pub fn schedule(&mut self, id: &str, at: Option<i64>) -> Result<(), String> {
+        let rule = self.get(id).and_then(|d| d.rule);
+        self.schedule_rule(id, at, rule)
+    }
+
+    /// Like [`Self::schedule`], recording which `rule` lets the draft send.
+    pub fn schedule_rule(
+        &mut self,
+        id: &str,
+        at: Option<i64>,
+        rule: Option<super::settings::Rule>,
+    ) -> Result<(), String> {
         let old = self.saved.clone();
         let d = self.pending_mut(id)?;
-        if at.is_some() && !d.allows_auto() {
-            return Err("This draft requires manual approval".into());
-        }
         if at.is_none() {
-            d.invalidate_auto_reply("automatic reply paused");
+            d.invalidate_auto_reply(if d.kind == DraftKind::Reply {
+                "automatic reply paused"
+            } else {
+                "automatic send paused"
+            });
             return self.save();
         }
+        d.rule = rule;
+        if !d.allows_auto() {
+            self.saved = old;
+            return Err("This draft requires manual approval".into());
+        }
         d.auto_at_ms = at;
-        d.automatic = at.is_some();
+        d.automatic = true;
+        d.hold = None;
+        self.commit(old)
+    }
+
+    /// Records why the ruling doesn't send `id` automatically.
+    pub(crate) fn hold(&mut self, id: &str, reason: &str) -> Result<(), String> {
+        let old = self.saved.clone();
+        self.pending_mut(id)?.hold = Some(reason.into());
         self.commit(old)
     }
 
@@ -1092,6 +1176,62 @@ impl DraftQueue {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_ruling_send_rechecks_the_hard_rule_at_send_time() {
+        let link = RequestLink {
+            id: "request".into(),
+            turn_id: 1,
+            original_ask: "Karl decided to go with option B".into(),
+            requester: "Build dwarf".into(),
+            why: "status".into(),
+            agent: true,
+            karl_asked: None,
+        };
+        let mut draft = Draft::outgoing(
+            super::super::settings::AGENT_COMMS.into(),
+            None,
+            link.verbatim(),
+            "routed".into(),
+            link,
+            1,
+        );
+        draft.content_kind = super::super::content::ContentKind::Factual;
+        draft.automatic = true;
+        draft.rule = Some(super::super::settings::Rule::Ruling);
+        assert!(!draft.allows_auto());
+        assert!(draft.outbound().is_err());
+        draft.request.as_mut().unwrap().original_ask = "#12 merged at 09:00 UTC".into();
+        draft.text = draft.request.as_ref().unwrap().verbatim();
+        assert!(draft.allows_auto());
+    }
+
+    #[test]
+    fn drafts_saved_before_the_ruling_still_load() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join(DRAFTS_FILE);
+        let mut queue = DraftQueue::load(&path).unwrap();
+        let draft = queue
+            .create(Draft::reply(
+                ReplyTo {
+                    conversation: "C123".into(),
+                    ts: "1.000001".into(),
+                },
+                None,
+                "CI passed".into(),
+                "fixture".into(),
+                1,
+            ))
+            .unwrap();
+        let mut saved: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+        for field in ["rule", "internal_route", "hold"] {
+            saved["drafts"][0].as_object_mut().unwrap().remove(field);
+        }
+        std::fs::write(&path, saved.to_string()).unwrap();
+        let loaded = DraftQueue::load(&path).unwrap();
+        assert_eq!(loaded.get(&draft.id), Some(&draft));
+    }
     #[test]
     fn approved_request_removes_dwarf_header_and_handwritten_signature() {
         let ask = crate::user::fill("Review #209.\n\n— {user}'s AI agent");

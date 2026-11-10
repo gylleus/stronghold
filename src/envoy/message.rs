@@ -5,14 +5,24 @@ pub enum Attribution {
     Unapproved,
     Approved,
     Automatic,
+    Ruling,
 }
 
 impl Attribution {
+    /// Every footer the app may post.
+    pub const ALL: [Self; 4] = [
+        Self::Approved,
+        Self::Automatic,
+        Self::Ruling,
+        Self::Unapproved,
+    ];
+
     pub fn footer(self) -> String {
         let suffix = match self {
             Self::Unapproved => "",
             Self::Approved => " · approved by {user}",
             Self::Automatic => " · authorized by {user}'s policy",
+            Self::Ruling => " · sent under {user}'s ruling without review",
         };
         crate::user::fill(&format!("_🤖 {{user}}'s AI agent{suffix}_"))
     }
@@ -89,6 +99,7 @@ fn is_signature(line: &str) -> bool {
         || suffix == format!("approved by {user}")
         || suffix == format!("authorized by {user}'s approval policy")
         || suffix == format!("authorized by {user}'s policy")
+        || suffix == format!("sent under {user}'s ruling without review")
 }
 
 #[cfg(test)]
@@ -109,6 +120,10 @@ mod tests {
             Attribution::Unapproved.footer(),
             crate::user::fill("_🤖 {user}'s AI agent_")
         );
+        assert_eq!(
+            Attribution::Ruling.footer(),
+            crate::user::fill("_🤖 {user}'s AI agent · sent under {user}'s ruling without review_")
+        );
     }
 
     #[test]
@@ -122,12 +137,9 @@ mod tests {
             "_🤖 {user}'s AI agent · approved by {user}_",
             "*🤖 {user}'s AI agent · authorized by {user}'s policy*",
             "— {user}'s AI agent (the Envoy), approved by {user}.",
+            "_🤖 {user}'s AI agent · sent under {user}'s ruling without review_",
         ];
-        for attribution in [
-            Attribution::Approved,
-            Attribution::Automatic,
-            Attribution::Unapproved,
-        ] {
+        for attribution in Attribution::ALL {
             for variant in variants {
                 let variant = crate::user::fill(variant);
                 let input = format!("Review #209.\n\n{variant}\n\n{variant}  \n");

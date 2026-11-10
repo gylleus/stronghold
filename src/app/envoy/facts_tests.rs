@@ -298,6 +298,8 @@ fn gate(rig: &Rig, sources: Vec<Source>) -> Result<(), String> {
     });
     let mut settings = rig.core.settings.clone();
     settings.auto_reply_facts = true;
+    // The ruling makes sources optional.
+    settings.ruling = false;
     let findings = rig.core.findings_for(&rig.event, now_ms());
     crate::envoy::auto_reply::check(
         &rig.event,
@@ -319,6 +321,7 @@ fn gate(rig: &Rig, sources: Vec<Source>) -> Result<(), String> {
 /// `text` as an automatic reply to the rig's event, through `check_auto_reply`.
 fn auto_gate(rig: &mut Rig, attempt: u64, text: &str, sources: Vec<Source>) -> Result<(), String> {
     rig.core.settings.auto_reply_facts = true;
+    rig.core.settings.ruling = false;
     let mut draft = Draft::reply(
         ReplyTo {
             conversation: rig.event.conversation.clone(),

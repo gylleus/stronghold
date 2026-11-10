@@ -1,7 +1,8 @@
 # Envoy gateway
 
 Agents reach people through `reach_out`. The app stores the request, the Envoy routes it,
-and the draft follows the user's destination approval policy. Replies arrive at the asking
+and the draft goes out under the user's ruling (below) or their destination approval policy,
+or waits for their Send. Replies arrive at the asking
 terminal when its agent is idle at an empty prompt; `reach_out_status` also retains them.
 The user remains on `ask_user` / `notify`.
 
@@ -73,8 +74,9 @@ secret scan failure, recipient verification failure and unavailable worker/stora
 Settings → Envoy stores `policies`, a list of `{destination, mode}`. Destinations are exact
 conversation ids, `dm`, or `*`, in that precedence order. Mode is `"approve"` (the default)
 or `{"auto":{"veto_secs":120}}`. Veto windows range from zero to 86,400 seconds.
-Task proposals always remain manual. A request turn with `karl_asked` also always waits for
-an app Send click, even under Auto. The claim is unverified and scoped to that turn;
+Task proposals always remain manual. With the ruling off, a request turn with `karl_asked`
+also always waits for an app Send click, even under Auto; under the ruling an agent ask with
+`karl_asked` is judged like any other. The claim is unverified and scoped to that turn;
 follow-ups supply their own quote. The Envoy sets `manual_approval: true` when an ask claims
 approval without using `karl_asked`, rather than declining solely for that claim.
 
@@ -86,7 +88,8 @@ Old saved requests and drafts load without claiming prior approval.
 Every Slack send (channel, thread reply, agent relay outward, human DM) passes through the
 same draft renderer and `chat.postMessage` adapter. The visible signature is a Block Kit
 context block: `🤖 <user>'s AI agent · approved by <user>` after a durable manual click,
-`🤖 <user>'s AI agent · authorized by <user>'s policy` for automatic sends, or simply
+`🤖 <user>'s AI agent · authorized by <user>'s policy` for policy sends,
+`🤖 <user>'s AI agent · sent under <user>'s ruling without review` for ruling sends, or simply
 `🤖 <user>'s AI agent` without approval evidence. The top-level `text` fallback carries the
 same signature once, italicized, for notifications and accessibility; it is not also included
 in the body blocks. Existing drafts and original asks remain stored for audit.
@@ -315,7 +318,8 @@ private `ask_user` question with context and the thread link, without a Slack pr
 Recommended decisions remain manual and cannot assign work or a date. Task proposals need
 the user's explicit request in an answer.
 
-Only factual questions addressed to the user can request `auto_reply` with `sources`.
+Under the ruling any factual reply addressed to the user can request `auto_reply`; with it off,
+only factual questions can, with `sources`.
 The Envoy reads the source in that turn: `code` and `doc` identify a local-checkout file and
 branch; a checkout cannot establish deployment or a published page's freshness. Ledger
 entries need corroboration. Slack messages, dwarf relays and clan snapshots remain context
@@ -325,7 +329,61 @@ log access. The full model rules live in `playbook/ENVOY-PLAYBOOK.md`.
 Agent questions use the same class; thanks and acknowledgements get no reply. Answers and
 feedback from the user stay manual. The app's after-send notice records the asker, text and
 thread link; the Envoy adds no separate report or notification. Dwarves' outgoing
-`reach_out` requests keep their existing routing rules.
+`reach_out` requests follow _The ruling_ and their destination policies.
+
+## The ruling
+
+`envoy.ruling` (Settings → Envoy, **Ruling: auto-send routine messages**) defaults to **true**,
+including when absent from saved settings, and applies live. While it is on, two app checks
+bind every automatic send, for replies and dwarves' asks alike, whatever rule or policy allows
+it:
+
+- `content::ruling_needs_approval` holds disguised text (an allowlist of ASCII, common accented
+  letters, symbols and emoji), tags of the user, `answer_needs_approval` wording (a `#123`
+  opening a clause reads as its subject), clock and relative times not tied to a past verb,
+  opinion and uncertainty, bare yes/no answers, votes, permissions and claims of work, and a
+  user, first-person, "he"/"she" or Envoy subject with a commitment, decision, availability,
+  offer or instruction word. It reads each clause for who speaks. The word and time lists skip
+  question clauses: in a sentence a `?` ends, those opening with a question word or with an
+  auxiliary before its subject ("Can we…"), else the last ("We'll ship Friday, OK?" asks only
+  "OK"). An auxiliary with no subject after it ("Will do", "Can take it") is the user speaking.
+  The lists also skip clauses whose subject is a named third party: a capitalised name (not an
+  acknowledgement, adverb, determiner or role) with "will"/"'ll" review or build, or "is"
+  reviewing or building ("Alex will review", "Dana is building"); another user's tag only with
+  "is …-ing" (an opening tag is the addressee); or, in a question, "he"/"she" once such a
+  person, and not the user, is named earlier. A question with no subject ("Any ETA on #34?")
+  keeps its commitment wording ("On it?"). A question still holds when it puts a time or date
+  to anyone, unless it asks about a thing ("Is the freeze still at 18:00?") and nothing in the
+  sentence asks for anyone's time; the subject checks still run on it, and there "can we"
+  asks only before a receiving verb and a thing to read ("Can we get a review?"). It is a
+  wording backstop over word lists: `src/envoy/content_tests.rs` pins each entry with a
+  fixture, including the known holds.
+- `auto_reply::sensitive` holds sensitive topics, email addresses, phone- and token-like
+  values, local paths and raw `<!…>` controls.
+
+Replies (`envoy_draft`) keep the identity lookup, freshness, one shot per event, the event's
+own thread, the inbound screen (hidden text, secrets, behaviour change, sensitive asks,
+claimed approval) and the answer checks; `auto_reply_facts` is not required, sources are
+optional and Ledger, PR, ticket and log sources count directly. Question, action-request and
+imperative wording does not refuse a reply, but after an ask of the user's time or work a
+reply that names a time or work in progress holds. A thread takes 4 ruling sends a day for any
+asker, replies and asks together.
+
+Dwarves' agent asks (`envoy_route`) take the ruling when the destination is #agent-comms or a
+thread the request already posted in (a confirmed send), the worker verified the channel
+internal and unshared (and, outside #agent-comms, the thread root's author a home-team member),
+no Approve policy matches (exact, `dm`, then `*`), and the ask is at most 1,500 characters,
+links only to allowed destinations and tags anyone but the user. `karl_asked` neither blocks
+nor loosens it. Otherwise the ask falls through to the paths without the ruling (the strict wording list,
+`auto_agent_facts` in #agent-comms, destination policies), still under the hard rule and the
+sensitive screen; a full ruling window falls through the same way, so it doesn't cap
+#agent-comms asks those paths would send. Person destinations always wait. Without the user's
+Slack id every automatic ask holds. Dry run never confirms a send, so dry-run follow-ups
+outside #agent-comms show as held.
+
+Turning the ruling off cancels scheduled ruling sends for replies and asks; Stop cancels them, and a
+ruling ask due while no Envoy session runs holds. **Turn off auto-send** turns off the ruling,
+automatic factual answers, dwarves' automatic asks and fact-finders.
 
 ## Factual auto-replies
 
@@ -360,11 +418,14 @@ window of at least 15 seconds. Explicit Approve policies hold; Auto policies may
 the window. No older Reply policy bypasses these checks. `auto_agent_facts` now governs
 only factual, verbatim dwarf asks in #agent-comms.
 
-`envoy-auto-replies.json` owns first-attempt marks and reservations. Reservations count after
-failure and cancellation: 2 per thread/day (1 for bot askers), 5 per asker/hour, 10
-globally/hour. A re-check reuses its draft's reservation. Unthreaded DMs use the
-conversation as their thread key. Marks remain for 24 hours; records retain the newest 500
-plus all records younger than a day. Revision/thread-bound verification and a reservation are
+`envoy-auto-replies.json` owns first-attempt marks, reservations and the record of every
+automatic send, dwarves' asks included (`requester`, the recipient in `asker_name`, the quoted
+`karl_asked`, the `rule`). Reply reservations count after failure and cancellation: 2 per
+thread/day (1 for bot askers), 5 per asker/hour, 10 globally/hour, ruling asks included in the
+global count; dwarf-ask and policy records count nowhere. A re-check reuses its draft's
+reservation under its current rule. Unthreaded DMs use the conversation as their thread key.
+Marks remain for 24 hours; records retain the newest 500 plus all records younger than 30
+days. An ask's thread link is looked up after its confirmed send. Revision/thread-bound verification and a reservation are
 rechecked before automatic send. Edits, manual Send, feedback, decline, pause, stop and
 setting-off invalidate automatic eligibility; a restart or a lost Envoy session sends the reply
 back through verification, which waits up to 2 minutes for a starting session (after a loss,
@@ -375,8 +436,9 @@ recalled, and its eventual receipt is recorded even if the draft was deleted. A 
 cancellation write does not restore send authority in memory. Unknown or failed sends are
 never retried automatically.
 
-Records appear in the read-only **Auto-replies** section with explicit status, question, answer,
-sources, time and thread link. Its **Turn off auto-send** button saves/applies the kill switch.
+Records appear in the read-only **Automatic sends** section with recipient, conversation,
+explicit status, the rule that sent it, the asking dwarf or the question, the text, sources,
+time and thread link. Its **Turn off auto-send** button saves/applies the kill switch.
 Dry runs say **Would have sent** and post nothing. These records and scheduled/verifying
 drafts never create approval attention. Held drafts do. An informational notification is
 handed over once in normal operation; a crash around handover can lose or repeat a notice.
@@ -391,8 +453,8 @@ is not enumerated. False positives deliberately cost a manual draft.
 
 `cargo run --example envoy_auto_gate -- fixtures.json` evaluates the same synchronous gate
 without services or Slack. Fixtures contain `event`, `draft`, and optional `settings`,
-`user_id`, `user_name`, `addressed`, `first`, `now_ms`. Set `settings.auto_reply_facts` and
-`settings.user_id` explicitly. The clock defaults to the event timestamp for historical
+`user_id`, `user_name`, `addressed`, `first`, `now_ms`. Set `settings.auto_reply_facts`,
+`settings.ruling` and `settings.user_id` explicitly. The clock defaults to the event timestamp for historical
 replay; override `now_ms` to exercise stale/future-event holds. UI fixtures support
 `envoy_panel --auto-replies`, `--held`, and `--settings`, each with `--shot path.png`.
 

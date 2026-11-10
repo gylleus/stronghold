@@ -61,7 +61,7 @@ pub struct AppEnvoy {
     cleanup_path: PathBuf,
     drafts: Option<DraftQueue>,
     auto_replies: Option<crate::envoy::auto_reply::Store>,
-    pending_refusal_links: std::collections::BTreeSet<String>,
+    pending_record_links: std::collections::BTreeSet<String>,
     ledger_jobs: Vec<ledger::WriteJob>,
     ledger_resolutions: Vec<ledger::ResolveJob>,
     ledger_wake: Option<egui::Context>,
@@ -222,7 +222,7 @@ impl AppEnvoy {
                 .collect(),
             inbox,
             drafts: drafts.ok(),
-            pending_refusal_links: Default::default(),
+            pending_record_links: Default::default(),
             auto_replies: auto_replies.ok(),
             ledger_jobs: Vec::new(),
             ledger_resolutions: Vec::new(),
@@ -342,7 +342,10 @@ impl AppEnvoy {
     }
 
     pub fn stop(&mut self) {
-        if let Err(error) = self.cancel_auto_replies("Envoy stopped") {
+        let ruling = Some(crate::envoy::settings::Rule::Ruling);
+        if let Err(error) = self.cancel_automatic("Envoy stopped", |d| {
+            automatic_reply(d) || (d.kind == DraftKind::Outgoing && d.rule == ruling)
+        }) {
             self.error = Some(error);
         }
         self.stop_fact_finders(false);
@@ -765,25 +768,38 @@ impl AppEnvoy {
             self.stop_fact_finders(true);
         }
         settings.validate_policies()?;
+        let ruling = Some(crate::envoy::settings::Rule::Ruling);
+        if !settings.ruling {
+            self.settings.ruling = false;
+            self.cancel_automatic("the ruling is off", |d| d.rule == ruling)?;
+        }
         if !settings.auto_reply_facts {
             self.settings.auto_reply_facts = false;
-            self.cancel_auto_replies("automatic factual replies are off")?;
+            // Ruling replies don't need auto_reply_facts.
+            self.cancel_automatic("automatic factual replies are off", |d| {
+                automatic_reply(d)
+                    && !(settings.ruling
+                        && (d.rule == ruling || d.auto_reply.as_ref().is_some_and(|r| r.verifying)))
+            })?;
         }
+        let user_id = self.user_id().to_owned();
         let cancel: Vec<_> = self
             .drafts()
             .iter()
-            .filter(|d| {
-                d.status == DraftStatus::Pending
-                    && d.auto_at_ms.is_some()
-                    && matches!(
-                        settings.draft_approval(d),
-                        crate::envoy::settings::ApprovalMode::Approve
-                    )
+            .filter(|d| d.status == DraftStatus::Pending && d.auto_at_ms.is_some())
+            .filter_map(|d| {
+                let reason = settings.auto_send(d, &user_id, d.rule == ruling).err()?;
+                Some((
+                    d.id.clone(),
+                    (d.rule == ruling && d.kind == DraftKind::Outgoing).then_some(reason),
+                ))
             })
-            .map(|d| d.id.clone())
             .collect();
-        for id in cancel {
+        for (id, ruling_hold) in cancel {
             self.queue()?.schedule(&id, None)?;
+            if let Some(reason) = ruling_hold {
+                self.queue()?.hold(&id, &reason)?;
+            }
         }
         if self.handle.is_some() {
             self.worker()?
@@ -992,11 +1008,11 @@ impl AppEnvoy {
         let updates = self.worker.as_ref().map_or_else(Vec::new, Worker::updates);
         for update in updates {
             match update {
-                Update::RefusalLink { id, result } => {
-                    self.pending_refusal_links.remove(&id);
+                Update::RecordLink { id, result } => {
+                    self.pending_record_links.remove(&id);
                     if let Ok(link) = result
                         && let Some(store) = &mut self.auto_replies
-                        && let Err(error) = store.refusal_link(&id, link)
+                        && let Err(error) = store.record_link(&id, link)
                     {
                         self.error = Some(error);
                     }
@@ -1082,6 +1098,9 @@ impl AppEnvoy {
                         if let Err(error) = store.finish(&id, status, now_ms()) {
                             self.error = Some(error);
                         }
+                    }
+                    if let Ok(receipt) = &result {
+                        self.link_ask_record(&id, receipt);
                     }
                     if let Some(worker) = &self.worker {
                         worker.clear_cancelled(&id);
@@ -1660,9 +1679,10 @@ impl StrongholdApp {
         self.envoy_panel
             .set_dismissed_requests(self.envoy_core.dismissed_requests());
         self.envoy_panel.set_requests(self.envoy_core.requests());
+        let settings = self.envoy_core.settings();
         self.envoy_panel.set_auto_replies(
             self.envoy_core.auto_replies(),
-            self.envoy_core.settings().auto_reply_facts,
+            settings.auto_reply_facts || settings.ruling,
         );
         self.envoy_panel
             .set_triage(self.envoy_core.triage_records());
@@ -1756,7 +1776,16 @@ impl StrongholdApp {
         if command.method == "envoy_route" {
             match self.envoy_core.worker() {
                 Ok(worker) => {
-                    let _ = worker.submit(Work::Resolve { command, reply });
+                    let thread = command.args["id"].as_str().and_then(|id| {
+                        let requests = self.envoy_core.requests();
+                        let request = requests.iter().find(|r| r.id == id)?;
+                        request.reply_after_us.and(request.thread.clone())
+                    });
+                    let _ = worker.submit(Work::Resolve {
+                        command,
+                        thread,
+                        reply,
+                    });
                 }
                 Err(e) => reply.send(Err(ControlError::new(ErrorCode::Unavailable, e))),
             }
@@ -2402,5 +2431,14 @@ fn optional<'a>(args: &'a Value, key: &str) -> Result<Option<&'a str>, String> {
 
 #[cfg(test)]
 mod gateway_tests;
+
+/// A reply on its way to an automatic send: verifying, verified, scheduled or automatic.
+fn automatic_reply(d: &Draft) -> bool {
+    d.kind == DraftKind::Reply
+        && d.auto_reply.as_ref().is_some_and(|r| {
+            r.verifying || r.verified.is_some() || d.automatic || d.auto_at_ms.is_some()
+        })
+}
+
 #[cfg(test)]
 mod tests;

@@ -178,11 +178,7 @@ pub(super) fn section(pane: &mut SettingsPane, ui: &mut egui::Ui, out: &mut supe
         });
     ui.separator();
     ui.strong("Approval policies");
-    auto_reply_checkbox(ui, &mut draft.settings);
-    ui.checkbox(&mut draft.settings.fact_finders, "Fact-finders")
-        .on_hover_text("Lets the Envoy start read-only helpers that look facts up in code, PRs, tickets, logs, metrics and Slack. Turning this off stops running ones when saved.");
-    ui.checkbox(&mut draft.settings.auto_agent_facts, "Auto-send dwarves' asks in #agent-comms")
-        .on_hover_text("Verbatim factual reach_out asks from dwarves use a 15-second veto window in #agent-comms. Replies use the separate factual-answer gate. Commitments and asks requested by the user require approval.");
+    approval_rows(ui, &mut draft.settings);
     ui.weak("Other destinations: exact destination, then dm, then *. Commitments always require approval.");
     let mut remove = None;
     for (i, policy) in draft.settings.policies.iter_mut().enumerate() {
@@ -269,6 +265,28 @@ impl SettingsPane {
     }
 }
 
+/// The ruling and the automatic-send and fact-finder switches.
+pub fn approval_rows(ui: &mut egui::Ui, settings: &mut EnvoySettings) {
+    ui.checkbox(&mut settings.ruling, "Ruling: auto-send routine messages")
+        .on_hover_text(crate::user::fill("Replies to coworkers and their agents, and dwarves' asks in #agent-comms or in a thread their request already posted in, send after a veto window. Turning this off cancels pending ruling sends immediately when saved."));
+    ui.weak(crate::user::fill("Still waits for {user}: commitments, decisions or opinions in their name, anything outside the company, and anything sensitive or uncertain."));
+    auto_reply_checkbox(ui, settings);
+    covered(ui, settings);
+    ui.checkbox(&mut settings.fact_finders, "Fact-finders")
+        .on_hover_text("Lets the Envoy start read-only helpers that look facts up in code, PRs, tickets, logs, metrics and Slack. Turning this off stops running ones when saved.");
+    ui.checkbox(&mut settings.auto_agent_facts, "Auto-send dwarves' asks in #agent-comms")
+        .on_hover_text("Verbatim factual reach_out asks from dwarves use a 15-second veto window in #agent-comms. Replies use the separate factual-answer gate. Commitments and asks requested by the user require approval.");
+    if settings.ruling {
+        ui.weak("Used for asks the ruling doesn't send.");
+    }
+}
+
+fn covered(ui: &mut egui::Ui, settings: &EnvoySettings) {
+    if settings.ruling {
+        ui.weak("Covered by the ruling.");
+    }
+}
+
 pub fn auto_reply_checkbox(ui: &mut egui::Ui, settings: &mut EnvoySettings) {
     ui.checkbox(&mut settings.auto_reply_facts, "Auto-send factual answers")
         .on_hover_text("Checked factual answers to internal coworkers and bots addressed to you can send after a veto window. Never sends commitments, offers, opinions, sensitive information or replies to external users. Turning this off cancels pending automatic replies immediately when saved.");
@@ -278,6 +296,8 @@ impl SettingsPane {
     pub fn turn_off_auto_reply(&mut self) -> EnvoySettings {
         let mut next = self.applied.clone();
         next.envoy.auto_reply_facts = false;
+        next.envoy.ruling = false;
+        next.envoy.auto_agent_facts = false;
         next.envoy.fact_finders = false;
         self.commit(next);
         self.envoy_draft = EnvoyDraft::new(&self.applied.envoy);
@@ -297,6 +317,7 @@ mod tests {
         pane.envoy_draft.settings.agent = "codex".into();
         pane.envoy_draft.settings.dry_run = false;
         pane.envoy_draft.settings.auto_agent_facts = false;
+        pane.envoy_draft.settings.ruling = false;
         pane.envoy_draft.settings.poll_secs = 30;
         pane.envoy_draft.channels = " C_TEST \n C_OTHER\n".into();
         pane.envoy_draft.model.pick_custom("test-model");
@@ -309,6 +330,22 @@ mod tests {
         assert_eq!(loaded.king(), pane.king());
         assert!(!loaded.envoy().dry_run);
         assert!(!loaded.envoy().auto_agent_facts);
+        assert!(!loaded.envoy().ruling);
+    }
+
+    #[test]
+    fn the_kill_switch_turns_off_every_automatic_send() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut pane = SettingsPane::load(Some(dir.path().join("settings.json")));
+        assert!(pane.envoy().ruling && pane.envoy().auto_agent_facts);
+        let off = pane.turn_off_auto_reply();
+        assert!(!off.ruling && !off.auto_reply_facts && !off.auto_agent_facts);
+        assert!(!off.fact_finders);
+        assert!(
+            !SettingsPane::load(Some(dir.path().join("settings.json")))
+                .envoy()
+                .ruling
+        );
     }
 
     #[test]

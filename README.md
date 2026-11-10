@@ -57,7 +57,7 @@ Resurrect 64 palette, native “Hold pixels”.*
 - **Review finished work.** The review queue collects PRs agents mark ready and
   shows their GitHub status.
 - **Stay in touch through the Envoy.** An optional Slack liaison routes messages
-  between people and agents, with an approval queue for outgoing messages.
+  between people and agents; routine sends go out on their own, the rest wait for approval.
 - **Share context.** Search and read the Ledger, load role instructions from the
   playbook, or use Stronghold's MCP tools from your own agent chat.
 

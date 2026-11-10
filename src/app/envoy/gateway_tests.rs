@@ -42,6 +42,8 @@ struct Fake {
 }
 impl SlackSender for Fake {
     fn send(&mut self, message: &OutboundMessage) -> Result<SendReceipt, String> {
+        // The real sender's footer check: an unknown footer fails here as it would live.
+        crate::envoy::slack::post_message_params(message)?;
         self.sent.lock().unwrap().push(message.clone());
         let line = json!({"type":"reply","channel":self.event.conversation,"ts":self.event.ts,"thread_ts":self.event.thread_ts,"user":self.event.user,"user_name":self.event.user_name,"text":self.event.text,"permalink":self.event.permalink});
         std::fs::write(self.bridge.join("channels/C123.jsonl"), format!("{line}\n")).unwrap();
@@ -165,6 +167,8 @@ fn route_command(core: &mut AppEnvoy, command: &EnvoyCommand) -> Result<Value, S
         &crate::envoy::slack::threads::ResolvedDestination {
             conversation,
             person: false,
+            internal: Err("fixture channel".into()),
+            thread: None,
         },
     )
 }
@@ -426,6 +430,7 @@ fn auto_veto_cancel_dry_run_and_restart_keep_manual_drafts_manual() {
                 destination: "*".into(),
                 mode: ApprovalMode::Auto { veto_secs: 60 },
             }],
+            user_id: "UKARL".into(),
             ..Default::default()
         };
         let id = submit(&mut core, "auto ask");
@@ -602,6 +607,7 @@ fn reply_fallback_rejects_reused_requester_and_coordinator_incarnations() {
 fn policy_precedence_zero_veto_secret_scan_and_cancel_are_enforced() {
     let dir = tempfile::tempdir().unwrap();
     let mut core = AppEnvoy::load(dir.path().into());
+    core.settings.user_id = "UKARL".into();
     let (worker, commands, _updates) = Worker::test_pair();
     core.worker = Some(worker);
     core.handle = Some("envoy".into());
@@ -1094,6 +1100,8 @@ fn injected_person_label_cannot_rewrite_channel_asks_and_rewrites_stay_manual() 
     let channel = crate::envoy::slack::threads::ResolvedDestination {
         conversation: "C123".into(),
         person: false,
+        internal: Err("fixture channel".into()),
+        thread: None,
     };
     assert!(
         core.route(&args, &channel)
@@ -1104,11 +1112,15 @@ fn injected_person_label_cannot_rewrite_channel_asks_and_rewrites_stay_manual() 
     let bot = crate::envoy::slack::threads::ResolvedDestination {
         conversation: "D123".into(),
         person: false,
+        internal: Err("fixture channel".into()),
+        thread: None,
     };
     assert!(core.route(&args, &bot).is_err());
     let human = crate::envoy::slack::threads::ResolvedDestination {
         conversation: "D123".into(),
         person: true,
+        internal: Err("fixture channel".into()),
+        thread: None,
     };
     let result = core.route(&args, &human).unwrap();
     let draft = result["draft"]["id"].as_str().unwrap();
@@ -1129,6 +1141,7 @@ fn injected_person_label_cannot_rewrite_channel_asks_and_rewrites_stay_manual() 
 fn restart_pauses_automatic_drafts_and_notifies_once() {
     let dir = tempfile::tempdir().unwrap();
     let mut core = AppEnvoy::load(dir.path().into());
+    core.settings.user_id = "UKARL".into();
     core.handle = Some("envoy".into());
     core.settings.policies = vec![Policy {
         destination: "*".into(),
@@ -2188,4 +2201,412 @@ fn request_deletion_retries_failed_draft_cleanup_after_restart() {
         loaded.requests_mut().unwrap().deletions()[0].delivery.id,
         "deleted"
     );
+}
+
+fn ruling_core(dir: &std::path::Path) -> (AppEnvoy, Fake) {
+    let fake = fixture(dir);
+    let mut core = AppEnvoy::at(
+        dir.into(),
+        &egui::Context::default(),
+        fake.clone(),
+        fake.bridge.clone(),
+    );
+    core.set_enabled(
+        "envoy".into(),
+        EnvoySettings {
+            dry_run: false,
+            channels: vec!["C123".into()],
+            user_id: "UKARL".into(),
+            github_owner: "org".into(),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    (core, fake)
+}
+
+fn reach_out(core: &mut AppEnvoy, args: Value) -> String {
+    let result =
+        crate::mcp::envoy::call(&mut Control(core), &origin("dwarf"), "reach_out", &args).unwrap();
+    assert!(!result.is_error, "{}", result.text);
+    result.structured.unwrap()["request_id"]
+        .as_str()
+        .unwrap()
+        .into()
+}
+
+/// Routes request `id` as the worker would after verifying `conversation` internal.
+fn route_internal(core: &mut AppEnvoy, id: &str, conversation: &str) -> Draft {
+    let thread = core
+        .requests()
+        .iter()
+        .find(|r| r.id == id)
+        .and_then(|r| r.thread.clone());
+    let args = json!({"id":id,"conversation":conversation,"destination_kind":"agent","rationale":"Routine","content_kind":"factual"});
+    let result = core
+        .route(
+            &args,
+            &crate::envoy::slack::threads::ResolvedDestination {
+                conversation: conversation.into(),
+                person: false,
+                internal: Ok(()),
+                thread,
+            },
+        )
+        .unwrap();
+    serde_json::from_value(result["draft"].clone()).unwrap()
+}
+
+fn drain(core: &mut AppEnvoy, ready: impl Fn(&AppEnvoy) -> bool) -> Vec<Incoming> {
+    let until = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    let mut notices = Vec::new();
+    while !ready(core) {
+        assert!(
+            std::time::Instant::now() < until,
+            "stalled: {:?}",
+            core.error
+        );
+        notices.extend(core.poll_updates().0);
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    notices.extend(core.poll_updates().0);
+    notices
+}
+
+#[test]
+fn a_routine_ask_goes_out_under_the_ruling_and_stays_listed() {
+    use crate::envoy::auto_reply::Status as Sent;
+    use crate::envoy::settings::{AGENT_COMMS, Rule};
+    let dir = tempfile::tempdir().unwrap();
+    let (mut core, fake) = ruling_core(dir.path());
+    let ask = "#12 merged at 09:00 UTC; can you rerun the e2e suite?";
+    let id = reach_out(
+        &mut core,
+        json!({"to":"Avery agent","ask":ask,"why":"Fixture","karl_asked":"send it to the agent"}),
+    );
+    let draft = route_internal(&mut core, &id, AGENT_COMMS);
+    assert_eq!(draft.rule, Some(Rule::Ruling), "{:?}", draft.hold);
+    let record = core.auto_replies()[0].clone();
+    assert_eq!(
+        (record.asker_name.as_str(), record.requester.as_deref()),
+        ("Avery agent", Some("dwarf"))
+    );
+    assert_eq!(record.karl_asked.as_deref(), Some("send it to the agent"));
+    core.auto_approve(draft.auto_at_ms.unwrap()).unwrap();
+    let notices = drain(&mut core, |c| {
+        c.auto_replies()[0].status == Sent::Sent && c.auto_replies()[0].notified
+    });
+    let footer = crate::envoy::message::Attribution::Ruling.footer();
+    assert_eq!(
+        fake.sent.lock().unwrap()[0].text,
+        format!("{ask}\n\n{footer}")
+    );
+    assert!(core.auto_replies()[0].thread_link.starts_with("https://"));
+    let notice = notices
+        .iter()
+        .find(|n| n.title == "Envoy sent an ask to Avery agent")
+        .expect("an after-the-fact notice");
+    assert!(
+        notice
+            .message
+            .contains("Asked by dwarf\nSent under the ruling: ")
+    );
+    assert!(notice.url.is_some());
+}
+
+#[test]
+fn the_ruling_holds_committing_asks_other_channels_and_the_users_own_instruction_off_it() {
+    use crate::envoy::settings::AGENT_COMMS;
+    let dir = tempfile::tempdir().unwrap();
+    let (mut core, _fake) = ruling_core(dir.path());
+    let id = reach_out(
+        &mut core,
+        json!({"to":"Avery agent","ask":"Karl will take this","why":"Fixture"}),
+    );
+    let held = route_internal(&mut core, &id, AGENT_COMMS);
+    assert!(held.auto_at_ms.is_none());
+    assert_eq!(
+        held.hold.as_deref(),
+        Some("answer contains commitment wording")
+    );
+    let id = reach_out(
+        &mut core,
+        json!({"to":"Avery agent","ask":"#12 merged at 09:00 UTC.","why":"Fixture"}),
+    );
+    let top_level = route_internal(&mut core, &id, "C123");
+    assert!(top_level.auto_at_ms.is_none());
+    assert_eq!(
+        top_level.hold.as_deref(),
+        Some("top-level posts outside #agent-comms need approval")
+    );
+    // Without the ruling a quoted instruction still waits for the user's Send.
+    let mut settings = core.settings.clone();
+    settings.ruling = false;
+    core.configure(settings).unwrap();
+    let id = reach_out(
+        &mut core,
+        json!({"to":"Avery agent","ask":"#12 merged at 09:00 UTC.","why":"Fixture","karl_asked":"send it"}),
+    );
+    let quoted = route_internal(&mut core, &id, AGENT_COMMS);
+    assert!(quoted.auto_at_ms.is_none() && quoted.hold.is_none());
+}
+
+#[test]
+fn stop_ruling_off_and_a_lost_session_hold_scheduled_ruling_asks() {
+    use crate::envoy::settings::AGENT_COMMS;
+    for how in ["stop", "off", "lost"] {
+        let dir = tempfile::tempdir().unwrap();
+        let (mut core, fake) = ruling_core(dir.path());
+        let id = reach_out(
+            &mut core,
+            json!({"to":"Avery agent","ask":"#12 merged at 09:00 UTC.","why":"Fixture"}),
+        );
+        let draft = route_internal(&mut core, &id, AGENT_COMMS);
+        match how {
+            "stop" => core.stop(),
+            "off" => {
+                let mut settings = core.settings.clone();
+                settings.ruling = false;
+                core.configure(settings).unwrap();
+            }
+            _ => core.handle = None,
+        }
+        core.auto_approve(draft.auto_at_ms.unwrap()).unwrap();
+        let held = core.drafts()[0].clone();
+        assert!(held.awaits_user() && held.hold.is_some(), "{how}: {held:?}");
+        assert!(fake.sent.lock().unwrap().is_empty(), "{how}");
+    }
+}
+
+#[test]
+fn a_full_ruling_window_falls_back_to_the_dwarf_ask_path() {
+    use crate::envoy::settings::{AGENT_COMMS, Rule};
+    let dir = tempfile::tempdir().unwrap();
+    let (mut core, fake) = ruling_core(dir.path());
+    let thread = "1790000000.000100";
+    for n in 0..4 {
+        let mut record = crate::envoy::auto_reply::Record {
+            draft_id: format!("earlier-{n}"),
+            event_id: String::new(),
+            conversation: AGENT_COMMS.into(),
+            thread_root: thread.into(),
+            asker: String::new(),
+            asker_name: "Avery agent".into(),
+            asker_is_bot: false,
+            question: String::new(),
+            text: "earlier".into(),
+            sources: Vec::new(),
+            thread_link: String::new(),
+            status: crate::envoy::auto_reply::Status::Sent,
+            created_ms: now_ms(),
+            updated_ms: now_ms(),
+            notified: true,
+            reason: None,
+            findings: Vec::new(),
+            rule: Rule::Ruling,
+            requester: Some("dwarf".into()),
+            karl_asked: None,
+        };
+        record.status = crate::envoy::auto_reply::Status::Reserved;
+        core.auto_replies.as_mut().unwrap().reserve(record).unwrap();
+    }
+    let id = reach_out(
+        &mut core,
+        json!({"to":"Avery agent","ask":"#12 merged at 09:00 UTC.","why":"Fixture"}),
+    );
+    let args = json!({"id":id,"conversation":AGENT_COMMS,"thread_ts":thread,"destination_kind":"agent","rationale":"Routine","content_kind":"factual"});
+    let result = core
+        .route(
+            &args,
+            &crate::envoy::slack::threads::ResolvedDestination {
+                conversation: AGENT_COMMS.into(),
+                person: false,
+                internal: Ok(()),
+                thread: None,
+            },
+        )
+        .unwrap();
+    let draft: Draft = serde_json::from_value(result["draft"].clone()).unwrap();
+    assert_eq!(draft.rule, Some(Rule::DwarfAsk));
+    core.auto_approve(draft.auto_at_ms.unwrap()).unwrap();
+    drain(&mut core, |c| {
+        !fake.sent.lock().unwrap().is_empty() || c.error.is_some()
+    });
+    assert!(
+        fake.sent.lock().unwrap()[0]
+            .text
+            .ends_with(&crate::envoy::drafts::auto_attribution())
+    );
+}
+
+#[test]
+fn outside_agent_comms_the_ruling_follows_up_only_where_the_request_posted() {
+    use crate::envoy::settings::Rule;
+    for checked in [true, false] {
+        let dir = tempfile::tempdir().unwrap();
+        let (mut core, fake) = ruling_core(dir.path());
+        let id = reach_out(
+            &mut core,
+            json!({"to":"Avery agent","ask":"#12 merged at 09:00 UTC.","why":"Fixture"}),
+        );
+        let first = route_internal(&mut core, &id, "C123");
+        assert!(first.auto_at_ms.is_none());
+        core.panel_action(
+            crate::ui::envoy::DraftAction::Approve {
+                id: first.id.clone(),
+                revision: first.revision,
+                text: first.text.clone(),
+            },
+            false,
+            |_| false,
+        )
+        .1
+        .unwrap();
+        drain(&mut core, |c| c.requests()[0].reply_after_us.is_some());
+        assert_eq!(fake.sent.lock().unwrap().len(), 1);
+        reach_out(
+            &mut core,
+            json!({"to":"Avery agent","ask":"CI passed on #12 at 09:30 UTC.","why":"Fixture","request_id":id}),
+        );
+        let draft = if checked {
+            route_internal(&mut core, &id, "C123")
+        } else {
+            // A thread the worker didn't check is not the request's own.
+            let args = json!({"id":id,"conversation":"C123","destination_kind":"agent","rationale":"Routine","content_kind":"factual"});
+            let result = core
+                .route(
+                    &args,
+                    &crate::envoy::slack::threads::ResolvedDestination {
+                        conversation: "C123".into(),
+                        person: false,
+                        internal: Ok(()),
+                        thread: None,
+                    },
+                )
+                .unwrap();
+            serde_json::from_value(result["draft"].clone()).unwrap()
+        };
+        if checked {
+            assert_eq!(draft.rule, Some(Rule::Ruling), "{:?}", draft.hold);
+        } else {
+            assert!(draft.auto_at_ms.is_none());
+            assert_eq!(
+                draft.hold.as_deref(),
+                Some("the request has not posted in this thread")
+            );
+        }
+    }
+}
+
+#[test]
+fn a_thread_the_request_only_names_or_a_failed_channel_check_never_takes_the_ruling() {
+    use crate::envoy::settings::Rule;
+    let dir = tempfile::tempdir().unwrap();
+    let (mut core, _fake) = ruling_core(dir.path());
+    // A dwarf names a thread it never posted in; the channel check passes.
+    let id = reach_out(
+        &mut core,
+        json!({"to":"Avery agent","ask":"#12 merged at 09:00 UTC.","why":"Fixture","thread":"https://example.slack.com/archives/C123/p1790000000000100"}),
+    );
+    let named = route_internal(&mut core, &id, "C123");
+    assert!(named.auto_at_ms.is_none() && named.rule.is_none());
+    assert_eq!(
+        named.hold.as_deref(),
+        Some("the request has not posted in this thread")
+    );
+    // A confirmed thread whose channel fails the check holds with that reason.
+    let dir = tempfile::tempdir().unwrap();
+    let (mut core, fake) = ruling_core(dir.path());
+    let id = reach_out(
+        &mut core,
+        json!({"to":"Avery agent","ask":"#12 merged at 09:00 UTC.","why":"Fixture"}),
+    );
+    let first = route_internal(&mut core, &id, "C123");
+    core.panel_action(
+        crate::ui::envoy::DraftAction::Approve {
+            id: first.id.clone(),
+            revision: first.revision,
+            text: first.text.clone(),
+        },
+        false,
+        |_| false,
+    )
+    .1
+    .unwrap();
+    drain(&mut core, |c| c.requests()[0].reply_after_us.is_some());
+    assert_eq!(fake.sent.lock().unwrap().len(), 1);
+    reach_out(
+        &mut core,
+        json!({"to":"Avery agent","ask":"CI passed on #12 at 09:30 UTC.","why":"Fixture","request_id":id}),
+    );
+    let thread = core.requests()[0].thread.clone();
+    let args = json!({"id":id,"conversation":"C123","destination_kind":"agent","rationale":"Routine","content_kind":"factual"});
+    let result = core
+        .route(
+            &args,
+            &crate::envoy::slack::threads::ResolvedDestination {
+                conversation: "C123".into(),
+                person: false,
+                internal: Err("channel is shared or not an internal channel".into()),
+                thread,
+            },
+        )
+        .unwrap();
+    let shared: Draft = serde_json::from_value(result["draft"].clone()).unwrap();
+    assert_ne!(shared.rule, Some(Rule::Ruling));
+    assert_eq!(
+        shared.hold.as_deref(),
+        Some("channel is shared or not an internal channel")
+    );
+}
+
+#[test]
+fn an_automatic_ask_without_a_durable_record_stays_manual_and_holds_at_due_time() {
+    use crate::envoy::settings::AGENT_COMMS;
+    for ruling in [true, false] {
+        let dir = tempfile::tempdir().unwrap();
+        let (mut core, fake) = ruling_core(dir.path());
+        core.settings.ruling = ruling;
+        let store = core.auto_replies.take();
+        let id = reach_out(
+            &mut core,
+            json!({"to":"Avery agent","ask":"#12 merged at 09:00 UTC.","why":"Fixture"}),
+        );
+        let draft = route_internal(&mut core, &id, AGENT_COMMS);
+        assert!(draft.auto_at_ms.is_none(), "{ruling}");
+        core.auto_replies = store;
+        // A ruling ask whose record is gone by its due time holds.
+        let id = reach_out(
+            &mut core,
+            json!({"to":"Avery agent","ask":"CI passed on #13.","why":"Fixture"}),
+        );
+        let draft = route_internal(&mut core, &id, AGENT_COMMS);
+        assert!(draft.auto_at_ms.is_some(), "{ruling}");
+        if ruling {
+            core.auto_replies = None;
+            core.auto_approve(draft.auto_at_ms.unwrap()).unwrap();
+            let held = core.drafts().iter().find(|d| d.id == draft.id).unwrap();
+            assert_eq!(
+                held.hold.as_deref(),
+                Some("automatic-send record unavailable")
+            );
+            assert!(fake.sent.lock().unwrap().is_empty());
+        }
+    }
+}
+
+#[test]
+fn deleting_a_request_cancels_its_scheduled_asks_record() {
+    use crate::envoy::settings::AGENT_COMMS;
+    let dir = tempfile::tempdir().unwrap();
+    let (mut core, _fake) = ruling_core(dir.path());
+    let id = reach_out(
+        &mut core,
+        json!({"to":"Avery agent","ask":"#12 merged at 09:00 UTC.","why":"Fixture"}),
+    );
+    route_internal(&mut core, &id, AGENT_COMMS);
+    core.delete_request(&id).unwrap();
+    drain(&mut core, |c| {
+        c.auto_replies()[0].status == crate::envoy::auto_reply::Status::Cancelled
+    });
 }

@@ -1,5 +1,6 @@
 use super::*;
 use crate::envoy::auto_reply::{self, Context, Identity, Record, Request, Status, Store, Verified};
+use crate::envoy::settings::Rule;
 
 /// How long a reply awaiting its re-check waits for a starting or replacement session or the
 /// user's Slack id.
@@ -101,6 +102,13 @@ impl AppEnvoy {
                 notified: false,
                 reason: Some(reason.clone()),
                 findings: vec![],
+                rule: if self.settings.ruling {
+                    Rule::Ruling
+                } else {
+                    Rule::Factual
+                },
+                requester: None,
+                karl_asked: None,
             };
             let id = record.draft_id.clone();
             let missing_link = record.thread_link.is_empty();
@@ -111,14 +119,14 @@ impl AppEnvoy {
                 && self
                     .worker()
                     .and_then(|w| {
-                        w.submit(Work::RefusalLink {
+                        w.submit(Work::RecordLink {
                             id: id.clone(),
                             event,
                         })
                     })
                     .is_ok()
             {
-                self.pending_refusal_links.insert(id);
+                self.pending_record_links.insert(id);
             }
             return Err(format!("Auto-reply refused: {reason}"));
         }
@@ -158,12 +166,12 @@ impl AppEnvoy {
                 attempt: mark.as_ref().map_or(0, |(n, _)| *n),
                 ..Default::default()
             };
-            if request.sources.len() > 20
+            let oversized = request.sources.len() > 20
                 || request
                     .sources
                     .iter()
-                    .any(|s| s.reference.chars().count() > 1000)
-            {
+                    .any(|s| s.reference.chars().count() > 1000);
+            if oversized {
                 request.sources.clear();
             }
             draft.auto_reply = Some(request);
@@ -173,6 +181,9 @@ impl AppEnvoy {
                 Err("auto-reply store unavailable".into())
             } else if malformed {
                 Err("sources must have a recognized kind and string ref".into())
+            } else if oversized && self.settings.ruling {
+                // Cleared sources would otherwise pass the ruling, which needs none.
+                Err("supply at most 20 bounded sources".into())
             } else {
                 self.check_auto_reply(&event, &draft)
             };
@@ -241,12 +252,7 @@ impl AppEnvoy {
                 revision,
                 thread: draft.thread_ts.clone(),
             });
-            if matches!(
-                self.settings.draft_approval(&draft),
-                crate::envoy::settings::ApprovalMode::Approve
-            ) {
-                return Err("destination policy requires manual approval".into());
-            }
+            let (rule, _) = self.settings.auto_send(&draft, self.user_id(), true)?;
             let record = Record {
                 draft_id: id.into(),
                 event_id: event.id(),
@@ -265,6 +271,9 @@ impl AppEnvoy {
                 notified: false,
                 reason: None,
                 findings: self.evidence(&draft.auto_reply.as_ref().unwrap().sources),
+                rule,
+                requester: None,
+                karl_asked: None,
             };
             self.auto_replies
                 .as_mut()
@@ -287,22 +296,23 @@ impl AppEnvoy {
             .ok_or_else(|| "event is no longer retained".into())
     }
 
-    fn hold_with_notice(&mut self, id: &str, reason: &str) -> Result<Incoming, String> {
+    pub(super) fn hold_with_notice(&mut self, id: &str, reason: &str) -> Result<Incoming, String> {
         self.hold_auto_reply(id, reason)?;
         let draft = self.queue()?.get(id).cloned().ok_or("draft disappeared")?;
         Ok(self.draft_notice(&json!(draft)))
     }
 
-    pub(super) fn cancel_auto_replies(&mut self, reason: &str) -> Result<(), String> {
+    /// Holds the pending or queued automatic sends `stale` picks.
+    pub(super) fn cancel_automatic(
+        &mut self,
+        reason: &str,
+        stale: impl Fn(&Draft) -> bool,
+    ) -> Result<(), String> {
         let drafts: Vec<_> = self
             .drafts()
             .iter()
             .filter(|d| {
-                d.kind == DraftKind::Reply
-                    && d.auto_reply.as_ref().is_some_and(|r| {
-                        r.verifying || r.verified.is_some() || d.automatic || d.auto_at_ms.is_some()
-                    })
-                    && matches!(d.status, DraftStatus::Pending | DraftStatus::Approved)
+                stale(d) && matches!(d.status, DraftStatus::Pending | DraftStatus::Approved)
             })
             .cloned()
             .collect();
@@ -323,6 +333,47 @@ impl AppEnvoy {
             }
         }
         error.map_or(Ok(()), Err)
+    }
+
+    /// Asks the worker for the permalink of an automatic ask's thread once it has posted.
+    pub(super) fn link_ask_record(
+        &mut self,
+        id: &str,
+        receipt: &crate::envoy::channel::SendReceipt,
+    ) {
+        let unlinked = self.auto_replies().iter().any(|r| {
+            r.draft_id == id
+                && r.requester.is_some()
+                && r.thread_link.is_empty()
+                && r.status == Status::Sent
+        });
+        if !unlinked {
+            return;
+        }
+        let thread_ts = self.queue().ok().and_then(|q| q.get(id)?.thread_ts.clone());
+        let event = InboundEvent {
+            channel_kind: "slack".into(),
+            conversation: receipt.conversation.clone(),
+            ts: receipt.ts.clone(),
+            thread_ts,
+            user: String::new(),
+            user_name: String::new(),
+            text: String::new(),
+            kind: crate::envoy::channel::EventKind::ThreadReply,
+            permalink: None,
+        };
+        if self
+            .worker()
+            .and_then(|w| {
+                w.submit(Work::RecordLink {
+                    id: id.into(),
+                    event,
+                })
+            })
+            .is_ok()
+        {
+            self.pending_record_links.insert(id.into());
+        }
     }
 
     pub(super) fn reconcile_auto_replies(&mut self, restarting: bool) -> Result<(), String> {
@@ -420,7 +471,7 @@ impl AppEnvoy {
             .iter()
             .filter(|r| {
                 !r.notified
-                    && !self.pending_refusal_links.contains(&r.draft_id)
+                    && !self.pending_record_links.contains(&r.draft_id)
                     && matches!(r.status, Status::Sent | Status::DryRun | Status::Refused)
             })
             .cloned()
@@ -430,8 +481,16 @@ impl AppEnvoy {
             let refused = record.status == Status::Refused;
             let title = if refused {
                 format!("Envoy refused a draft for {}", record.asker_name)
+            } else if record.requester.is_some() {
+                format!("Envoy sent an ask to {}", record.asker_name)
             } else {
                 format!("Envoy replied to {}", record.asker_name)
+            };
+            let status = match (record.status, record.rule) {
+                (Status::DryRun, Rule::Ruling) => "Would have sent under the ruling (dry run)",
+                (Status::DryRun, _) => "Would have sent (dry run)",
+                (_, Rule::Ruling) => "Sent under the ruling",
+                _ => "Sent",
             };
             let body = if refused {
                 format!(
@@ -440,6 +499,8 @@ impl AppEnvoy {
                     record.conversation,
                     record.reason.as_deref().unwrap_or("secret-shaped value")
                 )
+            } else if let Some(requester) = &record.requester {
+                format!("Asked by {requester}\n{status}: {}", record.text)
             } else {
                 let evidence: String = record
                     .findings
@@ -447,15 +508,8 @@ impl AppEnvoy {
                     .map(|e| format!("Evidence: {}#{} ({})\n", e.job, e.fact, e.transcript))
                     .collect();
                 format!(
-                    "{evidence}{} asked: {}\n{}: {}",
-                    record.asker_name,
-                    record.question,
-                    if record.status == Status::DryRun {
-                        "Would have sent (dry run)"
-                    } else {
-                        "Sent"
-                    },
-                    record.text
+                    "{evidence}{} asked: {}\n{status}: {}",
+                    record.asker_name, record.question, record.text
                 )
             };
             let mut notice = Incoming::new(
