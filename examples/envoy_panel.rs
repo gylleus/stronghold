@@ -1,5 +1,9 @@
 //! Synthetic Envoy panel: `cargo run --example envoy_panel -- [--outbox] [--highlight] [--shot path.png]`.
+//! Headless inbox captures: `cargo run --example envoy_panel -- --headless DIR [--collapse-all]`.
 //! Decisions only change these in-memory fixtures; no app services or delivery are started.
+
+#[path = "support/headless.rs"]
+mod headless;
 
 use std::time::{Duration, Instant};
 
@@ -191,8 +195,57 @@ fn request_fixtures(outbox: bool) -> Vec<stronghold::envoy::requests::Request> {
     vec![base, sent, binding, orphan]
 }
 
+// Synthetic requests only; no Slack, app services, or native window.
+fn capture_inbox(directory: &str, collapse_all: bool) {
+    std::fs::create_dir_all(directory).unwrap();
+    let gpu = headless::Gpu::new();
+    for size in [[1200, 1100], [390, 844]] {
+        let ctx = egui::Context::default();
+        stronghold::ui::theme::install(&ctx);
+        ctx.set_theme(egui::Theme::Dark);
+        let (mut drafts, inbox) = fixtures(false);
+        drafts.truncate(1);
+        let now = stronghold::control::server::now_ms();
+        drafts[0].updated_ms = now - 300_000;
+        let mut requests = request_fixtures(false);
+        requests = vec![requests[1].clone()];
+        for i in 1..10 {
+            let mut request = requests[0].clone();
+            request.id = format!("envoy-request-{}", i + 2);
+            request.to = format!("Release review {}", i + 1);
+            requests.push(request);
+        }
+        for request in &mut requests {
+            request.turns[0].created_ms = now - 7_200_000;
+        }
+        let mut panel = DraftsPanel::default();
+        panel.set_requests(&requests);
+        let mut capture = headless::Capture::new(&gpu, &ctx, size);
+        let mut draw = |ui: &mut egui::Ui| {
+            panel.show(ui, &drafts, &inbox, false, None);
+        };
+        for f in 0..4 {
+            capture.frame(
+                headless::input(size, 10.0 + f as f64 * 0.1, vec![]),
+                &mut draw,
+            );
+        }
+        if collapse_all {
+            capture.click("Collapse all", &mut draw);
+        }
+        capture.save(&format!("{directory}/{}x{}.png", size[0], size[1]));
+    }
+}
+
 fn main() -> eframe::Result {
     let args: Vec<String> = std::env::args().skip(1).collect();
+    if let Some(i) = args.iter().position(|a| a == "--headless") {
+        capture_inbox(
+            args.get(i + 1).expect("--headless OUTPUT_DIRECTORY"),
+            args.iter().any(|a| a == "--collapse-all"),
+        );
+        return Ok(());
+    }
     let shot = args
         .iter()
         .position(|a| a == "--shot")

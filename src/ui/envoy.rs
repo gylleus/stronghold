@@ -71,6 +71,7 @@ enum Tab {
 
 #[derive(Default)]
 pub struct DraftsPanel {
+    expansion: HashMap<String, ItemExpansion>,
     edits: HashMap<String, String>,
     revisions: HashMap<String, u64>,
     feedback: HashMap<String, String>,
@@ -342,6 +343,13 @@ impl DraftsPanel {
 
     pub fn open_draft(&mut self, id: &str) {
         self.tab = Some(Tab::Inbox);
+        self.expansion.insert(
+            format!("draft:{id}"),
+            ItemExpansion {
+                open: true,
+                attention: true,
+            },
+        );
         self.highlighted_draft = Some(id.into());
         self.scroll_to_draft = true;
         self.missing_draft = false;
@@ -431,9 +439,18 @@ impl DraftsPanel {
                 self.scroll_to_draft = false;
             }
         });
+        let mut expand_all = None;
         if self.tab == Some(Tab::Inbox) {
-            if ui.button("Hide finished").on_hover_text(
-                "Hide finished requests, decided drafts, and messages older than 30 minutes; keep pending drafts."
+            ui.horizontal(|ui| {
+                if ui.button("Expand all").clicked() {
+                    expand_all = Some(true);
+                }
+                if ui.button("Collapse all").clicked() {
+                    expand_all = Some(false);
+                }
+            });
+            if ui.button("Hide handled items").on_hover_text(
+                "Hide handled items without stopping reply watches. Pending drafts stay; requests return when something changes."
             ).clicked() {
                 action = Some(DraftAction::ClearHandled);
             }
@@ -442,6 +459,20 @@ impl DraftsPanel {
             }
         }
         let items = self.items(drafts, inbox);
+        if let Some(open) = expand_all {
+            for (kind, ids) in [
+                ("request", &items.requests),
+                ("draft", &items.drafts),
+                ("event", &items.events),
+            ] {
+                for id in ids {
+                    self.expansion
+                        .entry(format!("{kind}:{id}"))
+                        .or_default()
+                        .open = open;
+                }
+            }
+        }
         if self
             .clear_confirmation
             .as_ref()
@@ -492,88 +523,16 @@ impl DraftsPanel {
         egui::ScrollArea::vertical()
             .id_salt(("envoy", self.tab == Some(Tab::Inbox)))
             .show(ui, |ui| {
-                let inbox_tab = self.tab == Some(Tab::Inbox);
-                for request in self
-                    .requests
-                    .iter()
-                    .filter(|r| items.requests.contains(&r.id))
-                {
-                    ui.push_id(&request.id, |ui| {
-                        egui::Frame::group(ui.style()).show(ui, |ui| {
-                            ui.strong(format!(
-                                "{} · {} · {}",
-                                request.id,
-                                request_status_label(request.status),
-                                request.to
-                            ));
-                            ui.label(format!(
-                                "Asked by {}",
-                                request
-                                    .bound_requester()
-                                    .map_or("unknown", |r| r.label.as_str())
-                            ));
-                            if let Some(error) = self.errors.get(&request.id) {
-                                ui.colored_label(ui.visuals().error_fg_color, error);
-                            }
-                            if request.close_requested {
-                                ui.weak(if dry_run {
-                                    "Dry run: marked done; Slack subscription kept"
-                                } else {
-                                    "Stopping reply watch…"
-                                });
-                            }
-                            for turn in &request.turns {
-                                instruction(ui, turn.karl_asked.as_deref());
-                                if let Some(draft) = drafts
-                                    .iter()
-                                    .find(|d| Some(&d.id) == turn.draft_id.as_ref())
-                                {
-                                    approval(ui, draft);
-                                }
-                                ui.label(format!("Why: {}", turn.why));
-                                ui.label(&turn.ask);
-                                if let Some(error) = &turn.error {
-                                    ui.colored_label(ui.visuals().error_fg_color, error);
-                                }
-                            }
-                            for reply in &request.deliveries {
-                                if reply.inbox {
-                                    ui.strong("Reply for a finished or unknown dwarf");
-                                }
-                                ui.label(&reply.text);
-                                if reply.dry_run {
-                                    ui.weak("Dry run: reply recorded without terminal delivery");
-                                }
-                            }
-                            if inbox_tab {
-                                if let Some(proposal) = &request.binding_proposal {
-                                    let thread = &proposal.preview.thread;
-                                    ui.strong(format!(
-                                        "Route replies from {} / {} to {}?",
-                                        thread.conversation, thread.ts, proposal.requester.label
-                                    ));
-                                    ui.label(&proposal.preview.first_line);
-                                    ui.weak(format!("Terminal: {}", proposal.requester.handle()));
-                                    slack_link(ui, Some(&proposal.preview.slack_link));
-                                    ui.label(format!("Envoy reason: {}", proposal.reason));
-                                }
-                                if request.bound_requester().is_none() && !request.orphan_kept {
-                                    ui.strong("No dwarf owns this thread");
-                                }
-                            }
-                            if let Some(next) = request_actions(ui, request, inbox_tab, ready) {
-                                action = Some(next);
-                            }
-                        });
-                    });
-                    ui.add_space(8.0);
-                }
                 if self.tab == Some(Tab::Inbox) {
                     let mut cards = 0;
-                    for draft in drafts {
-                        if !items.drafts.contains(&draft.id) {
-                            continue;
-                        }
+                    let mut visible_drafts: Vec<_> = drafts
+                        .iter()
+                        .filter(|d| items.drafts.contains(&d.id))
+                        .collect();
+                    visible_drafts.sort_by_key(|d| {
+                        !matches!(d.status, DraftStatus::Pending | DraftStatus::Failed)
+                    });
+                    for draft in visible_drafts {
                         cards += 1;
                         let highlighted = self.highlighted_draft.as_deref() == Some(&draft.id);
                         ui.push_id(&draft.id, |ui| {
@@ -587,6 +546,19 @@ impl DraftsPanel {
                                     .fill(ui.visuals().selection.bg_fill.gamma_multiply(0.25));
                             }
                             let card = frame.show(ui, |ui| {
+                                if !item_header(
+                                    ui,
+                                    &mut self.expansion,
+                                    format!("draft:{}", draft.id),
+                                    &draft_summary(draft, inbox),
+                                    matches!(
+                                        draft.status,
+                                        DraftStatus::Pending | DraftStatus::Failed
+                                    ),
+                                    expand_all,
+                                ) {
+                                    return;
+                                }
                                 if highlighted {
                                     ui.strong("Selected draft");
                                 }
@@ -629,10 +601,27 @@ impl DraftsPanel {
                     if cards == 0 {
                         ui.weak("No decisions waiting for you.");
                     }
-                    if let Some(next) = recent_messages(ui, inbox, &self.errors, ready) {
+                    if let Some(next) =
+                        self.request_cards(ui, drafts, &items, dry_run, ready, expand_all)
+                    {
+                        action = Some(next);
+                    }
+                    if let Some(next) = recent_messages(
+                        ui,
+                        inbox,
+                        &self.errors,
+                        ready,
+                        &mut self.expansion,
+                        expand_all,
+                    ) {
                         action = Some(next);
                     }
                 } else {
+                    if let Some(next) =
+                        self.request_cards(ui, drafts, &items, dry_run, ready, expand_all)
+                    {
+                        action = Some(next);
+                    }
                     let mut history: Vec<_> = drafts
                         .iter()
                         .rev()
@@ -707,6 +696,118 @@ impl DraftsPanel {
             .inner;
         if action.is_some() {
             self.last_action_at = Some(now);
+        }
+        action
+    }
+
+    fn request_cards(
+        &mut self,
+        ui: &mut Ui,
+        drafts: &[Draft],
+        items: &PanelItems,
+        dry_run: bool,
+        ready: bool,
+        expand_all: Option<bool>,
+    ) -> Option<DraftAction> {
+        let mut action = None;
+        let inbox_tab = self.tab == Some(Tab::Inbox);
+        let mut requests: Vec<_> = self
+            .requests
+            .iter()
+            .filter(|r| items.requests.contains(&r.id))
+            .collect();
+        requests.sort_by_key(|r| !(request_needs_attention(r) || self.errors.contains_key(&r.id)));
+        let mut quiet_heading = false;
+        for request in requests {
+            let needs_attention =
+                request_needs_attention(request) || self.errors.contains_key(&request.id);
+            if inbox_tab && !needs_attention && !quiet_heading {
+                ui.strong("In progress · nothing to do");
+                ui.weak("Sent requests stay here so the Envoy can route replies to their dwarf.");
+                quiet_heading = true;
+            }
+            ui.push_id(&request.id, |ui| {
+                egui::Frame::group(ui.style()).show(ui, |ui| {
+                    if inbox_tab
+                        && !item_header(
+                            ui,
+                            &mut self.expansion,
+                            format!("request:{}", request.id),
+                            &request_summary(request),
+                            needs_attention,
+                            expand_all,
+                        )
+                    {
+                        return;
+                    }
+                    ui.label(request_state(request));
+                    ui.strong(format!(
+                        "{} · {} · {}",
+                        request.id,
+                        request_status_label(request.status),
+                        request.to
+                    ));
+                    ui.label(format!(
+                        "Asked by {}",
+                        request
+                            .bound_requester()
+                            .map_or("unknown", |r| r.label.as_str())
+                    ));
+                    if let Some(error) = self.errors.get(&request.id) {
+                        ui.colored_label(ui.visuals().error_fg_color, error);
+                    }
+                    if request.close_requested {
+                        ui.weak(if dry_run {
+                            "Dry run: marked done; Slack subscription kept"
+                        } else {
+                            "Stopping reply watch…"
+                        });
+                    }
+                    for turn in &request.turns {
+                        instruction(ui, turn.karl_asked.as_deref());
+                        if let Some(draft) = drafts
+                            .iter()
+                            .find(|d| Some(&d.id) == turn.draft_id.as_ref())
+                        {
+                            approval(ui, draft);
+                        }
+                        ui.label(format!("Why: {}", turn.why));
+                        ui.label(&turn.ask);
+                        if let Some(error) = &turn.error {
+                            ui.colored_label(ui.visuals().error_fg_color, error);
+                        }
+                    }
+                    for reply in &request.deliveries {
+                        if reply.inbox {
+                            ui.strong("Reply for a finished or unknown dwarf");
+                        }
+                        ui.label(&reply.text);
+                        if reply.dry_run {
+                            ui.weak("Dry run: reply recorded without terminal delivery");
+                        }
+                    }
+                    if inbox_tab {
+                        if let Some(proposal) = &request.binding_proposal {
+                            let thread = &proposal.preview.thread;
+                            ui.strong(format!(
+                                "Route replies from {} / {} to {}?",
+                                thread.conversation, thread.ts, proposal.requester.label
+                            ));
+                            ui.label(&proposal.preview.first_line);
+                            ui.weak(format!("Terminal: {}", proposal.requester.handle()));
+                            slack_link(ui, Some(&proposal.preview.slack_link));
+                            ui.label(format!("Envoy reason: {}", proposal.reason));
+                        }
+                        if request.bound_requester().is_none() && !request.orphan_kept {
+                            ui.strong("No dwarf owns this thread");
+                        }
+                    }
+                    if let Some(next) = request_actions(ui, request, inbox_tab, ready) {
+                        action = Some(next);
+                    }
+                });
+            });
+            ui.add_space(8.0);
         }
         action
     }
@@ -922,6 +1023,184 @@ impl DraftsPanel {
     }
 }
 
+#[derive(Default)]
+struct ItemExpansion {
+    open: bool,
+    attention: bool,
+}
+
+fn item_header(
+    ui: &mut Ui,
+    expansion: &mut HashMap<String, ItemExpansion>,
+    key: String,
+    summary: &str,
+    default_open: bool,
+    expand_all: Option<bool>,
+) -> bool {
+    let state = expansion.entry(key.clone()).or_insert(ItemExpansion {
+        open: default_open,
+        attention: default_open,
+    });
+    if default_open && !state.attention {
+        state.open = true;
+    }
+    state.attention = default_open;
+    if let Some(open) = expand_all {
+        state.open = open;
+    }
+    ui.push_id(key, |ui| {
+        let label = format!("{} {summary}", if state.open { "▾" } else { "▸" });
+        if ui
+            .add_sized(
+                [ui.available_width(), 0.0],
+                egui::Button::new(egui::RichText::new(label).strong())
+                    .wrap_mode(egui::TextWrapMode::Truncate),
+            )
+            .on_hover_text(format!(
+                "{summary}\nClick to {}",
+                if state.open { "collapse" } else { "expand" }
+            ))
+            .clicked()
+        {
+            state.open = !state.open;
+        }
+    });
+    state.open
+}
+
+fn age_label(at_ms: i64) -> String {
+    let minutes = crate::control::server::now_ms()
+        .saturating_sub(at_ms)
+        .max(0)
+        / 60_000;
+    match minutes {
+        0 => "just now".into(),
+        1..60 => format!("{minutes}m ago"),
+        60..1440 => format!("{}h ago", minutes / 60),
+        _ => format!("{}d ago", minutes / 1440),
+    }
+}
+
+fn request_needs_attention(request: &crate::envoy::requests::Request) -> bool {
+    use crate::envoy::requests::Status;
+    !request.settled
+        && !request.close_requested
+        && (request.binding_proposal.is_some()
+            || (request.bound_requester().is_none() && !request.orphan_kept)
+            || request.deliveries.iter().any(|d| d.inbox)
+            || matches!(request.status, Status::Drafted | Status::Failed)
+            || request
+                .turns
+                .iter()
+                .any(|t| matches!(t.status, Status::Drafted | Status::Failed)))
+}
+
+fn request_state(request: &crate::envoy::requests::Request) -> String {
+    use crate::envoy::requests::Status;
+    if request.close_requested && !request.settled {
+        return "Stop requested · see reply watch status below".into();
+    }
+    if request.settled {
+        return "Done · no longer routing replies · nothing to do".into();
+    }
+    if request.binding_proposal.is_some() {
+        return "Needs you · approve or decline reply routing".into();
+    }
+    if request.deliveries.iter().any(|d| d.inbox) {
+        return "Needs you · review a reply with no active dwarf".into();
+    }
+    if request.status == Status::Failed || request.turns.iter().any(|t| t.status == Status::Failed)
+    {
+        return "Send failed · review the error below".into();
+    }
+    if request.status == Status::Drafted
+        || request.turns.iter().any(|t| t.status == Status::Drafted)
+    {
+        return "Draft ready · review the draft above".into();
+    }
+    if request.bound_requester().is_none() && !request.orphan_kept {
+        return "Needs you · choose Keep watching or Stop watching".into();
+    }
+    match request.status {
+        Status::Queued => "Queued · waiting for the Envoy · nothing to do".into(),
+        Status::Approved => "Sending · nothing to do".into(),
+        Status::Sent | Status::Answered | Status::Declined => {
+            let status = match request.status {
+                Status::Sent if request.turns.last().is_some_and(|t| t.dry_run) => {
+                    "Recorded in dry run; not sent"
+                }
+                Status::Sent if request.adopted_ms.is_some() && request.turns.is_empty() => {
+                    "Thread adopted"
+                }
+                Status::Sent => "Sent",
+                Status::Answered => "Reply received",
+                _ => "Not sent",
+            };
+            if request.thread.is_some() {
+                let destination = request.bound_requester().map_or_else(
+                    || "keep here".to_owned(),
+                    |r| format!("route to {}", r.label),
+                );
+                format!("{status} · watching for replies to {destination} · nothing to do")
+            } else {
+                format!("{status} · no reply watch · nothing to do")
+            }
+        }
+        Status::Drafted | Status::Failed => unreachable!(),
+    }
+}
+
+fn request_summary(request: &crate::envoy::requests::Request) -> String {
+    let who = request
+        .bound_requester()
+        .map_or("No dwarf", |r| r.label.as_str());
+    let age = request
+        .turns
+        .last()
+        .map(|t| ("requested", t.created_ms))
+        .or(request.adopted_ms.map(|at| ("tracked", at)))
+        .map_or_else(
+            || "age unknown".into(),
+            |(label, at)| format!("{label} {}", age_label(at)),
+        );
+    let channel = request
+        .thread
+        .as_ref()
+        .map_or(request.to.as_str(), |t| t.conversation.as_str());
+    format!(
+        "{who} · {} / {channel} · {} · {age}",
+        request.to,
+        request_state(request)
+    )
+}
+
+fn draft_summary(draft: &Draft, inbox: &Inbox) -> String {
+    let event = draft
+        .in_reply_to
+        .as_ref()
+        .and_then(|r| inbox.get(&format!("{}:{}", r.conversation, r.ts)));
+    let who = draft
+        .request
+        .as_ref()
+        .map(|r| r.requester.as_str())
+        .or(event.map(|e| e.user_name.as_str()))
+        .unwrap_or("Envoy");
+    let destination = draft
+        .conversation
+        .as_deref()
+        .or(draft.in_reply_to.as_ref().map(|r| r.conversation.as_str()))
+        .unwrap_or(match draft.kind {
+            DraftKind::TaskProposal => "Task for the King",
+            DraftKind::LedgerProposal => "Ledger",
+            _ => "Slack",
+        });
+    format!(
+        "{who} · {destination} · {} · updated {}",
+        status_label(draft.status),
+        age_label(draft.updated_ms)
+    )
+}
+
 fn request_actions(
     ui: &mut Ui,
     request: &crate::envoy::requests::Request,
@@ -959,14 +1238,16 @@ fn request_actions(
                 action = Some(DraftAction::Keep(request.id.clone()));
             }
             if ui
-                .button("Hide")
-                .on_hover_text("Hide until something new happens in it")
+                .button("Hide until update")
+                .on_hover_text(
+                    "Hide this request; keep routing replies. It returns when something changes.",
+                )
                 .clicked()
             {
                 action = Some(DraftAction::DismissRequest(request.id.clone()));
             }
             if ui
-                .button("Mark done")
+                .button("Stop watching")
                 .on_hover_text("Stop watching this thread for replies")
                 .clicked()
             {
@@ -977,7 +1258,7 @@ fn request_actions(
         if delete_button(
             ui,
             ready,
-            "Delete this request, its drafts, and its reply watch",
+            "Permanently delete this request and its drafts, and stop its reply watch",
         ) {
             action = Some(DraftAction::DeleteRequest(request.id.clone()));
         }
@@ -1119,28 +1400,36 @@ fn recent_messages(
     inbox: &Inbox,
     errors: &HashMap<String, String>,
     ready: bool,
+    expansion: &mut HashMap<String, ItemExpansion>,
+    expand_all: Option<bool>,
 ) -> Option<DraftAction> {
     let mut action = None;
     egui::CollapsingHeader::new("Recent messages")
         .id_salt("envoy_recent_messages")
+        .open(expand_all)
         .default_open(false)
         .show(ui, |ui| {
             if inbox.open_events().next().is_none() {
                 ui.weak("No incoming messages yet.");
             }
             for event in inbox.open_events().rev() {
-                let time = crate::envoy::inbox::timestamp_us(&event.ts)
-                    .and_then(|us| jiff::Timestamp::from_microsecond(us).ok())
-                    .map(|t| {
-                        t.to_zoned(jiff::tz::TimeZone::system())
-                            .strftime("%b %d %H:%M")
-                            .to_string()
-                    })
-                    .unwrap_or_else(|| event.ts.clone());
-                ui.strong(format!(
-                    "{} · {} · {time}",
+                let age = crate::envoy::inbox::timestamp_us(&event.ts)
+                    .map(|us| age_label(us / 1000))
+                    .unwrap_or_else(|| "age unknown".into());
+                let summary = format!(
+                    "{} · {} · Received · {age}",
                     event.user_name, event.conversation
-                ));
+                );
+                if !item_header(
+                    ui,
+                    expansion,
+                    format!("event:{}", event.id()),
+                    &summary,
+                    false,
+                    expand_all,
+                ) {
+                    continue;
+                }
                 let first_line: String = event
                     .text
                     .lines()
@@ -1197,7 +1486,7 @@ fn request_status_label(status: crate::envoy::requests::Status) -> &'static str 
         Status::Queued => "Waiting for the Envoy",
         Status::Drafted => "Draft ready for you",
         Status::Approved => "Sending",
-        Status::Sent => "Sent, waiting for a reply",
+        Status::Sent => "Sent",
         Status::Answered => "Answered",
         Status::Declined => "Declined by the Envoy",
         Status::Failed => "Failed to send",
@@ -1343,6 +1632,147 @@ mod tests {
         assert!(h.click("Delete").is_none());
     }
 
+    fn watching_request(id: &str) -> crate::envoy::requests::Request {
+        use crate::envoy::requests::{Request, Requester, Status, Thread};
+        Request {
+            id: id.into(),
+            to: "Release review".into(),
+            requester: Some(
+                Requester::from_origin(crate::review::mark::Origin {
+                    terminal_handle: Some("Build dwarf".into()),
+                    ..Default::default()
+                })
+                .unwrap(),
+            ),
+            binding_approved: true,
+            binding_sequence: 0,
+            binding_proposal: None,
+            turns: vec![],
+            thread: Some(Thread {
+                conversation: "C123".into(),
+                ts: "1.000001".into(),
+            }),
+            status: Status::Sent,
+            settled: false,
+            adopted_ms: None,
+            reply_after_us: Some(1_000_001),
+            orphan_kept: false,
+            close_requested: false,
+            deliveries: vec![],
+        }
+    }
+
+    #[test]
+    fn quiet_requests_start_collapsed_below_drafts_and_remember_individual_choices() {
+        let mut h = Harness::new(vec![reply()]);
+        let requests: Vec<_> = (0..10)
+            .map(|i| watching_request(&format!("request-{i}")))
+            .collect();
+        h.panel.set_requests(&requests);
+        assert!(h.visible("Send"));
+        assert!(!h.visible("Stop watching"));
+        let output = h.frame(vec![]).0;
+        assert!(
+            text_center(&output, "Send").unwrap().y
+                < text_center(&output, "In progress · nothing to do")
+                    .unwrap()
+                    .y
+        );
+        assert_eq!(h.panel.expansion.values().filter(|s| !s.open).count(), 10);
+        let header = format!("▸ {}", request_summary(&requests[0]));
+        assert!(h.click(&header).is_none());
+        assert!(h.visible("Stop watching"));
+        h.click("Outbox");
+        h.click("Inbox");
+        h.panel.open(&h.drafts);
+        assert!(h.visible("Stop watching"));
+        assert_eq!(h.panel.expansion.values().filter(|s| !s.open).count(), 9);
+        assert_eq!(
+            h.click("Hide until update"),
+            Some(DraftAction::DismissRequest("request-0".into()))
+        );
+        assert_eq!(
+            h.click("Stop watching"),
+            Some(DraftAction::Settle("request-0".into()))
+        );
+    }
+
+    #[test]
+    fn bulk_collapse_covers_drafts_requests_events_and_keeps_edits() {
+        let mut h = Harness::new(vec![reply()]);
+        h.panel.set_requests(&[watching_request("request-1")]);
+        let event: crate::envoy::channel::InboundEvent =
+            serde_json::from_value(serde_json::json!({
+                "channel_kind":"slack", "conversation":"C123", "ts":"10.000001",
+                "user":"U1", "user_name":"Avery", "text":"Incoming fixture", "kind":"agent_comms"
+            }))
+            .unwrap();
+        h.inbox.insert(event);
+        h.panel.set_edit("envoy-draft-1", "Edited reply");
+        h.click("Expand all");
+        assert!(h.visible("Incoming fixture"));
+        assert!(h.visible("Stop watching"));
+        h.click("Collapse all");
+        assert!(!h.visible("Send"));
+        assert!(!h.visible("Stop watching"));
+        h.click("Recent messages");
+        assert!(!h.visible("Incoming fixture"));
+        assert!(h.panel.expansion.values().all(|s| !s.open));
+        h.click("Expand all");
+        assert_eq!(
+            h.click("Send"),
+            Some(DraftAction::Approve {
+                id: "envoy-draft-1".into(),
+                revision: 0,
+                text: "Edited reply".into()
+            })
+        );
+        h.click("Collapse all");
+        h.panel.open_draft("envoy-draft-1");
+        assert!(h.visible("Selected draft"));
+        assert!(h.visible("Send"));
+    }
+
+    #[test]
+    fn new_attention_opens_a_previously_quiet_request() {
+        let mut h = Harness::new(vec![]);
+        let mut request = watching_request("request-1");
+        h.panel.set_requests(&[request.clone()]);
+        assert!(!h.visible("Stop watching"));
+        request.requester = None;
+        h.panel.set_requests(&[request]);
+        assert!(h.visible("No dwarf owns this thread"));
+        assert!(h.visible("Keep watching"));
+    }
+
+    #[test]
+    fn request_explanations_distinguish_watching_settled_and_unowned_threads() {
+        let mut request = watching_request("request-1");
+        assert_eq!(
+            request_state(&request),
+            "Sent · watching for replies to route to Build dwarf · nothing to do"
+        );
+        assert!(!request_needs_attention(&request));
+        request.settled = true;
+        assert_eq!(
+            request_state(&request),
+            "Done · no longer routing replies · nothing to do"
+        );
+        request.settled = false;
+        request.requester = None;
+        assert!(request_needs_attention(&request));
+        assert!(request_state(&request).contains("Needs you"));
+        request.orphan_kept = true;
+        assert!(!request_needs_attention(&request));
+        assert!(request_state(&request).contains("keep here"));
+        request.status = crate::envoy::requests::Status::Failed;
+        assert!(request_needs_attention(&request));
+        assert_eq!(
+            request_state(&request),
+            "Send failed · review the error below"
+        );
+    }
+
     #[test]
     fn status_labels_explain_every_request_and_draft_state() {
         use crate::envoy::requests::Status;
@@ -1350,7 +1780,7 @@ mod tests {
             (Status::Queued, "Waiting for the Envoy"),
             (Status::Drafted, "Draft ready for you"),
             (Status::Approved, "Sending"),
-            (Status::Sent, "Sent, waiting for a reply"),
+            (Status::Sent, "Sent"),
             (Status::Answered, "Answered"),
             (Status::Declined, "Declined by the Envoy"),
             (Status::Failed, "Failed to send"),
@@ -1998,7 +2428,10 @@ mod tests {
             h.click("Keep watching"),
             Some(DraftAction::Keep(id.clone()))
         );
-        assert_eq!(h.click("Mark done"), Some(DraftAction::Settle(id.clone())));
+        assert_eq!(
+            h.click("Stop watching"),
+            Some(DraftAction::Settle(id.clone()))
+        );
         requests
             .change(&id, |r| {
                 r.settled = true;
@@ -2213,7 +2646,7 @@ mod tests {
         h.click("Inbox");
         assert!(h.visible("Recent messages"));
         assert!(!h.visible("Latest message"));
-        assert!(h.click("Recent messages").is_none());
+        assert!(h.click("Expand all").is_none());
         let output = h.frame(vec![]).0;
         assert!(
             text_center(&output, "Latest message").unwrap().y
@@ -2241,8 +2674,11 @@ mod tests {
             .unwrap();
         h.inbox.insert(event.clone());
         h.click("Inbox");
-        assert_eq!(h.click("Hide finished"), Some(DraftAction::ClearHandled));
-        h.click("Recent messages");
+        assert_eq!(
+            h.click("Hide handled items"),
+            Some(DraftAction::ClearHandled)
+        );
+        h.click("Expand all");
         assert!(h.visible("Queued event"));
         assert_eq!(h.click("Hide"), Some(DraftAction::DismissEvent(event.id())));
         h.inbox.resolve([event.id()]);
