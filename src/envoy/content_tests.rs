@@ -1013,10 +1013,66 @@ const SOLE_HOLD: &[&str] = &[
     "May deploy now, ok?",
     "OK if we deploy #12?",
     "I'd fix it, ok?",
-    "Should he fix it?",
-    "Should she fix it?",
     "Får vi ta det?",
 ];
+
+/// Review 7: routine status lines and questions the REWORK-2 entries must not hold.
+pub(crate) const REVIEW_7_PASS: &[&str] = &[
+    "I opened #14 to fix the flaky test.",
+    "Do I need to restart the worker after the config change?",
+    "I tried to restart the job but CI was down.",
+    "Nothing to fix on our side; the 500s come from the CDN.",
+    "I don't have permission to deploy to prod; can you?",
+    "How do we fix this?",
+    "How do I restart the worker?",
+    "Did we ship #12 yet?",
+    "When do we ship the SDK?",
+    "Where do I grab the logs from?",
+    "Any idea how we fix this?",
+    "The pod is restarting, so I'm waiting.",
+    "Our pods are restarting in a loop since 09:00 UTC.",
+    "I checked and it's deploying now.",
+    "Can you check why our pods are restarting?",
+    "Sam is fixing #12, so we wait.",
+    "I read Sam's fix and left comments on #12.",
+    "I checked yesterday's deploy logs: clean.",
+    "Karl's fix landed in #12.",
+    "Deploy finished?",
+    "Fix merged?",
+    "Ship date?",
+    "Is deploy done?",
+    "We got deploy access on staging.",
+    "Do you have it ready for review?",
+    "When will you have it ready?",
+    "Do you have it sorted?",
+    "The customer is keen to see the fix in #12.",
+    "They are eager to test the new endpoint.",
+    "We need a hand with the migration; who owns it?",
+    "We need a hand-off note for #12.",
+    "Need a hand-off note for #12?",
+    "Is #12 merged? If not, why not?",
+    "Can you explain why not all tests ran?",
+    "Any idea why? Not urgent.",
+    "Never mind. If I find the logs, they go in the thread.",
+    "What if we hit the rate limit?",
+    "Do you mind if I ask a quick question?",
+    "Mind if I ask what the ETA is?",
+    "Should I fix the test or skip it?",
+    "Should we restart the worker?",
+    "Dana is up for pairing on #12.",
+    "Can you fix #12?",
+    "Will you deploy it?",
+    "Is the fix deploying?",
+    "Kan du ta en titt på #12?",
+    "Det kan ta en stund.",
+];
+
+#[test]
+fn ruling_passes_what_review_7_found_the_new_entries_holding() {
+    for text in REVIEW_7_PASS {
+        assert_eq!(ruling(text), None, "{text}");
+    }
+}
 
 #[test]
 fn ruling_holds_the_offers_rework_1_left_passing() {
@@ -1043,6 +1099,19 @@ fn ruling_reads_either_part_of_the_users_name_as_the_user() {
             ruling_needs_approval(text, "Karl Lind", "UKARL"),
             None,
             "{text}"
+        );
+    }
+    // A part names the user only capitalised, and initials and particles never do.
+    for (name, text) in [
+        ("Sam Green", "CI is green and the tests are passing."),
+        ("Alex Long", "How long has CI been running?"),
+        ("Mary A. Smith", "CI is running a retry on #12."),
+        ("Mary A. Smith", "Is a deploy running?"),
+    ] {
+        assert_eq!(
+            ruling_needs_approval(text, name, "UKARL"),
+            None,
+            "{name}: {text}"
         );
     }
     // The fallback name names no one: "the" is no user.

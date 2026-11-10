@@ -435,9 +435,13 @@ mod tests {
     fn ruling_asks_pass_questions_and_hold_offers() {
         use crate::envoy::content::wording_tests::{
             DISGUISED_HOLD, GAPS_HOLD, QUESTIONS_HOLD, QUESTIONS_PASS, RECEIVING_PASS,
-            REVIEW_5_HOLD,
+            REVIEW_5_HOLD, REVIEW_7_PASS,
         };
-        for text in QUESTIONS_PASS.iter().chain(RECEIVING_PASS) {
+        for text in QUESTIONS_PASS
+            .iter()
+            .chain(RECEIVING_PASS)
+            .chain(REVIEW_7_PASS)
+        {
             assert_eq!(
                 ruling().auto_send(&ask(text, AGENT_COMMS), "UKARL", true),
                 Ok((Rule::Ruling, 15)),
