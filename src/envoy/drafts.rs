@@ -1062,7 +1062,11 @@ impl DraftQueue {
         let old = self.saved.clone();
         let d = self.pending_mut(id)?;
         if at.is_none() {
-            d.invalidate_auto_reply("automatic reply paused");
+            d.invalidate_auto_reply(if d.kind == DraftKind::Reply {
+                "automatic reply paused"
+            } else {
+                "automatic send paused"
+            });
             return self.save();
         }
         d.rule = rule;

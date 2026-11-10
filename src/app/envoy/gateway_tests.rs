@@ -430,8 +430,7 @@ fn auto_veto_cancel_dry_run_and_restart_keep_manual_drafts_manual() {
                 destination: "*".into(),
                 mode: ApprovalMode::Auto { veto_secs: 60 },
             }],
-            // Without the user's id the ruling holds every ask.
-            ruling: false,
+            user_id: "UKARL".into(),
             ..Default::default()
         };
         let id = submit(&mut core, "auto ask");
@@ -608,8 +607,7 @@ fn reply_fallback_rejects_reused_requester_and_coordinator_incarnations() {
 fn policy_precedence_zero_veto_secret_scan_and_cancel_are_enforced() {
     let dir = tempfile::tempdir().unwrap();
     let mut core = AppEnvoy::load(dir.path().into());
-    // Without the user's id the ruling holds every ask.
-    core.settings.ruling = false;
+    core.settings.user_id = "UKARL".into();
     let (worker, commands, _updates) = Worker::test_pair();
     core.worker = Some(worker);
     core.handle = Some("envoy".into());
@@ -1143,8 +1141,7 @@ fn injected_person_label_cannot_rewrite_channel_asks_and_rewrites_stay_manual() 
 fn restart_pauses_automatic_drafts_and_notifies_once() {
     let dir = tempfile::tempdir().unwrap();
     let mut core = AppEnvoy::load(dir.path().into());
-    // Without the user's id the ruling holds every ask.
-    core.settings.ruling = false;
+    core.settings.user_id = "UKARL".into();
     core.handle = Some("envoy".into());
     core.settings.policies = vec![Policy {
         destination: "*".into(),
@@ -2499,4 +2496,117 @@ fn outside_agent_comms_the_ruling_follows_up_only_where_the_request_posted() {
             );
         }
     }
+}
+
+#[test]
+fn a_thread_the_request_only_names_or_a_failed_channel_check_never_takes_the_ruling() {
+    use crate::envoy::settings::Rule;
+    let dir = tempfile::tempdir().unwrap();
+    let (mut core, _fake) = ruling_core(dir.path());
+    // A dwarf names a thread it never posted in; the channel check passes.
+    let id = reach_out(
+        &mut core,
+        json!({"to":"Avery agent","ask":"#12 merged at 09:00 UTC.","why":"Fixture","thread":"https://example.slack.com/archives/C123/p1790000000000100"}),
+    );
+    let named = route_internal(&mut core, &id, "C123");
+    assert!(named.auto_at_ms.is_none() && named.rule.is_none());
+    assert_eq!(
+        named.hold.as_deref(),
+        Some("the request has not posted in this thread")
+    );
+    // A confirmed thread whose channel fails the check holds with that reason.
+    let dir = tempfile::tempdir().unwrap();
+    let (mut core, fake) = ruling_core(dir.path());
+    let id = reach_out(
+        &mut core,
+        json!({"to":"Avery agent","ask":"#12 merged at 09:00 UTC.","why":"Fixture"}),
+    );
+    let first = route_internal(&mut core, &id, "C123");
+    core.panel_action(
+        crate::ui::envoy::DraftAction::Approve {
+            id: first.id.clone(),
+            revision: first.revision,
+            text: first.text.clone(),
+        },
+        false,
+        |_| false,
+    )
+    .1
+    .unwrap();
+    drain(&mut core, |c| c.requests()[0].reply_after_us.is_some());
+    assert_eq!(fake.sent.lock().unwrap().len(), 1);
+    reach_out(
+        &mut core,
+        json!({"to":"Avery agent","ask":"CI passed on #12 at 09:30 UTC.","why":"Fixture","request_id":id}),
+    );
+    let thread = core.requests()[0].thread.clone();
+    let args = json!({"id":id,"conversation":"C123","destination_kind":"agent","rationale":"Routine","content_kind":"factual"});
+    let result = core
+        .route(
+            &args,
+            &crate::envoy::slack::threads::ResolvedDestination {
+                conversation: "C123".into(),
+                person: false,
+                internal: Err("channel is shared or not an internal channel".into()),
+                thread,
+            },
+        )
+        .unwrap();
+    let shared: Draft = serde_json::from_value(result["draft"].clone()).unwrap();
+    assert_ne!(shared.rule, Some(Rule::Ruling));
+    assert_eq!(
+        shared.hold.as_deref(),
+        Some("channel is shared or not an internal channel")
+    );
+}
+
+#[test]
+fn an_automatic_ask_without_a_durable_record_stays_manual_and_holds_at_due_time() {
+    use crate::envoy::settings::AGENT_COMMS;
+    for ruling in [true, false] {
+        let dir = tempfile::tempdir().unwrap();
+        let (mut core, fake) = ruling_core(dir.path());
+        core.settings.ruling = ruling;
+        let store = core.auto_replies.take();
+        let id = reach_out(
+            &mut core,
+            json!({"to":"Avery agent","ask":"#12 merged at 09:00 UTC.","why":"Fixture"}),
+        );
+        let draft = route_internal(&mut core, &id, AGENT_COMMS);
+        assert!(draft.auto_at_ms.is_none(), "{ruling}");
+        core.auto_replies = store;
+        // A ruling ask whose record is gone by its due time holds.
+        let id = reach_out(
+            &mut core,
+            json!({"to":"Avery agent","ask":"CI passed on #13.","why":"Fixture"}),
+        );
+        let draft = route_internal(&mut core, &id, AGENT_COMMS);
+        assert!(draft.auto_at_ms.is_some(), "{ruling}");
+        if ruling {
+            core.auto_replies = None;
+            core.auto_approve(draft.auto_at_ms.unwrap()).unwrap();
+            let held = core.drafts().iter().find(|d| d.id == draft.id).unwrap();
+            assert_eq!(
+                held.hold.as_deref(),
+                Some("automatic-send record unavailable")
+            );
+            assert!(fake.sent.lock().unwrap().is_empty());
+        }
+    }
+}
+
+#[test]
+fn deleting_a_request_cancels_its_scheduled_asks_record() {
+    use crate::envoy::settings::AGENT_COMMS;
+    let dir = tempfile::tempdir().unwrap();
+    let (mut core, _fake) = ruling_core(dir.path());
+    let id = reach_out(
+        &mut core,
+        json!({"to":"Avery agent","ask":"#12 merged at 09:00 UTC.","why":"Fixture"}),
+    );
+    route_internal(&mut core, &id, AGENT_COMMS);
+    core.delete_request(&id).unwrap();
+    drain(&mut core, |c| {
+        c.auto_replies()[0].status == crate::envoy::auto_reply::Status::Cancelled
+    });
 }

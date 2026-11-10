@@ -786,15 +786,20 @@ impl AppEnvoy {
         let cancel: Vec<_> = self
             .drafts()
             .iter()
-            .filter(|d| {
-                d.status == DraftStatus::Pending
-                    && d.auto_at_ms.is_some()
-                    && settings.auto_send(d, &user_id, d.rule == ruling).is_err()
+            .filter(|d| d.status == DraftStatus::Pending && d.auto_at_ms.is_some())
+            .filter_map(|d| {
+                let reason = settings.auto_send(d, &user_id, d.rule == ruling).err()?;
+                Some((
+                    d.id.clone(),
+                    (d.rule == ruling && d.kind == DraftKind::Outgoing).then_some(reason),
+                ))
             })
-            .map(|d| d.id.clone())
             .collect();
-        for id in cancel {
+        for (id, ruling_hold) in cancel {
             self.queue()?.schedule(&id, None)?;
+            if let Some(reason) = ruling_hold {
+                self.queue()?.hold(&id, &reason)?;
+            }
         }
         if self.handle.is_some() {
             self.worker()?

@@ -2735,40 +2735,43 @@ fn commitments_questions_and_unknown_classification_wait_even_under_wildcard_aut
 
 #[test]
 fn auto_agent_facts_only_schedules_verbatim_dwarf_asks_and_disable_cancels_them() {
-    use crate::envoy::settings::AGENT_COMMS;
-    let dir = tempfile::tempdir().unwrap();
-    let mut core = AppEnvoy::load(dir.path().into());
-    // The dwarf-ask path, not the ruling.
-    core.settings.ruling = false;
-    let link = crate::envoy::drafts::RequestLink {
-        id: "test-request".into(),
-        turn_id: 1,
-        original_ask: "CI passed".into(),
-        requester: "Dwarf".into(),
-        why: "status".into(),
-        agent: true,
-        karl_asked: None,
-    };
-    let mut draft = Draft::outgoing(
-        AGENT_COMMS.into(),
-        None,
-        link.verbatim(),
-        "Verbatim ask".into(),
-        link,
-        now_ms(),
-    );
-    draft.content_kind = crate::envoy::content::ContentKind::Factual;
-    assert_eq!(
-        core.settings.auto_send(&draft, "", true),
-        Ok((crate::envoy::settings::Rule::DwarfAsk, 15))
-    );
-    let draft = core.queue().unwrap().create(draft).unwrap();
-    core.schedule_draft(&draft.id).unwrap();
-    assert!(core.drafts()[0].auto_at_ms.is_some());
-    let mut settings = core.settings.clone();
-    settings.auto_agent_facts = false;
-    core.configure(settings).unwrap();
-    assert!(core.drafts()[0].auto_at_ms.is_none());
+    // Off the ruling's routes, the dwarf-ask path in both modes.
+    for ruling in [false, true] {
+        use crate::envoy::settings::AGENT_COMMS;
+        let dir = tempfile::tempdir().unwrap();
+        let mut core = AppEnvoy::load(dir.path().into());
+        core.settings.ruling = ruling;
+        core.settings.user_id = "UKARL".into();
+        let link = crate::envoy::drafts::RequestLink {
+            id: "test-request".into(),
+            turn_id: 1,
+            original_ask: "CI passed".into(),
+            requester: "Dwarf".into(),
+            why: "status".into(),
+            agent: true,
+            karl_asked: None,
+        };
+        let mut draft = Draft::outgoing(
+            AGENT_COMMS.into(),
+            None,
+            link.verbatim(),
+            "Verbatim ask".into(),
+            link,
+            now_ms(),
+        );
+        draft.content_kind = crate::envoy::content::ContentKind::Factual;
+        assert_eq!(
+            core.settings.auto_send(&draft, "UKARL", true),
+            Ok((crate::envoy::settings::Rule::DwarfAsk, 15))
+        );
+        let draft = core.queue().unwrap().create(draft).unwrap();
+        core.schedule_draft(&draft.id).unwrap();
+        assert!(core.drafts()[0].auto_at_ms.is_some());
+        let mut settings = core.settings.clone();
+        settings.auto_agent_facts = false;
+        core.configure(settings).unwrap();
+        assert!(core.drafts()[0].auto_at_ms.is_none());
+    }
 }
 
 #[test]

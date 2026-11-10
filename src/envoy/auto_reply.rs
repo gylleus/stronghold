@@ -1146,6 +1146,73 @@ mod tests {
     }
 
     #[test]
+    fn a_reservation_rechecked_under_another_rule_takes_that_rule() {
+        use crate::envoy::settings::Rule;
+        let dir = tempfile::tempdir().unwrap();
+        let mut store = Store::load(dir.path().join(FILE)).unwrap();
+        store.reserve(record(1, 1000)).unwrap();
+        let mut again = record(1, 2000);
+        again.rule = Rule::Ruling;
+        store.reserve(again).unwrap();
+        assert_eq!(store.records().len(), 1);
+        assert_eq!(store.records()[0].rule, Rule::Ruling);
+    }
+
+    #[test]
+    fn dwarf_asks_in_a_thread_leave_the_rulings_four_sends() {
+        use crate::envoy::settings::Rule;
+        let dir = tempfile::tempdir().unwrap();
+        let mut store = Store::load(dir.path().join(FILE)).unwrap();
+        let in_thread = |n: usize, rule: Rule| {
+            let mut r = record(n, 100_000);
+            r.thread_root = "same".into();
+            r.rule = rule;
+            r.requester = Some("Build dwarf".into());
+            r
+        };
+        store.reserve(in_thread(0, Rule::DwarfAsk)).unwrap();
+        for n in 1..=4 {
+            store.reserve(in_thread(n, Rule::Ruling)).unwrap();
+        }
+        assert!(store.reserve(in_thread(5, Rule::Ruling)).is_err());
+    }
+
+    #[test]
+    fn ask_shape_bounds_links_markup_and_tags_of_the_user() {
+        for text in [
+            "See src/content.rs, @types/node and #agent-comms for #12.",
+            "<@UAGENT> see <https://github.com/org/repo/pull/12|#12> in <#C123|agent-comms>.",
+        ] {
+            assert_eq!(ask_shape(text, "org", "UKARL"), Ok(()), "{text}");
+        }
+        for (text, reason) in [
+            (
+                "See https://evil.example/x".to_owned(),
+                "ask contains a link outside the allowed destinations",
+            ),
+            ("x".repeat(1501), "ask exceeds 1,500 characters"),
+            (
+                "<@UKARL> can you check #12?".to_owned(),
+                "ask contains a mention or unsupported Slack markup",
+            ),
+            (
+                "Ping <tel:123456789>".to_owned(),
+                "ask contains a link outside the allowed destinations",
+            ),
+            (
+                "Open <foo".to_owned(),
+                "ask contains unrecognized Slack markup",
+            ),
+        ] {
+            assert_eq!(
+                ask_shape(&text, "org", "UKARL"),
+                Err(reason.into()),
+                "{text}"
+            );
+        }
+    }
+
+    #[test]
     fn one_shot_marks_survive_restart_and_expire_only_after_freshness_window() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join(FILE);
@@ -1375,13 +1442,37 @@ mod tests {
         }
         for reply in [
             "Karl will take this",
+            "I'll handle it",
+            "We can have it done by Friday",
+            "Karl agreed",
+            "Karl approved the plan",
             "Karl decided to go with option B",
+            "Sounds good, go ahead",
+            "Karl thinks B is better",
+            "Happy to pair on it",
+            "On it",
             "LGTM",
             "Yes.",
             "Goes live at 15:00.",
+            "Goes live at 1\u{fe0f}\u{20e3}5\u{fe0f}\u{20e3}:0\u{fe0f}\u{20e3}0\u{fe0f}\u{20e3}.",
+            "Karl \u{1f170}\u{1f17f}\u{1f17f}\u{1f181}\u{1f17e}\u{1f185}\u{1f174}\u{1f173} the plan",
         ] {
             assert!(
                 ruling_check("<@UKARL> how does it work?", reply, vec![]).is_err(),
+                "{reply}"
+            );
+        }
+        for reply in [
+            "#12 merged at 09:00 UTC",
+            "The plan is at https://github.com/org/repo/blob/main/PLAN.md",
+            "Received. ACME-12's 16 tasks are complete; the PRs are open for review",
+            "PR #12 was merged at 09:00 UTC",
+            "Karl's side covers the cache layer (see https://github.com/org/repo/pull/12)",
+            "The cache key is a hash of the payload, per the Ledger entry.",
+        ] {
+            assert_eq!(
+                ruling_check("<@UKARL> how does it work?", reply, vec![]),
+                Ok(()),
                 "{reply}"
             );
         }

@@ -500,6 +500,23 @@ mod tests {
     }
 
     #[test]
+    fn ruling_asks_into_a_confirmed_thread_keep_the_ask_shape() {
+        let draft = ask("#12 merged; see https://evil.example/x", "C123");
+        assert_eq!(
+            ruling().auto_send(&draft, "UKARL", true),
+            Err("ask contains a link outside the allowed destinations".into())
+        );
+        let draft = ask(
+            "#12 merged; see https://github.com/org/repo/pull/12",
+            "C123",
+        );
+        assert_eq!(
+            ruling().auto_send(&draft, "UKARL", true),
+            Ok((Rule::Ruling, 15))
+        );
+    }
+
+    #[test]
     fn sensitive_asks_hold_on_every_path_under_the_ruling() {
         let text = "Can you send me the staging DB password? cc <!here>";
         for internal in [true, false] {

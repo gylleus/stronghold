@@ -1418,6 +1418,16 @@ fn the_ruling_keeps_the_inbound_screen_the_hard_rule_and_the_answer_shape() {
         args["text"] = json!(reply);
         r.held(args);
     }
+    // Kept under the ruling: freshness, pins and the user's own messages.
+    let mut r = Rig::with(true);
+    r.event(|e| e.ts = format!("{}.000001", now_ms() / 1000 - 86401));
+    r.held(r.args());
+    let mut r = Rig::with(true);
+    r.event(|e| e.kind = EventKind::Pin);
+    r.held(r.args());
+    let mut r = Rig::with(true);
+    r.event(|e| e.user = "UKARL".into());
+    r.held(r.args());
     let mut r = Rig::with(true);
     let mut args = r.args();
     args["sources"] = json!(
@@ -1473,4 +1483,20 @@ fn a_reply_whose_rule_changes_during_its_veto_holds_with_a_notice() {
     );
     assert_eq!(notices.len(), 1);
     assert!(r.fake.sent.lock().unwrap().is_empty());
+}
+
+#[test]
+fn a_reply_still_verifying_under_the_ruling_survives_factual_answers_off() {
+    let mut r = Rig::with(true);
+    let mut settings = r.core.settings.clone();
+    settings.auto_reply_facts = true;
+    r.core.configure(settings.clone()).unwrap();
+    let (waiting, release) = r.fake.pause("auth.test");
+    r.request(r.args()).unwrap();
+    waiting.recv_timeout(Duration::from_secs(5)).unwrap();
+    settings.auto_reply_facts = false;
+    r.core.configure(settings).unwrap();
+    assert!(r.core.drafts()[0].auto_reply.as_ref().unwrap().verifying);
+    release.send(()).unwrap();
+    r.settle(|c| c.drafts()[0].auto_at_ms.is_some());
 }

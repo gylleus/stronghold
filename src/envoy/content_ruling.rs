@@ -14,8 +14,10 @@ pub fn ruling_needs_approval(text: &str, user_name: &str, user_id: &str) -> Opti
     {
         return Some("answer tags the user");
     }
+    // Keycaps and variation selectors would hide digits from the time check: "1️⃣5️⃣:0️⃣0️⃣".
+    let text = text.replace(['\u{fe0f}', '\u{20e3}'], "");
     // "#12 merged" names a PR, so "merged" is not an opening command.
-    let text = pr_refs(text);
+    let text = pr_refs(&text);
     if answer_needs_approval(&text) {
         return Some("answer contains commitment wording");
     }
@@ -116,9 +118,10 @@ fn symbol(c: char) -> bool {
             | '\u{2190}'..='\u{2bff}')
 }
 
+/// Pictographs; the enclosed letters and digits of U+1F100–1F1FF ("🅰") read as plain text.
 fn emoji(c: char) -> bool {
-    matches!(c, '\u{1f000}'..='\u{1faff}' | '\u{2600}'..='\u{27bf}' | '\u{2139}' | '\u{3030}'
-        | '\u{303d}')
+    matches!(c, '\u{1f200}'..='\u{1faff}' | '\u{1f000}'..='\u{1f0ff}' | '\u{2600}'..='\u{27bf}'
+        | '\u{2139}' | '\u{3030}' | '\u{303d}')
 }
 
 /// `#123` as `PR123`, a name rather than a bullet number.

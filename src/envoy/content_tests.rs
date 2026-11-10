@@ -777,3 +777,18 @@ fn later_is_a_time_only_at_the_end_of_a_clause() {
     }
     assert_eq!(ruling("Later versions of the SDK drop the flag."), None);
 }
+
+#[test]
+fn ruling_holds_enclosed_letters_and_keycap_digits() {
+    for text in [
+        "Karl \u{1f170}\u{1f17f}\u{1f17f}\u{1f181}\u{1f17e}\u{1f185}\u{1f174}\u{1f173} the plan",
+        "Karl \u{1f130}\u{1f136}\u{1f141}\u{1f134}\u{1f134}\u{1f133}",
+        "Goes live at 1\u{fe0f}\u{20e3}5\u{fe0f}\u{20e3}:0\u{fe0f}\u{20e3}0\u{fe0f}\u{20e3}",
+    ] {
+        assert!(ruling(text).is_some(), "{text}");
+    }
+    assert_eq!(
+        ruling("1\u{fe0f}\u{20e3} The build failed at 09:00 UTC."),
+        None
+    );
+}
