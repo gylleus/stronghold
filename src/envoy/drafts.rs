@@ -1166,6 +1166,35 @@ mod tests {
     use super::*;
 
     #[test]
+    fn a_ruling_send_rechecks_the_hard_rule_at_send_time() {
+        let link = RequestLink {
+            id: "request".into(),
+            turn_id: 1,
+            original_ask: "Karl decided to go with option B".into(),
+            requester: "Build dwarf".into(),
+            why: "status".into(),
+            agent: true,
+            karl_asked: None,
+        };
+        let mut draft = Draft::outgoing(
+            super::super::settings::AGENT_COMMS.into(),
+            None,
+            link.verbatim(),
+            "routed".into(),
+            link,
+            1,
+        );
+        draft.content_kind = super::super::content::ContentKind::Factual;
+        draft.automatic = true;
+        draft.rule = Some(super::super::settings::Rule::Ruling);
+        assert!(!draft.allows_auto());
+        assert!(draft.outbound().is_err());
+        draft.request.as_mut().unwrap().original_ask = "#12 merged at 09:00 UTC".into();
+        draft.text = draft.request.as_ref().unwrap().verbatim();
+        assert!(draft.allows_auto());
+    }
+
+    #[test]
     fn drafts_saved_before_the_ruling_still_load() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join(DRAFTS_FILE);
