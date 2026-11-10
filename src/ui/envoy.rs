@@ -795,13 +795,9 @@ impl DraftsPanel {
         ) && !text.trim_end().ends_with(&attribution())
         {
             ui.label(
-                if draft.automatic && draft.rule == Some(crate::envoy::settings::Rule::Ruling) {
-                    crate::envoy::message::Attribution::Ruling.footer()
-                } else if draft.automatic {
-                    crate::envoy::drafts::auto_attribution()
-                } else {
-                    attribution()
-                },
+                draft
+                    .automatic_attribution()
+                    .map_or_else(attribution, |a| a.footer()),
             );
         }
         if draft.kind == DraftKind::TaskProposal {

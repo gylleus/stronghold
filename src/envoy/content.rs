@@ -173,7 +173,7 @@ pub fn answer_needs_approval(text: &str) -> bool {
 /// Envoy or the speaker holds; other people's status, dates and plans pass.
 pub fn relay_needs_approval(text: &str, user_name: &str) -> bool {
     any_spoken(text, user_name, false, |s| {
-        relay_command(s.sentence) || (s.subject && commits(s, false)) || instructs(s, false)
+        relay_command(s.sentence) || (s.subject && commits(s)) || instructs(s)
     })
 }
 
@@ -183,10 +183,10 @@ struct Spoken<'a> {
     words: &'a [String],
     user: &'a [String],
     names_user: bool,
-    /// "he"/"she" after a sentence naming the user, or anywhere under the ruling.
-    pronoun: bool,
-    /// The user, a pronoun, a counted mention, first person or the Envoy.
+    /// The user, "he"/"she", a counted mention, first person or the Envoy.
     subject: bool,
+    /// The ruling's reading: see [`any_spoken`].
+    ruling: bool,
 }
 
 /// Whether `f` holds for a sentence of `text`. `ruling` reads "he"/"she" as the user and stops
@@ -220,22 +220,22 @@ fn any_spoken(
             words: &w,
             user: &user,
             names_user,
-            pronoun,
             subject,
+            ruling,
         })
     })
 }
 
-/// A vote, promise, approval or offer word: with a subject, a commitment. With `asks`,
+/// A vote, promise, approval or offer word: with a subject, a commitment. Under the ruling
 /// "could you" and "kan du" ask the reader rather than offer.
-fn commits(s: &Spoken, asks: bool) -> bool {
+fn commits(s: &Spoken) -> bool {
     let w = s.words;
     w.iter().any(|x| ["lgtm", "sgtm"].contains(&x.as_str()))
         || plus_one(s.sentence)
         || w.iter().enumerate().any(|(i, x)| {
             ALWAYS.contains(&x.as_str())
                 || (COMMITTING.contains(&x.as_str())
-                    && !(asks
+                    && !(s.ruling
                         && ["can", "could", "would", "kan"].contains(&x.as_str())
                         && w.get(i + 1).is_some_and(|n| ASKED.contains(&n.as_str()))))
         })
@@ -245,13 +245,13 @@ fn commits(s: &Spoken, asks: bool) -> bool {
 }
 
 /// The user, "I" or "we" followed by an instruction verb: "<user> wants this merged". Under the
-/// `ruling`, "he"/"she" count too, and first person may ask ("We need the id").
-fn instructs(s: &Spoken, ruling: bool) -> bool {
+/// ruling, "he"/"she" count too, and first person may ask ("We need the id").
+fn instructs(s: &Spoken) -> bool {
     let w = s.words;
     (0..w.len()).any(|i| {
         let (after, first) = if s.names_user && w[i..].starts_with(s.user) {
             (i + s.user.len(), false)
-        } else if ruling && s.pronoun && ["he", "she"].contains(&w[i].as_str()) {
+        } else if s.ruling && ["he", "she"].contains(&w[i].as_str()) {
             (i + 1, false)
         } else if ["i", "we"].contains(&w[i].as_str()) {
             (i + 1, true)
@@ -263,7 +263,7 @@ fn instructs(s: &Spoken, ruling: bool) -> bool {
             .find(|v| !AUXILIARIES.contains(&v.as_str()))
             .is_some_and(|v| {
                 INSTRUCTS.contains(&v.as_str())
-                    && !(first && ruling && REQUESTS.contains(&v.as_str()))
+                    && !(first && s.ruling && REQUESTS.contains(&v.as_str()))
             })
     })
 }
@@ -332,7 +332,7 @@ pub(super) fn words(text: &str) -> Vec<String> {
         .collect()
 }
 
-fn has_phrase(words: &[String], phrase: &str) -> bool {
+pub(super) fn has_phrase(words: &[String], phrase: &str) -> bool {
     let wanted: Vec<&str> = phrase.split(' ').collect();
     words
         .windows(wanted.len())
@@ -881,7 +881,7 @@ mod lists {
         "taking", "pick", "look", "looking", "gonna", "kan", "tar",
     ];
     /// First person beyond [`FIRST_PERSON`], for the ruling.
-    pub(super) const SELF: &[&str] = &["myself", "ourselves", "mine", "ours"];
+    pub(super) const SELF: &[&str] = &["myself", "ourselves", "ours"];
     /// After can/could/would, these are asked rather than offered to: "Could you confirm…".
     pub(super) const ASKED: &[&str] = &["you", "u", "du", "ni", "anyone", "someone", "somebody"];
     /// After first person under the ruling, instruction verbs that ask: "We need the id".

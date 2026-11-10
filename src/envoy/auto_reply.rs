@@ -16,7 +16,7 @@ const KEEP_MS: i64 = 30 * DAY;
 
 /// Topics no automatic send carries under the ruling, as whole words. Bare "token" and
 /// "environment variable" are routine in asks (token counts, variable names).
-const SENSITIVE: &[&str] = &[
+pub(super) const SENSITIVE: &[&str] = &[
     "password",
     "passwords",
     "secret",
@@ -734,9 +734,7 @@ fn personal_data(token: &str) -> Result<(), String> {
 /// phone- and token-like values, local paths and broadcast controls.
 pub fn sensitive(text: &str) -> Result<(), String> {
     let w = words(text);
-    if SENSITIVE
-        .iter()
-        .any(|p| !p.is_empty() && w.windows(words(p).len()).any(|x| x == words(p)))
+    if SENSITIVE.iter().any(|p| super::content::has_phrase(&w, p))
         || text
             .split_whitespace()
             .map(|t| t.trim_matches(|c: char| !c.is_alphanumeric() && c != '.'))
@@ -797,9 +795,10 @@ pub fn ask_shape(text: &str, owner: &str, user_id: &str) -> Result<(), String> {
     Ok(())
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Status {
+    #[default]
     Reserved,
     Sent,
     DryRun,
@@ -808,7 +807,7 @@ pub enum Status {
     Refused,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct Record {
     pub draft_id: String,
     pub event_id: String,

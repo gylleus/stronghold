@@ -267,7 +267,9 @@ impl SettingsPane {
 
 /// The ruling and the automatic-send switches it covers.
 pub fn approval_rows(ui: &mut egui::Ui, settings: &mut EnvoySettings) {
-    ruling_rows(ui, settings);
+    ui.checkbox(&mut settings.ruling, "Ruling: auto-send routine messages")
+        .on_hover_text(crate::user::fill("Replies to coworkers and their agents, and dwarves' asks in #agent-comms or in a thread their request already posted in, send after a veto window. The app still holds commitments, decisions, approvals and opinions in {user}'s name, sensitive content and tags of {user}, whatever the Envoy's label. Turning this off cancels pending ruling sends immediately when saved."));
+    ui.weak(crate::user::fill("Still waits for {user}: commitments, decisions or opinions in their name, anything outside the company, and anything sensitive or uncertain."));
     auto_reply_checkbox(ui, settings);
     covered(ui, settings);
     ui.checkbox(&mut settings.fact_finders, "Fact-finders")
@@ -275,13 +277,6 @@ pub fn approval_rows(ui: &mut egui::Ui, settings: &mut EnvoySettings) {
     ui.checkbox(&mut settings.auto_agent_facts, "Auto-send dwarves' asks in #agent-comms")
         .on_hover_text("Verbatim factual reach_out asks from dwarves use a 15-second veto window in #agent-comms. Replies use the separate factual-answer gate. Commitments and asks requested by the user require approval.");
     covered(ui, settings);
-}
-
-/// The ruling's checkbox and what still waits for the user.
-fn ruling_rows(ui: &mut egui::Ui, settings: &mut EnvoySettings) {
-    ui.checkbox(&mut settings.ruling, "Ruling: auto-send routine messages")
-        .on_hover_text(crate::user::fill("Replies to coworkers and their agents, and dwarves' asks in #agent-comms or in a thread their request already posted in, send after a veto window. The app still holds commitments, decisions, approvals and opinions in {user}'s name, sensitive content and tags of {user}, whatever the Envoy's label. Turning this off cancels pending ruling sends immediately when saved."));
-    ui.weak(crate::user::fill("Still waits for {user}: commitments, decisions or opinions in their name, anything outside the company, and anything sensitive or uncertain."));
 }
 
 fn covered(ui: &mut egui::Ui, settings: &EnvoySettings) {

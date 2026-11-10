@@ -142,13 +142,13 @@ impl AppEnvoy {
         draft.internal_route = agent
             && destination.internal.is_ok()
             && (conversation == crate::envoy::settings::AGENT_COMMS || own_thread);
-        if agent && !draft.internal_route {
+        if self.settings.ruling && agent && !draft.internal_route {
             draft.hold = Some(match &destination.internal {
                 Err(reason) => reason.clone(),
                 Ok(()) if request.thread.is_some() => {
                     "the request has not posted in this thread".into()
                 }
-                Ok(()) => "top-level posts outside #agent-comms need approval".into(),
+                Ok(()) => crate::envoy::settings::TOP_LEVEL_HOLDS.into(),
             });
         }
         let draft = self.queue()?.create(draft)?;
@@ -485,25 +485,16 @@ impl AppEnvoy {
         let now = now_ms();
         let record = crate::envoy::auto_reply::Record {
             draft_id: draft.id.clone(),
-            event_id: String::new(),
             conversation: draft.destination().unwrap_or_default().into(),
             thread_root: draft.thread_ts.clone().unwrap_or_default(),
-            asker: String::new(),
             asker_name: label(&to),
-            asker_is_bot: false,
-            question: String::new(),
             text: draft.sent_body().into(),
-            sources: Vec::new(),
-            thread_link: String::new(),
-            status: crate::envoy::auto_reply::Status::Reserved,
             created_ms: now,
             updated_ms: now,
-            notified: false,
-            reason: None,
-            findings: Vec::new(),
             rule,
             requester: Some(label(&link.requester)),
             karl_asked: link.karl_asked.clone(),
+            ..Default::default()
         };
         self.auto_replies
             .as_mut()
@@ -579,11 +570,10 @@ impl AppEnvoy {
                     })
             };
             if let Err(reason) = decision {
-                self.queue()?.schedule(&id, None)?;
                 if ruling && ask {
-                    self.queue()?.hold(&id, &reason)?;
-                    let draft = self.queue()?.get(&id).cloned().ok_or("draft disappeared")?;
-                    notices.push(self.draft_notice(&json!(draft)));
+                    notices.push(self.hold_with_notice(&id, &reason)?);
+                } else {
+                    self.queue()?.schedule(&id, None)?;
                 }
                 continue;
             }

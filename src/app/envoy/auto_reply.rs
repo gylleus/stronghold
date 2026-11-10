@@ -102,7 +102,11 @@ impl AppEnvoy {
                 notified: false,
                 reason: Some(reason.clone()),
                 findings: vec![],
-                rule: Default::default(),
+                rule: if self.settings.ruling {
+                    Rule::Ruling
+                } else {
+                    Rule::Factual
+                },
                 requester: None,
                 karl_asked: None,
             };
@@ -292,7 +296,7 @@ impl AppEnvoy {
             .ok_or_else(|| "event is no longer retained".into())
     }
 
-    fn hold_with_notice(&mut self, id: &str, reason: &str) -> Result<Incoming, String> {
+    pub(super) fn hold_with_notice(&mut self, id: &str, reason: &str) -> Result<Incoming, String> {
         self.hold_auto_reply(id, reason)?;
         let draft = self.queue()?.get(id).cloned().ok_or("draft disappeared")?;
         Ok(self.draft_notice(&json!(draft)))
@@ -341,10 +345,10 @@ impl AppEnvoy {
             .auto_replies()
             .iter()
             .any(|r| r.draft_id == id && r.requester.is_some() && r.thread_link.is_empty());
-        let thread_ts = self.queue().ok().and_then(|q| q.get(id)?.thread_ts.clone());
         if !unlinked {
             return;
         }
+        let thread_ts = self.queue().ok().and_then(|q| q.get(id)?.thread_ts.clone());
         let event = InboundEvent {
             channel_kind: "slack".into(),
             conversation: receipt.conversation.clone(),

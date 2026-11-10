@@ -613,7 +613,12 @@ impl<I: SlackIo> SlackChannel<I> {
                 && info["user"]["is_app_user"] != true
                 && info["user"]["deleted"] != true;
         }
-        let internal = self.internal_route(conversation, thread.as_ref());
+        // The check costs Slack calls and only the ruling reads it.
+        let internal = if self.settings.ruling {
+            self.internal_route(conversation, thread.as_ref())
+        } else {
+            Err("the ruling is off".into())
+        };
         Ok(ResolvedDestination {
             conversation: conversation.into(),
             person,

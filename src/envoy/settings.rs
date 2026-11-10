@@ -129,13 +129,10 @@ impl EnvoySettings {
             } else {
                 Rule::Factual
             };
-            return match self.selected_policy(conversation) {
-                Some(ApprovalMode::Approve) => {
-                    Err("destination policy requires manual approval".into())
-                }
-                Some(ApprovalMode::Auto { veto_secs }) => Ok((rule, (*veto_secs).max(15))),
-                None => Ok((rule, 15)),
-            };
+            return self
+                .veto_floor(conversation)
+                .map(|veto| (rule, veto))
+                .ok_or_else(|| "destination policy requires manual approval".into());
         }
         let ruling = if self.ruling && ruling_branch {
             match self.ruling_route(draft, body, conversation, user_id) {
@@ -158,18 +155,20 @@ impl EnvoySettings {
         user_id: &str,
     ) -> Result<u64, String> {
         if !draft.internal_route {
-            return Err(draft
-                .hold
-                .clone()
-                .unwrap_or_else(|| "top-level posts outside #agent-comms need approval".into()));
+            return Err(draft.hold.clone().unwrap_or_else(|| TOP_LEVEL_HOLDS.into()));
         }
-        let veto = match self.selected_policy(conversation) {
-            Some(ApprovalMode::Approve) => return Err(POLICY_HOLDS.into()),
-            Some(ApprovalMode::Auto { veto_secs }) => (*veto_secs).max(15),
-            None => 15,
-        };
+        let veto = self.veto_floor(conversation).ok_or(POLICY_HOLDS)?;
         super::auto_reply::ask_shape(body, &self.github_owner, user_id)?;
         Ok(veto)
+    }
+
+    /// The selected policy's veto, at least 15 seconds; `None` when it requires approval.
+    fn veto_floor(&self, conversation: &str) -> Option<u64> {
+        match self.selected_policy(conversation) {
+            Some(ApprovalMode::Approve) => None,
+            Some(ApprovalMode::Auto { veto_secs }) => Some((*veto_secs).max(15)),
+            None => Some(15),
+        }
     }
 
     /// Today's paths for outgoing drafts: the strict wording list, then dwarves' asks in the
@@ -225,6 +224,7 @@ impl EnvoySettings {
 pub const AGENT_COMMS: &str = "C0BHZLG3X63";
 
 const POLICY_HOLDS: &str = "destination policy requires approval";
+pub(crate) const TOP_LEVEL_HOLDS: &str = "top-level posts outside #agent-comms need approval";
 
 /// What let an automatic send skip approval.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]

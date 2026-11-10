@@ -339,6 +339,16 @@ impl Draft {
         }
     }
 
+    /// The footer of an automatic send: the ruling's or the policy's.
+    pub fn automatic_attribution(&self) -> Option<super::message::Attribution> {
+        self.automatic
+            .then_some(if self.rule == Some(super::settings::Rule::Ruling) {
+                super::message::Attribution::Ruling
+            } else {
+                super::message::Attribution::Automatic
+            })
+    }
+
     /// The body that posts: an agent ask's original text, without preamble or signature.
     pub fn sent_body(&self) -> &str {
         super::message::body(
@@ -397,10 +407,8 @@ impl Draft {
             return Err("Ledger proposals cannot be sent to Slack".into());
         }
         let conversation = self.destination().ok_or("Draft is a task proposal")?;
-        let attribution = if self.automatic && self.rule == Some(super::settings::Rule::Ruling) {
-            super::message::Attribution::Ruling
-        } else if self.automatic {
-            super::message::Attribution::Automatic
+        let attribution = if let Some(automatic) = self.automatic_attribution() {
+            automatic
         } else if self.approved_at.is_some() && self.approved_by.is_some() {
             super::message::Attribution::Approved
         } else {

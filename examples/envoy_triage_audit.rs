@@ -140,25 +140,18 @@ fn ruling(out: &str) {
     let now = stronghold::control::server::now_ms();
     let sent = |n: i64, rule: Rule, status: Status, to: &str, text: &str| Sent {
         draft_id: format!("envoy-draft-{n}"),
-        event_id: String::new(),
         conversation: AGENT_COMMS.into(),
         thread_root: "1790000000.000100".into(),
-        asker: String::new(),
         asker_name: to.into(),
-        asker_is_bot: false,
-        question: String::new(),
         text: text.into(),
-        sources: Vec::new(),
         thread_link: "https://example.slack.com/archives/C0BHZLG3X63/p1790000000000100".into(),
         status,
         created_ms: now - n * 600_000,
         updated_ms: now - n * 600_000,
         notified: true,
-        reason: None,
-        findings: Vec::new(),
         rule,
         requester: Some("Build dwarf".into()),
-        karl_asked: None,
+        ..Default::default()
     };
     let mut answer = sent(
         2,
@@ -209,15 +202,9 @@ fn ruling(out: &str) {
                 stronghold::ui::settings::envoy::approval_rows(ui, &mut settings);
             });
         };
-        let mut capture = headless::Capture::new(&gpu, &ctx, [560, 300]);
-        for f in 0..3 {
-            capture.frame(
-                headless::input([560, 300], f as f64 * 0.1, vec![]),
-                &mut draw,
-            );
-        }
         let path = format!("{out}/ruling-settings-{name}.png");
-        capture.save(&path);
+        let frames = (0..3).map(|f| headless::input([560, 300], f as f64 * 0.1, vec![]));
+        gpu.capture(&ctx, [560, 300], frames, &path, &mut draw);
         println!("{path}");
         // A renderer only knows the textures of its own context.
         let ctx = egui::Context::default();
@@ -231,12 +218,9 @@ fn ruling(out: &str) {
                 assert!(panel.show(ui, &[], &inbox, false, None).is_none());
             });
         };
-        let mut capture = headless::Capture::new(&gpu, &ctx, SIZE);
-        for f in 0..3 {
-            capture.frame(headless::input(SIZE, f as f64 * 0.1, vec![]), &mut draw);
-        }
         let path = format!("{out}/ruling-automatic-sends-{name}.png");
-        capture.save(&path);
+        let frames = (0..3).map(|f| headless::input(SIZE, f as f64 * 0.1, vec![]));
+        gpu.capture(&ctx, SIZE, frames, &path, &mut draw);
         println!("{path}");
     }
 }

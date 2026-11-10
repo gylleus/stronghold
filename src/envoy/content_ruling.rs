@@ -275,7 +275,7 @@ fn speaks_for(text: &str, user_name: &str) -> bool {
         && all.windows(user.len()).any(|x| x == user)
         && all.iter().any(|x| ASSIGNS.contains(&x.as_str())))
         || any_spoken(text, user_name, true, |s| {
-            (s.subject && (commits(s, true) || in_name(s))) || instructs(s, true)
+            (s.subject && (commits(s) || in_name(s))) || instructs(s)
         })
 }
 
@@ -381,7 +381,7 @@ mod vocab {
         "yes", "yep", "yeah", "yup", "ok", "okay", "k", "kk", "sure", "fine", "alright",
         "absolutely", "definitely", "certainly", "of", "course", "deal", "great", "perfect",
         "excellent", "good", "nice", "cool", "no", "nope", "nah", "ja", "okej", "nej",
-        "thumbsup", "thing", "problem", "sounds", "right", "kör", "proceed", "gladly", "np",
+        "thumbsup", "thing", "problem", "sounds", "right", "kör", "gladly", "np",
         "roger", "for", "totally", "with", "pleasure",
     ];
     /// Status a reply may report: "#12 is merged", "CI is green".
@@ -443,3 +443,114 @@ mod vocab {
     pub(super) const ACCENTED: &str = "åäöÅÄÖéÉèÈêÊëËüÜïÏîÎôÔûÛàÀâÂáÁíÍóÓúÚçÇñÑæÆøØßšŠčČłŁřŘžŽęĘąĄśŚźŹżŻćĆńŃőŐűŰğĞşŞ";
 }
 use vocab::*;
+
+#[cfg(test)]
+mod vocab_tests {
+    //! Every list entry with a sentence that leans on it.
+    use super::*;
+
+    /// A list and the sentence each of its entries goes into.
+    type Case = (&'static [&'static str], fn(&str) -> String);
+
+    fn held(text: &str) -> bool {
+        ruling_needs_approval(text, "Karl", "UKARL").is_some()
+    }
+    fn title(w: &str) -> String {
+        let mut c = w.chars();
+        c.next()
+            .map_or_else(String::new, |f| f.to_uppercase().chain(c).collect())
+    }
+
+    #[test]
+    fn hold_lists() {
+        let cases: &[Case] = &[
+            (IN_NAME, |w| format!("Karl {w} the rollout.")),
+            (IN_NAME_PHRASES, |p| format!("We {p} it.")),
+            (SWEDISH_PROMISES, |w| format!("Jag {w} det.")),
+            (UNCERTAIN, |w| format!("The build {w} fail.")),
+            (UNCERTAIN_PHRASES, |p| format!("The build {p} broken.")),
+            (VOTES, |v| v.to_string()),
+            (PERMISSIONS, |p| format!("So {p} now.")),
+            (RELEASES, |w| format!("{} #12 now.", title(w))),
+            (PICKS, |w| format!("{} B.", title(w))),
+            (CLAIMS, |w| format!("{} ACME-12.", title(w))),
+            (SUBJECT_ONLY, |w| format!("{}.", title(w))),
+            (QUEUED, |p| format!("It is {p}.")),
+            (YES_NO, |w| format!("{}, that works.", title(w))),
+            (BARE_ANSWERS, |w| format!("{}.", title(w))),
+            (HOUR_BEFORE, |p| format!("{} 3.", title(p))),
+            (DURATIONS, |w| format!("The deploy starts in 5 {w}.")),
+            (RELATIVE_TIMES, |p| format!("CI reruns {p}.")),
+            (ASSIGNS, |w| format!("Karl: {w}.")),
+            (super::super::SELF, |w| format!("Assigned to {w}.")),
+        ];
+        for (list, sentence) in cases {
+            for entry in *list {
+                let text = sentence(entry);
+                assert!(held(&text), "{entry}: {text}");
+            }
+        }
+        for p in super::super::super::auto_reply::SENSITIVE {
+            let text = format!("Can you send the {p} for staging?");
+            assert!(
+                super::super::super::auto_reply::sensitive(&text).is_err(),
+                "{text}"
+            );
+        }
+    }
+
+    #[test]
+    fn exemption_lists() {
+        for w in STATUS {
+            let text = format!("Yes, CI is {w} on #12.");
+            assert!(!held(&text), "{w}: {text}");
+        }
+        for w in COUNTED {
+            let text = format!("CI failed after 3 {w} on #12.");
+            assert!(!held(&text), "{w}: {text}");
+        }
+        for w in NOT_PROGRESSIVE {
+            assert!(!accepts(&format!("{} changed on #12.", title(w))), "{w}");
+        }
+        for w in super::super::ASKED {
+            let text = format!("Could {w} confirm the deploy of #12?");
+            assert!(!held(&text), "{w}: {text}");
+        }
+        for w in super::super::REQUESTS {
+            let text = format!("We {w} the tenant id format.");
+            assert!(!held(&text), "{w}: {text}");
+        }
+        for c in ACCENTED.chars() {
+            let text = format!("Tomasz {c}ab merged #12.");
+            assert!(!held(&text), "{c}: {text}");
+        }
+    }
+
+    #[test]
+    fn ask_lists() {
+        for w in ASKS_OF {
+            assert!(asks_user(&format!("Can Karl {w} #12?"), "Karl"), "{w}");
+        }
+        for p in INVITES {
+            assert!(asks_user(&format!("{} on #12?", title(p)), "Karl"), "{p}");
+        }
+        for w in IMPERATIVES {
+            assert!(
+                asks_user(&format!("{} the build when you can.", title(w)), "Karl"),
+                "{w}"
+            );
+        }
+        for w in INFO_VERBS {
+            assert!(
+                !asks_user(&format!("<@UKARL> can you {w} the cache key?"), "Karl"),
+                "{w}"
+            );
+        }
+        for w in INFO_AFTER {
+            assert!(
+                !asks_user(&format!("<@UKARL> can you look {w} the cache key?"), "Karl"),
+                "{w}"
+            );
+        }
+    }
+}
