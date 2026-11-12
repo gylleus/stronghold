@@ -414,7 +414,11 @@ impl Draft {
         } else {
             super::message::Attribution::Unapproved
         };
-        let text = super::message::render(self.sent_body(), attribution);
+        let name = self
+            .request
+            .as_ref()
+            .map_or("Envoy", |r| r.requester.as_str());
+        let text = super::message::render(self.sent_body(), attribution, name);
         Ok(OutboundMessage {
             conversation: conversation.into(),
             thread_ts: self.thread_ts.clone(),
@@ -1234,12 +1238,12 @@ mod tests {
     }
     #[test]
     fn approved_request_removes_dwarf_header_and_handwritten_signature() {
-        let ask = crate::user::fill("Review #209.\n\n— {user}'s AI agent");
+        let ask = crate::user::fill("Review #209.\n\n— Captain Flake, {user}'s AI agent");
         let link = RequestLink {
             id: "request".into(),
             turn_id: 1,
             original_ask: ask,
-            requester: "PR 209 Osprey review".into(),
+            requester: "Mr. Rollout".into(),
             why: "Review".into(),
             agent: true,
             karl_asked: Some("Send this review".into()),
@@ -1259,7 +1263,10 @@ mod tests {
         let approved = queue.begin_approval(&draft.id, None, false, 2).unwrap();
         assert_eq!(
             approved.outbound().unwrap().text,
-            format!("Review #209.\n\n{}", attribution())
+            format!(
+                "Review #209.\n\n{}",
+                super::super::message::Attribution::Approved.named_footer("Mr. Rollout")
+            )
         );
     }
 
@@ -1296,7 +1303,7 @@ mod tests {
             draft.outbound().unwrap().text,
             format!(
                 "sha abc012def\n```rust\nlet n = 42;\n```\n\n{}",
-                super::super::message::Attribution::Unapproved.footer()
+                super::super::message::Attribution::Unapproved.named_footer("Build dwarf")
             )
         );
         let mut forged = draft.clone();
@@ -1314,7 +1321,7 @@ mod tests {
             outbound.text,
             format!(
                 "sha abc012def\n```rust\nlet n = 42;\n```\n\n{}",
-                attribution()
+                super::super::message::Attribution::Approved.named_footer("Build dwarf")
             )
         );
         let loaded = DraftQueue::load(&path).unwrap();
@@ -1329,7 +1336,10 @@ mod tests {
         person.approved_by = approved.approved_by.clone();
         assert_eq!(
             person.outbound().unwrap().text,
-            format!("A personal message\n\n{}", attribution())
+            format!(
+                "A personal message\n\n{}",
+                super::super::message::Attribution::Approved.named_footer("Build dwarf")
+            )
         );
         person.request.as_mut().unwrap().karl_asked = None;
         person.text = person.request.as_ref().unwrap().original_ask.clone();
@@ -1696,9 +1706,9 @@ mod tests {
                     draft.approved_by = Some(crate::user::name());
                 }
                 let footer = if automatic {
-                    auto_attribution()
+                    super::super::message::Attribution::Automatic.named_footer("dwarf")
                 } else {
-                    attribution()
+                    super::super::message::Attribution::Approved.named_footer("dwarf")
                 };
                 assert_eq!(
                     draft.outbound().unwrap().text,

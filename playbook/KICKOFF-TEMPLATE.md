@@ -9,9 +9,18 @@ drop it in the worktree as `KICKOFF.md` and point the spec at it.
 protocol: lifecycle, reporting, hard rules, complexity and measurement discipline. Everything
 below is only what is specific to this track.
 
+The coordinator assigns each new dwarf a character name as its `spawn_session` `label`:
+a title plus an evocative word tied to the task, e.g. **Mr. Rollout**, **Lady Cachewell** or
+**Captain Flake** (2-3 words, ideally under 20 characters). Check `list_agents` across the
+clan and sibling subagents for uniqueness among live dwarves. Use that name below and when
+signing messages, e.g. `— Mr. Rollout, {user}'s AI agent`. Route Slack/#agent-comms messages
+through the Envoy, which adds this footer. Name any workers/subagents you start the same way.
+Keep ticket ids and details in the task/prompt; preserve existing live names when reusing
+a dwarf.
+
 ## Track
 
-- **Name:** <track>
+- **Name:** <track> — the assigned dwarf label
 - **Repo:** <repo> (`orca repo list` → `id:<repoId>`)
 - **Ticket:** <TICKET-###> — <one-line title>
   Pass it as `linear_issue` to `spawn_session`; read it with

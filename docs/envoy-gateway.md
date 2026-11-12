@@ -82,15 +82,17 @@ approval without using `karl_asked`, rather than declining solely for that claim
 
 Manual clicks persist `approved_at` (Unix milliseconds) and `approved_by` on the draft;
 automatic sends do not. Request cards and the outbox show the quote and approval trail.
-Requester labels and `karl_asked` remain private; no `Request from` header is posted.
+The requesting dwarf's label appears in the footer; `karl_asked` remains private and no
+`Request from` header is posted.
 Old saved requests and drafts load without claiming prior approval.
 
 Every Slack send (channel, thread reply, agent relay outward, human DM) passes through the
 same draft renderer and `chat.postMessage` adapter. The visible signature is a Block Kit
-context block: `🤖 <user>'s AI agent · approved by <user>` after a durable manual click,
-`🤖 <user>'s AI agent · authorized by <user>'s policy` for policy sends,
-`🤖 <user>'s AI agent · sent under <user>'s ruling without review` for ruling sends, or simply
-`🤖 <user>'s AI agent` without approval evidence. The top-level `text` fallback carries the
+context block, using the requesting dwarf's name for `reach_out` and `Envoy` for its own
+replies: `— <dwarf name>, <user>'s AI agent · approved by <user>` after a durable manual click,
+`— <dwarf name>, <user>'s AI agent · authorized by <user>'s policy` for policy sends,
+`— <dwarf name>, <user>'s AI agent · sent under <user>'s ruling without review` for ruling sends, or simply
+`— <dwarf name>, <user>'s AI agent` without approval evidence. The top-level `text` fallback carries the
 same signature once, italicized, for notifications and accessibility; it is not also included
 in the body blocks. Existing drafts and original asks remain stored for audit.
 `envoy_relay` goes inward to clan agents, not Slack, and retains its outside-data warning.

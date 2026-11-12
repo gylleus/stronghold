@@ -199,15 +199,8 @@ pub(crate) fn post_message_params(
 ) -> Result<Vec<(&'static str, String)>, String> {
     validate_conversation(&message.conversation)?;
     super::secrets::scan(&message.text)?;
-    let attribution = super::message::Attribution::ALL
-        .into_iter()
-        .find(|a| {
-            let footer = a.footer();
-            message.text == footer || message.text.ends_with(&format!("\n{footer}"))
-        })
-        .ok_or("Outbound attribution is required")?;
-    let footer = attribution.footer();
-    let mut remaining = message.text.strip_suffix(&footer).unwrap().trim_end();
+    let footer = super::message::footer(&message.text).ok_or("Outbound attribution is required")?;
+    let mut remaining = message.text.strip_suffix(footer).unwrap().trim_end();
     let mut blocks = Vec::new();
     // Section text is limited to 3000 characters. Keep every byte, preferring line breaks.
     while !remaining.is_empty() {
@@ -227,7 +220,7 @@ pub(crate) fn post_message_params(
         remaining = rest;
     }
     blocks.push(serde_json::json!({
-        "type": "context", "elements": [{"type": "mrkdwn", "text": attribution.footer()}]
+        "type": "context", "elements": [{"type": "mrkdwn", "text": footer}]
     }));
     let mut params = vec![
         ("channel", message.conversation.clone()),

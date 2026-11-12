@@ -405,11 +405,17 @@ pub fn definitions() -> Vec<Value> {
              copy. The plain shell Orca opens in a new worktree is closed once the agent runs. \
              After an interrupted or rejected spawn_session, run list_agents for that repo \
              before trying again: if the session started, use send_to_agent. Give every \
-             session a label: a short human name (2-4 words, e.g. \"Checkout retries\") that \
+             new session a label: a short character name, a title plus an evocative word tied \
+             to its task (2-3 words, ideally under 20 characters), e.g. \"Mr. Rollout\", \
+             \"Mrs. Optimizations\", \"Mr. Racecar\", \"Sir Improvements\", \"Lady Cachewell\" \
+             or \"Captain Flake\". Check list_agents across the clan and choose a name unique \
+             among live dwarves. Put ticket ids and task details in the task/prompt, not the \
+             label. Include the assigned name in the kickoff so the dwarf uses it when \
+             identifying itself, including in Slack/#agent-comms. This is the name that \
              Stronghold shows on its node and dwarf. It becomes the worktree's Orca name (all \
              agents in that worktree go by it) or, for a worker, its task's display name. To \
-             rename an agent later, run `orca worktree set --worktree path:<path> \
-             --display-name <name>`. Omit agent/model to follow the default agent in Settings → \
+             reuse an existing live dwarf, keep its name; do not rename live dwarves to adopt \
+             this style. Omit agent/model to follow the default agent in Settings → \
              King → Dwarves, for workers and coordinators alike. With Codex selected, both use \
              Codex. With Claude selected, the quota rule switches workers to Codex and \
              coordinators to Claude Sonnet at medium effort when Claude weekly usage reaches \
@@ -430,7 +436,7 @@ pub fn definitions() -> Vec<Value> {
                     "run_id": { "type": "string", "description": "Run to add a worker to (worker mode)." },
                     "terminal": { "type": "string", "description": "Worker mode: agent id, handle or label of a live agent terminal to run the task in." },
                     "title": { "type": "string", "description": "Worker task title (default: the prompt's first line)." },
-                    "label": { "type": "string", "description": "Short human name for the agent (2-4 words), shown on its dwarf in the hold. Sets the worktree's Orca display name, or a worker's task display name." },
+                    "label": { "type": "string", "description": "Task-inspired character name: title plus evocative word, e.g. Mr. Rollout or Lady Cachewell (2-3 words, ideally under 20 characters). Unique among live dwarves; no ticket ids or task summaries. Sets the worktree's Orca display name, or a worker's task display name. Preserve an existing live dwarf's name when reusing it." },
                     "agent": { "type": "string", "enum": ["claude", "codex"], "description": "Omit to use Settings and quota-aware defaults. An explicit agent wins." },
                     "coordinator": { "type": "boolean", "default": false, "description": "This session coordinates work (not worker mode). Uses the saved default agent, including Codex. For Claude coordinators at the weekly threshold, a missing model defaults to Sonnet with medium effort." },
                     "model": { "type": "string", "description": "Model alias or id, e.g. fable, opus, sonnet, gpt-6-astra. An explicit model wins and uses the saved provider if agent is omitted; specify agent to use another provider. Otherwise Claude uses the Dwarves model in Settings (or quota Sonnet for coordinators), Codex uses its saved Dwarves defaults." },

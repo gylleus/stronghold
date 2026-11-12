@@ -253,7 +253,7 @@ fn gateway_mcp_to_event_route_approval_fast_reply_and_safe_terminal_delivery() {
         format!(
             "{}\n\n{}",
             ask.trim_end(),
-            crate::envoy::drafts::attribution()
+            crate::envoy::message::Attribution::Approved.named_footer("dwarf")
         )
     );
     let delivery = core.requests()[0].deliveries[0].id.clone();
@@ -378,7 +378,7 @@ fn claimed_instruction_waits_for_click_under_auto_policy() {
         sent[0].text,
         format!(
             "Review abc012def\n\n{}",
-            crate::envoy::drafts::attribution()
+            crate::envoy::message::Attribution::Approved.named_footer("dwarf")
         )
     );
     let loaded = AppEnvoy::load(dir.path().into());
@@ -462,9 +462,9 @@ fn auto_veto_cancel_dry_run_and_restart_keep_manual_drafts_manual() {
         assert_eq!(sends.len(), usize::from(!dry_run));
         if !dry_run {
             assert!(
-                sends[0]
-                    .text
-                    .ends_with(&crate::envoy::drafts::auto_attribution())
+                sends[0].text.ends_with(
+                    &crate::envoy::message::Attribution::Automatic.named_footer("dwarf")
+                )
             );
         }
         let id = submit(&mut core, "cancel ask");
@@ -2296,7 +2296,7 @@ fn a_routine_ask_goes_out_under_the_ruling_and_stays_listed() {
     let notices = drain(&mut core, |c| {
         c.auto_replies()[0].status == Sent::Sent && c.auto_replies()[0].notified
     });
-    let footer = crate::envoy::message::Attribution::Ruling.footer();
+    let footer = crate::envoy::message::Attribution::Ruling.named_footer("dwarf");
     assert_eq!(
         fake.sent.lock().unwrap()[0].text,
         format!("{ask}\n\n{footer}")
@@ -2435,7 +2435,7 @@ fn a_full_ruling_window_falls_back_to_the_dwarf_ask_path() {
     assert!(
         fake.sent.lock().unwrap()[0]
             .text
-            .ends_with(&crate::envoy::drafts::auto_attribution())
+            .ends_with(&crate::envoy::message::Attribution::Automatic.named_footer("dwarf"))
     );
 }
 
