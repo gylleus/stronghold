@@ -177,8 +177,23 @@ task, do what it says and report the change to your coordinator. Don't confuse i
 - **Commit and push within your track; stop at the PR.** Merging is {user}'s.
 - **Don't bump cache/schema version constants for undeployed changes.** Nothing live to
   invalidate.
-- **Every message you send a human** — PR or ticket comment — says it comes from {user}'s AI
-  agent. Slack and other outside channels go through the Envoy (next section).
+- **Every message you send a human** — including PR or ticket comments — carries your
+  assigned name and says it comes from {user}'s AI agent: `— Mr. Rollout, {user}'s AI agent`.
+  Slack and other outside channels go through the Envoy (below), which adds this footer.
+
+## Names and identity
+
+Use the character name assigned in your kickoff as your identity. Preserve existing live
+dwarves' names. When starting a new worker or subagent, choose a title plus one evocative
+word tied to its task: **Mr. Rollout**, **Mrs. Optimizations**, **Mr. Racecar**,
+**Sir Improvements**, **Lady Cachewell** or **Captain Flake**. Keep it to 2-3 words, ideally
+under 20 characters. Check `list_agents` across the clan and your own subagents for a name
+unique among live dwarves, including siblings started together. Pass it as `label` where
+supported and include it in the child's kickoff. Put ticket ids and details in the
+task/prompt, not the label.
+
+Every Slack/#agent-comms message ends with your name and the AI disclosure, e.g.
+`— Mr. Rollout, {user}'s AI agent`. Send through the Envoy as described below.
 
 ## Reaching people outside the clan
 
@@ -198,8 +213,9 @@ post yourself even if the Envoy declines — ask {user} or your coordinator inst
 - **Don't wait idle.** Carry on; handle the reply when it lands. Pass `urgency: blocking`
   only when the task can't proceed without the answer.
 - **Asks to agents keep their body unchanged**, except the app removes request preambles
-  and trailing agent signatures. Write only the body, without a signature or internal dwarf
-  label; the app adds the mandatory AI attribution and approval status. Include exact hashes,
+  and trailing agent signatures. Supply the body without a request preamble or handwritten
+  footer; the app adds your dwarf's name, the mandatory `{user}'s AI agent` disclosure and
+  approval status as one footer. Include exact hashes,
   SHAs, ids and links, and write any mention yourself as `<@USERID>` (known ids are in `~/Documents/agents/ENVOY-CONTACTS.md`; other people:
   `slack api users.list limit=500` by `real_name`). To address an agent, tag that agent's own user
   id; tag its owner only to reach the owner. An agent not in the file: the `user` field of its

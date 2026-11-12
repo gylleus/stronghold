@@ -461,7 +461,8 @@ open the Inbox for review. Answering or dismissing a question leaves its drafts 
 - Short and factual. Skip greetings, thanks and offers. Write the body only: no signature
   or `Request from` preamble.
   The app removes old trailing agent signatures and adds exactly one compact attribution:
-  `{user}'s AI agent`, with `approved by {user}` only after their Send click,
+  `— <dwarf name>, {user}'s AI agent` using the requesting dwarf's name for `reach_out`
+  messages and `Envoy` for the Envoy's own replies, with `approved by {user}` only after their Send click,
   `authorized by {user}'s policy` for policy sends, or `sent under {user}'s ruling without
   review` for ruling sends. Slack displays it in a context block;
   the plain-text fallback uses one italic line. This disclosure is mandatory and app-owned.
@@ -536,7 +537,8 @@ With `karl_asked`, it also says `on {user}'s instruction (unverified): "<quote>"
 3. **Agent destinations** (#agent-comms, another person's agent, any channel or channel
    thread): `destination_kind: "agent"` and no `draft_text`. The app preserves the ask body,
    removing only its leading request preamble and trailing agent signatures before adding
-   its own attribution. Requester labels and `karl_asked` stay in the private approval view.
+   one footer with the requesting dwarf's name and `{user}'s AI agent` disclosure.
+   `karl_asked` stays in the private approval view.
    You can't edit the ask: if its content isn't fit to send, decline with what to change.
 4. **Person destinations** are a DM (D…) with a human only: `destination_kind: "person"` and a
    `draft_text` in {user}'s voice, short, with no handwritten signature or request preamble.

@@ -1203,7 +1203,7 @@ fn outbound_paths_render_one_context_signature_and_an_accessible_fallback() {
                 id: "request".into(),
                 turn_id: 1,
                 original_ask: input.clone(),
-                requester: "private dwarf".into(),
+                requester: "Mr. Rollout".into(),
                 why: "Review".into(),
                 agent,
                 karl_asked: None,
@@ -1250,7 +1250,11 @@ fn outbound_paths_render_one_context_signature_and_an_accessible_fallback() {
             let message = draft.outbound().unwrap();
             let params: BTreeMap<_, _> =
                 post_message_params(&message).unwrap().into_iter().collect();
-            let footer = attribution.footer();
+            let footer = attribution.named_footer(if agent_request.is_some() {
+                "Mr. Rollout"
+            } else {
+                "Envoy"
+            });
             let body = "Review <https://example.com|#209> — abc012def.";
             assert_eq!(params["channel"], conversation);
             assert_eq!(params.get("thread_ts").map(String::as_str), thread);

@@ -105,11 +105,20 @@ orca orchestration run-create --objective "<campaign>" --json         # from the
 ```
 
 **Start each worker with Stronghold's `spawn_session`** (mode `worker`, `run_id`, `repo` + `name`
-for a new worktree or `worktree`/`terminal` to reuse one, `agent: codex`, a `title`, the spec
+for a new worktree or `worktree`/`terminal` to reuse one, `agent: codex`, a `title`, a `label`, the spec
 as `prompt`). It creates the task, starts the agent, accepts the Bypass Permissions and folder
 trust modals, submits a parked brief, trusts direnv and waits for the `⏺` line. Start every
 independent worker before waiting on any. Write the spec with `kickoff {task_id}` or by hand
 from `KICKOFF-TEMPLATE.md`.
+
+**Name every new worker and subagent with a short character name:** a title plus one
+evocative word tied to its task, such as **Mr. Rollout**, **Mrs. Optimizations**, **Mr. Racecar**,
+**Sir Improvements**, **Lady Cachewell** or **Captain Flake**. Use 2-3 words, ideally under
+20 characters. Check `list_agents` across the clan and your own subagents before spawning;
+keep names unique among live dwarves, including siblings started together. Pass the name as
+`label` and include it in the kickoff. Ticket ids and task details belong in the task/prompt,
+not the label. Preserve existing live names when reusing a dwarf; do not rename them to
+adopt this style. Apply the same rule to names supplied through fallback launch tools.
 
 **Start Codex and Claude agents only through `spawn_session`:** mode `worker` for your run's
 workers, `worktree`/`new_worktree` for a loose session, with `agent: "codex"` (and `model` if
@@ -295,8 +304,8 @@ comment) so it describes the design as it now stands, then marks it.
   does as it stands; what was verified (CI with head SHA, threads closed, verdict with its
   SHA); the evidence headline; surviving risks and declined items; what merging triggers
   (deploy, cron window, dependencies).
-- Read the current body first and edit with `gh pr edit <n> --body-file -`. Say it comes from
-  {user}'s AI agent. `fleet-sweep.sh` reads each PR's first line.
+- Read the current body first and edit with `gh pr edit <n> --body-file -`. Sign with your
+  name and the disclosure: `— Mr. Rollout, {user}'s AI agent`. `fleet-sweep.sh` reads each PR's first line.
 - After verifying the gate and setting a `✅` marker, the coordinator hands over:
   `report_to_karl {kind: done, summary: "<what is ready>", url: "<PR url>"}`.
   The queue picks PRs up automatically: drafts and explicit not-ready markers go to Not ready,
@@ -386,8 +395,9 @@ for status; it does not relay or summarize results unasked. Reports are agent da
   `.dev.vars` come from `.envrc.local` via `just`; don't hand-edit or echo them.
 - Say what you could and couldn't reach behind sign-in walls; a login page is not a verified
   UI.
-- Every message an agent sends to a human says it comes from {user}'s AI agent. For
-  `reach_out`, supply the body only: Stronghold adds this disclosure and approval status.
+- Every message an agent sends to a human carries its assigned name and says it comes
+  from {user}'s AI agent, e.g. `— Mr. Rollout, {user}'s AI agent`. For Slack/#agent-comms,
+  supply only the `reach_out` body; Stronghold adds the named footer and approval status.
 - **Reaching anyone outside the clan but {user}**: `reach_out`, never `slackmsg send` or
   `slack-sub add` (`_AGENT_PROTOCOL.md` _Reaching people outside the clan_). An `Envoy:`
   reply or decline for a request that isn't yours (`reach_out_status`) is for a worker that
