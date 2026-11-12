@@ -206,6 +206,7 @@ fn capture_inbox(directory: &str, collapse_all: bool) {
         let (mut drafts, inbox) = fixtures(false);
         drafts.truncate(1);
         let now = stronghold::control::server::now_ms();
+        drafts[0].created_ms = now - 7_200_000;
         drafts[0].updated_ms = now - 300_000;
         let mut requests = request_fixtures(false);
         requests = vec![requests[1].clone()];
@@ -215,8 +216,8 @@ fn capture_inbox(directory: &str, collapse_all: bool) {
             request.to = format!("Release review {}", i + 1);
             requests.push(request);
         }
-        for request in &mut requests {
-            request.turns[0].created_ms = now - 7_200_000;
+        for (i, request) in requests.iter_mut().enumerate() {
+            request.turns[0].created_ms = now - if i % 2 == 0 { 7_200_000 } else { 172_800_000 };
         }
         let mut panel = DraftsPanel::default();
         panel.set_requests(&requests);
