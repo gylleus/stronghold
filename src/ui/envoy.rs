@@ -7,6 +7,10 @@ use eframe::egui::{self, PointerButton, Ui};
 use crate::envoy::drafts::{Draft, DraftKind, DraftStatus, attribution};
 use crate::envoy::inbox::Inbox;
 
+mod timestamps;
+
+use timestamps::{header, request_times, slack_ms};
+
 pub const DRY_RUN_BANNER: &str = "Dry run: approvals are recorded; nothing is sent or written";
 
 #[derive(Debug, PartialEq, Eq)]
@@ -560,6 +564,7 @@ impl DraftsPanel {
                                     &mut self.expansion,
                                     format!("draft:{}", draft.id),
                                     &draft_summary(draft, inbox),
+                                    (Some(draft.created_ms), Some(draft.updated_ms)),
                                     matches!(
                                         draft.status,
                                         DraftStatus::Pending | DraftStatus::Failed
@@ -578,7 +583,7 @@ impl DraftsPanel {
                                         action = Some(next);
                                     }
                                 } else {
-                                    decided_card(ui, draft, inbox);
+                                    decided_card(ui, draft, inbox, false);
                                     if let Some(error) = self.errors.get(&draft.id) {
                                         ui.colored_label(ui.visuals().error_fg_color, error);
                                     }
@@ -646,7 +651,7 @@ impl DraftsPanel {
                             }
                             for draft in history {
                                 ui.push_id(&draft.id, |ui| {
-                                    decided_card(ui, draft, inbox);
+                                    decided_card(ui, draft, inbox, true);
                                     if let Some(error) = self.errors.get(&draft.id) {
                                         ui.colored_label(ui.visuals().error_fg_color, error);
                                     }
@@ -743,6 +748,7 @@ impl DraftsPanel {
                             &mut self.expansion,
                             format!("request:{}", request.id),
                             &request_summary(request),
+                            request_times(request, drafts),
                             needs_attention,
                             expand_all,
                         )
@@ -750,12 +756,18 @@ impl DraftsPanel {
                         return;
                     }
                     ui.label(request_state(request));
-                    ui.strong(format!(
+                    let title = format!(
                         "{} · {} · {}",
                         request.id,
                         request_status_label(request.status),
                         request.to
-                    ));
+                    );
+                    if inbox_tab {
+                        ui.strong(title);
+                    } else {
+                        let (created, updated) = request_times(request, drafts);
+                        header(ui, title, created, updated);
+                    }
                     ui.label(format!(
                         "Asked by {}",
                         request
@@ -1048,6 +1060,7 @@ fn item_header(
     expansion: &mut HashMap<String, ItemExpansion>,
     key: String,
     summary: &str,
+    times: (Option<i64>, Option<i64>),
     default_open: bool,
     expand_all: Option<bool>,
 ) -> bool {
@@ -1062,37 +1075,41 @@ fn item_header(
     if let Some(open) = expand_all {
         state.open = open;
     }
+    let (time, tooltip) = timestamps::display_text(times.0, times.1);
+    ui.ctx()
+        .request_repaint_after(std::time::Duration::from_secs(60));
     ui.push_id(key, |ui| {
-        let label = format!("{} {summary}", if state.open { "▾" } else { "▸" });
-        if ui
-            .add_sized(
-                [ui.available_width(), 0.0],
-                egui::Button::new(egui::RichText::new(label).strong())
-                    .wrap_mode(egui::TextWrapMode::Truncate),
+        ui.horizontal(|ui| {
+            let font = egui::TextStyle::Small.resolve(ui.style());
+            let color = ui.visuals().weak_text_color();
+            let time_width = ui
+                .fonts_mut(|fonts| fonts.layout_no_wrap(time.clone(), font, color).size().x)
+                .min(ui.available_width() * 0.55);
+            let title_width =
+                (ui.available_width() - time_width - ui.spacing().item_spacing.x).max(0.0);
+            let label = format!("{} {summary}", if state.open { "▾" } else { "▸" });
+            if ui
+                .add_sized(
+                    [title_width, 0.0],
+                    egui::Button::new(egui::RichText::new(label).strong())
+                        .wrap_mode(egui::TextWrapMode::Truncate),
+                )
+                .on_hover_text(format!(
+                    "{summary}\n{tooltip}\nClick to {}",
+                    if state.open { "collapse" } else { "expand" }
+                ))
+                .clicked()
+            {
+                state.open = !state.open;
+            }
+            ui.add_sized(
+                [time_width, 0.0],
+                egui::Label::new(egui::RichText::new(time).small().weak()).wrap(),
             )
-            .on_hover_text(format!(
-                "{summary}\nClick to {}",
-                if state.open { "collapse" } else { "expand" }
-            ))
-            .clicked()
-        {
-            state.open = !state.open;
-        }
+            .on_hover_text(tooltip);
+        });
     });
     state.open
-}
-
-fn age_label(at_ms: i64) -> String {
-    let minutes = crate::control::server::now_ms()
-        .saturating_sub(at_ms)
-        .max(0)
-        / 60_000;
-    match minutes {
-        0 => "just now".into(),
-        1..60 => format!("{minutes}m ago"),
-        60..1440 => format!("{}h ago", minutes / 60),
-        _ => format!("{}d ago", minutes / 1440),
-    }
 }
 
 fn request_needs_attention(request: &crate::envoy::requests::Request) -> bool {
@@ -1168,21 +1185,12 @@ fn request_summary(request: &crate::envoy::requests::Request) -> String {
     let who = request
         .bound_requester()
         .map_or("No dwarf", |r| r.label.as_str());
-    let age = request
-        .turns
-        .last()
-        .map(|t| ("requested", t.created_ms))
-        .or(request.adopted_ms.map(|at| ("tracked", at)))
-        .map_or_else(
-            || "age unknown".into(),
-            |(label, at)| format!("{label} {}", age_label(at)),
-        );
     let channel = request
         .thread
         .as_ref()
         .map_or(request.to.as_str(), |t| t.conversation.as_str());
     format!(
-        "{who} · {} / {channel} · {} · {age}",
+        "{who} · {} / {channel} · {}",
         request.to,
         request_state(request)
     )
@@ -1208,11 +1216,7 @@ fn draft_summary(draft: &Draft, inbox: &Inbox) -> String {
             DraftKind::LedgerProposal => "Ledger",
             _ => "Slack",
         });
-    format!(
-        "{who} · {destination} · {} · updated {}",
-        status_label(draft.status),
-        age_label(draft.updated_ms)
-    )
+    format!("{who} · {destination} · {}", status_label(draft.status))
 }
 
 fn request_actions(
@@ -1346,8 +1350,13 @@ fn revision_history(ui: &mut Ui, draft: &Draft) {
     }
 }
 
-fn decided_card(ui: &mut Ui, draft: &Draft, inbox: &Inbox) {
-    ui.strong(format!("{} · {}", status_label(draft.status), draft.id));
+fn decided_card(ui: &mut Ui, draft: &Draft, inbox: &Inbox, show_time: bool) {
+    let title = format!("{} · {}", status_label(draft.status), draft.id);
+    if show_time {
+        header(ui, title, Some(draft.created_ms), Some(draft.updated_ms));
+    } else {
+        ui.strong(title);
+    }
     if let Some(link) = &draft.request {
         ui.strong(format!("Asked by {}", link.requester));
         instruction(ui, link.karl_asked.as_deref());
@@ -1427,18 +1436,13 @@ fn recent_messages(
                 ui.weak("No incoming messages yet.");
             }
             for event in inbox.open_events().rev() {
-                let age = crate::envoy::inbox::timestamp_us(&event.ts)
-                    .map(|us| age_label(us / 1000))
-                    .unwrap_or_else(|| "age unknown".into());
-                let summary = format!(
-                    "{} · {} · Received · {age}",
-                    event.user_name, event.conversation
-                );
+                let summary = format!("{} · {} · Received", event.user_name, event.conversation);
                 if !item_header(
                     ui,
                     expansion,
                     format!("event:{}", event.id()),
                     &summary,
+                    (slack_ms(&event.ts), None),
                     false,
                     expand_all,
                 ) {
@@ -1784,6 +1788,141 @@ mod tests {
         assert_eq!(
             request_state(&request),
             "Send failed · review the error below"
+        );
+    }
+
+    #[test]
+    fn draft_headers_show_creation_activity_and_absolute_hover_time() {
+        let now = crate::control::server::now_ms();
+        let mut draft = reply();
+        draft.created_ms = now - 7_200_000;
+        draft.updated_ms = now - 300_000;
+        let mut h = Harness::new(vec![draft]);
+        let label = "2 h ago · updated 5 min ago";
+        assert!(h.visible(label));
+        let position = text_center(&h.frame(vec![]).0, label).unwrap();
+        h.frame(vec![egui::Event::PointerMoved(position)]);
+        for _ in 0..5 {
+            h.frame(vec![]);
+        }
+        let absolute = |ms| {
+            jiff::Timestamp::from_millisecond(ms)
+                .unwrap()
+                .to_zoned(jiff::tz::TimeZone::system())
+                .strftime("%Y-%m-%d %H:%M:%S %:z")
+                .to_string()
+        };
+        assert!(h.visible(&format!(
+            "Created: {}\nLast activity: {}",
+            absolute(h.drafts[0].created_ms),
+            absolute(h.drafts[0].updated_ms)
+        )));
+        h.click("Collapse all");
+        assert!(h.visible(label));
+        h.drafts[0].status = DraftStatus::Failed;
+        assert!(h.visible(label));
+        h.click("Outbox");
+        assert!(h.visible(label));
+    }
+
+    #[test]
+    fn request_header_uses_thread_creation_and_latest_reply_not_adoption_time() {
+        use crate::envoy::requests::{Requests, Thread};
+        let now = crate::control::server::now_ms();
+        let created = now - 7_200_000;
+        let dir = tempfile::tempdir().unwrap();
+        let mut requests = Requests::load(dir.path().join("requests.json")).unwrap();
+        requests
+            .adopt(
+                Thread {
+                    conversation: "C123".into(),
+                    ts: format!("{}.{:06}", created / 1000, created % 1000 * 1000),
+                },
+                "Review".into(),
+                now - 600_000,
+            )
+            .unwrap();
+        let mut event: crate::envoy::channel::InboundEvent =
+            serde_json::from_value(serde_json::json!({
+                "channel_kind":"slack", "conversation":"C123", "ts":"1.000001",
+                "user":"U123", "user_name":"Avery", "text":"Queued event", "kind":"agent_comms"
+            }))
+            .unwrap();
+        event.ts = format!("{}.000000", (now - 300_000) / 1000);
+        event.thread_ts = Some(requests.all()[0].thread.as_ref().unwrap().ts.clone());
+        let id = requests.all()[0].id.clone();
+        requests.reply(&id, &event).unwrap();
+        assert_eq!(
+            request_times(&requests.all()[0], &[]),
+            (Some(created), slack_ms(&event.ts))
+        );
+        let mut h = Harness::new(vec![]);
+        h.panel.set_requests(requests.all());
+        assert!(h.visible("2 h ago · updated 5 min ago"));
+    }
+
+    #[test]
+    fn incoming_message_header_shows_message_time_not_ingestion_time() {
+        let now = crate::control::server::now_ms();
+        let mut event: crate::envoy::channel::InboundEvent =
+            serde_json::from_value(serde_json::json!({
+                "channel_kind":"slack", "conversation":"C123", "ts":"1.000001",
+                "user":"U123", "user_name":"Avery", "text":"Queued event", "kind":"agent_comms"
+            }))
+            .unwrap();
+        event.ts = format!("{}.000000", (now - 300_000) / 1000);
+        let mut h = Harness::new(vec![]);
+        h.inbox.insert(event);
+        h.click("Inbox");
+        h.click("Recent messages");
+        assert!(h.visible("5 min ago"));
+    }
+
+    #[test]
+    fn request_activity_tracks_followups_and_only_its_own_drafts() {
+        use crate::envoy::{
+            drafts::RequestLink,
+            requests::{Status, Turn},
+        };
+        let mut request = watching_request("request-1");
+        let turn = Turn {
+            id: 1,
+            ask: "Review".into(),
+            karl_asked: None,
+            why: "Release".into(),
+            urgency: "normal".into(),
+            expect_reply: true,
+            created_ms: 10_000,
+            status: Status::Sent,
+            draft_id: None,
+            forwarded: true,
+            dry_run: false,
+            error: None,
+        };
+        let mut followup = turn.clone();
+        followup.id = 2;
+        followup.created_ms = 20_000;
+        request.turns = vec![followup, turn];
+        assert_eq!(request_times(&request, &[]), (Some(10_000), Some(20_000)));
+        let mut draft = reply();
+        draft.updated_ms = 30_000;
+        draft.request = Some(RequestLink {
+            id: request.id.clone(),
+            turn_id: 2,
+            original_ask: "Review".into(),
+            requester: "Build dwarf".into(),
+            why: "Release".into(),
+            agent: true,
+            karl_asked: None,
+        });
+        assert_eq!(
+            request_times(&request, &[draft.clone()]),
+            (Some(10_000), Some(30_000))
+        );
+        draft.request.as_mut().unwrap().id = "unrelated-request".into();
+        assert_eq!(
+            request_times(&request, &[draft]),
+            (Some(10_000), Some(20_000))
         );
     }
 
