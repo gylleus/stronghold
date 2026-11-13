@@ -18,6 +18,8 @@ mod cli;
 pub mod embalm;
 mod epitaph;
 pub mod manifest;
+#[cfg(test)]
+mod pipeline_tests;
 pub mod queue;
 pub mod reconcile;
 pub mod removal;
@@ -395,7 +397,7 @@ impl Graveyard {
         );
         // A folder the index gives another ghost, or whose manifest is someone else's or
         // unreadable, is taken. One with no manifest was left by a failed burial: reuse it.
-        for dir in std::iter::once(base.clone()).chain((2..).map(|n| format!("{base}-{n}"))) {
+        for dir in std::iter::once(base.clone()).chain((2..100).map(|n| format!("{base}-{n}"))) {
             if index.iter().any(|e| e.dir == dir && e.ghost_id != ghost_id) {
                 continue;
             }
@@ -405,7 +407,10 @@ impl Graveyard {
                 _ => {}
             }
         }
-        unreachable!("the folder suffixes never run out")
+        bail!(
+            "no free folder for {ghost_id} under {}",
+            self.root.join(&base).display()
+        )
     }
 
     /// Buries a dwarf: copies its soul, writes its manifest and epitaph, and indexes it. Burying

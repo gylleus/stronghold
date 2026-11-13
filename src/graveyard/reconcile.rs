@@ -228,10 +228,12 @@ pub fn reconcile(
     }
     let panes = unseen_panes(state, &seen_panes, inputs, entries, &ghosts, sources);
     if inputs.fresh {
-        out.extend(panes.iter().filter_map(|p| {
-            (p.last_at_ms + PANE_SETTLE_MS <= now_ms)
-                .then(|| Entry::new(pane_certificate(p, Cause::Vanished, p.last_at_ms), now_ms))
-        }));
+        out.extend(
+            panes
+                .iter()
+                .filter(|p| p.last_at_ms + PANE_SETTLE_MS <= now_ms)
+                .map(|p| Entry::new(pane_certificate(p, Cause::Vanished, p.last_at_ms), now_ms)),
+        );
     }
     out.extend(aging(state, &panes, &ghosts, sources, now_ms));
     out.extend(parked(state, inputs, now_ms));

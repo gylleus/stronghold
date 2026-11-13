@@ -2158,7 +2158,9 @@ fn execute_with_policy(
                 });
                 // The dwarves that ran here are certified while the worktree still exists.
                 let held = if tidied.is_ok() {
-                    bury_before_removal(client, log, &w, removal.archive_path.as_deref(), now_ms())
+                    let root = crate::graveyard::default_root();
+                    let archive = removal.archive_path.as_deref();
+                    bury_before_removal(client, log, root.as_deref(), &w, archive, now_ms())
                 } else {
                     Vec::new()
                 };
@@ -2213,6 +2215,7 @@ fn execute_with_policy(
 fn bury_before_removal(
     client: &OrcaClient,
     log: &Path,
+    root: Option<&Path>,
     w: &Worktree,
     archive: Option<&str>,
     now_ms: i64,
@@ -2235,8 +2238,7 @@ fn bury_before_removal(
         branch: w.branch_name(),
         archive,
     };
-    let root = crate::graveyard::default_root();
-    crate::graveyard::removal::hold(data, root.as_deref(), &removing, &live_panes, now_ms)
+    crate::graveyard::removal::hold(data, root, &removing, &live_panes, now_ms)
 }
 
 /// `notes` in the [agents dir](crate::paths::agents_dir), where a removed worktree's notes

@@ -3,7 +3,7 @@
 //! separate lock file; only the app drains it. Every line is a whole entry and the last line per
 //! id wins, so a state change is one more line.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, Read, Seek, SeekFrom, Write};
 use std::os::unix::fs::OpenOptionsExt;
@@ -119,9 +119,10 @@ impl Queue {
     /// Appends the entries whose id isn't queued yet; returns how many were new.
     pub fn push(&self, entries: Vec<Entry>) -> io::Result<usize> {
         self.write(|known| {
+            let mut ids: BTreeSet<String> = known.keys().cloned().collect();
             entries
                 .into_iter()
-                .filter(|e| !known.contains_key(&e.id))
+                .filter(|e| ids.insert(e.id.clone()))
                 .collect()
         })
     }

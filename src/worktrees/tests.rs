@@ -1759,3 +1759,69 @@ fn timed_out_worktrees_are_logged_and_skipped_and_marker_is_cleared() {
     );
     assert!(!dir.path().join(SWEEP_FILE).exists());
 }
+
+#[test]
+fn graveyard_certificates_are_held_before_a_worktree_is_removed() {
+    use crate::graveyard::queue::{Queue, State};
+    let (tmp, repo, wt) = repo_with_feature();
+    let data = tmp.path().join("data");
+    fs::create_dir_all(&data).unwrap();
+    let path = wt.to_str().unwrap();
+    // A dwarf that ran here after the graveyard began, and one from before it (not backfilled).
+    let map = [
+        json!({"paneKey": "p-new", "sessionId": "s-new", "cwd": path, "at": 2_000}),
+        json!({"paneKey": "p-old", "sessionId": "s-old", "cwd": path, "at": 500}),
+    ]
+    .map(|l| format!("{l}\n"))
+    .concat();
+    fs::write(data.join(crate::claude::hook::SESSION_MAP_FILE), map).unwrap();
+    crate::graveyard::reconcile::State {
+        since_ms: 1_000,
+        ..Default::default()
+    }
+    .save(&data)
+    .unwrap();
+    let w = Worktree {
+        id: "r::wt".into(),
+        path: path.into(),
+        branch: Some("refs/heads/feature".into()),
+        ..Worktree::default()
+    };
+    let client = OrcaClient::with_binary(tmp.path().join("no-orca"));
+    let log = data.join(LOG_FILE);
+    let root = tmp.path().join("graveyard");
+    let held = bury_before_removal(
+        &client,
+        &log,
+        Some(&root),
+        &w,
+        Some("/archive/feature"),
+        3_000,
+    );
+    assert_eq!(held.len(), 1);
+    let queue = Queue::in_dir(&data);
+    let entry = queue.latest().unwrap().remove(0);
+    assert_eq!(entry.state, State::Held);
+    let cert = &entry.cert;
+    assert_eq!(cert.cause, crate::graveyard::Cause::WorktreeRemoved);
+    assert_eq!(cert.pane_key.as_deref(), Some("p-new"));
+    assert_eq!(cert.archive.as_deref(), Some("/archive/feature"));
+    assert_eq!(cert.branch.as_deref(), Some("feature"));
+    // HEAD was read while the worktree still existed.
+    let head = cert.head.clone().unwrap();
+    assert!(rev(&wt, "HEAD").starts_with(&head));
+
+    let r = Repo {
+        id: "r".into(),
+        path: repo.to_str().unwrap().into(),
+        ..Repo::default()
+    };
+    assert_eq!(remove_unlisted(&r, path), Outcome::Removed);
+    crate::graveyard::removal::release(&data, &held, !wt.exists(), 4_000);
+    assert_eq!(queue.latest().unwrap()[0].state, State::Pending);
+
+    // A kept worktree settles its certificates instead.
+    let kept = vec!["nothing-held".to_owned()];
+    crate::graveyard::removal::release(&data, &kept, false, 5_000);
+    assert_eq!(queue.latest().unwrap()[0].state, State::Pending);
+}

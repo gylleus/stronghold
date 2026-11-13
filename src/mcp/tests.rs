@@ -2940,6 +2940,36 @@ fn park_agents_parks_or_wakes_and_reports_each() {
 }
 
 #[test]
+fn bury_queues_live_dwarves_and_reports_each() {
+    let reply = json!({"queued": 1, "results": [
+        {"agent": "term:a", "id": "term:a", "label": "Dwarf A", "ok": true},
+        {"agent": "king", "id": "king", "label": "King", "ok": false,
+         "error": "not a dwarf to bury"},
+    ]});
+    let mut server = McpServer::new(FakeControl::default().reply("graveyard_bury", Ok(reply)));
+    let r = call(
+        &mut server,
+        "bury",
+        json!({"ids": ["term:a", "king"], "note": "before the refactor"}),
+    );
+    assert!(!is_error(&r));
+    assert_eq!(
+        server.control().calls,
+        vec![(
+            "graveyard_bury".to_string(),
+            json!({"ids": ["term:a", "king"], "note": "before the refactor"})
+        )]
+    );
+    let t = text(&r);
+    assert!(t.contains("Dwarf A: queued for burial"), "{t}");
+    assert!(t.contains("King: not buried: not a dwarf to bury"), "{t}");
+    assert!(
+        t.ends_with("1 queued; the embalmer buries them within a minute."),
+        "{t}"
+    );
+}
+
+#[test]
 fn sending_to_a_parked_agent_says_it_woke() {
     let reply = json!({"agent": "term:a", "handle": "a", "sent": "send", "woke": true});
     let mut server = McpServer::new(FakeControl::default().reply("send", Ok(reply)));
