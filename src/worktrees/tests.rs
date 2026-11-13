@@ -1787,11 +1787,10 @@ fn graveyard_certificates_are_held_before_a_worktree_is_removed() {
         branch: Some("refs/heads/feature".into()),
         ..Worktree::default()
     };
-    let log = data.join(LOG_FILE);
     let root = tmp.path().join("graveyard");
     // Without a terminal list no pane can be told dead.
     let no_orca = OrcaClient::with_binary(tmp.path().join("no-orca"));
-    assert!(bury_before_removal(&no_orca, &log, Some(&root), &w, None, 3_000).is_empty());
+    assert!(bury_before_removal(&no_orca, &data, Some(&root), &w, None, 3_000).is_empty());
     let orca = tmp.path().join("orca");
     let listed = r#"{"ok":true,"result":{"terminals":[],"truncated":false}}"#;
     fs::write(&orca, format!("#!/bin/sh\nprintf '%s\\n' '{listed}'\n")).unwrap();
@@ -1802,7 +1801,7 @@ fn graveyard_certificates_are_held_before_a_worktree_is_removed() {
     let client = OrcaClient::with_binary(&orca);
     let held = bury_before_removal(
         &client,
-        &log,
+        &data,
         Some(&root),
         &w,
         Some("/archive/feature"),

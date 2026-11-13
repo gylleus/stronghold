@@ -38,7 +38,7 @@ use std::path::{Component, Path, PathBuf};
 use anyhow::{Context, Result, bail};
 use sha2::Digest;
 
-pub use certify::{Evidence, certify, excluded};
+pub use certify::{Evidence, certify};
 pub use cli::run_cli;
 pub use manifest::{
     Agent, Cause, DeathCertificate, EulogyState, FinishInfo, IndexEntry, Manifest, Role,

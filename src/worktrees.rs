@@ -2157,10 +2157,11 @@ fn execute_with_policy(
                         })
                 });
                 // The dwarves that ran here are certified while the worktree still exists.
+                let data = log.parent().unwrap_or(Path::new("."));
                 let held = if tidied.is_ok() {
                     let root = crate::graveyard::default_root();
                     let archive = removal.archive_path.as_deref();
-                    bury_before_removal(client, log, root.as_deref(), &w, archive, now_ms())
+                    bury_before_removal(client, data, root.as_deref(), &w, archive, now_ms())
                 } else {
                     Vec::new()
                 };
@@ -2183,10 +2184,8 @@ fn execute_with_policy(
                         },
                     },
                 };
-                if let Some(data) = log.parent() {
-                    let removed = !Path::new(&w.path).exists();
-                    crate::graveyard::removal::release(data, &held, removed, now_ms());
-                }
+                let removed = !Path::new(&w.path).exists();
+                crate::graveyard::removal::release(data, &held, removed, now_ms());
                 // Branch restoration must still run if removal consumed the entry budget.
                 drop(_budget);
                 if let Some(saved) = saved {
@@ -2210,19 +2209,16 @@ fn execute_with_policy(
     Ok(done)
 }
 
-/// Holds graveyard certificates for the dwarves that ran in `w`, in the data dir `log` is in,
-/// and returns their queue ids.
+/// Holds graveyard certificates for the dwarves that ran in `w`, in the data dir `data`, and
+/// returns their queue ids.
 fn bury_before_removal(
     client: &OrcaClient,
-    log: &Path,
+    data: &Path,
     root: Option<&Path>,
     w: &Worktree,
     archive: Option<&str>,
     now_ms: i64,
 ) -> Vec<String> {
-    let Some(data) = log.parent() else {
-        return Vec::new();
-    };
     let removing = crate::graveyard::removal::Removing {
         path: &w.path,
         orca_id: &w.id,

@@ -15,12 +15,12 @@ use super::{Graveyard, Sources};
 use crate::claude::hook::{HookRecord, SESSION_MAP_FILE, hook_records};
 use crate::claude::sessions::SessionLocator;
 
-pub const STATE_FILE: &str = "graveyard-state.json";
+const STATE_FILE: &str = "graveyard-state.json";
 const DAY_MS: i64 = 24 * 60 * 60 * 1000;
 /// A transcript idle this long is buried, ahead of Claude's 30-day sweep.
-pub const AGING_MS: i64 = 21 * DAY_MS;
+const AGING_MS: i64 = 21 * DAY_MS;
 /// How often a parked dwarf is snapshotted.
-pub const SNAPSHOT_EVERY_MS: i64 = 7 * DAY_MS;
+const SNAPSHOT_EVERY_MS: i64 = 7 * DAY_MS;
 /// Reconciles a dwarf must be missing in before it counts as vanished.
 const MISSING_ROUNDS: u32 = 2;
 /// A pane with a record younger than this may simply not be listed yet.
@@ -44,8 +44,8 @@ pub struct Inputs {
     pub live_sessions: BTreeSet<String>,
     /// The terminal list is current. Nothing vanishes and nothing is snapshotted otherwise.
     pub fresh: bool,
-    /// Parked dwarves, certified with a placeholder cause.
-    pub parked: Vec<DeathCertificate>,
+    /// Node ids of the parked dwarves among `live`.
+    pub parked: BTreeSet<String>,
 }
 
 /// A dwarf the app has seen alive.
@@ -96,14 +96,6 @@ impl State {
         tmp.persist(data_dir.join(STATE_FILE))?;
         Ok(())
     }
-}
-
-/// When the graveyard first ran in `data_dir`, if it has.
-pub fn since_ms(data_dir: &Path) -> Option<i64> {
-    let bytes = fs::read(data_dir.join(STATE_FILE)).ok()?;
-    serde_json::from_slice::<State>(&bytes)
-        .ok()
-        .map(|s| s.since_ms)
 }
 
 /// A session-map pane: what ran in one Orca pane.
@@ -369,12 +361,15 @@ fn aging(
 
 /// Parked dwarves due their weekly snapshot.
 fn parked(state: &mut State, inputs: &Inputs, now_ms: i64) -> Vec<Entry> {
-    let parked: BTreeSet<&str> = inputs.parked.iter().map(|c| c.node_id.as_str()).collect();
     state
         .snapshots
-        .retain(|node, _| parked.contains(node.as_str()));
+        .retain(|node, _| inputs.parked.contains(node));
     let mut out = Vec::new();
-    for cert in &inputs.parked {
+    for cert in inputs
+        .live
+        .iter()
+        .filter(|c| inputs.parked.contains(&c.node_id))
+    {
         let last = state
             .snapshots
             .get(&cert.node_id)

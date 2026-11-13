@@ -208,8 +208,7 @@ impl StrongholdApp {
             }
             let close = matches!(row.step, Step::Close(_));
             if close && let Some(node) = self.snapshot.as_ref().and_then(|s| s.node(&row.node_id)) {
-                let node = node.clone();
-                certs.extend(self.death_certificate(&node, crate::graveyard::Cause::Closed, None));
+                certs.extend(self.death_certificate(node, crate::graveyard::Cause::Closed, None));
             }
             let action = match row.step {
                 Step::Tell(handle) => Some(Action::Send {

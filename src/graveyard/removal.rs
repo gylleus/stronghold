@@ -13,7 +13,7 @@ use crate::claude::hook::{SESSION_MAP_FILE, hook_records};
 use crate::codex::rollouts::in_worktree;
 
 /// The worktree about to be removed.
-#[derive(Debug, Clone, Default)]
+#[derive(Debug)]
 pub struct Removing<'a> {
     pub path: &'a str,
     pub orca_id: &'a str,
@@ -41,19 +41,17 @@ pub fn panes_in(data_dir: &Path, w: &Removing) -> Vec<Pane> {
 }
 
 /// The certificates for `panes` dying with the worktree.
-pub fn certificates(
+fn certificates(
     w: &Removing,
     head: Option<String>,
     panes: &[Pane],
     now_ms: i64,
 ) -> Vec<DeathCertificate> {
+    let label = super::cli::folder_name(Path::new(w.path));
     panes
         .iter()
         .map(|p| DeathCertificate {
-            label: Path::new(w.path)
-                .file_name()
-                .map(|n| n.to_string_lossy().into_owned())
-                .unwrap_or_else(|| w.path.to_owned()),
+            label: label.clone(),
             repo: crate::model::repo_of(w.path),
             worktree: Some(w.path.to_owned()),
             orca_worktree_id: Some(w.orca_id.to_owned()).filter(|i| !i.is_empty()),
@@ -85,7 +83,7 @@ pub fn hold(
         return Vec::new();
     }
     // No state yet: only panes holding a buried session qualify.
-    let since = reconcile::since_ms(data_dir).unwrap_or(now_ms);
+    let since = reconcile::State::load(data_dir, now_ms).since_ms;
     let buried: BTreeSet<String> = root
         .and_then(|r| Graveyard::open(r).ok())
         .and_then(|g| g.all_entries().ok())

@@ -67,7 +67,7 @@ impl StrongholdApp {
                 continue;
             };
             if node.is_parked() {
-                inputs.parked.push(cert.clone());
+                inputs.parked.insert(cert.node_id.clone());
             }
             inputs.live.push(cert);
         }
@@ -126,11 +126,7 @@ impl StrongholdApp {
             .collect();
         for step in &plan.steps {
             if let CloseStep::CloseTerminal { handle, tab: true } = step {
-                handles.extend(
-                    crate::close::tab_siblings(handle, &data.terminals)
-                        .into_iter()
-                        .map(|t| t.handle.clone()),
-                );
+                handles.extend(with_tab(handle, &data.terminals));
             }
         }
         handles.sort();
@@ -146,14 +142,10 @@ impl StrongholdApp {
 
     /// A close that failed leaves its dwarves alive: their `closed` certificates are cancelled.
     pub(super) fn graveyard_close_failed(&mut self, handle: &str, tab: bool) {
-        let mut handles = vec![handle.to_owned()];
-        if tab && let Some(data) = &self.data {
-            handles.extend(
-                crate::close::tab_siblings(handle, &data.terminals)
-                    .into_iter()
-                    .map(|t| t.handle.clone()),
-            );
-        }
+        let handles = match &self.data {
+            Some(data) if tab => with_tab(handle, &data.terminals),
+            _ => vec![handle.to_owned()],
+        };
         self.embalmer.cancel_closed(&handles, now_ms());
     }
 
@@ -168,7 +160,7 @@ impl StrongholdApp {
         let mut resolved = 0;
         for key in agents {
             let node = match self.control_node(key) {
-                Ok(node) => node.clone(),
+                Ok(node) => node,
                 Err(e) => {
                     results.push(json!({ "agent": key, "ok": false, "error": e.message }));
                     continue;
@@ -176,7 +168,7 @@ impl StrongholdApp {
             };
             resolved += 1;
             let mut row = json!({ "agent": key, "id": node.id, "label": node.label });
-            let cert = self.death_certificate(&node, Cause::Manual, None);
+            let cert = self.death_certificate(node, Cause::Manual, None);
             match cert {
                 Some(cert) => {
                     certs.push(DeathCertificate {
@@ -212,4 +204,15 @@ impl StrongholdApp {
         self.embalmer.enqueue(certs, now_ms());
         Ok(json!({ "results": results, "queued": queued }))
     }
+}
+
+/// `handle` and the other terminals in its Orca tab.
+fn with_tab(handle: &str, terminals: &[crate::orca::Terminal]) -> Vec<String> {
+    std::iter::once(handle.to_owned())
+        .chain(
+            crate::close::tab_siblings(handle, terminals)
+                .into_iter()
+                .map(|t| t.handle.clone()),
+        )
+        .collect()
 }

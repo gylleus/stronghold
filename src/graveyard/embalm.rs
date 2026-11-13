@@ -1,8 +1,6 @@
 //! The embalmer: turns queued death certificates into ghosts on a background thread, retries
 //! what fails, buries deaths nobody reported (see [`super::reconcile`]) and prunes once a day.
 
-use std::fs::OpenOptions;
-use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -27,8 +25,8 @@ const HELD_FOR_MS: i64 = 60 * 60 * 1000;
 pub const MAX_ATTEMPTS: u32 = 5;
 /// How often the queue is checked.
 const DRAIN_EVERY: Duration = Duration::from_secs(30);
-pub const RECONCILE_EVERY_MS: i64 = 10 * 60 * 1000;
-pub const PRUNE_EVERY_MS: i64 = 24 * 60 * 60 * 1000;
+const RECONCILE_EVERY_MS: i64 = 10 * 60 * 1000;
+const PRUNE_EVERY_MS: i64 = 24 * 60 * 60 * 1000;
 const GIT_DEADLINE: Duration = Duration::from_secs(2);
 
 /// The retry delay after `attempts` failures: 1, 2, 4, then 8 minutes.
@@ -62,12 +60,7 @@ impl Embalmer {
                 .iter()
                 .filter(|e| e.state == State::Pending && e.cert.cause == Cause::Closed)
                 .filter(|e| e.cert.handle.as_ref().is_some_and(|h| handles.contains(h)))
-                .map(|e| Entry {
-                    state: State::Done,
-                    note: Some(super::queue::CLOSE_FAILED.into()),
-                    at_ms: now_ms,
-                    ..e.clone()
-                })
+                .map(|e| e.clone().cancelled("the close failed; it lives on", now_ms))
                 .collect()
         };
         if let Err(e) = Queue::in_dir(&self.data_dir).modify(cancel) {
@@ -170,13 +163,7 @@ pub fn run(job: &Job) -> Report {
             return report;
         }
     };
-    let lock = OpenOptions::new()
-        .create(true)
-        .truncate(false)
-        .write(true)
-        .mode(0o600)
-        .open(job.data_dir.join(DRAIN_LOCK));
-    let Ok(lock) = lock else {
+    let Ok(lock) = super::store::lock(&job.data_dir, DRAIN_LOCK) else {
         log::warn!("graveyard: no embalmer lock in {}", job.data_dir.display());
         return report;
     };
@@ -185,13 +172,14 @@ pub fn run(job: &Job) -> Report {
     }
     let queue = Queue::in_dir(&job.data_dir);
     let mut state = reconcile::State::load(&job.data_dir, job.now_ms);
-    // Only a current view of the clan can tell who vanished or is parked.
-    let reconcile_due =
-        job.inputs.fresh && job.now_ms - state.last_reconcile_ms >= RECONCILE_EVERY_MS;
-    let entries = queue.latest().unwrap_or_else(|e| {
-        log::warn!("graveyard: reading the queue: {e}");
-        Vec::new()
-    });
+    let reconcile_due = job.now_ms - state.last_reconcile_ms >= RECONCILE_EVERY_MS;
+    let read = || {
+        queue.latest().unwrap_or_else(|e| {
+            log::warn!("graveyard: reading the queue: {e}");
+            Vec::new()
+        })
+    };
+    let mut entries = read();
     let found = reconcile::reconcile(
         &mut state,
         &job.inputs,
@@ -204,11 +192,24 @@ pub fn run(job: &Job) -> Report {
     if reconcile_due {
         state.last_reconcile_ms = job.now_ms;
     }
-    match queue.push(found) {
-        Ok(n) => report.queued = n,
-        Err(e) => log::warn!("graveyard: queueing what the reconciler found: {e}"),
+    if !found.is_empty() {
+        match queue.push(found) {
+            Ok(n) => report.queued = n,
+            Err(e) => log::warn!("graveyard: queueing what the reconciler found: {e}"),
+        }
+        entries = read();
     }
-    drain(&queue, &graveyard, &job.sources, job.now_ms, &mut report);
+    if settle_held(&queue, &entries, job.now_ms) {
+        entries = read();
+    }
+    drain(
+        &queue,
+        &graveyard,
+        &job.sources,
+        &entries,
+        job.now_ms,
+        &mut report,
+    );
     if job.now_ms - state.last_prune_ms >= PRUNE_EVERY_MS {
         match graveyard.prune(job.now_ms, &RetentionPolicy::default()) {
             Ok(pruned) => {
@@ -227,34 +228,30 @@ pub fn run(job: &Job) -> Report {
     report
 }
 
-/// Buries every pending entry that is due, and records each outcome.
+/// Buries every pending entry of `entries` (the queue as read) that is due, and records each
+/// outcome.
 pub fn drain(
     queue: &Queue,
     graveyard: &Graveyard,
     sources: &Sources,
+    entries: &[Entry],
     now_ms: i64,
     report: &mut Report,
 ) {
-    let mut due: Vec<Entry> = match queue.latest() {
-        Ok(entries) => entries
-            .into_iter()
-            .filter(|e| {
-                let grace = if matches!(e.cert.cause, Cause::Manual | Cause::Snapshot) {
-                    0
-                } else {
-                    GRACE_MS
-                };
-                e.state == State::Pending
-                    && e.next_at_ms <= now_ms
-                    && e.cert.died_at_ms + grace <= now_ms
-            })
-            .collect(),
-        Err(e) => {
-            log::warn!("graveyard: reading the queue: {e}");
-            return;
-        }
-    };
-    settle_held(queue, now_ms);
+    let mut due: Vec<Entry> = entries
+        .iter()
+        .filter(|e| {
+            let grace = if matches!(e.cert.cause, Cause::Manual | Cause::Snapshot) {
+                0
+            } else {
+                GRACE_MS
+            };
+            e.state == State::Pending
+                && e.next_at_ms <= now_ms
+                && e.cert.died_at_ms + grace <= now_ms
+        })
+        .cloned()
+        .collect();
     due.sort_by_key(|e| e.cert.died_at_ms);
     for mut entry in due {
         let read_at = entry.at_ms;
@@ -310,12 +307,16 @@ pub fn drain(
 }
 
 /// Held entries whose removal never reported back (the process died): pending when the
-/// worktree is gone, else done.
-fn settle_held(queue: &Queue, now_ms: i64) {
+/// worktree is gone, else cancelled. Returns whether any were settled.
+fn settle_held(queue: &Queue, entries: &[Entry], now_ms: i64) -> bool {
+    let expired = |e: &Entry| e.state == State::Held && e.at_ms + HELD_FOR_MS <= now_ms;
+    if !entries.iter().any(expired) {
+        return false;
+    }
     let settle = |entries: &[Entry]| {
         entries
             .iter()
-            .filter(|e| e.state == State::Held && e.at_ms + HELD_FOR_MS <= now_ms)
+            .filter(|e| expired(e))
             .map(|e| {
                 let worktree = e.cert.worktree.as_deref();
                 let gone = worktree.is_some_and(|w| !Path::new(w).exists());
@@ -326,6 +327,7 @@ fn settle_held(queue: &Queue, now_ms: i64) {
     if let Err(e) = queue.modify(settle) {
         log::warn!("graveyard: settling held entries: {e}");
     }
+    true
 }
 
 /// Runs inside the drain after each burial; anything slow belongs on its own thread.

@@ -147,10 +147,12 @@ impl Env {
 
     fn drain(&self, now_ms: i64) -> Report {
         let mut report = Report::default();
+        let entries = self.queue().latest().unwrap();
         embalm::drain(
             &self.queue(),
             &self.graveyard(),
             &self.sources,
+            &entries,
             now_ms,
             &mut report,
         );
@@ -266,7 +268,7 @@ fn the_queue_dedupes_keeps_the_latest_line_and_compacts() {
         at_ms: NOW + 1,
         ..entry.clone()
     };
-    queue.update(vec![done.clone()]).unwrap();
+    queue.modify(|_| vec![done.clone()]).unwrap();
     assert_eq!(queue.latest().unwrap(), std::slice::from_ref(&done));
     // A line changed since it was read is not overwritten.
     assert!(!queue.settle(entry.clone(), NOW).unwrap());
@@ -471,18 +473,15 @@ fn a_dwarf_missing_twice_in_a_row_has_vanished() {
         &inputs(std::slice::from_ref(&lived_on)),
         NOW,
     );
-    let failed = Entry {
-        state: State::Done,
-        note: Some(super::queue::CLOSE_FAILED.into()),
-        ..Entry::new(
-            DeathCertificate {
-                cause: Cause::Closed,
-                died_at_ms: NOW + MIN,
-                ..lived_on
-            },
-            NOW + MIN,
-        )
-    };
+    let failed = Entry::new(
+        DeathCertificate {
+            cause: Cause::Closed,
+            died_at_ms: NOW + MIN,
+            ..lived_on
+        },
+        NOW + MIN,
+    )
+    .cancelled("the close failed", NOW + MIN);
     env.queue().push(vec![failed]).unwrap();
     reconcile_at(&env, &mut state, &inputs(&[]), NOW + 10 * MIN);
     let found = reconcile_at(&env, &mut state, &inputs(&[]), NOW + 20 * MIN);
@@ -589,7 +588,7 @@ fn parked_dwarves_get_a_weekly_snapshot() {
     let mut state = reconcile::State::default();
     let dwarf = template("t1");
     let parked = Inputs {
-        parked: vec![dwarf.clone()],
+        parked: BTreeSet::from([dwarf.node_id.clone()]),
         ..inputs(&[dwarf])
     };
     let first = reconcile_at(&env, &mut state, &parked, NOW);
