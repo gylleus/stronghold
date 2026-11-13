@@ -40,7 +40,7 @@ Karl's answers, recorded by Mr. Gravekeeper:
 | Where ghosts live | `~/Documents/agents/graveyard`, next to the Ledger, archive and notes |
 | Retention | Souls are kept 180 days within a 10 GB cap. Manifests and epitaphs are kept forever. Pinned ghosts are never pruned. |
 | How a dwarf comes back | Always as a **new session**: Claude `--resume <id> --fork-session`, Codex `codex fork <id>`. The ghost stays a clean snapshot. |
-| How a risen dwarf looks | Visibly undead, a **zombie dwarf** ([section 4.6](#46-risen-dwarves-look-undead)) |
+| How a risen dwarf looks | Visibly undead, a **zombie dwarf**, with flies, stink lines, dust and grave smoke coming off it ([section 4.6](#46-risen-dwarves-look-undead)) |
 | Where the graveyard is in the hold | **At the top**, on the surface, with gravestones. Clicking it lists the dead dwarves with their eulogies ([section 4.7](#47-the-graveyard-on-the-surface)). |
 | What happens when Karl deletes a dwarf | Its context is saved to the graveyard and a **eulogy** is written ([sections 4.1–4.2](#42-when-ghosts-are-captured)) |
 | Claude's `cleanupPeriodDays` | Left at the default 30. The graveyard keeps its own copy, and the reconciler buries idle transcripts at 21 days and snapshots parked dwarves weekly. |
@@ -422,8 +422,31 @@ features Karl knew it by. Then a `Look::risen()` transform goes on top:
   `eyepatch`.
 - **Eyes** glow pale green, with a small glow shape behind them.
 - **Pose:** a shamble. Its walk is slower and uneven, its head tilts, and when idle it stands
-  arms-forward. A faint grave-mist puff appears now and then at its feet. Under reduced motion it
-  holds a still arms-forward pose.
+  arms-forward. Under reduced motion it holds a still arms-forward pose.
+- **Rot particles** (Karl's addition, 2026-11-13):
+  - **Flies:** two or three dark specks circle the head on uneven loops, with a flicker of wing.
+    Now and then one wanders off and comes back.
+  - **Stink lines:** two wavy green lines rise from the shoulders, drift up and fade, out of
+    phase with each other. They are the classic cartoon smell.
+  - **Dust:** a small grey-brown puff at every footfall of the shamble. Crumbs of earth
+    sometimes fall from its clothes while it stands still.
+  - **Grave smoke:** low grey-green wisps curl around its feet. They are thick for the first
+    minutes after it rises, then settle to an occasional puff.
+  - **The rising:** when the zombie climbs out of its grave, clods of earth burst out in the
+    same ballistic arc as the gold-coin burst (`flight` in `src/ui/farm/particles.rs`), with a
+    plume of smoke.
+
+  How they are built:
+  - **Like today's particles:** pure functions of the dwarf's seed, the time and its pose, with
+    no stored particle state.
+  - **Capped:** about a dozen shapes per zombie.
+  - **Scale:** below a small on-screen size the flies are dropped, and the stink lines stay so
+    the dwarf still reads as rotten.
+  - **Reduced motion** (`death::reduce_motion()`): nothing moves. One fly and the two stink
+    lines are drawn still beside the dwarf.
+  - **The 3D hold** samples the same frames, as it already does for command embers.
+  - **Small palettes:** these are shapes (specks, wavy lines, puffs), so they survive the small
+    pixel palettes too.
 - **Shapes, not only colour:** the stitches, the torn hem and the eye glow are shapes. Stronghold
   can render through a small imported pixel palette (`src/ui/dwarf/palettes.rs`), and the look
   has to read there too, the way guild crests already do.
@@ -481,7 +504,7 @@ buried up there, on the mountainside under the sky:
 | **P4: summon** (`myr-yukl.4`) | `summon_ghost`: the restore plan, worktree rebuild (branch, remote, bundle), fork arguments in `launch_command` (Claude `--resume … --fork-session`, Codex `fork`), Codex cwd answer, verify handling for resumed TUIs and the trust dialog, the wake-prompt template, relabelling, the `risen.json` overlay, the `Summoned` history event, and the séance mode. | P1, P3 |
 | **P5: graveyard on the surface** (`myr-yukl.5`) | The fenced plot on the surface strip with gravestones (seeded shapes, +N, fresh mound, quill while writing, hover card), the Graveyard modal (list of the dead plus their eulogies and buttons), the ghost-floats-up death animation, the sidebar link and the cleanup dialog note | P3, P7 (and P4 for the Resurrect button) |
 | **P7: eulogies** (`myr-yukl.7`) | `eulogy.md` written after embalming: condensed transcript input, the sandboxed one-shot haiku call from `status_summary/worker.rs` with a eulogy prompt, the scrubber, retry on the reconciler tick, rewrite on reburial (old ones kept) | P1, P2 |
-| **P6: zombie dwarves** (`myr-yukl.6`) | `Look::risen()` (original-seed face, undead tint, `Extras.stitches`, torn hem, eye glow), the shamble pose and grave mist, the risen glyph in the sidebar and hover card, and a check that it reads in small pixel palettes. This is UI only and can be built against a hand-written `risen.json`. | P4 for real use |
+| **P6: zombie dwarves** (`myr-yukl.6`) | `Look::risen()` (original-seed face, undead tint, `Extras.stitches`, torn hem, eye glow), the shamble pose, the rot particles (flies, stink lines, footfall dust, grave smoke, the burst of earth on rising), the risen glyph in the sidebar and hover card, and a check that it reads in small pixel palettes. This is UI only and can be built against a hand-written `risen.json`. | P4 for real use |
 
 P2 and P3 can run in parallel once P1 lands. P7 follows P2. P6 can start at any time, and so can
 P5's surface drawing, against a hand-written `index.jsonl`. There is no backfill: Karl declined
