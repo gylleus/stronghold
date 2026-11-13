@@ -41,6 +41,8 @@ Karl's answers, recorded by Mr. Gravekeeper:
 | Retention | Souls are kept 180 days within a 10 GB cap. Manifests and epitaphs are kept forever. Pinned ghosts are never pruned. |
 | How a dwarf comes back | Always as a **new session**: Claude `--resume <id> --fork-session`, Codex `codex fork <id>`. The ghost stays a clean snapshot. |
 | How a risen dwarf looks | Visibly undead, a **zombie dwarf** ([section 4.6](#46-risen-dwarves-look-undead)) |
+| Where the graveyard is in the hold | **At the top**, on the surface, with gravestones. Clicking it lists the dead dwarves with their eulogies ([section 4.7](#47-the-graveyard-on-the-surface)). |
+| What happens when Karl deletes a dwarf | Its context is saved to the graveyard and a **eulogy** is written ([sections 4.1–4.2](#42-when-ghosts-are-captured)) |
 | Claude's `cleanupPeriodDays` | Left at the default 30. The graveyard keeps its own copy, and the reconciler buries idle transcripts at 21 days and snapshots parked dwarves weekly. |
 | Backfill of the 662 orphaned transcripts | Not wanted. Capture starts with the dwarves that die after phase P2 ships. |
 
@@ -177,7 +179,8 @@ word and created a file.
   index.jsonl                            # one line per ghost; append-only, locked like history.rs
   2026/11/2026-11-13-mr-gravekeeper-4ace2c30/
     manifest.json
-    epitaph.md
+    epitaph.md                           # deterministic facts
+    eulogy.md                            # model-written, shown in the graveyard
     soul/claude/<encoded cwd>/<session-id>.jsonl.gz
     soul/claude/<encoded cwd>/<session-id>/subagents/*.jsonl.gz
     soul/claude/<encoded cwd>/<session-id>/tool-results/…
@@ -242,8 +245,25 @@ text, served by the `graveyard` MCP tool.
 - the last assistant message, cut to about 1,500 characters;
 - a "How to summon" block with the exact commands.
 
-A tiered model summary ("what it was in the middle of") is optional and can be added later. It
-would reuse the `status_summary` worker and its provider.
+`eulogy.md` is the part Karl reads in the graveyard (his request, 2026-11-13). It is written by a
+model at burial, after the epitaph:
+
+- **Content:** 80–150 words in a warm dwarven voice that stays factual: who the dwarf was (name
+  and task), what it did (key decisions, PRs, merges), how it ended (finished, handed over, or
+  closed mid-work), what it left unfinished, and its last words (a line from its final message).
+- **Input:** the epitaph facts plus a condensed transcript: the kickoff, Karl's messages, the
+  dwarf's last few assistant messages and its reports. Capped at about 20k tokens. No raw tool
+  output, which keeps cost down and secrets out.
+- **How it runs:** the same sandboxed one-shot call that status summaries already use
+  (`src/status_summary/worker.rs`): `claude -p --model haiku --effort low --no-session-persistence
+  --max-turns 1 --tools "" --strict-mcp-config --setting-sources "" --settings
+  '{"disableAllHooks":true}'`, with a eulogy system prompt and a budget of about $0.05. Model
+  output is untrusted display text: it is never executed, and it passes the token scrubber.
+- **If it fails:** the headstone shows the epitaph's one-line summary, and the writer retries on
+  the next reconciler tick.
+- **Updates:** when a ghost is buried again with new context (worktree removed, aging snapshot,
+  a risen dwarf dying again), the eulogy is rewritten and the old one kept as
+  `eulogy-<n>.md`.
 
 ### 4.2 When ghosts are captured
 
@@ -256,6 +276,13 @@ There are two steps, so that closing never waits on copying gigabytes:
    gzips and checks the sha256 of each, writes the manifest and epitaph, and appends to
    `index.jsonl`. The queue survives restarts. This is safe because closing a terminal deletes
    no session files (section 2).
+3. **Eulogy (background, after embalming):** writes `eulogy.md` (section 4.1). The headstone
+   appears in the graveyard as soon as the death certificate is written. It shows "A eulogy is
+   being written…" until the eulogy lands, normally within a minute.
+
+So deleting (closing) a dwarf in Stronghold is enough to put it in the graveyard, with its
+context saved and a eulogy written. The other triggers below catch dwarves that leave any other
+way.
 
 | Hook point | Cause |
 |---|---|
@@ -409,13 +436,40 @@ features Karl knew it by. Then a `Look::risen()` transform goes on top:
 - A risen dwarf that dies again is buried as a new ghost with `previous_ghost` set. If it is
   summoned again, it rises again, and the epitaph counts the risings.
 
-### 4.7 The UI
+### 4.7 The graveyard on the surface
 
-A **Graveyard** room in the hold, next to the Resting area: one headstone per ghost, with the
-name, the date it died and a one-line epitaph. Selecting a headstone opens a pane with the
-epitaph, the links, and the **Resurrect**, **Séance**, **Consult**, **Pin** and **Forget** buttons.
-Consult opens a small chat box. The sidebar gets a "Graveyard (N)" group with search. The
-worktree-cleanup dialog shows "souls will be buried" for each worktree it removes.
+Karl wants the graveyard at the **top** of the hold, with gravestones (2026-11-13). The hold is a
+side view with sky above the surface, the throne row beneath it, and galleries in the rock below
+(`src/ui/farm/layout.rs`). The surface already holds the landing and the Ledger's archive
+building, which share a compact strip (`src/ui/farm/surface.rs`, `ledger.rs`). The dead are
+buried up there, on the mountainside under the sky:
+
+- **The plot:** a fenced graveyard on the surface strip, beside the Ledger archive, as
+  `Scene.graveyard: Option<Rect>` next to `Scene.ledger`. It keeps its own scale, like the other
+  surface buildings, so it stays usable in a packed hold.
+- **Gravestones:**
+  - One stone per ghost, for the most recent dead (as many as fit, about 6–10), with a "+N" stone
+    for the rest.
+  - The shapes vary by seed (rounded slab, cross, rune-stone). A pinned ghost gets a small
+    lantern.
+  - A fresh grave has a mound of turned earth for its first day. A stone whose eulogy is still
+    being written shows a faint quill.
+  - Hovering a stone shows the dwarf's name, the date it died and the first line of its eulogy.
+- **Death ties in:** today a closed dwarf falls to the bottom of the farm and fades
+  (`src/ui/farm/death.rs`). Instead, its ghost floats up the shaft to the graveyard and a new
+  stone rises. Under reduced motion the stone just appears.
+- **Rising ties in:** when a ghost is summoned, its stone cracks, the zombie dwarf (section 4.6)
+  climbs out and walks down to its worktree, and the stone stays, marked "risen".
+- **Clicking the graveyard** opens a **Graveyard modal**, using the same pattern as the Ledger
+  modal (`open_ledger` in `src/ui/farm/mod.rs`; it keeps the workspace as it was):
+  - **On the left,** a list of the dead, newest first: name, label, repo, date of death and how
+    it ended (finished, handed over, closed, vanished). It has search and a repo filter.
+  - **On the right,** the selected dwarf's **eulogy** in full, then the epitaph facts (task,
+    branch, PRs, beads, Ledger notes, how long it lived) and the buttons **Resurrect**,
+    **Séance**, **Consult**, **Pin** and **Forget**. Consult opens a small chat box.
+  - Clicking a single stone opens the modal with that dwarf selected.
+- **Elsewhere:** the sidebar gets a "Graveyard (N)" link that opens the same modal, and the
+  worktree-cleanup dialog says "souls will be buried" for each worktree it removes.
 
 ## 5. Implementation phases (each one sized for a Codex worker; epic `myr-yukl`)
 
@@ -425,11 +479,13 @@ worktree-cleanup dialog shows "souls will be buried" for each worktree it remove
 | **P2: capture hooks** (`myr-yukl.2`) | Death certificates on close, finish and worktree removal. The persisted embalming queue and its thread. The reconciler (vanished, aging, parked snapshots). Exclusions. | P1 |
 | **P3: read tools** (`myr-yukl.3`) | `graveyard`, `get_ghost` and `consult_ghost`, with the control methods and playbook lines | P1 |
 | **P4: summon** (`myr-yukl.4`) | `summon_ghost`: the restore plan, worktree rebuild (branch, remote, bundle), fork arguments in `launch_command` (Claude `--resume … --fork-session`, Codex `fork`), Codex cwd answer, verify handling for resumed TUIs and the trust dialog, the wake-prompt template, relabelling, the `risen.json` overlay, the `Summoned` history event, and the séance mode. | P1, P3 |
-| **P5: Graveyard UI** (`myr-yukl.5`) | The Graveyard room and pane, the buttons, retention settings, and the cleanup dialog note | P3, P4 |
+| **P5: graveyard on the surface** (`myr-yukl.5`) | The fenced plot on the surface strip with gravestones (seeded shapes, +N, fresh mound, quill while writing, hover card), the Graveyard modal (list of the dead plus their eulogies and buttons), the ghost-floats-up death animation, the sidebar link and the cleanup dialog note | P3, P7 (and P4 for the Resurrect button) |
+| **P7: eulogies** (`myr-yukl.7`) | `eulogy.md` written after embalming: condensed transcript input, the sandboxed one-shot haiku call from `status_summary/worker.rs` with a eulogy prompt, the scrubber, retry on the reconciler tick, rewrite on reburial (old ones kept) | P1, P2 |
 | **P6: zombie dwarves** (`myr-yukl.6`) | `Look::risen()` (original-seed face, undead tint, `Extras.stitches`, torn hem, eye glow), the shamble pose and grave mist, the risen glyph in the sidebar and hover card, and a check that it reads in small pixel palettes. This is UI only and can be built against a hand-written `risen.json`. | P4 for real use |
 
-P2 and P3 can run in parallel once P1 lands. P6 can start at any time. There is no backfill: Karl
-declined it.
+P2 and P3 can run in parallel once P1 lands. P7 follows P2. P6 can start at any time, and so can
+P5's surface drawing, against a hand-written `index.jsonl`. There is no backfill: Karl declined
+it.
 
 ## 6. Remaining choices
 
