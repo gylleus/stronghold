@@ -22,8 +22,8 @@ use crate::model::NodeId;
 /// The risen set's file in the data dir.
 pub const FILE: &str = "risen.json";
 
-/// Only a terminal poll that started this long after an agent rose proves its terminal gone:
-/// summoning may mark the entry before its terminal has spawned.
+/// Only a terminal poll that started this long after an agent was marked proves its terminal
+/// gone: a poll already under way may not list a terminal that just spawned.
 const PRUNE_GRACE_MS: i64 = 30_000;
 
 /// One risen agent.
@@ -46,6 +46,10 @@ pub struct RisenAgent {
     /// 0 when unknown.
     #[serde(default)]
     pub died_at_ms: i64,
+    /// When [`Risings::mark`] saved it; 0 in a hand-written entry, which counts from
+    /// `risen_at_ms` instead.
+    #[serde(default)]
+    pub marked_at_ms: i64,
 }
 
 impl RisenAgent {
@@ -83,6 +87,7 @@ pub(crate) fn fixture(handle: &str) -> RisenAgent {
         label: format!("dwarf {handle}"),
         risen_at_ms: 2,
         died_at_ms: 1,
+        marked_at_ms: 0,
     }
 }
 
@@ -133,7 +138,8 @@ impl Risings {
     }
 
     /// Marks `entry`'s node risen, replacing an earlier entry for the same node.
-    pub fn mark(&mut self, entry: RisenAgent) {
+    pub fn mark(&mut self, mut entry: RisenAgent) {
+        entry.marked_at_ms = crate::control::server::now_ms();
         self.update(|entries| {
             entries.retain(|e| e.node_id != entry.node_id);
             entries.push(entry);
@@ -160,11 +166,15 @@ impl Risings {
     }
 
     /// Rereads the file, applies `change` and saves if it reports a change, holding the lock
-    /// throughout.
+    /// throughout. Without the lock, nothing changes.
     fn update(&mut self, change: impl FnOnce(&mut Vec<RisenAgent>) -> bool) {
-        let lock = lock(&self.path)
-            .inspect_err(|e| log::warn!("{}: {e}", self.path.display()))
-            .ok();
+        let lock = match lock(&self.path) {
+            Ok(lock) => lock,
+            Err(e) => {
+                log::warn!("{}: not saved, no lock: {e}", self.path.display());
+                return;
+            }
+        };
         self.entries = read(&self.path);
         if change(&mut self.entries)
             && let Err(e) = write(&self.path, &self.entries)
@@ -176,14 +186,15 @@ impl Risings {
     }
 }
 
-/// Whether `data`, a clean terminal poll that started [`PRUNE_GRACE_MS`] after `agent` rose,
-/// lacks its terminal. A poll with errors or no terminals at all proves nothing.
+/// Whether `data`, a clean terminal poll that started [`PRUNE_GRACE_MS`] after `agent` was
+/// marked, lacks its terminal. A poll with errors or no terminals at all proves nothing.
 fn proven_gone(agent: &RisenAgent, data: &ClanData) -> bool {
+    let marked = agent.marked_at_ms.max(agent.risen_at_ms);
     data.errors.is_empty()
         && !data.terminals.is_empty()
         && data
             .terminals_polled_at_ms
-            .is_some_and(|start| start > agent.risen_at_ms.saturating_add(PRUNE_GRACE_MS))
+            .is_some_and(|start| start > marked.saturating_add(PRUNE_GRACE_MS))
         && !data.terminals.iter().any(|t| t.handle == agent.handle)
 }
 
@@ -208,8 +219,14 @@ fn modified(path: &Path) -> Option<SystemTime> {
 /// The entries saved at `path`: none when it is missing. An unreadable file, or an entry that
 /// doesn't parse, is skipped with a warning.
 fn read(path: &Path) -> Vec<RisenAgent> {
-    let Ok(text) = fs::read_to_string(path) else {
-        return Vec::new();
+    let text = match fs::read_to_string(path) {
+        Ok(text) => text,
+        Err(e) => {
+            if e.kind() != io::ErrorKind::NotFound {
+                log::warn!("{}: {e}", path.display());
+            }
+            return Vec::new();
+        }
     };
     let values: Vec<serde_json::Value> = match serde_json::from_str(&text) {
         Ok(values) => values,
@@ -236,6 +253,7 @@ fn write(path: &Path, entries: &[RisenAgent]) -> io::Result<()> {
     fs::create_dir_all(dir)?;
     let mut tmp = tempfile::NamedTempFile::new_in(dir)?;
     serde_json::to_writer_pretty(&mut tmp, entries)?;
+    tmp.as_file().sync_all()?;
     tmp.persist(path).map_err(|e| e.error)?;
     Ok(())
 }
@@ -254,9 +272,9 @@ mod tests {
         }
     }
 
-    /// A clean poll of `handles` that started long after the entries' rising.
+    /// A clean poll of `handles` that started long after every mark.
     fn data(handles: &[&str]) -> ClanData {
-        polled(handles, 1_000_000)
+        polled(handles, i64::MAX)
     }
 
     /// A clean poll of `handles` that started at `started_ms`.
@@ -344,22 +362,45 @@ mod tests {
         assert_eq!(Risings::load(path).entries().len(), 80);
     }
 
-    /// A poll that started before (or just after) an agent rose may predate its terminal, so it
-    /// proves nothing; a later poll without the terminal drops it.
+    /// A poll that started before (or just after) an agent was marked may predate its terminal,
+    /// so it proves nothing; a later poll without the terminal drops it. The grace counts from
+    /// the mark even when the summoner stamped an earlier rising time.
     #[test]
     fn a_fresh_mark_survives_polls_older_than_it() {
         let dir = TempDir::new().unwrap();
         let mut risings = Risings::load(dir.path().join(FILE));
-        risings.mark(entry("new", 100_000));
-        assert!(risings.prune_gone(&polled(&["other"], 90_000)).is_empty());
+        risings.mark(entry("new", 1));
+        let marked = risings.entries()[0].marked_at_ms;
+        assert!(marked > 1);
         assert!(
             risings
-                .prune_gone(&polled(&["other"], 100_000 + PRUNE_GRACE_MS))
+                .prune_gone(&polled(&["other"], marked - 1))
                 .is_empty()
         );
-        let gone = risings.prune_gone(&polled(&["other"], 100_001 + PRUNE_GRACE_MS));
+        assert!(
+            risings
+                .prune_gone(&polled(&["other"], marked + PRUNE_GRACE_MS))
+                .is_empty()
+        );
+        let gone = risings.prune_gone(&polled(&["other"], marked + PRUNE_GRACE_MS + 1));
         assert_eq!(gone.len(), 1);
         assert!(risings.entries().is_empty());
+    }
+
+    /// A hand-written entry has no mark time: its grace counts from its rising.
+    #[test]
+    fn a_hand_written_entry_counts_its_grace_from_its_rising() {
+        let dir = TempDir::new().unwrap();
+        let path = dir.path().join(FILE);
+        fs::write(
+            &path,
+            r#"[{"node_id":"term:t1","handle":"t1","original_node_id":"term:old","risen_at_ms":100000}]"#,
+        )
+        .unwrap();
+        let mut risings = Risings::load(path);
+        let grace = 100_000 + PRUNE_GRACE_MS;
+        assert!(risings.prune_gone(&polled(&["other"], grace)).is_empty());
+        assert_eq!(risings.prune_gone(&polled(&["other"], grace + 1)).len(), 1);
     }
 
     /// An entry written by another process shows up, and isn't lost to a later save.
@@ -402,7 +443,9 @@ mod tests {
         let gone = risings.prune_gone(&data(&["t1", "other"]));
         assert_eq!(gone.len(), 1);
         assert_eq!(gone[0].handle, "t2");
-        assert_eq!(Risings::load(path).entries(), &[entry("t1", 1)]);
+        let kept = Risings::load(path);
+        let handles: Vec<&str> = kept.entries().iter().map(|e| e.handle.as_str()).collect();
+        assert_eq!(handles, ["t1"]);
     }
 
     #[test]

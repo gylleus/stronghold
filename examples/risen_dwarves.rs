@@ -320,6 +320,7 @@ fn clan() -> ClanSnapshot {
                 label: name.into(),
                 risen_at_ms: now_ms - 20_000,
                 died_at_ms: now_ms - 40 * 86_400_000,
+                marked_at_ms: now_ms - 20_000,
             },
         );
     }
