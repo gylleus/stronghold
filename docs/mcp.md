@@ -83,6 +83,11 @@ Every tool returns a compact, chat-ready text block. Most also return `structure
 | `automations` | – | – (reads Orca directly) | read-only |
 | `run_automation` | `id` | – (runs Orca directly) | destructive, not idempotent |
 | `create_automation` | `name`, `trigger`, `prompt`, `provider`, exactly one of `repo` / `workspace`, `precheck?` | – (runs Orca directly) | destructive, not idempotent |
+| `graveyard` | `query`, `repo`, `since` (`YYYY-MM-DD`, RFC 3339, or `12h` / `7d` / `2w`), `cause`, `limit` (default 20, max 200) | `graveyard_list` (the tool reads the graveyard itself) | read-only |
+| `get_ghost` | `ghost_id` | `graveyard_get` | read-only |
+| `consult_ghost` | `ghost_id`, `question`, `model?` | `graveyard_consult` | runs a model, not idempotent |
+| `pin_ghost` | `ghost_id`, `pinned` | `graveyard_pin` | destructive |
+| `forget_ghost` | `ghost_id`, `keep_epitaph` (default true) | `graveyard_forget` | destructive |
 
 `attention_queue` returns `{source: "live" | "saved", fallback, slots, reports}`. The same
 object is included as `clan_status.attention_queue` (null if the running app predates this
@@ -286,6 +291,26 @@ too. The parked set is saved in `<data dir>/parked.json` (by `term:<handle>`), s
 restarts; an agent whose terminal closes is dropped from it. Parking is separate from
 `released` (Orca released the worker's terminal; the node fades out) and from `done` (what
 the agent's output says): a parked agent keeps whatever state Orca reports.
+
+### Graveyard
+
+The graveyard tools read and write `$STRONGHOLD_GRAVEYARD_DIR` (else `<agents dir>/graveyard`)
+themselves, so they work while the app is down; the `graveyard_*` control methods run the same
+code on a background thread. `get_ghost` returns the manifest's display data (never soul file
+paths or checksums), the epitaph and the eulogy, and never transcript text. `consult_ghost`
+answers from the ghost's own transcript with one sandboxed CLI run and saves nothing:
+
+- Claude: the main transcript is unpacked into a private temp file (0600, deleted afterwards)
+  and run as `claude -p --resume <tmp> --fork-session --no-session-persistence` with no tools,
+  no MCP servers, no setting sources and hooks off, model `sonnet` unless `model` says
+  otherwise, in a scratch cwd, with a 180 s deadline.
+- Codex: missing rollouts are first put back at their original paths (never overwriting), then
+  `codex exec --json --ephemeral --ignore-user-config --disable hooks --sandbox read-only fork
+  <id> -` runs in a scratch cwd. A fork rollout that still appears is deleted.
+- A ghost whose soul was pruned answers with its epitaph.
+
+`forget_ghost` deletes only inside the graveyard: index entries naming a folder outside it are
+refused.
 
 ### Safety
 

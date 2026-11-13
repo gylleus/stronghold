@@ -414,6 +414,7 @@ impl StrongholdApp {
                 Ok(json!({ "drawn": true }))
             }
             ControlCommand::Finish(request) => self.control_finish(request),
+            ControlCommand::Graveyard(request) => return control_graveyard(request, reply),
         };
         let error = result.as_ref().err().cloned();
         reply.send(result);
@@ -712,4 +713,20 @@ pub(super) fn plan_json(plan: &ClosePlan, labels: &[String]) -> Value {
         "refused": plan.refused,
         "can_run": plan.can_run(),
     })
+}
+
+/// Answers a graveyard request from its own thread: listing reads ghost files, and consulting
+/// runs a model for up to three minutes.
+fn control_graveyard(
+    request: crate::graveyard::api::GraveyardRequest,
+    reply: Reply,
+) -> Result<(), ControlError> {
+    std::thread::Builder::new()
+        .name("control-graveyard".into())
+        .spawn(move || reply.send(request.run().map(|r| r.json())))
+        .map(|_| ())
+        .map_err(|e| {
+            log::warn!("control API: cannot spawn graveyard thread: {e}");
+            ControlError::failed(format!("cannot spawn graveyard thread: {e}"))
+        })
 }

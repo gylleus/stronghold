@@ -12,23 +12,23 @@ use tempfile::TempDir;
 use super::*;
 use crate::claude::sessions::encode_project_dir;
 
-const WT: &str = "/Users/test/orca/workspaces/app/feature-x";
-const PANE: &str = "tab-1:leaf-1";
-const OLD: &str = "aaaaaaaa-0000-4000-8000-000000000001";
-const NEW: &str = "bbbbbbbb-0000-4000-8000-000000000002";
+pub(super) const WT: &str = "/Users/test/orca/workspaces/app/feature-x";
+pub(super) const PANE: &str = "tab-1:leaf-1";
+pub(super) const OLD: &str = "aaaaaaaa-0000-4000-8000-000000000001";
+pub(super) const NEW: &str = "bbbbbbbb-0000-4000-8000-000000000002";
 /// 2026-11-10 12:00 UTC.
-const DIED: i64 = 1_794_312_000_000;
-const DAY: i64 = 24 * 60 * 60 * 1000;
-const TOKEN: &str = "ghp_abcdefghijklmnopqrstuvwxyz0123456789";
+pub(super) const DIED: i64 = 1_794_312_000_000;
+pub(super) const DAY: i64 = 24 * 60 * 60 * 1000;
+pub(super) const TOKEN: &str = "ghp_abcdefghijklmnopqrstuvwxyz0123456789";
 
-struct Fixture {
+pub(super) struct Fixture {
     _tmp: TempDir,
-    graveyard: Graveyard,
-    sources: Sources,
+    pub(super) graveyard: Graveyard,
+    pub(super) sources: Sources,
 }
 
 impl Fixture {
-    fn new() -> Self {
+    pub(super) fn new() -> Self {
         let tmp = TempDir::new().unwrap();
         let base = tmp.path().canonicalize().unwrap();
         let sources = Sources {
@@ -50,7 +50,13 @@ impl Fixture {
         self.graveyard.resolve(cert, finding).unwrap()
     }
 
-    fn transcript(&self, cwd: &str, id: &str, records: &[Value], mtime_ms: i64) -> PathBuf {
+    pub(super) fn transcript(
+        &self,
+        cwd: &str,
+        id: &str,
+        records: &[Value],
+        mtime_ms: i64,
+    ) -> PathBuf {
         let dir = self
             .sources
             .claude_projects
@@ -61,7 +67,7 @@ impl Fixture {
         path
     }
 
-    fn map(&self, lines: &[(&str, &str, &str, i64)]) {
+    pub(super) fn map(&self, lines: &[(&str, &str, &str, i64)]) {
         let mut f = File::options()
             .create(true)
             .append(true)
@@ -74,7 +80,7 @@ impl Fixture {
         }
     }
 
-    fn rollout(&self, day: &str, id: &str, lines: &[Value], mtime_ms: i64) -> PathBuf {
+    pub(super) fn rollout(&self, day: &str, id: &str, lines: &[Value], mtime_ms: i64) -> PathBuf {
         let dir = self.sources.codex_sessions.join(day);
         fs::create_dir_all(&dir).unwrap();
         let path = dir.join(format!("rollout-2026-11-10T09-00-00-{id}.jsonl"));
@@ -83,7 +89,7 @@ impl Fixture {
     }
 }
 
-fn write_lines(path: &Path, records: &[Value], mtime_ms: i64) {
+pub(super) fn write_lines(path: &Path, records: &[Value], mtime_ms: i64) {
     let mut f = File::create(path).unwrap();
     for r in records {
         writeln!(f, "{r}").unwrap();
@@ -92,14 +98,14 @@ fn write_lines(path: &Path, records: &[Value], mtime_ms: i64) {
         .unwrap();
 }
 
-fn record(kind: &str, ts: &str, entrypoint: &str, message: Value) -> Value {
+pub(super) fn record(kind: &str, ts: &str, entrypoint: &str, message: Value) -> Value {
     json!({"type": kind, "timestamp": ts, "cwd": WT, "entrypoint": entrypoint,
         "version": "9.9.9", "sessionId": "x", "message": message})
 }
-fn user(ts: &str, text: &str) -> Value {
+pub(super) fn user(ts: &str, text: &str) -> Value {
     record("user", ts, "cli", json!({"role": "user", "content": text}))
 }
-fn said(ts: &str, text: &str) -> Value {
+pub(super) fn said(ts: &str, text: &str) -> Value {
     record(
         "assistant",
         ts,
@@ -108,7 +114,7 @@ fn said(ts: &str, text: &str) -> Value {
             "content": [{"type": "text", "text": text}]}),
     )
 }
-fn tool(ts: &str, name: &str, input: Value) -> Value {
+pub(super) fn tool(ts: &str, name: &str, input: Value) -> Value {
     record(
         "assistant",
         ts,
@@ -117,7 +123,7 @@ fn tool(ts: &str, name: &str, input: Value) -> Value {
     )
 }
 
-fn cert(agent: Agent) -> DeathCertificate {
+pub(super) fn cert(agent: Agent) -> DeathCertificate {
     DeathCertificate {
         node_id: "term:t1".into(),
         handle: Some("t1".into()),
@@ -145,7 +151,7 @@ fn cert(agent: Agent) -> DeathCertificate {
 }
 
 /// An older session ended by `/clear` and the newest one with subagent and tool-result files.
-fn two_claude_sessions(fx: &Fixture) {
+pub(super) fn two_claude_sessions(fx: &Fixture) {
     fx.transcript(
         WT,
         OLD,
@@ -212,7 +218,7 @@ fn mode(path: &Path) -> u32 {
 }
 
 /// Every file under `dir`, relative path to bytes.
-fn snapshot(dir: &Path) -> Vec<(PathBuf, Vec<u8>)> {
+pub(super) fn snapshot(dir: &Path) -> Vec<(PathBuf, Vec<u8>)> {
     let mut out = Vec::new();
     for path in capture_files(dir) {
         out.push((
@@ -419,7 +425,7 @@ fn sdk_helpers_are_left_out_of_the_worktree_fallback() {
     assert_eq!(ids, [(OLD, Role::Main)]);
 }
 
-fn codex_meta(id: &str, forked_from: Option<&str>) -> Value {
+pub(super) fn codex_meta(id: &str, forked_from: Option<&str>) -> Value {
     let mut payload = json!({"id": id, "session_id": id, "cwd": WT, "source": "cli",
         "cli_version": "0.0.1", "base_instructions": {"text": "x"}});
     if let Some(parent) = forked_from {
@@ -427,7 +433,7 @@ fn codex_meta(id: &str, forked_from: Option<&str>) -> Value {
     }
     json!({"timestamp": "2026-11-10T09:00:00Z", "type": "session_meta", "payload": payload})
 }
-fn codex_item(ts: &str, item: Value) -> Value {
+pub(super) fn codex_item(ts: &str, item: Value) -> Value {
     json!({"timestamp": ts, "type": "event_msg", "payload": {"type": "item_completed", "item": item}})
 }
 

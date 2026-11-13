@@ -12,8 +12,11 @@
 //!     stronghold/                       session-map lines, status, reports, history
 //! ```
 
+pub mod api;
+mod browse;
 mod capture;
 mod cli;
+mod consult;
 mod epitaph;
 pub mod manifest;
 mod retention;
@@ -31,7 +34,9 @@ use std::path::{Component, Path, PathBuf};
 use anyhow::{Context, Result, bail};
 use sha2::Digest;
 
+pub use browse::{Filter, GhostDetail, GhostLine, GhostView, SessionView};
 pub use cli::run_cli;
+pub use consult::{Consultation, Runner};
 pub use manifest::{
     Agent, Cause, DeathCertificate, EulogyState, FinishInfo, IndexEntry, Manifest, Role,
     SessionEntry, SoulFile,
@@ -206,6 +211,11 @@ impl Graveyard {
             Ok(_) => bail!("ghost dir {} is not a plain directory", dir.display()),
             Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
             Err(e) => return Err(e).with_context(|| format!("ghost dir {}", dir.display())),
+        }
+        // A symlinked `YYYY` or `MM` above the plain leaf could still lead outside the root.
+        let dir = fs::canonicalize(&dir)?;
+        if !dir.starts_with(fs::canonicalize(&self.root)?) {
+            bail!("ghost dir {} lies outside the graveyard", dir.display());
         }
         let manifest =
             read_manifest(&dir)?.with_context(|| format!("{} has no manifest", dir.display()))?;

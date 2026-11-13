@@ -75,7 +75,7 @@ pub(crate) fn find(cert: &DeathCertificate, sources: &Sources) -> Finding {
 }
 
 /// Session ids must be safe as file names.
-fn valid_id(id: &str) -> bool {
+pub(super) fn valid_id(id: &str) -> bool {
     !id.is_empty()
         && id
             .bytes()

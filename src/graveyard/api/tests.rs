@@ -1,0 +1,727 @@
+//! The graveyard tools and control methods against temp graveyards, with synthetic transcripts
+//! and fake `claude` and `codex` scripts.
+
+use std::fs;
+use std::os::unix::fs::{PermissionsExt, symlink};
+use std::path::{Path, PathBuf};
+use std::time::Duration;
+
+use serde_json::{Value, json};
+
+use super::super::tests::{
+    DAY, DIED, Fixture, NEW, WT, cert, codex_item, codex_meta, record, said, snapshot, tool,
+    two_claude_sessions, user,
+};
+use super::*;
+use crate::control::ErrorCode;
+use crate::finish::FinishOutcome;
+use crate::graveyard::manifest::{Agent, Cause, EulogyState};
+use crate::graveyard::{FinishInfo, store};
+
+/// A runner whose CLIs must never start.
+fn no_cli() -> Runner {
+    Runner {
+        claude: None,
+        codex: PathBuf::from("/nonexistent/codex"),
+        deadline: Duration::from_secs(30),
+    }
+}
+
+fn ask(fx: &Fixture, tool: &str, args: Value, runner: &Runner) -> GraveyardReply {
+    GraveyardRequest::from_tool(tool, &args)
+        .unwrap()
+        .unwrap()
+        .run_in(&fx.graveyard, &fx.sources, runner)
+        .unwrap()
+}
+
+fn ask_err(fx: &Fixture, tool: &str, args: Value) -> ErrorCode {
+    GraveyardRequest::from_tool(tool, &args)
+        .unwrap()
+        .and_then(|r| r.run_in(&fx.graveyard, &fx.sources, &no_cli()))
+        .unwrap_err()
+        .code
+}
+
+fn ids(reply: &GraveyardReply) -> Vec<String> {
+    let GraveyardReply::List(lines) = reply else {
+        panic!("not a list: {reply:?}");
+    };
+    lines.iter().map(|l| l.ghost_id.clone()).collect()
+}
+
+/// A ghost with no soul, buried for node `node`.
+fn bury_plain(
+    fx: &Fixture,
+    node: &str,
+    label: &str,
+    repo: &str,
+    cause: Cause,
+    died: i64,
+    finish: Option<FinishInfo>,
+) -> String {
+    let mut c = cert(Agent::Claude);
+    c.node_id = format!("term:{node}");
+    c.handle = Some(node.into());
+    c.pane_key = None;
+    c.worktree = Some(format!("/Users/test/orca/workspaces/{repo}/{label}"));
+    c.label = label.into();
+    c.repo = Some(repo.into());
+    c.branch = Some(format!("test/{label}"));
+    c.cause = cause;
+    c.died_at_ms = died;
+    c.finish = finish;
+    fx.graveyard.bury(&c, &fx.sources).unwrap().ghost_id
+}
+
+fn write_eulogy(fx: &Fixture, ghost_id: &str, text: &str) {
+    fx.graveyard
+        .update(ghost_id, |dir, m| {
+            fs::write(dir.join("eulogy.md"), text)?;
+            m.eulogy = EulogyState::Written;
+            Ok(())
+        })
+        .unwrap();
+}
+
+/// A fake CLI at `dir/name` running `body` under `sh`.
+fn script(dir: &Path, name: &str, body: &str) -> PathBuf {
+    let path = dir.join(name);
+    fs::write(&path, format!("#!/bin/sh\n{body}")).unwrap();
+    fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).unwrap();
+    path
+}
+
+#[test]
+fn listing_is_newest_first_and_filters_combine() {
+    let fx = Fixture::new();
+    let pr = "https://github.com/acme/app/pull/7";
+    let parser = bury_plain(
+        &fx,
+        "t1",
+        "parser-fix",
+        "app",
+        Cause::Finished,
+        DIED - 3 * DAY,
+        Some(FinishInfo {
+            outcome: Some(FinishOutcome::HandedOver),
+            summary: "Handed the parser PR to review".into(),
+            pr_url: Some(pr.into()),
+        }),
+    );
+    let login = bury_plain(
+        &fx,
+        "t2",
+        "login-bug",
+        "app",
+        Cause::Closed,
+        DIED - DAY,
+        None,
+    );
+    let docs = bury_plain(
+        &fx,
+        "t3",
+        "docs-sweep",
+        "other",
+        Cause::WorktreeRemoved,
+        DIED,
+        None,
+    );
+    let (parser, login, docs) = (parser.as_str(), login.as_str(), docs.as_str());
+    write_eulogy(
+        &fx,
+        login,
+        "\nHere lies the login dwarf, who chased a mithril token.\nIt never caught it.\n",
+    );
+    let runner = no_cli();
+    let list = |args: Value| ids(&ask(&fx, "graveyard", args, &runner));
+
+    assert_eq!(list(json!({})), [docs, login, parser]);
+    assert_eq!(list(json!({"limit": 2})), [docs, login]);
+    assert_eq!(list(json!({"repo": "APP"})), [login, parser]);
+    assert_eq!(list(json!({"cause": "closed"})), [login]);
+    assert_eq!(list(json!({"cause": "worktree removed"})), [docs]);
+    let since = jiff::Timestamp::from_millisecond(DIED - 2 * DAY).unwrap();
+    assert_eq!(list(json!({"since": since.to_string()})), [docs, login]);
+    assert_eq!(list(json!({"query": "PARSER"})), [parser]);
+    assert_eq!(list(json!({"query": "mithril"})), [login], "eulogy text");
+    assert_eq!(list(json!({"query": "mithril", "repo": "other"})).len(), 0);
+    assert_eq!(list(json!({"query": "test/docs"})), [docs], "branch");
+
+    let reply = ask(&fx, "graveyard", json!({}), &runner);
+    let GraveyardReply::List(lines) = &reply else {
+        unreachable!()
+    };
+    assert_eq!(lines[2].prs, [pr]);
+    assert_eq!(lines[2].outcome, Some(FinishOutcome::HandedOver));
+    assert_eq!(lines[2].headline, "Handed the parser PR to review");
+    assert_eq!(
+        lines[1].headline,
+        "Here lies the login dwarf, who chased a mithril token."
+    );
+    assert!(!lines[0].soul_kept);
+    let text = reply.text();
+    assert_eq!(text.lines().count(), 4, "a header and one line per ghost");
+    assert!(text.contains(&format!("PR {pr}")), "{text}");
+    assert!(text.contains("(finished, handed over)"), "{text}");
+    assert!(text.contains(&format!("ghost_id {parser}")), "{text}");
+    let json = reply.json();
+    assert_eq!(json["count"], 3);
+    assert_eq!(json["ghosts"][0]["cause"], "worktree_removed");
+
+    let empty = ask(&fx, "graveyard", json!({"repo": "none"}), &runner);
+    assert_eq!(empty.text(), "No ghosts match.");
+    let output = crate::mcp::graveyard::output(Ok(empty));
+    assert!(!output.is_error && output.structured.is_some());
+}
+
+#[test]
+fn get_ghost_shows_display_data_but_no_transcript_or_soul_paths() {
+    let fx = Fixture::new();
+    let transcript = fx.transcript(
+        WT,
+        NEW,
+        &[
+            user(
+                "2026-11-09T09:00:00Z",
+                "You are Sir Testwell, a dwarf in the clan.\nFix the login bug.",
+            ),
+            tool(
+                "2026-11-09T09:10:00Z",
+                "Bash",
+                json!({"command": "cat MIDDLE-COMMAND-MARKER"}),
+            ),
+            record(
+                "user",
+                "2026-11-09T09:10:01Z",
+                "cli",
+                json!({"role": "user", "content": [
+                    {"type": "tool_result", "content": "TOOL-OUTPUT-MARKER"}]}),
+            ),
+            said("2026-11-10T10:00:00Z", "The login bug is fixed."),
+        ],
+        DIED - DAY,
+    );
+    let mut c = cert(Agent::Claude);
+    c.session_ids = vec![NEW.into()];
+    let ghost_id = fx.graveyard.bury(&c, &fx.sources).unwrap().ghost_id;
+    let runner = no_cli();
+
+    let reply = ask(&fx, "get_ghost", json!({"ghost_id": ghost_id}), &runner);
+    let GraveyardReply::Ghost(detail) = &reply else {
+        panic!("{reply:?}")
+    };
+    assert_eq!(detail.ghost.name.as_deref(), Some("Sir Testwell"));
+    assert_eq!(detail.ghost.sessions[0].id, NEW);
+    assert!(detail.eulogy.is_none());
+    let manifest = fx.graveyard.get(&ghost_id).unwrap().unwrap().manifest;
+    let sha = &manifest.sessions[0].file.sha256;
+    let text = reply.text();
+    let json = reply.json().to_string();
+    for shown in [&text, &json] {
+        assert!(shown.contains("How to summon"), "the epitaph is included");
+        assert!(
+            shown.contains("Fix the login bug."),
+            "the kickoff is included"
+        );
+        for hidden in [
+            "MIDDLE-COMMAND-MARKER",
+            "TOOL-OUTPUT-MARKER",
+            "original_path",
+            "ghost_path",
+            "sha256",
+            sha.as_str(),
+            &transcript.to_string_lossy(),
+            &fx.sources.claude_projects.to_string_lossy(),
+            &fx.graveyard.root().to_string_lossy(),
+        ] {
+            assert!(!shown.contains(hidden), "{hidden} leaked");
+        }
+    }
+
+    write_eulogy(&fx, &ghost_id, "A steady dwarf who fixed the login bug.");
+    let reply = ask(&fx, "get_ghost", json!({"ghost_id": ghost_id}), &runner);
+    assert!(reply.text().contains("## Eulogy\n\nA steady dwarf"));
+    assert_eq!(
+        reply.json()["eulogy"],
+        "A steady dwarf who fixed the login bug."
+    );
+    assert_eq!(
+        ask_err(&fx, "get_ghost", json!({"ghost_id": "claude:nobody"})),
+        ErrorCode::NotFound
+    );
+}
+
+#[test]
+fn pin_and_forget_act_on_living_ghosts_only() {
+    let fx = Fixture::new();
+    two_claude_sessions(&fx);
+    let ghost = fx
+        .graveyard
+        .bury(&cert(Agent::Claude), &fx.sources)
+        .unwrap();
+    let id = ghost.ghost_id.as_str();
+    let runner = no_cli();
+    let line = |fx: &Fixture| {
+        let GraveyardReply::List(lines) = ask(fx, "graveyard", json!({}), &runner) else {
+            unreachable!()
+        };
+        lines.into_iter().next()
+    };
+
+    let reply = ask(
+        &fx,
+        "pin_ghost",
+        json!({"ghost_id": id, "pinned": true}),
+        &runner,
+    );
+    assert_eq!(reply.json(), json!({"ghost_id": id, "pinned": true}));
+    assert!(line(&fx).unwrap().pinned);
+    ask(
+        &fx,
+        "pin_ghost",
+        json!({"ghost_id": id, "pinned": false}),
+        &runner,
+    );
+    assert!(!line(&fx).unwrap().pinned);
+
+    let reply = ask(&fx, "forget_ghost", json!({"ghost_id": id}), &runner);
+    assert!(reply.text().contains("its epitaph stays"));
+    assert!(!line(&fx).unwrap().soul_kept);
+    assert!(ghost.dir.join("epitaph.md").is_file());
+    assert!(!ghost.dir.join("soul").exists());
+
+    ask(
+        &fx,
+        "forget_ghost",
+        json!({"ghost_id": id, "keep_epitaph": false}),
+        &runner,
+    );
+    assert!(line(&fx).is_none());
+    assert!(!ghost.dir.exists());
+    for tool in ["pin_ghost", "forget_ghost"] {
+        let args = json!({"ghost_id": id, "pinned": true});
+        assert_eq!(ask_err(&fx, tool, args), ErrorCode::NotFound, "{tool}");
+    }
+}
+
+#[test]
+fn forget_never_deletes_outside_the_root() {
+    let fx = Fixture::new();
+    let ghost_id = bury_plain(&fx, "t1", "feature-x", "app", Cause::Closed, DIED, None);
+    let root = fx.graveyard.root().to_path_buf();
+    let entry = fx.graveyard.list().unwrap().remove(0);
+    let name = entry.dir.rsplit('/').next().unwrap().to_owned();
+
+    // The index points `2099/11/<name>` at a folder outside the root through a symlinked year.
+    let outside = root.parent().unwrap().join("outside");
+    let target = outside.join("11").join(&name);
+    fs::create_dir_all(target.join("soul")).unwrap();
+    fs::copy(
+        root.join(&entry.dir).join("manifest.json"),
+        target.join("manifest.json"),
+    )
+    .unwrap();
+    fs::write(target.join("soul/keep.txt"), "keep").unwrap();
+    symlink(&outside, root.join("2099")).unwrap();
+    let index = store::Index::new(&root);
+    index
+        .append(&crate::graveyard::IndexEntry {
+            dir: format!("2099/11/{name}"),
+            ..entry.clone()
+        })
+        .unwrap();
+    for keep_epitaph in [true, false] {
+        let args = json!({"ghost_id": ghost_id, "keep_epitaph": keep_epitaph});
+        assert_eq!(ask_err(&fx, "forget_ghost", args), ErrorCode::Failed);
+    }
+    assert!(target.join("soul/keep.txt").is_file());
+    assert!(target.join("manifest.json").is_file());
+
+    // A dir that climbs out is refused before anything is touched.
+    index
+        .append(&crate::graveyard::IndexEntry {
+            dir: "../outside/11".into(),
+            ..entry
+        })
+        .unwrap();
+    let args = json!({"ghost_id": ghost_id, "keep_epitaph": false});
+    assert_eq!(ask_err(&fx, "forget_ghost", args), ErrorCode::Failed);
+    assert!(target.join("soul/keep.txt").is_file());
+}
+
+#[test]
+fn consulting_a_claude_ghost_resumes_a_private_copy_and_keeps_nothing() {
+    let fx = Fixture::new();
+    two_claude_sessions(&fx);
+    let ghost = fx
+        .graveyard
+        .bury(&cert(Agent::Claude), &fx.sources)
+        .unwrap();
+    let bin = tempfile::TempDir::new().unwrap();
+    let out = bin.path();
+    let claude = script(
+        out,
+        "claude",
+        &format!(
+            r#"out={out}
+printf '%s\n' "$@" > "$out/args"
+pwd -P > "$out/cwd"
+cat > "$out/stdin"
+prev=
+for a in "$@"; do
+  if [ "$prev" = "--resume" ]; then
+    cp "$a" "$out/transcript"; ls -l "$a" | cut -c1-10 > "$out/mode"; echo "$a" > "$out/resume"
+  fi
+  prev=$a
+done
+printf '{{"type":"result","result":"The word was TEST-WORD.","is_error":false,"total_cost_usd":0.001}}'
+"#,
+            out = out.display()
+        ),
+    );
+    let runner = Runner {
+        claude: Some(claude),
+        ..no_cli()
+    };
+    let soul_before = snapshot(&ghost.dir);
+    let question = "What was the secret word?";
+
+    let reply = ask(
+        &fx,
+        "consult_ghost",
+        json!({"ghost_id": ghost.ghost_id, "question": question}),
+        &runner,
+    );
+    let GraveyardReply::Consult(c) = &reply else {
+        panic!("{reply:?}")
+    };
+    assert_eq!(c.answer.as_deref(), Some("The word was TEST-WORD."));
+    assert_eq!(c.model.as_deref(), Some("sonnet"));
+    assert_eq!(c.cost_usd, Some(0.001));
+    assert!(!c.pruned && c.epitaph.is_none());
+    assert!(reply.text().starts_with("Sir Testwell answers:"));
+
+    let read = |name: &str| fs::read_to_string(out.join(name)).unwrap();
+    let args = read("args");
+    let args: Vec<&str> = args.lines().collect();
+    for pair in [
+        ["--tools", ""],
+        ["--setting-sources", ""],
+        ["--settings", "{\"disableAllHooks\":true}"],
+        ["--mcp-config", "{\"mcpServers\":{}}"],
+        ["--model", "sonnet"],
+        ["--max-turns", "1"],
+        ["--output-format", "json"],
+    ] {
+        assert!(args.windows(2).any(|w| w == pair), "{pair:?} in {args:?}");
+    }
+    for flag in [
+        "-p",
+        "--fork-session",
+        "--no-session-persistence",
+        "--strict-mcp-config",
+        "--system-prompt",
+    ] {
+        assert!(args.contains(&flag), "{flag}");
+    }
+    let resume = PathBuf::from(read("resume").trim());
+    assert_eq!(
+        resume.file_name().unwrap().to_string_lossy(),
+        format!("{NEW}.jsonl")
+    );
+    assert!(
+        !resume.exists() && !resume.parent().unwrap().exists(),
+        "the copy is gone"
+    );
+    assert_eq!(read("mode").trim(), "-rw-------");
+    let original = fx
+        .sources
+        .claude_projects
+        .join(crate::claude::sessions::encode_project_dir(Path::new(WT)))
+        .join(format!("{NEW}.jsonl"));
+    assert_eq!(
+        fs::read(out.join("transcript")).unwrap(),
+        fs::read(original).unwrap()
+    );
+    assert_eq!(read("stdin"), question);
+    assert_eq!(
+        PathBuf::from(read("cwd").trim()),
+        fx.sources.data_dir.join("graveyard-consult")
+    );
+    assert_eq!(snapshot(&ghost.dir), soul_before, "the ghost is unchanged");
+
+    let model = json!({"ghost_id": ghost.ghost_id, "question": question, "model": "haiku"});
+    let GraveyardReply::Consult(c) = ask(&fx, "consult_ghost", model, &runner) else {
+        unreachable!()
+    };
+    assert_eq!(c.model.as_deref(), Some("haiku"));
+}
+
+#[test]
+fn a_ghost_that_overruns_its_deadline_is_killed() {
+    let fx = Fixture::new();
+    two_claude_sessions(&fx);
+    let ghost = fx
+        .graveyard
+        .bury(&cert(Agent::Claude), &fx.sources)
+        .unwrap();
+    let bin = tempfile::TempDir::new().unwrap();
+    let runner = Runner {
+        claude: Some(script(bin.path(), "claude", "sleep 20\n")),
+        deadline: Duration::from_millis(500),
+        ..no_cli()
+    };
+    let started = std::time::Instant::now();
+    let error = GraveyardRequest::from_tool(
+        "consult_ghost",
+        &json!({"ghost_id": ghost.ghost_id, "question": "Still there?"}),
+    )
+    .unwrap()
+    .unwrap()
+    .run_in(&fx.graveyard, &fx.sources, &runner)
+    .unwrap_err();
+    assert!(started.elapsed() < Duration::from_secs(10));
+    assert!(
+        error.message.contains("didn't answer in time"),
+        "{}",
+        error.message
+    );
+    assert!(
+        !error.message.contains("sleep"),
+        "no command line in the error"
+    );
+}
+
+#[test]
+fn a_pruned_soul_answers_with_its_epitaph() {
+    let fx = Fixture::new();
+    two_claude_sessions(&fx);
+    let ghost = fx
+        .graveyard
+        .bury(&cert(Agent::Claude), &fx.sources)
+        .unwrap();
+    fx.graveyard.forget(&ghost.ghost_id, true).unwrap();
+    let bin = tempfile::TempDir::new().unwrap();
+    let runner = Runner {
+        claude: Some(script(bin.path(), "claude", "touch ran\n")),
+        ..no_cli()
+    };
+    let args = json!({"ghost_id": ghost.ghost_id, "question": "Why?"});
+    let reply = ask(&fx, "consult_ghost", args, &runner);
+    let GraveyardReply::Consult(c) = &reply else {
+        unreachable!()
+    };
+    assert!(c.pruned && c.answer.is_none());
+    assert!(c.epitaph.as_deref().unwrap().contains("# Sir Testwell"));
+    assert!(
+        reply
+            .text()
+            .contains("was pruned, so it can't be consulted")
+    );
+    assert!(!fx.sources.data_dir.join("graveyard-consult/ran").exists());
+}
+
+#[test]
+fn consulting_a_codex_ghost_restores_its_rollouts_and_deletes_only_its_fork() {
+    let fx = Fixture::new();
+    let parent = "01a1c000-0000-7000-8000-00000000000a";
+    let child = "01a1c111-0000-7000-8000-00000000000b";
+    let fork = "01a1c222-0000-7000-8000-00000000000c";
+    let other = "01a1c333-0000-7000-8000-00000000000d";
+    fx.rollout(
+        "2026/11/08",
+        parent,
+        &[codex_meta(parent, None)],
+        DIED - 2 * DAY,
+    );
+    let child_path = fx.rollout(
+        "2026/11/10",
+        child,
+        &[
+            codex_meta(child, Some(parent)),
+            json!({"timestamp": "2026-11-10T09:00:00Z", "type": "turn_context",
+                "payload": {"model": "test-codex", "effort": "high"}}),
+            codex_item(
+                "2026-11-10T09:00:01Z",
+                json!({"type": "UserMessage", "content": [{"type": "text", "text": "Port the parser."}]}),
+            ),
+        ],
+        DIED - DAY,
+    );
+    let mut c = cert(Agent::Codex);
+    c.session_ids = vec![child.into()];
+    let ghost = fx.graveyard.bury(&c, &fx.sources).unwrap();
+    let child_bytes = fs::read(&child_path).unwrap();
+    fs::remove_file(&child_path).unwrap();
+
+    let bin = tempfile::TempDir::new().unwrap();
+    let out = bin.path();
+    let day = fx.sources.codex_sessions.join("2026/11/13");
+    let codex = script(
+        out,
+        "codex",
+        &format!(
+            r#"printf '%s\n' "$@" > {out}/args
+cat > {out}/stdin
+mkdir -p {day}
+echo '{{}}' > {day}/rollout-2026-11-13T10-00-00-{fork}.jsonl
+echo '{{}}' > {day}/rollout-2026-11-13T10-00-01-{other}.jsonl
+echo '{{"type":"thread.started","thread_id":"{fork}"}}'
+echo '{{"type":"item.completed","item":{{"id":"item_0","type":"agent_message","text":"Checking."}}}}'
+echo '{{"type":"item.completed","item":{{"id":"item_1","type":"agent_message","text":"The parser port is done."}}}}'
+"#,
+            out = out.display(),
+            day = day.display(),
+        ),
+    );
+    let runner = Runner { codex, ..no_cli() };
+    let question = "Where did you leave off?";
+    let args = json!({"ghost_id": ghost.ghost_id, "question": question});
+    let GraveyardReply::Consult(c) = ask(&fx, "consult_ghost", args, &runner) else {
+        unreachable!()
+    };
+    assert_eq!(c.answer.as_deref(), Some("The parser port is done."));
+    assert_eq!(c.model.as_deref(), Some("test-codex"));
+    assert_eq!(
+        c.notes,
+        ["Put 1 missing Codex rollout file(s) back at their original paths."]
+    );
+    assert_eq!(
+        fs::read(&child_path).unwrap(),
+        child_bytes,
+        "restored as it was"
+    );
+    assert!(
+        !day.join(format!("rollout-2026-11-13T10-00-00-{fork}.jsonl"))
+            .exists()
+    );
+    assert!(
+        day.join(format!("rollout-2026-11-13T10-00-01-{other}.jsonl"))
+            .exists(),
+        "another session's rollout stays"
+    );
+
+    let args = fs::read_to_string(out.join("args")).unwrap();
+    let args: Vec<&str> = args.lines().collect();
+    assert_eq!(&args[..2], ["exec", "--json"]);
+    assert_eq!(&args[args.len() - 3..], ["fork", child, "-"]);
+    for flag in [
+        "--ephemeral",
+        "--ignore-user-config",
+        "--skip-git-repo-check",
+    ] {
+        assert!(args.contains(&flag), "{flag}");
+    }
+    for pair in [
+        ["--disable", "shell_tool"],
+        ["--disable", "unified_exec"],
+        ["--disable", "hooks"],
+        ["--sandbox", "read-only"],
+        ["--model", "test-codex"],
+        ["-c", "model_reasoning_effort=\"low\""],
+    ] {
+        assert!(args.windows(2).any(|w| w == pair), "{pair:?} in {args:?}");
+    }
+    assert!(
+        args.iter()
+            .any(|a| a.starts_with("developer_instructions=\"You are the ghost of"))
+    );
+    assert_eq!(fs::read_to_string(out.join("stdin")).unwrap(), question);
+}
+
+#[test]
+fn tools_and_methods_parse_to_the_same_requests() {
+    let args = json!({"repo": "app", "cause": "closed", "limit": 5, "query": " login "});
+    let tool = GraveyardRequest::from_tool("graveyard", &args)
+        .unwrap()
+        .unwrap();
+    let method = GraveyardRequest::from_method("graveyard_list", &args)
+        .unwrap()
+        .unwrap();
+    assert_eq!(tool, method);
+    assert_eq!(
+        tool,
+        GraveyardRequest::List(Filter {
+            query: Some("login".into()),
+            repo: Some("app".into()),
+            since_ms: None,
+            cause: Some(Cause::Closed),
+            limit: 5,
+        })
+    );
+    for (tool, method) in [
+        ("get_ghost", "graveyard_get"),
+        ("consult_ghost", "graveyard_consult"),
+        ("pin_ghost", "graveyard_pin"),
+        ("forget_ghost", "graveyard_forget"),
+    ] {
+        let args = json!({"ghost_id": "claude:x", "question": "Why?", "pinned": true});
+        assert_eq!(
+            GraveyardRequest::from_tool(tool, &args),
+            GraveyardRequest::from_method(method, &args),
+            "{tool}"
+        );
+        assert!(GraveyardRequest::from_method(tool, &args).is_none());
+        assert!(GraveyardRequest::from_tool(method, &args).is_none());
+        assert!(crate::control::server::ACTION_METHODS.contains(&method));
+    }
+    let forget = GraveyardRequest::from_tool("forget_ghost", &json!({"ghost_id": "claude:x"}));
+    assert_eq!(
+        forget.unwrap().unwrap(),
+        GraveyardRequest::Forget {
+            ghost_id: "claude:x".into(),
+            keep_epitaph: true
+        }
+    );
+
+    use crate::control::commands::ControlCommand;
+    let params = json!({"ghost_id": "claude:x", "question": "Why?"});
+    let Some(Ok(ControlCommand::Graveyard(consult))) =
+        ControlCommand::parse("graveyard_consult", &params)
+    else {
+        panic!("graveyard_consult parses")
+    };
+    assert_eq!(consult.reply_timeout(), Duration::from_secs(195));
+    assert!(ControlCommand::parse("consult_ghost", &params).is_none());
+
+    let invalid = |tool: &str, args: Value| {
+        let error = GraveyardRequest::from_tool(tool, &args)
+            .unwrap()
+            .unwrap_err();
+        assert_eq!(error.code, ErrorCode::InvalidParams, "{tool} {args}");
+    };
+    invalid("graveyard", json!({"since": "soon"}));
+    invalid("graveyard", json!({"cause": "eaten"}));
+    invalid("graveyard", json!({"limit": "ten"}));
+    invalid("get_ghost", json!({}));
+    invalid("consult_ghost", json!({"ghost_id": "claude:x"}));
+    invalid(
+        "consult_ghost",
+        json!({"ghost_id": "claude:x", "question": "Why?", "model": "-p"}),
+    );
+    invalid(
+        "consult_ghost",
+        json!({"ghost_id": "claude:x", "question": "x".repeat(8001)}),
+    );
+    invalid("pin_ghost", json!({"ghost_id": "claude:x"}));
+}
+
+#[test]
+fn since_takes_dates_times_and_ages() {
+    use crate::graveyard::browse::parse_since;
+    const HOUR: i64 = 60 * 60 * 1000;
+    let now = DIED;
+    assert_eq!(parse_since("12h", now), Ok(now - 12 * HOUR));
+    assert_eq!(parse_since(" 7d ", now), Ok(now - 7 * DAY));
+    assert_eq!(parse_since("2w", now), Ok(now - 14 * DAY));
+    assert_eq!(parse_since("2026-11-10T12:00:00Z", now), Ok(DIED));
+    let midnight = parse_since("2026-11-10", now).unwrap();
+    assert!((DIED - DAY..=DIED + DAY).contains(&midnight));
+    assert_eq!(
+        super::super::epitaph::local_time(midnight),
+        "2026-11-10 00:00"
+    );
+    assert!(parse_since("soon", now).is_err());
+    assert!(parse_since("d", now).is_err());
+}

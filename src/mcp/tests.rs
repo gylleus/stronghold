@@ -495,6 +495,11 @@ fn tools_list_has_every_tool_with_schemas_and_annotations() {
         "envoy_note",
         "clean_worktrees",
         "clean_shells",
+        "graveyard",
+        "get_ghost",
+        "consult_ghost",
+        "pin_ghost",
+        "forget_ghost",
         "quick_commands",
         "run_quick_command",
         "automations",
@@ -530,6 +535,8 @@ fn tools_list_has_every_tool_with_schemas_and_annotations() {
         "envoy_drafts",
         "envoy_asks",
         "envoy_thread",
+        "graveyard",
+        "get_ghost",
     ];
     let destructive = [
         "resolve_gate",
@@ -548,6 +555,8 @@ fn tools_list_has_every_tool_with_schemas_and_annotations() {
         "clean_shells",
         "run_automation",
         "create_automation",
+        "pin_ghost",
+        "forget_ghost",
     ];
     for tool in tools {
         let name = tool["name"].as_str().unwrap();

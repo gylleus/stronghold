@@ -54,6 +54,8 @@ pub const READ_ONLY_TOOLS: &[&str] = &[
     "focus_agent",
     "set_filter",
     "open_whip_settings",
+    "graveyard",
+    "get_ghost",
 ];
 
 /// Stronghold tools whose effect reaches agents or the whip; the chat's settings mark them
@@ -71,6 +73,7 @@ pub const DESTRUCTIVE_TOOLS: &[&str] = &[
     "run_lorekeeper",
     "run_automation",
     "create_automation",
+    "forget_ghost",
 ];
 
 /// Whether `tool` (as named in a `can_use_tool` request) runs without asking.

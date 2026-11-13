@@ -84,6 +84,11 @@ pub const ACTION_METHODS: &[&str] = &[
     "finish",
     "review_dismiss",
     "review_done",
+    "graveyard_list",
+    "graveyard_get",
+    "graveyard_consult",
+    "graveyard_pin",
+    "graveyard_forget",
 ];
 
 /// One read of a terminal's screen.

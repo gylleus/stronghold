@@ -87,7 +87,11 @@ before removal; pushed unmerged work needs explicit archive_ids. The plan marks 
 entries and blockers. Archives contain a verified bundle, working/staged patches, untracked \
 files and restore instructions under archive/ in the agents dir (~/Documents/agents unless \
 STRONGHOLD_AGENTS_DIR is set). Activity, pins, parked agents, \
-main checkouts, open PRs and the age gate always prevent archival removal. Nothing is pushed. ",
+main checkouts, open PRs and the age gate always prevent archival removal. Nothing is pushed.
+
+Graveyard: dead dwarves are kept as ghosts. graveyard lists them and get_ghost reads one's \
+epitaph and eulogy (never transcripts); consult_ghost asks one a question from its own memory \
+(costs tokens). pin_ghost and forget_ghost act: forget_ghost only when {user} says so. ",
     notify::rules_text!(),
     "
 
@@ -108,6 +112,7 @@ pub fn tool_definitions() -> Vec<Value> {
     all.extend(envoy::definitions());
     all.extend(worktrees::definitions());
     all.push(super::shells::definition());
+    all.extend(super::graveyard::definitions());
     all.extend(super::quick_commands::definitions());
     all.extend(super::automations::definitions());
     all.push(super::standup::definition());
@@ -444,6 +449,7 @@ impl<C: Control> McpServer<C> {
             })
             .or_else(|| crate::mcp::king_inbox::call(&mut self.control, &self.review, name, &args))
             .or_else(|| super::shells::call(name, &args))
+            .or_else(|| super::graveyard::call(name, &args))
             .or_else(|| notify::call(&mut self.control, &self.review, name, &args))
             .or_else(|| {
                 let cwd = std::env::current_dir().ok();
