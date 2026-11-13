@@ -58,6 +58,7 @@ fn main() {
         window(&gpu, &format!("{out}/window-{theme}.png"), dark);
     }
     hover(&gpu, &format!("{out}/surface-hover.png"));
+    cleanup(&gpu, &format!("{out}/cleanup-note.png"));
     ghost(&gpu, &out);
     rising(&gpu, &out);
 }
@@ -287,6 +288,45 @@ fn hover(gpu: &headless::Gpu, path: &str) {
     });
     gpu.capture(&ctx, size, frames, path, |ui| {
         farm.show(ui, &snapshot, &mut clan);
+    });
+    println!("{path}");
+}
+
+/// The worktree cleanup review: each worktree it removes says its souls will be buried.
+fn cleanup(gpu: &headless::Gpu, path: &str) {
+    use stronghold::worktrees::{Plan, PlanEntry, Verdict};
+    let entry = |name: &str, remove: bool, reason: &str| PlanEntry {
+        unlisted: false,
+        wrap_up: Default::default(),
+        id: format!("demo-app::{name}"),
+        name: name.into(),
+        repo: "demo-app".into(),
+        path: format!("/tmp/graveyard-fixture/demo-app/{name}"),
+        branch: Some(format!("demo/{name}")),
+        bytes: Some(3 << 30),
+        build: Vec::new(),
+        verdict: Verdict {
+            remove,
+            reasons: vec![reason.into()],
+            ..Verdict::default()
+        },
+    };
+    let plan = Plan {
+        entries: vec![
+            entry("login-fix", true, "everything is in origin/main"),
+            entry("cart-rework", true, "merged as PR #42"),
+            entry("docs-pass", false, "live terminal: docs-pass"),
+        ],
+        orphans: Vec::new(),
+        evaluated_at_ms: 0,
+    };
+    let ctx = context(true);
+    let mut panel = stronghold::ui::worktrees::WorktreePanel::new(&ctx);
+    panel.show_plan(plan);
+    let size = [900, 420];
+    let frames = (0..4).map(|f| headless::input(size, 1.0 + f as f64 * 0.05, vec![]));
+    gpu.capture(&ctx, size, frames, path, |ui| {
+        panel.show(ui);
     });
     println!("{path}");
 }

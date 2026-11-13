@@ -969,6 +969,10 @@ fn review_view(ui: &mut egui::Ui, plan: &Plan, chosen: &mut BTreeSet<String>) ->
                                     e.verdict.notes.iter().chain(&e.verdict.scratch).cloned().collect::<Vec<_>>().join("\n")
                                 ));
                             }
+                            ui.weak("· souls will be buried").on_hover_text(
+                                "The sessions of the dwarves that worked here are copied to the \
+                                 graveyard before the worktree is removed",
+                            );
                         });
                     }
                 });
