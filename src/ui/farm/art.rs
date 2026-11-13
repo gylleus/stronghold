@@ -71,6 +71,13 @@ pub fn dress(look: &mut Look, coat: Coat) {
 /// Pixel dwarves animate at this rate: choppy reads as pixel art.
 const PIXEL_FPS: f64 = 12.0;
 
+/// The animation clock of the dwarf keyed `key` at `now_s`: stepped at [`PIXEL_FPS`] and offset
+/// by a phase of its own, so neighbours don't move in step. Its pose and its rot share it.
+pub fn clock(key: &str, now_s: f64) -> f64 {
+    let phase = (dwarf::seed_of(key) % 1000) as f64 * 0.013;
+    (now_s * PIXEL_FPS).floor() / PIXEL_FPS + phase
+}
+
 /// One dwarf to draw this frame.
 #[derive(Debug, Clone, Copy)]
 pub struct Figure<'a> {
@@ -154,23 +161,23 @@ impl DwarfArt {
         farm_px: f32,
         now_s: f64,
     ) {
-        let phase = (dwarf::seed_of(figure.key) % 1000) as f64 * 0.013;
-        let pose = |t: f64| {
-            let mut pose = dwarf::pose(figure.action, t + phase);
-            if figure.upside_down {
-                pose.roll = std::f32::consts::PI;
-                pose.hop = 45.0;
-            }
-            pose
+        let t = clock(figure.key, now_s);
+        let mut pose = if figure.look.risen {
+            dwarf::shamble(figure.action, t)
+        } else {
+            dwarf::pose(figure.action, t)
         };
-        let t = (now_s * PIXEL_FPS).floor() / PIXEL_FPS;
+        if figure.upside_down {
+            pose.roll = std::f32::consts::PI;
+            pose.hop = 45.0;
+        }
         self.paint_posed(
             painter,
             art,
             &PosedFigure {
                 key: figure.key,
                 look: &figure.look,
-                pose: &pose(t),
+                pose: &pose,
                 foot: cell.center_bottom(),
                 height: cell.height() * 0.95,
                 facing_right: figure.facing_right,
@@ -392,6 +399,85 @@ mod tests {
                         mapper.apply(&mut b);
                         assert_ne!(a, b, "{} {height} {role:?} {action:?}", palette.name);
                     }
+                }
+            }
+        }
+    }
+
+    /// A risen dwarf reads as one under every bundled palette, the way crests do: whole at
+    /// farm sizes, and by its shapes alone (torn hem, eye glow, stitches; colours untouched)
+    /// at 32 px.
+    #[test]
+    fn risen_dwarves_survive_small_palettes() {
+        let image = |look: &Look, pose: &dwarf::Pose, height: f32| {
+            let size = [(height * 1.5) as usize, (height * 1.5) as usize];
+            let drawing = dwarf::draw(
+                pos2(height * 0.7, height * 1.4),
+                height,
+                look,
+                pose,
+                true,
+                &Finish {
+                    outline: 100.0 / height,
+                    ..Finish::INK
+                },
+            );
+            pixel::rasterize(
+                &drawing.shapes,
+                Rect::from_min_size(Pos2::ZERO, vec2(size[0] as f32, size[1] as f32)),
+                size,
+                1,
+            )
+        };
+        let still = dwarf::pose(Action::Still, 0.0);
+        for seed in 0..8 {
+            let mut living = Look::for_role(dwarf::Role::Miner, seed);
+            dress(&mut living, Coat::Claude);
+            let marked = Look {
+                risen: true,
+                extras: dwarf::Extras {
+                    stitches: true,
+                    ..living.extras
+                },
+                ..living
+            };
+            let shamble = dwarf::shamble(Action::Still, 0.0);
+            for (a, b, height, least) in [
+                (
+                    image(&living, &still, 16.0),
+                    image(&living.risen(), &shamble, 16.0),
+                    16.0,
+                    8,
+                ),
+                (
+                    image(&living, &still, 24.0),
+                    image(&living.risen(), &shamble, 24.0),
+                    24.0,
+                    8,
+                ),
+                (
+                    image(&living, &still, 32.0),
+                    image(&marked, &still, 32.0),
+                    32.0,
+                    4,
+                ),
+            ] {
+                for palette in pixel::bundled() {
+                    let (mut a, mut b) = (a.clone(), b.clone());
+                    let mut mapper = Mapper::new(&palette);
+                    mapper.apply(&mut a);
+                    mapper.apply(&mut b);
+                    let changed = a
+                        .pixels
+                        .iter()
+                        .zip(&b.pixels)
+                        .filter(|(x, y)| x != y)
+                        .count();
+                    assert!(
+                        changed >= least,
+                        "{} {height} {seed}: {changed}",
+                        palette.name
+                    );
                 }
             }
         }

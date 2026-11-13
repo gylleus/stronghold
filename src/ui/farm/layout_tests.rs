@@ -4527,3 +4527,50 @@ fn attention_surface_queue_is_grounded_and_right_of_portal() {
         }
     }
 }
+
+#[test]
+fn a_risen_dwarf_keeps_its_old_face_undead() {
+    let mut s = snapshot();
+    s.risen.insert(
+        id("loose"),
+        crate::risen::RisenAgent {
+            node_id: "loose".into(),
+            handle: "loose".into(),
+            ghost_id: "ghost-1".into(),
+            original_node_id: "term:old-loose".into(),
+            name: "Grimdok Coalbeard".into(),
+            label: "loose".into(),
+            risen_at_ms: 2,
+            died_at_ms: 1,
+        },
+    );
+    let scene = scene(&s);
+    let risen = dwarf(&scene, "loose");
+    assert_eq!(
+        risen.risen.as_ref().map(|r| r.ghost_id.as_str()),
+        Some("ghost-1")
+    );
+    assert!(dwarf(&scene, "idle").risen.is_none());
+    let look = super::dwarf_look(risen);
+    let old = crate::ui::dwarf::Look::for_role(
+        crate::ui::dwarf::Role::Miner,
+        crate::ui::dwarf::seed_of("term:old-loose"),
+    );
+    assert!(look.risen && look.extras.stitches);
+    assert_eq!(
+        (
+            look.hair_style,
+            look.beard,
+            look.brows,
+            look.nose,
+            look.nose_size
+        ),
+        (
+            old.hair_style,
+            old.beard,
+            old.brows,
+            old.nose,
+            old.nose_size
+        )
+    );
+}

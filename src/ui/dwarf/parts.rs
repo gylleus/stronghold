@@ -19,6 +19,10 @@ const BRASS: Color32 = Color32::from_rgb(0xc8, 0x96, 0x3c);
 const FLAME: Color32 = Color32::from_rgb(0xff, 0xb0, 0x30);
 const FLAME_CORE: Color32 = Color32::from_rgb(0xff, 0xf0, 0xb0);
 const BANDANA: Color32 = Color32::from_rgb(0xa8, 0x34, 0x2a);
+/// A risen dwarf's eye glow and its bright core.
+const GLOW: Color32 = Color32::from_rgb(0xb6, 0xe4, 0x8a);
+const GLOW_CORE: Color32 = Color32::from_rgb(0xf0, 0xff, 0xd8);
+const STITCH: Color32 = Color32::from_rgb(0x3b, 0x3b, 0x33);
 const CRYSTAL: Color32 = Color32::from_rgb(0x69, 0xae, 0xc4);
 /// The runes circling the crystal of a casting priest, on the near side of it.
 const CRYSTAL_LIGHT: Color32 = Color32::from_rgb(0xd4, 0xf4, 0xf8);
@@ -56,6 +60,50 @@ pub(super) fn boot(x: f32, look: &Look, back: bool) -> Piece {
 }
 
 pub(super) fn body(look: &Look) -> Piece {
+    let mut p = clothes(look);
+    if look.risen {
+        tatters(&mut p, look);
+    }
+    p
+}
+
+/// Ragged teeth torn into the hem; cut, so they show in the silhouette at any palette.
+fn tatters(p: &mut Piece, look: &Look) {
+    let g = look.girth;
+    let (top, tip) = if look.garment == Garment::Robe {
+        (-7.0, -0.5)
+    } else {
+        (-15.0, -4.5)
+    };
+    let (left, right) = (-16.5 * g, 17.5 * g);
+    let mut points = vec![pos2(right, top), pos2(left, top)];
+    // Uneven teeth: a long one, a stub, a long one...
+    for (i, (k, depth)) in [
+        (0.0, 0.6),
+        (0.12, 1.0),
+        (0.22, 0.25),
+        (0.34, 0.85),
+        (0.47, 0.3),
+        (0.58, 1.0),
+        (0.7, 0.2),
+        (0.83, 0.75),
+        (1.0, 0.4),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let x = left + (right - left) * k;
+        let y = if i % 2 == 1 {
+            top + (tip - top) * depth
+        } else {
+            top + (tip - top) * depth * 0.3
+        };
+        points.push(pos2(x, y));
+    }
+    p.cut(points, shade(look.tunic, 0.25));
+}
+
+fn clothes(look: &Look) -> Piece {
     let g = look.girth;
     let mut p = Piece::default();
     if look.role == Role::King {
@@ -827,13 +875,24 @@ fn elder_brows(p: &mut Piece, look: &Look) {
 }
 
 fn face(p: &mut Piece, look: &Look, pose: &Pose) {
+    if look.extras.stitches {
+        stitches(p);
+    }
     if look.brows == Brows::Shaggy {
         elder_brows(p, look);
+        if look.risen && pose.eyes == Eyes::Open {
+            // The glow leaks out under the brows.
+            p.paint(ellipse(pos2(12.0, -64.2), 3.0, 1.3, 10), GLOW);
+        }
         return;
     }
     let brow_color = shade(look.hair, 0.2);
     let eye = pos2(14.5, -70.0);
     match pose.eyes {
+        Eyes::Open if look.risen => {
+            p.paint(ellipse(eye, 4.4, 3.8, 14), GLOW);
+            p.paint(ellipse(eye, 1.9, 2.0, 10), GLOW_CORE);
+        }
         Eyes::Open => {
             let squint = if pose.brows < 0.0 { 1.0 } else { 2.4 };
             p.paint(ellipse(eye, 1.9, squint, 10), INK);
@@ -898,6 +957,17 @@ fn face(p: &mut Piece, look: &Look, pose: &Pose) {
                 brow_color,
             );
         }
+    }
+}
+
+/// A seam across the cheek, crossed by three stitches; clear of every beard and hat.
+fn stitches(p: &mut Piece) {
+    let (a, b) = (pos2(1.5, -68.5), pos2(11.0, -64.0));
+    p.paint(capsule(a, b, 0.8), STITCH);
+    let across = (b - a).normalized().rot90() * 2.4;
+    for k in [0.2, 0.5, 0.8] {
+        let at = a.lerp(b, k);
+        p.paint(capsule(at - across, at + across, 0.6), STITCH);
     }
 }
 

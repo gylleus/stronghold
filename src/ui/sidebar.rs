@@ -231,6 +231,8 @@ pub struct LooseRow {
     pub id: NodeId,
     pub label: String,
     pub state: NodeState,
+    /// Set when it was summoned back from the graveyard.
+    pub risen: Option<crate::risen::RisenAgent>,
 }
 
 /// Runs and loose terminals grouped by repo, repos by name with [`NO_REPO`] last.
@@ -268,6 +270,7 @@ pub fn repo_groups(snapshot: &ClanSnapshot) -> Vec<RepoGroup> {
                 id: node.id.clone(),
                 label: node.label.clone(),
                 state: node.state,
+                risen: snapshot.risen.get(&node.id).cloned(),
             });
             continue;
         }
@@ -282,6 +285,7 @@ pub fn repo_groups(snapshot: &ClanSnapshot) -> Vec<RepoGroup> {
                 id: node.id.clone(),
                 label: node.label.clone(),
                 state: node.state,
+                risen: snapshot.risen.get(&node.id).cloned(),
             });
         }
     }
@@ -572,6 +576,10 @@ fn loose_section(ui: &mut Ui, loose: &[LooseRow], response: &mut SidebarResponse
         ui.horizontal(|ui| {
             let color = state_color(row.state, ui.visuals().dark_mode);
             dot(ui, color, format!("terminal {}", state_label(row.state)));
+            let caption = row.risen.as_ref().map(crate::risen::RisenAgent::caption);
+            if let Some(caption) = &caption {
+                crate::ui::icons::headstone(ui, caption);
+            }
             let clicked = ui
                 .add(
                     egui::Label::new(&row.label)
@@ -584,6 +592,9 @@ fn loose_section(ui: &mut Ui, loose: &[LooseRow], response: &mut SidebarResponse
             if clicked {
                 response.select = Some(row.id.clone());
                 response.focus_node = Some(row.id.clone());
+            }
+            if let Some(caption) = caption {
+                ui.add(egui::Label::new(RichText::new(caption).small().weak()).truncate());
             }
         });
     }

@@ -89,6 +89,37 @@ pub fn state_icon(state: NodeState) -> char {
     }
 }
 
+/// A small headstone with a cross, marking a dwarf risen from the graveyard. Painted, since the
+/// icon font has none. Shows `hover` when pointed at.
+pub fn headstone(ui: &mut Ui, hover: &str) -> egui::Response {
+    let size = TextStyle::Body.resolve(ui.style()).size;
+    let (rect, response) =
+        ui.allocate_exact_size(egui::vec2(size * 0.7, size), egui::Sense::hover());
+    let painter = ui.painter_at(rect.expand(1.0));
+    let stone = ui.visuals().text_color();
+    let r = rect.width() * 0.5;
+    painter.circle_filled(egui::pos2(rect.center().x, rect.top() + r), r, stone);
+    painter.rect_filled(
+        egui::Rect::from_min_max(egui::pos2(rect.left(), rect.top() + r), rect.max),
+        0.0,
+        stone,
+    );
+    let ink = egui::Stroke::new((size * 0.1).max(1.0), ui.visuals().panel_fill);
+    let mid = rect.center() - egui::vec2(0.0, size * 0.08);
+    painter.line_segment(
+        [mid - egui::vec2(0.0, r * 0.75), mid + egui::vec2(0.0, r)],
+        ink,
+    );
+    painter.line_segment(
+        [
+            mid - egui::vec2(r * 0.55, r * 0.2),
+            mid + egui::vec2(r * 0.55, -r * 0.2),
+        ],
+        ink,
+    );
+    response.on_hover_text(hover)
+}
+
 /// `icon`, a space and `text` as one label in `style`. `color` `None` takes the widget's text
 /// color.
 pub fn with_icon(

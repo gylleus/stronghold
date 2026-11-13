@@ -35,6 +35,7 @@ pub struct ClanView {
     repos: HashMap<NodeId, String>,
     coordinator_gone: HashSet<NodeId>,
     usage: HashMap<NodeId, Usage>,
+    risen: std::collections::BTreeMap<NodeId, crate::risen::RisenAgent>,
     building: HashSet<NodeId>,
     pr_ready: HashSet<NodeId>,
     unread: HashMap<NodeId, UnreadBadge>,
@@ -57,6 +58,7 @@ impl ClanView {
             .map(|n| (n.id.clone(), n.clone()))
             .collect();
         self.repos = RepoIndex::new(snapshot).by_node;
+        self.risen = snapshot.risen.clone();
         for node in snapshot.parked_nodes() {
             self.repos
                 .insert(node.id.clone(), crate::park::RESTING_AREA.to_owned());
@@ -195,7 +197,15 @@ impl ClanView {
         let usage = self.usage.get(&node.id);
         let gone = self.coordinator_gone.contains(id);
         let repo = self.repos.get(&node.id).map(String::as_str);
-        tooltip::node_tooltip(ui, node, objective, repo, usage, now_ms());
+        tooltip::node_tooltip(
+            ui,
+            node,
+            objective,
+            repo,
+            usage,
+            self.risen.get(id),
+            now_ms(),
+        );
         if let Some(card) = node
             .worktree_path
             .as_ref()

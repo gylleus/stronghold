@@ -39,6 +39,7 @@ mod resting;
 pub mod rooms;
 #[cfg(test)]
 mod rooms_tests;
+pub mod rot;
 pub mod rubble;
 #[cfg(test)]
 mod rubble_tests;
@@ -1156,6 +1157,10 @@ impl FarmView {
         if self.file_activity.active() || self.command_pulses.active(now_s) {
             ui.ctx()
                 .request_repaint_after(std::time::Duration::from_millis(33));
+        } else if !still && scene.dwarves.iter().any(|d| d.risen.is_some()) {
+            // Flies and stink lines move at the pixel dwarves' rate.
+            ui.ctx()
+                .request_repaint_after(std::time::Duration::from_millis(83));
         }
         daylight::schedule_repaint(ui.ctx());
 
@@ -1755,7 +1760,7 @@ impl FarmView {
                 },
                 coat: Coat::new(dwarf.agent.as_ref()),
                 alpha: dwarf.alpha,
-                seed: dwarf::seed_of(dwarf.id.as_str()),
+                seed: dwarf::seed_of(face_key(dwarf)),
             });
             current.insert(&dwarf.id, at);
             placed.push(at);
@@ -2136,16 +2141,21 @@ fn paint_dwarves(
                 }
             }
         }
+        let mut action = if casting {
+            Action::Cast
+        } else if walking && at.heading.is_some_and(|h| h.y.abs() > h.x.abs()) {
+            Action::Climb
+        } else {
+            dwarf_action(dwarf, walking, carrying, effects.king_busy)
+        };
+        if dwarf.risen.is_some() && effects.still && action.moves() {
+            // Reduced motion: the zombie holds its arms-forward stance.
+            action = Action::Still;
+        }
         let figure = Figure {
             key: dwarf.id.as_str(),
             look: dwarf_look(dwarf),
-            action: if casting {
-                Action::Cast
-            } else if walking && at.heading.is_some_and(|h| h.y.abs() > h.x.abs()) {
-                Action::Climb
-            } else {
-                dwarf_action(dwarf, walking, carrying, effects.king_busy)
-            },
+            action,
             upside_down: false,
             facing_right,
             alpha: dwarf.alpha,
@@ -2189,6 +2199,24 @@ fn paint_dwarves(
             );
         } else {
             figures.body(painter, &figure, cell, px, now_s);
+        }
+        if let Some(risen) = &dwarf.risen {
+            let height = dwarf.size * 0.95 * figure.look.role.scale();
+            let motes = rot::frame(&rot::Rot {
+                seed: dwarf::seed_of(figure.key),
+                t: art::clock(figure.key, now_s),
+                walking,
+                height,
+                risen_s: (now_ms() - risen.risen_at_ms) as f64 / 1000.0,
+                still: effects.still,
+            });
+            painter.extend(rot::shapes(
+                &motes,
+                cell.center_bottom(),
+                height,
+                facing_right,
+                px,
+            ));
         }
         if let Some(frame) = effects
             .command_pulses
@@ -2288,8 +2316,16 @@ impl Figures<'_> {
     }
 }
 
+/// The key that picks `dwarf`'s face: its id, or for a risen dwarf the id it had before it died.
+fn face_key(dwarf: &layout::Dwarf) -> &str {
+    dwarf
+        .risen
+        .as_ref()
+        .map_or(dwarf.id.as_str(), |r| r.original_node_id.as_str())
+}
+
 /// How `dwarf` looks: the King role for the King node, otherwise one in the role of its
-/// kind picked by its id, dressed in its agent's livery.
+/// kind picked by its face key, dressed in its agent's livery; undead if it was risen.
 fn dwarf_look(dwarf: &layout::Dwarf) -> Look {
     use crate::model::NodeKind;
     let role = match dwarf.kind {
@@ -2301,13 +2337,16 @@ fn dwarf_look(dwarf: &layout::Dwarf) -> Look {
         NodeKind::Inspector => Role::Inspector,
         NodeKind::Worker | NodeKind::Terminal => Role::Miner,
     };
-    let mut look = Look::for_role(role, dwarf::seed_of(dwarf.id.as_str()));
+    let mut look = Look::for_role(role, dwarf::seed_of(face_key(dwarf)));
     let coat = Coat::new(dwarf.agent.as_ref());
     art::dress(&mut look, coat);
     if dwarf.state == crate::model::NodeState::Stalled
         && !matches!(role, Role::RunePriest | Role::Librarian | Role::Inspector)
     {
         look.hat = dwarf::Hat::Helmet;
+    }
+    if dwarf.risen.is_some() {
+        look = look.risen();
     }
     look
 }

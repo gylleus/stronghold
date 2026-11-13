@@ -556,6 +556,8 @@ pub(super) fn atlas(
                 still: false,
             }
             .pose()
+        } else if look.risen {
+            dwarf::shamble(action, 0.0)
         } else {
             dwarf::pose(action, 0.0)
         };
