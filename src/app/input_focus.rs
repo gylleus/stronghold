@@ -81,7 +81,11 @@ pub(super) fn escape(
 
 impl StrongholdApp {
     pub(super) fn focus_selected_input_shortcut(&mut self, ctx: &egui::Context) {
-        if self.search.is_open() || self.close.is_open() || self.ledger_panel.is_open() {
+        if self.search.is_open()
+            || self.close.is_open()
+            || self.ledger_panel.is_open()
+            || self.graveyard_panel.is_open()
+        {
             return;
         }
         let handle = self.selected_node().and_then(ui::terminal::watch_handle);

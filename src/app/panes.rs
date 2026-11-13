@@ -252,13 +252,22 @@ impl StrongholdApp {
         let filter = &mut self.filter;
         let (whip_log, whip_status) = (&mut self.whip_log, &self.whip_status);
         let cache = &mut self.sidebar_cache;
+        let dead = self.graveyard.poll().graves.len();
+        let mut open_graveyard = false;
         let response = egui::Frame::side_top_panel(ui.style())
             .show(ui, |ui| {
                 ui::sidebar::sidebar_cached(ui, snapshot, cache, filter, |ui| {
+                    open_graveyard = ui
+                        .link(format!("Graveyard ({dead})"))
+                        .on_hover_text("The dead dwarves and their eulogies")
+                        .clicked();
                     whip_pick = whip_log.section(ui, whip_status, snapshot, now_ms);
                 })
             })
             .inner;
+        if open_graveyard {
+            self.graveyard_panel.request(None);
+        }
         if response.filter_changed {
             self.clan.set_hidden(&self.filter.hidden(snapshot));
         }
@@ -327,10 +336,16 @@ impl StrongholdApp {
                 );
                 self.farm.set_rubble(sites, self.worktrees.cleanup_job());
                 self.farm.set_ledger(self.ledger.poll().clone());
+                self.farm.set_graveyard(self.graveyard.poll().clone());
                 let response = self.farm.show(ui, snapshot, &mut self.clan);
                 self.cleanup_in_farm = true;
                 if response.open_ledger {
                     self.ledger_panel.open_requested = true;
+                    ui.ctx().request_repaint();
+                    return;
+                }
+                if response.open_graveyard {
+                    self.graveyard_panel.request(response.open_ghost.clone());
                     ui.ctx().request_repaint();
                     return;
                 }

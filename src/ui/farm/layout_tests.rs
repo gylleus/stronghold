@@ -1290,6 +1290,37 @@ fn only_removed_dwarves_fall() {
     assert_eq!(farm.falls.len(), 1, "falls once");
 }
 
+#[test]
+fn a_removed_dwarf_floats_up_to_the_graveyard_unless_it_is_never_buried() {
+    use crate::orca::AgentIdentity;
+    let mut farm = FarmView::new();
+    farm.set_reduce_motion(false);
+    let mut s = snapshot();
+    for n in &mut s.nodes {
+        if n.id == id("waiting") || n.id == id("idle") {
+            n.agent = Some(AgentIdentity::Claude);
+        }
+        if n.id == id("idle") {
+            n.kind = NodeKind::Lorekeeper;
+        }
+    }
+    let first = scene(&s);
+    farm.bury(&first, &s, 0.0, || false);
+    farm.advance(&first, 0.0);
+    farm.mourn(&s);
+    s.nodes
+        .retain(|n| n.id != id("waiting") && n.id != id("idle"));
+    let after = scene(&s);
+    farm.bury(&after, &s, 1.0, || false);
+    assert_eq!(farm.falls.len(), 1, "the Lorekeeper falls");
+    assert!(farm.yard.animating(1.0), "the worker's ghost floats up");
+    farm.yard.tick(&s, super::now_ms(), 1.0);
+    let stones = farm.yard.stones();
+    assert_eq!(stones.len(), 1);
+    assert_eq!(stones[0].key, "waiting");
+    assert_eq!(stones[0].up, 0.0, "it rises once the ghost is there");
+}
+
 /// A falling dwarf hops, flips legs up, lands on the farm's bottom after FALL_S, bounces and
 /// fades; with reduced motion it fades where it stood.
 #[test]
@@ -4560,4 +4591,75 @@ fn a_risen_dwarf_keeps_its_old_face_undead() {
             old.nose_size
         )
     );
+}
+
+#[test]
+fn the_graveyard_stands_on_the_surface_beside_the_archive_at_every_hold_size() {
+    for envoy in [false, true] {
+        for count in [0, 5, 15, 30, 100] {
+            let mut clan = typical_clan(count);
+            clan.nodes.retain(|n| n.kind != NodeKind::Envoy);
+            if envoy {
+                clan.nodes
+                    .push(node("envoy", NodeKind::Envoy, None, NodeState::Idle));
+            }
+            for (width, height) in [
+                (176.0, 180.0),
+                (176.0, 240.0),
+                (176.0, 650.0),
+                (200.0, 650.0),
+                (240.0, 650.0),
+                (320.0, 240.0),
+                (320.0, 800.0),
+                (420.0, 600.0),
+                (480.0, 360.0),
+                (600.0, 800.0),
+                (640.0, 400.0),
+                (900.0, 650.0),
+                (1092.0, 1444.0),
+                (1280.0, 800.0),
+                (1573.0, 1136.0),
+                (1920.0, 1080.0),
+                (2560.0, 1600.0),
+            ] {
+                let scene = layout(
+                    &FarmInput {
+                        attention: &[],
+                        snapshot: &clan,
+                        hidden: &BTreeSet::new(),
+                        pr_ready: &HashSet::new(),
+                        building: &HashSet::new(),
+                        now_ms: 0,
+                    },
+                    Rect::from_min_size(pos2(17.0, 31.0), vec2(width, height)),
+                );
+                let at = format!("{width}x{height}, envoy {envoy}, {count} dwarves");
+                let plot = scene
+                    .graveyard
+                    .unwrap_or_else(|| panic!("{at}: no graveyard"));
+                let archive = scene.ledger.unwrap();
+                assert!(scene.rect.contains_rect(plot), "{at}");
+                assert_eq!(plot.bottom(), scene.surface_y, "{at}");
+                assert!(archive.right() < plot.left(), "{at}: beside the archive");
+                assert!(
+                    plot.left() - archive.right() <= 9.0 * scene.px.max(1.0),
+                    "{at}"
+                );
+                for (name, other) in [
+                    ("landing", scene.landing),
+                    ("throne hall", scene.throne_hall),
+                    (
+                        "portal",
+                        Rect::from_center_size(scene.user_portal(), vec2(1.0, 1.0)),
+                    ),
+                ] {
+                    assert!(!plot.intersects(other), "{at}: {name}");
+                }
+                if let Some(temple) = scene.comms {
+                    assert!(!plot.intersects(temple.chamber), "{at}: temple");
+                    assert!(!plot.intersects(temple.receiver_rect()), "{at}: rune stone");
+                }
+            }
+        }
+    }
 }

@@ -1,4 +1,5 @@
-//! The temple and archive share a compact surface strip, independent of tunnel scale.
+//! The archive, the graveyard and the temple share a compact surface strip, independent of
+//! tunnel scale.
 use super::{
     layout::{CELL, CommsRoom},
     sprites::Sprites,
@@ -10,8 +11,14 @@ pub(super) fn height() -> f32 {
     64.0
 }
 
+/// The fenced graveyard plot, in texels.
+pub(super) const GRAVEYARD_W: f32 = 96.0;
+pub(super) const GRAVEYARD_H: f32 = 30.0;
+/// The plot and the gap before it, which push the rune stone and temple right.
+const GRAVEYARD_SPAN: f32 = GRAVEYARD_W + 8.0;
+
 pub(super) fn width(envoy: bool) -> f32 {
-    if envoy { 262.0 } else { 98.0 }
+    GRAVEYARD_SPAN + if envoy { 262.0 } else { 98.0 }
 }
 
 pub(super) fn scale(size: Vec2, px: f32, envoy: bool) -> f32 {
@@ -22,25 +29,37 @@ pub(super) fn scale(size: Vec2, px: f32, envoy: bool) -> f32 {
         .max(0.01)
 }
 
-pub(super) fn buildings(
-    rect: Rect,
-    ground: f32,
-    px: f32,
-    envoy: bool,
-) -> (Option<CommsRoom>, Option<Rect>) {
+/// What stands on the surface strip, left to right: the archive, the graveyard, and with the
+/// Envoy its rune stone and temple.
+pub(super) struct Buildings {
+    pub comms: Option<CommsRoom>,
+    pub ledger: Option<Rect>,
+    pub graveyard: Option<Rect>,
+}
+
+pub(super) fn buildings(rect: Rect, ground: f32, px: f32, envoy: bool) -> Buildings {
     let left = rect.left() + 8.0 * px;
     let room = |x, w| Rect::from_min_max(pos2(x, ground - 48.0 * px), pos2(x + w * px, ground));
+    let archive = room(left, 82.0);
+    let graveyard = Rect::from_min_max(
+        pos2(archive.right() + 8.0 * px, ground - GRAVEYARD_H * px),
+        pos2(archive.right() + GRAVEYARD_SPAN * px, ground),
+    );
+    let temple_left = left + GRAVEYARD_SPAN * px;
     let comms = envoy.then(|| {
         // Leave room for the stone's orbiting runes between both roof overhangs.
-        let chamber = room(left + 166.0 * px, 80.0);
+        let chamber = room(temple_left + 166.0 * px, 80.0);
         CommsRoom {
             chamber,
-            receiver: pos2(left + 124.0 * px, ground),
+            receiver: pos2(temple_left + 124.0 * px, ground),
             px,
         }
     });
-    let archive = room(left, 82.0);
-    (comms, Some(archive))
+    Buildings {
+        comms,
+        ledger: Some(archive),
+        graveyard: Some(graveyard),
+    }
 }
 
 pub(super) fn paint_building(

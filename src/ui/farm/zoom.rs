@@ -108,27 +108,30 @@ pub fn apply(
     if transform == TSTransform::IDENTITY {
         return;
     }
-    let shapes: Vec<Shape> = ctx.graphics_mut(|g| {
+    let shapes: Vec<(Rect, Shape)> = ctx.graphics_mut(|g| {
         let list = g.entry(layer);
         (start.0..list.next_idx().0)
             .map(|i| {
-                let mut shape = Shape::Noop;
+                let mut taken = (clip, Shape::Noop);
                 list.mutate_shape(ShapeIdx(i), |s| {
-                    shape = std::mem::replace(&mut s.shape, Shape::Noop);
+                    taken = (s.clip_rect, std::mem::replace(&mut s.shape, Shape::Noop));
                 });
-                shape
+                taken
             })
             .collect()
     });
-    let shapes: Vec<Shape> = ctx.fonts_mut(|fonts| {
+    let shapes: Vec<(Rect, Shape)> = ctx.fonts_mut(|fonts| {
         shapes
             .into_iter()
-            .map(|shape| zoomed(shape, transform, fonts))
+            .map(|(own, shape)| (own, zoomed(shape, transform, fonts)))
             .collect()
     });
     ctx.graphics_mut(|g| {
         let list = g.entry(layer);
-        for (i, shape) in shapes.into_iter().enumerate() {
+        for (i, (own, shape)) in shapes.into_iter().enumerate() {
+            // A shape clipped tighter than the farm (a dwarf climbing out of the ground) keeps
+            // its clip, moved with it.
+            let clip = transform.mul_rect(own).intersect(clip);
             list.set(ShapeIdx(start.0 + i), clip, shape);
         }
     });

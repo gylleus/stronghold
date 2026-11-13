@@ -1,0 +1,561 @@
+//! The Graveyard window: the dead newest first, with search and a repo filter, and the selected
+//! dwarf's eulogy, the facts of its life and what can be done with its ghost. Like the Ledger it
+//! is a modal over the workspace, so the dock and the selection stay as they were.
+
+use std::collections::BTreeSet;
+use std::path::PathBuf;
+
+use crossbeam_channel::{Receiver, Sender, unbounded};
+use eframe::egui::{self, RichText, Ui};
+
+use crate::graveyard::manifest::Manifest;
+use crate::graveyard::watch::{self, Grave, Plot};
+use crate::graveyard::{EulogyState, Graveyard};
+
+/// The longest kickoff line shown as the dwarf's task.
+const TASK_CHARS: usize = 200;
+const LIST_WIDTH: f32 = 290.0;
+
+/// What the window shows of the selected ghost, read off the UI thread.
+#[derive(Debug, Clone)]
+struct Detail {
+    ghost_id: String,
+    manifest: Manifest,
+    eulogy: Option<String>,
+}
+
+type Outcome = (u64, Result<Option<Detail>, String>);
+
+struct Worker {
+    tx: Sender<(u64, String)>,
+    rx: Receiver<Outcome>,
+}
+
+impl Worker {
+    fn start(ctx: egui::Context, root: PathBuf) -> std::io::Result<Self> {
+        let (tx, jobs) = unbounded::<(u64, String)>();
+        let (results, rx) = unbounded();
+        std::thread::Builder::new()
+            .name("graveyard-window".into())
+            .spawn(move || {
+                while let Ok((mut id, mut ghost)) = jobs.recv() {
+                    // Only the newest selection matters.
+                    while let Ok(next) = jobs.try_recv() {
+                        (id, ghost) = next;
+                    }
+                    let result = load(&root, &ghost).map_err(|e| format!("{e:#}"));
+                    if results.send((id, result)).is_err() {
+                        break;
+                    }
+                    ctx.request_repaint();
+                }
+            })?;
+        Ok(Self { tx, rx })
+    }
+}
+
+fn load(root: &std::path::Path, ghost_id: &str) -> anyhow::Result<Option<Detail>> {
+    let Some(ghost) = Graveyard::open(root)?.get(ghost_id)? else {
+        return Ok(None);
+    };
+    Ok(Some(Detail {
+        ghost_id: ghost_id.to_owned(),
+        eulogy: watch::eulogy(&ghost.dir),
+        manifest: ghost.manifest,
+    }))
+}
+
+/// The graves whose name, label, repo, branch, ending, summary or eulogy line hold every word of
+/// `query`, ignoring case, in `repo` when one is picked; newest first, as the plot lists them.
+pub fn filter<'a>(graves: &'a [Grave], query: &str, repo: Option<&str>) -> Vec<&'a Grave> {
+    let words: Vec<String> = query.split_whitespace().map(str::to_lowercase).collect();
+    graves
+        .iter()
+        .filter(|g| repo.is_none_or(|r| g.entry.repo.as_deref() == Some(r)))
+        .filter(|g| {
+            if words.is_empty() {
+                return true;
+            }
+            let e = &g.entry;
+            let text = [
+                Some(g.name()),
+                Some(e.label.as_str()),
+                e.repo.as_deref(),
+                e.branch.as_deref(),
+                Some(g.ending.label()),
+                Some(e.summary.as_str()),
+                g.eulogy_line.as_deref(),
+            ]
+            .into_iter()
+            .flatten()
+            .collect::<Vec<_>>()
+            .join("\n")
+            .to_lowercase();
+            words.iter().all(|w| text.contains(w.as_str()))
+        })
+        .collect()
+}
+
+/// A day in local time, such as "13 Nov".
+fn day(ms: i64) -> String {
+    jiff::Timestamp::from_millisecond(ms).map_or_else(
+        |_| "?".to_owned(),
+        |t| {
+            t.to_zoned(jiff::tz::TimeZone::system())
+                .strftime("%-d %b %Y")
+                .to_string()
+        },
+    )
+}
+
+/// The second line of a row: label (when it isn't the name), repo, day of death and ending.
+fn row_line(grave: &Grave) -> String {
+    let e = &grave.entry;
+    let mut parts: Vec<String> = Vec::new();
+    if grave.name() != e.label {
+        parts.push(e.label.clone());
+    }
+    if let Some(repo) = &e.repo {
+        parts.push(repo.clone());
+    }
+    parts.push(day(e.died_at_ms));
+    parts.push(grave.ending.label().to_owned());
+    if e.pinned {
+        parts.push("pinned".into());
+    }
+    parts.join(" · ")
+}
+
+/// How long the dwarf lived: from its first session's start to its death.
+fn lifetime(manifest: &Manifest) -> Option<String> {
+    let born = manifest
+        .sessions
+        .iter()
+        .filter_map(|s| s.first_ts.as_deref())
+        .filter_map(|ts| ts.parse::<jiff::Timestamp>().ok())
+        .min()?;
+    let lived = manifest.death.at_ms - born.as_millisecond();
+    (lived >= 0).then(|| crate::quota::format_duration(lived))
+}
+
+/// The dwarf's task: the kickoff's first line after the "You are …" greeting most briefs open
+/// with.
+fn task(kickoff: &str) -> Option<&str> {
+    let mut lines = kickoff.lines().map(str::trim).filter(|l| !l.is_empty());
+    let first = lines.next()?;
+    Some(
+        lines
+            .next()
+            .filter(|_| first.starts_with("You are "))
+            .unwrap_or(first),
+    )
+}
+
+/// The epitaph facts under the eulogy, as (label, value) lines; empty values are left out.
+fn facts(manifest: &Manifest) -> Vec<(&'static str, String)> {
+    let mut out = Vec::new();
+    if let Some(task) = manifest.kickoff.as_deref().and_then(task) {
+        let task: String = task.chars().take(TASK_CHARS).collect();
+        out.push(("Task", task));
+    }
+    if let Some(branch) = &manifest.worktree.branch {
+        out.push(("Branch", branch.clone()));
+    }
+    let links = &manifest.links;
+    for (label, list) in [
+        ("PRs", &links.prs),
+        ("Beads", &links.beads),
+        ("Ledger notes", &links.ledger_notes),
+    ] {
+        if !list.is_empty() {
+            out.push((label, list.join(", ")));
+        }
+    }
+    if let Some(finish) = &manifest.death.finish
+        && !finish.summary.is_empty()
+    {
+        out.push(("Finish", finish.summary.clone()));
+    }
+    if let Some(lived) = lifetime(manifest) {
+        out.push(("Lived", lived));
+    }
+    out
+}
+
+pub struct GraveyardModal {
+    root: Option<PathBuf>,
+    /// Open at this ghost next frame (`Some(None)`: open where it was).
+    requested: Option<Option<String>>,
+    open: bool,
+    previous_focus: Option<egui::Id>,
+    query: String,
+    repo: Option<String>,
+    selected: Option<String>,
+    detail: Option<Detail>,
+    worker: Option<Worker>,
+    generation: u64,
+    busy: bool,
+    error: Option<String>,
+}
+
+impl GraveyardModal {
+    /// A window reading ghosts from the graveyard at `root`.
+    pub fn new(root: Option<PathBuf>) -> Self {
+        Self {
+            root,
+            requested: None,
+            open: false,
+            previous_focus: None,
+            query: String::new(),
+            repo: None,
+            selected: None,
+            detail: None,
+            worker: None,
+            generation: 0,
+            busy: false,
+            error: None,
+        }
+    }
+
+    /// Opens the window, at `ghost` when one is given.
+    pub fn request(&mut self, ghost: Option<String>) {
+        self.requested = Some(ghost);
+    }
+
+    pub fn is_open(&self) -> bool {
+        self.open || self.requested.is_some()
+    }
+
+    pub fn show_modal(&mut self, ctx: &egui::Context, plot: &Plot) {
+        if let Some(ghost) = self.requested.take() {
+            if !self.open {
+                self.previous_focus = ctx.memory(|m| m.focused());
+            }
+            self.open = true;
+            if let Some(ghost) = ghost {
+                // A clicked stone is shown even when the filters would hide it.
+                self.query.clear();
+                self.repo = None;
+                self.select(ctx, ghost);
+            }
+        }
+        if !self.open {
+            return;
+        }
+        self.receive();
+        if self.selected.is_none()
+            && let Some(first) = plot.graves.first()
+        {
+            self.select(ctx, first.entry.ghost_id.clone());
+        }
+        let size =
+            (ctx.content_rect().size() - egui::vec2(48.0, 48.0)).min(egui::vec2(1000.0, 720.0));
+        let modal = egui::Modal::new(egui::Id::new("graveyard-modal")).show(ctx, |ui| {
+            ui.set_width(size.x.max(260.0));
+            ui.set_height(size.y.max(220.0));
+            ui.horizontal(|ui| {
+                ui.heading("Graveyard");
+                ui.weak(match plot.graves.len() {
+                    1 => "1 dwarf rests here".to_owned(),
+                    n => format!("{n} dwarves rest here"),
+                });
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    if ui.button("Close  Esc").clicked() {
+                        ui.close();
+                    }
+                });
+            });
+            ui.separator();
+            self.body(ui, plot);
+        });
+        if modal.should_close() {
+            self.open = false;
+            ctx.memory_mut(|m| {
+                if let Some(id) = self.previous_focus.take() {
+                    m.request_focus(id);
+                }
+            });
+        }
+    }
+
+    fn body(&mut self, ui: &mut Ui, plot: &Plot) {
+        let height = ui.available_height();
+        let narrow = ui.available_width() < 2.2 * LIST_WIDTH;
+        let list_width = if narrow {
+            ui.available_width()
+        } else {
+            LIST_WIDTH
+        };
+        let mut picked = None;
+        ui.horizontal_top(|ui| {
+            ui.allocate_ui_with_layout(
+                egui::vec2(list_width, if narrow { height * 0.4 } else { height }),
+                egui::Layout::top_down(egui::Align::Min),
+                |ui| picked = self.list(ui, plot),
+            );
+            if !narrow {
+                ui.separator();
+                ui.vertical(|ui| self.details(ui, plot));
+            }
+        });
+        if narrow {
+            ui.separator();
+            self.details(ui, plot);
+        }
+        if let Some(ghost) = picked {
+            self.select(ui.ctx(), ghost);
+        }
+    }
+
+    /// The search, the repo filter and the dead; returns a ghost clicked this frame.
+    fn list(&mut self, ui: &mut Ui, plot: &Plot) -> Option<String> {
+        ui.add(
+            egui::TextEdit::singleline(&mut self.query)
+                .hint_text("Search the dead")
+                .desired_width(f32::INFINITY),
+        );
+        let repos: BTreeSet<&str> = plot
+            .graves
+            .iter()
+            .filter_map(|g| g.entry.repo.as_deref())
+            .collect();
+        egui::ComboBox::from_id_salt("graveyard-repo")
+            .selected_text(self.repo.as_deref().unwrap_or("All repos"))
+            .show_ui(ui, |ui| {
+                ui.selectable_value(&mut self.repo, None, "All repos");
+                for repo in repos {
+                    ui.selectable_value(&mut self.repo, Some(repo.to_owned()), repo);
+                }
+            });
+        ui.add_space(4.0);
+        let shown = filter(&plot.graves, &self.query, self.repo.as_deref());
+        let mut picked = None;
+        egui::ScrollArea::vertical()
+            .id_salt("graveyard-list")
+            .auto_shrink([false, false])
+            .show(ui, |ui| {
+                if plot.graves.is_empty() {
+                    ui.weak("No one is buried here yet. A dwarf is buried when it is closed.");
+                } else if shown.is_empty() {
+                    ui.weak("No one matches.");
+                }
+                for grave in shown {
+                    let selected = self.selected.as_deref() == Some(grave.entry.ghost_id.as_str());
+                    let text = format!("{}\n{}", grave.name(), row_line(grave));
+                    let response = ui.add(
+                        egui::Button::selectable(selected, text)
+                            .min_size(egui::vec2(ui.available_width(), 0.0)),
+                    );
+                    if response.clicked() {
+                        picked = Some(grave.entry.ghost_id.clone());
+                    }
+                }
+            });
+        picked
+    }
+
+    /// The selected dwarf: its eulogy, the facts of its life and the buttons.
+    fn details(&mut self, ui: &mut Ui, plot: &Plot) {
+        let Some(grave) = self.selected.as_deref().and_then(|id| plot.get(id)) else {
+            ui.weak("Pick a dwarf to read its eulogy.");
+            return;
+        };
+        egui::ScrollArea::vertical()
+            .id_salt("graveyard-detail")
+            .auto_shrink([false, false])
+            .show(ui, |ui| {
+                ui.label(RichText::new(grave.name()).heading().strong());
+                ui.weak(row_line(grave));
+                ui.add_space(8.0);
+                let detail = self
+                    .detail
+                    .as_ref()
+                    .filter(|d| d.ghost_id == grave.entry.ghost_id);
+                match (detail.and_then(|d| d.eulogy.as_deref()), grave.entry.eulogy) {
+                    (Some(eulogy), _) => {
+                        for paragraph in eulogy.split("\n\n").map(str::trim) {
+                            if !paragraph.is_empty() {
+                                ui.label(RichText::new(paragraph.trim_start_matches('#').trim()));
+                                ui.add_space(4.0);
+                            }
+                        }
+                    }
+                    (None, EulogyState::Pending) => {
+                        ui.label(RichText::new("A eulogy is being written…").italics());
+                        ui.weak(&grave.entry.summary);
+                    }
+                    (None, _) => {
+                        ui.label(&grave.entry.summary);
+                    }
+                }
+                ui.add_space(8.0);
+                match detail {
+                    Some(detail) => {
+                        egui::Grid::new("graveyard-facts")
+                            .num_columns(2)
+                            .spacing([12.0, 4.0])
+                            .show(ui, |ui| {
+                                for (label, value) in facts(&detail.manifest) {
+                                    ui.weak(label);
+                                    ui.add(egui::Label::new(value).wrap());
+                                    ui.end_row();
+                                }
+                            });
+                    }
+                    None if self.busy => {
+                        ui.horizontal(|ui| {
+                            ui.spinner();
+                            ui.weak("Reading the epitaph…");
+                        });
+                    }
+                    None => {}
+                }
+                if let Some(error) = &self.error {
+                    ui.colored_label(ui.visuals().error_fg_color, error);
+                }
+                ui.add_space(10.0);
+                buttons(ui, grave);
+            });
+    }
+
+    fn select(&mut self, ctx: &egui::Context, ghost: String) {
+        if self.selected.as_ref() == Some(&ghost) && self.detail.is_some() {
+            return;
+        }
+        self.selected = Some(ghost.clone());
+        self.error = None;
+        let Some(root) = self.root.clone() else {
+            return;
+        };
+        if self.worker.is_none() {
+            match Worker::start(ctx.clone(), root) {
+                Ok(worker) => self.worker = Some(worker),
+                Err(e) => {
+                    self.error = Some(format!("Could not read the graveyard: {e}"));
+                    return;
+                }
+            }
+        }
+        self.generation += 1;
+        self.busy = true;
+        if self
+            .worker
+            .as_ref()
+            .is_none_or(|w| w.tx.send((self.generation, ghost)).is_err())
+        {
+            self.busy = false;
+            self.error = Some("The graveyard reader stopped".into());
+        }
+    }
+
+    fn receive(&mut self) {
+        let Some(worker) = &self.worker else {
+            return;
+        };
+        while let Ok((id, result)) = worker.rx.try_recv() {
+            if id != self.generation {
+                continue;
+            }
+            self.busy = false;
+            match result {
+                Ok(detail) => self.detail = detail,
+                Err(e) => self.error = Some(e),
+            }
+        }
+    }
+}
+
+/// What can be done with a ghost. Each waits for its control method to be built.
+fn buttons(ui: &mut Ui, grave: &Grave) {
+    ui.horizontal_wrapped(|ui| {
+        for (label, method) in [
+            ("Resurrect", "graveyard_summon"),
+            ("Séance", "graveyard_summon"),
+            ("Consult", "graveyard_consult"),
+            (
+                if grave.entry.pinned { "Unpin" } else { "Pin" },
+                "graveyard_pin",
+            ),
+            ("Forget…", "graveyard_forget"),
+        ] {
+            ui.add_enabled(false, egui::Button::new(label))
+                .on_disabled_hover_text(format!(
+                    "Not available yet: this needs {method}, which isn't in this build."
+                ));
+        }
+    });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::graveyard::watch::Ending;
+    use crate::graveyard::{Agent, Cause, IndexEntry};
+
+    fn grave(id: &str, repo: &str, summary: &str) -> Grave {
+        Grave {
+            entry: IndexEntry {
+                ghost_id: id.into(),
+                name: Some(format!("Sir {id}")),
+                label: format!("{id}-task"),
+                repo: Some(repo.into()),
+                branch: Some(format!("test/{id}")),
+                died_at_ms: 0,
+                cause: Cause::Finished,
+                agent: Agent::Claude,
+                dir: String::new(),
+                soul_kept: true,
+                soul_bytes: 0,
+                pinned: false,
+                eulogy: EulogyState::Written,
+                summary: summary.into(),
+                node_id: String::new(),
+                sessions: Vec::new(),
+                forgotten: false,
+            },
+            ending: Ending::HandedOver,
+            eulogy_line: None,
+        }
+    }
+
+    #[test]
+    fn filter_matches_every_word_in_any_field_and_the_repo() {
+        let graves = [
+            grave("ash", "app", "Fixed the login bug"),
+            grave("birch", "web", "Moved the cart"),
+            grave("cedar", "app", "Wrote the login page"),
+        ];
+        let ids = |shown: Vec<&Grave>| -> Vec<String> {
+            shown.iter().map(|g| g.entry.ghost_id.clone()).collect()
+        };
+        assert_eq!(ids(filter(&graves, "", None)), ["ash", "birch", "cedar"]);
+        assert_eq!(ids(filter(&graves, "LOGIN", None)), ["ash", "cedar"]);
+        assert_eq!(ids(filter(&graves, "login page", None)), ["cedar"]);
+        assert_eq!(ids(filter(&graves, "test/birch", None)), ["birch"]);
+        assert_eq!(ids(filter(&graves, "handed over", Some("web"))), ["birch"]);
+        assert_eq!(ids(filter(&graves, "", Some("app"))), ["ash", "cedar"]);
+        assert!(filter(&graves, "login", Some("web")).is_empty());
+    }
+
+    #[test]
+    fn the_task_skips_the_greeting() {
+        assert_eq!(
+            task("You are Sir Ash, a dwarf.\n\nMend the login page.\nMore."),
+            Some("Mend the login page.")
+        );
+        assert_eq!(task("Mend the cart."), Some("Mend the cart."));
+        assert_eq!(task("You are Sir Ash."), Some("You are Sir Ash."));
+        assert_eq!(task(" \n"), None);
+    }
+
+    #[test]
+    fn rows_name_the_label_repo_day_and_ending() {
+        let mut g = grave("ash", "app", "x");
+        g.entry.pinned = true;
+        let line = row_line(&g);
+        assert!(line.starts_with("ash-task · app · "), "{line}");
+        assert!(line.ends_with(" · handed over · pinned"), "{line}");
+        g.entry.name = None;
+        assert!(row_line(&g).starts_with("app · "));
+    }
+}

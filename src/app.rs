@@ -192,6 +192,8 @@ pub struct StrongholdApp {
     playbook_watch: playbook::PlaybookWatch,
     /// What the Ledger's folder holds, for its chamber in the hold.
     ledger: crate::ledger::ShelfWatch,
+    /// The dead in the graveyard, for its stones in the hold and its window.
+    graveyard: crate::graveyard::watch::Watch,
     /// The King's chat, drawn in the conversation column.
     chat: chat::AppChat,
     /// Manual whips in flight, their confirmation popover and result toast.
@@ -208,6 +210,7 @@ pub struct StrongholdApp {
     envoy_session: crate::envoy::session::Session,
     pub envoy_core: envoy::AppEnvoy,
     envoy_panel: ui::envoy::DraftsPanel,
+    graveyard_panel: ui::graveyard::GraveyardModal,
     ledger_panel: ui::ledger::LedgerModal,
     lorekeeper: lorekeeper::AppLorekeeper,
     inspector: inspector::AppInspector,
@@ -331,6 +334,10 @@ impl StrongholdApp {
                 crate::ledger::default_dir(),
                 repaint_once(ctx),
             ),
+            graveyard: crate::graveyard::watch::Watch::spawn(
+                crate::graveyard::default_root(),
+                repaint_once(ctx),
+            ),
             chat,
             whip_now: whip_now::WhipNowState::default(),
             spawn: spawn::AppSpawn::start(ctx),
@@ -341,6 +348,7 @@ impl StrongholdApp {
             envoy_core: envoy::AppEnvoy::start(ctx),
             envoy_panel: ui::envoy::DraftsPanel::default(),
             ledger_panel: ui::ledger::LedgerModal::default(),
+            graveyard_panel: ui::graveyard::GraveyardModal::new(crate::graveyard::default_root()),
             lorekeeper: lorekeeper::AppLorekeeper::new(&crate::claude::hook::data_dir()),
             status_summaries: crate::status_summary::Service::new(&crate::claude::hook::data_dir()),
             inspector: inspector::AppInspector::new(&crate::claude::hook::data_dir()),
@@ -1686,11 +1694,13 @@ impl eframe::App for StrongholdApp {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         let now_ms = now_ms();
         self.orca_link_dialog(ui.ctx());
-        let ledger_open = self.ledger_panel.is_open();
+        let ledger_open = self.ledger_panel.is_open() || self.graveyard_panel.is_open();
         if !ledger_open && !self.panes.is_popped(ui::dock::Pane::Farm) {
             self.prepare_hold_focus(ui.ctx());
         }
         self.ledger_modal(ui.ctx(), now_ms);
+        let plot = self.graveyard.poll().clone();
+        self.graveyard_panel.show_modal(ui.ctx(), &plot);
         self.talk_ui(ui.ctx());
         self.dictation_frame(ui.ctx());
         self.sync_voice_target(ui.ctx());

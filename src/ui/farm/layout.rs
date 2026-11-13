@@ -274,6 +274,8 @@ pub struct Scene {
     pub storage: Rect,
     /// The surface archive; optional while frames interpolate.
     pub ledger: Option<Rect>,
+    /// The fenced graveyard beside the archive; optional while frames interpolate.
+    pub graveyard: Option<Rect>,
     pub tunnels: Vec<Tunnel>,
     pub beds: Vec<Bed>,
     /// In draw order: parents before the subagents trailing them.
@@ -1100,7 +1102,11 @@ fn layout_rooms(input: &FarmInput, rect: Rect, plan: &mut RoomPlan) -> Scene {
         pos2(rect.right() - 0.5 * a, gallery_top + 1.2 * a),
     );
 
-    let (comms, ledger) = super::surface::buildings(rect, surface_y, band.surface_px, crowd.envoy);
+    let super::surface::Buildings {
+        comms,
+        ledger,
+        graveyard,
+    } = super::surface::buildings(rect, surface_y, band.surface_px, crowd.envoy);
 
     // Each group owns a packed segment; wrapped rows stay beneath its label.
     let dwarves_of: HashMap<&TunnelKey, &Vec<&Node>> = keys.iter().zip(&chamber_nodes).collect();
@@ -1400,6 +1406,7 @@ fn layout_rooms(input: &FarmInput, rect: Rect, plan: &mut RoomPlan) -> Scene {
         comms,
         storage,
         ledger,
+        graveyard,
         tunnels,
         beds,
         dwarves,
