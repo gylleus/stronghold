@@ -31,6 +31,7 @@ global-hotkey = "0.8"
 sherpa-rs = { version = "0.6.8", features = ["static"] }
 cpal = "0.18"
 sha2 = "0.10"
+flate2 = "1"
 url = "2"
 percent-encoding = "2"
 egui_dock = { version = "0.21", features = ["serde"] }

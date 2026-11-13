@@ -4012,6 +4012,7 @@ dependencies = [
  "eframe",
  "egui_dock",
  "env_logger",
+ "flate2",
  "glam",
  "global-hotkey",
  "image",

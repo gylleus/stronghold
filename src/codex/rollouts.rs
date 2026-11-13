@@ -51,12 +51,13 @@ pub struct RolloutMatch {
     pub ambiguous: bool,
 }
 
+/// What a rollout's `session_meta` line says.
 #[derive(Debug, Clone, PartialEq, Eq)]
-struct Meta {
-    session_id: String,
-    cwd: String,
+pub struct Meta {
+    pub session_id: String,
+    pub cwd: String,
     /// False for subagent forks and `codex exec` runs.
-    interactive: bool,
+    pub interactive: bool,
 }
 
 #[derive(Deserialize)]
@@ -186,7 +187,7 @@ impl RolloutLocator {
 }
 
 /// True when `cwd` is `worktree` or inside it.
-fn in_worktree(cwd: &str, worktree: &str) -> bool {
+pub(crate) fn in_worktree(cwd: &str, worktree: &str) -> bool {
     let cwd = cwd.trim_end_matches('/');
     let worktree = worktree.trim_end_matches('/');
     cwd == worktree
@@ -196,7 +197,7 @@ fn in_worktree(cwd: &str, worktree: &str) -> bool {
 }
 
 /// Every `YYYY/MM/DD/rollout-*.jsonl` under `root`.
-fn rollout_files(root: &Path) -> Vec<PathBuf> {
+pub fn rollout_files(root: &Path) -> Vec<PathBuf> {
     let subdirs = |dir: &Path| -> Vec<PathBuf> {
         fs::read_dir(dir)
             .into_iter()
@@ -257,7 +258,23 @@ fn read_meta(path: &Path) -> Option<Option<Meta>> {
     }))
 }
 
-fn system_time_ms(t: SystemTime) -> i64 {
+/// The `session_meta` of a rollout whose first line is complete.
+pub fn session_meta(path: &Path) -> Option<Meta> {
+    read_meta(path).flatten()
+}
+
+/// The rollout of a session, of any source, among `files` from [`rollout_files`], by its
+/// file name `rollout-<time>-<id>.jsonl`.
+pub fn find_rollout<'a>(files: &'a [PathBuf], session_id: &str) -> Option<&'a PathBuf> {
+    let suffix = format!("-{session_id}.jsonl");
+    files.iter().find(|p| {
+        p.file_name()
+            .and_then(|n| n.to_str())
+            .is_some_and(|n| n.ends_with(&suffix))
+    })
+}
+
+pub(crate) fn system_time_ms(t: SystemTime) -> i64 {
     t.duration_since(UNIX_EPOCH)
         .map_or(0, |d| i64::try_from(d.as_millis()).unwrap_or(i64::MAX))
 }

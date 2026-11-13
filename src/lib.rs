@@ -20,6 +20,7 @@ pub mod detect;
 pub mod envoy;
 pub mod file_activity;
 pub mod finish;
+pub mod graveyard;
 pub mod health;
 pub mod history;
 pub mod hotkey;
