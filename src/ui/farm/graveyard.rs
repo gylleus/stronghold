@@ -372,10 +372,12 @@ impl Yard {
 
     /// Whether something in the graveyard moves this frame.
     pub fn animating(&self, now_s: f64) -> bool {
-        self.burials
-            .iter()
-            .any(|b| b.flight.is_some() || b.up(now_s) < 1.0)
-            || self.risings.values().any(|r| r.running(now_s))
+        self.burials.iter().any(|b| {
+            b.up(now_s) < 1.0
+                || b.flight
+                    .as_ref()
+                    .is_some_and(|f| now_s < f.start_s + f.duration_s)
+        }) || self.risings.values().any(|r| r.running(now_s))
     }
 
     /// Sends the ghost of a dwarf that just left the clan up to the graveyard. Under reduced
