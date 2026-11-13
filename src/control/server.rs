@@ -46,6 +46,7 @@ pub const READ_METHODS: &[&str] = &[
     "health",
     "alerts",
     "clan_data",
+    "shells",
     "review_queue",
     "gates",
     "attention_queue",
@@ -154,6 +155,7 @@ fn dispatch(backend: &Backend, method: &str, params: &Value) -> Result<Value, Co
         "quotas" => to_value(&view.quotas),
         "health" => to_value(&view.health),
         "clan_data" => clan_data(&view),
+        "shells" => crate::mcp::shells::inventory().map_err(ControlError::failed),
         other => Err(ControlError::new(
             ErrorCode::UnknownMethod,
             format!("unknown method {other:?}; call \"ping\" for the list"),

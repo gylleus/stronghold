@@ -93,6 +93,9 @@ pub enum PollerCommand {
 
 /// The Orca calls the poller makes, abstracted for tests.
 pub trait ClanSource: Send + 'static {
+    fn sweep_shells(&self, _sweeper: &mut crate::shells::Sweeper) -> Result<(), String> {
+        Ok(())
+    }
     /// Local foreground agent evidence; unsupported sources leave identity unresolved.
     fn agent_processes(
         &self,
@@ -129,6 +132,9 @@ pub trait ClanSource: Send + 'static {
 }
 
 impl ClanSource for OrcaClient {
+    fn sweep_shells(&self, sweeper: &mut crate::shells::Sweeper) -> Result<(), String> {
+        sweeper.tick(&mut self.clone().without_sender_identity())
+    }
     fn plain_commands(&self, data: &ClanData) -> BTreeMap<String, String> {
         crate::plain_terminal::sample(self, data).unwrap_or_default()
     }
@@ -1064,7 +1070,15 @@ fn run_loop(
 ) {
     let start = Instant::now();
     let mut state = PollState::new(config);
+    let mut shell_sweeper = crate::shells::Sweeper::default();
+    let mut next_shell_sweep = Duration::from_secs(30);
     loop {
+        if start.elapsed() >= next_shell_sweep {
+            if let Err(e) = source.sweep_shells(&mut shell_sweeper) {
+                log::warn!("owned shell cleanup: {e}");
+            }
+            next_shell_sweep = start.elapsed() + Duration::from_secs(30);
+        }
         let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             state.tick_with_screens(source, screens, start.elapsed(), wall_clock_ms())
         }));

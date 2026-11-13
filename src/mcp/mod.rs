@@ -50,3 +50,5 @@ fn run_stdio() -> Result<()> {
 }
 
 pub mod envoy;
+
+pub mod shells;

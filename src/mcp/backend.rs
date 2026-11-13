@@ -87,6 +87,9 @@ impl SocketControl {
 
 impl Control for SocketControl {
     fn call(&mut self, method: &str, params: Value) -> Result<Value, CallError> {
+        if method == "shells" {
+            return super::shells::inventory().map_err(CallError::Transport);
+        }
         let mut client = ControlClient::connect(&self.path).map_err(|e| match e.kind() {
             io::ErrorKind::NotFound | io::ErrorKind::ConnectionRefused => CallError::NotRunning,
             _ => CallError::Transport(format!("{}: {e}", self.path.display())),

@@ -14,11 +14,11 @@ use super::verify::{Expect, ScreenVerdict, classify_screen, codex_approvals_on};
 use super::{Agent, SpawnArgs, SpawnContext, SpawnPlan, Step, build_plan, catalog::Catalog};
 use crate::actions::{GONE_TERMINAL_CODES, Key, Wake};
 use crate::model::NodeId;
-use crate::orca::commands::{terminal_close_args, terminal_list_args};
+use crate::orca::commands::terminal_close_args;
 use crate::orca::spawn::{
     TerminalCreated, TerminalWait, WorkerStarted, WorktreeCreated, from_result, from_result_field,
 };
-use crate::orca::{OrcaClient, OrcaError, Run, Task, Terminal, TerminalInput, TerminalList};
+use crate::orca::{OrcaClient, OrcaError, Run, Task, Terminal, TerminalInput};
 
 /// Per-call timeouts. Creating a worktree runs `git worktree add` (and maybe fetches).
 const WORKTREE_CREATE_TIMEOUT: Duration = Duration::from_secs(120);
@@ -145,6 +145,23 @@ pub trait SpawnBackend: Send + 'static {
     fn catalog(&mut self) -> Result<Catalog, String>;
     /// The local branches of the repo checked out at `repo_path`.
     fn branches(&mut self, repo_path: &str) -> Result<Vec<String>, String>;
+    /// Start in a freshly created shell only after its readiness handshake.
+    fn start_command(&mut self, handle: &str, command: &str) -> Result<(), String>;
+    fn bare_shells(&mut self) -> Result<Vec<crate::shells::Shell>, String>;
+    /// Persist only terminals owned by this spawn, then retry safe cleanup after failure/exit.
+    fn track_cleanup(
+        &mut self,
+        _ctx: &SpawnContext,
+        _startup_worktree: bool,
+    ) -> Result<(), String> {
+        Ok(())
+    }
+    fn close_exited(&mut self, _handle: &str) -> Result<bool, String> {
+        Ok(false)
+    }
+    fn track_startup(&mut self, _worktree: &str) -> Result<(), String> {
+        Ok(())
+    }
     fn sleep(&mut self, duration: Duration);
     /// Monotonic time.
     fn elapsed(&self) -> Duration;
@@ -154,6 +171,7 @@ pub trait SpawnBackend: Send + 'static {
 pub struct OrcaBackend {
     client: OrcaClient,
     started: Instant,
+    launching: Option<String>,
 }
 
 impl Default for OrcaBackend {
@@ -169,6 +187,7 @@ impl OrcaBackend {
                 .without_sender_identity()
                 .without_env(EXTRA_IDENTITY_ENV.iter().copied()),
             started: Instant::now(),
+            launching: None,
         }
     }
 }
@@ -241,6 +260,42 @@ impl SpawnBackend for OrcaBackend {
             .collect())
     }
 
+    fn close_exited(&mut self, handle: &str) -> Result<bool, String> {
+        crate::shells::close_exited(&self.client, handle)
+    }
+
+    fn track_startup(&mut self, worktree: &str) -> Result<(), String> {
+        crate::shells::track_startup_worktree(worktree)?;
+        crate::shells::track(&self.client, None, Some(worktree))
+    }
+
+    fn start_command(&mut self, handle: &str, command: &str) -> Result<(), String> {
+        crate::shells::reserve_launch(&self.client, handle)?;
+        self.launching = Some(handle.to_owned());
+        let result = shell_handshake(self, handle, command);
+        self.launching = None;
+        result
+    }
+
+    fn bare_shells(&mut self) -> Result<Vec<crate::shells::Shell>, String> {
+        self.client.scan_shells(self.launching.as_deref())
+    }
+
+    fn track_cleanup(&mut self, ctx: &SpawnContext, startup_worktree: bool) -> Result<(), String> {
+        if let Some(handle) = &ctx.handle {
+            crate::shells::release_launch(handle)?;
+        }
+        crate::shells::track(
+            &self.client,
+            ctx.handle.as_deref(),
+            if startup_worktree {
+                ctx.worktree_id.as_deref()
+            } else {
+                None
+            },
+        )
+    }
+
     fn sleep(&mut self, duration: Duration) {
         std::thread::sleep(duration);
     }
@@ -302,6 +357,8 @@ pub fn run_plan_observed(
         let status = match run.step(step, backend) {
             Ok(status) => status,
             Err(message) => {
+                let cleanup = run.cleanup(backend, true);
+                let message = format!("{message}{cleanup}");
                 progress(Progress::Step {
                     index,
                     status: StepStatus::Failed(message.clone()),
@@ -314,6 +371,8 @@ pub fn run_plan_observed(
             }
         };
         if let Err(message) = context(&run.ctx) {
+            let cleanup = run.cleanup(backend, true);
+            let message = format!("{message}{cleanup}");
             return Err(SpawnFailure {
                 step: Some(index),
                 message,
@@ -324,6 +383,10 @@ pub fn run_plan_observed(
             run.notes.push(note.clone());
         }
         progress(Progress::Step { index, status });
+    }
+    let cleanup = run.cleanup(backend, false);
+    if !cleanup.is_empty() {
+        run.notes.push(cleanup);
     }
     Ok(SpawnOutcome {
         context: run.ctx,
@@ -361,6 +424,58 @@ fn path_of_worktree_id(id: &str) -> Option<String> {
 }
 
 impl PlanRun<'_> {
+    fn cleanup(&mut self, backend: &mut dyn SpawnBackend, failed: bool) -> String {
+        if self.plan.initial.handle.is_some() {
+            return String::new();
+        }
+        let new_worktree = self
+            .plan
+            .steps
+            .iter()
+            .any(|s| matches!(s, Step::CreateWorktree(_)));
+        let mut notes = Vec::new();
+        if let Err(e) = backend.track_cleanup(&self.ctx, new_worktree) {
+            notes.push(format!("cleanup tracking failed: {e}"));
+        }
+        if failed {
+            if new_worktree {
+                notes.push(format!("{:?}", self.close_startup_shell(backend)));
+            }
+            if let Some(handle) = self.ctx.handle.clone() {
+                match backend.bare_shells() {
+                    Ok(shells) => {
+                        if let Some(shell) = shells.iter().find(|s| s.handle == handle) {
+                            match close_shell(backend, shell) {
+                                Ok(()) => {
+                                    notes.push(format!("closed failed launch shell {handle}"));
+                                    self.ctx.handle = None;
+                                }
+                                Err(e) => notes.push(format!("kept failed launch {handle}: {e}")),
+                            }
+                        } else {
+                            match backend.close_exited(&handle) {
+                                Ok(true) => {
+                                    notes.push(format!("closed exited launch pane {handle}"));
+                                    self.ctx.handle = None;
+                                }
+                                Ok(false) => notes.push(format!(
+                                    "kept {handle}: not a verified bare shell or exited owned pane"
+                                )),
+                                Err(e) => notes.push(format!("kept {handle}: {e}")),
+                            }
+                        }
+                    }
+                    Err(e) => notes.push(format!("could not inspect failed launch {handle}: {e}")),
+                }
+            }
+        }
+        if notes.is_empty() {
+            String::new()
+        } else {
+            format!("; {}", notes.join("; "))
+        }
+    }
+
     fn call(
         &self,
         step: &Step,
@@ -380,6 +495,7 @@ impl PlanRun<'_> {
                 let result = self.call(step, backend, WORKTREE_CREATE_TIMEOUT)?;
                 let created: WorktreeCreated = from_result(result).map_err(orca_error)?;
                 self.ctx.worktree_id = Some(created.worktree.id.clone());
+                backend.track_startup(&created.worktree.id)?;
                 self.ctx.worktree_path = Some(created.worktree.path.clone())
                     .filter(|p| !p.is_empty())
                     .or_else(|| path_of_worktree_id(&created.worktree.id));
@@ -408,14 +524,25 @@ impl PlanRun<'_> {
                     None => StepStatus::Done(Some(note)),
                 })
             }
-            Step::CreateTerminal { .. } => {
-                let result = self.call(step, backend, TERMINAL_CREATE_TIMEOUT)?;
+            Step::CreateTerminal {
+                command,
+                worktree_id,
+            } => {
+                let worktree = worktree_id
+                    .as_ref()
+                    .or(self.ctx.worktree_id.as_ref())
+                    .ok_or("no worktree")?;
+                let args = super::terminal_create_args(worktree, "", None);
+                let result = backend
+                    .orca(&args, TERMINAL_CREATE_TIMEOUT)
+                    .map_err(orca_error)?;
                 let terminal: TerminalCreated =
                     from_result_field(result, "terminal").map_err(orca_error)?;
                 if terminal.handle.is_empty() {
                     return Err("Orca returned no terminal handle".into());
                 }
                 self.ctx.handle = Some(terminal.handle.clone());
+                backend.start_command(&terminal.handle, command)?;
                 Ok(match terminal.warning {
                     Some(w) => StepStatus::Warned(format!("{}; Orca: {w}", terminal.handle)),
                     None => StepStatus::Done(Some(terminal.handle)),
@@ -447,6 +574,14 @@ impl PlanRun<'_> {
                 let started: WorkerStarted = from_result(result).map_err(orca_error)?;
                 self.ctx.dispatch_id = started.dispatch_id.clone();
                 if let Some(handle) = started.agent_handle() {
+                    if self
+                        .ctx
+                        .handle
+                        .as_deref()
+                        .is_some_and(|expected| expected != handle)
+                    {
+                        return Err("Orca returned a different worker terminal; keeping its terminal unowned".into());
+                    }
                     self.ctx.handle = Some(handle.to_string());
                 }
                 if let Some(id) = started.worktree_id() {
@@ -530,56 +665,34 @@ impl PlanRun<'_> {
     /// Closes the terminals of the new worktree that are neither the agent's nor running an
     /// agent or setup. Never fails the spawn: the agent is already running.
     fn close_startup_shell(&mut self, backend: &mut dyn SpawnBackend) -> StepStatus {
-        let (Some(worktree), Some(agent)) = (self.ctx.worktree_id.clone(), self.ctx.handle.clone())
-        else {
-            return StepStatus::Skipped("no new worktree or agent terminal".into());
+        let Some(worktree) = self.ctx.worktree_id.clone() else {
+            return StepStatus::Skipped("no new worktree".into());
         };
-        let mut args = terminal_list_args();
-        args.push(format!("--worktree=id:{worktree}"));
-        let list: TerminalList = match backend
-            .orca(&args, TERMINAL_CREATE_TIMEOUT)
-            .and_then(from_result)
+        let agent = self.ctx.handle.clone().unwrap_or_default();
+        let shells = match backend.bare_shells() {
+            Ok(shells) => shells,
+            Err(e) => return StepStatus::Warned(format!("could not inspect startup shells: {e}")),
+        };
+        let mut closed = Vec::new();
+        let mut failed = Vec::new();
+        for shell in shells
+            .iter()
+            .filter(|s| s.worktree == worktree && s.handle != agent)
         {
-            Ok(list) => list,
-            Err(e) => {
-                return StepStatus::Warned(format!(
-                    "could not list the worktree's terminals: {}",
-                    orca_error(e)
-                ));
-            }
-        };
-        let agent_tab = list
-            .terminals
-            .iter()
-            .find(|t| t.handle == agent)
-            .and_then(|t| t.tab_id.clone());
-        let shells: Vec<&Terminal> = list
-            .terminals
-            .iter()
-            .filter(|t| is_startup_shell(t, &worktree, &agent))
-            .collect();
-        if shells.is_empty() {
-            return StepStatus::Skipped("no startup shell".into());
-        }
-        let (mut closed, mut failed) = (Vec::new(), Vec::new());
-        for shell in shells {
-            // A shell in its own tab goes with its tab; one split beside the agent only as a pane.
-            let tab = shell.tab_id.is_some() && shell.tab_id != agent_tab;
-            match backend.orca(
-                &terminal_close_args(&shell.handle, tab),
-                TERMINAL_CREATE_TIMEOUT,
-            ) {
-                Ok(_) => closed.push(shell.handle.clone()),
-                Err(e) => failed.push(format!("{}: {}", shell.handle, orca_error(e))),
+            match close_shell(backend, shell) {
+                Ok(()) => closed.push(shell.handle.clone()),
+                Err(e) => failed.push(format!("{}: {e}", shell.handle)),
             }
         }
-        if failed.is_empty() {
-            StepStatus::Done(Some(format!("closed {}", closed.join(", "))))
-        } else {
+        if !failed.is_empty() {
             StepStatus::Warned(format!(
                 "could not close the startup shell ({})",
                 failed.join("; ")
             ))
+        } else if closed.is_empty() {
+            StepStatus::Skipped("no verified startup shell".into())
+        } else {
+            StepStatus::Done(Some(format!("closed {}", closed.join(", "))))
         }
     }
 
@@ -595,6 +708,7 @@ impl PlanRun<'_> {
             .clone()
             .ok_or("no agent terminal from an earlier step")?;
         let agent = self.plan.request.agent;
+        self.verified = false;
         let mut check = Verifier::new(agent, expect);
         check.allow_bypass = allow_bypass;
         let deadline = backend.elapsed() + VERIFY_DEADLINE;
@@ -639,6 +753,9 @@ impl PlanRun<'_> {
                 }
             }
             if backend.elapsed() >= deadline {
+                if matches!(expect, Expect::Ready) {
+                    return Err("agent never became ready after shell launch".into());
+                }
                 if let Some(failure) = self.misreported.take() {
                     return Err(format!(
                         "{failure}; the agent's screen never showed the brief taken (last screen: \
@@ -667,16 +784,6 @@ impl PlanRun<'_> {
             backend.sleep(VERIFY_POLL);
         }
     }
-}
-
-/// A plain shell in `worktree` other than the agent's terminal: no agent runs in it and it is
-/// not a setup terminal.
-fn is_startup_shell(t: &Terminal, worktree: &str, agent: &str) -> bool {
-    let title = t.title.as_deref().unwrap_or_default().to_ascii_lowercase();
-    t.worktree_id.as_deref() == Some(worktree)
-        && t.handle != agent
-        && t.agent_identity.is_none()
-        && !title.contains("setup")
 }
 
 /// What the screen check does next.
@@ -995,5 +1102,104 @@ impl Drop for SpawnRunner {
         {
             let _ = thread.join();
         }
+    }
+}
+
+fn close_shell(backend: &mut dyn SpawnBackend, shell: &crate::shells::Shell) -> Result<(), String> {
+    if !backend.bare_shells()?.iter().any(|s| s == shell) {
+        return Err("pane changed or is no longer an unparked bare shell".into());
+    }
+    let value = backend
+        .orca(
+            &terminal_close_args(&shell.handle, false),
+            TERMINAL_CREATE_TIMEOUT,
+        )
+        .map_err(orca_error)?;
+    if matches!(
+        value
+            .pointer("/close/ptyStopVerdict")
+            .and_then(Value::as_str),
+        Some("live" | "unverifiable")
+    ) {
+        return Err("Orca could not confirm the PTY stopped".into());
+    }
+    Ok(())
+}
+
+/// Only a printf result (not the echoed command) proves the shell accepted a command.
+/// Startup prompts may consume harmless probes, but can never consume the agent launch.
+pub(super) fn shell_handshake(
+    backend: &mut dyn SpawnBackend,
+    handle: &str,
+    command: &str,
+) -> Result<(), String> {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static NONCE: AtomicU64 = AtomicU64::new(0);
+    let marker = format!(
+        "STRONGHOLD_READY_{}_{}",
+        crate::control::server::now_ms(),
+        NONCE.fetch_add(1, Ordering::Relaxed)
+    );
+    let encoded = marker
+        .bytes()
+        .map(|b| format!("\\{b:03o}"))
+        .collect::<String>();
+    let probe = format!("printf '{encoded}\\n'");
+    let deadline = backend.elapsed() + Duration::from_secs(30);
+    let mut probes = 0;
+    let mut declined = false;
+    loop {
+        let bare = backend.bare_shells()?.iter().any(|s| s.handle == handle);
+        let lines = backend.read_screen(handle).map_err(orca_error)?;
+        if bare && lines.iter().any(|line| line.trim() == marker) {
+            // exec removes the parent shell; update flags also protect shells the CLI starts.
+            backend.send(
+                handle,
+                &TerminalInput {
+                    text: Some(format!(
+                        "exec env DISABLE_AUTO_UPDATE=true DISABLE_UPDATE_PROMPT=true {command}"
+                    )),
+                    enter: true,
+                    interrupt: false,
+                },
+            )?;
+            return Ok(());
+        }
+        let tail = lines
+            .iter()
+            .rev()
+            .find(|s| !s.trim().is_empty())
+            .map(|s| s.to_lowercase())
+            .unwrap_or_default();
+        if bare
+            && !declined
+            && tail.contains("oh-my-zsh")
+            && tail.contains("update")
+            && tail.contains("[y/n]")
+        {
+            backend.send(
+                handle,
+                &TerminalInput {
+                    text: Some("n".into()),
+                    enter: true,
+                    interrupt: false,
+                },
+            )?;
+            declined = true;
+        } else if bare && probes < 3 {
+            backend.send(
+                handle,
+                &TerminalInput {
+                    text: Some(probe.clone()),
+                    enter: true,
+                    interrupt: false,
+                },
+            )?;
+            probes += 1;
+        }
+        if backend.elapsed() >= deadline {
+            return Err("shell never acknowledged readiness; agent command was not sent".into());
+        }
+        backend.sleep(VERIFY_POLL);
     }
 }

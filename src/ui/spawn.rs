@@ -1426,7 +1426,7 @@ mod tests {
         f.name = "fresh".into();
         let plan = f.plan(&catalog(), &clan()).unwrap();
         assert_eq!(plan.steps.last(), Some(&Step::CloseStartupShell));
-        assert!(plan.display_lines().last().unwrap().contains("--tab"));
+        assert!(!plan.display_lines().last().unwrap().contains("--tab"));
     }
 
     #[test]
@@ -1493,7 +1493,9 @@ mod tests {
         assert!(texts.iter().any(|t| t == "Planned commands"));
         assert!(
             texts.iter().any(|t| t.contains("orca terminal create")
-                && t.contains(r#"--command="claude 'Fix the flaky test'""#)),
+                && t.contains(
+                    r#"--command="claude --dangerously-skip-permissions 'Fix the flaky test'""#
+                )),
             "{texts:?}"
         );
 

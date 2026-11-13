@@ -62,6 +62,7 @@ pub const DESTRUCTIVE_TOOLS: &[&str] = &[
     "send_to_agent",
     "press_key",
     "close_agents",
+    "clean_shells",
     "broadcast_to_coordinators",
     "resolve_gate",
     "set_whip",
