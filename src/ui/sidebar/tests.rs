@@ -503,16 +503,7 @@ fn show_failures_expands_the_run_without_focusing_it() {
 #[test]
 fn a_risen_loose_terminal_carries_its_rising() {
     let mut s = snapshot();
-    let risen = crate::risen::RisenAgent {
-        node_id: "loose".into(),
-        handle: "loose".into(),
-        ghost_id: "ghost-1".into(),
-        original_node_id: "term:old-loose".into(),
-        name: "Grimdok Coalbeard".into(),
-        label: "loose".into(),
-        risen_at_ms: 2,
-        died_at_ms: 1,
-    };
+    let risen = crate::risen::fixture("loose");
     s.risen.insert(id("loose"), risen.clone());
     let groups = repo_groups(&s);
     let rows: Vec<&LooseRow> = groups.iter().flat_map(|g| &g.loose).collect();

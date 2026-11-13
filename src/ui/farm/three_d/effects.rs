@@ -243,34 +243,26 @@ impl World {
     ) -> Vec<Vertex> {
         let mut out = Vec::new();
         let now_ms = crate::ui::farm::now_ms();
+        let (right, forward) = (camera.right(), camera.forward());
         for dwarf in scene.dwarves.iter().take(MAX_DWARVES) {
-            let Some(risen) = dwarf
-                .risen
-                .as_ref()
-                .filter(|_| self.rot_visible(dwarf, camera))
+            let Some(rot) =
+                rot::Rot::of(dwarf, now, now_ms).filter(|_| self.rot_visible(dwarf, camera))
             else {
                 continue;
             };
             let height = self.body_height(dwarf);
             let foot = self.command_center(dwarf, now, still, cheers) - Vec3::Y * height * 0.5;
-            let key = dwarf.id.as_str();
             let action =
                 crate::ui::farm::dwarf_action(dwarf, false, dwarf.pose == Pose::Carry, false);
-            let mut motes = rot::frame(&rot::Rot {
-                seed: crate::ui::dwarf::seed_of(key),
-                t: crate::ui::farm::art::clock(key, now),
-                // Billboards stand still, and only nearby ones get effects: flies always show.
-                walking: false,
+            // Billboards stand still, and only nearby ones get effects: flies always show.
+            let motes = rot::frame(&rot::Rot {
                 lying: action.lying(),
-                height: rot::FLY_MIN_HEIGHT,
-                risen_s: (now_ms - risen.risen_at_ms) as f64 / 1000.0,
                 still,
+                ..rot
             });
-            motes.iter_mut().for_each(|m| m.alpha *= dwarf.alpha);
             let dir = if dwarf.facing_right { 1.0 } else { -1.0 };
-            let right = camera.right();
             let place = |v: glam::Vec2| {
-                foot + right * v.x * dir * height - Vec3::Y * v.y * height - camera.forward() * 0.02
+                foot + right * v.x * dir * height - Vec3::Y * v.y * height - forward * 0.02
             };
             for mote in &motes {
                 let color = mote
@@ -280,11 +272,8 @@ impl World {
                 if let rot::Kind::Stink { .. } = mote.kind {
                     let line = mote.line().map(|p| place(glam::Vec2::new(p.x, p.y)));
                     for pair in line.windows(2) {
-                        let across = (pair[1] - pair[0])
-                            .cross(camera.forward())
-                            .normalize_or_zero()
-                            * height
-                            * 0.01;
+                        let across =
+                            (pair[1] - pair[0]).cross(forward).normalize_or_zero() * height * 0.01;
                         quad(
                             &mut out,
                             [
@@ -608,15 +597,9 @@ mod tests {
                 .is_empty()
         );
         assert!(!world.has_visible_effects(&scene, &camera));
-        scene.dwarves[0].risen = Some(crate::risen::RisenAgent {
-            node_id: scene.dwarves[0].id.to_string(),
-            handle: "loose".into(),
-            ghost_id: "ghost".into(),
-            original_node_id: "term:old".into(),
-            name: "Grimdok Coalbeard".into(),
-            label: "loose".into(),
-            risen_at_ms: 0,
-            died_at_ms: 0,
+        scene.dwarves[0].risen = Some(crate::ui::farm::layout::Risen {
+            face_seed: 1,
+            at_ms: 0,
         });
         assert!(world.has_visible_effects(&scene, &camera));
         let moving = world.rot_mesh(&scene, &camera, 1.0, false, &cheers);

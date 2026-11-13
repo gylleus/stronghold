@@ -1296,14 +1296,12 @@ fn only_removed_dwarves_fall() {
 fn a_dead_dwarf_falls_to_the_bottom() {
     use super::death::*;
     let body = Body {
-        kind: NodeKind::Worker,
         at: pos2(0.5, 0.2),
         size: 32.0,
         facing_right: true,
-        coat: super::sprites::Coat::Plain,
         alpha: 1.0,
+        look: crate::ui::dwarf::Look::from_seed(1),
         seed: 0,
-        risen: false,
     };
     let fall = Fall {
         body,
@@ -4532,24 +4530,12 @@ fn attention_surface_queue_is_grounded_and_right_of_portal() {
 #[test]
 fn a_risen_dwarf_keeps_its_old_face_undead() {
     let mut s = snapshot();
-    s.risen.insert(
-        id("loose"),
-        crate::risen::RisenAgent {
-            node_id: "loose".into(),
-            handle: "loose".into(),
-            ghost_id: "ghost-1".into(),
-            original_node_id: "term:old-loose".into(),
-            name: "Grimdok Coalbeard".into(),
-            label: "loose".into(),
-            risen_at_ms: 2,
-            died_at_ms: 1,
-        },
-    );
+    s.risen.insert(id("loose"), crate::risen::fixture("loose"));
     let scene = scene(&s);
     let risen = dwarf(&scene, "loose");
     assert_eq!(
-        risen.risen.as_ref().map(|r| r.ghost_id.as_str()),
-        Some("ghost-1")
+        risen.risen.map(|r| r.face_seed),
+        Some(crate::ui::dwarf::seed_of("term:old-loose"))
     );
     assert!(dwarf(&scene, "idle").risen.is_none());
     let look = super::dwarf_look(risen);

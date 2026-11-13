@@ -97,10 +97,9 @@ pub fn node_tooltip(
         None,
     ));
     if let Some(risen) = risen {
-        let caption = risen.caption();
         ui.horizontal(|ui| {
-            crate::ui::icons::headstone(ui, &caption);
-            ui.label(&caption);
+            crate::ui::icons::headstone(ui);
+            ui.label(risen.caption());
         });
         ui.label(RichText::new(format!("Ghost: {}", risen.ghost_id)).weak());
     }

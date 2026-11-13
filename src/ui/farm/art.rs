@@ -70,6 +70,8 @@ pub fn dress(look: &mut Look, coat: Coat) {
 
 /// Pixel dwarves animate at this rate: choppy reads as pixel art.
 const PIXEL_FPS: f64 = 12.0;
+pub(super) const PIXEL_FRAME: std::time::Duration =
+    std::time::Duration::from_millis(1000 / PIXEL_FPS as u64);
 
 /// The animation clock of the dwarf keyed `key` at `now_s`: stepped at [`PIXEL_FPS`] and offset
 /// by a phase of its own, so neighbours don't move in step.
@@ -161,12 +163,7 @@ impl DwarfArt {
         farm_px: f32,
         now_s: f64,
     ) {
-        let t = clock(figure.key, now_s);
-        let mut pose = if figure.look.risen {
-            dwarf::shamble(figure.action, t)
-        } else {
-            dwarf::pose(figure.action, t)
-        };
+        let mut pose = dwarf::pose_of(&figure.look, figure.action, clock(figure.key, now_s));
         if figure.upside_down {
             pose.roll = std::f32::consts::PI;
             pose.hop = 45.0;
@@ -440,27 +437,14 @@ mod tests {
                 },
                 ..living
             };
-            let shamble = dwarf::shamble(Action::Still, 0.0);
-            for (a, b, height, least) in [
-                (
-                    image(&living, &still, 16.0),
-                    image(&living.risen(), &shamble, 16.0),
-                    16.0,
-                    8,
-                ),
-                (
-                    image(&living, &still, 24.0),
-                    image(&living.risen(), &shamble, 24.0),
-                    24.0,
-                    8,
-                ),
-                (
-                    image(&living, &still, 32.0),
-                    image(&marked, &still, 32.0),
-                    32.0,
-                    4,
-                ),
+            let risen = living.risen();
+            let shamble = dwarf::pose_of(&risen, Action::Still, 0.0);
+            for (look, pose, height, least) in [
+                (&risen, &shamble, 16.0, 8),
+                (&risen, &shamble, 24.0, 8),
+                (&marked, &still, 32.0, 4),
             ] {
+                let (a, b) = (image(&living, &still, height), image(look, pose, height));
                 for palette in pixel::bundled() {
                     let (mut a, mut b) = (a.clone(), b.clone());
                     let mut mapper = Mapper::new(&palette);

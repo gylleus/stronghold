@@ -77,28 +77,19 @@ fn tatters(p: &mut Piece, look: &Look) {
     };
     let (left, right) = (-16.5 * g, 17.5 * g);
     let mut points = vec![pos2(right, top), pos2(left, top)];
-    // Odd points are tooth tips at `depth`; even ones are notches at 0.3 × `depth`.
-    for (i, (k, depth)) in [
-        (0.0, 0.6),
+    // Notches and tooth tips, alternating: (across the hem, down toward the tip).
+    for (k, depth) in [
+        (0.0, 0.18),
         (0.12, 1.0),
-        (0.22, 0.25),
+        (0.22, 0.075),
         (0.34, 0.85),
-        (0.47, 0.3),
+        (0.47, 0.09),
         (0.58, 1.0),
-        (0.7, 0.2),
+        (0.7, 0.06),
         (0.83, 0.75),
-        (1.0, 0.4),
-    ]
-    .into_iter()
-    .enumerate()
-    {
-        let x = left + (right - left) * k;
-        let y = if i % 2 == 1 {
-            top + (tip - top) * depth
-        } else {
-            top + (tip - top) * depth * 0.3
-        };
-        points.push(pos2(x, y));
+        (1.0, 0.12),
+    ] {
+        points.push(pos2(left + (right - left) * k, top + (tip - top) * depth));
     }
     p.cut(points, shade(look.tunic, 0.25));
 }

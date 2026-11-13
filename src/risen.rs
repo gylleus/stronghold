@@ -7,7 +7,6 @@
 //! file; it is reread when it changes. An entry whose terminal is gone is dropped.
 
 use std::fs;
-use std::io;
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
@@ -58,10 +57,25 @@ impl RisenAgent {
     }
 }
 
+/// A risen agent for tests: terminal `handle`, once `term:old-<handle>`.
+#[cfg(test)]
+pub(crate) fn fixture(handle: &str) -> RisenAgent {
+    RisenAgent {
+        node_id: NodeId::terminal(handle).to_string(),
+        handle: handle.into(),
+        ghost_id: format!("ghost-{handle}"),
+        original_node_id: format!("term:old-{handle}"),
+        name: "Grimdok Coalbeard".into(),
+        label: format!("dwarf {handle}"),
+        risen_at_ms: 2,
+        died_at_ms: 1,
+    }
+}
+
 /// The risen agents, mirrored to [`FILE`].
-#[derive(Debug, Default)]
+#[derive(Debug)]
 pub struct Risings {
-    path: Option<PathBuf>,
+    path: PathBuf,
     entries: Vec<RisenAgent>,
     /// The file's modification time when last read or written.
     modified: Option<SystemTime>,
@@ -79,16 +93,15 @@ impl Risings {
         Self {
             modified: modified(&path),
             entries: read(&path),
-            path: Some(path),
+            path,
         }
     }
 
     /// Rereads the file if something else changed it since it was last read or written.
     pub fn refresh(&mut self) {
-        let Some(path) = &self.path else { return };
-        let now = modified(path);
+        let now = modified(&self.path);
         if now != self.modified {
-            self.entries = read(path);
+            self.entries = read(&self.path);
             self.modified = now;
         }
     }
@@ -132,11 +145,10 @@ impl Risings {
     }
 
     fn save(&mut self) {
-        let Some(path) = &self.path else { return };
-        if let Err(e) = write(path, &self.entries) {
-            log::warn!("{}: {e}", path.display());
+        if let Err(e) = crate::lorekeeper::write_json(&self.path, &self.entries) {
+            log::warn!("{}: {e}", self.path.display());
         }
-        self.modified = modified(path);
+        self.modified = modified(&self.path);
     }
 }
 
@@ -151,16 +163,6 @@ fn read(path: &Path) -> Vec<RisenAgent> {
         .unwrap_or_default()
 }
 
-fn write(path: &Path, entries: &[RisenAgent]) -> io::Result<()> {
-    if let Some(dir) = path.parent() {
-        fs::create_dir_all(dir)?;
-    }
-    let text = serde_json::to_string_pretty(entries).map_err(io::Error::other)?;
-    let tmp = path.with_extension("json.tmp");
-    fs::write(&tmp, text)?;
-    fs::rename(tmp, path)
-}
-
 #[cfg(test)]
 mod tests {
     use tempfile::TempDir;
@@ -170,14 +172,8 @@ mod tests {
 
     fn entry(handle: &str, risen_at_ms: i64) -> RisenAgent {
         RisenAgent {
-            node_id: NodeId::terminal(handle).to_string(),
-            handle: handle.into(),
-            ghost_id: format!("ghost-{handle}"),
-            original_node_id: format!("term:old-{handle}"),
-            name: "Grimdok Coalbeard".into(),
-            label: format!("dwarf {handle}"),
             risen_at_ms,
-            died_at_ms: 1,
+            ..fixture(handle)
         }
     }
 

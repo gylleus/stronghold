@@ -85,17 +85,24 @@ fn look(seed: u64, risen: bool) -> Look {
 fn paint_rot(
     painter: &egui::Painter,
     mapper: &mut Option<Mapper>,
+    key: &str,
     cell: Rect,
     px: f32,
-    rot: rot::Rot,
+    now: f64,
+    walking: bool,
 ) {
-    let mut shapes = rot::shapes(
-        &rot::frame(&rot),
-        cell.center_bottom(),
-        rot.height,
-        true,
-        px,
-    );
+    let height = cell.height() * 0.95;
+    let rot = rot::Rot {
+        seed: stronghold::ui::dwarf::seed_of(key),
+        t: art::clock(key, now),
+        walking,
+        lying: false,
+        height,
+        risen_s: 30.0,
+        still: false,
+        alpha: 1.0,
+    };
+    let mut shapes = rot::shapes(&rot::frame(&rot), cell.center_bottom(), height, true, px);
     if let Some(mapper) = mapper {
         shapes.iter_mut().for_each(|s| mapper.shape(s));
     }
@@ -167,17 +174,11 @@ fn closeups(gpu: &headless::Gpu, path: &str, dark: bool, palette: &str, pixels: 
                         paint_rot(
                             &painter,
                             &mut mapper,
+                            &key,
                             cell,
                             px,
-                            rot::Rot {
-                                seed: stronghold::ui::dwarf::seed_of(&key),
-                                t: art::clock(&key, now),
-                                walking: action == Action::Walk,
-                                lying: false,
-                                height: cell.height() * 0.95,
-                                risen_s: 30.0,
-                                still: false,
-                            },
+                            now,
+                            action == Action::Walk,
                         );
                     }
                     painter.text(
@@ -250,17 +251,11 @@ fn farm_sizes(gpu: &headless::Gpu, path: &str) {
                         paint_rot(
                             &painter,
                             &mut Mapper::selection(palette),
+                            &key,
                             cell,
                             px,
-                            rot::Rot {
-                                seed: stronghold::ui::dwarf::seed_of(&key),
-                                t: art::clock(&key, 7.0),
-                                walking: false,
-                                lying: false,
-                                height: cell.height() * 0.95,
-                                risen_s: 30.0,
-                                still: false,
-                            },
+                            7.0,
+                            false,
                         );
                     }
                     x += 150.0;
@@ -274,7 +269,7 @@ fn farm_sizes(gpu: &headless::Gpu, path: &str) {
 fn node(name: &str, kind: NodeKind, state: NodeState) -> Node {
     Node {
         status_summary: None,
-        id: NodeId(format!("term:{name}")),
+        id: NodeId::terminal(name),
         kind,
         label: name.into(),
         terminal_handle: Some(name.into()),
@@ -311,16 +306,13 @@ fn clan() -> ClanSnapshot {
     ] {
         snapshot.nodes.push(node(name, NodeKind::Terminal, state));
     }
-    let now_ms = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .unwrap()
-        .as_millis() as i64;
+    let now_ms = stronghold::control::server::now_ms();
     for (name, old) in [("Risen one", "old-one"), ("Risen two", "old-two")] {
-        let id = format!("term:{name}");
+        let id = NodeId::terminal(name);
         snapshot.risen.insert(
-            NodeId(id.clone()),
+            id.clone(),
             RisenAgent {
-                node_id: id,
+                node_id: id.to_string(),
                 handle: name.into(),
                 ghost_id: format!("ghost-{old}"),
                 original_node_id: format!("term:{old}"),
@@ -354,7 +346,7 @@ fn details(gpu: &headless::Gpu, path: &str, dark: bool) {
             ui.add_space(24.0);
             egui::Frame::popup(ui.style()).show(ui, |ui| {
                 ui.vertical(|ui| {
-                    clan_view.node_tooltip_ui(ui, &NodeId("term:Risen one".into()));
+                    clan_view.node_tooltip_ui(ui, &NodeId::terminal("Risen one"));
                 });
             });
         });
@@ -383,7 +375,7 @@ fn hold(gpu: &headless::Gpu, path: &str, dark: bool, reduced: bool, center: &str
     let mut frame = 0;
     gpu.capture(&ctx, size, frames, path, |ui| {
         if frame == 5 {
-            clan.center_on(&NodeId(format!("term:{center}")));
+            clan.center_on(&NodeId::terminal(center));
         }
         frame += 1;
         farm.show(ui, &snapshot, &mut clan);

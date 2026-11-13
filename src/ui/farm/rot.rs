@@ -6,6 +6,7 @@ use std::f32::consts::{PI, TAU};
 
 use eframe::egui::{Color32, Pos2, Rect, Shape, Stroke, Vec2, pos2, vec2};
 
+use super::layout::Dwarf;
 use crate::ui::dwarf::SHAMBLE_CYCLE;
 
 /// At most this many shapes come off one zombie.
@@ -52,6 +53,27 @@ pub struct Rot {
     pub risen_s: f64,
     /// Reduced motion: nothing moves.
     pub still: bool,
+    /// Its opacity; the rot fades with it.
+    pub alpha: f32,
+}
+
+impl Rot {
+    /// `dwarf`'s rot at `now_s` if it is risen, as if standing tall and in motion; callers set
+    /// its gait, pose, size and reduced motion.
+    pub fn of(dwarf: &Dwarf, now_s: f64, now_ms: i64) -> Option<Self> {
+        let risen = dwarf.risen?;
+        let key = dwarf.id.as_str();
+        Some(Self {
+            seed: crate::ui::dwarf::seed_of(key),
+            t: super::art::clock(key, now_s),
+            walking: false,
+            lying: false,
+            height: FLY_MIN_HEIGHT,
+            risen_s: (now_ms - risen.at_ms) as f64 / 1000.0,
+            still: false,
+            alpha: dwarf.alpha,
+        })
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -107,6 +129,14 @@ impl Mote {
 
 /// What `rot` gives off; drawn, at most [`MAX_SHAPES`] shapes.
 pub fn frame(rot: &Rot) -> Vec<Mote> {
+    let mut out = motes(rot);
+    for mote in &mut out {
+        mote.alpha *= rot.alpha;
+    }
+    out
+}
+
+fn motes(rot: &Rot) -> Vec<Mote> {
     let mut out = Vec::new();
     let (seed, t) = (rot.seed, rot.t);
     let (head, shoulders) = if rot.lying {
@@ -114,40 +144,37 @@ pub fn frame(rot: &Rot) -> Vec<Mote> {
     } else {
         (HEAD, SHOULDERS)
     };
-    if rot.still {
-        if rot.height >= FLY_MIN_HEIGHT {
+    if rot.height >= FLY_MIN_HEIGHT {
+        if rot.still {
             out.push(Mote {
                 kind: Kind::Fly { wings_up: true },
                 at: head + vec2(0.24, -0.04),
                 size: 0.018,
                 alpha: 1.0,
             });
+        } else {
+            flies(&mut out, head, seed, t);
         }
-        for (i, base) in shoulders.into_iter().enumerate() {
-            out.push(Mote {
-                kind: Kind::Stink {
-                    wave: i as f32 * 1.3,
-                },
-                at: base - vec2(0.0, 0.08),
-                size: 0.24,
-                alpha: 1.0,
-            });
-        }
-        return out;
-    }
-    if rot.height >= FLY_MIN_HEIGHT {
-        flies(&mut out, head, seed, t);
     }
     for (i, base) in shoulders.into_iter().enumerate() {
-        let k = (t / STINK_S + i as f64 * 0.5 + unit(seed, 30) as f64).fract() as f32;
+        let phase = i as f32 * 1.3;
+        // How far up its rise the line is, its wiggle, and its fade.
+        let (k, wave, alpha) = if rot.still {
+            (0.3, phase, 1.0)
+        } else {
+            let k = (t / STINK_S + i as f64 * 0.5 + unit(seed, 30) as f64).fract() as f32;
+            let alpha = (k / 0.25).min(1.0) * (1.0 - k) * 1.3;
+            (k, (t * 2.0) as f32 + phase, alpha)
+        };
         out.push(Mote {
-            kind: Kind::Stink {
-                wave: (t * 2.0) as f32 + i as f32 * 1.3,
-            },
+            kind: Kind::Stink { wave },
             at: base - vec2(0.0, 0.28 * k),
             size: 0.24,
-            alpha: (k / 0.25).min(1.0) * (1.0 - k) * 1.3,
+            alpha,
         });
+    }
+    if rot.still {
+        return out;
     }
     if rot.walking {
         dust(&mut out, t);
@@ -193,7 +220,7 @@ fn wander(seed: u64, t: f64) -> f32 {
     if u < 0.2 { (PI * u / 0.2).sin() } else { 0.0 }
 }
 
-/// A puff at each of [`shamble`](crate::ui::dwarf::shamble)'s footfalls.
+/// A puff at each of the shamble's footfalls ([`SHAMBLE_CYCLE`]).
 fn dust(out: &mut Vec<Mote>, t: f64) {
     let half = SHAMBLE_CYCLE / 2.0;
     let since = t - SHAMBLE_CYCLE * 0.25;
@@ -359,12 +386,9 @@ pub fn rising(origin: Pos2, height: f32, age: f32) -> Vec<Shape> {
     out
 }
 
-/// A stable value in 0..1 for `seed` and `salt` (splitmix64).
+/// A stable value in 0..1 for `seed` and `salt`.
 fn unit(seed: u64, salt: u64) -> f32 {
-    let mut z = seed ^ salt.wrapping_mul(0x9e37_79b9_7f4a_7c15);
-    z = (z ^ (z >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
-    z = (z ^ (z >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
-    ((z ^ (z >> 31)) >> 40) as f32 / (1u64 << 24) as f32
+    crate::ui::dwarf::unit_of(seed ^ salt.wrapping_mul(0x9e37_79b9_7f4a_7c15))
 }
 
 #[cfg(test)]
@@ -380,6 +404,7 @@ mod tests {
             height: 40.0,
             risen_s: 10.0,
             still: false,
+            alpha: 1.0,
         }
     }
 

@@ -354,10 +354,20 @@ pub fn pose(action: Action, t: f64) -> Pose {
 /// One step and drag of a risen dwarf's walk, seconds: slower than the living walk.
 pub const SHAMBLE_CYCLE: f64 = 0.9;
 
+/// The pose of a dwarf that looks like `look` for `action` at `t`: the living's, or for the
+/// risen a [`shamble`].
+pub fn pose_of(look: &super::Look, action: Action, t: f64) -> Pose {
+    if look.risen {
+        shamble(action, t)
+    } else {
+        pose(action, t)
+    }
+}
+
 /// A risen dwarf's pose for `action` at `t`: head hung to one side, arms forward while it stands
 /// or waits. Walking, the lead foot lands a quarter into each [`SHAMBLE_CYCLE`] and the dragged
 /// one three quarters in.
-pub fn shamble(action: Action, t: f64) -> Pose {
+fn shamble(action: Action, t: f64) -> Pose {
     const TILT: f32 = 0.16;
     let reach = Pose {
         arm: 1.65,

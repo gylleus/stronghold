@@ -577,8 +577,8 @@ fn loose_section(ui: &mut Ui, loose: &[LooseRow], response: &mut SidebarResponse
         ui.horizontal(|ui| {
             let color = state_color(row.state, ui.visuals().dark_mode);
             dot(ui, color, format!("terminal {}", state_label(row.state)));
-            if let Some(caption) = &row.risen {
-                crate::ui::icons::headstone(ui, caption);
+            if row.risen.is_some() {
+                crate::ui::icons::headstone(ui);
             }
             let clicked = ui
                 .add(

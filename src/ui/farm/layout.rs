@@ -167,7 +167,15 @@ pub struct Dwarf {
     /// The coding agent it runs, when known.
     pub agent: Option<AgentIdentity>,
     /// Set when it was summoned back from the graveyard: it is drawn as a zombie.
-    pub risen: Option<crate::risen::RisenAgent>,
+    pub risen: Option<Risen>,
+}
+
+/// A dwarf summoned back from the graveyard ([`crate::risen`]), as the hold draws it.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Risen {
+    /// Picks its face: the seed of the node it was before it died.
+    pub face_seed: u64,
+    pub at_ms: i64,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -768,7 +776,10 @@ pub fn layout_in(input: &FarmInput, rect: Rect, plan: &mut RoomPlan) -> Scene {
     };
     if !input.snapshot.risen.is_empty() {
         for dwarf in &mut scene.dwarves {
-            dwarf.risen = input.snapshot.risen.get(&dwarf.id).cloned();
+            dwarf.risen = input.snapshot.risen.get(&dwarf.id).map(|r| Risen {
+                face_seed: crate::ui::dwarf::seed_of(&r.original_node_id),
+                at_ms: r.risen_at_ms,
+            });
         }
     }
     scene

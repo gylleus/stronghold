@@ -117,7 +117,7 @@ impl Throws {
             if t.shows_body(now_s) {
                 let figure = art::Figure {
                     key: id.as_str(),
-                    look: t.body.look(),
+                    look: t.body.look,
                     action: Action::Still,
                     upside_down: false,
                     facing_right: t.body.facing_right,
@@ -175,19 +175,16 @@ impl Throws {
 
 #[cfg(test)]
 mod tests {
-    use super::super::sprites::Coat;
     use super::*;
 
     fn body() -> Body {
         Body {
-            kind: crate::model::NodeKind::Terminal,
             at: Pos2::ZERO,
             size: 24.0,
             facing_right: true,
-            coat: Coat::Plain,
             alpha: 1.0,
+            look: crate::ui::dwarf::Look::from_seed(1),
             seed: 42,
-            risen: false,
         }
     }
 

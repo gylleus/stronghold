@@ -14,7 +14,7 @@ mod pose;
 
 use cutout::{Finish, Xf};
 use eframe::egui::{Align2, Color32, FontId, Painter, Pos2, Shape, pos2, vec2};
-pub use pose::{Action, Eyes, Pose, SHAMBLE_CYCLE, demolition, pose, shamble};
+pub use pose::{Action, Eyes, Pose, SHAMBLE_CYCLE, demolition, pose, pose_of};
 
 /// Who a dwarf is in the hold; sets his kit and the parts he's likely to have.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -498,6 +498,11 @@ pub fn seed_of(key: &str) -> u64 {
     key.bytes().fold(0xcbf2_9ce4_8422_2325, |h, b| {
         (h ^ b as u64).wrapping_mul(0x0100_0000_01b3)
     })
+}
+
+/// A stable value in 0..1 for `seed`.
+pub(crate) fn unit_of(seed: u64) -> f32 {
+    Rng(seed).unit()
 }
 
 /// splitmix64: small, fast and stable across platforms and versions.
