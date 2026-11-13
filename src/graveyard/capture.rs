@@ -57,6 +57,8 @@ pub(crate) struct Finding {
     pub warnings: Vec<String>,
     /// Every session id named for the dwarf (certificate and session map), found or not.
     pub named: BTreeSet<String>,
+    /// Transcripts left out because an SDK run (`claude -p`) wrote them.
+    pub helpers: usize,
 }
 
 /// The dwarf's sessions for its agent.
@@ -123,6 +125,7 @@ fn find_claude(cert: &DeathCertificate, sources: &Sources, mut named: Vec<String
             .collect()
     };
     let mut found: Vec<Found> = Vec::new();
+    let mut helpers = 0;
     for info in infos.into_iter().filter(|i| valid_id(&i.session_id)) {
         let path = &info.transcript_path;
         if !fs::symlink_metadata(path).is_ok_and(|m| m.is_file()) {
@@ -145,6 +148,8 @@ fn find_claude(cert: &DeathCertificate, sources: &Sources, mut named: Vec<String
         };
         if keep {
             found.push(claude_found(info, facts));
+        } else if facts.entrypoint.is_some_and(|e| e.starts_with("sdk")) {
+            helpers += 1;
         }
     }
 
@@ -187,6 +192,7 @@ fn find_claude(cert: &DeathCertificate, sources: &Sources, mut named: Vec<String
         found,
         warnings,
         named: named.into_iter().collect(),
+        helpers,
     }
 }
 
@@ -306,6 +312,7 @@ fn find_codex(cert: &DeathCertificate, sources: &Sources, named: Vec<String>) ->
         found,
         warnings,
         named: named.into_iter().collect(),
+        helpers: 0,
     }
 }
 

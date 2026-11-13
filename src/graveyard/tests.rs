@@ -140,6 +140,7 @@ fn cert(agent: Agent) -> DeathCertificate {
         last_status: None,
         archive: None,
         previous_ghost: None,
+        note: None,
         died_at_ms: DIED,
     }
 }

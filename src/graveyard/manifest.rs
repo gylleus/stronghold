@@ -121,6 +121,9 @@ pub struct DeathCertificate {
     /// Set when a summoned dwarf dies again.
     #[serde(default)]
     pub previous_ghost: Option<String>,
+    /// Why it was buried by hand.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub note: Option<String>,
     pub died_at_ms: i64,
 }
 
@@ -240,6 +243,8 @@ pub struct Death {
     pub finish: Option<FinishInfo>,
     #[serde(default)]
     pub last_status: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub note: Option<String>,
 }
 
 /// `manifest.json`.

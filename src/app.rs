@@ -14,6 +14,7 @@ pub mod envoy;
 mod envoy_session;
 mod envoy_visuals;
 mod gates;
+mod graveyard;
 mod health;
 mod input_focus;
 mod inspector;
@@ -212,6 +213,8 @@ pub struct StrongholdApp {
     lorekeeper: lorekeeper::AppLorekeeper,
     inspector: inspector::AppInspector,
     status_summaries: crate::status_summary::Service,
+    /// Turns death certificates into ghosts in the background.
+    embalmer: crate::graveyard::embalm::Embalmer,
     /// Health checks for silent misconfigurations, and the badge showing them.
     health: health::AppHealth,
     updates: ui::update::UpdatePill,
@@ -343,6 +346,7 @@ impl StrongholdApp {
             ledger_panel: ui::ledger::LedgerModal::default(),
             lorekeeper: lorekeeper::AppLorekeeper::new(&crate::claude::hook::data_dir()),
             status_summaries: crate::status_summary::Service::new(&crate::claude::hook::data_dir()),
+            embalmer: crate::graveyard::embalm::Embalmer::new(&crate::claude::hook::data_dir()),
             inspector: inspector::AppInspector::new(&crate::claude::hook::data_dir()),
             health: health::AppHealth::start(ctx),
             updates: ui::update::UpdatePill::new(ctx),
@@ -1254,6 +1258,7 @@ impl StrongholdApp {
         if let Some((plan, labels)) = confirmed {
             log::info!("closing sessions: {:?}", plan.steps);
             self.stop_envoy_if_closed(&plan);
+            self.certify_closing(&plan);
             let ids: Vec<_> = plan
                 .actions()
                 .into_iter()
@@ -1612,6 +1617,7 @@ impl eframe::App for StrongholdApp {
         self.talk_logic(ctx);
         let envoy_before = self.envoy_status();
         self.poll_status_summaries(ctx);
+        self.poll_graveyard(ctx);
         self.poll_control(ctx);
         self.poll_review(ctx);
         self.poll_envoy();
@@ -1667,11 +1673,12 @@ impl eframe::App for StrongholdApp {
             if self.input.on_result(&result, now_ms()) {
                 self.poller.send(PollerCommand::RefreshScreen);
             }
-            if let (Err(error), crate::actions::Action::CloseTerminal { handle, .. }) =
+            if let (Err(error), crate::actions::Action::CloseTerminal { handle, tab }) =
                 (&result.outcome, &result.action)
                 && !error.starts_with(crate::actions::CLOSED_BUT_REPORTS_FAILED)
             {
                 self.envoy_core.close_failed(handle);
+                self.graveyard_close_failed(handle, *tab);
             }
             if self.close.on_result(&result, now_ms()) {
                 self.poller.send(PollerCommand::RefreshNow);

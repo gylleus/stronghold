@@ -2156,6 +2156,12 @@ fn execute_with_policy(
                             reasons: vec![error],
                         })
                 });
+                // The dwarves that ran here are certified while the worktree still exists.
+                let held = if tidied.is_ok() {
+                    bury_before_removal(client, log, &w, removal.archive_path.as_deref(), now_ms())
+                } else {
+                    Vec::new()
+                };
                 let outcome = match tidied {
                     Err(outcome) => outcome,
                     Ok(())
@@ -2175,6 +2181,10 @@ fn execute_with_policy(
                         },
                     },
                 };
+                if let Some(data) = log.parent() {
+                    let removed = !Path::new(&w.path).exists();
+                    crate::graveyard::removal::release(data, &held, removed, now_ms());
+                }
                 // Branch restoration must still run if removal consumed the entry budget.
                 drop(_budget);
                 if let Some(saved) = saved {
@@ -2196,6 +2206,37 @@ fn execute_with_policy(
         done.push(removal);
     }
     Ok(done)
+}
+
+/// Holds graveyard certificates for the dwarves that ran in `w`, in the data dir `log` is in,
+/// and returns their queue ids.
+fn bury_before_removal(
+    client: &OrcaClient,
+    log: &Path,
+    w: &Worktree,
+    archive: Option<&str>,
+    now_ms: i64,
+) -> Vec<String> {
+    let Some(data) = log.parent() else {
+        return Vec::new();
+    };
+    let live_panes = client
+        .terminal_list()
+        .map(|list| {
+            list.terminals
+                .iter()
+                .filter_map(crate::claude::sessions::HookMappings::pane_key)
+                .collect()
+        })
+        .unwrap_or_default();
+    let removing = crate::graveyard::removal::Removing {
+        path: &w.path,
+        orca_id: &w.id,
+        branch: w.branch_name(),
+        archive,
+    };
+    let root = crate::graveyard::default_root();
+    crate::graveyard::removal::hold(data, root.as_deref(), &removing, &live_panes, now_ms)
 }
 
 /// `notes` in the [agents dir](crate::paths::agents_dir), where a removed worktree's notes

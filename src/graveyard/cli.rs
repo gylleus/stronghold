@@ -82,6 +82,7 @@ fn bury(args: &[String]) -> Result<()> {
         last_status: None,
         archive: None,
         previous_ghost: None,
+        note: None,
         died_at_ms: crate::control::server::now_ms(),
     };
     let mut certs: Vec<_> = [Agent::Claude, Agent::Codex]

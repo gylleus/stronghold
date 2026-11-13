@@ -199,6 +199,13 @@ impl StrongholdApp {
                 format!("Could not save finish history; session kept open: {e}"),
             )
         })?;
+        let finish = crate::graveyard::FinishInfo {
+            outcome: Some(req.outcome),
+            summary: req.summary.clone(),
+            pr_url: req.pr_url.clone(),
+        };
+        let cert = self.death_certificate(&node, crate::graveyard::Cause::Finished, Some(finish));
+        self.embalmer.enqueue(cert.into_iter().collect(), now);
         clear_finished_reports(
             crate::agent_reports::default_path().as_deref(),
             &node,

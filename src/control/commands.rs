@@ -140,6 +140,11 @@ pub enum ControlCommand {
         agents: Vec<String>,
         park: bool,
     },
+    /// Bury live `agents` in the graveyard now, without closing them ([`crate::graveyard`]).
+    GraveyardBury {
+        agents: Vec<String>,
+        note: Option<String>,
+    },
     /// Nudge `agents` now (live, bypassing threshold and cooldown), or with `stalled` run an
     /// immediate whip tick under the normal rules.
     Whip {
@@ -302,6 +307,21 @@ impl ControlCommand {
                         .get("origin")
                         .map(|_| crate::finish::origin_of(params))
                         .transpose()?,
+                })
+            })(),
+            "graveyard_bury" => (|| {
+                let mut agents = p.strings("ids")?.unwrap_or_default();
+                if let Some(id) = p.str("id")? {
+                    agents.insert(0, id.to_owned());
+                }
+                agents.retain(|a| !a.trim().is_empty());
+                if agents.is_empty() {
+                    return Err(ControlError::invalid_params("missing \"id\" or \"ids\""));
+                }
+                let note = p.str("note")?.map(str::trim).filter(|n| !n.is_empty());
+                Ok(Self::GraveyardBury {
+                    agents,
+                    note: note.map(str::to_owned),
                 })
             })(),
             "park" => (|| {

@@ -20,7 +20,7 @@ pub fn name_from_kickoff(kickoff: &str) -> Option<String> {
 }
 
 /// Capitalised words, with a full stop only after a title such as "Mr.".
-fn plausible_name(name: &str) -> bool {
+pub(crate) fn plausible_name(name: &str) -> bool {
     const TITLES: [&str; 7] = ["Mr.", "Mrs.", "Ms.", "Dr.", "St.", "Jr.", "Sr."];
     (2..=60).contains(&name.chars().count())
         && name.starts_with(|c: char| c.is_uppercase())
@@ -126,6 +126,9 @@ pub fn render(m: &Manifest) -> String {
             "- Cause: {}. No finish was recorded.",
             m.death.cause.label()
         );
+    }
+    if let Some(note) = &m.death.note {
+        let _ = writeln!(out, "- Note: {}", note.replace('\n', " "));
     }
     if let Some(status) = &m.death.last_status {
         let _ = writeln!(out, "- Last status: {}", status.replace('\n', " / "));

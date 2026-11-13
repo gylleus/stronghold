@@ -201,11 +201,16 @@ impl StrongholdApp {
 
     fn execute_wrap_up(&mut self, plan: Plan) {
         let mut cleanup = Vec::new();
+        let mut certs = Vec::new();
         for row in plan.rows.into_iter().filter(|r| r.refused.is_none()) {
             if let Some(path) = row.cleanup {
                 cleanup.push(path);
             }
             let close = matches!(row.step, Step::Close(_));
+            if close && let Some(node) = self.snapshot.as_ref().and_then(|s| s.node(&row.node_id)) {
+                let node = node.clone();
+                certs.extend(self.death_certificate(&node, crate::graveyard::Cause::Closed, None));
+            }
             let action = match row.step {
                 Step::Tell(handle) => Some(Action::Send {
                     handle,
@@ -223,6 +228,8 @@ impl StrongholdApp {
                     .insert(id, (row.node_id, row.report_id, close));
             }
         }
+        self.embalmer
+            .enqueue(certs, crate::control::server::now_ms());
         self.worktrees.queue_wrap_cleanup(cleanup);
         self.wrap_up.stage = Some(Stage::Message("Wrap-up requested. Live dwarves keep their reports until they finish; guarded worktrees wait in the cleanup queue.".into()));
     }
