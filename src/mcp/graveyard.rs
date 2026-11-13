@@ -6,9 +6,11 @@ use serde_json::{Value, json};
 use super::tools::{ACTS, READ, RUNS_MODEL, ToolOutput, object, tool};
 use crate::control::{ControlError, ErrorCode};
 use crate::graveyard::api::{GraveyardReply, GraveyardRequest};
+use crate::graveyard::cause_names;
 
 pub fn definitions() -> Vec<Value> {
     let ghost_id = json!({ "type": "string", "description": "The ghost's id, from graveyard." });
+    let causes: Vec<String> = cause_names().map(|(_, name)| name).collect();
     vec![
         tool(
             "graveyard",
@@ -23,7 +25,7 @@ pub fn definitions() -> Vec<Value> {
                     "query": { "type": "string", "description": "Case-insensitive text in the name, label, repo, branch, summary or eulogy." },
                     "repo": { "type": "string", "description": "Repo name." },
                     "since": { "type": "string", "description": "Died since: YYYY-MM-DD, an RFC 3339 time, or 12h, 7d, 2w ago." },
-                    "cause": { "type": "string", "enum": ["closed", "finished", "worktree_removed", "vanished", "aging", "manual", "snapshot"] },
+                    "cause": { "type": "string", "enum": causes },
                     "limit": { "type": "integer", "minimum": 1, "maximum": crate::graveyard::api::MAX_LIMIT, "default": crate::graveyard::api::DEFAULT_LIMIT },
                 }),
                 &[],

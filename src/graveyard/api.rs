@@ -1,8 +1,6 @@
 //! The graveyard's list, get, consult, pin and forget requests: one parser and one
 //! implementation, answering in JSON or chat-ready text.
 
-use std::time::Duration;
-
 use serde_json::{Value, json};
 
 pub use super::browse::{DEFAULT_LIMIT, MAX_LIMIT};
@@ -16,10 +14,6 @@ use crate::control::server::now_ms;
 
 /// Longest question a ghost is asked, in characters.
 const MAX_QUESTION: usize = 8000;
-/// The consult `DEADLINE` plus slack, under the control client's `CLIENT_TIMEOUT`.
-const CONSULT_REPLY_TIMEOUT: Duration = Duration::from_secs(195);
-/// Index and manifest reads and writes.
-const REPLY_TIMEOUT: Duration = Duration::from_secs(30);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Op {
@@ -97,10 +91,9 @@ impl GraveyardRequest {
                 cause: text("cause")?
                     .map(|c| {
                         browse::parse_cause(&c).ok_or_else(|| {
-                            invalid(format!(
-                                "unknown cause {c:?}; use closed, finished, worktree_removed, \
-                                 vanished, aging, manual or snapshot"
-                            ))
+                            let names: Vec<String> =
+                                browse::cause_names().map(|(_, name)| name).collect();
+                            invalid(format!("unknown cause {c:?}; use {}", names.join(", ")))
                         })
                     })
                     .transpose()?,
@@ -144,14 +137,6 @@ impl GraveyardRequest {
         })
     }
 
-    /// How long the control API waits for the reply.
-    pub fn reply_timeout(&self) -> Duration {
-        match self {
-            Self::Consult { .. } => CONSULT_REPLY_TIMEOUT,
-            _ => REPLY_TIMEOUT,
-        }
-    }
-
     /// Carries the request out on the real graveyard, session dirs and CLIs. Consulting runs a
     /// model: never call this on the UI thread.
     pub fn run(&self) -> Result<GraveyardReply, ControlError> {
@@ -168,13 +153,6 @@ impl GraveyardRequest {
         sources: &Sources,
         runner: impl FnOnce() -> Runner,
     ) -> Result<GraveyardReply, ControlError> {
-        // `get` and `consult` also give `None` for a ghost listed from its index alone.
-        let missing = |id: &str| match graveyard.list() {
-            Ok(ghosts) if ghosts.iter().any(|e| e.ghost_id == id) => ControlError::failed(format!(
-                "the folder of {id} is gone; only its index line is left"
-            )),
-            _ => ControlError::not_found(format!("no ghost {id}")),
-        };
         match self {
             Self::List(filter) => graveyard
                 .lines(filter)
@@ -182,18 +160,16 @@ impl GraveyardRequest {
                 .map_err(failed),
             Self::Get { ghost_id } => graveyard
                 .detail(ghost_id)
-                .map_err(failed)?
                 .map(|d| GraveyardReply::Ghost(Box::new(d)))
-                .ok_or_else(|| missing(ghost_id)),
+                .map_err(failed),
             Self::Consult {
                 ghost_id,
                 question,
                 model,
             } => graveyard
                 .consult(ghost_id, question, model.as_deref(), sources, &runner())
-                .map_err(failed)?
                 .map(GraveyardReply::Consult)
-                .ok_or_else(|| missing(ghost_id)),
+                .map_err(failed),
             Self::Pin { ghost_id, pinned } => {
                 graveyard.set_pinned(ghost_id, *pinned).map_err(failed)?;
                 Ok(GraveyardReply::Pinned {
@@ -323,7 +299,7 @@ fn line_text(l: &GhostLine) -> String {
 fn ghost_text(d: &GhostDetail) -> String {
     let g = &d.ghost;
     let soul = if g.soul_kept {
-        format!("soul kept ({:.1} MB compressed)", g.soul_bytes as f64 / 1e6)
+        format!("soul kept ({} compressed)", super::cli::mb(g.soul_bytes))
     } else {
         "soul pruned".into()
     };
@@ -338,14 +314,13 @@ fn ghost_text(d: &GhostDetail) -> String {
 }
 
 fn consult_text(c: &Consultation) -> String {
-    let mut out = match (&c.answer, &c.epitaph) {
-        (Some(answer), _) => format!("{} answers:\n\n{answer}", c.name),
-        (None, Some(epitaph)) => format!(
+    let mut out = match &c.answer {
+        Some(answer) => format!("{} answers:\n\n{answer}", c.name),
+        None => format!(
             "The soul of {} was pruned, so it can't be consulted. Its epitaph:\n\n{}",
             c.name,
-            epitaph.trim_end()
+            c.epitaph.as_deref().unwrap_or_default().trim_end()
         ),
-        (None, None) => format!("{} gave no answer.", c.name),
     };
     for note in &c.notes {
         out.push_str(&format!("\n\nNote: {note}"));

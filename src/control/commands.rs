@@ -169,8 +169,6 @@ pub enum ControlCommand {
     AgentMessage(crate::traffic::AgentMessage),
     /// An MCP tool call acted on agents: draw it as a beam from its caller.
     ToolCall(crate::traffic::beam::ToolCall),
-    /// List, read, consult, pin or forget ghosts; answered off the UI thread.
-    Graveyard(crate::graveyard::api::GraveyardRequest),
 }
 
 impl ControlCommand {
@@ -182,10 +180,6 @@ impl ControlCommand {
         }
         if let Some(review) = crate::review::ReviewCommand::parse(method, params, now) {
             return Some(review.map(Self::Review));
-        }
-        if let Some(request) = crate::graveyard::api::GraveyardRequest::from_method(method, params)
-        {
-            return Some(request.map(Self::Graveyard));
         }
         let p = Params::new(params);
         let agent = || p.required_str("id").map(str::to_owned);
@@ -369,7 +363,6 @@ impl ControlCommand {
             Self::Whip { .. } => WHIP_REPLY_TIMEOUT,
             Self::Spawn(_) => SPAWN_REPLY_TIMEOUT,
             Self::Envoy(_) | Self::ResolveGate { .. } => ACTION_REPLY_TIMEOUT,
-            Self::Graveyard(request) => request.reply_timeout(),
             _ => UI_REPLY_TIMEOUT,
         }
     }

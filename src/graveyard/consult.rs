@@ -2,8 +2,8 @@
 //! with no tools and no saved session: Claude resumes a private temp copy with `--fork-session
 //! --no-session-persistence`, Codex forks with `--ephemeral` after its rollouts are restored.
 
-use std::fs::{self, File, OpenOptions};
-use std::io::{self, BufReader};
+use std::fs::{self, OpenOptions};
+use std::io;
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
@@ -14,7 +14,7 @@ use serde::Serialize;
 use serde_json::Value;
 
 use super::manifest::{Agent, Manifest, SessionEntry};
-use super::{Ghost, Graveyard, Restore, Sources, capture, scrub, store};
+use super::{Ghost, Graveyard, Restore, Sources, capture, scrub, store, unpack};
 
 pub const DEFAULT_CLAUDE_MODEL: &str = "sonnet";
 /// How long a consultation may take from start to answer, waiting for a burial included.
@@ -24,22 +24,9 @@ const MAX_ANSWER: usize = 8000;
 /// The CLIs' working dir under the data dir: always the same one, so they keep no per-folder
 /// state for each consultation.
 const HOME_DIR: &str = "graveyard-consult";
-/// Codex features that would give the ghost tools or start anything; `hooks` keeps user hooks
-/// from running.
-const CODEX_OFF: [&str; 12] = [
-    "shell_tool",
-    "unified_exec",
-    "hooks",
-    "apps",
-    "plugins",
-    "multi_agent",
-    "browser_use",
-    "computer_use",
-    "image_generation",
-    "view_image",
-    "shell_snapshot",
-    "worktrees",
-];
+/// Codex's shell tools, turned off on top of [`crate::codex::RESTRICTED_OFF`]: a ghost has no
+/// tools.
+const CODEX_SHELL: [&str; 2] = ["shell_tool", "unified_exec"];
 
 /// The CLIs a consultation runs, and how long it may take.
 #[derive(Debug, Clone)]
@@ -88,7 +75,7 @@ pub struct Consultation {
 }
 
 impl Graveyard {
-    /// Asks a living ghost `question`; `None` when there is no such ghost.
+    /// Asks a living ghost `question`.
     pub fn consult(
         &self,
         ghost_id: &str,
@@ -96,11 +83,9 @@ impl Graveyard {
         model: Option<&str>,
         sources: &Sources,
         runner: &Runner,
-    ) -> Result<Option<Consultation>> {
+    ) -> Result<Consultation> {
         let deadline = Instant::now() + runner.deadline;
-        let Some(ghost) = self.get(ghost_id)? else {
-            return Ok(None);
-        };
+        let ghost = self.existing(ghost_id)?;
         let manifest = &ghost.manifest;
         let pruned = Consultation {
             ghost_id: manifest.ghost_id.clone(),
@@ -117,8 +102,10 @@ impl Graveyard {
             notes: Vec::new(),
         };
         let Some(main) = manifest.main_session().filter(|_| manifest.soul_kept) else {
-            return Ok(Some(pruned));
+            return Ok(pruned);
         };
+        // It becomes a file name and a CLI argument.
+        ensure!(capture::valid_id(&main.id), "odd session id {:?}", main.id);
         let ask = Ask {
             ghost: &ghost,
             main,
@@ -133,7 +120,7 @@ impl Graveyard {
             Agent::Codex => self.ask_codex(&ask)?,
             Agent::Unknown => bail!("{ghost_id} was buried by a newer Stronghold"),
         };
-        Ok(Some(match asked {
+        Ok(match asked {
             Some(answer) => Consultation {
                 model: answer.model,
                 answer: Some(crate::finish::clip(&scrub::scrub(&answer.text), MAX_ANSWER)),
@@ -144,7 +131,7 @@ impl Graveyard {
                 ..pruned
             },
             None => pruned,
-        }))
+        })
     }
 
     /// The answer, or `None` when the soul file went missing after the ghost was read.
@@ -155,14 +142,10 @@ impl Graveyard {
             .as_deref()
             .context("the Claude CLI isn't installed")?;
         let model = ask.model.unwrap_or(DEFAULT_CLAUDE_MODEL);
-        let name = format!("{}.jsonl", ask.main.id);
-        ensure!(
-            capture::valid_id(&ask.main.id),
-            "odd session id {:?}",
-            ask.main.id
-        );
-        let tmp = private_temp()?;
-        let transcript = tmp.path().join(name);
+        let tmp = tempfile::Builder::new()
+            .prefix("stronghold-consult-")
+            .tempdir()?;
+        let transcript = tmp.path().join(format!("{}.jsonl", ask.main.id));
         {
             // Pruning waits until the copy is out.
             let _lock = store::lock_ghosts_shared_until(&self.root, ask.deadline)?;
@@ -170,9 +153,14 @@ impl Graveyard {
             if !soul.is_file() {
                 return Ok(None);
             }
-            gunzip(&soul, &transcript, &ask.main.file.sha256)?;
+            let mut out = OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .mode(0o600)
+                .open(&transcript)?;
+            unpack(&soul, &ask.main.file.sha256, &mut out)?;
         }
-        let mut command = crate::status_summary::sandboxed_claude(claude, &home(ask.sources)?);
+        let mut command = crate::chat::config::sandboxed_claude(claude, &home(ask.sources)?);
         command
             .args(["--resume".as_ref(), transcript.as_os_str()])
             .args(["--fork-session", "--model", model])
@@ -202,10 +190,8 @@ impl Graveyard {
     /// The answer, or `None` when the ghost has no copy of its rollout.
     fn ask_codex(&self, ask: &Ask) -> Result<Option<Answer>> {
         let manifest = &ask.ghost.manifest;
-        // Held across `restore_soul`, so its own shared lock comes at once: no burial can take
-        // the lock in between and outlast the budget.
         let lock = store::lock_ghosts_shared_until(&self.root, ask.deadline)?;
-        let restored = self.restore_soul(&manifest.ghost_id, ask.sources)?;
+        let restored = self.restore_soul_locked(&manifest.ghost_id, ask.sources)?;
         drop(lock);
         let mut notes = Vec::new();
         let put_back = restored
@@ -236,7 +222,7 @@ impl Graveyard {
             .current_dir(home(ask.sources)?)
             .args(["exec", "--json", "--ephemeral", "--skip-git-repo-check"])
             .args(["--ignore-user-config", "--sandbox", "read-only"]);
-        for feature in CODEX_OFF {
+        for feature in crate::codex::RESTRICTED_OFF.iter().chain(&CODEX_SHELL) {
             command.args(["--disable", feature]);
         }
         command
@@ -247,7 +233,7 @@ impl Graveyard {
             ))
             .args(crate::codex::models::args(model, Some("low")))
             .args(["fork", ask.main.id.as_str(), "-"]);
-        crate::status_summary::scrub_env(&mut command);
+        crate::chat::config::scrub_env(&mut command);
         let output = run(&mut command, ask.question, ask.deadline)?;
         let events = CodexEvents::parse(&output.stdout);
         if let Some(thread) = events
@@ -308,31 +294,6 @@ fn home(sources: &Sources) -> io::Result<PathBuf> {
     Ok(dir)
 }
 
-/// A 0700 temp dir, deleted when dropped.
-fn private_temp() -> io::Result<tempfile::TempDir> {
-    tempfile::Builder::new()
-        .prefix("stronghold-consult-")
-        .tempdir()
-}
-
-/// Decompresses `src` into a new 0600 file `dest`, which must match `sha256`.
-fn gunzip(src: &Path, dest: &Path, sha256: &str) -> Result<()> {
-    let mut out = OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .mode(0o600)
-        .open(dest)?;
-    let mut gz = capture::Hashing::new(flate2::read::GzDecoder::new(BufReader::new(File::open(
-        src,
-    )?)));
-    io::copy(&mut gz, &mut out)?;
-    ensure!(
-        gz.sha256() == sha256,
-        "the ghost's copy of its transcript fails its checksum"
-    );
-    Ok(())
-}
-
 /// Runs `command` with `question` on stdin, killing it at `deadline`.
 fn run(command: &mut Command, question: &str, deadline: Instant) -> Result<Output> {
     let left = deadline.saturating_duration_since(Instant::now());
@@ -356,7 +317,7 @@ fn tail(bytes: &[u8]) -> String {
 }
 
 /// What `codex exec --json` reported.
-#[derive(Debug, Default, PartialEq, Eq)]
+#[derive(Default)]
 struct CodexEvents {
     thread_id: Option<String>,
     /// The last agent message.

@@ -34,7 +34,7 @@ use std::path::{Component, Path, PathBuf};
 use anyhow::{Context, Result, bail};
 use sha2::Digest;
 
-pub use browse::{Filter, GhostDetail, GhostLine, GhostView, SessionView};
+pub use browse::{Filter, GhostDetail, GhostLine, GhostView, SessionView, cause_names};
 pub use cli::run_cli;
 pub use consult::{Consultation, Runner};
 pub use manifest::{
@@ -119,6 +119,16 @@ pub struct Ghost {
     pub manifest: Manifest,
     pub epitaph: String,
     pub dir: PathBuf,
+}
+
+impl Ghost {
+    fn at(dir: PathBuf, manifest: Manifest) -> Self {
+        Self {
+            epitaph: fs::read_to_string(dir.join("epitaph.md")).unwrap_or_default(),
+            manifest,
+            dir,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -206,10 +216,9 @@ impl Graveyard {
             })
     }
 
-    /// A living ghost's dir and manifest, or `None` when its folder is gone. Refuses an index
-    /// entry whose dir isn't `YYYY/MM/<name>` under the root, isn't a plain directory, or holds
-    /// a manifest that is unreadable or belongs to another ghost.
-    fn load(&self, entry: &IndexEntry) -> Result<Option<(PathBuf, Manifest)>> {
+    /// A living ghost's dir, or `None` when its folder is gone. Refuses an index entry whose dir
+    /// isn't `YYYY/MM/<name>` under the root or isn't a plain directory.
+    fn ghost_dir(&self, entry: &IndexEntry) -> Result<Option<PathBuf>> {
         if !store::is_ghost_dir(&entry.dir) {
             bail!(
                 "the index gives {} the odd dir {:?}",
@@ -229,16 +238,16 @@ impl Graveyard {
         if !dir.starts_with(fs::canonicalize(&self.root)?) {
             bail!("ghost dir {} lies outside the graveyard", dir.display());
         }
-        let manifest =
-            read_manifest(&dir)?.with_context(|| format!("{} has no manifest", dir.display()))?;
-        if manifest.ghost_id != entry.ghost_id {
-            bail!(
-                "{} holds {}, not {}",
-                dir.display(),
-                manifest.ghost_id,
-                entry.ghost_id
-            );
-        }
+        Ok(Some(dir))
+    }
+
+    /// A living ghost's dir and manifest, or `None` when its folder is gone. Refuses what
+    /// [`Self::ghost_dir`] refuses, and a manifest that is unreadable or another ghost's.
+    fn load(&self, entry: &IndexEntry) -> Result<Option<(PathBuf, Manifest)>> {
+        let Some(dir) = self.ghost_dir(entry)? else {
+            return Ok(None);
+        };
+        let manifest = manifest_of(&dir, entry)?;
         Ok(Some((dir, manifest)))
     }
 
@@ -256,15 +265,14 @@ impl Graveyard {
         let Some(entry) = self.list()?.into_iter().find(|e| e.ghost_id == ghost_id) else {
             return Ok(None);
         };
-        let Some((dir, manifest)) = self.load(&entry)? else {
-            return Ok(None);
-        };
-        let epitaph = fs::read_to_string(dir.join("epitaph.md")).unwrap_or_default();
-        Ok(Some(Ghost {
-            manifest,
-            epitaph,
-            dir,
-        }))
+        Ok(self.load(&entry)?.map(|(dir, m)| Ghost::at(dir, m)))
+    }
+
+    /// The manifest and epitaph of a living ghost, failing with [`NoGhost`] for an unknown id
+    /// and with an error when its folder is gone.
+    fn existing(&self, ghost_id: &str) -> Result<Ghost> {
+        let (_, dir, manifest) = self.load_existing(ghost_id)?;
+        Ok(Ghost::at(dir, manifest))
     }
 
     /// Matches what capture found to a ghost and picks the session to resume, without writing.
@@ -508,6 +516,11 @@ impl Graveyard {
     /// Original paths must lie under `sources`' Claude or Codex roots.
     pub fn restore_soul(&self, ghost_id: &str, sources: &Sources) -> Result<Vec<RestoredFile>> {
         let _lock = store::lock_ghosts_shared(&self.root)?;
+        self.restore_soul_locked(ghost_id, sources)
+    }
+
+    /// [`Self::restore_soul`] for a caller holding the shared ghosts lock.
+    fn restore_soul_locked(&self, ghost_id: &str, sources: &Sources) -> Result<Vec<RestoredFile>> {
         let (entry, dir, manifest) = self.load_existing(ghost_id)?;
         if !entry.soul_kept {
             bail!("the soul of {ghost_id} was pruned; summon it by séance");
@@ -797,19 +810,40 @@ fn restore_file(dir: &Path, file: &SoulFile) -> Result<Restore> {
         .with_context(|| format!("{} has no parent", target.display()))?;
     store::private_dir(parent)?;
     let mut tmp = store::temp_in(parent)?;
-    let mut gz = capture::Hashing::new(flate2::read::GzDecoder::new(io::BufReader::new(
-        fs::File::open(&ghost)?,
-    )));
-    io::copy(&mut gz, tmp.as_file_mut())?;
-    if gz.sha256() != file.sha256 {
-        bail!("ghost copy {} fails its checksum", ghost.display());
-    }
+    unpack(&ghost, &file.sha256, tmp.as_file_mut())?;
     store::flush(tmp.as_file())?;
     match tmp.persist_noclobber(target) {
         Ok(_) => Ok(Restore::Restored),
         Err(e) if e.error.kind() == io::ErrorKind::AlreadyExists => present(),
         Err(e) => Err(e.error.into()),
     }
+}
+
+/// Writes the bytes of a gzipped soul copy to `out`, failing unless they match `sha256`.
+fn unpack(ghost: &Path, sha256: &str, out: &mut impl io::Write) -> Result<()> {
+    let mut gz = capture::Hashing::new(flate2::read::GzDecoder::new(io::BufReader::new(
+        fs::File::open(ghost)?,
+    )));
+    io::copy(&mut gz, out)?;
+    if gz.sha256() != sha256 {
+        bail!("ghost copy {} fails its checksum", ghost.display());
+    }
+    Ok(())
+}
+
+/// The manifest in a ghost dir, which must be there and be `entry`'s.
+fn manifest_of(dir: &Path, entry: &IndexEntry) -> Result<Manifest> {
+    let manifest =
+        read_manifest(dir)?.with_context(|| format!("{} has no manifest", dir.display()))?;
+    if manifest.ghost_id != entry.ghost_id {
+        bail!(
+            "{} holds {}, not {}",
+            dir.display(),
+            manifest.ghost_id,
+            entry.ghost_id
+        );
+    }
+    Ok(manifest)
 }
 
 /// The manifest in `dir`, `None` when there is none. Any other failure is an error.

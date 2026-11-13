@@ -686,9 +686,10 @@ In the app's own code, push a `traffic::AgentMessage` through `Traffic::sender()
 ### `graveyard_list`, `graveyard_get`, `graveyard_consult`, `graveyard_pin`, `graveyard_forget`
 
 The graveyard of dead dwarves. They run the same code as the MCP tools
-`graveyard`, `get_ghost`, `consult_ghost`, `pin_ghost` and `forget_ghost` (`docs/mcp.md`), on
-a background thread, so a consultation never holds up the window. An unknown `ghost_id` fails
-with `not_found`.
+`graveyard`, `get_ghost`, `consult_ghost`, `pin_ghost` and `forget_ghost` (`docs/mcp.md`) on
+the connection's own thread, never the app's UI thread, and work while the window is busy.
+`graveyard_list` and `graveyard_get` are read methods. An unknown `ghost_id` fails with
+`not_found`.
 
 - `graveyard_list {"query"?, "repo"?, "since"?, "cause"?, "limit"? (default 20, max 200)}` →
   `{"count", "ghosts": [{ghost_id, name, label, repo, agent, died_at_ms, cause, outcome,
@@ -697,8 +698,8 @@ with `not_found`.
 - `graveyard_get {"ghost_id"}` → `{"ghost": {…display data, no soul paths…}, "epitaph",
   "eulogy"}`.
 - `graveyard_consult {"ghost_id", "question", "model"?}` → `{ghost_id, name, agent, model,
-  answer, pruned, epitaph, cost_usd, notes}`. It can take up to 3 minutes; the reply timeout is
-  195 s. A pruned soul gives `answer: null` and the epitaph.
+  answer, pruned, epitaph, cost_usd, notes}`. It can take up to 3 minutes, within the client's
+  200 s timeout. A pruned soul gives `answer: null` and the epitaph.
 - `graveyard_pin {"ghost_id", "pinned"}` → `{"ghost_id", "pinned"}`.
 - `graveyard_forget {"ghost_id", "keep_epitaph"? (default true)}` →
   `{"ghost_id", "forgotten": true, "epitaph_kept"}`.

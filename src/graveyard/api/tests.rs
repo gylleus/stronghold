@@ -16,7 +16,7 @@ use super::*;
 use crate::control::ErrorCode;
 use crate::finish::FinishOutcome;
 use crate::graveyard::manifest::{Agent, Cause, EulogyState};
-use crate::graveyard::{FinishInfo, store};
+use crate::graveyard::{FinishInfo, GhostRef, store};
 
 /// A runner whose CLIs must never start.
 fn no_cli() -> Runner {
@@ -27,20 +27,39 @@ fn no_cli() -> Runner {
     }
 }
 
-fn ask(fx: &Fixture, tool: &str, args: Value, runner: &Runner) -> GraveyardReply {
+fn try_ask(
+    fx: &Fixture,
+    tool: &str,
+    args: Value,
+    runner: &Runner,
+) -> Result<GraveyardReply, ControlError> {
     GraveyardRequest::from_tool(tool, &args)
-        .unwrap()
-        .unwrap()
+        .unwrap()?
         .run_in(&fx.graveyard, &fx.sources, || runner.clone())
-        .unwrap()
+}
+
+fn ask(fx: &Fixture, tool: &str, args: Value, runner: &Runner) -> GraveyardReply {
+    try_ask(fx, tool, args, runner).unwrap()
 }
 
 fn ask_err(fx: &Fixture, tool: &str, args: Value) -> ErrorCode {
-    GraveyardRequest::from_tool(tool, &args)
+    try_ask(fx, tool, args, &no_cli()).unwrap_err().code
+}
+
+/// The ghost of Sir Testwell, whose newest of two Claude sessions has companion files.
+fn claude_ghost(fx: &Fixture) -> GhostRef {
+    two_claude_sessions(fx);
+    fx.graveyard
+        .bury(&cert(Agent::Claude), &fx.sources)
         .unwrap()
-        .and_then(|r| r.run_in(&fx.graveyard, &fx.sources, no_cli))
-        .unwrap_err()
-        .code
+}
+
+/// A runner whose `claude` is a script in `bin` running `body`.
+fn fake_claude(bin: &Path, body: &str) -> Runner {
+    Runner {
+        claude: Some(script(bin, "claude", body)),
+        ..no_cli()
+    }
 }
 
 fn ids(reply: &GraveyardReply) -> Vec<String> {
@@ -257,22 +276,15 @@ fn get_ghost_shows_display_data_but_no_transcript_or_soul_paths() {
         ids(&ask(&fx, "graveyard", json!({}), &runner)),
         [ghost_id.as_str()]
     );
-    let error = GraveyardRequest::from_tool("get_ghost", &json!({"ghost_id": ghost_id}))
-        .unwrap()
-        .and_then(|r| r.run_in(&fx.graveyard, &fx.sources, no_cli))
-        .unwrap_err();
+    let error = try_ask(&fx, "get_ghost", json!({"ghost_id": ghost_id}), &runner).unwrap_err();
     assert_eq!(error.code, ErrorCode::Failed);
-    assert!(error.message.contains("folder"), "{}", error.message);
+    assert!(error.message.contains("is gone"), "{}", error.message);
 }
 
 #[test]
 fn pin_and_forget_act_on_living_ghosts_only() {
     let fx = Fixture::new();
-    two_claude_sessions(&fx);
-    let ghost = fx
-        .graveyard
-        .bury(&cert(Agent::Claude), &fx.sources)
-        .unwrap();
+    let ghost = claude_ghost(&fx);
     let id = ghost.ghost_id.as_str();
     let runner = no_cli();
     let line = |fx: &Fixture| {
@@ -366,16 +378,11 @@ fn forget_never_deletes_outside_the_root() {
 #[test]
 fn consulting_a_claude_ghost_resumes_a_private_copy_and_keeps_nothing() {
     let fx = Fixture::new();
-    two_claude_sessions(&fx);
-    let ghost = fx
-        .graveyard
-        .bury(&cert(Agent::Claude), &fx.sources)
-        .unwrap();
+    let ghost = claude_ghost(&fx);
     let bin = tempfile::TempDir::new().unwrap();
     let out = bin.path();
-    let claude = script(
+    let runner = fake_claude(
         out,
-        "claude",
         &format!(
             r#"out={out}
 printf '%s\n' "$@" > "$out/args"
@@ -393,10 +400,6 @@ printf '{{"type":"result","result":"The word was TEST-WORD.","is_error":false,"t
             out = out.display()
         ),
     );
-    let runner = Runner {
-        claude: Some(claude),
-        ..no_cli()
-    };
     let soul_before = snapshot(&ghost.dir);
     let question = "What was the secret word?";
 
@@ -474,26 +477,15 @@ printf '{{"type":"result","result":"The word was TEST-WORD.","is_error":false,"t
 #[test]
 fn a_ghost_that_overruns_its_deadline_is_killed() {
     let fx = Fixture::new();
-    two_claude_sessions(&fx);
-    let ghost = fx
-        .graveyard
-        .bury(&cert(Agent::Claude), &fx.sources)
-        .unwrap();
+    let ghost = claude_ghost(&fx);
     let bin = tempfile::TempDir::new().unwrap();
     let runner = Runner {
-        claude: Some(script(bin.path(), "claude", "sleep 20\n")),
         deadline: Duration::from_millis(500),
-        ..no_cli()
+        ..fake_claude(bin.path(), "sleep 20\n")
     };
     let started = std::time::Instant::now();
-    let error = GraveyardRequest::from_tool(
-        "consult_ghost",
-        &json!({"ghost_id": ghost.ghost_id, "question": "Still there?"}),
-    )
-    .unwrap()
-    .unwrap()
-    .run_in(&fx.graveyard, &fx.sources, || runner)
-    .unwrap_err();
+    let args = json!({"ghost_id": ghost.ghost_id, "question": "Still there?"});
+    let error = try_ask(&fx, "consult_ghost", args, &runner).unwrap_err();
     assert!(started.elapsed() < Duration::from_secs(10));
     assert!(
         error.message.contains("didn't answer in time"),
@@ -509,17 +501,10 @@ fn a_ghost_that_overruns_its_deadline_is_killed() {
 #[test]
 fn a_pruned_soul_answers_with_its_epitaph() {
     let fx = Fixture::new();
-    two_claude_sessions(&fx);
-    let ghost = fx
-        .graveyard
-        .bury(&cert(Agent::Claude), &fx.sources)
-        .unwrap();
+    let ghost = claude_ghost(&fx);
     fx.graveyard.forget(&ghost.ghost_id, true).unwrap();
     let bin = tempfile::TempDir::new().unwrap();
-    let runner = Runner {
-        claude: Some(script(bin.path(), "claude", "touch ran\n")),
-        ..no_cli()
-    };
+    let runner = fake_claude(bin.path(), "touch ran\n");
     let args = json!({"ghost_id": ghost.ghost_id, "question": "Why?"});
     let reply = ask(&fx, "consult_ghost", args, &runner);
     let GraveyardReply::Consult(c) = &reply else {
@@ -688,7 +673,6 @@ fn tools_and_methods_parse_to_the_same_requests() {
         );
         assert!(GraveyardRequest::from_method(tool, &args).is_none());
         assert!(GraveyardRequest::from_tool(method, &args).is_none());
-        assert!(crate::control::server::ACTION_METHODS.contains(&method));
     }
     let forget = GraveyardRequest::from_tool("forget_ghost", &json!({"ghost_id": "claude:x"}));
     assert_eq!(
@@ -699,15 +683,21 @@ fn tools_and_methods_parse_to_the_same_requests() {
         }
     );
 
+    // Answered on the control connection's thread, never queued for the app.
     use crate::control::commands::ControlCommand;
-    let params = json!({"ghost_id": "claude:x", "question": "Why?"});
-    let Some(Ok(ControlCommand::Graveyard(consult))) =
-        ControlCommand::parse("graveyard_consult", &params)
-    else {
-        panic!("graveyard_consult parses")
-    };
-    assert_eq!(consult.reply_timeout(), Duration::from_secs(195));
-    assert!(ControlCommand::parse("consult_ghost", &params).is_none());
+    use crate::control::server::{ACTION_METHODS, READ_METHODS};
+    let params = json!({"ghost_id": "claude:x", "question": "Why?", "pinned": true});
+    for (method, read) in [
+        ("graveyard_list", true),
+        ("graveyard_get", true),
+        ("graveyard_consult", false),
+        ("graveyard_pin", false),
+        ("graveyard_forget", false),
+    ] {
+        assert!(ControlCommand::parse(method, &params).is_none(), "{method}");
+        let list = if read { READ_METHODS } else { ACTION_METHODS };
+        assert!(list.contains(&method), "{method}");
+    }
 
     let invalid = |tool: &str, args: Value| {
         let error = GraveyardRequest::from_tool(tool, &args)
@@ -770,13 +760,8 @@ fn a_codex_consult_deletes_no_rollout_it_did_not_write() {
             codex: script(bin.path(), "codex", &format!("cat > /dev/null\n{body}")),
             ..no_cli()
         };
-        GraveyardRequest::from_tool(
-            "consult_ghost",
-            &json!({"ghost_id": ghost_id, "question": "Why?"}),
-        )
-        .unwrap()
-        .unwrap()
-        .run_in(&fx.graveyard, &fx.sources, || runner)
+        let args = json!({"ghost_id": ghost_id, "question": "Why?"});
+        try_ask(&fx, "consult_ghost", args, &runner)
     };
     let answer =
         r#"echo '{"type":"item.completed","item":{"type":"agent_message","text":"Done."}}'"#;
@@ -812,11 +797,7 @@ fn a_codex_consult_deletes_no_rollout_it_did_not_write() {
 #[test]
 fn a_soul_that_fails_its_checksum_is_never_resumed() {
     let fx = Fixture::new();
-    two_claude_sessions(&fx);
-    let ghost = fx
-        .graveyard
-        .bury(&cert(Agent::Claude), &fx.sources)
-        .unwrap();
+    let ghost = claude_ghost(&fx);
     fx.graveyard
         .update(&ghost.ghost_id, |_, m| {
             m.sessions[0].file.sha256 = "0".repeat(64);
@@ -825,22 +806,9 @@ fn a_soul_that_fails_its_checksum_is_never_resumed() {
         .unwrap();
     let bin = tempfile::TempDir::new().unwrap();
     let ran = bin.path().join("ran");
-    let runner = Runner {
-        claude: Some(script(
-            bin.path(),
-            "claude",
-            &format!("touch {}\n", ran.display()),
-        )),
-        ..no_cli()
-    };
-    let error = GraveyardRequest::from_tool(
-        "consult_ghost",
-        &json!({"ghost_id": ghost.ghost_id, "question": "Why?"}),
-    )
-    .unwrap()
-    .unwrap()
-    .run_in(&fx.graveyard, &fx.sources, || runner)
-    .unwrap_err();
+    let runner = fake_claude(bin.path(), &format!("touch {}\n", ran.display()));
+    let args = json!({"ghost_id": ghost.ghost_id, "question": "Why?"});
+    let error = try_ask(&fx, "consult_ghost", args, &runner).unwrap_err();
     assert!(error.message.contains("checksum"), "{}", error.message);
     assert!(!ran.exists());
 }

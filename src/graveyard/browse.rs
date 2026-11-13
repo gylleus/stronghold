@@ -7,11 +7,11 @@ use std::path::Path;
 use anyhow::Result;
 use serde::Serialize;
 
-use super::Graveyard;
 use super::manifest::{
     Agent, Cause, Death, EulogyState, IndexEntry, Links, Manifest, OrcaInfo, ReportLine, Role,
     SessionEntry, WorktreeInfo,
 };
+use super::{Graveyard, manifest_of};
 use crate::finish::FinishOutcome;
 use crate::model::NodeKind;
 
@@ -43,18 +43,6 @@ pub struct Filter {
     pub limit: usize,
 }
 
-impl Default for Filter {
-    fn default() -> Self {
-        Self {
-            query: None,
-            repo: None,
-            since_ms: None,
-            cause: None,
-            limit: DEFAULT_LIMIT,
-        }
-    }
-}
-
 impl Filter {
     fn admits(&self, entry: &IndexEntry) -> bool {
         self.repo.as_ref().is_none_or(|repo| {
@@ -67,12 +55,17 @@ impl Filter {
     }
 }
 
+/// Each cause a filter can name, as `closed`, `worktree_removed`, …
+pub fn cause_names() -> impl Iterator<Item = (Cause, String)> {
+    CAUSES.into_iter().map(|c| (c, c.label().replace(' ', "_")))
+}
+
 /// `closed`, `worktree_removed` (or `worktree removed`), …
 pub fn parse_cause(text: &str) -> Option<Cause> {
     let text = text.trim().to_ascii_lowercase().replace([' ', '-'], "_");
-    CAUSES
-        .into_iter()
-        .find(|c| c.label().replace(' ', "_") == text)
+    cause_names()
+        .find(|(_, name)| *name == text)
+        .map(|(c, _)| c)
 }
 
 /// `YYYY-MM-DD` (local midnight), an RFC 3339 time, or `<n>h`, `<n>d` or `<n>w` before `now_ms`.
@@ -257,11 +250,7 @@ impl Graveyard {
     /// The living ghosts `filter` admits, newest death first. A ghost whose folder is gone or
     /// unreadable is still listed from its index line.
     pub fn lines(&self, filter: &Filter) -> Result<Vec<GhostLine>> {
-        let query = filter
-            .query
-            .as_deref()
-            .map(|q| q.trim().to_lowercase())
-            .filter(|q| !q.is_empty());
+        let query = filter.query.as_deref().map(str::to_lowercase);
         let mut lines = Vec::new();
         for entry in self.list()? {
             if lines.len() >= filter.limit {
@@ -275,40 +264,35 @@ impl Graveyard {
             if !indexed && !written {
                 continue;
             }
-            let loaded = self.load(&entry).unwrap_or_else(|e| {
+            let unreadable = |e: anyhow::Error| {
                 log::debug!(
                     "graveyard: listing {} from its index: {e:#}",
                     entry.ghost_id
                 );
-                None
-            });
-            let eulogy = loaded
-                .as_ref()
-                .filter(|_| written)
-                .and_then(|(dir, _)| read_eulogy(dir));
-            let eulogy_matches = || {
-                eulogy
-                    .as_deref()
-                    .zip(query.as_deref())
-                    .is_some_and(|(e, q)| e.to_lowercase().contains(q))
             };
-            if !indexed && !eulogy_matches() {
+            let dir = self.ghost_dir(&entry).map_err(unreadable).ok().flatten();
+            let eulogy = dir.as_deref().filter(|_| written).and_then(read_eulogy);
+            let eulogy_matches = eulogy
+                .as_deref()
+                .zip(query.as_deref())
+                .is_some_and(|(e, q)| e.to_lowercase().contains(q));
+            if !indexed && !eulogy_matches {
                 continue;
             }
-            let manifest = loaded.as_ref().map(|(_, m)| m);
-            lines.push(GhostLine::of(entry, manifest, eulogy.as_deref()));
+            let manifest = dir.and_then(|d| manifest_of(&d, &entry).map_err(unreadable).ok());
+            lines.push(GhostLine::of(entry, manifest.as_ref(), eulogy.as_deref()));
         }
         Ok(lines)
     }
 
-    /// A living ghost's display data, epitaph and eulogy; `None` when there is no such ghost or
-    /// its folder is gone.
-    pub fn detail(&self, ghost_id: &str) -> Result<Option<GhostDetail>> {
-        Ok(self.get(ghost_id)?.map(|ghost| GhostDetail {
+    /// A living ghost's display data, epitaph and eulogy.
+    pub fn detail(&self, ghost_id: &str) -> Result<GhostDetail> {
+        let ghost = self.existing(ghost_id)?;
+        Ok(GhostDetail {
             ghost: GhostView::from(&ghost.manifest),
             eulogy: read_eulogy(&ghost.dir),
             epitaph: ghost.epitaph,
-        }))
+        })
     }
 }
 

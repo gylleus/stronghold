@@ -1,6 +1,7 @@
 //! How the chat's `claude` process is found and launched.
 
 use std::path::{Component, Path, PathBuf};
+use std::process::Command;
 
 use super::permissions;
 use super::settings::{KingSettings, resolve_model_from_env};
@@ -209,6 +210,37 @@ pub fn quota_context(
 /// would map the chat to Stronghold's own pane) and Claude Code's nesting markers.
 pub fn is_scrubbed_env(key: &str) -> bool {
     key.starts_with("ORCA_") || matches!(key, "CLAUDECODE" | "CLAUDE_CODE_ENTRYPOINT")
+}
+
+/// `claude -p` for a one-shot call that can neither act nor leave a trace: no tools, no MCP
+/// servers, no setting sources or hooks, no saved session, and no Orca identity in its
+/// environment. Callers add the model, prompt and output format.
+pub fn sandboxed_claude(binary: &Path, cwd: &Path) -> Command {
+    let mut cmd = Command::new(binary);
+    cmd.current_dir(cwd).args([
+        "-p",
+        "--no-session-persistence",
+        "--tools",
+        "",
+        "--strict-mcp-config",
+        "--mcp-config",
+        "{\"mcpServers\":{}}",
+        "--setting-sources",
+        "",
+        "--settings",
+        "{\"disableAllHooks\":true}",
+    ]);
+    scrub_env(&mut cmd);
+    cmd
+}
+
+/// Removes the caller's Orca identity and Claude Code markers from a child's environment.
+pub fn scrub_env(cmd: &mut Command) {
+    for (key, _) in std::env::vars_os() {
+        if is_scrubbed_env(&key.to_string_lossy()) {
+            cmd.env_remove(key);
+        }
+    }
 }
 
 /// `$STRONGHOLD_CLAUDE_BIN`, else `claude` on `PATH`, else the usual install locations (an app

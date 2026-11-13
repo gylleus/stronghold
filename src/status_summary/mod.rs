@@ -5,8 +5,6 @@ pub mod mcp;
 mod tests;
 mod worker;
 
-pub(crate) use worker::{sandboxed_claude, scrub_env};
-
 use crate::model::{Node, NodeState};
 use serde::{Deserialize, Serialize};
 use std::{

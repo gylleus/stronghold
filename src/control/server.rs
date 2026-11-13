@@ -50,6 +50,8 @@ pub const READ_METHODS: &[&str] = &[
     "review_queue",
     "gates",
     "attention_queue",
+    "graveyard_list",
+    "graveyard_get",
 ];
 /// Action methods, in the order `ping` lists them.
 pub const ACTION_METHODS: &[&str] = &[
@@ -84,8 +86,6 @@ pub const ACTION_METHODS: &[&str] = &[
     "finish",
     "review_dismiss",
     "review_done",
-    "graveyard_list",
-    "graveyard_get",
     "graveyard_consult",
     "graveyard_pin",
     "graveyard_forget",
@@ -138,6 +138,11 @@ pub fn handle_line(backend: &Backend, line: &str) -> Response {
 fn dispatch(backend: &Backend, method: &str, params: &Value) -> Result<Value, ControlError> {
     if matches!(method, "status" | "alerts" | "review_queue") {
         return crate::control::review::read(backend, method);
+    }
+    // The graveyard is on disk and consulting runs a model: answered on this connection's
+    // thread, never the UI's.
+    if let Some(request) = crate::graveyard::api::GraveyardRequest::from_method(method, params) {
+        return request?.run().map(|reply| reply.json());
     }
     if let Some(command) = ControlCommand::parse(method, params) {
         return backend.commands.execute(command?);

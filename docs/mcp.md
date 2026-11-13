@@ -296,7 +296,7 @@ the agent's output says): a parked agent keeps whatever state Orca reports.
 
 The graveyard tools read and write `$STRONGHOLD_GRAVEYARD_DIR` (else `<agents dir>/graveyard`)
 themselves, so they work while the app is down; the `graveyard_*` control methods run the same
-code on a background thread. `get_ghost` returns the manifest's display data (never soul file
+code off the app's UI thread. `get_ghost` returns the manifest's display data (never soul file
 paths or checksums), the epitaph and the eulogy, and never transcript text. `consult_ghost`
 answers from the ghost's own transcript with one sandboxed CLI run that keeps no session, in
 `<data dir>/graveyard-consult`, within 180 s:

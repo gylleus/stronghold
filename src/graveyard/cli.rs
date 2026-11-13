@@ -169,7 +169,7 @@ fn print_plan(graveyard: &Graveyard, plan: &Burial) {
     }
 }
 
-fn mb(bytes: u64) -> String {
+pub(super) fn mb(bytes: u64) -> String {
     format!("{:.1} MB", bytes as f64 / 1_000_000.0)
 }
 
