@@ -88,6 +88,18 @@ pub fn temp_path(path: &Path) -> PathBuf {
     path.with_file_name(format!(".{name}.tmp-{}", std::process::id()))
 }
 
+/// Flushes `file` to the drive with `fsync`, without the drive-cache flush `sync_all` does on
+/// macOS: soul copies are many and their sources stay in place.
+pub fn flush(file: &File) -> io::Result<()> {
+    use std::os::fd::AsRawFd;
+    // SAFETY: `file` owns an open descriptor for the duration of the call.
+    if unsafe { libc::fsync(file.as_raw_fd()) } == 0 {
+        Ok(())
+    } else {
+        Err(io::Error::last_os_error())
+    }
+}
+
 /// Writes `bytes` to `path` (0600) through a temp file and a rename.
 pub fn write_private(path: &Path, bytes: &[u8]) -> io::Result<()> {
     let tmp = temp_path(path);

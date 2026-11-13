@@ -62,7 +62,7 @@ pub fn default_settings_path() -> PathBuf {
 }
 
 /// One line of `session-map.jsonl`.
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct HookRecord {
     pub pane_key: Option<String>,

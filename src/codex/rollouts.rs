@@ -58,8 +58,6 @@ pub struct Meta {
     pub cwd: String,
     /// False for subagent forks and `codex exec` runs.
     pub interactive: bool,
-    /// The parent rollout a fork reads its history from.
-    pub forked_from_id: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -76,7 +74,6 @@ struct MetaPayload {
     cwd: Option<String>,
     source: Option<serde_json::Value>,
     thread_source: Option<String>,
-    forked_from_id: Option<String>,
 }
 
 /// Finds rollouts under a sessions root; each file's `session_meta` is read once.
@@ -258,7 +255,6 @@ fn read_meta(path: &Path) -> Option<Option<Meta>> {
         session_id,
         cwd,
         interactive,
-        forked_from_id: p.forked_from_id,
     }))
 }
 
@@ -278,7 +274,7 @@ pub fn find_rollout<'a>(files: &'a [PathBuf], session_id: &str) -> Option<&'a Pa
     })
 }
 
-fn system_time_ms(t: SystemTime) -> i64 {
+pub(crate) fn system_time_ms(t: SystemTime) -> i64 {
     t.duration_since(UNIX_EPOCH)
         .map_or(0, |d| i64::try_from(d.as_millis()).unwrap_or(i64::MAX))
 }

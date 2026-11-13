@@ -28,102 +28,34 @@ fn bearer(b: u8) -> bool {
 
 /// Longer prefixes first, so `sk-ant-` wins over `sk-`.
 const SHAPES: &[Shape] = &[
-    Shape {
-        prefix: "github_pat_",
-        min_body: 10,
-        body: word,
-    },
-    Shape {
-        prefix: "ghp_",
-        min_body: 10,
-        body: word,
-    },
-    Shape {
-        prefix: "gho_",
-        min_body: 10,
-        body: word,
-    },
-    Shape {
-        prefix: "ghu_",
-        min_body: 10,
-        body: word,
-    },
-    Shape {
-        prefix: "ghs_",
-        min_body: 10,
-        body: word,
-    },
-    Shape {
-        prefix: "ghr_",
-        min_body: 10,
-        body: word,
-    },
-    Shape {
-        prefix: "xoxa-",
-        min_body: 10,
-        body: word,
-    },
-    Shape {
-        prefix: "xoxb-",
-        min_body: 10,
-        body: word,
-    },
-    Shape {
-        prefix: "xoxp-",
-        min_body: 10,
-        body: word,
-    },
-    Shape {
-        prefix: "xoxr-",
-        min_body: 10,
-        body: word,
-    },
-    Shape {
-        prefix: "xoxs-",
-        min_body: 10,
-        body: word,
-    },
-    Shape {
-        prefix: "xapp-",
-        min_body: 10,
-        body: word,
-    },
-    Shape {
-        prefix: "glpat-",
-        min_body: 16,
-        body: word,
-    },
-    Shape {
-        prefix: "sk-ant-",
-        min_body: 16,
-        body: word,
-    },
-    Shape {
-        prefix: "sk-",
-        min_body: 16,
-        body: word,
-    },
-    Shape {
-        prefix: "AKIA",
-        min_body: 16,
-        body: upper,
-    },
-    Shape {
-        prefix: "ASIA",
-        min_body: 16,
-        body: upper,
-    },
-    Shape {
-        prefix: "AIza",
-        min_body: 30,
-        body: word,
-    },
-    Shape {
-        prefix: "eyJ",
-        min_body: 16,
-        body: jwt,
-    },
+    shape("github_pat_", 10, word),
+    shape("ghp_", 10, word),
+    shape("gho_", 10, word),
+    shape("ghu_", 10, word),
+    shape("ghs_", 10, word),
+    shape("ghr_", 10, word),
+    shape("xoxa-", 10, word),
+    shape("xoxb-", 10, word),
+    shape("xoxp-", 10, word),
+    shape("xoxr-", 10, word),
+    shape("xoxs-", 10, word),
+    shape("xapp-", 10, word),
+    shape("glpat-", 16, word),
+    shape("sk-ant-", 16, word),
+    shape("sk-", 16, word),
+    shape("AKIA", 16, upper),
+    shape("ASIA", 16, upper),
+    shape("AIza", 30, word),
+    shape("eyJ", 16, jwt),
 ];
+
+const fn shape(prefix: &'static str, min_body: usize, body: fn(u8) -> bool) -> Shape {
+    Shape {
+        prefix,
+        min_body,
+        body,
+    }
+}
 
 /// `text` with every token-shaped secret masked.
 pub fn scrub(text: &str) -> String {

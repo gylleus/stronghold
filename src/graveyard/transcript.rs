@@ -59,9 +59,7 @@ impl Facts {
         let content = &r["message"]["content"];
         match str_at(r, "type") {
             Some("user") if !flag(r, "isMeta") && !flag(r, "isCompactSummary") => {
-                if let Some(text) = user_text(content) {
-                    set_once(&mut self.kickoff, Some(text.as_str()));
-                }
+                self.user(user_text(content).as_deref());
             }
             Some("assistant") => {
                 if let Some(model) = str_at(&r["message"], "model") {
@@ -71,11 +69,7 @@ impl Facts {
                     self.effort = Some(effort.to_owned());
                 }
                 let blocks = content.as_array().map(Vec::as_slice).unwrap_or_default();
-                let text = joined_text(blocks, "text");
-                if !text.is_empty() {
-                    self.links_in(&text);
-                    self.last_words = Some(text);
-                }
+                self.assistant(Some(&joined_text(blocks, "text")));
                 for block in blocks.iter().filter(|b| b["type"] == "tool_use") {
                     let name = str_at(block, "name").unwrap_or_default();
                     self.tool_call(name, &block["input"]);
@@ -160,7 +154,7 @@ impl Facts {
             "edit_note" => str_at(input, "identifier"),
             _ => None,
         };
-        if let Some(note) = note.filter(|_| self.ledger_notes.len() < MAX_LINKS) {
+        if let Some(note) = note {
             push_unique(&mut self.ledger_notes, note.trim());
         }
         if tool == "Bash"
@@ -193,9 +187,7 @@ impl Facts {
                 continue;
             }
             for id in tokens[i + 2..].iter().take_while(|t| is_bead_id(t)) {
-                if self.beads.len() < MAX_LINKS {
-                    push_unique(&mut self.beads, id);
-                }
+                push_unique(&mut self.beads, id);
             }
         }
     }
@@ -209,9 +201,7 @@ impl Facts {
             .filter(|w| w.contains("/pull/"))
             .filter_map(PrRef::parse)
         {
-            if self.prs.len() < MAX_LINKS {
-                push_unique(&mut self.prs, &pr.url());
-            }
+            push_unique(&mut self.prs, &pr.url());
         }
     }
 }
@@ -294,8 +284,9 @@ fn set_once(slot: &mut Option<String>, value: Option<&str>) {
     }
 }
 
+/// Adds `item` unless it is empty, already there, or the list is full.
 fn push_unique(list: &mut Vec<String>, item: &str) {
-    if !item.is_empty() && !list.iter().any(|i| i == item) {
+    if !item.is_empty() && list.len() < MAX_LINKS && !list.iter().any(|i| i == item) {
         list.push(item.to_owned());
     }
 }

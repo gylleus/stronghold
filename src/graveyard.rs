@@ -29,6 +29,7 @@ use std::io;
 use std::path::{Component, Path, PathBuf};
 
 use anyhow::{Context, Result, bail};
+use sha2::Digest;
 
 pub use cli::run_cli;
 pub use manifest::{
@@ -37,7 +38,7 @@ pub use manifest::{
 };
 pub use retention::{Pruned, RetentionPolicy};
 
-use capture::Found;
+use capture::{Finding, Found};
 use manifest::{Death, OrcaInfo, WorktreeInfo};
 use store::Index;
 
@@ -122,14 +123,13 @@ pub struct RestoredFile {
 #[derive(Debug, Clone)]
 pub(crate) struct Burial {
     pub ghost_id: String,
-    /// The ghost dir.
-    pub dir: PathBuf,
-    pub reburial: bool,
-    /// Session files to copy, main first.
+    /// The ghost dir, relative to the root.
+    pub rel_dir: String,
+    /// Session files to copy: main first, lineage last.
     pub found: Vec<Found>,
     pub warnings: Vec<String>,
-    rel_dir: String,
-    existing: Option<Manifest>,
+    /// The ghost's manifest, when this burial updates it.
+    pub existing: Option<Manifest>,
 }
 
 /// The graveyard at one root.
@@ -181,14 +181,22 @@ impl Graveyard {
             .with_context(|| format!("no ghost {ghost_id}"))
     }
 
-    /// The ghost's dir, refusing an index entry that points outside the root or at a symlink.
-    fn ghost_dir(&self, entry: &IndexEntry) -> Result<PathBuf> {
+    /// The ghost's dir, or `None` when its folder is gone. Refuses an index entry that points
+    /// outside the root or at anything but a plain directory.
+    fn ghost_dir(&self, entry: &IndexEntry) -> Result<Option<PathBuf>> {
         let dir = store::inside(&self.root, &entry.dir)?;
         match fs::symlink_metadata(&dir) {
-            Ok(meta) if meta.is_dir() => Ok(dir),
+            Ok(meta) if meta.is_dir() => Ok(Some(dir)),
             Ok(_) => bail!("ghost dir {} is not a plain directory", dir.display()),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
             Err(e) => Err(e).with_context(|| format!("ghost dir {}", dir.display())),
         }
+    }
+
+    /// A living ghost's dir, which must still exist.
+    fn existing_dir(&self, entry: &IndexEntry) -> Result<PathBuf> {
+        self.ghost_dir(entry)?
+            .with_context(|| format!("the folder of {} is gone", entry.ghost_id))
     }
 
     /// The manifest and epitaph of a living ghost; `None` also when its folder is gone.
@@ -196,10 +204,9 @@ impl Graveyard {
         let Some(entry) = self.list()?.into_iter().find(|e| e.ghost_id == ghost_id) else {
             return Ok(None);
         };
-        if fs::symlink_metadata(store::inside(&self.root, &entry.dir)?).is_err() {
+        let Some(dir) = self.ghost_dir(&entry)? else {
             return Ok(None);
-        }
-        let dir = self.ghost_dir(&entry)?;
+        };
         let manifest = read_manifest(&dir)?;
         let epitaph = fs::read_to_string(dir.join("epitaph.md")).unwrap_or_default();
         Ok(Some(Ghost {
@@ -209,9 +216,13 @@ impl Graveyard {
         }))
     }
 
-    /// Works out the ghost, its dir and the files a burial would copy, without writing.
-    pub(crate) fn plan(&self, cert: &DeathCertificate, sources: &Sources) -> Result<Burial> {
-        let mut finding = capture::find(cert, sources);
+    /// Matches what capture found to a ghost and picks the session to resume, without writing.
+    pub(crate) fn resolve(&self, cert: &DeathCertificate, finding: Finding) -> Result<Burial> {
+        let Finding {
+            mut found,
+            mut warnings,
+            named,
+        } = finding;
         let entries: Vec<IndexEntry> = self
             .index()
             .latest()?
@@ -220,13 +231,11 @@ impl Graveyard {
             .collect();
         // Only sessions named for this dwarf (certificate, session map) tie it to a ghost; a
         // session guessed from the worktree may be another dwarf's.
-        let named = &finding.candidate_ids;
-        let main = finding
-            .found
+        let newest = found
             .iter()
-            .find(|f| f.role == Role::Main)
+            .find(|f| f.role != Role::Lineage)
             .map(|f| f.id.clone());
-        let target = main
+        let target = newest
             .as_ref()
             .and_then(|m| {
                 let id = format!("{}:{m}", cert.agent.as_str());
@@ -246,7 +255,7 @@ impl Graveyard {
                 // gets its own `<agent>:<main>` ghost.
                 entries
                     .iter()
-                    .filter(|e| main.is_none() && e.node_id == cert.node_id)
+                    .filter(|e| newest.is_none() && e.node_id == cert.node_id)
                     .max_by_key(|e| e.died_at_ms)
             });
         if let Some(target) = target.filter(|t| t.forgotten)
@@ -260,50 +269,44 @@ impl Graveyard {
 
         // A session belongs to one ghost only; lineage may be shared by several forks.
         let target_id = target.map(|t| t.ghost_id.as_str());
-        finding.found.retain(|f| {
+        found.retain(|f| {
             let owner = entries.iter().find(|e| {
                 f.role != Role::Lineage
                     && Some(e.ghost_id.as_str()) != target_id
                     && e.sessions.contains(&f.id)
             });
             if let Some(owner) = owner {
-                finding.warnings.push(format!(
+                warnings.push(format!(
                     "session {} already belongs to {}; left there",
                     f.id, owner.ghost_id
                 ));
             }
             owner.is_none()
         });
-        if !finding.found.iter().any(|f| f.role == Role::Main)
-            && let Some(newest) = finding.found.iter_mut().find(|f| f.role != Role::Lineage)
-        {
-            newest.role = Role::Main;
+        // The newest own session left is the one to resume.
+        if let Some(main) = found.iter_mut().find(|f| f.role != Role::Lineage) {
+            main.role = Role::Main;
         }
 
-        let ghost_id = match (target, finding.found.iter().find(|f| f.role == Role::Main)) {
+        let ghost_id = match (target, found.first().filter(|f| f.role == Role::Main)) {
             (Some(target), _) => target.ghost_id.clone(),
             (None, Some(main)) => format!("{}:{}", cert.agent.as_str(), main.id),
             (None, None) => format!("node:{}:{}", cert.node_id, cert.died_at_ms),
         };
         let (rel_dir, existing) = match target.filter(|t| !t.forgotten) {
-            // A ghost dir deleted by hand is recreated where the index says it was.
-            Some(entry) if !self.root.join(&entry.dir).exists() => {
-                store::inside(&self.root, &entry.dir)?;
-                (entry.dir.clone(), None)
-            }
+            // A ghost folder deleted by hand is recreated where the index says it was.
             Some(entry) => (
                 entry.dir.clone(),
-                read_manifest(&self.ghost_dir(entry)?).ok(),
+                self.ghost_dir(entry)?
+                    .and_then(|dir| read_manifest(&dir).ok()),
             ),
-            None => (self.new_dir(cert, &finding.found, &ghost_id), None),
+            None => (self.new_dir(cert, &found, &ghost_id), None),
         };
         Ok(Burial {
-            dir: self.root.join(&rel_dir),
-            reburial: existing.is_some(),
             ghost_id,
-            found: finding.found,
-            warnings: finding.warnings,
             rel_dir,
+            found,
+            warnings,
             existing,
         })
     }
@@ -325,7 +328,7 @@ impl Graveyard {
         );
         let short: String = match found.iter().find(|f| f.role == Role::Main) {
             Some(main) => main.id.chars().take(8).collect(),
-            None => capture::hex(&<sha2::Sha256 as sha2::Digest>::digest(ghost_id))[..8].to_owned(),
+            None => format!("{:x}", sha2::Sha256::digest(ghost_id))[..8].to_owned(),
         };
         let base = format!(
             "{}/{}-{slug}-{short}",
@@ -346,231 +349,48 @@ impl Graveyard {
     /// Buries a dwarf: copies its soul, writes its manifest and epitaph, and indexes it. Burying
     /// the same dwarf again updates its ghost.
     pub fn bury(&self, cert: &DeathCertificate, sources: &Sources) -> Result<GhostRef> {
-        store::prepare_root(&self.root)?;
-        let _lock = store::lock_ghosts(&self.root)?;
-        let burial = self.plan(cert, sources)?;
-        self.carry_out(cert, sources, burial)
+        self.bury_found(cert, sources, capture::find(cert, sources))
     }
 
-    fn carry_out(
+    /// Buries what capture already found. Reading the sessions can take a while, so only
+    /// matching and writing hold the lock.
+    pub(crate) fn bury_found(
         &self,
         cert: &DeathCertificate,
         sources: &Sources,
-        burial: Burial,
+        finding: Finding,
     ) -> Result<GhostRef> {
-        let dir = &burial.dir;
-        store::private_dir(dir)?;
-        let now = crate::control::server::now_ms();
-        let mut warnings = burial.warnings.clone();
-        let existing = burial.existing.as_ref();
-        let mut sessions: Vec<SessionEntry> =
-            existing.map(|m| m.sessions.clone()).unwrap_or_default();
-        for f in &burial.found {
-            let copied = store::inside(dir, &f.ghost_path)
-                .and_then(|dest| Ok(capture::copy_gz(&f.path, &dest, &f.ghost_path)?));
-            let file = match copied {
-                Ok(file) => file,
-                Err(e) => {
-                    warnings.push(format!("copying {}: {e:#}", f.path.display()));
-                    continue;
-                }
-            };
-            let old = sessions
-                .iter()
-                .position(|s| s.id == f.id && s.agent == f.agent);
-            let mut companions = old
-                .map(|i| sessions[i].companions.clone())
-                .unwrap_or_default();
-            for (src, ghost_path) in &f.companions {
-                let copied = store::inside(dir, ghost_path)
-                    .and_then(|dest| Ok(capture::copy_gz(src, &dest, ghost_path)?));
-                match copied {
-                    Ok(c) => {
-                        companions.retain(|o| o.original_path != c.original_path);
-                        companions.push(c);
-                    }
-                    Err(e) => warnings.push(format!("copying {}: {e:#}", src.display())),
-                }
-            }
-            let entry = SessionEntry {
-                agent: f.agent,
-                id: f.id.clone(),
-                role: f.role,
-                file,
-                modified_ms: f.modified_ms,
-                first_ts: f.facts.first_ts.clone(),
-                last_ts: f.facts.last_ts.clone(),
-                cwd: f.facts.cwd.clone(),
-                cli_version: f.facts.version.clone(),
-                forked_from: f.facts.forked_from.clone(),
-                companions,
-            };
-            if entry.role == Role::Main {
-                for s in sessions.iter_mut().filter(|s| s.role == Role::Main) {
-                    s.role = Role::Earlier;
-                }
-            }
-            match old {
-                Some(i) => sessions[i] = entry,
-                None => sessions.push(entry),
-            }
-        }
-        sessions.sort_by_key(|s| {
-            (
-                s.role == Role::Lineage,
-                s.role != Role::Main,
-                std::cmp::Reverse(s.modified_ms),
-            )
-        });
-
-        let extras = capture::extras(cert, sources, dir);
-        warnings.extend(extras.warnings);
-        let own: Vec<&Found> = burial
-            .found
-            .iter()
-            .filter(|f| f.role != Role::Lineage)
-            .collect();
-        let raw_kickoff = kickoff_of(&burial.found);
-        let main = own.iter().find(|f| f.role == Role::Main);
-        let last_words = main
-            .and_then(|f| f.facts.last_words.as_deref())
-            .map(quote_text);
-        let mut links = existing.map(|m| m.links.clone()).unwrap_or_default();
-        for f in &own {
-            merge(&mut links.prs, &f.facts.prs);
-            merge(&mut links.beads, &f.facts.beads);
-            merge(&mut links.ledger_notes, &f.facts.ledger_notes);
-        }
-        if let Some(pr) = cert.finish.as_ref().and_then(|f| f.pr_url.clone()) {
-            merge(&mut links.prs, &[pr]);
-        }
-        links.ledger_notes = links.ledger_notes.iter().map(|n| scrub::scrub(n)).collect();
-
+        store::prepare_root(&self.root)?;
+        let _lock = store::lock_ghosts(&self.root)?;
+        let Burial {
+            ghost_id,
+            rel_dir,
+            found,
+            mut warnings,
+            existing,
+        } = self.resolve(cert, finding)?;
+        let dir = self.root.join(&rel_dir);
+        store::private_dir(&dir)?;
+        let sessions = copy_souls(&dir, existing.as_ref(), &found, cert.agent, &mut warnings);
+        let extras = capture::extras(cert, sources, &dir);
+        warnings.extend(extras.warnings.iter().cloned());
         let soul_bytes = dir_size(&dir.join("soul"));
-        let pick = |new: Option<String>, old: fn(&Manifest) -> Option<String>| {
-            new.or_else(|| existing.and_then(old))
-        };
-        // A dwarf's kickoff never changes, even when its first transcript is gone.
-        let kickoff = existing
-            .and_then(|m| m.kickoff.clone())
-            .or_else(|| raw_kickoff.map(quote_text));
-        let name = cert
-            .name
-            .clone()
-            .or_else(|| existing.and_then(|m| m.name.clone()))
-            .or_else(|| raw_kickoff.and_then(epitaph::name_from_kickoff));
-        let finish = cert
-            .finish
-            .clone()
-            .map(|f| FinishInfo {
-                summary: scrub::scrub(&f.summary),
-                ..f
-            })
-            .or_else(|| existing.and_then(|m| m.death.finish.clone()));
-        let last_status = cert
-            .last_status
-            .clone()
-            .or(extras.last_status)
-            .map(|s| scrub::scrub(&s))
-            .or_else(|| existing.and_then(|m| m.death.last_status.clone()));
-        let reports = if extras.reports.is_empty() {
-            existing.map(|m| m.reports.clone()).unwrap_or_default()
-        } else {
-            let recent = &extras.reports[extras.reports.len().saturating_sub(3)..];
-            recent
-                .iter()
-                .map(|r| manifest::ReportLine {
-                    summary: scrub::scrub(&r.summary),
-                    ..r.clone()
-                })
-                .collect()
-        };
-        let summary = finish
-            .as_ref()
-            .map(|f| f.summary.clone())
-            .or_else(|| {
-                kickoff
-                    .as_deref()
-                    .and_then(|k| k.lines().next())
-                    .map(str::to_owned)
-            })
-            .map(|s| epitaph::shorten(&s, MAX_SUMMARY))
-            .unwrap_or_default();
-        let mut extra_files = existing.map(|m| m.extras.clone()).unwrap_or_default();
-        merge(&mut extra_files, &extras.files);
-        let worktree = WorktreeInfo {
-            path: pick(cert.worktree.clone(), |m| m.worktree.path.clone()),
-            orca_id: pick(cert.orca_worktree_id.clone(), |m| {
-                m.worktree.orca_id.clone()
-            }),
-            branch: pick(cert.branch.clone(), |m| m.worktree.branch.clone()),
-            head: pick(cert.head.clone(), |m| m.worktree.head.clone()),
-            archive: pick(cert.archive.clone(), |m| m.worktree.archive.clone()),
-        };
         let manifest = Manifest {
-            schema: manifest::SCHEMA,
-            ghost_id: burial.ghost_id.clone(),
-            name,
-            label: Some(cert.label.clone())
-                .filter(|l| !l.is_empty())
-                .or_else(|| existing.map(|m| m.label.clone()))
-                .unwrap_or_default(),
-            agent: cert.agent,
-            model: pick(main.and_then(|f| f.facts.model.clone()), |m| {
-                m.model.clone()
-            }),
-            effort: pick(main.and_then(|f| f.facts.effort.clone()), |m| {
-                m.effort.clone()
-            }),
-            kind: cert.kind.or_else(|| existing.and_then(|m| m.kind)),
-            repo: pick(cert.repo.clone(), |m| m.repo.clone())
-                .or_else(|| worktree.path.as_deref().and_then(crate::model::repo_of)),
-            worktree,
-            orca: OrcaInfo {
-                node_id: existing.map_or_else(|| cert.node_id.clone(), |m| m.orca.node_id.clone()),
-                handle: pick(cert.handle.clone(), |m| m.orca.handle.clone()),
-                pane_key: pick(cert.pane_key.clone(), |m| m.orca.pane_key.clone()),
-                run_id: pick(cert.run_id.clone(), |m| m.orca.run_id.clone()),
-                task_id: pick(cert.task_id.clone(), |m| m.orca.task_id.clone()),
-                dispatch_id: pick(cert.dispatch_id.clone(), |m| m.orca.dispatch_id.clone()),
-            },
-            links,
-            death: Death {
-                at_ms: cert.died_at_ms,
-                cause: cert.cause,
-                finish,
-                last_status,
-            },
-            kickoff,
-            last_words: pick(last_words, |m| m.last_words.clone()),
-            reports,
-            sessions,
-            extras: extra_files,
-            warnings,
-            previous_ghost: pick(cert.previous_ghost.clone(), |m| m.previous_ghost.clone()),
-            pinned: existing.is_some_and(|m| m.pinned),
+            ghost_id: ghost_id.clone(),
             soul_kept: soul_bytes > 0,
             soul_bytes,
-            eulogy: EulogyState::Pending,
-            summary,
-            buried_at_ms: existing.map_or(now, |m| m.buried_at_ms),
-            reburied_at_ms: existing
-                .map(|m| {
-                    let mut at = m.reburied_at_ms.clone();
-                    at.push(now);
-                    at
-                })
-                .unwrap_or_default(),
-            captured_by: format!("stronghold {}", crate::update::Build::current().commit),
+            warnings,
+            ..build_manifest(cert, existing.as_ref(), &found, sessions, extras)
         };
-        self.save(dir, &burial.rel_dir, &manifest)?;
+        self.save(&dir, &rel_dir, &manifest)?;
         Ok(GhostRef {
-            ghost_id: burial.ghost_id,
-            dir: burial.dir,
-            reburied: burial.reburial,
+            ghost_id,
+            dir,
+            reburied: existing.is_some(),
         })
     }
 
+    /// Writes the epitaph and manifest, then indexes the ghost.
     fn save(&self, dir: &Path, rel_dir: &str, manifest: &Manifest) -> Result<()> {
         store::write_private(
             &dir.join("epitaph.md"),
@@ -591,7 +411,7 @@ impl Graveyard {
     ) -> Result<()> {
         let _lock = store::lock_ghosts(&self.root)?;
         let entry = self.entry(ghost_id)?;
-        let dir = self.ghost_dir(&entry)?;
+        let dir = self.existing_dir(&entry)?;
         let mut manifest = read_manifest(&dir)?;
         edit(&dir, &mut manifest)?;
         self.save(&dir, &entry.dir, &manifest)
@@ -612,9 +432,7 @@ impl Graveyard {
         }
         let _lock = store::lock_ghosts(&self.root)?;
         let entry = self.entry(ghost_id)?;
-        let dir = store::inside(&self.root, &entry.dir)?;
-        if fs::symlink_metadata(&dir).is_ok() {
-            let dir = self.ghost_dir(&entry)?;
+        if let Some(dir) = self.ghost_dir(&entry)? {
             fs::remove_dir_all(&dir).with_context(|| format!("removing {}", dir.display()))?;
         }
         self.index().append(&IndexEntry {
@@ -633,7 +451,7 @@ impl Graveyard {
         if !entry.soul_kept {
             bail!("the soul of {ghost_id} was pruned; summon it by séance");
         }
-        let dir = self.ghost_dir(&entry)?;
+        let dir = self.existing_dir(&entry)?;
         let manifest = read_manifest(&dir)?;
         let roots = [&sources.claude_projects, &sources.codex_sessions];
         let mut sessions: Vec<&SessionEntry> = manifest.sessions.iter().collect();
@@ -664,6 +482,221 @@ impl Graveyard {
     }
 }
 
+/// Copies what capture found into `dir`, merged into the ghost's earlier sessions. A file
+/// whose source hasn't changed since the last burial keeps its copy.
+fn copy_souls(
+    dir: &Path,
+    existing: Option<&Manifest>,
+    found: &[Found],
+    agent: Agent,
+    warnings: &mut Vec<String>,
+) -> Vec<SessionEntry> {
+    let mut sessions = existing.map(|m| m.sessions.clone()).unwrap_or_default();
+    let mut copy = |src: &Path, ghost_path: &str, kept: Option<SoulFile>| {
+        kept.map(Ok)
+            .unwrap_or_else(|| capture::copy_gz(src, dir, ghost_path))
+            .map_err(|e| warnings.push(format!("copying {}: {e:#}", src.display())))
+            .ok()
+    };
+    for f in found {
+        let old = sessions.iter().position(|s| s.id == f.id);
+        let kept = old
+            .map(|i| &sessions[i])
+            .filter(|s| s.modified_ms == f.modified_ms)
+            .and_then(|s| unchanged(dir, &s.file));
+        let Some(file) = copy(&f.path, &f.ghost_path, kept) else {
+            continue;
+        };
+        let mut companions = old
+            .map(|i| sessions[i].companions.clone())
+            .unwrap_or_default();
+        for (src, ghost_path) in &f.companions {
+            let kept = companions
+                .iter()
+                .find(|c| &c.original_path == src)
+                .and_then(|c| unchanged(dir, c));
+            if let Some(c) = copy(src, ghost_path, kept) {
+                companions.retain(|o| o.original_path != c.original_path);
+                companions.push(c);
+            }
+        }
+        if f.role == Role::Main {
+            for s in sessions.iter_mut().filter(|s| s.role == Role::Main) {
+                s.role = Role::Earlier;
+            }
+        }
+        let entry = SessionEntry {
+            agent,
+            id: f.id.clone(),
+            role: f.role,
+            file,
+            modified_ms: f.modified_ms,
+            first_ts: f.facts.first_ts.clone(),
+            last_ts: f.facts.last_ts.clone(),
+            cwd: f.facts.cwd.clone(),
+            cli_version: f.facts.version.clone(),
+            forked_from: f.facts.forked_from.clone(),
+            companions,
+        };
+        match old {
+            Some(i) => sessions[i] = entry,
+            None => sessions.push(entry),
+        }
+    }
+    sessions.sort_by_key(|s| {
+        (
+            s.role == Role::Lineage,
+            s.role != Role::Main,
+            std::cmp::Reverse(s.modified_ms),
+        )
+    });
+    sessions
+}
+
+/// `file` again when its source still has the size it was copied at and the copy is there.
+fn unchanged(dir: &Path, file: &SoulFile) -> Option<SoulFile> {
+    let same_size = fs::metadata(&file.original_path).is_ok_and(|m| m.len() == file.bytes);
+    let copied = store::inside(dir, &file.ghost_path).is_ok_and(|p| p.is_file());
+    (same_size && copied).then(|| file.clone())
+}
+
+/// The manifest for this burial, with the ghost's earlier facts where this one has none.
+/// The caller fills in the ghost id, soul size and warnings.
+fn build_manifest(
+    cert: &DeathCertificate,
+    existing: Option<&Manifest>,
+    found: &[Found],
+    sessions: Vec<SessionEntry>,
+    extras: capture::Extras,
+) -> Manifest {
+    let now = crate::control::server::now_ms();
+    let raw_kickoff = kickoff_of(found);
+    let main = found.iter().find(|f| f.role == Role::Main);
+    let old_worktree = existing.map(|m| m.worktree.clone()).unwrap_or_default();
+    let old_orca = existing.map(|m| m.orca.clone()).unwrap_or_default();
+
+    let mut links = existing.map(|m| m.links.clone()).unwrap_or_default();
+    for f in found.iter().filter(|f| f.role != Role::Lineage) {
+        merge(&mut links.prs, &f.facts.prs);
+        merge(&mut links.beads, &f.facts.beads);
+        merge(&mut links.ledger_notes, &f.facts.ledger_notes);
+    }
+    if let Some(pr) = cert.finish.as_ref().and_then(|f| f.pr_url.clone()) {
+        merge(&mut links.prs, &[pr]);
+    }
+    links.ledger_notes = links.ledger_notes.iter().map(|n| scrub::scrub(n)).collect();
+
+    // A dwarf's kickoff never changes, even when its first transcript is gone.
+    let kickoff = existing
+        .and_then(|m| m.kickoff.clone())
+        .or_else(|| raw_kickoff.map(quote_text));
+    let finish = cert
+        .finish
+        .clone()
+        .map(|f| FinishInfo {
+            summary: scrub::scrub(&f.summary),
+            ..f
+        })
+        .or_else(|| existing.and_then(|m| m.death.finish.clone()));
+    let reports = if extras.reports.is_empty() {
+        existing.map(|m| m.reports.clone()).unwrap_or_default()
+    } else {
+        let recent = &extras.reports[extras.reports.len().saturating_sub(3)..];
+        recent
+            .iter()
+            .map(|r| manifest::ReportLine {
+                summary: scrub::scrub(&r.summary),
+                ..r.clone()
+            })
+            .collect()
+    };
+    let summary = finish
+        .as_ref()
+        .map(|f| f.summary.as_str())
+        .or_else(|| kickoff.as_deref().and_then(|k| k.lines().next()))
+        .map(|s| crate::finish::clip(s, MAX_SUMMARY))
+        .unwrap_or_default();
+    let mut extra_files = existing.map(|m| m.extras.clone()).unwrap_or_default();
+    merge(&mut extra_files, &extras.files);
+    let worktree = WorktreeInfo {
+        path: cert.worktree.clone().or(old_worktree.path),
+        orca_id: cert.orca_worktree_id.clone().or(old_worktree.orca_id),
+        branch: cert.branch.clone().or(old_worktree.branch),
+        head: cert.head.clone().or(old_worktree.head),
+        archive: cert.archive.clone().or(old_worktree.archive),
+    };
+    Manifest {
+        schema: manifest::SCHEMA,
+        ghost_id: String::new(),
+        name: cert
+            .name
+            .clone()
+            .or_else(|| existing.and_then(|m| m.name.clone()))
+            .or_else(|| raw_kickoff.and_then(epitaph::name_from_kickoff)),
+        label: Some(cert.label.clone())
+            .filter(|l| !l.is_empty())
+            .or_else(|| existing.map(|m| m.label.clone()))
+            .unwrap_or_default(),
+        agent: cert.agent,
+        model: main
+            .and_then(|f| f.facts.model.clone())
+            .or_else(|| existing.and_then(|m| m.model.clone())),
+        effort: main
+            .and_then(|f| f.facts.effort.clone())
+            .or_else(|| existing.and_then(|m| m.effort.clone())),
+        kind: cert.kind.or_else(|| existing.and_then(|m| m.kind)),
+        repo: cert
+            .repo
+            .clone()
+            .or_else(|| existing.and_then(|m| m.repo.clone()))
+            .or_else(|| worktree.path.as_deref().and_then(crate::model::repo_of)),
+        worktree,
+        orca: OrcaInfo {
+            node_id: existing.map_or_else(|| cert.node_id.clone(), |m| m.orca.node_id.clone()),
+            handle: cert.handle.clone().or(old_orca.handle),
+            pane_key: cert.pane_key.clone().or(old_orca.pane_key),
+            run_id: cert.run_id.clone().or(old_orca.run_id),
+            task_id: cert.task_id.clone().or(old_orca.task_id),
+            dispatch_id: cert.dispatch_id.clone().or(old_orca.dispatch_id),
+        },
+        links,
+        death: Death {
+            at_ms: cert.died_at_ms,
+            cause: cert.cause,
+            finish,
+            last_status: cert
+                .last_status
+                .clone()
+                .or(extras.last_status)
+                .map(|s| scrub::scrub(&s))
+                .or_else(|| existing.and_then(|m| m.death.last_status.clone())),
+        },
+        kickoff,
+        last_words: main
+            .and_then(|f| f.facts.last_words.as_deref())
+            .map(quote_text)
+            .or_else(|| existing.and_then(|m| m.last_words.clone())),
+        reports,
+        sessions,
+        extras: extra_files,
+        warnings: Vec::new(),
+        previous_ghost: cert
+            .previous_ghost
+            .clone()
+            .or_else(|| existing.and_then(|m| m.previous_ghost.clone())),
+        pinned: existing.is_some_and(|m| m.pinned),
+        soul_kept: false,
+        soul_bytes: 0,
+        eulogy: EulogyState::Pending,
+        summary,
+        buried_at_ms: existing.map_or(now, |m| m.buried_at_ms),
+        reburied_at_ms: existing
+            .map(|m| [m.reburied_at_ms.as_slice(), &[now]].concat())
+            .unwrap_or_default(),
+        captured_by: format!("stronghold {}", crate::update::Build::current().commit),
+    }
+}
+
 /// Deletes `soul/` and records that the soul is gone.
 fn drop_soul(dir: &Path, manifest: &mut Manifest) -> Result<()> {
     let soul = dir.join("soul");
@@ -682,7 +715,9 @@ fn restore_file(dir: &Path, file: &SoulFile) -> Result<Restore> {
     }
     let target = &file.original_path;
     let present = |target: &Path| -> Result<Restore> {
-        Ok(if capture::sha256_file(target)? == file.sha256 {
+        let same = fs::metadata(target)?.len() == file.bytes
+            && capture::sha256_file(target)? == file.sha256;
+        Ok(if same {
             Restore::AlreadyPresent
         } else {
             Restore::Conflict
@@ -696,13 +731,15 @@ fn restore_file(dir: &Path, file: &SoulFile) -> Result<Restore> {
     }
     let tmp = store::temp_path(target);
     let result = (|| -> Result<Restore> {
-        let mut gz = flate2::read::GzDecoder::new(io::BufReader::new(fs::File::open(&ghost)?));
+        let mut gz = capture::Hashing::new(flate2::read::GzDecoder::new(io::BufReader::new(
+            fs::File::open(&ghost)?,
+        )));
         let mut out = store::private_file(&tmp)?;
         io::copy(&mut gz, &mut out)?;
-        out.sync_all()?;
-        if capture::sha256_file(&tmp)? != file.sha256 {
+        if gz.sha256() != file.sha256 {
             bail!("ghost copy {} fails its checksum", ghost.display());
         }
+        store::flush(&out)?;
         // A hard link never replaces a file that appeared meanwhile.
         match fs::hard_link(&tmp, target) {
             Ok(()) => Ok(Restore::Restored),
@@ -722,18 +759,11 @@ fn read_manifest(dir: &Path) -> Result<Manifest> {
 
 /// Bytes of the regular files under `dir`.
 fn dir_size(dir: &Path) -> u64 {
-    let mut total = 0;
-    let mut stack = vec![dir.to_path_buf()];
-    while let Some(dir) = stack.pop() {
-        for entry in fs::read_dir(&dir).into_iter().flatten().flatten() {
-            match entry.metadata() {
-                Ok(m) if m.is_dir() => stack.push(entry.path()),
-                Ok(m) if m.is_file() => total += m.len(),
-                _ => {}
-            }
-        }
-    }
-    total
+    capture::files_under(dir)
+        .iter()
+        .filter_map(|p| fs::symlink_metadata(p).ok())
+        .map(|m| m.len())
+        .sum()
 }
 
 /// The kickoff of the dwarf's earliest own session, in full.
@@ -753,7 +783,7 @@ fn kickoff_of(found: &[Found]) -> Option<&str> {
 
 /// Scrubbed and shortened.
 fn quote_text(text: &str) -> String {
-    epitaph::shorten(&scrub::scrub(text), epitaph::MAX_QUOTE)
+    crate::finish::clip(&scrub::scrub(text), epitaph::MAX_QUOTE)
 }
 
 fn merge(list: &mut Vec<String>, more: &[String]) {

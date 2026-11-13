@@ -1,8 +1,6 @@
 //! Pruning deletes only `soul/`; the manifest, epitaph and index entry stay, so a séance still
 //! works. Pinned ghosts are never pruned.
 
-use std::fs;
-
 use anyhow::Result;
 
 use super::{Graveyard, IndexEntry, drop_soul, store};
@@ -52,21 +50,18 @@ impl Graveyard {
             if !too_old && total <= policy.soul_cap_bytes {
                 continue;
             }
-            // A folder deleted by hand has no soul left to prune; the index learns that.
-            if fs::symlink_metadata(store::inside(&self.root, &entry.dir)?).is_err() {
-                self.index().append(&IndexEntry {
+            let result = self.ghost_dir(entry).and_then(|dir| match dir {
+                Some(dir) => {
+                    let mut manifest = super::read_manifest(&dir)?;
+                    drop_soul(&dir, &mut manifest)?;
+                    self.save(&dir, &entry.dir, &manifest)
+                }
+                // A folder deleted by hand has no soul left; the index learns that.
+                None => self.index().append(&IndexEntry {
                     soul_kept: false,
                     soul_bytes: 0,
                     ..entry.clone()
-                })?;
-                total = total.saturating_sub(entry.soul_bytes);
-                pruned.ghosts.push(entry.ghost_id.clone());
-                continue;
-            }
-            let result = self.ghost_dir(entry).and_then(|dir| {
-                let mut manifest = super::read_manifest(&dir)?;
-                drop_soul(&dir, &mut manifest)?;
-                self.save(&dir, &entry.dir, &manifest)
+                }),
             });
             if let Err(e) = result {
                 pruned.failed.push(format!("{}: {e:#}", entry.ghost_id));

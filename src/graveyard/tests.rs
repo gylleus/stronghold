@@ -45,6 +45,11 @@ impl Fixture {
         }
     }
 
+    fn plan(&self, cert: &DeathCertificate) -> Burial {
+        let finding = capture::find(cert, &self.sources);
+        self.graveyard.resolve(cert, finding).unwrap()
+    }
+
     fn transcript(&self, cwd: &str, id: &str, records: &[Value], mtime_ms: i64) -> PathBuf {
         let dir = self
             .sources
@@ -405,7 +410,7 @@ fn sdk_helpers_are_left_out_of_the_worktree_fallback() {
     );
     let mut c = cert(Agent::Claude);
     c.pane_key = None;
-    let burial = fx.graveyard.plan(&c, &fx.sources).unwrap();
+    let burial = fx.plan(&c);
     let ids: Vec<_> = burial
         .found
         .iter()
@@ -872,8 +877,46 @@ fn a_folder_left_by_a_failed_burial_is_reused() {
     fx.transcript(WT, OLD, &[user("2026-11-09T08:00:00Z", "Go.")], DIED);
     let mut c = cert(Agent::Claude);
     c.pane_key = None;
-    let planned = fx.graveyard.plan(&c, &fx.sources).unwrap();
-    fs::create_dir_all(planned.dir.join("soul")).unwrap();
+    let planned = fx.graveyard.root().join(fx.plan(&c).rel_dir);
+    fs::create_dir_all(planned.join("soul")).unwrap();
     let ghost = fx.graveyard.bury(&c, &fx.sources).unwrap();
-    assert_eq!(ghost.dir, planned.dir);
+    assert_eq!(ghost.dir, planned);
+}
+
+#[test]
+fn reburial_copies_only_what_changed() {
+    let fx = Fixture::new();
+    two_claude_sessions(&fx);
+    let ghost = fx
+        .graveyard
+        .bury(&cert(Agent::Claude), &fx.sources)
+        .unwrap();
+    let copy_of = |id: &str| {
+        let m = fx.graveyard.get(&ghost.ghost_id).unwrap().unwrap().manifest;
+        let s = m.sessions.iter().find(|s| s.id == id).unwrap().clone();
+        let path = ghost.dir.join(&s.file.ghost_path);
+        (
+            s.file.sha256,
+            fs::metadata(path).unwrap().modified().unwrap(),
+        )
+    };
+    let (old_sha, old_copied) = copy_of(OLD);
+    let (new_sha, _) = copy_of(NEW);
+
+    let encoded = encode_project_dir(Path::new(WT));
+    let live = fx
+        .sources
+        .claude_projects
+        .join(encoded)
+        .join(format!("{NEW}.jsonl"));
+    let mut f = File::options().append(true).open(&live).unwrap();
+    writeln!(f, "{}", said("2026-11-10T11:00:00Z", "One more thing.")).unwrap();
+    drop(f);
+    std::thread::sleep(Duration::from_millis(20));
+    fx.graveyard
+        .bury(&cert(Agent::Claude), &fx.sources)
+        .unwrap();
+
+    assert_eq!(copy_of(OLD), (old_sha, old_copied), "unchanged: copy kept");
+    assert_ne!(copy_of(NEW).0, new_sha, "grown: copied again");
 }

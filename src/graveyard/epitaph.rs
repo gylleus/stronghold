@@ -8,15 +8,6 @@ use super::manifest::{Agent, Manifest, Role};
 /// Longest kickoff or last message kept, in characters.
 pub const MAX_QUOTE: usize = 1500;
 
-/// `text` cut to `max` characters, marked with `…` when cut.
-pub fn shorten(text: &str, max: usize) -> String {
-    let text = text.trim();
-    match text.char_indices().nth(max) {
-        Some((cut, _)) => format!("{}…", text[..cut].trim_end()),
-        None => text.to_owned(),
-    }
-}
-
 /// The name in a kickoff such as "You are Sir Embalmer, a dwarf in …", wherever it appears.
 pub fn name_from_kickoff(kickoff: &str) -> Option<String> {
     const INTRO: &str = "You are ";
@@ -66,17 +57,6 @@ fn quote(text: &str) -> String {
         })
         .collect::<Vec<_>>()
         .join("\n")
-}
-
-fn shell_quote(s: &str) -> String {
-    if !s.is_empty()
-        && s.bytes()
-            .all(|b| b.is_ascii_alphanumeric() || b"/._-+".contains(&b))
-    {
-        s.to_owned()
-    } else {
-        format!("'{}'", s.replace('\'', r"'\''"))
-    }
 }
 
 pub fn render(m: &Manifest) -> String {
@@ -189,7 +169,7 @@ pub fn render(m: &Manifest) -> String {
                 Agent::Codex => format!("codex fork {}", main.id),
             };
             let cwd = main.cwd.as_deref().or(m.worktree.path.as_deref());
-            let cd = cwd.map(|c| format!("cd {}\n", shell_quote(c)));
+            let cd = cwd.map(|c| format!("cd {}\n", crate::spawn::shell_quote(c)));
             let _ = writeln!(
                 out,
                 "Resurrect it as a new session; the ghost stays as it is. If the original \
@@ -212,12 +192,6 @@ pub fn render(m: &Manifest) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn shorten_counts_characters_and_marks_the_cut() {
-        assert_eq!(shorten("  åäö  ", 5), "åäö");
-        assert_eq!(shorten("åäö öäå", 4), "åäö…");
-    }
 
     #[test]
     fn name_comes_from_a_dwarf_kickoff_only() {
@@ -243,11 +217,5 @@ mod tests {
         );
         assert_eq!(name_from_kickoff("You are in a dwarf hold"), None);
         assert_eq!(name_from_kickoff("You are x/y, a dwarf"), None);
-    }
-
-    #[test]
-    fn shell_quote_leaves_plain_paths_alone() {
-        assert_eq!(shell_quote("/tmp/a-b_c.d"), "/tmp/a-b_c.d");
-        assert_eq!(shell_quote("/tmp/it's here"), r"'/tmp/it'\''s here'");
     }
 }

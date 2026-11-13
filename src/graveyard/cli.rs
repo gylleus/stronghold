@@ -5,7 +5,7 @@ use std::process::Command;
 
 use anyhow::{Context, Result, bail};
 
-use super::{Agent, Burial, Cause, DeathCertificate, Graveyard, Sources, default_root};
+use super::{Agent, Burial, Cause, DeathCertificate, Graveyard, Sources, capture, default_root};
 use crate::claude::hook::{SESSION_MAP_FILE, hook_records};
 
 const USAGE: &str = "usage: stronghold graveyard bury --worktree <path> [--label <label>] [--dry-run]\n       \
@@ -81,27 +81,29 @@ fn bury(args: &[String]) -> Result<()> {
         previous_ghost: None,
         died_at_ms: crate::control::server::now_ms(),
     };
-    let mut certs = Vec::new();
-    for agent in [Agent::Claude, Agent::Codex] {
-        let cert = DeathCertificate {
-            agent,
-            ..base.clone()
-        };
-        let plan = graveyard.plan(&cert, &sources)?;
-        certs.push((cert, plan));
-    }
+    let mut certs: Vec<_> = [Agent::Claude, Agent::Codex]
+        .into_iter()
+        .map(|agent| {
+            let cert = DeathCertificate {
+                agent,
+                ..base.clone()
+            };
+            let finding = capture::find(&cert, &sources);
+            (cert, finding)
+        })
+        .collect();
     // Every agent with sessions here, else one ghost with no soul.
-    if certs.iter().any(|(_, plan)| !plan.found.is_empty()) {
-        certs.retain(|(_, plan)| !plan.found.is_empty());
+    if certs.iter().any(|(_, f)| !f.found.is_empty()) {
+        certs.retain(|(_, f)| !f.found.is_empty());
     } else {
         certs.truncate(1);
     }
-    for (cert, plan) in certs {
+    for (cert, finding) in certs {
         if dry_run {
-            print_plan(&plan);
+            print_plan(&graveyard, &graveyard.resolve(&cert, finding)?);
             continue;
         }
-        let ghost = graveyard.bury(&cert, &sources)?;
+        let ghost = graveyard.bury_found(&cert, &sources, finding)?;
         let verb = if ghost.reburied { "Reburied" } else { "Buried" };
         println!("{verb} {} in {}", ghost.ghost_id, ghost.dir.display());
     }
@@ -124,9 +126,17 @@ fn orca_worktree_id(sources: &Sources, cwd: &str) -> Option<String> {
         .last()
 }
 
-fn print_plan(plan: &Burial) {
-    let verb = if plan.reburial { "rebury" } else { "bury" };
-    println!("Would {verb} {} in {}", plan.ghost_id, plan.dir.display());
+fn print_plan(graveyard: &Graveyard, plan: &Burial) {
+    let verb = if plan.existing.is_some() {
+        "rebury"
+    } else {
+        "bury"
+    };
+    println!(
+        "Would {verb} {} in {}",
+        plan.ghost_id,
+        graveyard.root().join(&plan.rel_dir).display()
+    );
     if plan.found.is_empty() {
         println!("  no sessions found: the ghost gets an epitaph and no soul");
     }
