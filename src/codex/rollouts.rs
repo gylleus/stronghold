@@ -51,12 +51,15 @@ pub struct RolloutMatch {
     pub ambiguous: bool,
 }
 
+/// What a rollout's `session_meta` line says.
 #[derive(Debug, Clone, PartialEq, Eq)]
-struct Meta {
-    session_id: String,
-    cwd: String,
+pub struct Meta {
+    pub session_id: String,
+    pub cwd: String,
     /// False for subagent forks and `codex exec` runs.
-    interactive: bool,
+    pub interactive: bool,
+    /// The parent rollout a fork reads its history from.
+    pub forked_from_id: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -73,6 +76,7 @@ struct MetaPayload {
     cwd: Option<String>,
     source: Option<serde_json::Value>,
     thread_source: Option<String>,
+    forked_from_id: Option<String>,
 }
 
 /// Finds rollouts under a sessions root; each file's `session_meta` is read once.
@@ -186,7 +190,7 @@ impl RolloutLocator {
 }
 
 /// True when `cwd` is `worktree` or inside it.
-fn in_worktree(cwd: &str, worktree: &str) -> bool {
+pub(crate) fn in_worktree(cwd: &str, worktree: &str) -> bool {
     let cwd = cwd.trim_end_matches('/');
     let worktree = worktree.trim_end_matches('/');
     cwd == worktree
@@ -254,7 +258,23 @@ fn read_meta(path: &Path) -> Option<Option<Meta>> {
         session_id,
         cwd,
         interactive,
+        forked_from_id: p.forked_from_id,
     }))
+}
+
+/// The `session_meta` of a rollout whose first line is complete.
+pub fn session_meta(path: &Path) -> Option<Meta> {
+    read_meta(path).flatten()
+}
+
+/// The rollout of a session, of any source, found by its file name `rollout-<time>-<id>.jsonl`.
+pub fn find_rollout(root: &Path, session_id: &str) -> Option<PathBuf> {
+    let suffix = format!("-{session_id}.jsonl");
+    rollout_files(root).into_iter().find(|p| {
+        p.file_name()
+            .and_then(|n| n.to_str())
+            .is_some_and(|n| n.ends_with(&suffix))
+    })
 }
 
 fn system_time_ms(t: SystemTime) -> i64 {

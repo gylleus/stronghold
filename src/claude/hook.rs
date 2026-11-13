@@ -61,14 +61,26 @@ pub fn default_settings_path() -> PathBuf {
         .join("settings.json")
 }
 
-#[derive(Debug, Deserialize)]
+/// One line of `session-map.jsonl`.
+#[derive(Debug, Clone, Deserialize)]
 #[serde(rename_all = "camelCase")]
-struct HookRecord {
-    pane_key: Option<String>,
-    tab_id: Option<String>,
-    session_id: String,
+pub struct HookRecord {
+    pub pane_key: Option<String>,
+    pub tab_id: Option<String>,
+    pub worktree_id: Option<String>,
+    pub session_id: String,
+    pub cwd: Option<String>,
+    /// How the session started: `startup`, `clear`, `compact` or `resume`.
+    pub source: Option<String>,
+    /// Milliseconds, at one-second resolution.
     #[serde(default)]
-    at: i64,
+    pub at: i64,
+}
+
+/// Every readable record of a session-map file, in file order; malformed lines are skipped.
+pub fn hook_records(text: &str) -> impl Iterator<Item = HookRecord> + '_ {
+    text.lines()
+        .filter_map(|line| serde_json::from_str(line).ok())
 }
 
 /// Reads the hook's jsonl file. The newest record per pane key and per tab id
@@ -90,10 +102,7 @@ fn parse_hook_mappings(text: &str) -> HookMappings {
             *entry = (at, id.to_owned());
         }
     };
-    for line in text.lines() {
-        let Ok(rec) = serde_json::from_str::<HookRecord>(line) else {
-            continue;
-        };
+    for rec in hook_records(text) {
         if rec.session_id.is_empty() {
             continue;
         }

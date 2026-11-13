@@ -1,0 +1,190 @@
+//! `stronghold graveyard bury|list`: bury a worktree's dwarves by hand and list the dead.
+
+use std::path::{Path, PathBuf};
+use std::process::Command;
+
+use anyhow::{Context, Result, bail};
+
+use super::{Agent, Burial, Cause, DeathCertificate, Graveyard, Sources, default_root};
+use crate::claude::hook::{SESSION_MAP_FILE, hook_records};
+
+const USAGE: &str = "usage: stronghold graveyard bury --worktree <path> [--label <label>] [--dry-run]\n       \
+                     stronghold graveyard list [--json]\n\
+                     The graveyard is $STRONGHOLD_GRAVEYARD_DIR, else <agents dir>/graveyard.";
+
+pub fn run_cli(args: &[String]) -> Option<Result<()>> {
+    let (cmd, rest) = args.split_first()?;
+    (cmd == "graveyard").then(|| match rest.split_first() {
+        Some((verb, rest)) if verb == "bury" => bury(rest),
+        Some((verb, rest)) if verb == "list" => list(rest),
+        _ => bail!("{USAGE}"),
+    })
+}
+
+fn open() -> Result<Graveyard> {
+    Graveyard::open(default_root().context("no home directory for the graveyard")?)
+}
+
+fn bury(args: &[String]) -> Result<()> {
+    let mut worktree = None;
+    let mut label = None;
+    let mut dry_run = false;
+    let mut it = args.iter();
+    while let Some(arg) = it.next() {
+        match arg.as_str() {
+            "--worktree" => worktree = it.next().cloned(),
+            "--label" => label = it.next().cloned(),
+            "--dry-run" => dry_run = true,
+            _ => bail!("unknown argument {arg}\n{USAGE}"),
+        }
+    }
+    let worktree = PathBuf::from(worktree.context(USAGE)?);
+    if !worktree.is_absolute() {
+        bail!("--worktree must be an absolute path");
+    }
+    // A removed worktree can still be buried by the path it had.
+    let worktree = worktree.canonicalize().unwrap_or(worktree);
+    let path = worktree.to_string_lossy().into_owned();
+    let sources = Sources::from_env();
+    let graveyard = open()?;
+    let git = |args: &[&str]| -> Option<String> {
+        let out = Command::new("git")
+            .arg("-C")
+            .arg(&worktree)
+            .args(args)
+            .output()
+            .ok()?;
+        let text = String::from_utf8(out.stdout).ok()?.trim().to_owned();
+        (out.status.success() && !text.is_empty()).then_some(text)
+    };
+    let base = DeathCertificate {
+        node_id: format!("worktree:{path}"),
+        handle: None,
+        label: label.unwrap_or_else(|| folder_name(&worktree)),
+        name: None,
+        kind: None,
+        agent: Agent::Claude,
+        repo: crate::model::repo_of(&path),
+        worktree: Some(path.clone()),
+        orca_worktree_id: orca_worktree_id(&sources, &path),
+        branch: git(&["rev-parse", "--abbrev-ref", "HEAD"]),
+        head: git(&["rev-parse", "--short", "HEAD"]),
+        run_id: None,
+        task_id: None,
+        dispatch_id: None,
+        pane_key: None,
+        session_ids: Vec::new(),
+        cause: Cause::Manual,
+        finish: None,
+        last_status: None,
+        archive: None,
+        previous_ghost: None,
+        died_at_ms: crate::control::server::now_ms(),
+    };
+    let mut certs = Vec::new();
+    for agent in [Agent::Claude, Agent::Codex] {
+        let cert = DeathCertificate {
+            agent,
+            ..base.clone()
+        };
+        let plan = graveyard.plan(&cert, &sources)?;
+        if !plan.found.is_empty() {
+            certs.push((cert, plan));
+        }
+    }
+    if certs.is_empty() {
+        let plan = graveyard.plan(&base, &sources)?;
+        certs.push((base, plan));
+    }
+    for (cert, plan) in certs {
+        if dry_run {
+            print_plan(&plan);
+            continue;
+        }
+        let ghost = graveyard.bury(&cert, &sources)?;
+        let verb = if ghost.reburied { "Reburied" } else { "Buried" };
+        println!("{verb} {} in {}", ghost.ghost_id, ghost.dir.display());
+    }
+    Ok(())
+}
+
+fn folder_name(path: &Path) -> String {
+    path.file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_else(|| path.to_string_lossy().into_owned())
+}
+
+/// The Orca worktree id the session map recorded for this cwd.
+fn orca_worktree_id(sources: &Sources, cwd: &str) -> Option<String> {
+    let text = std::fs::read_to_string(sources.data_dir.join(SESSION_MAP_FILE)).ok()?;
+    hook_records(&text)
+        .filter(|r| r.cwd.as_deref() == Some(cwd))
+        .filter_map(|r| r.worktree_id)
+        .filter(|id| !id.is_empty())
+        .last()
+}
+
+fn print_plan(plan: &Burial) {
+    let verb = if plan.reburial { "rebury" } else { "bury" };
+    println!("Would {verb} {} in {}", plan.ghost_id, plan.dir.display());
+    if plan.found.is_empty() {
+        println!("  no sessions found: the ghost gets an epitaph and no soul");
+    }
+    for f in &plan.found {
+        println!(
+            "  {:<9} {} {:>9}  {}{}",
+            format!("{:?}", f.role).to_lowercase(),
+            f.id,
+            mb(f.bytes()),
+            f.path.display(),
+            match f.companions.len() {
+                0 => String::new(),
+                n => format!(" (+{n} files)"),
+            }
+        );
+    }
+    for warning in &plan.warnings {
+        println!("  warning: {warning}");
+    }
+}
+
+fn mb(bytes: u64) -> String {
+    format!("{:.1} MB", bytes as f64 / 1_000_000.0)
+}
+
+fn list(args: &[String]) -> Result<()> {
+    let json = match args {
+        [] => false,
+        [flag] if flag == "--json" => true,
+        _ => bail!("{USAGE}"),
+    };
+    let entries = open()?.list()?;
+    if json {
+        println!("{}", serde_json::to_string_pretty(&entries)?);
+        return Ok(());
+    }
+    if entries.is_empty() {
+        println!("The graveyard is empty.");
+    }
+    for e in entries {
+        let soul = if e.soul_kept {
+            mb(e.soul_bytes)
+        } else {
+            "pruned".into()
+        };
+        let name = e.name.as_deref().unwrap_or(&e.label);
+        println!(
+            "{}  {:<16} {:<6} {name} ({}) · {} · soul {soul} · {}",
+            super::epitaph::local_time(e.died_at_ms),
+            e.cause.as_str(),
+            e.agent.as_str(),
+            e.label,
+            e.repo.as_deref().unwrap_or("-"),
+            e.ghost_id
+        );
+        if !e.summary.is_empty() {
+            println!("    {}", e.summary);
+        }
+    }
+    Ok(())
+}
