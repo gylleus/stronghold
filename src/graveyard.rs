@@ -306,11 +306,10 @@ impl Graveyard {
         let when = jiff::Timestamp::from_millisecond(cert.died_at_ms)
             .unwrap_or(jiff::Timestamp::UNIX_EPOCH)
             .to_zoned(jiff::tz::TimeZone::system());
-        let kickoff = found.iter().rev().find_map(|f| f.facts.kickoff.as_deref());
         let name = cert
             .name
             .clone()
-            .or_else(|| kickoff.and_then(epitaph::name_from_kickoff));
+            .or_else(|| kickoff_of(found).and_then(epitaph::name_from_kickoff));
         let slug = slug(
             name.as_deref()
                 .or(Some(cert.label.as_str()).filter(|l| !l.is_empty()))
@@ -424,18 +423,7 @@ impl Graveyard {
             .iter()
             .filter(|f| f.role != Role::Lineage)
             .collect();
-        let kickoff = own
-            .iter()
-            .filter(|f| f.facts.kickoff.is_some())
-            .min_by_key(|f| {
-                f.facts
-                    .first_ts
-                    .as_deref()
-                    .and_then(capture::ts_ms)
-                    .unwrap_or(f.modified_ms)
-            })
-            .and_then(|f| f.facts.kickoff.as_deref())
-            .map(quote_text);
+        let raw_kickoff = kickoff_of(&burial.found);
         let main = own.iter().find(|f| f.role == Role::Main);
         let last_words = main
             .and_then(|f| f.facts.last_words.as_deref())
@@ -455,12 +443,12 @@ impl Graveyard {
         let pick = |new: Option<String>, old: fn(&Manifest) -> Option<String>| {
             new.or_else(|| existing.and_then(old))
         };
-        let kickoff = pick(kickoff, |m| m.kickoff.clone());
+        let kickoff = pick(raw_kickoff.map(quote_text), |m| m.kickoff.clone());
         let name = cert
             .name
             .clone()
             .or_else(|| existing.and_then(|m| m.name.clone()))
-            .or_else(|| kickoff.as_deref().and_then(epitaph::name_from_kickoff));
+            .or_else(|| raw_kickoff.and_then(epitaph::name_from_kickoff));
         let finish = cert
             .finish
             .clone()
@@ -734,6 +722,21 @@ fn dir_size(dir: &Path) -> u64 {
         }
     }
     total
+}
+
+/// The kickoff of the dwarf's earliest own session, in full.
+fn kickoff_of(found: &[Found]) -> Option<&str> {
+    found
+        .iter()
+        .filter(|f| f.role != Role::Lineage && f.facts.kickoff.is_some())
+        .min_by_key(|f| {
+            f.facts
+                .first_ts
+                .as_deref()
+                .and_then(capture::ts_ms)
+                .unwrap_or(f.modified_ms)
+        })
+        .and_then(|f| f.facts.kickoff.as_deref())
 }
 
 /// Scrubbed and shortened, for the manifest.

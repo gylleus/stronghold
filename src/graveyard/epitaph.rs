@@ -17,17 +17,18 @@ pub fn shorten(text: &str, max: usize) -> String {
     }
 }
 
-/// The name in a kickoff such as "You are Sir Embalmer, a dwarf in …".
+/// The name in a kickoff such as "You are Sir Embalmer, a dwarf in …", wherever it appears.
 pub fn name_from_kickoff(kickoff: &str) -> Option<String> {
-    let start = kickoff.find("You are ")? + "You are ".len();
-    let rest = &kickoff[start..];
-    let end = rest.find(", a dwarf")?;
-    let name = rest[..end].trim();
-    let plausible = (2..=60).contains(&name.chars().count())
-        && name
-            .chars()
-            .all(|c| c.is_alphabetic() || " .'-".contains(c));
-    plausible.then(|| name.to_owned())
+    const INTRO: &str = "You are ";
+    kickoff.match_indices(", a dwarf").find_map(|(end, _)| {
+        let before = &kickoff[..end];
+        let name = before[before.rfind(INTRO)? + INTRO.len()..].trim();
+        let plausible = (2..=60).contains(&name.chars().count())
+            && name
+                .chars()
+                .all(|c| c.is_alphabetic() || " .'-".contains(c));
+        plausible.then(|| name.to_owned())
+    })
 }
 
 /// Local `YYYY-MM-DD HH:MM`.
@@ -133,7 +134,7 @@ pub fn render(m: &Manifest) -> String {
     } else {
         let _ = writeln!(
             out,
-            "- No finish was recorded; it was {}.",
+            "- Cause: {}. No finish was recorded.",
             m.death.cause.as_str()
         );
     }
@@ -214,6 +215,10 @@ mod tests {
     fn name_comes_from_a_dwarf_kickoff_only() {
         assert_eq!(
             name_from_kickoff("Hi. You are Sir Testwell, a dwarf in the clan."),
+            Some("Sir Testwell".into())
+        );
+        assert_eq!(
+            name_from_kickoff("You are a worker. You are Sir Testwell, a dwarf of the hold."),
             Some("Sir Testwell".into())
         );
         assert_eq!(name_from_kickoff("You are in a dwarf hold"), None);

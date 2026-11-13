@@ -169,8 +169,12 @@ impl Facts {
         {
             self.command(command);
         }
-        if let Ok(text) = serde_json::to_string(input) {
-            self.links_in(&text);
+        // Only link fields: a tool's other input (a file being written) quotes anything.
+        let urls = input.as_object().into_iter().flatten();
+        for (_, url) in urls.filter(|(k, _)| *k == "url" || k.ends_with("_url")) {
+            if let Some(url) = url.as_str() {
+                self.links_in(url);
+            }
         }
     }
 
@@ -308,6 +312,21 @@ mod tests {
         facts.command("bd close app-a1 app-b2 --reason=\"done\" | tail -1");
         facts.command("echo bd update Not-An-Id");
         assert_eq!(facts.beads, ["app-k3.2", "app-a1", "app-b2"]);
+    }
+
+    #[test]
+    fn tool_links_come_from_url_fields_only() {
+        let mut facts = Facts::default();
+        let pr = "https://github.com/acme/shop/pull/9";
+        facts.tool_call(
+            "mcp__stronghold__mark_pr_ready",
+            &serde_json::json!({"pr_url": pr}),
+        );
+        facts.tool_call(
+            "Write",
+            &serde_json::json!({"content": "see https://github.com/acme/shop/pull/1"}),
+        );
+        assert_eq!(facts.prs, [pr]);
     }
 
     #[test]
