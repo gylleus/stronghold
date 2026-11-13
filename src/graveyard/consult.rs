@@ -1,7 +1,6 @@
-//! `consult_ghost`: one question to a dead dwarf, answered from its own transcript by a one-shot
-//! run of its CLI with no tools. No dwarf is spawned and nothing is persisted: Claude resumes a
-//! private temp copy with `--fork-session --no-session-persistence`, Codex forks with
-//! `--ephemeral`.
+//! One question to a dead dwarf, answered from its own transcript by a one-shot run of its CLI
+//! with no tools and no saved session: Claude resumes a private temp copy with `--fork-session
+//! --no-session-persistence`, Codex forks with `--ephemeral` after its rollouts are restored.
 
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, BufReader};
@@ -203,9 +202,11 @@ impl Graveyard {
     /// The answer, or `None` when the ghost has no copy of its rollout.
     fn ask_codex(&self, ask: &Ask) -> Result<Option<Answer>> {
         let manifest = &ask.ghost.manifest;
-        // Wait out a burial within the budget; `restore_soul` takes the lock itself.
-        drop(store::lock_ghosts_shared_until(&self.root, ask.deadline)?);
+        // Held across `restore_soul`, so its own shared lock comes at once: no burial can take
+        // the lock in between and outlast the budget.
+        let lock = store::lock_ghosts_shared_until(&self.root, ask.deadline)?;
         let restored = self.restore_soul(&manifest.ghost_id, ask.sources)?;
+        drop(lock);
         let mut notes = Vec::new();
         let put_back = restored
             .iter()
@@ -257,7 +258,8 @@ impl Graveyard {
         {
             log::info!("consult: removed the fork's rollout {}", path.display());
         }
-        let Some(text) = events.answer.filter(|t| !t.trim().is_empty()) else {
+        let answer = events.answer.filter(|t| !t.trim().is_empty());
+        let (Some(text), None, true) = (answer, &events.error, output.status.success()) else {
             let why = events.error.unwrap_or_else(|| tail(&output.stderr));
             bail!("codex failed ({}): {why}", output.status);
         };
@@ -385,7 +387,7 @@ impl CodexEvents {
 }
 
 /// Deletes the rollout of fork `thread` if this consultation wrote one (a plain file modified
-/// since `since`). It is the only file a consultation deletes.
+/// since `since`).
 fn remove_fork_rollout(sessions: &Path, thread: &str, since: SystemTime) -> Option<PathBuf> {
     let files = crate::codex::rollouts::rollout_files(sessions);
     let path = crate::codex::rollouts::find_rollout(&files, thread)?;

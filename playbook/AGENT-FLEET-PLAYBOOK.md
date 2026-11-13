@@ -253,7 +253,7 @@ the bus watcher burns hundreds of millions of cache-read tokens on "nothing to d
   `~/Documents/agents/fleet-sweep.sh`.
 - **Learn from the dead.** Before redoing work a dead dwarf may have started, find it with
   `graveyard {query}` and read its epitaph and eulogy with `get_ghost` (facts, never
-  transcripts). For one question its memory can answer, `consult_ghost` (it costs tokens).
+  transcripts). Ask one question its memory can answer with `consult_ghost` (it costs tokens).
   Pinning and forgetting ghosts are {user}'s calls.
 - **Account for every settled worker.** After an accepted `worker_done`, reuse the terminal
   (`worker-start --task <next> --terminal <handle> --worktree <selector>`) or

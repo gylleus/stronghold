@@ -715,8 +715,7 @@ pub(super) fn plan_json(plan: &ClosePlan, labels: &[String]) -> Value {
     })
 }
 
-/// Answers a graveyard request from its own thread: listing reads ghost files, and consulting
-/// runs a model for up to three minutes.
+/// Answers a graveyard request on its own thread, since consulting runs a model.
 fn control_graveyard(
     request: crate::graveyard::api::GraveyardRequest,
     reply: Reply,

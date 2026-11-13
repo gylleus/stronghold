@@ -91,7 +91,7 @@ main checkouts, open PRs and the age gate always prevent archival removal. Nothi
 
 Graveyard: dead dwarves are kept as ghosts. graveyard lists them and get_ghost reads one's \
 epitaph and eulogy (never transcripts); consult_ghost asks one a question from its own memory \
-(costs tokens). pin_ghost and forget_ghost act: forget_ghost only when {user} says so. ",
+(costs tokens). pin_ghost and forget_ghost only when {user} asks. ",
     notify::rules_text!(),
     "
 

@@ -31,14 +31,14 @@ fn ask(fx: &Fixture, tool: &str, args: Value, runner: &Runner) -> GraveyardReply
     GraveyardRequest::from_tool(tool, &args)
         .unwrap()
         .unwrap()
-        .run_in(&fx.graveyard, &fx.sources, runner)
+        .run_in(&fx.graveyard, &fx.sources, || runner.clone())
         .unwrap()
 }
 
 fn ask_err(fx: &Fixture, tool: &str, args: Value) -> ErrorCode {
     GraveyardRequest::from_tool(tool, &args)
         .unwrap()
-        .and_then(|r| r.run_in(&fx.graveyard, &fx.sources, &no_cli()))
+        .and_then(|r| r.run_in(&fx.graveyard, &fx.sources, no_cli))
         .unwrap_err()
         .code
 }
@@ -250,6 +250,19 @@ fn get_ghost_shows_display_data_but_no_transcript_or_soul_paths() {
         ask_err(&fx, "get_ghost", json!({"ghost_id": "claude:nobody"})),
         ErrorCode::NotFound
     );
+
+    // A ghost whose folder went is still listed, and reading it says why it can't.
+    fs::remove_dir_all(fx.graveyard.get(&ghost_id).unwrap().unwrap().dir).unwrap();
+    assert_eq!(
+        ids(&ask(&fx, "graveyard", json!({}), &runner)),
+        [ghost_id.as_str()]
+    );
+    let error = GraveyardRequest::from_tool("get_ghost", &json!({"ghost_id": ghost_id}))
+        .unwrap()
+        .and_then(|r| r.run_in(&fx.graveyard, &fx.sources, no_cli))
+        .unwrap_err();
+    assert_eq!(error.code, ErrorCode::Failed);
+    assert!(error.message.contains("folder"), "{}", error.message);
 }
 
 #[test]
@@ -479,7 +492,7 @@ fn a_ghost_that_overruns_its_deadline_is_killed() {
     )
     .unwrap()
     .unwrap()
-    .run_in(&fx.graveyard, &fx.sources, &runner)
+    .run_in(&fx.graveyard, &fx.sources, || runner)
     .unwrap_err();
     assert!(started.elapsed() < Duration::from_secs(10));
     assert!(
@@ -522,13 +535,12 @@ fn a_pruned_soul_answers_with_its_epitaph() {
     assert!(!fx.sources.data_dir.join("graveyard-consult/ran").exists());
 }
 
-#[test]
-fn consulting_a_codex_ghost_restores_its_rollouts_and_deletes_only_its_fork() {
-    let fx = Fixture::new();
+const CODEX_CHILD: &str = "01a1c111-0000-7000-8000-00000000000b";
+const CODEX_FORK: &str = "01a1c222-0000-7000-8000-00000000000c";
+
+/// A buried Codex fork with its parent as lineage: its ghost id and its own rollout's path.
+fn codex_ghost(fx: &Fixture) -> (String, PathBuf) {
     let parent = "01a1c000-0000-7000-8000-00000000000a";
-    let child = "01a1c111-0000-7000-8000-00000000000b";
-    let fork = "01a1c222-0000-7000-8000-00000000000c";
-    let other = "01a1c333-0000-7000-8000-00000000000d";
     fx.rollout(
         "2026/11/08",
         parent,
@@ -537,9 +549,9 @@ fn consulting_a_codex_ghost_restores_its_rollouts_and_deletes_only_its_fork() {
     );
     let child_path = fx.rollout(
         "2026/11/10",
-        child,
+        CODEX_CHILD,
         &[
-            codex_meta(child, Some(parent)),
+            codex_meta(CODEX_CHILD, Some(parent)),
             json!({"timestamp": "2026-11-10T09:00:00Z", "type": "turn_context",
                 "payload": {"model": "test-codex", "effort": "high"}}),
             codex_item(
@@ -550,8 +562,20 @@ fn consulting_a_codex_ghost_restores_its_rollouts_and_deletes_only_its_fork() {
         DIED - DAY,
     );
     let mut c = cert(Agent::Codex);
-    c.session_ids = vec![child.into()];
-    let ghost = fx.graveyard.bury(&c, &fx.sources).unwrap();
+    c.session_ids = vec![CODEX_CHILD.into()];
+    let ghost_id = fx.graveyard.bury(&c, &fx.sources).unwrap().ghost_id;
+    (ghost_id, child_path)
+}
+
+#[test]
+fn consulting_a_codex_ghost_restores_its_rollouts_and_deletes_only_its_fork() {
+    let fx = Fixture::new();
+    let (ghost_id, child_path) = codex_ghost(&fx);
+    let (child, fork, other) = (
+        CODEX_CHILD,
+        CODEX_FORK,
+        "01a1c333-0000-7000-8000-00000000000d",
+    );
     let child_bytes = fs::read(&child_path).unwrap();
     fs::remove_file(&child_path).unwrap();
 
@@ -577,7 +601,7 @@ echo '{{"type":"item.completed","item":{{"id":"item_1","type":"agent_message","t
     );
     let runner = Runner { codex, ..no_cli() };
     let question = "Where did you leave off?";
-    let args = json!({"ghost_id": ghost.ghost_id, "question": question});
+    let args = json!({"ghost_id": ghost_id, "question": question});
     let GraveyardReply::Consult(c) = ask(&fx, "consult_ghost", args, &runner) else {
         unreachable!()
     };
@@ -722,6 +746,101 @@ fn since_takes_dates_times_and_ages() {
         super::super::epitaph::local_time(midnight),
         "2026-11-10 00:00"
     );
+    assert_eq!(
+        parse_since("2026-11-10T13:00:00+01:00", now),
+        Ok(DIED),
+        "not cut to a date"
+    );
     assert!(parse_since("soon", now).is_err());
     assert!(parse_since("d", now).is_err());
+    assert!(parse_since("-1d", now).is_err());
+    assert!(parse_since("99999999999999d", now).is_err());
+}
+
+#[test]
+fn a_codex_consult_deletes_no_rollout_it_did_not_write() {
+    let fx = Fixture::new();
+    let (ghost_id, child_path) = codex_ghost(&fx);
+    let fork_path =
+        child_path.with_file_name(format!("rollout-2026-11-10T09-00-00-{CODEX_FORK}.jsonl"));
+    super::super::tests::write_lines(&fork_path, &[codex_meta(CODEX_FORK, None)], DIED);
+    let bin = tempfile::TempDir::new().unwrap();
+    let consult = |body: &str| {
+        let runner = Runner {
+            codex: script(bin.path(), "codex", &format!("cat > /dev/null\n{body}")),
+            ..no_cli()
+        };
+        GraveyardRequest::from_tool(
+            "consult_ghost",
+            &json!({"ghost_id": ghost_id, "question": "Why?"}),
+        )
+        .unwrap()
+        .unwrap()
+        .run_in(&fx.graveyard, &fx.sources, || runner)
+    };
+    let answer =
+        r#"echo '{"type":"item.completed","item":{"type":"agent_message","text":"Done."}}'"#;
+
+    // The ghost's own session, rewritten during the call, is never taken for the fork.
+    let own = format!(
+        "touch {}\necho '{{\"type\":\"thread.started\",\"thread_id\":\"{CODEX_CHILD}\"}}'\n{answer}\n",
+        child_path.display()
+    );
+    assert!(consult(&own).is_ok());
+    assert!(child_path.is_file());
+
+    // A rollout named for the fork but older than the call stays.
+    let old = format!(
+        "echo '{{\"type\":\"thread.started\",\"thread_id\":\"{CODEX_FORK}\"}}'\n{answer}\n"
+    );
+    assert!(consult(&old).is_ok());
+    assert!(fork_path.is_file());
+
+    // A failed turn is an error, even after a message.
+    let failed = format!(
+        "{answer}\necho '{{\"type\":\"turn.failed\",\"error\":{{\"message\":\"usage limit reached\"}}}}'\n"
+    );
+    let error = consult(&failed).unwrap_err();
+    assert!(
+        error.message.contains("usage limit reached"),
+        "{}",
+        error.message
+    );
+    assert!(consult(&format!("{answer}\nexit 3\n")).is_err());
+}
+
+#[test]
+fn a_soul_that_fails_its_checksum_is_never_resumed() {
+    let fx = Fixture::new();
+    two_claude_sessions(&fx);
+    let ghost = fx
+        .graveyard
+        .bury(&cert(Agent::Claude), &fx.sources)
+        .unwrap();
+    fx.graveyard
+        .update(&ghost.ghost_id, |_, m| {
+            m.sessions[0].file.sha256 = "0".repeat(64);
+            Ok(())
+        })
+        .unwrap();
+    let bin = tempfile::TempDir::new().unwrap();
+    let ran = bin.path().join("ran");
+    let runner = Runner {
+        claude: Some(script(
+            bin.path(),
+            "claude",
+            &format!("touch {}\n", ran.display()),
+        )),
+        ..no_cli()
+    };
+    let error = GraveyardRequest::from_tool(
+        "consult_ghost",
+        &json!({"ghost_id": ghost.ghost_id, "question": "Why?"}),
+    )
+    .unwrap()
+    .unwrap()
+    .run_in(&fx.graveyard, &fx.sources, || runner)
+    .unwrap_err();
+    assert!(error.message.contains("checksum"), "{}", error.message);
+    assert!(!ran.exists());
 }

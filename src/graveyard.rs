@@ -97,6 +97,13 @@ pub struct AlreadyBuried {
     pub ghost_id: String,
 }
 
+/// No living ghost has this id.
+#[derive(Debug, thiserror::Error)]
+#[error("no ghost {ghost_id}")]
+pub struct NoGhost {
+    pub ghost_id: String,
+}
+
 /// Where a burial went.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct GhostRef {
@@ -191,7 +198,12 @@ impl Graveyard {
         self.list()?
             .into_iter()
             .find(|e| e.ghost_id == ghost_id)
-            .with_context(|| format!("no ghost {ghost_id}"))
+            .ok_or_else(|| {
+                NoGhost {
+                    ghost_id: ghost_id.to_owned(),
+                }
+                .into()
+            })
     }
 
     /// A living ghost's dir and manifest, or `None` when its folder is gone. Refuses an index

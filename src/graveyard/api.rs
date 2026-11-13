@@ -1,6 +1,5 @@
-//! The graveyard's read, consult, pin and forget requests, shared by the MCP tools and the
-//! control API: one parser and one implementation, answering with JSON for the API and
-//! chat-ready text for MCP.
+//! The graveyard's list, get, consult, pin and forget requests: one parser and one
+//! implementation, answering in JSON or chat-ready text.
 
 use std::time::Duration;
 
@@ -11,14 +10,13 @@ pub use super::browse::{DEFAULT_LIMIT, MAX_LIMIT};
 use super::browse::{self, Filter, GhostDetail, GhostLine};
 use super::consult::{Consultation, Runner};
 use super::epitaph::local_time;
-use super::{Graveyard, Sources, default_root};
+use super::{Graveyard, NoGhost, Sources, default_root};
 use crate::control::protocol::{ControlError, Params};
 use crate::control::server::now_ms;
 
 /// Longest question a ghost is asked, in characters.
 const MAX_QUESTION: usize = 8000;
-/// A consultation's deadline plus the time to unpack or restore its soul, under the control
-/// client's 200 s.
+/// The consult `DEADLINE` plus slack, under the control client's `CLIENT_TIMEOUT`.
 const CONSULT_REPLY_TIMEOUT: Duration = Duration::from_secs(195);
 /// Index and manifest reads and writes.
 const REPLY_TIMEOUT: Duration = Duration::from_secs(30);
@@ -155,21 +153,28 @@ impl GraveyardRequest {
     }
 
     /// Carries the request out on the real graveyard, session dirs and CLIs. Consulting runs a
-    /// model for up to three minutes: never call this on the UI thread.
+    /// model: never call this on the UI thread.
     pub fn run(&self) -> Result<GraveyardReply, ControlError> {
         let root = default_root()
             .ok_or_else(|| ControlError::failed("no home directory for the graveyard"))?;
         let graveyard = Graveyard::open(root).map_err(failed)?;
-        self.run_in(&graveyard, &Sources::from_env(), &Runner::from_env())
+        self.run_in(&graveyard, &Sources::from_env(), Runner::from_env)
     }
 
+    /// `runner` is only called to consult.
     pub(crate) fn run_in(
         &self,
         graveyard: &Graveyard,
         sources: &Sources,
-        runner: &Runner,
+        runner: impl FnOnce() -> Runner,
     ) -> Result<GraveyardReply, ControlError> {
-        let missing = |id: &str| ControlError::not_found(format!("no ghost {id}"));
+        // `get` and `consult` also give `None` for a ghost listed from its index alone.
+        let missing = |id: &str| match graveyard.list() {
+            Ok(ghosts) if ghosts.iter().any(|e| e.ghost_id == id) => ControlError::failed(format!(
+                "the folder of {id} is gone; only its index line is left"
+            )),
+            _ => ControlError::not_found(format!("no ghost {id}")),
+        };
         match self {
             Self::List(filter) => graveyard
                 .lines(filter)
@@ -185,12 +190,11 @@ impl GraveyardRequest {
                 question,
                 model,
             } => graveyard
-                .consult(ghost_id, question, model.as_deref(), sources, runner)
+                .consult(ghost_id, question, model.as_deref(), sources, &runner())
                 .map_err(failed)?
                 .map(GraveyardReply::Consult)
                 .ok_or_else(|| missing(ghost_id)),
             Self::Pin { ghost_id, pinned } => {
-                require(graveyard, ghost_id)?;
                 graveyard.set_pinned(ghost_id, *pinned).map_err(failed)?;
                 Ok(GraveyardReply::Pinned {
                     ghost_id: ghost_id.clone(),
@@ -201,7 +205,6 @@ impl GraveyardRequest {
                 ghost_id,
                 keep_epitaph,
             } => {
-                require(graveyard, ghost_id)?;
                 graveyard.forget(ghost_id, *keep_epitaph).map_err(failed)?;
                 Ok(GraveyardReply::Forgot {
                     ghost_id: ghost_id.clone(),
@@ -213,20 +216,10 @@ impl GraveyardRequest {
 }
 
 fn failed(e: anyhow::Error) -> ControlError {
-    ControlError::failed(format!("{e:#}"))
-}
-
-/// Fails with not-found unless `ghost_id` is a living ghost.
-fn require(graveyard: &Graveyard, ghost_id: &str) -> Result<(), ControlError> {
-    if graveyard
-        .list()
-        .map_err(failed)?
-        .iter()
-        .any(|e| e.ghost_id == ghost_id)
-    {
-        Ok(())
+    if e.is::<NoGhost>() {
+        ControlError::not_found(e.to_string())
     } else {
-        Err(ControlError::not_found(format!("no ghost {ghost_id}")))
+        ControlError::failed(format!("{e:#}"))
     }
 }
 

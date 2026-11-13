@@ -1,5 +1,5 @@
-//! Reading the graveyard for agents and the UI: one line per ghost, and one ghost's display data,
-//! epitaph and eulogy. Nothing here returns transcript text or the paths of soul files.
+//! One line per ghost, and one ghost's display data, epitaph and eulogy; never transcript text
+//! or soul file paths.
 
 use std::fs;
 use std::path::Path;
@@ -86,19 +86,20 @@ pub fn parse_since(text: &str, now_ms: i64) -> Result<i64, String> {
             'w' => 7 * 24,
             _ => return None,
         };
-        let n: i64 = text[..at].parse().ok()?;
-        Some(now_ms - n.checked_mul(hours * HOUR_MS)?)
+        let n: u32 = text[..at].parse().ok()?;
+        now_ms.checked_sub(i64::from(n) * hours * HOUR_MS)
     });
+    // A time first: a date parses from the front of `2026-11-10T12:00:00+01:00` too.
     relative
-        .or_else(|| {
-            let date: jiff::civil::Date = text.parse().ok()?;
-            let zoned = date.to_zoned(jiff::tz::TimeZone::system()).ok()?;
-            Some(zoned.timestamp().as_millisecond())
-        })
         .or_else(|| {
             text.parse::<jiff::Timestamp>()
                 .ok()
                 .map(|t| t.as_millisecond())
+        })
+        .or_else(|| {
+            let date: jiff::civil::Date = text.parse().ok()?;
+            let zoned = date.to_zoned(jiff::tz::TimeZone::system()).ok()?;
+            Some(zoned.timestamp().as_millisecond())
         })
         .ok_or_else(|| {
             format!("since {text:?} must be YYYY-MM-DD, an RFC 3339 time, or <n>h, <n>d or <n>w")
@@ -149,9 +150,9 @@ impl GhostLine {
     }
 }
 
-/// A ghost's manifest as shown to agents and the UI: display data only, so no soul paths,
-/// checksums, Stronghold extras or capture warnings. A new manifest field stays out until it is
-/// added here.
+/// A manifest's display data: no soul paths, checksums, Stronghold extras or capture warnings.
+/// A new top-level manifest field stays out until it is added here; the worktree, Orca, links
+/// and death records are passed whole.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct GhostView {
     pub ghost_id: String,
@@ -244,7 +245,7 @@ impl From<&Manifest> for GhostView {
     }
 }
 
-/// What `get_ghost` returns.
+/// A ghost's display data, epitaph and eulogy.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct GhostDetail {
     pub ghost: GhostView,

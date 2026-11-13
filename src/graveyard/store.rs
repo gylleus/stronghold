@@ -177,7 +177,7 @@ pub fn lock_ghosts_shared_until(root: &Path, deadline: Instant) -> Result<Option
             Err(TryLockError::WouldBlock) if Instant::now() < deadline => {
                 std::thread::sleep(Duration::from_millis(100));
             }
-            Err(TryLockError::WouldBlock) => bail!("the graveyard is busy with a burial"),
+            Err(TryLockError::WouldBlock) => bail!("the graveyard is busy with a burial or prune"),
             Err(TryLockError::Error(e)) => return Err(e.into()),
         }
     }

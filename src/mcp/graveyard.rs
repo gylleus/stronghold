@@ -1,6 +1,5 @@
 //! The graveyard tools: list and read dead dwarves (ghosts), consult one, pin or forget one.
-//! They read and write the graveyard on disk, so they work while the app is down; the control
-//! API's `graveyard_*` methods run the same requests (`crate::graveyard::api`).
+//! They read and write the graveyard on disk, so they work while the app is down.
 
 use serde_json::{Value, json};
 
