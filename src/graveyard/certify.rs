@@ -1,11 +1,11 @@
 //! Death certificates: what Stronghold knows about a dwarf at the moment it dies, built cheaply
-//! and synchronously (no file reads, no git) where it dies. The embalmer does the slow part.
+//! and synchronously (no file reads, no git) where it dies.
 
 use super::manifest::{Agent, Cause, DeathCertificate, FinishInfo};
 use crate::model::{ClanSnapshot, Node, NodeKind};
 use crate::orca::AgentIdentity;
 
-/// What the caller knows about a node beyond the node itself.
+/// What is known about a node beyond the node itself.
 #[derive(Debug, Clone, Default)]
 pub struct Evidence {
     pub pane_key: Option<String>,
@@ -15,8 +15,6 @@ pub struct Evidence {
     /// The agent the mapped sessions belong to, when the node doesn't say.
     pub agent: Option<Agent>,
     pub finish: Option<FinishInfo>,
-    pub archive: Option<String>,
-    pub note: Option<String>,
     pub died_at_ms: i64,
 }
 
@@ -27,13 +25,17 @@ const HOMES: [&str; 3] = [
     crate::lorekeeper::session::HOME,
 ];
 
+/// Whether `path` (a worktree, a cwd or a branch) is one of the dedicated homes.
+pub(crate) fn is_home(path: &str) -> bool {
+    path.trim_end_matches('/')
+        .rsplit('/')
+        .next()
+        .is_some_and(|last| HOMES.contains(&last))
+}
+
 /// Whether `node` is never buried: subagents (they travel in their parent's soul), the King,
 /// the Envoy and maintenance passes.
 pub fn excluded(node: &Node) -> bool {
-    let home = |s: Option<&str>| {
-        s.and_then(|s| s.trim_end_matches('/').rsplit('/').next())
-            .is_some_and(|last| HOMES.contains(&last))
-    };
     matches!(
         node.kind,
         NodeKind::Subagent
@@ -41,8 +43,8 @@ pub fn excluded(node: &Node) -> bool {
             | NodeKind::Envoy
             | NodeKind::Inspector
             | NodeKind::Lorekeeper
-    ) || home(node.worktree_path.as_deref())
-        || home(node.branch.as_deref())
+    ) || node.worktree_path.as_deref().is_some_and(is_home)
+        || node.branch.as_deref().is_some_and(is_home)
 }
 
 /// The certificate for `node` dying of `cause`, or `None` when it isn't a dwarf to bury: an
@@ -61,9 +63,9 @@ pub fn certify(
         Some(AgentIdentity::Codex) => Agent::Codex,
         _ => ev.agent?,
     };
-    let name = Some(node.label.trim())
-        .filter(|l| super::epitaph::plausible_name(l))
-        .map(str::to_owned);
+    // A risen dwarf keeps its character name; otherwise burial finds it in the kickoff.
+    let risen = snapshot.risen.get(&node.id);
+    let name = risen.map(|r| r.name.clone()).filter(|n| !n.is_empty());
     Some(DeathCertificate {
         node_id: node.id.to_string(),
         handle: node.terminal_handle.clone(),
@@ -87,13 +89,9 @@ pub fn certify(
         cause,
         finish: ev.finish,
         last_status: node.status_summary.as_ref().map(|s| s.text.clone()),
-        archive: ev.archive,
-        previous_ghost: snapshot
-            .risen
-            .get(&node.id)
-            .map(|r| r.ghost_id.clone())
-            .filter(|g| !g.is_empty()),
-        note: ev.note,
+        archive: None,
+        previous_ghost: risen.map(|r| r.ghost_id.clone()).filter(|g| !g.is_empty()),
+        note: None,
         died_at_ms: ev.died_at_ms,
     })
 }

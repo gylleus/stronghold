@@ -2223,22 +2223,32 @@ fn bury_before_removal(
     let Some(data) = log.parent() else {
         return Vec::new();
     };
-    let live_panes = client
-        .terminal_list()
-        .map(|list| {
-            list.terminals
-                .iter()
-                .filter_map(crate::claude::sessions::HookMappings::pane_key)
-                .collect()
-        })
-        .unwrap_or_default();
     let removing = crate::graveyard::removal::Removing {
         path: &w.path,
         orca_id: &w.id,
         branch: w.branch_name(),
         archive,
     };
-    crate::graveyard::removal::hold(data, root, &removing, &live_panes, now_ms)
+    let panes = crate::graveyard::removal::panes_in(data, &removing);
+    if panes.is_empty() {
+        return Vec::new();
+    }
+    // Without the terminal list no pane can be told dead, so none is certified.
+    let live_panes = match client.terminal_list() {
+        Ok(list) => list
+            .terminals
+            .iter()
+            .filter_map(crate::claude::sessions::HookMappings::pane_key)
+            .collect(),
+        Err(e) => {
+            log::warn!(
+                "graveyard: no terminal list before removing {}: {e}",
+                w.path
+            );
+            return Vec::new();
+        }
+    };
+    crate::graveyard::removal::hold(data, root, &removing, panes, &live_panes, now_ms)
 }
 
 /// `notes` in the [agents dir](crate::paths::agents_dir), where a removed worktree's notes

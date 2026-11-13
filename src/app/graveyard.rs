@@ -1,5 +1,4 @@
-//! Burying dwarves: a death certificate wherever Stronghold closes one, the embalmer ticked
-//! every frame, and the `graveyard_bury` control method.
+//! Death certificates for the dwarves Stronghold closes or buries by hand.
 
 use serde_json::{Value, json};
 
@@ -33,7 +32,6 @@ impl StrongholdApp {
             return Inputs::default();
         };
         let mut inputs = Inputs {
-            live_handles: data.terminals.iter().map(|t| t.handle.clone()).collect(),
             live_panes: data
                 .terminals
                 .iter()
@@ -116,7 +114,7 @@ impl StrongholdApp {
     }
 
     /// Certifies every live dwarf a confirmed close plan kills, including the other panes of a
-    /// whole tab it closes. Dwarves already gone are left to the reconciler, which knows more.
+    /// whole tab it closes. Handles Orca no longer lists are skipped.
     pub(super) fn certify_closing(&mut self, plan: &ClosePlan) {
         let (Some(snapshot), Some(data)) = (self.snapshot.as_ref(), self.data.as_ref()) else {
             return;
@@ -128,7 +126,11 @@ impl StrongholdApp {
             .collect();
         for step in &plan.steps {
             if let CloseStep::CloseTerminal { handle, tab: true } = step {
-                handles.extend(tab_handles(handle, &data.terminals));
+                handles.extend(
+                    crate::close::tab_siblings(handle, &data.terminals)
+                        .into_iter()
+                        .map(|t| t.handle.clone()),
+                );
             }
         }
         handles.sort();
@@ -146,7 +148,11 @@ impl StrongholdApp {
     pub(super) fn graveyard_close_failed(&mut self, handle: &str, tab: bool) {
         let mut handles = vec![handle.to_owned()];
         if tab && let Some(data) = &self.data {
-            handles.extend(tab_handles(handle, &data.terminals));
+            handles.extend(
+                crate::close::tab_siblings(handle, &data.terminals)
+                    .into_iter()
+                    .map(|t| t.handle.clone()),
+            );
         }
         self.embalmer.cancel_closed(&handles, now_ms());
     }
@@ -159,6 +165,7 @@ impl StrongholdApp {
     ) -> Result<Value, ControlError> {
         let mut results = Vec::new();
         let mut certs = Vec::new();
+        let mut resolved = 0;
         for key in agents {
             let node = match self.control_node(key) {
                 Ok(node) => node.clone(),
@@ -167,6 +174,7 @@ impl StrongholdApp {
                     continue;
                 }
             };
+            resolved += 1;
             let mut row = json!({ "agent": key, "id": node.id, "label": node.label });
             let cert = self.death_certificate(&node, Cause::Manual, None);
             match cert {
@@ -188,24 +196,20 @@ impl StrongholdApp {
             results.push(row);
         }
         if certs.is_empty() {
-            let errors: Vec<&str> = results.iter().filter_map(|r| r["error"].as_str()).collect();
-            return Err(ControlError::new(ErrorCode::NotFound, errors.join("; ")));
+            let errors = results
+                .iter()
+                .filter_map(|r| r["error"].as_str())
+                .collect::<Vec<_>>()
+                .join("; ");
+            // Ids that resolved but name no dwarf are refused, not missing.
+            return Err(if resolved == 0 {
+                ControlError::not_found(errors)
+            } else {
+                ControlError::new(ErrorCode::Refused, errors)
+            });
         }
         let queued = certs.len();
         self.embalmer.enqueue(certs, now_ms());
         Ok(json!({ "results": results, "queued": queued }))
     }
-}
-
-/// Every other terminal in `handle`'s Orca tab.
-fn tab_handles(handle: &str, terminals: &[crate::orca::Terminal]) -> Vec<String> {
-    let tab = terminals
-        .iter()
-        .find(|t| t.handle == handle)
-        .and_then(|t| t.tab_id.as_deref());
-    terminals
-        .iter()
-        .filter(|t| tab.is_some() && t.tab_id.as_deref() == tab && t.handle != handle)
-        .map(|t| t.handle.clone())
-        .collect()
 }

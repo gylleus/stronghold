@@ -1,6 +1,5 @@
 //! The embalmer: turns queued death certificates into ghosts on a background thread, retries
 //! what fails, buries deaths nobody reported (see [`super::reconcile`]) and prunes once a day.
-//! The app owns one [`Embalmer`] and ticks it every frame; the work itself runs in [`run`].
 
 use std::fs::OpenOptions;
 use std::os::unix::fs::OpenOptionsExt;
@@ -40,7 +39,7 @@ pub fn backoff_ms(attempts: u32) -> i64 {
 /// The app's handle on the background embalming work.
 pub struct Embalmer {
     data_dir: PathBuf,
-    last_launch: Instant,
+    last_launch: Option<Instant>,
     /// Run the next job without waiting for the interval: something was just queued.
     kicked: bool,
     running: Option<mpsc::Receiver<()>>,
@@ -50,35 +49,28 @@ impl Embalmer {
     pub fn new(data_dir: &Path) -> Self {
         Self {
             data_dir: data_dir.to_path_buf(),
-            last_launch: Instant::now() - DRAIN_EVERY,
+            last_launch: None,
             kicked: false,
             running: None,
         }
     }
 
-    pub fn data_dir(&self) -> &Path {
-        &self.data_dir
-    }
-
     /// Settles the pending `closed` certificates of `handles` whose close failed: they live on.
     pub fn cancel_closed(&mut self, handles: &[String], now_ms: i64) {
-        let queue = Queue::in_dir(&self.data_dir);
-        let cancelled: Vec<Entry> = queue
-            .latest()
-            .unwrap_or_default()
-            .into_iter()
-            .filter(|e| e.state == State::Pending && e.cert.cause == Cause::Closed)
-            .filter(|e| e.cert.handle.as_ref().is_some_and(|h| handles.contains(h)))
-            .map(|e| Entry {
-                state: State::Done,
-                note: Some("the close failed; it lives on".into()),
-                at_ms: now_ms,
-                ..e
-            })
-            .collect();
-        if !cancelled.is_empty()
-            && let Err(e) = queue.update(cancelled)
-        {
+        let cancel = |entries: &[Entry]| {
+            entries
+                .iter()
+                .filter(|e| e.state == State::Pending && e.cert.cause == Cause::Closed)
+                .filter(|e| e.cert.handle.as_ref().is_some_and(|h| handles.contains(h)))
+                .map(|e| Entry {
+                    state: State::Done,
+                    note: Some(super::queue::CLOSE_FAILED.into()),
+                    at_ms: now_ms,
+                    ..e.clone()
+                })
+                .collect()
+        };
+        if let Err(e) = Queue::in_dir(&self.data_dir).modify(cancel) {
             log::warn!("graveyard: cancelling certificates: {e}");
         }
     }
@@ -105,13 +97,16 @@ impl Embalmer {
                 _ => self.running = None,
             }
         }
-        self.kicked || self.last_launch.elapsed() >= DRAIN_EVERY
+        self.kicked
+            || self
+                .last_launch
+                .is_none_or(|at| at.elapsed() >= DRAIN_EVERY)
     }
 
     /// Starts a background job with what the app sees now.
     pub fn launch(&mut self, inputs: Inputs, now_ms: i64, wake: impl FnOnce() + Send + 'static) {
         self.kicked = false;
-        self.last_launch = Instant::now();
+        self.last_launch = Some(Instant::now());
         let job = Job {
             data_dir: self.data_dir.clone(),
             root: super::default_root(),
@@ -123,7 +118,10 @@ impl Embalmer {
         let spawned = std::thread::Builder::new()
             .name("graveyard".into())
             .spawn(move || {
-                run(&job);
+                let report = run(&job);
+                if report != Report::default() {
+                    log::info!("graveyard: {report:?}");
+                }
                 let _ = tx.send(());
                 wake();
             });
@@ -144,7 +142,7 @@ pub struct Job {
     pub now_ms: i64,
 }
 
-/// What a job did, for logs and tests.
+/// What a job did.
 #[derive(Debug, Default, PartialEq, Eq)]
 pub struct Report {
     pub queued: usize,
@@ -187,7 +185,9 @@ pub fn run(job: &Job) -> Report {
     }
     let queue = Queue::in_dir(&job.data_dir);
     let mut state = reconcile::State::load(&job.data_dir, job.now_ms);
-    let reconcile_due = job.now_ms - state.last_reconcile_ms >= RECONCILE_EVERY_MS;
+    // Only a current view of the clan can tell who vanished or is parked.
+    let reconcile_due =
+        job.inputs.fresh && job.now_ms - state.last_reconcile_ms >= RECONCILE_EVERY_MS;
     let entries = queue.latest().unwrap_or_else(|e| {
         log::warn!("graveyard: reading the queue: {e}");
         Vec::new()
@@ -312,36 +312,25 @@ pub fn drain(
 /// Held entries whose removal never reported back (the process died): pending when the
 /// worktree is gone, else done.
 fn settle_held(queue: &Queue, now_ms: i64) {
-    let stale: Vec<Entry> = queue
-        .latest()
-        .unwrap_or_default()
-        .into_iter()
-        .filter(|e| e.state == State::Held && e.at_ms + HELD_FOR_MS <= now_ms)
-        .map(|e| {
-            let gone = e
-                .cert
-                .worktree
-                .as_deref()
-                .is_some_and(|w| !Path::new(w).exists());
-            Entry {
-                state: if gone { State::Pending } else { State::Done },
-                note: (!gone).then(|| "the worktree was kept".to_owned()),
-                at_ms: now_ms,
-                ..e
-            }
-        })
-        .collect();
-    if !stale.is_empty()
-        && let Err(e) = queue.update(stale)
-    {
+    let settle = |entries: &[Entry]| {
+        entries
+            .iter()
+            .filter(|e| e.state == State::Held && e.at_ms + HELD_FOR_MS <= now_ms)
+            .map(|e| {
+                let worktree = e.cert.worktree.as_deref();
+                let gone = worktree.is_some_and(|w| !Path::new(w).exists());
+                e.clone().released(gone, now_ms)
+            })
+            .collect()
+    };
+    if let Err(e) = queue.modify(settle) {
         log::warn!("graveyard: settling held entries: {e}");
     }
 }
 
-/// Called after each successful burial; the eulogy writer (P7) starts here. It runs inside the
-/// drain, so anything slow belongs on its own thread.
+/// Runs inside the drain after each burial; anything slow belongs on its own thread.
 pub fn after_burial(ghost: &GhostRef) {
-    log::debug!("graveyard: {} awaits its eulogy", ghost.ghost_id);
+    log::debug!("graveyard: {} is buried", ghost.ghost_id);
 }
 
 /// Fills a missing branch and HEAD from the worktree, while it still exists.

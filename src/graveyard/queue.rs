@@ -1,7 +1,5 @@
-//! The embalming queue: death certificates waiting to become ghosts, in
-//! `<data dir>/graveyard-queue.jsonl`. The app and the MCP process both append to it under a
-//! separate lock file; only the app drains it. Every line is a whole entry and the last line per
-//! id wins, so a state change is one more line.
+//! Death certificates waiting to become ghosts, in `<data dir>/graveyard-queue.jsonl`. Several
+//! processes append under a lock file; one drains it. The last line per id wins.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs::{self, File, OpenOptions};
@@ -26,11 +24,16 @@ pub enum State {
     /// Written before a worktree removal; pending once the removal succeeds.
     Held,
     Pending,
-    /// Buried, or nothing to bury (already buried, forgotten, helpers only); see the note.
+    /// Buried, or settled without a burial; `note` says why.
     Done,
     /// Gave up after the last retry.
     Failed,
 }
+
+/// The note of a `closed` certificate whose close failed.
+pub const CLOSE_FAILED: &str = "the close failed; it lives on";
+/// The note of a `worktree_removed` certificate whose worktree stayed.
+pub const WORKTREE_KEPT: &str = "the worktree was kept";
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Entry {
@@ -49,6 +52,23 @@ pub struct Entry {
 }
 
 impl Entry {
+    /// A held entry let go after its worktree's removal: pending if the worktree is gone, else
+    /// settled.
+    pub fn released(self, removed: bool, now_ms: i64) -> Self {
+        Self {
+            state: if removed { State::Pending } else { State::Done },
+            note: (!removed).then(|| WORKTREE_KEPT.to_owned()),
+            at_ms: now_ms,
+            ..self
+        }
+    }
+
+    /// Whether it stands for a death that happened: not a cancelled close or a kept worktree.
+    pub fn counts(&self) -> bool {
+        !(self.state == State::Done
+            && matches!(self.note.as_deref(), Some(CLOSE_FAILED | WORKTREE_KEPT)))
+    }
+
     /// A pending entry for `cert`, its id from the cause, agent, node and time of death.
     pub fn new(cert: DeathCertificate, now_ms: i64) -> Self {
         let cause = serde_json::to_value(cert.cause)
@@ -132,6 +152,13 @@ impl Queue {
         self.write(|_| entries).map(|_| ())
     }
 
+    /// Appends the new states `change` makes from the current entries, all under the lock, so
+    /// nothing written meanwhile is overwritten.
+    pub fn modify(&self, change: impl FnOnce(&[Entry]) -> Vec<Entry>) -> io::Result<()> {
+        self.write(|known| change(&known.values().cloned().collect::<Vec<_>>()))
+            .map(|_| ())
+    }
+
     /// Records `entry`'s new state unless its line changed since it was read at `read_at_ms`
     /// (a cancel landed meanwhile); returns whether it was recorded.
     pub fn settle(&self, entry: Entry, read_at_ms: i64) -> io::Result<bool> {
@@ -159,7 +186,7 @@ impl Queue {
         let mut bytes = Vec::new();
         file.read_to_end(&mut bytes)?;
         let current = latest(&bytes);
-        // Lines a newer build wrote survive compaction untouched.
+        // Lines this build can't parse (a newer build's, or torn) survive compaction.
         let foreign: Vec<&[u8]> = bytes
             .split(|b| *b == b'\n')
             .filter(|l| !l.is_empty() && serde_json::from_slice::<Entry>(l).is_err())
@@ -205,12 +232,13 @@ impl Queue {
         });
         let dir = self.path.parent().unwrap_or(Path::new("."));
         let mut tmp = tempfile::Builder::new().prefix(".").tempfile_in(dir)?;
-        for line in foreign {
-            tmp.write_all(line)?;
-            tmp.write_all(b"\n")?;
-        }
         for entry in &merged {
             serde_json::to_writer(&mut tmp, entry)?;
+            tmp.write_all(b"\n")?;
+        }
+        // Last, so a newer build's state for an entry still wins for that build.
+        for line in foreign {
+            tmp.write_all(line)?;
             tmp.write_all(b"\n")?;
         }
         tmp.as_file().sync_all()?;

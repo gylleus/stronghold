@@ -223,6 +223,14 @@ fn certificates_cover_every_dwarf_and_leave_out_the_rest() {
     let c = certify(&shell, &snapshot, Cause::Closed, codex).unwrap();
     assert_eq!(c.agent, Agent::Codex);
 
+    // A label is no character name, however capitalised.
+    for label in ["Dwarf", "Claude Code", "Review graveyard changes"] {
+        let mut labelled = node(NodeKind::Worker, "t5");
+        labelled.label = label.into();
+        let c = certify(&labelled, &snapshot, Cause::Closed, evidence()).unwrap();
+        assert_eq!(c.name, None, "{label}");
+    }
+
     let mut named = node(NodeKind::Worker, "t4");
     named.label = "Sir Testwell".into();
     let mut risen = ClanSnapshot::default();
@@ -324,7 +332,6 @@ fn the_embalmer_buries_after_the_grace_and_settles_expected_outcomes() {
     let entry = Entry::new(cert.clone(), NOW);
     env.queue().push(vec![entry.clone()]).unwrap();
 
-    // Within the grace the close is still landing.
     assert_eq!(env.drain(NOW + 1000), Report::default());
     assert_eq!(env.entry(&entry.id).state, State::Pending);
     let report = env.drain(NOW + embalm::GRACE_MS);
@@ -402,7 +409,6 @@ fn a_failing_burial_backs_off_then_fails() {
 fn inputs(live: &[DeathCertificate]) -> Inputs {
     Inputs {
         live: live.to_vec(),
-        live_handles: live.iter().filter_map(|c| c.handle.clone()).collect(),
         live_panes: live.iter().filter_map(|c| c.pane_key.clone()).collect(),
         fresh: true,
         ..Inputs::default()
@@ -433,7 +439,7 @@ fn a_dwarf_missing_twice_in_a_row_has_vanished() {
     assert!(reconcile_at(&env, &mut state, &inputs(std::slice::from_ref(&dwarf)), NOW).is_empty());
     assert!(state.seen.contains_key("term:t1"));
 
-    // Gone once: maybe Orca restarted. A stale terminal list never counts.
+    // Gone once is not yet gone; a stale terminal list never counts.
     assert!(reconcile_at(&env, &mut state, &inputs(&[]), NOW + 10 * MIN).is_empty());
     let stale = Inputs {
         fresh: false,
@@ -446,7 +452,6 @@ fn a_dwarf_missing_twice_in_a_row_has_vanished() {
     assert_eq!(found[0].cert.died_at_ms, NOW);
     assert!(!state.seen.contains_key("term:t1"));
 
-    // A dwarf whose session lives on in a new terminal hasn't vanished.
     let mut state = reconcile::State::default();
     reconcile_at(&env, &mut state, &inputs(std::slice::from_ref(&dwarf)), NOW);
     let elsewhere = Inputs {
@@ -456,6 +461,33 @@ fn a_dwarf_missing_twice_in_a_row_has_vanished() {
     for round in 1..=3 {
         assert!(reconcile_at(&env, &mut state, &elsewhere, NOW + round * 10 * MIN).is_empty());
     }
+
+    // A close that failed doesn't count: the dwarf lived on and later vanished.
+    let mut state = reconcile::State::default();
+    let lived_on = template("t9");
+    reconcile_at(
+        &env,
+        &mut state,
+        &inputs(std::slice::from_ref(&lived_on)),
+        NOW,
+    );
+    let failed = Entry {
+        state: State::Done,
+        note: Some(super::queue::CLOSE_FAILED.into()),
+        ..Entry::new(
+            DeathCertificate {
+                cause: Cause::Closed,
+                died_at_ms: NOW + MIN,
+                ..lived_on
+            },
+            NOW + MIN,
+        )
+    };
+    env.queue().push(vec![failed]).unwrap();
+    reconcile_at(&env, &mut state, &inputs(&[]), NOW + 10 * MIN);
+    let found = reconcile_at(&env, &mut state, &inputs(&[]), NOW + 20 * MIN);
+    assert_eq!(found.len(), 1);
+    assert_eq!(found[0].cert.cause, Cause::Vanished);
 
     // A dwarf closed through Stronghold already has its certificate: no second one.
     let mut state = reconcile::State::default();
@@ -568,6 +600,13 @@ fn parked_dwarves_get_a_weekly_snapshot() {
         reconcile_at(&env, &mut state, &parked, NOW + 7 * DAY).len(),
         1
     );
+    // A stale view of the clan neither snapshots nor forgets the clock.
+    let stale = Inputs {
+        fresh: false,
+        ..parked.clone()
+    };
+    assert!(reconcile_at(&env, &mut state, &stale, NOW + 30 * DAY).is_empty());
+    assert_eq!(state.snapshots.len(), 1);
     // Woken: its snapshot clock is dropped.
     reconcile_at(&env, &mut state, &inputs(&[]), NOW + 8 * DAY);
     assert!(state.snapshots.is_empty());
@@ -593,10 +632,8 @@ fn a_job_reconciles_drains_and_remembers_when_it_did() {
     assert_eq!(ghost.cause, Cause::Vanished);
 }
 
-/// End to end against the environment's dirs, which must all be scratch: run with
-/// `STRONGHOLD_DATA_DIR`, `STRONGHOLD_GRAVEYARD_DIR`, `STRONGHOLD_AGENTS_DIR`,
-/// `CLAUDE_CONFIG_DIR` and `CODEX_HOME` under the temp dir, and `GRAVEYARD_E2E_TRANSCRIPT`
-/// naming a transcript to copy, then `cargo test --lib scratch_end_to_end -- --ignored`.
+/// Needs each dir env var it reads set to a scratch dir, plus `GRAVEYARD_E2E_TRANSCRIPT`; run
+/// with `-- --ignored`.
 #[test]
 #[ignore = "needs scratch dirs in the environment"]
 fn scratch_end_to_end() {

@@ -1787,9 +1787,19 @@ fn graveyard_certificates_are_held_before_a_worktree_is_removed() {
         branch: Some("refs/heads/feature".into()),
         ..Worktree::default()
     };
-    let client = OrcaClient::with_binary(tmp.path().join("no-orca"));
     let log = data.join(LOG_FILE);
     let root = tmp.path().join("graveyard");
+    // Without a terminal list no pane can be told dead.
+    let no_orca = OrcaClient::with_binary(tmp.path().join("no-orca"));
+    assert!(bury_before_removal(&no_orca, &log, Some(&root), &w, None, 3_000).is_empty());
+    let orca = tmp.path().join("orca");
+    let listed = r#"{"ok":true,"result":{"terminals":[],"truncated":false}}"#;
+    fs::write(&orca, format!("#!/bin/sh\nprintf '%s\\n' '{listed}'\n")).unwrap();
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(&orca, fs::Permissions::from_mode(0o700)).unwrap();
+    }
+    let client = OrcaClient::with_binary(&orca);
     let held = bury_before_removal(
         &client,
         &log,
@@ -1820,8 +1830,8 @@ fn graveyard_certificates_are_held_before_a_worktree_is_removed() {
     crate::graveyard::removal::release(&data, &held, !wt.exists(), 4_000);
     assert_eq!(queue.latest().unwrap()[0].state, State::Pending);
 
-    // A kept worktree settles its certificates instead.
-    let kept = vec!["nothing-held".to_owned()];
-    crate::graveyard::removal::release(&data, &kept, false, 5_000);
+    // Releasing ids that were never held changes nothing.
+    let unknown = vec!["nothing-held".to_owned()];
+    crate::graveyard::removal::release(&data, &unknown, false, 5_000);
     assert_eq!(queue.latest().unwrap()[0].state, State::Pending);
 }

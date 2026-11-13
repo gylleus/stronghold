@@ -100,8 +100,7 @@ pub struct AlreadyBuried {
     pub ghost_id: String,
 }
 
-/// Every session found for the dwarf was an SDK run (`claude -p`), such as Stronghold's own
-/// helpers: there is no dwarf to bury.
+/// Every session found for the dwarf was an SDK run (`claude -p`): there is no dwarf to bury.
 #[derive(Debug, thiserror::Error)]
 #[error("only helper sessions (claude -p) were found; nothing to bury")]
 pub struct OnlyHelpers;
@@ -271,8 +270,9 @@ impl Graveyard {
             mut warnings,
             named,
             helpers,
+            unreadable,
         } = finding;
-        if found.is_empty() && helpers > 0 {
+        if found.is_empty() && helpers > 0 && unreadable == 0 {
             return Err(OnlyHelpers.into());
         }
         let all = self.index().latest()?;
@@ -635,6 +635,8 @@ fn build_manifest(
     let now = crate::control::server::now_ms();
     let raw_kickoff = kickoff_of(found);
     let main = found.iter().find(|f| f.role == Role::Main);
+    let stand_in = !cert.node_id.starts_with("term:")
+        && existing.is_some_and(|m| m.orca.node_id.starts_with("term:"));
     // An older death (an aging burial dated to the last write) never replaces a newer one.
     let latest_death = existing
         .map(|m| &m.death)
@@ -704,10 +706,12 @@ fn build_manifest(
             .clone()
             .or_else(|| existing.and_then(|m| m.name.clone()))
             .or_else(|| raw_kickoff.and_then(epitaph::name_from_kickoff)),
+        // A pane's or worktree's certificate only stands in for the terminal's; its label (a
+        // folder name) doesn't replace the dwarf's.
         label: Some(cert.label.clone())
-            .filter(|l| !l.is_empty())
+            .filter(|l| !l.is_empty() && !stand_in)
             .or_else(|| existing.map(|m| m.label.clone()))
-            .unwrap_or_default(),
+            .unwrap_or_else(|| cert.label.clone()),
         agent: cert.agent,
         model: main
             .and_then(|f| f.facts.model.clone())
@@ -745,7 +749,10 @@ fn build_manifest(
                 .or(extras.last_status)
                 .map(|s| scrub::scrub(&s))
                 .or_else(|| existing.and_then(|m| m.death.last_status.clone())),
-            note: cert.note.as_deref().map(scrub::scrub),
+            note: latest_death
+                .and_then(|d| d.note.clone())
+                .or_else(|| cert.note.as_deref().map(scrub::scrub))
+                .or_else(|| existing.and_then(|m| m.death.note.clone())),
         },
         kickoff,
         last_words: main

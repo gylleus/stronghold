@@ -21,28 +21,22 @@ pub struct Removing<'a> {
     pub archive: Option<&'a str>,
 }
 
-/// The panes that ran in `w`: not live, not a dedicated home, and either holding a session a
-/// ghost already has (so it gets the archive path) or active since the graveyard began (so
-/// nothing older is backfilled).
-pub fn panes_in(
-    data_dir: &Path,
-    w: &Removing,
-    live_panes: &BTreeSet<String>,
-    buried: &BTreeSet<String>,
-    since_ms: i64,
-) -> Vec<Pane> {
+/// The session-map panes that ran in `w`, leaving out the dedicated homes.
+pub fn panes_in(data_dir: &Path, w: &Removing) -> Vec<Pane> {
     let text = std::fs::read_to_string(data_dir.join(SESSION_MAP_FILE)).unwrap_or_default();
-    let here: BTreeSet<String> = hook_records(&text)
-        .filter(|r| {
-            r.cwd.as_deref().is_some_and(|c| in_worktree(c, w.path))
-                || (!w.orca_id.is_empty() && r.worktree_id.as_deref() == Some(w.orca_id))
+    let mut here = BTreeSet::new();
+    let records: Vec<_> = hook_records(&text)
+        .inspect(|r| {
+            let in_w = r.cwd.as_deref().is_some_and(|c| in_worktree(c, w.path))
+                || (!w.orca_id.is_empty() && r.worktree_id.as_deref() == Some(w.orca_id));
+            if in_w && let Some(key) = &r.pane_key {
+                here.insert(key.clone());
+            }
         })
-        .filter_map(|r| r.pane_key)
         .collect();
-    reconcile::panes(hook_records(&text))
+    reconcile::panes(records.into_iter())
         .into_iter()
-        .filter(|p| here.contains(&p.key) && !live_panes.contains(&p.key))
-        .filter(|p| p.last_at_ms >= since_ms || p.session_ids.iter().any(|s| buried.contains(s)))
+        .filter(|p| here.contains(&p.key))
         .collect()
 }
 
@@ -71,15 +65,27 @@ pub fn certificates(
         .collect()
 }
 
-/// Queues `held` certificates for the dwarves of `w`; returns their ids for
-/// [`release`]. Best effort: a failure is logged and never stops the removal.
+/// Queues `held` certificates for those of `panes` (from [`panes_in`]) that are not live and
+/// either hold a session a ghost has, which then gets the archive path, or were active since
+/// the graveyard began; returns their ids for [`release`]. Best effort: a failure is logged and
+/// never stops the removal.
 pub fn hold(
     data_dir: &Path,
     root: Option<&Path>,
     w: &Removing,
+    panes: Vec<Pane>,
     live_panes: &BTreeSet<String>,
     now_ms: i64,
 ) -> Vec<String> {
+    let panes: Vec<Pane> = panes
+        .into_iter()
+        .filter(|p| !live_panes.contains(&p.key))
+        .collect();
+    if panes.is_empty() {
+        return Vec::new();
+    }
+    // No state yet: only panes holding a buried session qualify.
+    let since = reconcile::since_ms(data_dir).unwrap_or(now_ms);
     let buried: BTreeSet<String> = root
         .and_then(|r| Graveyard::open(r).ok())
         .and_then(|g| g.all_entries().ok())
@@ -87,9 +93,10 @@ pub fn hold(
         .flatten()
         .flat_map(|e| e.sessions)
         .collect();
-    // Before the graveyard's first run nothing new is buried.
-    let since = reconcile::since_ms(data_dir).unwrap_or(now_ms);
-    let panes = panes_in(data_dir, w, live_panes, &buried, since);
+    let panes: Vec<Pane> = panes
+        .into_iter()
+        .filter(|p| p.last_at_ms >= since || p.session_ids.iter().any(|s| buried.contains(s)))
+        .collect();
     if panes.is_empty() {
         return Vec::new();
     }
@@ -117,20 +124,14 @@ pub fn release(data_dir: &Path, ids: &[String], removed: bool, now_ms: i64) {
     if ids.is_empty() {
         return;
     }
-    let queue = Queue::in_dir(data_dir);
-    let entries: Vec<Entry> = queue
-        .latest()
-        .unwrap_or_default()
-        .into_iter()
-        .filter(|e| e.state == State::Held && ids.contains(&e.id))
-        .map(|e| Entry {
-            state: if removed { State::Pending } else { State::Done },
-            note: (!removed).then(|| "the worktree was kept".to_owned()),
-            at_ms: now_ms,
-            ..e
-        })
-        .collect();
-    if let Err(e) = queue.update(entries) {
+    let release = |entries: &[Entry]| {
+        entries
+            .iter()
+            .filter(|e| e.state == State::Held && ids.contains(&e.id))
+            .map(|e| e.clone().released(removed, now_ms))
+            .collect()
+    };
+    if let Err(e) = Queue::in_dir(data_dir).modify(release) {
         log::warn!("graveyard: releasing certificates: {e}");
     }
 }

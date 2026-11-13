@@ -1,9 +1,6 @@
-//! The reconciler: buries dwarves that died without Stronghold closing them (a closed tab, a
-//! crash, an exited agent), snapshots parked dwarves weekly, and buries idle transcripts
-//! before Claude's 30-day sweep deletes them. It runs inside the embalmer's job.
-//!
-//! Nothing that died before the graveyard first ran is buried here (Karl declined a
-//! backfill): [`State::since_ms`] marks that moment.
+//! Buries dwarves that died without Stronghold closing them (a closed tab, a crash, an exited
+//! agent), snapshots parked dwarves weekly and buries idle transcripts. Nothing older than
+//! [`State::since_ms`] is buried.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
@@ -42,11 +39,10 @@ const DEATHS: [Cause; 4] = [
 pub struct Inputs {
     /// Live dwarves, certified with a placeholder cause.
     pub live: Vec<DeathCertificate>,
-    pub live_handles: BTreeSet<String>,
     pub live_panes: BTreeSet<String>,
     /// Sessions mapped to live terminals: a dwarf whose session lives on hasn't vanished.
     pub live_sessions: BTreeSet<String>,
-    /// The terminal list is current. Nothing counts as vanished otherwise.
+    /// The terminal list is current. Nothing vanishes and nothing is snapshotted otherwise.
     pub fresh: bool,
     /// Parked dwarves, certified with a placeholder cause.
     pub parked: Vec<DeathCertificate>,
@@ -110,13 +106,6 @@ pub fn since_ms(data_dir: &Path) -> Option<i64> {
         .map(|s| s.since_ms)
 }
 
-/// Dedicated homes whose sessions are never buried.
-const HOMES: [&str; 3] = [
-    crate::envoy::session::HOME,
-    crate::inspector::session::HOME,
-    crate::lorekeeper::session::HOME,
-];
-
 /// A session-map pane: what ran in one Orca pane.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Pane {
@@ -148,12 +137,10 @@ pub fn panes(records: impl Iterator<Item = HookRecord>) -> Vec<Pane> {
             pane.worktree_id = r.worktree_id.or(pane.worktree_id.take());
         }
     }
-    let home = |cwd: &Option<String>| {
-        cwd.as_deref()
-            .and_then(|c| Path::new(c).file_name())
-            .is_some_and(|n| HOMES.iter().any(|h| n == *h))
-    };
-    panes.into_values().filter(|p| !home(&p.cwd)).collect()
+    panes
+        .into_values()
+        .filter(|p| !p.cwd.as_deref().is_some_and(super::certify::is_home))
+        .collect()
 }
 
 /// The session map in `data_dir`, as panes.
@@ -236,7 +223,9 @@ pub fn reconcile(
         );
     }
     out.extend(aging(state, &panes, &ghosts, sources, now_ms));
-    out.extend(parked(state, inputs, now_ms));
+    if inputs.fresh {
+        out.extend(parked(state, inputs, now_ms));
+    }
     out
 }
 
@@ -267,20 +256,15 @@ fn see(state: &mut State, inputs: &Inputs, now_ms: i64) {
     }
 }
 
-/// Seen dwarves gone from Orca twice in a row with no death recorded since they were first
-/// seen. Each one leaves `seen` once it is accounted for.
+/// Seen dwarves gone for [`MISSING_ROUNDS`] reconciles with no death recorded since they were
+/// first seen. Each one leaves `seen` once it is accounted for.
 fn vanished(state: &mut State, inputs: &Inputs, entries: &[Entry], now_ms: i64) -> Vec<Entry> {
     let live: BTreeSet<&str> = inputs.live.iter().map(|c| c.node_id.as_str()).collect();
     let mut out = Vec::new();
     state.seen.retain(|node, seen| {
         let c = &seen.cert;
+        // Its terminal still listed is not enough: an exited agent leaves a shell behind.
         let alive = live.contains(node.as_str())
-            || c.handle
-                .as_ref()
-                .is_some_and(|h| inputs.live_handles.contains(h))
-            || c.pane_key
-                .as_ref()
-                .is_some_and(|p| inputs.live_panes.contains(p))
             || c.session_ids
                 .iter()
                 .any(|s| inputs.live_sessions.contains(s));
@@ -290,6 +274,7 @@ fn vanished(state: &mut State, inputs: &Inputs, entries: &[Entry], now_ms: i64) 
         }
         let died = entries.iter().any(|e| {
             e.cert.node_id == *node
+                && e.counts()
                 && DEATHS.contains(&e.cert.cause)
                 && e.cert.died_at_ms >= seen.first_seen_ms
         });
@@ -323,6 +308,7 @@ fn unseen_panes(
 ) -> Vec<Pane> {
     let queued: BTreeSet<&str> = entries
         .iter()
+        .filter(|e| e.counts())
         .filter_map(|e| e.cert.pane_key.as_deref())
         .collect();
     let buried: BTreeSet<&str> = ghosts
@@ -338,8 +324,8 @@ fn unseen_panes(
         .collect()
 }
 
-/// Claude sessions of seen dwarves and of `panes` not written for [`AGING_MS`] and not held by
-/// a ghost at that write: buried before Claude's sweep deletes them.
+/// Claude sessions of seen dwarves and of `panes` idle for [`AGING_MS`] and not held by a
+/// ghost at that write.
 fn aging(
     state: &State,
     panes: &[Pane],

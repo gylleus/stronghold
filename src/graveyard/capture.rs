@@ -59,6 +59,8 @@ pub(crate) struct Finding {
     pub named: BTreeSet<String>,
     /// Transcripts left out because an SDK run (`claude -p`) wrote them.
     pub helpers: usize,
+    /// Named sessions whose transcript is missing or unreadable, maybe only for now.
+    pub unreadable: usize,
 }
 
 /// The dwarf's sessions for its agent.
@@ -99,6 +101,7 @@ fn find_claude(cert: &DeathCertificate, sources: &Sources, mut named: Vec<String
     let worktree = cert.worktree.as_deref().map(Path::new);
     let guessed = named.is_empty();
     let mut warnings = Vec::new();
+    let mut unreadable = 0;
     let infos: Vec<SessionInfo> = if guessed {
         // Sessions the map gives to another pane belong to another dwarf.
         let elsewhere: BTreeSet<&str> = others
@@ -119,6 +122,7 @@ fn find_claude(cert: &DeathCertificate, sources: &Sources, mut named: Vec<String
                 let info = locator.find_session(id, worktree);
                 if info.is_none() {
                     warnings.push(format!("Claude session {id} not found"));
+                    unreadable += 1;
                 }
                 info
             })
@@ -130,12 +134,14 @@ fn find_claude(cert: &DeathCertificate, sources: &Sources, mut named: Vec<String
         let path = &info.transcript_path;
         if !fs::symlink_metadata(path).is_ok_and(|m| m.is_file()) {
             warnings.push(format!("{} is not a plain file; skipped", path.display()));
+            unreadable += 1;
             continue;
         }
         let facts = match Facts::claude(path) {
             Ok(facts) => facts,
             Err(e) => {
                 warnings.push(format!("reading {}: {e}", path.display()));
+                unreadable += 1;
                 continue;
             }
         };
@@ -193,6 +199,7 @@ fn find_claude(cert: &DeathCertificate, sources: &Sources, mut named: Vec<String
         warnings,
         named: named.into_iter().collect(),
         helpers,
+        unreadable,
     }
 }
 
@@ -313,6 +320,7 @@ fn find_codex(cert: &DeathCertificate, sources: &Sources, named: Vec<String>) ->
         warnings,
         named: named.into_iter().collect(),
         helpers: 0,
+        unreadable: 0,
     }
 }
 
