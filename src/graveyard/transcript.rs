@@ -1,6 +1,6 @@
 //! One pass over a Claude transcript or a Codex rollout for the facts a ghost keeps: when it
 //! ran, where, the kickoff, its last words, and the PRs, beads and Ledger notes it touched.
-//! Text comes back raw; the epitaph scrubs it.
+//! Text comes back unscrubbed.
 
 use std::fs::File;
 use std::io::{self, BufRead, BufReader};
@@ -14,7 +14,7 @@ use crate::review::pr::PrRef;
 const MAX_LINKS: usize = 20;
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct Facts {
+pub(crate) struct Facts {
     /// Claude's `entrypoint`: `cli` for an interactive session.
     pub entrypoint: Option<String>,
     pub first_ts: Option<String>,
@@ -30,7 +30,6 @@ pub struct Facts {
     pub prs: Vec<String>,
     pub beads: Vec<String>,
     pub ledger_notes: Vec<String>,
-    /// Codex: the parent rollout a fork needs.
     pub forked_from: Option<String>,
 }
 
@@ -161,7 +160,7 @@ impl Facts {
             "edit_note" => str_at(input, "identifier"),
             _ => None,
         };
-        if let Some(note) = note {
+        if let Some(note) = note.filter(|_| self.ledger_notes.len() < MAX_LINKS) {
             push_unique(&mut self.ledger_notes, note.trim());
         }
         if tool == "Bash"

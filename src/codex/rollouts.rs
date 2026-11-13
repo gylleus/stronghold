@@ -200,7 +200,7 @@ pub(crate) fn in_worktree(cwd: &str, worktree: &str) -> bool {
 }
 
 /// Every `YYYY/MM/DD/rollout-*.jsonl` under `root`.
-fn rollout_files(root: &Path) -> Vec<PathBuf> {
+pub fn rollout_files(root: &Path) -> Vec<PathBuf> {
     let subdirs = |dir: &Path| -> Vec<PathBuf> {
         fs::read_dir(dir)
             .into_iter()
@@ -267,10 +267,11 @@ pub fn session_meta(path: &Path) -> Option<Meta> {
     read_meta(path).flatten()
 }
 
-/// The rollout of a session, of any source, found by its file name `rollout-<time>-<id>.jsonl`.
-pub fn find_rollout(root: &Path, session_id: &str) -> Option<PathBuf> {
+/// The rollout of a session, of any source, among `files` from [`rollout_files`], by its
+/// file name `rollout-<time>-<id>.jsonl`.
+pub fn find_rollout<'a>(files: &'a [PathBuf], session_id: &str) -> Option<&'a PathBuf> {
     let suffix = format!("-{session_id}.jsonl");
-    rollout_files(root).into_iter().find(|p| {
+    files.iter().find(|p| {
         p.file_name()
             .and_then(|n| n.to_str())
             .is_some_and(|n| n.ends_with(&suffix))

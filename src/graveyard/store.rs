@@ -1,6 +1,7 @@
 //! The graveyard on disk: a private root that is never cloud-synced or indexed by Spotlight,
-//! files only the user can read, and `index.jsonl`, locked like `crate::history::History`.
+//! and files only the user can read.
 
+use std::collections::BTreeMap;
 use std::fs::{self, DirBuilder, File, OpenOptions};
 use std::io::{self, Read, Write};
 use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt};
@@ -163,7 +164,7 @@ impl Index {
     }
 
     /// Every readable line in order; a torn line is skipped.
-    pub fn read_all(&self) -> Result<Vec<IndexEntry>> {
+    fn read_all(&self) -> Result<Vec<IndexEntry>> {
         if !self.path.exists() {
             return Ok(Vec::new());
         }
@@ -179,13 +180,11 @@ impl Index {
 
     /// The last line per ghost, forgotten ones included, newest death first.
     pub fn latest(&self) -> Result<Vec<IndexEntry>> {
-        let mut latest: Vec<IndexEntry> = Vec::new();
+        let mut latest: BTreeMap<String, IndexEntry> = BTreeMap::new();
         for entry in self.read_all()? {
-            match latest.iter_mut().find(|e| e.ghost_id == entry.ghost_id) {
-                Some(slot) => *slot = entry,
-                None => latest.push(entry),
-            }
+            latest.insert(entry.ghost_id.clone(), entry);
         }
+        let mut latest: Vec<IndexEntry> = latest.into_values().collect();
         latest.sort_by(|a, b| {
             b.died_at_ms
                 .cmp(&a.died_at_ms)
@@ -218,6 +217,7 @@ impl Index {
         }
         file.write_all(&line)?;
         file.sync_all()?;
+        File::open(self.path.parent().unwrap_or(Path::new(".")))?.sync_all()?;
         Ok(())
     }
 }

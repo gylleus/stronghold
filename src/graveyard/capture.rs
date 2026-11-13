@@ -25,7 +25,7 @@ const MAX_LINEAGE: usize = 16;
 
 /// A session file found for a dwarf, not yet copied.
 #[derive(Debug, Clone)]
-pub struct Found {
+pub(crate) struct Found {
     pub agent: Agent,
     pub id: String,
     pub role: Role,
@@ -98,9 +98,16 @@ fn find_claude(cert: &DeathCertificate, sources: &Sources) -> Finding {
     }
     let worktree = cert.worktree.as_deref().map(Path::new);
     let named = !ids.is_empty();
+    let mut warnings = Vec::new();
     let infos: Vec<SessionInfo> = if named {
         ids.iter()
-            .filter_map(|id| locator.find_session(id, worktree))
+            .filter_map(|id| {
+                let info = locator.find_session(id, worktree);
+                if info.is_none() {
+                    warnings.push(format!("Claude session {id} not found"));
+                }
+                info
+            })
             .collect()
     } else {
         // Sessions the map gives to another pane belong to another dwarf.
@@ -123,10 +130,17 @@ fn find_claude(cert: &DeathCertificate, sources: &Sources) -> Finding {
             fs::symlink_metadata(&info.transcript_path).is_ok_and(|m| m.file_type().is_file())
         })
         .filter_map(|info| {
-            let facts = Facts::claude(&info.transcript_path).ok()?;
-            // `claude -p` helpers are not the dwarf. A named session only needs to not be
-            // one; a guess from the worktree must positively be interactive.
+            let facts = match Facts::claude(&info.transcript_path) {
+                Ok(facts) => facts,
+                Err(e) => {
+                    warnings.push(format!("reading {}: {e}", info.transcript_path.display()));
+                    return None;
+                }
+            };
+            // SDK runs (`claude -p` helpers) are not the dwarf. A named session only needs
+            // to not be one; a guess from the worktree must positively be interactive.
             let keep = match facts.entrypoint.as_deref() {
+                Some(entrypoint) if named => !entrypoint.starts_with("sdk"),
                 Some(entrypoint) => entrypoint == "cli",
                 None => named,
             };
@@ -171,7 +185,7 @@ fn find_claude(cert: &DeathCertificate, sources: &Sources) -> Finding {
     }
     Finding {
         found,
-        warnings: Vec::new(),
+        warnings,
         candidate_ids: ids.into_iter().map(str::to_owned).collect(),
     }
 }
@@ -224,11 +238,12 @@ fn files_under(dir: &Path) -> Vec<PathBuf> {
 
 fn find_codex(cert: &DeathCertificate, sources: &Sources) -> Finding {
     let root = &sources.codex_sessions;
+    let files = rollouts::rollout_files(root);
     let mut warnings = Vec::new();
     let mut paths: Vec<PathBuf> = Vec::new();
     for id in cert.session_ids.iter().filter(|id| valid_id(id)) {
-        match rollouts::find_rollout(root, id) {
-            Some(path) => paths.push(path),
+        match rollouts::find_rollout(&files, id) {
+            Some(path) => paths.push(path.clone()),
             None => warnings.push(format!("Codex rollout {id} not found")),
         }
     }
@@ -264,8 +279,8 @@ fn find_codex(cert: &DeathCertificate, sources: &Sources) -> Finding {
             ));
             break;
         }
-        match rollouts::find_rollout(root, &parent)
-            .and_then(|p| codex_found(root, &p, Role::Lineage))
+        match rollouts::find_rollout(&files, &parent)
+            .and_then(|p| codex_found(root, p, Role::Lineage))
         {
             Some(f) => {
                 parents.extend(f.facts.forked_from.clone());
@@ -473,8 +488,8 @@ pub fn extras(cert: &DeathCertificate, sources: &Sources, ghost_dir: &Path) -> E
                 Vec::new()
             }
         };
-    reports.retain(|r| report_of(r, cert));
     let dwarves = dwarf_ids(cert);
+    reports.retain(|r| report_of(r, cert, &dwarves));
     let history = crate::history::History::new(data);
     let events: Vec<crate::history::Event> = match history.read() {
         Ok(snapshot) => snapshot
@@ -482,7 +497,10 @@ pub fn extras(cert: &DeathCertificate, sources: &Sources, ghost_dir: &Path) -> E
             .into_iter()
             .filter(|e| e.visible())
             .filter(|e| {
-                dwarves.contains(&e.dwarf) || e.report.as_ref().is_some_and(|r| report_of(r, cert))
+                dwarves.contains(&e.dwarf)
+                    || e.report
+                        .as_ref()
+                        .is_some_and(|r| report_of(r, cert, &dwarves))
             })
             .collect(),
         Err(e) => {
@@ -531,10 +549,14 @@ fn dwarf_ids(cert: &DeathCertificate) -> BTreeSet<String> {
     ids
 }
 
-/// Whether a report came from this dwarf, matched as `AgentReports::acknowledge_closed` does.
-fn report_of(r: &crate::agent_reports::Report, cert: &DeathCertificate) -> bool {
+/// Whether a report came from this dwarf.
+fn report_of(
+    r: &crate::agent_reports::Report,
+    cert: &DeathCertificate,
+    dwarves: &BTreeSet<String>,
+) -> bool {
     let o = &r.origin;
-    dwarf_ids(cert).contains(&r.node_id)
+    dwarves.contains(&r.node_id)
         || cert
             .handle
             .as_ref()

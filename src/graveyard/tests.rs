@@ -379,7 +379,6 @@ fn epitaph_holds_the_facts_and_no_secrets() {
     assert!(!index.contains(TOKEN));
     assert!(ghost.dir.join("stronghold/reports.json").exists());
     assert!(ghost.dir.join("stronghold/status-summary.json").exists());
-    // The same manifest always renders the same epitaph.
     let m = fx.graveyard.get(&ghost.ghost_id).unwrap().unwrap().manifest;
     assert_eq!(epitaph::render(&m), text);
 }
@@ -587,6 +586,21 @@ fn burying_again_updates_the_same_ghost() {
     let roles: Vec<_> = m.sessions.iter().map(|s| (s.id.as_str(), s.role)).collect();
     assert_eq!(roles, [(NEW, Role::Main), (OLD, Role::Cleared)]);
     assert_eq!(m.kickoff.as_deref(), Some("Start."));
+
+    // Claude swept the first transcript; the kickoff stays the dwarf's first one.
+    let encoded = encode_project_dir(Path::new(WT));
+    fs::remove_file(
+        fx.sources
+            .claude_projects
+            .join(encoded)
+            .join(format!("{OLD}.jsonl")),
+    )
+    .unwrap();
+    c.cause = Cause::Aging;
+    fx.graveyard.bury(&c, &fx.sources).unwrap();
+    let m = fx.graveyard.get(&first.ghost_id).unwrap().unwrap().manifest;
+    assert_eq!(m.kickoff.as_deref(), Some("Start."));
+    assert_eq!(m.sessions.len(), 2, "the swept session's copy stays");
 }
 
 #[test]
@@ -607,6 +621,11 @@ fn a_dwarf_without_a_session_still_gets_a_ghost() {
     let again = fx.graveyard.bury(&c, &fx.sources).unwrap();
     assert_eq!(again.ghost_id, ghost.ghost_id);
     assert_eq!(fx.graveyard.list().unwrap().len(), 1);
+
+    // Once a session turns up, the dwarf gets its own `<agent>:<main>` ghost.
+    fx.transcript(WT, OLD, &[user("2026-11-09T08:00:00Z", "Found.")], DIED);
+    let found = fx.graveyard.bury(&c, &fx.sources).unwrap();
+    assert_eq!(found.ghost_id, format!("claude:{OLD}"));
 }
 
 #[test]
@@ -767,4 +786,94 @@ fn a_torn_index_line_hides_nothing_else() {
     let list = fx.graveyard.list().unwrap();
     assert_eq!(list.len(), 1);
     assert!(list[0].pinned);
+}
+
+#[test]
+fn a_guessed_session_never_ties_a_dwarf_to_another_ghost() {
+    let fx = Fixture::new();
+    fx.transcript(
+        WT,
+        OLD,
+        &[user("2026-11-09T08:00:00Z", "First dwarf.")],
+        DIED - DAY,
+    );
+    fx.map(&[(PANE, OLD, "startup", 1000)]);
+    let first = fx
+        .graveyard
+        .bury(&cert(Agent::Claude), &fx.sources)
+        .unwrap();
+
+    // A second dwarf in the same worktree, with no session-map line: the worktree fallback
+    // also finds the first dwarf's transcript.
+    fx.transcript(
+        WT,
+        NEW,
+        &[user("2026-11-10T08:00:00Z", "Second dwarf.")],
+        DIED,
+    );
+    let mut second = cert(Agent::Claude);
+    second.node_id = "term:t2".into();
+    second.handle = Some("t2".into());
+    second.pane_key = None;
+    second.cause = Cause::Vanished;
+    let ghost = fx.graveyard.bury(&second, &fx.sources).unwrap();
+    assert_eq!(ghost.ghost_id, format!("claude:{NEW}"));
+    let m = fx.graveyard.get(&ghost.ghost_id).unwrap().unwrap().manifest;
+    let ids: Vec<_> = m.sessions.iter().map(|s| s.id.as_str()).collect();
+    assert_eq!(ids, [NEW]);
+    assert!(
+        m.warnings.iter().any(|w| w.contains(OLD)),
+        "{:?}",
+        m.warnings
+    );
+    assert_eq!(fx.graveyard.list().unwrap().len(), 2);
+
+    // Forgetting the first dwarf doesn't block the second one's burials.
+    fx.graveyard.forget(&first.ghost_id, false).unwrap();
+    let again = fx.graveyard.bury(&second, &fx.sources).unwrap();
+    assert_eq!(again.ghost_id, ghost.ghost_id);
+    assert!(again.reburied);
+}
+
+#[test]
+fn prune_goes_on_past_a_ghost_deleted_by_hand() {
+    let fx = Fixture::new();
+    let mut ids = Vec::new();
+    for n in 0..2 {
+        let wt = format!("{WT}-{n}");
+        let id = format!("ffffffff-0000-4000-8000-00000000000{n}");
+        fx.transcript(&wt, &id, &[user("2026-01-01T08:00:00Z", "Old work.")], DIED);
+        let mut c = cert(Agent::Claude);
+        c.node_id = format!("term:q{n}");
+        c.pane_key = None;
+        c.worktree = Some(wt);
+        c.died_at_ms = DIED - (300 - n) * DAY;
+        ids.push(fx.graveyard.bury(&c, &fx.sources).unwrap());
+    }
+    fs::remove_dir_all(&ids[0].dir).unwrap();
+    assert!(fx.graveyard.get(&ids[0].ghost_id).unwrap().is_none());
+    let pruned = fx
+        .graveyard
+        .prune(DIED, &RetentionPolicy::default())
+        .unwrap();
+    assert_eq!(
+        pruned.ghosts,
+        [ids[0].ghost_id.clone(), ids[1].ghost_id.clone()]
+    );
+    assert!(pruned.failed.is_empty());
+    assert!(fx.graveyard.list().unwrap().iter().all(|e| !e.soul_kept));
+    fx.graveyard.forget(&ids[0].ghost_id, false).unwrap();
+    assert_eq!(fx.graveyard.list().unwrap().len(), 1);
+}
+
+#[test]
+fn a_folder_left_by_a_failed_burial_is_reused() {
+    let fx = Fixture::new();
+    fx.transcript(WT, OLD, &[user("2026-11-09T08:00:00Z", "Go.")], DIED);
+    let mut c = cert(Agent::Claude);
+    c.pane_key = None;
+    let planned = fx.graveyard.plan(&c, &fx.sources).unwrap();
+    fs::create_dir_all(planned.dir.join("soul")).unwrap();
+    let ghost = fx.graveyard.bury(&c, &fx.sources).unwrap();
+    assert_eq!(ghost.dir, planned.dir);
 }

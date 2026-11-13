@@ -1,6 +1,7 @@
-//! How long souls are kept (Karl's decision, 2026-11-13): 180 days, within a 10 GB cap.
-//! Pruning deletes only `soul/`; the manifest, epitaph, eulogy and index entry stay, so a
-//! séance still works. Pinned ghosts are never pruned.
+//! Pruning deletes only `soul/`; the manifest, epitaph and index entry stay, so a séance still
+//! works. Pinned ghosts are never pruned.
+
+use std::fs;
 
 use anyhow::Result;
 
@@ -12,7 +13,7 @@ const DAY_MS: i64 = 24 * 60 * 60 * 1000;
 pub struct RetentionPolicy {
     /// Souls of dwarves dead longer than this are pruned.
     pub soul_max_age_ms: i64,
-    /// Then the oldest souls are pruned until the kept ones fit.
+    /// Then the oldest unpinned souls are pruned while the kept total exceeds this.
     pub soul_cap_bytes: u64,
 }
 
@@ -30,6 +31,8 @@ impl Default for RetentionPolicy {
 pub struct Pruned {
     pub ghosts: Vec<String>,
     pub freed_bytes: u64,
+    /// Ghosts that could not be pruned, with why; the rest went ahead.
+    pub failed: Vec<String>,
 }
 
 impl Graveyard {
@@ -49,10 +52,26 @@ impl Graveyard {
             if !too_old && total <= policy.soul_cap_bytes {
                 continue;
             }
-            let dir = self.ghost_dir(entry)?;
-            let mut manifest = super::read_manifest(&dir)?;
-            drop_soul(&dir, &mut manifest)?;
-            self.save(&dir, &entry.dir, &manifest)?;
+            // A folder deleted by hand has no soul left to prune; the index learns that.
+            if fs::symlink_metadata(store::inside(&self.root, &entry.dir)?).is_err() {
+                self.index().append(&IndexEntry {
+                    soul_kept: false,
+                    soul_bytes: 0,
+                    ..entry.clone()
+                })?;
+                total = total.saturating_sub(entry.soul_bytes);
+                pruned.ghosts.push(entry.ghost_id.clone());
+                continue;
+            }
+            let result = self.ghost_dir(entry).and_then(|dir| {
+                let mut manifest = super::read_manifest(&dir)?;
+                drop_soul(&dir, &mut manifest)?;
+                self.save(&dir, &entry.dir, &manifest)
+            });
+            if let Err(e) = result {
+                pruned.failed.push(format!("{}: {e:#}", entry.ghost_id));
+                continue;
+            }
             total = total.saturating_sub(entry.soul_bytes);
             pruned.freed_bytes += entry.soul_bytes;
             pruned.ghosts.push(entry.ghost_id.clone());

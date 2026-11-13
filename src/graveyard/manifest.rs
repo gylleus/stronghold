@@ -40,7 +40,7 @@ pub enum Cause {
 }
 
 impl Cause {
-    pub fn as_str(self) -> &'static str {
+    pub fn label(self) -> &'static str {
         match self {
             Self::Closed => "closed",
             Self::Finished => "finished",
@@ -61,8 +61,7 @@ pub struct FinishInfo {
     pub pr_url: Option<String>,
 }
 
-/// Everything Stronghold knows about a dwarf at the moment it dies. Small and serde, so a
-/// queue can persist it until the burial runs.
+/// Everything Stronghold knows about a dwarf at the moment it dies.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DeathCertificate {
     pub node_id: String,
@@ -123,6 +122,18 @@ pub enum Role {
     Earlier,
     /// A Codex parent named by `forked_from_id`, needed to resume a fork.
     Lineage,
+}
+
+impl Role {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Main => "main",
+            Self::Cleared => "cleared",
+            Self::Compacted => "compacted",
+            Self::Earlier => "earlier",
+            Self::Lineage => "lineage",
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -194,7 +205,7 @@ pub struct Links {
     pub ledger_notes: Vec<String>,
 }
 
-/// A report to Karl, as the epitaph shows it.
+/// A report to Karl.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ReportLine {
     pub at_ms: i64,

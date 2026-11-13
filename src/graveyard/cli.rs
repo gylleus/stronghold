@@ -88,13 +88,13 @@ fn bury(args: &[String]) -> Result<()> {
             ..base.clone()
         };
         let plan = graveyard.plan(&cert, &sources)?;
-        if !plan.found.is_empty() {
-            certs.push((cert, plan));
-        }
+        certs.push((cert, plan));
     }
-    if certs.is_empty() {
-        let plan = graveyard.plan(&base, &sources)?;
-        certs.push((base, plan));
+    // Every agent with sessions here, else one ghost with no soul.
+    if certs.iter().any(|(_, plan)| !plan.found.is_empty()) {
+        certs.retain(|(_, plan)| !plan.found.is_empty());
+    } else {
+        certs.truncate(1);
     }
     for (cert, plan) in certs {
         if dry_run {
@@ -133,7 +133,7 @@ fn print_plan(plan: &Burial) {
     for f in &plan.found {
         println!(
             "  {:<9} {} {:>9}  {}{}",
-            format!("{:?}", f.role).to_lowercase(),
+            f.role.label(),
             f.id,
             mb(f.bytes()),
             f.path.display(),
@@ -176,7 +176,7 @@ fn list(args: &[String]) -> Result<()> {
         println!(
             "{}  {:<16} {:<6} {name} ({}) · {} · soul {soul} · {}",
             super::epitaph::local_time(e.died_at_ms),
-            e.cause.as_str(),
+            e.cause.label(),
             e.agent.as_str(),
             e.label,
             e.repo.as_deref().unwrap_or("-"),

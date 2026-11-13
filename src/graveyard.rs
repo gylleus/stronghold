@@ -1,13 +1,12 @@
 //! The graveyard: where a dead dwarf's soul (its agent session files) is kept, gzipped and
 //! checksummed, with a manifest and a deterministic epitaph, so it can be summoned later.
-//! See `docs/graveyard-design.md`. This module only stores and restores; hooks, tools and UI
-//! build on [`Graveyard`].
+//! See `docs/graveyard-design.md`.
 //!
 //! ```text
 //! <root>/                               0700, with .metadata_never_index
 //!   index.jsonl                         one line per change; the last line per ghost wins
 //!   YYYY/MM/<date>-<slug>-<id8>/
-//!     manifest.json  epitaph.md         eulogy.md comes later
+//!     manifest.json  epitaph.md
 //!     soul/claude/<project dir>/<session>.jsonl.gz, <session>/…   (mirrors ~/.claude/projects)
 //!     soul/codex/sessions/YYYY/MM/DD/rollout-….jsonl.gz           (mirrors ~/.codex/sessions)
 //!     stronghold/                       session-map lines, status, reports, history
@@ -31,15 +30,14 @@ use std::path::{Component, Path, PathBuf};
 
 use anyhow::{Context, Result, bail};
 
-pub use capture::Found;
 pub use cli::run_cli;
 pub use manifest::{
     Agent, Cause, DeathCertificate, EulogyState, FinishInfo, IndexEntry, Manifest, Role,
     SessionEntry, SoulFile,
 };
 pub use retention::{Pruned, RetentionPolicy};
-pub use transcript::Facts;
 
+use capture::Found;
 use manifest::{Death, OrcaInfo, WorktreeInfo};
 use store::Index;
 
@@ -122,7 +120,7 @@ pub struct RestoredFile {
 
 /// What a burial would do; [`Graveyard::bury`] carries it out.
 #[derive(Debug, Clone)]
-pub struct Burial {
+pub(crate) struct Burial {
     pub ghost_id: String,
     /// The ghost dir.
     pub dir: PathBuf,
@@ -193,11 +191,14 @@ impl Graveyard {
         }
     }
 
-    /// The manifest and epitaph of a living ghost.
+    /// The manifest and epitaph of a living ghost; `None` also when its folder is gone.
     pub fn get(&self, ghost_id: &str) -> Result<Option<Ghost>> {
         let Some(entry) = self.list()?.into_iter().find(|e| e.ghost_id == ghost_id) else {
             return Ok(None);
         };
+        if fs::symlink_metadata(store::inside(&self.root, &entry.dir)?).is_err() {
+            return Ok(None);
+        }
         let dir = self.ghost_dir(&entry)?;
         let manifest = read_manifest(&dir)?;
         let epitaph = fs::read_to_string(dir.join("epitaph.md")).unwrap_or_default();
@@ -209,7 +210,7 @@ impl Graveyard {
     }
 
     /// Works out the ghost, its dir and the files a burial would copy, without writing.
-    pub fn plan(&self, cert: &DeathCertificate, sources: &Sources) -> Result<Burial> {
+    pub(crate) fn plan(&self, cert: &DeathCertificate, sources: &Sources) -> Result<Burial> {
         let mut finding = capture::find(cert, sources);
         let entries: Vec<IndexEntry> = self
             .index()
@@ -217,37 +218,35 @@ impl Graveyard {
             .into_iter()
             .filter(|e| e.agent == cert.agent)
             .collect();
+        // Only sessions named for this dwarf (certificate, session map) tie it to a ghost; a
+        // session guessed from the worktree may be another dwarf's.
+        let named = &finding.candidate_ids;
         let main = finding
             .found
             .iter()
             .find(|f| f.role == Role::Main)
             .map(|f| f.id.clone());
-        let mut candidates = finding.candidate_ids.clone();
-        candidates.extend(
-            finding
-                .found
-                .iter()
-                .filter(|f| f.role != Role::Lineage)
-                .map(|f| f.id.clone()),
-        );
         let target = main
             .as_ref()
             .and_then(|m| {
                 let id = format!("{}:{m}", cert.agent.as_str());
-                entries
-                    .iter()
-                    .find(|e| e.ghost_id == id || e.sessions.contains(m))
+                entries.iter().find(|e| {
+                    (e.ghost_id == id || e.sessions.contains(m))
+                        && (named.contains(m) || e.node_id == cert.node_id)
+                })
             })
             .or_else(|| {
                 entries
                     .iter()
-                    .filter(|e| e.sessions.iter().any(|s| candidates.contains(s)))
+                    .filter(|e| e.sessions.iter().any(|s| named.contains(s)))
                     .max_by_key(|e| e.died_at_ms)
             })
             .or_else(|| {
+                // Only a burial with no session falls back to the node: one with a session
+                // gets its own `<agent>:<main>` ghost.
                 entries
                     .iter()
-                    .filter(|e| e.node_id == cert.node_id)
+                    .filter(|e| main.is_none() && e.node_id == cert.node_id)
                     .max_by_key(|e| e.died_at_ms)
             });
         if let Some(target) = target.filter(|t| t.forgotten)
@@ -260,15 +259,13 @@ impl Graveyard {
         }
 
         // A session belongs to one ghost only; lineage may be shared by several forks.
-        let ghost_id = target.map(|t| t.ghost_id.clone());
+        let target_id = target.map(|t| t.ghost_id.as_str());
         finding.found.retain(|f| {
-            let owner = (f.role != Role::Lineage)
-                .then(|| {
-                    entries.iter().find(|e| {
-                        Some(&e.ghost_id) != ghost_id.as_ref() && e.sessions.contains(&f.id)
-                    })
-                })
-                .flatten();
+            let owner = entries.iter().find(|e| {
+                f.role != Role::Lineage
+                    && Some(e.ghost_id.as_str()) != target_id
+                    && e.sessions.contains(&f.id)
+            });
             if let Some(owner) = owner {
                 finding.warnings.push(format!(
                     "session {} already belongs to {}; left there",
@@ -277,17 +274,27 @@ impl Graveyard {
             }
             owner.is_none()
         });
+        if !finding.found.iter().any(|f| f.role == Role::Main)
+            && let Some(newest) = finding.found.iter_mut().find(|f| f.role != Role::Lineage)
+        {
+            newest.role = Role::Main;
+        }
 
-        let living = target.filter(|t| !t.forgotten);
-        let ghost_id = ghost_id.unwrap_or_else(|| match &main {
-            Some(main) => format!("{}:{main}", cert.agent.as_str()),
-            None => format!("node:{}:{}", cert.node_id, cert.died_at_ms),
-        });
-        let (rel_dir, existing) = match living {
-            Some(entry) => {
-                let dir = self.ghost_dir(entry)?;
-                (entry.dir.clone(), read_manifest(&dir).ok())
+        let ghost_id = match (target, finding.found.iter().find(|f| f.role == Role::Main)) {
+            (Some(target), _) => target.ghost_id.clone(),
+            (None, Some(main)) => format!("{}:{}", cert.agent.as_str(), main.id),
+            (None, None) => format!("node:{}:{}", cert.node_id, cert.died_at_ms),
+        };
+        let (rel_dir, existing) = match target.filter(|t| !t.forgotten) {
+            // A ghost dir deleted by hand is recreated where the index says it was.
+            Some(entry) if !self.root.join(&entry.dir).exists() => {
+                store::inside(&self.root, &entry.dir)?;
+                (entry.dir.clone(), None)
             }
+            Some(entry) => (
+                entry.dir.clone(),
+                read_manifest(&self.ghost_dir(entry)?).ok(),
+            ),
             None => (self.new_dir(cert, &finding.found, &ghost_id), None),
         };
         Ok(Burial {
@@ -325,9 +332,10 @@ impl Graveyard {
             when.strftime("%Y/%m"),
             when.strftime("%Y-%m-%d")
         );
+        // A folder without a manifest is left from a burial that failed; reuse it.
         let free = |dir: &str| {
             let path = self.root.join(dir);
-            !path.exists() || read_manifest(&path).is_ok_and(|m| m.ghost_id == ghost_id)
+            read_manifest(&path).map_or(true, |m| m.ghost_id == ghost_id)
         };
         std::iter::once(base.clone())
             .chain((2..).map(|n| format!("{base}-{n}")))
@@ -357,12 +365,6 @@ impl Graveyard {
         let existing = burial.existing.as_ref();
         let mut sessions: Vec<SessionEntry> =
             existing.map(|m| m.sessions.clone()).unwrap_or_default();
-        let has_main = burial.found.iter().any(|f| f.role == Role::Main);
-        if has_main {
-            for s in sessions.iter_mut().filter(|s| s.role == Role::Main) {
-                s.role = Role::Earlier;
-            }
-        }
         for f in &burial.found {
             let copied = store::inside(dir, &f.ghost_path)
                 .and_then(|dest| Ok(capture::copy_gz(&f.path, &dest, &f.ghost_path)?));
@@ -403,6 +405,11 @@ impl Graveyard {
                 forked_from: f.facts.forked_from.clone(),
                 companions,
             };
+            if entry.role == Role::Main {
+                for s in sessions.iter_mut().filter(|s| s.role == Role::Main) {
+                    s.role = Role::Earlier;
+                }
+            }
             match old {
                 Some(i) => sessions[i] = entry,
                 None => sessions.push(entry),
@@ -443,7 +450,10 @@ impl Graveyard {
         let pick = |new: Option<String>, old: fn(&Manifest) -> Option<String>| {
             new.or_else(|| existing.and_then(old))
         };
-        let kickoff = pick(raw_kickoff.map(quote_text), |m| m.kickoff.clone());
+        // A dwarf's kickoff never changes, even when its first transcript is gone.
+        let kickoff = existing
+            .and_then(|m| m.kickoff.clone())
+            .or_else(|| raw_kickoff.map(quote_text));
         let name = cert
             .name
             .clone()
@@ -561,7 +571,6 @@ impl Graveyard {
         })
     }
 
-    /// Writes the epitaph and manifest, then indexes the ghost.
     fn save(&self, dir: &Path, rel_dir: &str, manifest: &Manifest) -> Result<()> {
         store::write_private(
             &dir.join("epitaph.md"),
@@ -603,8 +612,11 @@ impl Graveyard {
         }
         let _lock = store::lock_ghosts(&self.root)?;
         let entry = self.entry(ghost_id)?;
-        let dir = self.ghost_dir(&entry)?;
-        fs::remove_dir_all(&dir).with_context(|| format!("removing {}", dir.display()))?;
+        let dir = store::inside(&self.root, &entry.dir)?;
+        if fs::symlink_metadata(&dir).is_ok() {
+            let dir = self.ghost_dir(&entry)?;
+            fs::remove_dir_all(&dir).with_context(|| format!("removing {}", dir.display()))?;
+        }
         self.index().append(&IndexEntry {
             forgotten: true,
             soul_kept: false,
@@ -626,29 +638,29 @@ impl Graveyard {
         let roots = [&sources.claude_projects, &sources.codex_sessions];
         let mut sessions: Vec<&SessionEntry> = manifest.sessions.iter().collect();
         sessions.sort_by_key(|s| s.role != Role::Lineage);
-        let mut out = Vec::new();
-        for file in sessions
+        let files: Vec<&SoulFile> = sessions
             .iter()
             .flat_map(|s| std::iter::once(&s.file).chain(&s.companions))
-        {
-            let path = &file.original_path;
-            let allowed = path.is_absolute()
-                && path
-                    .components()
-                    .all(|c| !matches!(c, Component::ParentDir))
-                && roots.iter().any(|r| path.starts_with(r));
-            if !allowed {
-                bail!(
-                    "refusing to restore outside the session roots: {}",
-                    path.display()
-                );
-            }
-            out.push(RestoredFile {
-                path: path.clone(),
-                outcome: restore_file(&dir, file)?,
-            });
+            .collect();
+        if let Some(bad) = files.iter().map(|f| &f.original_path).find(|path| {
+            !path.is_absolute()
+                || path.components().any(|c| matches!(c, Component::ParentDir))
+                || !roots.iter().any(|r| path.starts_with(r))
+        }) {
+            bail!(
+                "refusing to restore outside the session roots: {}",
+                bad.display()
+            );
         }
-        Ok(out)
+        files
+            .into_iter()
+            .map(|file| {
+                Ok(RestoredFile {
+                    path: file.original_path.clone(),
+                    outcome: restore_file(&dir, file)?,
+                })
+            })
+            .collect()
     }
 }
 
@@ -739,7 +751,7 @@ fn kickoff_of(found: &[Found]) -> Option<&str> {
         .and_then(|f| f.facts.kickoff.as_deref())
 }
 
-/// Scrubbed and shortened, for the manifest.
+/// Scrubbed and shortened.
 fn quote_text(text: &str) -> String {
     epitaph::shorten(&scrub::scrub(text), epitaph::MAX_QUOTE)
 }

@@ -23,12 +23,21 @@ pub fn name_from_kickoff(kickoff: &str) -> Option<String> {
     kickoff.match_indices(", a dwarf").find_map(|(end, _)| {
         let before = &kickoff[..end];
         let name = before[before.rfind(INTRO)? + INTRO.len()..].trim();
-        let plausible = (2..=60).contains(&name.chars().count())
-            && name
-                .chars()
-                .all(|c| c.is_alphabetic() || " .'-".contains(c));
-        plausible.then(|| name.to_owned())
+        plausible_name(name).then(|| name.to_owned())
     })
+}
+
+/// Capitalised words, with a full stop only after a title such as "Mr.".
+fn plausible_name(name: &str) -> bool {
+    const TITLES: [&str; 7] = ["Mr.", "Mrs.", "Ms.", "Dr.", "St.", "Jr.", "Sr."];
+    (2..=60).contains(&name.chars().count())
+        && name.starts_with(|c: char| c.is_uppercase())
+        && name
+            .chars()
+            .all(|c| c.is_alphabetic() || " .'-".contains(c))
+        && name
+            .split_whitespace()
+            .all(|word| !word.contains('.') || TITLES.contains(&word))
 }
 
 /// Local `YYYY-MM-DD HH:MM`.
@@ -70,7 +79,6 @@ fn shell_quote(s: &str) -> String {
     }
 }
 
-/// The epitaph for `m`.
 pub fn render(m: &Manifest) -> String {
     let mut out = String::new();
     let title = m.name.as_deref().unwrap_or(&m.label);
@@ -103,7 +111,7 @@ pub fn render(m: &Manifest) -> String {
     facts.push(format!(
         "Died: {} ({})",
         local_time(m.death.at_ms),
-        m.death.cause.as_str()
+        m.death.cause.label()
     ));
     let mut agent = vec![m.agent.as_str().to_owned()];
     agent.extend(m.model.clone());
@@ -135,7 +143,7 @@ pub fn render(m: &Manifest) -> String {
         let _ = writeln!(
             out,
             "- Cause: {}. No finish was recorded.",
-            m.death.cause.as_str()
+            m.death.cause.label()
         );
     }
     if let Some(status) = &m.death.last_status {
@@ -220,6 +228,18 @@ mod tests {
         assert_eq!(
             name_from_kickoff("You are a worker. You are Sir Testwell, a dwarf of the hold."),
             Some("Sir Testwell".into())
+        );
+        assert_eq!(
+            name_from_kickoff("You are Mr. Gravekeeper, a dwarf."),
+            Some("Mr. Gravekeeper".into())
+        );
+        assert_eq!(
+            name_from_kickoff("You are the coordinator. Ask Sir Bob, a dwarf of the hold."),
+            None
+        );
+        assert_eq!(
+            name_from_kickoff("You are Bob. Ask Sir Bob, a dwarf."),
+            None
         );
         assert_eq!(name_from_kickoff("You are in a dwarf hold"), None);
         assert_eq!(name_from_kickoff("You are x/y, a dwarf"), None);
