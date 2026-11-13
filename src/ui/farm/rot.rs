@@ -304,7 +304,7 @@ pub fn shapes(motes: &[Mote], foot: Pos2, height: f32, facing_right: bool, px: f
                 // Both wings in one bar behind the body: raised, or spread level.
                 let lift = if wings_up { -side * 0.8 } else { 0.0 };
                 out.push(Shape::rect_filled(
-                    Rect::from_center_size(at + vec2(0.0, lift), vec2(side * 3.0, side * 0.7)),
+                    Rect::from_center_size(at + vec2(0.0, lift), vec2(side * 2.4, side * 0.5)),
                     0.0,
                     WING.gamma_multiply(mote.alpha.clamp(0.0, 1.0)),
                 ));
