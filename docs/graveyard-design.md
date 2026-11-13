@@ -223,7 +223,7 @@ text, served by the `graveyard` MCP tool.
   "death": { "at_ms": 0, "cause": "closed|finished|worktree_removed|vanished|aging|manual",
              "finish_outcome": "done", "finish_summary": "…", "last_status": "…" },
   "sessions": [
-    { "agent": "claude", "id": "4ace2c30-…", "role": "main|cleared|compacted|subagent|lineage",
+    { "agent": "claude", "id": "4ace2c30-…", "role": "main|cleared|subagent|lineage",
       "original_path": "~/.claude/projects/-private-…/4ace2c30-….jsonl",
       "ghost_path": "soul/claude/-private-…/4ace2c30-….jsonl.gz",
       "bytes": 273424, "sha256": "…", "first_ts": "…", "last_ts": "…", "cwd": "…",
@@ -295,8 +295,9 @@ way.
 
 **Which sessions belong to a dwarf:**
 
-- Claude: every session id in `session-map.jsonl` for its pane key. `clear` and `compact` start
-  new ids, and the newest is `main`. If the map has nothing, fall back to `SessionLocator` by
+- Claude: every session id in `session-map.jsonl` for its pane key. `clear` starts a new id, but
+  `compact` keeps the same one (seen in live session-map data by P1, 2026-11-13). The newest id is
+  `main`. If the map has nothing, fall back to `SessionLocator` by
   worktree cwd, keeping `entrypoint: cli` only.
 - Codex: the mapped rollout plus its `forked_from_id` chain.
 
