@@ -60,6 +60,11 @@ impl Action {
         Action::KnockedOut,
     ];
 
+    /// Whether the dwarf lies on its back.
+    pub fn lying(self) -> bool {
+        matches!(self, Action::Sleep | Action::KnockedOut)
+    }
+
     /// Whether the pose changes over time.
     pub fn moves(self) -> bool {
         matches!(
@@ -346,13 +351,12 @@ pub fn pose(action: Action, t: f64) -> Pose {
     }
 }
 
-/// One step and drag of a risen dwarf's walk, seconds: slower than the living's 0.56.
+/// One step and drag of a risen dwarf's walk, seconds: slower than the living walk.
 pub const SHAMBLE_CYCLE: f64 = 0.9;
 
-/// A risen dwarf's pose for `action` at `t`. Standing or waiting, it reaches forward with empty
-/// hands; walking, it shambles, striding with one foot and dragging the other; its head hangs
-/// to one side throughout. The lead foot lands a quarter into each [`SHAMBLE_CYCLE`], the dragged one
-/// three quarters in.
+/// A risen dwarf's pose for `action` at `t`: head hung to one side, arms forward while it stands
+/// or waits. Walking, the lead foot lands a quarter into each [`SHAMBLE_CYCLE`] and the dragged
+/// one three quarters in.
 pub fn shamble(action: Action, t: f64) -> Pose {
     const TILT: f32 = 0.16;
     let reach = Pose {

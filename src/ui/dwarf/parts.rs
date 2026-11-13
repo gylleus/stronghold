@@ -19,7 +19,7 @@ const BRASS: Color32 = Color32::from_rgb(0xc8, 0x96, 0x3c);
 const FLAME: Color32 = Color32::from_rgb(0xff, 0xb0, 0x30);
 const FLAME_CORE: Color32 = Color32::from_rgb(0xff, 0xf0, 0xb0);
 const BANDANA: Color32 = Color32::from_rgb(0xa8, 0x34, 0x2a);
-/// A risen dwarf's eye glow and its bright core.
+/// A risen dwarf's eye glow.
 const GLOW: Color32 = Color32::from_rgb(0xb6, 0xe4, 0x8a);
 const GLOW_CORE: Color32 = Color32::from_rgb(0xf0, 0xff, 0xd8);
 const STITCH: Color32 = Color32::from_rgb(0x3b, 0x3b, 0x33);
@@ -77,7 +77,7 @@ fn tatters(p: &mut Piece, look: &Look) {
     };
     let (left, right) = (-16.5 * g, 17.5 * g);
     let mut points = vec![pos2(right, top), pos2(left, top)];
-    // Uneven teeth: a long one, a stub, a long one...
+    // Odd points are tooth tips at `depth`; even ones are notches at 0.3 × `depth`.
     for (i, (k, depth)) in [
         (0.0, 0.6),
         (0.12, 1.0),
@@ -1456,6 +1456,39 @@ mod tests {
         pixel, pose,
     };
     use eframe::egui::Rect;
+
+    /// The seam shows on every face it is given: no beard, brow or hat covers it.
+    #[test]
+    fn stitches_show_on_every_face() {
+        let still = pose(Action::Still, 0.0);
+        for s in 0..120 {
+            let render = |stitches: bool| {
+                let mut look = Look::for_role(Role::Miner, s);
+                look.extras.stitches = stitches;
+                let mut shapes = Vec::new();
+                cutout::draw(
+                    &mut shapes,
+                    &head(&look, &still),
+                    Xf::IDENTITY,
+                    &Finish::INK,
+                );
+                pixel::rasterize(
+                    &shapes,
+                    Rect::from_min_size(pos2(-15.0, -100.0), vec2(50.0, 60.0)),
+                    [50, 60],
+                    2,
+                )
+            };
+            let (plain, stitched) = (render(false), render(true));
+            let changed = plain
+                .pixels
+                .iter()
+                .zip(&stitched.pixels)
+                .filter(|(a, b)| a != b)
+                .count();
+            assert!(changed >= 6, "seed {s}: {changed}");
+        }
+    }
 
     #[test]
     fn elder_faces_never_reveal_eyes_in_any_pose() {

@@ -1,7 +1,6 @@
 //! Rot coming off a risen dwarf ([`crate::risen`]): flies round its head, stink lines off its
-//! shoulders, dust where it shambles and grave smoke at its feet. Like the gold burst, these are
-//! pure functions of the dwarf's seed, the time and its pose, with no stored particle state, so
-//! the 3D hold samples the same frames as the farm.
+//! shoulders, dust where it shambles, crumbs of earth and grave smoke at its feet. Pure
+//! functions of the dwarf's seed, the time and its pose, with no stored particle state.
 
 use std::f32::consts::{PI, TAU};
 
@@ -9,8 +8,8 @@ use eframe::egui::{Color32, Pos2, Rect, Shape, Stroke, Vec2, pos2, vec2};
 
 use crate::ui::dwarf::SHAMBLE_CYCLE;
 
-/// At most this many motes come off one zombie.
-pub const MAX_MOTES: usize = 12;
+/// At most this many shapes come off one zombie.
+pub const MAX_SHAPES: usize = 12;
 /// Below this on-screen height, in points, a zombie has no flies; the stink lines stay.
 pub const FLY_MIN_HEIGHT: f32 = 22.0;
 /// How long the grave smoke stays thick after rising, seconds.
@@ -22,10 +21,13 @@ pub const SMOKE_FLAT: f32 = 0.38;
 /// The rising burst, seconds.
 pub const RISING_S: f32 = 1.6;
 
-/// Where the flies circle, in dwarf heights from the foot.
+/// Where the flies circle, in dwarf heights from the foot: over the head standing, beside it
+/// lying on its back.
 const HEAD: Vec2 = vec2(0.05, -0.8);
-/// The shoulders the stink lines rise from, behind the head.
+const HEAD_LYING: Vec2 = vec2(-0.23, -0.42);
+/// Where the stink lines rise from: the shoulders behind the head, or the chest lying down.
 const SHOULDERS: [Vec2; 2] = [vec2(-0.17, -0.5), vec2(-0.3, -0.42)];
+const CHEST_LYING: [Vec2; 2] = [vec2(0.02, -0.3), vec2(-0.1, -0.32)];
 
 const FLY: Color32 = Color32::from_rgb(0x1e, 0x1a, 0x16);
 const WING: Color32 = Color32::from_rgb(0xd8, 0xdd, 0xe0);
@@ -42,7 +44,9 @@ pub struct Rot {
     /// Seconds on its animation clock, the one its pose uses.
     pub t: f64,
     pub walking: bool,
-    /// Its on-screen height, points.
+    /// On its back, asleep or knocked out.
+    pub lying: bool,
+    /// Its height on screen, points, after the farm's zoom.
     pub height: f32,
     /// Seconds since it rose.
     pub risen_s: f64,
@@ -101,20 +105,25 @@ impl Mote {
     }
 }
 
-/// What `rot` gives off: at most [`MAX_MOTES`].
+/// What `rot` gives off; drawn, at most [`MAX_SHAPES`] shapes.
 pub fn frame(rot: &Rot) -> Vec<Mote> {
     let mut out = Vec::new();
     let (seed, t) = (rot.seed, rot.t);
+    let (head, shoulders) = if rot.lying {
+        (HEAD_LYING, CHEST_LYING)
+    } else {
+        (HEAD, SHOULDERS)
+    };
     if rot.still {
         if rot.height >= FLY_MIN_HEIGHT {
             out.push(Mote {
                 kind: Kind::Fly { wings_up: true },
-                at: HEAD + vec2(0.24, -0.04),
+                at: head + vec2(0.24, -0.04),
                 size: 0.018,
                 alpha: 1.0,
             });
         }
-        for (i, base) in SHOULDERS.into_iter().enumerate() {
+        for (i, base) in shoulders.into_iter().enumerate() {
             out.push(Mote {
                 kind: Kind::Stink {
                     wave: i as f32 * 1.3,
@@ -127,9 +136,9 @@ pub fn frame(rot: &Rot) -> Vec<Mote> {
         return out;
     }
     if rot.height >= FLY_MIN_HEIGHT {
-        flies(&mut out, seed, t);
+        flies(&mut out, head, seed, t);
     }
-    for (i, base) in SHOULDERS.into_iter().enumerate() {
+    for (i, base) in shoulders.into_iter().enumerate() {
         let k = (t / STINK_S + i as f64 * 0.5 + unit(seed, 30) as f64).fract() as f32;
         out.push(Mote {
             kind: Kind::Stink {
@@ -149,9 +158,9 @@ pub fn frame(rot: &Rot) -> Vec<Mote> {
     out
 }
 
-/// Two or three flies on uneven loops round the head, wings flickering. Now and then the first
+/// Two or three flies on uneven loops round `head`, wings flickering. Now and then the first
 /// wanders off and comes back.
-fn flies(out: &mut Vec<Mote>, seed: u64, t: f64) {
+fn flies(out: &mut Vec<Mote>, head: Vec2, seed: u64, t: f64) {
     let t32 = t as f32;
     for i in 0..2 + (seed % 2) as usize {
         let fi = i as f32;
@@ -160,7 +169,7 @@ fn flies(out: &mut Vec<Mote>, seed: u64, t: f64) {
         let angle = turn * speed * t32 + TAU * unit(seed, 10 + i as u64);
         let breathe = 1.0 + 0.3 * (t32 * 3.1 + fi * 1.7).sin();
         let mut radius = vec2(0.24, 0.1) * breathe;
-        let mut centre = HEAD + vec2(0.0, 0.04 * (t32 * 4.3 + fi).sin());
+        let mut centre = head + vec2(0.0, 0.04 * (t32 * 4.3 + fi).sin());
         if i == 0 {
             let away = wander(seed, t);
             radius *= 1.0 + 1.6 * away;
@@ -184,8 +193,7 @@ fn wander(seed: u64, t: f64) -> f32 {
     if u < 0.2 { (PI * u / 0.2).sin() } else { 0.0 }
 }
 
-/// A puff at each footfall of the shamble: the lead foot a quarter into the cycle, the dragged
-/// one three quarters in.
+/// A puff at each of [`shamble`](crate::ui::dwarf::shamble)'s footfalls.
 fn dust(out: &mut Vec<Mote>, t: f64) {
     let half = SHAMBLE_CYCLE / 2.0;
     let since = t - SHAMBLE_CYCLE * 0.25;
@@ -220,17 +228,16 @@ fn crumb(out: &mut Vec<Mote>, seed: u64, t: f64) {
     }
 }
 
-/// Low smoke at its feet: three wisps while it is fresh from the grave, then a puff now and
-/// then.
+/// Low smoke at its feet: two wisps while it is fresh from the grave, then a puff now and then.
 fn smoke(out: &mut Vec<Mote>, seed: u64, t: f64, risen_s: f64) {
     let t32 = t as f32;
     if risen_s < FRESH_S {
-        for i in 0..3 {
+        for i in 0..2 {
             let fi = i as f32;
             out.push(Mote {
                 kind: Kind::Smoke,
                 at: vec2(
-                    -0.22 + 0.22 * fi + 0.05 * (0.7 * t32 + 2.0 * fi).sin(),
+                    -0.16 + 0.3 * fi + 0.05 * (0.7 * t32 + 2.0 * fi).sin(),
                     -0.02 - 0.02 * (0.9 * t32 + fi).sin(),
                 ),
                 size: 0.08 + 0.025 * (1.1 * t32 + fi).sin(),
@@ -267,19 +274,18 @@ pub fn shapes(motes: &[Mote], foot: Pos2, height: f32, facing_right: bool, px: f
             Kind::Fly { wings_up } => {
                 let at = place(mote.at);
                 let side = (mote.size * height * 2.0).max(px);
+                // Both wings in one bar behind the body: raised, or spread level.
+                let lift = if wings_up { -side * 0.8 } else { 0.0 };
+                out.push(Shape::rect_filled(
+                    Rect::from_center_size(at + vec2(0.0, lift), vec2(side * 3.0, side * 0.7)),
+                    0.0,
+                    WING.gamma_multiply(mote.alpha.clamp(0.0, 1.0)),
+                ));
                 out.push(Shape::rect_filled(
                     Rect::from_center_size(at, Vec2::splat(side)),
                     0.0,
                     color,
                 ));
-                let lift = if wings_up { -side } else { -side * 0.4 };
-                for wing in [-side, side] {
-                    out.push(Shape::rect_filled(
-                        Rect::from_center_size(at + vec2(wing, lift), Vec2::splat(side)),
-                        0.0,
-                        WING,
-                    ));
-                }
             }
             Kind::Stink { .. } => {
                 let points = mote.line().map(place).to_vec();
@@ -310,7 +316,7 @@ pub fn shapes(motes: &[Mote], foot: Pos2, height: f32, facing_right: bool, px: f
 
 /// Earth bursting out of a grave as a zombie climbs from it, `age` seconds in: clods on the gold
 /// burst's arc and a plume of grave smoke, sized for a dwarf `height` points tall standing on
-/// `origin`. For the graveyard's climb-out; empty before and after.
+/// `origin`. Empty outside 0..[`RISING_S`].
 pub fn rising(origin: Pos2, height: f32, age: f32) -> Vec<Shape> {
     if !(0.0..RISING_S).contains(&age) {
         return Vec::new();
@@ -370,6 +376,7 @@ mod tests {
             seed,
             t,
             walking: false,
+            lying: false,
             height: 40.0,
             risen_s: 10.0,
             still: false,
@@ -394,7 +401,8 @@ mod tests {
                         };
                         let motes = frame(&r);
                         assert_eq!(motes, frame(&r));
-                        assert!(motes.len() <= MAX_MOTES, "{}", motes.len());
+                        let drawn = shapes(&motes, pos2(0.0, 0.0), 40.0, true, 1.0).len();
+                        assert!(drawn <= MAX_SHAPES, "{drawn}");
                         let flies = count(&motes, |k| matches!(k, Kind::Fly { .. }));
                         assert!((2..=3).contains(&flies), "{flies}");
                         assert_eq!(count(&motes, |k| matches!(k, Kind::Stink { .. })), 2);
@@ -479,6 +487,25 @@ mod tests {
             }
         }
         assert!(far > 0.45, "a fly wanders: {far}");
+    }
+
+    #[test]
+    fn a_zombie_on_its_back_has_its_flies_low_beside_it() {
+        let mean_fly_height = |lying| {
+            let ys: Vec<f32> = (0..200)
+                .flat_map(|i| {
+                    frame(&Rot {
+                        lying,
+                        ..rot(4, i as f64 * 0.1)
+                    })
+                })
+                .filter(|m| matches!(m.kind, Kind::Fly { .. }))
+                .map(|m| m.at.y)
+                .collect();
+            ys.iter().sum::<f32>() / ys.len() as f32
+        };
+        assert!(mean_fly_height(true) > -0.5, "{}", mean_fly_height(true));
+        assert!(mean_fly_height(false) < -0.7, "{}", mean_fly_height(false));
     }
 
     #[test]

@@ -1,14 +1,15 @@
-//! Risen dwarves: agents summoned back from the graveyard (`docs/graveyard-design.md` 4.4). A
-//! risen dwarf runs in a new terminal, so it has a new node id; this overlay links that id to
-//! the dwarf it was, so the hold draws it with its old face, undead.
+//! Risen dwarves: agents summoned back from the graveyard. A risen dwarf runs in a new terminal,
+//! so it has a new node id; this overlay links that id to the dwarf it was, so the hold draws it
+//! with its old face, undead.
 //!
 //! The risen set lives in `<data dir>/risen.json`, keyed by the new node id (`term:<handle>`),
-//! like [`crate::park`]'s `parked.json`: it survives restarts and the MCP process can read it.
-//! Summoning marks an entry; an entry whose terminal is gone is dropped.
+//! like [`crate::park`]'s `parked.json`, so it survives restarts. Another process may write the
+//! file; it is reread when it changes. An entry whose terminal is gone is dropped.
 
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
+use std::time::SystemTime;
 
 use jiff::tz::TimeZone;
 use serde::{Deserialize, Serialize};
@@ -62,6 +63,8 @@ impl RisenAgent {
 pub struct Risings {
     path: Option<PathBuf>,
     entries: Vec<RisenAgent>,
+    /// The file's modification time when last read or written.
+    modified: Option<SystemTime>,
 }
 
 impl Risings {
@@ -73,10 +76,20 @@ impl Risings {
     /// The risen set saved at `path` (empty when missing or unreadable); changes are saved
     /// there.
     pub fn load(path: PathBuf) -> Self {
-        let entries = read(&path);
         Self {
+            modified: modified(&path),
+            entries: read(&path),
             path: Some(path),
-            entries,
+        }
+    }
+
+    /// Rereads the file if something else changed it since it was last read or written.
+    pub fn refresh(&mut self) {
+        let Some(path) = &self.path else { return };
+        let now = modified(path);
+        if now != self.modified {
+            self.entries = read(path);
+            self.modified = now;
         }
     }
 
@@ -94,14 +107,17 @@ impl Risings {
 
     /// Marks `entry`'s node risen, replacing an earlier entry for the same node.
     pub fn mark(&mut self, entry: RisenAgent) {
+        self.refresh();
         self.entries.retain(|e| e.node_id != entry.node_id);
         self.entries.push(entry);
         self.save();
     }
 
-    /// Drops agents whose terminal is no longer in a clean poll's terminal list, and returns
-    /// them. A poll with errors or no terminals at all proves nothing and drops none.
+    /// Rereads a changed file, then drops agents whose terminal is no longer in a clean poll's
+    /// terminal list, and returns them. A poll with errors or no terminals at all proves
+    /// nothing and drops none.
     pub fn prune_gone(&mut self, data: &ClanData) -> Vec<RisenAgent> {
+        self.refresh();
         if !data.errors.is_empty() || data.terminals.is_empty() {
             return Vec::new();
         }
@@ -115,13 +131,17 @@ impl Risings {
         gone
     }
 
-    fn save(&self) {
-        if let Some(path) = &self.path
-            && let Err(e) = write(path, &self.entries)
-        {
+    fn save(&mut self) {
+        let Some(path) = &self.path else { return };
+        if let Err(e) = write(path, &self.entries) {
             log::warn!("{}: {e}", path.display());
         }
+        self.modified = modified(path);
     }
+}
+
+fn modified(path: &Path) -> Option<SystemTime> {
+    fs::metadata(path).and_then(|m| m.modified()).ok()
 }
 
 fn read(path: &Path) -> Vec<RisenAgent> {
@@ -205,6 +225,27 @@ mod tests {
         assert!(Risings::load(path.clone()).is_risen(&NodeId::terminal("t9")));
         fs::write(&path, "not json").unwrap();
         assert!(Risings::load(path).entries().is_empty());
+    }
+
+    /// An entry written by another process shows up, and isn't lost to a later save.
+    #[test]
+    fn a_file_changed_elsewhere_is_reread_before_saving() {
+        let dir = TempDir::new().unwrap();
+        let path = dir.path().join(FILE);
+        let mut risings = Risings::load(path.clone());
+        risings.mark(entry("t1", 1));
+
+        let mut other = Risings::load(path.clone());
+        other.mark(entry("t2", 2));
+        // Filesystem clocks can be coarse: make the change visible.
+        let file = fs::File::options().write(true).open(&path).unwrap();
+        file.set_modified(SystemTime::now() + std::time::Duration::from_secs(5))
+            .unwrap();
+
+        risings.prune_gone(&data(&["t1", "t2"]));
+        assert!(risings.is_risen(&NodeId::terminal("t2")));
+        risings.mark(entry("t3", 3));
+        assert_eq!(Risings::load(path).entries().len(), 3);
     }
 
     #[test]

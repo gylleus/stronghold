@@ -2,7 +2,7 @@
 //! and a hat-tip farewell share the hold's dwarf art and death-frame timing.
 use super::{
     Figures,
-    art::{self, DwarfLayer, PosedFigure},
+    art::{DwarfLayer, PosedFigure},
     death::{self, Body},
     layout::{Scene, Spot},
     motion,
@@ -221,17 +221,7 @@ impl Celebrations {
 }
 
 fn look(body: Option<Body>, seed: u64) -> Look {
-    let role = match body.map(|b| b.kind) {
-        Some(crate::model::NodeKind::Coordinator | crate::model::NodeKind::Attendant) => {
-            Role::Foreman
-        }
-        _ => Role::Miner,
-    };
-    let mut look = Look::for_role(role, seed);
-    if let Some(body) = body {
-        art::dress(&mut look, body.coat);
-    }
-    look
+    body.map_or_else(|| Look::for_role(Role::Miner, seed), |b| b.look())
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -391,6 +381,7 @@ mod tests {
                 coat: super::super::sprites::Coat::Plain,
                 alpha: 1.0,
                 seed: 1,
+                risen: false,
             },
             start_s: 10.0,
             still,

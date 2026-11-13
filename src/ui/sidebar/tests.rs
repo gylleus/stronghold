@@ -517,7 +517,7 @@ fn a_risen_loose_terminal_carries_its_rising() {
     let groups = repo_groups(&s);
     let rows: Vec<&LooseRow> = groups.iter().flat_map(|g| &g.loose).collect();
     let row = rows.iter().find(|r| r.id == id("loose")).unwrap();
-    assert_eq!(row.risen.as_ref(), Some(&risen));
+    assert_eq!(row.risen, Some(risen.caption()));
     assert!(
         rows.iter()
             .filter(|r| r.id != id("loose"))

@@ -232,8 +232,7 @@ impl World {
         out
     }
 
-    /// Rot coming off risen dwarves: the same frames the farm draws ([`rot::frame`]), as flat
-    /// quads facing the camera.
+    /// [`rot::frame`]'s motes for each risen dwarf, as flat quads facing the camera.
     pub(super) fn rot_mesh(
         &self,
         scene: &Scene,
@@ -245,24 +244,29 @@ impl World {
         let mut out = Vec::new();
         let now_ms = crate::ui::farm::now_ms();
         for dwarf in scene.dwarves.iter().take(MAX_DWARVES) {
-            let Some(risen) = &dwarf.risen else {
+            let Some(risen) = dwarf
+                .risen
+                .as_ref()
+                .filter(|_| self.rot_visible(dwarf, camera))
+            else {
                 continue;
             };
             let height = self.body_height(dwarf);
             let foot = self.command_center(dwarf, now, still, cheers) - Vec3::Y * height * 0.5;
-            if !self.effect_visible(foot + Vec3::Y * height * 0.5, camera) {
-                continue;
-            }
             let key = dwarf.id.as_str();
-            let motes = rot::frame(&rot::Rot {
+            let action =
+                crate::ui::farm::dwarf_action(dwarf, false, dwarf.pose == Pose::Carry, false);
+            let mut motes = rot::frame(&rot::Rot {
                 seed: crate::ui::dwarf::seed_of(key),
                 t: crate::ui::farm::art::clock(key, now),
                 // Billboards stand still, and only nearby ones get effects: flies always show.
                 walking: false,
+                lying: action.lying(),
                 height: rot::FLY_MIN_HEIGHT,
                 risen_s: (now_ms - risen.risen_at_ms) as f64 / 1000.0,
                 still,
             });
+            motes.iter_mut().for_each(|m| m.alpha *= dwarf.alpha);
             let dir = if dwarf.facing_right { 1.0 } else { -1.0 };
             let right = camera.right();
             let place = |v: glam::Vec2| {
@@ -351,10 +355,21 @@ impl World {
         self.torches
             .iter()
             .any(|at| self.effect_visible(*at + Vec3::Y * 0.35, camera))
-            || scene.dwarves.iter().take(MAX_DWARVES).any(|d| {
-                self.active_miner(d, camera)
-                    || (d.risen.is_some() && self.effect_visible(self.foot(d) + Vec3::Y, camera))
-            })
+            || scene
+                .dwarves
+                .iter()
+                .take(MAX_DWARVES)
+                .any(|d| self.active_miner(d, camera) || self.rot_visible(d, camera))
+    }
+
+    /// Whether `dwarf` is risen and near enough to give off rot.
+    fn rot_visible(&self, dwarf: &Dwarf, camera: &Camera) -> bool {
+        dwarf.risen.is_some()
+            && dwarf.alpha > 0.0
+            && self.effect_visible(
+                self.foot(dwarf) + Vec3::Y * self.body_height(dwarf) * 0.5,
+                camera,
+            )
     }
 
     pub fn animated_mesh(&self, scene: &Scene, camera: &Camera, time: f32) -> Vec<Vertex> {

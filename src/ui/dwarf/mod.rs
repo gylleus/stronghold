@@ -217,7 +217,7 @@ pub struct Extras {
     pub pipe: bool,
     pub earring: bool,
     pub scar: bool,
-    /// A stitched seam across the cheek, on a dwarf brought back from the grave.
+    /// A stitched seam across the cheek.
     pub stitches: bool,
 }
 
@@ -448,8 +448,8 @@ impl Look {
         }
     }
 
-    /// The same dwarf back from the graveyard: mossy skin, ashen hair and beard, faded clothes,
-    /// stitches, a torn hem and glowing eyes. Its face and kit stay its own.
+    /// The same dwarf back from the graveyard: undead colours and marks; its face and kit stay
+    /// its own.
     pub fn risen(self) -> Self {
         Self {
             skin: grey(self.skin, 1.0).lerp_to_gamma(MOSS, 0.55),

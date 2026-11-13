@@ -859,6 +859,7 @@ impl FarmView {
         let pops = self.pops.frames(now_s);
         let effects = Effects {
             still,
+            zoom: pulse_transform.scaling,
             ripples: &self.ripples,
             births: &self.births,
             king_busy: self.king_busy,
@@ -1157,7 +1158,13 @@ impl FarmView {
         if self.file_activity.active() || self.command_pulses.active(now_s) {
             ui.ctx()
                 .request_repaint_after(std::time::Duration::from_millis(33));
-        } else if !still && scene.dwarves.iter().any(|d| d.risen.is_some()) {
+        } else if !still
+            && scene
+                .dwarves
+                .iter()
+                .zip(&placed)
+                .any(|(d, at)| d.risen.is_some() && rect.contains(camera_transform * at.pos))
+        {
             // Flies and stink lines move at the pixel dwarves' rate.
             ui.ctx()
                 .request_repaint_after(std::time::Duration::from_millis(83));
@@ -1761,6 +1768,7 @@ impl FarmView {
                 coat: Coat::new(dwarf.agent.as_ref()),
                 alpha: dwarf.alpha,
                 seed: dwarf::seed_of(face_key(dwarf)),
+                risen: dwarf.risen.is_some(),
             });
             current.insert(&dwarf.id, at);
             placed.push(at);
@@ -2176,11 +2184,11 @@ fn paint_dwarves(
             }
             continue;
         }
-        if let Some(frame) = effects
+        let cheer = effects
             .pr_cheers
             .frame(&dwarf.id, now_s, effects.still)
-            .filter(|frame| !frame.still && dwarf.pose != Pose::Sleep)
-        {
+            .filter(|frame| !frame.still && dwarf.pose != Pose::Sleep);
+        if let Some(frame) = cheer {
             let pose = frame.pose();
             figures.dwarves.paint_posed(
                 painter,
@@ -2202,17 +2210,20 @@ fn paint_dwarves(
         }
         if let Some(risen) = &dwarf.risen {
             let height = dwarf.size * 0.95 * figure.look.role.scale();
-            let motes = rot::frame(&rot::Rot {
+            let mut motes = rot::frame(&rot::Rot {
                 seed: dwarf::seed_of(figure.key),
                 t: art::clock(figure.key, now_s),
                 walking,
-                height,
+                lying: cheer.is_none() && figure.action.lying(),
+                height: height * effects.zoom,
                 risen_s: (now_ms() - risen.risen_at_ms) as f64 / 1000.0,
                 still: effects.still,
             });
+            motes.iter_mut().for_each(|m| m.alpha *= dwarf.alpha);
+            let lift = cheer.map_or(0.0, |f| f.lift()) * dwarf.size;
             painter.extend(rot::shapes(
                 &motes,
-                cell.center_bottom(),
+                cell.center_bottom() - vec2(0.0, lift),
                 height,
                 facing_right,
                 px,
@@ -2412,21 +2423,10 @@ fn paint_falls(
         let Some(frame) = fall.frame(scene.rect, now_s) else {
             continue;
         };
-        let role = match fall.body.kind {
-            crate::model::NodeKind::Coordinator | crate::model::NodeKind::Attendant => {
-                Role::Foreman
-            }
-            crate::model::NodeKind::Envoy => Role::RunePriest,
-            crate::model::NodeKind::Lorekeeper => Role::Librarian,
-            crate::model::NodeKind::Inspector => Role::Inspector,
-            _ => Role::Miner,
-        };
-        let mut dwarf = Look::for_role(role, fall.body.seed);
-        art::dress(&mut dwarf, fall.body.coat);
         let key = format!("fall {}", fall.body.seed);
         let figure = Figure {
             key: &key,
-            look: dwarf,
+            look: fall.body.look(),
             action: Action::KnockedOut,
             upside_down: frame.upside_down,
             facing_right: fall.body.facing_right,
@@ -2446,6 +2446,8 @@ const SLEEP_BOB: [f32; 4] = [0.0, 1.0, 2.0, 1.0];
 /// The effects running this frame, from [`FarmView`].
 struct Effects<'a> {
     still: bool,
+    /// The farm's zoom: points on screen per farm point.
+    zoom: f32,
     ripples: &'a [Ripple],
     births: &'a [f64],
     king_busy: bool,

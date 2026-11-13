@@ -81,7 +81,7 @@ fn look(seed: u64, risen: bool) -> Look {
     if risen { look.risen() } else { look }
 }
 
-/// Paints a zombie's rot the way the hold does, through `mapper` when a palette is chosen.
+/// Paints a zombie's rot, mapped to `mapper`'s palette when there is one.
 fn paint_rot(
     painter: &egui::Painter,
     mapper: &mut Option<Mapper>,
@@ -173,6 +173,7 @@ fn closeups(gpu: &headless::Gpu, path: &str, dark: bool, palette: &str, pixels: 
                                 seed: stronghold::ui::dwarf::seed_of(&key),
                                 t: art::clock(&key, now),
                                 walking: action == Action::Walk,
+                                lying: false,
                                 height: cell.height() * 0.95,
                                 risen_s: 30.0,
                                 still: false,
@@ -255,6 +256,7 @@ fn farm_sizes(gpu: &headless::Gpu, path: &str) {
                                 seed: stronghold::ui::dwarf::seed_of(&key),
                                 t: art::clock(&key, 7.0),
                                 walking: false,
+                                lying: false,
                                 height: cell.height() * 0.95,
                                 risen_s: 30.0,
                                 still: false,
@@ -294,7 +296,8 @@ fn node(name: &str, kind: NodeKind, state: NodeState) -> Node {
     }
 }
 
-/// Two living terminals and two risen ones: one of each waiting on Karl, one of each at work.
+/// Two living terminals and two risen ones: one of each waiting on the user, one of each at
+/// work.
 fn clan() -> ClanSnapshot {
     let mut snapshot = ClanSnapshot::default();
     snapshot

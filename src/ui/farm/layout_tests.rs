@@ -1303,6 +1303,7 @@ fn a_dead_dwarf_falls_to_the_bottom() {
         coat: super::sprites::Coat::Plain,
         alpha: 1.0,
         seed: 0,
+        risen: false,
     };
     let fall = Fall {
         body,

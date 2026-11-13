@@ -8,8 +8,8 @@ use std::hash::BuildHasher;
 use eframe::egui::{Color32, Painter, Pos2, Rect, Shape, Stroke, Vec2, vec2};
 
 use super::{Figures, art, death::Body, layout::Scene, motion};
-use crate::model::{NodeId, NodeKind};
-use crate::ui::dwarf::{self, Action, Look, Role, Tool};
+use crate::model::NodeId;
+use crate::ui::dwarf::{self, Action, Tool};
 
 const FLIGHT_S: f64 = 0.55;
 const HIT_S: f64 = 0.22;
@@ -115,18 +115,9 @@ impl Throws {
             let at = motion::from_unit(t.body.at, scene.rect);
             let size = t.body.size;
             if t.shows_body(now_s) {
-                let role = match t.body.kind {
-                    NodeKind::Coordinator | NodeKind::Attendant => Role::Foreman,
-                    NodeKind::Envoy => Role::RunePriest,
-                    NodeKind::Lorekeeper => Role::Librarian,
-                    NodeKind::Inspector => Role::Inspector,
-                    _ => Role::Miner,
-                };
-                let mut look = Look::for_role(role, t.body.seed);
-                art::dress(&mut look, t.body.coat);
                 let figure = art::Figure {
                     key: id.as_str(),
-                    look,
+                    look: t.body.look(),
                     action: Action::Still,
                     upside_down: false,
                     facing_right: t.body.facing_right,
@@ -189,13 +180,14 @@ mod tests {
 
     fn body() -> Body {
         Body {
-            kind: NodeKind::Terminal,
+            kind: crate::model::NodeKind::Terminal,
             at: Pos2::ZERO,
             size: 24.0,
             facing_right: true,
             coat: Coat::Plain,
             alpha: 1.0,
             seed: 42,
+            risen: false,
         }
     }
 

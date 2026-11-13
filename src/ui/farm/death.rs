@@ -6,6 +6,7 @@ use eframe::egui::{Pos2, Rect, pos2};
 
 use super::motion;
 use super::sprites::Coat;
+use crate::ui::dwarf::{Look, Role};
 
 /// From the hop to hitting the bottom.
 pub const FALL_S: f64 = 1.0;
@@ -29,8 +30,27 @@ pub struct Body {
     pub facing_right: bool,
     pub coat: Coat,
     pub alpha: f32,
-    /// Picks the dwarf drawn in its place ([`crate::ui::dwarf::seed_of`] its id).
+    /// Picks the dwarf drawn in its place ([`crate::ui::dwarf::seed_of`] its face key).
     pub seed: u64,
+    /// It had risen from the graveyard, and goes down undead.
+    pub risen: bool,
+}
+
+impl Body {
+    /// The dwarf drawn in its place: its role, face and livery, undead if it had risen.
+    pub fn look(&self) -> Look {
+        use crate::model::NodeKind;
+        let role = match self.kind {
+            NodeKind::Coordinator | NodeKind::Attendant => Role::Foreman,
+            NodeKind::Envoy => Role::RunePriest,
+            NodeKind::Lorekeeper => Role::Librarian,
+            NodeKind::Inspector => Role::Inspector,
+            _ => Role::Miner,
+        };
+        let mut look = Look::for_role(role, self.seed);
+        super::art::dress(&mut look, self.coat);
+        if self.risen { look.risen() } else { look }
+    }
 }
 
 /// A dead dwarf falling, from `start_s`.

@@ -72,7 +72,7 @@ pub fn dress(look: &mut Look, coat: Coat) {
 const PIXEL_FPS: f64 = 12.0;
 
 /// The animation clock of the dwarf keyed `key` at `now_s`: stepped at [`PIXEL_FPS`] and offset
-/// by a phase of its own, so neighbours don't move in step. Its pose and its rot share it.
+/// by a phase of its own, so neighbours don't move in step.
 pub fn clock(key: &str, now_s: f64) -> f64 {
     let phase = (dwarf::seed_of(key) % 1000) as f64 * 0.013;
     (now_s * PIXEL_FPS).floor() / PIXEL_FPS + phase
@@ -404,9 +404,8 @@ mod tests {
         }
     }
 
-    /// A risen dwarf reads as one under every bundled palette, the way crests do: whole at
-    /// farm sizes, and by its shapes alone (torn hem, eye glow, stitches; colours untouched)
-    /// at 32 px.
+    /// A risen dwarf reads as one under every bundled palette: whole at farm sizes, and by its
+    /// shapes alone (torn hem, eye glow, stitches; colours untouched) at 32 px.
     #[test]
     fn risen_dwarves_survive_small_palettes() {
         let image = |look: &Look, pose: &dwarf::Pose, height: f32| {
