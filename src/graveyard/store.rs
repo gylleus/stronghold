@@ -8,6 +8,7 @@ use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Component, Path, PathBuf};
 
 use anyhow::{Context, Result, bail};
+use tempfile::NamedTempFile;
 
 use super::manifest::IndexEntry;
 
@@ -19,20 +20,33 @@ const GHOSTS_LOCK: &str = "ghosts.lock";
 
 /// Folders under the home dir that sync to a cloud.
 const SYNCED: [&str; 2] = ["Library/Mobile Documents", "Library/CloudStorage"];
+/// iCloud Drive; with "Desktop & Documents" on, those two folders appear inside it.
+const ICLOUD_DRIVE: &str = "Library/Mobile Documents/com~apple~CloudDocs";
 
-/// Fails when `root`, after following symlinks, is inside a cloud-synced folder of `home`.
+/// Fails when `root`, after following symlinks, is inside a cloud-synced folder of `home`, or
+/// inside `~/Documents` or `~/Desktop` while iCloud syncs that folder.
 pub fn refuse_synced(root: &Path, home: &Path) -> Result<()> {
+    if root.components().any(|c| c == Component::ParentDir) {
+        bail!(
+            "the graveyard root must not contain `..`: {}",
+            root.display()
+        );
+    }
     let root = resolve(root);
-    let homes = [home.to_path_buf(), resolve(home)];
-    for home in &homes {
-        for synced in SYNCED {
-            if root.starts_with(home.join(synced)) {
-                bail!(
-                    "refusing to keep the graveyard at {}: it syncs to the cloud ({synced}). \
-                     Set STRONGHOLD_GRAVEYARD_DIR to a local folder.",
-                    root.display()
-                );
+    for home in [home.to_path_buf(), resolve(home)] {
+        let mut synced: Vec<PathBuf> = SYNCED.iter().map(|s| home.join(s)).collect();
+        for folder in ["Documents", "Desktop"] {
+            if home.join(ICLOUD_DRIVE).join(folder).exists() {
+                synced.push(home.join(folder));
             }
+        }
+        if let Some(cloud) = synced.iter().find(|s| root.starts_with(s)) {
+            bail!(
+                "refusing to keep the graveyard at {}: {} syncs to the cloud. Set \
+                 STRONGHOLD_GRAVEYARD_DIR to a local folder.",
+                root.display(),
+                cloud.display()
+            );
         }
     }
     Ok(())
@@ -67,25 +81,15 @@ pub fn prepare_root(root: &Path) -> io::Result<()> {
     fs::set_permissions(root, fs::Permissions::from_mode(0o700))?;
     let marker = root.join(NEVER_INDEX);
     if !marker.exists() {
-        private_file(&marker)?;
+        write_private(&marker, b"")?;
     }
     Ok(())
 }
 
-/// Creates or truncates a 0600 file.
-pub fn private_file(path: &Path) -> io::Result<File> {
-    OpenOptions::new()
-        .create(true)
-        .truncate(true)
-        .write(true)
-        .mode(0o600)
-        .open(path)
-}
-
-/// A temp path next to `path`, for a write that is renamed into place.
-pub fn temp_path(path: &Path) -> PathBuf {
-    let name = path.file_name().unwrap_or_default().to_string_lossy();
-    path.with_file_name(format!(".{name}.tmp-{}", std::process::id()))
+/// A new 0600 temp file in `dir`, created exclusively under a random dot-name, so no symlink
+/// or concurrent writer can be in its place. It is deleted unless persisted.
+pub fn temp_in(dir: &Path) -> io::Result<NamedTempFile> {
+    tempfile::Builder::new().prefix(".").tempfile_in(dir)
 }
 
 /// Flushes `file` to the drive with `fsync`, without the drive-cache flush `sync_all` does on
@@ -102,17 +106,11 @@ pub fn flush(file: &File) -> io::Result<()> {
 
 /// Writes `bytes` to `path` (0600) through a temp file and a rename.
 pub fn write_private(path: &Path, bytes: &[u8]) -> io::Result<()> {
-    let tmp = temp_path(path);
-    let result = (|| {
-        let mut file = private_file(&tmp)?;
-        file.write_all(bytes)?;
-        file.sync_all()?;
-        fs::rename(&tmp, path)
-    })();
-    if result.is_err() {
-        let _ = fs::remove_file(&tmp);
-    }
-    result
+    let mut tmp = temp_in(path.parent().unwrap_or(Path::new(".")))?;
+    tmp.write_all(bytes)?;
+    tmp.as_file().sync_all()?;
+    tmp.persist(path)?;
+    Ok(())
 }
 
 /// A non-empty relative path made only of plain names: no root, `.` or `..`.
@@ -121,6 +119,13 @@ pub fn is_safe_rel(rel: &str) -> bool {
         && Path::new(rel)
             .components()
             .all(|c| matches!(c, Component::Normal(_)))
+}
+
+/// An index entry's dir: `YYYY/MM/<name>`.
+pub fn is_ghost_dir(rel: &str) -> bool {
+    let parts: Vec<&str> = rel.split('/').collect();
+    let digits = |s: &str, n: usize| s.len() == n && s.bytes().all(|b| b.is_ascii_digit());
+    is_safe_rel(rel) && parts.len() == 3 && digits(parts[0], 4) && digits(parts[1], 2)
 }
 
 /// `rel` under `dir`, refusing anything that could point outside it.

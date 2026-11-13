@@ -4,6 +4,7 @@
 use std::fmt::Write as _;
 
 use super::manifest::{Agent, Manifest, Role};
+use crate::finish::FinishOutcome;
 
 /// Longest kickoff or last message kept, in characters.
 pub const MAX_QUOTE: usize = 1500;
@@ -115,7 +116,7 @@ pub fn render(m: &Manifest) -> String {
         let _ = writeln!(
             out,
             "- {}: {}{}",
-            finish.outcome.verb(),
+            finish.outcome.map_or("Ended", FinishOutcome::verb),
             finish.summary,
             pr.unwrap_or_default()
         );
@@ -162,12 +163,14 @@ pub fn render(m: &Manifest) -> String {
     }
 
     let _ = writeln!(out, "\n## How to summon\n");
-    match m.main_session().filter(|_| m.soul_kept) {
-        Some(main) => {
-            let command = match main.agent {
-                Agent::Claude => format!("claude --resume {} --fork-session", main.id),
-                Agent::Codex => format!("codex fork {}", main.id),
-            };
+    let main = m.main_session().filter(|_| m.soul_kept);
+    let command = main.and_then(|main| match main.agent {
+        Agent::Claude => Some(format!("claude --resume {} --fork-session", main.id)),
+        Agent::Codex => Some(format!("codex fork {}", main.id)),
+        Agent::Unknown => None,
+    });
+    match main.zip(command) {
+        Some((main, command)) => {
             let cwd = main.cwd.as_deref().or(m.worktree.path.as_deref());
             let cd = cwd.map(|c| format!("cd {}\n", crate::spawn::shell_quote(c)));
             let _ = writeln!(

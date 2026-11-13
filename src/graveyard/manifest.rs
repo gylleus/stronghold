@@ -1,9 +1,11 @@
 //! What the graveyard stores: the death certificate a burial starts from, each ghost's
-//! `manifest.json`, and its line in `index.jsonl`.
+//! `manifest.json`, and its line in `index.jsonl`. A build reads what a newer one wrote: an
+//! enum value it doesn't know becomes `Unknown` (or the closest fallback), never an error.
 
 use std::path::PathBuf;
 
-use serde::{Deserialize, Serialize};
+use serde::de::DeserializeOwned;
+use serde::{Deserialize, Deserializer, Serialize};
 
 use crate::finish::FinishOutcome;
 use crate::model::NodeKind;
@@ -16,6 +18,8 @@ pub const SCHEMA: u32 = 1;
 pub enum Agent {
     Claude,
     Codex,
+    #[serde(other)]
+    Unknown,
 }
 
 impl Agent {
@@ -23,6 +27,7 @@ impl Agent {
         match self {
             Self::Claude => "claude",
             Self::Codex => "codex",
+            Self::Unknown => "unknown",
         }
     }
 }
@@ -37,6 +42,8 @@ pub enum Cause {
     Aging,
     Manual,
     Snapshot,
+    #[serde(other)]
+    Unknown,
 }
 
 impl Cause {
@@ -49,13 +56,21 @@ impl Cause {
             Self::Aging => "aging",
             Self::Manual => "manual",
             Self::Snapshot => "snapshot",
+            Self::Unknown => "unknown",
         }
     }
 }
 
+/// An optional field holding another module's enum: empty when a newer build wrote a value
+/// this one doesn't know.
+fn lenient<'de, D: Deserializer<'de>, T: DeserializeOwned>(d: D) -> Result<Option<T>, D::Error> {
+    Ok(Option::<serde_json::Value>::deserialize(d)?.and_then(|v| serde_json::from_value(v).ok()))
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct FinishInfo {
-    pub outcome: FinishOutcome,
+    #[serde(default, deserialize_with = "lenient")]
+    pub outcome: Option<FinishOutcome>,
     pub summary: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pr_url: Option<String>,
@@ -71,7 +86,7 @@ pub struct DeathCertificate {
     /// The dwarf's character name, such as "Sir Embalmer".
     #[serde(default)]
     pub name: Option<String>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "lenient")]
     pub kind: Option<NodeKind>,
     pub agent: Agent,
     #[serde(default)]
@@ -118,10 +133,11 @@ pub enum Role {
     Cleared,
     /// Ended by a compaction that started a new session.
     Compacted,
-    /// An older session in the same pane or worktree, for another reason.
-    Earlier,
     /// A Codex parent named by `forked_from_id`, needed to resume a fork.
     Lineage,
+    /// An older session in the same pane or worktree, for another reason.
+    #[serde(other)]
+    Earlier,
 }
 
 impl Role {
@@ -139,10 +155,11 @@ impl Role {
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum EulogyState {
-    #[default]
-    Pending,
     Written,
     Failed,
+    #[default]
+    #[serde(other)]
+    Pending,
 }
 
 /// One copied file: gzipped at `ghost_path` (relative to the ghost dir), with the size and
@@ -237,7 +254,7 @@ pub struct Manifest {
     pub model: Option<String>,
     #[serde(default)]
     pub effort: Option<String>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "lenient")]
     pub kind: Option<NodeKind>,
     pub repo: Option<String>,
     pub worktree: WorktreeInfo,

@@ -5,7 +5,10 @@ use std::process::Command;
 
 use anyhow::{Context, Result, bail};
 
-use super::{Agent, Burial, Cause, DeathCertificate, Graveyard, Sources, capture, default_root};
+use super::{
+    Agent, AlreadyBuried, Burial, Cause, DeathCertificate, Graveyard, Sources, capture,
+    default_root,
+};
 use crate::claude::hook::{SESSION_MAP_FILE, hook_records};
 
 const USAGE: &str = "usage: stronghold graveyard bury --worktree <path> [--label <label>] [--dry-run]\n       \
@@ -99,13 +102,21 @@ fn bury(args: &[String]) -> Result<()> {
         certs.truncate(1);
     }
     for (cert, finding) in certs {
-        if dry_run {
-            print_plan(&graveyard, &graveyard.resolve(&cert, finding)?);
-            continue;
+        let result = if dry_run {
+            graveyard
+                .resolve(&cert, finding)
+                .map(|plan| print_plan(&graveyard, &plan))
+        } else {
+            graveyard.bury_found(&cert, &sources, finding).map(|ghost| {
+                let verb = if ghost.reburied { "Reburied" } else { "Buried" };
+                println!("{verb} {} in {}", ghost.ghost_id, ghost.dir.display());
+            })
+        };
+        match result {
+            Ok(()) => {}
+            Err(e) if e.is::<AlreadyBuried>() => println!("{} {e}", cert.agent.as_str()),
+            Err(e) => return Err(e),
         }
-        let ghost = graveyard.bury_found(&cert, &sources, finding)?;
-        let verb = if ghost.reburied { "Reburied" } else { "Buried" };
-        println!("{verb} {} in {}", ghost.ghost_id, ghost.dir.display());
     }
     Ok(())
 }

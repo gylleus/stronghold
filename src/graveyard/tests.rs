@@ -350,7 +350,7 @@ fn epitaph_holds_the_facts_and_no_secrets() {
     let mut c = cert(Agent::Claude);
     c.cause = Cause::Finished;
     c.finish = Some(FinishInfo {
-        outcome: crate::finish::FinishOutcome::Done,
+        outcome: Some(crate::finish::FinishOutcome::Done),
         summary: format!("Fixed the login bug, rotated {TOKEN}"),
         pr_url: Some("https://github.com/acme/app/pull/42".into()),
     });
@@ -919,4 +919,284 @@ fn reburial_copies_only_what_changed() {
 
     assert_eq!(copy_of(OLD), (old_sha, old_copied), "unchanged: copy kept");
     assert_ne!(copy_of(NEW).0, new_sha, "grown: copied again");
+}
+
+#[test]
+fn a_manifest_from_a_newer_build_survives_reburial() {
+    let fx = Fixture::new();
+    two_claude_sessions(&fx);
+    let ghost = fx
+        .graveyard
+        .bury(&cert(Agent::Claude), &fx.sources)
+        .unwrap();
+    fx.graveyard.set_pinned(&ghost.ghost_id, true).unwrap();
+    // A newer build wrote a cause this one doesn't know.
+    let manifest = ghost.dir.join("manifest.json");
+    let text = fs::read_to_string(&manifest)
+        .unwrap()
+        .replace("\"closed\"", "\"exhumed\"");
+    fs::write(&manifest, text).unwrap();
+    // Claude swept the older transcript meanwhile.
+    let encoded = encode_project_dir(Path::new(WT));
+    let old = fx
+        .sources
+        .claude_projects
+        .join(&encoded)
+        .join(format!("{OLD}.jsonl"));
+    fs::remove_file(old).unwrap();
+
+    let mut c = cert(Agent::Claude);
+    c.cause = Cause::WorktreeRemoved;
+    let again = fx.graveyard.bury(&c, &fx.sources).unwrap();
+    assert!(again.reburied);
+    let m = fx.graveyard.get(&ghost.ghost_id).unwrap().unwrap().manifest;
+    assert!(m.pinned);
+    let ids: Vec<_> = m.sessions.iter().map(|s| s.id.as_str()).collect();
+    assert_eq!(ids, [NEW, OLD]);
+    assert!(
+        ghost
+            .dir
+            .join(format!("soul/claude/{encoded}/{OLD}.jsonl.gz"))
+            .exists()
+    );
+    assert_eq!(m.death.cause, Cause::WorktreeRemoved);
+}
+
+#[test]
+fn a_corrupt_manifest_stops_a_reburial_instead_of_resetting_the_ghost() {
+    let fx = Fixture::new();
+    two_claude_sessions(&fx);
+    let ghost = fx
+        .graveyard
+        .bury(&cert(Agent::Claude), &fx.sources)
+        .unwrap();
+    let manifest = ghost.dir.join("manifest.json");
+    fs::write(&manifest, "{torn").unwrap();
+    assert!(
+        fx.graveyard
+            .bury(&cert(Agent::Claude), &fx.sources)
+            .is_err()
+    );
+    assert_eq!(fs::read_to_string(&manifest).unwrap(), "{torn");
+    assert!(fx.graveyard.forget(&ghost.ghost_id, false).is_err());
+    assert!(
+        ghost.dir.exists(),
+        "nothing is deleted on a manifest it can't read"
+    );
+}
+
+#[test]
+fn sessions_all_buried_elsewhere_make_no_empty_ghost() {
+    let fx = Fixture::new();
+    fx.transcript(
+        WT,
+        OLD,
+        &[user("2026-11-09T08:00:00Z", "First dwarf.")],
+        DIED - DAY,
+    );
+    fx.map(&[(PANE, OLD, "startup", 1000)]);
+    let first = fx
+        .graveyard
+        .bury(&cert(Agent::Claude), &fx.sources)
+        .unwrap();
+    // As `stronghold graveyard bury --worktree` does: no pane, no ids, a worktree node.
+    let mut c = cert(Agent::Claude);
+    c.node_id = format!("worktree:{WT}");
+    c.handle = None;
+    c.pane_key = None;
+    c.cause = Cause::Manual;
+    for _ in 0..2 {
+        let err = fx.graveyard.bury(&c, &fx.sources).unwrap_err();
+        assert_eq!(
+            err.downcast_ref::<AlreadyBuried>().unwrap().ghost_id,
+            first.ghost_id
+        );
+        c.died_at_ms += 60_000;
+    }
+    assert_eq!(fx.graveyard.list().unwrap().len(), 1);
+}
+
+#[test]
+fn restore_never_writes_through_a_symlink() {
+    let fx = Fixture::new();
+    two_claude_sessions(&fx);
+    let ghost = fx
+        .graveyard
+        .bury(&cert(Agent::Claude), &fx.sources)
+        .unwrap();
+    let dir = fx
+        .sources
+        .claude_projects
+        .join(encode_project_dir(Path::new(WT)));
+    let old = dir.join(format!("{OLD}.jsonl"));
+    fs::remove_file(&old).unwrap();
+    // A symlink where an old build put its temp file, and a dangling one at a target.
+    let victim = fx.sources.data_dir.join("victim.txt");
+    fs::write(&victim, "precious\n").unwrap();
+    let tmp_name = dir.join(format!(".{OLD}.jsonl.tmp-{}", std::process::id()));
+    std::os::unix::fs::symlink(&victim, tmp_name).unwrap();
+    let tool_result = dir.join(NEW).join("tool-results/out.txt");
+    fs::remove_file(&tool_result).unwrap();
+    std::os::unix::fs::symlink(dir.join("nowhere"), &tool_result).unwrap();
+
+    let restored = fx
+        .graveyard
+        .restore_soul(&ghost.ghost_id, &fx.sources)
+        .unwrap();
+    let outcome = |path: &Path| restored.iter().find(|r| r.path == path).unwrap().outcome;
+    assert_eq!(outcome(&old), Restore::Restored);
+    assert_eq!(outcome(&tool_result), Restore::Conflict);
+    assert_eq!(fs::read_to_string(&victim).unwrap(), "precious\n");
+    assert!(fs::symlink_metadata(&tool_result).unwrap().is_symlink());
+}
+
+#[test]
+fn icloud_documents_and_dot_dot_roots_are_refused() {
+    let tmp = TempDir::new().unwrap();
+    let home = tmp.path().canonicalize().unwrap();
+    fs::create_dir_all(home.join("Documents/agents")).unwrap();
+    let refused = |root: PathBuf| Graveyard::open_with_home(root, Some(&home)).is_err();
+    assert!(!refused(home.join("Documents/agents/graveyard")));
+    assert!(refused(home.join("Documents/agents/../agents/graveyard")));
+
+    // With iCloud "Desktop & Documents" on, ~/Documents stays a real folder.
+    fs::create_dir_all(home.join("Library/Mobile Documents/com~apple~CloudDocs/Documents"))
+        .unwrap();
+    assert!(refused(home.join("Documents/agents/graveyard")));
+    assert!(!refused(home.join("Desktop/graveyard")));
+    assert!(!refused(home.join("graveyard")));
+}
+
+#[test]
+fn index_dirs_are_checked_before_anything_is_deleted() {
+    let fx = Fixture::new();
+    fx.transcript(WT, OLD, &[user("2026-11-09T08:00:00Z", "Start.")], DIED);
+    let mut c = cert(Agent::Claude);
+    c.pane_key = None;
+    let ghost = fx.graveyard.bury(&c, &fx.sources).unwrap();
+    let entry = fx.graveyard.list().unwrap().remove(0);
+
+    // An index line pointing at the root itself, or at another ghost's folder.
+    let index = store::Index::new(fx.graveyard.root());
+    index
+        .append(&IndexEntry {
+            ghost_id: "claude:odd".into(),
+            dir: "2026".into(),
+            ..entry.clone()
+        })
+        .unwrap();
+    index
+        .append(&IndexEntry {
+            ghost_id: "claude:imposter".into(),
+            ..entry
+        })
+        .unwrap();
+    assert!(fx.graveyard.forget("claude:odd", false).is_err());
+    assert!(fx.graveyard.forget("claude:imposter", false).is_err());
+    assert!(ghost.dir.join("manifest.json").exists());
+}
+
+#[test]
+fn a_folder_the_index_still_names_is_never_reused() {
+    let fx = Fixture::new();
+    let ids = [
+        "eeeeeeee-0000-4000-8000-000000000001",
+        "eeeeeeee-1111-4000-8000-000000000002",
+    ];
+    let mut dirs = Vec::new();
+    for (n, id) in ids.iter().enumerate() {
+        let wt = format!("{WT}-{n}");
+        fx.transcript(&wt, id, &[user("2026-11-09T08:00:00Z", "Go.")], DIED);
+        let mut c = cert(Agent::Claude);
+        c.node_id = format!("term:s{n}");
+        c.pane_key = None;
+        c.worktree = Some(wt);
+        let ghost = fx.graveyard.bury(&c, &fx.sources).unwrap();
+        // The first ghost's folder is deleted by hand; its index line remains.
+        fs::remove_dir_all(&ghost.dir).unwrap();
+        dirs.push(ghost.dir);
+    }
+    assert_ne!(dirs[0], dirs[1]);
+}
+
+#[test]
+fn skipped_sessions_leave_a_warning() {
+    let fx = Fixture::new();
+    let real = fx.transcript(WT, OLD, &[user("2026-11-09T08:00:00Z", "Go.")], DIED);
+    let link = real.with_file_name(format!("{NEW}.jsonl"));
+    std::os::unix::fs::symlink(&real, &link).unwrap();
+    let mut c = cert(Agent::Claude);
+    c.pane_key = None;
+    c.session_ids = vec![NEW.into(), OLD.into()];
+    let burial = fx.plan(&c);
+    assert!(
+        burial
+            .warnings
+            .iter()
+            .any(|w| w.contains("not a plain file"))
+    );
+
+    let broken = "01a1c444-0000-7000-8000-00000000000e";
+    fx.rollout("2026/11/10", broken, &[json!({"type": "event_msg"})], DIED);
+    let mut c = cert(Agent::Codex);
+    c.session_ids = vec![broken.into()];
+    let burial = fx.plan(&c);
+    assert!(burial.found.is_empty());
+    assert!(
+        burial
+            .warnings
+            .iter()
+            .any(|w| w.contains("not a readable rollout"))
+    );
+}
+
+#[test]
+fn pinned_souls_neither_count_toward_the_cap_nor_get_pruned() {
+    let fx = Fixture::new();
+    let mut ids = Vec::new();
+    for (n, age) in [1, 2].iter().enumerate() {
+        let wt = format!("{WT}-{n}");
+        let id = format!("cccccccc-0000-4000-8000-00000000000{n}");
+        fx.transcript(&wt, &id, &[user("2026-11-01T08:00:00Z", "Work.")], DIED);
+        let mut c = cert(Agent::Claude);
+        c.node_id = format!("term:r{n}");
+        c.pane_key = None;
+        c.worktree = Some(wt);
+        c.died_at_ms = DIED - age * DAY;
+        ids.push(fx.graveyard.bury(&c, &fx.sources).unwrap().ghost_id);
+    }
+    fx.graveyard.set_pinned(&ids[0], true).unwrap();
+    let recent = fx.graveyard.list().unwrap()[1].soul_bytes;
+    let policy = |cap| RetentionPolicy {
+        soul_cap_bytes: cap,
+        ..RetentionPolicy::default()
+    };
+    // Counting the pinned soul would break the cap; the unpinned one alone fits.
+    assert!(
+        fx.graveyard
+            .prune(DIED, &policy(recent))
+            .unwrap()
+            .ghosts
+            .is_empty()
+    );
+    let pruned = fx.graveyard.prune(DIED, &policy(recent - 1)).unwrap();
+    assert_eq!(pruned.ghosts, [ids[1].clone()]);
+}
+
+#[test]
+fn values_from_a_newer_build_still_parse() {
+    let cert: DeathCertificate = serde_json::from_value(json!({
+        "node_id": "term:t1", "label": "x", "kind": "Necromancer", "agent": "gemini",
+        "cause": "exhumed", "died_at_ms": 1,
+        "finish": {"outcome": "resurrected", "summary": "Rose again."},
+    }))
+    .unwrap();
+    assert_eq!(cert.kind, None);
+    assert_eq!(cert.agent, Agent::Unknown);
+    assert_eq!(cert.cause, Cause::Unknown);
+    assert_eq!(cert.finish.unwrap().outcome, None);
+    let role: Role = serde_json::from_value(json!("reincarnated")).unwrap();
+    assert_eq!(role, Role::Earlier);
+    let eulogy: EulogyState = serde_json::from_value(json!("sung")).unwrap();
+    assert_eq!(eulogy, EulogyState::Pending);
 }

@@ -70,6 +70,7 @@ pub(crate) fn find(cert: &DeathCertificate, sources: &Sources) -> Finding {
     match cert.agent {
         super::Agent::Claude => find_claude(cert, sources, named),
         super::Agent::Codex => find_codex(cert, sources, named),
+        super::Agent::Unknown => Finding::default(),
     }
 }
 
@@ -121,30 +122,31 @@ fn find_claude(cert: &DeathCertificate, sources: &Sources, mut named: Vec<String
             })
             .collect()
     };
-    let mut found: Vec<Found> = infos
-        .into_iter()
-        .filter(|info| valid_id(&info.session_id))
-        .filter(|info| {
-            fs::symlink_metadata(&info.transcript_path).is_ok_and(|m| m.file_type().is_file())
-        })
-        .filter_map(|info| {
-            let facts = match Facts::claude(&info.transcript_path) {
-                Ok(facts) => facts,
-                Err(e) => {
-                    warnings.push(format!("reading {}: {e}", info.transcript_path.display()));
-                    return None;
-                }
-            };
-            // SDK runs (`claude -p` helpers) are not the dwarf. A named session only needs
-            // to not be one; a guess from the worktree must positively be interactive.
-            let keep = match facts.entrypoint.as_deref() {
-                Some(entrypoint) if guessed => entrypoint == "cli",
-                Some(entrypoint) => !entrypoint.starts_with("sdk"),
-                None => !guessed,
-            };
-            keep.then(|| claude_found(info, facts))
-        })
-        .collect();
+    let mut found: Vec<Found> = Vec::new();
+    for info in infos.into_iter().filter(|i| valid_id(&i.session_id)) {
+        let path = &info.transcript_path;
+        if !fs::symlink_metadata(path).is_ok_and(|m| m.is_file()) {
+            warnings.push(format!("{} is not a plain file; skipped", path.display()));
+            continue;
+        }
+        let facts = match Facts::claude(path) {
+            Ok(facts) => facts,
+            Err(e) => {
+                warnings.push(format!("reading {}: {e}", path.display()));
+                continue;
+            }
+        };
+        // SDK runs (`claude -p` helpers) are not the dwarf. A named session only needs to not
+        // be one; a guess from the worktree must positively be interactive.
+        let keep = match facts.entrypoint.as_deref() {
+            Some(entrypoint) if guessed => entrypoint == "cli",
+            Some(entrypoint) => !entrypoint.starts_with("sdk"),
+            None => !guessed,
+        };
+        if keep {
+            found.push(claude_found(info, facts));
+        }
+    }
 
     // A session's first map record says when it started and why; later ones (resume,
     // compact) reuse its id.
@@ -258,7 +260,13 @@ fn find_codex(cert: &DeathCertificate, sources: &Sources, named: Vec<String>) ->
     };
     let mut found: Vec<Found> = paths
         .into_iter()
-        .filter_map(|p| codex_found(root, p, Role::Earlier))
+        .filter_map(|p| {
+            let f = codex_found(root, p, Role::Earlier);
+            if f.is_none() {
+                warnings.push(format!("{} is not a readable rollout", p.display()));
+            }
+            f
+        })
         .collect();
 
     // Follow each fork back to its first parent. A found rollout that another one forked from
@@ -368,27 +376,20 @@ impl<R: Read> Read for Hashing<R> {
 /// are of the bytes actually read, so they match the copy even if `src` grew meanwhile.
 pub fn copy_gz(src: &Path, dir: &Path, ghost_path: &str) -> Result<SoulFile> {
     let dest = store::inside(dir, ghost_path)?;
-    if let Some(parent) = dest.parent() {
-        store::private_dir(parent)?;
-    }
-    let tmp = store::temp_path(&dest);
-    let result = (|| {
-        let mut reader = Hashing::new(BufReader::new(File::open(src)?));
-        let mut gz = GzEncoder::new(store::private_file(&tmp)?, Compression::default());
-        io::copy(&mut reader, &mut gz)?;
-        store::flush(&gz.finish()?)?;
-        fs::rename(&tmp, &dest)?;
-        Ok(SoulFile {
-            original_path: src.to_path_buf(),
-            ghost_path: ghost_path.to_owned(),
-            bytes: reader.bytes,
-            sha256: reader.sha256(),
-        })
-    })();
-    if result.is_err() {
-        let _ = fs::remove_file(&tmp);
-    }
-    result
+    let parent = dest.parent().unwrap_or(dir);
+    store::private_dir(parent)?;
+    let mut tmp = store::temp_in(parent)?;
+    let mut reader = Hashing::new(BufReader::new(File::open(src)?));
+    let mut gz = GzEncoder::new(tmp.as_file_mut(), Compression::default());
+    io::copy(&mut reader, &mut gz)?;
+    store::flush(gz.finish()?)?;
+    tmp.persist(&dest)?;
+    Ok(SoulFile {
+        original_path: src.to_path_buf(),
+        ghost_path: ghost_path.to_owned(),
+        bytes: reader.bytes,
+        sha256: reader.sha256(),
+    })
 }
 
 /// sha256 of a file's bytes, in hex.

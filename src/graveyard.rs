@@ -84,6 +84,14 @@ pub struct Forgotten {
     pub ghost_id: String,
 }
 
+/// Every session found for the dwarf already belongs to another ghost, so nothing new is
+/// buried; a second, empty ghost would only duplicate it.
+#[derive(Debug, thiserror::Error)]
+#[error("already buried as {ghost_id}")]
+pub struct AlreadyBuried {
+    pub ghost_id: String,
+}
+
 /// Where a burial went.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct GhostRef {
@@ -181,22 +189,44 @@ impl Graveyard {
             .with_context(|| format!("no ghost {ghost_id}"))
     }
 
-    /// The ghost's dir, or `None` when its folder is gone. Refuses an index entry that points
-    /// outside the root or at anything but a plain directory.
-    fn ghost_dir(&self, entry: &IndexEntry) -> Result<Option<PathBuf>> {
-        let dir = store::inside(&self.root, &entry.dir)?;
-        match fs::symlink_metadata(&dir) {
-            Ok(meta) if meta.is_dir() => Ok(Some(dir)),
-            Ok(_) => bail!("ghost dir {} is not a plain directory", dir.display()),
-            Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
-            Err(e) => Err(e).with_context(|| format!("ghost dir {}", dir.display())),
+    /// A living ghost's dir and manifest, or `None` when its folder is gone. Refuses an index
+    /// entry whose dir isn't `YYYY/MM/<name>` under the root, isn't a plain directory, or holds
+    /// a manifest that is unreadable or belongs to another ghost.
+    fn load(&self, entry: &IndexEntry) -> Result<Option<(PathBuf, Manifest)>> {
+        if !store::is_ghost_dir(&entry.dir) {
+            bail!(
+                "the index gives {} the odd dir {:?}",
+                entry.ghost_id,
+                entry.dir
+            );
         }
+        let dir = self.root.join(&entry.dir);
+        match fs::symlink_metadata(&dir) {
+            Ok(meta) if meta.is_dir() => {}
+            Ok(_) => bail!("ghost dir {} is not a plain directory", dir.display()),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
+            Err(e) => return Err(e).with_context(|| format!("ghost dir {}", dir.display())),
+        }
+        let manifest =
+            read_manifest(&dir)?.with_context(|| format!("{} has no manifest", dir.display()))?;
+        if manifest.ghost_id != entry.ghost_id {
+            bail!(
+                "{} holds {}, not {}",
+                dir.display(),
+                manifest.ghost_id,
+                entry.ghost_id
+            );
+        }
+        Ok(Some((dir, manifest)))
     }
 
-    /// A living ghost's dir, which must still exist.
-    fn existing_dir(&self, entry: &IndexEntry) -> Result<PathBuf> {
-        self.ghost_dir(entry)?
-            .with_context(|| format!("the folder of {} is gone", entry.ghost_id))
+    /// A living ghost's dir and manifest, which must still exist.
+    fn load_existing(&self, ghost_id: &str) -> Result<(IndexEntry, PathBuf, Manifest)> {
+        let entry = self.entry(ghost_id)?;
+        let (dir, manifest) = self
+            .load(&entry)?
+            .with_context(|| format!("the folder of {ghost_id} is gone"))?;
+        Ok((entry, dir, manifest))
     }
 
     /// The manifest and epitaph of a living ghost; `None` also when its folder is gone.
@@ -204,10 +234,9 @@ impl Graveyard {
         let Some(entry) = self.list()?.into_iter().find(|e| e.ghost_id == ghost_id) else {
             return Ok(None);
         };
-        let Some(dir) = self.ghost_dir(&entry)? else {
+        let Some((dir, manifest)) = self.load(&entry)? else {
             return Ok(None);
         };
-        let manifest = read_manifest(&dir)?;
         let epitaph = fs::read_to_string(dir.join("epitaph.md")).unwrap_or_default();
         Ok(Some(Ghost {
             manifest,
@@ -223,23 +252,19 @@ impl Graveyard {
             mut warnings,
             named,
         } = finding;
-        let entries: Vec<IndexEntry> = self
-            .index()
-            .latest()?
-            .into_iter()
-            .filter(|e| e.agent == cert.agent)
-            .collect();
+        let all = self.index().latest()?;
+        let entries: Vec<&IndexEntry> = all.iter().filter(|e| e.agent == cert.agent).collect();
         // Only sessions named for this dwarf (certificate, session map) tie it to a ghost; a
         // session guessed from the worktree may be another dwarf's.
         let newest = found
             .iter()
             .find(|f| f.role != Role::Lineage)
             .map(|f| f.id.clone());
-        let target = newest
+        let mut target = newest
             .as_ref()
             .and_then(|m| {
                 let id = format!("{}:{m}", cert.agent.as_str());
-                entries.iter().find(|e| {
+                entries.iter().copied().find(|e| {
                     (e.ghost_id == id || e.sessions.contains(m))
                         && (named.contains(m) || e.node_id == cert.node_id)
                 })
@@ -247,17 +272,39 @@ impl Graveyard {
             .or_else(|| {
                 entries
                     .iter()
+                    .copied()
                     .filter(|e| e.sessions.iter().any(|s| named.contains(s)))
                     .max_by_key(|e| e.died_at_ms)
-            })
-            .or_else(|| {
-                // Only a burial with no session falls back to the node: one with a session
-                // gets its own `<agent>:<main>` ghost.
-                entries
-                    .iter()
-                    .filter(|e| newest.is_none() && e.node_id == cert.node_id)
-                    .max_by_key(|e| e.died_at_ms)
             });
+
+        // A session belongs to one ghost only; lineage may be shared by several forks.
+        let mut owners = Vec::new();
+        found.retain(|f| {
+            let owner = entries.iter().find(|e| {
+                f.role != Role::Lineage
+                    && Some(e.ghost_id.as_str()) != target.map(|t| t.ghost_id.as_str())
+                    && e.sessions.contains(&f.id)
+            });
+            if let Some(owner) = owner {
+                warnings.push(format!(
+                    "session {} already belongs to {}; left there",
+                    f.id, owner.ghost_id
+                ));
+                owners.push(owner.ghost_id.clone());
+            }
+            owner.is_none()
+        });
+        if target.is_none() && !found.iter().any(|f| f.role != Role::Lineage) {
+            if let Some(owner) = owners.into_iter().next() {
+                return Err(AlreadyBuried { ghost_id: owner }.into());
+            }
+            // A dwarf with no session at all is known by its node.
+            target = entries
+                .iter()
+                .copied()
+                .filter(|e| e.node_id == cert.node_id)
+                .max_by_key(|e| e.died_at_ms);
+        }
         if let Some(target) = target.filter(|t| t.forgotten)
             && cert.cause != Cause::Manual
         {
@@ -266,23 +313,6 @@ impl Graveyard {
             }
             .into());
         }
-
-        // A session belongs to one ghost only; lineage may be shared by several forks.
-        let target_id = target.map(|t| t.ghost_id.as_str());
-        found.retain(|f| {
-            let owner = entries.iter().find(|e| {
-                f.role != Role::Lineage
-                    && Some(e.ghost_id.as_str()) != target_id
-                    && e.sessions.contains(&f.id)
-            });
-            if let Some(owner) = owner {
-                warnings.push(format!(
-                    "session {} already belongs to {}; left there",
-                    f.id, owner.ghost_id
-                ));
-            }
-            owner.is_none()
-        });
         // The newest own session left is the one to resume.
         if let Some(main) = found.iter_mut().find(|f| f.role != Role::Lineage) {
             main.role = Role::Main;
@@ -294,13 +324,13 @@ impl Graveyard {
             (None, None) => format!("node:{}:{}", cert.node_id, cert.died_at_ms),
         };
         let (rel_dir, existing) = match target.filter(|t| !t.forgotten) {
-            // A ghost folder deleted by hand is recreated where the index says it was.
+            // A ghost folder deleted by hand is recreated where the index says it was. An
+            // unreadable manifest is an error, never a reason to start the ghost afresh.
             Some(entry) => (
                 entry.dir.clone(),
-                self.ghost_dir(entry)?
-                    .and_then(|dir| read_manifest(&dir).ok()),
+                self.load(entry)?.map(|(_, manifest)| manifest),
             ),
-            None => (self.new_dir(cert, &found, &ghost_id), None),
+            None => self.new_dir(cert, &found, &ghost_id, &all)?,
         };
         Ok(Burial {
             ghost_id,
@@ -311,8 +341,15 @@ impl Graveyard {
         })
     }
 
-    /// `YYYY/MM/<date>-<slug>-<id8>`, suffixed if another ghost already has that folder.
-    fn new_dir(&self, cert: &DeathCertificate, found: &[Found], ghost_id: &str) -> String {
+    /// `YYYY/MM/<date>-<slug>-<id8>`, suffixed when another ghost has that folder, with the
+    /// manifest already there if a burial of this ghost got that far before its index line.
+    fn new_dir(
+        &self,
+        cert: &DeathCertificate,
+        found: &[Found],
+        ghost_id: &str,
+        index: &[IndexEntry],
+    ) -> Result<(String, Option<Manifest>)> {
         let when = jiff::Timestamp::from_millisecond(cert.died_at_ms)
             .unwrap_or(jiff::Timestamp::UNIX_EPOCH)
             .to_zoned(jiff::tz::TimeZone::system());
@@ -335,15 +372,19 @@ impl Graveyard {
             when.strftime("%Y/%m"),
             when.strftime("%Y-%m-%d")
         );
-        // A folder without a manifest is left from a burial that failed; reuse it.
-        let free = |dir: &str| {
-            let path = self.root.join(dir);
-            read_manifest(&path).map_or(true, |m| m.ghost_id == ghost_id)
-        };
-        std::iter::once(base.clone())
-            .chain((2..).map(|n| format!("{base}-{n}")))
-            .find(|dir| free(dir))
-            .unwrap_or(base)
+        // A folder the index gives another ghost, or whose manifest is someone else's or
+        // unreadable, is taken. One with no manifest was left by a failed burial: reuse it.
+        for dir in std::iter::once(base.clone()).chain((2..).map(|n| format!("{base}-{n}"))) {
+            if index.iter().any(|e| e.dir == dir && e.ghost_id != ghost_id) {
+                continue;
+            }
+            match read_manifest(&self.root.join(&dir)) {
+                Ok(None) => return Ok((dir, None)),
+                Ok(Some(m)) if m.ghost_id == ghost_id => return Ok((dir, Some(m))),
+                _ => {}
+            }
+        }
+        unreachable!("the folder suffixes never run out")
     }
 
     /// Buries a dwarf: copies its soul, writes its manifest and epitaph, and indexes it. Burying
@@ -410,9 +451,7 @@ impl Graveyard {
         edit: impl FnOnce(&Path, &mut Manifest) -> Result<()>,
     ) -> Result<()> {
         let _lock = store::lock_ghosts(&self.root)?;
-        let entry = self.entry(ghost_id)?;
-        let dir = self.existing_dir(&entry)?;
-        let mut manifest = read_manifest(&dir)?;
+        let (entry, dir, mut manifest) = self.load_existing(ghost_id)?;
         edit(&dir, &mut manifest)?;
         self.save(&dir, &entry.dir, &manifest)
     }
@@ -432,7 +471,7 @@ impl Graveyard {
         }
         let _lock = store::lock_ghosts(&self.root)?;
         let entry = self.entry(ghost_id)?;
-        if let Some(dir) = self.ghost_dir(&entry)? {
+        if let Some((dir, _)) = self.load(&entry)? {
             fs::remove_dir_all(&dir).with_context(|| format!("removing {}", dir.display()))?;
         }
         self.index().append(&IndexEntry {
@@ -447,12 +486,10 @@ impl Graveyard {
     /// Original paths must lie under `sources`' Claude or Codex roots.
     pub fn restore_soul(&self, ghost_id: &str, sources: &Sources) -> Result<Vec<RestoredFile>> {
         let _lock = store::lock_ghosts_shared(&self.root)?;
-        let entry = self.entry(ghost_id)?;
+        let (entry, dir, manifest) = self.load_existing(ghost_id)?;
         if !entry.soul_kept {
             bail!("the soul of {ghost_id} was pruned; summon it by séance");
         }
-        let dir = self.existing_dir(&entry)?;
-        let manifest = read_manifest(&dir)?;
         let roots = [&sources.claude_projects, &sources.codex_sessions];
         let mut sessions: Vec<&SessionEntry> = manifest.sessions.iter().collect();
         sessions.sort_by_key(|s| s.role != Role::Lineage);
@@ -584,7 +621,9 @@ fn build_manifest(
     if let Some(pr) = cert.finish.as_ref().and_then(|f| f.pr_url.clone()) {
         merge(&mut links.prs, &[pr]);
     }
-    links.ledger_notes = links.ledger_notes.iter().map(|n| scrub::scrub(n)).collect();
+    for list in [&mut links.prs, &mut links.ledger_notes] {
+        *list = list.iter().map(|s| scrub::scrub(s)).collect();
+    }
 
     // A dwarf's kickoff never changes, even when its first transcript is gone.
     let kickoff = existing
@@ -595,6 +634,7 @@ fn build_manifest(
         .clone()
         .map(|f| FinishInfo {
             summary: scrub::scrub(&f.summary),
+            pr_url: f.pr_url.map(|u| scrub::scrub(&u)),
             ..f
         })
         .or_else(|| existing.and_then(|m| m.death.finish.clone()));
@@ -606,6 +646,7 @@ fn build_manifest(
             .iter()
             .map(|r| manifest::ReportLine {
                 summary: scrub::scrub(&r.summary),
+                url: r.url.as_deref().map(scrub::scrub),
                 ..r.clone()
             })
             .collect()
@@ -714,8 +755,11 @@ fn restore_file(dir: &Path, file: &SoulFile) -> Result<Restore> {
         return Ok(Restore::Missing);
     }
     let target = &file.original_path;
-    let present = |target: &Path| -> Result<Restore> {
-        let same = fs::metadata(target)?.len() == file.bytes
+    // Anything already at the target stays; only a plain file with the same bytes matches.
+    let present = || -> Result<Restore> {
+        let meta = fs::symlink_metadata(target)?;
+        let same = meta.is_file()
+            && meta.len() == file.bytes
             && capture::sha256_file(target)? == file.sha256;
         Ok(if same {
             Restore::AlreadyPresent
@@ -724,37 +768,39 @@ fn restore_file(dir: &Path, file: &SoulFile) -> Result<Restore> {
         })
     };
     if fs::symlink_metadata(target).is_ok() {
-        return present(target);
+        return present();
     }
-    if let Some(parent) = target.parent() {
-        store::private_dir(parent)?;
+    let parent = target
+        .parent()
+        .with_context(|| format!("{} has no parent", target.display()))?;
+    store::private_dir(parent)?;
+    let mut tmp = store::temp_in(parent)?;
+    let mut gz = capture::Hashing::new(flate2::read::GzDecoder::new(io::BufReader::new(
+        fs::File::open(&ghost)?,
+    )));
+    io::copy(&mut gz, tmp.as_file_mut())?;
+    if gz.sha256() != file.sha256 {
+        bail!("ghost copy {} fails its checksum", ghost.display());
     }
-    let tmp = store::temp_path(target);
-    let result = (|| -> Result<Restore> {
-        let mut gz = capture::Hashing::new(flate2::read::GzDecoder::new(io::BufReader::new(
-            fs::File::open(&ghost)?,
-        )));
-        let mut out = store::private_file(&tmp)?;
-        io::copy(&mut gz, &mut out)?;
-        if gz.sha256() != file.sha256 {
-            bail!("ghost copy {} fails its checksum", ghost.display());
-        }
-        store::flush(&out)?;
-        // A hard link never replaces a file that appeared meanwhile.
-        match fs::hard_link(&tmp, target) {
-            Ok(()) => Ok(Restore::Restored),
-            Err(e) if e.kind() == io::ErrorKind::AlreadyExists => present(target),
-            Err(e) => Err(e.into()),
-        }
-    })();
-    let _ = fs::remove_file(&tmp);
-    result
+    store::flush(tmp.as_file())?;
+    match tmp.persist_noclobber(target) {
+        Ok(_) => Ok(Restore::Restored),
+        Err(e) if e.error.kind() == io::ErrorKind::AlreadyExists => present(),
+        Err(e) => Err(e.error.into()),
+    }
 }
 
-fn read_manifest(dir: &Path) -> Result<Manifest> {
+/// The manifest in `dir`, `None` when there is none. Any other failure is an error.
+fn read_manifest(dir: &Path) -> Result<Option<Manifest>> {
     let path = dir.join("manifest.json");
-    let bytes = fs::read(&path).with_context(|| format!("reading {}", path.display()))?;
-    serde_json::from_slice(&bytes).with_context(|| format!("parsing {}", path.display()))
+    let bytes = match fs::read(&path) {
+        Ok(bytes) => bytes,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
+        Err(e) => return Err(e).with_context(|| format!("reading {}", path.display())),
+    };
+    serde_json::from_slice(&bytes)
+        .map(Some)
+        .with_context(|| format!("parsing {}", path.display()))
 }
 
 /// Bytes of the regular files under `dir`.
