@@ -255,6 +255,8 @@ pub struct ClanSnapshot {
     index: HashMap<NodeId, usize>,
     /// Pending report ids, used to dismiss closed report-only nodes.
     pub pending_reports: HashMap<NodeId, String>,
+    /// Nodes summoned back from the graveyard ([`crate::risen`]), by their new id.
+    pub risen: BTreeMap<NodeId, crate::risen::RisenAgent>,
 }
 
 impl ClanSnapshot {
@@ -466,6 +468,7 @@ impl ClanSnapshot {
             attendants: run_attendants,
             index,
             pending_reports: HashMap::new(),
+            risen: BTreeMap::new(),
         };
         snapshot.add_king();
         snapshot
@@ -733,6 +736,20 @@ impl ClanSnapshot {
         }
         if changed {
             self.add_king();
+        }
+    }
+
+    /// Marks the nodes summoned back from the graveyard ([`crate::risen`]). Entries without a
+    /// node here are skipped.
+    pub fn mark_risen<'a>(
+        &mut self,
+        risen: impl IntoIterator<Item = &'a crate::risen::RisenAgent>,
+    ) {
+        for r in risen {
+            let id = NodeId(r.node_id.clone());
+            if self.index.contains_key(&id) {
+                self.risen.insert(id, r.clone());
+            }
         }
     }
 

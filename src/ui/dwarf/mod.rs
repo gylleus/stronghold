@@ -14,7 +14,7 @@ mod pose;
 
 use cutout::{Finish, Xf};
 use eframe::egui::{Align2, Color32, FontId, Painter, Pos2, Shape, pos2, vec2};
-pub use pose::{Action, Eyes, Pose, demolition, pose};
+pub use pose::{Action, Eyes, Pose, SHAMBLE_CYCLE, demolition, pose, pose_of};
 
 /// Who a dwarf is in the hold; sets his kit and the parts he's likely to have.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -217,6 +217,8 @@ pub struct Extras {
     pub pipe: bool,
     pub earring: bool,
     pub scar: bool,
+    /// A stitched seam across the cheek.
+    pub stitches: bool,
 }
 
 /// A guild emblem carried on the hat. Shape survives even a tiny colour palette.
@@ -258,6 +260,8 @@ pub struct Look {
     pub nose_size: f32,
     /// Belly width, about 0.9–1.15.
     pub girth: f32,
+    /// Brought back from the graveyard: a torn hem, glowing eyes and a shamble.
+    pub risen: bool,
 }
 
 pub const SKINS: [Color32; 6] = [
@@ -301,6 +305,10 @@ const WOOD: Color32 = Color32::from_rgb(0x8a, 0x5a, 0x30);
 const GOLD: Color32 = Color32::from_rgb(0xe0, 0xa8, 0x30);
 const RUBY: Color32 = Color32::from_rgb(0xc8, 0x20, 0x30);
 const INK: Color32 = Color32::from_rgb(0x1e, 0x16, 0x14);
+/// What a risen dwarf's skin turns toward.
+const MOSS: Color32 = Color32::from_rgb(0x8f, 0xa4, 0x7e);
+/// What a risen dwarf's hair turns toward.
+const ASH: Color32 = Color32::from_rgb(0x9c, 0x98, 0x92);
 const QUESTION: Color32 = Color32::from_rgb(0xf4, 0xe8, 0xc8);
 
 impl Look {
@@ -355,9 +363,11 @@ impl Look {
                 pipe: r.chance(0.15),
                 earring: r.chance(0.2),
                 scar: r.chance(0.15),
+                stitches: false,
             },
             nose_size: 0.8 + r.unit() * 0.5,
             girth: 0.9 + r.unit() * 0.25,
+            risen: false,
         };
         match role {
             Role::Miner | Role::King => {}
@@ -434,6 +444,24 @@ impl Look {
             },
             nose_size: 1.2,
             girth: 1.15,
+            risen: false,
+        }
+    }
+
+    /// The same dwarf back from the graveyard: undead colours and marks; its face and kit stay
+    /// its own.
+    pub fn risen(self) -> Self {
+        Self {
+            skin: grey(self.skin, 1.0).lerp_to_gamma(MOSS, 0.55),
+            hair: grey(self.hair, 0.85).lerp_to_gamma(ASH, 0.45),
+            tunic: shade(grey(self.tunic, 0.55), 0.15),
+            trousers: shade(grey(self.trousers, 0.55), 0.15),
+            extras: Extras {
+                stitches: true,
+                ..self.extras
+            },
+            risen: true,
+            ..self
         }
     }
 }
@@ -472,6 +500,11 @@ pub fn seed_of(key: &str) -> u64 {
     })
 }
 
+/// A stable value in 0..1 for `seed`.
+pub(crate) fn unit_of(seed: u64) -> f32 {
+    Rng(seed).unit()
+}
+
 /// splitmix64: small, fast and stable across platforms and versions.
 struct Rng(u64);
 
@@ -500,6 +533,12 @@ impl Rng {
 fn shade(c: Color32, k: f32) -> Color32 {
     let f = |v: u8| (v as f32 * (1.0 - k)) as u8;
     Color32::from_rgb(f(c.r()), f(c.g()), f(c.b()))
+}
+
+/// `c` drained of `k` of its colour, toward the grey of the same lightness.
+fn grey(c: Color32, k: f32) -> Color32 {
+    let l = (0.299 * c.r() as f32 + 0.587 * c.g() as f32 + 0.114 * c.b() as f32) as u8;
+    c.lerp_to_gamma(Color32::from_rgb(l, l, l), k)
 }
 
 fn tint(c: Color32, k: f32) -> Color32 {
@@ -734,6 +773,48 @@ mod tests {
         }
         assert!(crowd.iter().any(|l| l.extras.eyepatch));
         assert!(crowd.iter().any(|l| l.extras.pipe));
+    }
+
+    /// A risen dwarf keeps the face its seed gave it; only colours and undead marks change.
+    #[test]
+    fn rising_keeps_the_face_and_changes_the_colours() {
+        for role in [Role::Miner, Role::Foreman, Role::Apprentice] {
+            for s in 0..200 {
+                let living = Look::for_role(role, s);
+                let risen = living.risen();
+                let face = |l: &Look| {
+                    (
+                        l.role,
+                        l.hair_style,
+                        l.beard,
+                        l.brows,
+                        l.nose,
+                        l.hat,
+                        l.garment,
+                        l.tool,
+                        l.crest,
+                    )
+                };
+                assert_eq!(face(&risen), face(&living));
+                assert_eq!(
+                    (risen.nose_size, risen.girth),
+                    (living.nose_size, living.girth)
+                );
+                assert_eq!(
+                    Extras {
+                        stitches: false,
+                        ..risen.extras
+                    },
+                    living.extras
+                );
+                assert!(risen.risen && risen.extras.stitches && !living.risen);
+                assert_ne!(risen.skin, living.skin);
+                assert_ne!(risen.tunic, living.tunic);
+                assert_ne!(risen.trousers, living.trousers);
+                // Skin turns green-grey: green leads red.
+                assert!(risen.skin.g() > risen.skin.r(), "{:?}", risen.skin);
+            }
+        }
     }
 
     #[test]

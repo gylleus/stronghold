@@ -43,6 +43,7 @@ pub mod poller;
 pub mod prompt;
 pub mod quota;
 pub mod review;
+pub mod risen;
 pub mod spawn;
 pub mod stale;
 pub mod status_summary;

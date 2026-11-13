@@ -2,7 +2,7 @@
 //! and a hat-tip farewell share the hold's dwarf art and death-frame timing.
 use super::{
     Figures,
-    art::{self, DwarfLayer, PosedFigure},
+    art::{DwarfLayer, PosedFigure},
     death::{self, Body},
     layout::{Scene, Spot},
     motion,
@@ -143,10 +143,12 @@ impl Celebrations {
                 1.0
             };
             let size = delivery.body.map_or(a * 0.7, |b| b.size);
-            let seed = delivery.body.map_or(16, |b| b.seed);
-            let mut look = look(delivery.body, seed);
+            let mut look = delivery
+                .body
+                .map_or_else(|| Look::for_role(Role::Miner, 16), |b| b.look);
             look.tool = dwarf::Tool::None;
-            let mut pose = dwarf::pose(
+            let mut pose = dwarf::pose_of(
+                &look,
                 if heading.y.abs() > heading.x.abs() {
                     Action::Climb
                 } else {
@@ -186,7 +188,9 @@ impl Celebrations {
             let Some((at, alpha, tip)) = farewell.frame(scene.rect, now) else {
                 continue;
             };
-            let mut pose = dwarf::pose(
+            let look = farewell.body.look;
+            let mut pose = dwarf::pose_of(
+                &look,
                 if farewell.still || now - farewell.start_s < death::REST_S {
                     Action::Still
                 } else {
@@ -205,7 +209,7 @@ impl Celebrations {
                 figures,
                 scene,
                 &format!("farewell {i}"),
-                look(Some(farewell.body), farewell.body.seed),
+                look,
                 pose,
                 at,
                 farewell.body.size,
@@ -218,20 +222,6 @@ impl Celebrations {
             );
         }
     }
-}
-
-fn look(body: Option<Body>, seed: u64) -> Look {
-    let role = match body.map(|b| b.kind) {
-        Some(crate::model::NodeKind::Coordinator | crate::model::NodeKind::Attendant) => {
-            Role::Foreman
-        }
-        _ => Role::Miner,
-    };
-    let mut look = Look::for_role(role, seed);
-    if let Some(body) = body {
-        art::dress(&mut look, body.coat);
-    }
-    look
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -384,12 +374,11 @@ mod tests {
     fn farewell(still: bool) -> Farewell {
         Farewell {
             body: Body {
-                kind: crate::model::NodeKind::Terminal,
                 at: pos2(0.5, 0.5),
                 size: 30.0,
                 facing_right: false,
-                coat: super::super::sprites::Coat::Plain,
                 alpha: 1.0,
+                look: crate::ui::dwarf::Look::from_seed(1),
                 seed: 1,
             },
             start_s: 10.0,

@@ -39,6 +39,7 @@ mod resting;
 pub mod rooms;
 #[cfg(test)]
 mod rooms_tests;
+pub mod rot;
 pub mod rubble;
 #[cfg(test)]
 mod rubble_tests;
@@ -858,6 +859,8 @@ impl FarmView {
         let pops = self.pops.frames(now_s);
         let effects = Effects {
             still,
+            zoom: pulse_transform.scaling,
+            now_ms: now_ms(),
             ripples: &self.ripples,
             births: &self.births,
             king_busy: self.king_busy,
@@ -1156,6 +1159,15 @@ impl FarmView {
         if self.file_activity.active() || self.command_pulses.active(now_s) {
             ui.ctx()
                 .request_repaint_after(std::time::Duration::from_millis(33));
+        } else if !still
+            && scene.dwarves.iter().zip(&placed).any(|(d, at)| {
+                d.risen.is_some()
+                    && d.size * camera_transform.scaling >= rot::FLY_MIN_HEIGHT
+                    && rect.contains(camera_transform * at.pos)
+            })
+        {
+            // Flies on screen buzz at the pixel dwarves' rate.
+            ui.ctx().request_repaint_after(art::PIXEL_FRAME);
         }
         daylight::schedule_repaint(ui.ctx());
 
@@ -1746,16 +1758,15 @@ impl FarmView {
             };
             let falls = dwarf.pose != Pose::King && dwarf.kind != crate::model::NodeKind::Subagent;
             track.body = falls.then(|| Body {
-                kind: dwarf.kind,
                 at: motion::to_unit(at.pos, scene.rect),
                 size: dwarf.size,
                 facing_right: match at.heading {
                     Some(h) if h.x.abs() > 0.1 => h.x > 0.0,
                     _ => dwarf.facing_right,
                 },
-                coat: Coat::new(dwarf.agent.as_ref()),
                 alpha: dwarf.alpha,
-                seed: dwarf::seed_of(dwarf.id.as_str()),
+                look: dwarf_look(dwarf),
+                seed: face_seed(dwarf),
             });
             current.insert(&dwarf.id, at);
             placed.push(at);
@@ -2136,16 +2147,21 @@ fn paint_dwarves(
                 }
             }
         }
+        let mut action = if casting {
+            Action::Cast
+        } else if walking && at.heading.is_some_and(|h| h.y.abs() > h.x.abs()) {
+            Action::Climb
+        } else {
+            dwarf_action(dwarf, walking, carrying, effects.king_busy)
+        };
+        if dwarf.risen.is_some() && effects.still && action.moves() {
+            // Reduced motion: the zombie holds its arms-forward stance.
+            action = Action::Still;
+        }
         let figure = Figure {
             key: dwarf.id.as_str(),
             look: dwarf_look(dwarf),
-            action: if casting {
-                Action::Cast
-            } else if walking && at.heading.is_some_and(|h| h.y.abs() > h.x.abs()) {
-                Action::Climb
-            } else {
-                dwarf_action(dwarf, walking, carrying, effects.king_busy)
-            },
+            action,
             upside_down: false,
             facing_right,
             alpha: dwarf.alpha,
@@ -2166,11 +2182,11 @@ fn paint_dwarves(
             }
             continue;
         }
-        if let Some(frame) = effects
+        let cheer = effects
             .pr_cheers
             .frame(&dwarf.id, now_s, effects.still)
-            .filter(|frame| !frame.still && dwarf.pose != Pose::Sleep)
-        {
+            .filter(|frame| !frame.still && dwarf.pose != Pose::Sleep);
+        if let Some(frame) = cheer {
             let pose = frame.pose();
             figures.dwarves.paint_posed(
                 painter,
@@ -2189,6 +2205,24 @@ fn paint_dwarves(
             );
         } else {
             figures.body(painter, &figure, cell, px, now_s);
+        }
+        if let Some(rot) = rot::Rot::of(dwarf, now_s, effects.now_ms) {
+            let height = dwarf.size * 0.95 * figure.look.role.scale();
+            let motes = rot::frame(&rot::Rot {
+                walking,
+                lying: cheer.is_none() && figure.action.lying(),
+                height: height * effects.zoom,
+                still: effects.still,
+                ..rot
+            });
+            let lift = cheer.map_or(0.0, |f| f.lift()) * dwarf.size;
+            painter.extend(rot::shapes(
+                &motes,
+                cell.center_bottom() - vec2(0.0, lift),
+                height,
+                facing_right,
+                px,
+            ));
         }
         if let Some(frame) = effects
             .command_pulses
@@ -2288,8 +2322,16 @@ impl Figures<'_> {
     }
 }
 
+/// The seed that picks `dwarf`'s face: its id's, or for a risen dwarf the one it had before it
+/// died.
+fn face_seed(dwarf: &layout::Dwarf) -> u64 {
+    dwarf
+        .risen
+        .map_or_else(|| dwarf::seed_of(dwarf.id.as_str()), |r| r.face_seed)
+}
+
 /// How `dwarf` looks: the King role for the King node, otherwise one in the role of its
-/// kind picked by its id, dressed in its agent's livery.
+/// kind picked by its face seed, dressed in its agent's livery; undead if it was risen.
 fn dwarf_look(dwarf: &layout::Dwarf) -> Look {
     use crate::model::NodeKind;
     let role = match dwarf.kind {
@@ -2301,13 +2343,16 @@ fn dwarf_look(dwarf: &layout::Dwarf) -> Look {
         NodeKind::Inspector => Role::Inspector,
         NodeKind::Worker | NodeKind::Terminal => Role::Miner,
     };
-    let mut look = Look::for_role(role, dwarf::seed_of(dwarf.id.as_str()));
+    let mut look = Look::for_role(role, face_seed(dwarf));
     let coat = Coat::new(dwarf.agent.as_ref());
     art::dress(&mut look, coat);
     if dwarf.state == crate::model::NodeState::Stalled
         && !matches!(role, Role::RunePriest | Role::Librarian | Role::Inspector)
     {
         look.hat = dwarf::Hat::Helmet;
+    }
+    if dwarf.risen.is_some() {
+        look = look.risen();
     }
     look
 }
@@ -2373,21 +2418,10 @@ fn paint_falls(
         let Some(frame) = fall.frame(scene.rect, now_s) else {
             continue;
         };
-        let role = match fall.body.kind {
-            crate::model::NodeKind::Coordinator | crate::model::NodeKind::Attendant => {
-                Role::Foreman
-            }
-            crate::model::NodeKind::Envoy => Role::RunePriest,
-            crate::model::NodeKind::Lorekeeper => Role::Librarian,
-            crate::model::NodeKind::Inspector => Role::Inspector,
-            _ => Role::Miner,
-        };
-        let mut dwarf = Look::for_role(role, fall.body.seed);
-        art::dress(&mut dwarf, fall.body.coat);
         let key = format!("fall {}", fall.body.seed);
         let figure = Figure {
             key: &key,
-            look: dwarf,
+            look: fall.body.look,
             action: Action::KnockedOut,
             upside_down: frame.upside_down,
             facing_right: fall.body.facing_right,
@@ -2407,6 +2441,9 @@ const SLEEP_BOB: [f32; 4] = [0.0, 1.0, 2.0, 1.0];
 /// The effects running this frame, from [`FarmView`].
 struct Effects<'a> {
     still: bool,
+    /// The farm's zoom: points on screen per farm point.
+    zoom: f32,
+    now_ms: i64,
     ripples: &'a [Ripple],
     births: &'a [f64],
     king_busy: bool,

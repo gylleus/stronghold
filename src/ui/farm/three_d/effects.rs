@@ -8,7 +8,10 @@ use super::{
 };
 use crate::{
     model::NodeState,
-    ui::farm::layout::{Dwarf, Pose, Scene},
+    ui::farm::{
+        layout::{Dwarf, Pose, Scene},
+        rot,
+    },
 };
 
 const EFFECT_RANGE: f32 = 20.0;
@@ -229,6 +232,81 @@ impl World {
         out
     }
 
+    /// [`rot::frame`]'s motes for each risen dwarf, as flat quads facing the camera.
+    pub(super) fn rot_mesh(
+        &self,
+        scene: &Scene,
+        camera: &Camera,
+        now: f64,
+        still: bool,
+        cheers: &crate::ui::farm::pr_cheer::Cheers,
+    ) -> Vec<Vertex> {
+        let mut out = Vec::new();
+        let now_ms = crate::ui::farm::now_ms();
+        let (right, forward) = (camera.right(), camera.forward());
+        for dwarf in scene.dwarves.iter().take(MAX_DWARVES) {
+            let Some(rot) =
+                rot::Rot::of(dwarf, now, now_ms).filter(|_| self.rot_visible(dwarf, camera))
+            else {
+                continue;
+            };
+            let height = self.body_height(dwarf);
+            let foot = self.command_center(dwarf, now, still, cheers) - Vec3::Y * height * 0.5;
+            let action =
+                crate::ui::farm::dwarf_action(dwarf, false, dwarf.pose == Pose::Carry, false);
+            // Billboards stand still, and only nearby ones get effects: flies always show.
+            let motes = rot::frame(&rot::Rot {
+                lying: action.lying(),
+                still,
+                ..rot
+            });
+            let dir = if dwarf.facing_right { 1.0 } else { -1.0 };
+            let place = |v: glam::Vec2| {
+                foot + right * v.x * dir * height - Vec3::Y * v.y * height - forward * 0.02
+            };
+            for mote in &motes {
+                let color = mote
+                    .color()
+                    .to_srgba_unmultiplied()
+                    .map(|v| v as f32 / 255.0);
+                if let rot::Kind::Stink { .. } = mote.kind {
+                    let line = mote.line().map(|p| place(glam::Vec2::new(p.x, p.y)));
+                    for pair in line.windows(2) {
+                        let across =
+                            (pair[1] - pair[0]).cross(forward).normalize_or_zero() * height * 0.01;
+                        quad(
+                            &mut out,
+                            [
+                                pair[0] - across,
+                                pair[0] + across,
+                                pair[1] + across,
+                                pair[1] - across,
+                            ],
+                            [[-4.0; 2]; 4],
+                            color,
+                        );
+                    }
+                    continue;
+                }
+                let at = place(glam::Vec2::new(mote.at.x, mote.at.y));
+                let r = mote.size * height;
+                let flat = if mote.kind == rot::Kind::Smoke {
+                    rot::SMOKE_FLAT
+                } else {
+                    1.0
+                };
+                let (x, y) = (right * r, Vec3::Y * r * flat);
+                quad(
+                    &mut out,
+                    [at - x - y, at + x - y, at + x + y, at - x + y],
+                    [[-4.0; 2]; 4],
+                    color,
+                );
+            }
+        }
+        out
+    }
+
     /// Eight nearby lamps keep fragment cost independent of the size of the hold.
     pub fn lights(&self, camera: &Camera, time: f32) -> [[f32; 4]; 8] {
         let mut nearby: Vec<_> = self
@@ -270,7 +348,17 @@ impl World {
                 .dwarves
                 .iter()
                 .take(MAX_DWARVES)
-                .any(|d| self.active_miner(d, camera))
+                .any(|d| self.active_miner(d, camera) || self.rot_visible(d, camera))
+    }
+
+    /// Whether `dwarf` is risen and near enough to give off rot.
+    fn rot_visible(&self, dwarf: &Dwarf, camera: &Camera) -> bool {
+        dwarf.risen.is_some()
+            && dwarf.alpha > 0.0
+            && self.effect_visible(
+                self.foot(dwarf) + Vec3::Y * self.body_height(dwarf) * 0.5,
+                camera,
+            )
     }
 
     pub fn animated_mesh(&self, scene: &Scene, camera: &Camera, time: f32) -> Vec<Vertex> {
@@ -482,6 +570,53 @@ fn beam(out: &mut Vec<Vertex>, a: Vec3, b: Vec3, width: f32, color: [f32; 4]) {
 mod tests {
     use super::*;
     use crate::ui::farm::layout_tests::{scene, snapshot};
+
+    #[test]
+    fn risen_dwarves_give_off_the_farm_rot_frame_and_hold_still_when_reduced() {
+        use crate::ui::farm::pr_cheer::Cheers;
+        let mut scene = scene(&snapshot());
+        scene
+            .dwarves
+            .retain(|d| d.kind == crate::model::NodeKind::Terminal);
+        let mut world = World::new(&scene, 0);
+        world.blocks.clear();
+        world.torches.clear();
+        let dwarf = &scene.dwarves[0];
+        let at = world.foot(dwarf) + Vec3::Y * world.body_height(dwarf) * 0.5;
+        let camera = Camera {
+            position: (at + Vec3::Z * 3.0).into(),
+            look_yaw: 0.0,
+            look_pitch: 0.0,
+            first_person: true,
+            ..Default::default()
+        };
+        let cheers = Cheers::default();
+        assert!(
+            world
+                .rot_mesh(&scene, &camera, 1.0, false, &cheers)
+                .is_empty()
+        );
+        assert!(!world.has_visible_effects(&scene, &camera));
+        scene.dwarves[0].risen = Some(crate::ui::farm::layout::Risen {
+            face_seed: 1,
+            at_ms: 0,
+        });
+        assert!(world.has_visible_effects(&scene, &camera));
+        let moving = world.rot_mesh(&scene, &camera, 1.0, false, &cheers);
+        assert!(!moving.is_empty());
+        let places = |mesh: Vec<Vertex>| mesh.iter().map(|v| v.position).collect::<Vec<_>>();
+        assert_ne!(
+            places(moving),
+            places(world.rot_mesh(&scene, &camera, 1.5, false, &cheers))
+        );
+        // Reduced motion: one fly and two stink lines of five segments, the same every frame.
+        let still = world.rot_mesh(&scene, &camera, 1.0, true, &cheers);
+        assert_eq!(still.len(), 6 * 11);
+        assert_eq!(
+            places(still),
+            places(world.rot_mesh(&scene, &camera, 9.0, true, &cheers))
+        );
+    }
 
     #[test]
     fn command_ring_uses_the_same_outcome_and_reduced_motion_frame() {
