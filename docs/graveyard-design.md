@@ -1,0 +1,408 @@
+# The Graveyard: keeping and resurrecting dwarf souls
+
+Status: design proposal, nothing implemented. Written 2026-11-13 by Mr. Gravekeeper (Karl's AI
+agent) for bead `myr-kp8s`, against local `main` at `23a60b6`, Claude Code 2.1.323 and Codex CLI
+0.162.1.
+
+## Verdict
+
+**It's feasible, and mostly as Karl guessed.** A dwarf's "soul" is its agent session file plus a
+little Stronghold metadata. Both CLIs resume a session by id from any directory, even after its
+worktree has been deleted, as long as the session file is where the CLI looks for it. Both also
+fork a session into a new one and leave the original untouched. Experiments are in
+[section 3](#3-resurrection-mechanics-what-was-tested).
+
+**Today, souls die on a timer no matter what Stronghold does.** Claude Code deletes transcripts
+30 days after their last write (`cleanupPeriodDays`, default 30, and Karl doesn't set it). On this
+Mac nothing in `~/.claude/projects` is older than 2026-10-14, apart from two transcripts made by
+the desktop app, which are exempt. Codex prunes nothing: its rollouts go back to 2026-07-22.
+Stronghold's own close, finish and cleanup paths never touch session files. What they lose is the
+link that says which session belonged to which dwarf. 222 of the 295 Claude project dirs for Orca
+worktrees belong to worktrees that no longer exist. They hold 662 transcripts (1.84 GB) that can
+still be resumed today but will age out within a month.
+
+**Recommendation:** at death, copy each dwarf's session files, compressed, into
+`~/Documents/agents/graveyard/<ghost>/` with a `manifest.json` and an `epitaph.md`. Offer three
+ways back:
+
+- **Resurrect:** `claude --resume <id> --fork-session` or `codex resume <id>` in a recreated
+  worktree.
+- **Séance:** a fresh dwarf briefed from the epitaph.
+- **Consult:** a read-only question to the ghost, and nothing spawned.
+
+Run a one-off backfill soon, before the orphaned transcripts on disk age out.
+
+## 1. What a soul is today
+
+### Claude Code
+
+| Piece | Where | Needed to resume? |
+|---|---|---|
+| Transcript | `~/.claude/projects/<encoded cwd>/<session-id>.jsonl`. The encoding turns every character that isn't a letter or digit into `-` (`encode_project_dir`, `src/claude/sessions.rs:38`). Each line carries `cwd`, `gitBranch`, `version` and `sessionId`. | **Yes.** It is the whole conversation. |
+| Subagent transcripts and large tool outputs | The sibling dir `<session-id>/subagents/*.jsonl` and `<session-id>/tool-results/*` | No. Keep them anyway: the transcript points at tool-result files by absolute path. |
+| Rewind checkpoints | `~/.claude/file-history/<session-id>/` | No. Only `/rewind` uses them. |
+| Plan-mode plans | `~/.claude/plans/<slug>.md` | No. Nice to have. |
+| Auto memory | `~/.claude/projects/<encoded main checkout>/memory/` | No. It is keyed by the repo's main checkout, not the worktree, so it outlives every dwarf. |
+| Runtime files | `~/.claude/sessions/<pid>.json` (peer tokens), `session-env/`, `shell-snapshots/`, `paste-cache/` | No. **Never copy them**: they hold live tokens. |
+| Folder trust | `~/.claude.json`, per path | No. Interactive resume in an untrusted new folder stops at the trust dialog first, and its default answer is "No, exit". |
+
+Sizes over the last 30 days: 2,185 transcripts in 295 Orca-worktree project dirs. Counting the
+sibling dir, the median is 0.6 MB, p90 is 2 MB and the largest is 189 MB, 4.8 GB in all. They
+gzip about 4.2×. The Envoy home alone has 1,321 sessions: it is a standing session that clears
+itself often.
+
+### Codex
+
+| Piece | Where | Needed to resume? |
+|---|---|---|
+| Rollout | `~/.codex/sessions/YYYY/MM/DD/rollout-<ts>-<id>.jsonl`. The first record is `session_meta` (id, cwd, source, `forked_from_id`). | **Yes.** It must sit at the **exact path** in the thread's database row. |
+| Thread row | `~/.codex/state_5.sqlite`, table `threads` (`rollout_path`, `cwd`, `title`, `git_branch`, `history_mode`) | Yes, for lookup. Keep a JSON copy and never write to the DB. |
+| Fork lineage | Parent rollouts named by `forked_from_id` | **Yes, for forks.** A fork cannot be resumed without its parent. Real dwarves are interactive `cli` rollouts with no parent (all 191 in November), so usually one file is enough. |
+| Thread names, prompt history, memories | `session_index.jsonl`, `history.jsonl`, `memories_1.sqlite` | No. |
+
+Codex keeps everything: 908 rollouts back to July, 2.2 GB.
+
+### Stronghold and Orca
+
+| Piece | Where | Notes |
+|---|---|---|
+| Terminal-to-Claude-session link | `<data dir>/session-map.jsonl`, written by the SessionStart hook (`hooks/stronghold-session-hook.sh`). Each line has paneKey, tabId, worktreeId, sessionId, transcriptPath, cwd and source (`startup`, `clear`, `compact` or `resume`). | The only exact link. **Trimmed to its last 2,000 lines at 1 MB**, so it reaches back only to 2026-10-20 (about three weeks). For Codex the link is a guess: the newest interactive rollout whose cwd is the worktree (`src/codex/rollouts.rs`). |
+| Finishes, reports, merges, failed runs | `<data dir>/history.jsonl` (`src/history.rs`) | A `FinishedSession` records node id, handle, label, outcome, summary, PR, worktree and branch, but **no session id**. |
+| Last progress line | `<data dir>/status-summaries/<handle>.json` | Good material for the epitaph. |
+| Reports to Karl | `<data dir>/agent-reports.json` | |
+| Parked, interrupted spawns | `parked.json`, `interrupted-spawns.json` | |
+| Removed worktrees | `<data dir>/worktree-cleanup.jsonl`, plus `~/Documents/agents/archive/…` (`branch.bundle`, patches, untracked files) and `notes/` | The code half of a resurrection. |
+| Orca | Terminal handle and title, worktree id, branch, run/task/dispatch ids, `agent-hooks/last-status.json` | |
+| Kickoff prompt and the dwarf's name | Only in the transcript, as the first real user message ("You are Mr. Gravekeeper, a dwarf…") | |
+
+**What resuming needs:** only the transcript for Claude, and the rollout (at its original path)
+plus its thread row for Codex. Everything else serves the epitaph or rebuilds the workspace.
+
+## 2. How souls disappear today
+
+| Path | What it does | Session files |
+|---|---|---|
+| `close_agents` (`src/close.rs`) | `orca orchestration worker-stop`, then `orca terminal close` | Untouched. Stronghold forgets the terminal once it fades. |
+| `finish_session` (`src/finish.rs`) | Records a `FinishedSession` in history, then runs the same close. Keeps the worktree. | Untouched. The session id isn't recorded. |
+| `clean_worktrees`: manual, automatic (`src/worktrees/automatic.rs`) and wrap-up | `orca worktree rm` or `git worktree remove` (`src/worktrees.rs:1883`, `execute_with_policy` at `:2026`). Saves notes and archives unpushed work first. Orca deletes only branches it can prove merged. | Untouched: nothing under `src/` reads `~/.claude` or `~/.codex` in these paths. The project dir is orphaned, but resume still works (tested). |
+| `clean_shells` and the shell sweeper (`src/shells.rs`) | Close bare shells only, where the agent has already exited | Untouched |
+| `park_agents` (`src/park.rs`) | Keeps the terminal, session and worktree | Untouched, but a dwarf parked for more than 30 days can lose its transcript to Claude's sweep (below). |
+
+What actually destroys a soul:
+
+1. **Claude's retention sweep.** The 2.1.323 binary says: "Number of days to retain chat
+   transcripts before automatic cleanup (default: 30) … Cleanup deletes data only on this
+   computer". Ordinary `claude` processes run the sweep, so any session on this Mac can trigger
+   it, and it goes by the last write. On disk, the transcript dates drop off a cliff at
+   2026-10-14, exactly 30 days ago. Sessions written by the
+   desktop app are exempt (`desktopSessionCleanupPeriodDays`), which explains the two survivors
+   from August. I did not check whether the sweep skips a transcript that a live, parked process
+   still owns.
+2. **Losing the link.** Once `session-map.jsonl` trims its old lines, nothing records which
+   session a closed dwarf ran, and `history.jsonl` never stored it.
+3. **Codex:** only Karl deleting files by hand. Moving a rollout to another date folder also breaks
+   it.
+
+## 3. Resurrection mechanics: what was tested
+
+Throwaway sessions in `/private/tmp/gk-exp`, run with every `ORCA_*` and `CLAUDE*` variable
+cleared so that no Stronghold or Orca hook fired. Claude used `--model haiku --strict-mcp-config`;
+Codex ran with hooks off, every MCP server disabled and low effort. Each session was told a secret
+word and created a file.
+
+### Claude Code 2.1.323
+
+| # | Test | Result |
+|---|---|---|
+| C1 | `--resume <id>` from the same cwd | Works |
+| C2 | Worktree deleted, `--resume <id>` from another dir, both `-p` and the interactive TUI | **Works.** Claude finds the id in any project dir. New turns are appended to the original file, and new lines carry the new cwd. |
+| C3 | Project dir deleted (what the 30-day sweep does) | `No conversation found with session ID: …` |
+| C4 | Copy put back into the current cwd's project dir, or into an unrelated one | Works |
+| C5 | `--resume /path/to/<id>.jsonl` | Works, but **appends to that file in place.** Never point it at the graveyard copy without `--fork-session`. |
+| C6 | `--resume <ghost path> --fork-session` from a new cwd | **Works.** New session id, a full self-contained copy in the new cwd's project dir, ghost unchanged. The model still remembers the old absolute paths ("created note.txt at …/wt1"). |
+| C7 | `-p --resume <ghost path> --fork-session --no-session-persistence` | Answers from the ghost's memory, writes no transcript, ghost unchanged. This is **consult**. |
+| C8 | Interactive resume in an untrusted new folder | The trust dialog comes first, with "No, exit" selected |
+
+### Codex 0.162.1
+
+| # | Test | Result |
+|---|---|---|
+| X1 | cwd deleted, `codex exec resume <id>` from another dir | **Works.** Appends a `turn_context` with the new cwd, and `threads.cwd` is updated. |
+| X2 | Rollout removed | `no rollout found for thread id …` |
+| X3 | Rollout put back under a **different** date dir | Still `no rollout found`: the lookup uses `threads.rollout_path` |
+| X4 | Rollout put back at the **exact original path** | Works |
+| X5 | `codex exec fork <id>` | Works, original unchanged. The fork **depends on its parent**: with the parent hidden, resuming the fork fails with `invalid paginated history lineage … missing source rollout`. |
+| X6 | Interactive `codex resume <id>` from a different cwd | The TUI asks: *1. Use session directory / 2. Use current directory / 3. Always… / 4. Always…*. Answer it, or launch in the session's own cwd. |
+
+### What breaks, and how to handle it
+
+- **Stale paths:** the ghost remembers absolute paths. Recreating the worktree at the **same
+  path** lines everything up. Otherwise the wake prompt says "your old worktree X is now Y".
+- **Missing branch:** Orca deletes only branches it can prove merged, so unmerged branches
+  survive. Unpushed work is in `archive/…/branch.bundle`. Merged work is already on main. Recreate
+  from the local branch, then the remote branch, then the bundle, then the base.
+- **cwd mismatch:** Claude doesn't mind. Codex asks (X6).
+- **The world moved:** main moved on, PRs merged or closed, beads closed. The wake prompt must
+  tell the ghost to re-check before it acts, and give it the facts Stronghold knows.
+- **Huge sessions:** resuming near the context limit compacts right away. Séance avoids that.
+- **CLI drift:** if a future CLI version can't read an old transcript, fall back to séance.
+- **Identity:** a resurrected dwarf is a new terminal with a new node id. The manifest links the
+  old node's reports and history, and the spawn reuses the dwarf's name and label.
+
+## 4. Design
+
+### 4.1 Where ghosts live
+
+```
+~/Documents/agents/graveyard/            # $STRONGHOLD_GRAVEYARD_DIR overrides; 0700
+  .metadata_never_index                  # keep Spotlight out
+  index.jsonl                            # one line per ghost; append-only, locked like history.rs
+  2026/11/2026-11-13-mr-gravekeeper-4ace2c30/
+    manifest.json
+    epitaph.md
+    soul/claude/<encoded cwd>/<session-id>.jsonl.gz
+    soul/claude/<encoded cwd>/<session-id>/subagents/*.jsonl.gz
+    soul/claude/<encoded cwd>/<session-id>/tool-results/…
+    soul/codex/sessions/2026/11/13/rollout-…-<id>.jsonl.gz   # plus any forked_from_id parents
+    soul/codex/threads/<id>.json         # the threads row, read-only copy
+    stronghold/                          # status summary, this node's reports and history events,
+                                         # its session-map lines
+```
+
+Paths under `soul/` mirror their original locations, so putting a soul back is a copy to the same
+relative path.
+
+The graveyard sits **next to** `ledger/`, `archive/` and `notes/` in the agents dir
+(`crate::paths::agents_dir`), and **never inside the Ledger**. basic-memory indexes every file
+under its root into SQLite and vector search. Transcripts there would flood `search_notes` and put
+secrets into the index.
+
+**Ledger link:** no ghost content goes into the Ledger. The manifest lists the Ledger notes the
+dwarf wrote (titles from its `write_note`/`edit_note` calls), so the epitaph can point at them. A
+Ledger entry may cite a ghost id. The graveyard has its own search: `index.jsonl` plus the epitaph
+text, served by the `graveyard` MCP tool.
+
+`manifest.json` (schema 1):
+
+```json
+{
+  "schema": 1,
+  "ghost_id": "claude:4ace2c30-3f2d-4d41-9dc2-7416bff72959",
+  "name": "Mr. Gravekeeper",
+  "label": "dwarf-graveyard-research",
+  "agent": "claude", "model": "opus", "effort": "xhigh",
+  "kind": "terminal",
+  "repo": "myrstack",
+  "worktree": { "path": "/Users/…/orca/workspaces/myrstack/dwarf-graveyard-research",
+                "orca_id": "ee8262ee-…", "branch": "gylleus/dwarf-graveyard-research",
+                "head": "23a60b6", "base": "main", "archive": null },
+  "orca": { "handle": "term_71d9…", "node_id": "term:term_71d9…", "run_id": null,
+            "task_id": null, "dispatch_id": null },
+  "links": { "beads": ["myr-kp8s"], "linear": [], "prs": [], "ledger_notes": ["…"] },
+  "death": { "at_ms": 0, "cause": "closed|finished|worktree_removed|vanished|aging|manual",
+             "finish_outcome": "done", "finish_summary": "…", "last_status": "…" },
+  "sessions": [
+    { "agent": "claude", "id": "4ace2c30-…", "role": "main|cleared|compacted|subagent|lineage",
+      "original_path": "~/.claude/projects/-private-…/4ace2c30-….jsonl",
+      "ghost_path": "soul/claude/-private-…/4ace2c30-….jsonl.gz",
+      "bytes": 273424, "sha256": "…", "first_ts": "…", "last_ts": "…", "cwd": "…",
+      "cli_version": "2.1.323" }
+  ],
+  "previous_ghost": null,
+  "pinned": false,
+  "captured_by": "stronghold <commit>"
+}
+```
+
+`epitaph.md` is extracted without a model, so it is cheap, deterministic and leaks nothing new:
+
+- name, label, repo, branch and HEAD, plus the archive path if there is one;
+- dates (born, last active, died) and the cause of death;
+- the kickoff prompt (first real user message, cut to about 1,500 characters);
+- the finish summary and outcome, the last status summary, and the last three reports to Karl;
+- PRs, beads, Linear issues and Ledger notes;
+- the last assistant message, cut to about 1,500 characters;
+- a "How to summon" block with the exact commands.
+
+A tiered model summary ("what it was in the middle of") is optional and can be added later. It
+would reuse the `status_summary` worker and its provider.
+
+### 4.2 When ghosts are captured
+
+There are two steps, so that closing never waits on copying gigabytes:
+
+1. **Death certificate (synchronous, tiny):** at the moment of death, Stronghold still knows the
+   node, its terminal, pane key, worktree, branch, run ids and session ids. It writes these to
+   `<data dir>/graveyard-queue.json`.
+2. **Embalming (background thread):** works through the queue. It finds the files, copies,
+   gzips and checks the sha256 of each, writes the manifest and epitaph, and appends to
+   `index.jsonl`. The queue survives restarts. This is safe because closing a terminal deletes
+   no session files (section 2).
+
+| Hook point | Cause |
+|---|---|
+| The close plan runs, from the UI and from control `close` (`src/control/commands.rs:288`), before `CloseTerminal` | `closed` |
+| `finish_session`, next to `FinishedSession::record` (`src/finish.rs:198`) | `finished` |
+| `execute_with_policy` (`src/worktrees.rs:2026`), before `orca worktree rm`: every session whose cwd is that worktree, plus the archive path | `worktree_removed` (updates an existing ghost if the dwarf was already buried) |
+| **Reconciler**, on a poller tick every ~10 min: sessions in `session-map.jsonl` or Codex rollouts whose terminal is gone and that have no ghost | `vanished`: Karl closed the tab, Orca crashed, the agent exited |
+| Reconciler: dwarf transcripts not written for 21 days and not buried; parked dwarves get a weekly snapshot | `aging`: beats the 30-day sweep |
+| `bury` MCP tool or button | `manual` |
+
+**Which sessions belong to a dwarf:**
+
+- Claude: every session id in `session-map.jsonl` for its pane key. `clear` and `compact` start
+  new ids, and the newest is `main`. If the map has nothing, fall back to `SessionLocator` by
+  worktree cwd, keeping `entrypoint: cli` only.
+- Codex: the mapped rollout plus its `forked_from_id` chain.
+
+**Left out:**
+
+- `sdk-cli` transcripts: Stronghold's own `claude -p` helpers.
+- Inspector and Lorekeeper passes (`FinishedSession::is_maintenance_pass`).
+- The Envoy: a standing session that clears all the time. Optionally snapshot it on demand only.
+- Subagents as separate ghosts. They travel inside their parent's soul.
+
+**Idempotent:** `ghost_id = <agent>:<main session id>`. Burying again adds sessions and updates the
+cause or archive. It never duplicates. A summoned dwarf that dies again becomes a new ghost with
+`previous_ghost` set.
+
+### 4.3 Size, retention, secrets
+
+- **Volume:** about 130 finishes and 430 worktree removals a month. With a median soul of 0.6 MB
+  and gzip at 4.2×, that is roughly **50–150 MB a month**, with rare outliers of about 45 MB each
+  compressed. That's 1–2 GB a year.
+- **Retention:** manifests and epitaphs are kept forever (KBs). Souls are kept 180 days, after
+  which the oldest are pruned down to a size cap (default 10 GB). Pinned ghosts are never pruned.
+  Pruning removes `soul/` and leaves a tombstone, so séance still works.
+- **Secrets:** transcripts hold raw tool output, which can include environment dumps, tokens and
+  customer data. So:
+  - Everything stays local: mode 0700/0600, `.metadata_never_index`, never inside the Ledger,
+    never synced, uploaded or attached anywhere.
+  - Capture refuses, and warns Karl, if the graveyard path resolves under iCloud
+    (`~/Library/Mobile Documents`) or `~/Library/CloudStorage`. Right now `~/Documents` is not
+    synced and Time Machine has no destination.
+  - MCP tools return the manifest and epitaph only, never raw transcript text.
+  - The epitaph passes a token scrubber (`ghp_`, `xox[abp]-`, `sk-`, `AKIA`, `Bearer`, JWT shapes)
+    because it is the part that gets shown and quoted.
+  - Never copy `~/.claude/sessions/*` or Orca hook tokens.
+  - **Consult and resurrect send the ghost's context back to the model provider.** That is the
+    same provider that saw it the first time, and Karl triggers it explicitly.
+
+### 4.4 Summoning
+
+Three modes, from most to least faithful:
+
+**Resurrect: the same mind, continued.** `summon_ghost` builds a plan, shows it in a dry run, and
+then:
+
+1. **Restore the soul if it's missing.** Copy each file back to its `original_path` (gunzip), and
+   never overwrite. If the file already exists and its sha256 differs, the live copy has moved on:
+   fork from the ghost copy instead. Codex rollouts must go back to their exact path (X3/X4), with
+   the parent chain restored first (X5). If the thread row is gone, fall back to séance.
+2. **Rebuild the workspace.** In order of preference:
+   - the original worktree, if it still exists;
+   - the same path, recreated from the local branch, the remote branch, then the archive bundle.
+     `orca worktree create --name <old name> --branch <branch>` puts it back under
+     `~/orca/workspaces/<repo>/<name>`. Not verified: whether that checks out an existing
+     branch or refuses. If it refuses, use `git worktree add` and then let Orca pick the
+     worktree up;
+   - a new worktree from base.
+
+   The same path is preferred because the paths line up and Codex doesn't ask about its cwd.
+3. **Launch through the existing spawn path** (`src/spawn/mod.rs` `launch_command`, with resume
+   args added):
+   - Claude: `claude --dangerously-skip-permissions --resume <id> --fork-session [--model …] '<wake prompt>'`.
+     Fork by default: the ghost stays a clean snapshot and summoning it twice doesn't collide.
+     `--fork-session` is dropped only when Karl explicitly continues the original id.
+   - Codex: `codex --dangerously-bypass-approvals-and-sandbox resume <id> '<wake prompt>'` in the
+     session's cwd. If the cwd differs, Stronghold answers the cwd prompt with "2" through
+     `press_key`.
+   - `spawn/verify.rs` must accept a resumed TUI, which shows the old transcript before the new
+     prompt, and must handle the Claude trust dialog for a new path.
+4. **Wake prompt** (a template in the playbook):
+   > You are {name}, resurrected by Karl on {date}. You were closed on {died} ({cause}). Your
+   > worktree is now {new path} (was {old path}), branch {branch} at {head}. Since then: {main
+   > moved N commits; PR #… merged/closed; bead … status}. Re-check git status, main and your PR
+   > before acting. Karl's request: {text or "report where you left off and wait"}.
+5. **Relabel** the new terminal with the old label and name, record `summoned_from` on the new
+   node, and add a `Summoned` history event.
+
+**Séance: a fresh mind with the memories.** A normal `spawn_session` whose kickoff is the epitaph,
+the wake prompt and a pointer to the ghost dir: "read `epitaph.md`; if you need detail, ask with
+`consult_ghost`". Use it when the soul was pruned, when resume fails, when the session is enormous,
+or when Karl wants a clean start.
+
+**Consult: ask without spawning.** Gunzip the soul to a temp file, then run
+`claude -p --resume <tmp> --fork-session --no-session-persistence --model <cheap> '<question>'`
+(C7). Codex: `codex exec fork <id> '<question>'` against a restored copy, deleting the fork's
+rollout afterwards. This answers "why did Sir Sweepwell pick X?" with no dwarf and no new
+transcript.
+
+### 4.5 MCP tools and control API
+
+| Tool | Acts? | Arguments | Returns |
+|---|---|---|---|
+| `graveyard` | read | `{query?, repo?, since?, cause?, limit?=20}` | Ghost lines: name, label, repo, died, cause, branch, PR, one-line summary, `ghost_id`, soul kept or pruned |
+| `get_ghost` | read | `{ghost_id}` | The manifest (without raw paths to secrets) and `epitaph.md` |
+| `consult_ghost` | read (costs tokens) | `{ghost_id, question, model?}` | The ghost's answer. Nothing is spawned or persisted. |
+| `summon_ghost` | **acts** (like `close_agents`) | `{ghost_id, mode: "resurrect"\|"seance", worktree: "original"\|"new"\|<path>, prompt?, model?, dry_run?=true}` | The plan: restore steps, worktree steps, exact launch command, warnings (dirty path, branch missing, soul pruned, fork vs continue). With `dry_run=false`: the new node id. |
+| `bury` | acts | `{ids, note?}` | Ghosts captured now without closing (the snapshot also serves parked dwarves) |
+| `forget_ghost` | acts, Karl only | `{ghost_id, keep_epitaph?=true}` | Deleted soul (and the epitaph too if `keep_epitaph=false`) |
+
+Control methods to match: `graveyard.list`, `graveyard.get`, `graveyard.summon`,
+`graveyard.bury` and `graveyard.forget`. `summon` reuses the spawn executor.
+
+### 4.6 The UI
+
+A **Graveyard** room in the hold, next to the Resting area: one headstone per ghost, with the
+name, the date it died and a one-line epitaph. Selecting a headstone opens a pane with the
+epitaph, the links, and the **Resurrect**, **Séance**, **Consult**, **Pin** and **Forget** buttons.
+Consult opens a small chat box. The sidebar gets a "Graveyard (N)" group with search. The
+worktree-cleanup dialog shows "souls will be buried" for each worktree it removes.
+
+## 5. Implementation phases (each one sized for a Codex worker)
+
+| Phase | Scope | Depends on |
+|---|---|---|
+| **P0: backfill script (urgent, small)** | A standalone, read-only-on-source script. It buries every orphaned dwarf transcript still on disk (the 222 dirs and 662 transcripts), matched to dwarves through `history.jsonl`, `worktree-cleanup.jsonl` and `session-map.jsonl`, and writes manifest v1 and a minimal epitaph. It buys time before the 30-day sweep. | Karl's yes on the location |
+| **P1: `graveyard` module** | Manifest and index types, the store (locked append like `history.rs`), `capture(certificate)` (Claude via the session map and `SessionLocator`, Codex via `RolloutLocator` plus lineage), gzip and sha256 checks, the deterministic epitaph, retention and pruning, and the cloud-sync guard. Unit tests in temp dirs. A `stronghold graveyard bury --worktree <path>` CLI. | – |
+| **P2: capture hooks** | Death certificates on close, finish and worktree removal. The persisted embalming queue and its thread. The reconciler (vanished, aging, parked snapshots). Exclusions. | P1 |
+| **P3: read tools** | `graveyard`, `get_ghost` and `consult_ghost`, with the control methods and playbook lines | P1 |
+| **P4: summon** | `summon_ghost`: the restore plan, worktree rebuild (branch, remote, bundle), resume arguments in `launch_command`, Codex cwd answer, verify handling for resumed TUIs and the trust dialog, the wake-prompt template, relabelling, the `Summoned` history event, and the séance mode. | P1, P3 |
+| **P5: UI** | The Graveyard room and pane, the buttons, retention settings, and the cleanup dialog note | P3, P4 |
+
+P2 and P3 can run in parallel once P1 lands. P0 is throwaway, since P1 supersedes it, but it
+should run now.
+
+## 6. Open questions for Karl
+
+1. **Location:** `~/Documents/agents/graveyard` as proposed? Or
+   `~/Library/Application Support/Stronghold/graveyard`, which iCloud never syncs, with only an
+   index in the agents dir?
+2. **Scope:** bury every dwarf at every close (recommended, since it's cheap), or only the ones
+   you mark?
+3. **Retention:** 180 days and a 10 GB cap with epitaphs kept forever, or keep every soul forever?
+4. **Default resurrection:** fork into a new session id (recommended), or continue the original id?
+5. **Claude's `cleanupPeriodDays`:** raise the global setting from the default 30 (say to 90),
+   as a safety net for parked dwarves and anything not yet buried? It affects every Claude
+   session on this Mac.
+6. **The Envoy, Inspector and Lorekeeper:** leave them out (recommended), or snapshot them too?
+7. **Encryption at rest** beyond FileVault (for example with a key in the Keychain): needed, or
+   overkill?
+8. **Backfill now (P0)?** The orphaned transcripts start ageing out within days.
+
+## Appendix: evidence
+
+- Retention: transcript dates under `~/.claude/projects`: 2 from 2026-08-25 (desktop app), then
+  nothing until 2026-10-14. `~/.claude/settings.json` has no `cleanupPeriodDays`. The setting's
+  text was read from the binary at `~/.local/share/claude/versions/2.1.323`.
+- Orphans: for each `-Users-gylleus-orca-workspaces-*` project dir, the `cwd` of its first
+  transcript was checked for existence: 64 exist, 222 are gone, 9 unknown.
+- Codex: `ls ~/.codex/sessions/2026` lists 07–11, 908 rollouts. `threads.history_mode`:
+  755 `paginated` and 38 `legacy`.
+- Experiment scripts and logs: `/private/tmp/gk-exp` (`cx.sh`, `cxi.sh`, `tty.exp`, `*.json*`).
+  Throwaway Claude project dirs were deleted afterwards. The two throwaway Codex `exec` rollouts
+  (`01a1d4c9-…`, `01a1d4ca-…`) and their thread rows were left in place, because deleting the rows
+  would mean writing to Codex's live database.
+- Session-map: 2,000 lines, oldest 2026-10-20. Sources: 1,129 `clear`, 665 `startup`,
+  154 `compact`, 52 `resume`.
