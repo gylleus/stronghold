@@ -72,6 +72,7 @@ pub fn node_tooltip(
     run_objective: Option<&str>,
     repo: Option<&str>,
     usage: Option<&Usage>,
+    risen: Option<&crate::risen::RisenAgent>,
     now_ms: i64,
 ) {
     ui.set_max_width(420.0);
@@ -95,6 +96,13 @@ pub fn node_tooltip(
         TextStyle::Body,
         None,
     ));
+    if let Some(risen) = risen {
+        ui.horizontal(|ui| {
+            crate::ui::icons::headstone(ui);
+            ui.label(risen.caption());
+        });
+        ui.label(RichText::new(format!("Ghost: {}", risen.ghost_id)).weak());
+    }
     if let Some(at) = node.parked_at_ms {
         ui.label(format!(
             "Parked {}: asleep, session and worktree kept",

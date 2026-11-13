@@ -60,6 +60,11 @@ impl Action {
         Action::KnockedOut,
     ];
 
+    /// Whether the dwarf lies on its back.
+    pub fn lying(self) -> bool {
+        matches!(self, Action::Sleep | Action::KnockedOut)
+    }
+
     /// Whether the pose changes over time.
     pub fn moves(self) -> bool {
         matches!(
@@ -346,6 +351,66 @@ pub fn pose(action: Action, t: f64) -> Pose {
     }
 }
 
+/// One step and drag of a risen dwarf's walk, seconds: slower than the living walk.
+pub const SHAMBLE_CYCLE: f64 = 0.9;
+
+/// The pose of a dwarf that looks like `look` for `action` at `t`: the living's, or for the
+/// risen a [`shamble`].
+pub fn pose_of(look: &super::Look, action: Action, t: f64) -> Pose {
+    if look.risen {
+        shamble(action, t)
+    } else {
+        pose(action, t)
+    }
+}
+
+/// A risen dwarf's pose for `action` at `t`: head hung to one side, arms forward while it stands
+/// or waits. Walking, the lead foot lands a quarter into each [`SHAMBLE_CYCLE`] and the dragged
+/// one three quarters in.
+fn shamble(action: Action, t: f64) -> Pose {
+    const TILT: f32 = 0.16;
+    let reach = Pose {
+        arm: 1.65,
+        back_arm: 1.5,
+        head: TILT,
+        lean: 0.05,
+        stowed: true,
+        ..pose(Action::Still, 0.0)
+    };
+    match action {
+        Action::Still => reach,
+        Action::Wait => Pose {
+            brows: -1.0,
+            ..reach
+        },
+        Action::Walk => {
+            let u = (t.rem_euclid(SHAMBLE_CYCLE) / SHAMBLE_CYCLE) as f32;
+            let s = (u * TAU).sin();
+            let (stride, hop) = if s > 0.0 {
+                (5.5 * s, 1.8 * s)
+            } else {
+                (2.0 * s, -0.3 * s)
+            };
+            Pose {
+                arm: reach.arm + 0.08 * s,
+                back_arm: reach.back_arm - 0.06 * s,
+                head: TILT + 0.04 * (u * TAU * 2.0).sin(),
+                lean: 0.1,
+                roll: 0.05 * s,
+                stride,
+                hop,
+                stretch: 0.02 * s.abs(),
+                ..reach
+            }
+        }
+        _ => {
+            let mut p = pose(action, t);
+            p.head += TILT;
+            p
+        }
+    }
+}
+
 /// A demolition stroke: quick lift, accelerating blow, a firm contact hold, then recovery.
 /// `contact_arm` aims the sledge at the top of the particular heap.
 pub fn demolition(phase: f32, contact_arm: f32) -> Pose {
@@ -450,6 +515,32 @@ mod tests {
         }
         assert!((demolition(0.99999, contact).arm - demolition(0.0, contact).arm).abs() < 0.001);
         assert!(demolition(0.43, contact).arm > contact);
+    }
+
+    #[test]
+    fn the_risen_reach_forward_standing_and_shamble_slowly() {
+        let stand = shamble(Action::Still, 0.0);
+        for action in [Action::Still, Action::Wait] {
+            let first = shamble(action, 0.0);
+            assert!((0..60).all(|i| shamble(action, i as f64 * 0.137) == first));
+            assert!(first.arm > 1.2 && first.back_arm > 1.2 && first.stowed);
+        }
+        assert!(stand.head > pose(Action::Still, 0.0).head);
+
+        let walk = |t| shamble(Action::Walk, t);
+        assert_ne!(walk(0.1), walk(0.3));
+        assert_eq!(walk(0.2), walk(0.2 + SHAMBLE_CYCLE));
+        // Slower than the living, whose walk repeats every 0.56 s.
+        assert_eq!(pose(Action::Walk, 0.2), pose(Action::Walk, 0.76));
+        assert_ne!(walk(0.2), walk(0.76));
+        // Uneven: the lead stride is longer than the dragged one.
+        let lead = walk(SHAMBLE_CYCLE * 0.25).stride;
+        let drag = walk(SHAMBLE_CYCLE * 0.75).stride;
+        assert!(lead > -drag * 2.0, "{lead} {drag}");
+
+        let mine = shamble(Action::Mine, 0.4);
+        assert_eq!(mine.arm, pose(Action::Mine, 0.4).arm);
+        assert!(mine.head > pose(Action::Mine, 0.4).head);
     }
 
     #[test]

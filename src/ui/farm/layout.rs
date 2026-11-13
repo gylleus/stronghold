@@ -166,6 +166,16 @@ pub struct Dwarf {
     pub tag: Option<String>,
     /// The coding agent it runs, when known.
     pub agent: Option<AgentIdentity>,
+    /// Set when it was summoned back from the graveyard: it is drawn as a zombie.
+    pub risen: Option<Risen>,
+}
+
+/// A dwarf summoned back from the graveyard ([`crate::risen`]), as the hold draws it.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Risen {
+    /// Picks its face: the seed of the node it was before it died.
+    pub face_seed: u64,
+    pub at_ms: i64,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -749,20 +759,30 @@ pub fn layout(input: &FarmInput, rect: Rect) -> Scene {
 /// Lays the farm out in `rect`, keeping the rooms where `plan` has them and bringing it up
 /// to the clan (see [`super::rooms`]).
 pub fn layout_in(input: &FarmInput, rect: Rect, plan: &mut RoomPlan) -> Scene {
-    if plan.resting_collapsed {
+    let mut scene = if plan.resting_collapsed {
         // Visibility is local to the hold: the snapshot and API still contain every sleeper.
         let mut hidden = input.hidden.clone();
         hidden.extend(input.snapshot.parked_nodes().map(|n| n.id.clone()));
-        return layout_inspectors(
+        layout_inspectors(
             &FarmInput {
                 hidden: &hidden,
                 ..*input
             },
             rect,
             plan,
-        );
+        )
+    } else {
+        layout_inspectors(input, rect, plan)
+    };
+    if !input.snapshot.risen.is_empty() {
+        for dwarf in &mut scene.dwarves {
+            dwarf.risen = input.snapshot.risen.get(&dwarf.id).map(|r| Risen {
+                face_seed: crate::ui::dwarf::seed_of(&r.original_node_id),
+                at_ms: r.risen_at_ms,
+            });
+        }
     }
-    layout_inspectors(input, rect, plan)
+    scene
 }
 
 fn layout_inspectors(input: &FarmInput, rect: Rect, plan: &mut RoomPlan) -> Scene {
@@ -821,6 +841,7 @@ fn layout_inspectors(input: &FarmInput, rect: Rect, plan: &mut RoomPlan) -> Scen
         alpha: 1.0,
         tag: Some(live.map_or_else(|| "Inspector".into(), |n| n.label.clone())),
         agent: None,
+        risen: None,
     });
     scene
 }
@@ -1449,5 +1470,6 @@ fn dwarf(
         },
         alpha: crate::ui::clan_view::fade_alpha(node.released_at_ms, now_ms),
         agent: node.agent.clone(),
+        risen: None,
     }
 }

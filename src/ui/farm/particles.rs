@@ -5,7 +5,7 @@ const COINS: usize = 24;
 const GRAVITY: f32 = 3.8;
 
 /// Position and velocity in units of the caller's burst scale.
-fn flight(index: usize, age: f32) -> (Vec2, Vec2) {
+pub(super) fn flight(index: usize, age: f32) -> (Vec2, Vec2) {
     let angle = index as f32 * 2.399_963;
     let speed = 0.85 + (index % 7) as f32 * 0.13;
     let launch = vec2(angle.cos() * speed, -0.85 - angle.sin().abs() * speed);

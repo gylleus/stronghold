@@ -499,3 +499,19 @@ fn show_failures_expands_the_run_without_focusing_it() {
     assert_eq!(expanded, Some(true));
     assert!(response.focus_run.is_none());
 }
+
+#[test]
+fn a_risen_loose_terminal_carries_its_rising() {
+    let mut s = snapshot();
+    let risen = crate::risen::fixture("loose");
+    s.risen.insert(id("loose"), risen.clone());
+    let groups = repo_groups(&s);
+    let rows: Vec<&LooseRow> = groups.iter().flat_map(|g| &g.loose).collect();
+    let row = rows.iter().find(|r| r.id == id("loose")).unwrap();
+    assert_eq!(row.risen, Some(risen.caption()));
+    assert!(
+        rows.iter()
+            .filter(|r| r.id != id("loose"))
+            .all(|r| r.risen.is_none())
+    );
+}

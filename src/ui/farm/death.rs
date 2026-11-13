@@ -5,7 +5,7 @@
 use eframe::egui::{Pos2, Rect, pos2};
 
 use super::motion;
-use super::sprites::Coat;
+use crate::ui::dwarf::Look;
 
 /// From the hop to hitting the bottom.
 pub const FALL_S: f64 = 1.0;
@@ -22,14 +22,14 @@ const BOUNCE: f32 = 0.15;
 /// How a dwarf looked when it was last drawn, for its fall.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Body {
-    pub kind: crate::model::NodeKind,
     /// Relative to the farm's rect; see [`motion::to_unit`].
     pub at: Pos2,
     pub size: f32,
     pub facing_right: bool,
-    pub coat: Coat,
     pub alpha: f32,
-    /// Picks the dwarf drawn in its place ([`crate::ui::dwarf::seed_of`] its id).
+    /// The dwarf drawn in its place.
+    pub look: Look,
+    /// Keys its fall's texture ([`crate::ui::dwarf::seed_of`] its face key).
     pub seed: u64,
 }
 

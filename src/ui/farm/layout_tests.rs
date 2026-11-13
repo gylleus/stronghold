@@ -1296,12 +1296,11 @@ fn only_removed_dwarves_fall() {
 fn a_dead_dwarf_falls_to_the_bottom() {
     use super::death::*;
     let body = Body {
-        kind: NodeKind::Worker,
         at: pos2(0.5, 0.2),
         size: 32.0,
         facing_right: true,
-        coat: super::sprites::Coat::Plain,
         alpha: 1.0,
+        look: crate::ui::dwarf::Look::from_seed(1),
         seed: 0,
     };
     let fall = Fall {
@@ -4526,4 +4525,39 @@ fn attention_surface_queue_is_grounded_and_right_of_portal() {
             }
         }
     }
+}
+
+#[test]
+fn a_risen_dwarf_keeps_its_old_face_undead() {
+    let mut s = snapshot();
+    s.risen.insert(id("loose"), crate::risen::fixture("loose"));
+    let scene = scene(&s);
+    let risen = dwarf(&scene, "loose");
+    assert_eq!(
+        risen.risen.map(|r| r.face_seed),
+        Some(crate::ui::dwarf::seed_of("term:old-loose"))
+    );
+    assert!(dwarf(&scene, "idle").risen.is_none());
+    let look = super::dwarf_look(risen);
+    let old = crate::ui::dwarf::Look::for_role(
+        crate::ui::dwarf::Role::Miner,
+        crate::ui::dwarf::seed_of("term:old-loose"),
+    );
+    assert!(look.risen && look.extras.stitches);
+    assert_eq!(
+        (
+            look.hair_style,
+            look.beard,
+            look.brows,
+            look.nose,
+            look.nose_size
+        ),
+        (
+            old.hair_style,
+            old.beard,
+            old.brows,
+            old.nose,
+            old.nose_size
+        )
+    );
 }

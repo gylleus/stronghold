@@ -6,6 +6,7 @@ use eframe::egui::{self, RichText, Sense, Ui};
 
 use crate::model::{ClanSnapshot, Node, NodeId, NodeKind, NodeState, RepoIndex, TaskCounts};
 use crate::park::RESTING_AREA;
+use crate::risen::RisenAgent;
 use crate::ui::clan_view::{kind_label, state_color, state_label};
 
 pub use crate::model::{NO_REPO, node_repo, repo_of};
@@ -231,6 +232,8 @@ pub struct LooseRow {
     pub id: NodeId,
     pub label: String,
     pub state: NodeState,
+    /// "Risen 13 Nov · was closed 2 Oct" when it was summoned back from the graveyard.
+    pub risen: Option<String>,
 }
 
 /// Runs and loose terminals grouped by repo, repos by name with [`NO_REPO`] last.
@@ -268,6 +271,7 @@ pub fn repo_groups(snapshot: &ClanSnapshot) -> Vec<RepoGroup> {
                 id: node.id.clone(),
                 label: node.label.clone(),
                 state: node.state,
+                risen: snapshot.risen.get(&node.id).map(RisenAgent::caption),
             });
             continue;
         }
@@ -282,6 +286,7 @@ pub fn repo_groups(snapshot: &ClanSnapshot) -> Vec<RepoGroup> {
                 id: node.id.clone(),
                 label: node.label.clone(),
                 state: node.state,
+                risen: snapshot.risen.get(&node.id).map(RisenAgent::caption),
             });
         }
     }
@@ -572,6 +577,9 @@ fn loose_section(ui: &mut Ui, loose: &[LooseRow], response: &mut SidebarResponse
         ui.horizontal(|ui| {
             let color = state_color(row.state, ui.visuals().dark_mode);
             dot(ui, color, format!("terminal {}", state_label(row.state)));
+            if row.risen.is_some() {
+                crate::ui::icons::headstone(ui);
+            }
             let clicked = ui
                 .add(
                     egui::Label::new(&row.label)
@@ -584,6 +592,9 @@ fn loose_section(ui: &mut Ui, loose: &[LooseRow], response: &mut SidebarResponse
             if clicked {
                 response.select = Some(row.id.clone());
                 response.focus_node = Some(row.id.clone());
+            }
+            if let Some(caption) = &row.risen {
+                ui.add(egui::Label::new(RichText::new(caption).small().weak()).truncate());
             }
         });
     }

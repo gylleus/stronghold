@@ -153,6 +153,8 @@ pub struct StrongholdApp {
     finished: crate::finish::FinishLog,
     /// Agents the user parked in the resting area ([`crate::park`]).
     parking: crate::park::Parking,
+    /// Agents summoned back from the graveyard ([`crate::risen`]).
+    risen: crate::risen::Risings,
     /// Dwarves the user lined up to attend to next.
     attention: crate::attention::AttentionQueue,
     reports_panel: ui::agent_reports::Panel,
@@ -301,6 +303,7 @@ impl StrongholdApp {
                 now_ms() - crate::model::RELEASED_FADE_MS,
             ),
             parking: crate::park::Parking::load(crate::park::Parking::default_path()),
+            risen: crate::risen::Risings::load(crate::risen::Risings::default_path()),
             attention: crate::attention::AttentionQueue::load(
                 crate::attention::AttentionQueue::default_path(),
             ),
@@ -1524,6 +1527,14 @@ impl eframe::App for StrongholdApp {
                 );
             }
             snapshot.mark_parked(self.parking.entries());
+            for gone in self.risen.prune_gone(data) {
+                log::info!(
+                    "risen {} ({}) is gone: its terminal closed",
+                    gone.label,
+                    gone.handle
+                );
+            }
+            snapshot.mark_risen(self.risen.entries());
             self.attention.reconcile(Some(data), &snapshot);
             snapshot.apply_reports(self.attention.ordered_entries());
             if let Some(previous) = &self.snapshot {

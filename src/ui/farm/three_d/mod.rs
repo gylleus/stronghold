@@ -484,6 +484,7 @@ impl View {
             reduced_motion,
             cheers,
         ));
+        vertices.extend(world.rot_mesh(&scene, &self.camera, now, reduced_motion, cheers));
         if !reduced_motion {
             vertices.extend(world.animated_mesh(&scene, &self.camera, time));
         }

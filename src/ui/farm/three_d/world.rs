@@ -557,7 +557,7 @@ pub(super) fn atlas(
             }
             .pose()
         } else {
-            dwarf::pose(action, 0.0)
+            dwarf::pose_of(&look, action, 0.0)
         };
         let drawing = dwarf::draw(
             pos2(64.0, 120.0),
