@@ -134,7 +134,7 @@ fn ctx_with(handle: &str) -> SpawnContext {
 fn existing_worktree_plan_launches_claude_with_the_prompt_as_argv() {
     let plan = build_plan(&request(existing())).unwrap();
     assert_eq!(plan.steps.len(), 3);
-    let command = format!("claude '{PROMPT}'");
+    let command = format!("claude --dangerously-skip-permissions '{PROMPT}'");
     assert_eq!(
         plan.steps[0].orca_args(&plan.initial).unwrap().unwrap(),
         args(&[
@@ -207,7 +207,7 @@ fn codex_in_a_new_worktree_launches_its_own_never_ask_terminal() {
 }
 
 #[test]
-fn new_worktree_without_model_lets_orca_launch_the_agent() {
+fn new_worktree_without_model_uses_the_guarded_terminal_launch() {
     let plan = build_plan(&request(new_worktree())).unwrap();
     assert_eq!(
         plan.steps[0].orca_args(&plan.initial).unwrap().unwrap(),
@@ -217,15 +217,14 @@ fn new_worktree_without_model_lets_orca_launch_the_agent() {
             &format!("--repo=id:{REPO_ID}"),
             "--name=spawn-test",
             "--no-parent",
-            "--agent=claude",
-            &format!("--prompt={PROMPT}"),
         ])
     );
     assert_eq!(plan.steps[1], Step::DirenvAllow);
-    assert!(matches!(plan.steps[2], Step::WaitIdle { .. }));
-    assert!(matches!(plan.steps[3], Step::Verify { .. }));
-    assert_eq!(plan.steps[4], Step::CloseStartupShell);
-    assert_eq!(plan.steps.len(), 5);
+    assert!(matches!(plan.steps[2], Step::CreateTerminal { .. }));
+    assert!(matches!(plan.steps[3], Step::WaitIdle { .. }));
+    assert!(matches!(plan.steps[4], Step::Verify { .. }));
+    assert_eq!(plan.steps[5], Step::CloseStartupShell);
+    assert_eq!(plan.steps.len(), 6);
 }
 
 #[test]
@@ -259,7 +258,9 @@ fn new_worktree_with_model_launches_its_own_terminal() {
             "terminal",
             "create",
             "--worktree=id:r::/wt",
-            &format!("--command=claude --model 'opus[1m]' '{PROMPT}'"),
+            &format!(
+                "--command=claude --dangerously-skip-permissions --model 'opus[1m]' '{PROMPT}'"
+            ),
         ])
     );
     assert_eq!(
@@ -270,52 +271,33 @@ fn new_worktree_with_model_launches_its_own_terminal() {
 }
 
 #[test]
-fn worker_plan_creates_the_task_as_the_coordinator_then_starts_it() {
+fn worker_plan_creates_the_task_then_boots_a_guarded_terminal_before_dispatch() {
     let plan = build_plan(&request(worker(WorkerPlacement::NewWorktree {
         repo_id: REPO_ID.into(),
         name: "flaky-checkout".into(),
     })))
     .unwrap();
-    assert_eq!(plan.steps.len(), 5);
-    assert_eq!(plan.steps[4], Step::CloseStartupShell);
-    assert_eq!(
-        plan.steps[0].orca_args(&plan.initial).unwrap().unwrap(),
-        args(&[
-            "orchestration",
-            "task-create",
-            "--run=run_7c25cdcf46e0",
-            "--from=term_df9f48c9-c8e8-4ceb-afca-932028245fb1",
-            &format!("--spec={PROMPT}"),
-            "--task-title=Fix the flaky checkout test in packages/platform: it times…",
-        ])
-    );
+    assert!(matches!(plan.steps[0], Step::CreateTask { .. }));
+    assert!(matches!(plan.steps[1], Step::CreateWorktree(_)));
+    assert!(matches!(plan.steps[3], Step::CreateTerminal { .. }));
+    assert!(matches!(
+        plan.steps[5],
+        Step::Verify {
+            expect: Expect::Ready,
+            ..
+        }
+    ));
     let ctx = SpawnContext {
         task_id: Some("task_1".into()),
-        ..SpawnContext::default()
+        handle: Some("worker".into()),
+        worktree_id: Some("r::/w".into()),
+        ..Default::default()
     };
-    assert_eq!(
-        plan.steps[1].orca_args(&ctx).unwrap().unwrap(),
-        args(&[
-            "orchestration",
-            "worker-start",
-            "--task=task_1",
-            "--run=run_7c25cdcf46e0",
-            "--from=term_df9f48c9-c8e8-4ceb-afca-932028245fb1",
-            "--worktree=new-top-level",
-            "--name=flaky-checkout",
-            &format!("--repo=id:{REPO_ID}"),
-            "--agent=claude",
-            "--timeout-ms=90000",
-        ])
-    );
-    assert_eq!(plan.steps[2], Step::DirenvAllow);
-    assert_eq!(
-        plan.steps[3],
-        Step::Verify {
-            expect: Expect::AnyInput,
-            allow_bypass: true
-        }
-    );
+    let start = plan.steps[6].orca_args(&ctx).unwrap().unwrap();
+    assert!(start.contains(&"--terminal=worker".into()));
+    assert!(start.contains(&"--worktree=id:r::/w".into()));
+    assert!(!start.iter().any(|a| a.starts_with("--agent=")));
+    assert_eq!(plan.steps.last(), Some(&Step::CloseStartupShell));
 }
 
 /// A label names the worktree right after it exists, or becomes a worker's task display name.
@@ -383,41 +365,31 @@ fn worker_in_an_existing_worktree_or_terminal() {
     req.agent = Agent::Codex;
     req.model = Some("gpt-6-astra".into());
     let plan = build_plan(&req).unwrap();
-    let ctx = SpawnContext {
-        task_id: Some("t".into()),
-        ..SpawnContext::default()
-    };
-    let start = plan.steps[1].orca_args(&ctx).unwrap().unwrap();
-    assert_eq!(
-        start[5..],
-        args(&[
-            &format!("--worktree=id:{WT_ID}"),
-            "--agent=codex",
-            "--model=gpt-6-astra",
-            "--timeout-ms=90000",
-        ])[..]
+    assert!(
+        matches!(&plan.steps[1], Step::CreateTerminal { command, .. } if command.contains("--model gpt-6-astra"))
     );
-    assert_eq!(
-        plan.steps.len(),
-        3,
-        "no direnv step for an existing worktree"
-    );
-
+    assert_eq!(plan.steps.len(), 6);
     let plan = build_plan(&request(worker(WorkerPlacement::Terminal {
         worktree_id: WT_ID.into(),
         handle: "term_w".into(),
     })))
     .unwrap();
-    let start = plan.steps[1].orca_args(&ctx).unwrap().unwrap();
-    assert_eq!(
-        start[5..],
-        args(&[
-            &format!("--worktree=id:{WT_ID}"),
-            "--terminal=term_w",
-            "--timeout-ms=90000",
-        ])[..]
+    assert_eq!(plan.steps.len(), 3);
+    assert!(
+        !plan
+            .steps
+            .iter()
+            .any(|s| matches!(s, Step::CreateTerminal { .. }))
     );
-    assert_eq!(plan.initial.handle.as_deref(), Some("term_w"));
+    let mut ctx = plan.initial.clone();
+    ctx.task_id = Some("t".into());
+    assert!(
+        plan.steps[1]
+            .orca_args(&ctx)
+            .unwrap()
+            .unwrap()
+            .contains(&"--terminal=term_w".into())
+    );
 }
 
 #[test]
@@ -501,7 +473,7 @@ fn empty_prompt_launches_bare_agent_and_expects_only_readiness() {
     let Step::CreateTerminal { command, .. } = &plan.steps[0] else {
         panic!()
     };
-    assert_eq!(command, "claude");
+    assert_eq!(command, "claude --dangerously-skip-permissions");
     assert_eq!(
         plan.steps[2],
         Step::Verify {
@@ -515,7 +487,7 @@ fn empty_prompt_launches_bare_agent_and_expects_only_readiness() {
     })
     .unwrap();
     let args = plan.steps[0].orca_args(&plan.initial).unwrap().unwrap();
-    assert!(args.contains(&"--agent=claude".to_string()));
+    assert!(!args.iter().any(|a| a.starts_with("--agent")));
     assert!(!args.iter().any(|a| a.starts_with("--prompt")));
 }
 
@@ -530,11 +502,11 @@ fn shell_quoting_matches_orca() {
     assert_eq!(shell_quote("two\nlines"), "'two\nlines'");
     assert_eq!(
         launch_command(Agent::Claude, None, None, "--help me"),
-        "claude -- '--help me'"
+        "claude --dangerously-skip-permissions -- '--help me'"
     );
     assert_eq!(
         launch_command(Agent::Claude, Some("sonnet"), None, "go"),
-        "claude --model sonnet go"
+        "claude --dangerously-skip-permissions --model sonnet go"
     );
     assert_eq!(
         launch_command(Agent::Codex, None, None, ""),
@@ -968,9 +940,31 @@ struct Fake {
     catalog: Catalog,
     branches: Vec<String>,
     clock: Duration,
+    shells: Vec<crate::shells::Shell>,
+    probe_ack_after: Option<usize>,
+    launch_error: Option<String>,
+    probes: usize,
 }
 
 impl Fake {
+    fn boot(mut self, new_worktree: bool) -> Self {
+        if new_worktree {
+            self = self.reply(
+                "worktree create",
+                Ok(result(orca_fixture!("worktree_create_agent.json"))),
+            );
+        }
+        let mut created = result(orca_fixture!("terminal_create.json"));
+        created["terminal"]["handle"] = json!(if new_worktree {
+            "term_5e6f7a8b-9c0d-4e1f-8a2b-3c4d5e6f7a8b"
+        } else {
+            "term_6f7a8b9c-0d1e-4f2a-8b3c-4d5e6f7a8b9c"
+        });
+        self.reply("terminal create", Ok(created)).reply(
+            "terminal wait",
+            Ok(result(orca_fixture!("terminal_wait_idle.json"))),
+        )
+    }
     fn reply(mut self, subcommand: &'static str, reply: Result<Value, OrcaError>) -> Self {
         self.replies.push_back((subcommand, reply));
         self
@@ -983,6 +977,19 @@ impl Fake {
 }
 
 impl SpawnBackend for Fake {
+    fn start_command(&mut self, handle: &str, command: &str) -> Result<(), String> {
+        if let Some(error) = &self.launch_error {
+            return Err(error.clone());
+        }
+        if self.probe_ack_after.is_some() {
+            return super::exec::shell_handshake(self, handle, command);
+        }
+        Ok(())
+    }
+    fn bare_shells(&mut self) -> Result<Vec<crate::shells::Shell>, String> {
+        Ok(self.shells.clone())
+    }
+
     fn orca(&mut self, args: &[String], _timeout: Duration) -> Result<Value, OrcaError> {
         self.calls.push(args.to_vec());
         let (expected, reply) = self
@@ -1006,6 +1013,28 @@ impl SpawnBackend for Fake {
 
     fn send(&mut self, handle: &str, input: &TerminalInput) -> Result<(), String> {
         self.sent.push((handle.to_string(), input.clone()));
+        if let Some(text) = &input.text {
+            if text == "n" {
+                self.last_screen.clear();
+            }
+            if let Some(encoded) = text
+                .strip_prefix("printf '")
+                .and_then(|s| s.strip_suffix("\\n'"))
+            {
+                self.probes += 1;
+                if self
+                    .probe_ack_after
+                    .is_some_and(|after| self.probes >= after)
+                {
+                    let marker = encoded
+                        .split('\\')
+                        .filter(|s| !s.is_empty())
+                        .map(|s| u8::from_str_radix(s, 8).unwrap() as char)
+                        .collect::<String>();
+                    self.last_screen = vec![marker];
+                }
+            }
+        }
         Ok(())
     }
 
@@ -1116,10 +1145,13 @@ fn new_worktree_run_records_the_worktree_and_allows_direnv() {
         Ok(result(orca_fixture!("worktree_create_agent.json"))),
     )
     .reply(
+        "terminal create",
+        Ok(result(orca_fixture!("terminal_create.json"))),
+    )
+    .reply(
         "terminal wait",
         Ok(result(orca_fixture!("terminal_wait_idle.json"))),
     )
-    .reply("terminal list", Ok(json!({ "terminals": [] })))
     .screens(vec![screen!("spawn_claude_started_synthetic.txt")]);
     let (result, _) = run(&plan, &mut fake);
     let outcome = result.unwrap();
@@ -1130,7 +1162,7 @@ fn new_worktree_run_records_the_worktree_and_allows_direnv() {
     );
     assert_eq!(
         ctx.handle.as_deref(),
-        Some("term_7d1e4c2a-9b3f-4e8d-a6c5-0f1e2d3c4b5a")
+        Some("term_9a8b7c6d-5e4f-4a3b-8c2d-1e0f9a8b7c6d")
     );
     assert_eq!(
         fake.direnv_calls,
@@ -1151,21 +1183,21 @@ fn worker_run_creates_task_starts_worker_and_checks_the_preamble() {
             "orchestration task-create",
             Ok(result(orca_fixture!("task_create.json"))),
         )
+        .boot(true)
         .reply(
             "orchestration worker-start",
             Ok(result(orca_fixture!("worker_start_ready.json"))),
         )
-        .reply("terminal list", Ok(json!({ "terminals": [] })))
         .screens(vec![screen!("claude_working_synthetic.txt")]);
     let (result, _) = run(&plan, &mut fake);
     let outcome = result.unwrap();
-    assert_eq!(fake.calls[1][2], "--task=task_4e5f6a7b8c9d");
+    assert_eq!(fake.calls[4][2], "--task=task_4e5f6a7b8c9d");
     let ctx = &outcome.context;
     assert_eq!(ctx.task_id.as_deref(), Some("task_4e5f6a7b8c9d"));
     assert_eq!(ctx.dispatch_id.as_deref(), Some("dispatch_0a1b2c3d4e5f"));
     assert_eq!(
         ctx.worktree_path.as_deref(),
-        Some("/Users/k/orca/workspaces/storefront/flaky-checkout")
+        Some("/Users/k/orca/workspaces/storefront/spawn-test")
     );
     assert_eq!(
         outcome.node_id(),
@@ -1190,6 +1222,7 @@ fn a_misreported_worker_start_succeeds_when_the_agent_took_its_brief() {
                 "orchestration task-create",
                 Ok(result(orca_fixture!("task_create.json"))),
             )
+            .boot(false)
             .reply(
                 "orchestration worker-start",
                 Ok(result(orca_fixture!(
@@ -1234,13 +1267,15 @@ fn failed_worker_start_stops_the_plan_and_keeps_what_was_created() {
             "orchestration task-create",
             Ok(result(orca_fixture!("task_create.json"))),
         )
+        .boot(false)
         .reply(
             "orchestration worker-start",
             Ok(result(orca_fixture!("worker_start_failed.json"))),
         );
+    fake.last_screen = screen!("spawn_claude_idle_empty_synthetic.txt");
     let (result, progress) = run(&plan, &mut fake);
     let failure = result.unwrap_err();
-    assert_eq!(failure.step, Some(1));
+    assert_eq!(failure.step, Some(4));
     assert!(
         failure
             .message
@@ -1255,7 +1290,7 @@ fn failed_worker_start_stops_the_plan_and_keeps_what_was_created() {
     assert!(matches!(
         progress.last(),
         Some(Progress::Step {
-            index: 1,
+            index: 4,
             status: StepStatus::Failed(_)
         })
     ));
@@ -1336,9 +1371,10 @@ fn exited_agent_fails_the_wait() {
         )
         .reply("terminal wait", Ok(exited));
     let failure = run(&plan, &mut fake).0.unwrap_err();
-    assert_eq!(
-        failure.message,
-        "Wait for the agent: the agent exited with code 1"
+    assert!(
+        failure
+            .message
+            .starts_with("Wait for the agent: the agent exited with code 1")
     );
 }
 
@@ -1732,82 +1768,64 @@ fn allow_suffix_parses_and_round_trips() {
     );
 }
 
-fn terminal_row(handle: &str, tab: &str, title: &str, agent: bool) -> Value {
-    let mut row = json!({
-        "handle": handle, "worktreeId": NEW_WT_ID, "tabId": tab, "title": title,
-        "connected": true, "writable": true,
-    });
-    if agent {
-        row["agentIdentity"] = json!("claude");
-    }
-    row
-}
-
 #[test]
 fn new_worktree_run_closes_the_startup_shell_but_not_agents_or_setup() {
     let plan = build_plan(&request(new_worktree())).unwrap();
-    let list = json!({ "terminals": [
-        terminal_row(NEW_AGENT, "tab-3c9e", "claude", false),
-        terminal_row("term_shell", "tab-1", "../spawn-test", false),
-        terminal_row("term_split", "tab-3c9e", "zsh", false),
-        terminal_row("term_setup", "tab-2", "Setup", false),
-        terminal_row("term_other_agent", "tab-4", "codex", true),
-    ]});
     let mut fake = Fake::default()
         .reply(
             "worktree create",
             Ok(result(orca_fixture!("worktree_create_agent.json"))),
         )
         .reply(
+            "terminal create",
+            Ok(result(orca_fixture!("terminal_create.json"))),
+        )
+        .reply(
             "terminal wait",
             Ok(result(orca_fixture!("terminal_wait_idle.json"))),
         )
-        .reply("terminal list", Ok(list))
         .reply("terminal close", Ok(json!({ "close": {} })))
         .reply("terminal close", Ok(json!({ "close": {} })))
         .screens(vec![screen!("spawn_claude_started_synthetic.txt")]);
+    fake.shells = vec![verified_shell("term_shell"), verified_shell("term_split")];
     let (result, progress) = run(&plan, &mut fake);
     assert!(result.unwrap().verified);
-    assert_eq!(
-        fake.calls[2],
-        args(&["terminal", "list", &format!("--worktree=id:{NEW_WT_ID}")])
-    );
-    // Its own tab goes whole; a pane split beside the agent only as a pane.
+    // Always close just the pane, including when other panes share its tab.
     assert_eq!(
         fake.calls[3..],
         [
-            args(&["terminal", "close", "--terminal=term_shell", "--tab"]),
+            args(&["terminal", "close", "--terminal=term_shell"]),
             args(&["terminal", "close", "--terminal=term_split"]),
         ]
     );
     assert!(matches!(
         progress.last(),
-        Some(Progress::Step { index: 4, status: StepStatus::Done(Some(n)) }) if n == "closed term_shell, term_split"
+        Some(Progress::Step { index: 5, status: StepStatus::Done(Some(n)) }) if n == "closed term_shell, term_split"
     ));
 }
 
 #[test]
 fn a_failed_shell_close_only_warns() {
     let plan = build_plan(&request(new_worktree())).unwrap();
-    let list = json!({ "terminals": [
-        terminal_row(NEW_AGENT, "tab-3c9e", "claude", false),
-        terminal_row("term_shell", "tab-1", "../spawn-test", false),
-    ]});
     let mut fake = Fake::default()
         .reply(
             "worktree create",
             Ok(result(orca_fixture!("worktree_create_agent.json"))),
         )
         .reply(
+            "terminal create",
+            Ok(result(orca_fixture!("terminal_create.json"))),
+        )
+        .reply(
             "terminal wait",
             Ok(result(orca_fixture!("terminal_wait_idle.json"))),
         )
-        .reply("terminal list", Ok(list))
         .reply(
             "terminal close",
             Err(api_error(orca_fixture!("error_terminal_handle_stale.json"))),
         )
         .screens(vec![screen!("spawn_claude_started_synthetic.txt")]);
+    fake.shells = vec![verified_shell("term_shell")];
     let outcome = run(&plan, &mut fake).0.unwrap();
     assert!(
         outcome
@@ -2067,7 +2085,7 @@ fn effort_reaches_claude_launches_and_worker_start() {
     };
     assert_eq!(
         command,
-        &format!("claude --model fable --effort high '{PROMPT}'")
+        &format!("claude --dangerously-skip-permissions --model fable --effort high '{PROMPT}'")
     );
 
     // A worker: Orca takes --effort only with --model.
@@ -2082,13 +2100,19 @@ fn effort_reaches_claude_launches_and_worker_start() {
         ..SpawnContext::default()
     };
     let start = plan.steps[1].orca_args(&ctx).unwrap().unwrap();
-    assert!(start.contains(&"--model=fable".to_string()), "{start:?}");
-    assert!(start.contains(&"--effort=high".to_string()), "{start:?}");
+    assert!(
+        start.iter().any(
+            |a| a.contains("claude --dangerously-skip-permissions --model fable --effort high")
+        ),
+        "{start:?}"
+    );
     worker_req.model = None;
     let plan = build_plan(&worker_req).unwrap();
     let start = plan.steps[1].orca_args(&ctx).unwrap().unwrap();
     assert!(
-        !start.iter().any(|a| a.starts_with("--effort")),
+        start
+            .iter()
+            .any(|a| a.contains("claude --dangerously-skip-permissions --effort high")),
         "{start:?}"
     );
     assert_eq!(plan.request.effort.as_deref(), Some("high"));
@@ -2113,7 +2137,7 @@ fn effort_reaches_claude_launches_and_worker_start() {
 
     assert_eq!(
         launch_command(Agent::Claude, Some("fable"), Some("max"), "go"),
-        "claude --model fable --effort max go"
+        "claude --dangerously-skip-permissions --model fable --effort max go"
     );
 }
 
@@ -2179,15 +2203,10 @@ fn linear_issue_plans_link_before_launch_except_new_supervised_workers() {
     req.linear_issue = Some("ENG-123".into());
     let linked = build_plan(&req).unwrap();
     assert!(matches!(linked.steps[0], Step::CreateTask { .. }));
-    assert!(matches!(linked.steps[1], Step::StartWorker(_)));
-    assert!(matches!(
-        linked.steps[2],
-        Step::LinkLinearIssue {
-            worktree_id: None,
-            ..
-        }
-    ));
-    assert_eq!(linked.steps[1], plain.steps[1]);
+    assert!(
+        matches!(&linked.steps[1], Step::CreateWorktree(w) if w.linear_issue.as_deref() == Some("ENG-123"))
+    );
+    assert!(matches!(linked.steps[6], Step::StartWorker(_)));
     let Step::CreateTask { spec, .. } = &linked.steps[0] else {
         unreachable!()
     };
@@ -2218,25 +2237,14 @@ fn linear_link_failure_blocks_existing_launch_and_preserves_started_worker_conte
             Ok(result(orca_fixture!("task_create.json"))),
         )
         .reply(
-            "orchestration worker-start",
-            Ok(result(orca_fixture!("worker_start_ready.json"))),
-        )
-        .reply(
-            "worktree set",
+            "worktree create",
             Err(api_error(orca_fixture!("error_invalid_argument.json"))),
         );
     let failure = run(&plan, &mut fake).0.unwrap_err();
-    assert!(failure.context.handle.is_some());
-    assert_eq!(
-        failure.context.dispatch_id.as_deref(),
-        Some("dispatch_0a1b2c3d4e5f")
-    );
-    assert!(
-        fake.calls[2]
-            .iter()
-            .any(|arg| arg.starts_with("--worktree=id:") && arg.ends_with("/flaky-checkout"))
-    );
-    assert!(failure.message.starts_with("Link the Linear issue:"));
+    assert!(failure.context.handle.is_none());
+    assert!(failure.context.task_id.is_some());
+    assert!(failure.context.dispatch_id.is_none());
+    assert!(failure.message.starts_with("Create worktree:"));
 }
 
 #[test]
@@ -2305,8 +2313,9 @@ fn codex_reasoning_reaches_new_worktrees_and_workers() {
         ..Default::default()
     };
     let args = plan.steps[1].orca_args(&ctx).unwrap().unwrap();
-    assert!(args.contains(&"--model=gpt-6.1-sol".into()));
-    assert!(args.contains(&"--effort=ultra".into()));
+    assert!(args.iter().any(
+        |a| a.contains("--model gpt-6.1-sol") && a.contains("model_reasoning_effort=\"ultra\"")
+    ));
 }
 
 #[test]
@@ -2328,4 +2337,90 @@ fn codex_defaults_round_trip_without_changing_legacy_claude_settings() {
     decoded.fill(Agent::Codex, &mut model, &mut effort);
     assert_eq!(model.as_deref(), Some("explicit-model"));
     assert_eq!(effort, None);
+}
+
+fn verified_shell(handle: &str) -> crate::shells::Shell {
+    crate::shells::Shell {
+        handle: handle.into(),
+        worktree: NEW_WT_ID.into(),
+        title: None,
+        pty_id: format!("pty-{handle}"),
+        incarnation_id: "i".into(),
+        shell_pid: 42,
+        tty: "ttys001".into(),
+    }
+}
+
+#[test]
+fn shell_readiness_survives_oh_my_zsh_and_a_consumed_probe_without_relaunching() {
+    let mut fake = Fake {
+        probe_ack_after: Some(2),
+        shells: vec![verified_shell("new-shell")],
+        ..Default::default()
+    };
+    fake.last_screen = vec!["[oh-my-zsh] Would you like to update? [Y/n]".into()];
+    super::exec::shell_handshake(
+        &mut fake,
+        "new-shell",
+        "claude --dangerously-skip-permissions --model opus go",
+    )
+    .unwrap();
+    assert_eq!(fake.sent[0].1.text.as_deref(), Some("n"));
+    assert_eq!(fake.probes, 2);
+    let launches: Vec<_> = fake
+        .sent
+        .iter()
+        .filter(|(_, i)| i.text.as_deref().is_some_and(|s| s.starts_with("exec env")))
+        .collect();
+    assert_eq!(launches.len(), 1);
+    assert!(launches[0].1.text.as_deref().unwrap().contains(
+        "DISABLE_UPDATE_PROMPT=true claude --dangerously-skip-permissions --model opus go"
+    ));
+}
+
+#[test]
+fn missing_shell_readiness_never_sends_an_agent_command() {
+    let mut fake = Fake {
+        probe_ack_after: Some(99),
+        shells: vec![verified_shell("new-shell")],
+        ..Default::default()
+    };
+    assert!(super::exec::shell_handshake(&mut fake, "new-shell", "claude go").is_err());
+    assert_eq!(fake.probes, 3);
+    assert!(
+        fake.sent
+            .iter()
+            .all(|(_, i)| !i.text.as_deref().unwrap_or_default().contains("claude"))
+    );
+}
+
+#[test]
+fn failed_launch_closes_its_verified_shell_and_keeps_unverified_terminals() {
+    for bare in [false, true] {
+        let handle = "term_9a8b7c6d-5e4f-4a3b-8c2d-1e0f9a8b7c6d";
+        let mut fake = Fake {
+            launch_error: Some("startup failed".into()),
+            shells: if bare {
+                vec![verified_shell(handle)]
+            } else {
+                vec![]
+            },
+            ..Default::default()
+        }
+        .reply(
+            "terminal create",
+            Ok(result(orca_fixture!("terminal_create.json"))),
+        );
+        if bare {
+            fake = fake.reply("terminal close", Ok(json!({"close":{"ptyKilled":true}})));
+        }
+        let failure = run(&build_plan(&request(existing())).unwrap(), &mut fake)
+            .0
+            .unwrap_err();
+        assert_eq!(failure.context.handle.is_none(), bare);
+        assert_eq!(
+            fake.calls.iter().filter(|c| c[1] == "close").count(),
+            usize::from(bare)
+        );
+    }
 }

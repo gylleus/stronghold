@@ -754,3 +754,34 @@ string clears it. It does not notify Karl or message another agent.
 `get_agent` and `list_agents` include `status_summary` (`text`, `updated_at_ms`,
 `source`), or null until evidence is available. See
 [dwarf progress summaries](dwarf-status-summaries.md) for cost controls and sources.
+
+### Bare shell panes
+
+`clan_status` and `list_agents` include a separate `bare_shells` inventory and count,
+independent of agent filters. `clean_shells {}` is a dry run; after reviewing it,
+`clean_shells {"dry_run": false, "handles": ["term_…"]}` closes only those panes.
+Each close repeats the process scan and checks the same PTY incarnation and shell
+PID. Unknown or remote process state, parked agents, setup terminals, launch
+reservations, and any foreground, background or stopped child job prevent cleanup.
+Split siblings are never closed as a side effect.
+
+Fresh standalone and worker launches now create an empty terminal, verify the
+shell accepts a harmless encoded `printf` probe, and only then send the agent
+command. An oh-my-zsh update prompt is declined before launch; a consumed probe
+can be retried without duplicating an agent. The command uses `exec env` with
+`DISABLE_AUTO_UPDATE=true` and `DISABLE_UPDATE_PROMPT=true`, so a CLI exit cannot
+return to a parent zsh prompt. Ordinary Claude/Codex permissions are explicit;
+restricted maintenance commands retain their restrictions. Existing worker
+terminals are reused without this bootstrap.
+
+Failures clean up only positively verified shells created by that launch.
+Unverifiable or still-running processes are kept, with the reason in the spawn
+result. Owned terminal incarnations are recorded under `owned-terminals/` in the
+Stronghold data directory. The app retries cleanup every 30 seconds, after a
+30-second grace period and two matching shell scans. New-worktree startup shell
+discovery retries for two minutes; in-flight launches are protected for up to ten
+minutes across an app restart. Existing worktrees' unrelated terminals are never
+automatically enrolled. Old shells require an explicit `clean_shells` selection.
+Exited owned panes are also removed after a fresh `exited` read, disconnected and
+unwritable terminal metadata, and confirmation that their recorded login PID no
+longer exists. Parking and incarnation checks apply to this path too.

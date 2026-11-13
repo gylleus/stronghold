@@ -257,11 +257,18 @@ impl Step {
                 pick(&worktree, NEW_WORKTREE, "worktree")
                     .map(|w| crate::orca::cards::worktree_linear_issue_args(&w, issue))
             }
-            Step::StartWorker(req) => pick(&ctx.task_id, NEW_TASK, "task").map(|task_id| {
-                worker_start_args(&WorkerStart {
-                    task_id,
-                    ..req.clone()
-                })
+            Step::StartWorker(req) => pick(&ctx.task_id, NEW_TASK, "task").and_then(|task_id| {
+                let mut req = req.clone();
+                // Fresh workers are booted through the guarded terminal path first.
+                if !matches!(req.placement, WorkerPlacement::Terminal { .. }) {
+                    req.placement = WorkerPlacement::Terminal {
+                        handle: pick(&ctx.handle, NEW_TERMINAL, "agent terminal")?,
+                        worktree_id: pick(&ctx.worktree_id, NEW_WORKTREE, "worktree")?,
+                    };
+                    req.model = None;
+                    req.effort = None;
+                }
+                Ok(worker_start_args(&WorkerStart { task_id, ..req }))
             }),
             Step::WaitIdle { timeout_ms } => pick(&ctx.handle, NEW_TERMINAL, "agent terminal")
                 .map(|h| terminal_wait_idle_args(&h, *timeout_ms)),
@@ -287,7 +294,7 @@ impl Step {
                 )
             }
             Step::CloseStartupShell => format!(
-                "orca terminal close --terminal=<startup shell> --tab  (the plain shell Orca \
+                "orca terminal close --terminal=<verified startup shell>  (the plain shell Orca \
                  opened in {}, if any)",
                 ctx.worktree_path
                     .as_deref()
@@ -445,38 +452,24 @@ pub fn build_plan(request: &SpawnRequest) -> Result<SpawnPlan, PlanError> {
                 .map(str::trim)
                 .filter(|b| !b.is_empty())
                 .map(str::to_owned);
-            // `worktree create` has no --model; with a model the agent gets its own terminal.
-            // So does Codex, to launch with the never-ask flag rather than Orca's default args.
-            let orca_agent = model.is_none() && agent != Agent::Codex;
-            let create = Step::CreateWorktree(WorktreeCreate {
-                repo_id: repo_id.clone(),
-                name,
-                base_branch,
-                agent: orca_agent.then(|| agent.as_str().to_string()),
-                prompt: (orca_agent && !prompt.is_empty()).then(|| prompt.clone()),
-                linear_issue: linear_issue.clone(),
-            });
-            if orca_agent {
-                vec![
-                    create,
-                    Step::DirenvAllow,
-                    wait,
-                    verify(),
-                    Step::CloseStartupShell,
-                ]
-            } else {
-                vec![
-                    create,
-                    Step::DirenvAllow,
-                    Step::CreateTerminal {
-                        worktree_id: None,
-                        command: launch(),
-                    },
-                    wait,
-                    verify(),
-                    Step::CloseStartupShell,
-                ]
-            }
+            vec![
+                Step::CreateWorktree(WorktreeCreate {
+                    repo_id: repo_id.clone(),
+                    name,
+                    base_branch,
+                    agent: None,
+                    prompt: None,
+                    linear_issue: linear_issue.clone(),
+                }),
+                Step::DirenvAllow,
+                Step::CreateTerminal {
+                    worktree_id: None,
+                    command: launch(),
+                },
+                wait,
+                verify(),
+                Step::CloseStartupShell,
+            ]
         }
         SpawnTarget::Worker {
             run_id,
@@ -555,15 +548,36 @@ pub fn build_plan(request: &SpawnRequest) -> Result<SpawnPlan, PlanError> {
                     task_id: String::new(),
                     run_id: run_id.clone(),
                     coordinator: coordinator.clone(),
-                    placement,
+                    placement: placement.clone(),
                     agent: agent.as_str().to_string(),
                     model: model.clone(),
                     effort: effort.clone().filter(|_| model.is_some()),
                     timeout_ms: Some(WORKER_START_TIMEOUT_MS),
                 }),
             ];
-            if new_worktree {
-                steps.push(Step::DirenvAllow);
+            if !matches!(placement, WorkerPlacement::Terminal { .. }) {
+                let mut boot = Vec::new();
+                if let WorkerPlacement::NewWorktree { repo_id, name } = &placement {
+                    boot.push(Step::CreateWorktree(WorktreeCreate {
+                        repo_id: repo_id.clone(),
+                        name: name.clone(),
+                        base_branch: None,
+                        agent: None,
+                        prompt: None,
+                        linear_issue: linear_issue.clone(),
+                    }));
+                    boot.push(Step::DirenvAllow);
+                }
+                boot.push(Step::CreateTerminal {
+                    worktree_id: initial.worktree_id.clone(),
+                    command: launch_command(agent, model.as_deref(), effort.as_deref(), ""),
+                });
+                boot.push(wait);
+                boot.push(Step::Verify {
+                    expect: Expect::Ready,
+                    allow_bypass: true,
+                });
+                steps.splice(1..1, boot);
             }
             // Orca already waited for the agent and typed its preamble (with the spec).
             steps.push(Step::Verify {
@@ -582,16 +596,7 @@ pub fn build_plan(request: &SpawnRequest) -> Result<SpawnPlan, PlanError> {
             SpawnTarget::Worker {
                 placement: WorkerPlacement::NewWorktree { .. },
                 ..
-            } => {
-                // worker-start has no --linear-issue; keep its setup gate, then link its worktree.
-                steps.insert(
-                    2,
-                    Step::LinkLinearIssue {
-                        worktree_id: None,
-                        issue: issue.clone(),
-                    },
-                );
-            }
+            } => {}
             _ => steps.insert(
                 0,
                 Step::LinkLinearIssue {
@@ -639,8 +644,8 @@ pub fn build_plan(request: &SpawnRequest) -> Result<SpawnPlan, PlanError> {
 /// every Codex command Stronghold builds carries it itself.
 pub const CODEX_NEVER_ASK: &str = "--dangerously-bypass-approvals-and-sandbox";
 
-/// The command `terminal create` runs: `claude [--model m] [--effort e] '<prompt>'` (Codex
-/// also gets [`CODEX_NEVER_ASK`] and `-c model_reasoning_effort`), quoted for the login shell. A prompt starting
+/// The command sent after shell readiness: Claude gets its normal bypass flag; Codex
+/// gets [`CODEX_NEVER_ASK`] and `-c model_reasoning_effort`, quoted for the login shell. A prompt starting
 /// with `-` goes after `--` so it isn't read as a flag.
 pub fn launch_command(
     agent: Agent,
@@ -649,6 +654,10 @@ pub fn launch_command(
     prompt: &str,
 ) -> String {
     let mut parts = vec![agent.as_str().to_string()];
+    // The guarded send bypasses Orca's command expansion; keep ordinary dwarf permissions explicit.
+    if agent == Agent::Claude {
+        parts.push("--dangerously-skip-permissions".into());
+    }
     if agent == Agent::Codex {
         parts.push(CODEX_NEVER_ASK.into());
         parts.extend(

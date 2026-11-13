@@ -189,7 +189,7 @@ pub fn definitions() -> Vec<Value> {
             "Clan status",
             "The King's view of the whole clan: its state, agent counts, every run with its \
              objective, coordinator and task counts, who needs {user}'s input, stalled or \
-             escalated agents, the whip and the plan quotas. Start here.",
+             escalated agents, the whip, plan quotas and process-verified bare-shell count. Start here.",
             object(json!({}), &[]),
             READ,
         ),
@@ -216,7 +216,7 @@ pub fn definitions() -> Vec<Value> {
             "list_agents",
             "List agents",
             "Lists agents (coordinators, workers, loose terminals, subagents) as compact rows \
-             with their ids. Filters combine with AND.",
+             with their ids. Filters combine with AND. The separate bare_shells field lists process-verified empty shell panes across the clan; clean_shells offers dry-run cleanup.",
             object(
                 json!({
                     "state": one_or_many(&STATES, "Only these states."),
@@ -674,6 +674,13 @@ fn clan_status(control: &mut dyn Control) -> ToolResult {
     })?;
     let now = now_ms();
     let mut text = clan_text(&s, fallback, now);
+    let shells = control.call("shells", Value::Null).ok();
+    if let Some(shells) = &shells {
+        text.push_str(&format!(
+            "\nBare shells: {} (clean_shells dry run lists handles).",
+            shells["count"]
+        ));
+    }
     let attention = s
         .status
         .get("attention_queue")
@@ -691,6 +698,7 @@ fn clan_status(control: &mut dyn Control) -> ToolResult {
         "polled_at_ms": s.status.get("polled_at_ms"),
         "errors": s.status.get("errors"),
         "clan": s.clan,
+        "bare_shells": shells,
         "attention_queue": attention.and_then(|a| a.structured),
         "needs_input": s.waiting.iter().map(compact).collect::<Vec<_>>(),
         "stalled": s.stalled.iter().map(compact).collect::<Vec<_>>(),
@@ -1298,9 +1306,17 @@ fn list_agents(control: &mut dyn Control, p: &Params) -> ToolResult {
             ));
         }
     }
+    let shells = control.call("shells", Value::Null).ok();
+    if let Some(shells) = &shells {
+        out.push(format!(
+            "Bare shells across the clan: {}. Use clean_shells for the dry run.",
+            shells["count"]
+        ));
+    }
     let structured = json!({
         "fallback": fallback,
         "count": agents.len(),
+        "bare_shells": shells,
         "shown": shown.len(),
         "agents": shown.iter().map(compact).collect::<Vec<_>>(),
     });

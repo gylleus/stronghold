@@ -25,6 +25,7 @@ impl Control for ReadsOnly {
                     json!({"agent": {"id": "term:waiting", "state": "needs_input", "preview": "SECRET SCREEN"}}),
                 )
             }
+            "shells" => Ok(json!({"count":0,"shells":[]})),
             "clan_data" => Ok(serde_json::to_value(&self.facts).unwrap()),
             "quotas" | "review_queue" => Err(CallError::NotRunning),
             other => panic!("standup must never call {other}"),

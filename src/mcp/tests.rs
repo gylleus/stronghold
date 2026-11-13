@@ -494,6 +494,7 @@ fn tools_list_has_every_tool_with_schemas_and_annotations() {
         "envoy_close_ask",
         "envoy_note",
         "clean_worktrees",
+        "clean_shells",
         "quick_commands",
         "run_quick_command",
         "automations",
@@ -544,6 +545,7 @@ fn tools_list_has_every_tool_with_schemas_and_annotations() {
         "finish_session",
         "run_lorekeeper",
         "clean_worktrees",
+        "clean_shells",
         "run_automation",
         "create_automation",
     ];
@@ -3959,5 +3961,30 @@ fn compact_report_receipt_keeps_id_and_delivery_without_echoing_the_report() {
         assert_eq!(receipt["notification"]["error"], notification["error"]);
         assert!(receipt["notification"].get("agent").is_none());
         assert!(text(&reply).contains("Report recorded for Karl"));
+    }
+}
+
+#[test]
+fn bare_shells_are_visible_without_synthesizing_agent_rows() {
+    for name in ["clan_status", "list_agents"] {
+        let mut control = FakeControl::default()
+            .reply(
+                "status",
+                Ok(json!({"ready":false,"clan":crate::control::view::ClanSummary::default()})),
+            )
+            .reply("agents", Ok(json!({"agents":[]})))
+            .reply("quotas", Err(CallError::NotRunning))
+            .reply(
+                "shells",
+                Ok(json!({"count":1,"shells":[{"handle":"empty-pane"}]})),
+            );
+        let output = tools::call(&mut control, &Default::default(), name, &json!({})).unwrap();
+        assert!(!output.is_error);
+        let data = output.structured.unwrap();
+        assert_eq!(data["bare_shells"]["count"], 1);
+        assert_eq!(data["bare_shells"]["shells"][0]["handle"], "empty-pane");
+        if name == "list_agents" {
+            assert_eq!(data["agents"], json!([]));
+        }
     }
 }
