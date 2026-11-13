@@ -69,7 +69,7 @@ impl Rot {
             walking: false,
             lying: false,
             height: FLY_MIN_HEIGHT,
-            risen_s: (now_ms - risen.at_ms) as f64 / 1000.0,
+            risen_s: now_ms.saturating_sub(risen.at_ms) as f64 / 1000.0,
             still: false,
             alpha: dwarf.alpha,
         })
@@ -343,32 +343,44 @@ pub fn shapes(motes: &[Mote], foot: Pos2, height: f32, facing_right: bool, px: f
 
 /// Earth bursting out of a grave as a zombie climbs from it, `age` seconds in: clods on the gold
 /// burst's arc and a plume of grave smoke, sized for a dwarf `height` points tall standing on
-/// `origin`. Empty outside 0..[`RISING_S`].
-pub fn rising(origin: Pos2, height: f32, age: f32) -> Vec<Shape> {
+/// `origin`; still under reduced motion. At most [`MAX_SHAPES`]; empty outside 0..[`RISING_S`].
+pub fn rising(origin: Pos2, height: f32, age: f32, still: bool) -> Vec<Shape> {
     if !(0.0..RISING_S).contains(&age) {
         return Vec::new();
     }
     let k = age / RISING_S;
+    // Under reduced motion nothing moves: the smoke hangs and the clods lie where they would
+    // land, all fading out.
+    let (rise, sway) = if still { (0.35, 0.0) } else { (k, age * 3.0) };
     let mut out = Vec::new();
-    for i in 0..4 {
+    for i in 0..3 {
         let fi = i as f32;
         let at = origin
             + vec2(
-                0.08 * (fi * 2.1 + age * 3.0).sin(),
-                -(0.1 + 0.55 * k * (1.0 + 0.25 * fi)),
+                0.08 * (fi * 2.1 + sway).sin(),
+                -(0.1 + 0.55 * rise * (1.0 + 0.25 * fi)),
             ) * height;
         out.push(Shape::circle_filled(
             at,
-            (0.08 + 0.12 * k + 0.02 * fi) * height,
+            (0.08 + 0.12 * rise + 0.02 * fi) * height,
             SMOKE.gamma_multiply(0.45 * (1.0 - k)),
         ));
     }
-    let fade = ((RISING_S - age) / 0.3).clamp(0.0, 1.0);
-    for i in 0..10 {
-        let (offset, _) = super::particles::flight(i, age);
-        let at = origin + offset * height * 0.6;
+    let fade = if still {
+        1.0 - k
+    } else {
+        ((RISING_S - age) / 0.3).clamp(0.0, 1.0)
+    };
+    for i in 0..9 {
         let r = height * 0.035 * (0.8 + 0.15 * (i % 3) as f32);
-        let spin = i as f32 * 1.9 + age * if i % 2 == 0 { 7.0 } else { -6.0 };
+        let (at, spin) = if still {
+            let (_, launch) = super::particles::flight(i, 0.0);
+            (origin + vec2(launch.x * height * 0.5, -r), i as f32 * 1.9)
+        } else {
+            let (offset, _) = super::particles::flight(i, age);
+            let turn = if i % 2 == 0 { 7.0 } else { -6.0 };
+            (origin + offset * height * 0.6, i as f32 * 1.9 + age * turn)
+        };
         let clod = (0..5)
             .map(|n| {
                 let a = spin + n as f32 * TAU / 5.0;
@@ -536,10 +548,24 @@ mod tests {
     #[test]
     fn the_rising_bursts_then_ends() {
         let origin = pos2(100.0, 100.0);
-        assert!(rising(origin, 40.0, -0.1).is_empty());
-        assert!(rising(origin, 40.0, RISING_S).is_empty());
-        let burst = rising(origin, 40.0, 0.4);
-        assert_eq!(burst.len(), 14);
+        for still in [false, true] {
+            assert!(rising(origin, 40.0, -0.1, still).is_empty());
+            assert!(rising(origin, 40.0, RISING_S, still).is_empty());
+            assert!(rising(origin, 40.0, 0.4, still).len() <= MAX_SHAPES);
+        }
+        // Reduced motion: the same shapes in the same places, only fading.
+        let rects = |age| {
+            rising(origin, 40.0, age, true)
+                .iter()
+                .map(|s| s.visual_bounding_rect())
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(rects(0.1), rects(1.4));
+        let burst = rising(origin, 40.0, 0.4, false);
+        assert_ne!(
+            burst[0].visual_bounding_rect(),
+            rising(origin, 40.0, 0.8, false)[0].visual_bounding_rect()
+        );
         assert!(
             burst
                 .iter()

@@ -3,10 +3,13 @@
 //! with its old face, undead.
 //!
 //! The risen set lives in `<data dir>/risen.json`, keyed by the new node id (`term:<handle>`),
-//! like [`crate::park`]'s `parked.json`, so it survives restarts. Another process may write the
-//! file; it is reread when it changes. An entry whose terminal is gone is dropped.
+//! like [`crate::park`]'s `parked.json`, so it survives restarts. Other processes may mark
+//! agents too: every change rereads, edits and saves the file under an exclusive lock on
+//! `risen.json.lock`, and the app rereads it when it changes. An entry whose terminal is gone
+//! is dropped.
 
-use std::fs;
+use std::fs::{self, File};
+use std::io;
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
@@ -19,6 +22,10 @@ use crate::model::NodeId;
 /// The risen set's file in the data dir.
 pub const FILE: &str = "risen.json";
 
+/// Only a terminal poll that started this long after an agent rose proves its terminal gone:
+/// summoning may mark the entry before its terminal has spawned.
+const PRUNE_GRACE_MS: i64 = 30_000;
+
 /// One risen agent.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RisenAgent {
@@ -26,18 +33,24 @@ pub struct RisenAgent {
     pub node_id: String,
     pub handle: String,
     /// The ghost it was summoned from, in the graveyard.
+    #[serde(default)]
     pub ghost_id: String,
     /// The node it was before it died; seeds its face.
     pub original_node_id: String,
     /// Its character name.
+    #[serde(default)]
     pub name: String,
+    #[serde(default)]
     pub label: String,
     pub risen_at_ms: i64,
+    /// 0 when unknown.
+    #[serde(default)]
     pub died_at_ms: i64,
 }
 
 impl RisenAgent {
-    /// "Risen 13 Nov · was closed 2 Oct", in local time.
+    /// "Risen 13 Nov · was closed 2 Oct", in local time; "Risen 13 Nov" when it is not known
+    /// when it died.
     pub fn caption(&self) -> String {
         self.caption_in(&TimeZone::system())
     }
@@ -49,11 +62,12 @@ impl RisenAgent {
                 |t| t.to_zoned(tz.clone()).strftime("%-d %b").to_string(),
             )
         };
-        format!(
-            "Risen {} · was closed {}",
-            day(self.risen_at_ms),
-            day(self.died_at_ms)
-        )
+        let risen = format!("Risen {}", day(self.risen_at_ms));
+        if self.died_at_ms > 0 {
+            format!("{risen} · was closed {}", day(self.died_at_ms))
+        } else {
+            risen
+        }
     }
 }
 
@@ -120,47 +134,110 @@ impl Risings {
 
     /// Marks `entry`'s node risen, replacing an earlier entry for the same node.
     pub fn mark(&mut self, entry: RisenAgent) {
-        self.refresh();
-        self.entries.retain(|e| e.node_id != entry.node_id);
-        self.entries.push(entry);
-        self.save();
+        self.update(|entries| {
+            entries.retain(|e| e.node_id != entry.node_id);
+            entries.push(entry);
+            true
+        });
     }
 
-    /// Rereads a changed file, then drops agents whose terminal is no longer in a clean poll's
-    /// terminal list, and returns them. A poll with errors or no terminals at all proves
-    /// nothing and drops none.
+    /// Drops agents that `data` proves gone ([`proven_gone`]), and returns them.
     pub fn prune_gone(&mut self, data: &ClanData) -> Vec<RisenAgent> {
         self.refresh();
-        if !data.errors.is_empty() || data.terminals.is_empty() {
+        if !self.entries.iter().any(|e| proven_gone(e, data)) {
             return Vec::new();
         }
-        let (gone, kept): (Vec<_>, Vec<_>) = std::mem::take(&mut self.entries)
-            .into_iter()
-            .partition(|e| !data.terminals.iter().any(|t| t.handle == e.handle));
-        self.entries = kept;
-        if !gone.is_empty() {
-            self.save();
-        }
+        let mut gone = Vec::new();
+        self.update(|entries| {
+            let kept;
+            (gone, kept) = std::mem::take(entries)
+                .into_iter()
+                .partition(|e| proven_gone(e, data));
+            *entries = kept;
+            !gone.is_empty()
+        });
         gone
     }
 
-    fn save(&mut self) {
-        if let Err(e) = crate::lorekeeper::write_json(&self.path, &self.entries) {
+    /// Rereads the file, applies `change` and saves if it reports a change, holding the lock
+    /// throughout.
+    fn update(&mut self, change: impl FnOnce(&mut Vec<RisenAgent>) -> bool) {
+        let lock = lock(&self.path)
+            .inspect_err(|e| log::warn!("{}: {e}", self.path.display()))
+            .ok();
+        self.entries = read(&self.path);
+        if change(&mut self.entries)
+            && let Err(e) = write(&self.path, &self.entries)
+        {
             log::warn!("{}: {e}", self.path.display());
         }
         self.modified = modified(&self.path);
+        drop(lock);
     }
+}
+
+/// Whether `data`, a clean terminal poll that started [`PRUNE_GRACE_MS`] after `agent` rose,
+/// lacks its terminal. A poll with errors or no terminals at all proves nothing.
+fn proven_gone(agent: &RisenAgent, data: &ClanData) -> bool {
+    data.errors.is_empty()
+        && !data.terminals.is_empty()
+        && data
+            .terminals_polled_at_ms
+            .is_some_and(|start| start > agent.risen_at_ms.saturating_add(PRUNE_GRACE_MS))
+        && !data.terminals.iter().any(|t| t.handle == agent.handle)
+}
+
+/// An exclusive lock on `<path>.lock`, held until the file is dropped.
+fn lock(path: &Path) -> io::Result<File> {
+    if let Some(dir) = path.parent() {
+        fs::create_dir_all(dir)?;
+    }
+    let file = File::options()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .open(path.with_extension("json.lock"))?;
+    file.lock()?;
+    Ok(file)
 }
 
 fn modified(path: &Path) -> Option<SystemTime> {
     fs::metadata(path).and_then(|m| m.modified()).ok()
 }
 
+/// The entries saved at `path`: none when it is missing. An unreadable file, or an entry that
+/// doesn't parse, is skipped with a warning.
 fn read(path: &Path) -> Vec<RisenAgent> {
-    fs::read_to_string(path)
-        .ok()
-        .and_then(|text| serde_json::from_str(&text).ok())
-        .unwrap_or_default()
+    let Ok(text) = fs::read_to_string(path) else {
+        return Vec::new();
+    };
+    let values: Vec<serde_json::Value> = match serde_json::from_str(&text) {
+        Ok(values) => values,
+        Err(e) => {
+            log::warn!("{}: {e}", path.display());
+            return Vec::new();
+        }
+    };
+    values
+        .into_iter()
+        .filter_map(|value| {
+            serde_json::from_value(value)
+                .inspect_err(|e| log::warn!("{}: skipped an entry: {e}", path.display()))
+                .ok()
+        })
+        .collect()
+}
+
+/// Saves `entries` through a temp file of its own, renamed into place.
+fn write(path: &Path, entries: &[RisenAgent]) -> io::Result<()> {
+    let dir = path
+        .parent()
+        .ok_or_else(|| io::Error::other("risen.json has no parent dir"))?;
+    fs::create_dir_all(dir)?;
+    let mut tmp = tempfile::NamedTempFile::new_in(dir)?;
+    serde_json::to_writer_pretty(&mut tmp, entries)?;
+    tmp.persist(path).map_err(|e| e.error)?;
+    Ok(())
 }
 
 #[cfg(test)]
@@ -177,8 +254,15 @@ mod tests {
         }
     }
 
+    /// A clean poll of `handles` that started long after the entries' rising.
     fn data(handles: &[&str]) -> ClanData {
+        polled(handles, 1_000_000)
+    }
+
+    /// A clean poll of `handles` that started at `started_ms`.
+    fn polled(handles: &[&str], started_ms: i64) -> ClanData {
         ClanData {
+            terminals_polled_at_ms: Some(started_ms),
             terminals: handles
                 .iter()
                 .map(|h| Terminal {
@@ -221,6 +305,61 @@ mod tests {
         assert!(Risings::load(path.clone()).is_risen(&NodeId::terminal("t9")));
         fs::write(&path, "not json").unwrap();
         assert!(Risings::load(path).entries().is_empty());
+    }
+
+    /// One bad entry is skipped; the rest load, and optional fields default.
+    #[test]
+    fn a_bad_entry_does_not_empty_the_set() {
+        let dir = TempDir::new().unwrap();
+        let path = dir.path().join(FILE);
+        fs::write(
+            &path,
+            r#"[{"node_id":"term:t1","handle":"t1","original_node_id":"term:old","risen_at_ms":2},
+                {"node_id":"term:t2","handle":"t2"}]"#,
+        )
+        .unwrap();
+        let risings = Risings::load(path);
+        assert_eq!(risings.entries().len(), 1);
+        let t1 = risings.get(&NodeId::terminal("t1")).unwrap();
+        assert_eq!((t1.died_at_ms, t1.ghost_id.as_str()), (0, ""));
+    }
+
+    /// Two processes marking at once both keep their entry.
+    #[test]
+    fn concurrent_marks_from_two_handles_all_survive() {
+        let dir = TempDir::new().unwrap();
+        let path = dir.path().join(FILE);
+        let marks = |prefix: &'static str| {
+            let path = path.clone();
+            std::thread::spawn(move || {
+                let mut risings = Risings::load(path);
+                for i in 0..40 {
+                    risings.mark(entry(&format!("{prefix}{i}"), 1));
+                }
+            })
+        };
+        let (a, b) = (marks("a"), marks("b"));
+        a.join().unwrap();
+        b.join().unwrap();
+        assert_eq!(Risings::load(path).entries().len(), 80);
+    }
+
+    /// A poll that started before (or just after) an agent rose may predate its terminal, so it
+    /// proves nothing; a later poll without the terminal drops it.
+    #[test]
+    fn a_fresh_mark_survives_polls_older_than_it() {
+        let dir = TempDir::new().unwrap();
+        let mut risings = Risings::load(dir.path().join(FILE));
+        risings.mark(entry("new", 100_000));
+        assert!(risings.prune_gone(&polled(&["other"], 90_000)).is_empty());
+        assert!(
+            risings
+                .prune_gone(&polled(&["other"], 100_000 + PRUNE_GRACE_MS))
+                .is_empty()
+        );
+        let gone = risings.prune_gone(&polled(&["other"], 100_001 + PRUNE_GRACE_MS));
+        assert_eq!(gone.len(), 1);
+        assert!(risings.entries().is_empty());
     }
 
     /// An entry written by another process shows up, and isn't lost to a later save.
@@ -276,5 +415,7 @@ mod tests {
             risen.caption_in(&TimeZone::UTC),
             "Risen 13 Nov · was closed 2 Oct"
         );
+        risen.died_at_ms = 0;
+        assert_eq!(risen.caption_in(&TimeZone::UTC), "Risen 13 Nov");
     }
 }
