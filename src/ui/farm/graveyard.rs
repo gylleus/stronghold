@@ -122,8 +122,7 @@ pub struct Mourner {
     pub released_at_ms: Option<i64>,
 }
 
-/// The mourner for `node`, when the graveyard will bury it: not the King, a subagent, the Envoy,
-/// the Inspector or the Lorekeeper, and only an agent Stronghold knows.
+/// The mourner for `node`, when the graveyard buries its kind and Stronghold knows its agent.
 pub fn mourner(node: &Node, snapshot: &ClanSnapshot) -> Option<Mourner> {
     let buried = node.agent.is_some()
         && !matches!(
@@ -445,10 +444,8 @@ impl Yard {
             .map_or(plot.center_bottom(), |slot| slot_foot(plot, slot))
     }
 
-    /// Whether `id` starts climbing out of its grave this frame: it is risen, hasn't risen
-    /// before in this view, and was just drawn for the first time or just marked risen. Returns
-    /// the foot of the grave it climbs out of; `None` under reduced motion, where it just stands
-    /// at its place.
+    /// Starts `id`'s climb if it is newly risen in this view (just drawn or just marked); returns
+    /// the grave's foot, `None` under reduced motion.
     pub fn start_rising(
         &mut self,
         scene: &Scene,
@@ -537,7 +534,7 @@ impl Yard {
                 Some(grave) => format!(
                     "{}\nDied {} · {}\n{}",
                     grave.name(),
-                    when(grave.entry.died_at_ms),
+                    crate::ui::graveyard::local_time(grave.entry.died_at_ms, "%-d %b %Y, %H:%M"),
                     grave.ending.label(),
                     grave.line()
                 ),
@@ -611,9 +608,8 @@ impl Yard {
     }
 }
 
-/// The way a ghost floats from `from`, where its dwarf died, up out of the shaft's mouth: through
-/// the hold as a dwarf would walk, then straight up to the height of the graveyard's sign, where
-/// it drifts across, through anything in its way.
+/// A ghost's way up from `from`: through the hold to the shaft's mouth as a dwarf walks, then
+/// straight up to the plot's sky line.
 fn way_up(scene: &Scene, plot: Rect, from: Pos2, spot: &Spot) -> Vec<Pos2> {
     let sky = plot.top() + 2.0 * plot_px(plot);
     let mut path = if from.y < scene.surface_y {
@@ -922,18 +918,6 @@ fn mound(painter: &Painter, foot: Pos2, px: f32, up: f32) {
         [at(-2.5, -h * 0.75), at(1.0, -h * 0.9)],
         Stroke::new(0.5 * px, EARTH_LIGHT),
     );
-}
-
-/// A death time in local time, such as "13 Nov 2026, 14:02".
-fn when(ms: i64) -> String {
-    jiff::Timestamp::from_millisecond(ms).map_or_else(
-        |_| "at an unknown time".to_owned(),
-        |t| {
-            t.to_zoned(jiff::tz::TimeZone::system())
-                .strftime("%-d %b %Y, %H:%M")
-                .to_string()
-        },
-    )
 }
 
 #[cfg(test)]

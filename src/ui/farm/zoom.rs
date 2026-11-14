@@ -129,9 +129,12 @@ pub fn apply(
     ctx.graphics_mut(|g| {
         let list = g.entry(layer);
         for (i, (own, shape)) in shapes.into_iter().enumerate() {
-            // A shape clipped tighter than the farm (a dwarf climbing out of the ground) keeps
-            // its clip, moved with it.
-            let clip = transform.mul_rect(own).intersect(clip);
+            // A shape clipped tighter than the farm keeps its clip, moved with it.
+            let clip = if own == clip {
+                clip
+            } else {
+                transform.mul_rect(own).intersect(clip)
+            };
             list.set(ShapeIdx(start.0 + i), clip, shape);
         }
     });

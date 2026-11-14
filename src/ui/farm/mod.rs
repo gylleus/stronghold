@@ -200,7 +200,7 @@ struct Track {
     /// How the dwarf was last drawn, for its fall should it leave the clan; `None` for the
     /// King and subagents, which never fall.
     body: Option<Body>,
-    /// Set when the graveyard buries it: its ghost floats up there instead of falling.
+    /// `Some` when the graveyard will bury it, so its ghost floats up instead of falling.
     mourner: Option<graveyard::Mourner>,
 }
 
@@ -1663,7 +1663,9 @@ impl FarmView {
             };
             let ghost_of = snapshot.risen.get(&node.id).map(|r| r.ghost_id.as_str());
             let stale = track.mourner.as_ref().is_none_or(|m| {
-                m.released_at_ms != node.released_at_ms || m.ghost_of.as_deref() != ghost_of
+                m.released_at_ms != node.released_at_ms
+                    || m.ghost_of.as_deref() != ghost_of
+                    || m.label != node.label
             });
             if stale {
                 track.mourner = graveyard::mourner(node, snapshot);

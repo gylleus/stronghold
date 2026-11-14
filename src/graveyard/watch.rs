@@ -1,6 +1,5 @@
 //! The graveyard as the hold shows it, read on a background thread: the living ghosts newest
-//! first, how each one ended, and the first line of each written eulogy. The UI never touches
-//! the graveyard's files itself.
+//! first, how each one ended, and the first line of each written eulogy.
 
 use std::collections::HashMap;
 use std::fs;
@@ -16,7 +15,7 @@ use crate::finish::FinishOutcome;
 
 /// How often the index is checked for changes.
 const INTERVAL: Duration = Duration::from_secs(2);
-/// Longest eulogy line kept for a stone's hover card.
+/// Longest eulogy line kept.
 const MAX_LINE: usize = 160;
 /// The model-written eulogy in a ghost's folder.
 pub const EULOGY_FILE: &str = "eulogy.md";
@@ -83,7 +82,7 @@ impl Grave {
         self.entry.name.as_deref().unwrap_or(&self.entry.label)
     }
 
-    /// What a stone's hover card quotes: the eulogy's first line, else the summary.
+    /// The eulogy's first line, else the summary.
     pub fn line(&self) -> &str {
         self.eulogy_line.as_deref().unwrap_or(&self.entry.summary)
     }
@@ -109,7 +108,7 @@ pub fn eulogy(dir: &Path) -> Option<String> {
         .filter(|text| !text.is_empty())
 }
 
-/// The first line of prose in a eulogy, without a heading, shortened for a hover card.
+/// The first line of prose in a eulogy, without a heading, shortened.
 fn first_line(text: &str) -> Option<String> {
     let line = text
         .lines()
@@ -121,29 +120,42 @@ fn first_line(text: &str) -> Option<String> {
     })
 }
 
-/// Reads the plot, reusing what `cache` read for ghosts whose index line hasn't changed.
-fn read(graveyard: &Graveyard, cache: &mut HashMap<String, Grave>) -> anyhow::Result<Plot> {
+/// Reads the plot, reusing what `cache` read for ghosts whose index line hasn't changed, and
+/// says whether every ghost's folder could be read. One that couldn't isn't cached, so the next
+/// read tries it again.
+fn read(
+    graveyard: &Graveyard,
+    cache: &mut HashMap<String, Grave>,
+) -> anyhow::Result<(Plot, bool)> {
     let entries = graveyard.list()?;
     let mut graves = Vec::with_capacity(entries.len());
+    let mut kept = HashMap::new();
+    let mut whole = true;
     for entry in entries {
-        let grave = match cache.get(&entry.ghost_id) {
-            Some(grave) if grave.entry == entry => grave.clone(),
+        let (grave, read) = match cache.remove(&entry.ghost_id) {
+            Some(grave) if grave.entry == entry => (grave, true),
             _ => grave(graveyard, entry),
         };
+        if read {
+            kept.insert(grave.entry.ghost_id.clone(), grave.clone());
+        }
+        whole &= read;
         graves.push(grave);
     }
-    cache.clear();
-    cache.extend(graves.iter().map(|g| (g.entry.ghost_id.clone(), g.clone())));
-    Ok(Plot { graves })
+    *cache = kept;
+    Ok((Plot { graves }, whole))
 }
 
-/// A grave for `entry`, from its manifest and eulogy; a ghost whose folder can't be read keeps
-/// its cause and summary.
-fn grave(graveyard: &Graveyard, entry: IndexEntry) -> Grave {
-    let loaded = graveyard.load(&entry).unwrap_or_else(|e| {
-        log::warn!("graveyard: {e:#}");
-        None
-    });
+/// A grave for `entry`, from its manifest and eulogy, and whether its folder could be read; one
+/// that couldn't keeps its cause and summary.
+fn grave(graveyard: &Graveyard, entry: IndexEntry) -> (Grave, bool) {
+    let (loaded, read) = match graveyard.load(&entry) {
+        Ok(loaded) => (loaded, true),
+        Err(e) => {
+            log::warn!("graveyard: {e:#}");
+            (None, false)
+        }
+    };
     let outcome = loaded
         .as_ref()
         .and_then(|(_, m)| m.death.finish.as_ref())
@@ -152,11 +164,12 @@ fn grave(graveyard: &Graveyard, entry: IndexEntry) -> Grave {
         (Some((dir, _)), EulogyState::Written) => eulogy(dir).as_deref().and_then(first_line),
         _ => None,
     };
-    Grave {
+    let grave = Grave {
         ending: Ending::of(entry.cause, outcome),
         entry,
         eulogy_line,
-    }
+    };
+    (grave, read)
 }
 
 /// The index file's modification time and size: what changes with every burial, pin, eulogy and
@@ -211,8 +224,10 @@ fn run(graveyard: &Graveyard, tx: &Sender<Plot>, repaint: &(dyn Fn() + Send + Sy
         let now = stamp(graveyard.root());
         if seen != Some(now) {
             match read(graveyard, &mut cache) {
-                Ok(plot) => {
-                    seen = Some(now);
+                Ok((plot, whole)) => {
+                    if whole {
+                        seen = Some(now);
+                    }
                     if last.as_ref() != Some(&plot) {
                         if tx.send(plot.clone()).is_err() {
                             return;
@@ -234,7 +249,7 @@ mod tests {
 
     use super::*;
 
-    /// Writes a ghost's manifest (and eulogy) and appends its index line, as P1 would.
+    /// Writes a ghost's manifest and appends its index line, eulogy pending.
     fn ghost(root: &Path, id: &str, died: i64, cause: &str, outcome: Option<&str>) -> PathBuf {
         let rel = format!("2026/11/2026-11-10-{id}");
         let dir = root.join(&rel);
@@ -279,7 +294,7 @@ mod tests {
         )
         .unwrap();
         let mut cache = HashMap::new();
-        let plot = read(&graveyard, &mut cache).unwrap();
+        let (plot, _) = read(&graveyard, &mut cache).unwrap();
         let ids: Vec<_> = plot
             .graves
             .iter()
@@ -303,7 +318,7 @@ mod tests {
             "2026/11/2026-11-10-new",
             "written",
         );
-        let plot = read(&graveyard, &mut cache).unwrap();
+        let (plot, _) = read(&graveyard, &mut cache).unwrap();
         assert_eq!(
             plot.get("new").unwrap().line(),
             "Here lies Sir new, who fixed the login bug."
@@ -318,17 +333,29 @@ mod tests {
         let graveyard = Graveyard::open_with_home(root.clone(), None).unwrap();
         let dir = ghost(&root, "lost", 1_000, "finished", Some("abandoned"));
         fs::remove_dir_all(dir).unwrap();
-        let plot = read(&graveyard, &mut HashMap::new()).unwrap();
+        let (plot, whole) = read(&graveyard, &mut HashMap::new()).unwrap();
         assert_eq!(plot.graves[0].ending, Ending::Finished);
-        assert!(
-            read(
-                &Graveyard::open_with_home(root.join("missing"), None).unwrap(),
-                &mut HashMap::new()
-            )
-            .unwrap()
-            .graves
-            .is_empty()
-        );
+        assert!(whole, "a folder that is gone stays gone");
+        let missing = Graveyard::open_with_home(root.join("missing"), None).unwrap();
+        assert!(read(&missing, &mut HashMap::new()).unwrap().0.graves.is_empty());
+    }
+
+    #[test]
+    fn an_unreadable_manifest_is_read_again() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().canonicalize().unwrap();
+        let graveyard = Graveyard::open_with_home(root.clone(), None).unwrap();
+        let dir = ghost(&root, "torn", 1_000, "finished", Some("handed_over"));
+        let manifest = fs::read_to_string(dir.join("manifest.json")).unwrap();
+        fs::write(dir.join("manifest.json"), "{").unwrap();
+        let mut cache = HashMap::new();
+        let (plot, whole) = read(&graveyard, &mut cache).unwrap();
+        assert!(!whole);
+        assert_eq!(plot.graves[0].ending, Ending::Finished);
+        fs::write(dir.join("manifest.json"), manifest).unwrap();
+        let (plot, whole) = read(&graveyard, &mut cache).unwrap();
+        assert!(whole);
+        assert_eq!(plot.graves[0].ending, Ending::HandedOver);
     }
 
     #[test]

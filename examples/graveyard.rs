@@ -1,4 +1,4 @@
-//! The graveyard on the surface and its window, rendered headless (no window):
+//! Renders the graveyard on the surface and its window headless:
 //! `cargo run --example graveyard -- OUT_DIR`.
 //!
 //! Writes the plot with stones in mixed states (dark and light, small and large holds, a
@@ -116,7 +116,7 @@ fn clan() -> ClanSnapshot {
     snapshot
 }
 
-/// A dead dwarf: `age` days dead, with its eulogy written unless `pending`.
+/// A dead dwarf, `age_ms` dead, with its eulogy written.
 fn grave(n: usize, name: &str, age_ms: i64, ending: Ending) -> Grave {
     let now = stronghold::control::server::now_ms();
     let repo = if n.is_multiple_of(3) {
@@ -154,7 +154,7 @@ fn grave(n: usize, name: &str, age_ms: i64, ending: Ending) -> Grave {
     }
 }
 
-/// Ten dead: the newest fresh with its eulogy being written, one pinned, one risen.
+/// Ten dead: the two newest fresh, the newest with its eulogy pending, two pinned.
 fn plot() -> Plot {
     let names = [
         "Grimdok Coalbeard",
@@ -188,7 +188,7 @@ fn plot() -> Plot {
     Plot { graves }
 }
 
-/// The ghost of `graves[3]` was summoned back as a terminal still in the clan.
+/// Marks the ghost in `slot` as summoned back as terminal `name`.
 fn risen(snapshot: &mut ClanSnapshot, plot: &Plot, slot: usize, name: &str, at_ms: i64) {
     let grave = &plot.graves[slot];
     let id = NodeId::terminal(name);

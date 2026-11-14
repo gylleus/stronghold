@@ -10,7 +10,7 @@ use eframe::egui::{self, RichText, Ui};
 
 use crate::graveyard::manifest::Manifest;
 use crate::graveyard::watch::{self, Grave, Plot};
-use crate::graveyard::{EulogyState, Graveyard};
+use crate::graveyard::{EulogyState, Graveyard, IndexEntry};
 
 /// The longest kickoff line shown as the dwarf's task.
 const TASK_CHARS: usize = 200;
@@ -96,13 +96,13 @@ pub fn filter<'a>(graves: &'a [Grave], query: &str, repo: Option<&str>) -> Vec<&
         .collect()
 }
 
-/// A day in local time, such as "13 Nov".
-fn day(ms: i64) -> String {
+/// `ms` in local time, laid out by the strftime `format`; "?" when out of range.
+pub(crate) fn local_time(ms: i64, format: &str) -> String {
     jiff::Timestamp::from_millisecond(ms).map_or_else(
         |_| "?".to_owned(),
         |t| {
             t.to_zoned(jiff::tz::TimeZone::system())
-                .strftime("%-d %b %Y")
+                .strftime(format)
                 .to_string()
         },
     )
@@ -118,7 +118,7 @@ fn row_line(grave: &Grave) -> String {
     if let Some(repo) = &e.repo {
         parts.push(repo.clone());
     }
-    parts.push(day(e.died_at_ms));
+    parts.push(local_time(e.died_at_ms, "%-d %b %Y"));
     parts.push(grave.ending.label().to_owned());
     if e.pinned {
         parts.push("pinned".into());
@@ -192,6 +192,9 @@ pub struct GraveyardModal {
     repo: Option<String>,
     selected: Option<String>,
     detail: Option<Detail>,
+    /// The index line of the ghost last sent to the reader: a changed line (its eulogy written,
+    /// say) is read again.
+    loaded: Option<IndexEntry>,
     worker: Option<Worker>,
     generation: u64,
     busy: bool,
@@ -210,6 +213,7 @@ impl GraveyardModal {
             repo: None,
             selected: None,
             detail: None,
+            loaded: None,
             worker: None,
             generation: 0,
             busy: false,
@@ -236,7 +240,7 @@ impl GraveyardModal {
                 // A clicked stone is shown even when the filters would hide it.
                 self.query.clear();
                 self.repo = None;
-                self.select(ctx, ghost);
+                self.select(ghost);
             }
         }
         if !self.open {
@@ -246,8 +250,9 @@ impl GraveyardModal {
         if self.selected.is_none()
             && let Some(first) = plot.graves.first()
         {
-            self.select(ctx, first.entry.ghost_id.clone());
+            self.select(first.entry.ghost_id.clone());
         }
+        self.load(ctx, plot);
         let size =
             (ctx.content_rect().size() - egui::vec2(48.0, 48.0)).min(egui::vec2(1000.0, 720.0));
         let modal = egui::Modal::new(egui::Id::new("graveyard-modal")).show(ctx, |ui| {
@@ -303,7 +308,7 @@ impl GraveyardModal {
             self.details(ui, plot);
         }
         if let Some(ghost) = picked {
-            self.select(ui.ctx(), ghost);
+            self.select(ghost);
         }
     }
 
@@ -418,12 +423,23 @@ impl GraveyardModal {
             });
     }
 
-    fn select(&mut self, ctx: &egui::Context, ghost: String) {
-        if self.selected.as_ref() == Some(&ghost) && self.detail.is_some() {
+    /// Selects `ghost`; picking it again reads it again.
+    fn select(&mut self, ghost: String) {
+        self.selected = Some(ghost);
+        self.loaded = None;
+        self.error = None;
+    }
+
+    /// Sends the selected ghost to the reader unless it was read at its current index line.
+    fn load(&mut self, ctx: &egui::Context, plot: &Plot) {
+        let Some(grave) = self.selected.as_deref().and_then(|id| plot.get(id)) else {
+            return;
+        };
+        if self.loaded.as_ref() == Some(&grave.entry) {
             return;
         }
-        self.selected = Some(ghost.clone());
-        self.error = None;
+        self.loaded = Some(grave.entry.clone());
+        let ghost = grave.entry.ghost_id.clone();
         let Some(root) = self.root.clone() else {
             return;
         };
@@ -465,7 +481,7 @@ impl GraveyardModal {
     }
 }
 
-/// What can be done with a ghost. Each waits for its control method to be built.
+/// What can be done with a ghost, each disabled with the control method it needs.
 fn buttons(ui: &mut Ui, grave: &Grave) {
     ui.horizontal_wrapped(|ui| {
         for (label, method) in [
