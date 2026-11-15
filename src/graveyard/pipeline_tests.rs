@@ -510,6 +510,11 @@ fn session_map_panes_since_the_first_run_vanish_and_older_ones_stay() {
     let fresh = "bbbbbbbb-2222-4000-8000-000000000002";
     let old = "cccccccc-2222-4000-8000-000000000003";
     let home = "dddddddd-2222-4000-8000-000000000004";
+    for id in [fresh, old] {
+        env.transcript(id, NOW - 2 * DAY);
+    }
+    // A pane whose transcript Claude already swept has nothing left to bury.
+    env.map(&[("pane-swept", "abababab-2222-4000-8000-000000000007", WT, NOW - 2 * DAY)]);
     env.map(&[
         ("pane-new", fresh, WT, NOW - 2 * DAY),
         ("pane-old", old, WT, NOW - 9 * DAY),
@@ -692,4 +697,29 @@ fn scratch_end_to_end() {
     let graveyard = Graveyard::open(default_root().unwrap()).unwrap();
     let ghost = graveyard.get(&report.buried[0]).unwrap().unwrap();
     println!("ghost: {}", ghost.dir.display());
+}
+
+#[test]
+fn a_re_keyed_pane_of_a_seen_dwarf_is_not_a_new_death() {
+    let env = Env::new();
+    env.transcript(SESSION, NOW - 2 * DAY);
+    // Orca restarted and the dwarf's pane got a new key; the map still has the old one.
+    env.map(&[("old-tab:old-leaf", SESSION, WT, NOW - DAY)]);
+    let mut state = reconcile::State {
+        since_ms: NOW - 5 * DAY,
+        ..reconcile::State::default()
+    };
+    let dwarf = template("t1");
+    assert!(reconcile_at(&env, &mut state, &inputs(std::slice::from_ref(&dwarf)), NOW).is_empty());
+    // A live terminal whose session is that pane's counts the same way.
+    let mut state = reconcile::State {
+        since_ms: NOW - 5 * DAY,
+        ..reconcile::State::default()
+    };
+    let live = Inputs {
+        live_sessions: BTreeSet::from([SESSION.to_owned()]),
+        fresh: true,
+        ..Inputs::default()
+    };
+    assert!(reconcile_at(&env, &mut state, &live, NOW).is_empty());
 }

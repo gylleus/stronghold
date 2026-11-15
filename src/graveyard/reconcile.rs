@@ -60,6 +60,26 @@ pub struct Seen {
     pub missing: u32,
 }
 
+/// The panes and sessions of the dwarves seen alive.
+struct SeenKeys {
+    panes: BTreeSet<String>,
+    sessions: BTreeSet<String>,
+}
+
+impl Seen {
+    fn keys<'a>(seen: impl Iterator<Item = &'a Seen>) -> SeenKeys {
+        let mut keys = SeenKeys {
+            panes: BTreeSet::new(),
+            sessions: BTreeSet::new(),
+        };
+        for s in seen {
+            keys.panes.extend(s.cert.pane_key.clone());
+            keys.sessions.extend(s.cert.session_ids.iter().cloned());
+        }
+        keys
+    }
+}
+
 /// The reconciler's memory, in `<data dir>/graveyard-state.json`; only the embalmer writes it.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct State {
@@ -195,17 +215,14 @@ pub fn reconcile(
         log::warn!("graveyard: reading the index: {e:#}");
         Vec::new()
     });
-    // Panes of every dwarf seen so far, including the ones about to be certified vanished.
-    let seen_panes: BTreeSet<String> = state
-        .seen
-        .values()
-        .filter_map(|s| s.cert.pane_key.clone())
-        .collect();
+    // Panes and sessions of every dwarf seen so far, including those about to be certified
+    // vanished: a pane Orca re-keyed still belongs to its dwarf.
+    let seen = Seen::keys(state.seen.values());
     let mut out = Vec::new();
     if inputs.fresh {
         out.extend(vanished(state, inputs, entries, now_ms));
     }
-    let panes = unseen_panes(state, &seen_panes, inputs, entries, &ghosts, sources);
+    let panes = unseen_panes(state, &seen, inputs, entries, &ghosts, sources);
     if inputs.fresh {
         out.extend(
             panes
@@ -292,12 +309,13 @@ fn vanished(state: &mut State, inputs: &Inputs, entries: &[Entry], now_ms: i64) 
 /// queued, and with no session in a ghost.
 fn unseen_panes(
     state: &State,
-    seen: &BTreeSet<String>,
+    seen: &SeenKeys,
     inputs: &Inputs,
     entries: &[Entry],
     ghosts: &[IndexEntry],
     sources: &Sources,
 ) -> Vec<Pane> {
+    let locator = SessionLocator::new(&sources.claude_projects);
     let queued: BTreeSet<&str> = entries
         .iter()
         .filter(|e| e.counts())
@@ -311,8 +329,21 @@ fn unseen_panes(
         .into_iter()
         .filter(|p| p.last_at_ms >= state.since_ms)
         .filter(|p| !inputs.live_panes.contains(&p.key))
-        .filter(|p| !seen.contains(&p.key) && !queued.contains(p.key.as_str()))
-        .filter(|p| !p.session_ids.iter().any(|s| buried.contains(s.as_str())))
+        .filter(|p| !seen.panes.contains(&p.key) && !queued.contains(p.key.as_str()))
+        .filter(|p| {
+            !p.session_ids.iter().any(|s| {
+                buried.contains(s.as_str())
+                    || seen.sessions.contains(s)
+                    || inputs.live_sessions.contains(s)
+            })
+        })
+        // A pane whose transcripts are all gone has nothing left to bury.
+        .filter(|p| {
+            let cwd = p.cwd.as_deref().map(Path::new);
+            p.session_ids
+                .iter()
+                .any(|s| locator.find_session(s, cwd).is_some())
+        })
         .collect()
 }
 
