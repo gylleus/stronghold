@@ -34,13 +34,24 @@ pub fn backoff_ms(attempts: u32) -> i64 {
     60_000 << attempts.saturating_sub(1).min(3)
 }
 
-/// The app's handle on the background embalming work.
+/// The app's handle on the background embalming work. It never touches the disk itself:
+/// certificates and cancels wait in memory for the next job, so a close never waits on the
+/// queue's lock.
 pub struct Embalmer {
     data_dir: PathBuf,
     last_launch: Option<Instant>,
     /// Run the next job without waiting for the interval: something was just queued.
     kicked: bool,
     running: Option<mpsc::Receiver<()>>,
+    queued: Vec<Entry>,
+    cancels: Vec<Cancel>,
+}
+
+/// The `closed` certificates of `handles` are cancelled: their close failed, they live on.
+#[derive(Debug, Clone)]
+pub struct Cancel {
+    pub handles: Vec<String>,
+    pub at_ms: i64,
 }
 
 impl Embalmer {
@@ -50,34 +61,27 @@ impl Embalmer {
             last_launch: None,
             kicked: false,
             running: None,
+            queued: Vec::new(),
+            cancels: Vec::new(),
         }
     }
 
-    /// Settles the pending `closed` certificates of `handles` whose close failed: they live on.
-    pub fn cancel_closed(&mut self, handles: &[String], now_ms: i64) {
-        let cancel = |entries: &[Entry]| {
-            entries
-                .iter()
-                .filter(|e| e.state == State::Pending && e.cert.cause == Cause::Closed)
-                .filter(|e| e.cert.handle.as_ref().is_some_and(|h| handles.contains(h)))
-                .map(|e| e.clone().cancelled("the close failed; it lives on", now_ms))
-                .collect()
-        };
-        if let Err(e) = Queue::in_dir(&self.data_dir).modify(cancel) {
-            log::warn!("graveyard: cancelling certificates: {e}");
-        }
+    /// Cancels the `closed` certificates of `handles`, whose close failed.
+    pub fn cancel_closed(&mut self, handles: Vec<String>, now_ms: i64) {
+        self.cancels.push(Cancel {
+            handles,
+            at_ms: now_ms,
+        });
+        self.kicked = true;
     }
 
-    /// Queues certificates, logging rather than failing: a death must never block a close.
+    /// Queues certificates; the next job writes them.
     pub fn enqueue(&mut self, certs: Vec<DeathCertificate>, now_ms: i64) {
         if certs.is_empty() {
             return;
         }
-        let entries = certs.into_iter().map(|c| Entry::new(c, now_ms)).collect();
-        match Queue::in_dir(&self.data_dir).push(entries) {
-            Ok(n) => log::info!("graveyard: {n} death certificate(s) queued"),
-            Err(e) => log::warn!("graveyard: could not queue a death certificate: {e}"),
-        }
+        self.queued
+            .extend(certs.into_iter().map(|c| Entry::new(c, now_ms)));
         self.kicked = true;
     }
 
@@ -105,6 +109,8 @@ impl Embalmer {
             root: super::default_root(),
             sources: Sources::from_env(),
             inputs,
+            queued: std::mem::take(&mut self.queued),
+            cancels: std::mem::take(&mut self.cancels),
             now_ms,
         };
         let (tx, rx) = mpsc::channel();
@@ -132,6 +138,9 @@ pub struct Job {
     pub root: Option<PathBuf>,
     pub sources: Sources,
     pub inputs: Inputs,
+    /// Certificates and cancels from the app, written first.
+    pub queued: Vec<Entry>,
+    pub cancels: Vec<Cancel>,
     pub now_ms: i64,
 }
 
@@ -149,6 +158,18 @@ pub struct Report {
 /// Reconciles when due, drains the queue and prunes when due.
 pub fn run(job: &Job) -> Report {
     let mut report = Report::default();
+    let queue = Queue::in_dir(&job.data_dir);
+    if !job.queued.is_empty() {
+        match queue.push(job.queued.clone()) {
+            Ok(n) => log::info!("graveyard: {n} death certificate(s) queued"),
+            Err(e) => log::warn!("graveyard: could not queue death certificates: {e}"),
+        }
+    }
+    for cancel in &job.cancels {
+        if let Err(e) = queue.modify(|entries| cancelled(entries, cancel)) {
+            log::warn!("graveyard: cancelling certificates: {e}");
+        }
+    }
     let Some(root) = &job.root else {
         log::warn!("graveyard: no home directory, so nothing is buried");
         return report;
@@ -170,7 +191,6 @@ pub fn run(job: &Job) -> Report {
     if lock.try_lock().is_err() {
         return report;
     }
-    let queue = Queue::in_dir(&job.data_dir);
     let mut state = reconcile::State::load(&job.data_dir, job.now_ms);
     let reconcile_due = job.now_ms - state.last_reconcile_ms >= RECONCILE_EVERY_MS;
     let read = || {
@@ -261,7 +281,12 @@ pub fn drain(
         }
         let cert = entry.cert.clone();
         entry.at_ms = now_ms;
-        match graveyard.bury(&cert, sources) {
+        // A panic is a failed attempt, never an entry stuck pending forever.
+        let buried = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            graveyard.bury(&cert, sources)
+        }))
+        .unwrap_or_else(|_| Err(anyhow::anyhow!("the burial panicked")));
+        match buried {
             Ok(ghost) => {
                 log::info!(
                     "graveyard: buried {} ({}) as {}",
@@ -304,6 +329,16 @@ pub fn drain(
             Err(e) => log::warn!("graveyard: recording a burial: {e}"),
         }
     }
+}
+
+/// The pending `closed` entries `cancel` covers, cancelled.
+fn cancelled(entries: &[Entry], cancel: &Cancel) -> Vec<Entry> {
+    entries
+        .iter()
+        .filter(|e| e.state == State::Pending && e.cert.cause == Cause::Closed)
+        .filter(|e| e.cert.handle.as_ref().is_some_and(|h| cancel.handles.contains(h)))
+        .map(|e| e.clone().cancelled("the close failed; it lives on", cancel.at_ms))
+        .collect()
 }
 
 /// Held entries whose removal never reported back (the process died): pending when the

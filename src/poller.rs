@@ -104,6 +104,10 @@ pub trait ClanSource: Send + 'static {
         Ok(BTreeMap::new())
     }
     fn terminals(&self) -> Result<Vec<Terminal>, OrcaError>;
+    /// The terminal list and whether Orca truncated it.
+    fn terminal_list(&self) -> Result<(Vec<Terminal>, bool), OrcaError> {
+        self.terminals().map(|t| (t, false))
+    }
     fn plain_commands(&self, _data: &ClanData) -> BTreeMap<String, String> {
         BTreeMap::new()
     }
@@ -149,7 +153,10 @@ impl ClanSource for OrcaClient {
     }
 
     fn terminals(&self) -> Result<Vec<Terminal>, OrcaError> {
-        self.terminal_list().map(|l| l.terminals)
+        OrcaClient::terminal_list(self).map(|l| l.terminals)
+    }
+    fn terminal_list(&self) -> Result<(Vec<Terminal>, bool), OrcaError> {
+        OrcaClient::terminal_list(self).map(|l| (l.terminals, l.truncated))
     }
 
     fn runs(&self) -> Result<Vec<Run>, OrcaError> {
@@ -705,14 +712,15 @@ impl PollState {
             return None;
         }
         if due.terminals {
-            let result = source.terminals();
-            self.apply(CallKey::Terminals, "terminal list", result, |d, v| {
+            let result = source.terminal_list();
+            self.apply(CallKey::Terminals, "terminal list", result, |d, (v, truncated)| {
                 d.agent_history.extend(
                     v.iter()
                         .filter(|t| t.agent_identity.is_some())
                         .map(|t| t.handle.clone()),
                 );
                 d.terminals = v;
+                d.terminals_truncated = truncated;
                 d.terminals_polled_at_ms = Some(wall_ms);
             });
             if self.errors.contains_key(&CallKey::Terminals) {

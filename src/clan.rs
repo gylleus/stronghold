@@ -32,6 +32,8 @@ pub struct ClanData {
     /// Start of the latest successful terminal-list poll.
     pub terminals_polled_at_ms: Option<i64>,
     pub terminals: Vec<Terminal>,
+    /// Orca truncated the latest terminal list, so a terminal missing from it may be alive.
+    pub terminals_truncated: bool,
     /// Positively verified foreground commands with no recorded agent session.
     pub plain_commands: BTreeMap<String, String>,
     /// Agent identities seen before live-process detection clears exited agents.

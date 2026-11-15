@@ -38,6 +38,7 @@ impl StrongholdApp {
                 .filter_map(HookMappings::pane_key)
                 .collect(),
             fresh: data.failed_polls == 0
+                && !data.terminals_truncated
                 && data.terminals_polled_at_ms.is_some()
                 && data.fresh_at_ms.is_some_and(|at| now - at < FRESH_MS),
             ..Inputs::default()
@@ -146,7 +147,7 @@ impl StrongholdApp {
             Some(data) if tab => with_tab(handle, &data.terminals),
             _ => vec![handle.to_owned()],
         };
-        self.embalmer.cancel_closed(&handles, now_ms());
+        self.embalmer.cancel_closed(handles, now_ms());
     }
 
     /// `graveyard_bury`: certifies live dwarves now (cause `manual`) without closing them.
