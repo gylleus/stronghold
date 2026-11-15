@@ -14,10 +14,13 @@ use super::store;
 
 const QUEUE_FILE: &str = "graveyard-queue.jsonl";
 const LOCK_FILE: &str = "graveyard-queue.lock";
-/// Past this size the file is rewritten with one line per entry.
-const COMPACT_AT: u64 = 512 * 1024;
-/// Settled entries older than this go at compaction.
-const KEEP_SETTLED_MS: i64 = 30 * 24 * 60 * 60 * 1000;
+/// Below this size the file is never compacted.
+const COMPACT_MIN: usize = 64 * 1024;
+/// About what a settled entry's tombstone takes on disk.
+const TOMBSTONE_BYTES: usize = 300;
+/// Settled tombstones older than this go at compaction; they stop a dead pane from being
+/// certified again.
+const KEEP_SETTLED_MS: i64 = 90 * 24 * 60 * 60 * 1000;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -105,6 +108,44 @@ impl Entry {
     pub fn counts(&self) -> bool {
         self.state != State::Cancelled
     }
+
+    fn settled(&self) -> bool {
+        !matches!(self.state, State::Pending | State::Held)
+    }
+
+    /// What a settled entry keeps at compaction: who died, of what and when, without the
+    /// rest of the certificate.
+    fn tombstone(&self) -> Self {
+        let c = &self.cert;
+        Self {
+            cert: DeathCertificate {
+                node_id: c.node_id.clone(),
+                handle: c.handle.clone(),
+                label: c.label.clone(),
+                name: None,
+                kind: None,
+                agent: c.agent,
+                repo: None,
+                worktree: None,
+                orca_worktree_id: None,
+                branch: None,
+                head: None,
+                run_id: None,
+                task_id: None,
+                dispatch_id: None,
+                pane_key: c.pane_key.clone(),
+                session_ids: Vec::new(),
+                cause: c.cause,
+                finish: None,
+                last_status: None,
+                archive: None,
+                previous_ghost: None,
+                note: None,
+                died_at_ms: c.died_at_ms,
+            },
+            ..self.clone()
+        }
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -182,7 +223,7 @@ impl Queue {
             .open(&self.path)?;
         let mut bytes = Vec::new();
         file.read_to_end(&mut bytes)?;
-        let (current, foreign) = parse(&bytes);
+        let (current, sizes) = parse(&bytes);
         let chosen = choose(&current);
         if chosen.is_empty() {
             return Ok(0);
@@ -192,8 +233,16 @@ impl Queue {
             serde_json::to_writer(&mut lines, entry)?;
             lines.push(b'\n');
         }
-        if bytes.len() as u64 + lines.len() as u64 > COMPACT_AT {
-            self.rewrite(current, &chosen, &foreign)?;
+        // Compacted, the file would hold active entries whole and settled ones as tombstones;
+        // it is rewritten once it has grown to twice that.
+        let compacted: usize = current
+            .iter()
+            .map(|e| if e.settled() { TOMBSTONE_BYTES } else { sizes[&e.id] })
+            .sum::<usize>()
+            + lines.len();
+        let size = bytes.len() + lines.len();
+        if size > COMPACT_MIN && size > 2 * compacted {
+            self.rewrite(current, &chosen)?;
         } else {
             // Keep a torn last line from swallowing these.
             if bytes.last().is_some_and(|b| *b != b'\n') {
@@ -205,9 +254,9 @@ impl Queue {
         Ok(chosen.len())
     }
 
-    /// Rewrites the file with one line per entry, the newest state of each, leaving out
-    /// entries settled more than a month ago.
-    fn rewrite(&self, current: Vec<Entry>, newer: &[Entry], foreign: &[&[u8]]) -> io::Result<()> {
+    /// Rewrites the file with one line per entry, the newest state of each: settled ones as
+    /// tombstones, those settled long ago and lines this build can't read left out.
+    fn rewrite(&self, current: Vec<Entry>, newer: &[Entry]) -> io::Result<()> {
         let now = newer.iter().map(|e| e.at_ms).max().unwrap_or(0);
         let mut merged: BTreeMap<String, Entry> =
             current.into_iter().map(|e| (e.id.clone(), e)).collect();
@@ -216,15 +265,13 @@ impl Queue {
         }
         let dir = self.path.parent().unwrap_or(Path::new("."));
         let mut tmp = tempfile::Builder::new().prefix(".").tempfile_in(dir)?;
-        for entry in merged.values().filter(|e| {
-            matches!(e.state, State::Pending | State::Held) || now - e.at_ms < KEEP_SETTLED_MS
-        }) {
-            serde_json::to_writer(&mut tmp, entry)?;
-            tmp.write_all(b"\n")?;
-        }
-        // Last, so a newer build's state for an entry still wins for that build.
-        for line in foreign {
-            tmp.write_all(line)?;
+        for entry in merged.values() {
+            let line = match entry.settled() {
+                false => entry.clone(),
+                true if now - entry.at_ms < KEEP_SETTLED_MS => entry.tombstone(),
+                true => continue,
+            };
+            serde_json::to_writer(&mut tmp, &line)?;
             tmp.write_all(b"\n")?;
         }
         tmp.as_file().sync_all()?;
@@ -233,26 +280,24 @@ impl Queue {
     }
 }
 
-/// The last readable line per id, in first-seen order, and the lines this build can't parse
-/// (a newer build's, or torn), which survive compaction.
-fn parse(bytes: &[u8]) -> (Vec<Entry>, Vec<&[u8]>) {
+/// The last readable line per id, in first-seen order, with each latest line's size; torn
+/// or unreadable lines are skipped.
+fn parse(bytes: &[u8]) -> (Vec<Entry>, BTreeMap<String, usize>) {
     let mut order: Vec<String> = Vec::new();
     let mut by_id: BTreeMap<String, Entry> = BTreeMap::new();
-    let mut foreign = Vec::new();
+    let mut sizes: BTreeMap<String, usize> = BTreeMap::new();
     for line in bytes.split(|b| *b == b'\n').filter(|l| !l.is_empty()) {
-        match serde_json::from_slice::<Entry>(line) {
-            Ok(entry) => {
-                if !by_id.contains_key(&entry.id) {
-                    order.push(entry.id.clone());
-                }
-                by_id.insert(entry.id.clone(), entry);
+        if let Ok(entry) = serde_json::from_slice::<Entry>(line) {
+            if !by_id.contains_key(&entry.id) {
+                order.push(entry.id.clone());
             }
-            Err(_) => foreign.push(line),
+            sizes.insert(entry.id.clone(), line.len() + 1);
+            by_id.insert(entry.id.clone(), entry);
         }
     }
     let entries = order
         .into_iter()
         .filter_map(|id| by_id.remove(&id))
         .collect();
-    (entries, foreign)
+    (entries, sizes)
 }
