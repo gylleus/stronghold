@@ -92,6 +92,10 @@ pub struct WorktreePanel {
     demolisher: hammer::Demolisher,
     stale_plan: Option<Plan>,
     stale_scan: Option<Receiver<Result<Plan, String>>>,
+    /// How many dwarves' souls removing each worktree buries first, by worktree id, from the
+    /// last evaluation; counted after its plan arrives.
+    souls: HashMap<String, usize>,
+    souls_rx: Option<Receiver<HashMap<String, usize>>>,
     next_stale_ms: i64,
     auto_schedule: automatic::Schedule,
     auto_running: bool,
@@ -127,6 +131,8 @@ impl WorktreePanel {
             reduced_motion,
             demolisher: hammer::Demolisher::default(),
             stale_plan: None,
+            souls: HashMap::new(),
+            souls_rx: None,
             stale_scan: None,
             next_stale_ms: 0,
             auto_schedule: automatic::Schedule::default(),
@@ -277,6 +283,12 @@ impl WorktreePanel {
     }
 
     fn poll_stage(&mut self) -> bool {
+        if let Some(rx) = &self.souls_rx
+            && let Ok(souls) = rx.try_recv()
+        {
+            self.souls = souls;
+            self.souls_rx = None;
+        }
         let next = match &mut self.stage {
             Some(Stage::Evaluating(rx)) => match rx.try_recv() {
                 Ok(Ok(plan)) => {
@@ -414,13 +426,21 @@ impl WorktreePanel {
         let sizes = self.sizes.by_path.clone();
         let ctx = self.ctx.clone();
         let (tx, rx) = crossbeam_channel::bounded(1);
+        let (souls_tx, souls_rx) = crossbeam_channel::bounded(1);
         let _ = thread::Builder::new()
             .name("worktree-evaluate".into())
             .spawn(move || {
-                let _ = tx.send(worktrees::evaluate(&client, &sizes, now_ms()));
+                let plan = worktrees::evaluate(&client, &sizes, now_ms());
+                let _ = tx.send(plan.clone());
                 ctx.request_repaint();
+                if let Ok(plan) = plan {
+                    let _ = souls_tx.send(worktrees::souls_to_bury(&client, &plan, now_ms()));
+                    ctx.request_repaint();
+                }
             });
         self.stage = Some(Stage::Evaluating(rx));
+        self.souls.clear();
+        self.souls_rx = Some(souls_rx);
     }
 
     fn start_removal(
@@ -709,7 +729,7 @@ impl WorktreePanel {
                 if matches!(stage, Stage::Evaluating(_) | Stage::Running { .. }) {
                     ui.weak("You can close this panel; work continues in the background.");
                 }
-                let stage_action = stage_view(ui, stage, ui.available_height());
+                let stage_action = stage_view(ui, stage, &self.souls, ui.available_height());
                 if action.is_none() {
                     action = stage_action;
                 }
@@ -809,7 +829,12 @@ enum Action {
     Close,
 }
 
-fn stage_view(ui: &mut egui::Ui, stage: &mut Stage, max_height: f32) -> Option<Action> {
+fn stage_view(
+    ui: &mut egui::Ui,
+    stage: &mut Stage,
+    souls: &HashMap<String, usize>,
+    max_height: f32,
+) -> Option<Action> {
     match stage {
         Stage::Evaluating(_) => {
             ui.horizontal(|ui| {
@@ -832,7 +857,7 @@ fn stage_view(ui: &mut egui::Ui, stage: &mut Stage, max_height: f32) -> Option<A
             })
             .inner
         }
-        Stage::Review { plan, chosen } => review_view(ui, plan, chosen),
+        Stage::Review { plan, chosen } => review_view(ui, plan, chosen, souls),
         Stage::ArchiveConfirm { plan, id } => {
             let entry = plan.entries.iter().find(|e| &e.id == id)?;
             ui.label(format!("Archive & remove {}/{}?", entry.repo, entry.name));
@@ -879,7 +904,12 @@ fn stage_view(ui: &mut egui::Ui, stage: &mut Stage, max_height: f32) -> Option<A
     }
 }
 
-fn review_view(ui: &mut egui::Ui, plan: &Plan, chosen: &mut BTreeSet<String>) -> Option<Action> {
+fn review_view(
+    ui: &mut egui::Ui,
+    plan: &Plan,
+    chosen: &mut BTreeSet<String>,
+    souls: &HashMap<String, usize>,
+) -> Option<Action> {
     let removable: Vec<_> = plan.removable().collect();
     let kept: Vec<_> = plan.kept().collect();
     let freed: u64 = removable
@@ -969,10 +999,16 @@ fn review_view(ui: &mut egui::Ui, plan: &Plan, chosen: &mut BTreeSet<String>) ->
                                     e.verdict.notes.iter().chain(&e.verdict.scratch).cloned().collect::<Vec<_>>().join("\n")
                                 ));
                             }
-                            ui.weak("· souls will be buried").on_hover_text(
-                                "The sessions of the dwarves that worked here are copied to the \
-                                 graveyard before the worktree is removed",
-                            );
+                            if let Some(&n) = souls.get(&e.id) {
+                                ui.weak(match n {
+                                    1 => "· 1 soul will be buried".to_owned(),
+                                    n => format!("· {n} souls will be buried"),
+                                })
+                                .on_hover_text(
+                                    "The dwarves that worked here and have closed are buried in \
+                                     the graveyard before the worktree is removed",
+                                );
+                            }
                         });
                     }
                 });
