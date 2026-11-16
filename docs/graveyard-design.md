@@ -572,7 +572,8 @@ This is not the graveyard's fork:
    - A live terminal whose session can't be resolved blocks a row only when it could be running
      that session. That means it sits in the row's worktree, or its process arguments name the
      session id, or its processes can't be read and it runs the same agent. A transcript written
-     to after the restart also blocks the row.
+     to after the restart (its mtime later than `kern.boottime`, or the Orca runtime's start
+     time) also blocks the row. Writes in the last seconds before the crash don't.
      - A row held for this reason is listed as uncertain, with the terminal that blocks it. It
        never disappears silently.
      - An unrelated terminal that can't be resolved doesn't hold up the others. After a real
