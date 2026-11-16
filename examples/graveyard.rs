@@ -3,26 +3,31 @@
 //!
 //! Writes the plot with stones in mixed states (dark and light, small and large holds, a
 //! close-up and a hover card), the Graveyard window with a eulogy, a dead dwarf's ghost floating
-//! up to it, and a risen dwarf climbing out of its grave. All data is synthetic, and the window
-//! reads a graveyard written to a temp dir.
+//! up to it, a risen dwarf climbing out of its grave, and the window's summon plans. All data is
+//! synthetic: the window reads a graveyard, session dirs and a git repo written to temp dirs, Orca
+//! is faked, and the app's spawn is held so nothing is ever launched.
 #[path = "support/headless.rs"]
 mod headless;
 
 use std::collections::{BTreeSet, HashSet};
-use std::path::Path;
+use std::path::{Path, PathBuf};
+use std::process::Command;
 use std::sync::Arc;
+use std::time::Instant;
 
 use eframe::egui::{self, Pos2, Rect, pos2, vec2};
 use serde_json::json;
+use stronghold::graveyard::summon::Env;
 use stronghold::graveyard::watch::{Ending, Grave, Plot};
-use stronghold::graveyard::{Agent, Cause, EulogyState, IndexEntry};
+use stronghold::graveyard::{Agent, Cause, EulogyState, Graveyard, IndexEntry, Sources};
 use stronghold::model::{ClanSnapshot, Node, NodeId, NodeKind, NodeState};
 use stronghold::orca::AgentIdentity;
+use stronghold::orca::spawn::Repo;
 use stronghold::risen::RisenAgent;
 use stronghold::ui::clan_view::ClanView;
 use stronghold::ui::farm::FarmView;
 use stronghold::ui::farm::layout::{FarmInput, layout};
-use stronghold::ui::graveyard::GraveyardModal;
+use stronghold::ui::graveyard::{ActEnv, GraveyardModal, SummonSpawn};
 
 const DAY: i64 = 86_400_000;
 const EULOGY: &str = "Here lies Thrarik Flintbrow, who was sent to mend the demo app's login \
@@ -61,6 +66,7 @@ fn main() {
     full_queue(&gpu, &format!("{out}/surface-full-queue.png"));
     ghost(&gpu, &out);
     rising(&gpu, &out);
+    summon(&gpu, &out);
 }
 
 fn context(dark: bool) -> egui::Context {
@@ -318,8 +324,10 @@ fn full_queue(gpu: &headless::Gpu, path: &str) {
     println!("{path}");
 }
 
-/// Writes one synthetic ghost (manifest and eulogy) the window can read.
+/// Writes one synthetic ghost (manifest and eulogy) the window can read. One whose soul isn't
+/// kept also carries an earlier rising, so its summon plan has a warning.
 fn write_ghost(root: &Path, grave: &Grave) {
+    let pruned = !grave.entry.soul_kept;
     let e = &grave.entry;
     let dir = root.join(&e.dir);
     std::fs::create_dir_all(&dir).unwrap();
@@ -337,8 +345,13 @@ fn write_ghost(root: &Path, grave: &Grave) {
         "sessions": [{"agent": "claude", "id": "s-1", "role": "main", "original_path": "/tmp/x",
                       "ghost_path": "soul/x.jsonl.gz", "bytes": 1, "sha256": "0", "modified_ms": 0,
                       "first_ts": born.to_string()}],
-        "soul_kept": true, "soul_bytes": 150000, "eulogy": "written", "summary": e.summary,
-        "buried_at_ms": e.died_at_ms, "captured_by": "example",
+        "soul_kept": !pruned, "soul_bytes": if pruned { 0 } else { 150000 }, "eulogy": "written",
+        "summary": e.summary, "buried_at_ms": e.died_at_ms, "captured_by": "example",
+        "risings": if pruned {
+            json!([{"at_ms": e.died_at_ms + DAY, "mode": "resurrect", "node_id": "term:risen-once"}])
+        } else {
+            json!([])
+        },
     });
     std::fs::write(dir.join("manifest.json"), manifest.to_string()).unwrap();
     std::fs::write(dir.join(stronghold::graveyard::watch::EULOGY_FILE), EULOGY).unwrap();
@@ -357,33 +370,30 @@ fn window(gpu: &headless::Gpu, path: &str, dark: bool) {
     write_ghost(&root, &plot.graves[1]);
     let ghost = plot.graves[1].entry.ghost_id.clone();
     let shown = Arc::new(plot.clone());
-    let mut modal = GraveyardModal::new(Some(root));
+    let mut modal = GraveyardModal::new(Some(root.clone()), acting(&root, None, None));
     modal.request(Some(ghost));
     let ctx = context(dark);
-    let size = [1100, 720];
-    let mut capture = headless::Capture::new(gpu, &ctx, size);
-    for f in 0..30 {
-        capture.frame(headless::input(size, 1.0 + f as f64 * 0.05, vec![]), |ui| {
-            ui.painter()
-                .rect_filled(ui.max_rect(), 0.0, ui.visuals().panel_fill);
-            modal.show_modal(ui.ctx(), &shown);
-        });
-        // Let the window's reader thread answer.
-        std::thread::sleep(std::time::Duration::from_millis(20));
-    }
-    capture.save(path);
-    println!("{path}");
+    let mut capture = headless::Capture::new(gpu, &ctx, [1100, 720]);
+    let mut draw = window_frame(&mut modal, &shown);
+    // Lets the window's reader thread answer.
+    capture.idle(1.5, &mut draw);
+    capture.shot(path);
     if dark {
-        let mut draw = |ui: &mut egui::Ui| {
-            ui.painter()
-                .rect_filled(ui.max_rect(), 0.0, ui.visuals().panel_fill);
-            modal.show_modal(ui.ctx(), &shown);
-        };
         capture.click("Consult…", &mut draw);
-        capture.frame(headless::input(size, 9.0, vec![]), &mut draw);
-        let consult = path.replace(".png", "-consult.png");
-        capture.save(&consult);
-        println!("{consult}");
+        capture.idle(0.2, &mut draw);
+        capture.shot(&path.replace(".png", "-consult.png"));
+    }
+}
+
+/// The Graveyard window over a plain panel.
+fn window_frame<'a>(
+    modal: &'a mut GraveyardModal,
+    shown: &'a Arc<Plot>,
+) -> impl FnMut(&mut egui::Ui) + 'a {
+    move |ui| {
+        ui.painter()
+            .rect_filled(ui.max_rect(), 0.0, ui.visuals().panel_fill);
+        modal.show_modal(ui.ctx(), shown);
     }
 }
 
@@ -529,4 +539,211 @@ fn rising(gpu: &headless::Gpu, out: &str) {
         capture.save(&path);
         println!("{path}");
     }
+}
+
+/// The window's acts against scratch session dirs under `base`, Orca faked with `repo`.
+fn acting(base: &Path, repo: Option<Repo>, spawn: Option<SummonSpawn>) -> ActEnv {
+    ActEnv {
+        sources: Sources::under(base).unwrap(),
+        env: Arc::new(DemoEnv { repo }),
+        spawn,
+    }
+}
+
+/// Orca, `gh` and `bd` as a summon sees them: at most one repo, nobody at work, PRs merged and
+/// beads closed.
+struct DemoEnv {
+    repo: Option<Repo>,
+}
+
+impl Env for DemoEnv {
+    fn repos(&self) -> Result<Vec<Repo>, String> {
+        Ok(self.repo.clone().into_iter().collect())
+    }
+    fn who_works_in(&self, _path: &str) -> Result<Vec<String>, String> {
+        Ok(Vec::new())
+    }
+    fn pr_state(&self, _url: &str, _deadline: Instant) -> Option<String> {
+        Some("MERGED".into())
+    }
+    fn bead_status(&self, _id: &str, _dir: &str, _deadline: Instant) -> Option<String> {
+        Some("closed".into())
+    }
+    fn now_ms(&self) -> i64 {
+        stronghold::control::server::now_ms()
+    }
+}
+
+fn git(dir: &Path, args: &[&str]) -> String {
+    let out = Command::new("git")
+        .arg("-C")
+        .arg(dir)
+        .args(args)
+        .env("GIT_AUTHOR_NAME", "demo")
+        .env("GIT_AUTHOR_EMAIL", "demo@example.com")
+        .env("GIT_COMMITTER_NAME", "demo")
+        .env("GIT_COMMITTER_EMAIL", "demo@example.com")
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "git {args:?}");
+    String::from_utf8_lossy(&out.stdout).trim().to_owned()
+}
+
+/// A scratch `demo-app` repo whose dwarf worked in `login-fix` on `demo/login-fix`, one commit
+/// behind main; the dwarf's session transcript; and its ghost buried in a scratch graveyard.
+/// Returns the graveyard root, the repo as Orca lists it and the ghost's grave.
+fn bury_demo(base: &Path) -> (PathBuf, Repo, Grave) {
+    let main = base.join("demo-app");
+    std::fs::create_dir_all(&main).unwrap();
+    git(&main, &["init", "-q", "-b", "main"]);
+    std::fs::write(main.join("README.md"), "demo").unwrap();
+    git(&main, &["add", "."]);
+    git(&main, &["commit", "-q", "-m", "first"]);
+    let wt = base.join("login-fix");
+    let wt_str = wt.to_string_lossy().into_owned();
+    git(
+        &main,
+        &["worktree", "add", "-q", "-b", "demo/login-fix", &wt_str],
+    );
+    let head = git(&wt, &["rev-parse", "--short", "HEAD"]);
+    std::fs::write(main.join("CHANGELOG.md"), "later").unwrap();
+    git(&main, &["add", "."]);
+    git(&main, &["commit", "-q", "-m", "second"]);
+
+    let sources = Sources::under(base).unwrap();
+    let session = "cccccccc-0000-4000-8000-000000000003";
+    let dir = sources
+        .claude_projects
+        .join(stronghold::claude::sessions::encode_project_dir(&wt));
+    std::fs::create_dir_all(&dir).unwrap();
+    let line = |kind: &str, ts: &str, message: serde_json::Value| {
+        json!({"type": kind, "timestamp": ts, "cwd": wt_str, "entrypoint": "cli",
+            "version": "9.9.9", "sessionId": session, "message": message})
+        .to_string()
+    };
+    let transcript = [
+        line(
+            "user",
+            "2026-11-12T09:00:00Z",
+            json!({"role": "user", "content": "You are Thrarik Flintbrow, a dwarf in the clan.\n\nMend the demo app's login page."}),
+        ),
+        line(
+            "assistant",
+            "2026-11-12T15:00:00Z",
+            json!({"role": "assistant", "model": "demo-model",
+                "content": [{"type": "text", "text": "Gates green, the door is mended."}]}),
+        ),
+    ];
+    std::fs::write(
+        dir.join(format!("{session}.jsonl")),
+        transcript.join("\n") + "\n",
+    )
+    .unwrap();
+
+    let repo = Repo {
+        id: "repo-demo".into(),
+        path: main.to_string_lossy().into_owned(),
+        display_name: Some("demo-app".into()),
+        ..Repo::default()
+    };
+    let cert = serde_json::from_value(json!({
+        "node_id": "term:login-fix", "handle": "login-fix", "label": "login-fix",
+        "name": "Thrarik Flintbrow", "agent": "claude", "repo": "demo-app", "worktree": wt_str,
+        "orca_worktree_id": format!("{}::{wt_str}", repo.id), "branch": "demo/login-fix",
+        "head": head, "session_ids": [session], "cause": "closed",
+        "died_at_ms": stronghold::control::server::now_ms() - 3 * 3_600_000,
+    }))
+    .unwrap();
+    let root = base.join("graveyard");
+    let graveyard = Graveyard::open(&root).unwrap();
+    graveyard.bury(&cert, &sources).unwrap();
+    let mut entry = graveyard.list().unwrap().remove(0);
+    std::fs::write(
+        root.join(&entry.dir)
+            .join(stronghold::graveyard::watch::EULOGY_FILE),
+        EULOGY,
+    )
+    .unwrap();
+    entry.eulogy = EulogyState::Written;
+    let grave = Grave {
+        entry,
+        ending: Ending::Died(Cause::Closed),
+        eulogy_line: None,
+    };
+    (root, repo, grave)
+}
+
+/// The window's summons: a Resurrect plan made with a request (dark), the same plan being
+/// carried out while the app holds the spawn (dark), and a blocked plan with a warning (light).
+fn summon(gpu: &headless::Gpu, out: &str) {
+    let size = [1100, 720];
+    let tmp = tempfile::tempdir().unwrap();
+    let base = tmp.path().canonicalize().unwrap();
+    let (root, repo, grave) = bury_demo(&base);
+    let ghost = grave.entry.ghost_id.clone();
+    let shown = Arc::new(Plot {
+        graves: vec![grave],
+        queued: Vec::new(),
+    });
+    // The app's spawn, held until the running shot is saved: nothing is launched.
+    let (hold, held) = crossbeam_channel::bounded::<()>(0);
+    let spawn: SummonSpawn = Arc::new(move |_launch| {
+        let _ = held.recv();
+        Err(stronghold::control::ControlError::failed(
+            "held by the example",
+        ))
+    });
+    let mut modal = GraveyardModal::new(
+        Some(root.clone()),
+        acting(&base, Some(repo.clone()), Some(spawn)),
+    );
+    modal.request(Some(ghost));
+    let ctx = context(true);
+    let mut capture = headless::Capture::new(gpu, &ctx, size);
+    let mut draw = window_frame(&mut modal, &shown);
+    capture.idle(0.5, &mut draw);
+    capture.click("Resurrect…", &mut draw);
+    let confirm = "Resurrect Thrarik Flintbrow";
+    capture.wait_for(confirm, 30, &mut draw);
+    capture.click(
+        "Optional: what it should do first. Without one it reports where it left off and waits.",
+        &mut draw,
+    );
+    capture.type_text("Finish the login fix and open the PR.", &mut draw);
+    capture.click("Update the plan", &mut draw);
+    capture.wait_for(confirm, 30, &mut draw);
+    // The new plan scrolls into view.
+    capture.idle(0.3, &mut draw);
+    capture.shot(&format!("{out}/window-summon-plan-dark.png"));
+    capture.click(confirm, &mut draw);
+    capture.wait_for(
+        "Summoning… restoring its soul, then starting it in a new terminal.",
+        30,
+        &mut draw,
+    );
+    capture.shot(&format!("{out}/window-summon-running-dark.png"));
+    drop(hold);
+
+    // A pruned soul blocks Resurrect; its earlier rising adds a warning.
+    let blocked = base.join("blocked");
+    let mut plot = plot();
+    plot.graves[1].entry.eulogy = EulogyState::Written;
+    plot.graves[1].entry.soul_kept = false;
+    write_ghost(&blocked, &plot.graves[1]);
+    let ghost = plot.graves[1].entry.ghost_id.clone();
+    let shown = Arc::new(plot);
+    let mut modal = GraveyardModal::new(Some(blocked.clone()), acting(&blocked, Some(repo), None));
+    modal.request(Some(ghost));
+    let ctx = context(false);
+    let mut capture = headless::Capture::new(gpu, &ctx, size);
+    let mut draw = window_frame(&mut modal, &shown);
+    capture.idle(0.5, &mut draw);
+    capture.click("Resurrect…", &mut draw);
+    capture.wait_for(
+        "Can't summon: its soul was pruned; summon it by séance",
+        30,
+        &mut draw,
+    );
+    capture.idle(0.3, &mut draw);
+    capture.shot(&format!("{out}/window-summon-blocked-light.png"));
 }

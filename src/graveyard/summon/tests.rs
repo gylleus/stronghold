@@ -20,10 +20,10 @@ use crate::graveyard::manifest::Agent as GhostAgent;
 const BRANCH: &str = "test/summon";
 const REPO_ID: &str = "repo-1";
 
-struct FakeEnv {
-    repos: Vec<Repo>,
+pub(crate) struct FakeEnv {
+    pub(crate) repos: Vec<Repo>,
     /// Who works in any worktree; `Err` when Orca's lists can't be read.
-    live: Result<Vec<String>, String>,
+    pub(crate) live: Result<Vec<String>, String>,
 }
 
 impl Env for FakeEnv {
@@ -65,7 +65,7 @@ fn run(dir: &Path, args: &[&str]) -> String {
 
 /// A repo at `<tmp>/app` with `main`, and the dwarf's worktree `<tmp>/wt` on [`BRANCH`] one
 /// commit behind main.
-struct Repos {
+pub(crate) struct Repos {
     _tmp: TempDir,
     main: PathBuf,
     wt: PathBuf,
@@ -73,7 +73,7 @@ struct Repos {
 }
 
 impl Repos {
-    fn new() -> Self {
+    pub(crate) fn new() -> Self {
         let tmp = TempDir::new().unwrap();
         let base = tmp.path().canonicalize().unwrap();
         let main = base.join("app");
@@ -99,7 +99,7 @@ impl Repos {
         }
     }
 
-    fn env(&self) -> FakeEnv {
+    pub(crate) fn env(&self) -> FakeEnv {
         FakeEnv {
             repos: vec![Repo {
                 id: REPO_ID.into(),
@@ -117,7 +117,7 @@ impl Repos {
 }
 
 /// The ghost of Sir Testwell, who worked in `repos.wt`; it told its session a secret word.
-fn ghost(fx: &Fixture, repos: &Repos) -> GhostRef {
+pub(crate) fn ghost(fx: &Fixture, repos: &Repos) -> GhostRef {
     let wt = repos.wt();
     fx.transcript(
         &wt,
@@ -147,7 +147,7 @@ fn ghost(fx: &Fixture, repos: &Repos) -> GhostRef {
 }
 
 /// Where the ghost's main transcript lived.
-fn transcript_of(fx: &Fixture, g: &GhostRef) -> String {
+pub(crate) fn transcript_of(fx: &Fixture, g: &GhostRef) -> String {
     let manifest = fx.graveyard.get(&g.ghost_id).unwrap().unwrap().manifest;
     let path = &manifest.main_session().unwrap().file.original_path;
     path.to_string_lossy().into_owned()

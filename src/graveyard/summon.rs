@@ -22,7 +22,7 @@ use crate::orca::spawn::Repo;
 use crate::spawn::{self, Resume, SpawnRequest, SpawnTarget, Step};
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;
 
 /// Temp transcript copies under the data dir: forks of a ghost whose live transcript moved on.
 const TEMP_DIR: &str = "graveyard-summon";
@@ -81,6 +81,23 @@ pub struct SummonArgs {
     pub plan_digest: Option<String>,
 }
 
+impl SummonArgs {
+    /// A dry run of `ghost_id` by `mode` in its original worktree, with `request` trimmed (none
+    /// when empty): what `summon_ghost` asks when given only those.
+    pub fn dry_run(ghost_id: &str, mode: Mode, request: &str) -> Self {
+        Self {
+            ghost_id: ghost_id.to_owned(),
+            mode,
+            worktree: WorktreeChoice::Original,
+            share: false,
+            prompt: Some(request.trim().to_owned()).filter(|r| !r.is_empty()),
+            model: None,
+            dry_run: true,
+            plan_digest: None,
+        }
+    }
+}
+
 /// How the worktree comes to be.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
@@ -98,6 +115,15 @@ pub enum WorktreeStep {
 }
 
 impl WorktreeStep {
+    /// What the step does, as a phrase; a rebuild's commands come after it.
+    pub fn describe(&self) -> String {
+        match self {
+            Self::Existing { path } => format!("{path}, as it is"),
+            Self::Recreate { path, from, .. } => format!("rebuild {path} from the {from}"),
+            Self::New { name } => format!("a new one, {name}, made by Orca from the repo's base"),
+        }
+    }
+
     fn path(&self) -> Option<&str> {
         match self {
             Self::Existing { path } | Self::Recreate { path, .. } => Some(path),

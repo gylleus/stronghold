@@ -1251,6 +1251,55 @@ mod tests {
     }
 
     #[test]
+    fn a_resurrect_recorded_in_risen_json_cracks_its_stone_and_climbs_out() {
+        use super::super::layout_tests::{scene, snapshot};
+        use crate::graveyard::summon::{AfterSummon, Mode};
+        // `risen.json` as a summon's record writes it, reread when it changes, as the app does.
+        let tmp = tempfile::tempdir().unwrap();
+        let mut risings = crate::risen::Risings::load(tmp.path().join(crate::risen::FILE));
+        let after = |mode| AfterSummon {
+            ghost_id: "g2".into(),
+            mode,
+            name: "Sir Two".into(),
+            label: "loose".into(),
+            repo: None,
+            original_node_id: "term:old".into(),
+            died_at_ms: 1,
+            worktree: None,
+            temp_copy: None,
+            graveyard_root: tmp.path().join("graveyard"),
+            data_dir: tmp.path().to_path_buf(),
+        };
+        let risen_id = NodeId::terminal("risen1");
+        let mut s = snapshot();
+        let loose = s
+            .nodes
+            .iter_mut()
+            .find(|n| n.id.as_str() == "loose")
+            .unwrap();
+        loose.id = risen_id.clone();
+        s.add_king();
+        let mut yard = Yard::default();
+        yard.set_dead(Arc::new(plot(4)));
+
+        // A séance brings no one out of the grave.
+        after(Mode::Seance).finish(Some("risen1"), true);
+        risings.refresh();
+        assert!(risings.entries().is_empty());
+
+        after(Mode::Resurrect).finish(Some("risen1"), true);
+        risings.refresh();
+        s.mark_risen(risings.entries());
+        let now = crate::control::server::now_ms();
+        yard.tick(&s, now, 0.0);
+        let scene = scene(&s);
+        assert!(yard.stones()[2].cracked);
+        let foot = yard.start_rising(&scene, &risen_id, true, now, 1.0, false);
+        assert_eq!(foot, Some(slot_foot(scene.graveyard.unwrap(), 2)));
+        assert!(yard.climbing(&risen_id, &scene, 30.0, 1.2).is_some());
+    }
+
+    #[test]
     fn only_a_newly_risen_dwarf_climbs() {
         use super::super::layout_tests::id;
         let now = crate::control::server::now_ms();

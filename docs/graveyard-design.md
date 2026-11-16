@@ -492,6 +492,13 @@ buried up there, on the mountainside under the sky:
   - **On the right,** the selected dwarf's **eulogy** in full, then the epitaph facts (task,
     branch, PRs, beads, Ledger notes, how long it lived) and the buttons **Resurrect**,
     **Séance**, **Consult**, **Pin** and **Forget**. Consult opens a small chat box.
+    Resurrect and Séance show `graveyard_summon`'s dry-run plan:
+    - the worktree step, the files to restore and the exact launch;
+    - the warnings, and why a real run would be refused;
+    - an optional request for the dwarf.
+
+    Confirm runs that plan by its digest. A plan that changed since is shown again, to be
+    confirmed again. Once the dwarf is up, the window closes and the new dwarf is selected.
   - Clicking a single stone opens the modal with that dwarf selected.
 - **Elsewhere:** the sidebar gets a "Graveyard (N)" link that opens the same modal, and the
   worktree-cleanup dialog says "souls will be buried" for each worktree it removes.

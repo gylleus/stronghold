@@ -34,7 +34,7 @@ pub mod scrub;
 mod store;
 pub mod summon;
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;
 mod transcript;
 pub mod watch;
 
@@ -92,6 +92,17 @@ impl Sources {
             codex_sessions: crate::codex::default_sessions_root(),
             data_dir: crate::claude::hook::data_dir(),
         }
+    }
+
+    /// The same layout under `base`, for scratch dirs; makes the data dir.
+    pub fn under(base: &Path) -> io::Result<Self> {
+        let sources = Self {
+            claude_projects: base.join("claude/projects"),
+            codex_sessions: base.join("codex/sessions"),
+            data_dir: base.join("data"),
+        };
+        fs::create_dir_all(&sources.data_dir)?;
+        Ok(sources)
     }
 }
 
@@ -554,6 +565,8 @@ impl Graveyard {
     /// Deletes a ghost's soul. With `keep_epitaph` false the whole ghost goes, and the index
     /// remembers it was forgotten so automatic burials don't bring it back.
     pub fn forget(&self, ghost_id: &str, keep_epitaph: bool) -> Result<()> {
+        let _summoning = store::try_summon_lock(&self.root, ghost_id)?
+            .ok_or_else(|| anyhow::anyhow!("{ghost_id} is being summoned"))?;
         if keep_epitaph {
             return self.update(ghost_id, drop_soul);
         }

@@ -127,15 +127,15 @@ impl StrongholdApp {
     }
 
     pub(super) fn quick_command_notice(&mut self, result: Result<String, String>) {
+        self.result_notice("Quick Command", result);
+    }
+
+    /// Raises how something {user} started went: info when it went well, a warning if not.
+    pub(super) fn result_notice(&mut self, title: &str, result: Result<String, String>) {
         let (severity, text) = match result {
             Ok(text) => (Severity::Info, text),
             Err(text) => (Severity::Warn, text),
         };
-        self.raise(Incoming::new(
-            Source::Agent,
-            severity,
-            "Quick Command",
-            &text,
-        ));
+        self.raise(Incoming::new(Source::Agent, severity, title, &text));
     }
 }

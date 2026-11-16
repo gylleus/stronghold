@@ -154,6 +154,37 @@ impl<'a> Capture<'a> {
         self.frame(self.next(vec![button(false)]), &mut draw);
     }
 
+    /// Draws `seconds` of frames, pausing between them so background threads can answer.
+    pub fn idle(&mut self, seconds: f64, mut draw: impl FnMut(&mut egui::Ui)) {
+        for _ in 0..(seconds / 0.1) as usize {
+            self.frame(self.next(vec![]), &mut draw);
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+    }
+
+    /// Draws frames until the text `label` is drawn; panics after `seconds` of real time.
+    pub fn wait_for(&mut self, label: &str, seconds: u64, mut draw: impl FnMut(&mut egui::Ui)) {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(seconds);
+        while self
+            .frame_finding(self.next(vec![]), &mut draw, Some(label))
+            .is_none()
+        {
+            assert!(std::time::Instant::now() < deadline, "no {label}");
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+    }
+
+    /// Types `text` into the focused widget.
+    pub fn type_text(&mut self, text: &str, draw: impl FnMut(&mut egui::Ui)) {
+        self.frame(self.next(vec![egui::Event::Text(text.into())]), draw);
+    }
+
+    /// Saves the last frame at `path` and prints it.
+    pub fn shot(&mut self, path: &str) {
+        self.save(path);
+        println!("{path}");
+    }
+
     fn next(&self, events: Vec<egui::Event>) -> egui::RawInput {
         input(self.size, self.time + 0.1, events)
     }
