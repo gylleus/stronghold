@@ -417,6 +417,10 @@ impl StrongholdApp {
                 Ok(json!({ "drawn": true }))
             }
             ControlCommand::Finish(request) => self.control_finish(request),
+            ControlCommand::Summon(launch, _) => {
+                self.control_summon(*launch, reply);
+                return Ok(());
+            }
         };
         let error = result.as_ref().err().cloned();
         reply.send(result);

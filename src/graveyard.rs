@@ -32,6 +32,7 @@ pub mod removal;
 mod retention;
 pub mod scrub;
 mod store;
+pub mod summon;
 #[cfg(test)]
 mod tests;
 mod transcript;
@@ -40,6 +41,7 @@ pub mod watch;
 use std::collections::BTreeSet;
 use std::fs;
 use std::io;
+use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Component, Path, PathBuf};
 
 use anyhow::{Context, Result, bail};
@@ -50,7 +52,7 @@ pub use certify::{Evidence, certify};
 pub use cli::run_cli;
 pub use consult::{Consultation, Runner};
 pub use manifest::{
-    Agent, Cause, DeathCertificate, EulogyState, FinishInfo, IndexEntry, Manifest, Role,
+    Agent, Cause, DeathCertificate, EulogyState, FinishInfo, IndexEntry, Manifest, Rising, Role,
     SessionEntry, SoulFile,
 };
 pub use retention::{Pruned, RetentionPolicy};
@@ -147,7 +149,8 @@ impl Ghost {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "snake_case")]
 pub enum Restore {
     /// Written back to its original path.
     Restored,
@@ -159,7 +162,19 @@ pub enum Restore {
     Missing,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+impl Restore {
+    /// What restoring did, or in a plan would do, to the file.
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Restored => "put back",
+            Self::AlreadyPresent => "already there",
+            Self::Conflict => "left as is: the file there differs",
+            Self::Missing => "missing from the ghost",
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
 pub struct RestoredFile {
     pub path: PathBuf,
     pub outcome: Restore,
@@ -521,6 +536,14 @@ impl Graveyard {
         self.save(&dir, &entry.dir, &manifest)
     }
 
+    /// Records that the ghost was summoned.
+    pub fn record_rising(&self, ghost_id: &str, rising: manifest::Rising) -> Result<()> {
+        self.update(ghost_id, |_, m| {
+            m.risings.push(rising);
+            Ok(())
+        })
+    }
+
     pub fn set_pinned(&self, ghost_id: &str, pinned: bool) -> Result<()> {
         self.update(ghost_id, |_, m| {
             m.pinned = pinned;
@@ -551,11 +574,24 @@ impl Graveyard {
     /// Original paths must lie under `sources`' Claude or Codex roots.
     pub fn restore_soul(&self, ghost_id: &str, sources: &Sources) -> Result<Vec<RestoredFile>> {
         let _lock = store::lock_ghosts_shared(&self.root)?;
-        self.restore_soul_locked(ghost_id, sources)
+        self.restore_soul_locked(ghost_id, sources, true)
     }
 
-    /// [`Self::restore_soul`] for a caller holding the shared ghosts lock.
-    fn restore_soul_locked(&self, ghost_id: &str, sources: &Sources) -> Result<Vec<RestoredFile>> {
+    /// What [`Self::restore_soul`] would do, writing nothing: `Restored` means it would put
+    /// that file back.
+    pub fn restore_plan(&self, ghost_id: &str, sources: &Sources) -> Result<Vec<RestoredFile>> {
+        let _lock = store::lock_ghosts_shared(&self.root)?;
+        self.restore_soul_locked(ghost_id, sources, false)
+    }
+
+    /// [`Self::restore_soul`] (or with `apply` false, [`Self::restore_plan`]) for a caller
+    /// holding the shared ghosts lock.
+    fn restore_soul_locked(
+        &self,
+        ghost_id: &str,
+        sources: &Sources,
+        apply: bool,
+    ) -> Result<Vec<RestoredFile>> {
         let (entry, dir, manifest) = self.load_existing(ghost_id)?;
         if !entry.soul_kept {
             bail!("the soul of {ghost_id} was pruned; summon it by séance");
@@ -585,7 +621,7 @@ impl Graveyard {
         files
             .into_iter()
             .map(|(file, modified_ms)| {
-                let outcome = restore_file(&dir, file, modified_ms)
+                let outcome = restore_file(&dir, file, modified_ms, apply)
                     .with_context(|| format!("restoring {ghost_id}"))?;
                 Ok(RestoredFile {
                     path: file.original_path.clone(),
@@ -833,6 +869,7 @@ fn build_manifest(
         reburied_at_ms: existing
             .map(|m| [m.reburied_at_ms.as_slice(), &[now]].concat())
             .unwrap_or_default(),
+        risings: existing.map(|m| m.risings.clone()).unwrap_or_default(),
         captured_by: format!("stronghold {}", crate::update::Build::current().commit),
     }
 }
@@ -850,7 +887,7 @@ fn drop_soul(dir: &Path, manifest: &mut Manifest) -> Result<()> {
 
 /// Puts `file` back with the mtime it had at burial, so the restored session doesn't look like
 /// the newest one in its folder and get mapped onto a live terminal there.
-fn restore_file(dir: &Path, file: &SoulFile, modified_ms: i64) -> Result<Restore> {
+fn restore_file(dir: &Path, file: &SoulFile, modified_ms: i64, apply: bool) -> Result<Restore> {
     if !store::inside(dir, &file.ghost_path)?.is_file() {
         return Ok(Restore::Missing);
     }
@@ -870,6 +907,9 @@ fn restore_file(dir: &Path, file: &SoulFile, modified_ms: i64) -> Result<Restore
     if fs::symlink_metadata(target).is_ok() {
         return present();
     }
+    if !apply {
+        return Ok(Restore::Restored);
+    }
     let parent = target
         .parent()
         .with_context(|| format!("{} has no parent", target.display()))?;
@@ -886,6 +926,24 @@ fn restore_file(dir: &Path, file: &SoulFile, modified_ms: i64) -> Result<Restore
         Err(e) if e.error.kind() == io::ErrorKind::AlreadyExists => present(),
         Err(e) => Err(e.error.into()),
     }
+}
+
+/// Writes the ghost's own copy of its main transcript to a new 0600 file `to`; `false` when the
+/// ghost has none. The caller holds the shared ghosts lock.
+fn copy_main_transcript(ghost: &Ghost, to: &Path) -> Result<bool> {
+    let Some(main) = ghost.manifest.main_session() else {
+        return Ok(false);
+    };
+    if !store::inside(&ghost.dir, &main.file.ghost_path)?.is_file() {
+        return Ok(false);
+    }
+    let mut out = fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .open(to)?;
+    unpack(&ghost.dir, &main.file, &mut out)?;
+    Ok(true)
 }
 
 /// Writes the original bytes of `file`, gzipped in ghost dir `dir`, to `out`; fails unless they

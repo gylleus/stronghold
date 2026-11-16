@@ -88,6 +88,7 @@ fn request(target: SpawnTarget) -> SpawnRequest {
         prompt: PROMPT.into(),
         label: None,
         linear_issue: None,
+        resume: None,
     }
 }
 
@@ -161,7 +162,8 @@ fn existing_worktree_plan_launches_claude_with_the_prompt_as_argv() {
         plan.steps[2],
         Step::Verify {
             expect: Expect::Prompt(PROMPT.into()),
-            allow_bypass: true
+            allow_bypass: true,
+            resumes: false,
         }
     );
     assert_eq!(plan.initial.worktree_path.as_deref(), Some(WT_PATH));
@@ -478,7 +480,8 @@ fn empty_prompt_launches_bare_agent_and_expects_only_readiness() {
         plan.steps[2],
         Step::Verify {
             expect: Expect::Ready,
-            allow_bypass: true
+            allow_bypass: true,
+            resumes: false,
         }
     );
     let plan = build_plan(&SpawnRequest {
@@ -2423,4 +2426,147 @@ fn failed_launch_closes_its_verified_shell_and_keeps_unverified_terminals() {
             usize::from(bare)
         );
     }
+}
+
+// ---------------------------------------------------------------------------
+// Summoned ghosts
+
+#[test]
+fn a_summon_launch_forks_the_earlier_session() {
+    let resume = Resume {
+        session: "abc-1".into(),
+    };
+    assert_eq!(
+        launch_command_resuming(
+            Agent::Claude,
+            Some("opus"),
+            None,
+            "Summoned now",
+            Some(&resume)
+        ),
+        "claude --dangerously-skip-permissions --resume abc-1 --fork-session --model opus \
+         'Summoned now'"
+    );
+    assert_eq!(
+        launch_command_resuming(Agent::Codex, None, None, "go", Some(&resume)),
+        format!("codex fork abc-1 {CODEX_NEVER_ASK} go")
+    );
+    assert_eq!(
+        launch_command_resuming(Agent::Claude, None, None, "go", None),
+        launch_command(Agent::Claude, None, None, "go")
+    );
+    let worker = SpawnRequest {
+        resume: Some(resume),
+        prompt: "go".into(),
+        ..request(SpawnTarget::Worker {
+            run_id: "run_1".into(),
+            coordinator: "term_c".into(),
+            placement: crate::orca::spawn::WorkerPlacement::Worktree {
+                worktree_id: "w".into(),
+            },
+            title: None,
+            path: None,
+        })
+    };
+    assert!(build_plan(&worker).is_err(), "a worker can't resume");
+}
+
+#[test]
+fn codex_is_told_to_use_the_current_directory_only_when_it_resumes() {
+    // The option strings and explanation lines are Codex 0.162.1's; the title is a guess.
+    let chooser: Vec<String> = [
+        "Choose working directory to fork this session",
+        "Session = latest cwd recorded in the forked session",
+        "Current = your current working directory",
+        "› 1. Use session directory (/old/wt)",
+        "  2. Use current directory (/new/wt)",
+        "  3. Always use session directory",
+        "  4. Always use current directory",
+    ]
+    .map(str::to_owned)
+    .to_vec();
+    assert_eq!(cwd_choice(&chooser), Some(2));
+    let expect = Expect::Prompt("Summoned at 10:00:00 on 2026-11-16 from the graveyard".into());
+    let mut resuming = Verifier::new(Agent::Codex, &expect);
+    resuming.resumes = true;
+    assert_eq!(
+        resuming.next(&chooser),
+        VerifyStep::Send(
+            TerminalInput::key(Key::Digit(2)),
+            "use the current directory"
+        )
+    );
+
+    // Only the options, quoted in an agent's output: not the question.
+    assert_eq!(cwd_choice(&chooser[3..]), None);
+    // The agent is working: whatever it printed isn't a question to answer.
+    let mut working = chooser.clone();
+    working.push("• Working (3s • esc to interrupt)".into());
+    assert_eq!(cwd_choice(&working), None);
+    // A normal spawn never answers it, even when its output quotes the whole question.
+    let mut fresh = Verifier::new(Agent::Codex, &expect);
+    assert!(!matches!(fresh.next(&chooser), VerifyStep::Send(..)));
+}
+
+#[test]
+fn an_earlier_summonings_echo_is_not_the_prompt() {
+    let expect = Expect::Prompt("Summoned at 10:00:00 on 2026-11-16 from the graveyard".into());
+    let resumed: Vec<String> = [
+        "❯ Summoned at 09:00:00 on 2026-11-10 from the graveyard: You are Sir Testwell",
+        "⏺ Back at it.",
+        "❯ ",
+    ]
+    .map(str::to_owned)
+    .to_vec();
+    assert_ne!(
+        classify_screen(&resumed, Agent::Claude, &expect),
+        ScreenVerdict::Started,
+        "an earlier summoning's prompt is not this one"
+    );
+}
+
+#[test]
+fn a_risen_node_takes_its_recorded_label() {
+    let (mut snap, handle) = snapshot();
+    let mut risen = crate::risen::fixture(&handle);
+    risen.label = "Sir Testwell".into();
+    snap.mark_risen([&risen]);
+    let id = node_for_handle(&snap, &handle).unwrap();
+    assert_eq!(snap.node(&id).unwrap().label, "Sir Testwell");
+}
+
+#[test]
+fn a_summon_launches_nothing_while_someone_works_in_its_worktree_or_that_cant_be_told() {
+    let mut plan = build_plan(&request(existing())).unwrap();
+    plan.steps.insert(
+        0,
+        Step::CheckFree {
+            path: WT_PATH.into(),
+        },
+    );
+    let busy = json!({"terminals": [{"handle": "term_busy", "worktreePath": WT_PATH}]});
+    let mut fake = Fake::default()
+        .reply("terminal list", Ok(busy))
+        .reply("orchestration worker-list", Ok(json!({"workers": []})));
+    let (result, _) = run(&plan, &mut fake);
+    let failure = result.unwrap_err().to_string();
+    assert!(failure.contains("term_busy started working"), "{failure}");
+    assert!(
+        fake.calls
+            .iter()
+            .all(|c| c[0] != "terminal" || c[1] != "create")
+    );
+
+    let truncated = json!({"terminals": [], "truncated": true});
+    let mut fake = Fake::default()
+        .reply("terminal list", Ok(truncated))
+        .reply("orchestration worker-list", Ok(json!({"workers": []})));
+    let (result, _) = run(&plan, &mut fake);
+    let failure = result.unwrap_err().to_string();
+    assert!(failure.contains("can't tell"), "{failure}");
+    assert!(
+        fake.calls
+            .iter()
+            .all(|c| c[0] != "terminal" || c[1] != "create")
+    );
 }

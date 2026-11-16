@@ -10,7 +10,7 @@ use crossbeam_channel::{Receiver, Sender};
 use serde_json::Value;
 
 use super::resolve::{LiveAgent, name_conflict, new_worktree_of};
-use super::verify::{Expect, ScreenVerdict, classify_screen, codex_approvals_on};
+use super::verify::{Expect, ScreenVerdict, classify_screen, codex_approvals_on, cwd_choice};
 use super::{Agent, SpawnArgs, SpawnContext, SpawnPlan, Step, build_plan, catalog::Catalog};
 use crate::actions::{GONE_TERMINAL_CODES, Key, Wake};
 use crate::model::NodeId;
@@ -613,6 +613,33 @@ impl PlanRun<'_> {
                 }
                 Ok(StepStatus::Done(Some(note)))
             }
+            Step::CheckFree { path } => {
+                let terminals = backend
+                    .orca(
+                        &crate::orca::commands::terminal_list_args(),
+                        TASK_CREATE_TIMEOUT,
+                    )
+                    .and_then(from_result::<crate::orca::TerminalList>)
+                    .map_err(|e| e.to_string());
+                let workers = backend
+                    .orca(
+                        &crate::orca::commands::worker_list_args(None),
+                        TASK_CREATE_TIMEOUT,
+                    )
+                    .and_then(from_result::<crate::orca::WorkerList>)
+                    .map(|list| list.workers)
+                    .map_err(|e| e.to_string());
+                match crate::worktrees::who_works_in(path, terminals, workers) {
+                    Ok(who) if who.is_empty() => Ok(StepStatus::Done(None)),
+                    Ok(who) => Err(format!(
+                        "{} started working in {path} meanwhile; nothing was launched",
+                        who.join(", ")
+                    )),
+                    Err(e) => Err(format!(
+                        "can't tell whether anyone works in {path} ({e}); nothing was launched"
+                    )),
+                }
+            }
             Step::DirenvAllow => {
                 let Some(path) = self.ctx.worktree_path.clone() else {
                     return Ok(StepStatus::Skipped("no worktree path".into()));
@@ -657,7 +684,8 @@ impl PlanRun<'_> {
             Step::Verify {
                 expect,
                 allow_bypass,
-            } => self.verify(expect, *allow_bypass, backend),
+                resumes,
+            } => self.verify(expect, *allow_bypass, *resumes, backend),
             Step::CloseStartupShell => Ok(self.close_startup_shell(backend)),
         }
     }
@@ -700,6 +728,7 @@ impl PlanRun<'_> {
         &mut self,
         expect: &Expect,
         allow_bypass: bool,
+        resumes: bool,
         backend: &mut dyn SpawnBackend,
     ) -> Result<StepStatus, String> {
         let handle = self
@@ -711,6 +740,7 @@ impl PlanRun<'_> {
         self.verified = false;
         let mut check = Verifier::new(agent, expect);
         check.allow_bypass = allow_bypass;
+        check.resumes = resumes;
         let deadline = backend.elapsed() + VERIFY_DEADLINE;
         loop {
             let screen = match backend.read_screen(&handle) {
@@ -805,10 +835,13 @@ pub enum VerifyStep {
 pub struct Verifier {
     agent: Agent,
     allow_bypass: bool,
+    /// The launch resumes or forks a session: answer Codex's working-directory question.
+    pub resumes: bool,
     expect: Expect,
     bypass: u32,
     trust: u32,
     updates: u32,
+    cwd: u32,
     enters: u32,
     /// Codex's initialized header lacked "YOLO mode", suggesting approvals are enabled.
     pub approvals_on: bool,
@@ -821,10 +854,12 @@ impl Verifier {
         Self {
             agent,
             allow_bypass: true,
+            resumes: false,
             expect: expect.clone(),
             bypass: 0,
             trust: 0,
             updates: 0,
+            cwd: 0,
             enters: 0,
             approvals_on: false,
             last: None,
@@ -837,7 +872,13 @@ impl Verifier {
         if self.allow_bypass && self.agent == Agent::Codex && codex_approvals_on(lines) {
             self.approvals_on = true;
         }
-        let verdict = classify_screen(lines, self.agent, &self.expect);
+        let cwd = (self.resumes && self.agent == Agent::Codex)
+            .then(|| cwd_choice(lines))
+            .flatten();
+        let verdict = match cwd {
+            Some(digit) => ScreenVerdict::CwdPrompt(digit),
+            None => classify_screen(lines, self.agent, &self.expect),
+        };
         self.last = Some(verdict.clone());
         match verdict {
             ScreenVerdict::Started => VerifyStep::Done,
@@ -858,6 +899,14 @@ impl Verifier {
                 self.updates += 1;
                 self.note("skipped the agent's update screen (Esc)");
                 VerifyStep::Send(TerminalInput::key(Key::Escape), "skip the update screen")
+            }
+            ScreenVerdict::CwdPrompt(digit) if self.cwd < MAX_MODAL_ANSWERS => {
+                self.cwd += 1;
+                self.note(&format!("ran in the current directory ({digit})"));
+                VerifyStep::Send(
+                    TerminalInput::key(Key::Digit(digit)),
+                    "use the current directory",
+                )
             }
             ScreenVerdict::Parked if self.enters < MAX_ENTERS => {
                 self.enters += 1;
@@ -894,6 +943,7 @@ impl Verifier {
             Some(ScreenVerdict::BypassModal) => "Bypass Permissions warning",
             Some(ScreenVerdict::TrustPrompt) => "folder trust question",
             Some(ScreenVerdict::UpdatePrompt) => "update screen",
+            Some(ScreenVerdict::CwdPrompt(_)) => "working-directory question",
             Some(ScreenVerdict::IdleEmpty) => "idle with an empty input box",
             Some(ScreenVerdict::Booting) => "agent not drawn yet",
         }

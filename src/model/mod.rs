@@ -747,7 +747,11 @@ impl ClanSnapshot {
     ) {
         for r in risen {
             let id = NodeId(r.node_id.clone());
-            if self.index.contains_key(&id) {
+            if let Some(&i) = self.index.get(&id) {
+                // A worktree rebuilt by git alone isn't in Orca's list, the usual source of labels.
+                if !r.label.is_empty() {
+                    self.nodes[i].label = r.label.clone();
+                }
                 self.risen.insert(id, r.clone());
             }
         }

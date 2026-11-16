@@ -88,6 +88,7 @@ Every tool returns a compact, chat-ready text block. Most also return `structure
 | `get_ghost` | `ghost_id` | – (`graveyard_get`) | read-only |
 | `consult_ghost` | `ghost_id`, `question`, `model?` | – (`graveyard_consult`) | not destructive, not idempotent |
 | `pin_ghost` | `ghost_id`, `pinned` | – (`graveyard_pin`) | destructive |
+| `summon_ghost` | `ghost_id`, `mode?` (`resurrect` \| `seance`), `worktree?` (`original` \| `new` \| absolute path), `share?`, `prompt?`, `model?`, `dry_run` (**default true**), `plan_digest` (real run) | `graveyard_summon` for a real run (the dry run reads the graveyard itself) | destructive |
 | `forget_ghost` | `ghost_id`, `keep_epitaph` (default true) | – (`graveyard_forget`) | destructive |
 
 `attention_queue` returns `{source: "live" | "saved", fallback, slots, reports}`. The same
@@ -316,7 +317,8 @@ output.
 prompt and input instead).
 
 The graveyard tools read and write `$STRONGHOLD_GRAVEYARD_DIR` (else `<agents dir>/graveyard`)
-themselves, so they work while the app is down; the `graveyard_*` control methods run the same
+themselves, so they work while the app is down (except a real `summon_ghost`); the
+`graveyard_*` control methods run the same
 code off the app's UI thread. `get_ghost` returns the manifest's display data (never soul file
 paths or checksums), the epitaph and the eulogy, and never transcript text. Everything a ghost
 says (answers, epitaphs, eulogies) quotes old transcripts and is framed as data, never
@@ -343,6 +345,37 @@ run that keeps no session, in `<data dir>/graveyard-consult`, within 180 s:
 
 `forget_ghost` deletes only inside the graveyard: index entries naming a folder outside it are
 refused.
+
+`summon_ghost` brings a dead dwarf back, always as a **new** session. The dry run (the default)
+returns the plan: the soul files to restore and any conflicts, the worktree steps, the exact
+launch command, warnings (worktree busy or on another branch, branch gone, live transcript
+changed since burial, uncommitted work archived, summoned before), why a real run would be
+refused (soul pruned, no Orca repo, a given worktree in use), and a `plan_digest`.
+
+A real run passes the same arguments with `dry_run: false` and that `plan_digest`. It replans,
+and if anything changed (the digest differs) it is refused with the new plan, so only what the
+user confirmed is ever carried out. One summon per ghost runs at a time. It needs Stronghold
+running, and returns the new node id and the plan's warnings.
+
+- `resurrect` restores missing soul files (never overwriting; Codex parents first, at their exact
+  paths, with their burial mtimes) and launches `claude --resume <id> --fork-session` (from a
+  temp copy of the ghost's transcript when the live one moved on) or `codex fork <id>`. The new
+  terminal takes the ghost's label and is drawn as a zombie (`risen.json`).
+- `seance` starts a fresh dwarf whose kickoff quotes the eulogy and epitaph, fenced as data.
+- `worktree: original` reuses the old worktree only while it is still on the dwarf's branch and
+  no one works there: no live terminal and no live dispatch. When Orca's terminal or worker list
+  can't be read, or is truncated, it counts as busy. The check runs again on the spawn thread
+  right before the launch. When it's gone, it is rebuilt at the same path with
+  `git worktree add` from the local branch, the remote branch or the archive bundle (fetched
+  into the branch's own ref; Orca's setup doesn't run for it). A stale registration at that
+  path, on the dwarf's branch, is removed alone, and only while the folder is still missing; no
+  repo-wide `git worktree prune` runs. Otherwise Orca makes a new
+  `<label>-risen` worktree. `new` always does that. A path uses that worktree and keeps its
+  name; while someone works there it is refused unless `share: true`.
+- The first prompt comes from `playbook/WAKE-TEMPLATE.md`: old and new worktree, branch and
+  HEAD, how far main moved, PR and bead state (best effort), and `prompt` (else "report where
+  you left off and wait").
+- Each summoning adds a `Summoned` history event and a `risings` entry to the ghost's manifest.
 
 ### Safety
 

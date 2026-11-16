@@ -75,6 +75,7 @@ pub const DESTRUCTIVE_TOOLS: &[&str] = &[
     "create_automation",
     "pin_ghost",
     "forget_ghost",
+    "summon_ghost",
 ];
 
 /// Whether `tool` (as named in a `can_use_tool` request) runs without asking.

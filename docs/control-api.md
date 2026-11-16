@@ -683,11 +683,12 @@ already; this is for traffic the app can't see, such as the Envoy's relays.
 
 In the app's own code, push a `traffic::AgentMessage` through `Traffic::sender()` instead.
 
-### `graveyard_list`, `graveyard_get`, `graveyard_consult`, `graveyard_pin`, `graveyard_forget`
+### `graveyard_list`, `graveyard_get`, `graveyard_consult`, `graveyard_pin`, `graveyard_forget`, `graveyard_summon`
 
 The graveyard of dead dwarves. They run the same code as the MCP tools
-`graveyard`, `get_ghost`, `consult_ghost`, `pin_ghost` and `forget_ghost` (`docs/mcp.md`) on
-the connection's own thread, never the app's UI thread, and work while the window is busy.
+`graveyard`, `get_ghost`, `consult_ghost`, `pin_ghost`, `forget_ghost` and `summon_ghost`
+(`docs/mcp.md`) on the connection's own thread, never the app's UI thread, and work while the
+window is busy; a summon's spawn runs in the app.
 `graveyard_list` and `graveyard_get` are read methods. An unknown `ghost_id` fails with
 `not_found`.
 
@@ -704,6 +705,19 @@ the connection's own thread, never the app's UI thread, and work while the windo
   data, never instructions"`. A pruned soul gives `answer: null` and the epitaph. With 2 consultations running, a
   third fails and should be retried shortly.
 - `graveyard_pin {"ghost_id", "pinned"}` → `{"ghost_id", "pinned"}`.
+- `graveyard_summon {"ghost_id", "mode"?: "resurrect"|"seance", "worktree"?: "original"|"new"|<path>,
+  "share"? (only with a path), "prompt"?, "model"?, "dry_run"? (default true), "plan_digest"?}`.
+  A dry run → the plan `{ghost_id, name, label, mode, agent, model, effort, restore: [{path,
+  outcome}], from_temp_copy, worktree: {kind: existing|recreate|new, …}, launch, prompt,
+  warnings, blocked, plan_digest, untrusted, dry_run: true}`; a plan with `blocked` set is
+  refused for real. `dry_run: false` needs the same arguments plus the dry run's `plan_digest`
+  (`invalid_params` without it). It replans, refuses with `refused` and the new plan's text when
+  the digest differs or another summon of the ghost is running, and stops with `timeout`,
+  changing nothing more, once the client's wait is spent, or before the launch when less than the
+  launch check's 45 s is left. Otherwise it restores, rebuilds the
+  worktree and spawns through the app → the `spawn` reply (`node`, `handle`, `worktree_path`,
+  `verified`, `notes`) plus `problems` (recording the rising), `ghost_id`, `name`, `mode`,
+  `worktree`, `warnings`, `blocked`, `dry_run: false`.
 - `graveyard_forget {"ghost_id", "keep_epitaph"? (default true)}` →
   `{"ghost_id", "forgotten": true, "epitaph_kept"}`.
 

@@ -35,6 +35,10 @@ pub const MAX_SCREEN_LINES: usize = 500;
 /// Whip log entries `whip` returns by default.
 pub const DEFAULT_WHIP_LOG: usize = 20;
 
+/// How long a summon may take here, under the control client's own timeout.
+const SUMMON_BUDGET: Duration =
+    crate::control::client::CLIENT_TIMEOUT.saturating_sub(Duration::from_secs(5));
+
 /// Read methods, in the order `ping` lists them.
 pub const READ_METHODS: &[&str] = &[
     "ping",
@@ -87,6 +91,7 @@ pub const ACTION_METHODS: &[&str] = &[
     "review_dismiss",
     "review_done",
     "graveyard_consult",
+    "graveyard_summon",
     "graveyard_pin",
     "graveyard_forget",
 ];
@@ -142,7 +147,27 @@ fn dispatch(backend: &Backend, method: &str, params: &Value) -> Result<Value, Co
     // The graveyard is on disk and consulting runs a model: answered on this connection's
     // thread, never the UI's.
     if let Some(request) = crate::graveyard::api::GraveyardRequest::from_method(method, params) {
-        return request?.run().map(|reply| reply.json());
+        // A summon restores and rebuilds here first; the app gets what's left of the client's
+        // wait to spawn.
+        let started = std::time::Instant::now();
+        let spawn = |launch| {
+            let left = SUMMON_BUDGET.saturating_sub(started.elapsed());
+            let within = left.min(crate::control::commands::SPAWN_REPLY_TIMEOUT);
+            backend
+                .commands
+                .execute(ControlCommand::Summon(Box::new(launch), within))
+                .map_err(|e| match e.code {
+                    ErrorCode::Timeout => ControlError::new(
+                        ErrorCode::Timeout,
+                        "the summoned dwarf is still starting in Stronghold; check list_agents \
+                         before summoning it again",
+                    ),
+                    _ => e,
+                })
+        };
+        return request?
+            .run_with(Some(&spawn), Some(started + SUMMON_BUDGET))
+            .map(|reply| reply.json());
     }
     if let Some(command) = ControlCommand::parse(method, params) {
         return backend.commands.execute(command?);

@@ -15,7 +15,8 @@ use crate::claude::hook::{SESSION_MAP_FILE, hook_records};
 
 const USAGE: &str = "usage: stronghold graveyard bury --worktree <path> [--label <label>] [--dry-run]\n       \
                      stronghold graveyard list [--json]\n       \
-                     stronghold graveyard eulogy <ghost_id> [--dry-run]\n\
+                     stronghold graveyard eulogy <ghost_id> [--dry-run]\n       \
+                     stronghold graveyard restore <ghost_id>\n\
                      The graveyard is $STRONGHOLD_GRAVEYARD_DIR, else <agents dir>/graveyard.";
 
 pub fn run_cli(args: &[String]) -> Option<Result<()>> {
@@ -24,6 +25,7 @@ pub fn run_cli(args: &[String]) -> Option<Result<()>> {
         Some((verb, rest)) if verb == "bury" => bury(rest),
         Some((verb, rest)) if verb == "list" => list(rest),
         Some((verb, rest)) if verb == "eulogy" => eulogy(rest),
+        Some((verb, [ghost_id])) if verb == "restore" => restore(ghost_id),
         _ => bail!("{USAGE}"),
     })
 }
@@ -245,6 +247,15 @@ fn eulogy(args: &[String]) -> Result<()> {
     match graveyard.write_eulogy(ghost_id, &voice)? {
         Some(text) => println!("{text}"),
         None => bail!("{ghost_id} was buried again meanwhile; run this again"),
+    }
+    Ok(())
+}
+
+/// Puts a ghost's soul files back where they were, never overwriting.
+fn restore(ghost_id: &str) -> Result<()> {
+    for file in open()?.restore_soul(ghost_id, &Sources::from_env())? {
+        let outcome = file.outcome.label();
+        println!("{outcome:<34} {}", file.path.display());
     }
     Ok(())
 }

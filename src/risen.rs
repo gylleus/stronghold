@@ -138,13 +138,13 @@ impl Risings {
     }
 
     /// Marks `entry`'s node risen, replacing an earlier entry for the same node.
-    pub fn mark(&mut self, mut entry: RisenAgent) {
+    pub fn mark(&mut self, mut entry: RisenAgent) -> Result<(), String> {
         entry.marked_at_ms = crate::control::server::now_ms();
         self.update(|entries| {
             entries.retain(|e| e.node_id != entry.node_id);
             entries.push(entry);
             true
-        });
+        })
     }
 
     /// Drops agents that `data` proves gone ([`proven_gone`]), and returns them.
@@ -154,7 +154,7 @@ impl Risings {
             return Vec::new();
         }
         let mut gone = Vec::new();
-        self.update(|entries| {
+        let updated = self.update(|entries| {
             let kept;
             (gone, kept) = std::mem::take(entries)
                 .into_iter()
@@ -162,27 +162,26 @@ impl Risings {
             *entries = kept;
             !gone.is_empty()
         });
+        if let Err(e) = updated {
+            log::warn!("{e}");
+        }
         gone
     }
 
     /// Rereads the file, applies `change` and saves if it reports a change, holding the lock
     /// throughout. Without the lock, nothing changes.
-    fn update(&mut self, change: impl FnOnce(&mut Vec<RisenAgent>) -> bool) {
-        let lock = match lock(&self.path) {
-            Ok(lock) => lock,
-            Err(e) => {
-                log::warn!("{}: not saved, no lock: {e}", self.path.display());
-                return;
-            }
-        };
+    fn update(&mut self, change: impl FnOnce(&mut Vec<RisenAgent>) -> bool) -> Result<(), String> {
+        let lock = lock(&self.path)
+            .map_err(|e| format!("{}: not saved, no lock: {e}", self.path.display()))?;
         self.entries = read(&self.path);
-        if change(&mut self.entries)
-            && let Err(e) = write(&self.path, &self.entries)
-        {
-            log::warn!("{}: {e}", self.path.display());
-        }
+        let saved = if change(&mut self.entries) {
+            write(&self.path, &self.entries).map_err(|e| format!("{}: {e}", self.path.display()))
+        } else {
+            Ok(())
+        };
         self.modified = modified(&self.path);
         drop(lock);
+        saved
     }
 }
 
@@ -297,9 +296,9 @@ mod tests {
         let dir = TempDir::new().unwrap();
         let path = dir.path().join(FILE);
         let mut risings = Risings::load(path.clone());
-        risings.mark(entry("t1", 5));
-        risings.mark(entry("t2", 6));
-        risings.mark(entry("t1", 7));
+        risings.mark(entry("t1", 5)).unwrap();
+        risings.mark(entry("t2", 6)).unwrap();
+        risings.mark(entry("t1", 7)).unwrap();
 
         let reloaded = Risings::load(path);
         assert_eq!(reloaded.entries().len(), 2);
@@ -352,7 +351,7 @@ mod tests {
             std::thread::spawn(move || {
                 let mut risings = Risings::load(path);
                 for i in 0..40 {
-                    risings.mark(entry(&format!("{prefix}{i}"), 1));
+                    risings.mark(entry(&format!("{prefix}{i}"), 1)).unwrap();
                 }
             })
         };
@@ -369,7 +368,7 @@ mod tests {
     fn a_fresh_mark_survives_polls_older_than_it() {
         let dir = TempDir::new().unwrap();
         let mut risings = Risings::load(dir.path().join(FILE));
-        risings.mark(entry("new", 1));
+        risings.mark(entry("new", 1)).unwrap();
         let marked = risings.entries()[0].marked_at_ms;
         assert!(marked > 1);
         assert!(
@@ -409,10 +408,10 @@ mod tests {
         let dir = TempDir::new().unwrap();
         let path = dir.path().join(FILE);
         let mut risings = Risings::load(path.clone());
-        risings.mark(entry("t1", 1));
+        risings.mark(entry("t1", 1)).unwrap();
 
         let mut other = Risings::load(path.clone());
-        other.mark(entry("t2", 2));
+        other.mark(entry("t2", 2)).unwrap();
         // Filesystem clocks can be coarse: make the change visible.
         let file = fs::File::options().write(true).open(&path).unwrap();
         file.set_modified(SystemTime::now() + std::time::Duration::from_secs(5))
@@ -420,7 +419,7 @@ mod tests {
 
         risings.prune_gone(&data(&["t1", "t2"]));
         assert!(risings.is_risen(&NodeId::terminal("t2")));
-        risings.mark(entry("t3", 3));
+        risings.mark(entry("t3", 3)).unwrap();
         assert_eq!(Risings::load(path).entries().len(), 3);
     }
 
@@ -429,8 +428,8 @@ mod tests {
         let dir = TempDir::new().unwrap();
         let path = dir.path().join(FILE);
         let mut risings = Risings::load(path.clone());
-        risings.mark(entry("t1", 1));
-        risings.mark(entry("t2", 1));
+        risings.mark(entry("t1", 1)).unwrap();
+        risings.mark(entry("t2", 1)).unwrap();
 
         let mut failed = data(&["t1"]);
         failed.errors.push("terminal list: timeout".into());
