@@ -62,7 +62,7 @@ impl FakeClaude {
 const SESSION: &str = "cccccccc-0000-4000-8000-000000000003";
 
 /// Buries a dwarf whose transcript holds a kickoff, tool calls and their output, a message
-/// from Karl with a token in it, and seven messages of its own.
+/// from the user with a token in it, and seven messages of its own.
 fn buried(fx: &Fixture) -> GhostRef {
     let mut records = vec![
         user(
@@ -83,7 +83,7 @@ fn buried(fx: &Fixture) -> GhostRef {
         ),
         user(
             "2026-11-09T08:02:00Z",
-            &format!("Karl here: use the token {TOKEN} for the API."),
+            &format!("From the user: use the token {TOKEN} for the API."),
         ),
     ];
     for n in 1..=7 {
@@ -119,7 +119,7 @@ fn the_evidence_keeps_what_was_said_and_drops_tool_output_and_secrets() {
     let evidence = fx.graveyard.eulogy_evidence(&ghost.ghost_id).unwrap();
 
     assert!(evidence.contains("You are Sir Testwell, a dwarf in the clan."));
-    assert!(evidence.contains("Karl here: use the token"));
+    assert!(evidence.contains("From the user: use the token"));
     for n in 3..=7 {
         assert!(evidence.contains(&format!("number-{n}.")), "{evidence}");
     }

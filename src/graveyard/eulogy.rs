@@ -32,7 +32,7 @@ const LAST_MESSAGES: usize = 5;
 const MAX_LAST: usize = 2_500;
 /// Longest epitaph section kept, in characters.
 const MAX_FACTS: usize = 8_000;
-/// Reports to Karl kept, newest last, and the longest of each.
+/// Reports kept, newest last, and the longest of each.
 const REPORTS: usize = 10;
 const MAX_REPORT: usize = 500;
 /// Longest eulogy kept, in characters (150 words are about 900).
