@@ -113,8 +113,12 @@ impl Worktree {
             .as_deref()
             .filter(|n| !n.is_empty())
             .or_else(|| self.branch_name())
-            .or_else(|| self.path.rsplit('/').find(|c| !c.is_empty()))
+            .or_else(|| self.folder())
             .unwrap_or(&self.id)
+    }
+
+    pub fn folder(&self) -> Option<&str> {
+        self.path.rsplit('/').find(|part| !part.is_empty())
     }
 
     pub fn branch_name(&self) -> Option<&str> {

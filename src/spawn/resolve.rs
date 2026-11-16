@@ -56,7 +56,7 @@ pub struct SpawnArgs {
     pub mode: ModeName,
     /// Repo id, name or path (new worktree, or a worker's new worktree).
     pub repo: Option<String>,
-    /// Worktree id, path, `<repo>/<name>` or name.
+    /// Worktree id, path, `<repo>/<name>` or name; see [`Catalog::find_worktree`].
     pub worktree: Option<String>,
     /// Name of the new worktree.
     pub name: Option<String>,
@@ -391,7 +391,7 @@ pub fn name_conflict(
         .filter(|w| w.repo() == Some(repo_id) && !w.is_main_worktree)
         .find(|w| {
             w.name() == name
-                || w.path.trim_end_matches('/').rsplit('/').next() == Some(name.as_str())
+                || w.folder() == Some(name.as_str())
                 || w.branch_name().is_some_and(branch_matches)
         })
         .cloned();
