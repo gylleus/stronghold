@@ -31,7 +31,7 @@ pub mod scrub;
 mod store;
 pub mod summon;
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;
 mod transcript;
 pub mod watch;
 

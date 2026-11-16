@@ -143,8 +143,9 @@ enum Stage {
         plan: Box<SummonPlan>,
     },
     Failed {
-        args: SummonArgs,
         error: String,
+        /// Whether planning again is offered: not while the app may still be starting it.
+        may_retry: bool,
     },
 }
 
@@ -278,19 +279,18 @@ impl Summon {
                 let confirmed = args.plan_digest.clone().unwrap_or_default();
                 Some(Next::DryRun(self.plan_again(Some((confirmed, e.message)))))
             }
-            (Stage::Planning { args, .. } | Stage::Summoning { args, .. }, reply) => {
+            (Stage::Planning { .. } | Stage::Summoning { .. }, reply) => {
+                let timed_out = matches!(&reply, Err(e) if e.code == ErrorCode::Timeout);
                 let error = match reply {
-                    Err(e) if e.code == ErrorCode::Timeout => "No answer from the app in time: \
-                                                               the dwarf may still be starting. \
-                                                               Check the hold before summoning \
-                                                               it again."
+                    _ if timed_out => "No answer from the app in time: the dwarf may still be \
+                                       starting. Check the hold before summoning it again."
                         .to_owned(),
-                    Err(e) => e.message,
+                    Err(e) => format!("Not summoned: {}", e.message),
                     Ok(other) => format!("Unexpected reply: {}", other.text()),
                 };
                 self.stage = Stage::Failed {
-                    args: args.clone(),
                     error,
+                    may_retry: !timed_out,
                 };
                 None
             }
@@ -1164,10 +1164,13 @@ fn summon_ui(ui: &mut Ui, summon: &mut Summon, name: &str) -> Option<Choice> {
                     });
                 });
             }
-            Stage::Failed { error: e, .. } => {
-                ui.colored_label(error, format!("Not summoned: {e}"));
+            Stage::Failed {
+                error: e,
+                may_retry,
+            } => {
+                ui.colored_label(error, e);
                 ui.horizontal(|ui| {
-                    if ui.button("Plan again").clicked() {
+                    if *may_retry && ui.button("Plan again").clicked() {
                         choice = Some(Choice::PlanAgain);
                     }
                     if ui.button("Cancel").clicked() {
@@ -1287,7 +1290,17 @@ fn consultation(ui: &mut Ui, answer: &Consultation) {
 
 #[cfg(test)]
 mod tests {
+    use std::io::Write as _;
+    use std::path::Path;
+    use std::sync::Mutex;
+    use std::time::{Duration, Instant};
+
+    use serde_json::json;
+
     use super::*;
+    use crate::graveyard::GhostRef;
+    use crate::graveyard::summon::tests::{self as summon_tests, FakeEnv, Repos};
+    use crate::graveyard::tests::Fixture;
     use crate::graveyard::watch::Ending;
     use crate::graveyard::{Agent, Cause, IndexEntry};
 
@@ -1362,23 +1375,52 @@ mod tests {
         (tmp, root)
     }
 
+    /// A window on the graveyard at `root` whose acts read and write only under `base`,
+    /// summoning through `spawn`.
+    fn window(root: &Path, base: &Path, env: FakeEnv, spawn: Option<Spawn>) -> GraveyardModal {
+        let acting = ActEnv {
+            sources: Sources {
+                claude_projects: base.join("claude/projects"),
+                codex_sessions: base.join("codex/sessions"),
+                data_dir: base.join("data"),
+            },
+            env: Arc::new(env),
+            spawn,
+        };
+        GraveyardModal::new(Some(root.to_path_buf()), acting)
+    }
+
+    fn no_repos() -> FakeEnv {
+        FakeEnv {
+            repos: Vec::new(),
+            live: Ok(Vec::new()),
+        }
+    }
+
+    /// Takes the window's replies until no act is left running, as frames would; returns
+    /// whether a summon was carried out.
+    fn settle(modal: &mut GraveyardModal) -> bool {
+        let ctx = egui::Context::default();
+        let deadline = Instant::now() + Duration::from_secs(30);
+        let mut summoned = false;
+        while !modal.running.is_empty() {
+            assert!(Instant::now() < deadline, "no reply: {:?}", modal.running);
+            std::thread::sleep(Duration::from_millis(5));
+            summoned |= modal.receive_acts(&ctx);
+        }
+        summoned
+    }
+
     /// Runs one ask through the window and waits for its reply.
     fn ask(modal: &mut GraveyardModal, act: Act, request: GraveyardRequest) {
         modal.act(&egui::Context::default(), "ash-ghost", act, request);
-        let reply = modal
-            .acts
-            .1
-            .recv_timeout(std::time::Duration::from_secs(10))
-            .unwrap();
-        modal.acts.0.send(reply).unwrap();
-        modal.receive_acts();
-        assert!(modal.running.is_empty());
+        settle(modal);
     }
 
     #[test]
     fn pin_and_forget_run_the_control_requests_off_the_ui_thread() {
-        let (_tmp, root) = graveyard_with("ash-ghost");
-        let mut modal = GraveyardModal::new(Some(root.clone()));
+        let (tmp, root) = graveyard_with("ash-ghost");
+        let mut modal = window(&root, tmp.path(), no_repos(), None);
         let pin = GraveyardRequest::Pin {
             ghost_id: "ash-ghost".into(),
             pinned: true,
@@ -1422,5 +1464,225 @@ mod tests {
         assert!(line.ends_with(" · handed over · pinned"), "{line}");
         g.entry.name = None;
         assert!(row_line(&g).starts_with("app · "));
+    }
+
+    /// The summoned dwarf as the app's spawn answers, once the launch it was handed is kept.
+    fn spawner(seen: &Arc<Mutex<Vec<SummonLaunch>>>) -> Spawn {
+        let seen = seen.clone();
+        Arc::new(move |launch: SummonLaunch| {
+            seen.lock().unwrap().push(launch);
+            Ok(
+                json!({"node": "term:term_new", "handle": "term_new", "verified": true,
+                "worktree_path": "/w", "notes": [], "problems": []}),
+            )
+        })
+    }
+
+    /// The ghost of Sir Testwell in P4's fixture, and a window summoning it through `spawn`.
+    fn summonable(spawn: Option<Spawn>) -> (Fixture, Repos, GhostRef, GraveyardModal) {
+        let fx = Fixture::new();
+        let repos = Repos::new();
+        let g = summon_tests::ghost(&fx, &repos);
+        let mut modal = GraveyardModal::new(
+            Some(fx.graveyard.root().to_path_buf()),
+            ActEnv {
+                sources: fx.sources.clone(),
+                env: Arc::new(repos.env()),
+                spawn,
+            },
+        );
+        modal.open = true;
+        (fx, repos, g, modal)
+    }
+
+    /// Clicks Resurrect or Séance for `ghost` and waits for the plan.
+    fn plan(modal: &mut GraveyardModal, ghost: &str, mode: Mode) -> String {
+        let (summon, args) = Summon::start(ghost.to_owned(), mode);
+        modal.summon = Some(summon);
+        let ctx = egui::Context::default();
+        modal.act(&ctx, ghost, Act::Summon, GraveyardRequest::Summon(args));
+        settle(modal);
+        match &modal.summon.as_ref().unwrap().stage {
+            Stage::Plan { plan, .. } => plan.plan_digest.clone(),
+            other => panic!("no plan: {other:?}"),
+        }
+    }
+
+    /// Clicks Confirm.
+    fn confirm(modal: &mut GraveyardModal, ghost: &str) -> SummonArgs {
+        let args = modal
+            .summon
+            .as_mut()
+            .unwrap()
+            .confirm()
+            .expect("confirmable");
+        let request = GraveyardRequest::Summon(args.clone());
+        modal.act(&egui::Context::default(), ghost, Act::Summon, request);
+        args
+    }
+
+    #[test]
+    fn a_confirmed_plan_runs_with_the_dry_runs_digest_and_hands_over_the_dwarf() {
+        for mode in [Mode::Resurrect, Mode::Seance] {
+            let seen = Arc::new(Mutex::new(Vec::new()));
+            let (_fx, _repos, g, mut modal) = summonable(Some(spawner(&seen)));
+            let digest = plan(&mut modal, &g.ghost_id, mode);
+            let args = confirm(&mut modal, &g.ghost_id);
+            assert_eq!(
+                (args.dry_run, args.plan_digest.as_deref()),
+                (false, Some(digest.as_str()))
+            );
+            assert!(settle(&mut modal), "{mode:?}");
+            let launches = seen.lock().unwrap();
+            assert_eq!(launches.len(), 1);
+            assert_eq!(launches[0].after.ghost_id, g.ghost_id);
+            assert_eq!(launches[0].after.mode, mode);
+            assert!(modal.summon.is_none());
+            let summoned = modal.take_summoned().unwrap();
+            assert_eq!(summoned.handle.as_deref(), Some("term_new"));
+            assert!(summoned.ok);
+            let verb = match mode {
+                Mode::Resurrect => "Resurrected Sir Testwell as term:term_new",
+                Mode::Seance => "Held a séance for Sir Testwell as term:term_new",
+            };
+            assert!(summoned.text.starts_with(verb), "{}", summoned.text);
+        }
+    }
+
+    #[test]
+    fn a_plan_that_changed_is_shown_again_and_never_summoned_by_itself() {
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let (fx, _repos, g, mut modal) = summonable(Some(spawner(&seen)));
+        let first = plan(&mut modal, &g.ghost_id, Mode::Resurrect);
+        // The dwarf's live transcript moves on after the dry run.
+        let live = summon_tests::transcript_of(&fx, &g);
+        let mut file = std::fs::OpenOptions::new().append(true).open(live).unwrap();
+        writeln!(file, "{}", json!({"type": "user", "message": "later"})).unwrap();
+        confirm(&mut modal, &g.ghost_id);
+        assert!(!settle(&mut modal));
+        assert!(seen.lock().unwrap().is_empty(), "nothing was spawned");
+        let summon = modal.summon.as_ref().unwrap();
+        let Stage::Plan { plan, note, .. } = &summon.stage else {
+            panic!("{:?}", summon.stage);
+        };
+        assert_ne!(plan.plan_digest, first);
+        assert_eq!(note.as_deref(), Some(PLAN_CHANGED));
+        assert!(
+            plan.warnings
+                .iter()
+                .any(|w| w.contains("live transcript changed")),
+            "{:?}",
+            plan.warnings
+        );
+        assert!(summon.can_confirm(), "waits for the user to confirm again");
+        assert!(modal.take_summoned().is_none());
+    }
+
+    #[test]
+    fn a_blocked_plan_cannot_be_confirmed() {
+        let (tmp, root) = graveyard_with("ash-ghost");
+        let mut modal = window(&root, tmp.path(), no_repos(), None);
+        plan(&mut modal, "ash-ghost", Mode::Resurrect);
+        let summon = modal.summon.as_mut().unwrap();
+        let Stage::Plan { plan, .. } = &summon.stage else {
+            panic!("{:?}", summon.stage);
+        };
+        assert_eq!(
+            plan.blocked.as_deref(),
+            Some("its soul was pruned; summon it by séance")
+        );
+        assert!(summon.planned() && !summon.can_confirm());
+        assert_eq!(summon.confirm(), None);
+        assert!(matches!(summon.stage, Stage::Plan { .. }));
+    }
+
+    #[test]
+    fn a_summon_waits_for_the_app_on_its_own_thread() {
+        let (release, released) = crossbeam_channel::bounded::<()>(0);
+        let spawn: Spawn = Arc::new(move |_launch: SummonLaunch| {
+            released.recv().unwrap();
+            Ok(
+                json!({"node": "term:term_new", "handle": "term_new", "verified": false,
+                "notes": [], "problems": []}),
+            )
+        });
+        let (_fx, _repos, g, mut modal) = summonable(Some(spawn));
+        plan(&mut modal, &g.ghost_id, Mode::Resurrect);
+        let clicked = Instant::now();
+        confirm(&mut modal, &g.ghost_id);
+        let ctx = egui::Context::default();
+        for _ in 0..20 {
+            assert!(!modal.receive_acts(&ctx));
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert!(
+            clicked.elapsed() < Duration::from_secs(2),
+            "frames went on while the app held the spawn"
+        );
+        assert!(matches!(
+            modal.summon.as_ref().unwrap().stage,
+            Stage::Summoning { .. }
+        ));
+        release.send(()).unwrap();
+        assert!(settle(&mut modal));
+        let summoned = modal.take_summoned().unwrap();
+        assert!(!summoned.ok, "its prompt wasn't seen starting");
+        assert!(
+            summoned.text.contains("check the terminal"),
+            "{}",
+            summoned.text
+        );
+    }
+
+    #[test]
+    fn a_request_typed_after_the_plan_is_planned_before_it_can_be_confirmed() {
+        let (_fx, _repos, g, mut modal) = summonable(None);
+        let first = plan(&mut modal, &g.ghost_id, Mode::Resurrect);
+        let summon = modal.summon.as_mut().unwrap();
+        summon.request = "  Finish the login fix \n".into();
+        assert!(!summon.can_confirm());
+        let args = summon.plan_again(None);
+        // As the API parses the same request, so the digests agree.
+        let api = GraveyardRequest::from_tool(
+            "summon_ghost",
+            &json!({"ghost_id": g.ghost_id, "prompt": "  Finish the login fix \n"}),
+        );
+        assert_eq!(
+            api.unwrap().unwrap(),
+            GraveyardRequest::Summon(args.clone())
+        );
+        modal.act(
+            &egui::Context::default(),
+            &g.ghost_id,
+            Act::Summon,
+            GraveyardRequest::Summon(args),
+        );
+        settle(&mut modal);
+        let summon = modal.summon.as_ref().unwrap();
+        let Stage::Plan { plan, .. } = &summon.stage else {
+            panic!("{:?}", summon.stage);
+        };
+        assert_ne!(plan.plan_digest, first);
+        assert!(
+            plan.prompt.contains("Finish the login fix"),
+            "{}",
+            plan.prompt
+        );
+        assert!(summon.can_confirm());
+    }
+
+    #[test]
+    fn a_timed_out_summon_offers_no_second_try_while_the_dwarf_may_be_starting() {
+        let (_fx, _repos, g, mut modal) = summonable(None);
+        plan(&mut modal, &g.ghost_id, Mode::Resurrect);
+        let summon = modal.summon.as_mut().unwrap();
+        summon.confirm().unwrap();
+        let timeout = ControlError::new(ErrorCode::Timeout, "no reply from the app within 190 s");
+        assert_eq!(summon.replied(Err(timeout)), None);
+        let Stage::Failed { error, may_retry } = &summon.stage else {
+            panic!("{:?}", summon.stage);
+        };
+        assert!(error.contains("may still be starting"), "{error}");
+        assert!(!may_retry);
     }
 }

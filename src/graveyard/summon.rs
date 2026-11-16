@@ -22,7 +22,7 @@ use crate::orca::spawn::Repo;
 use crate::spawn::{self, Resume, SpawnRequest, SpawnTarget, Step};
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;
 
 /// Temp transcript copies under the data dir: forks of a ghost whose live transcript moved on.
 const TEMP_DIR: &str = "graveyard-summon";

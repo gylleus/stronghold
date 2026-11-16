@@ -21,14 +21,14 @@ pub(super) const DIED: i64 = 1_794_312_000_000;
 pub(super) const DAY: i64 = 24 * 60 * 60 * 1000;
 pub(super) const TOKEN: &str = "ghp_abcdefghijklmnopqrstuvwxyz0123456789";
 
-pub(super) struct Fixture {
+pub(crate) struct Fixture {
     _tmp: TempDir,
-    pub(super) graveyard: Graveyard,
-    pub(super) sources: Sources,
+    pub(crate) graveyard: Graveyard,
+    pub(crate) sources: Sources,
 }
 
 impl Fixture {
-    pub(super) fn new() -> Self {
+    pub(crate) fn new() -> Self {
         let tmp = TempDir::new().unwrap();
         let base = tmp.path().canonicalize().unwrap();
         let sources = Sources {
