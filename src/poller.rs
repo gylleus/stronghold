@@ -713,16 +713,21 @@ impl PollState {
         }
         if due.terminals {
             let result = source.terminal_list();
-            self.apply(CallKey::Terminals, "terminal list", result, |d, (v, truncated)| {
-                d.agent_history.extend(
-                    v.iter()
-                        .filter(|t| t.agent_identity.is_some())
-                        .map(|t| t.handle.clone()),
-                );
-                d.terminals = v;
-                d.terminals_truncated = truncated;
-                d.terminals_polled_at_ms = Some(wall_ms);
-            });
+            self.apply(
+                CallKey::Terminals,
+                "terminal list",
+                result,
+                |d, (v, truncated)| {
+                    d.agent_history.extend(
+                        v.iter()
+                            .filter(|t| t.agent_identity.is_some())
+                            .map(|t| t.handle.clone()),
+                    );
+                    d.terminals = v;
+                    d.terminals_truncated = truncated;
+                    d.terminals_polled_at_ms = Some(wall_ms);
+                },
+            );
             if self.errors.contains_key(&CallKey::Terminals) {
                 self.data.plain_commands.clear();
                 self.data.failed_polls += 1;

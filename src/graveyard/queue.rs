@@ -230,8 +230,10 @@ impl Queue {
         }
         let mut lines = Vec::new();
         let mut sizes = sizes;
-        let mut settled: BTreeMap<&str, bool> =
-            current.iter().map(|e| (e.id.as_str(), e.settled())).collect();
+        let mut settled: BTreeMap<&str, bool> = current
+            .iter()
+            .map(|e| (e.id.as_str(), e.settled()))
+            .collect();
         for entry in &chosen {
             let before = lines.len();
             serde_json::to_writer(&mut lines, entry)?;
@@ -329,7 +331,9 @@ mod tests {
             entry("recent", State::Cancelled, now - 1),
             entry("waiting", State::Pending, 0),
         ];
-        queue.rewrite(current, &[entry("new", State::Pending, now)]).unwrap();
+        queue
+            .rewrite(current, &[entry("new", State::Pending, now)])
+            .unwrap();
         let ids: Vec<String> = queue.latest().unwrap().into_iter().map(|e| e.id).collect();
         assert_eq!(ids, ["new", "recent", "waiting"]);
     }

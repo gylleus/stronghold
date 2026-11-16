@@ -2257,7 +2257,10 @@ fn bury_before_removal(
             .filter_map(crate::claude::sessions::HookMappings::pane_key)
             .collect(),
         Ok(_) => {
-            log::warn!("graveyard: terminal list truncated before removing {}", w.path);
+            log::warn!(
+                "graveyard: terminal list truncated before removing {}",
+                w.path
+            );
             return Vec::new();
         }
         Err(e) => {

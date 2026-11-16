@@ -336,8 +336,16 @@ fn cancelled(entries: &[Entry], cancel: &Cancel) -> Vec<Entry> {
     entries
         .iter()
         .filter(|e| e.state == State::Pending && e.cert.cause == Cause::Closed)
-        .filter(|e| e.cert.handle.as_ref().is_some_and(|h| cancel.handles.contains(h)))
-        .map(|e| e.clone().cancelled("the close failed; it lives on", cancel.at_ms))
+        .filter(|e| {
+            e.cert
+                .handle
+                .as_ref()
+                .is_some_and(|h| cancel.handles.contains(h))
+        })
+        .map(|e| {
+            e.clone()
+                .cancelled("the close failed; it lives on", cancel.at_ms)
+        })
         .collect()
 }
 

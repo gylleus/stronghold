@@ -302,10 +302,10 @@ fn the_queue_dedupes_keeps_the_latest_line_and_compacts() {
         .unwrap()
         .write_all(b"{\"torn\": tr\n")
         .unwrap();
-    let settled: Vec<Entry> = (0..1200)
-        .map(|n| Entry {
-            state: State::Done,
-            ..Entry::new(
+    // As in use: each entry is queued, then settled, so the file holds two lines for it.
+    let deaths: Vec<Entry> = (0..600)
+        .map(|n| {
+            Entry::new(
                 DeathCertificate {
                     node_id: format!("term:old{n}"),
                     ..cert.clone()
@@ -314,17 +314,36 @@ fn the_queue_dedupes_keeps_the_latest_line_and_compacts() {
             )
         })
         .collect();
-    queue.push(settled).unwrap();
+    queue.push(deaths.clone()).unwrap();
+    queue
+        .modify(|_| {
+            deaths
+                .into_iter()
+                .map(|e| Entry {
+                    state: State::Done,
+                    at_ms: NOW + 1,
+                    ..e
+                })
+                .collect()
+        })
+        .unwrap();
     let text = fs::read_to_string(queue.path()).unwrap();
     assert!(!text.contains("torn"), "unreadable lines go at compaction");
     let entries = queue.latest().unwrap();
-    let old = entries.iter().find(|e| e.cert.node_id == "term:old7").unwrap();
+    let old = entries
+        .iter()
+        .find(|e| e.cert.node_id == "term:old7")
+        .unwrap();
     assert_eq!(old.state, State::Done);
     assert!(old.cert.session_ids.is_empty() && old.cert.worktree.is_none());
     assert_eq!(old.cert.pane_key, cert.pane_key);
     let fresh = entries.iter().find(|e| e.id == pending.id).unwrap();
     assert_eq!(fresh.cert, pending.cert);
-    assert!(text.len() < 1200 * 450, "tombstones are small: {}", text.len());
+    assert!(
+        text.len() < 1200 * 450,
+        "tombstones are small: {}",
+        text.len()
+    );
 }
 
 #[test]
@@ -515,7 +534,12 @@ fn session_map_panes_since_the_first_run_vanish_and_older_ones_stay() {
         env.transcript(id, NOW - 2 * DAY);
     }
     // A pane whose transcript Claude already swept has nothing left to bury.
-    env.map(&[("pane-swept", "abababab-2222-4000-8000-000000000007", WT, NOW - 2 * DAY)]);
+    env.map(&[(
+        "pane-swept",
+        "abababab-2222-4000-8000-000000000007",
+        WT,
+        NOW - 2 * DAY,
+    )]);
     env.map(&[
         ("pane-new", fresh, WT, NOW - 2 * DAY),
         ("pane-old", old, WT, NOW - 9 * DAY),
@@ -745,7 +769,12 @@ fn a_worktree_cleanup_keeps_the_real_death_and_adds_the_archive() {
         ..closed.clone()
     };
     env.graveyard().bury(&cleanup, &env.sources).unwrap();
-    let m = env.graveyard().get(&ghost.ghost_id).unwrap().unwrap().manifest;
+    let m = env
+        .graveyard()
+        .get(&ghost.ghost_id)
+        .unwrap()
+        .unwrap()
+        .manifest;
     assert_eq!((m.death.cause, m.death.at_ms), (Cause::Closed, NOW));
     assert_eq!(m.worktree.archive.as_deref(), Some("/archive/feature-y"));
     assert_eq!(m.worktree.head.as_deref(), Some("abc1234"));

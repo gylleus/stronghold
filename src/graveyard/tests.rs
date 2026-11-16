@@ -584,7 +584,8 @@ fn burying_again_updates_the_same_ghost() {
     assert!(second.reburied);
     let list = fx.graveyard.list().unwrap();
     assert_eq!(list.len(), 1);
-    assert_eq!(list[0].cause, Cause::WorktreeRemoved);
+    // The cleanup adds its archive; the dwarf still died when it was closed.
+    assert_eq!(list[0].cause, Cause::Closed);
     let m = fx.graveyard.get(&first.ghost_id).unwrap().unwrap().manifest;
     assert_eq!(m.buried_at_ms, buried_at);
     assert_eq!(m.reburied_at_ms.len(), 1);
