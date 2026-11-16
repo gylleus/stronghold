@@ -1,6 +1,7 @@
-//! The graveyard on the surface strip, after the buildings: a fenced plot with a stone for each of the
-//! newest dead ([`crate::graveyard::watch`] reads them off the UI thread). A dwarf that dies
-//! floats up to it as a ghost and its stone rises; a dwarf summoned back climbs out of its grave.
+//! The graveyard on the surface strip, after the buildings: a fenced plot with a stone for each
+//! of the newest dead ([`crate::graveyard::watch`] reads them off the UI thread). A dwarf that
+//! dies floats up to it as a ghost and its stone rises; a dwarf summoned back climbs out of its
+//! grave.
 
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;

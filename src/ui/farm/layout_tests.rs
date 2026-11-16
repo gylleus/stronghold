@@ -4771,8 +4771,9 @@ fn a_large_cell_hold_shows_the_graveyard_and_the_head_of_the_queue() {
     // An 1100-wide hold with the Envoy live, kept at px 3.5 as its queue grows.
     let mut plan = super::rooms::RoomPlan::default();
     let rect = Rect::from_min_size(pos2(17.0, 31.0), vec2(1100.0, 1000.0));
-    let queue = |n: usize| {
-        let mut clan = queued_clan(5, n, true);
+    // The waiting dwarves share one repo, so a longer queue adds no room.
+    let queued = |count: usize, n: usize| {
+        let mut clan = queued_clan(count, n, true);
         for dwarf in &mut clan.nodes {
             if dwarf.id.as_str().starts_with("waiting-") {
                 dwarf.worktree_path = Some(format!("/x/orca/workspaces/queue/{}", dwarf.id));
@@ -4780,10 +4781,10 @@ fn a_large_cell_hold_shows_the_graveyard_and_the_head_of_the_queue() {
         }
         clan
     };
-    super::rooms_tests::frame_in(&queue(2), &mut plan, 0, rect);
+    super::rooms_tests::frame_in(&queued(5, 2), &mut plan, 0, rect);
     // And one fitted to 20 dwarves across 4 repos.
     let spread = |n: usize| {
-        let mut clan = queued_clan(0, n, true);
+        let mut clan = queued(0, n);
         for i in 0..20 {
             let mut dwarf = node(
                 &format!("dwarf-{i}"),
@@ -4796,9 +4797,8 @@ fn a_large_cell_hold_shows_the_graveyard_and_the_head_of_the_queue() {
         }
         scene_sized(&clan, 1100.0, 900.0)
     };
-    let mut overflowed = 0;
     for waiting in [2, 8] {
-        let large = super::rooms_tests::frame_in(&queue(waiting), &mut plan, 0, rect);
+        let large = super::rooms_tests::frame_in(&queued(5, waiting), &mut plan, 0, rect);
         assert_eq!(large.px, 3.5);
         for scene in [large, spread(waiting)] {
             let at = format!("px {}, {waiting} waiting", scene.px);
@@ -4807,8 +4807,9 @@ fn a_large_cell_hold_shows_the_graveyard_and_the_head_of_the_queue() {
                 !super::landing::visible_ids(&scene).is_empty(),
                 "{at}: the head of the queue"
             );
-            overflowed += usize::from(!scene.landing_overflow.is_empty());
+            if waiting == 8 {
+                assert!(!scene.landing_overflow.is_empty(), "{at}: the +N chip");
+            }
         }
     }
-    assert!(overflowed > 0, "a queue overflows to the +N chip");
 }
