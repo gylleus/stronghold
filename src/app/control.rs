@@ -2,6 +2,7 @@
 
 use std::collections::{BTreeSet, HashMap};
 use std::sync::Arc;
+use std::time::Duration;
 
 use crossbeam_channel::Receiver;
 use eframe::egui;
@@ -11,7 +12,7 @@ use super::{StrongholdApp, now_ms, repaint_once};
 use crate::actions::{Action, ActionId, ActionResult, Key};
 use crate::broadcast::{BroadcastSelection, plan_broadcast};
 use crate::close::{CloseOptions, ClosePlan, plan_bulk_close, plan_close};
-use crate::control::commands::{CommandHandler, SPAWN_REPLY_TIMEOUT, deliver_broadcast};
+use crate::control::commands::{CommandHandler, deliver_broadcast};
 use crate::control::view::{filter_view, kind_name, whip_settings_json};
 use crate::control::{
     AppCommands, Backend, ControlCommand, ControlError, ControlServer, ErrorCode, PendingCommand,
@@ -40,6 +41,10 @@ pub(super) struct AppControl {
     groups: HashMap<u64, ActionGroup>,
     next_group: u64,
 }
+
+/// How long a summon from the Graveyard window waits for the app's spawn. No client times it
+/// out, so it outlasts any launch, and the window keeps summons of the ghost off meanwhile.
+const WINDOW_SUMMON_WAIT: Duration = Duration::from_secs(600);
 
 /// A finished action and its outcome (the runner's note on success).
 type StepOutcome = (Action, Result<Option<String>, String>);
@@ -127,15 +132,12 @@ impl AppControl {
         self._server.is_some()
     }
 
-    /// Runs a prepared summon in the app, as `graveyard_summon` does, and waits for the spawn.
-    /// Never call it on the UI thread: the UI thread answers it.
-    pub(super) fn summon_spawn(&self) -> crate::ui::graveyard::Spawn {
+    /// A spawn that runs a prepared summon in the app, as `graveyard_summon` does, and waits for
+    /// it. The UI thread answers it, so never call the spawn there.
+    pub(super) fn summon_spawn(&self) -> crate::ui::graveyard::SummonSpawn {
         let handler = self.handler.clone();
         Arc::new(move |launch| {
-            handler.execute(ControlCommand::Summon(
-                Box::new(launch),
-                SPAWN_REPLY_TIMEOUT,
-            ))
+            handler.execute(ControlCommand::Summon(Box::new(launch), WINDOW_SUMMON_WAIT))
         })
     }
 }

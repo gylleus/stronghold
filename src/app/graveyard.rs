@@ -14,13 +14,13 @@ use crate::model::Node;
 const FRESH_MS: i64 = 60_000;
 
 impl StrongholdApp {
-    /// A summon from the Graveyard window ran: selects the new dwarf once it's drawn (a
-    /// resurrected one climbs out of its grave first) and says how it went.
-    pub(super) fn graveyard_summoned(&mut self, summoned: crate::ui::graveyard::Summoned) {
-        if let Some(handle) = &summoned.handle {
+    /// A real summon from the Graveyard window ended: selects the summoned dwarf once the
+    /// snapshot has it, and raises how it went.
+    pub(super) fn graveyard_summon_result(&mut self, result: crate::ui::graveyard::SummonResult) {
+        if let Some(handle) = &result.handle {
             self.select_when_drawn(handle);
         }
-        let severity = if summoned.ok {
+        let severity = if result.ok {
             crate::notify::Severity::Info
         } else {
             crate::notify::Severity::Warn
@@ -29,7 +29,7 @@ impl StrongholdApp {
             crate::notify::Source::Agent,
             severity,
             "Graveyard",
-            &summoned.text,
+            &result.text,
         ));
     }
 

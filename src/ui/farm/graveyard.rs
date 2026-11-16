@@ -1250,12 +1250,11 @@ mod tests {
         );
     }
 
-    /// End to end from P4's record of a summon: `risen.json` written by `AfterSummon::finish`,
-    /// reread as the app does when its mtime changes, marked on the snapshot.
     #[test]
     fn a_resurrect_recorded_in_risen_json_cracks_its_stone_and_climbs_out() {
         use super::super::layout_tests::{scene, snapshot};
         use crate::graveyard::summon::{AfterSummon, Mode};
+        // `risen.json` as a summon's record writes it, reread when it changes, as the app does.
         let tmp = tempfile::tempdir().unwrap();
         let mut risings = crate::risen::Risings::load(tmp.path().join(crate::risen::FILE));
         let after = |mode| AfterSummon {

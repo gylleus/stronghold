@@ -27,7 +27,7 @@ use stronghold::risen::RisenAgent;
 use stronghold::ui::clan_view::ClanView;
 use stronghold::ui::farm::FarmView;
 use stronghold::ui::farm::layout::{FarmInput, layout};
-use stronghold::ui::graveyard::{ActEnv, GraveyardModal, Spawn};
+use stronghold::ui::graveyard::{ActEnv, GraveyardModal, SummonSpawn};
 
 const DAY: i64 = 86_400_000;
 const EULOGY: &str = "Here lies Thrarik Flintbrow, who was sent to mend the demo app's login \
@@ -325,7 +325,7 @@ fn full_queue(gpu: &headless::Gpu, path: &str) {
 }
 
 /// Writes one synthetic ghost (manifest and eulogy) the window can read. A `pruned` one has
-/// lost its soul and was summoned once before.
+/// lost its soul, and also carries an earlier rising so its plan has a warning.
 fn write_ghost(root: &Path, grave: &Grave, pruned: bool) {
     let e = &grave.entry;
     let dir = root.join(&e.dir);
@@ -543,22 +543,28 @@ fn rising(gpu: &headless::Gpu, out: &str) {
     }
 }
 
-/// The window's acts against scratch session dirs under `base`, Orca faked with `repo`.
-fn acting(base: &Path, repo: Option<Repo>, spawn: Option<Spawn>) -> ActEnv {
+/// Scratch session dirs under `base`.
+fn sources(base: &Path) -> Sources {
     let sources = Sources {
         claude_projects: base.join("claude/projects"),
         codex_sessions: base.join("codex/sessions"),
         data_dir: base.join("data"),
     };
     std::fs::create_dir_all(&sources.data_dir).unwrap();
+    sources
+}
+
+/// The window's acts against scratch session dirs under `base`, Orca faked with `repo`.
+fn acting(base: &Path, repo: Option<Repo>, spawn: Option<SummonSpawn>) -> ActEnv {
     ActEnv {
-        sources,
+        sources: sources(base),
         env: Arc::new(DemoEnv { repo }),
         spawn,
     }
 }
 
-/// Orca, `gh` and `bd` as a summon sees them: one repo, nobody at work, its PRs merged.
+/// Orca, `gh` and `bd` as a summon sees them: at most one repo, nobody at work, PRs merged and
+/// beads closed.
 struct DemoEnv {
     repo: Option<Repo>,
 }
@@ -617,7 +623,7 @@ fn bury_demo(base: &Path) -> (PathBuf, Repo, Grave) {
     git(&main, &["add", "."]);
     git(&main, &["commit", "-q", "-m", "second"]);
 
-    let sources = acting(base, None, None).sources;
+    let sources = sources(base);
     let session = "cccccccc-0000-4000-8000-000000000003";
     let dir = sources
         .claude_projects
@@ -680,7 +686,7 @@ fn bury_demo(base: &Path) -> (PathBuf, Repo, Grave) {
     (root, repo, grave)
 }
 
-/// Draws the window over a plain panel for `seconds` of frames, letting its threads answer.
+/// Runs `draw` for `seconds` of frames, letting the window's threads answer.
 fn run_for(
     capture: &mut headless::Capture,
     size: [u32; 2],
@@ -719,9 +725,9 @@ fn summon(gpu: &headless::Gpu, out: &str) {
         graves: vec![grave],
         queued: Vec::new(),
     });
-    // The app's spawn, held until this example ends: nothing is launched.
+    // The app's spawn, held until the running shot is saved: nothing is launched.
     let (hold, held) = crossbeam_channel::bounded::<()>(0);
-    let spawn: Spawn = Arc::new(move |_launch| {
+    let spawn: SummonSpawn = Arc::new(move |_launch| {
         let _ = held.recv();
         Err(stronghold::control::ControlError::failed(
             "held by the example",
@@ -769,7 +775,7 @@ fn summon(gpu: &headless::Gpu, out: &str) {
     println!("{path}");
     drop(hold);
 
-    // A pruned soul can't be resurrected; it was summoned once before.
+    // A pruned soul blocks Resurrect; its earlier rising adds a warning.
     let blocked_base = base.join("blocked");
     std::fs::create_dir_all(&blocked_base).unwrap();
     let mut plot = plot();

@@ -261,7 +261,7 @@ impl StrongholdApp {
         );
         let control = control::AppControl::start(ctx);
         // The Graveyard window summons through the control API's own path into the app.
-        let graveyard_acts = ui::graveyard::ActEnv::live(Some(control.summon_spawn()));
+        let graveyard_acts = ui::graveyard::ActEnv::live(control.summon_spawn());
         let mut app = Self {
             envoy_session,
             control,
@@ -1719,8 +1719,8 @@ impl eframe::App for StrongholdApp {
         self.ledger_modal(ui.ctx(), now_ms);
         let plot = self.graveyard.poll().clone();
         self.graveyard_panel.show_modal(ui.ctx(), &plot);
-        if let Some(summoned) = self.graveyard_panel.take_summoned() {
-            self.graveyard_summoned(summoned);
+        if let Some(result) = self.graveyard_panel.take_summon_result() {
+            self.graveyard_summon_result(result);
         }
         self.talk_ui(ui.ctx());
         self.dictation_frame(ui.ctx());
