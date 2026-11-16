@@ -123,8 +123,9 @@ impl Catalog {
             .or_else(|| self.repo_for_sidebar(key))
     }
 
-    /// A worktree by id (`<repoId>::<path>`, optionally `id:`), path, `<repo>/<name>`, display
-    /// name or branch. A bare name must be unambiguous.
+    /// Live worktrees by id (`<repoId>::<path>`, optionally `id:`) or path (optionally `path:`),
+    /// then folder, branch, owner-stripped branch, and display name.
+    /// A resolved `<repo>/` prefix scopes every tier; the first matching tier must be unique.
     pub fn find_worktree(&self, key: &str) -> Result<&Worktree, String> {
         let key = key.trim();
         let bare = key.strip_prefix("id:").unwrap_or(key);
@@ -136,24 +137,100 @@ impl Catalog {
         if let Some(w) = live().find(|w| w.id == bare || w.path == path) {
             return Ok(w);
         }
-        if let Some((repo, name)) = key.split_once('/')
-            && let Some(repo) = self.find_repo(repo)
-            && let Some(w) = live().find(|w| {
-                w.repo() == Some(&repo.id) && (w.name() == name || w.branch_name() == Some(name))
-            })
+        if key.starts_with('/')
+            || key.starts_with("path:")
+            || key.starts_with("id:")
+            || key.contains("::")
         {
-            return Ok(w);
+            return Err(format!(
+                "no worktree {key:?}; no live worktree with that id or path (archived worktrees are excluded)"
+            ));
         }
-        let named: Vec<&Worktree> = live()
-            .filter(|w| w.name() == key || w.branch_name() == Some(key))
+        let split = key.split_once('/');
+        let repo = split.and_then(|(prefix, _)| self.find_repo(prefix));
+        let name = match (repo, split) {
+            (Some(_), Some((_, name))) => name,
+            _ => key,
+        };
+        let candidates: Vec<&Worktree> = live()
+            .filter(|w| repo.is_none_or(|r| w.repo() == Some(r.id.as_str())))
             .collect();
-        match named.as_slice() {
-            [one] => Ok(one),
-            [] => Err(format!("no worktree {key:?}")),
-            many => Err(format!(
-                "{key:?} names {} worktrees; give the worktree id or <repo>/<name>",
-                many.len()
-            )),
+        let tiers: [fn(&Worktree, &str) -> bool; 5] = [
+            |w, name| w.folder() == Some(name),
+            |w, name| w.branch_name() == Some(name),
+            |w, name| {
+                w.branch_name()
+                    .and_then(|b| b.split_once('/').map(|(_, rest)| rest))
+                    == Some(name)
+            },
+            |w, name| w.name() == name,
+            |w, name| w.name().eq_ignore_ascii_case(name),
+        ];
+        for matches in tiers {
+            let hits: Vec<&Worktree> = candidates
+                .iter()
+                .copied()
+                .filter(|w| matches(w, name))
+                .collect();
+            match hits.as_slice() {
+                [one] => return Ok(one),
+                [] => {}
+                many => {
+                    let mut descriptions: Vec<String> = many
+                        .iter()
+                        .map(|w| format!("{} at {}", self.worktree_candidate(w), w.path))
+                        .collect();
+                    descriptions.sort();
+                    return Err(format!(
+                        "ambiguous {key:?}: {}; give the worktree id or path",
+                        descriptions.join(", ")
+                    ));
+                }
+            }
         }
+        let scope = match (repo, split) {
+            (Some(repo), _) => format!("repo {:?} resolved", repo.name()),
+            (None, Some((prefix, _))) => {
+                format!("repo {prefix:?} did not resolve; searched all repos")
+            }
+            (None, None) => "no repo prefix; searched all repos".into(),
+        };
+        let query = split.map_or(key, |(_, name)| name).to_lowercase();
+        let near: Vec<&Worktree> = candidates
+            .into_iter()
+            .filter(|w| {
+                !query.is_empty()
+                    && [
+                        w.folder().unwrap_or_default(),
+                        w.branch_name().unwrap_or_default(),
+                        w.name(),
+                    ]
+                    .iter()
+                    .any(|value| value.to_lowercase().contains(&query))
+            })
+            .collect();
+        let mut error = format!("no worktree {key:?}; {scope}");
+        if !near.is_empty() {
+            let mut suggestions: Vec<String> =
+                near.iter().map(|w| self.worktree_candidate(w)).collect();
+            suggestions.sort();
+            suggestions.truncate(5);
+            error.push_str(&format!("; near matches: {}", suggestions.join(", ")));
+            if near.len() > suggestions.len() {
+                error.push_str(&format!(" (+{} more)", near.len() - suggestions.len()));
+            }
+        }
+        Err(error)
+    }
+
+    fn worktree_candidate(&self, worktree: &Worktree) -> String {
+        let repo = worktree.repo().and_then(|id| self.repo(id));
+        format!(
+            "{}/{} ({:?}, {})",
+            repo.map_or_else(|| worktree.repo().unwrap_or("?"), |r| r.name()),
+            worktree.folder().unwrap_or(&worktree.path),
+            worktree.name(),
+            worktree.branch_name().unwrap_or("detached")
+        )
     }
 }

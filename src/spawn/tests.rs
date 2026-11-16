@@ -1430,12 +1430,212 @@ fn api_jobs_resolve_against_orca_lists_then_run() {
     let mut events = Vec::new();
     run_job(8, bad, &mut fake, &mut |e| events.push(e));
     assert!(
-        matches!(&events[..], [SpawnEvent::Done { result: Err(f), .. }] if f.step.is_none() && f.message == "no worktree \"nope\"")
+        matches!(&events[..], [SpawnEvent::Done { result: Err(f), .. }] if f.step.is_none() && f.message == "no worktree \"nope\"; no repo prefix; searched all repos")
     );
 }
 
 // ---------------------------------------------------------------------------
 // Catalog and API argument resolution
+
+#[test]
+fn catalog_folder_selector_survives_a_labelled_spawn() {
+    let mut c = catalog();
+    let wt = c.worktrees.iter_mut().find(|w| w.id == WT_ID).unwrap();
+    wt.path = "/scratch/storefront/dwarf-graveyard-research".into();
+    wt.branch = Some("refs/heads/karl/dwarf-graveyard-research".into());
+    wt.display_name = Some("dwarf-graveyard-research".into());
+    let plan = build_plan(&SpawnRequest {
+        label: Some("Mr. Gravekeeper".into()),
+        ..request(SpawnTarget::Worktree {
+            worktree_id: wt.id.clone(),
+            path: wt.path.clone(),
+        })
+    })
+    .unwrap();
+    let Step::NameWorktree { name, .. } = &plan.steps[0] else {
+        panic!("labelled spawn must rename its worktree");
+    };
+    wt.display_name = Some(name.clone());
+
+    for selector in [
+        "storefront/dwarf-graveyard-research",
+        "dwarf-graveyard-research",
+        "storefront/karl/dwarf-graveyard-research",
+        "karl/dwarf-graveyard-research",
+        "storefront/Mr. Gravekeeper",
+        "storefront/mr. gravekeeper",
+    ] {
+        assert_eq!(c.find_worktree(selector).unwrap().id, WT_ID, "{selector}");
+    }
+}
+
+fn selector_worktree(
+    repo: &str,
+    folder: &str,
+    branch: &str,
+    display: &str,
+) -> crate::orca::spawn::Worktree {
+    let path = format!("/scratch/{repo}/{folder}");
+    crate::orca::spawn::Worktree {
+        id: format!("{repo}::{path}"),
+        repo_id: Some(repo.into()),
+        path,
+        branch: Some(format!("refs/heads/{branch}")),
+        display_name: Some(display.into()),
+        ..Default::default()
+    }
+}
+
+#[test]
+fn catalog_selector_tiers_prefer_folder_then_branch_then_display() {
+    let tiers = [
+        selector_worktree(REPO_ID, "chosen", "owner/a", "A"),
+        selector_worktree(REPO_ID, "b", "chosen", "B"),
+        selector_worktree(REPO_ID, "c", "owner/chosen", "C"),
+        selector_worktree(REPO_ID, "d", "owner/d", "chosen"),
+        selector_worktree(REPO_ID, "e", "owner/e", "CHOSEN"),
+    ];
+    for tier in 0..tiers.len() {
+        let mut c = catalog();
+        c.worktrees = tiers[tier..].iter().rev().cloned().collect();
+        for selector in ["chosen", "storefront/chosen"] {
+            assert_eq!(c.find_worktree(selector).unwrap().id, tiers[tier].id);
+        }
+        let mut duplicate = tiers[tier].clone();
+        duplicate.path = format!("/other{}", duplicate.path);
+        duplicate.id = format!("{REPO_ID}::{}", duplicate.path);
+        c.worktrees.push(duplicate);
+        for selector in ["chosen", "storefront/chosen"] {
+            let error = c.find_worktree(selector).unwrap_err();
+            assert!(
+                error.starts_with(&format!("ambiguous {selector:?}: ")),
+                "{error}"
+            );
+            assert!(
+                error.contains(&format!("at {}", tiers[tier].path)),
+                "{error}"
+            );
+            assert!(
+                error.contains(&format!("at /other{}", tiers[tier].path)),
+                "{error}"
+            );
+        }
+    }
+}
+
+#[test]
+fn catalog_folder_ambiguity_is_scoped_to_the_repo() {
+    let mut c = catalog();
+    let other_repo = c.find_repo("shop").unwrap().id.clone();
+    c.worktrees = vec![
+        selector_worktree(REPO_ID, "shared", "owner/first", "First"),
+        selector_worktree(&other_repo, "shared", "owner/second", "Second"),
+    ];
+    let error = c.find_worktree("shared").unwrap_err();
+    assert!(error.starts_with("ambiguous \"shared\": "), "{error}");
+    assert!(
+        error.contains("storefront/shared (\"First\", owner/first)"),
+        "{error}"
+    );
+    assert!(
+        error.contains("shop/shared (\"Second\", owner/second)"),
+        "{error}"
+    );
+    assert_eq!(
+        c.find_worktree("storefront/shared").unwrap().repo(),
+        Some(REPO_ID)
+    );
+    assert_eq!(
+        c.find_worktree("shop/shared").unwrap().repo(),
+        Some(other_repo.as_str())
+    );
+
+    c.worktrees[1].is_archived = true;
+    assert_eq!(c.find_worktree("shared").unwrap().repo(), Some(REPO_ID));
+    assert!(c.find_worktree(&c.worktrees[1].id).is_err());
+    assert!(c.find_worktree(&c.worktrees[1].path).is_err());
+}
+
+#[test]
+fn catalog_missing_selectors_report_repo_scope_and_near_matches() {
+    let mut c = catalog();
+    let other_repo = c.find_repo("shop").unwrap().id.clone();
+    c.worktrees = vec![
+        selector_worktree(REPO_ID, "grave-research", "owner/research", "Research"),
+        selector_worktree(REPO_ID, "different", "owner/grave-branch", "Branch"),
+        selector_worktree(REPO_ID, "unrelated", "owner/other", "Grave display"),
+        selector_worktree(
+            &other_repo,
+            "grave-elsewhere",
+            "storefront/grave",
+            "Elsewhere",
+        ),
+    ];
+    let error = c.find_worktree("storefront/grave").unwrap_err();
+    assert!(error.contains("repo \"storefront\" resolved"), "{error}");
+    for candidate in [
+        "storefront/grave-research (\"Research\", owner/research)",
+        "storefront/different (\"Branch\", owner/grave-branch)",
+        "storefront/unrelated (\"Grave display\", owner/other)",
+    ] {
+        assert!(error.contains(candidate), "{error}");
+    }
+    assert!(!error.contains("Elsewhere"), "{error}");
+    let error = c.find_worktree("storefrnt/GRAVE").unwrap_err();
+    assert!(
+        error.contains("repo \"storefrnt\" did not resolve"),
+        "{error}"
+    );
+    assert!(error.contains("shop/grave-elsewhere"), "{error}");
+    let error = c.find_worktree("grav").unwrap_err();
+    assert!(error.contains("searched all repos"), "{error}");
+    assert!(error.contains("shop/grave-elsewhere"), "{error}");
+    assert!(
+        !c.find_worktree("storefront/")
+            .unwrap_err()
+            .contains("near matches")
+    );
+}
+
+#[test]
+fn catalog_near_matches_are_sorted_limited_and_live() {
+    let mut c = catalog();
+    c.worktrees = (0..7)
+        .rev()
+        .map(|i| selector_worktree(REPO_ID, &format!("near-{i}"), "owner/other", "Other"))
+        .collect();
+    c.worktrees.last_mut().unwrap().is_archived = true;
+    let error = c.find_worktree("near").unwrap_err();
+    for i in 1..=5 {
+        assert!(error.contains(&format!("storefront/near-{i}")), "{error}");
+    }
+    assert!(!error.contains("near-0"), "{error}");
+    assert!(!error.contains("near-6"), "{error}");
+    assert!(error.ends_with("(+1 more)"), "{error}");
+    assert!(error.find("near-1") < error.find("near-5"));
+}
+
+#[test]
+fn catalog_missing_ids_and_paths_are_not_repo_names() {
+    let c = catalog();
+    for selector in [
+        "/scratch/missing",
+        "path:/scratch/missing",
+        "id:missing::/scratch/missing",
+        "missing::/scratch/missing",
+    ] {
+        let error = c.find_worktree(selector).unwrap_err();
+        assert!(
+            error.contains("no live worktree with that id or path"),
+            "{error}"
+        );
+        assert!(!error.contains("repo"), "{error}");
+    }
+    assert_eq!(
+        c.find_worktree(&format!("path:{WT_PATH}/")).unwrap().id,
+        WT_ID
+    );
+}
 
 #[test]
 fn catalog_groups_and_finds_by_every_name() {
@@ -1467,11 +1667,17 @@ fn catalog_groups_and_finds_by_every_name() {
     assert_eq!(c.find_worktree(WT_PATH).unwrap().id, WT_ID);
     assert_eq!(c.find_worktree("hack-77-admin-speed").unwrap().id, WT_ID);
     assert_eq!(
+        c.find_worktree("storefront/hack-77-admin-speed")
+            .unwrap()
+            .id,
+        WT_ID
+    );
+    assert_eq!(
         c.find_worktree("storefront/main").unwrap().path,
         "/Users/k/repo/hackathon/storefront"
     );
     let err = c.find_worktree("main").unwrap_err();
-    assert!(err.contains("names 3 worktrees"), "{err}");
+    assert!(err.starts_with("ambiguous \"main\": "), "{err}");
 }
 
 #[test]
