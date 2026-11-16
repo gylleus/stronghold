@@ -157,6 +157,18 @@ pub enum Restore {
     Missing,
 }
 
+impl Restore {
+    /// What restoring did, or in a plan would do, to the file.
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Restored => "put back",
+            Self::AlreadyPresent => "already there",
+            Self::Conflict => "left as is: the file there differs",
+            Self::Missing => "missing from the ghost",
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
 pub struct RestoredFile {
     pub path: PathBuf,

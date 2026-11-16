@@ -96,7 +96,7 @@ pub struct SummonPlan {
     pub name: String,
     pub label: String,
     pub mode: Mode,
-    pub agent: String,
+    pub agent: spawn::Agent,
     pub model: Option<String>,
     pub effort: Option<String>,
     /// Files put back first (resurrect); `restored` means "will be put back".
@@ -326,7 +326,7 @@ pub fn plan(
         name,
         label: m.label.clone(),
         mode: args.mode,
-        agent: agent.as_str().to_owned(),
+        agent,
         model,
         effort,
         restore,
@@ -418,7 +418,15 @@ fn choose_worktree(
             if Path::new(path).is_dir() {
                 let clean = git(path, &["status", "--porcelain"]).is_some_and(|s| s.is_empty());
                 let on = git(path, &["rev-parse", "--abbrev-ref", "HEAD"]);
-                if clean || (branch.is_some() && on.as_deref() == branch) {
+                let own = branch.is_some() && on.as_deref() == branch;
+                if own || clean {
+                    if !own {
+                        warnings.push(format!(
+                            "{path} is on {} now, not {}",
+                            on.as_deref().unwrap_or("no branch"),
+                            branch.unwrap_or("its recorded branch")
+                        ));
+                    }
                     return Ok(existing(path, warnings));
                 }
                 warnings.push(format!(
@@ -516,8 +524,7 @@ fn recreate(
 
 /// `<label>-risen`, as a worktree name Orca takes.
 fn new_name(label: &str) -> String {
-    let name = format!("{}-risen", super::slug(label));
-    spawn::validate_name(&name).map_or(name, |n| n)
+    format!("{}-risen", super::slug(label))
 }
 
 /// What changed while the dwarf was gone, best effort within `deadline`.
@@ -654,11 +661,13 @@ fn seance_kickoff(ghost: &Ghost, name: &str, now_ms: i64, wake: &str) -> String 
     )
 }
 
-/// Where a temp copy of `session`'s transcript goes, unique to this summon.
+/// Where a temp copy of `session`'s transcript goes: a folder per summon, the file named for the
+/// session as Claude names transcripts.
 fn temp_copy_path(data_dir: &Path, session: &str, now_ms: i64) -> PathBuf {
     data_dir
         .join(TEMP_DIR)
-        .join(format!("{session}-{now_ms}.jsonl"))
+        .join(now_ms.to_string())
+        .join(format!("{session}.jsonl"))
 }
 
 /// A prepared summon: the spawn plan and what to record once it ran.
@@ -727,11 +736,7 @@ pub fn prepare(
     };
     let request = SpawnRequest {
         target,
-        agent: if plan.agent == spawn::Agent::Codex.as_str() {
-            spawn::Agent::Codex
-        } else {
-            spawn::Agent::Claude
-        },
+        agent: plan.agent,
         model: plan.model.clone(),
         effort: plan.effort.clone(),
         prompt: plan.prompt.clone(),
@@ -805,9 +810,9 @@ fn sweep(dir: &Path) {
     for entry in entries.flatten() {
         if entry
             .metadata()
-            .is_ok_and(|m| m.is_file() && m.modified().is_ok_and(|t| t < stale))
+            .is_ok_and(|m| m.is_dir() && m.modified().is_ok_and(|t| t < stale))
         {
-            let _ = fs::remove_file(entry.path());
+            let _ = fs::remove_dir_all(entry.path());
         }
     }
 }
@@ -823,12 +828,13 @@ impl AfterSummon {
         verified: bool,
     ) -> Vec<String> {
         let mut problems = Vec::new();
-        if let Some(path) = self
+        if let Some(dir) = self
             .temp_copy
             .as_ref()
             .filter(|_| verified || node_id.is_none())
+            .and_then(|path| path.parent())
         {
-            let _ = fs::remove_file(path);
+            let _ = fs::remove_dir_all(dir);
         }
         let Some(node_id) = node_id else {
             return problems;

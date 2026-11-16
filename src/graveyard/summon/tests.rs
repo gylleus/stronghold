@@ -428,7 +428,8 @@ fn a_live_transcript_that_moved_on_is_forked_from_a_temp_copy_of_the_ghost() {
         .sources
         .data_dir
         .join("graveyard-summon")
-        .join(format!("{NEW}-{}.jsonl", DIED + DAY));
+        .join((DIED + DAY).to_string())
+        .join(format!("{NEW}.jsonl"));
     assert!(
         p.launch.contains(&format!("--resume {}", temp.display())),
         "{}",
@@ -621,7 +622,8 @@ fn a_real_summon_runs_through_the_spawner_and_the_rising_is_recorded() {
 #[test]
 fn a_temp_copy_stays_until_the_dwarf_verifiably_loaded_it() {
     let tmp = TempDir::new().unwrap();
-    let copy = tmp.path().join("copy.jsonl");
+    let copy = tmp.path().join("graveyard-summon/1/copy.jsonl");
+    fs::create_dir_all(copy.parent().unwrap()).unwrap();
     let after = |root: &Path| AfterSummon {
         ghost_id: "claude:x".into(),
         mode: Mode::Seance,
@@ -646,7 +648,8 @@ fn a_temp_copy_stays_until_the_dwarf_verifiably_loaded_it() {
         "a séance isn't risen"
     );
     after(tmp.path()).finish(Some("term:new"), None, true);
-    assert!(!copy.exists());
+    assert!(!copy.parent().unwrap().exists(), "its folder goes too");
+    fs::create_dir_all(copy.parent().unwrap()).unwrap();
     fs::write(&copy, "x").unwrap();
     after(tmp.path()).finish(None, None, false);
     assert!(!copy.exists(), "a failed spawn read nothing");
@@ -780,4 +783,93 @@ fn a_stale_registration_anywhere_is_pruned_before_the_rebuild() {
     );
     prepare(&fx.graveyard, &fx.sources, &p).unwrap();
     assert_eq!(run(&repos.wt, &["branch", "--show-current"]), BRANCH);
+}
+
+#[test]
+fn a_worktree_is_reused_while_it_is_the_dwarfs_own() {
+    let fx = Fixture::new();
+    let repos = Repos::new();
+    let g = ghost(&fx, &repos);
+
+    // Uncommitted work on its own branch: reused, so the work isn't left behind.
+    fs::write(repos.wt.join("wip.txt"), "x").unwrap();
+    let p = plan_of(&fx, &repos, &args(&g.ghost_id));
+    assert_eq!(p.worktree, WorktreeStep::Existing { path: repos.wt() });
+    assert!(p.warnings.is_empty(), "{:?}", p.warnings);
+
+    // Clean but on another branch: reused, with a warning.
+    fs::remove_file(repos.wt.join("wip.txt")).unwrap();
+    run(&repos.wt, &["checkout", "-q", "-b", "other"]);
+    let p = plan_of(&fx, &repos, &args(&g.ghost_id));
+    assert_eq!(p.worktree, WorktreeStep::Existing { path: repos.wt() });
+    assert!(
+        p.warnings.iter().any(|w| w.contains("is on other now")),
+        "{:?}",
+        p.warnings
+    );
+}
+
+#[test]
+fn a_branch_checked_out_in_a_live_worktree_gets_a_new_one() {
+    let fx = Fixture::new();
+    let repos = Repos::new();
+    let g = ghost(&fx, &repos);
+    run(
+        &repos.main,
+        &["worktree", "remove", repos.wt.to_str().unwrap()],
+    );
+    let elsewhere = repos.main.parent().unwrap().join("elsewhere");
+    run(
+        &repos.main,
+        &["worktree", "add", "-q", elsewhere.to_str().unwrap(), BRANCH],
+    );
+    let p = plan_of(&fx, &repos, &args(&g.ghost_id));
+    assert!(
+        matches!(p.worktree, WorktreeStep::New { .. }),
+        "{:?}",
+        p.worktree
+    );
+    assert!(
+        p.warnings
+            .iter()
+            .any(|w| w.contains("checked out in another worktree"))
+    );
+}
+
+#[test]
+fn a_named_model_drops_the_recorded_effort_and_a_lost_copy_blocks_resurrect() {
+    let fx = Fixture::new();
+    let repos = Repos::new();
+    let g = ghost(&fx, &repos);
+    fx.graveyard
+        .update(&g.ghost_id, |_, m| {
+            m.model = Some("opus".into());
+            m.effort = Some("xhigh".into());
+            Ok(())
+        })
+        .unwrap();
+    let p = plan_of(&fx, &repos, &args(&g.ghost_id));
+    assert_eq!(
+        (p.model.as_deref(), p.effort.as_deref()),
+        (Some("opus"), Some("xhigh"))
+    );
+    let haiku = SummonArgs {
+        model: Some("haiku".into()),
+        ..args(&g.ghost_id)
+    };
+    let p = plan_of(&fx, &repos, &haiku);
+    assert_eq!((p.model.as_deref(), p.effort), (Some("haiku"), None));
+
+    let manifest = fx.graveyard.get(&g.ghost_id).unwrap().unwrap().manifest;
+    fs::remove_file(
+        g.dir
+            .join(&manifest.main_session().unwrap().file.ghost_path),
+    )
+    .unwrap();
+    let p = plan_of(&fx, &repos, &args(&g.ghost_id));
+    assert!(
+        p.blocked.as_deref().is_some_and(|b| b.contains("no copy")),
+        "{:?}",
+        p.blocked
+    );
 }

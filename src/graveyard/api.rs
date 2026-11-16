@@ -14,7 +14,7 @@ use super::epitaph::local_time;
 use super::summon::{
     self, Mode, SummonArgs, SummonLaunch, SummonPlan, WorktreeChoice, WorktreeStep,
 };
-use super::{Graveyard, NoGhost, Restore, Sources, default_root};
+use super::{Graveyard, NoGhost, Sources, default_root};
 use crate::control::protocol::{ControlError, ErrorCode, Params};
 use crate::control::server::now_ms;
 
@@ -476,7 +476,9 @@ fn plan_text(plan: &SummonPlan) -> String {
         .unwrap_or_default();
     let mut lines = vec![format!(
         "DRY RUN: nothing was changed. Summon {} ({}) by {mode}, as {}{model}.",
-        plan.name, plan.ghost_id, plan.agent
+        plan.name,
+        plan.ghost_id,
+        plan.agent.as_str()
     )];
     if let Some(why) = &plan.blocked {
         lines.push(format!("Refused for a real run: {why}."));
@@ -484,12 +486,7 @@ fn plan_text(plan: &SummonPlan) -> String {
     if !plan.restore.is_empty() {
         lines.push("Restore:".into());
         for r in &plan.restore {
-            let what = match r.outcome {
-                Restore::Restored => "put back",
-                Restore::AlreadyPresent => "already there",
-                Restore::Conflict => "left as is: the live copy differs",
-                Restore::Missing => "missing from the ghost",
-            };
+            let what = r.outcome.label();
             lines.push(format!("- {}: {what}", r.path.display()));
         }
     }

@@ -216,12 +216,7 @@ fn list(args: &[String]) -> Result<()> {
 /// Puts a ghost's soul files back where they were, never overwriting.
 fn restore(ghost_id: &str) -> Result<()> {
     for file in open()?.restore_soul(ghost_id, &Sources::from_env())? {
-        let outcome = match file.outcome {
-            super::Restore::Restored => "restored",
-            super::Restore::AlreadyPresent => "already there",
-            super::Restore::Conflict => "left as is: the file there differs",
-            super::Restore::Missing => "missing from the ghost",
-        };
+        let outcome = file.outcome.label();
         println!("{outcome:<34} {}", file.path.display());
     }
     Ok(())
