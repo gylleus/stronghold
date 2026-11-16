@@ -260,10 +260,11 @@ model at burial, after the epitaph:
   '{"disableAllHooks":true}'`, with a eulogy system prompt and a budget of about $0.05. Model
   output is untrusted display text: it is never executed, and it passes the token scrubber.
 - **If it fails:** the headstone shows the epitaph's one-line summary, and the writer retries on
-  later reconciler ticks, up to 3 tries, while the death is under 30 days old.
-- **Updates:** when a ghost is buried again with new context (worktree removed, aging snapshot,
-  a risen dwarf dying again), the eulogy is rewritten and the old one kept as
-  `eulogy-<n>.md`.
+  later reconciler ticks, up to 3 tries, while the latest burial is under 30 days old.
+- **Updates:** when a ghost is buried again with new context (its transcripts, reports, death or
+  finish changed), the eulogy is rewritten and the old one kept as `eulogy-<n>.md`, shown until
+  the new one lands. A burial with nothing new, or a snapshot of a dwarf still alive, costs no
+  call, and at most 20 eulogies are written in a rolling hour.
 
 ### 4.2 When ghosts are captured
 

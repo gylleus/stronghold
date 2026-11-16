@@ -301,8 +301,15 @@ sessions into a ghost in the background. `bury` does the same for live dwarves w
 them (a snapshot); the King, subagents, the Envoy and maintenance passes are never buried. Right
 after a burial, the app's eulogist thread has Haiku write the ghost's eulogy (`eulogy.md`, about
 a minute after the death) from its epitaph and a condensed, scrubbed transcript with no tool
-output. A failed one is retried on later reconcile ticks, up to 3 tries, while its death is under
-30 days old; a reburial rewrites it and keeps the old one as `eulogy-<n>.md`.
+output.
+
+- A failed one is retried on later reconcile ticks, up to 3 tries, while its latest burial is
+  under 30 days old.
+- A reburial rewrites it only when the transcripts, reports, death or finish changed, keeping the
+  old one as `eulogy-<n>.md`. The old one stays shown until the new one lands.
+- A snapshot of a dwarf still alive gets none.
+- At most 20 eulogies are written in a rolling hour.
+
 `stronghold graveyard eulogy <ghost_id> [--dry-run]` rewrites one by hand (`--dry-run` prints the
 prompt and input instead).
 
