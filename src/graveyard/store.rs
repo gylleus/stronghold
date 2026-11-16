@@ -183,18 +183,44 @@ pub fn lock_ghosts_shared_until(root: &Path, deadline: Instant) -> Result<Option
     }
 }
 
-/// One of `slots` consult slots under the root, held for a consultation; `None` while every
-/// slot is taken.
-pub fn try_consult_slot(root: &Path, slots: usize) -> io::Result<Option<File>> {
-    for n in 1..=slots {
-        let file = lock(root, &format!("consult-{n}.lock"))?;
+/// How long a lock that seems taken is tried again. A child forked by another thread holds a
+/// copy of every open lock until it execs, so a lock just released can seem taken a moment.
+const BRIEFLY: Duration = Duration::from_millis(300);
+const RETRY_EVERY: Duration = Duration::from_millis(10);
+
+/// `file`'s exclusive lock, if it is free or comes free within [`BRIEFLY`].
+pub fn try_lock_briefly(file: &File) -> io::Result<bool> {
+    let deadline = Instant::now() + BRIEFLY;
+    loop {
         match file.try_lock() {
-            Ok(()) => return Ok(Some(file)),
-            Err(TryLockError::WouldBlock) => {}
+            Ok(()) => return Ok(true),
+            Err(TryLockError::WouldBlock) if Instant::now() < deadline => {
+                std::thread::sleep(RETRY_EVERY)
+            }
+            Err(TryLockError::WouldBlock) => return Ok(false),
             Err(TryLockError::Error(e)) => return Err(e),
         }
     }
-    Ok(None)
+}
+
+/// One of `slots` consult slots under the root, held for a consultation; `None` while every
+/// slot stays taken for [`BRIEFLY`].
+pub fn try_consult_slot(root: &Path, slots: usize) -> io::Result<Option<File>> {
+    let deadline = Instant::now() + BRIEFLY;
+    loop {
+        for n in 1..=slots {
+            let file = lock(root, &format!("consult-{n}.lock"))?;
+            match file.try_lock() {
+                Ok(()) => return Ok(Some(file)),
+                Err(TryLockError::WouldBlock) => {}
+                Err(TryLockError::Error(e)) => return Err(e),
+            }
+        }
+        if Instant::now() >= deadline {
+            return Ok(None);
+        }
+        std::thread::sleep(RETRY_EVERY);
+    }
 }
 
 /// `index.jsonl` under its own lock, so listing never waits on a long copy.

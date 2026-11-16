@@ -2,13 +2,14 @@
 //! what fails, buries deaths nobody reported (see [`super::reconcile`]), has each new ghost's
 //! eulogy written and prunes once a day.
 
+use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
-use super::eulogy::Voice;
+use super::eulogy::{self, Voice};
 use super::queue::{Entry, Queue, State};
 use super::reconcile::{self, Inputs};
 use super::{
@@ -271,7 +272,7 @@ pub fn run(job: &Job) -> Report {
         log::warn!("graveyard: no embalmer lock in {}", job.data_dir.display());
         return report;
     };
-    if lock.try_lock().is_err() {
+    if !super::store::try_lock_briefly(&lock).unwrap_or(false) {
         return report;
     }
     let mut state = reconcile::State::load(&job.data_dir, job.now_ms);
@@ -340,31 +341,42 @@ pub fn run(job: &Job) -> Report {
     if let Err(e) = state.save(&job.data_dir) {
         log::warn!("graveyard: saving the reconciler state: {e}");
     }
-    let buried = &report.buried;
-    report.eulogies = guarded("finding eulogies", || {
-        owed(&graveyard, buried, reconcile_due, job.now_ms)
-    })
-    .unwrap_or_default();
+    // Whether a snapshot's dwarf still lives is only known from a current terminal list.
+    if job.inputs.fresh {
+        let alive: BTreeSet<String> = job.inputs.live.iter().map(|c| c.node_id.clone()).collect();
+        let buried = &report.buried;
+        report.eulogies = guarded("finding eulogies", || {
+            owed(&graveyard, buried, reconcile_due, &alive, job.now_ms)
+        })
+        .unwrap_or_default();
+    }
     report
 }
 
-/// The ghosts owed a eulogy: those just buried and, when `backlog`, a few more that died
-/// recently (failed tries, or ones the app quit before writing).
+/// The ghosts owed a eulogy: of those just buried and, when `backlog`, a few more whose latest
+/// burial is recent (failed tries, or ones the app quit before writing). Ghosts that aren't
+/// are settled on the way.
 pub(super) fn owed(
     graveyard: &Graveyard,
     buried: &[String],
     backlog: bool,
+    alive: &BTreeSet<String>,
     now_ms: i64,
 ) -> Vec<String> {
+    let since = now_ms - EULOGY_WINDOW_MS;
     let mut ids: Vec<String> = Vec::new();
     for id in buried {
-        if !ids.contains(id) {
-            ids.push(id.clone());
+        if ids.contains(id) {
+            continue;
+        }
+        match graveyard.eulogy_owed(id, alive, since) {
+            Ok(true) => ids.push(id.clone()),
+            Ok(false) => {}
+            Err(e) => log::warn!("graveyard: eulogy of {id}: {e:#}"),
         }
     }
     if backlog {
-        let since = now_ms - EULOGY_WINDOW_MS;
-        match graveyard.eulogies_due(EULOGY_BACKLOG + ids.len(), since) {
+        match graveyard.eulogies_due(EULOGY_BACKLOG + ids.len(), alive, since) {
             Ok(due) => {
                 let more: Vec<String> = due
                     .into_iter()
@@ -396,17 +408,32 @@ fn eulogist(data_dir: &Path, owed: mpsc::Receiver<Vec<String>>) {
     }
 }
 
-/// Writes the eulogies of `ids` still owed one. The first failure ends the batch: what failed
-/// it (the CLI's login, the network) likely fails the next too, and a later tick retries.
+/// Writes the eulogies of `ids` still owed one (the job already left out living dwarves and
+/// old burials). Haiku failing, or the hour's calls running out, ends the batch, and a later
+/// tick retries; a failure of one ghost's own skips just that ghost.
 pub(super) fn eulogize(graveyard: &Graveyard, voice: &Voice, ids: &[String]) {
-    for id in ids.iter().filter(|id| graveyard.eulogy_owed(id)) {
+    let anyone = BTreeSet::new();
+    for id in ids {
+        match graveyard.eulogy_owed(id, &anyone, i64::MIN) {
+            Ok(true) => {}
+            Ok(false) => continue,
+            Err(e) => {
+                log::warn!("graveyard: eulogy of {id}: {e:#}");
+                continue;
+            }
+        }
         match graveyard.write_eulogy(id, voice) {
             Ok(Some(_)) => {}
             Ok(None) => log::info!("graveyard: {id} was buried again before its eulogy landed"),
-            Err(e) => {
+            Err(e) if e.is::<eulogy::Capped>() => {
+                log::warn!("graveyard: {e}; the rest wait");
+                break;
+            }
+            Err(e) if e.is::<eulogy::Unspoken>() => {
                 log::warn!("graveyard: {e:#}");
                 break;
             }
+            Err(e) => log::warn!("graveyard: {e:#}"),
         }
     }
 }

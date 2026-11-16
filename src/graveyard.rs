@@ -820,6 +820,8 @@ fn build_manifest(
         soul_bytes: 0,
         eulogy: EulogyState::Pending,
         eulogy_attempts: 0,
+        eulogy_burial: existing.and_then(|m| m.eulogy_burial),
+        eulogy_key: existing.and_then(|m| m.eulogy_key.clone()),
         summary,
         buried_at_ms: existing.map_or(now, |m| m.buried_at_ms),
         reburied_at_ms: existing

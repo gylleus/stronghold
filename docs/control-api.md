@@ -694,7 +694,7 @@ the connection's own thread, never the app's UI thread, and work while the windo
 - `graveyard_list {"query"?, "repo"?, "since"?, "cause"?, "limit"? (default 20, max 200)}` →
   `{"count", "ghosts": [{ghost_id, name, label, repo, agent, died_at_ms, cause, outcome,
   branch, prs, headline, eulogy, soul_kept, pinned}]}`, newest death first. `headline` is the
-  eulogy's first line once it is written, else the summary.
+  eulogy's first line whenever one exists, else the summary.
 - `graveyard_get {"ghost_id"}` → `{"ghost": {…display data, no soul paths…}, "epitaph",
   "eulogy", "untrusted"}`.
 - `graveyard_consult {"ghost_id", "question", "model"?}` → `{ghost_id, name, agent, model,

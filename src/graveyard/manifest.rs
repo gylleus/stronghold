@@ -295,9 +295,15 @@ pub struct Manifest {
     pub soul_bytes: u64,
     #[serde(default)]
     pub eulogy: EulogyState,
-    /// Failed tries at the eulogy since the last burial.
+    /// Tries at the eulogy since the last burial.
     #[serde(default, skip_serializing_if = "is_zero")]
     pub eulogy_attempts: u32,
+    /// The burial (how many times it was buried again) `eulogy.md` was written for.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub eulogy_burial: Option<usize>,
+    /// What `eulogy.md` was written from, so unchanged context is never paid for twice.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub eulogy_key: Option<String>,
     /// The finish summary, else the kickoff's first line.
     pub summary: String,
     pub buried_at_ms: i64,
