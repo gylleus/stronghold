@@ -20,6 +20,7 @@ mod cli;
 mod consult;
 pub mod embalm;
 mod epitaph;
+pub mod eulogy;
 pub mod manifest;
 #[cfg(test)]
 mod pipeline_tests;
@@ -815,6 +816,7 @@ fn build_manifest(
         soul_kept: false,
         soul_bytes: 0,
         eulogy: EulogyState::Pending,
+        eulogy_attempts: 0,
         summary,
         buried_at_ms: existing.map_or(now, |m| m.buried_at_ms),
         reburied_at_ms: existing

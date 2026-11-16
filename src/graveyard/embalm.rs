@@ -1,5 +1,6 @@
 //! The embalmer: turns queued death certificates into ghosts on a background thread, retries
-//! what fails, buries deaths nobody reported (see [`super::reconcile`]) and prunes once a day.
+//! what fails, buries deaths nobody reported (see [`super::reconcile`]), has each new ghost's
+//! eulogy written and prunes once a day.
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -7,11 +8,12 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
+use super::eulogy::Voice;
 use super::queue::{Entry, Queue, State};
 use super::reconcile::{self, Inputs};
 use super::{
-    AlreadyBuried, Cause, DeathCertificate, Forgotten, GhostRef, Graveyard, OnlyHelpers,
-    RetentionPolicy, Sources,
+    AlreadyBuried, Cause, DeathCertificate, Forgotten, Graveyard, OnlyHelpers, RetentionPolicy,
+    Sources,
 };
 
 /// A death is buried this long after it at the earliest, so the terminal close that follows
@@ -28,6 +30,8 @@ const DRAIN_EVERY: Duration = Duration::from_secs(30);
 const RECONCILE_EVERY_MS: i64 = 10 * 60 * 1000;
 const PRUNE_EVERY_MS: i64 = 24 * 60 * 60 * 1000;
 const GIT_DEADLINE: Duration = Duration::from_secs(2);
+/// Ghosts still owed a eulogy that a reconcile tick takes on, besides those just buried.
+const EULOGY_BACKLOG: usize = 3;
 
 /// The retry delay after `attempts` failures: 1, 2, 4, then 8 minutes.
 pub fn backoff_ms(attempts: u32) -> i64 {
@@ -148,6 +152,7 @@ impl Embalmer {
             root: super::default_root(),
             sources: Sources::from_env(),
             inputs,
+            voice: None,
             now_ms,
         };
         let writer = self.writer.clone();
@@ -159,6 +164,11 @@ impl Embalmer {
                 if let Some(writer) = &writer {
                     flush(writer, Duration::from_secs(5));
                 }
+                // Finding the CLI looks at the disk: here, not on the UI thread.
+                let job = Job {
+                    voice: Some(Voice::from_env(&job.sources)),
+                    ..job
+                };
                 let report = guarded("the job", || run(&job)).unwrap_or_default();
                 if report != Report::default() {
                     log::info!("graveyard: {report:?}");
@@ -211,6 +221,8 @@ pub struct Job {
     pub root: Option<PathBuf>,
     pub sources: Sources,
     pub inputs: Inputs,
+    /// Speaks the eulogies; `None` leaves them pending.
+    pub voice: Option<Voice>,
     pub now_ms: i64,
 }
 
@@ -223,6 +235,7 @@ pub struct Report {
     pub retried: usize,
     pub failed: usize,
     pub pruned: usize,
+    pub eulogies: usize,
 }
 
 /// Reconciles when due, drains the queue and prunes when due. Each step is guarded, so a
@@ -317,7 +330,43 @@ pub fn run(job: &Job) -> Report {
     if let Err(e) = state.save(&job.data_dir) {
         log::warn!("graveyard: saving the reconciler state: {e}");
     }
+    if let Some(voice) = &job.voice {
+        let buried = &report.buried;
+        report.eulogies = guarded("the eulogies", || {
+            eulogize(&graveyard, voice, buried, reconcile_due)
+        })
+        .unwrap_or_default();
+    }
     report
+}
+
+/// Writes the eulogies of the ghosts just buried and, when `backlog`, of a few more still owed
+/// one (a failed one until its tries run out); returns how many were written.
+fn eulogize(graveyard: &Graveyard, voice: &Voice, buried: &[String], backlog: bool) -> usize {
+    let mut ids: Vec<String> = Vec::new();
+    for id in buried {
+        if !ids.contains(id) {
+            ids.push(id.clone());
+        }
+    }
+    if backlog {
+        match graveyard.eulogies_due(EULOGY_BACKLOG + ids.len()) {
+            Ok(due) => {
+                let more: Vec<String> = due.into_iter().filter(|id| !ids.contains(id)).collect();
+                ids.extend(more.into_iter().take(EULOGY_BACKLOG));
+            }
+            Err(e) => log::warn!("graveyard: finding eulogies due: {e:#}"),
+        }
+    }
+    let mut written = 0;
+    for id in &ids {
+        match graveyard.write_eulogy(id, voice) {
+            Ok(Some(_)) => written += 1,
+            Ok(None) => log::info!("graveyard: {id} was buried again before its eulogy landed"),
+            Err(e) => log::warn!("graveyard: {e:#}"),
+        }
+    }
+    written
 }
 
 /// Buries every pending entry of `entries` (the queue as read) that is due, and records each
@@ -369,7 +418,6 @@ pub fn drain(
                 entry.state = State::Done;
                 entry.note = Some(ghost.ghost_id.clone());
                 report.buried.push(ghost.ghost_id.clone());
-                after_burial(&ghost);
             }
             Err(e) if e.is::<AlreadyBuried>() || e.is::<Forgotten>() || e.is::<OnlyHelpers>() => {
                 log::info!("graveyard: {}: {e}", entry.id);
@@ -445,11 +493,6 @@ fn settle_held(queue: &Queue, entries: &[Entry], now_ms: i64) -> bool {
         log::warn!("graveyard: settling held entries: {e}");
     }
     true
-}
-
-/// Runs inside the drain after each burial; anything slow belongs on its own thread.
-pub fn after_burial(ghost: &GhostRef) {
-    log::debug!("graveyard: {} is buried", ghost.ghost_id);
 }
 
 /// Fills a missing branch and HEAD from the worktree, while it still exists.

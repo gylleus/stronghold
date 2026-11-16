@@ -17,7 +17,7 @@ use crate::model::NodeKind;
 
 pub const DEFAULT_LIMIT: usize = 20;
 pub const MAX_LIMIT: usize = 200;
-const EULOGY_FILE: &str = "eulogy.md";
+pub(super) const EULOGY_FILE: &str = "eulogy.md";
 
 /// Every cause a filter can name.
 const CAUSES: [Cause; 7] = [

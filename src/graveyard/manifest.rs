@@ -295,12 +295,19 @@ pub struct Manifest {
     pub soul_bytes: u64,
     #[serde(default)]
     pub eulogy: EulogyState,
+    /// Failed tries at the eulogy since the last burial.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub eulogy_attempts: u32,
     /// The finish summary, else the kickoff's first line.
     pub summary: String,
     pub buried_at_ms: i64,
     #[serde(default)]
     pub reburied_at_ms: Vec<i64>,
     pub captured_by: String,
+}
+
+fn is_zero(n: &u32) -> bool {
+    *n == 0
 }
 
 impl Manifest {
