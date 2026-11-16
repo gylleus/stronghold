@@ -162,7 +162,7 @@ fn canonical_path(path: &Path) -> PathBuf {
 
 /// Git's NUL-delimited porcelain keeps spaces, quotes and newlines in paths unambiguous.
 /// The first record is the main checkout (or bare repo), even if Orca imported a linked one.
-fn registered_worktrees(repo: &Repo) -> Result<Vec<Worktree>, String> {
+pub(crate) fn registered_worktrees(repo: &Repo) -> Result<Vec<Worktree>, String> {
     let out = Command::new("git")
         .env("GIT_NO_LAZY_FETCH", "1")
         .arg("-C")

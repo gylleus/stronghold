@@ -191,9 +191,15 @@ fn an_existing_clean_worktree_is_reused_and_the_session_forked_by_id() {
     );
 
     // The wake prompt starts with the time, so no old echo can look like it.
-    assert!(p.prompt.starts_with("Summoned "), "{}", p.prompt);
+    // The time to the second falls inside the 24 characters the launch check compares.
+    assert!(p.prompt.starts_with("Summoned at "), "{}", p.prompt);
+    assert!(
+        p.prompt[..24].matches(':').count() == 2,
+        "{}",
+        &p.prompt[..24]
+    );
     for fact in [
-        "you are Sir Testwell",
+        "You are Sir Testwell",
         &repos.wt(),
         BRANCH,
         &repos.head,
@@ -477,7 +483,7 @@ fn a_pruned_soul_can_only_be_summoned_by_seance() {
     let p = plan_of(&fx, &repos, &seance);
     assert_eq!(p.blocked, None);
     assert!(!p.launch.contains("--resume"), "a fresh session");
-    assert!(p.prompt.starts_with("Séance "), "{}", p.prompt);
+    assert!(p.prompt.starts_with("Séance at "), "{}", p.prompt);
     let open = p.prompt.find("\n<<<ghost ").unwrap();
     let close = p.prompt.find("\n>>>ghost ").unwrap();
     let fenced = &p.prompt[open..close];
@@ -582,9 +588,7 @@ fn a_real_summon_runs_through_the_spawner_and_the_rising_is_recorded() {
 
     // The app records it once the dwarf is up.
     let soul = snapshot(&g.dir.join("soul"));
-    let problems = launch
-        .after
-        .finish(Some("term:term_new"), Some("term_new"), true);
+    let problems = launch.after.finish(Some("term_new"), true);
     assert!(problems.is_empty(), "{problems:?}");
     let risen = crate::risen::Risings::load(fx.sources.data_dir.join(crate::risen::FILE));
     let entry = &risen.entries()[0];
@@ -638,7 +642,7 @@ fn a_temp_copy_stays_until_the_dwarf_verifiably_loaded_it() {
         data_dir: root.to_path_buf(),
     };
     fs::write(&copy, "x").unwrap();
-    after(tmp.path()).finish(Some("term:new"), None, false);
+    after(tmp.path()).finish(Some("new"), false);
     assert!(
         copy.exists(),
         "kept for the sweep: the prompt wasn't seen starting"
@@ -647,11 +651,11 @@ fn a_temp_copy_stays_until_the_dwarf_verifiably_loaded_it() {
         !tmp.path().join(crate::risen::FILE).exists(),
         "a séance isn't risen"
     );
-    after(tmp.path()).finish(Some("term:new"), None, true);
+    after(tmp.path()).finish(Some("new"), true);
     assert!(!copy.parent().unwrap().exists(), "its folder goes too");
     fs::create_dir_all(copy.parent().unwrap()).unwrap();
     fs::write(&copy, "x").unwrap();
-    after(tmp.path()).finish(None, None, false);
+    after(tmp.path()).finish(None, false);
     assert!(!copy.exists(), "a failed spawn read nothing");
 }
 

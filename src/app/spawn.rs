@@ -222,20 +222,14 @@ fn record_summon(
     reply: Reply,
     result: &Result<crate::spawn::SpawnOutcome, crate::spawn::exec::SpawnFailure>,
 ) {
-    let (node, handle, verified, answer) = match result {
+    // After a failed step the dwarf may still be coming up in the terminal it got.
+    let (handle, verified, answer) = match result {
         Ok(outcome) => (
-            outcome.node_id().map(|n| n.as_str().to_owned()),
             outcome.context.handle.clone(),
             outcome.verified,
             Ok(outcome_json(outcome)),
         ),
-        // A step after the terminal's launch failed: the dwarf may still be coming up there.
         Err(failure) => (
-            failure
-                .context
-                .handle
-                .as_deref()
-                .map(|h| crate::model::NodeId::terminal(h).as_str().to_owned()),
             failure.context.handle.clone(),
             false,
             Err(ControlError::failed(failure.to_string())),
@@ -244,7 +238,7 @@ fn record_summon(
     let spawned = std::thread::Builder::new()
         .name("summon-record".into())
         .spawn(move || {
-            let problems = after.finish(node.as_deref(), handle.as_deref(), verified);
+            let problems = after.finish(handle.as_deref(), verified);
             reply.send(answer.map(|mut value| {
                 value["problems"] = serde_json::json!(problems);
                 value

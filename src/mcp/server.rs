@@ -482,7 +482,13 @@ impl<C: Control> McpServer<C> {
                 let result = output.structured.clone().unwrap_or_default();
                 self.last_spawn = Some((args.clone(), result));
             }
-            "summon_ghost" if !output.is_error && args["dry_run"] == false => {
+            "summon_ghost"
+                if !output.is_error
+                    && output
+                        .structured
+                        .as_ref()
+                        .is_some_and(|s| s["dry_run"] == false) =>
+            {
                 let result = output.structured.clone().unwrap_or_default();
                 self.last_spawn = Some((args.clone(), result));
             }

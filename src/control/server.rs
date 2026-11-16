@@ -36,7 +36,8 @@ pub const MAX_SCREEN_LINES: usize = 500;
 pub const DEFAULT_WHIP_LOG: usize = 20;
 
 /// How long a summon may take here, under the control client's own timeout.
-const SUMMON_BUDGET: Duration = Duration::from_secs(195);
+const SUMMON_BUDGET: Duration =
+    crate::control::client::CLIENT_TIMEOUT.saturating_sub(Duration::from_secs(5));
 
 /// Read methods, in the order `ping` lists them.
 pub const READ_METHODS: &[&str] = &[

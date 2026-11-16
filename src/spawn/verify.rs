@@ -180,9 +180,7 @@ fn menu_digit(row: &str) -> Option<u8> {
 
 /// `1. Yes`, `❯ 2. No, exit`, `│ ❯ 1. No, exit`.
 fn is_menu_row(row: &str) -> bool {
-    let row = row.trim_start_matches(|c: char| c.is_whitespace() || "│❯›>".contains(c));
-    let digits = row.chars().take_while(char::is_ascii_digit).count();
-    digits > 0 && row[digits..].starts_with(". ")
+    menu_digit(row).is_some()
 }
 
 fn is_placeholder(text: &str) -> bool {

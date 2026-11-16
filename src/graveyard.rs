@@ -37,6 +37,7 @@ mod transcript;
 use std::collections::BTreeSet;
 use std::fs;
 use std::io;
+use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Component, Path, PathBuf};
 
 use anyhow::{Context, Result, bail};
@@ -912,6 +913,24 @@ fn restore_file(dir: &Path, file: &SoulFile, modified_ms: i64, apply: bool) -> R
         Err(e) if e.error.kind() == io::ErrorKind::AlreadyExists => present(),
         Err(e) => Err(e.error.into()),
     }
+}
+
+/// Writes the ghost's own copy of its main transcript to a new 0600 file `to`; `false` when the
+/// ghost has none. The caller holds the shared ghosts lock.
+fn copy_main_transcript(ghost: &Ghost, to: &Path) -> Result<bool> {
+    let Some(main) = ghost.manifest.main_session() else {
+        return Ok(false);
+    };
+    if !store::inside(&ghost.dir, &main.file.ghost_path)?.is_file() {
+        return Ok(false);
+    }
+    let mut out = fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .open(to)?;
+    unpack(&ghost.dir, &main.file, &mut out)?;
+    Ok(true)
 }
 
 /// Writes the original bytes of `file`, gzipped in ghost dir `dir`, to `out`; fails unless they
