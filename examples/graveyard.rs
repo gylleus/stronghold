@@ -183,7 +183,10 @@ fn plot() -> Plot {
     graves[1].entry.died_at_ms -= 3 * 3_600_000 - DAY / 2;
     graves[2].entry.pinned = true;
     graves[5].entry.pinned = true;
-    Plot { graves }
+    Plot {
+        graves,
+        queued: Vec::new(),
+    }
 }
 
 /// Marks the ghost in `slot` as summoned back as terminal `name`.

@@ -855,6 +855,9 @@ impl FarmView {
         );
         self.bury(&scene, snapshot, now_s, death::reduce_motion);
         self.yard.tick(snapshot, now_ms(), now_s);
+        if let Some(after) = self.yard.next_change(now_ms()) {
+            ui.ctx().request_repaint_after(after);
+        }
         self.file_activity.tick(now_s, |id| carts::room(&scene, id));
         let placed = self.advance(&scene, now_s);
         self.mourn(snapshot);

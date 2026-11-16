@@ -442,7 +442,10 @@ mod tests {
             .collect();
         assert_eq!(
             queued,
-            [("term:waiting", "Sir Test", false), ("term:held", "Sir Test", true)]
+            [
+                ("term:waiting", "Sir Test", false),
+                ("term:held", "Sir Test", true)
+            ]
         );
     }
 

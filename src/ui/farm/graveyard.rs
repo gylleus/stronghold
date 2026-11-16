@@ -13,14 +13,15 @@ use super::motion;
 use super::surface::{GRAVEYARD_H, GRAVEYARD_W};
 use super::world::{GOLD, INK, IRON, LIGHT, PARCHMENT, STONE_DARK, WOOD, WOOD_DARK};
 use crate::graveyard::EulogyState;
-use crate::graveyard::watch::{Grave, Plot};
+use crate::graveyard::watch::{Grave, Plot, Queued};
 use crate::model::{ClanSnapshot, Node, NodeId, NodeKind};
 
 /// Stones in the plot; when more have died, the last one is a `+N` stone.
 pub const SLOTS: usize = 8;
 const DAY_MS: i64 = 24 * 60 * 60 * 1000;
-/// A burial waits this long for its ghost's line in the index.
-const PENDING_MS: i64 = 5 * 60 * 1000;
+/// A burial with no certificate in the burial queue waits this long for one (or for its ghost),
+/// then its stone sinks away: the graveyard isn't burying that dwarf.
+const CERT_WAIT_MS: i64 = 30 * 1000;
 /// A pending stone sinking away when its wait runs out.
 const SINK_MS: i64 = 1000;
 /// How long before its release or close a ghost's index line may date its death.
@@ -182,6 +183,8 @@ pub struct Burial {
     /// that stood when it died (a released worker is buried at release).
     rise_at_s: f64,
     flight: Option<Flight>,
+    /// Reduce motion: a stone that won't be buried goes at once rather than sinking.
+    still: bool,
 }
 
 impl Burial {
@@ -198,10 +201,27 @@ impl Burial {
         ((now_s - self.rise_at_s) / RISE_S).clamp(0.0, 1.0) as f32
     }
 
-    /// How much of its pending stone is left as its wait for an index line runs out: it sinks
-    /// back into the ground over the last [`SINK_MS`].
-    fn left(&self, now_ms: i64) -> f32 {
-        ((self.died_ms + PENDING_MS - now_ms) as f32 / SINK_MS as f32).clamp(0.0, 1.0)
+    /// Whether its certificate waits in the burial queue.
+    fn certified(&self, plot: &Plot) -> bool {
+        plot.queued.iter().any(|q| q.node_id == self.node_id)
+    }
+
+    /// When its wait for a certificate runs out.
+    fn deadline_ms(&self) -> i64 {
+        self.died_ms + CERT_WAIT_MS
+    }
+
+    /// How much of its pending stone is left as its wait runs out without a certificate: it
+    /// sinks back into the ground over the last [`SINK_MS`], or under reduced motion goes at once.
+    fn left(&self, plot: &Plot, now_ms: i64) -> f32 {
+        if self.certified(plot) {
+            return 1.0;
+        }
+        let left = self.deadline_ms().saturating_sub(now_ms);
+        if self.still {
+            return if left > 0 { 1.0 } else { 0.0 };
+        }
+        (left as f32 / SINK_MS as f32).clamp(0.0, 1.0)
     }
 
     /// The key of the stone it ends in.
@@ -211,9 +231,10 @@ impl Burial {
     }
 }
 
-/// The stones to draw, newest first: burials not yet in the index, then the dead from the index
-/// apart from dwarves still alive (a parked snapshot), then a `+N` stone when more than
-/// [`SLOTS`] remain. Also counts the dead from the index that rest here.
+/// The stones to draw, newest first: deaths not yet in the index (burials the farm saw, and
+/// certificates waiting in the queue), then the dead from the index apart from dwarves still
+/// alive (a parked snapshot), then a `+N` stone when more than [`SLOTS`] remain. Also counts the
+/// dead from the index that rest here.
 pub fn stones(
     plot: &Plot,
     burials: &[Burial],
@@ -232,19 +253,38 @@ pub fn stones(
             None => pending.push(burial),
         }
     }
-    pending.sort_by_key(|b| std::cmp::Reverse(b.died_ms));
-    let mut out: Vec<Stone> = pending
+    let pending_stone = |node: &str, face: &str, up: f32| Stone {
+        mark: Mark::Pending(node.to_owned()),
+        form: Form::of(face),
+        fresh: true,
+        quill: true,
+        lantern: false,
+        cracked: false,
+        up,
+    };
+    let mut early: Vec<(i64, Stone)> = pending
         .iter()
-        .map(|b| Stone {
-            mark: Mark::Pending(b.node_id.clone()),
-            form: Form::of(&b.mourner.face),
-            fresh: true,
-            quill: true,
-            lantern: false,
-            cracked: false,
-            up: b.up(now_s).min(b.left(now_ms)),
+        .map(|b| {
+            let up = b.up(now_s).min(b.left(plot, now_ms));
+            (b.died_ms, pending_stone(&b.node_id, &b.mourner.face, up))
         })
         .collect();
+    early.extend(
+        plot.queued
+            .iter()
+            .filter(|q| {
+                !q.held
+                    && !burials.iter().any(|b| b.node_id == q.node_id)
+                    && !plot.graves.iter().any(|g| {
+                        g.entry.node_id == q.node_id
+                            && g.entry.died_at_ms >= q.died_at_ms - SLACK_MS
+                    })
+            })
+            .map(|q| (q.died_at_ms, pending_stone(&q.node_id, &q.node_id, 1.0))),
+    );
+    early.sort_by_key(|(died, _)| std::cmp::Reverse(*died));
+    let pending_count = early.len();
+    let mut out: Vec<Stone> = early.into_iter().map(|(_, stone)| stone).collect();
     let mut resting = 0;
     for g in plot
         .graves
@@ -264,14 +304,14 @@ pub fn stones(
         out.push(Stone {
             mark: Mark::Ghost(e.ghost_id.clone()),
             form: Form::of(seed),
-            fresh: now_ms - e.died_at_ms < DAY_MS,
+            fresh: now_ms.saturating_sub(e.died_at_ms) < DAY_MS,
             quill: e.eulogy == EulogyState::Pending,
             lantern: e.pinned,
             cracked: risen.contains(e.ghost_id.as_str()),
             up: rising.get(e.ghost_id.as_str()).copied().unwrap_or(1.0),
         });
     }
-    let total = pending.len() + resting;
+    let total = pending_count + resting;
     if total > SLOTS {
         out.truncate(SLOTS - 1);
         out.push(Stone::more(total - (SLOTS - 1)));
@@ -371,7 +411,7 @@ impl Yard {
                 || if b.grave(dead).is_some() {
                     b.up(now_s) < 1.0
                 } else {
-                    now_ms - b.died_ms < PENDING_MS
+                    b.certified(dead) || now_ms < b.deadline_ms()
                 }
         });
         self.risings.retain(|_, r| r.running(now_s));
@@ -392,11 +432,29 @@ impl Yard {
     pub fn animating(&self, now_ms: i64, now_s: f64) -> bool {
         self.burials.iter().any(|b| {
             b.up(now_s) < 1.0
-                || b.left(now_ms) < 1.0
+                || b.left(&self.dead, now_ms) < 1.0
                 || b.flight
                     .as_ref()
                     .is_some_and(|f| now_s < f.start_s + f.duration_s)
         }) || self.risings.values().any(|r| r.running(now_s))
+    }
+
+    /// How long until a waiting stone must go, if one waits: the farm repaints then even when
+    /// idle.
+    pub fn next_change(&self, now_ms: i64) -> Option<std::time::Duration> {
+        self.burials
+            .iter()
+            .filter(|b| b.grave(&self.dead).is_none() && !b.certified(&self.dead))
+            .map(|b| {
+                let start = if b.still {
+                    b.deadline_ms()
+                } else {
+                    b.deadline_ms() - SINK_MS
+                };
+                start.saturating_sub(now_ms).max(0)
+            })
+            .min()
+            .map(|ms| std::time::Duration::from_millis(ms as u64))
     }
 
     /// Sends the ghost of a dwarf that just left the clan up to the graveyard. Under reduced
@@ -423,6 +481,7 @@ impl Yard {
             died_ms: now_ms,
             rise_at_s: now_s - RISE_S,
             flight: None,
+            still,
         };
         let stood = burial.grave(&self.dead).is_some();
         if !still {
@@ -557,7 +616,15 @@ impl Yard {
                     .burials
                     .iter()
                     .find(|b| &b.node_id == node)
-                    .map_or("A dwarf", |b| b.mourner.label.as_str());
+                    .map(|b| b.mourner.label.as_str())
+                    .or_else(|| {
+                        self.dead
+                            .queued
+                            .iter()
+                            .find(|q| &q.node_id == node)
+                            .map(|q| q.name.as_str())
+                    })
+                    .unwrap_or("A dwarf");
                 format!("{label}\nDied just now · being buried")
             }
             None => match self.resting {
@@ -967,6 +1034,7 @@ mod tests {
             graves: (0..n)
                 .map(|i| grave(&format!("g{i}"), NOW_MS - 2 * DAY_MS - i as i64))
                 .collect(),
+            queued: Vec::new(),
         }
     }
 
@@ -978,6 +1046,7 @@ mod tests {
             died_ms,
             rise_at_s,
             flight: None,
+            still: false,
         }
     }
 
@@ -1228,26 +1297,90 @@ mod tests {
         assert_eq!(yard.stones()[0].up, 1.0, "its stone just appears");
     }
 
-    #[test]
-    fn a_pending_stone_sinks_away_when_no_ghost_line_comes() {
+    /// A yard where `gone` just died and was buried, with `queued` certificates waiting.
+    fn buried_gone(still: bool, queued: Vec<Queued>) -> (Yard, ClanSnapshot, i64) {
         use super::super::layout_tests::id;
         let now = crate::control::server::now_ms();
         let (mut yard, scene, s) = risen_yard(10 * 60_000);
+        yard.set_dead(Arc::new(Plot {
+            graves: plot(4).graves,
+            queued,
+        }));
+        let spot = Spot::Landing(0);
         yard.bury(
             &scene,
             &id("gone"),
             &mourner_of("gone"),
             &body(),
-            &Spot::Landing(0),
+            &spot,
             now,
             2.0,
-            true,
+            still,
         );
-        yard.tick(&s, now + PENDING_MS - SINK_MS / 2, 2.0);
+        (yard, s, now)
+    }
+
+    fn queued(node: &str, held: bool) -> Queued {
+        Queued {
+            node_id: node.into(),
+            name: format!("Sir {node}"),
+            died_at_ms: crate::control::server::now_ms(),
+            held,
+        }
+    }
+
+    #[test]
+    fn a_stone_nobody_certified_sinks_away() {
+        let (mut yard, s, now) = buried_gone(false, Vec::new());
+        let sinking = now + CERT_WAIT_MS - SINK_MS / 2;
+        yard.tick(&s, sinking, 100.0);
+        assert_eq!(yard.stones()[0].key(), "gone");
         assert!((yard.stones()[0].up - 0.5).abs() < 0.01);
-        assert!(yard.animating(now + PENDING_MS - SINK_MS / 2, 2.0));
-        yard.tick(&s, now + PENDING_MS + 1, 2.0);
+        assert!(yard.animating(sinking, 100.0));
+        assert_eq!(
+            yard.next_change(now),
+            Some(std::time::Duration::from_millis(
+                (CERT_WAIT_MS - SINK_MS) as u64
+            ))
+        );
+        yard.tick(&s, now + CERT_WAIT_MS + 1, 100.0);
         assert_ne!(yard.stones()[0].key(), "gone");
+    }
+
+    #[test]
+    fn under_reduced_motion_an_uncertified_stone_goes_at_once() {
+        let (mut yard, s, now) = buried_gone(true, Vec::new());
+        yard.tick(&s, now + CERT_WAIT_MS - 1, 2.0);
+        assert_eq!(yard.stones()[0].up, 1.0);
+        assert!(!yard.animating(now + CERT_WAIT_MS - 1, 2.0));
+        yard.tick(&s, now + CERT_WAIT_MS, 2.0);
+        assert_ne!(yard.stones()[0].key(), "gone");
+    }
+
+    #[test]
+    fn a_certified_burial_waits_for_its_ghost() {
+        let (mut yard, s, now) = buried_gone(true, vec![queued("gone", false)]);
+        yard.tick(&s, now + 10 * CERT_WAIT_MS, 2.0);
+        assert_eq!(yard.stones()[0].key(), "gone");
+        assert_eq!(yard.stones()[0].up, 1.0);
+        assert!(yard.stones()[0].quill);
+        assert_eq!(yard.next_change(now), None);
+    }
+
+    #[test]
+    fn a_queued_certificate_has_a_stone_unless_held() {
+        let now = crate::control::server::now_ms();
+        let (mut yard, _, s) = risen_yard(10 * 60_000);
+        yard.set_dead(Arc::new(Plot {
+            graves: plot(2).graves,
+            queued: vec![queued("closed-elsewhere", false), queued("held", true)],
+        }));
+        yard.tick(&s, now, 2.0);
+        assert_eq!(keys(yard.stones()), ["closed-elsewhere", "g0", "g1"]);
+        assert_eq!(
+            yard.describe(Hit::Stone(0)),
+            "Sir closed-elsewhere\nDied just now · being buried"
+        );
     }
 
     fn mourner_of(name: &str) -> Mourner {
