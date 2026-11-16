@@ -21,6 +21,8 @@ mod consult;
 pub mod embalm;
 mod epitaph;
 pub mod eulogy;
+#[cfg(test)]
+mod eulogy_tests;
 pub mod manifest;
 #[cfg(test)]
 mod pipeline_tests;

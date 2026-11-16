@@ -1,4 +1,5 @@
-//! `stronghold graveyard bury|list`: bury a worktree's dwarves by hand and list the dead.
+//! `stronghold graveyard bury|list|eulogy`: bury a worktree's dwarves by hand, list the dead and
+//! (re)write one's eulogy.
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -12,7 +13,8 @@ use super::{
 use crate::claude::hook::{SESSION_MAP_FILE, hook_records};
 
 const USAGE: &str = "usage: stronghold graveyard bury --worktree <path> [--label <label>] [--dry-run]\n       \
-                     stronghold graveyard list [--json]\n\
+                     stronghold graveyard list [--json]\n       \
+                     stronghold graveyard eulogy <ghost_id> [--dry-run]\n\
                      The graveyard is $STRONGHOLD_GRAVEYARD_DIR, else <agents dir>/graveyard.";
 
 pub fn run_cli(args: &[String]) -> Option<Result<()>> {
@@ -20,6 +22,7 @@ pub fn run_cli(args: &[String]) -> Option<Result<()>> {
     (cmd == "graveyard").then(|| match rest.split_first() {
         Some((verb, rest)) if verb == "bury" => bury(rest),
         Some((verb, rest)) if verb == "list" => list(rest),
+        Some((verb, rest)) if verb == "eulogy" => eulogy(rest),
         _ => bail!("{USAGE}"),
     })
 }
@@ -207,6 +210,32 @@ fn list(args: &[String]) -> Result<()> {
         if !e.summary.is_empty() {
             println!("    {}", e.summary);
         }
+    }
+    Ok(())
+}
+
+/// Writes a ghost's eulogy now, keeping an earlier one; `--dry-run` prints what Haiku would
+/// read instead.
+fn eulogy(args: &[String]) -> Result<()> {
+    let (ghost_id, dry_run) = match args {
+        [id] => (id, false),
+        [id, flag] | [flag, id] if flag == "--dry-run" => (id, true),
+        _ => bail!("{USAGE}"),
+    };
+    let graveyard = open()?;
+    if dry_run {
+        let evidence = graveyard.eulogy_evidence(ghost_id)?;
+        println!(
+            "## System prompt\n\n{}\n\n## Input ({} characters)\n\n{evidence}",
+            super::eulogy::system_prompt(),
+            evidence.chars().count()
+        );
+        return Ok(());
+    }
+    let voice = super::eulogy::Voice::from_env(&Sources::from_env());
+    match graveyard.write_eulogy(ghost_id, &voice)? {
+        Some(text) => println!("{text}"),
+        None => bail!("{ghost_id} was buried again meanwhile; run this again"),
     }
     Ok(())
 }
