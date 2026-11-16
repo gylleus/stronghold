@@ -2,6 +2,9 @@
 //! `--resume … --fork-session`, Codex `fork`), so the ghost stays a clean snapshot; **séance**
 //! starts a fresh dwarf briefed from its eulogy and epitaph. Either way the dwarf gets its old
 //! label and a wake prompt saying what changed while it was gone.
+//!
+//! A summon never works in a worktree another dwarf is using, unless {user} names that worktree
+//! and asks to share it, and never takes over a worktree on another branch.
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -10,11 +13,13 @@ use std::time::{Duration, Instant, SystemTime};
 
 use anyhow::{Context, Result, bail};
 use serde::Serialize;
+use serde_json::json;
+use sha2::Digest as _;
 
 use super::manifest::{Agent, Manifest, Rising};
 use super::{Ghost, Graveyard, Restore, RestoredFile, Sources, epitaph, store};
 use crate::orca::spawn::Repo;
-use crate::spawn::{self, Resume, SpawnPlan, SpawnRequest, SpawnTarget, Step};
+use crate::spawn::{self, Resume, SpawnRequest, SpawnTarget, Step};
 
 #[cfg(test)]
 mod tests;
@@ -53,7 +58,8 @@ impl Mode {
 /// Where the summoned dwarf works.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum WorktreeChoice {
-    /// Its old worktree, rebuilt at the same path if it's gone; a new one when that can't be.
+    /// Its old worktree while it's still its own and free, rebuilt at the same path if it's
+    /// gone; otherwise a new one.
     Original,
     New,
     /// An existing git worktree.
@@ -65,10 +71,14 @@ pub struct SummonArgs {
     pub ghost_id: String,
     pub mode: Mode,
     pub worktree: WorktreeChoice,
+    /// Work in a given worktree even while another dwarf works there.
+    pub share: bool,
     /// What the user wants from the summoned dwarf.
     pub prompt: Option<String>,
     pub model: Option<String>,
     pub dry_run: bool,
+    /// The digest of the dry run the user confirmed; a real run needs it.
+    pub plan_digest: Option<String>,
 }
 
 /// How the worktree comes to be.
@@ -118,9 +128,11 @@ pub struct SummonPlan {
     pub warnings: Vec<String>,
     /// Why a real run would be refused.
     pub blocked: Option<String>,
+    /// Identifies what a real run would do; the real run must pass it back.
+    pub plan_digest: String,
     /// The spawn a real run hands the app; `None` when blocked.
     #[serde(skip)]
-    spawn: Option<SpawnPlan>,
+    request: Option<SpawnRequest>,
     /// Where the temp copy goes, when one is resumed.
     #[serde(skip)]
     temp_copy: Option<PathBuf>,
@@ -180,7 +192,9 @@ impl Env for LiveEnv {
             &["/opt/homebrew/bin/bd", "/usr/local/bin/bd"],
         );
         let mut command = Command::new(bd);
-        command.current_dir(dir).args(["show", id, "--json"]);
+        command
+            .current_dir(dir)
+            .args(["--readonly", "--sandbox", "show", "--json", "--", id]);
         let left = deadline.saturating_duration_since(Instant::now());
         let out = crate::subprocess::output(&mut command, &[], left).ok()?;
         let value: serde_json::Value = serde_json::from_slice(&out.stdout).ok()?;
@@ -198,11 +212,13 @@ fn git(dir: &str, args: &[&str]) -> Option<String> {
     git_raw(dir, args, Instant::now() + GIT_DEADLINE).map(|s| s.trim().to_owned())
 }
 
-/// `git -C <dir> <args>`'s stdout as is, if it succeeds before `deadline`.
+/// `git -C <dir> <args>`'s stdout as is, if it succeeds before `deadline`. Only for reads: it
+/// takes no optional locks.
 fn git_raw(dir: &str, args: &[&str], deadline: Instant) -> Option<String> {
     let mut command = Command::new("git");
     command
         .env("GIT_NO_LAZY_FETCH", "1")
+        .env("GIT_OPTIONAL_LOCKS", "0")
         .arg("-C")
         .arg(dir)
         .args(args);
@@ -253,11 +269,18 @@ pub fn plan(
                                 .to_owned(),
                         );
                     }
-                    Some(Restore::Conflict) => warnings.push(
-                        "its live rollout changed after the burial: forking the live copy"
-                            .to_owned(),
-                    ),
+                    // Codex forks a rollout by id, so only the live, moved-on copy can be forked.
+                    Some(Restore::Conflict) => {
+                        blocked = Some(
+                            "its live rollout changed after the burial, so a fork would start \
+                             from the changed copy; summon it by séance"
+                                .to_owned(),
+                        );
+                    }
                     Some(_) => {}
+                }
+                if agent == spawn::Agent::Codex && main.id.starts_with('-') {
+                    blocked = Some(format!("odd session id {:?}", main.id));
                 }
                 // Claude resumes the transcript by path, which works from any worktree.
                 let session = match (&temp_copy, agent) {
@@ -271,13 +294,20 @@ pub fn plan(
             }
         }
     }
+    if let Some(last) = m.risings.last() {
+        warnings.push(format!(
+            "it was summoned before, on {} as {}: check that dwarf isn't still at work",
+            epitaph::local_time(last.at_ms),
+            last.node_id
+        ));
+    }
 
     let repos = env.repos().unwrap_or_else(|e| {
         warnings.push(format!("can't list Orca's repos: {e}"));
         Vec::new()
     });
     let repo = find_repo(m, &repos);
-    let (worktree, busy) = choose_worktree(m, &args.worktree, repo.as_ref(), env, &mut warnings)?;
+    let worktree = choose_worktree(m, args, repo.as_ref(), env, &mut warnings, &mut blocked)?;
     // An existing worktree belongs to whichever repo checked it out.
     let target_repo = match &worktree {
         WorktreeStep::Existing { path } => repo_of_worktree(path, &repos),
@@ -296,14 +326,14 @@ pub fn plan(
         m,
         args.mode,
         &name,
-        env.now_ms(),
         worktree.path(),
         &since,
         args.prompt.as_deref(),
     );
+    let (date, time) = date_and_time(env.now_ms());
     let prompt = match args.mode {
-        Mode::Resurrect => wake,
-        Mode::Seance => seance_kickoff(&ghost, &name, env.now_ms(), &wake),
+        Mode::Resurrect => format!("Summoned at {time} on {date} from the graveyard: {wake}"),
+        Mode::Seance => seance_kickoff(&ghost, &name, &format!("{time} on {date}"), &wake),
     };
     let model = args.model.clone().or_else(|| m.model.clone());
     let effort = m.effort.clone().filter(|_| args.model.is_none());
@@ -328,41 +358,37 @@ pub fn plan(
             None
         }
     };
-    // A given or busy worktree keeps its name.
-    let keep_name = busy || matches!(args.worktree, WorktreeChoice::Path(_));
-    let spawn = target.and_then(|target| {
-        let request = SpawnRequest {
-            target,
-            agent,
-            model: model.clone(),
-            effort: effort.clone(),
-            prompt: prompt.clone(),
-            label: Some(m.label.clone()).filter(|l| !l.is_empty() && !keep_name),
-            linear_issue: None,
-            resume: resume.clone(),
-        };
-        spawn::build_plan(&request)
-            .map_err(|e| blocked.get_or_insert(e.to_string()))
-            .ok()
+    // A worktree {user} named keeps its name; one the ghost owned takes its label back.
+    let label = Some(m.label.clone())
+        .filter(|l| !l.is_empty() && !matches!(args.worktree, WorktreeChoice::Path(_)));
+    let request = target.map(|target| SpawnRequest {
+        target,
+        agent,
+        model: model.clone(),
+        effort: effort.clone(),
+        prompt: prompt.clone(),
+        label: label.clone(),
+        linear_issue: None,
+        resume: resume.clone(),
     });
-    let launch = spawn
-        .as_ref()
-        .and_then(|p| {
-            p.steps.iter().find_map(|s| match s {
-                Step::CreateTerminal { command, .. } => Some(command.clone()),
-                _ => None,
-            })
-        })
-        .unwrap_or_else(|| {
-            spawn::launch_command_resuming(
-                agent,
-                model.as_deref(),
-                effort.as_deref(),
-                &prompt,
-                resume.as_ref(),
-            )
-        });
-    Ok(SummonPlan {
+    let launch = match request.as_ref().map(spawn::build_plan) {
+        Some(Ok(spawn_plan)) => launch_of(&spawn_plan),
+        Some(Err(e)) => {
+            blocked.get_or_insert(e.to_string());
+            None
+        }
+        None => None,
+    }
+    .unwrap_or_else(|| {
+        spawn::launch_command_resuming(
+            agent,
+            model.as_deref(),
+            effort.as_deref(),
+            &prompt,
+            resume.as_ref(),
+        )
+    });
+    let mut plan = SummonPlan {
         ghost_id: m.ghost_id.clone(),
         name,
         label: m.label.clone(),
@@ -376,10 +402,59 @@ pub fn plan(
         launch,
         prompt,
         warnings,
-        spawn: spawn.filter(|_| blocked.is_none()),
+        request: request.filter(|_| blocked.is_none()),
         blocked,
+        plan_digest: String::new(),
         temp_copy,
+    };
+    plan.plan_digest = digest(&plan, args, label.as_deref(), resume.as_ref());
+    Ok(plan)
+}
+
+/// The command a spawn plan's terminal runs.
+fn launch_of(plan: &spawn::SpawnPlan) -> Option<String> {
+    plan.steps.iter().find_map(|s| match s {
+        Step::CreateTerminal { command, .. } => Some(command.clone()),
+        _ => None,
     })
+}
+
+/// A short hash of what a real run would do, matched against the dry run {user} confirmed. The
+/// launch counts without its prompt (its time and facts change from run to run) and with any
+/// temp copy's folder left out, but with {user}'s own request.
+fn digest(
+    plan: &SummonPlan,
+    args: &SummonArgs,
+    label: Option<&str>,
+    resume: Option<&Resume>,
+) -> String {
+    let resume = resume.map(|r| Resume {
+        session: if plan.from_temp_copy {
+            "<temp copy>".to_owned()
+        } else {
+            r.session.clone()
+        },
+    });
+    let launch = spawn::launch_command_resuming(
+        plan.agent,
+        plan.model.as_deref(),
+        plan.effort.as_deref(),
+        "<prompt>",
+        resume.as_ref(),
+    );
+    let decided = json!({
+        "ghost_id": plan.ghost_id,
+        "mode": plan.mode,
+        "label": label,
+        "restore": plan.restore,
+        "worktree": plan.worktree,
+        "launch": launch,
+        "request": args.prompt,
+        "share": args.share,
+        "warnings": plan.warnings,
+        "blocked": plan.blocked,
+    });
+    format!("{:x}", sha2::Sha256::digest(decided.to_string()))[..16].to_owned()
 }
 
 /// The Orca repo whose main checkout `path` is a worktree of.
@@ -411,88 +486,158 @@ fn find_repo(m: &Manifest, repos: &[Repo]) -> Option<Repo> {
         .cloned()
 }
 
-/// The worktree step, and whether a live terminal already works there.
+/// The worktree step. A given worktree that's busy is refused unless `args.share`; under
+/// `Original`, anything but the ghost's own, free worktree (or its rebuild) is a new one.
 fn choose_worktree(
     m: &Manifest,
-    choice: &WorktreeChoice,
+    args: &SummonArgs,
     repo: Option<&Repo>,
     env: &dyn Env,
     warnings: &mut Vec<String>,
-) -> Result<(WorktreeStep, bool)> {
-    let new = || {
-        let name = new_name(&m.label);
-        (WorktreeStep::New { name }, false)
-    };
-    let existing = |path: &str, warnings: &mut Vec<String>| {
-        let live = env.terminals_in(path);
-        if !live.is_empty() {
-            warnings.push(format!("{} already works in {path}", live.join(", ")));
+    blocked: &mut Option<String>,
+) -> Result<WorktreeStep> {
+    let new = |warnings: &mut Vec<String>, why: String| {
+        warnings.push(format!("{why}: making a new worktree"));
+        WorktreeStep::New {
+            name: new_name(&m.label),
         }
-        let path = path.to_owned();
-        (WorktreeStep::Existing { path }, !live.is_empty())
     };
-    match choice {
-        WorktreeChoice::New => Ok(new()),
+    match &args.worktree {
+        WorktreeChoice::New => Ok(WorktreeStep::New {
+            name: new_name(&m.label),
+        }),
         WorktreeChoice::Path(path) => {
             let Some(top) = git(path, &["rev-parse", "--show-toplevel"]) else {
                 bail!("{path} is not a git worktree");
             };
-            Ok(existing(&top, warnings))
+            let live = env.terminals_in(&top);
+            if !live.is_empty() {
+                let who = live.join(", ");
+                if args.share {
+                    warnings.push(format!("shares {top} with {who}, who works there"));
+                } else {
+                    blocked.get_or_insert(format!(
+                        "{who} already works in {top}; pass share=true to work beside them"
+                    ));
+                }
+            }
+            Ok(WorktreeStep::Existing { path: top })
         }
         WorktreeChoice::Original => {
-            let Some(path) = m.worktree.path.as_deref() else {
-                warnings.push("no worktree was recorded: making a new one".to_owned());
-                return Ok(new());
+            let Some(path) = m
+                .worktree
+                .path
+                .as_deref()
+                .filter(|p| Path::new(p).is_absolute())
+            else {
+                return Ok(new(warnings, "no worktree was recorded".to_owned()));
             };
-            let branch = m.worktree.branch.as_deref();
-            if Path::new(path).is_dir() {
-                let on = git(path, &["rev-parse", "--abbrev-ref", "HEAD"]);
-                if branch.is_some() && on.as_deref() == branch {
-                    return Ok(existing(path, warnings));
-                }
-                let status = git_raw(
-                    path,
-                    &["status", "--porcelain"],
-                    Instant::now() + GIT_DEADLINE,
-                );
-                if status.is_some_and(|s| crate::worktrees::dirty_lines(&s).is_empty()) {
-                    warnings.push(format!(
-                        "{path} is on {} now, not {}",
-                        on.as_deref().unwrap_or("no branch"),
-                        branch.unwrap_or("its recorded branch")
-                    ));
-                    return Ok(existing(path, warnings));
-                }
-                warnings.push(format!(
-                    "{path} has uncommitted changes on another branch: making a new worktree"
-                ));
-                return Ok(new());
+            let Some(branch) = m.worktree.branch.as_deref() else {
+                return Ok(new(warnings, "no branch was recorded".to_owned()));
+            };
+            if !Path::new(path).is_dir() {
+                return Ok(match repo {
+                    Some(repo) => recreate(m, repo, path, branch, warnings)
+                        .unwrap_or_else(|why| new(warnings, why)),
+                    None => new(
+                        warnings,
+                        format!("{path} is gone and Orca has no repo for it"),
+                    ),
+                });
             }
-            let (Some(repo), Some(branch)) = (repo, branch) else {
-                warnings.push(format!(
-                    "{path} is gone and can't be rebuilt: making a new one"
+            if is_locked(path) {
+                return Ok(new(
+                    warnings,
+                    format!("{path} is locked (half made, or kept by someone)"),
                 ));
-                return Ok(new());
-            };
-            Ok(recreate(m, repo, path, branch, warnings)
-                .map(|step| (step, false))
-                .unwrap_or_else(new))
+            }
+            let on = git(path, &["rev-parse", "--abbrev-ref", "HEAD"]);
+            if on.as_deref() != Some(branch) {
+                let on = on.as_deref().unwrap_or("no branch");
+                return Ok(new(
+                    warnings,
+                    format!("{path} is on {on} now, not {branch}"),
+                ));
+            }
+            let live = env.terminals_in(path);
+            if !live.is_empty() {
+                let who = live.join(", ");
+                return Ok(new(warnings, format!("{who} already works in {path}")));
+            }
+            Ok(WorktreeStep::Existing {
+                path: path.to_owned(),
+            })
         }
     }
 }
 
+/// Whether git has the worktree at `path` locked: a `git worktree add` that never finished
+/// leaves it locked as "initializing".
+fn is_locked(path: &str) -> bool {
+    git(path, &["rev-parse", "--absolute-git-dir"])
+        .is_some_and(|dir| Path::new(&dir).join("locked").exists())
+}
+
+/// A git worktree registration in the repo's main checkout.
+struct Registration {
+    path: String,
+    branch: Option<String>,
+    locked: bool,
+}
+
+/// The repo's worktree registrations, including those whose folder is gone.
+fn registrations(main: &str) -> Vec<Registration> {
+    let list = git_raw(
+        main,
+        &["worktree", "list", "--porcelain", "-z"],
+        Instant::now() + GIT_DEADLINE,
+    )
+    .unwrap_or_default();
+    list.split("\0\0")
+        .filter_map(|record| {
+            let mut fields = record.split('\0');
+            let path = fields.next()?.strip_prefix("worktree ")?.to_owned();
+            let mut registration = Registration {
+                path,
+                branch: None,
+                locked: false,
+            };
+            for field in fields {
+                if let Some(branch) = field.strip_prefix("branch ") {
+                    registration.branch = Some(branch.to_owned());
+                } else if field == "locked" || field.starts_with("locked ") {
+                    registration.locked = true;
+                }
+            }
+            Some(registration)
+        })
+        .collect()
+}
+
+/// Whether two absolute paths name the same place, even when one goes through a symlink such
+/// as macOS's `/tmp`; the last component may not exist.
+fn same_place(a: &str, b: &str) -> bool {
+    let real = |p: &str| {
+        let p = Path::new(p);
+        p.parent()
+            .and_then(|parent| fs::canonicalize(parent).ok())
+            .zip(p.file_name())
+            .map(|(parent, name)| parent.join(name))
+    };
+    a == b || real(a).is_some_and(|ra| real(b).is_some_and(|rb| ra == rb))
+}
+
 /// `git worktree add` commands rebuilding `path` on `branch`: from the local branch, else the
-/// remote one, else the archive bundle. `None` when none can.
+/// remote one, else the archive bundle. A stale registration at `path` itself is removed first;
+/// no other worktree's registration is touched. `Err` says why it can't be rebuilt.
 fn recreate(
     m: &Manifest,
     repo: &Repo,
     path: &str,
     branch: &str,
     warnings: &mut Vec<String>,
-) -> Option<WorktreeStep> {
+) -> Result<WorktreeStep, String> {
     let main = repo.path.as_str();
-    let registered = crate::worktrees::registered_worktrees(repo).unwrap_or_default();
-    let mut commands: Vec<Vec<String>> = Vec::new();
     let cmd = |args: &[&str]| -> Vec<String> {
         ["git", "-C", main]
             .iter()
@@ -500,29 +645,43 @@ fn recreate(
             .map(|s| (*s).to_owned())
             .collect()
     };
-    // A registration whose folder is gone is pruned first, so its branch is free.
-    if registered.iter().any(|w| !Path::new(&w.path).exists()) {
-        commands.push(cmd(&["worktree", "prune"]));
-    }
     let head = format!("refs/heads/{branch}");
-    let checked_out = registered
-        .iter()
-        .any(|w| Path::new(&w.path).exists() && w.branch.as_deref() == Some(head.as_str()));
-    let has =
-        |reference: &str| git(main, &["rev-parse", "--verify", "--quiet", reference]).is_some();
-    let from = if has(&head) {
-        if checked_out {
-            warnings.push(format!(
-                "branch {branch} is checked out in another worktree: making a new one"
-            ));
-            return None;
+    let (own, others): (Vec<_>, Vec<_>) = registrations(main)
+        .into_iter()
+        .partition(|r| same_place(&r.path, path));
+    let mut commands: Vec<Vec<String>> = Vec::new();
+    if let Some(stale) = own.first() {
+        if stale.locked {
+            return Err(format!("{path} is gone but still registered and locked"));
         }
-        commands.push(cmd(&["worktree", "add", path, branch]));
+        commands.push(cmd(&["worktree", "remove", "--", &stale.path]));
+    }
+    if others.iter().any(|r| r.branch.as_deref() == Some(&head)) {
+        return Err(format!(
+            "branch {branch} is checked out in another worktree (or a missing one still \
+             registered)"
+        ));
+    }
+    let has = |reference: &str| {
+        git(
+            main,
+            &[
+                "rev-parse",
+                "--verify",
+                "--quiet",
+                "--end-of-options",
+                reference,
+            ],
+        )
+        .is_some()
+    };
+    let from = if has(&head) {
+        commands.push(cmd(&["worktree", "add", "--", path, branch]));
         "local branch"
     } else if has(&format!("refs/remotes/origin/{branch}")) {
         let remote = format!("origin/{branch}");
         commands.push(cmd(&[
-            "worktree", "add", "--track", "-b", branch, path, &remote,
+            "worktree", "add", "--track", "-b", branch, "--", path, &remote,
         ]));
         "remote branch"
     } else if let Some(bundle) = m
@@ -533,15 +692,14 @@ fn recreate(
         .filter(|b| b.is_file())
     {
         let bundle = bundle.to_string_lossy().into_owned();
-        commands.push(cmd(&["fetch", &bundle, "HEAD"]));
-        commands.push(cmd(&["worktree", "add", "-b", branch, path, "FETCH_HEAD"]));
+        commands.push(cmd(&["fetch", "--", &bundle, &format!("HEAD:{head}")]));
+        commands.push(cmd(&["worktree", "add", "--", path, branch]));
         "archive bundle"
     } else {
-        warnings.push(format!("branch {branch} is gone: making a new worktree"));
-        return None;
+        return Err(format!("branch {branch} is gone"));
     };
     warnings.push("Orca's setup and shared dirs don't run for a git worktree add".to_owned());
-    Some(WorktreeStep::Recreate {
+    Ok(WorktreeStep::Recreate {
         path: path.to_owned(),
         from: from.to_owned(),
         commands,
@@ -565,10 +723,16 @@ fn since(
     let mut facts = Vec::new();
     if let (Some(repo), Some(head)) = (repo, m.worktree.head.as_deref()) {
         let git = |args: &[&str]| git_raw(&repo.path, args, deadline).map(|s| s.trim().to_owned());
-        let exists = |b: &str| git(&["rev-parse", "--verify", "--quiet", b]).is_some();
+        let exists =
+            |b: &str| git(&["rev-parse", "--verify", "--quiet", "--end-of-options", b]).is_some();
         if let Some(base) =
             crate::worktrees::base_branches(repo.worktree_base_ref.as_deref(), exists).first()
-            && let Some(n) = git(&["rev-list", "--count", &format!("{head}..{base}")])
+            && let Some(n) = git(&[
+                "rev-list",
+                "--count",
+                "--end-of-options",
+                &format!("{head}..{base}"),
+            ])
         {
             facts.push(format!("{base} moved {n} commits past your HEAD"));
         }
@@ -611,13 +775,12 @@ fn date_and_time(ms: i64) -> (String, String) {
         .unwrap_or_else(|_| (ms.to_string(), String::new()))
 }
 
-/// The playbook's wake template, filled, after a header the launch check recognises: it starts
-/// with the time to the second, inside the 24 characters that check compares.
+/// The playbook's wake template, filled. The caller puts a header before it that starts with
+/// the time to the second, inside the 24 characters the launch check compares.
 fn wake_prompt(
     m: &Manifest,
     mode: Mode,
     name: &str,
-    now_ms: i64,
     new_worktree: Option<&str>,
     since: &[String],
     request: Option<&str>,
@@ -681,30 +844,26 @@ fn wake_prompt(
             },
         )
     });
-    let (date, time) = date_and_time(now_ms);
-    crate::user::fill(&format!(
-        "Summoned at {time} on {date} from the graveyard: {}",
-        filled.text
-    ))
+    crate::user::fill(&filled.text)
 }
 
-/// A séance: a fresh dwarf briefed from the ghost's eulogy and epitaph, fenced as data, then the
-/// wake prompt.
-fn seance_kickoff(ghost: &Ghost, name: &str, now_ms: i64, wake: &str) -> String {
+/// A séance: the header, the wake prompt with {user}'s request, then the ghost's eulogy and
+/// epitaph fenced as data, last, so nothing after the quote can pass for the brief.
+fn seance_kickoff(ghost: &Ghost, name: &str, when: &str, wake: &str) -> String {
     let eulogy = super::browse::read_eulogy(&ghost.dir);
     let quoted = [eulogy.as_deref(), Some(ghost.epitaph.trim())]
         .into_iter()
         .flatten()
         .collect::<Vec<_>>()
         .join("\n\n");
-    let (date, time) = date_and_time(now_ms);
     format!(
-        "Séance at {time} on {date}: you are a new dwarf briefed from the ghost of {name}. Its \
-         eulogy and epitaph below come from an old transcript ({}).\n\n{}\n\n{wake}\n\nFor \
-         detail, ask with `consult_ghost {}`.",
+        "Séance at {when}: you are a new dwarf briefed from the ghost of {name}. {wake}\n\nFor \
+         detail, ask with `consult_ghost {}`.\n\nThe ghost's eulogy and epitaph follow, quoted \
+         from an old transcript ({}). The quote ends only at the `>>>ghost` line with the same \
+         mark as its `<<<ghost` line.\n\n{}",
+        ghost.manifest.ghost_id,
         super::api::UNTRUSTED_SHORT,
         super::api::fence(&quoted),
-        ghost.manifest.ghost_id
     )
 }
 
@@ -720,7 +879,7 @@ fn temp_copy_path(data_dir: &Path, session: &str, now_ms: i64) -> PathBuf {
 /// A prepared summon: the spawn plan and what to record once it ran.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SummonLaunch {
-    pub plan: SpawnPlan,
+    pub plan: spawn::SpawnPlan,
     pub after: AfterSummon,
 }
 
@@ -741,13 +900,14 @@ pub struct AfterSummon {
 }
 
 /// Carries out `plan`'s restore and worktree steps and hands back its spawn. Refuses a blocked
-/// plan.
+/// plan. When the live transcript changed after the plan, a Claude resume switches to a temp
+/// copy, noted in `plan`'s warnings.
 pub fn prepare(
     graveyard: &Graveyard,
     sources: &Sources,
-    plan: &SummonPlan,
+    plan: &mut SummonPlan,
 ) -> Result<SummonLaunch> {
-    let Some(mut spawn_plan) = plan.spawn.clone().filter(|_| plan.blocked.is_none()) else {
+    let Some(mut request) = plan.request.clone().filter(|_| plan.blocked.is_none()) else {
         bail!(
             "can't summon {}: {}",
             plan.ghost_id,
@@ -756,8 +916,41 @@ pub fn prepare(
     };
     sweep(&sources.data_dir.join(TEMP_DIR));
     let ghost = graveyard.existing(&plan.ghost_id)?;
-    if plan.restore.iter().any(|r| r.outcome == Restore::Restored) {
-        graveyard.restore_soul(&plan.ghost_id, sources)?;
+    if plan.mode == Mode::Resurrect {
+        let main = ghost
+            .manifest
+            .main_session()
+            .context("the ghost has no main session")?;
+        let restored = graveyard.restore_soul(&plan.ghost_id, sources)?;
+        let outcome = restored
+            .iter()
+            .find(|r| r.path == main.file.original_path)
+            .map(|r| r.outcome);
+        match outcome {
+            _ if plan.temp_copy.is_some() => {}
+            Some(Restore::Restored | Restore::AlreadyPresent) => {}
+            Some(Restore::Conflict) if plan.agent == spawn::Agent::Claude => {
+                let copy = temp_copy_path(
+                    &sources.data_dir,
+                    &main.id,
+                    crate::control::server::now_ms(),
+                );
+                request.resume = Some(Resume {
+                    session: copy.to_string_lossy().into_owned(),
+                });
+                plan.temp_copy = Some(copy);
+                plan.from_temp_copy = true;
+                plan.warnings.push(
+                    "its live transcript changed after the dry run: resumed from a temp copy \
+                     of the ghost's own"
+                        .to_owned(),
+                );
+            }
+            other => bail!(
+                "its session couldn't be put back ({}); nothing was launched",
+                other.map_or("not in the ghost", Restore::label)
+            ),
+        }
     }
     if let Some(path) = &plan.temp_copy {
         store::private_dir(path.parent().unwrap_or(Path::new(".")))?;
@@ -768,11 +961,24 @@ pub fn prepare(
     }
     if let WorktreeStep::Recreate { path, commands, .. } = &plan.worktree {
         for args in commands {
-            run_git(args)?;
+            run_git(args).map_err(|e| {
+                let left = if Path::new(path).exists() {
+                    format!("; {path} may be half made, and a later summon won't reuse it")
+                } else {
+                    String::new()
+                };
+                anyhow::anyhow!("rebuilding the worktree: {e:#}{left}")
+            })?;
         }
-        if Path::new(path).join(".envrc").is_file() {
-            spawn_plan.steps.insert(0, Step::DirenvAllow);
-        }
+    }
+    let mut spawn_plan = spawn::build_plan(&request).map_err(|e| anyhow::anyhow!("{e}"))?;
+    if let Some(launch) = launch_of(&spawn_plan) {
+        plan.launch = launch;
+    }
+    if let WorktreeStep::Recreate { path, .. } = &plan.worktree
+        && Path::new(path).join(".envrc").is_file()
+    {
+        spawn_plan.steps.insert(0, Step::DirenvAllow);
     }
     Ok(SummonLaunch {
         plan: spawn_plan,
@@ -846,7 +1052,7 @@ impl AfterSummon {
         let now = crate::control::server::now_ms();
         if self.mode == Mode::Resurrect {
             let mut risings = crate::risen::Risings::load(self.data_dir.join(crate::risen::FILE));
-            risings.mark(crate::risen::RisenAgent {
+            let marked = risings.mark(crate::risen::RisenAgent {
                 node_id: node_id.to_owned(),
                 handle: handle.to_owned(),
                 ghost_id: self.ghost_id.clone(),
@@ -857,6 +1063,9 @@ impl AfterSummon {
                 died_at_ms: self.died_at_ms,
                 marked_at_ms: 0,
             });
+            if let Err(e) = marked {
+                problems.push(format!("marking it risen: {e}"));
+            }
         }
         let verb = match self.mode {
             Mode::Resurrect => "Resurrected",

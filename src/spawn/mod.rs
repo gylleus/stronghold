@@ -30,7 +30,7 @@ pub use catalog::Catalog;
 pub use exec::{SpawnEvent, SpawnOutcome, SpawnRunner, StepStatus};
 pub use resolve::{LiveAgent, ModeName, NameConflict, SpawnArgs, name_conflict, new_worktree_of};
 pub use settings::{DwarfSettings, SpawnSettings};
-pub use verify::{Expect, ScreenVerdict, classify_screen, codex_approvals_on};
+pub use verify::{Expect, ScreenVerdict, classify_screen, codex_approvals_on, cwd_choice};
 
 /// How long `terminal wait --for tui-idle` waits after launch. An agent that took its prompt
 /// is busy, not idle, so this is short and running out is not an error.
@@ -174,6 +174,8 @@ pub enum Step {
         expect: Expect,
         /// Whether this launch permits accepting the bypass-permissions warning.
         allow_bypass: bool,
+        /// The launch resumes or forks a session, so Codex may ask which directory it uses.
+        resumes: bool,
     },
     /// Close the plain shell Orca opens in a new worktree next to the agent's terminal, so no
     /// empty terminal is left behind.
@@ -426,6 +428,7 @@ pub fn build_plan(request: &SpawnRequest) -> Result<SpawnPlan, PlanError> {
             Expect::Prompt(prompt.clone())
         },
         allow_bypass: true,
+        resumes: resume.is_some(),
     };
     let wait = Step::WaitIdle {
         timeout_ms: WAIT_IDLE_MS,
@@ -591,6 +594,7 @@ pub fn build_plan(request: &SpawnRequest) -> Result<SpawnPlan, PlanError> {
                 boot.push(Step::Verify {
                     expect: Expect::Ready,
                     allow_bypass: true,
+                    resumes: false,
                 });
                 steps.splice(1..1, boot);
             }
@@ -598,6 +602,7 @@ pub fn build_plan(request: &SpawnRequest) -> Result<SpawnPlan, PlanError> {
             steps.push(Step::Verify {
                 expect: Expect::AnyInput,
                 allow_bypass: true,
+                resumes: false,
             });
             if new_worktree {
                 steps.push(Step::CloseStartupShell);

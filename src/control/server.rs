@@ -165,7 +165,9 @@ fn dispatch(backend: &Backend, method: &str, params: &Value) -> Result<Value, Co
                     _ => e,
                 })
         };
-        return request?.run_with(Some(&spawn)).map(|reply| reply.json());
+        return request?
+            .run_with(Some(&spawn), Some(started + SUMMON_BUDGET))
+            .map(|reply| reply.json());
     }
     if let Some(command) = ControlCommand::parse(method, params) {
         return backend.commands.execute(command?);

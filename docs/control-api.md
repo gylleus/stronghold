@@ -706,13 +706,17 @@ window is busy; a summon's spawn runs in the app.
   third fails and should be retried shortly.
 - `graveyard_pin {"ghost_id", "pinned"}` → `{"ghost_id", "pinned"}`.
 - `graveyard_summon {"ghost_id", "mode"?: "resurrect"|"seance", "worktree"?: "original"|"new"|<path>,
-  "prompt"?, "model"?, "dry_run"? (default true)}`. A dry run → the plan `{ghost_id, name, label,
-  mode, agent, model, effort, restore: [{path, outcome}], from_temp_copy, worktree: {kind:
-  existing|recreate|new, …}, launch, prompt, warnings, blocked, untrusted, dry_run: true}`; a
-  plan with `blocked` set is refused for real. `dry_run: false` restores, rebuilds the worktree
-  and spawns through the app → the `spawn` reply (`node`, `handle`, `worktree_path`,
+  "share"? (only with a path), "prompt"?, "model"?, "dry_run"? (default true), "plan_digest"?}`.
+  A dry run → the plan `{ghost_id, name, label, mode, agent, model, effort, restore: [{path,
+  outcome}], from_temp_copy, worktree: {kind: existing|recreate|new, …}, launch, prompt,
+  warnings, blocked, plan_digest, untrusted, dry_run: true}`; a plan with `blocked` set is
+  refused for real. `dry_run: false` needs the same arguments plus the dry run's `plan_digest`
+  (`invalid_params` without it). It replans, refuses with `refused` and the new plan's text when
+  the digest differs or another summon of the ghost is running, and stops with `timeout`,
+  changing nothing more, once the client's wait is spent. Otherwise it restores, rebuilds the
+  worktree and spawns through the app → the `spawn` reply (`node`, `handle`, `worktree_path`,
   `verified`, `notes`) plus `problems` (recording the rising), `ghost_id`, `name`, `mode`,
-  `worktree`, `dry_run: false`.
+  `worktree`, `warnings`, `blocked`, `dry_run: false`.
 - `graveyard_forget {"ghost_id", "keep_epitaph"? (default true)}` →
   `{"ghost_id", "forgotten": true, "epitaph_kept"}`.
 

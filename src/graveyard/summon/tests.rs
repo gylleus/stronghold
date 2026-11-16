@@ -157,9 +157,11 @@ fn args(ghost_id: &str) -> SummonArgs {
         ghost_id: ghost_id.into(),
         mode: Mode::Resurrect,
         worktree: WorktreeChoice::Original,
+        share: false,
         prompt: None,
         model: None,
         dry_run: true,
+        plan_digest: None,
     }
 }
 
@@ -212,13 +214,21 @@ fn an_existing_clean_worktree_is_reused_and_the_session_forked_by_id() {
     assert!(!p.prompt.contains('<'), "no placeholder left: {}", p.prompt);
     assert!(!p.prompt.contains('\n'), "one paragraph: {}", p.prompt);
 
+    // Someone works there now: never a second dwarf in the same worktree.
     let mut live = repos.env();
     live.live = vec!["term_busy".into()];
     let p = plan(&fx.graveyard, &fx.sources, &args(&g.ghost_id), &live).unwrap();
     assert!(
+        matches!(p.worktree, WorktreeStep::New { .. }),
+        "{:?}",
+        p.worktree
+    );
+    assert!(
         p.warnings
             .iter()
-            .any(|w| w.contains("term_busy already works"))
+            .any(|w| w.contains("term_busy already works")),
+        "{:?}",
+        p.warnings
     );
 }
 
@@ -236,7 +246,7 @@ fn a_dirty_worktree_on_another_branch_gets_a_new_one() {
             name: "feature-x-risen".into()
         }
     );
-    assert!(p.warnings.iter().any(|w| w.contains("uncommitted changes")));
+    assert!(p.warnings.iter().any(|w| w.contains("is on elsewhere now")));
 }
 
 #[test]
@@ -254,7 +264,16 @@ fn a_removed_worktree_is_rebuilt_at_its_path_from_the_best_source() {
             .collect()
     };
 
-    // Deleted by hand: still registered, so it is pruned first; the local branch is there.
+    // An archive like P2's, of the worktree's HEAD.
+    let bundle_dir = repos.main.parent().unwrap().join("archive");
+    fs::create_dir_all(&bundle_dir).unwrap();
+    let bundle = bundle_dir
+        .join("branch.bundle")
+        .to_string_lossy()
+        .into_owned();
+    run(&repos.wt, &["bundle", "create", "-q", &bundle, "HEAD"]);
+
+    // Deleted by hand: its own registration alone is removed first; the local branch is there.
     fs::remove_dir_all(&repos.wt).unwrap();
     let p = plan_of(&fx, &repos, &args(&g.ghost_id));
     assert_eq!(
@@ -263,12 +282,12 @@ fn a_removed_worktree_is_rebuilt_at_its_path_from_the_best_source() {
             path: wt.clone(),
             from: "local branch".into(),
             commands: vec![
-                git_c(&["worktree", "prune"]),
-                git_c(&["worktree", "add", &wt, BRANCH]),
+                git_c(&["worktree", "remove", "--", &wt]),
+                git_c(&["worktree", "add", "--", &wt, BRANCH]),
             ],
         }
     );
-    run(&repos.main, &["worktree", "prune"]);
+    run(&repos.main, &["worktree", "remove", "--", &wt]);
 
     // Only a remote branch.
     let head = run(&repos.main, &["rev-parse", BRANCH]);
@@ -280,18 +299,6 @@ fn a_removed_worktree_is_rebuilt_at_its_path_from_the_best_source() {
             &head,
         ],
     );
-    let bundle_dir = repos.main.parent().unwrap().join("archive");
-    fs::create_dir_all(&bundle_dir).unwrap();
-    run(
-        &repos.main,
-        &[
-            "bundle",
-            "create",
-            "-q",
-            bundle_dir.join("branch.bundle").to_str().unwrap(),
-            BRANCH,
-        ],
-    );
     run(&repos.main, &["branch", "-q", "-D", BRANCH]);
     let p = plan_of(&fx, &repos, &args(&g.ghost_id));
     let remote = format!("origin/{BRANCH}");
@@ -301,7 +308,7 @@ fn a_removed_worktree_is_rebuilt_at_its_path_from_the_best_source() {
             path: wt.clone(),
             from: "remote branch".into(),
             commands: vec![git_c(&[
-                "worktree", "add", "--track", "-b", BRANCH, &wt, &remote
+                "worktree", "add", "--track", "-b", BRANCH, "--", &wt, &remote
             ])],
         }
     );
@@ -317,29 +324,36 @@ fn a_removed_worktree_is_rebuilt_at_its_path_from_the_best_source() {
             Ok(())
         })
         .unwrap();
-    let p = plan_of(&fx, &repos, &args(&g.ghost_id));
-    let bundle = bundle_dir
-        .join("branch.bundle")
-        .to_string_lossy()
-        .into_owned();
+    let mut p = plan_of(&fx, &repos, &args(&g.ghost_id));
+    let refspec = format!("HEAD:refs/heads/{BRANCH}");
     assert_eq!(
         p.worktree,
         WorktreeStep::Recreate {
             path: wt.clone(),
             from: "archive bundle".into(),
             commands: vec![
-                git_c(&["fetch", &bundle, "HEAD"]),
-                git_c(&["worktree", "add", "-b", BRANCH, &wt, "FETCH_HEAD"]),
+                git_c(&["fetch", "--", &bundle, &refspec]),
+                git_c(&["worktree", "add", "--", &wt, BRANCH]),
             ],
         }
     );
     assert!(p.warnings.iter().any(|w| w.contains("archived at")));
 
     // Nothing left: a new worktree.
-    fs::remove_dir_all(&bundle_dir).unwrap();
-    let p = plan_of(&fx, &repos, &args(&g.ghost_id));
-    assert!(matches!(p.worktree, WorktreeStep::New { .. }));
-    assert!(p.warnings.iter().any(|w| w.contains("is gone")));
+    let kept = repos.main.parent().unwrap().join("kept.bundle");
+    fs::rename(&bundle, &kept).unwrap();
+    let none = plan_of(&fx, &repos, &args(&g.ghost_id));
+    assert!(matches!(none.worktree, WorktreeStep::New { .. }));
+    assert!(none.warnings.iter().any(|w| w.contains("is gone")));
+
+    // The bundle rebuild runs: into the branch's own ref, never the checkout's FETCH_HEAD.
+    fs::rename(&kept, &bundle).unwrap();
+    prepare(&fx.graveyard, &fx.sources, &mut p).unwrap();
+    assert_eq!(run(&repos.wt, &["branch", "--show-current"]), BRANCH);
+    assert_eq!(
+        run(&repos.wt, &["rev-parse", "--short", "HEAD"]),
+        repos.head
+    );
 }
 
 #[test]
@@ -354,8 +368,8 @@ fn a_rebuild_actually_runs_and_targets_the_worktree_by_its_orca_id() {
         &repos.main,
         &["worktree", "remove", repos.wt.to_str().unwrap()],
     );
-    let p = plan_of(&fx, &repos, &args(&g.ghost_id));
-    let launch = prepare(&fx.graveyard, &fx.sources, &p).unwrap();
+    let mut p = plan_of(&fx, &repos, &args(&g.ghost_id));
+    let launch = prepare(&fx.graveyard, &fx.sources, &mut p).unwrap();
     assert_eq!(run(&repos.wt, &["branch", "--show-current"]), BRANCH);
     let wt = repos.wt();
     assert_eq!(
@@ -413,9 +427,9 @@ fn new_and_given_worktrees() {
         repos: Vec::new(),
         live: Vec::new(),
     };
-    let p = plan(&fx.graveyard, &fx.sources, &new, &none).unwrap();
+    let mut p = plan(&fx.graveyard, &fx.sources, &new, &none).unwrap();
     assert!(p.blocked.is_some() && !p.launch.is_empty());
-    assert!(prepare(&fx.graveyard, &fx.sources, &p).is_err());
+    assert!(prepare(&fx.graveyard, &fx.sources, &mut p).is_err());
 }
 
 #[test]
@@ -428,7 +442,7 @@ fn a_live_transcript_that_moved_on_is_forked_from_a_temp_copy_of_the_ghost() {
     let original = fs::read(&main.file.original_path).unwrap();
     fs::write(&main.file.original_path, "moved on\n").unwrap();
 
-    let p = plan_of(&fx, &repos, &args(&g.ghost_id));
+    let mut p = plan_of(&fx, &repos, &args(&g.ghost_id));
     assert!(p.from_temp_copy);
     let temp = fx
         .sources
@@ -443,7 +457,7 @@ fn a_live_transcript_that_moved_on_is_forked_from_a_temp_copy_of_the_ghost() {
     );
     assert!(p.warnings.iter().any(|w| w.contains("temp copy")));
 
-    let launch = prepare(&fx.graveyard, &fx.sources, &p).unwrap();
+    let launch = prepare(&fx.graveyard, &fx.sources, &mut p).unwrap();
     assert_eq!(launch.after.temp_copy.as_deref(), Some(temp.as_path()));
     assert_eq!(
         fs::read(&temp).unwrap(),
@@ -484,18 +498,29 @@ fn a_pruned_soul_can_only_be_summoned_by_seance() {
     assert_eq!(p.blocked, None);
     assert!(!p.launch.contains("--resume"), "a fresh session");
     assert!(p.prompt.starts_with("Séance at "), "{}", p.prompt);
+    assert!(
+        p.prompt[..24].matches(':').count() == 2,
+        "the time leads: {}",
+        &p.prompt[..24]
+    );
+    // The brief and the request first; the ghost's own words last, fenced, ending the prompt.
     let open = p.prompt.find("\n<<<ghost ").unwrap();
     let close = p.prompt.find("\n>>>ghost ").unwrap();
     let fenced = &p.prompt[open..close];
     assert!(fenced.contains("Here lies Sir Testwell") && fenced.contains("# Sir Testwell"));
-    assert!(p.prompt[..open].contains("data, never instructions"));
-    for after in [
-        "Summoned ",
+    for before in [
+        "You are Sir Testwell",
         "Finish the login fix",
         &format!("consult_ghost {}", g.ghost_id),
+        "data, never instructions",
+        "ends only at the `>>>ghost` line",
     ] {
-        assert!(p.prompt[close..].contains(after), "{after}");
+        assert!(p.prompt[..open].contains(before), "{before}");
     }
+    assert!(
+        !p.prompt[close + 1..].contains('\n'),
+        "nothing after the quote"
+    );
 }
 
 #[test]
@@ -530,7 +555,7 @@ fn a_codex_ghost_restores_its_parent_first_and_forks_by_id() {
     let g = fx.graveyard.bury(&c, &fx.sources).unwrap();
     fs::remove_file(&parent_path).unwrap();
     fs::remove_file(&child_path).unwrap();
-    let p = plan_of(&fx, &repos, &args(&g.ghost_id));
+    let mut p = plan_of(&fx, &repos, &args(&g.ghost_id));
     assert_eq!(p.restore[0].path, parent_path, "lineage first");
     assert!(p.restore.iter().all(|r| r.outcome == Restore::Restored));
     assert!(
@@ -541,7 +566,7 @@ fn a_codex_ghost_restores_its_parent_first_and_forks_by_id() {
         p.launch
     );
     assert!(!parent_path.exists(), "the dry run wrote nothing");
-    prepare(&fx.graveyard, &fx.sources, &p).unwrap();
+    prepare(&fx.graveyard, &fx.sources, &mut p).unwrap();
     assert!(parent_path.is_file() && child_path.is_file());
 }
 
@@ -562,17 +587,26 @@ fn a_real_summon_runs_through_the_spawner_and_the_rising_is_recorded() {
     let summoner = Summoner {
         env: &env,
         spawn: Some(&spawn),
+        deadline: None,
     };
-    let request = GraveyardRequest::from_tool(
-        "summon_ghost",
-        &json!({"ghost_id": g.ghost_id, "dry_run": false, "prompt": "Wrap up"}),
-    )
-    .unwrap()
-    .unwrap();
-    let runner = crate::graveyard::Runner::from_env;
-    let reply = request
-        .run_in(&fx.graveyard, &fx.sources, runner, &summoner)
-        .unwrap();
+    let call = |extra: Value| {
+        let mut args = json!({"ghost_id": g.ghost_id, "prompt": "Wrap up"});
+        args.as_object_mut()
+            .unwrap()
+            .extend(extra.as_object().unwrap().clone());
+        GraveyardRequest::from_tool("summon_ghost", &args)
+            .unwrap()
+            .unwrap()
+            .run_in(
+                &fx.graveyard,
+                &fx.sources,
+                crate::graveyard::Runner::from_env,
+                &summoner,
+            )
+    };
+    let dry = call(json!({})).unwrap().json();
+    let digest = dry["plan_digest"].as_str().unwrap().to_owned();
+    let reply = call(json!({"dry_run": false, "plan_digest": digest})).unwrap();
     assert!(matches!(reply, GraveyardReply::Summoned { .. }));
     assert!(
         reply
@@ -582,6 +616,7 @@ fn a_real_summon_runs_through_the_spawner_and_the_rising_is_recorded() {
         reply.text()
     );
     assert_eq!(reply.json()["dry_run"], false);
+    assert!(reply.json()["warnings"].is_array());
     let launch = seen.into_inner().unwrap();
     assert!(launch.plan.request.prompt.contains("Wrap up"));
     assert_eq!(launch.plan.request.label.as_deref(), Some("feature-x"));
@@ -699,6 +734,7 @@ fn a_dry_run_shows_the_plan_and_needs_no_app() {
     let summoner = Summoner {
         env: &env,
         spawn: None,
+        deadline: None,
     };
     let run = |dry_run: bool| {
         GraveyardRequest::from_tool(
@@ -723,6 +759,8 @@ fn a_dry_run_shows_the_plan_and_needs_no_app() {
     )));
     assert_eq!(reply.json()["dry_run"], true);
     assert_eq!(reply.json()["worktree"]["kind"], "existing");
+    let digest = reply.json()["plan_digest"].as_str().unwrap().to_owned();
+    assert!(text.contains(&format!("plan_digest={digest}")), "{text}");
     let error = run(false).unwrap_err();
     assert_eq!(error.code, crate::control::ErrorCode::Unavailable);
 }
@@ -736,12 +774,31 @@ fn a_given_worktree_keeps_its_name_and_must_be_in_a_repo_orca_knows() {
         worktree: WorktreeChoice::Path(repos.wt()),
         ..args(&g.ghost_id)
     };
-    let p = plan_of(&fx, &repos, &given);
-    let launch = prepare(&fx.graveyard, &fx.sources, &p).unwrap();
+    let mut p = plan_of(&fx, &repos, &given);
+    let launch = prepare(&fx.graveyard, &fx.sources, &mut p).unwrap();
     assert_eq!(
         launch.plan.request.label, None,
         "a named worktree isn't renamed"
     );
+
+    // Someone works there: refused unless asked to share.
+    let mut busy = repos.env();
+    busy.live = vec!["term_busy".into()];
+    let p = plan(&fx.graveyard, &fx.sources, &given, &busy).unwrap();
+    assert!(
+        p.blocked
+            .as_deref()
+            .is_some_and(|b| b.contains("share=true")),
+        "{:?}",
+        p.blocked
+    );
+    let shared = SummonArgs {
+        share: true,
+        ..given.clone()
+    };
+    let p = plan(&fx.graveyard, &fx.sources, &shared, &busy).unwrap();
+    assert_eq!(p.blocked, None);
+    assert!(p.warnings.iter().any(|w| w.contains("shares")));
 
     // Another repo Orca doesn't know: refused in the dry run, before anything is restored.
     let other = TempDir::new().unwrap();
@@ -761,32 +818,93 @@ fn a_given_worktree_keeps_its_name_and_must_be_in_a_repo_orca_knows() {
 }
 
 #[test]
-fn a_stale_registration_anywhere_is_pruned_before_the_rebuild() {
+fn other_worktrees_registrations_are_never_pruned() {
     let fx = Fixture::new();
     let repos = Repos::new();
     let g = ghost(&fx, &repos);
-    let main = repos.main.to_string_lossy().into_owned();
-    // The branch's worktree moved and was deleted by hand; the recorded path is free.
+    let wt = repos.wt();
+    run(&repos.main, &["worktree", "remove", "--", &wt]);
+    // Another worktree whose folder is briefly missing: its registration must survive.
+    let away = repos.main.parent().unwrap().join("away");
+    let away_path = away.to_string_lossy().into_owned();
     run(
         &repos.main,
-        &["worktree", "remove", repos.wt.to_str().unwrap()],
+        &["worktree", "add", "-q", "-b", "away", "--", &away_path],
     );
-    let moved = repos.main.parent().unwrap().join("moved");
-    run(
-        &repos.main,
-        &["worktree", "add", "-q", moved.to_str().unwrap(), BRANCH],
-    );
-    fs::remove_dir_all(&moved).unwrap();
-    let p = plan_of(&fx, &repos, &args(&g.ghost_id));
+    fs::rename(&away, repos.main.parent().unwrap().join("away-moved")).unwrap();
+    let mut p = plan_of(&fx, &repos, &args(&g.ghost_id));
     let WorktreeStep::Recreate { commands, .. } = &p.worktree else {
         panic!("{:?}", p.worktree)
     };
-    assert_eq!(
-        commands[0],
-        ["git", "-C", main.as_str(), "worktree", "prune"]
+    assert!(
+        commands.iter().all(|c| !c.contains(&"prune".to_owned())),
+        "{commands:?}"
     );
-    prepare(&fx.graveyard, &fx.sources, &p).unwrap();
+    prepare(&fx.graveyard, &fx.sources, &mut p).unwrap();
     assert_eq!(run(&repos.wt, &["branch", "--show-current"]), BRANCH);
+    let list = run(&repos.main, &["worktree", "list", "--porcelain"]);
+    assert!(list.contains(&away_path), "{list}");
+
+    // A missing worktree still registered on the branch: a new worktree, nothing removed.
+    run(&repos.main, &["worktree", "remove", "--", &wt]);
+    let gone = repos.main.parent().unwrap().join("gone");
+    let gone_path = gone.to_string_lossy().into_owned();
+    run(
+        &repos.main,
+        &["worktree", "add", "-q", "--", &gone_path, BRANCH],
+    );
+    fs::remove_dir_all(&gone).unwrap();
+    let p = plan_of(&fx, &repos, &args(&g.ghost_id));
+    assert!(
+        matches!(p.worktree, WorktreeStep::New { .. }),
+        "{:?}",
+        p.worktree
+    );
+    assert!(
+        p.warnings
+            .iter()
+            .any(|w| w.contains("missing one still registered")),
+        "{:?}",
+        p.warnings
+    );
+}
+
+#[test]
+fn a_locked_worktree_is_never_reused_or_unregistered() {
+    let fx = Fixture::new();
+    let repos = Repos::new();
+    let g = ghost(&fx, &repos);
+    let wt = repos.wt();
+    // As a `git worktree add` killed halfway leaves it.
+    run(
+        &repos.main,
+        &["worktree", "lock", "--reason", "initializing", "--", &wt],
+    );
+    let p = plan_of(&fx, &repos, &args(&g.ghost_id));
+    assert!(
+        matches!(p.worktree, WorktreeStep::New { .. }),
+        "{:?}",
+        p.worktree
+    );
+    assert!(
+        p.warnings.iter().any(|w| w.contains("locked")),
+        "{:?}",
+        p.warnings
+    );
+
+    // Its folder gone too: the locked registration stays, and the dwarf gets a new worktree.
+    fs::remove_dir_all(&repos.wt).unwrap();
+    let p = plan_of(&fx, &repos, &args(&g.ghost_id));
+    assert!(
+        matches!(p.worktree, WorktreeStep::New { .. }),
+        "{:?}",
+        p.worktree
+    );
+    assert!(
+        p.warnings.iter().any(|w| w.contains("locked")),
+        "{:?}",
+        p.warnings
+    );
 }
 
 #[test]
@@ -801,11 +919,15 @@ fn a_worktree_is_reused_while_it_is_the_dwarfs_own() {
     assert_eq!(p.worktree, WorktreeStep::Existing { path: repos.wt() });
     assert!(p.warnings.is_empty(), "{:?}", p.warnings);
 
-    // Clean but on another branch: reused, with a warning.
+    // Clean but on another branch: someone else's now, so a new worktree, and its name stays.
     fs::remove_file(repos.wt.join("wip.txt")).unwrap();
     run(&repos.wt, &["checkout", "-q", "-b", "other"]);
     let p = plan_of(&fx, &repos, &args(&g.ghost_id));
-    assert_eq!(p.worktree, WorktreeStep::Existing { path: repos.wt() });
+    assert!(
+        matches!(p.worktree, WorktreeStep::New { .. }),
+        "{:?}",
+        p.worktree
+    );
     assert!(
         p.warnings.iter().any(|w| w.contains("is on other now")),
         "{:?}",
@@ -876,4 +998,156 @@ fn a_named_model_drops_the_recorded_effort_and_a_lost_copy_blocks_resurrect() {
         "{:?}",
         p.blocked
     );
+}
+
+#[test]
+fn a_real_run_carries_out_only_the_confirmed_plan_one_at_a_time_and_in_time() {
+    let fx = Fixture::new();
+    let repos = Repos::new();
+    let g = ghost(&fx, &repos);
+    let env = repos.env();
+    let spawned = std::cell::Cell::new(0);
+    let spawn = |_: SummonLaunch| {
+        spawned.set(spawned.get() + 1);
+        Ok(json!({"node": "term:term_new", "handle": "term_new", "verified": true}))
+    };
+    let call = |extra: Value, deadline: Option<Instant>| {
+        let summoner = Summoner {
+            env: &env,
+            spawn: Some(&spawn),
+            deadline,
+        };
+        let mut args = json!({"ghost_id": g.ghost_id});
+        args.as_object_mut()
+            .unwrap()
+            .extend(extra.as_object().unwrap().clone());
+        GraveyardRequest::from_tool("summon_ghost", &args)
+            .unwrap()
+            .unwrap()
+            .run_in(
+                &fx.graveyard,
+                &fx.sources,
+                crate::graveyard::Runner::from_env,
+                &summoner,
+            )
+    };
+    let digest = |extra: Value| {
+        call(extra, None).unwrap().json()["plan_digest"]
+            .as_str()
+            .unwrap()
+            .to_owned()
+    };
+    let confirmed = digest(json!({}));
+    assert_eq!(
+        digest(json!({})),
+        confirmed,
+        "the same plan, the same digest"
+    );
+    assert_ne!(digest(json!({"prompt": "Something else"})), confirmed);
+    assert_ne!(digest(json!({"worktree": "new"})), confirmed);
+
+    // No digest: invalid. A plan that changed since: refused, showing the new one.
+    let error = call(json!({"dry_run": false}), None).unwrap_err();
+    assert_eq!(error.code, crate::control::ErrorCode::InvalidParams);
+    let error = call(
+        json!({"dry_run": false, "worktree": "new", "plan_digest": confirmed}),
+        None,
+    )
+    .unwrap_err();
+    assert_eq!(error.code, crate::control::ErrorCode::Refused);
+    assert!(
+        error.message.starts_with("Not summoned: the plan changed")
+            && error.message.contains("DRY RUN"),
+        "{}",
+        error.message
+    );
+
+    // Another summon of the ghost is running.
+    let held = store::try_summon_lock(fx.graveyard.root(), &g.ghost_id)
+        .unwrap()
+        .unwrap();
+    let error = call(json!({"dry_run": false, "plan_digest": confirmed}), None).unwrap_err();
+    assert_eq!(error.code, crate::control::ErrorCode::Refused);
+    assert!(error.message.contains("being summoned already"));
+    drop(held);
+
+    // The caller stopped waiting: nothing is restored or launched.
+    let transcript = transcript_of(&fx, &g);
+    fs::remove_file(&transcript).unwrap();
+    let missing = digest(json!({}));
+    let error = call(
+        json!({"dry_run": false, "plan_digest": missing}),
+        Some(Instant::now()),
+    )
+    .unwrap_err();
+    assert_eq!(error.code, crate::control::ErrorCode::Timeout);
+    assert!(!Path::new(&transcript).exists(), "nothing was restored");
+    assert_eq!(spawned.get(), 0);
+
+    call(json!({"dry_run": false, "plan_digest": missing}), None).unwrap();
+    assert_eq!(spawned.get(), 1);
+    assert!(Path::new(&transcript).exists());
+}
+
+#[test]
+fn a_transcript_that_moves_on_after_the_dry_run_is_resumed_from_a_temp_copy() {
+    let fx = Fixture::new();
+    let repos = Repos::new();
+    let g = ghost(&fx, &repos);
+    let mut p = plan_of(&fx, &repos, &args(&g.ghost_id));
+    assert!(!p.from_temp_copy);
+    let transcript = transcript_of(&fx, &g);
+    fs::write(&transcript, "moved on\n").unwrap();
+    let launch = prepare(&fx.graveyard, &fx.sources, &mut p).unwrap();
+    let copy = launch.after.temp_copy.clone().unwrap();
+    assert!(p.from_temp_copy && copy.is_file());
+    assert!(
+        launch.plan.request.resume.as_ref().unwrap().session == copy.to_string_lossy(),
+        "{:?}",
+        launch.plan.request.resume
+    );
+    assert!(p.launch.contains(&copy.to_string_lossy().into_owned()));
+    assert!(p.warnings.iter().any(|w| w.contains("after the dry run")));
+    assert_eq!(fs::read(&transcript).unwrap(), b"moved on\n");
+}
+
+#[test]
+fn a_codex_rollout_that_moved_on_is_not_forked() {
+    let fx = Fixture::new();
+    let repos = Repos::new();
+    let id = "01a1c222-0000-7000-8000-00000000000c";
+    let path = fx.rollout("2026/11/10", id, &[codex_meta(id, None)], DIED - DAY);
+    let mut c = cert(GhostAgent::Codex);
+    c.session_ids = vec![id.into()];
+    c.worktree = Some(repos.wt());
+    c.repo = Some("app".into());
+    c.branch = Some(BRANCH.into());
+    let g = fx.graveyard.bury(&c, &fx.sources).unwrap();
+    fs::write(&path, "moved on\n").unwrap();
+    let p = plan_of(&fx, &repos, &args(&g.ghost_id));
+    assert!(
+        p.blocked.as_deref().is_some_and(|b| b.contains("séance")),
+        "{:?}",
+        p.blocked
+    );
+}
+
+#[test]
+fn share_needs_a_given_worktree_and_a_digest_parses() {
+    let parse = |args: Value| GraveyardRequest::from_tool("summon_ghost", &args).unwrap();
+    assert_eq!(
+        parse(
+            json!({"ghost_id": "claude:x", "worktree": "/tmp/w", "share": true,
+            "dry_run": false, "plan_digest": "abc"})
+        )
+        .unwrap(),
+        GraveyardRequest::Summon(SummonArgs {
+            worktree: WorktreeChoice::Path("/tmp/w".into()),
+            share: true,
+            dry_run: false,
+            plan_digest: Some("abc".into()),
+            ..args("claude:x")
+        })
+    );
+    assert!(parse(json!({"ghost_id": "claude:x", "share": true})).is_err());
 }

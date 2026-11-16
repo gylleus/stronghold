@@ -183,6 +183,18 @@ pub fn lock_ghosts_shared_until(root: &Path, deadline: Instant) -> Result<Option
     }
 }
 
+/// The lock held while `ghost_id` is being summoned; `None` while another summon holds it.
+pub fn try_summon_lock(root: &Path, ghost_id: &str) -> io::Result<Option<File>> {
+    use sha2::Digest as _;
+    let hash = format!("{:x}", sha2::Sha256::digest(ghost_id));
+    let file = lock(root, &format!("summon-{}.lock", &hash[..16]))?;
+    match file.try_lock() {
+        Ok(()) => Ok(Some(file)),
+        Err(TryLockError::WouldBlock) => Ok(None),
+        Err(TryLockError::Error(e)) => Err(e),
+    }
+}
+
 /// One of `slots` consult slots under the root, held for a consultation; `None` while every
 /// slot is taken.
 pub fn try_consult_slot(root: &Path, slots: usize) -> io::Result<Option<File>> {

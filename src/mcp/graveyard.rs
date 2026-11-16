@@ -85,14 +85,17 @@ pub fn definitions() -> Vec<Value> {
             "Brings a dead dwarf back. resurrect (default) restores its soul if it's missing \
              and starts a NEW session forked from its own, drawn as a zombie with its old label; \
              seance starts a fresh dwarf briefed from its eulogy and epitaph. worktree: original \
-             (default; reuses it, or rebuilds it at the same path, else makes a new one), new, \
-             or an absolute path of an existing worktree. \
+             (default: its old worktree while it is still on its branch and no one works there, \
+             rebuilt at the same path if it's gone, else a new one), new, or an absolute path of \
+             an existing worktree (refused while someone works there unless share=true). \
              The dwarf's first prompt says what changed while it was gone plus prompt (else \
              \"report where you left off and wait\"). dry_run defaults to TRUE and returns the \
-             plan: files to restore, worktree steps, the exact launch command and warnings. \
-             Show {user} the plan, then call again with dry_run=false, which needs Stronghold \
-             running and returns the new node id (the King in auto mode needn't ask). A real run \
-             can take up to 3 minutes; Codex callers need tool_timeout_sec >= 200.",
+             plan: files to restore, worktree steps, the exact launch command, warnings and a \
+             plan_digest. Show {user} the plan, then call again with the same arguments, \
+             dry_run=false and that plan_digest; if anything changed meanwhile the call is \
+             refused with the new plan. A real run needs Stronghold running, returns the new \
+             node id and warnings (the King in auto mode needn't ask), and can take up to 3 \
+             minutes; Codex callers need tool_timeout_sec >= 200.",
             object(
                 json!({
                     "ghost_id": ghost_id,
@@ -100,7 +103,9 @@ pub fn definitions() -> Vec<Value> {
                     "worktree": { "type": "string", "default": "original", "description": "original, new, or an absolute path of an existing git worktree." },
                     "prompt": { "type": "string", "description": "What {user} wants from the summoned dwarf." },
                     "model": { "type": "string", "description": "Model alias or id; defaults to the one the dwarf used." },
+                    "share": { "type": "boolean", "default": false, "description": "With a worktree path: work there even while another dwarf does." },
                     "dry_run": { "type": "boolean", "default": true, "description": "Only return the plan. Pass false to summon." },
+                    "plan_digest": { "type": "string", "description": "The dry run's plan_digest; a real run needs it." },
                 }),
                 &["ghost_id"],
             ),

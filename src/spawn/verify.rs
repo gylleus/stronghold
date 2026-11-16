@@ -33,7 +33,8 @@ pub enum ScreenVerdict {
     /// it with Esc, never Enter. A brief pasted into it is lost.
     UpdatePrompt,
     /// Codex asking which directory a resumed or forked session runs in: choose this option,
-    /// "Use current directory" (the worktree it was launched in).
+    /// "Use current directory" (the worktree it was launched in). Only [`cwd_choice`] finds it,
+    /// for a launch that resumes.
     CwdPrompt(u8),
     /// The input box is empty and nothing is running: the prompt isn't submitted yet, or its
     /// echo scrolled away after a quick reply.
@@ -60,7 +61,12 @@ const TRUST_MARKERS: &[&str] = &[
 /// Lower-cased title and options of Codex's startup update menu.
 const UPDATE_MARKERS: &[&str] = &["update available"];
 const UPDATE_OPTIONS: &[&str] = &["update now", "skip until next version"];
-/// Lower-cased options of Codex's question which directory a resumed or forked session uses.
+/// Lower-cased explanation lines and options of Codex's question which directory a resumed or
+/// forked session uses.
+const CWD_HEADER: &[&str] = &[
+    "session = latest cwd recorded in the",
+    "current = your current working directory",
+];
 const CWD_SESSION: &str = "use session directory";
 const CWD_CURRENT: &str = "use current directory";
 /// Lower-cased hints that the agent is working.
@@ -85,6 +91,29 @@ pub fn codex_approvals_on(lines: &[String]) -> bool {
         && !lower.iter().any(|l| l.contains(CODEX_YOLO))
 }
 
+/// The "Use current directory" option of Codex's working-directory question, while the whole
+/// question is on screen (its explanation, both options) and nothing is working. Only a launch
+/// that resumes or forks a session asks it.
+pub fn cwd_choice(lines: &[String]) -> Option<u8> {
+    let end = lines
+        .iter()
+        .rposition(|l| !l.trim().is_empty())
+        .map_or(0, |e| e + 1);
+    let lower: Vec<String> = lines[end.saturating_sub(WINDOW)..end]
+        .iter()
+        .map(|l| l.to_lowercase())
+        .collect();
+    let has = |m: &str| lower.iter().any(|l| l.contains(m));
+    let asked = CWD_HEADER.iter().all(|m| has(m)) && has(CWD_SESSION);
+    if !asked || WORKING_MARKERS.iter().any(|m| has(m)) {
+        return None;
+    }
+    lower
+        .iter()
+        .filter(|l| l.contains(CWD_CURRENT) && !l.contains("always"))
+        .find_map(|l| menu_digit(l))
+}
+
 /// Classifies `lines` (a rendered screen, top to bottom) for a launch of `agent`.
 pub fn classify_screen(lines: &[String], agent: Agent, expect: &Expect) -> ScreenVerdict {
     let rows: Vec<&str> = lines.iter().map(|l| l.trim_end()).collect();
@@ -100,15 +129,6 @@ pub fn classify_screen(lines: &[String], agent: Agent, expect: &Expect) -> Scree
     }
     if has(UPDATE_MARKERS) && has(UPDATE_OPTIONS) {
         return ScreenVerdict::UpdatePrompt;
-    }
-    if agent == Agent::Codex
-        && has(&[CWD_SESSION])
-        && let Some(digit) = lower
-            .iter()
-            .filter(|l| l.contains(CWD_CURRENT) && !l.contains("always"))
-            .find_map(|l| menu_digit(l))
-    {
-        return ScreenVerdict::CwdPrompt(digit);
     }
     if has(TRUST_MARKERS) && lower.iter().any(|l| is_menu_row(l)) {
         return ScreenVerdict::TrustPrompt;

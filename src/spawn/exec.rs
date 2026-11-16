@@ -10,7 +10,7 @@ use crossbeam_channel::{Receiver, Sender};
 use serde_json::Value;
 
 use super::resolve::{LiveAgent, name_conflict, new_worktree_of};
-use super::verify::{Expect, ScreenVerdict, classify_screen, codex_approvals_on};
+use super::verify::{Expect, ScreenVerdict, classify_screen, codex_approvals_on, cwd_choice};
 use super::{Agent, SpawnArgs, SpawnContext, SpawnPlan, Step, build_plan, catalog::Catalog};
 use crate::actions::{GONE_TERMINAL_CODES, Key, Wake};
 use crate::model::NodeId;
@@ -657,7 +657,8 @@ impl PlanRun<'_> {
             Step::Verify {
                 expect,
                 allow_bypass,
-            } => self.verify(expect, *allow_bypass, backend),
+                resumes,
+            } => self.verify(expect, *allow_bypass, *resumes, backend),
             Step::CloseStartupShell => Ok(self.close_startup_shell(backend)),
         }
     }
@@ -700,6 +701,7 @@ impl PlanRun<'_> {
         &mut self,
         expect: &Expect,
         allow_bypass: bool,
+        resumes: bool,
         backend: &mut dyn SpawnBackend,
     ) -> Result<StepStatus, String> {
         let handle = self
@@ -711,6 +713,7 @@ impl PlanRun<'_> {
         self.verified = false;
         let mut check = Verifier::new(agent, expect);
         check.allow_bypass = allow_bypass;
+        check.resumes = resumes;
         let deadline = backend.elapsed() + VERIFY_DEADLINE;
         loop {
             let screen = match backend.read_screen(&handle) {
@@ -805,6 +808,8 @@ pub enum VerifyStep {
 pub struct Verifier {
     agent: Agent,
     allow_bypass: bool,
+    /// The launch resumes or forks a session: answer Codex's working-directory question.
+    pub resumes: bool,
     expect: Expect,
     bypass: u32,
     trust: u32,
@@ -822,6 +827,7 @@ impl Verifier {
         Self {
             agent,
             allow_bypass: true,
+            resumes: false,
             expect: expect.clone(),
             bypass: 0,
             trust: 0,
@@ -839,7 +845,13 @@ impl Verifier {
         if self.allow_bypass && self.agent == Agent::Codex && codex_approvals_on(lines) {
             self.approvals_on = true;
         }
-        let verdict = classify_screen(lines, self.agent, &self.expect);
+        let cwd = (self.resumes && self.agent == Agent::Codex)
+            .then(|| cwd_choice(lines))
+            .flatten();
+        let verdict = match cwd {
+            Some(digit) => ScreenVerdict::CwdPrompt(digit),
+            None => classify_screen(lines, self.agent, &self.expect),
+        };
         self.last = Some(verdict.clone());
         match verdict {
             ScreenVerdict::Started => VerifyStep::Done,

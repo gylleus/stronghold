@@ -1,8 +1,9 @@
 # WAKE: a summoned dwarf's first message
 
 Stronghold fills this in when `summon_ghost` brings a dwarf back from the graveyard, and sends it
-as the new session's first prompt, after `Summoned at <time> on <date> from the graveyard:`.
-Keep it short.
+as the new session's first prompt. A resurrection puts `Summoned at <time> on <date> from the
+graveyard:` before it. A séance puts `Séance at <time> on <date>: you are a new dwarf briefed from
+the ghost of <name>.` before it, and the ghost's fenced eulogy and epitaph after it. Keep it short.
 
 ---
 

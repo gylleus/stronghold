@@ -162,7 +162,8 @@ fn existing_worktree_plan_launches_claude_with_the_prompt_as_argv() {
         plan.steps[2],
         Step::Verify {
             expect: Expect::Prompt(PROMPT.into()),
-            allow_bypass: true
+            allow_bypass: true,
+            resumes: false,
         }
     );
     assert_eq!(plan.initial.worktree_path.as_deref(), Some(WT_PATH));
@@ -479,7 +480,8 @@ fn empty_prompt_launches_bare_agent_and_expects_only_readiness() {
         plan.steps[2],
         Step::Verify {
             expect: Expect::Ready,
-            allow_bypass: true
+            allow_bypass: true,
+            resumes: false,
         }
     );
     let plan = build_plan(&SpawnRequest {
@@ -2470,9 +2472,12 @@ fn a_summon_launch_forks_the_earlier_session() {
 }
 
 #[test]
-fn codex_is_told_to_use_the_current_directory_and_old_echoes_are_not_the_prompt() {
+fn codex_is_told_to_use_the_current_directory_only_when_it_resumes() {
+    // The option strings and explanation lines are Codex 0.162.1's; the title is a guess.
     let chooser: Vec<String> = [
         "Choose working directory to fork this session",
+        "Session = latest cwd recorded in the forked session",
+        "Current = your current working directory",
         "› 1. Use session directory (/old/wt)",
         "  2. Use current directory (/new/wt)",
         "  3. Always use session directory",
@@ -2480,17 +2485,34 @@ fn codex_is_told_to_use_the_current_directory_and_old_echoes_are_not_the_prompt(
     ]
     .map(str::to_owned)
     .to_vec();
-    let expect = Expect::Prompt("Summoned 2026-11-16 10:00 from the graveyard".into());
+    assert_eq!(cwd_choice(&chooser), Some(2));
+    let expect = Expect::Prompt("Summoned at 10:00:00 on 2026-11-16 from the graveyard".into());
+    let mut resuming = Verifier::new(Agent::Codex, &expect);
+    resuming.resumes = true;
     assert_eq!(
-        classify_screen(&chooser, Agent::Codex, &expect),
-        ScreenVerdict::CwdPrompt(2)
+        resuming.next(&chooser),
+        VerifyStep::Send(
+            TerminalInput::key(Key::Digit(2)),
+            "use the current directory"
+        )
     );
-    assert_ne!(
-        classify_screen(&chooser, Agent::Claude, &expect),
-        ScreenVerdict::CwdPrompt(2)
-    );
+
+    // Only the options, quoted in an agent's output: not the question.
+    assert_eq!(cwd_choice(&chooser[3..]), None);
+    // The agent is working: whatever it printed isn't a question to answer.
+    let mut working = chooser.clone();
+    working.push("• Working (3s • esc to interrupt)".into());
+    assert_eq!(cwd_choice(&working), None);
+    // A normal spawn never answers it, even when its output quotes the whole question.
+    let mut fresh = Verifier::new(Agent::Codex, &expect);
+    assert!(!matches!(fresh.next(&chooser), VerifyStep::Send(..)));
+}
+
+#[test]
+fn an_earlier_summonings_echo_is_not_the_prompt() {
+    let expect = Expect::Prompt("Summoned at 10:00:00 on 2026-11-16 from the graveyard".into());
     let resumed: Vec<String> = [
-        "❯ Summoned 2026-11-10 09:00 from the graveyard: you are Sir Testwell",
+        "❯ Summoned at 09:00:00 on 2026-11-10 from the graveyard: You are Sir Testwell",
         "⏺ Back at it.",
         "❯ ",
     ]

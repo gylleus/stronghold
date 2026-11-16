@@ -41,6 +41,7 @@ fn no_summoner() -> Summoner<'static> {
     Summoner {
         env: &NoEnv,
         spawn: None,
+        deadline: None,
     }
 }
 

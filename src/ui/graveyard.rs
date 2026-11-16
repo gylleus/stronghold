@@ -678,6 +678,7 @@ impl GraveyardModal {
                 let summoner = Summoner {
                     env: &LiveEnv,
                     spawn: None,
+                    deadline: None,
                 };
                 let reply = request
                     .run_in(
