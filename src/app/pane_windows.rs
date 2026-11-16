@@ -56,10 +56,7 @@ impl StrongholdApp {
                     .unwrap()
                     .geometry
                     .capture(&geometry);
-                if pane == Pane::Farm
-                    && !self.ledger_panel.is_open()
-                    && !self.graveyard_panel.is_open()
-                {
+                if pane == Pane::Farm && !self.modal_open() {
                     self.prepare_hold_focus(ui.ctx());
                 }
                 self.focus_selected_input_shortcut(ui.ctx());

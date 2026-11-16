@@ -1694,7 +1694,7 @@ impl eframe::App for StrongholdApp {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         let now_ms = now_ms();
         self.orca_link_dialog(ui.ctx());
-        let modal_open = self.ledger_panel.is_open() || self.graveyard_panel.is_open();
+        let modal_open = self.modal_open();
         if !modal_open && !self.panes.is_popped(ui::dock::Pane::Farm) {
             self.prepare_hold_focus(ui.ctx());
         }

@@ -4,13 +4,14 @@
 
 use std::collections::BTreeSet;
 use std::path::PathBuf;
+use std::sync::Arc;
 
 use crossbeam_channel::{Receiver, Sender, unbounded};
 use eframe::egui::{self, RichText, Ui};
 
 use crate::graveyard::manifest::Manifest;
 use crate::graveyard::watch::{self, Grave, Plot};
-use crate::graveyard::{EulogyState, Graveyard, IndexEntry};
+use crate::graveyard::{EulogyState, Graveyard, IndexEntry, Role};
 
 /// The longest kickoff line shown as the dwarf's task.
 const TASK_CHARS: usize = 200;
@@ -20,7 +21,7 @@ const LIST_WIDTH: f32 = 290.0;
 #[derive(Debug, Clone)]
 struct Detail {
     ghost_id: String,
-    manifest: Manifest,
+    facts: Vec<(&'static str, String)>,
     eulogy: Option<String>,
 }
 
@@ -32,7 +33,8 @@ struct Worker {
 }
 
 impl Worker {
-    fn start(ctx: egui::Context, root: PathBuf) -> std::io::Result<Self> {
+    fn start(ctx: egui::Context, root: PathBuf) -> anyhow::Result<Self> {
+        let graveyard = Graveyard::open(root)?;
         let (tx, jobs) = unbounded::<(u64, String)>();
         let (results, rx) = unbounded();
         std::thread::Builder::new()
@@ -43,7 +45,7 @@ impl Worker {
                     while let Ok(next) = jobs.try_recv() {
                         (id, ghost) = next;
                     }
-                    let result = load(&root, &ghost).map_err(|e| format!("{e:#}"));
+                    let result = load(&graveyard, &ghost).map_err(|e| format!("{e:#}"));
                     if results.send((id, result)).is_err() {
                         break;
                     }
@@ -54,45 +56,60 @@ impl Worker {
     }
 }
 
-fn load(root: &std::path::Path, ghost_id: &str) -> anyhow::Result<Option<Detail>> {
-    let Some(ghost) = Graveyard::open(root)?.get(ghost_id)? else {
+fn load(graveyard: &Graveyard, ghost_id: &str) -> anyhow::Result<Option<Detail>> {
+    let Some(ghost) = graveyard.get(ghost_id)? else {
         return Ok(None);
     };
     Ok(Some(Detail {
         ghost_id: ghost_id.to_owned(),
         eulogy: watch::eulogy(&ghost.dir),
-        manifest: ghost.manifest,
+        facts: facts(&ghost.manifest),
     }))
 }
 
-/// The graves whose name, label, repo, branch, ending, summary or eulogy line hold every word of
-/// `query`, ignoring case, in `repo` when one is picked; newest first, as the plot lists them.
-pub fn filter<'a>(graves: &'a [Grave], query: &str, repo: Option<&str>) -> Vec<&'a Grave> {
+/// One dead dwarf's row in the list, laid out once per change to the graveyard.
+#[derive(Debug, Clone)]
+struct Row {
+    ghost_id: String,
+    repo: Option<String>,
+    text: String,
+    /// What a search looks in, lowercased: name, label, repo, branch, ending, summary and the
+    /// eulogy's first line.
+    search: String,
+}
+
+impl Row {
+    fn of(grave: &Grave) -> Self {
+        let e = &grave.entry;
+        let search = [
+            Some(grave.name()),
+            Some(e.label.as_str()),
+            e.repo.as_deref(),
+            e.branch.as_deref(),
+            Some(grave.ending.label()),
+            Some(e.summary.as_str()),
+            grave.eulogy_line.as_deref(),
+        ]
+        .into_iter()
+        .flatten()
+        .collect::<Vec<_>>()
+        .join("\n")
+        .to_lowercase();
+        Self {
+            ghost_id: e.ghost_id.clone(),
+            repo: e.repo.clone(),
+            text: format!("{}\n{}", grave.name(), row_line(grave)),
+            search,
+        }
+    }
+}
+
+/// The rows holding every word of `query`, ignoring case, in `repo` when one is picked.
+fn filter<'a>(rows: &'a [Row], query: &str, repo: Option<&str>) -> Vec<&'a Row> {
     let words: Vec<String> = query.split_whitespace().map(str::to_lowercase).collect();
-    graves
-        .iter()
-        .filter(|g| repo.is_none_or(|r| g.entry.repo.as_deref() == Some(r)))
-        .filter(|g| {
-            if words.is_empty() {
-                return true;
-            }
-            let e = &g.entry;
-            let text = [
-                Some(g.name()),
-                Some(e.label.as_str()),
-                e.repo.as_deref(),
-                e.branch.as_deref(),
-                Some(g.ending.label()),
-                Some(e.summary.as_str()),
-                g.eulogy_line.as_deref(),
-            ]
-            .into_iter()
-            .flatten()
-            .collect::<Vec<_>>()
-            .join("\n")
-            .to_lowercase();
-            words.iter().all(|w| text.contains(w.as_str()))
-        })
+    rows.iter()
+        .filter(|r| repo.is_none_or(|repo| r.repo.as_deref() == Some(repo)))
+        .filter(|r| words.iter().all(|w| r.search.contains(w.as_str())))
         .collect()
 }
 
@@ -126,11 +143,12 @@ fn row_line(grave: &Grave) -> String {
     parts.join(" · ")
 }
 
-/// How long the dwarf lived: from its first session's start to its death.
+/// How long the dwarf lived: from the start of its first own session to its death.
 fn lifetime(manifest: &Manifest) -> Option<String> {
     let born = manifest
         .sessions
         .iter()
+        .filter(|s| s.role != Role::Lineage)
         .filter_map(|s| s.first_ts.as_deref())
         .filter_map(|ts| ts.parse::<jiff::Timestamp>().ok())
         .min()?;
@@ -155,8 +173,7 @@ fn task(kickoff: &str) -> Option<&str> {
 fn facts(manifest: &Manifest) -> Vec<(&'static str, String)> {
     let mut out = Vec::new();
     if let Some(task) = manifest.kickoff.as_deref().and_then(task) {
-        let task: String = task.chars().take(TASK_CHARS).collect();
-        out.push(("Task", task));
+        out.push(("Task", crate::finish::clip(task, TASK_CHARS)));
     }
     if let Some(branch) = &manifest.worktree.branch {
         out.push(("Branch", branch.clone()));
@@ -192,6 +209,8 @@ pub struct GraveyardModal {
     repo: Option<String>,
     selected: Option<String>,
     detail: Option<Detail>,
+    /// The list's rows, for the plot they were laid out from.
+    rows: Option<(Arc<Plot>, Vec<Row>, BTreeSet<String>)>,
     /// The index line of the ghost last sent to the reader: a changed line (its eulogy written,
     /// say) is read again.
     loaded: Option<IndexEntry>,
@@ -213,6 +232,7 @@ impl GraveyardModal {
             repo: None,
             selected: None,
             detail: None,
+            rows: None,
             loaded: None,
             worker: None,
             generation: 0,
@@ -230,7 +250,7 @@ impl GraveyardModal {
         self.open || self.requested.is_some()
     }
 
-    pub fn show_modal(&mut self, ctx: &egui::Context, plot: &Plot) {
+    pub fn show_modal(&mut self, ctx: &egui::Context, plot: &Arc<Plot>) {
         if let Some(ghost) = self.requested.take() {
             if !self.open {
                 self.previous_focus = ctx.memory(|m| m.focused());
@@ -283,7 +303,7 @@ impl GraveyardModal {
         }
     }
 
-    fn body(&mut self, ui: &mut Ui, plot: &Plot) {
+    fn body(&mut self, ui: &mut Ui, plot: &Arc<Plot>) {
         let height = ui.available_height();
         let narrow = ui.available_width() < 2.2 * LIST_WIDTH;
         let list_width = if narrow {
@@ -313,46 +333,54 @@ impl GraveyardModal {
     }
 
     /// The search, the repo filter and the dead; returns a ghost clicked this frame.
-    fn list(&mut self, ui: &mut Ui, plot: &Plot) -> Option<String> {
+    fn list(&mut self, ui: &mut Ui, plot: &Arc<Plot>) -> Option<String> {
         ui.add(
             egui::TextEdit::singleline(&mut self.query)
                 .hint_text("Search the dead")
                 .desired_width(f32::INFINITY),
         );
-        let repos: BTreeSet<&str> = plot
-            .graves
-            .iter()
-            .filter_map(|g| g.entry.repo.as_deref())
-            .collect();
+        if self
+            .rows
+            .as_ref()
+            .is_none_or(|(of, _, _)| !Arc::ptr_eq(of, plot))
+        {
+            let rows = plot.graves.iter().map(Row::of).collect();
+            let repos = plot
+                .graves
+                .iter()
+                .filter_map(|g| g.entry.repo.clone())
+                .collect();
+            self.rows = Some((plot.clone(), rows, repos));
+        }
+        let (_, rows, repos) = self.rows.as_ref()?;
         egui::ComboBox::from_id_salt("graveyard-repo")
             .selected_text(self.repo.as_deref().unwrap_or("All repos"))
             .show_ui(ui, |ui| {
                 ui.selectable_value(&mut self.repo, None, "All repos");
                 for repo in repos {
-                    ui.selectable_value(&mut self.repo, Some(repo.to_owned()), repo);
+                    ui.selectable_value(&mut self.repo, Some(repo.clone()), repo);
                 }
             });
         ui.add_space(4.0);
-        let shown = filter(&plot.graves, &self.query, self.repo.as_deref());
+        let shown = filter(rows, &self.query, self.repo.as_deref());
         let mut picked = None;
         egui::ScrollArea::vertical()
             .id_salt("graveyard-list")
             .auto_shrink([false, false])
             .show(ui, |ui| {
-                if plot.graves.is_empty() {
+                if rows.is_empty() {
                     ui.weak("No one is buried here yet. A dwarf is buried when it is closed.");
                 } else if shown.is_empty() {
                     ui.weak("No one matches.");
                 }
-                for grave in shown {
-                    let selected = self.selected.as_deref() == Some(grave.entry.ghost_id.as_str());
-                    let text = format!("{}\n{}", grave.name(), row_line(grave));
+                for row in shown {
+                    let selected = self.selected.as_ref() == Some(&row.ghost_id);
                     let response = ui.add(
-                        egui::Button::selectable(selected, text)
+                        egui::Button::selectable(selected, row.text.as_str())
                             .min_size(egui::vec2(ui.available_width(), 0.0)),
                     );
                     if response.clicked() {
-                        picked = Some(grave.entry.ghost_id.clone());
+                        picked = Some(row.ghost_id.clone());
                     }
                 }
             });
@@ -378,12 +406,7 @@ impl GraveyardModal {
                     .filter(|d| d.ghost_id == grave.entry.ghost_id);
                 match (detail.and_then(|d| d.eulogy.as_deref()), grave.entry.eulogy) {
                     (Some(eulogy), _) => {
-                        for paragraph in eulogy.split("\n\n").map(str::trim) {
-                            if !paragraph.is_empty() {
-                                ui.label(RichText::new(paragraph.trim_start_matches('#').trim()));
-                                ui.add_space(4.0);
-                            }
-                        }
+                        crate::ui::chat::markdown(ui, eulogy, &|_| false);
                     }
                     (None, EulogyState::Pending) => {
                         ui.label(RichText::new("A eulogy is being written…").italics());
@@ -400,9 +423,9 @@ impl GraveyardModal {
                             .num_columns(2)
                             .spacing([12.0, 4.0])
                             .show(ui, |ui| {
-                                for (label, value) in facts(&detail.manifest) {
-                                    ui.weak(label);
-                                    ui.add(egui::Label::new(value).wrap());
+                                for (label, value) in &detail.facts {
+                                    ui.weak(*label);
+                                    ui.add(egui::Label::new(value.as_str()).wrap());
                                     ui.end_row();
                                 }
                             });
@@ -447,7 +470,7 @@ impl GraveyardModal {
             match Worker::start(ctx.clone(), root) {
                 Ok(worker) => self.worker = Some(worker),
                 Err(e) => {
-                    self.error = Some(format!("Could not read the graveyard: {e}"));
+                    self.error = Some(format!("Could not read the graveyard: {e:#}"));
                     return;
                 }
             }
@@ -541,8 +564,9 @@ mod tests {
             grave("birch", "web", "Moved the cart"),
             grave("cedar", "app", "Wrote the login page"),
         ];
-        let ids = |shown: Vec<&Grave>| -> Vec<String> {
-            shown.iter().map(|g| g.entry.ghost_id.clone()).collect()
+        let graves: Vec<Row> = graves.iter().map(Row::of).collect();
+        let ids = |shown: Vec<&Row>| -> Vec<String> {
+            shown.iter().map(|r| r.ghost_id.clone()).collect()
         };
         assert_eq!(ids(filter(&graves, "", None)), ["ash", "birch", "cedar"]);
         assert_eq!(ids(filter(&graves, "LOGIN", None)), ["ash", "cedar"]);

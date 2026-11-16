@@ -352,7 +352,7 @@ fn write_ghost(root: &Path, grave: &Grave) {
         "buried_at_ms": e.died_at_ms, "captured_by": "example",
     });
     std::fs::write(dir.join("manifest.json"), manifest.to_string()).unwrap();
-    std::fs::write(dir.join("eulogy.md"), EULOGY).unwrap();
+    std::fs::write(dir.join(stronghold::graveyard::watch::EULOGY_FILE), EULOGY).unwrap();
     let mut line = serde_json::to_value(e).unwrap();
     line["eulogy"] = json!("written");
     std::fs::write(root.join("index.jsonl"), format!("{line}\n")).unwrap();
@@ -366,6 +366,7 @@ fn window(gpu: &headless::Gpu, path: &str, dark: bool) {
     plot.graves[1].entry.eulogy = EulogyState::Written;
     write_ghost(&root, &plot.graves[1]);
     let ghost = plot.graves[1].entry.ghost_id.clone();
+    let shown = Arc::new(plot.clone());
     let mut modal = GraveyardModal::new(Some(root));
     modal.request(Some(ghost));
     let ctx = context(dark);
@@ -375,7 +376,7 @@ fn window(gpu: &headless::Gpu, path: &str, dark: bool) {
         capture.frame(headless::input(size, 1.0 + f as f64 * 0.05, vec![]), |ui| {
             ui.painter()
                 .rect_filled(ui.max_rect(), 0.0, ui.visuals().panel_fill);
-            modal.show_modal(ui.ctx(), &plot);
+            modal.show_modal(ui.ctx(), &shown);
         });
         // Let the window's reader thread answer.
         std::thread::sleep(std::time::Duration::from_millis(20));

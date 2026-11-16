@@ -158,7 +158,7 @@ fn stamp(root: &Path) -> Option<(SystemTime, u64)> {
 
 /// The newest [`Plot`], read on a background thread whenever the index changes.
 pub struct Watch {
-    rx: Receiver<Plot>,
+    rx: Receiver<Arc<Plot>>,
     plot: Arc<Plot>,
 }
 
@@ -187,17 +187,17 @@ impl Watch {
     /// Takes the thread's newest read, if it sent one, and returns the plot.
     pub fn poll(&mut self) -> &Arc<Plot> {
         if let Ok(plot) = self.rx.try_recv() {
-            self.plot = Arc::new(plot);
+            self.plot = plot;
         }
         &self.plot
     }
 }
 
-fn run(graveyard: &Graveyard, tx: &Sender<Plot>, repaint: &(dyn Fn() + Send + Sync)) {
+fn run(graveyard: &Graveyard, tx: &Sender<Arc<Plot>>, repaint: &(dyn Fn() + Send + Sync)) {
     let mut cache = HashMap::new();
     let mut seen = None;
     let mut retried = false;
-    let mut last: Option<Plot> = None;
+    let mut last: Option<Arc<Plot>> = None;
     loop {
         let now = stamp(graveyard.root());
         if seen != Some(now) {
@@ -209,7 +209,8 @@ fn run(graveyard: &Graveyard, tx: &Sender<Plot>, repaint: &(dyn Fn() + Send + Sy
                         seen = Some(now);
                     }
                     retried = !whole && !retried;
-                    if last.as_ref() != Some(&plot) {
+                    if last.as_deref() != Some(&plot) {
+                        let plot = Arc::new(plot);
                         if tx.send(plot.clone()).is_err() {
                             return;
                         }

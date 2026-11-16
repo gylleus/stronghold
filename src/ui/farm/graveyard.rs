@@ -1002,7 +1002,7 @@ mod tests {
         );
         let (s, _) = stones(&plot(9), &[], &none(), &none(), NOW_MS, 0.0);
         assert_eq!(s.len(), SLOTS);
-        assert_eq!(s[6].key, "g6");
+        assert_eq!(s[6].key(), "g6");
         assert_eq!(s[7].mark, Mark::More(2));
         let (s, resting) = stones(&Plot::default(), &[], &none(), &none(), NOW_MS, 0.0);
         assert!(s.is_empty() && resting == 0);
@@ -1224,7 +1224,7 @@ mod tests {
         );
         yard.tick(&s, now, 2.0);
         assert!(!yard.animating(now, 2.0), "no ghost floats");
-        assert_eq!(yard.stones()[0].key, "gone");
+        assert_eq!(yard.stones()[0].key(), "gone");
         assert_eq!(yard.stones()[0].up, 1.0, "its stone just appears");
     }
 
@@ -1247,7 +1247,7 @@ mod tests {
         assert!((yard.stones()[0].up - 0.5).abs() < 0.01);
         assert!(yard.animating(now + PENDING_MS - SINK_MS / 2, 2.0));
         yard.tick(&s, now + PENDING_MS + 1, 2.0);
-        assert_ne!(yard.stones()[0].key, "gone");
+        assert_ne!(yard.stones()[0].key(), "gone");
     }
 
     fn mourner_of(name: &str) -> Mourner {

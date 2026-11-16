@@ -1320,7 +1320,7 @@ fn a_removed_dwarf_floats_up_to_the_graveyard_unless_it_is_never_buried() {
     farm.yard.tick(&s, super::now_ms(), 1.0);
     let stones = farm.yard.stones();
     assert_eq!(stones.len(), 1);
-    assert_eq!(stones[0].key, "waiting");
+    assert_eq!(stones[0].key(), "waiting");
     assert_eq!(stones[0].up, 0.0, "it rises once the ghost is there");
 }
 
