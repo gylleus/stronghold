@@ -565,6 +565,8 @@ impl Graveyard {
     /// Deletes a ghost's soul. With `keep_epitaph` false the whole ghost goes, and the index
     /// remembers it was forgotten so automatic burials don't bring it back.
     pub fn forget(&self, ghost_id: &str, keep_epitaph: bool) -> Result<()> {
+        let _summoning = store::try_summon_lock(&self.root, ghost_id)?
+            .ok_or_else(|| anyhow::anyhow!("{ghost_id} is being summoned"))?;
         if keep_epitaph {
             return self.update(ghost_id, drop_soul);
         }

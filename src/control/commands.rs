@@ -180,6 +180,21 @@ pub enum ControlCommand {
 }
 
 impl ControlCommand {
+    /// Summon prompts also occur inside launch commands and verification steps.
+    pub(crate) fn log_summary(&self) -> String {
+        if let Self::Summon(launch, within) = self {
+            let mut request = launch.plan.request.clone();
+            request.prompt = format!("<{} characters>", request.prompt.chars().count());
+            let steps: Vec<_> = launch.plan.steps.iter().map(|s| s.title()).collect();
+            format!(
+                "Summon {{ request: {request:?}, steps: {steps:?}, initial: {:?}, after: {:?}, within: {within:?} }}",
+                launch.plan.initial, launch.after,
+            )
+        } else {
+            format!("{self:?}")
+        }
+    }
+
     /// The command for an action method; `None` when `method` is not an action.
     pub fn parse(method: &str, params: &Value) -> Option<Result<Self, ControlError>> {
         let now = crate::control::server::now_ms();

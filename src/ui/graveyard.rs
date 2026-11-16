@@ -86,6 +86,22 @@ enum Act {
 
 type Acted = (String, Act, Result<GraveyardReply, ControlError>);
 
+/// Delivers an outcome even when the act unwinds, so its buttons can be used again.
+struct ActReply {
+    tx: Sender<Acted>,
+    ctx: egui::Context,
+    outcome: Option<Acted>,
+}
+
+impl Drop for ActReply {
+    fn drop(&mut self) {
+        if let Some(outcome) = self.outcome.take() {
+            let _ = self.tx.send(outcome);
+            self.ctx.request_repaint();
+        }
+    }
+}
+
 /// Hands a prepared summon to the app and waits for the spawn's outcome, on an act's thread.
 pub type SummonSpawn = Arc<dyn Fn(SummonLaunch) -> Result<Value, ControlError> + Send + Sync>;
 
@@ -242,6 +258,12 @@ impl Summon {
     /// again, to be confirmed again. Any other failed real run may have got as far as a
     /// terminal, so it isn't offered again here.
     fn replied(&mut self, reply: Result<GraveyardReply, ControlError>) -> Option<Next> {
+        let reply = match reply {
+            Ok(GraveyardReply::Summoned { result, .. }) if !result.is_object() => Err(
+                ControlError::failed("the spawn returned a non-object result"),
+            ),
+            reply => reply,
+        };
         match (&self.stage, reply) {
             (Stage::Planning { args, refused }, Ok(GraveyardReply::SummonPlan(plan))) => {
                 let note = refused.as_ref().map(|digest| {
@@ -805,7 +827,12 @@ impl GraveyardModal {
                 *keep_epitaph = !everything;
                 ui.horizontal(|ui| {
                     if ui
-                        .button(RichText::new("Forget").color(ui.visuals().error_fg_color))
+                        .add_enabled(
+                            !forgetting && !summoning_this,
+                            egui::Button::new(
+                                RichText::new("Forget").color(ui.visuals().error_fg_color),
+                            ),
+                        )
                         .clicked()
                     {
                         asked = Some((
@@ -952,6 +979,9 @@ impl GraveyardModal {
     /// Runs `request` for `ghost` on a thread of its own, as the control method would; a real
     /// summon waits there for the app's spawn.
     fn act(&mut self, ctx: &egui::Context, ghost: &str, act: Act, request: GraveyardRequest) {
+        if act == Act::Summon {
+            self.forgetting = None;
+        }
         self.running.push((ghost.to_owned(), act));
         let started = match self.graveyard() {
             None => Err("the graveyard can't be read".to_owned()),
@@ -961,16 +991,24 @@ impl GraveyardModal {
                 std::thread::Builder::new()
                     .name("graveyard-act".into())
                     .spawn(move || {
+                        let mut reply = ActReply {
+                            tx,
+                            ctx,
+                            outcome: Some((
+                                ghost.clone(),
+                                act,
+                                Err(ControlError::failed("the act thread panicked")),
+                            )),
+                        };
                         let summoner = Summoner {
                             env: &*acting.env,
                             spawn: acting.spawn.as_deref().map(|s| s as _),
                             deadline: None,
                         };
                         let sources = &acting.sources;
-                        let reply =
+                        let result =
                             request.run_in(&graveyard, sources, Runner::from_env, &summoner);
-                        let _ = tx.send((ghost, act, reply));
-                        ctx.request_repaint();
+                        reply.outcome = Some((ghost, act, result));
                     })
                     .map(drop)
                     .map_err(|e| format!("the act's thread didn't start: {e}"))
@@ -1119,6 +1157,7 @@ fn summon_ui(ui: &mut Ui, summon: &mut Summon, name: &str) -> Option<Choice> {
                 ui.label(RichText::new("Request for the dwarf").strong());
                 ui.add(
                     egui::TextEdit::multiline(&mut summon.request)
+                        .char_limit(crate::graveyard::api::MAX_QUESTION)
                         .hint_text(
                             "Optional: what it should do first. Without one it reports where it \
                              left off and waits.",
@@ -1518,6 +1557,230 @@ mod tests {
         let request = GraveyardRequest::Summon(args.clone());
         modal.act(&egui::Context::default(), ghost, Act::Summon, request);
         args
+    }
+
+    struct ActionsUi {
+        ctx: egui::Context,
+        grave: Grave,
+    }
+
+    impl ActionsUi {
+        fn new(ghost: &str) -> Self {
+            Self {
+                ctx: egui::Context::default(),
+                grave: grave(ghost, "app", "Synthetic task"),
+            }
+        }
+
+        fn frame(&self, modal: &mut GraveyardModal, events: Vec<egui::Event>) -> egui::FullOutput {
+            let mut output = self.ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(1200.0, 4000.0),
+                    )),
+                    events,
+                    ..Default::default()
+                },
+                |ui| modal.actions(ui, &self.grave),
+            );
+            output.textures_delta.clear();
+            output
+        }
+
+        fn click(&self, modal: &mut GraveyardModal, label: &str) {
+            fn find(shape: &egui::Shape, label: &str) -> Option<egui::Pos2> {
+                match shape {
+                    egui::Shape::Text(t) if t.galley.text() == label => {
+                        Some(t.pos + t.galley.rows.first()?.rect().center().to_vec2())
+                    }
+                    egui::Shape::Vec(shapes) => shapes.iter().find_map(|s| find(s, label)),
+                    _ => None,
+                }
+            }
+            self.frame(modal, vec![]);
+            let output = self.frame(modal, vec![]);
+            let at = output
+                .shapes
+                .iter()
+                .find_map(|s| find(&s.shape, label))
+                .unwrap_or_else(|| panic!("no {label}"));
+            let button = |pressed| egui::Event::PointerButton {
+                pos: at,
+                button: egui::PointerButton::Primary,
+                pressed,
+                modifiers: egui::Modifiers::NONE,
+            };
+            self.frame(modal, vec![egui::Event::PointerMoved(at), button(true)]);
+            self.frame(modal, vec![button(false)]);
+        }
+
+        fn confirm(&self, modal: &mut GraveyardModal) {
+            self.click(modal, &format!("Resurrect {}", self.grave.name()));
+        }
+    }
+
+    #[test]
+    fn actions_confirm_spawns_and_forget_cannot_remove_a_running_summon() {
+        let (entered, entering) = crossbeam_channel::bounded(1);
+        let (release, released) = crossbeam_channel::bounded(1);
+        let spawn: SummonSpawn = Arc::new(move |launch| {
+            entered.send(launch.after.ghost_id).unwrap();
+            released.recv_timeout(Duration::from_secs(30)).unwrap();
+            Ok(json!({"handle": "term_new", "verified": true}))
+        });
+        let (fx, _repos, g, mut modal) = summonable(Some(spawn));
+        let ui = ActionsUi::new(&g.ghost_id);
+        ui.click(&mut modal, "Forget…");
+        assert!(modal.forgetting.is_some());
+        ui.click(&mut modal, "Resurrect…");
+        assert!(modal.forgetting.is_none(), "planning clears the old panel");
+        settle(&mut modal);
+        ui.click(&mut modal, "Forget…");
+        assert!(modal.forgetting.is_some());
+        ui.confirm(&mut modal);
+        assert!(modal.forgetting.is_none(), "confirm clears the old panel");
+        assert_eq!(
+            entering.recv_timeout(Duration::from_secs(10)).unwrap(),
+            g.ghost_id
+        );
+        assert_eq!(modal.running, [(g.ghost_id.clone(), Act::Summon)]);
+
+        // Even a stale confirmation panel cannot delete the ghost during the run.
+        modal.forgetting = Some((g.ghost_id.clone(), false));
+        ui.click(&mut modal, "Forget");
+        assert_eq!(modal.running, [(g.ghost_id.clone(), Act::Summon)]);
+        assert!(modal.forgetting.is_some());
+        modal.act(
+            &ui.ctx,
+            &g.ghost_id,
+            Act::Forget,
+            GraveyardRequest::Forget {
+                ghost_id: g.ghost_id.clone(),
+                keep_epitaph: false,
+            },
+        );
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while modal.running.iter().any(|(_, act)| *act == Act::Forget) {
+            assert!(Instant::now() < deadline);
+            modal.receive_acts(&ui.ctx);
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert!(modal.notice.as_deref().unwrap().contains("being summoned"));
+        assert!(
+            fx.graveyard
+                .get(&g.ghost_id)
+                .unwrap()
+                .unwrap()
+                .dir
+                .join("soul")
+                .exists()
+        );
+        release.send(()).unwrap();
+        settle(&mut modal);
+        assert_eq!(
+            modal.take_summon_result().unwrap().handle.as_deref(),
+            Some("term_new")
+        );
+    }
+
+    #[test]
+    fn a_panicking_spawn_releases_the_buttons_and_reports_failure() {
+        let spawn: SummonSpawn = Arc::new(|_| panic!("synthetic spawn panic"));
+        let (_fx, _repos, g, mut modal) = summonable(Some(spawn));
+        let ui = ActionsUi::new(&g.ghost_id);
+        ui.click(&mut modal, "Resurrect…");
+        settle(&mut modal);
+        ui.confirm(&mut modal);
+        settle(&mut modal);
+        assert!(modal.running.is_empty());
+        assert!(matches!(
+            modal.summon.as_ref().unwrap().stage,
+            Stage::Failed {
+                may_retry: false,
+                ..
+            }
+        ));
+        assert!(
+            modal
+                .take_summon_result()
+                .unwrap()
+                .text
+                .contains("act thread panicked")
+        );
+        ui.click(&mut modal, "Séance…");
+        settle(&mut modal);
+        assert_eq!(shown_plan(&modal).0.mode, Mode::Seance);
+    }
+
+    #[test]
+    fn malformed_spawn_results_fail_without_a_ui_panic_or_retry() {
+        for result in [Value::Null, json!(false), json!(7), json!("bad"), json!([])] {
+            let spawn: SummonSpawn = Arc::new(move |_| Ok(result.clone()));
+            let (_fx, _repos, g, mut modal) = summonable(Some(spawn));
+            plan(&mut modal, &g.ghost_id, Mode::Resurrect);
+            confirm(&mut modal, &g.ghost_id);
+            settle(&mut modal);
+            assert!(matches!(
+                modal.summon.as_ref().unwrap().stage,
+                Stage::Failed {
+                    may_retry: false,
+                    ..
+                }
+            ));
+            let result = modal.take_summon_result().unwrap();
+            assert!(!result.ok);
+            assert!(result.text.contains("non-object result"));
+        }
+    }
+
+    #[test]
+    fn the_request_field_limits_unicode_characters_like_consult() {
+        let (_fx, _repos, g, mut modal) = summonable(None);
+        let ui = ActionsUi::new(&g.ghost_id);
+        ui.click(&mut modal, "Resurrect…");
+        settle(&mut modal);
+        ui.click(&mut modal, "Optional: what it should do first. Without one it reports where it left off and waits.");
+        ui.frame(
+            &mut modal,
+            vec![egui::Event::Text(
+                "å".repeat(crate::graveyard::api::MAX_QUESTION + 1),
+            )],
+        );
+        assert_eq!(
+            modal.summon.as_ref().unwrap().request.chars().count(),
+            crate::graveyard::api::MAX_QUESTION
+        );
+    }
+
+    #[test]
+    fn the_control_log_redacts_the_request_and_its_copies_in_the_launch() {
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let (_fx, _repos, g, mut modal) = summonable(Some(spawner(&seen, &[])));
+        plan(&mut modal, &g.ghost_id, Mode::Resurrect);
+        let summon = modal.summon.as_mut().unwrap();
+        summon.request = "Synthetic private request 'with quotes'".into();
+        let args = summon.plan_again(None);
+        modal.act(
+            &egui::Context::default(),
+            &g.ghost_id,
+            Act::Summon,
+            GraveyardRequest::Summon(args),
+        );
+        settle(&mut modal);
+        confirm(&mut modal, &g.ghost_id);
+        settle(&mut modal);
+        let launch = seen.lock().unwrap()[0].clone();
+        let length = launch.plan.request.prompt.chars().count();
+        let command =
+            crate::control::ControlCommand::Summon(Box::new(launch), Duration::from_secs(600));
+        assert!(format!("{command:?}").contains("Synthetic private request"));
+        let log = command.log_summary();
+        assert!(!log.contains("Synthetic private request"), "{log}");
+        assert!(!log.contains("with quotes"), "{log}");
+        assert!(log.contains(&format!("<{length} characters>")), "{log}");
+        assert!(log.contains(&g.ghost_id));
+        assert!(log.contains("600s"));
     }
 
     #[test]

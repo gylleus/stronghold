@@ -361,6 +361,37 @@ fn pin_and_forget_act_on_living_ghosts_only() {
 }
 
 #[test]
+fn forget_refuses_a_held_summon_lock_for_both_deletion_modes() {
+    let fx = Fixture::new();
+    let ghost = claude_ghost(&fx);
+    let held = store::try_summon_lock(fx.graveyard.root(), &ghost.ghost_id)
+        .unwrap()
+        .unwrap();
+    for keep_epitaph in [true, false] {
+        let error = try_ask(
+            &fx,
+            "forget_ghost",
+            json!({
+                "ghost_id": ghost.ghost_id, "keep_epitaph": keep_epitaph,
+            }),
+            &no_cli(),
+        )
+        .unwrap_err();
+        assert!(error.message.contains("being summoned"), "{error}");
+        assert!(ghost.dir.join("soul").is_dir());
+        assert!(ghost.dir.join("epitaph.md").is_file());
+    }
+    drop(held);
+    ask(
+        &fx,
+        "forget_ghost",
+        json!({"ghost_id": ghost.ghost_id, "keep_epitaph": false}),
+        &no_cli(),
+    );
+    assert!(!ghost.dir.exists());
+}
+
+#[test]
 fn forget_never_deletes_outside_the_root() {
     let fx = Fixture::new();
     let ghost_id = bury_plain(&fx, "t1", "feature-x", "app", Cause::Closed, DIED, None);

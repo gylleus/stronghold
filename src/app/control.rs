@@ -201,7 +201,7 @@ impl StrongholdApp {
     pub(super) fn poll_control(&mut self, ctx: &egui::Context) {
         let queued: Vec<PendingCommand> = self.control.commands.try_iter().collect();
         for PendingCommand { command, reply } in queued {
-            log::info!("control API: {command:?}");
+            log::info!("control API: {}", command.log_summary());
             if let Err(e) = self.run_control_command(ctx, command, reply) {
                 log::debug!("control API: command failed: {e}");
             }
