@@ -569,6 +569,14 @@ This is not the graveyard's fork:
      - no live terminal runs its session id.
    - The cause is `reboot` when the machine's boot time (`sysctl kern.boottime`) is later than
      the row's last-seen time, and `orca_restart` otherwise.
+   - A live terminal whose session can't be resolved blocks a row only when it could be running
+     that session. That means it sits in the row's worktree, or its process arguments name the
+     session id, or its processes can't be read and it runs the same agent. A transcript written
+     to after the restart also blocks the row.
+     - A row held for this reason is listed as uncertain, with the terminal that blocks it. It
+       never disappears silently.
+     - An unrelated terminal that can't be resolved doesn't hold up the others. After a real
+       reboot there is always at least one.
    - Fallen rows go to `<data>/fallen.json`, grouped by the restart that felled them.
 3. **The raise plan** (a dry run, like summon's, with a `plan_digest`). For each fallen dwarf,
    it gives one step:
