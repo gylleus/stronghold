@@ -119,7 +119,7 @@ pub struct SpawnRequest {
     pub label: Option<String>,
     /// Linear issue key or URL linked to the worktree.
     pub linear_issue: Option<String>,
-    /// Start as a fork of an earlier session instead of a fresh one (a summoned ghost).
+    /// Start as a fork of an earlier session instead of a fresh one.
     pub resume: Option<Resume>,
 }
 
@@ -671,8 +671,7 @@ pub fn launch_command(
     launch_command_resuming(agent, model, effort, prompt, None)
 }
 
-/// [`launch_command`], forking `resume` when given: Claude `--resume <session>
-/// --fork-session`, Codex `fork <session>` with its flags after the subcommand.
+/// [`launch_command`], forking `resume` when given; Codex's flags go after `fork`.
 pub fn launch_command_resuming(
     agent: Agent,
     model: Option<&str>,

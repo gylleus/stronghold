@@ -35,7 +35,7 @@ impl Env for FakeEnv {
     fn pr_state(&self, _url: &str, _deadline: Instant) -> Option<String> {
         Some("MERGED".into())
     }
-    fn bead_status(&self, _id: &str, _deadline: Instant) -> Option<String> {
+    fn bead_status(&self, _id: &str, _dir: &str, _deadline: Instant) -> Option<String> {
         Some("closed".into())
     }
     fn now_ms(&self) -> i64 {
@@ -145,6 +145,13 @@ fn ghost(fx: &Fixture, repos: &Repos) -> GhostRef {
     fx.graveyard.bury(&c, &fx.sources).unwrap()
 }
 
+/// Where the ghost's main transcript lived.
+fn transcript_of(fx: &Fixture, g: &GhostRef) -> String {
+    let manifest = fx.graveyard.get(&g.ghost_id).unwrap().unwrap().manifest;
+    let path = &manifest.main_session().unwrap().file.original_path;
+    path.to_string_lossy().into_owned()
+}
+
 fn args(ghost_id: &str) -> SummonArgs {
     SummonArgs {
         ghost_id: ghost_id.into(),
@@ -168,9 +175,11 @@ fn an_existing_clean_worktree_is_reused_and_the_session_forked_by_id() {
     let p = plan_of(&fx, &repos, &args(&g.ghost_id));
     assert_eq!(p.worktree, WorktreeStep::Existing { path: repos.wt() });
     assert_eq!(p.blocked, None);
+    // By path: Claude then finds it from whatever worktree the dwarf runs in.
+    let transcript = transcript_of(&fx, &g);
     assert!(
         p.launch.starts_with(&format!(
-            "claude --dangerously-skip-permissions --resume {NEW} --fork-session"
+            "claude --dangerously-skip-permissions --resume {transcript} --fork-session"
         )),
         "{}",
         p.launch
@@ -419,7 +428,7 @@ fn a_live_transcript_that_moved_on_is_forked_from_a_temp_copy_of_the_ghost() {
         .sources
         .data_dir
         .join("graveyard-summon")
-        .join(format!("{NEW}.jsonl"));
+        .join(format!("{NEW}-{}.jsonl", DIED + DAY));
     assert!(
         p.launch.contains(&format!("--resume {}", temp.display())),
         "{}",
@@ -702,10 +711,73 @@ fn a_dry_run_shows_the_plan_and_needs_no_app() {
     let text = reply.text();
     assert!(text.starts_with("DRY RUN: nothing was changed."), "{text}");
     assert!(text.contains(&format!(
-        "Launch: claude --dangerously-skip-permissions --resume {NEW}"
+        "Launch: claude --dangerously-skip-permissions --resume {}",
+        transcript_of(&fx, &g)
     )));
     assert_eq!(reply.json()["dry_run"], true);
     assert_eq!(reply.json()["worktree"]["kind"], "existing");
     let error = run(false).unwrap_err();
     assert_eq!(error.code, crate::control::ErrorCode::Unavailable);
+}
+
+#[test]
+fn a_given_worktree_keeps_its_name_and_must_be_in_a_repo_orca_knows() {
+    let fx = Fixture::new();
+    let repos = Repos::new();
+    let g = ghost(&fx, &repos);
+    let given = SummonArgs {
+        worktree: WorktreeChoice::Path(repos.wt()),
+        ..args(&g.ghost_id)
+    };
+    let p = plan_of(&fx, &repos, &given);
+    let launch = prepare(&fx.graveyard, &fx.sources, &p).unwrap();
+    assert_eq!(
+        launch.plan.request.label, None,
+        "a named worktree isn't renamed"
+    );
+
+    // Another repo Orca doesn't know: refused in the dry run, before anything is restored.
+    let other = TempDir::new().unwrap();
+    run(other.path(), &["init", "-q"]);
+    let elsewhere = SummonArgs {
+        worktree: WorktreeChoice::Path(other.path().to_string_lossy().into_owned()),
+        ..args(&g.ghost_id)
+    };
+    let p = plan_of(&fx, &repos, &elsewhere);
+    assert!(
+        p.blocked
+            .as_deref()
+            .is_some_and(|b| b.contains("doesn't know the repo")),
+        "{:?}",
+        p.blocked
+    );
+}
+
+#[test]
+fn a_stale_registration_anywhere_is_pruned_before_the_rebuild() {
+    let fx = Fixture::new();
+    let repos = Repos::new();
+    let g = ghost(&fx, &repos);
+    let main = repos.main.to_string_lossy().into_owned();
+    // The branch's worktree moved and was deleted by hand; the recorded path is free.
+    run(
+        &repos.main,
+        &["worktree", "remove", repos.wt.to_str().unwrap()],
+    );
+    let moved = repos.main.parent().unwrap().join("moved");
+    run(
+        &repos.main,
+        &["worktree", "add", "-q", moved.to_str().unwrap(), BRANCH],
+    );
+    fs::remove_dir_all(&moved).unwrap();
+    let p = plan_of(&fx, &repos, &args(&g.ghost_id));
+    let WorktreeStep::Recreate { commands, .. } = &p.worktree else {
+        panic!("{:?}", p.worktree)
+    };
+    assert_eq!(
+        commands[0],
+        ["git", "-C", main.as_str(), "worktree", "prune"]
+    );
+    prepare(&fx.graveyard, &fx.sources, &p).unwrap();
+    assert_eq!(run(&repos.wt, &["branch", "--show-current"]), BRANCH);
 }

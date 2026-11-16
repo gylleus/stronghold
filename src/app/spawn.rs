@@ -229,9 +229,14 @@ fn record_summon(
             outcome.verified,
             Ok(outcome_json(outcome)),
         ),
+        // A step after the terminal's launch failed: the dwarf may still be coming up there.
         Err(failure) => (
-            None,
-            None,
+            failure
+                .context
+                .handle
+                .as_deref()
+                .map(|h| crate::model::NodeId::terminal(h).as_str().to_owned()),
+            failure.context.handle.clone(),
             false,
             Err(ControlError::failed(failure.to_string())),
         ),

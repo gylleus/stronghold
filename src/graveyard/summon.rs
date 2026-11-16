@@ -2,10 +2,6 @@
 //! `--resume … --fork-session`, Codex `fork`), so the ghost stays a clean snapshot; **séance**
 //! starts a fresh dwarf briefed from its eulogy and epitaph. Either way the dwarf gets its old
 //! label and a wake prompt saying what changed while it was gone.
-//!
-//! [`plan`] decides everything without writing, so the dry run shows exactly what a real run
-//! does; [`prepare`] carries out the restore and worktree steps and builds the spawn plan the
-//! app runs; [`AfterSummon::finish`] records the rising once the dwarf is up.
 
 use std::fs::{self, OpenOptions};
 use std::os::unix::fs::OpenOptionsExt;
@@ -31,7 +27,7 @@ const TEMP_DIR: &str = "graveyard-summon";
 const TEMP_MAX_AGE: Duration = Duration::from_secs(3600);
 /// All best-effort facts for the wake prompt together.
 const FACTS_BUDGET: Duration = Duration::from_secs(8);
-/// One git command while rebuilding a worktree.
+/// Each git command.
 const GIT_DEADLINE: Duration = Duration::from_secs(60);
 /// PRs and beads looked up for the wake prompt, each.
 const MAX_LOOKUPS: usize = 3;
@@ -62,7 +58,7 @@ pub struct SummonArgs {
     pub ghost_id: String,
     pub mode: Mode,
     pub worktree: WorktreeChoice,
-    /// {user}'s request; "report where you left off and wait" when absent.
+    /// What the user wants from the summoned dwarf.
     pub prompt: Option<String>,
     pub model: Option<String>,
     pub dry_run: bool,
@@ -115,13 +111,21 @@ pub struct SummonPlan {
     pub warnings: Vec<String>,
     /// Why a real run would be refused.
     pub blocked: Option<String>,
+    /// The Orca repo of the target worktree.
     #[serde(skip)]
     repo_id: Option<String>,
+    /// What the launch resumes: a transcript path (Claude) or a session id (Codex).
     #[serde(skip)]
-    session: Option<String>,
+    resume: Option<String>,
+    /// Where the temp copy goes, when one is resumed.
+    #[serde(skip)]
+    temp_copy: Option<PathBuf>,
+    /// Someone else works in the target worktree, or {user} named it: it keeps its name.
+    #[serde(skip)]
+    keep_name: bool,
 }
 
-/// What a summon needs from outside the graveyard; tests fake it.
+/// What a summon needs from outside the graveyard.
 pub trait Env {
     /// Orca's repos.
     fn repos(&self) -> Result<Vec<Repo>, String>;
@@ -129,8 +133,8 @@ pub trait Env {
     fn terminals_in(&self, path: &str) -> Vec<String>;
     /// A PR's state, such as `MERGED`.
     fn pr_state(&self, url: &str, deadline: Instant) -> Option<String>;
-    /// A bead's status, such as `closed`.
-    fn bead_status(&self, id: &str, deadline: Instant) -> Option<String>;
+    /// A bead's status, such as `closed`, looked up from `dir` (bd finds its database there).
+    fn bead_status(&self, id: &str, dir: &str, deadline: Instant) -> Option<String>;
     fn now_ms(&self) -> i64;
 }
 
@@ -168,9 +172,9 @@ impl Env for LiveEnv {
         bounded(&mut command, deadline).map(|s| s.to_uppercase())
     }
 
-    fn bead_status(&self, id: &str, deadline: Instant) -> Option<String> {
+    fn bead_status(&self, id: &str, dir: &str, deadline: Instant) -> Option<String> {
         let mut command = Command::new("/opt/homebrew/bin/bd");
-        command.args(["show", id, "--json"]);
+        command.current_dir(dir).args(["show", id, "--json"]);
         let text = bounded(&mut command, deadline)?;
         let value: serde_json::Value = serde_json::from_str(&text).ok()?;
         let bead = value.as_array().and_then(|a| a.first()).unwrap_or(&value);
@@ -195,13 +199,19 @@ fn bounded(command: &mut Command, deadline: Instant) -> Option<String> {
 
 /// `git -C <dir> <args>`'s trimmed stdout, if it succeeds.
 fn git(dir: &str, args: &[&str]) -> Option<String> {
+    git_until(dir, args, Instant::now() + GIT_DEADLINE)
+}
+
+/// [`git`], given up at `deadline`.
+fn git_until(dir: &str, args: &[&str], deadline: Instant) -> Option<String> {
     let mut command = Command::new("git");
     command
         .env("GIT_NO_LAZY_FETCH", "1")
         .arg("-C")
         .arg(dir)
         .args(args);
-    let out = crate::subprocess::output(&mut command, &[], GIT_DEADLINE).ok()?;
+    let left = deadline.saturating_duration_since(Instant::now());
+    let out = crate::subprocess::output(&mut command, &[], left).ok()?;
     out.status
         .success()
         .then(|| String::from_utf8_lossy(&out.stdout).trim().to_owned())
@@ -224,8 +234,8 @@ pub fn plan(
     let mut warnings = Vec::new();
     let mut blocked = None;
     let mut restore = Vec::new();
-    let mut session = None;
-    let mut from_temp_copy = false;
+    let mut resume = None;
+    let mut temp_copy = None;
     if args.mode == Mode::Resurrect {
         match m.main_session().filter(|_| m.soul_kept) {
             None => {
@@ -242,7 +252,7 @@ pub fn plan(
                         blocked = Some("the ghost has no copy of its session".to_owned());
                     }
                     Some(Restore::Conflict) if agent == spawn::Agent::Claude => {
-                        from_temp_copy = true;
+                        temp_copy = Some(temp_copy_path(&sources.data_dir, &main.id, env.now_ms()));
                         warnings.push(
                             "its live transcript changed after the burial: resuming from a \
                              temp copy of the ghost's own"
@@ -255,7 +265,14 @@ pub fn plan(
                     ),
                     Some(_) => {}
                 }
-                session = Some(main.id.clone());
+                // Claude resumes the transcript by path, which works from any worktree.
+                resume = Some(match (&temp_copy, agent) {
+                    (Some(copy), _) => copy.to_string_lossy().into_owned(),
+                    (None, spawn::Agent::Claude) => {
+                        main.file.original_path.to_string_lossy().into_owned()
+                    }
+                    (None, spawn::Agent::Codex) => main.id.clone(),
+                });
             }
         }
     }
@@ -265,13 +282,19 @@ pub fn plan(
         Vec::new()
     });
     let repo = find_repo(m, &repos);
-    let worktree = choose_worktree(m, &args.worktree, repo.as_ref(), env, &mut warnings)?;
-    if repo.is_none() && !matches!(worktree, WorktreeStep::Existing { .. }) {
-        blocked.get_or_insert_with(|| {
-            format!(
+    let (worktree, busy) = choose_worktree(m, &args.worktree, repo.as_ref(), env, &mut warnings)?;
+    // An existing worktree belongs to whichever repo checked it out.
+    let target_repo = match &worktree {
+        WorktreeStep::Existing { path } => repo_of_worktree(path, &repos),
+        _ => repo.clone(),
+    };
+    if target_repo.is_none() {
+        blocked.get_or_insert_with(|| match worktree.path() {
+            Some(path) => format!("Orca doesn't know the repo of {path}"),
+            None => format!(
                 "Orca has no repo {}",
                 m.repo.as_deref().unwrap_or("for this dwarf")
-            )
+            ),
         });
     }
     if let Some(archive) = &m.worktree.archive {
@@ -282,9 +305,10 @@ pub fn plan(
 
     let name = m.name.clone().unwrap_or_else(|| m.label.clone());
     let deadline = Instant::now() + FACTS_BUDGET;
-    let since = since(m, repo.as_ref(), env, deadline);
+    let since = since(m, repo.as_ref(), worktree.path(), env, deadline);
     let wake = wake_prompt(
         m,
+        args.mode,
         &name,
         env.now_ms(),
         worktree.path(),
@@ -306,24 +330,18 @@ pub fn plan(
         model,
         effort,
         restore,
-        from_temp_copy,
+        from_temp_copy: temp_copy.is_some(),
         worktree,
         launch: String::new(),
         prompt,
         warnings,
         blocked,
-        repo_id: repo.map(|r| r.id),
-        session,
+        repo_id: target_repo.map(|r| r.id),
+        resume,
+        temp_copy,
+        keep_name: busy || matches!(args.worktree, WorktreeChoice::Path(_)),
     };
-    let resume = plan.session.as_ref().map(|id| Resume {
-        session: if plan.from_temp_copy {
-            temp_copy_path(&sources.data_dir, id)
-                .to_string_lossy()
-                .into_owned()
-        } else {
-            id.clone()
-        },
-    });
+    let resume = plan.resume.clone().map(|session| Resume { session });
     plan.launch = spawn::launch_command_resuming(
         agent,
         plan.model.as_deref(),
@@ -332,6 +350,19 @@ pub fn plan(
         resume.as_ref(),
     );
     Ok(plan)
+}
+
+/// The Orca repo whose main checkout `path` is a worktree of.
+fn repo_of_worktree(path: &str, repos: &[Repo]) -> Option<Repo> {
+    let common = git(
+        path,
+        &["rev-parse", "--path-format=absolute", "--git-common-dir"],
+    )?;
+    let main = fs::canonicalize(Path::new(&common).parent()?).ok()?;
+    repos
+        .iter()
+        .find(|r| fs::canonicalize(&r.path).is_ok_and(|p| p == main))
+        .cloned()
 }
 
 /// The repo the dwarf worked in: by the repo id in its Orca worktree id, else by name.
@@ -350,24 +381,25 @@ fn find_repo(m: &Manifest, repos: &[Repo]) -> Option<Repo> {
         .cloned()
 }
 
+/// The worktree step, and whether a live terminal already works there.
 fn choose_worktree(
     m: &Manifest,
     choice: &WorktreeChoice,
     repo: Option<&Repo>,
     env: &dyn Env,
     warnings: &mut Vec<String>,
-) -> Result<WorktreeStep> {
-    let new = || WorktreeStep::New {
-        name: new_name(&m.label),
+) -> Result<(WorktreeStep, bool)> {
+    let new = || {
+        let name = new_name(&m.label);
+        (WorktreeStep::New { name }, false)
     };
     let existing = |path: &str, warnings: &mut Vec<String>| {
         let live = env.terminals_in(path);
         if !live.is_empty() {
             warnings.push(format!("{} already works in {path}", live.join(", ")));
         }
-        WorktreeStep::Existing {
-            path: path.to_owned(),
-        }
+        let path = path.to_owned();
+        (WorktreeStep::Existing { path }, !live.is_empty())
     };
     match choice {
         WorktreeChoice::New => Ok(new()),
@@ -400,7 +432,9 @@ fn choose_worktree(
                 ));
                 return Ok(new());
             };
-            Ok(recreate(m, repo, path, branch, warnings).unwrap_or_else(new))
+            Ok(recreate(m, repo, path, branch, warnings)
+                .map(|step| (step, false))
+                .unwrap_or_else(new))
         }
     }
 }
@@ -424,7 +458,11 @@ fn recreate(
             .map(|s| (*s).to_owned())
             .collect()
     };
-    if list.lines().any(|l| l == format!("worktree {path}")) {
+    let stale = list.lines().any(|l| {
+        l.strip_prefix("worktree ")
+            .is_some_and(|p| !Path::new(p).exists())
+    });
+    if stale {
         commands.push(cmd(&["worktree", "prune"]));
     }
     // A registration whose folder is gone is pruned first, so its branch is free.
@@ -483,16 +521,20 @@ fn new_name(label: &str) -> String {
 }
 
 /// What changed while the dwarf was gone, best effort within `deadline`.
-fn since(m: &Manifest, repo: Option<&Repo>, env: &dyn Env, deadline: Instant) -> Vec<String> {
+fn since(
+    m: &Manifest,
+    repo: Option<&Repo>,
+    worktree: Option<&str>,
+    env: &dyn Env,
+    deadline: Instant,
+) -> Vec<String> {
     let mut facts = Vec::new();
     if let (Some(repo), Some(head)) = (repo, m.worktree.head.as_deref()) {
-        let exists = |b: &str| git(&repo.path, &["rev-parse", "--verify", "--quiet", b]).is_some();
+        let git = |args: &[&str]| git_until(&repo.path, args, deadline);
+        let exists = |b: &str| git(&["rev-parse", "--verify", "--quiet", b]).is_some();
         if let Some(base) =
             crate::worktrees::base_branches(repo.worktree_base_ref.as_deref(), exists).first()
-            && let Some(n) = git(
-                &repo.path,
-                &["rev-list", "--count", &format!("{head}..{base}")],
-            )
+            && let Some(n) = git(&["rev-list", "--count", &format!("{head}..{base}")])
         {
             facts.push(format!("{base} moved {n} commits past your HEAD"));
         }
@@ -502,8 +544,9 @@ fn since(m: &Manifest, repo: Option<&Repo>, env: &dyn Env, deadline: Instant) ->
             facts.push(format!("PR {url} is {}", state.to_lowercase()));
         }
     }
+    let bead_dir = worktree.or(repo.map(|r| r.path.as_str()));
     for bead in m.links.beads.iter().take(MAX_LOOKUPS) {
-        if let Some(status) = env.bead_status(bead, deadline) {
+        if let Some(status) = bead_dir.and_then(|dir| env.bead_status(bead, dir, deadline)) {
             facts.push(format!("bead {bead} is {status}"));
         }
     }
@@ -513,6 +556,7 @@ fn since(m: &Manifest, repo: Option<&Repo>, env: &dyn Env, deadline: Instant) ->
 /// The playbook's wake template, filled.
 fn wake_prompt(
     m: &Manifest,
+    mode: Mode,
     name: &str,
     now_ms: i64,
     new_worktree: Option<&str>,
@@ -522,14 +566,27 @@ fn wake_prompt(
     let template = crate::playbook::Playbook::locate()
         .and_then(|p| p.read(crate::playbook::WAKE))
         .unwrap_or_else(|_| WAKE_BUILT_IN.to_owned());
+    // The template is wrapped for reading; the prompt is one paragraph per blank line.
     let template = template
         .split_once(TEMPLATE_START)
         .map_or(template.as_str(), |(_, t)| t)
-        .trim();
+        .trim()
+        .split("\n\n")
+        .map(|p| p.lines().map(str::trim).collect::<Vec<_>>().join(" "))
+        .collect::<Vec<_>>()
+        .join("\n\n");
     let old = m.worktree.path.as_deref().unwrap_or("unknown");
     let values = [
         ("date", epitaph::local_time(now_ms)),
         ("name", name.to_owned()),
+        (
+            "how",
+            match mode {
+                Mode::Resurrect => "as a new session of your old one",
+                Mode::Seance => "as a new dwarf briefed from your ghost",
+            }
+            .to_owned(),
+        ),
         ("died", epitaph::local_time(m.death.at_ms)),
         ("cause", m.death.cause.label().to_owned()),
         ("old worktree", old.to_owned()),
@@ -565,7 +622,7 @@ fn wake_prompt(
                 .to_owned(),
         ),
     ];
-    let filled = crate::playbook::fill::fill(template, |name, _| {
+    let filled = crate::playbook::fill::fill(&template, |name, _| {
         values.iter().find(|(key, _)| *key == name).map_or(
             crate::playbook::fill::Resolution::Missing,
             |(_, v)| crate::playbook::fill::Resolution::Value {
@@ -574,13 +631,7 @@ fn wake_prompt(
             },
         )
     });
-    // The template is wrapped for reading; the prompt is one paragraph per blank line.
-    let unwrapped: Vec<String> = filled
-        .text
-        .split("\n\n")
-        .map(|p| p.lines().map(str::trim).collect::<Vec<_>>().join(" "))
-        .collect();
-    crate::user::fill(&unwrapped.join("\n\n"))
+    crate::user::fill(&filled.text)
 }
 
 /// A séance: a fresh dwarf briefed from the ghost's eulogy and epitaph, fenced as data, then the
@@ -603,12 +654,14 @@ fn seance_kickoff(ghost: &Ghost, name: &str, now_ms: i64, wake: &str) -> String 
     )
 }
 
-/// Where a temp copy of `session`'s transcript goes.
-fn temp_copy_path(data_dir: &Path, session: &str) -> PathBuf {
-    data_dir.join(TEMP_DIR).join(format!("{session}.jsonl"))
+/// Where a temp copy of `session`'s transcript goes, unique to this summon.
+fn temp_copy_path(data_dir: &Path, session: &str, now_ms: i64) -> PathBuf {
+    data_dir
+        .join(TEMP_DIR)
+        .join(format!("{session}-{now_ms}.jsonl"))
 }
 
-/// A summon ready for the app: the spawn plan and what to record once it ran.
+/// A prepared summon: the spawn plan and what to record once it ran.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SummonLaunch {
     pub plan: SpawnPlan,
@@ -643,26 +696,11 @@ pub fn prepare(
     }
     sweep(&sources.data_dir.join(TEMP_DIR));
     let ghost = graveyard.existing(&plan.ghost_id)?;
-    let mut temp_copy = None;
-    let mut resume = None;
-    if let Some(session) = &plan.session {
-        let restored = graveyard.restore_soul(&plan.ghost_id, sources)?;
-        let main = ghost
-            .manifest
-            .main_session()
-            .context("the ghost has no main session")?;
-        let conflict = restored
-            .iter()
-            .any(|r| r.path == main.file.original_path && r.outcome == Restore::Conflict);
-        let from = if conflict && plan.agent == spawn::Agent::Claude.as_str() {
-            let path = temp_copy_path(&sources.data_dir, session);
-            write_temp_copy(graveyard, &ghost, &path)?;
-            temp_copy = Some(path.clone());
-            path.to_string_lossy().into_owned()
-        } else {
-            session.clone()
-        };
-        resume = Some(Resume { session: from });
+    if plan.resume.is_some() {
+        graveyard.restore_soul(&plan.ghost_id, sources)?;
+    }
+    if let Some(path) = &plan.temp_copy {
+        write_temp_copy(graveyard, &ghost, path)?;
     }
     if let WorktreeStep::Recreate { commands, .. } = &plan.worktree {
         for args in commands {
@@ -678,17 +716,13 @@ pub fn prepare(
         (WorktreeStep::New { .. }, None) => bail!("Orca has no repo to make a worktree in"),
         (step, repo) => {
             let path = step.path().unwrap_or_default().to_owned();
-            let worktree_id = match repo {
-                Some(repo_id) => format!("{repo_id}::{path}"),
-                None => ghost
-                    .manifest
-                    .worktree
-                    .orca_id
-                    .clone()
-                    .filter(|_| ghost.manifest.worktree.path.as_deref() == Some(path.as_str()))
-                    .context("Orca has no repo for this worktree")?,
-            };
-            SpawnTarget::Worktree { worktree_id, path }
+            let repo_id = repo
+                .as_deref()
+                .context("Orca has no repo for this worktree")?;
+            SpawnTarget::Worktree {
+                worktree_id: format!("{repo_id}::{path}"),
+                path,
+            }
         }
     };
     let request = SpawnRequest {
@@ -701,9 +735,9 @@ pub fn prepare(
         model: plan.model.clone(),
         effort: plan.effort.clone(),
         prompt: plan.prompt.clone(),
-        label: Some(plan.label.clone()).filter(|l| !l.is_empty()),
+        label: Some(plan.label.clone()).filter(|l| !l.is_empty() && !plan.keep_name),
         linear_issue: None,
-        resume,
+        resume: plan.resume.clone().map(|session| Resume { session }),
     };
     let mut spawn_plan = spawn::build_plan(&request).map_err(|e| anyhow::anyhow!("{e}"))?;
     if let Some(path) = plan.worktree.path()
@@ -723,7 +757,7 @@ pub fn prepare(
             original_node_id: ghost.manifest.orca.node_id.clone(),
             died_at_ms: ghost.manifest.death.at_ms,
             worktree: plan.worktree.path().map(str::to_owned),
-            temp_copy,
+            temp_copy: plan.temp_copy.clone(),
             graveyard_root: graveyard.root().to_path_buf(),
             data_dir: sources.data_dir.clone(),
         },
@@ -753,7 +787,6 @@ fn write_temp_copy(graveyard: &Graveyard, ghost: &Ghost, path: &Path) -> Result<
         .main_session()
         .context("the ghost has no main session")?;
     store::private_dir(path.parent().unwrap_or(Path::new(".")))?;
-    let _ = fs::remove_file(path);
     let mut out = OpenOptions::new()
         .write(true)
         .create_new(true)
@@ -780,8 +813,9 @@ fn sweep(dir: &Path) {
 }
 
 impl AfterSummon {
-    /// Records the rising of the dwarf the spawn started as `node_id` (`None` when it failed),
-    /// and drops the temp copy once the dwarf has verifiably loaded it. Returns what went wrong.
+    /// Records the rising of the dwarf the spawn started as `node_id` (`None` when no terminal
+    /// was made), and drops the temp copy unless the dwarf started unverified. Returns what went
+    /// wrong.
     pub fn finish(
         &self,
         node_id: Option<&str>,

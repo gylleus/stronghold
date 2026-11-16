@@ -28,7 +28,6 @@ pub enum Kind {
     WrappedUp,
     Merge,
     FailedRun,
-    /// A dead dwarf was brought back from the graveyard.
     Summoned,
 }
 impl Kind {

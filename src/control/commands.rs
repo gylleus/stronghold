@@ -175,7 +175,7 @@ pub enum ControlCommand {
     /// An MCP tool call acted on agents: draw it as a beam from its caller.
     ToolCall(crate::traffic::beam::ToolCall),
     /// Run a summoned ghost's spawn plan, then record its rising; answered within the duration.
-    /// Only `graveyard_summon` builds it, after restoring the ghost: no method parses into it.
+    /// Never parsed from a method.
     Summon(Box<crate::graveyard::summon::SummonLaunch>, Duration),
 }
 

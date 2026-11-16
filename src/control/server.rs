@@ -155,6 +155,14 @@ fn dispatch(backend: &Backend, method: &str, params: &Value) -> Result<Value, Co
             backend
                 .commands
                 .execute(ControlCommand::Summon(Box::new(launch), within))
+                .map_err(|e| match e.code {
+                    ErrorCode::Timeout => ControlError::new(
+                        ErrorCode::Timeout,
+                        "the summoned dwarf is still starting in Stronghold; check list_agents \
+                         before summoning it again",
+                    ),
+                    _ => e,
+                })
         };
         return request?.run_with(Some(&spawn)).map(|reply| reply.json());
     }

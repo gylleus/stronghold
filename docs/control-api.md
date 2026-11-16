@@ -686,8 +686,9 @@ In the app's own code, push a `traffic::AgentMessage` through `Traffic::sender()
 ### `graveyard_list`, `graveyard_get`, `graveyard_consult`, `graveyard_pin`, `graveyard_forget`, `graveyard_summon`
 
 The graveyard of dead dwarves. They run the same code as the MCP tools
-`graveyard`, `get_ghost`, `consult_ghost`, `pin_ghost` and `forget_ghost` (`docs/mcp.md`) on
-the connection's own thread, never the app's UI thread, and work while the window is busy.
+`graveyard`, `get_ghost`, `consult_ghost`, `pin_ghost`, `forget_ghost` and `summon_ghost`
+(`docs/mcp.md`) on the connection's own thread, never the app's UI thread, and work while the
+window is busy; a summon's spawn runs in the app.
 `graveyard_list` and `graveyard_get` are read methods. An unknown `ghost_id` fails with
 `not_found`.
 

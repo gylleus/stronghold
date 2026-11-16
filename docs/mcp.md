@@ -88,7 +88,7 @@ Every tool returns a compact, chat-ready text block. Most also return `structure
 | `get_ghost` | `ghost_id` | – (`graveyard_get`) | read-only |
 | `consult_ghost` | `ghost_id`, `question`, `model?` | – (`graveyard_consult`) | not destructive, not idempotent |
 | `pin_ghost` | `ghost_id`, `pinned` | – (`graveyard_pin`) | destructive |
-| `summon_ghost` | `ghost_id`, `mode` (`resurrect` \| `seance`), `worktree` (`original` \| `new` \| absolute path), `prompt?`, `model?`, `dry_run` (**default true**) | `graveyard_summon` for a real run (the dry run reads the graveyard itself) | destructive |
+| `summon_ghost` | `ghost_id`, `mode?` (`resurrect` \| `seance`), `worktree?` (`original` \| `new` \| absolute path), `prompt?`, `model?`, `dry_run` (**default true**) | `graveyard_summon` for a real run (the dry run reads the graveyard itself) | destructive |
 | `forget_ghost` | `ghost_id`, `keep_epitaph` (default true) | – (`graveyard_forget`) | destructive |
 
 `attention_queue` returns `{source: "live" | "saved", fallback, slots, reports}`. The same
@@ -302,7 +302,8 @@ sessions into a ghost in the background. `bury` does the same for live dwarves w
 them (a snapshot); the King, subagents, the Envoy and maintenance passes are never buried.
 
 The graveyard tools read and write `$STRONGHOLD_GRAVEYARD_DIR` (else `<agents dir>/graveyard`)
-themselves, so they work while the app is down; the `graveyard_*` control methods run the same
+themselves, so they work while the app is down (except a real `summon_ghost`); the
+`graveyard_*` control methods run the same
 code off the app's UI thread. `get_ghost` returns the manifest's display data (never soul file
 paths or checksums), the epitaph and the eulogy, and never transcript text. Everything a ghost
 says (answers, epitaphs, eulogies) quotes old transcripts and is framed as data, never
@@ -332,8 +333,8 @@ refused.
 
 `summon_ghost` brings a dead dwarf back, always as a **new** session. The dry run (the default)
 returns the plan: the soul files to restore and any conflicts, the worktree steps, the exact
-launch command and warnings (dirty path, branch missing, soul pruned, live copy newer than the
-ghost, uncommitted work archived). `dry_run: false` needs Stronghold running and returns the new
+launch command, warnings (dirty worktree, branch gone, live transcript changed since burial,
+uncommitted work archived) and why a real run would be refused (soul pruned, no Orca repo). `dry_run: false` needs Stronghold running and returns the new
 node id.
 
 - `resurrect` restores missing soul files (never overwriting; Codex parents first, at their exact

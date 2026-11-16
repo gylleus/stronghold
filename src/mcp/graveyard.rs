@@ -83,11 +83,10 @@ pub fn definitions() -> Vec<Value> {
             "summon_ghost",
             "Summon a ghost",
             "Brings a dead dwarf back. resurrect (default) restores its soul if it's missing \
-             and starts a NEW session forked from its own (Claude --resume … --fork-session, \
-             Codex fork), drawn as a zombie with its old label; seance starts a fresh dwarf \
-             briefed from its eulogy and epitaph. worktree: original (default; reuses it, or \
-             rebuilds it at the same path from the local branch, remote branch or archive \
-             bundle, else makes a new one), new, or an absolute path of an existing worktree. \
+             and starts a NEW session forked from its own, drawn as a zombie with its old label; \
+             seance starts a fresh dwarf briefed from its eulogy and epitaph. worktree: original \
+             (default; reuses it, or rebuilds it at the same path, else makes a new one), new, \
+             or an absolute path of an existing worktree. \
              The dwarf's first prompt says what changed while it was gone plus prompt (else \
              \"report where you left off and wait\"). dry_run defaults to TRUE and returns the \
              plan: files to restore, worktree steps, the exact launch command and warnings. \

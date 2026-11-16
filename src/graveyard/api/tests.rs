@@ -31,7 +31,7 @@ fn no_summoner() -> Summoner<'static> {
         fn pr_state(&self, _: &str, _: std::time::Instant) -> Option<String> {
             None
         }
-        fn bead_status(&self, _: &str, _: std::time::Instant) -> Option<String> {
+        fn bead_status(&self, _: &str, _: &str, _: std::time::Instant) -> Option<String> {
             None
         }
         fn now_ms(&self) -> i64 {
