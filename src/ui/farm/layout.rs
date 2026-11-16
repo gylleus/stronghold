@@ -274,6 +274,8 @@ pub struct Scene {
     pub storage: Rect,
     /// The surface archive; optional while frames interpolate.
     pub ledger: Option<Rect>,
+    /// The fenced graveyard at the far end of the landing, while the queue leaves it room.
+    pub graveyard: Option<Rect>,
     pub tunnels: Vec<Tunnel>,
     pub beds: Vec<Bed>,
     /// In draw order: parents before the subagents trailing them.
@@ -453,8 +455,11 @@ impl Scene {
     /// Rubble stays right of the portal and waiting dwarves; reserve a worker-width gap.
     /// This reservation does not alter any room or tunnel geometry.
     pub fn rubble_space(&self) -> Rect {
-        let left = (self.landing.right() + 0.5 * self.cell())
-            .max(self.user_portal().x + (PORTAL_W / 2.0 + 44.0) * self.px);
+        let end = self
+            .graveyard
+            .map_or(self.landing.right(), |plot| plot.right());
+        let left =
+            (end + 0.5 * self.cell()).max(self.user_portal().x + (PORTAL_W / 2.0 + 44.0) * self.px);
         Rect::from_min_max(
             pos2(left, self.rect.top() + 6.0 * self.px),
             pos2(
@@ -1400,12 +1405,18 @@ fn layout_rooms(input: &FarmInput, rect: Rect, plan: &mut RoomPlan) -> Scene {
         comms,
         storage,
         ledger,
+        graveyard: None,
         tunnels,
         beds,
         dwarves,
         landing_overflow: Vec::new(),
         pr_ready,
     };
+    scene.graveyard = super::surface::graveyard(&scene, band.surface_px, !plan.graveyard_hidden);
+    plan.graveyard_hidden = scene.graveyard.is_none();
+    if let Some(plot) = scene.graveyard {
+        scene.landing = super::surface::landing_beside(scene.landing, plot, band.surface_px);
+    }
     super::landing::arrange(&mut scene);
     scene
 }

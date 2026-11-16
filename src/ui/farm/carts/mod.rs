@@ -158,7 +158,7 @@ pub fn paint(
         }
     }
     for cart in positions(scene) {
-        let p = p.with_clip_rect(p.clip_rect().intersect(cart.chamber));
+        let p = crate::ui::farm::zoom::clipped(p, scene.rect, cart.chamber);
         paint_cart(&p, sprites, &cart);
         if still {
             for (id, kind) in activity

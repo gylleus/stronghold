@@ -11,6 +11,7 @@ use crate::ui::keys::KeyCommand;
 pub enum ActionId {
     OpenChat,
     OpenLedger,
+    OpenGraveyard,
     OpenLinear,
     Automations,
     Dictate,
@@ -90,6 +91,13 @@ pub const ACTIONS: &[Action] = &[
         "open_ledger",
         "Open Ledger",
         "knowledge notes memory search ledger",
+        None,
+    ),
+    action(
+        ActionId::OpenGraveyard,
+        "open_graveyard",
+        "Open Graveyard",
+        "dead dwarves ghosts eulogies graves buried",
         None,
     ),
     action(
@@ -554,6 +562,7 @@ pub enum Dispatch {
     /// Select the King and focus his chat (unlike ⌘J, never closes it).
     OpenChat,
     OpenLedger,
+    OpenGraveyard,
     OpenLinear,
     Automations,
     /// Record until ⌘E or Stop, then put the text into the King's chat.
@@ -593,6 +602,7 @@ pub fn dispatch(id: ActionId) -> Dispatch {
     match id {
         A::OpenChat => Dispatch::OpenChat,
         A::OpenLedger => Dispatch::OpenLedger,
+        A::OpenGraveyard => Dispatch::OpenGraveyard,
         A::OpenLinear => Dispatch::OpenLinear,
         A::Automations => Dispatch::Automations,
         A::Dictate => Dispatch::Dictate,
@@ -759,6 +769,7 @@ mod tests {
         let cases = [
             (A::OpenChat, Dispatch::OpenChat),
             (A::OpenLedger, Dispatch::OpenLedger),
+            (A::OpenGraveyard, Dispatch::OpenGraveyard),
             (A::OpenLinear, Dispatch::OpenLinear),
             (A::Automations, Dispatch::Automations),
             (A::Dictate, Dispatch::Dictate),

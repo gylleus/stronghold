@@ -82,19 +82,8 @@ pub fn hold(
     if panes.is_empty() {
         return Vec::new();
     }
-    // No state yet: only panes holding a buried session qualify.
-    let since = reconcile::State::load(data_dir, now_ms).since_ms;
-    let buried: BTreeSet<String> = root
-        .and_then(|r| Graveyard::open(r).ok())
-        .and_then(|g| g.all_entries().ok())
-        .into_iter()
-        .flatten()
-        .flat_map(|e| e.sessions)
-        .collect();
-    let panes: Vec<Pane> = panes
-        .into_iter()
-        .filter(|p| p.last_at_ms >= since || p.session_ids.iter().any(|s| buried.contains(s)))
-        .collect();
+    let burying = Burying::load(data_dir, root, now_ms);
+    let panes: Vec<Pane> = panes.into_iter().filter(|p| burying.holds(p)).collect();
     if panes.is_empty() {
         return Vec::new();
     }
@@ -113,6 +102,35 @@ pub fn hold(
             log::warn!("graveyard: certificates for {}: {e}", w.path);
             Vec::new()
         }
+    }
+}
+
+/// Which dead panes a worktree removal buries: those active since the graveyard began, and
+/// those holding a session a ghost already has.
+pub struct Burying {
+    since_ms: i64,
+    buried: BTreeSet<String>,
+}
+
+impl Burying {
+    /// When the graveyard began and the sessions its ghosts hold; with no state yet, only panes
+    /// holding a buried session qualify.
+    pub fn load(data_dir: &Path, root: Option<&Path>, now_ms: i64) -> Self {
+        Self {
+            since_ms: reconcile::State::load(data_dir, now_ms).since_ms,
+            buried: root
+                .and_then(|r| Graveyard::open(r).ok())
+                .and_then(|g| g.all_entries().ok())
+                .into_iter()
+                .flatten()
+                .flat_map(|e| e.sessions)
+                .collect(),
+        }
+    }
+
+    /// Whether a removal buries `pane`, which is no longer live.
+    pub fn holds(&self, pane: &Pane) -> bool {
+        pane.last_at_ms >= self.since_ms || pane.session_ids.iter().any(|s| self.buried.contains(s))
     }
 }
 

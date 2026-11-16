@@ -17,6 +17,7 @@ pub mod death;
 mod envoy_effects;
 mod excavation;
 mod gold;
+mod graveyard;
 pub(crate) mod hammer;
 #[cfg(test)]
 mod hover_tests;
@@ -172,6 +173,9 @@ pub struct FarmResponse {
     pub open_reviews: bool,
     /// Open the read-only Ledger pane.
     pub open_ledger: bool,
+    /// Open the Graveyard window, at `open_ghost` when a stone was clicked.
+    pub open_graveyard: bool,
+    pub open_ghost: Option<String>,
     /// A thrown tool hit this frame.
     pub bonk: bool,
     pub hovered: Option<NodeId>,
@@ -196,6 +200,8 @@ struct Track {
     /// How the dwarf was last drawn, for its fall should it leave the clan; `None` for the
     /// King and subagents, which never fall.
     body: Option<Body>,
+    /// `Some` when the graveyard will bury it, so its ghost floats up instead of falling.
+    mourner: Option<graveyard::Mourner>,
 }
 
 /// Where a dwarf is drawn this frame.
@@ -249,6 +255,8 @@ pub struct FarmView {
     envoy_receipt: crate::ui::envoy_receipt::ReceiptCue,
     /// What the Ledger holds: its count on the chamber's sign, the newest entries on hover.
     ledger: crate::ledger::Shelf,
+    /// The graveyard beside the archive, its ghosts and risings; see [`graveyard`].
+    yard: graveyard::Yard,
     /// Messages carried between dwarves; see [`mail`].
     mail: crate::ui::envelope::Flights,
     /// Tool calls beaming from their callers; see [`beams`].
@@ -355,6 +363,7 @@ struct FrameShape {
     storage: Rect,
     comms: Option<layout::CommsRoom>,
     ledger: Option<Rect>,
+    graveyard: Option<Rect>,
 }
 
 impl FrameShape {
@@ -369,6 +378,7 @@ impl FrameShape {
             storage: scene.storage,
             comms: scene.comms,
             ledger: scene.ledger,
+            graveyard: scene.graveyard,
         }
     }
 
@@ -396,6 +406,10 @@ impl FrameShape {
                 (_, to) => to,
             },
             ledger: match (self.ledger, to.ledger) {
+                (Some(a), Some(b)) => Some(rect(a, b)),
+                (_, to) => to,
+            },
+            graveyard: match (self.graveyard, to.graveyard) {
                 (Some(a), Some(b)) => Some(rect(a, b)),
                 (_, to) => to,
             },
@@ -463,6 +477,7 @@ impl FrameShape {
         scene.storage = self.storage;
         scene.comms = self.comms;
         scene.ledger = self.ledger;
+        scene.graveyard = self.graveyard;
         landing::arrange(scene);
         if let Some((pos, size)) = ledger::librarian(scene) {
             for dwarf in &mut scene.dwarves {
@@ -544,6 +559,11 @@ impl FarmView {
     /// What the Ledger holds, for its chamber.
     pub fn set_ledger(&mut self, shelf: crate::ledger::Shelf) {
         self.ledger = shelf;
+    }
+
+    /// The dead, for the graveyard's stones.
+    pub fn set_graveyard(&mut self, plot: std::sync::Arc<crate::graveyard::watch::Plot>) {
+        self.yard.set_dead(plot);
     }
 
     /// The room plan, to save between launches.
@@ -834,8 +854,13 @@ impl FarmView {
             |id| self.tracks.get(id).and_then(|t| t.body),
         );
         self.bury(&scene, snapshot, now_s, death::reduce_motion);
+        self.yard.tick(snapshot, now_ms(), now_s);
+        if let Some(after) = self.yard.next_change(now_ms()) {
+            ui.ctx().request_repaint_after(after);
+        }
         self.file_activity.tick(now_s, |id| carts::room(&scene, id));
         let placed = self.advance(&scene, now_s);
+        self.mourn(snapshot);
         let still = self.still();
         let heaps = self.rubble.layout(&scene, now_s, away, still);
         if let Some(focus) = clan.take_focus() {
@@ -870,6 +895,7 @@ impl FarmView {
             celebrations: &self.celebrations,
             pr_cheers: &self.pr_cheers,
             command_pulses: &self.command_pulses,
+            yard: &self.yard,
         };
         let sprites = self.sprites.get_or_insert_with(|| Sprites::load(ui.ctx()));
         sprites.begin_frame(&self.art, scene.px, now_s);
@@ -919,6 +945,10 @@ impl FarmView {
             self.celebrations.weekly,
             &self.spend,
         );
+        let grave_hovered = pointer
+            .filter(|_| hovered.is_none())
+            .and_then(|p| self.yard.hit(&scene, p));
+        self.yard.paint(&painter, &scene, grave_hovered);
         let mut captions = if self.hide_plain_terminals {
             Vec::new()
         } else {
@@ -986,12 +1016,16 @@ impl FarmView {
         let ledger_hovered = pointer
             .filter(|_| !tray_hovered && hovered.is_none() && heap_hovered.is_none())
             .is_some_and(|p| scene.ledger.is_some_and(|room| room.contains(p)));
+        let grave_hit = pointer
+            .filter(|_| !tray_hovered && hovered.is_none() && heap_hovered.is_none())
+            .and_then(|p| self.yard.hit(&scene, p));
         let reviews_hovered = pointer
             .filter(|_| {
                 !tray_hovered
                     && hovered.is_none()
                     && heap_hovered.is_none()
                     && !ledger_hovered
+                    && grave_hit.is_none()
                     && !spend_hovered
             })
             .is_some_and(|p| scene.storage.contains(p));
@@ -1030,6 +1064,7 @@ impl FarmView {
         }
         pops::paint(&painter, sprites, &scene, &placed, &pops, false);
         paint_falls(&painter, &mut figures, &scene, &self.falls, now_s);
+        self.yard.paint_spirits(&painter, &scene, now_s);
         self.celebrations
             .paint(&painter, &mut figures, &scene, now_s);
         mail::paint(
@@ -1123,6 +1158,7 @@ impl FarmView {
             && !temple_hovered
             && !tray_hovered
             && !ledger_hovered
+            && grave_hit.is_none()
             && !gold_hovered
             && !reviews_hovered
             && !resting_toggle
@@ -1135,6 +1171,7 @@ impl FarmView {
             || !self.ripples.is_empty()
             || !self.births.is_empty()
             || !self.falls.is_empty()
+            || self.yard.animating(now_ms(), now_s)
             || self.celebrations.animating()
             || self.pr_cheers.active()
             || self.throws.animating()
@@ -1213,6 +1250,12 @@ impl FarmView {
                 .on_hover_cursor(egui::CursorIcon::PointingHand)
                 .on_hover_text_at_pointer(crate::ledger::describe(&self.ledger, now_ms));
         }
+        if let Some(hit) = grave_hit {
+            response
+                .clone()
+                .on_hover_cursor(egui::CursorIcon::PointingHand)
+                .on_hover_text_at_pointer(self.yard.describe(hit));
+        }
         if let Some(heap) = &heap_hovered {
             response
                 .clone()
@@ -1243,6 +1286,7 @@ impl FarmView {
                 && hovered.is_none()
                 && !tray_hovered
                 && !ledger_hovered
+                && grave_hit.is_none()
                 && !temple_hovered
                 && !gold_hovered
                 && !reviews_hovered
@@ -1251,6 +1295,10 @@ impl FarmView {
             open_reviews: response.clicked() && reviews_hovered,
             open_envoy: response.clicked() && (tray_hovered || temple_hovered),
             open_ledger: response.clicked() && ledger_hovered,
+            open_graveyard: response.clicked() && grave_hit.is_some(),
+            open_ghost: grave_hit
+                .filter(|_| response.clicked())
+                .and_then(|hit| self.yard.ghost_at(hit)),
             hovered,
             close_requested: menu.close,
             whip_requested: menu.whip,
@@ -1519,9 +1567,9 @@ impl FarmView {
         self.room_shapes = shapes;
     }
 
-    /// Starts a fall for every dwarf drawn last frame that has left the clan: gone from
-    /// `snapshot` too, not just filtered out, however it was removed. `reduce_motion` is asked
-    /// only when one falls.
+    /// Sends every dwarf drawn last frame that has left the clan (gone from `snapshot` too, not
+    /// just filtered out, however it was removed) to the graveyard as a ghost, or makes it fall
+    /// when the graveyard doesn't bury its kind. `reduce_motion` is asked only when one leaves.
     pub fn bury(
         &mut self,
         scene: &Scene,
@@ -1573,11 +1621,26 @@ impl FarmView {
                 let still = self
                     .reduce_motion
                     .unwrap_or_else(|| *still.get_or_insert_with(&reduce_motion));
-                self.falls.push(Fall {
-                    body,
-                    start_s: now_s,
-                    still,
-                });
+                if let Some(mourner) = &track.mourner
+                    && scene.graveyard.is_some()
+                {
+                    self.yard.bury(
+                        scene,
+                        id,
+                        mourner,
+                        &body,
+                        &track.spot,
+                        now_ms(),
+                        now_s,
+                        still,
+                    );
+                } else {
+                    self.falls.push(Fall {
+                        body,
+                        start_s: now_s,
+                        still,
+                    });
+                }
             }
         }
         // Finished sessions can remain as fading history nodes for several minutes.
@@ -1585,6 +1648,25 @@ impl FarmView {
         self.celebrations
             .departed
             .retain(|id| snapshot.nodes.iter().any(|n| &n.id == id));
+    }
+
+    /// Remembers who the graveyard will bury, from the snapshot: their label, release and the
+    /// ghost a risen one came from.
+    fn mourn(&mut self, snapshot: &ClanSnapshot) {
+        for node in &snapshot.nodes {
+            let Some(track) = self.tracks.get_mut(&node.id) else {
+                continue;
+            };
+            let ghost_of = snapshot.risen.get(&node.id).map(|r| r.ghost_id.as_str());
+            let stale = track.mourner.as_ref().is_none_or(|m| {
+                m.released_at_ms != node.released_at_ms
+                    || m.ghost_of.as_deref() != ghost_of
+                    || m.label != node.label
+            });
+            if stale {
+                track.mourner = graveyard::mourner(node, snapshot);
+            }
+        }
     }
 
     /// Starts a walk for every dwarf whose spot changed, drops finished walks and gone dwarves,
@@ -1678,6 +1760,7 @@ impl FarmView {
                             )
                         }),
                         body: None,
+                        mourner: None,
                     },
                 );
                 self.seen.insert(dwarf.id.clone());
@@ -1695,9 +1778,29 @@ impl FarmView {
                     at: motion::to_unit(dwarf.pos, scene.rect),
                     walk: None,
                     body: None,
+                    mourner: None,
                 });
+            let still_now = (!fresh).then(|| {
+                *still
+                    .get_or_insert_with(|| self.reduce_motion.unwrap_or_else(death::reduce_motion))
+            });
+            let rising = still_now.and_then(|still| {
+                let foot =
+                    self.yard
+                        .start_rising(scene, &dwarf.id, born, now_ms(), now_s, still)?;
+                Some((foot, still))
+            });
             if dwarf.spot == Spot::Ledger && track.spot == Spot::Ledger && track.walk.is_none() {
                 track.at = motion::to_unit(dwarf.pos, scene.rect);
+            } else if let Some((foot, still)) = rising {
+                // Summoned back: it climbs out of its grave, then walks down to its place; under
+                // reduced motion it is just there.
+                if !still {
+                    let grave = foot - vec2(0.0, dwarf.size / 2.0);
+                    let path = plan_route(grave, dwarf.pos, &Spot::Landing(0), spot);
+                    track.walk = Some(Walk::new(&path, scene.rect, now_s + graveyard::CLIMB_S));
+                }
+                track.spot = spot.clone();
             } else if born {
                 let from = scene.hall_door();
                 let path = plan_route(from, dwarf.pos, &Spot::King, spot);
@@ -1743,15 +1846,17 @@ impl FarmView {
                     track.walk = None;
                 }
             }
-            let at = match &track.walk {
-                Some(walk) => {
+            let climbing = self.yard.climbing(&dwarf.id, scene, dwarf.size, now_s);
+            let at = match (climbing, &track.walk) {
+                (Some(pos), _) => Placed { pos, heading: None },
+                (None, Some(walk)) => {
                     let (pos, heading) = walk.sample(scene.rect, now_s);
                     Placed {
                         pos,
                         heading: Some(heading),
                     }
                 }
-                None => Placed {
+                (None, None) => Placed {
                     pos: dwarf.pos,
                     heading: None,
                 },
@@ -2058,10 +2163,20 @@ fn paint_dwarves(
     let accent = ui.visuals().selection.bg_fill;
     let palette = Palette::new(daylight::daylight());
     let hover = ui.visuals().widgets.hovered.fg_stroke.color;
+    let unclipped = painter;
     for (dwarf, at) in scene.dwarves.iter().zip(placed) {
         if effects.celebrations.hides(&dwarf.id) {
             continue;
         }
+        let climbing = effects.yard.ground(&dwarf.id, scene, now_s);
+        let clipped;
+        let painter = match climbing {
+            Some(ground) => {
+                clipped = zoom::clipped(unclipped, scene.rect, Rect::everything_above(ground));
+                &clipped
+            }
+            None => unclipped,
+        };
         let walking = at.heading.is_some();
         let mut cell = Rect::from_center_size(at.pos, Vec2::splat(dwarf.size));
         if dwarf.kind == crate::model::NodeKind::Envoy {
@@ -2281,7 +2396,7 @@ fn paint_dwarves(
                 sprites.bubble(painter, anchor, size, mark, dwarf.alpha);
             }
         }
-        if let Some(name) = &dwarf.tag {
+        if let Some(name) = dwarf.tag.as_ref().filter(|_| climbing.is_none()) {
             let selected = selection.contains(&dwarf.id);
             tags.push(name_tags::Caption {
                 id: dwarf.id.clone(),
@@ -2453,6 +2568,8 @@ struct Effects<'a> {
     celebrations: &'a celebrations::Celebrations,
     pr_cheers: &'a pr_cheer::Cheers,
     command_pulses: &'a command_pulses::Pulses,
+    /// Risen dwarves climbing out of their graves are drawn only above the ground.
+    yard: &'a graveyard::Yard,
 }
 
 /// Where the King sits.

@@ -16,6 +16,11 @@ const GOLD: [f32; 4] = [0.97, 0.74, 0.29, 1.0];
 pub(super) const TEMPLE: Vec3 = Vec3::new(-7.0, LEVEL_HEIGHT, -4.0);
 pub(super) const ARCHIVE: Vec3 = Vec3::new(-14.0, LEVEL_HEIGHT, -4.0);
 const RUNESTONE: Vec3 = Vec3::new(-10.5, LEVEL_HEIGHT, -4.0);
+/// The graveyard's corners, in front of the archive and clear of the trees west of it.
+pub(super) const GRAVEYARD: (Vec3, Vec3) = (
+    Vec3::new(-16.0, LEVEL_HEIGHT, 2.0),
+    Vec3::new(-10.5, LEVEL_HEIGHT, 5.0),
+);
 
 impl World {
     pub(super) fn surface_buildings(&mut self, envoy: bool) {
@@ -84,6 +89,7 @@ impl World {
                 at + Vec3::new(0.0, 2.65, 2.05),
             ));
         }
+        self.graveyard(GRAVEYARD.0, GRAVEYARD.1);
         if envoy {
             self.prop(
                 RUNESTONE + Vec3::new(-0.35, 0.0, -0.35),
@@ -486,6 +492,31 @@ mod building_tests {
             super::super::parkour::Course::Scramble,
         ] {
             assert!(interior.can_stand(course.platform(0).eye()));
+        }
+    }
+
+    #[test]
+    fn the_graveyard_stands_clear_of_the_buildings_and_picks() {
+        let scene = scene(&snapshot());
+        let world = World::inside(&scene, &mut Plan::default(), 0);
+        let (a, b) = GRAVEYARD;
+        assert!(ARCHIVE.z + 2.3 < a.z, "in front of the archive");
+        assert!(b.x < TEMPLE.x - 3.0 && a.x > -20.0);
+        let camera = Camera {
+            position: [-9.0, 6.35, 9.0],
+            look_yaw: 0.0,
+            look_pitch: -0.12,
+            ..Default::default()
+        };
+        for size in [vec2(320.0, 240.0), vec2(1280.0, 800.0)] {
+            let rect = Rect::from_min_size(pos2(17.0, 31.0), size);
+            let stone = Vec3::new(b.x - 0.6, LEVEL_HEIGHT + 0.3, (a.z + b.z) / 2.0);
+            let at = camera.project(stone, rect).unwrap();
+            assert!(rect.contains(at));
+            assert_eq!(
+                world.hit(&scene, &camera, camera.ray(at, rect)),
+                Some(Target::Graveyard)
+            );
         }
     }
 
