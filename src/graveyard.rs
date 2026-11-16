@@ -32,6 +32,7 @@ mod store;
 #[cfg(test)]
 mod tests;
 mod transcript;
+pub mod watch;
 
 use std::collections::BTreeSet;
 use std::fs;
