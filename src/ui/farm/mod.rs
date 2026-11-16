@@ -2172,11 +2172,7 @@ fn paint_dwarves(
         let clipped;
         let painter = match climbing {
             Some(ground) => {
-                clipped = unclipped.with_clip_rect(
-                    unclipped
-                        .clip_rect()
-                        .intersect(Rect::everything_above(ground)),
-                );
+                clipped = zoom::clipped(unclipped, scene.rect, Rect::everything_above(ground));
                 &clipped
             }
             None => unclipped,

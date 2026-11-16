@@ -73,7 +73,7 @@ impl CourtArt {
     pub fn paint(&self, painter: &Painter, sprites: &Sprites, scene: &Scene) {
         let room = scene.court();
         let px = scene.court_cell() / super::layout::CELL;
-        let painter = &painter.with_clip_rect(painter.clip_rect().intersect(room));
+        let painter = &super::zoom::clipped(painter, scene.rect, room);
         let floor_y = room.bottom() - 4.0 * px;
         tile(painter, &self.wall, room, px);
         tile(

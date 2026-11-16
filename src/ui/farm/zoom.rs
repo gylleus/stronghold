@@ -95,6 +95,15 @@ impl Camera {
     }
 }
 
+/// A painter clipped to `area` of the farm laid out in `farm`. The clip is built from the farm's
+/// rect rather than the painter's visible clip, so [`apply`] moves it with a zoomed farm instead
+/// of cutting it to what was visible at fit.
+pub fn clipped(painter: &egui::Painter, farm: Rect, area: Rect) -> egui::Painter {
+    let mut painter = painter.clone();
+    painter.set_clip_rect(farm.intersect(area));
+    painter
+}
+
 /// Moves the shapes of `layer` from `start` on, painted for the fitted farm, to where
 /// `transform` puts them, clipped to `clip`. Text is laid out again at the zoomed size rather
 /// than stretched, so it stays sharp.
@@ -106,6 +115,13 @@ pub fn apply(
     clip: Rect,
 ) {
     if transform == TSTransform::IDENTITY {
+        // Clips from [`clipped`] may reach past the visible part of the farm.
+        ctx.graphics_mut(|g| {
+            let list = g.entry(layer);
+            for i in start.0..list.next_idx().0 {
+                list.mutate_shape(ShapeIdx(i), |s| s.clip_rect = s.clip_rect.intersect(clip));
+            }
+        });
         return;
     }
     let shapes: Vec<(Rect, Shape)> = ctx.graphics_mut(|g| {

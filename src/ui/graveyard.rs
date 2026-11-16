@@ -152,7 +152,7 @@ fn lifetime(manifest: &Manifest) -> Option<String> {
         .filter_map(|s| s.first_ts.as_deref())
         .filter_map(|ts| ts.parse::<jiff::Timestamp>().ok())
         .min()?;
-    let lived = manifest.death.at_ms - born.as_millisecond();
+    let lived = manifest.death.at_ms.saturating_sub(born.as_millisecond());
     (lived >= 0).then(|| crate::quota::format_duration(lived))
 }
 
@@ -364,22 +364,25 @@ impl GraveyardModal {
         ui.add_space(4.0);
         let shown = filter(rows, &self.query, self.repo.as_deref());
         let mut picked = None;
+        if rows.is_empty() {
+            ui.weak("No one is buried here yet. A dwarf is buried when it is closed.");
+        } else if shown.is_empty() {
+            ui.weak("No one matches.");
+        }
+        // Two truncated lines a row, so only the rows in view are laid out.
+        let row_height = 2.0 * ui.text_style_height(&egui::TextStyle::Button)
+            + 2.0 * ui.spacing().button_padding.y;
         egui::ScrollArea::vertical()
             .id_salt("graveyard-list")
             .auto_shrink([false, false])
-            .show(ui, |ui| {
-                if rows.is_empty() {
-                    ui.weak("No one is buried here yet. A dwarf is buried when it is closed.");
-                } else if shown.is_empty() {
-                    ui.weak("No one matches.");
-                }
-                for row in shown {
+            .show_rows(ui, row_height, shown.len(), |ui, range| {
+                for row in &shown[range] {
                     let selected = self.selected.as_ref() == Some(&row.ghost_id);
-                    let response = ui.add(
-                        egui::Button::selectable(selected, row.text.as_str())
-                            .min_size(egui::vec2(ui.available_width(), 0.0)),
-                    );
-                    if response.clicked() {
+                    let button = egui::Button::selectable(selected, row.text.as_str()).truncate();
+                    if ui
+                        .add_sized([ui.available_width(), row_height], button)
+                        .clicked()
+                    {
                         picked = Some(row.ghost_id.clone());
                     }
                 }

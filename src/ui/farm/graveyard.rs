@@ -13,7 +13,7 @@ use super::motion;
 use super::surface::{GRAVEYARD_H, GRAVEYARD_W};
 use super::world::{GOLD, INK, IRON, LIGHT, PARCHMENT, STONE_DARK, WOOD, WOOD_DARK};
 use crate::graveyard::EulogyState;
-use crate::graveyard::watch::{Grave, Plot, Queued};
+use crate::graveyard::watch::{Grave, Plot};
 use crate::model::{ClanSnapshot, Node, NodeId, NodeKind};
 
 /// Stones in the plot; when more have died, the last one is a `+N` stone.
@@ -644,7 +644,7 @@ impl Yard {
         fence(painter, plot, px);
         sign(painter, plot, px, self.resting);
         let ground = Rect::everything_above(plot.bottom());
-        let buried = painter.with_clip_rect(painter.clip_rect().intersect(ground));
+        let buried = super::zoom::clipped(painter, scene.rect, ground);
         for (slot, stone) in self.stones.iter().enumerate() {
             let foot = slot_foot(plot, slot);
             let height = stone.form.height(stone.seed());
@@ -998,7 +998,7 @@ fn mound(painter: &Painter, foot: Pos2, px: f32, up: f32) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::graveyard::watch::Ending;
+    use crate::graveyard::watch::{Ending, Queued};
     use crate::graveyard::{Agent, Cause, IndexEntry};
 
     const NOW_MS: i64 = 1_794_312_000_000;
