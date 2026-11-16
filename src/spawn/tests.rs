@@ -2640,6 +2640,7 @@ fn failed_launch_closes_its_verified_shell_and_keeps_unverified_terminals() {
 #[test]
 fn a_summon_launch_forks_the_earlier_session() {
     let resume = Resume {
+        fork: true,
         session: "abc-1".into(),
     };
     assert_eq!(

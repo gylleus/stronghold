@@ -492,3 +492,22 @@ leaves runs with an attendant alone.
 
 1. Optional: Settings → Artifacts → "Allow publishing public artifact links" for
    `orca artifacts share`.
+
+## After a reboot or Orca restart
+
+Call `fallen_dwarves` before creating replacements for lost terminals. Use `raise_fallen`
+with a dry run, show Karl its per-dwarf steps and exact commands, and raise only after Karl
+confirms. For fallen dwarves, `raise_fallen` replaces fresh `spawn_session`. A held or busy
+dwarf may still be alive: never spawn a fresh replacement for it or close anyone's terminal.
+This continues the same Claude or Codex session in its original worktree. Do not use
+`summon_ghost` for a fallen dwarf whose original session still exists: summoning forks.
+
+Raise workers first, then their coordinator. A raised worker must not send messages using
+its old dispatch. The coordinator rebinds with `orca orchestration run-use --id <run>`,
+uses `fallen_dwarves {include_settled: true}` to find `raised_as` handles, and re-dispatches each worker through
+`spawn_session` mode `worker`, `terminal: <new handle>`. Workers commit WIP and wait for
+that dispatch. Background processes, subscriptions and unanswered questions need checking.
+
+All skips parked dwarves. Failed attempts require an explicit reviewed retry; partial
+`not_started` results need another dry run. The Envoy needs its dedicated restricted
+launcher. Never resolve a busy or uncertain step by closing someone else's terminal.

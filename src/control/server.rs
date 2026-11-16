@@ -36,7 +36,7 @@ pub const MAX_SCREEN_LINES: usize = 500;
 pub const DEFAULT_WHIP_LOG: usize = 20;
 
 /// How long a summon may take here, under the control client's own timeout.
-const SUMMON_BUDGET: Duration =
+pub(crate) const SUMMON_BUDGET: Duration =
     crate::control::client::CLIENT_TIMEOUT.saturating_sub(Duration::from_secs(5));
 
 /// Read methods, in the order `ping` lists them.
@@ -56,6 +56,7 @@ pub const READ_METHODS: &[&str] = &[
     "attention_queue",
     "graveyard_list",
     "graveyard_get",
+    "fallen_dwarves",
 ];
 /// Action methods, in the order `ping` lists them.
 pub const ACTION_METHODS: &[&str] = &[
@@ -92,6 +93,8 @@ pub const ACTION_METHODS: &[&str] = &[
     "review_done",
     "graveyard_consult",
     "graveyard_summon",
+    "raise_fallen",
+    "dismiss_fallen",
     "graveyard_pin",
     "graveyard_forget",
 ];
@@ -141,6 +144,14 @@ pub fn handle_line(backend: &Backend, line: &str) -> Response {
 }
 
 fn dispatch(backend: &Backend, method: &str, params: &Value) -> Result<Value, ControlError> {
+    if crate::recovery::api::METHODS.contains(&method) {
+        let spawn = |launch, within| {
+            backend
+                .commands
+                .execute(ControlCommand::Raise(Box::new(launch), within))
+        };
+        return crate::recovery::api::call(method, params, Some(&spawn));
+    }
     if matches!(method, "status" | "alerts" | "review_queue") {
         return crate::control::review::read(backend, method);
     }

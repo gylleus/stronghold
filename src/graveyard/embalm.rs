@@ -458,9 +458,15 @@ pub fn drain(
     now_ms: i64,
     report: &mut Report,
 ) {
+    let recovery = crate::recovery::store::Holds::load(&sources.data_dir);
     let mut due: Vec<Entry> = entries
         .iter()
         .filter(|e| {
+            if matches!(e.cert.cause, Cause::Vanished | Cause::Aging)
+                && (recovery.holds(&e.cert) || recovery.retired(&e.cert))
+            {
+                return false;
+            }
             let grace = if matches!(e.cert.cause, Cause::Manual | Cause::Snapshot) {
                 0
             } else {

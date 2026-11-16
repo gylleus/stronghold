@@ -502,6 +502,9 @@ fn tools_list_has_every_tool_with_schemas_and_annotations() {
         "pin_ghost",
         "summon_ghost",
         "forget_ghost",
+        "fallen_dwarves",
+        "raise_fallen",
+        "dismiss_fallen",
         "quick_commands",
         "run_quick_command",
         "automations",
@@ -539,6 +542,7 @@ fn tools_list_has_every_tool_with_schemas_and_annotations() {
         "envoy_thread",
         "graveyard",
         "get_ghost",
+        "fallen_dwarves",
     ];
     let destructive = [
         "resolve_gate",
@@ -561,6 +565,8 @@ fn tools_list_has_every_tool_with_schemas_and_annotations() {
         "pin_ghost",
         "forget_ghost",
         "summon_ghost",
+        "raise_fallen",
+        "dismiss_fallen",
     ];
     for tool in tools {
         let name = tool["name"].as_str().unwrap();

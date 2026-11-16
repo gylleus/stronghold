@@ -154,6 +154,8 @@ pub struct StrongholdApp {
     finished: crate::finish::FinishLog,
     /// Agents the user parked in the resting area ([`crate::park`]).
     parking: crate::park::Parking,
+    /// Saves live identity and detects fallen sessions off the UI thread.
+    recovery: crate::recovery::tracker::Tracker,
     /// Agents summoned back from the graveyard ([`crate::risen`]).
     risen: crate::risen::Risings,
     /// Dwarves the user lined up to attend to next.
@@ -312,6 +314,7 @@ impl StrongholdApp {
                 now_ms() - crate::model::RELEASED_FADE_MS,
             ),
             parking: crate::park::Parking::load(crate::park::Parking::default_path()),
+            recovery: crate::recovery::tracker::Tracker::new(),
             risen: crate::risen::Risings::load(crate::risen::Risings::default_path()),
             attention: crate::attention::AttentionQueue::load(
                 crate::attention::AttentionQueue::default_path(),
@@ -1543,6 +1546,8 @@ impl eframe::App for StrongholdApp {
             self.finished.prune(now, crate::model::RELEASED_FADE_MS);
             snapshot.add_finished(self.finished.maintenance());
             snapshot.add_finished(self.finished.recent(now, crate::model::RELEASED_FADE_MS));
+            snapshot.mark_parked(self.parking.entries());
+            self.recovery.submit(&snapshot, data);
             for gone in self.parking.prune_gone(data) {
                 log::info!(
                     "parked {} ({}) is gone: its terminal closed",

@@ -319,7 +319,10 @@ pub fn plan(
                     }
                     (None, spawn::Agent::Codex) => main.id.clone(),
                 };
-                resume = Some(Resume { session });
+                resume = Some(Resume {
+                    session,
+                    fork: true,
+                });
             }
         }
     }
@@ -461,6 +464,7 @@ fn digest(
     resume: Option<&Resume>,
 ) -> String {
     let resume = resume.map(|r| Resume {
+        fork: true,
         session: if plan.from_temp_copy {
             "<temp copy>".to_owned()
         } else {
@@ -980,6 +984,7 @@ pub fn prepare(
                     crate::control::server::now_ms(),
                 );
                 request.resume = Some(Resume {
+                    fork: true,
                     session: copy.to_string_lossy().into_owned(),
                 });
                 plan.temp_copy = Some(copy);

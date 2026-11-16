@@ -22,6 +22,8 @@ pub const REVIVAL_GRACE_MS: i64 = 2 * 60_000;
 /// Everything one poll cycle fetched from Orca, unprocessed.
 #[derive(Debug, Clone, Default)]
 pub struct ClanData {
+    /// Matching runtime reads around this terminal poll, sampled every fifteen seconds.
+    pub runtime_id: Option<String>,
     /// Wall-clock time the poll finished, in ms since the Unix epoch.
     pub polled_at_ms: i64,
     /// When the terminal list (polled most often) last succeeded; `None` if it never has.
