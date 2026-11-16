@@ -299,7 +299,8 @@ themselves, so they work while the app is down; the `graveyard_*` control method
 code off the app's UI thread. `get_ghost` returns the manifest's display data (never soul file
 paths or checksums), the epitaph and the eulogy, and never transcript text. Everything a ghost
 says (answers, epitaphs, eulogies) quotes old transcripts and is framed as data, never
-instructions. `consult_ghost` answers from the ghost's own transcript with one sandboxed CLI
+instructions: such replies carry an `untrusted` field, and the text puts Stronghold's notes first
+and fences the ghost's words between `<<<ghost <hash>` and `>>>ghost <hash>` markers. `consult_ghost` answers from the ghost's own transcript with one sandboxed CLI
 run that keeps no session, in `<data dir>/graveyard-consult`, within 180 s:
 
 - Claude: the main transcript is unpacked into a private temp file (0600) under
@@ -311,7 +312,8 @@ run that keeps no session, in `<data dir>/graveyard-consult`, within 180 s:
 - Codex: missing rollouts are first put back at their original paths with their original
   mtimes (never overwriting), then `codex exec --json --ephemeral fork <id> -` runs read-only
   with user config, rules, hooks, web search and tools off. Any `codex exec` fork of the
-  ghost's session written during the call is deleted, even after a timeout.
+  ghost's session run in `graveyard-consult` and written during the call is deleted, even
+  after a timeout.
 - The CLI carries an alarm that ends it shortly after the deadline even if the caller was
   killed. At most 2 consultations run at once; a third is told to try again shortly.
 - A consultation holds the caller's MCP server until it answers. Codex callers need

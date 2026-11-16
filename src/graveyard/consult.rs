@@ -260,7 +260,13 @@ impl Graveyard {
         crate::chat::config::scrub_env(&mut command);
         let output = run(&mut command, ask.question, ask.deadline);
         // Whatever happened, even a timeout: --ephemeral should have written no fork.
-        for path in remove_fork_rollouts(&ask.sources.codex_sessions, &ask.main.id, started) {
+        let forks = remove_fork_rollouts(
+            &ask.sources.codex_sessions,
+            &ask.main.id,
+            &ask.home,
+            started,
+        );
+        for path in forks {
             log::info!("consult: removed a fork's rollout {}", path.display());
         }
         let output = output?;
@@ -399,9 +405,20 @@ impl CodexEvents {
     }
 }
 
-/// Deletes each `codex exec` fork of `parent` written since `since`: a plain file whose
-/// `session_meta` says so. A resurrected dwarf's interactive fork is never one of them.
-fn remove_fork_rollouts(sessions: &Path, parent: &str, since: SystemTime) -> Vec<PathBuf> {
+/// Deletes each `codex exec` fork of `parent` run in `home` and written since `since`: a plain
+/// file whose `session_meta` says so. A resurrected dwarf's interactive fork, or a fork run
+/// anywhere else, is never one of them.
+fn remove_fork_rollouts(
+    sessions: &Path,
+    parent: &str,
+    home: &Path,
+    since: SystemTime,
+) -> Vec<PathBuf> {
+    let home = fs::canonicalize(home).unwrap_or_else(|_| home.to_path_buf());
+    let in_home = |cwd: &str| {
+        let cwd = Path::new(cwd);
+        cwd == home || fs::canonicalize(cwd).is_ok_and(|c| c == home)
+    };
     crate::codex::rollouts::rollout_files(sessions)
         .into_iter()
         .filter(|path| {
@@ -409,8 +426,9 @@ fn remove_fork_rollouts(sessions: &Path, parent: &str, since: SystemTime) -> Vec
                 .is_ok_and(|m| m.is_file() && m.modified().is_ok_and(|t| t >= since))
         })
         .filter(|path| {
-            crate::codex::rollouts::session_meta(path)
-                .is_some_and(|m| !m.interactive && m.forked_from.as_deref() == Some(parent))
+            crate::codex::rollouts::session_meta(path).is_some_and(|m| {
+                !m.interactive && m.forked_from.as_deref() == Some(parent) && in_home(&m.cwd)
+            })
         })
         .filter(|path| match fs::remove_file(path) {
             Ok(()) => true,
