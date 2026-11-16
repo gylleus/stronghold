@@ -113,13 +113,13 @@ fn records() -> Vec<Value> {
 /// Ghosts owed a eulogy now, whoever lives, whenever buried.
 fn due(fx: &Fixture, since_ms: i64) -> Vec<String> {
     fx.graveyard
-        .eulogies_due(10, &BTreeSet::new(), since_ms)
+        .eulogies_due(10, Some(&BTreeSet::new()), since_ms)
         .unwrap()
 }
 
 fn is_owed(fx: &Fixture, ghost_id: &str) -> bool {
     fx.graveyard
-        .eulogy_owed(ghost_id, &BTreeSet::new(), i64::MIN)
+        .eulogy_owed(ghost_id, Some(&BTreeSet::new()), i64::MIN)
         .unwrap()
 }
 
@@ -323,10 +323,15 @@ fn a_failing_eulogy_is_retried_until_its_tries_run_out() {
             .write_eulogy(&ghost.ghost_id, &fake.voice(&fx))
             .unwrap_err();
         assert!(format!("{err:#}").contains("overloaded"), "{err:#}");
+        // Pending, with the quill, while tries are left; failed once they run out.
+        let state = if attempt < MAX_ATTEMPTS {
+            EulogyState::Pending
+        } else {
+            EulogyState::Failed
+        };
         let m = manifest(&fx, &ghost.ghost_id);
-        assert_eq!(m.eulogy, EulogyState::Failed);
-        assert_eq!(m.eulogy_attempts, attempt);
-        assert_eq!(indexed(&fx, &ghost.ghost_id), EulogyState::Failed);
+        assert_eq!((m.eulogy, m.eulogy_attempts), (state, attempt));
+        assert_eq!(indexed(&fx, &ghost.ghost_id), state);
         let due = due(&fx, 0);
         assert_eq!(due.is_empty(), attempt == MAX_ATTEMPTS, "after {attempt}");
     }
@@ -498,11 +503,11 @@ fn a_reconcile_tick_retries_a_few_recent_burials_newest_first() {
     let old = bury_dwarf(&fx, 9, tests::DIED + 9);
     backdate(&fx, &old, 31);
 
-    assert!(embalm::owed(&fx.graveyard, &[], false, &alive, now).is_empty());
-    let retried = embalm::owed(&fx.graveyard, &[], true, &alive, now);
+    assert!(embalm::owed(&fx.graveyard, &[], false, Some(&alive), now).is_empty());
+    let retried = embalm::owed(&fx.graveyard, &[], true, Some(&alive), now);
     assert_eq!(retried, [ids[3].as_str(), &ids[2], &ids[1]]);
     let buried = [ids[0].clone(), old.clone()];
-    let with_new = embalm::owed(&fx.graveyard, &buried, true, &alive, now);
+    let with_new = embalm::owed(&fx.graveyard, &buried, true, Some(&alive), now);
     assert_eq!(with_new, [ids[0].as_str(), &ids[3], &ids[2], &ids[1]]);
 }
 
@@ -519,7 +524,7 @@ fn unchanged_context_is_never_paid_for_twice() {
     rebury(&fx);
     let now = crate::control::server::now_ms();
     let ids = [ghost.ghost_id.clone()];
-    assert!(embalm::owed(&fx.graveyard, &ids, true, &BTreeSet::new(), now).is_empty());
+    assert!(embalm::owed(&fx.graveyard, &ids, true, Some(&BTreeSet::new()), now).is_empty());
     embalm::eulogize(&fx.graveyard, &fake.voice(&fx), &ids);
     assert_eq!(fake.calls(), 1);
     // Settled at once: no quill for a eulogy nobody is writing.
@@ -538,14 +543,19 @@ fn living_dwarves_are_not_eulogized() {
     };
     let ghost = fx.graveyard.bury(&snapshot, &fx.sources).unwrap();
     let alive: BTreeSet<String> = ["term:t1".to_owned()].into();
-    let owed = |alive: &BTreeSet<String>| {
+    let owed = |alive: Option<&BTreeSet<String>>| {
         fx.graveyard
             .eulogy_owed(&ghost.ghost_id, alive, i64::MIN)
             .unwrap()
     };
-    assert!(!owed(&BTreeSet::new()), "a parked dwarf's snapshot");
+    // Unknown while the terminal list isn't current: left pending, not settled.
+    assert!(!owed(None));
+    assert_eq!(indexed(&fx, &ghost.ghost_id), EulogyState::Pending);
+    assert!(!owed(Some(&alive)), "a parked dwarf's snapshot");
     // Settled: no eulogy, so failed, and no quill.
     assert_eq!(indexed(&fx, &ghost.ghost_id), EulogyState::Failed);
+    // Its dwarf gone, the snapshot is owed after all.
+    assert!(owed(Some(&BTreeSet::new())));
 
     // Buried by hand while it lives; once it is gone, it is owed.
     let manual = DeathCertificate {
@@ -554,8 +564,8 @@ fn living_dwarves_are_not_eulogized() {
         ..cert(Agent::Claude)
     };
     fx.graveyard.bury(&manual, &fx.sources).unwrap();
-    assert!(!owed(&alive));
-    assert!(owed(&BTreeSet::new()));
+    assert!(!owed(Some(&alive)));
+    assert!(owed(Some(&BTreeSet::new())));
 }
 
 #[test]
@@ -581,8 +591,13 @@ fn the_hourly_limit_holds_across_restarts() {
     assert_eq!(fake.calls(), 0);
     assert_eq!(manifest(&fx, &ghost.ghost_id).eulogy_attempts, 0);
 
-    // Calls over an hour old don't count.
-    let old = vec![now - 2 * 60 * 60 * 1000; CALLS_PER_HOUR];
+    // Calls over an hour old don't count, nor calls from the future (the clock went back).
+    let old: Vec<i64> = (0..CALLS_PER_HOUR as i64)
+        .map(|n| match n % 2 {
+            0 => now - 2 * 60 * 60 * 1000,
+            _ => now + 2 * 60 * 60 * 1000,
+        })
+        .collect();
     fs::write(
         voice.home.join(CALLS_FILE),
         serde_json::to_vec(&old).unwrap(),
@@ -700,10 +715,8 @@ fn the_embalmer_hands_what_it_buries_to_the_eulogist() {
         data_dir: fx.sources.data_dir.clone(),
         root: Some(fx.graveyard.root().to_path_buf()),
         sources: fx.sources.clone(),
-        inputs: reconcile::Inputs {
-            fresh: true,
-            ..Default::default()
-        },
+        // A stale terminal list doesn't hold up a closed dwarf's eulogy.
+        inputs: reconcile::Inputs::default(),
         now_ms: tests::DIED + embalm::GRACE_MS,
     });
     let ghost_id = format!("claude:{SESSION}");

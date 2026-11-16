@@ -188,30 +188,13 @@ pub fn lock_ghosts_shared_until(root: &Path, deadline: Instant) -> Result<Option
 const BRIEFLY: Duration = Duration::from_millis(300);
 const RETRY_EVERY: Duration = Duration::from_millis(10);
 
-/// `file`'s exclusive lock, if it is free or comes free within [`BRIEFLY`].
-pub fn try_lock_briefly(file: &File) -> io::Result<bool> {
+/// The first of `files` whose exclusive lock is free, or comes free within [`BRIEFLY`], held.
+pub fn first_free(mut files: Vec<File>) -> io::Result<Option<File>> {
     let deadline = Instant::now() + BRIEFLY;
     loop {
-        match file.try_lock() {
-            Ok(()) => return Ok(true),
-            Err(TryLockError::WouldBlock) if Instant::now() < deadline => {
-                std::thread::sleep(RETRY_EVERY)
-            }
-            Err(TryLockError::WouldBlock) => return Ok(false),
-            Err(TryLockError::Error(e)) => return Err(e),
-        }
-    }
-}
-
-/// One of `slots` consult slots under the root, held for a consultation; `None` while every
-/// slot stays taken for [`BRIEFLY`].
-pub fn try_consult_slot(root: &Path, slots: usize) -> io::Result<Option<File>> {
-    let deadline = Instant::now() + BRIEFLY;
-    loop {
-        for n in 1..=slots {
-            let file = lock(root, &format!("consult-{n}.lock"))?;
-            match file.try_lock() {
-                Ok(()) => return Ok(Some(file)),
+        for n in 0..files.len() {
+            match files[n].try_lock() {
+                Ok(()) => return Ok(Some(files.swap_remove(n))),
                 Err(TryLockError::WouldBlock) => {}
                 Err(TryLockError::Error(e)) => return Err(e),
             }
@@ -221,6 +204,15 @@ pub fn try_consult_slot(root: &Path, slots: usize) -> io::Result<Option<File>> {
         }
         std::thread::sleep(RETRY_EVERY);
     }
+}
+
+/// One of `slots` consult slots under the root, held for a consultation; `None` while every
+/// slot stays taken for [`BRIEFLY`].
+pub fn try_consult_slot(root: &Path, slots: usize) -> io::Result<Option<File>> {
+    let files = (1..=slots)
+        .map(|n| lock(root, &format!("consult-{n}.lock")))
+        .collect::<io::Result<_>>()?;
+    first_free(files)
 }
 
 /// `index.jsonl` under its own lock, so listing never waits on a long copy.

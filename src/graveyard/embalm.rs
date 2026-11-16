@@ -272,9 +272,9 @@ pub fn run(job: &Job) -> Report {
         log::warn!("graveyard: no embalmer lock in {}", job.data_dir.display());
         return report;
     };
-    if !super::store::try_lock_briefly(&lock).unwrap_or(false) {
+    let Ok(Some(_drain)) = super::store::first_free(vec![lock]) else {
         return report;
-    }
+    };
     let mut state = reconcile::State::load(&job.data_dir, job.now_ms);
     let reconcile_due = job.now_ms - state.last_reconcile_ms >= RECONCILE_EVERY_MS;
     let read = || {
@@ -342,14 +342,13 @@ pub fn run(job: &Job) -> Report {
         log::warn!("graveyard: saving the reconciler state: {e}");
     }
     // Whether a snapshot's dwarf still lives is only known from a current terminal list.
-    if job.inputs.fresh {
-        let alive: BTreeSet<String> = job.inputs.live.iter().map(|c| c.node_id.clone()).collect();
-        let buried = &report.buried;
-        report.eulogies = guarded("finding eulogies", || {
-            owed(&graveyard, buried, reconcile_due, &alive, job.now_ms)
-        })
-        .unwrap_or_default();
-    }
+    let live: BTreeSet<String> = job.inputs.live.iter().map(|c| c.node_id.clone()).collect();
+    let alive = job.inputs.fresh.then_some(&live);
+    let buried = &report.buried;
+    report.eulogies = guarded("finding eulogies", || {
+        owed(&graveyard, buried, reconcile_due, alive, job.now_ms)
+    })
+    .unwrap_or_default();
     report
 }
 
@@ -360,7 +359,7 @@ pub(super) fn owed(
     graveyard: &Graveyard,
     buried: &[String],
     backlog: bool,
-    alive: &BTreeSet<String>,
+    alive: Option<&BTreeSet<String>>,
     now_ms: i64,
 ) -> Vec<String> {
     let since = now_ms - EULOGY_WINDOW_MS;
@@ -412,16 +411,7 @@ fn eulogist(data_dir: &Path, owed: mpsc::Receiver<Vec<String>>) {
 /// old burials). Haiku failing, or the hour's calls running out, ends the batch, and a later
 /// tick retries; a failure of one ghost's own skips just that ghost.
 pub(super) fn eulogize(graveyard: &Graveyard, voice: &Voice, ids: &[String]) {
-    let anyone = BTreeSet::new();
-    for id in ids {
-        match graveyard.eulogy_owed(id, &anyone, i64::MIN) {
-            Ok(true) => {}
-            Ok(false) => continue,
-            Err(e) => {
-                log::warn!("graveyard: eulogy of {id}: {e:#}");
-                continue;
-            }
-        }
+    for id in ids.iter().filter(|id| graveyard.eulogy_pending(id)) {
         match graveyard.write_eulogy(id, voice) {
             Ok(Some(_)) => {}
             Ok(None) => log::info!("graveyard: {id} was buried again before its eulogy landed"),
