@@ -568,6 +568,7 @@ impl GraveyardModal {
             ui.group(|ui| {
                 ui.add(
                     egui::TextEdit::multiline(&mut c.question)
+                        .char_limit(crate::graveyard::api::MAX_QUESTION)
                         .hint_text("Ask the ghost something it would remember")
                         .desired_rows(2)
                         .desired_width(f32::INFINITY),
@@ -609,6 +610,9 @@ impl GraveyardModal {
 
     /// Selects `ghost`; picking it again reads it again.
     fn select(&mut self, ghost: String) {
+        if self.selected.as_ref() != Some(&ghost) {
+            self.notice = None;
+        }
         self.selected = Some(ghost);
         self.loaded = None;
         self.error = None;
@@ -726,11 +730,22 @@ impl GraveyardModal {
 fn row_ui(ui: &mut Ui, row: &Row, selected: bool, height: f32) -> egui::Response {
     let size = egui::vec2(ui.available_width(), height);
     let (rect, response) = ui.allocate_exact_size(size, egui::Sense::click());
+    response.widget_info(|| {
+        egui::WidgetInfo::selected(egui::WidgetType::SelectableLabel, true, selected, &row.name)
+    });
     if ui.is_rect_visible(rect) {
         let visuals = ui.style().interact_selectable(&response, selected);
-        if selected || response.hovered() {
+        if selected || response.hovered() || response.has_focus() {
             ui.painter()
                 .rect_filled(rect, visuals.corner_radius, visuals.weak_bg_fill);
+        }
+        if response.has_focus() {
+            ui.painter().rect_stroke(
+                rect,
+                visuals.corner_radius,
+                ui.visuals().selection.stroke,
+                egui::StrokeKind::Inside,
+            );
         }
         let pad = ui.spacing().button_padding;
         let weak = if selected {

@@ -274,10 +274,11 @@ pub fn stones(
             .iter()
             .filter(|q| {
                 !q.held
+                    && !living.contains(q.node_id.as_str())
                     && !burials.iter().any(|b| b.node_id == q.node_id)
                     && !plot.graves.iter().any(|g| {
                         g.entry.node_id == q.node_id
-                            && g.entry.died_at_ms >= q.died_at_ms - SLACK_MS
+                            && g.entry.died_at_ms >= q.died_at_ms.saturating_sub(SLACK_MS)
                     })
             })
             .map(|q| (q.died_at_ms, pending_stone(&q.node_id, &q.node_id, 1.0))),
@@ -1373,9 +1374,14 @@ mod tests {
         let (mut yard, _, s) = risen_yard(10 * 60_000);
         yard.set_dead(Arc::new(Plot {
             graves: plot(2).graves,
-            queued: vec![queued("closed-elsewhere", false), queued("held", true)],
+            queued: vec![
+                queued("closed-elsewhere", false),
+                queued("held", true),
+                queued("loose", false),
+            ],
         }));
         yard.tick(&s, now, 2.0);
+        // `loose` is still in the clan: its certificate was queued just before its close.
         assert_eq!(keys(yard.stones()), ["closed-elsewhere", "g0", "g1"]);
         assert_eq!(
             yard.describe(Hit::Stone(0)),

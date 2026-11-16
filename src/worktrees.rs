@@ -2225,8 +2225,6 @@ fn execute_with_policy(
 /// How long the removal hook waits for Orca's terminal list.
 const TERMINAL_LIST_TIMEOUT: Duration = Duration::from_secs(3);
 
-/// Holds graveyard certificates for the dwarves that ran in `w`, in the data dir `data`, and
-/// returns their queue ids.
 /// How many dwarves' souls removing each removable worktree in `plan` buries first, by worktree
 /// id, leaving out worktrees with none; empty when the terminal list can't tell which panes are
 /// live, as the removal itself would then bury none.
@@ -2264,6 +2262,8 @@ pub fn souls_to_bury(client: &OrcaClient, plan: &Plan, now_ms: i64) -> HashMap<S
         .collect()
 }
 
+/// Holds graveyard certificates for the dwarves that ran in `w`, in the data dir `data`, and
+/// returns their queue ids.
 fn bury_before_removal(
     client: &OrcaClient,
     data: &Path,

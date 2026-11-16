@@ -4719,6 +4719,11 @@ fn the_surface_keeps_its_scale_and_the_landing_its_place() {
                     (archive.width() - 82.0 * px).abs() < 1e-3,
                     "{at}: {archive:?}"
                 );
+                let start = scene.rect.left() + strip * px + 2.75 * a;
+                assert!(
+                    (scene.landing.left() - start).abs() < 1e-3,
+                    "{at}: the landing starts where it did"
+                );
                 // The landing starts where it did and ends where it did, unless the graveyard
                 // takes its last places.
                 let free = scene.rect.right() - scene.landing.left();
@@ -4768,4 +4773,62 @@ fn the_graveyard_shows_in_a_common_hold_and_gives_way_with_hysteresis() {
     assert!(!stands(room - 1, true), "one spare place is too few");
     assert!(!stands(room - 2, false), "once gone it needs three");
     assert!(stands(room - 3, false));
+}
+
+#[test]
+fn the_room_plan_keeps_the_graveyard_away_until_three_places_are_spare() {
+    let lay = |plan: &mut super::rooms::RoomPlan, waiting: usize, (width, height): (f32, f32)| {
+        layout_in(
+            &FarmInput {
+                attention: &[],
+                snapshot: &queued_clan(5, waiting, false),
+                hidden: &BTreeSet::new(),
+                pr_ready: &HashSet::new(),
+                building: &HashSet::new(),
+                now_ms: 0,
+            },
+            Rect::from_min_size(pos2(17.0, 31.0), vec2(width, height)),
+            plan,
+        )
+    };
+    let mut held_back = 0;
+    for size in HOLD_SIZES {
+        for n in 0..24 {
+            let fresh = lay(&mut super::rooms::RoomPlan::default(), n, size);
+            if fresh.graveyard.is_none()
+                || lay(&mut super::rooms::RoomPlan::default(), n + 1, size)
+                    .graveyard
+                    .is_some()
+            {
+                continue;
+            }
+            // n waiting is the longest queue the graveyard stands beside: step over and back.
+            let mut plan = super::rooms::RoomPlan::default();
+            assert!(lay(&mut plan, n, size).graveyard.is_some());
+            assert!(lay(&mut plan, n + 1, size).graveyard.is_none());
+            // Hidden, it comes back only with three places to spare beside it.
+            let spare = |scene: &Scene| {
+                let px = scene.ledger.unwrap().height() / 48.0;
+                let plot = (super::surface::GRAVEYARD_W + 8.0) * px;
+                // A standing graveyard has already narrowed the landing.
+                let beside =
+                    scene.landing.width() - if scene.graveyard.is_some() { 0.0 } else { plot };
+                let room = super::landing::capacity(scene, beside);
+                room.saturating_sub(super::landing::queue_len(scene))
+            };
+            let back = lay(&mut plan, n, size);
+            assert_eq!(back.graveyard.is_some(), spare(&back) >= 3, "{size:?}, {n}");
+            if back.graveyard.is_none() {
+                held_back += 1;
+                let earlier = lay(&mut plan, n.saturating_sub(1), size);
+                assert_eq!(
+                    earlier.graveyard.is_some(),
+                    spare(&earlier) >= 3,
+                    "{size:?}"
+                );
+            }
+            break;
+        }
+    }
+    assert!(held_back > 0, "some hold holds the graveyard back");
 }

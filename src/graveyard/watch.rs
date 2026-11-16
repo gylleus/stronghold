@@ -140,6 +140,9 @@ fn read(
     queue: Option<&Queue>,
     cache: &mut HashMap<String, Grave>,
 ) -> anyhow::Result<(Plot, bool)> {
+    // The embalmer writes the index before it settles the queue: reading the queue first means
+    // a burial is always in one or the other.
+    let queued = queue.map(queued).unwrap_or_default();
     let entries = graveyard.list()?;
     let mut graves = Vec::with_capacity(entries.len());
     let mut kept = HashMap::new();
@@ -156,7 +159,6 @@ fn read(
         graves.push(grave);
     }
     *cache = kept;
-    let queued = queue.map(queued).unwrap_or_default();
     Ok((Plot { graves, queued }, whole))
 }
 
