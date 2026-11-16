@@ -90,7 +90,8 @@ struct Consulting {
 struct Row {
     ghost_id: String,
     repo: Option<String>,
-    text: String,
+    name: String,
+    line: String,
     /// What a search looks in, lowercased: name, label, repo, branch, ending, summary and the
     /// eulogy's first line.
     search: String,
@@ -116,7 +117,8 @@ impl Row {
         Self {
             ghost_id: e.ghost_id.clone(),
             repo: e.repo.clone(),
-            text: format!("{}\n{}", grave.name(), row_line(grave)),
+            name: grave.name().to_owned(),
+            line: row_line(grave),
             search,
         }
     }
@@ -412,11 +414,7 @@ impl GraveyardModal {
             .show_rows(ui, row_height, shown.len(), |ui, range| {
                 for row in &shown[range] {
                     let selected = self.selected.as_ref() == Some(&row.ghost_id);
-                    let button = egui::Button::selectable(selected, row.text.as_str()).truncate();
-                    if ui
-                        .add_sized([ui.available_width(), row_height], button)
-                        .clicked()
-                    {
+                    if row_ui(ui, row, selected, row_height).clicked() {
                         picked = Some(row.ghost_id.clone());
                     }
                 }
@@ -722,6 +720,38 @@ impl GraveyardModal {
             }
         }
     }
+}
+
+/// One row of the list: the name over its details, each cut to the row's width.
+fn row_ui(ui: &mut Ui, row: &Row, selected: bool, height: f32) -> egui::Response {
+    let size = egui::vec2(ui.available_width(), height);
+    let (rect, response) = ui.allocate_exact_size(size, egui::Sense::click());
+    if ui.is_rect_visible(rect) {
+        let visuals = ui.style().interact_selectable(&response, selected);
+        if selected || response.hovered() {
+            ui.painter()
+                .rect_filled(rect, visuals.corner_radius, visuals.weak_bg_fill);
+        }
+        let pad = ui.spacing().button_padding;
+        let weak = if selected {
+            visuals.text_color()
+        } else {
+            ui.visuals().weak_text_color()
+        };
+        let mut at = rect.left_top() + pad;
+        for (text, color) in [(&row.name, visuals.text_color()), (&row.line, weak)] {
+            let galley = egui::WidgetText::from(text.as_str()).into_galley(
+                ui,
+                Some(egui::TextWrapMode::Truncate),
+                rect.width() - 2.0 * pad.x,
+                egui::TextStyle::Button,
+            );
+            let height = galley.size().y;
+            ui.painter().galley(at, galley, color);
+            at.y += height;
+        }
+    }
+    response
 }
 
 /// A ghost's answer, shown as what it is: recalled from an old transcript.

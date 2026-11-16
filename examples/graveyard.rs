@@ -58,7 +58,7 @@ fn main() {
         window(&gpu, &format!("{out}/window-{theme}.png"), dark);
     }
     hover(&gpu, &format!("{out}/surface-hover.png"));
-    cleanup(&gpu, &format!("{out}/cleanup-note.png"));
+    full_queue(&gpu, &format!("{out}/surface-full-queue.png"));
     ghost(&gpu, &out);
     rising(&gpu, &out);
 }
@@ -293,41 +293,27 @@ fn hover(gpu: &headless::Gpu, path: &str) {
     println!("{path}");
 }
 
-/// The worktree cleanup review: each worktree it removes says its souls will be buried.
-fn cleanup(gpu: &headless::Gpu, path: &str) {
-    use stronghold::worktrees::{Plan, PlanEntry, Verdict};
-    let entry = |name: &str, remove: bool, reason: &str| PlanEntry {
-        unlisted: false,
-        wrap_up: Default::default(),
-        id: format!("demo-app::{name}"),
-        name: name.into(),
-        repo: "demo-app".into(),
-        path: format!("/tmp/graveyard-fixture/demo-app/{name}"),
-        branch: Some(format!("demo/{name}")),
-        bytes: Some(3 << 30),
-        build: Vec::new(),
-        verdict: Verdict {
-            remove,
-            reasons: vec![reason.into()],
-            ..Verdict::default()
-        },
-    };
-    let plan = Plan {
-        entries: vec![
-            entry("login-fix", true, "everything is in origin/main"),
-            entry("cart-rework", true, "merged as PR #42"),
-            entry("docs-pass", false, "live terminal: docs-pass"),
-        ],
-        orphans: Vec::new(),
-        evaluated_at_ms: 0,
-    };
+/// A narrow hold whose queue leaves the landing no places to spare: the graveyard gives way and
+/// the landing keeps every place it had.
+fn full_queue(gpu: &headless::Gpu, path: &str) {
+    let mut snapshot = clan();
+    for i in 0..8 {
+        snapshot.nodes.push(node(
+            &format!("waiting-{i}"),
+            NodeKind::Terminal,
+            NodeState::NeedsInput,
+        ));
+    }
+    let mut farm = FarmView::new();
+    farm.set_reduce_motion(false);
+    farm.set_graveyard(Arc::new(plot()));
+    let mut clan = ClanView::new();
+    clan.sync(&snapshot);
     let ctx = context(true);
-    let mut panel = stronghold::ui::worktrees::WorktreePanel::new(&ctx);
-    panel.show_plan(plan);
-    let size = [900, 420];
-    let frames = (0..4).map(|f| headless::input(size, 1.0 + f as f64 * 0.05, vec![]));
+    let size = [420, 600];
+    let frames = (0..12).map(|f| headless::input(size, 30.0 + f as f64 * 0.04, vec![]));
     gpu.capture(&ctx, size, frames, path, |ui| {
-        panel.show(ui);
+        farm.show(ui, &snapshot, &mut clan);
     });
     println!("{path}");
 }
@@ -361,7 +347,8 @@ fn write_ghost(root: &Path, grave: &Grave) {
     std::fs::write(root.join("index.jsonl"), format!("{line}\n")).unwrap();
 }
 
-/// The Graveyard window at a synthetic dwarf with its eulogy.
+/// The Graveyard window at a synthetic dwarf with its eulogy, and in the dark with its Consult
+/// box open.
 fn window(gpu: &headless::Gpu, path: &str, dark: bool) {
     let tmp = tempfile::tempdir().unwrap();
     let root = tmp.path().canonicalize().unwrap();
@@ -386,6 +373,18 @@ fn window(gpu: &headless::Gpu, path: &str, dark: bool) {
     }
     capture.save(path);
     println!("{path}");
+    if dark {
+        let mut draw = |ui: &mut egui::Ui| {
+            ui.painter()
+                .rect_filled(ui.max_rect(), 0.0, ui.visuals().panel_fill);
+            modal.show_modal(ui.ctx(), &shown);
+        };
+        capture.click("Consult…", &mut draw);
+        capture.frame(headless::input(size, 9.0, vec![]), &mut draw);
+        let consult = path.replace(".png", "-consult.png");
+        capture.save(&consult);
+        println!("{consult}");
+    }
 }
 
 /// A dwarf in the clan is closed: three frames of its ghost floating up, then its stone rising.

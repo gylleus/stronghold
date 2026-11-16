@@ -313,3 +313,19 @@ fn automatic_completion_keeps_final_removals_for_the_demolition_frames() {
             .contains("removed 1 worktree")
     );
 }
+
+#[test]
+fn the_review_notes_only_the_souls_a_removal_buries() {
+    let mut h = Harness::new(Stage::Review {
+        plan: plan(),
+        chosen: BTreeSet::from(["repo::branch".into()]),
+    });
+    let note = "· 2 souls will be buried";
+    assert!(text_center(&h.frame(vec![]), note).is_none());
+    let (tx, rx) = crossbeam_channel::bounded(1);
+    tx.send(HashMap::from([("repo::branch".to_owned(), 2)]))
+        .unwrap();
+    h.panel.souls_rx = Some(rx);
+    h.panel.poll_stage();
+    assert!(text_center(&h.frame(vec![]), note).is_some());
+}
