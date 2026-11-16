@@ -1328,6 +1328,10 @@ impl eframe::App for StrongholdApp {
 
     fn on_exit(&mut self) {
         self.envoy_core.facts.kill_all();
+        // A dwarf closed just before quitting still gets its certificate.
+        if !self.embalmer.flush(std::time::Duration::from_millis(1500)) {
+            log::warn!("graveyard: certificates may not all be written at quit");
+        }
     }
 
     fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {

@@ -34,55 +34,96 @@ pub fn backoff_ms(attempts: u32) -> i64 {
     60_000 << attempts.saturating_sub(1).min(3)
 }
 
-/// The app's handle on the background embalming work. It never touches the disk itself:
-/// certificates and cancels wait in memory for the next job, so a close never waits on the
-/// queue's lock.
+/// The app's handle on the background embalming work. The UI thread never touches the disk:
+/// certificates and cancels go, in order, to a writer thread that owns every queue write, and
+/// burials run on a job thread.
 pub struct Embalmer {
     data_dir: PathBuf,
     last_launch: Option<Instant>,
     /// Run the next job without waiting for the interval: something was just queued.
     kicked: bool,
     running: Option<mpsc::Receiver<()>>,
-    queued: Vec<Entry>,
-    cancels: Vec<Cancel>,
+    writer: Option<mpsc::Sender<Op>>,
 }
 
-/// The `closed` certificates of `handles` are cancelled: their close failed, they live on.
+/// The `closed` certificates of `handles`, dated up to `at_ms`, are cancelled: their close
+/// failed, they live on.
 #[derive(Debug, Clone)]
 pub struct Cancel {
     pub handles: Vec<String>,
     pub at_ms: i64,
 }
 
+/// One queue write, applied by the writer thread in the order the app made them.
+enum Op {
+    Push(Vec<Entry>),
+    Cancel(Cancel),
+    /// Answers once every earlier write is on disk.
+    Flush(mpsc::Sender<()>),
+}
+
 impl Embalmer {
     pub fn new(data_dir: &Path) -> Self {
+        let queue = Queue::in_dir(data_dir);
+        let (tx, rx) = mpsc::channel::<Op>();
+        let writer = std::thread::Builder::new()
+            .name("graveyard-writer".into())
+            .spawn(move || {
+                for op in rx {
+                    apply(&queue, op);
+                }
+            });
+        if let Err(e) = &writer {
+            log::error!("graveyard: no writer thread ({e}); certificates are written inline");
+        }
         Self {
             data_dir: data_dir.to_path_buf(),
             last_launch: None,
             kicked: false,
             running: None,
-            queued: Vec::new(),
-            cancels: Vec::new(),
+            writer: writer.ok().map(|_| tx),
         }
+    }
+
+    /// Hands `op` to the writer thread, or writes it here if there is none: it is never
+    /// dropped.
+    fn send(&mut self, op: Op) {
+        let op = match &self.writer {
+            Some(tx) => match tx.send(op) {
+                Ok(()) => return,
+                Err(mpsc::SendError(op)) => op,
+            },
+            None => op,
+        };
+        log::error!("graveyard: the writer thread is gone; writing inline");
+        self.writer = None;
+        apply(&Queue::in_dir(&self.data_dir), op);
     }
 
     /// Cancels the `closed` certificates of `handles`, whose close failed.
     pub fn cancel_closed(&mut self, handles: Vec<String>, now_ms: i64) {
-        self.cancels.push(Cancel {
+        self.send(Op::Cancel(Cancel {
             handles,
             at_ms: now_ms,
-        });
+        }));
         self.kicked = true;
     }
 
-    /// Queues certificates; the next job writes them.
+    /// Queues certificates.
     pub fn enqueue(&mut self, certs: Vec<DeathCertificate>, now_ms: i64) {
         if certs.is_empty() {
             return;
         }
-        self.queued
-            .extend(certs.into_iter().map(|c| Entry::new(c, now_ms)));
+        let entries = certs.into_iter().map(|c| Entry::new(c, now_ms)).collect();
+        self.send(Op::Push(entries));
         self.kicked = true;
+    }
+
+    /// Waits up to `timeout` for every write sent so far to land; false if it didn't.
+    pub fn flush(&self, timeout: Duration) -> bool {
+        self.writer
+            .as_ref()
+            .is_none_or(|tx| flush(tx, timeout))
     }
 
     /// Whether a job should start now: none is running, and the interval passed or something
@@ -109,15 +150,18 @@ impl Embalmer {
             root: super::default_root(),
             sources: Sources::from_env(),
             inputs,
-            queued: std::mem::take(&mut self.queued),
-            cancels: std::mem::take(&mut self.cancels),
             now_ms,
         };
+        let writer = self.writer.clone();
         let (tx, rx) = mpsc::channel();
         let spawned = std::thread::Builder::new()
             .name("graveyard".into())
             .spawn(move || {
-                let report = run(&job);
+                // The job reads what the app wrote before it started.
+                if let Some(writer) = &writer {
+                    flush(writer, Duration::from_secs(5));
+                }
+                let report = guarded("the job", || run(&job)).unwrap_or_default();
                 if report != Report::default() {
                     log::info!("graveyard: {report:?}");
                 }
@@ -131,6 +175,37 @@ impl Embalmer {
     }
 }
 
+/// Applies one write to the queue.
+fn apply(queue: &Queue, op: Op) {
+    match op {
+        Op::Push(entries) => match queue.push(entries) {
+            Ok(n) => log::info!("graveyard: {n} death certificate(s) queued"),
+            Err(e) => log::error!("graveyard: could not queue death certificates: {e}"),
+        },
+        Op::Cancel(cancel) => {
+            if let Err(e) = queue.modify(|entries| cancelled(entries, &cancel)) {
+                log::error!("graveyard: cancelling certificates: {e}");
+            }
+        }
+        Op::Flush(done) => {
+            let _ = done.send(());
+        }
+    }
+}
+
+/// Waits up to `timeout` for the writer behind `tx` to get through everything sent so far.
+fn flush(tx: &mpsc::Sender<Op>, timeout: Duration) -> bool {
+    let (done, flushed) = mpsc::channel();
+    tx.send(Op::Flush(done)).is_ok() && flushed.recv_timeout(timeout).is_ok()
+}
+
+/// Runs `f`, logging instead of unwinding if it panics.
+fn guarded<T>(what: &str, f: impl FnOnce() -> T) -> Option<T> {
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(f))
+        .map_err(|_| log::error!("graveyard: {what} panicked"))
+        .ok()
+}
+
 /// One job's inputs.
 pub struct Job {
     pub data_dir: PathBuf,
@@ -138,9 +213,6 @@ pub struct Job {
     pub root: Option<PathBuf>,
     pub sources: Sources,
     pub inputs: Inputs,
-    /// Certificates and cancels from the app, written first.
-    pub queued: Vec<Entry>,
-    pub cancels: Vec<Cancel>,
     pub now_ms: i64,
 }
 
@@ -155,21 +227,11 @@ pub struct Report {
     pub pruned: usize,
 }
 
-/// Reconciles when due, drains the queue and prunes when due.
+/// Reconciles when due, drains the queue and prunes when due. Each step is guarded, so a
+/// panic in one never keeps the state from being saved.
 pub fn run(job: &Job) -> Report {
     let mut report = Report::default();
     let queue = Queue::in_dir(&job.data_dir);
-    if !job.queued.is_empty() {
-        match queue.push(job.queued.clone()) {
-            Ok(n) => log::info!("graveyard: {n} death certificate(s) queued"),
-            Err(e) => log::warn!("graveyard: could not queue death certificates: {e}"),
-        }
-    }
-    for cancel in &job.cancels {
-        if let Err(e) = queue.modify(|entries| cancelled(entries, cancel)) {
-            log::warn!("graveyard: cancelling certificates: {e}");
-        }
-    }
     let Some(root) = &job.root else {
         log::warn!("graveyard: no home directory, so nothing is buried");
         return report;
@@ -200,15 +262,18 @@ pub fn run(job: &Job) -> Report {
         })
     };
     let mut entries = read();
-    let found = reconcile::reconcile(
-        &mut state,
-        &job.inputs,
-        &entries,
-        &graveyard,
-        &job.sources,
-        reconcile_due,
-        job.now_ms,
-    );
+    let found = guarded("the reconciler", || {
+        reconcile::reconcile(
+            &mut state,
+            &job.inputs,
+            &entries,
+            &graveyard,
+            &job.sources,
+            reconcile_due,
+            job.now_ms,
+        )
+    })
+    .unwrap_or_default();
     if reconcile_due {
         state.last_reconcile_ms = job.now_ms;
     }
@@ -219,27 +284,34 @@ pub fn run(job: &Job) -> Report {
         }
         entries = read();
     }
-    if settle_held(&queue, &entries, job.now_ms) {
+    if guarded("settling held entries", || {
+        settle_held(&queue, &entries, job.now_ms)
+    })
+    .unwrap_or(false)
+    {
         entries = read();
     }
-    drain(
-        &queue,
-        &graveyard,
-        &job.sources,
-        &entries,
-        job.now_ms,
-        &mut report,
-    );
+    guarded("the drain", || {
+        drain(
+            &queue,
+            &graveyard,
+            &job.sources,
+            &entries,
+            job.now_ms,
+            &mut report,
+        )
+    });
     if job.now_ms - state.last_prune_ms >= PRUNE_EVERY_MS {
-        match graveyard.prune(job.now_ms, &RetentionPolicy::default()) {
-            Ok(pruned) => {
+        match guarded("pruning", || graveyard.prune(job.now_ms, &RetentionPolicy::default())) {
+            Some(Ok(pruned)) => {
                 report.pruned = pruned.ghosts.len();
                 for failure in &pruned.failed {
                     log::warn!("graveyard: prune: {failure}");
                 }
                 state.last_prune_ms = job.now_ms;
             }
-            Err(e) => log::warn!("graveyard: prune: {e:#}"),
+            Some(Err(e)) => log::warn!("graveyard: prune: {e:#}"),
+            None => {}
         }
     }
     if let Err(e) = state.save(&job.data_dir) {
@@ -331,11 +403,13 @@ pub fn drain(
     }
 }
 
-/// The pending `closed` entries `cancel` covers, cancelled.
+/// The pending `closed` entries `cancel` covers, cancelled: never one dated after it, which a
+/// later, successful close wrote.
 fn cancelled(entries: &[Entry], cancel: &Cancel) -> Vec<Entry> {
     entries
         .iter()
         .filter(|e| e.state == State::Pending && e.cert.cause == Cause::Closed)
+        .filter(|e| e.cert.died_at_ms <= cancel.at_ms)
         .filter(|e| {
             e.cert
                 .handle
