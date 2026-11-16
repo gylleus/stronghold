@@ -166,6 +166,33 @@ fn the_evidence_respects_its_cap_keeping_the_newest_messages() {
     assert!(!evidence.contains("message-000"), "the oldest goes first");
     assert!(evidence.contains("The last words."));
     assert!(!evidence.contains(&"k".repeat(4_001)), "the kickoff is cut");
+    assert!(evidence.contains("You are Sir Testwell"), "its start stays");
+}
+
+#[test]
+fn a_long_message_keeps_its_start_and_its_end() {
+    let fx = Fixture::new();
+    let dispatch = format!(
+        "You are a dispatched worker. {}\n=== TASK ===\nYou are Sir Testwell, a dwarf. Fix the login bug.",
+        "boilerplate ".repeat(2_000)
+    );
+    fx.transcript(
+        WT,
+        SESSION,
+        &[
+            user("2026-11-09T08:00:00Z", &dispatch),
+            said("2026-11-09T08:05:00Z", "Done."),
+        ],
+        tests::DIED - 1000,
+    );
+    fx.map(&[(PANE, SESSION, "startup", 1000)]);
+    let ghost = fx
+        .graveyard
+        .bury(&cert(Agent::Claude), &fx.sources)
+        .unwrap();
+    let evidence = fx.graveyard.eulogy_evidence(&ghost.ghost_id).unwrap();
+    assert!(evidence.contains("You are a dispatched worker."));
+    assert!(evidence.contains("=== TASK ===\nYou are Sir Testwell, a dwarf. Fix the login bug."));
 }
 
 #[test]
