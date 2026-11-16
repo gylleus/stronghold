@@ -205,6 +205,15 @@ fn spoken_text_is_scrubbed_stripped_and_capped() {
     assert!(text.starts_with("Here lies Bob"), "{text:?}");
     assert!(!text.contains("\n\n\n"));
     assert!(eulogy::clean(&"word ".repeat(2_000)).chars().count() <= 1_500);
+    assert_eq!(eulogy::clean("#123 was merged."), "#123 was merged.");
+}
+
+#[test]
+fn a_pending_ghost_whose_folder_is_gone_is_not_due() {
+    let fx = Fixture::new();
+    let ghost = buried(&fx);
+    fs::remove_dir_all(&ghost.dir).unwrap();
+    assert!(fx.graveyard.eulogies_due(10).unwrap().is_empty());
 }
 
 #[test]
