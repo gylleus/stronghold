@@ -93,6 +93,17 @@ impl Sources {
             data_dir: crate::claude::hook::data_dir(),
         }
     }
+
+    /// The same layout under `base`, for scratch dirs; makes the data dir.
+    pub fn under(base: &Path) -> io::Result<Self> {
+        let sources = Self {
+            claude_projects: base.join("claude/projects"),
+            codex_sessions: base.join("codex/sessions"),
+            data_dir: base.join("data"),
+        };
+        fs::create_dir_all(&sources.data_dir)?;
+        Ok(sources)
+    }
 }
 
 /// A burial matched a ghost Karl forgot. Only a `manual` burial brings it back; anything else

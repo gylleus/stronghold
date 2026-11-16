@@ -13,7 +13,7 @@ use std::collections::{BTreeSet, HashSet};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::Arc;
-use std::time::{Duration, Instant};
+use std::time::Instant;
 
 use eframe::egui::{self, Pos2, Rect, pos2, vec2};
 use serde_json::json;
@@ -324,9 +324,10 @@ fn full_queue(gpu: &headless::Gpu, path: &str) {
     println!("{path}");
 }
 
-/// Writes one synthetic ghost (manifest and eulogy) the window can read. A `pruned` one has
-/// lost its soul, and also carries an earlier rising so its plan has a warning.
-fn write_ghost(root: &Path, grave: &Grave, pruned: bool) {
+/// Writes one synthetic ghost (manifest and eulogy) the window can read. One whose soul isn't
+/// kept also carries an earlier rising, so its summon plan has a warning.
+fn write_ghost(root: &Path, grave: &Grave) {
+    let pruned = !grave.entry.soul_kept;
     let e = &grave.entry;
     let dir = root.join(&e.dir);
     std::fs::create_dir_all(&dir).unwrap();
@@ -366,36 +367,33 @@ fn window(gpu: &headless::Gpu, path: &str, dark: bool) {
     let root = tmp.path().canonicalize().unwrap();
     let mut plot = plot();
     plot.graves[1].entry.eulogy = EulogyState::Written;
-    write_ghost(&root, &plot.graves[1], false);
+    write_ghost(&root, &plot.graves[1]);
     let ghost = plot.graves[1].entry.ghost_id.clone();
     let shown = Arc::new(plot.clone());
     let mut modal = GraveyardModal::new(Some(root.clone()), acting(&root, None, None));
     modal.request(Some(ghost));
     let ctx = context(dark);
-    let size = [1100, 720];
-    let mut capture = headless::Capture::new(gpu, &ctx, size);
-    for f in 0..30 {
-        capture.frame(headless::input(size, 1.0 + f as f64 * 0.05, vec![]), |ui| {
-            ui.painter()
-                .rect_filled(ui.max_rect(), 0.0, ui.visuals().panel_fill);
-            modal.show_modal(ui.ctx(), &shown);
-        });
-        // Let the window's reader thread answer.
-        std::thread::sleep(std::time::Duration::from_millis(20));
-    }
-    capture.save(path);
-    println!("{path}");
+    let mut capture = headless::Capture::new(gpu, &ctx, [1100, 720]);
+    let mut draw = window_frame(&mut modal, &shown);
+    // Lets the window's reader thread answer.
+    capture.idle(1.5, &mut draw);
+    capture.shot(path);
     if dark {
-        let mut draw = |ui: &mut egui::Ui| {
-            ui.painter()
-                .rect_filled(ui.max_rect(), 0.0, ui.visuals().panel_fill);
-            modal.show_modal(ui.ctx(), &shown);
-        };
         capture.click("Consult…", &mut draw);
-        capture.frame(headless::input(size, 9.0, vec![]), &mut draw);
-        let consult = path.replace(".png", "-consult.png");
-        capture.save(&consult);
-        println!("{consult}");
+        capture.idle(0.2, &mut draw);
+        capture.shot(&path.replace(".png", "-consult.png"));
+    }
+}
+
+/// The Graveyard window over a plain panel.
+fn window_frame<'a>(
+    modal: &'a mut GraveyardModal,
+    shown: &'a Arc<Plot>,
+) -> impl FnMut(&mut egui::Ui) + 'a {
+    move |ui| {
+        ui.painter()
+            .rect_filled(ui.max_rect(), 0.0, ui.visuals().panel_fill);
+        modal.show_modal(ui.ctx(), shown);
     }
 }
 
@@ -543,21 +541,10 @@ fn rising(gpu: &headless::Gpu, out: &str) {
     }
 }
 
-/// Scratch session dirs under `base`.
-fn sources(base: &Path) -> Sources {
-    let sources = Sources {
-        claude_projects: base.join("claude/projects"),
-        codex_sessions: base.join("codex/sessions"),
-        data_dir: base.join("data"),
-    };
-    std::fs::create_dir_all(&sources.data_dir).unwrap();
-    sources
-}
-
 /// The window's acts against scratch session dirs under `base`, Orca faked with `repo`.
 fn acting(base: &Path, repo: Option<Repo>, spawn: Option<SummonSpawn>) -> ActEnv {
     ActEnv {
-        sources: sources(base),
+        sources: Sources::under(base).unwrap(),
         env: Arc::new(DemoEnv { repo }),
         spawn,
     }
@@ -623,7 +610,7 @@ fn bury_demo(base: &Path) -> (PathBuf, Repo, Grave) {
     git(&main, &["add", "."]);
     git(&main, &["commit", "-q", "-m", "second"]);
 
-    let sources = sources(base);
+    let sources = Sources::under(base).unwrap();
     let session = "cccccccc-0000-4000-8000-000000000003";
     let dir = sources
         .claude_projects
@@ -686,33 +673,6 @@ fn bury_demo(base: &Path) -> (PathBuf, Repo, Grave) {
     (root, repo, grave)
 }
 
-/// Runs `draw` for `seconds` of frames, letting the window's threads answer.
-fn run_for(
-    capture: &mut headless::Capture,
-    size: [u32; 2],
-    clock: &mut f64,
-    seconds: f64,
-    draw: &mut dyn FnMut(&mut egui::Ui),
-) {
-    let frames = (seconds / 0.05) as usize;
-    for _ in 0..frames {
-        *clock += 0.05;
-        capture.frame(headless::input(size, *clock, vec![]), &mut *draw);
-        std::thread::sleep(Duration::from_millis(25));
-    }
-}
-
-/// Clicks `label`; the clock moves past the frames the click took.
-fn click(
-    capture: &mut headless::Capture,
-    clock: &mut f64,
-    label: &str,
-    draw: &mut dyn FnMut(&mut egui::Ui),
-) {
-    capture.click(label, &mut *draw);
-    *clock += 1.0;
-}
-
 /// The window's summons: a Resurrect plan made with a request (dark), the same plan being
 /// carried out while the app holds the spawn (dark), and a blocked plan with a warning (light).
 fn summon(gpu: &headless::Gpu, out: &str) {
@@ -740,66 +700,50 @@ fn summon(gpu: &headless::Gpu, out: &str) {
     modal.request(Some(ghost));
     let ctx = context(true);
     let mut capture = headless::Capture::new(gpu, &ctx, size);
-    let mut clock = 1.0;
-    let mut draw = |ui: &mut egui::Ui| {
-        ui.painter()
-            .rect_filled(ui.max_rect(), 0.0, ui.visuals().panel_fill);
-        modal.show_modal(ui.ctx(), &shown);
-    };
-    run_for(&mut capture, size, &mut clock, 0.5, &mut draw);
-    click(&mut capture, &mut clock, "Resurrect…", &mut draw);
-    run_for(&mut capture, size, &mut clock, 2.0, &mut draw);
-    click(
-        &mut capture,
-        &mut clock,
+    let mut draw = window_frame(&mut modal, &shown);
+    capture.idle(0.5, &mut draw);
+    capture.click("Resurrect…", &mut draw);
+    let confirm = "Resurrect Thrarik Flintbrow";
+    capture.wait_for(confirm, 30, &mut draw);
+    capture.click(
         "Optional: what it should do first. Without one it reports where it left off and waits.",
         &mut draw,
     );
-    clock += 1.0;
-    let typed = egui::Event::Text("Finish the login fix and open the PR.".into());
-    capture.frame(headless::input(size, clock, vec![typed]), &mut draw);
-    click(&mut capture, &mut clock, "Update the plan", &mut draw);
-    run_for(&mut capture, size, &mut clock, 2.0, &mut draw);
-    let path = format!("{out}/window-summon-plan-dark.png");
-    capture.save(&path);
-    println!("{path}");
-    click(
-        &mut capture,
-        &mut clock,
-        "Resurrect Thrarik Flintbrow",
+    capture.type_text("Finish the login fix and open the PR.", &mut draw);
+    capture.click("Update the plan", &mut draw);
+    capture.wait_for(confirm, 30, &mut draw);
+    // The new plan scrolls into view.
+    capture.idle(0.3, &mut draw);
+    capture.shot(&format!("{out}/window-summon-plan-dark.png"));
+    capture.click(confirm, &mut draw);
+    capture.wait_for(
+        "Summoning… restoring its soul, then starting it in a new terminal.",
+        30,
         &mut draw,
     );
-    run_for(&mut capture, size, &mut clock, 1.0, &mut draw);
-    let path = format!("{out}/window-summon-running-dark.png");
-    capture.save(&path);
-    println!("{path}");
+    capture.shot(&format!("{out}/window-summon-running-dark.png"));
     drop(hold);
 
     // A pruned soul blocks Resurrect; its earlier rising adds a warning.
-    let blocked_base = base.join("blocked");
-    std::fs::create_dir_all(&blocked_base).unwrap();
+    let blocked = base.join("blocked");
     let mut plot = plot();
     plot.graves[1].entry.eulogy = EulogyState::Written;
     plot.graves[1].entry.soul_kept = false;
-    write_ghost(&blocked_base, &plot.graves[1], true);
+    write_ghost(&blocked, &plot.graves[1]);
     let ghost = plot.graves[1].entry.ghost_id.clone();
     let shown = Arc::new(plot);
-    let mut modal = GraveyardModal::new(
-        Some(blocked_base.clone()),
-        acting(&blocked_base, Some(repo), None),
-    );
+    let mut modal = GraveyardModal::new(Some(blocked.clone()), acting(&blocked, Some(repo), None));
     modal.request(Some(ghost));
     let ctx = context(false);
     let mut capture = headless::Capture::new(gpu, &ctx, size);
-    let mut draw = |ui: &mut egui::Ui| {
-        ui.painter()
-            .rect_filled(ui.max_rect(), 0.0, ui.visuals().panel_fill);
-        modal.show_modal(ui.ctx(), &shown);
-    };
-    run_for(&mut capture, size, &mut clock, 0.5, &mut draw);
-    click(&mut capture, &mut clock, "Resurrect…", &mut draw);
-    run_for(&mut capture, size, &mut clock, 2.0, &mut draw);
-    let path = format!("{out}/window-summon-blocked-light.png");
-    capture.save(&path);
-    println!("{path}");
+    let mut draw = window_frame(&mut modal, &shown);
+    capture.idle(0.5, &mut draw);
+    capture.click("Resurrect…", &mut draw);
+    capture.wait_for(
+        "Can't summon: its soul was pruned; summon it by séance",
+        30,
+        &mut draw,
+    );
+    capture.idle(0.3, &mut draw);
+    capture.shot(&format!("{out}/window-summon-blocked-light.png"));
 }

@@ -20,17 +20,8 @@ impl StrongholdApp {
         if let Some(handle) = &result.handle {
             self.select_when_drawn(handle);
         }
-        let severity = if result.ok {
-            crate::notify::Severity::Info
-        } else {
-            crate::notify::Severity::Warn
-        };
-        self.raise(crate::notify::Incoming::new(
-            crate::notify::Source::Agent,
-            severity,
-            "Graveyard",
-            &result.text,
-        ));
+        let text = result.text;
+        self.result_notice("Graveyard", if result.ok { Ok(text) } else { Err(text) });
     }
 
     /// Starts the embalmer's background job when one is due.

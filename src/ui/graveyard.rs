@@ -142,10 +142,7 @@ enum Stage {
         note: Option<String>,
     },
     /// The confirmed plan being carried out.
-    Summoning {
-        args: SummonArgs,
-        plan: Box<SummonPlan>,
-    },
+    Summoning { plan: Box<SummonPlan> },
     /// Planning failed and may be tried again, or a real run failed and may have started a
     /// dwarf anyway.
     Failed { error: String, may_retry: bool },
@@ -180,52 +177,31 @@ impl SummonResult {
     }
 }
 
-/// A dry run's args for `request`, made by `summon_ghost`'s own parser so the digest is the
-/// API's.
-fn dry_run(ghost_id: &str, mode: Mode, request: &str) -> Result<SummonArgs, ControlError> {
-    let params =
-        serde_json::json!({"ghost_id": ghost_id, "mode": mode.as_str(), "prompt": request});
-    match GraveyardRequest::from_tool("summon_ghost", &params) {
-        Some(Ok(GraveyardRequest::Summon(args))) => Ok(args),
-        Some(Err(e)) => Err(e),
-        _ => Err(ControlError::failed("summon_ghost isn't a summon")),
-    }
-}
-
 impl Summon {
-    /// A summon of `ghost_id` by `mode` with `request`, and the args for its dry run (`None`
-    /// when they can't be made: then it shows as failed).
-    fn start(ghost_id: String, mode: Mode, request: String) -> (Self, Option<SummonArgs>) {
-        let mut summon = Self {
+    /// A summon of `ghost_id` by `mode` with `request`, and the args for its dry run.
+    fn start(ghost_id: String, mode: Mode, request: String) -> (Self, SummonArgs) {
+        let args = SummonArgs::dry_run(&ghost_id, mode, &request);
+        let summon = Self {
             ghost_id,
             mode,
             request,
-            // Set by `plan_again`.
-            stage: Stage::Failed {
-                error: String::new(),
-                may_retry: true,
+            stage: Stage::Planning {
+                args: args.clone(),
+                refused: None,
             },
             reveal: false,
         };
-        let args = summon.plan_again(None);
         (summon, args)
     }
 
     /// Plans again for the request as typed; returns the args for the dry run.
-    fn plan_again(&mut self, refused: Option<String>) -> Option<SummonArgs> {
-        match dry_run(&self.ghost_id, self.mode, &self.request) {
-            Ok(args) => {
-                self.stage = Stage::Planning {
-                    args: args.clone(),
-                    refused,
-                };
-                Some(args)
-            }
-            Err(e) => {
-                self.fail(format!("Couldn't plan the summon: {}", e.message), true);
-                None
-            }
-        }
+    fn plan_again(&mut self, refused: Option<String>) -> SummonArgs {
+        let args = SummonArgs::dry_run(&self.ghost_id, self.mode, &self.request);
+        self.stage = Stage::Planning {
+            args: args.clone(),
+            refused,
+        };
+        args
     }
 
     fn fail(&mut self, error: String, may_retry: bool) {
@@ -235,36 +211,30 @@ impl Summon {
 
     /// Whether the plan shown was made with the request as typed.
     fn planned(&self) -> bool {
-        match &self.stage {
-            Stage::Plan { args, .. } => {
-                args.prompt.as_deref().unwrap_or_default() == self.request.trim()
-            }
-            _ => false,
-        }
+        matches!(&self.stage, Stage::Plan { args, .. }
+            if *args == SummonArgs::dry_run(&self.ghost_id, self.mode, &self.request))
     }
 
-    /// Whether Confirm runs: a plan for this request that isn't blocked.
-    fn can_confirm(&self) -> bool {
-        self.planned() && matches!(&self.stage, Stage::Plan { plan, .. } if plan.blocked.is_none())
+    /// The plan Confirm would carry out: made with the request as typed and not blocked.
+    fn confirmable(&self) -> Option<(&SummonArgs, &SummonPlan)> {
+        match &self.stage {
+            Stage::Plan { args, plan, .. } if self.planned() && plan.blocked.is_none() => {
+                Some((args, plan))
+            }
+            _ => None,
+        }
     }
 
     /// Confirms the plan shown: the real run's args, the dry run's plus its digest.
     fn confirm(&mut self) -> Option<SummonArgs> {
-        if !self.can_confirm() {
-            return None;
-        }
-        let Stage::Plan { args, plan, .. } = &self.stage else {
-            return None;
-        };
+        let (args, plan) = self.confirmable()?;
         let args = SummonArgs {
             dry_run: false,
             plan_digest: Some(plan.plan_digest.clone()),
             ..args.clone()
         };
-        self.stage = Stage::Summoning {
-            args: args.clone(),
-            plan: plan.clone(),
-        };
+        let plan = Box::new(plan.clone());
+        self.stage = Stage::Summoning { plan };
         Some(args)
     }
 
@@ -301,9 +271,9 @@ impl Summon {
             (Stage::Summoning { .. }, Ok(reply @ GraveyardReply::Summoned { .. })) => {
                 Some(Next::Summoned(SummonResult::of(&reply.json())))
             }
-            (Stage::Summoning { args, .. }, Err(e)) if e.code == ErrorCode::Refused => {
-                let confirmed = args.plan_digest.clone();
-                self.plan_again(confirmed).map(Next::DryRun)
+            (Stage::Summoning { plan }, Err(e)) if e.code == ErrorCode::Refused => {
+                let confirmed = plan.plan_digest.clone();
+                Some(Next::DryRun(self.plan_again(Some(confirmed))))
             }
             (Stage::Summoning { .. }, reply) => {
                 let error = match reply {
@@ -551,9 +521,7 @@ impl GraveyardModal {
 
     pub fn show_modal(&mut self, ctx: &egui::Context, plot: &Arc<Plot>) {
         // Read while closed too, so a summon finishing after Esc still lands.
-        if self.receive_acts(ctx) && self.open {
-            self.close(ctx);
-        }
+        self.receive_acts(ctx);
         if let Some(ghost) = self.requested.take() {
             if !self.open {
                 self.previous_focus = ctx.memory(|m| m.focused());
@@ -901,22 +869,20 @@ impl GraveyardModal {
                 .unwrap_or_default();
             let (started, args) = Summon::start(id.clone(), mode, request);
             self.summon = Some(started);
-            asked = args.map(|args| (Act::Summon, GraveyardRequest::Summon(args)));
+            asked = Some((Act::Summon, GraveyardRequest::Summon(args)));
         }
         if let Some(s) = self.summon.as_mut().filter(|s| s.ghost_id == id) {
-            match summon_ui(ui, s, grave.name()) {
-                Some(Choice::Confirm) => {
-                    asked = s
-                        .confirm()
-                        .map(|args| (Act::Summon, GraveyardRequest::Summon(args)));
+            let args = match summon_ui(ui, s, grave.name()) {
+                Some(Choice::Confirm) => s.confirm(),
+                Some(Choice::PlanAgain) => Some(s.plan_again(None)),
+                Some(Choice::Cancel) => {
+                    self.summon = None;
+                    None
                 }
-                Some(Choice::PlanAgain) => {
-                    asked = s
-                        .plan_again(None)
-                        .map(|args| (Act::Summon, GraveyardRequest::Summon(args)));
-                }
-                Some(Choice::Cancel) => self.summon = None,
-                None => {}
+                None => None,
+            };
+            if let Some(args) = args {
+                asked = Some((Act::Summon, GraveyardRequest::Summon(args)));
             }
         }
         if let Some(notice) = &self.notice {
@@ -986,38 +952,40 @@ impl GraveyardModal {
     /// Runs `request` for `ghost` on a thread of its own, as the control method would; a real
     /// summon waits there for the app's spawn.
     fn act(&mut self, ctx: &egui::Context, ghost: &str, act: Act, request: GraveyardRequest) {
-        let Some(graveyard) = self.graveyard() else {
-            let error = ControlError::failed("the graveyard can't be read");
-            self.running.push((ghost.to_owned(), act));
-            let _ = self.acts.0.send((ghost.to_owned(), act, Err(error)));
-            return;
+        self.running.push((ghost.to_owned(), act));
+        let started = match self.graveyard() {
+            None => Err("the graveyard can't be read".to_owned()),
+            Some(graveyard) => {
+                let (tx, ctx, acting) = (self.acts.0.clone(), ctx.clone(), self.acting.clone());
+                let ghost = ghost.to_owned();
+                std::thread::Builder::new()
+                    .name("graveyard-act".into())
+                    .spawn(move || {
+                        let summoner = Summoner {
+                            env: &*acting.env,
+                            spawn: acting.spawn.as_deref().map(|s| s as _),
+                            deadline: None,
+                        };
+                        let sources = &acting.sources;
+                        let reply =
+                            request.run_in(&graveyard, sources, Runner::from_env, &summoner);
+                        let _ = tx.send((ghost, act, reply));
+                        ctx.request_repaint();
+                    })
+                    .map(drop)
+                    .map_err(|e| format!("the act's thread didn't start: {e}"))
+            }
         };
-        let (tx, ctx, acting) = (self.acts.0.clone(), ctx.clone(), self.acting.clone());
-        let ghost = ghost.to_owned();
-        self.running.push((ghost.clone(), act));
-        let thread_ghost = ghost.clone();
-        let started = std::thread::Builder::new()
-            .name("graveyard-act".into())
-            .spawn(move || {
-                let summoner = Summoner {
-                    env: &*acting.env,
-                    spawn: acting.spawn.as_deref().map(|s| s as _),
-                    deadline: None,
-                };
-                let reply =
-                    request.run_in(&graveyard, &acting.sources, Runner::from_env, &summoner);
-                let _ = tx.send((thread_ghost, act, reply));
-                ctx.request_repaint();
-            });
         if let Err(e) = started {
-            let error = ControlError::failed(format!("the act's thread didn't start: {e}"));
-            let _ = self.acts.0.send((ghost, act, Err(error)));
+            let _ = self
+                .acts
+                .0
+                .send((ghost.to_owned(), act, Err(ControlError::failed(e))));
         }
     }
 
-    /// Takes the replies of finished asks; returns whether a summon was carried out.
-    fn receive_acts(&mut self, ctx: &egui::Context) -> bool {
-        let mut summoned = false;
+    /// Takes the replies of finished asks; the window closes once its summon is carried out.
+    fn receive_acts(&mut self, ctx: &egui::Context) {
         while let Ok((ghost, act, reply)) = self.acts.1.try_recv() {
             self.running.retain(|(g, a)| !(g == &ghost && *a == act));
             match (act, reply) {
@@ -1044,7 +1012,9 @@ impl GraveyardModal {
                         Some(Next::Summoned(result)) => {
                             self.summon = None;
                             self.summon_result = Some(result);
-                            summoned = true;
+                            if self.open {
+                                self.close(ctx);
+                            }
                         }
                         Some(Next::Failed(result)) => self.summon_result = Some(result),
                         None => {}
@@ -1052,7 +1022,6 @@ impl GraveyardModal {
                 }
             }
         }
-        summoned
     }
 
     fn receive(&mut self) {
@@ -1128,7 +1097,7 @@ enum Choice {
 fn summon_ui(ui: &mut Ui, summon: &mut Summon, name: &str) -> Option<Choice> {
     let mut choice = None;
     let planned = summon.planned();
-    let can_confirm = summon.can_confirm();
+    let can_confirm = summon.confirmable().is_some();
     let mode = summon.mode;
     let error = ui.visuals().error_fg_color;
     let panel = ui.group(|ui| {
@@ -1249,29 +1218,15 @@ fn plan_view(ui: &mut Ui, plan: &SummonPlan) {
     ui.weak(format!("As {}{model}.", plan.agent.as_str()));
     ui.add_space(4.0);
     ui.label(RichText::new("Worktree").strong());
-    match &plan.worktree {
-        WorktreeStep::Existing { path } => {
-            ui.label(format!("{path}, as it is"));
-        }
-        WorktreeStep::Recreate {
-            path,
-            from,
-            commands,
-        } => {
-            ui.label(format!("Rebuild {path} from the {from}:"));
-            for command in commands {
-                ui.label(
-                    RichText::new(format!("$ {}", command.join(" ")))
-                        .monospace()
-                        .small()
-                        .weak(),
-                );
-            }
-        }
-        WorktreeStep::New { name } => {
-            ui.label(format!(
-                "A new worktree, {name}, made by Orca from the repo's base"
-            ));
+    ui.label(capitalized(&plan.worktree.describe()));
+    if let WorktreeStep::Recreate { commands, .. } = &plan.worktree {
+        for command in commands {
+            ui.label(
+                RichText::new(format!("$ {}", command.join(" ")))
+                    .monospace()
+                    .small()
+                    .weak(),
+            );
         }
     }
     if !plan.restore.is_empty() {
@@ -1307,6 +1262,15 @@ fn plan_view(ui: &mut Ui, plan: &SummonPlan) {
     if let Some(why) = &plan.blocked {
         ui.colored_label(error, format!("Can't summon: {why}"));
     }
+}
+
+/// `text` with its first letter in upper case.
+fn capitalized(text: &str) -> String {
+    let mut chars = text.chars();
+    chars
+        .next()
+        .map(|first| first.to_uppercase().chain(chars).collect())
+        .unwrap_or_default()
 }
 
 /// A ghost's answer, shown as what it is: recalled from an old transcript.
@@ -1415,20 +1379,16 @@ mod tests {
         (tmp, root)
     }
 
-    /// A window on the graveyard at `root` whose acts read and write only under `base`,
+    /// A window on the graveyard at `root` whose acts read and write only in `sources`,
     /// summoning through `spawn`.
     fn window(
         root: &Path,
-        base: &Path,
+        sources: Sources,
         env: FakeEnv,
         spawn: Option<SummonSpawn>,
     ) -> GraveyardModal {
         let acting = ActEnv {
-            sources: Sources {
-                claude_projects: base.join("claude/projects"),
-                codex_sessions: base.join("codex/sessions"),
-                data_dir: base.join("data"),
-            },
+            sources,
             env: Arc::new(env),
             spawn,
         };
@@ -1442,18 +1402,23 @@ mod tests {
         }
     }
 
-    /// Takes the window's replies until no act is left running, as frames would; returns
-    /// whether a summon was carried out.
-    fn settle(modal: &mut GraveyardModal) -> bool {
+    /// Takes the window's replies until no act is left running, as frames would.
+    fn settle(modal: &mut GraveyardModal) {
         let ctx = egui::Context::default();
         let deadline = Instant::now() + Duration::from_secs(30);
-        let mut summoned = false;
         while !modal.running.is_empty() {
             assert!(Instant::now() < deadline, "no reply: {:?}", modal.running);
             std::thread::sleep(Duration::from_millis(5));
-            summoned |= modal.receive_acts(&ctx);
+            modal.receive_acts(&ctx);
         }
-        summoned
+    }
+
+    /// The plan the window shows.
+    fn shown_plan(modal: &GraveyardModal) -> (&SummonPlan, Option<&str>) {
+        match &modal.summon.as_ref().unwrap().stage {
+            Stage::Plan { plan, note, .. } => (plan, note.as_deref()),
+            other => panic!("no plan: {other:?}"),
+        }
     }
 
     /// Runs one ask through the window and waits for its reply.
@@ -1465,7 +1430,8 @@ mod tests {
     #[test]
     fn pin_and_forget_run_the_control_requests_off_the_ui_thread() {
         let (tmp, root) = graveyard_with("ash-ghost");
-        let mut modal = window(&root, tmp.path(), no_repos(), None);
+        let sources = Sources::under(tmp.path()).unwrap();
+        let mut modal = window(&root, sources, no_repos(), None);
         let pin = GraveyardRequest::Pin {
             ghost_id: "ash-ghost".into(),
             pinned: true,
@@ -1530,14 +1496,8 @@ mod tests {
         let fx = Fixture::new();
         let repos = Repos::new();
         let g = summon_tests::ghost(&fx, &repos);
-        let modal = GraveyardModal::new(
-            Some(fx.graveyard.root().to_path_buf()),
-            ActEnv {
-                sources: fx.sources.clone(),
-                env: Arc::new(repos.env()),
-                spawn,
-            },
-        );
+        let root = fx.graveyard.root().to_path_buf();
+        let modal = window(&root, fx.sources.clone(), repos.env(), spawn);
         (fx, repos, g, modal)
     }
 
@@ -1545,13 +1505,10 @@ mod tests {
     fn plan(modal: &mut GraveyardModal, ghost: &str, mode: Mode) -> String {
         let (summon, args) = Summon::start(ghost.to_owned(), mode, String::new());
         modal.summon = Some(summon);
-        let request = GraveyardRequest::Summon(args.unwrap());
+        let request = GraveyardRequest::Summon(args);
         modal.act(&egui::Context::default(), ghost, Act::Summon, request);
         settle(modal);
-        match &modal.summon.as_ref().unwrap().stage {
-            Stage::Plan { plan, .. } => plan.plan_digest.clone(),
-            other => panic!("no plan: {other:?}"),
-        }
+        shown_plan(modal).0.plan_digest.clone()
     }
 
     /// Clicks Confirm.
@@ -1574,7 +1531,7 @@ mod tests {
                 (args.dry_run, args.plan_digest.as_deref()),
                 (false, Some(digest.as_str()))
             );
-            assert!(settle(&mut modal), "{mode:?}");
+            settle(&mut modal);
             let launches = seen.lock().unwrap();
             assert_eq!(launches.len(), 1);
             assert_eq!(launches[0].after.ghost_id, g.ghost_id);
@@ -1607,9 +1564,7 @@ mod tests {
         frame(&mut modal);
         assert!(modal.is_open());
         plan(&mut modal, &g.ghost_id, Mode::Resurrect);
-        let summon = modal.summon.as_mut().unwrap();
-        let request = GraveyardRequest::Summon(summon.confirm().unwrap());
-        modal.act(&ctx, &g.ghost_id, Act::Summon, request);
+        confirm(&mut modal, &g.ghost_id);
         let deadline = Instant::now() + Duration::from_secs(30);
         while modal.is_open() {
             assert!(Instant::now() < deadline, "the window stayed open");
@@ -1635,7 +1590,7 @@ mod tests {
         let (_fx, _repos, g, mut modal) = summonable(Some(spawn));
         plan(&mut modal, &g.ghost_id, Mode::Resurrect);
         confirm(&mut modal, &g.ghost_id);
-        assert!(!settle(&mut modal));
+        settle(&mut modal);
         let result = modal.take_summon_result().unwrap();
         assert_eq!((result.handle, result.ok), (None, false));
         assert!(result.text.contains("Check the hold"), "{}", result.text);
@@ -1659,14 +1614,11 @@ mod tests {
         let mut file = std::fs::OpenOptions::new().append(true).open(live).unwrap();
         writeln!(file, "{}", json!({"type": "user", "message": "later"})).unwrap();
         confirm(&mut modal, &g.ghost_id);
-        assert!(!settle(&mut modal));
+        settle(&mut modal);
         assert!(seen.lock().unwrap().is_empty(), "nothing was spawned");
-        let summon = modal.summon.as_ref().unwrap();
-        let Stage::Plan { plan, note, .. } = &summon.stage else {
-            panic!("{:?}", summon.stage);
-        };
+        let (plan, note) = shown_plan(&modal);
         assert_ne!(plan.plan_digest, first);
-        assert_eq!(note.as_deref(), Some(PLAN_CHANGED));
+        assert_eq!(note, Some(PLAN_CHANGED));
         assert!(
             plan.warnings
                 .iter()
@@ -1674,24 +1626,26 @@ mod tests {
             "{:?}",
             plan.warnings
         );
-        assert!(summon.can_confirm(), "waits for the user to confirm again");
+        let summon = modal.summon.as_ref().unwrap();
+        assert!(
+            summon.confirmable().is_some(),
+            "waits for the user to confirm again"
+        );
         assert!(modal.take_summon_result().is_none());
     }
 
     #[test]
     fn a_blocked_plan_cannot_be_confirmed() {
         let (tmp, root) = graveyard_with("ash-ghost");
-        let mut modal = window(&root, tmp.path(), no_repos(), None);
+        let sources = Sources::under(tmp.path()).unwrap();
+        let mut modal = window(&root, sources, no_repos(), None);
         plan(&mut modal, "ash-ghost", Mode::Resurrect);
-        let summon = modal.summon.as_mut().unwrap();
-        let Stage::Plan { plan, .. } = &summon.stage else {
-            panic!("{:?}", summon.stage);
-        };
         assert_eq!(
-            plan.blocked.as_deref(),
+            shown_plan(&modal).0.blocked.as_deref(),
             Some("its soul was pruned; summon it by séance")
         );
-        assert!(summon.planned() && !summon.can_confirm());
+        let summon = modal.summon.as_mut().unwrap();
+        assert!(summon.planned() && summon.confirmable().is_none());
         assert_eq!(summon.confirm(), None);
         assert!(matches!(summon.stage, Stage::Plan { .. }));
     }
@@ -1712,9 +1666,10 @@ mod tests {
         confirm(&mut modal, &g.ghost_id);
         let ctx = egui::Context::default();
         for _ in 0..20 {
-            assert!(!modal.receive_acts(&ctx));
+            modal.receive_acts(&ctx);
             std::thread::sleep(Duration::from_millis(5));
         }
+        assert!(modal.take_summon_result().is_none());
         assert!(
             clicked.elapsed() < Duration::from_secs(2),
             "frames went on while the app held the spawn"
@@ -1724,7 +1679,7 @@ mod tests {
             Stage::Summoning { .. }
         ));
         release.send(()).unwrap();
-        assert!(settle(&mut modal));
+        settle(&mut modal);
         let result = modal.take_summon_result().unwrap();
         assert!(!result.ok, "its prompt wasn't seen starting");
         assert!(
@@ -1740,8 +1695,8 @@ mod tests {
         let first = plan(&mut modal, &g.ghost_id, Mode::Resurrect);
         let summon = modal.summon.as_mut().unwrap();
         summon.request = "  Finish the login fix \n".into();
-        assert!(!summon.can_confirm());
-        let args = summon.plan_again(None).unwrap();
+        assert!(summon.confirmable().is_none());
+        let args = summon.plan_again(None);
         // As the API parses the same request, so the digests agree.
         let api = GraveyardRequest::from_tool(
             "summon_ghost",
@@ -1758,17 +1713,14 @@ mod tests {
             GraveyardRequest::Summon(args),
         );
         settle(&mut modal);
-        let summon = modal.summon.as_ref().unwrap();
-        let Stage::Plan { plan, .. } = &summon.stage else {
-            panic!("{:?}", summon.stage);
-        };
+        let (plan, _) = shown_plan(&modal);
         assert_ne!(plan.plan_digest, first);
         assert!(
             plan.prompt.contains("Finish the login fix"),
             "{}",
             plan.prompt
         );
-        assert!(summon.can_confirm());
+        assert!(modal.summon.as_ref().unwrap().confirmable().is_some());
     }
 
     #[test]

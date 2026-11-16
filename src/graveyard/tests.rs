@@ -31,12 +31,7 @@ impl Fixture {
     pub(crate) fn new() -> Self {
         let tmp = TempDir::new().unwrap();
         let base = tmp.path().canonicalize().unwrap();
-        let sources = Sources {
-            claude_projects: base.join("claude/projects"),
-            codex_sessions: base.join("codex/sessions"),
-            data_dir: base.join("data"),
-        };
-        fs::create_dir_all(&sources.data_dir).unwrap();
+        let sources = Sources::under(&base).unwrap();
         let graveyard = Graveyard::open_with_home(base.join("graveyard"), None).unwrap();
         Self {
             _tmp: tmp,

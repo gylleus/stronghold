@@ -187,23 +187,23 @@ impl GraveyardRequest {
                         "share=true needs the worktree's absolute path".into(),
                     ));
                 }
+                let mode = match text("mode")?.as_deref() {
+                    None | Some("resurrect") => Mode::Resurrect,
+                    Some("seance" | "séance") => Mode::Seance,
+                    Some(other) => {
+                        return Err(invalid(format!(
+                            "unknown mode {other:?}; use resurrect or seance"
+                        )));
+                    }
+                };
+                let request = p.str("prompt")?.unwrap_or_default();
                 Self::Summon(SummonArgs {
-                    ghost_id: ghost_id()?,
-                    mode: match text("mode")?.as_deref() {
-                        None | Some("resurrect") => Mode::Resurrect,
-                        Some("seance" | "séance") => Mode::Seance,
-                        Some(other) => {
-                            return Err(invalid(format!(
-                                "unknown mode {other:?}; use resurrect or seance"
-                            )));
-                        }
-                    },
                     worktree,
                     share,
-                    prompt: text("prompt")?,
                     model,
                     dry_run: p.bool("dry_run")?.unwrap_or(true),
                     plan_digest: text("plan_digest")?,
+                    ..SummonArgs::dry_run(&ghost_id()?, mode, request)
                 })
             }
         })
@@ -568,23 +568,17 @@ fn plan_text(plan: &SummonPlan) -> String {
             lines.push(format!("- {}: {what}", r.path.display()));
         }
     }
-    lines.push(match &plan.worktree {
-        WorktreeStep::Existing { path } => format!("Worktree: {path}, as it is."),
-        WorktreeStep::Recreate {
-            path,
-            from,
-            commands,
-        } => {
-            let mut text = format!("Worktree: rebuild {path} from the {from}:");
+    let mut worktree = format!("Worktree: {}", plan.worktree.describe());
+    match &plan.worktree {
+        WorktreeStep::Recreate { commands, .. } => {
+            worktree.push(':');
             for command in commands {
-                text.push_str(&format!("\n  $ {}", command.join(" ")));
+                worktree.push_str(&format!("\n  $ {}", command.join(" ")));
             }
-            text
         }
-        WorktreeStep::New { name } => {
-            format!("Worktree: a new one, {name}, made by Orca from the repo's base.")
-        }
-    });
+        _ => worktree.push('.'),
+    }
+    lines.push(worktree);
     lines.push(format!("Launch: {}", plan.launch));
     for warning in &plan.warnings {
         lines.push(format!("Warning: {warning}"));
