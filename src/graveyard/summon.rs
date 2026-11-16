@@ -574,7 +574,13 @@ fn wake_prompt(
             },
         )
     });
-    crate::user::fill(&filled.text)
+    // The template is wrapped for reading; the prompt is one paragraph per blank line.
+    let unwrapped: Vec<String> = filled
+        .text
+        .split("\n\n")
+        .map(|p| p.lines().map(str::trim).collect::<Vec<_>>().join(" "))
+        .collect();
+    crate::user::fill(&unwrapped.join("\n\n"))
 }
 
 /// A séance: a fresh dwarf briefed from the ghost's eulogy and epitaph, fenced as data, then the

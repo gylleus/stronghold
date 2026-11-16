@@ -195,6 +195,7 @@ fn an_existing_clean_worktree_is_reused_and_the_session_forked_by_id() {
         assert!(p.prompt.contains(fact), "{fact} in {}", p.prompt);
     }
     assert!(!p.prompt.contains('<'), "no placeholder left: {}", p.prompt);
+    assert!(!p.prompt.contains('\n'), "one paragraph: {}", p.prompt);
 
     let mut live = repos.env();
     live.live = vec!["term_busy".into()];
