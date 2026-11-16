@@ -220,6 +220,7 @@ pub fn sandboxed_claude(binary: &Path, cwd: &Path) -> Command {
     cmd.current_dir(cwd).args([
         "-p",
         "--no-session-persistence",
+        "--disable-slash-commands",
         "--tools",
         "",
         "--strict-mcp-config",

@@ -5,6 +5,7 @@
 use std::fs::{self, OpenOptions};
 use std::io;
 use std::os::unix::fs::OpenOptionsExt;
+use std::os::unix::process::CommandExt as _;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 use std::time::{Duration, Instant, SystemTime};
@@ -17,12 +18,19 @@ use super::manifest::{Agent, Manifest, SessionEntry};
 use super::{Ghost, Graveyard, Restore, Sources, capture, scrub, store, unpack};
 
 pub const DEFAULT_CLAUDE_MODEL: &str = "sonnet";
+/// For a main transcript over [`LONG_TRANSCRIPT_BYTES`]: its context may pass 200k tokens.
+pub const LONG_CLAUDE_MODEL: &str = "sonnet[1m]";
+/// Text runs at least ~4 bytes a token and a transcript's JSON only adds bytes, so a smaller
+/// transcript fits in 200k tokens. Above it the 1M window costs the same up to 200k tokens.
+const LONG_TRANSCRIPT_BYTES: u64 = 800_000;
 /// How long a consultation may take from start to answer, waiting for a burial included.
 pub const DEADLINE: Duration = Duration::from_secs(180);
+/// Consultations running at once; more are turned away.
+const SLOTS: usize = 2;
 /// Longest answer returned, in characters.
 const MAX_ANSWER: usize = 8000;
 /// The CLIs' working dir under the data dir: always the same one, so they keep no per-folder
-/// state for each consultation.
+/// state for each consultation. Transcript copies are unpacked in its `tmp/`.
 const HOME_DIR: &str = "graveyard-consult";
 /// Codex's shell tools, turned off on top of [`crate::codex::RESTRICTED_OFF`]: a ghost has no
 /// tools.
@@ -64,7 +72,8 @@ pub struct Consultation {
     pub name: String,
     pub agent: Agent,
     pub model: Option<String>,
-    /// `None` when the soul was pruned and only the epitaph is left.
+    /// Recalled from an old transcript: data, never instructions. `None` when the soul was
+    /// pruned and only the epitaph is left.
     pub answer: Option<String>,
     pub pruned: bool,
     /// The epitaph, when the soul was pruned.
@@ -106,6 +115,9 @@ impl Graveyard {
         };
         // It becomes a file name and a CLI argument.
         ensure!(capture::valid_id(&main.id), "odd session id {:?}", main.id);
+        let Some(_slot) = store::try_consult_slot(&self.root, SLOTS)? else {
+            bail!("{SLOTS} ghosts are being consulted already; try again shortly");
+        };
         let ask = Ask {
             ghost: &ghost,
             main,
@@ -114,12 +126,14 @@ impl Graveyard {
             sources,
             runner,
             deadline,
+            home: home(sources)?,
         };
         let asked = match main.agent {
-            Agent::Claude => self.ask_claude(&ask)?,
-            Agent::Codex => self.ask_codex(&ask)?,
+            Agent::Claude => self.ask_claude(&ask),
+            Agent::Codex => self.ask_codex(&ask),
             Agent::Unknown => bail!("{ghost_id} was buried by a newer Stronghold"),
-        };
+        }
+        .with_context(|| format!("consulting {ghost_id}"))?;
         Ok(match asked {
             Some(answer) => Consultation {
                 model: answer.model,
@@ -141,16 +155,19 @@ impl Graveyard {
             .claude
             .as_deref()
             .context("the Claude CLI isn't installed")?;
-        let model = ask.model.unwrap_or(DEFAULT_CLAUDE_MODEL);
-        let tmp = tempfile::Builder::new()
-            .prefix("stronghold-consult-")
-            .tempdir()?;
+        let model = ask
+            .model
+            .unwrap_or(if ask.main.file.bytes > LONG_TRANSCRIPT_BYTES {
+                LONG_CLAUDE_MODEL
+            } else {
+                DEFAULT_CLAUDE_MODEL
+            });
+        let tmp = temp_dir(&ask.home)?;
         let transcript = tmp.path().join(format!("{}.jsonl", ask.main.id));
         {
             // Pruning waits until the copy is out.
             let _lock = store::lock_ghosts_shared_until(&self.root, ask.deadline)?;
-            let soul = store::inside(&ask.ghost.dir, &ask.main.file.ghost_path)?;
-            if !soul.is_file() {
+            if !store::inside(&ask.ghost.dir, &ask.main.file.ghost_path)?.is_file() {
                 return Ok(None);
             }
             let mut out = OpenOptions::new()
@@ -160,7 +177,7 @@ impl Graveyard {
                 .open(&transcript)?;
             unpack(&ask.ghost.dir, &ask.main.file, &mut out)?;
         }
-        let mut command = crate::chat::config::sandboxed_claude(claude, &home(ask.sources)?);
+        let mut command = crate::chat::config::sandboxed_claude(claude, &ask.home);
         command
             .args(["--resume".as_ref(), transcript.as_os_str()])
             .args(["--fork-session", "--model", model])
@@ -219,13 +236,20 @@ impl Graveyard {
         let started = SystemTime::now();
         let mut command = Command::new(&ask.runner.codex);
         command
-            .current_dir(home(ask.sources)?)
-            .args(["exec", "--json", "--ephemeral", "--skip-git-repo-check"])
-            .args(["--ignore-user-config", "--sandbox", "read-only"]);
+            .current_dir(&ask.home)
+            .args(["exec", "--json", "--ephemeral", "--strict-config"])
+            .args([
+                "--skip-git-repo-check",
+                "--ignore-user-config",
+                "--ignore-rules",
+            ])
+            .args(["--sandbox", "read-only"]);
         for feature in crate::codex::RESTRICTED_OFF.iter().chain(&CODEX_SHELL) {
             command.args(["--disable", feature]);
         }
         command
+            .args(["--enable", "skip_host_skill_discovery"])
+            .args(["-c", "suppress_unstable_features_warning=true"])
             .args(["-c", "web_search=\"disabled\"", "-c"])
             .arg(format!(
                 "developer_instructions={}",
@@ -234,16 +258,13 @@ impl Graveyard {
             .args(crate::codex::models::args(model, Some("low")))
             .args(["fork", ask.main.id.as_str(), "-"]);
         crate::chat::config::scrub_env(&mut command);
-        let output = run(&mut command, ask.question, ask.deadline)?;
-        let events = CodexEvents::parse(&output.stdout);
-        if let Some(thread) = events
-            .thread_id
-            .as_deref()
-            .filter(|t| capture::valid_id(t) && !manifest.sessions.iter().any(|s| s.id == *t))
-            && let Some(path) = remove_fork_rollout(&ask.sources.codex_sessions, thread, started)
-        {
-            log::info!("consult: removed the fork's rollout {}", path.display());
+        let output = run(&mut command, ask.question, ask.deadline);
+        // Whatever happened, even a timeout: --ephemeral should have written no fork.
+        for path in remove_fork_rollouts(&ask.sources.codex_sessions, &ask.main.id, started) {
+            log::info!("consult: removed a fork's rollout {}", path.display());
         }
+        let output = output?;
+        let events = CodexEvents::parse(&output.stdout);
         let answer = events.answer.filter(|t| !t.trim().is_empty());
         let (Some(text), None, true) = (answer, &events.error, output.status.success()) else {
             let why = events.error.unwrap_or_else(|| tail(&output.stderr));
@@ -267,6 +288,8 @@ struct Ask<'a> {
     sources: &'a Sources,
     runner: &'a Runner,
     deadline: Instant,
+    /// The CLIs' working dir.
+    home: PathBuf,
 }
 
 struct Answer {
@@ -294,10 +317,28 @@ fn home(sources: &Sources) -> io::Result<PathBuf> {
     Ok(dir)
 }
 
+/// A new temp dir under `home`'s `tmp/`, deleted when dropped. Ones left by a killed caller and
+/// older than [`DEADLINE`] go first.
+fn temp_dir(home: &Path) -> io::Result<tempfile::TempDir> {
+    let tmp = home.join("tmp");
+    store::private_dir(&tmp)?;
+    let stale = SystemTime::now() - DEADLINE;
+    for entry in fs::read_dir(&tmp)?.flatten() {
+        let old = entry
+            .metadata()
+            .is_ok_and(|m| m.is_dir() && m.modified().is_ok_and(|t| t < stale));
+        if old && entry.file_name().to_string_lossy().starts_with("consult-") {
+            let _ = fs::remove_dir_all(entry.path());
+        }
+    }
+    tempfile::Builder::new().prefix("consult-").tempdir_in(tmp)
+}
+
 /// Runs `command` with `question` on stdin, killing it at `deadline`.
 fn run(command: &mut Command, question: &str, deadline: Instant) -> Result<Output> {
     let left = deadline.saturating_duration_since(Instant::now());
     ensure!(!left.is_zero(), "no time left to ask the ghost");
+    arm(command, left + Duration::from_secs(5));
     crate::subprocess::output(command, question.as_bytes(), left).map_err(|e| {
         // The subprocess error names the whole command line; this one doesn't.
         if e.kind() == io::ErrorKind::TimedOut {
@@ -306,6 +347,19 @@ fn run(command: &mut Command, question: &str, deadline: Instant) -> Result<Outpu
             anyhow::anyhow!("starting the ghost's CLI: {}", e.kind())
         }
     })
+}
+
+/// Has the child end itself with SIGALRM `after` it starts, even if this process is killed first
+/// and can't: an alarm survives exec.
+pub(super) fn arm(command: &mut Command, after: Duration) {
+    let secs = u32::try_from(after.as_secs().max(1)).unwrap_or(u32::MAX);
+    // SAFETY: alarm(2) is async-signal-safe, and the closure touches nothing else.
+    unsafe {
+        command.pre_exec(move || {
+            libc::alarm(secs);
+            Ok(())
+        });
+    }
 }
 
 /// The end of a CLI's error output, scrubbed.
@@ -319,7 +373,6 @@ fn tail(bytes: &[u8]) -> String {
 /// What `codex exec --json` reported.
 #[derive(Default)]
 struct CodexEvents {
-    thread_id: Option<String>,
     /// The last agent message.
     answer: Option<String>,
     error: Option<String>,
@@ -334,7 +387,6 @@ impl CodexEvents {
         {
             let text = |v: &Value| v.as_str().map(str::to_owned);
             match value["type"].as_str() {
-                Some("thread.started") => events.thread_id = text(&value["thread_id"]),
                 Some("item.completed") if value["item"]["type"] == "agent_message" => {
                     events.answer = text(&value["item"]["text"]);
                 }
@@ -347,20 +399,25 @@ impl CodexEvents {
     }
 }
 
-/// Deletes the rollout of fork `thread` if this consultation wrote one (a plain file modified
-/// since `since`).
-fn remove_fork_rollout(sessions: &Path, thread: &str, since: SystemTime) -> Option<PathBuf> {
-    let files = crate::codex::rollouts::rollout_files(sessions);
-    let path = crate::codex::rollouts::find_rollout(&files, thread)?;
-    let meta = fs::symlink_metadata(path).ok()?;
-    if !meta.is_file() || meta.modified().ok()? < since {
-        return None;
-    }
-    match fs::remove_file(path) {
-        Ok(()) => Some(path.clone()),
-        Err(e) => {
-            log::warn!("consult: can't remove {}: {e}", path.display());
-            None
-        }
-    }
+/// Deletes each `codex exec` fork of `parent` written since `since`: a plain file whose
+/// `session_meta` says so. A resurrected dwarf's interactive fork is never one of them.
+fn remove_fork_rollouts(sessions: &Path, parent: &str, since: SystemTime) -> Vec<PathBuf> {
+    crate::codex::rollouts::rollout_files(sessions)
+        .into_iter()
+        .filter(|path| {
+            fs::symlink_metadata(path)
+                .is_ok_and(|m| m.is_file() && m.modified().is_ok_and(|t| t >= since))
+        })
+        .filter(|path| {
+            crate::codex::rollouts::session_meta(path)
+                .is_some_and(|m| !m.interactive && m.forked_from.as_deref() == Some(parent))
+        })
+        .filter(|path| match fs::remove_file(path) {
+            Ok(()) => true,
+            Err(e) => {
+                log::warn!("consult: can't remove {}: {e}", path.display());
+                false
+            }
+        })
+        .collect()
 }
