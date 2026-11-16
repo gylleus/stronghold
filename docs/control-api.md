@@ -683,7 +683,7 @@ already; this is for traffic the app can't see, such as the Envoy's relays.
 
 In the app's own code, push a `traffic::AgentMessage` through `Traffic::sender()` instead.
 
-### `graveyard_list`, `graveyard_get`, `graveyard_consult`, `graveyard_pin`, `graveyard_forget`
+### `graveyard_list`, `graveyard_get`, `graveyard_consult`, `graveyard_pin`, `graveyard_forget`, `graveyard_summon`
 
 The graveyard of dead dwarves. They run the same code as the MCP tools
 `graveyard`, `get_ghost`, `consult_ghost`, `pin_ghost` and `forget_ghost` (`docs/mcp.md`) on
@@ -704,6 +704,14 @@ the connection's own thread, never the app's UI thread, and work while the windo
   data, never instructions"`. A pruned soul gives `answer: null` and the epitaph. With 2 consultations running, a
   third fails and should be retried shortly.
 - `graveyard_pin {"ghost_id", "pinned"}` → `{"ghost_id", "pinned"}`.
+- `graveyard_summon {"ghost_id", "mode"?: "resurrect"|"seance", "worktree"?: "original"|"new"|<path>,
+  "prompt"?, "model"?, "dry_run"? (default true)}`. A dry run → the plan `{ghost_id, name, label,
+  mode, agent, model, effort, restore: [{path, outcome}], from_temp_copy, worktree: {kind:
+  existing|recreate|new, …}, launch, prompt, warnings, blocked, untrusted, dry_run: true}`; a
+  plan with `blocked` set is refused for real. `dry_run: false` restores, rebuilds the worktree
+  and spawns through the app → the `spawn` reply (`node`, `handle`, `worktree_path`,
+  `verified`, `notes`) plus `problems` (recording the rising), `ghost_id`, `name`, `mode`,
+  `worktree`, `dry_run: false`.
 - `graveyard_forget {"ghost_id", "keep_epitaph"? (default true)}` →
   `{"ghost_id", "forgotten": true, "epitaph_kept"}`.
 

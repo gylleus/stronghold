@@ -88,6 +88,7 @@ Every tool returns a compact, chat-ready text block. Most also return `structure
 | `get_ghost` | `ghost_id` | – (`graveyard_get`) | read-only |
 | `consult_ghost` | `ghost_id`, `question`, `model?` | – (`graveyard_consult`) | not destructive, not idempotent |
 | `pin_ghost` | `ghost_id`, `pinned` | – (`graveyard_pin`) | destructive |
+| `summon_ghost` | `ghost_id`, `mode` (`resurrect` \| `seance`), `worktree` (`original` \| `new` \| absolute path), `prompt?`, `model?`, `dry_run` (**default true**) | `graveyard_summon` for a real run (the dry run reads the graveyard itself) | destructive |
 | `forget_ghost` | `ghost_id`, `keep_epitaph` (default true) | – (`graveyard_forget`) | destructive |
 
 `attention_queue` returns `{source: "live" | "saved", fallback, slots, reports}`. The same
@@ -328,6 +329,26 @@ run that keeps no session, in `<data dir>/graveyard-consult`, within 180 s:
 
 `forget_ghost` deletes only inside the graveyard: index entries naming a folder outside it are
 refused.
+
+`summon_ghost` brings a dead dwarf back, always as a **new** session. The dry run (the default)
+returns the plan: the soul files to restore and any conflicts, the worktree steps, the exact
+launch command and warnings (dirty path, branch missing, soul pruned, live copy newer than the
+ghost, uncommitted work archived). `dry_run: false` needs Stronghold running and returns the new
+node id.
+
+- `resurrect` restores missing soul files (never overwriting; Codex parents first, at their exact
+  paths, with their burial mtimes) and launches `claude --resume <id> --fork-session` (from a
+  temp copy of the ghost's transcript when the live one moved on) or `codex fork <id>`. The new
+  terminal takes the ghost's label and is drawn as a zombie (`risen.json`).
+- `seance` starts a fresh dwarf whose kickoff quotes the eulogy and epitaph, fenced as data.
+- `worktree: original` reuses the old worktree when it is clean or still on the dwarf's branch;
+  when it's gone, it is rebuilt at the same path with `git worktree add` from the local branch,
+  the remote branch or the archive bundle (Orca's setup doesn't run for it); otherwise Orca
+  makes a new `<label>-risen` worktree. `new` always does that; a path uses that worktree.
+- The first prompt comes from `playbook/WAKE-TEMPLATE.md`: old and new worktree, branch and
+  HEAD, how far main moved, PR and bead state (best effort), and `prompt` (else "report where
+  you left off and wait").
+- Each summoning adds a `Summoned` history event and a `risings` entry to the ghost's manifest.
 
 ### Safety
 
