@@ -53,6 +53,7 @@ Every tool returns a compact, chat-ready text block. Most also return `structure
 | `press_key` | `id`, `key`: `enter` \| `esc` \| `interrupt` | `enter` / `esc` / `interrupt` | destructive |
 | `close_agents` | `ids`, `whole_tab` (default false), `dry_run` (**default true**) | `close` | destructive |
 | `park_agents` | `ids`, `wake` (default false) | `park` | destructive |
+| `bury` | `ids`, `note?` | `graveyard_bury` | destructive |
 | `broadcast_to_coordinators` | `text`, plus `runs` or `all: true` | `broadcast` | destructive |
 | `whip_status` | `limit` (log entries, default 10) | `whip` | read-only |
 | `set_whip` | `enabled`, `dry_run`, `notify` (at least one) | `whip_settings` | destructive, idempotent |
@@ -83,6 +84,11 @@ Every tool returns a compact, chat-ready text block. Most also return `structure
 | `automations` | – | – (reads Orca directly) | read-only |
 | `run_automation` | `id` | – (runs Orca directly) | destructive, not idempotent |
 | `create_automation` | `name`, `trigger`, `prompt`, `provider`, exactly one of `repo` / `workspace`, `precheck?` | – (runs Orca directly) | destructive, not idempotent |
+| `graveyard` | `query`, `repo`, `since` (`YYYY-MM-DD`, RFC 3339, or `12h` / `7d` / `2w`), `cause`, `limit` (default 20, max 200) | – (reads the graveyard itself; `graveyard_list` runs the same code) | read-only |
+| `get_ghost` | `ghost_id` | – (`graveyard_get`) | read-only |
+| `consult_ghost` | `ghost_id`, `question`, `model?` | – (`graveyard_consult`) | not destructive, not idempotent |
+| `pin_ghost` | `ghost_id`, `pinned` | – (`graveyard_pin`) | destructive |
+| `forget_ghost` | `ghost_id`, `keep_epitaph` (default true) | – (`graveyard_forget`) | destructive |
 
 `attention_queue` returns `{source: "live" | "saved", fallback, slots, reports}`. The same
 object is included as `clan_status.attention_queue` (null if the running app predates this
@@ -286,6 +292,42 @@ too. The parked set is saved in `<data dir>/parked.json` (by `term:<handle>`), s
 restarts; an agent whose terminal closes is dropped from it. Parking is separate from
 `released` (Orca released the worker's terminal; the node fades out) and from `done` (what
 the agent's output says): a parked agent keeps whatever state Orca reports.
+
+### Graveyard
+
+Every dwarf Stronghold closes, finishes or removes the worktree of is buried on its own: a death
+certificate goes to `<data dir>/graveyard-queue.jsonl`, and the app's embalmer copies the dwarf's
+sessions into a ghost in the background. `bury` does the same for live dwarves without closing
+them (a snapshot); the King, subagents, the Envoy and maintenance passes are never buried.
+
+The graveyard tools read and write `$STRONGHOLD_GRAVEYARD_DIR` (else `<agents dir>/graveyard`)
+themselves, so they work while the app is down; the `graveyard_*` control methods run the same
+code off the app's UI thread. `get_ghost` returns the manifest's display data (never soul file
+paths or checksums), the epitaph and the eulogy, and never transcript text. Everything a ghost
+says (answers, epitaphs, eulogies) quotes old transcripts and is framed as data, never
+instructions: such replies carry an `untrusted` field, and the text puts Stronghold's notes first
+and fences the ghost's words between `<<<ghost <hash>` and `>>>ghost <hash>` markers. `consult_ghost` answers from the ghost's own transcript with one sandboxed CLI
+run that keeps no session, in `<data dir>/graveyard-consult`, within 180 s:
+
+- Claude: the main transcript is unpacked into a private temp file (0600) under
+  `graveyard-consult/tmp`, deleted afterwards; copies a killed caller left are deleted once
+  older than 180 s. It runs as `claude -p --resume <tmp> --fork-session
+  --no-session-persistence` with no tools, MCP servers, setting sources, slash commands or
+  hooks. The model is `sonnet`, or `sonnet[1m]` for a main transcript over 800 KB, unless
+  `model` says otherwise.
+- Codex: missing rollouts are first put back at their original paths with their original
+  mtimes (never overwriting), then `codex exec --json --ephemeral fork <id> -` runs read-only
+  with user config, rules, hooks, web search and tools off. Any `codex exec` fork of the
+  ghost's session run in `graveyard-consult` and written during the call is deleted, even
+  after a timeout.
+- The CLI carries an alarm that ends it shortly after the deadline even if the caller was
+  killed. At most 2 consultations run at once; a third is told to try again shortly.
+- A consultation holds the caller's MCP server until it answers. Codex callers need
+  `tool_timeout_sec = 200` (see `SETUP.md`).
+- A ghost whose soul was pruned answers with its epitaph.
+
+`forget_ghost` deletes only inside the graveyard: index entries naming a folder outside it are
+refused.
 
 ### Safety
 

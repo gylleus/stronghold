@@ -93,18 +93,7 @@ impl Launch {
         );
         // Project configuration is allowlisted before launch. CLI overrides keep the only allowed
         // setting, repo hooks, from running or opening the hook-review modal.
-        for feature in [
-            "hooks",
-            "plugins",
-            "apps",
-            "worktrees",
-            "multi_agent",
-            "shell_snapshot",
-            "browser_use",
-            "computer_use",
-            "image_generation",
-            "view_image",
-        ] {
+        for feature in crate::codex::RESTRICTED_OFF {
             args.extend(["--disable".into(), feature.into()]);
         }
         args.extend(["--enable".into(), "skip_host_skill_discovery".into()]);

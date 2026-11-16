@@ -58,6 +58,8 @@ pub struct Meta {
     pub cwd: String,
     /// False for subagent forks and `codex exec` runs.
     pub interactive: bool,
+    /// The session this one was forked from.
+    pub forked_from: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -74,6 +76,7 @@ struct MetaPayload {
     cwd: Option<String>,
     source: Option<serde_json::Value>,
     thread_source: Option<String>,
+    forked_from_id: Option<String>,
 }
 
 /// Finds rollouts under a sessions root; each file's `session_meta` is read once.
@@ -255,6 +258,7 @@ fn read_meta(path: &Path) -> Option<Option<Meta>> {
         session_id,
         cwd,
         interactive,
+        forked_from: p.forked_from_id,
     }))
 }
 
