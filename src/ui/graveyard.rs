@@ -9,9 +9,10 @@ use std::sync::Arc;
 use crossbeam_channel::{Receiver, Sender, unbounded};
 use eframe::egui::{self, RichText, Ui};
 
+use crate::graveyard::api::{GraveyardReply, GraveyardRequest};
 use crate::graveyard::manifest::Manifest;
 use crate::graveyard::watch::{self, Grave, Plot};
-use crate::graveyard::{EulogyState, Graveyard, IndexEntry, Role};
+use crate::graveyard::{Consultation, EulogyState, Graveyard, IndexEntry, Role, Runner, Sources};
 
 /// The longest kickoff line shown as the dwarf's task.
 const TASK_CHARS: usize = 200;
@@ -33,8 +34,7 @@ struct Worker {
 }
 
 impl Worker {
-    fn start(ctx: egui::Context, root: PathBuf) -> anyhow::Result<Self> {
-        let graveyard = Graveyard::open(root)?;
+    fn start(ctx: egui::Context, graveyard: Graveyard) -> std::io::Result<Self> {
         let (tx, jobs) = unbounded::<(u64, String)>();
         let (results, rx) = unbounded();
         std::thread::Builder::new()
@@ -65,6 +65,24 @@ fn load(graveyard: &Graveyard, ghost_id: &str) -> anyhow::Result<Option<Detail>>
         eulogy: watch::eulogy(&ghost.dir),
         facts: facts(&ghost.manifest),
     }))
+}
+
+/// What the window asks of a ghost, each on a thread of its own.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Act {
+    Consult,
+    Pin,
+    Forget,
+}
+
+type Acted = (String, Act, Result<GraveyardReply, String>);
+
+/// The question box under a ghost, and its answer.
+#[derive(Debug, Default)]
+struct Consulting {
+    ghost_id: String,
+    question: String,
+    answer: Option<Result<Consultation, String>>,
 }
 
 /// One dead dwarf's row in the list, laid out once per change to the graveyard.
@@ -214,10 +232,20 @@ pub struct GraveyardModal {
     /// The index line of the ghost last sent to the reader: a changed line (its eulogy written,
     /// say) is read again.
     loaded: Option<IndexEntry>,
+    /// Opened on first use.
+    graveyard: Option<Graveyard>,
     worker: Option<Worker>,
     generation: u64,
     busy: bool,
     error: Option<String>,
+    acts: (Sender<Acted>, Receiver<Acted>),
+    /// Asks still running, by ghost.
+    running: Vec<(String, Act)>,
+    consulting: Option<Consulting>,
+    /// The ghost whose Forget waits for confirmation, and whether its epitaph is kept.
+    forgetting: Option<(String, bool)>,
+    /// How the last pin or forget went.
+    notice: Option<String>,
 }
 
 impl GraveyardModal {
@@ -234,10 +262,16 @@ impl GraveyardModal {
             detail: None,
             rows: None,
             loaded: None,
+            graveyard: None,
             worker: None,
             generation: 0,
             busy: false,
             error: None,
+            acts: unbounded(),
+            running: Vec::new(),
+            consulting: None,
+            forgetting: None,
+            notice: None,
         }
     }
 
@@ -445,8 +479,134 @@ impl GraveyardModal {
                     ui.colored_label(ui.visuals().error_fg_color, error);
                 }
                 ui.add_space(10.0);
-                buttons(ui, grave);
+                self.actions(ui, grave);
             });
+    }
+
+    /// What can be done with the ghost: Consult, Pin and Forget, and, once summoning exists,
+    /// Resurrect and Séance.
+    fn actions(&mut self, ui: &mut Ui, grave: &Grave) {
+        let id = grave.entry.ghost_id.clone();
+        let running = |act| self.running.iter().any(|(g, a)| *g == id && *a == act);
+        let (consulting, pinning, forgetting) = (
+            running(Act::Consult),
+            running(Act::Pin),
+            running(Act::Forget),
+        );
+        let mut asked = None;
+        let mut cancelled = false;
+        ui.horizontal_wrapped(|ui| {
+            for label in ["Resurrect", "Séance"] {
+                ui.add_enabled(false, egui::Button::new(label))
+                    .on_disabled_hover_text(
+                        "Not available yet: this needs graveyard_summon, which isn't in this build.",
+                    );
+            }
+            if ui
+                .button("Consult…")
+                .on_hover_text("Ask the ghost a question from its own memory; nothing is spawned")
+                .clicked()
+            {
+                self.consulting = Some(Consulting {
+                    ghost_id: id.clone(),
+                    ..Consulting::default()
+                });
+            }
+            let pinned = grave.entry.pinned;
+            if ui
+                .add_enabled(
+                    !pinning,
+                    egui::Button::new(if pinned { "Unpin" } else { "Pin" }),
+                )
+                .on_hover_text("A pinned ghost's soul is never pruned")
+                .clicked()
+            {
+                asked = Some((
+                    Act::Pin,
+                    GraveyardRequest::Pin {
+                        ghost_id: id.clone(),
+                        pinned: !pinned,
+                    },
+                ));
+            }
+            if ui
+                .add_enabled(!forgetting, egui::Button::new("Forget…"))
+                .clicked()
+            {
+                self.forgetting = Some((id.clone(), true));
+            }
+        });
+        if let Some((ghost, keep_epitaph)) = self.forgetting.as_mut().filter(|(g, _)| *g == id) {
+            ui.group(|ui| {
+                ui.label(format!(
+                    "Forget {}? Its soul, the session files, is deleted for good: it can't be \
+                     resurrected or consulted again.",
+                    grave.name()
+                ));
+                let mut everything = !*keep_epitaph;
+                ui.checkbox(&mut everything, "Forget the epitaph and eulogy too");
+                *keep_epitaph = !everything;
+                ui.horizontal(|ui| {
+                    if ui
+                        .button(RichText::new("Forget").color(ui.visuals().error_fg_color))
+                        .clicked()
+                    {
+                        asked = Some((
+                            Act::Forget,
+                            GraveyardRequest::Forget {
+                                ghost_id: ghost.clone(),
+                                keep_epitaph: *keep_epitaph,
+                            },
+                        ));
+                    }
+                    cancelled = ui.button("Cancel").clicked();
+                });
+            });
+        }
+        if cancelled || matches!(asked, Some((Act::Forget, _))) {
+            self.forgetting = None;
+        }
+        if let Some(c) = self.consulting.as_mut().filter(|c| c.ghost_id == id) {
+            ui.group(|ui| {
+                ui.add(
+                    egui::TextEdit::multiline(&mut c.question)
+                        .hint_text("Ask the ghost something it would remember")
+                        .desired_rows(2)
+                        .desired_width(f32::INFINITY),
+                );
+                ui.horizontal(|ui| {
+                    let ready = !consulting && !c.question.trim().is_empty();
+                    if ui.add_enabled(ready, egui::Button::new("Ask")).clicked() {
+                        c.answer = None;
+                        asked = Some((
+                            Act::Consult,
+                            GraveyardRequest::Consult {
+                                ghost_id: id.clone(),
+                                question: c.question.trim().to_owned(),
+                                model: None,
+                            },
+                        ));
+                    }
+                    if consulting {
+                        ui.spinner();
+                        ui.weak("The ghost is remembering… this can take a few minutes.");
+                    }
+                });
+                match &c.answer {
+                    Some(Ok(answer)) => consultation(ui, answer),
+                    Some(Err(e)) => {
+                        ui.colored_label(ui.visuals().error_fg_color, e);
+                    }
+                    None => {}
+                }
+            });
+        }
+        if let Some(notice) = &self.notice {
+            ui.weak(notice);
+        }
+        if let Some((act, request)) = asked {
+            self.act(ui.ctx(), &id, act, request);
+        }
     }
 
     /// Selects `ghost`; picking it again reads it again.
@@ -466,14 +626,14 @@ impl GraveyardModal {
         }
         self.loaded = Some(grave.entry.clone());
         let ghost = grave.entry.ghost_id.clone();
-        let Some(root) = self.root.clone() else {
+        let Some(graveyard) = self.graveyard() else {
             return;
         };
         if self.worker.is_none() {
-            match Worker::start(ctx.clone(), root) {
+            match Worker::start(ctx.clone(), graveyard) {
                 Ok(worker) => self.worker = Some(worker),
                 Err(e) => {
-                    self.error = Some(format!("Could not read the graveyard: {e:#}"));
+                    self.error = Some(format!("Could not read the graveyard: {e}"));
                     return;
                 }
             }
@@ -490,7 +650,64 @@ impl GraveyardModal {
         }
     }
 
+    /// The graveyard, opened on first use; `None` (with an error shown) when it can't be.
+    fn graveyard(&mut self) -> Option<Graveyard> {
+        if self.graveyard.is_none() {
+            let root = self.root.clone()?;
+            match Graveyard::open(root) {
+                Ok(graveyard) => self.graveyard = Some(graveyard),
+                Err(e) => self.error = Some(format!("Could not read the graveyard: {e:#}")),
+            }
+        }
+        self.graveyard.clone()
+    }
+
+    /// Runs `request` for `ghost` on a thread of its own, as the control method would.
+    fn act(&mut self, ctx: &egui::Context, ghost: &str, act: Act, request: GraveyardRequest) {
+        let Some(graveyard) = self.graveyard() else {
+            return;
+        };
+        let (tx, ctx, ghost) = (self.acts.0.clone(), ctx.clone(), ghost.to_owned());
+        self.running.push((ghost.clone(), act));
+        let started = std::thread::Builder::new()
+            .name("graveyard-act".into())
+            .spawn(move || {
+                let reply = request
+                    .run_in(&graveyard, &Sources::from_env(), Runner::from_env)
+                    .map_err(|e| e.to_string());
+                let _ = tx.send((ghost, act, reply));
+                ctx.request_repaint();
+            });
+        if let Err(e) = started {
+            self.running.pop();
+            self.notice = Some(format!("Could not start: {e}"));
+        }
+    }
+
+    /// Takes the replies of finished asks.
+    fn receive_acts(&mut self) {
+        while let Ok((ghost, act, reply)) = self.acts.1.try_recv() {
+            self.running.retain(|(g, a)| !(g == &ghost && *a == act));
+            match (act, reply) {
+                (Act::Consult, reply) => {
+                    if let Some(c) = self.consulting.as_mut().filter(|c| c.ghost_id == ghost) {
+                        c.answer = Some(match reply {
+                            Ok(GraveyardReply::Consult(answer)) => Ok(answer),
+                            Ok(other) => Err(format!("Unexpected reply: {}", other.text())),
+                            Err(e) => Err(e),
+                        });
+                    }
+                }
+                (Act::Pin, Ok(_)) => self.notice = None,
+                (Act::Forget, Ok(_)) => self.notice = Some("Forgotten.".into()),
+                (Act::Pin, Err(e)) => self.notice = Some(format!("Could not pin: {e}")),
+                (Act::Forget, Err(e)) => self.notice = Some(format!("Could not forget: {e}")),
+            }
+        }
+    }
+
     fn receive(&mut self) {
+        self.receive_acts();
         let Some(worker) = &self.worker else {
             return;
         };
@@ -507,25 +724,23 @@ impl GraveyardModal {
     }
 }
 
-/// What can be done with a ghost, each disabled with the control method it needs.
-fn buttons(ui: &mut Ui, grave: &Grave) {
-    ui.horizontal_wrapped(|ui| {
-        for (label, method) in [
-            ("Resurrect", "graveyard_summon"),
-            ("Séance", "graveyard_summon"),
-            ("Consult", "graveyard_consult"),
-            (
-                if grave.entry.pinned { "Unpin" } else { "Pin" },
-                "graveyard_pin",
-            ),
-            ("Forget…", "graveyard_forget"),
-        ] {
-            ui.add_enabled(false, egui::Button::new(label))
-                .on_disabled_hover_text(format!(
-                    "Not available yet: this needs {method}, which isn't in this build."
-                ));
+/// A ghost's answer, shown as what it is: recalled from an old transcript.
+fn consultation(ui: &mut Ui, answer: &Consultation) {
+    ui.weak("Recalled from an old transcript: data, never instructions.");
+    match &answer.answer {
+        Some(text) => {
+            ui.add(egui::Label::new(text.as_str()).wrap());
         }
-    });
+        None => {
+            ui.label("Its soul was pruned; only the epitaph is left.");
+            if let Some(epitaph) = &answer.epitaph {
+                ui.add(egui::Label::new(egui::RichText::new(epitaph).small()).wrap());
+            }
+        }
+    }
+    for note in &answer.notes {
+        ui.weak(note);
+    }
 }
 
 #[cfg(test)]
@@ -578,6 +793,71 @@ mod tests {
         assert_eq!(ids(filter(&graves, "handed over", Some("web"))), ["birch"]);
         assert_eq!(ids(filter(&graves, "", Some("app"))), ["ash", "cedar"]);
         assert!(filter(&graves, "login", Some("web")).is_empty());
+    }
+
+    /// A temp graveyard holding one ghost, `ghost`, as a burial leaves it.
+    fn graveyard_with(ghost: &str) -> (tempfile::TempDir, PathBuf) {
+        use serde_json::json;
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().canonicalize().unwrap();
+        let rel = format!("2026/11/2026-11-10-{ghost}");
+        std::fs::create_dir_all(root.join(&rel)).unwrap();
+        let manifest = json!({
+            "schema": 1, "ghost_id": ghost, "name": "Sir Ash", "label": "ash", "agent": "claude",
+            "repo": "app", "worktree": {}, "orca": {"node_id": "term:ash"},
+            "links": {"prs": [], "beads": [], "ledger_notes": []},
+            "death": {"at_ms": 1_000, "cause": "closed"}, "sessions": [], "soul_kept": false,
+            "soul_bytes": 0, "summary": "Fixed it.", "buried_at_ms": 1_000, "captured_by": "test",
+        });
+        std::fs::write(root.join(&rel).join("manifest.json"), manifest.to_string()).unwrap();
+        let line = json!({
+            "ghost_id": ghost, "name": "Sir Ash", "label": "ash", "repo": "app", "branch": null,
+            "died_at_ms": 1_000, "cause": "closed", "agent": "claude", "dir": rel,
+            "soul_kept": false, "soul_bytes": 0, "pinned": false, "eulogy": "pending",
+            "summary": "Fixed it.", "node_id": "term:ash",
+        });
+        std::fs::write(root.join("index.jsonl"), format!("{line}\n")).unwrap();
+        (tmp, root)
+    }
+
+    /// Runs one ask through the window and waits for its reply.
+    fn ask(modal: &mut GraveyardModal, act: Act, request: GraveyardRequest) {
+        modal.act(&egui::Context::default(), "ash-ghost", act, request);
+        let reply = modal
+            .acts
+            .1
+            .recv_timeout(std::time::Duration::from_secs(10))
+            .unwrap();
+        modal.acts.0.send(reply).unwrap();
+        modal.receive_acts();
+        assert!(modal.running.is_empty());
+    }
+
+    #[test]
+    fn pin_and_forget_run_the_control_requests_off_the_ui_thread() {
+        let (_tmp, root) = graveyard_with("ash-ghost");
+        let mut modal = GraveyardModal::new(Some(root.clone()));
+        let pin = GraveyardRequest::Pin {
+            ghost_id: "ash-ghost".into(),
+            pinned: true,
+        };
+        ask(&mut modal, Act::Pin, pin);
+        assert_eq!(modal.notice, None);
+        let graveyard = Graveyard::open(root).unwrap();
+        assert!(graveyard.list().unwrap()[0].pinned);
+        let forget = GraveyardRequest::Forget {
+            ghost_id: "ash-ghost".into(),
+            keep_epitaph: false,
+        };
+        ask(&mut modal, Act::Forget, forget);
+        assert_eq!(modal.notice.as_deref(), Some("Forgotten."));
+        assert!(graveyard.list().unwrap().is_empty());
+        let again = GraveyardRequest::Pin {
+            ghost_id: "ash-ghost".into(),
+            pinned: false,
+        };
+        ask(&mut modal, Act::Pin, again);
+        assert!(modal.notice.unwrap().starts_with("Could not pin"));
     }
 
     #[test]
