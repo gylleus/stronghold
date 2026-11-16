@@ -183,6 +183,20 @@ pub fn lock_ghosts_shared_until(root: &Path, deadline: Instant) -> Result<Option
     }
 }
 
+/// One of `slots` consult slots under the root, held for a consultation; `None` while every
+/// slot is taken.
+pub fn try_consult_slot(root: &Path, slots: usize) -> io::Result<Option<File>> {
+    for n in 1..=slots {
+        let file = lock(root, &format!("consult-{n}.lock"))?;
+        match file.try_lock() {
+            Ok(()) => return Ok(Some(file)),
+            Err(TryLockError::WouldBlock) => {}
+            Err(TryLockError::Error(e)) => return Err(e),
+        }
+    }
+    Ok(None)
+}
+
 /// `index.jsonl` under its own lock, so listing never waits on a long copy.
 pub struct Index {
     path: PathBuf,

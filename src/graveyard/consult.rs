@@ -158,7 +158,7 @@ impl Graveyard {
                 .create_new(true)
                 .mode(0o600)
                 .open(&transcript)?;
-            unpack(&soul, &ask.main.file.sha256, &mut out)?;
+            unpack(&ask.ghost.dir, &ask.main.file, &mut out)?;
         }
         let mut command = crate::chat::config::sandboxed_claude(claude, &home(ask.sources)?);
         command

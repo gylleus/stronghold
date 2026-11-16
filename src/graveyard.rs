@@ -528,11 +528,16 @@ impl Graveyard {
         let roots = [&sources.claude_projects, &sources.codex_sessions];
         let mut sessions: Vec<&SessionEntry> = manifest.sessions.iter().collect();
         sessions.sort_by_key(|s| s.role != Role::Lineage);
-        let files: Vec<&SoulFile> = sessions
+        // Companions take their session's time too: only transcripts' times are read.
+        let files: Vec<(&SoulFile, i64)> = sessions
             .iter()
-            .flat_map(|s| std::iter::once(&s.file).chain(&s.companions))
+            .flat_map(|s| {
+                std::iter::once(&s.file)
+                    .chain(&s.companions)
+                    .map(|f| (f, s.modified_ms))
+            })
             .collect();
-        if let Some(bad) = files.iter().map(|f| &f.original_path).find(|path| {
+        if let Some(bad) = files.iter().map(|(f, _)| &f.original_path).find(|path| {
             !path.is_absolute()
                 || path.components().any(|c| matches!(c, Component::ParentDir))
                 || !roots.iter().any(|r| path.starts_with(r))
@@ -544,10 +549,12 @@ impl Graveyard {
         }
         files
             .into_iter()
-            .map(|file| {
+            .map(|(file, modified_ms)| {
+                let outcome = restore_file(&dir, file, modified_ms)
+                    .with_context(|| format!("restoring {ghost_id}"))?;
                 Ok(RestoredFile {
                     path: file.original_path.clone(),
-                    outcome: restore_file(&dir, file)?,
+                    outcome,
                 })
             })
             .collect()
@@ -784,9 +791,10 @@ fn drop_soul(dir: &Path, manifest: &mut Manifest) -> Result<()> {
     Ok(())
 }
 
-fn restore_file(dir: &Path, file: &SoulFile) -> Result<Restore> {
-    let ghost = store::inside(dir, &file.ghost_path)?;
-    if !ghost.is_file() {
+/// Puts `file` back with the mtime it had at burial, so the restored session doesn't look like
+/// the newest one in its folder and get mapped onto a live terminal there.
+fn restore_file(dir: &Path, file: &SoulFile, modified_ms: i64) -> Result<Restore> {
+    if !store::inside(dir, &file.ghost_path)?.is_file() {
         return Ok(Restore::Missing);
     }
     let target = &file.original_path;
@@ -810,7 +818,11 @@ fn restore_file(dir: &Path, file: &SoulFile) -> Result<Restore> {
         .with_context(|| format!("{} has no parent", target.display()))?;
     store::private_dir(parent)?;
     let mut tmp = store::temp_in(parent)?;
-    unpack(&ghost, &file.sha256, tmp.as_file_mut())?;
+    unpack(dir, file, tmp.as_file_mut())?;
+    if let Ok(ms) = u64::try_from(modified_ms) {
+        tmp.as_file()
+            .set_modified(std::time::UNIX_EPOCH + std::time::Duration::from_millis(ms))?;
+    }
     store::flush(tmp.as_file())?;
     match tmp.persist_noclobber(target) {
         Ok(_) => Ok(Restore::Restored),
@@ -819,14 +831,16 @@ fn restore_file(dir: &Path, file: &SoulFile) -> Result<Restore> {
     }
 }
 
-/// Writes the bytes of a gzipped soul copy to `out`, failing unless they match `sha256`.
-fn unpack(ghost: &Path, sha256: &str, out: &mut impl io::Write) -> Result<()> {
+/// Writes the original bytes of `file`, gzipped in ghost dir `dir`, to `out`; fails unless they
+/// match its checksum. Errors name the copy by its path inside the ghost dir.
+fn unpack(dir: &Path, file: &SoulFile, out: &mut impl io::Write) -> Result<()> {
+    let copy = store::inside(dir, &file.ghost_path)?;
     let mut gz = capture::Hashing::new(flate2::read::GzDecoder::new(io::BufReader::new(
-        fs::File::open(ghost)?,
+        fs::File::open(copy).with_context(|| format!("opening {}", file.ghost_path))?,
     )));
-    io::copy(&mut gz, out)?;
-    if gz.sha256() != sha256 {
-        bail!("ghost copy {} fails its checksum", ghost.display());
+    io::copy(&mut gz, out).with_context(|| format!("unpacking {}", file.ghost_path))?;
+    if gz.sha256() != file.sha256 {
+        bail!("{} fails its checksum", file.ghost_path);
     }
     Ok(())
 }
