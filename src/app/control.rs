@@ -11,7 +11,7 @@ use super::{StrongholdApp, now_ms, repaint_once};
 use crate::actions::{Action, ActionId, ActionResult, Key};
 use crate::broadcast::{BroadcastSelection, plan_broadcast};
 use crate::close::{CloseOptions, ClosePlan, plan_bulk_close, plan_close};
-use crate::control::commands::deliver_broadcast;
+use crate::control::commands::{CommandHandler, SPAWN_REPLY_TIMEOUT, deliver_broadcast};
 use crate::control::view::{filter_view, kind_name, whip_settings_json};
 use crate::control::{
     AppCommands, Backend, ControlCommand, ControlError, ControlServer, ErrorCode, PendingCommand,
@@ -30,6 +30,8 @@ pub(super) struct AppControl {
     _server: Option<ControlServer>,
     status: SharedStatus,
     commands: Receiver<PendingCommand>,
+    /// Hands commands to [`Self::commands`]; the server holds it too.
+    handler: Arc<AppCommands>,
     /// What the last published view was built from.
     published: Option<Fingerprint>,
     /// Actions submitted for the API, by action id → the group they belong to.
@@ -80,12 +82,13 @@ impl AppControl {
     /// Starts the server on `<data dir>/control.sock`; logs and carries on without it on error.
     pub(super) fn start(ctx: &egui::Context) -> Self {
         let status = SharedStatus::new();
-        let (commands, rx) = AppCommands::channel(Some(repaint_once(ctx)));
+        let (handler, rx) = AppCommands::channel(Some(repaint_once(ctx)));
+        let handler = Arc::new(handler);
         let backend = Backend {
             github: Arc::new(crate::review::github::GhCli::default()),
             status: status.clone(),
             screens: Arc::new(OrcaClient::new()),
-            commands: Arc::new(commands),
+            commands: handler.clone(),
         };
         let path = crate::control::socket_path();
         let server = ControlServer::start(&path, backend)
@@ -95,6 +98,7 @@ impl AppControl {
             _server: server,
             status,
             commands: rx,
+            handler,
             published: None,
             in_flight: HashMap::new(),
             groups: HashMap::new(),
@@ -121,6 +125,18 @@ impl AppControl {
     /// Whether the control API is serving its socket.
     pub(super) fn listening(&self) -> bool {
         self._server.is_some()
+    }
+
+    /// Runs a prepared summon in the app, as `graveyard_summon` does, and waits for the spawn.
+    /// Never call it on the UI thread: the UI thread answers it.
+    pub(super) fn summon_spawn(&self) -> crate::ui::graveyard::Spawn {
+        let handler = self.handler.clone();
+        Arc::new(move |launch| {
+            handler.execute(ControlCommand::Summon(
+                Box::new(launch),
+                SPAWN_REPLY_TIMEOUT,
+            ))
+        })
     }
 }
 

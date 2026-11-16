@@ -14,6 +14,25 @@ use crate::model::Node;
 const FRESH_MS: i64 = 60_000;
 
 impl StrongholdApp {
+    /// A summon from the Graveyard window ran: selects the new dwarf once it's drawn (a
+    /// resurrected one climbs out of its grave first) and says how it went.
+    pub(super) fn graveyard_summoned(&mut self, summoned: crate::ui::graveyard::Summoned) {
+        if let Some(handle) = &summoned.handle {
+            self.select_when_drawn(handle);
+        }
+        let severity = if summoned.ok {
+            crate::notify::Severity::Info
+        } else {
+            crate::notify::Severity::Warn
+        };
+        self.raise(crate::notify::Incoming::new(
+            crate::notify::Source::Agent,
+            severity,
+            "Graveyard",
+            &summoned.text,
+        ));
+    }
+
     /// Starts the embalmer's background job when one is due.
     pub(super) fn poll_graveyard(&mut self, ctx: &eframe::egui::Context) {
         if !self.embalmer.due() {

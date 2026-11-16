@@ -259,9 +259,12 @@ impl StrongholdApp {
             crate::claude::hook::data_dir().join("envoy-session.json"),
             whip_window.envoy(),
         );
+        let control = control::AppControl::start(ctx);
+        // The Graveyard window summons through the control API's own path into the app.
+        let graveyard_acts = ui::graveyard::ActEnv::live(Some(control.summon_spawn()));
         let mut app = Self {
             envoy_session,
-            control: control::AppControl::start(ctx),
+            control,
             quota,
             quotas: Quotas::default(),
             quota_alerts: crate::quota::alerts::ThresholdAlerts::load(
@@ -352,7 +355,10 @@ impl StrongholdApp {
             envoy_core: envoy::AppEnvoy::start(ctx),
             envoy_panel: ui::envoy::DraftsPanel::default(),
             ledger_panel: ui::ledger::LedgerModal::default(),
-            graveyard_panel: ui::graveyard::GraveyardModal::new(crate::graveyard::default_root()),
+            graveyard_panel: ui::graveyard::GraveyardModal::new(
+                crate::graveyard::default_root(),
+                graveyard_acts,
+            ),
             lorekeeper: lorekeeper::AppLorekeeper::new(&crate::claude::hook::data_dir()),
             status_summaries: crate::status_summary::Service::new(&crate::claude::hook::data_dir()),
             embalmer: crate::graveyard::embalm::Embalmer::new(&crate::claude::hook::data_dir()),
@@ -1713,6 +1719,9 @@ impl eframe::App for StrongholdApp {
         self.ledger_modal(ui.ctx(), now_ms);
         let plot = self.graveyard.poll().clone();
         self.graveyard_panel.show_modal(ui.ctx(), &plot);
+        if let Some(summoned) = self.graveyard_panel.take_summoned() {
+            self.graveyard_summoned(summoned);
+        }
         self.talk_ui(ui.ctx());
         self.dictation_frame(ui.ctx());
         self.sync_voice_target(ui.ctx());

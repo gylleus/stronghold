@@ -115,6 +115,12 @@ impl StrongholdApp {
         }
     }
 
+    /// Selects and focuses terminal `handle`'s node once the snapshot has it, whatever the
+    /// "focus new dwarves" setting.
+    pub(super) fn select_when_drawn(&mut self, handle: &str) {
+        self.spawn.pending = Some(PendingSelect::new(handle, now_ms()));
+    }
+
     /// Selects and focuses the spawned session's node once the snapshot has it.
     pub(super) fn spawn_select_pending(&mut self) {
         let Some(snapshot) = &self.snapshot else {

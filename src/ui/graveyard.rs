@@ -8,12 +8,18 @@ use std::sync::Arc;
 
 use crossbeam_channel::{Receiver, Sender, unbounded};
 use eframe::egui::{self, RichText, Ui};
+use serde_json::Value;
 
-use crate::graveyard::api::{GraveyardReply, GraveyardRequest, Summoner};
+use crate::control::{ControlError, ErrorCode};
+use crate::graveyard::api::{GraveyardReply, GraveyardRequest, Summoner, summoned_text};
 use crate::graveyard::manifest::Manifest;
-use crate::graveyard::summon::LiveEnv;
+use crate::graveyard::summon::{
+    self, LiveEnv, Mode, SummonArgs, SummonLaunch, SummonPlan, WorktreeChoice, WorktreeStep,
+};
 use crate::graveyard::watch::{self, Grave, Plot};
-use crate::graveyard::{Consultation, EulogyState, Graveyard, IndexEntry, Role, Runner, Sources};
+use crate::graveyard::{
+    Consultation, EulogyState, Graveyard, IndexEntry, Restore, Role, Runner, Sources,
+};
 
 /// The longest kickoff line shown as the dwarf's task.
 const TASK_CHARS: usize = 200;
@@ -74,9 +80,225 @@ enum Act {
     Consult,
     Pin,
     Forget,
+    /// A summon's dry run or real run.
+    Summon,
 }
 
-type Acted = (String, Act, Result<GraveyardReply, String>);
+type Acted = (String, Act, Result<GraveyardReply, ControlError>);
+
+/// Hands a prepared summon to the app and waits for the spawn's outcome. It runs on an act's
+/// thread, never the UI's.
+pub type Spawn = Arc<dyn Fn(SummonLaunch) -> Result<Value, ControlError> + Send + Sync>;
+
+/// What the window's acts run against.
+#[derive(Clone)]
+pub struct ActEnv {
+    pub sources: Sources,
+    pub env: Arc<dyn summon::Env + Send>,
+    /// `None` without the app: only dry runs work.
+    pub spawn: Option<Spawn>,
+}
+
+impl ActEnv {
+    /// The real session dirs and Orca, summoning through `spawn`.
+    pub fn live(spawn: Option<Spawn>) -> Self {
+        Self {
+            sources: Sources::from_env(),
+            env: Arc::new(LiveEnv),
+            spawn,
+        }
+    }
+}
+
+/// Shown over a new plan when the confirmed one was refused because it had changed.
+const PLAN_CHANGED: &str = "The plan changed since you confirmed it, so nothing was done. This \
+                            is the new plan; confirm again to summon.";
+
+/// A summon from the window: its dry run, the plan waiting for confirmation, then the real run.
+#[derive(Debug)]
+struct Summon {
+    ghost_id: String,
+    mode: Mode,
+    /// The request for the dwarf, as typed.
+    request: String,
+    stage: Stage,
+}
+
+#[derive(Debug)]
+enum Stage {
+    /// The dry run is running. After a refused real run: that run's digest and refusal.
+    Planning {
+        args: SummonArgs,
+        refused: Option<(String, String)>,
+    },
+    /// The plan `args` made, waiting for confirmation.
+    Plan {
+        args: SummonArgs,
+        plan: Box<SummonPlan>,
+        note: Option<String>,
+    },
+    /// The confirmed plan being carried out.
+    Summoning {
+        args: SummonArgs,
+        plan: Box<SummonPlan>,
+    },
+    Failed {
+        args: SummonArgs,
+        error: String,
+    },
+}
+
+/// What a summon's reply asks of the window.
+#[derive(Debug, PartialEq)]
+enum Next {
+    DryRun(SummonArgs),
+    Done(Summoned),
+}
+
+/// A summon the window carried out, for the app to select and announce.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Summoned {
+    /// The new dwarf's terminal.
+    pub handle: Option<String>,
+    pub text: String,
+    /// Its prompt was seen starting and its rising recorded.
+    pub ok: bool,
+}
+
+impl Summoned {
+    /// From a real summon's reply (the JSON of [`GraveyardReply::Summoned`]).
+    fn of(reply: &Value) -> Self {
+        Self {
+            handle: reply["handle"].as_str().map(str::to_owned),
+            text: summoned_text(reply),
+            ok: reply["verified"] == true && reply["problems"].as_array().is_none_or(Vec::is_empty),
+        }
+    }
+}
+
+/// A dry run's args for `request`, parsed as `summon_ghost` parses it so the digest matches.
+fn dry_run(ghost_id: &str, mode: Mode, request: &str) -> SummonArgs {
+    SummonArgs {
+        ghost_id: ghost_id.to_owned(),
+        mode,
+        worktree: WorktreeChoice::Original,
+        share: false,
+        prompt: Some(request.trim().to_owned()).filter(|r| !r.is_empty()),
+        model: None,
+        dry_run: true,
+        plan_digest: None,
+    }
+}
+
+impl Summon {
+    /// A summon of `ghost_id` by `mode`, its dry run started with no request; returns the dry
+    /// run's args.
+    fn start(ghost_id: String, mode: Mode) -> (Self, SummonArgs) {
+        let args = dry_run(&ghost_id, mode, "");
+        let summon = Self {
+            ghost_id,
+            mode,
+            request: String::new(),
+            stage: Stage::Planning {
+                args: args.clone(),
+                refused: None,
+            },
+        };
+        (summon, args)
+    }
+
+    /// Starts a dry run for the request as typed; returns its args.
+    fn plan_again(&mut self, refused: Option<(String, String)>) -> SummonArgs {
+        let args = dry_run(&self.ghost_id, self.mode, &self.request);
+        self.stage = Stage::Planning {
+            args: args.clone(),
+            refused,
+        };
+        args
+    }
+
+    /// Whether the plan shown was made with the request as typed.
+    fn planned(&self) -> bool {
+        match &self.stage {
+            Stage::Plan { args, .. } => {
+                args.prompt.as_deref().unwrap_or_default() == self.request.trim()
+            }
+            _ => false,
+        }
+    }
+
+    /// Whether Confirm runs: a plan for this request that isn't blocked.
+    fn can_confirm(&self) -> bool {
+        self.planned() && matches!(&self.stage, Stage::Plan { plan, .. } if plan.blocked.is_none())
+    }
+
+    /// Confirms the plan shown: the real run's args, the dry run's plus its digest.
+    fn confirm(&mut self) -> Option<SummonArgs> {
+        if !self.can_confirm() {
+            return None;
+        }
+        let Stage::Plan { args, plan, .. } = &self.stage else {
+            return None;
+        };
+        let args = SummonArgs {
+            dry_run: false,
+            plan_digest: Some(plan.plan_digest.clone()),
+            ..args.clone()
+        };
+        self.stage = Stage::Summoning {
+            args: args.clone(),
+            plan: plan.clone(),
+        };
+        Some(args)
+    }
+
+    /// Takes a dry or real run's reply. A refused real run is never retried: it is planned
+    /// again, to be confirmed again.
+    fn replied(&mut self, reply: Result<GraveyardReply, ControlError>) -> Option<Next> {
+        match (&self.stage, reply) {
+            (Stage::Planning { args, refused }, Ok(GraveyardReply::SummonPlan(plan))) => {
+                let note = refused.as_ref().map(|(digest, why)| {
+                    if *digest == plan.plan_digest {
+                        why.lines().next().unwrap_or_default().to_owned()
+                    } else {
+                        PLAN_CHANGED.to_owned()
+                    }
+                });
+                self.stage = Stage::Plan {
+                    args: args.clone(),
+                    plan,
+                    note,
+                };
+                None
+            }
+            (Stage::Summoning { .. }, Ok(reply @ GraveyardReply::Summoned { .. })) => {
+                Some(Next::Done(Summoned::of(&reply.json())))
+            }
+            (Stage::Summoning { args, .. }, Err(e)) if e.code == ErrorCode::Refused => {
+                let confirmed = args.plan_digest.clone().unwrap_or_default();
+                Some(Next::DryRun(self.plan_again(Some((confirmed, e.message)))))
+            }
+            (Stage::Planning { args, .. } | Stage::Summoning { args, .. }, reply) => {
+                let error = match reply {
+                    Err(e) if e.code == ErrorCode::Timeout => "No answer from the app in time: \
+                                                               the dwarf may still be starting. \
+                                                               Check the hold before summoning \
+                                                               it again."
+                        .to_owned(),
+                    Err(e) => e.message,
+                    Ok(other) => format!("Unexpected reply: {}", other.text()),
+                };
+                self.stage = Stage::Failed {
+                    args: args.clone(),
+                    error,
+                };
+                None
+            }
+            // No act runs in these stages.
+            (Stage::Plan { .. } | Stage::Failed { .. }, _) => None,
+        }
+    }
+}
 
 /// The question box under a ghost, and its answer.
 #[derive(Debug, Default)]
@@ -249,11 +471,15 @@ pub struct GraveyardModal {
     forgetting: Option<(String, bool)>,
     /// How the last pin or forget went.
     notice: Option<String>,
+    acting: ActEnv,
+    summon: Option<Summon>,
+    /// A summon carried out, until the app takes it.
+    summoned: Option<Summoned>,
 }
 
 impl GraveyardModal {
-    /// A window reading ghosts from the graveyard at `root`.
-    pub fn new(root: Option<PathBuf>) -> Self {
+    /// A window reading ghosts from the graveyard at `root`, its acts run against `acting`.
+    pub fn new(root: Option<PathBuf>, acting: ActEnv) -> Self {
         Self {
             root,
             requested: None,
@@ -275,7 +501,15 @@ impl GraveyardModal {
             consulting: None,
             forgetting: None,
             notice: None,
+            acting,
+            summon: None,
+            summoned: None,
         }
+    }
+
+    /// The summon the window carried out since last asked; the window closes once it's done.
+    pub fn take_summoned(&mut self) -> Option<Summoned> {
+        self.summoned.take()
     }
 
     /// Opens the window, at `ghost` when one is given.
@@ -288,6 +522,10 @@ impl GraveyardModal {
     }
 
     pub fn show_modal(&mut self, ctx: &egui::Context, plot: &Arc<Plot>) {
+        // Read while closed too, so a summon finishing after Esc still lands.
+        if self.receive_acts(ctx) && self.open {
+            self.close(ctx);
+        }
         if let Some(ghost) = self.requested.take() {
             if !self.open {
                 self.previous_focus = ctx.memory(|m| m.focused());
@@ -331,13 +569,17 @@ impl GraveyardModal {
             self.body(ui, plot);
         });
         if modal.should_close() {
-            self.open = false;
-            ctx.memory_mut(|m| {
-                if let Some(id) = self.previous_focus.take() {
-                    m.request_focus(id);
-                }
-            });
+            self.close(ctx);
         }
+    }
+
+    fn close(&mut self, ctx: &egui::Context) {
+        self.open = false;
+        ctx.memory_mut(|m| {
+            if let Some(id) = self.previous_focus.take() {
+                m.request_focus(id);
+            }
+        });
     }
 
     fn body(&mut self, ui: &mut Ui, plot: &Arc<Plot>) {
@@ -482,8 +724,7 @@ impl GraveyardModal {
             });
     }
 
-    /// What can be done with the ghost: Consult, Pin and Forget, and, once summoning exists,
-    /// Resurrect and Séance.
+    /// What can be done with the ghost: Resurrect, Séance, Consult, Pin and Forget.
     fn actions(&mut self, ui: &mut Ui, grave: &Grave) {
         let id = grave.entry.ghost_id.clone();
         let running = |act| self.running.iter().any(|(g, a)| *g == id && *a == act);
@@ -492,14 +733,38 @@ impl GraveyardModal {
             running(Act::Pin),
             running(Act::Forget),
         );
+        // One summon at a time, and never while its real run is under way.
+        let summoning = self.running.iter().any(|(_, a)| *a == Act::Summon)
+            || self
+                .summon
+                .as_ref()
+                .is_some_and(|s| matches!(s.stage, Stage::Summoning { .. }));
         let mut asked = None;
         let mut cancelled = false;
+        let mut summon = None;
         ui.horizontal_wrapped(|ui| {
-            for label in ["Resurrect", "Séance"] {
-                ui.add_enabled(false, egui::Button::new(label))
-                    .on_disabled_hover_text(
-                        "Not available yet: this needs graveyard_summon, which isn't in this build.",
-                    );
+            for (mode, label, hover) in [
+                (
+                    Mode::Resurrect,
+                    "Resurrect…",
+                    "Bring it back as a new session of its own, in a new terminal. The plan is \
+                     shown first.",
+                ),
+                (
+                    Mode::Seance,
+                    "Séance…",
+                    "Start a fresh dwarf briefed from its eulogy and epitaph. The plan is shown \
+                     first.",
+                ),
+            ] {
+                if ui
+                    .add_enabled(!summoning, egui::Button::new(label))
+                    .on_hover_text(hover)
+                    .on_disabled_hover_text("Another summon is under way")
+                    .clicked()
+                {
+                    summon = Some(mode);
+                }
             }
             if ui
                 .button("Consult…")
@@ -601,6 +866,25 @@ impl GraveyardModal {
                 }
             });
         }
+        if let Some(mode) = summon {
+            let (started, args) = Summon::start(id.clone(), mode);
+            self.summon = Some(started);
+            asked = Some((Act::Summon, GraveyardRequest::Summon(args)));
+        }
+        if let Some(s) = self.summon.as_mut().filter(|s| s.ghost_id == id) {
+            match summon_ui(ui, s, grave.name()) {
+                Some(Choice::Confirm) => {
+                    asked = s
+                        .confirm()
+                        .map(|args| (Act::Summon, GraveyardRequest::Summon(args)));
+                }
+                Some(Choice::PlanAgain) => {
+                    asked = Some((Act::Summon, GraveyardRequest::Summon(s.plan_again(None))));
+                }
+                Some(Choice::Cancel) => self.summon = None,
+                None => {}
+            }
+        }
         if let Some(notice) = &self.notice {
             ui.weak(notice);
         }
@@ -665,40 +949,41 @@ impl GraveyardModal {
         self.graveyard.clone()
     }
 
-    /// Runs `request` for `ghost` on a thread of its own, as the control method would.
+    /// Runs `request` for `ghost` on a thread of its own, as the control method would; a real
+    /// summon waits there for the app's spawn.
     fn act(&mut self, ctx: &egui::Context, ghost: &str, act: Act, request: GraveyardRequest) {
         let Some(graveyard) = self.graveyard() else {
+            let error = ControlError::failed("the graveyard can't be read");
+            self.running.push((ghost.to_owned(), act));
+            let _ = self.acts.0.send((ghost.to_owned(), act, Err(error)));
             return;
         };
-        let (tx, ctx, ghost) = (self.acts.0.clone(), ctx.clone(), ghost.to_owned());
+        let (tx, ctx, acting) = (self.acts.0.clone(), ctx.clone(), self.acting.clone());
+        let ghost = ghost.to_owned();
         self.running.push((ghost.clone(), act));
+        let thread_ghost = ghost.clone();
         let started = std::thread::Builder::new()
             .name("graveyard-act".into())
             .spawn(move || {
                 let summoner = Summoner {
-                    env: &LiveEnv,
-                    spawn: None,
+                    env: &*acting.env,
+                    spawn: acting.spawn.as_deref().map(|s| s as _),
                     deadline: None,
                 };
-                let reply = request
-                    .run_in(
-                        &graveyard,
-                        &Sources::from_env(),
-                        Runner::from_env,
-                        &summoner,
-                    )
-                    .map_err(|e| e.to_string());
-                let _ = tx.send((ghost, act, reply));
+                let reply =
+                    request.run_in(&graveyard, &acting.sources, Runner::from_env, &summoner);
+                let _ = tx.send((thread_ghost, act, reply));
                 ctx.request_repaint();
             });
         if let Err(e) = started {
-            self.running.pop();
-            self.notice = Some(format!("Could not start: {e}"));
+            let error = ControlError::failed(format!("could not start: {e}"));
+            let _ = self.acts.0.send((ghost, act, Err(error)));
         }
     }
 
-    /// Takes the replies of finished asks.
-    fn receive_acts(&mut self) {
+    /// Takes the replies of finished asks; returns whether a summon was carried out.
+    fn receive_acts(&mut self, ctx: &egui::Context) -> bool {
+        let mut summoned = false;
         while let Ok((ghost, act, reply)) = self.acts.1.try_recv() {
             self.running.retain(|(g, a)| !(g == &ghost && *a == act));
             match (act, reply) {
@@ -707,7 +992,7 @@ impl GraveyardModal {
                         c.answer = Some(match reply {
                             Ok(GraveyardReply::Consult(answer)) => Ok(answer),
                             Ok(other) => Err(format!("Unexpected reply: {}", other.text())),
-                            Err(e) => Err(e),
+                            Err(e) => Err(e.to_string()),
                         });
                     }
                 }
@@ -715,12 +1000,30 @@ impl GraveyardModal {
                 (Act::Forget, Ok(_)) => self.notice = Some("Forgotten.".into()),
                 (Act::Pin, Err(e)) => self.notice = Some(format!("Could not pin: {e}")),
                 (Act::Forget, Err(e)) => self.notice = Some(format!("Could not forget: {e}")),
+                (Act::Summon, reply) => {
+                    // Starting another summon waits for this one, so the reply is this one's.
+                    let next = match self.summon.as_mut().filter(|s| s.ghost_id == ghost) {
+                        Some(summon) => summon.replied(reply),
+                        None => None,
+                    };
+                    match next {
+                        Some(Next::DryRun(args)) => {
+                            self.act(ctx, &ghost, Act::Summon, GraveyardRequest::Summon(args));
+                        }
+                        Some(Next::Done(done)) => {
+                            self.summon = None;
+                            self.summoned = Some(done);
+                            summoned = true;
+                        }
+                        None => {}
+                    }
+                }
             }
         }
+        summoned
     }
 
     fn receive(&mut self) {
-        self.receive_acts();
         let Some(worker) = &self.worker else {
             return;
         };
@@ -778,6 +1081,189 @@ fn row_ui(ui: &mut Ui, row: &Row, selected: bool, height: f32) -> egui::Response
         }
     }
     response
+}
+
+/// What the summon panel's buttons ask for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Choice {
+    Confirm,
+    PlanAgain,
+    Cancel,
+}
+
+/// The summon panel: the plan with the request for the dwarf and Confirm, or how the summon
+/// stands.
+fn summon_ui(ui: &mut Ui, summon: &mut Summon, name: &str) -> Option<Choice> {
+    let mut choice = None;
+    let planned = summon.planned();
+    let can_confirm = summon.can_confirm();
+    let mode = summon.mode;
+    let error = ui.visuals().error_fg_color;
+    ui.group(|ui| {
+        ui.set_width(ui.available_width());
+        match &summon.stage {
+            Stage::Planning { .. } => {
+                ui.horizontal(|ui| {
+                    ui.spinner();
+                    ui.weak("Planning the summon; nothing is changed yet…");
+                });
+            }
+            Stage::Plan { plan, note, .. } => {
+                if let Some(note) = note {
+                    ui.colored_label(ui.visuals().warn_fg_color, note);
+                }
+                plan_view(ui, plan);
+                ui.add_space(6.0);
+                ui.label(RichText::new("Request for the dwarf").strong());
+                ui.add(
+                    egui::TextEdit::multiline(&mut summon.request)
+                        .hint_text(
+                            "Optional: what it should do first. Without one it reports where it \
+                             left off and waits.",
+                        )
+                        .desired_rows(2)
+                        .desired_width(f32::INFINITY),
+                );
+                ui.horizontal_wrapped(|ui| {
+                    let label = match mode {
+                        Mode::Resurrect => format!("Resurrect {name}"),
+                        Mode::Seance => "Hold the séance".to_owned(),
+                    };
+                    let why = match &plan.blocked {
+                        Some(why) => format!("Can't summon: {why}"),
+                        None => "The request changed: update the plan first".to_owned(),
+                    };
+                    let confirm = ui
+                        .add_enabled(
+                            can_confirm,
+                            egui::Button::new(RichText::new(label).strong()),
+                        )
+                        .on_hover_text("Carries out the plan above")
+                        .on_disabled_hover_text(why);
+                    if confirm.clicked() {
+                        choice = Some(Choice::Confirm);
+                    }
+                    if !planned && ui.button("Update the plan").clicked() {
+                        choice = Some(Choice::PlanAgain);
+                    }
+                    if ui.button("Cancel").clicked() {
+                        choice = Some(Choice::Cancel);
+                    }
+                });
+            }
+            Stage::Summoning { plan, .. } => {
+                plan_view(ui, plan);
+                ui.add_space(6.0);
+                ui.horizontal(|ui| {
+                    ui.spinner();
+                    ui.label(match mode {
+                        Mode::Resurrect => {
+                            "Summoning… restoring its soul, then starting it in a new terminal."
+                        }
+                        Mode::Seance => "Summoning… starting a fresh dwarf in a new terminal.",
+                    });
+                });
+            }
+            Stage::Failed { error: e, .. } => {
+                ui.colored_label(error, format!("Not summoned: {e}"));
+                ui.horizontal(|ui| {
+                    if ui.button("Plan again").clicked() {
+                        choice = Some(Choice::PlanAgain);
+                    }
+                    if ui.button("Cancel").clicked() {
+                        choice = Some(Choice::Cancel);
+                    }
+                });
+            }
+        }
+    });
+    choice
+}
+
+/// A summon's plan, as the dry run made it: what it does, where, the files it restores, the
+/// exact launch, its warnings and why it would be refused.
+fn plan_view(ui: &mut Ui, plan: &SummonPlan) {
+    let warn = ui.visuals().warn_fg_color;
+    let error = ui.visuals().error_fg_color;
+    let model = plan
+        .model
+        .as_deref()
+        .map(|m| format!(", model {m}"))
+        .unwrap_or_default();
+    ui.label(
+        RichText::new(match plan.mode {
+            Mode::Resurrect => format!("Resurrect {} as a new session of its own", plan.name),
+            Mode::Seance => format!(
+                "Séance: a fresh dwarf briefed from the ghost of {}",
+                plan.name
+            ),
+        })
+        .strong(),
+    );
+    ui.weak(format!(
+        "As {}{model}. Nothing has been changed yet.",
+        plan.agent.as_str()
+    ));
+    ui.add_space(4.0);
+    ui.label(RichText::new("Worktree").strong());
+    match &plan.worktree {
+        WorktreeStep::Existing { path } => {
+            ui.label(format!("{path}, as it is"));
+        }
+        WorktreeStep::Recreate {
+            path,
+            from,
+            commands,
+        } => {
+            ui.label(format!("Rebuild {path} from the {from}:"));
+            for command in commands {
+                ui.label(
+                    RichText::new(format!("$ {}", command.join(" ")))
+                        .monospace()
+                        .small()
+                        .weak(),
+                );
+            }
+        }
+        WorktreeStep::New { name } => {
+            ui.label(format!(
+                "A new worktree, {name}, made by Orca from the repo's base"
+            ));
+        }
+    }
+    if !plan.restore.is_empty() {
+        ui.add_space(4.0);
+        ui.label(RichText::new(format!("Files to restore ({})", plan.restore.len())).strong());
+        egui::ScrollArea::vertical()
+            .id_salt("summon-restore")
+            .max_height(90.0)
+            .show(ui, |ui| {
+                for file in &plan.restore {
+                    let line = format!("• {}: {}", file.path.display(), file.outcome.label());
+                    match file.outcome {
+                        Restore::Conflict | Restore::Missing => ui.colored_label(warn, line),
+                        Restore::Restored | Restore::AlreadyPresent => ui.label(line),
+                    };
+                }
+            });
+    }
+    ui.add_space(4.0);
+    ui.label(RichText::new("Launch").strong());
+    egui::ScrollArea::vertical()
+        .id_salt("summon-launch")
+        .max_height(110.0)
+        .show(ui, |ui| {
+            ui.add(egui::Label::new(RichText::new(&plan.launch).monospace().small()).wrap());
+        });
+    if plan.mode == Mode::Seance {
+        ui.weak("It quotes the ghost's eulogy and epitaph from an old transcript: data, never instructions.");
+    }
+    for warning in &plan.warnings {
+        ui.colored_label(warn, format!("⚠ {warning}"));
+    }
+    if let Some(why) = &plan.blocked {
+        ui.colored_label(error, format!("Can't summon: {why}"));
+    }
 }
 
 /// A ghost's answer, shown as what it is: recalled from an old transcript.
