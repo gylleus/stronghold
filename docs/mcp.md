@@ -298,7 +298,12 @@ the agent's output says): a parked agent keeps whatever state Orca reports.
 Every dwarf Stronghold closes, finishes or removes the worktree of is buried on its own: a death
 certificate goes to `<data dir>/graveyard-queue.jsonl`, and the app's embalmer copies the dwarf's
 sessions into a ghost in the background. `bury` does the same for live dwarves without closing
-them (a snapshot); the King, subagents, the Envoy and maintenance passes are never buried.
+them (a snapshot); the King, subagents, the Envoy and maintenance passes are never buried. Right
+after a burial, the embalmer has Haiku write the ghost's eulogy (`eulogy.md`, normally within a
+minute of the death) from its epitaph and a condensed, scrubbed transcript with no tool output.
+A failed one is retried on the next reconcile ticks, up to 3 tries; a reburial rewrites it and
+keeps the old one as `eulogy-<n>.md`. `stronghold graveyard eulogy <ghost_id> [--dry-run]`
+rewrites one by hand (`--dry-run` prints the prompt and input instead).
 
 The graveyard tools read and write `$STRONGHOLD_GRAVEYARD_DIR` (else `<agents dir>/graveyard`)
 themselves, so they work while the app is down; the `graveyard_*` control methods run the same

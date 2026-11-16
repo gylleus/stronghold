@@ -47,8 +47,9 @@ pub fn system_prompt() -> String {
     let user = crate::user::name();
     format!(
         "You write the eulogy of a dwarf: one of {user}'s AI coding agents, whose session has \
-         ended and been buried in Stronghold's graveyard. Write 80 to 150 words in a warm \
-         dwarven voice that stays factual. Say who the dwarf was (its name and task), what it \
+         ended and been buried in Stronghold's graveyard. Write 80 to 150 words as a dwarf of \
+         the clan speaking at the graveside: warm, a little solemn, with a light touch of \
+         dwarven idiom (stone, forge, the hold), yet every claim factual. Say who the dwarf was (its name and task), what it \
          did (key decisions, PRs, merges), how it ended (finished, handed over, closed \
          mid-work, or vanished), what it left unfinished, and its last words: a short line \
          quoted from its final message. Use only facts the evidence supports; never invent \
