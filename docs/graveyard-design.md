@@ -496,6 +496,138 @@ buried up there, on the mountainside under the sky:
 - **Elsewhere:** the sidebar gets a "Graveyard (N)" link that opens the same modal, and the
   worktree-cleanup dialog says "souls will be buried" for each worktree it removes.
 
+### 4.8 Restart recovery: raising the fallen
+
+**Why.** On 2026-11-16 Karl's Mac rebooted at about 12:04 and all 19 live dwarves died. None of
+them was closed, so nothing captured them. The installed app also predated P2, so nothing was
+buried. The King restarted 17 of them as **new** sessions, rebuilding context from scratch. Their
+real sessions were still on disk the whole time.
+
+**What Karl asked for.** After a restart, Stronghold notices the dwarves whose sessions are still
+on disk but whose terminals are gone, and offers to bring them back, ideally in one click. A
+brought-back dwarf is a real `claude --resume <id>` / `codex resume <id>` in the same worktree.
+This is not the graveyard's fork:
+- A fallen dwarf was never closed. It continues as the **same session**: same id, same
+  transcript.
+- It is not a zombie.
+
+**Facts this rests on** (checked against main `285191e` and the machine after the reboot):
+
+- Stronghold keeps no list of its live dwarves.
+  - `session-map.jsonl` is the only record mapping a terminal to its session. It is Claude-only
+    (a start hook), keyed by an Orca pane key that a new terminal never reuses, and trimmed to
+    2,000 lines. The Envoy fills more than half of those.
+  - Codex sessions are only guessed live from the newest rollout for the worktree
+    (`codex/rollouts.rs`), and that guess is never saved.
+  - `parked.json` drops a dwarf once its terminal is gone.
+- Orca keeps `sleepingAgentSessionsByPaneKey` in `profiles/<id>/profile-state.db`, covering both
+  Claude and Codex. At shutdown it stamped working sessions `origin=quit`. It lost some records
+  in the reboot, though, so it is a fallback source, never the primary one.
+- Orca's `runtimeId` (`orca status --json`) changes when Orca restarts. A terminal that vanishes
+  while the runtime id stays the same was closed normally; that case belongs to P2.
+- Resume is not fork:
+  - Claude `--resume <id>` keeps the id and appends to the same file. It works from any directory.
+  - Codex `resume <id>` needs the rollout at its exact path and must run in the original cwd, or
+    it asks. Its ids share 8-character prefixes, so always use full ids.
+- P2's reconciler buries a dwarf as `vanished` after two missed 10-minute checks, unless one of
+  its session ids is live again. A same-session resume therefore keeps the dwarf out of the
+  graveyard, provided it happens before the reconciler buries it.
+
+**Design.**
+
+1. **The roster** (`<data>/roster.json`, atomic writes, private directory).
+   - Stronghold writes it on every poll that changes the live set. Each live dwarf gets one row:
+     - node id, terminal handle and pane key;
+     - worktree id and path, repo, branch;
+     - label;
+     - kind (coordinator, worker, terminal) and agent (claude or codex);
+     - the **full session id** and transcript path, where known;
+     - model and effort, where known;
+     - run, task and dispatch ids;
+     - the parked flag;
+     - last state and status summary;
+     - the Orca `runtimeId` and a last-seen time.
+   - Session ids come from the session map, the live locators, and Orca's sleeping-session store
+     as a read-only fallback. The roster records the id **while the dwarf is alive**, when the
+     guess is still unambiguous.
+   - A dwarf closed through Stronghold (`close_agents`, `finish_session`, worktree cleanup) leaves
+     the roster with that cause and is never offered.
+   - The Envoy, Inspector and Lorekeeper are left out if Stronghold restarts them itself; the
+     worker checks this.
+2. **Detection.** The check runs once Orca's runtime is reachable and its terminal list is fresh
+   and not truncated. It fails closed: an error or a truncated list means no verdict yet.
+   - A roster row is **fallen** when all of these hold:
+     - its `runtimeId` differs from the current one;
+     - its terminal is gone;
+     - no live terminal runs its session id.
+   - The cause is `reboot` when the machine's boot time (`sysctl kern.boottime`) is later than
+     the row's last-seen time, and `orca_restart` otherwise.
+   - Fallen rows go to `<data>/fallen.json`, grouped by the restart that felled them.
+3. **The raise plan** (a dry run, like summon's, with a `plan_digest`). For each fallen dwarf,
+   it gives one step:
+   - **Free worktree:** launch here.
+   - **Busy:** someone already works there, using P4's fail-closed `who_works_in`. The dwarf isn't
+     raised; the step shows who works there.
+   - **Worktree missing:** not raisable in this phase. The step points to `summon_ghost` if the
+     dwarf is buried.
+   - **Session missing:** the transcript or rollout is gone, so the dwarf can't be raised. Its
+     row offers séance through the graveyard, if there is a ghost.
+
+   It also gives the exact launch command:
+   - Claude: `claude --dangerously-skip-permissions --resume <id> [--model <m>] [--effort <e>] '<wake>'`.
+   - Codex: `codex --dangerously-bypass-approvals-and-sandbox resume <full id> '<wake>'`, run in
+     the original cwd.
+
+   It is launched through the spawn plan's existing resume path (`spawn/mod.rs:429-443`, the
+   `orca terminal create --command` route), plus a **non-fork** resume variant next to P4's fork.
+4. **The wake prompt.** It is short and tailored to the dwarf's kind. Every version says:
+   > Stronghold: Karl's computer restarted at {time} ({cause}) and your terminal was lost. This
+   > is your same session, resumed in {worktree}. Background processes, dev servers, Monitors,
+   > crons and Slack subscriptions you started are gone. Re-check git status and whatever you
+   > were waiting on, re-raise any question you had for Karl, then carry on.
+
+   Then, by kind:
+   - **A coordinator** is also told to rebind with `orca orchestration run-use --id <run>`, then
+     call `fallen_dwarves` to find its raised workers, and put each back on the bus with
+     `spawn_session` mode `worker`, `terminal: <new handle>`.
+   - **A worker** is told that its dispatch ended with the restart. It commits its WIP, sends
+     nothing on the bus, and waits for its coordinator to re-dispatch it to this terminal.
+   - **A parked dwarf** isn't raised by "Raise all". It stays on the list until Karl raises it,
+     and is then parked again after launch.
+
+   A dwarf that was idle at death, and not waiting on Karl, is resumed **without** a prompt.
+   That costs no tokens until someone speaks to it. A resumed session's first turn re-reads its
+   whole context uncached, so prompt only the dwarves that were working, stalled or waiting on
+   input.
+5. **The raise.** A real run takes the dry run's `plan_digest` and refuses a changed plan, like
+   summon.
+   - It launches **workers first, then coordinators, then the rest**, at most two at a time, each
+     waiting for its prompt.
+   - It restores the label, records `raised_as` (the new handle) on the fallen row, and adds a
+     `Raised` history event.
+   - A failed raise is never retried automatically.
+   - A per-dwarf lock (shared with summon's lock helper, `store::first_free`) prevents two raises
+     of the same dwarf.
+6. **The graveyard.**
+   - While a dwarf is on the fallen list, P2's reconciler holds its `vanished` burial.
+   - When Karl dismisses it, or it is still unraised after 7 days, it is buried with a new death
+     cause, **`restart`**.
+   - A raised dwarf is never buried for that restart.
+7. **Tools.**
+   - `fallen_dwarves`: the list, with the plan per dwarf.
+   - `raise_fallen {ids | all, dry_run, plan_digest}`.
+   - `dismiss_fallen {ids}`.
+   - The control API methods to match.
+   - The King's and the playbook's restart instructions change from "respawn fresh" to "raise
+     the fallen".
+8. **The UI** (P9).
+   - After detection, a banner in the hold: "19 dwarves fell in the restart at 12:04".
+     - **Raise…** opens a dialog with one row per dwarf: label, repo/worktree, agent, last status
+       and the plan's step. Rows that can be raised are checked, except parked ones.
+     - Its Confirm raises the checked rows with the plan's digest.
+     - **Dismiss** buries all of them as `restart`.
+   - Raised dwarves walk back in through the hall door, without zombie looks.
+
 ## 5. Implementation phases (each one sized for a Codex worker; epic `myr-yukl`)
 
 | Phase | Scope | Depends on |
@@ -506,6 +638,9 @@ buried up there, on the mountainside under the sky:
 | **P4: summon** (`myr-yukl.4`) | `summon_ghost`: the restore plan, worktree rebuild (branch, remote, bundle), fork arguments in `launch_command` (Claude `--resume … --fork-session`, Codex `fork`), Codex cwd answer, verify handling for resumed TUIs and the trust dialog, the wake-prompt template, relabelling, the `risen.json` overlay, the `Summoned` history event, and the séance mode. | P1, P3 |
 | **P5: graveyard on the surface** (`myr-yukl.5`) | The fenced plot on the surface strip with gravestones (seeded shapes, +N, fresh mound, quill while writing, hover card), the Graveyard modal (list of the dead plus their eulogies and buttons), the ghost-floats-up death animation, the sidebar link and the cleanup dialog note | P3, P7 (and P4 for the Resurrect button) |
 | **P7: eulogies** (`myr-yukl.7`) | `eulogy.md` written after embalming: condensed transcript input, the sandboxed one-shot Haiku call (`chat::config::haiku_oneshot`, shared with status summaries) with a eulogy prompt, the scrubber, retry on the reconciler tick, rewrite on reburial (old ones kept), and a `stronghold graveyard eulogy <ghost_id> [--dry-run]` CLI | P1, P2 |
+| **P8: restart recovery** (`myr-yukl.9`) | [Section 4.8](#48-restart-recovery-raising-the-fallen), items 1–7: the roster, fallen detection, the raise plan and digest, the non-fork resume launch, wake prompts, the graveyard hold and the `restart` cause, the `fallen_dwarves`/`raise_fallen`/`dismiss_fallen` tools, and the King's and playbook's restart lines | P2, P4 |
+| **P9: the Fallen banner** (`myr-yukl.10`) | Section 4.8, item 8: the banner and the Raise dialog | P8 |
+| **P10: worktree selector** (`myr-yukl.11`) | `spawn_session`'s `<repo>/<name>` and bare-name selectors match the folder first, then the branch, the branch without its `owner/` prefix, and the display name, with ambiguity and near-match errors. Found in the same reboot: every labelled spawn renames the display name, so `<repo>/<folder>` failed for 44 of 80 worktrees. | – |
 | **P6: zombie dwarves** (`myr-yukl.6`) | `Look::risen()` (original-seed face, undead tint, `Extras.stitches`, torn hem, eye glow), the shamble pose, the rot particles (flies, stink lines, footfall dust, grave smoke, the burst of earth on rising), the risen glyph in the sidebar and hover card, and a check that it reads in small pixel palettes. This is UI only and can be built against a hand-written `risen.json`. | P4 for real use |
 
 P2 and P3 can run in parallel once P1 lands. P7 follows P2. P6 can start at any time, and so can
