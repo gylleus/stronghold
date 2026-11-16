@@ -42,9 +42,12 @@ impl FakeClaude {
     }
 
     fn fail(&self) {
-        let answer = json!({"type": "result", "is_error": true, "result": "overloaded"});
+        self.reply(json!({"is_error": true, "result": "overloaded"}), 1);
+    }
+
+    fn reply(&self, answer: serde_json::Value, status: i32) {
         fs::write(self.dir.path().join("answer.json"), answer.to_string()).unwrap();
-        fs::write(self.dir.path().join("status"), "1").unwrap();
+        fs::write(self.dir.path().join("status"), status.to_string()).unwrap();
     }
 
     fn voice(&self, fx: &Fixture) -> Voice {
@@ -353,7 +356,7 @@ fn a_failed_rewrite_leaves_a_written_eulogy_alone() {
         fs::read_to_string(ghost.dir.join("eulogy.md")).unwrap(),
         "The eulogy.\n"
     );
-    assert!(!fx.graveyard.eulogy_owed(&ghost.ghost_id));
+    assert_eq!(fx.graveyard.eulogy_owed(&ghost.ghost_id), None);
 }
 
 #[test]
@@ -387,6 +390,111 @@ fn a_eulogy_that_cannot_be_saved_stops_after_its_tries() {
     fs::set_permissions(&ghost.dir, fs::Permissions::from_mode(0o700)).unwrap();
     assert_eq!(fake.calls(), MAX_ATTEMPTS as usize);
     assert_eq!(manifest(&fx, &ghost.ghost_id).eulogy, EulogyState::Pending);
+
+    // Buried again, it gets fresh tries.
+    rebury(&fx);
+    embalm::eulogize(&fx.graveyard, &fake.voice(&fx), &ids, &mut failures);
+    assert_eq!(fake.calls(), MAX_ATTEMPTS as usize + 1);
+    assert_eq!(manifest(&fx, &ghost.ghost_id).eulogy, EulogyState::Written);
+}
+
+fn rebury(fx: &Fixture) {
+    let mut again = cert(Agent::Claude);
+    again.cause = Cause::WorktreeRemoved;
+    again.archive = Some("/archive/feature-x".into());
+    again.died_at_ms = tests::DIED + 1000;
+    fx.graveyard.bury(&again, &fx.sources).unwrap();
+}
+
+#[test]
+fn a_reburial_gives_a_failed_eulogy_fresh_tries() {
+    let fx = Fixture::new();
+    let fake = FakeClaude::new();
+    let ghost = buried(&fx);
+    fake.fail();
+    for _ in 0..MAX_ATTEMPTS {
+        let _ = fx.graveyard.write_eulogy(&ghost.ghost_id, &fake.voice(&fx));
+    }
+    assert_eq!(fx.graveyard.eulogy_owed(&ghost.ghost_id), None);
+    rebury(&fx);
+    let m = manifest(&fx, &ghost.ghost_id);
+    assert_eq!((m.eulogy, m.eulogy_attempts), (EulogyState::Pending, 0));
+    assert_eq!(fx.graveyard.eulogy_owed(&ghost.ghost_id), Some(1));
+}
+
+#[test]
+fn a_eulogy_spoken_before_a_reburial_is_not_recorded() {
+    let fx = Fixture::new();
+    let ghost = buried(&fx);
+    let burials = manifest(&fx, &ghost.ghost_id).reburied_at_ms;
+    rebury(&fx);
+    let recorded = fx
+        .graveyard
+        .record_eulogy(&ghost.ghost_id, &burials, Ok("Too old.".into()))
+        .unwrap();
+    assert_eq!(recorded, None);
+    assert!(!ghost.dir.join("eulogy.md").exists());
+    assert_eq!(manifest(&fx, &ghost.ghost_id).eulogy, EulogyState::Pending);
+}
+
+#[test]
+fn an_error_flag_an_exit_code_or_an_empty_answer_each_fail() {
+    let fx = Fixture::new();
+    let fake = FakeClaude::new();
+    let ghost = buried(&fx);
+    for (answer, status) in [
+        (json!({"is_error": true, "result": "Here lies Bob."}), 0),
+        (json!({"is_error": false, "result": "Here lies Bob."}), 1),
+        (json!({"is_error": false, "result": "  \n "}), 0),
+    ] {
+        fake.reply(answer.clone(), status);
+        let result = fx.graveyard.write_eulogy(&ghost.ghost_id, &fake.voice(&fx));
+        assert!(result.is_err(), "{answer} with exit {status}");
+    }
+    assert!(!ghost.dir.join("eulogy.md").exists());
+}
+
+/// Buries dwarf `n`, which died at `died_at_ms`, in its own pane and session.
+fn bury_dwarf(fx: &Fixture, n: usize, died_at_ms: i64) -> String {
+    let session = format!("dddddddd-0000-4000-8000-{n:012}");
+    let pane = format!("tab-1:leaf-{}", n + 10);
+    fx.transcript(
+        WT,
+        &session,
+        &[
+            user(
+                "2026-11-09T08:00:00Z",
+                &format!("You are dwarf {n}, a dwarf."),
+            ),
+            said("2026-11-09T08:05:00Z", "Done."),
+        ],
+        tests::DIED - 1000,
+    );
+    fx.map(&[(&pane, &session, "startup", 1000)]);
+    let c = DeathCertificate {
+        node_id: format!("term:d{n}"),
+        handle: Some(format!("d{n}")),
+        pane_key: Some(pane),
+        died_at_ms,
+        ..cert(Agent::Claude)
+    };
+    fx.graveyard.bury(&c, &fx.sources).unwrap().ghost_id
+}
+
+#[test]
+fn a_reconcile_tick_retries_a_few_recent_deaths_newest_first() {
+    let fx = Fixture::new();
+    let now = tests::DIED + tests::DAY;
+    let ids: Vec<String> = (0..4)
+        .map(|n| bury_dwarf(&fx, n, tests::DIED + n as i64))
+        .collect();
+    let old = bury_dwarf(&fx, 9, now - 31 * tests::DAY);
+
+    assert!(embalm::owed(&fx.graveyard, &[], false, now).is_empty());
+    let retried = embalm::owed(&fx.graveyard, &[], true, now);
+    assert_eq!(retried, [ids[3].as_str(), &ids[2], &ids[1]]);
+    let with_new = embalm::owed(&fx.graveyard, std::slice::from_ref(&old), true, now);
+    assert_eq!(with_new, [old.as_str(), &ids[3], &ids[2], &ids[1]]);
 }
 
 #[test]
@@ -448,8 +556,8 @@ fn the_embalmer_hands_what_it_buries_to_the_eulogist() {
         now_ms: tests::DIED + embalm::GRACE_MS,
     });
     let ghost_id = format!("claude:{SESSION}");
-    assert_eq!(report.buried, [ghost_id.clone()]);
-    assert_eq!(report.eulogies, [ghost_id.clone()]);
+    assert_eq!(report.buried, std::slice::from_ref(&ghost_id));
+    assert_eq!(report.eulogies, std::slice::from_ref(&ghost_id));
 
     // What the eulogist does with them; asked twice, it speaks once.
     let voice = fake.voice(&fx);

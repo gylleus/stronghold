@@ -6,10 +6,9 @@ use std::fs::File;
 use std::io::{self, BufRead, BufReader};
 use std::path::Path;
 
-use super::manifest::Agent;
-
 use serde_json::Value;
 
+use super::manifest::Agent;
 use crate::review::pr::PrRef;
 
 /// Most links of each kind kept per session.

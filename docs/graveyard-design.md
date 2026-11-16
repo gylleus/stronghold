@@ -260,7 +260,7 @@ model at burial, after the epitaph:
   '{"disableAllHooks":true}'`, with a eulogy system prompt and a budget of about $0.05. Model
   output is untrusted display text: it is never executed, and it passes the token scrubber.
 - **If it fails:** the headstone shows the epitaph's one-line summary, and the writer retries on
-  the next reconciler tick.
+  later reconciler ticks, up to 3 tries, while the death is under 30 days old.
 - **Updates:** when a ghost is buried again with new context (worktree removed, aging snapshot,
   a risen dwarf dying again), the eulogy is rewritten and the old one kept as
   `eulogy-<n>.md`.

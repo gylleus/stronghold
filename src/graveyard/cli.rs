@@ -222,6 +222,9 @@ fn eulogy(args: &[String]) -> Result<()> {
         [id, flag] | [flag, id] if flag == "--dry-run" => (id, true),
         _ => bail!("{USAGE}"),
     };
+    if ghost_id.starts_with("--") {
+        bail!("{USAGE}");
+    }
     let graveyard = open()?;
     if dry_run {
         let evidence = graveyard.eulogy_evidence(ghost_id)?;

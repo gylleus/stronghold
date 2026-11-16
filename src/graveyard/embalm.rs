@@ -353,7 +353,12 @@ pub fn run(job: &Job) -> Report {
 
 /// The ghosts owed a eulogy: those just buried and, when `backlog`, a few more that died
 /// recently (failed tries, or ones the app quit before writing).
-fn owed(graveyard: &Graveyard, buried: &[String], backlog: bool, now_ms: i64) -> Vec<String> {
+pub(super) fn owed(
+    graveyard: &Graveyard,
+    buried: &[String],
+    backlog: bool,
+    now_ms: i64,
+) -> Vec<String> {
     let mut ids: Vec<String> = Vec::new();
     for id in buried {
         if !ids.contains(id) {
@@ -388,13 +393,13 @@ fn eulogist(data_dir: &Path, owed: mpsc::Receiver<Vec<String>>) {
 }
 
 /// Writes the eulogies of `ids` still owed one; returns how many were written. `failures`
-/// counts failed tries in this process too, so a ghost whose tries can't be saved still stops.
-/// Without the Claude CLI nothing is tried.
+/// counts failed tries in this process too, per burial, so a ghost whose tries can't be saved
+/// still stops. Without the Claude CLI nothing is tried.
 pub fn eulogize(
     graveyard: &Graveyard,
     voice: &Voice,
     ids: &[String],
-    failures: &mut BTreeMap<String, u32>,
+    failures: &mut BTreeMap<(String, usize), u32>,
 ) -> usize {
     if voice.claude.is_none() {
         static WARNED: AtomicBool = AtomicBool::new(false);
@@ -405,18 +410,21 @@ pub fn eulogize(
     }
     let mut written = 0;
     for id in ids {
-        let spent = failures.get(id).is_some_and(|n| *n >= eulogy::MAX_ATTEMPTS);
-        if spent || !graveyard.eulogy_owed(id) {
+        let Some(burial) = graveyard.eulogy_owed(id) else {
+            continue;
+        };
+        let key = (id.clone(), burial);
+        if failures
+            .get(&key)
+            .is_some_and(|n| *n >= eulogy::MAX_ATTEMPTS)
+        {
             continue;
         }
         match graveyard.write_eulogy(id, voice) {
-            Ok(Some(_)) => {
-                failures.remove(id);
-                written += 1;
-            }
+            Ok(Some(_)) => written += 1,
             Ok(None) => log::info!("graveyard: {id} was buried again before its eulogy landed"),
             Err(e) => {
-                *failures.entry(id.clone()).or_default() += 1;
+                *failures.entry(key).or_default() += 1;
                 log::warn!("graveyard: {e:#}");
             }
         }

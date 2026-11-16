@@ -302,8 +302,9 @@ them (a snapshot); the King, subagents, the Envoy and maintenance passes are nev
 after a burial, the app's eulogist thread has Haiku write the ghost's eulogy (`eulogy.md`, about
 a minute after the death) from its epitaph and a condensed, scrubbed transcript with no tool
 output. A failed one is retried on later reconcile ticks, up to 3 tries, while its death is under
-30 days old; a reburial rewrites it and keeps the old one as `eulogy-<n>.md`. `stronghold graveyard eulogy <ghost_id> [--dry-run]`
-rewrites one by hand (`--dry-run` prints the prompt and input instead).
+30 days old; a reburial rewrites it and keeps the old one as `eulogy-<n>.md`.
+`stronghold graveyard eulogy <ghost_id> [--dry-run]` rewrites one by hand (`--dry-run` prints the
+prompt and input instead).
 
 The graveyard tools read and write `$STRONGHOLD_GRAVEYARD_DIR` (else `<agents dir>/graveyard`)
 themselves, so they work while the app is down; the `graveyard_*` control methods run the same
