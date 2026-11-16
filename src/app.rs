@@ -1694,8 +1694,8 @@ impl eframe::App for StrongholdApp {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         let now_ms = now_ms();
         self.orca_link_dialog(ui.ctx());
-        let ledger_open = self.ledger_panel.is_open() || self.graveyard_panel.is_open();
-        if !ledger_open && !self.panes.is_popped(ui::dock::Pane::Farm) {
+        let modal_open = self.ledger_panel.is_open() || self.graveyard_panel.is_open();
+        if !modal_open && !self.panes.is_popped(ui::dock::Pane::Farm) {
             self.prepare_hold_focus(ui.ctx());
         }
         self.ledger_modal(ui.ctx(), now_ms);
@@ -1704,7 +1704,7 @@ impl eframe::App for StrongholdApp {
         self.talk_ui(ui.ctx());
         self.dictation_frame(ui.ctx());
         self.sync_voice_target(ui.ctx());
-        if !ledger_open {
+        if !modal_open {
             self.search_palette(ui.ctx());
             self.keyboard(ui.ctx());
         }
