@@ -5,8 +5,9 @@ use serde_json::{Value, json};
 
 use super::tools::{ACTS, READ, RUNS_MODEL, ToolOutput, object, tool};
 use crate::control::{ControlError, ErrorCode};
-use crate::graveyard::api::{GraveyardReply, GraveyardRequest};
+use crate::graveyard::api::{GraveyardReply, GraveyardRequest, summoned_text};
 use crate::graveyard::cause_names;
+use crate::mcp::backend::{CallError, Control};
 
 pub fn definitions() -> Vec<Value> {
     let ghost_id = json!({ "type": "string", "description": "The ghost's id, from graveyard." });
@@ -79,6 +80,34 @@ pub fn definitions() -> Vec<Value> {
             ACTS,
         ),
         tool(
+            "summon_ghost",
+            "Summon a ghost",
+            "Brings a dead dwarf back. resurrect (default) restores its soul if it's missing \
+             and starts a NEW session forked from its own (Claude --resume … --fork-session, \
+             Codex fork), drawn as a zombie with its old label; seance starts a fresh dwarf \
+             briefed from its eulogy and epitaph. worktree: original (default; reuses it, or \
+             rebuilds it at the same path from the local branch, remote branch or archive \
+             bundle, else makes a new one), new, or an absolute path of an existing worktree. \
+             The dwarf's first prompt says what changed while it was gone plus prompt (else \
+             \"report where you left off and wait\"). dry_run defaults to TRUE and returns the \
+             plan: files to restore, worktree steps, the exact launch command and warnings. \
+             Show {user} the plan, then call again with dry_run=false, which needs Stronghold \
+             running and returns the new node id (the King in auto mode needn't ask). A real run \
+             can take up to 3 minutes; Codex callers need tool_timeout_sec >= 200.",
+            object(
+                json!({
+                    "ghost_id": ghost_id,
+                    "mode": { "type": "string", "enum": ["resurrect", "seance"], "default": "resurrect" },
+                    "worktree": { "type": "string", "default": "original", "description": "original, new, or an absolute path of an existing git worktree." },
+                    "prompt": { "type": "string", "description": "What {user} wants from the summoned dwarf." },
+                    "model": { "type": "string", "description": "Model alias or id; defaults to the one the dwarf used." },
+                    "dry_run": { "type": "boolean", "default": true, "description": "Only return the plan. Pass false to summon." },
+                }),
+                &["ghost_id"],
+            ),
+            ACTS,
+        ),
+        tool(
             "forget_ghost",
             "Forget a ghost",
             "Deletes a ghost's soul (its kept transcripts) for good, keeping its epitaph and \
@@ -97,9 +126,26 @@ pub fn definitions() -> Vec<Value> {
     ]
 }
 
-/// Runs a graveyard tool on the real graveyard; `None` for other names.
-pub fn call(name: &str, args: &Value) -> Option<ToolOutput> {
+/// Runs a graveyard tool on the real graveyard; `None` for other names. A real summon goes to
+/// the app, which spawns the dwarf.
+pub fn call(control: &mut dyn Control, name: &str, args: &Value) -> Option<ToolOutput> {
     let request = GraveyardRequest::from_tool(name, args)?;
+    if let Ok(GraveyardRequest::Summon(summon)) = &request
+        && !summon.dry_run
+    {
+        return Some(match control.call("graveyard_summon", args.clone()) {
+            Ok(result) => ToolOutput::ok(summoned_text(&result), result),
+            Err(CallError::NotRunning) => ToolOutput::error(
+                "Stronghold isn't running, and summoning spawns through it. The dry run works \
+                 without it."
+                    .into(),
+            ),
+            Err(CallError::Control(e)) => output(Err(e)),
+            Err(CallError::Transport(m)) => {
+                ToolOutput::error(format!("Couldn't talk to Stronghold: {m}"))
+            }
+        });
+    }
     Some(output(request.and_then(|r| r.run())))
 }
 

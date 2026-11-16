@@ -33,9 +33,12 @@ fn try_ask(
     args: Value,
     runner: &Runner,
 ) -> Result<GraveyardReply, ControlError> {
-    GraveyardRequest::from_tool(tool, &args)
-        .unwrap()?
-        .run_in(&fx.graveyard, &fx.sources, || runner.clone())
+    GraveyardRequest::from_tool(tool, &args).unwrap()?.run_in(
+        &fx.graveyard,
+        &fx.sources,
+        || runner.clone(),
+        &no_summoner(),
+    )
 }
 
 fn ask(fx: &Fixture, tool: &str, args: Value, runner: &Runner) -> GraveyardReply {

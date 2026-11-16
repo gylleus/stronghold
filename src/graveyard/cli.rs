@@ -12,7 +12,8 @@ use super::{
 use crate::claude::hook::{SESSION_MAP_FILE, hook_records};
 
 const USAGE: &str = "usage: stronghold graveyard bury --worktree <path> [--label <label>] [--dry-run]\n       \
-                     stronghold graveyard list [--json]\n\
+                     stronghold graveyard list [--json]\n       \
+                     stronghold graveyard restore <ghost_id>\n\
                      The graveyard is $STRONGHOLD_GRAVEYARD_DIR, else <agents dir>/graveyard.";
 
 pub fn run_cli(args: &[String]) -> Option<Result<()>> {
@@ -20,6 +21,7 @@ pub fn run_cli(args: &[String]) -> Option<Result<()>> {
     (cmd == "graveyard").then(|| match rest.split_first() {
         Some((verb, rest)) if verb == "bury" => bury(rest),
         Some((verb, rest)) if verb == "list" => list(rest),
+        Some((verb, [ghost_id])) if verb == "restore" => restore(ghost_id),
         _ => bail!("{USAGE}"),
     })
 }
@@ -207,6 +209,20 @@ fn list(args: &[String]) -> Result<()> {
         if !e.summary.is_empty() {
             println!("    {}", e.summary);
         }
+    }
+    Ok(())
+}
+
+/// Puts a ghost's soul files back where they were, never overwriting.
+fn restore(ghost_id: &str) -> Result<()> {
+    for file in open()?.restore_soul(ghost_id, &Sources::from_env())? {
+        let outcome = match file.outcome {
+            super::Restore::Restored => "restored",
+            super::Restore::AlreadyPresent => "already there",
+            super::Restore::Conflict => "left as is: the file there differs",
+            super::Restore::Missing => "missing from the ghost",
+        };
+        println!("{outcome:<34} {}", file.path.display());
     }
     Ok(())
 }

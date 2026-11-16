@@ -29,6 +29,7 @@ pub mod removal;
 mod retention;
 pub mod scrub;
 mod store;
+pub mod summon;
 #[cfg(test)]
 mod tests;
 mod transcript;
@@ -143,7 +144,8 @@ impl Ghost {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "snake_case")]
 pub enum Restore {
     /// Written back to its original path.
     Restored,
@@ -155,7 +157,7 @@ pub enum Restore {
     Missing,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
 pub struct RestoredFile {
     pub path: PathBuf,
     pub outcome: Restore,

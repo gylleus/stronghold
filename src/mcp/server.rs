@@ -451,7 +451,7 @@ impl<C: Control> McpServer<C> {
             })
             .or_else(|| crate::mcp::king_inbox::call(&mut self.control, &self.review, name, &args))
             .or_else(|| super::shells::call(name, &args))
-            .or_else(|| super::graveyard::call(name, &args))
+            .or_else(|| super::graveyard::call(&mut self.control, name, &args))
             .or_else(|| notify::call(&mut self.control, &self.review, name, &args))
             .or_else(|| {
                 let cwd = std::env::current_dir().ok();
@@ -479,6 +479,10 @@ impl<C: Control> McpServer<C> {
                 self.last_spawn = super::quick_commands::spawn_record(&output);
             }
             "spawn_session" if !output.is_error => {
+                let result = output.structured.clone().unwrap_or_default();
+                self.last_spawn = Some((args.clone(), result));
+            }
+            "summon_ghost" if !output.is_error && args["dry_run"] == false => {
                 let result = output.structured.clone().unwrap_or_default();
                 self.last_spawn = Some((args.clone(), result));
             }
