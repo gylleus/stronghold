@@ -229,17 +229,22 @@ impl Queue {
             return Ok(0);
         }
         let mut lines = Vec::new();
+        let mut sizes = sizes;
+        let mut settled: BTreeMap<&str, bool> =
+            current.iter().map(|e| (e.id.as_str(), e.settled())).collect();
         for entry in &chosen {
+            let before = lines.len();
             serde_json::to_writer(&mut lines, entry)?;
             lines.push(b'\n');
+            sizes.insert(entry.id.clone(), lines.len() - before);
+            settled.insert(&entry.id, entry.settled());
         }
         // Compacted, the file would hold active entries whole and settled ones as tombstones;
         // it is rewritten once it has grown to twice that.
-        let compacted: usize = current
+        let compacted: usize = settled
             .iter()
-            .map(|e| if e.settled() { TOMBSTONE_BYTES } else { sizes[&e.id] })
-            .sum::<usize>()
-            + lines.len();
+            .map(|(id, done)| if *done { TOMBSTONE_BYTES } else { sizes[*id] })
+            .sum();
         let size = bytes.len() + lines.len();
         if size > COMPACT_MIN && size > 2 * compacted {
             self.rewrite(current, &chosen)?;
@@ -300,4 +305,32 @@ fn parse(bytes: &[u8]) -> (Vec<Entry>, BTreeMap<String, usize>) {
         .filter_map(|id| by_id.remove(&id))
         .collect();
     (entries, sizes)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn compaction_drops_tombstones_after_ninety_days() {
+        let dir = tempfile::tempdir().unwrap();
+        let queue = Queue::in_dir(dir.path());
+        let now = 200 * 24 * 60 * 60 * 1000;
+        let cert: DeathCertificate = serde_json::from_value(serde_json::json!({
+            "node_id": "term:t1", "label": "x", "agent": "claude", "cause": "closed",
+            "died_at_ms": 1}))
+        .unwrap();
+        let entry = |id: &str, state: State, at_ms: i64| Entry {
+            state,
+            ..Entry::with_id(id.into(), cert.clone(), at_ms)
+        };
+        let current = vec![
+            entry("old", State::Done, now - KEEP_SETTLED_MS - 1),
+            entry("recent", State::Cancelled, now - 1),
+            entry("waiting", State::Pending, 0),
+        ];
+        queue.rewrite(current, &[entry("new", State::Pending, now)]).unwrap();
+        let ids: Vec<String> = queue.latest().unwrap().into_iter().map(|e| e.id).collect();
+        assert_eq!(ids, ["new", "recent", "waiting"]);
+    }
 }

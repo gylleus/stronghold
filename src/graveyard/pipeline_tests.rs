@@ -141,6 +141,8 @@ impl Env {
             root: Some(self.root.clone()),
             sources: self.sources.clone(),
             inputs,
+            queued: Vec::new(),
+            cancels: Vec::new(),
             now_ms,
         }
     }
@@ -284,14 +286,23 @@ fn the_queue_dedupes_keeps_the_latest_line_and_compacts() {
             .unwrap()
     );
 
-    // A newer build's line, then enough old settled entries to pass the compaction size.
+    // A torn line, then enough settled entries to pass the compaction size: they shrink to
+    // tombstones that keep who died, of what and when, while a pending entry stays whole.
+    let pending = Entry::new(
+        DeathCertificate {
+            node_id: "term:fresh".into(),
+            ..cert.clone()
+        },
+        NOW,
+    );
+    queue.push(vec![pending.clone()]).unwrap();
     File::options()
         .append(true)
         .open(queue.path())
         .unwrap()
-        .write_all(b"{\"from\":\"the future\"}\n")
+        .write_all(b"{\"torn\": tr\n")
         .unwrap();
-    let old: Vec<Entry> = (0..1200)
+    let settled: Vec<Entry> = (0..1200)
         .map(|n| Entry {
             state: State::Done,
             ..Entry::new(
@@ -299,31 +310,21 @@ fn the_queue_dedupes_keeps_the_latest_line_and_compacts() {
                     node_id: format!("term:old{n}"),
                     ..cert.clone()
                 },
-                NOW - 40 * DAY,
+                NOW,
             )
         })
         .collect();
-    queue.push(old).unwrap();
-    let pending = Entry::new(
-        DeathCertificate {
-            node_id: "term:fresh".into(),
-            ..cert
-        },
-        NOW,
-    );
-    queue.push(vec![pending.clone()]).unwrap();
-    let ids: Vec<String> = queue.latest().unwrap().into_iter().map(|e| e.id).collect();
-    assert!(ids.contains(&pending.id));
-    assert!(
-        ids.len() < 10,
-        "old settled entries were compacted away: {}",
-        ids.len()
-    );
-    assert!(
-        fs::read_to_string(queue.path())
-            .unwrap()
-            .contains("the future")
-    );
+    queue.push(settled).unwrap();
+    let text = fs::read_to_string(queue.path()).unwrap();
+    assert!(!text.contains("torn"), "unreadable lines go at compaction");
+    let entries = queue.latest().unwrap();
+    let old = entries.iter().find(|e| e.cert.node_id == "term:old7").unwrap();
+    assert_eq!(old.state, State::Done);
+    assert!(old.cert.session_ids.is_empty() && old.cert.worktree.is_none());
+    assert_eq!(old.cert.pane_key, cert.pane_key);
+    let fresh = entries.iter().find(|e| e.id == pending.id).unwrap();
+    assert_eq!(fresh.cert, pending.cert);
+    assert!(text.len() < 1200 * 450, "tombstones are small: {}", text.len());
 }
 
 #[test]
@@ -677,16 +678,17 @@ fn scratch_end_to_end() {
         ..Evidence::default()
     };
     let cert = certify(&dwarf, &ClanSnapshot::default(), Cause::Closed, ev).unwrap();
-    let mut embalmer = embalm::Embalmer::new(&data);
-    embalmer.enqueue(vec![cert], now);
-    let queued = Queue::in_dir(&data).latest().unwrap();
-    println!("queued: {} ({:?})", queued[0].id, queued[0].state);
+    let entry = Entry::new(cert, now);
+    println!("certificate: {}", entry.id);
 
+    // What the app's embalmer hands its next job: the job writes it, then buries it.
     let job = Job {
         data_dir: data.clone(),
         root: default_root(),
         sources,
         inputs: Inputs::default(),
+        queued: vec![entry],
+        cancels: Vec::new(),
         now_ms: now + embalm::GRACE_MS,
     };
     let report = embalm::run(&job);
