@@ -89,6 +89,14 @@ impl Fixture {
     }
 }
 
+/// A fake CLI at `dir/name` running `body` under `sh`.
+pub(super) fn script(dir: &Path, name: &str, body: &str) -> PathBuf {
+    let path = dir.join(name);
+    fs::write(&path, format!("#!/bin/sh\n{body}")).unwrap();
+    fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).unwrap();
+    path
+}
+
 pub(super) fn write_lines(path: &Path, records: &[Value], mtime_ms: i64) {
     let mut f = File::create(path).unwrap();
     for r in records {

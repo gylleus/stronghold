@@ -1,10 +1,12 @@
-//! `stronghold graveyard bury|list`: bury a worktree's dwarves by hand and list the dead.
+//! `stronghold graveyard bury|list|eulogy`: bury a worktree's dwarves by hand, list the dead and
+//! (re)write one's eulogy.
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use anyhow::{Context, Result, bail};
 
+use super::eulogy::{self, Voice};
 use super::{
     Agent, AlreadyBuried, Burial, Cause, DeathCertificate, Graveyard, Sources, capture,
     default_root,
@@ -13,6 +15,7 @@ use crate::claude::hook::{SESSION_MAP_FILE, hook_records};
 
 const USAGE: &str = "usage: stronghold graveyard bury --worktree <path> [--label <label>] [--dry-run]\n       \
                      stronghold graveyard list [--json]\n       \
+                     stronghold graveyard eulogy <ghost_id> [--dry-run]\n       \
                      stronghold graveyard restore <ghost_id>\n\
                      The graveyard is $STRONGHOLD_GRAVEYARD_DIR, else <agents dir>/graveyard.";
 
@@ -21,6 +24,7 @@ pub fn run_cli(args: &[String]) -> Option<Result<()>> {
     (cmd == "graveyard").then(|| match rest.split_first() {
         Some((verb, rest)) if verb == "bury" => bury(rest),
         Some((verb, rest)) if verb == "list" => list(rest),
+        Some((verb, rest)) if verb == "eulogy" => eulogy(rest),
         Some((verb, [ghost_id])) if verb == "restore" => restore(ghost_id),
         _ => bail!("{USAGE}"),
     })
@@ -209,6 +213,40 @@ fn list(args: &[String]) -> Result<()> {
         if !e.summary.is_empty() {
             println!("    {}", e.summary);
         }
+    }
+    Ok(())
+}
+
+/// Writes a ghost's eulogy now, keeping an earlier one; `--dry-run` prints what Haiku would
+/// read instead.
+fn eulogy(args: &[String]) -> Result<()> {
+    let mut ghost_id = None;
+    let mut dry_run = false;
+    for arg in args {
+        match arg.as_str() {
+            "--dry-run" => dry_run = true,
+            id if !id.starts_with("--") && ghost_id.is_none() => ghost_id = Some(id),
+            _ => bail!("{USAGE}"),
+        }
+    }
+    let Some(ghost_id) = ghost_id else {
+        bail!("{USAGE}");
+    };
+    let graveyard = open()?;
+    if dry_run {
+        let evidence = graveyard.eulogy_evidence(ghost_id)?;
+        println!(
+            "## System prompt\n\n{}\n\n## Input ({} characters)\n\n{evidence}",
+            eulogy::system_prompt(),
+            evidence.chars().count()
+        );
+        return Ok(());
+    }
+    let voice =
+        Voice::find(&Sources::from_env().data_dir).context("the Claude CLI isn't installed")?;
+    match graveyard.write_eulogy(ghost_id, &voice)? {
+        Some(text) => println!("{text}"),
+        None => bail!("{ghost_id} was buried again meanwhile; run this again"),
     }
     Ok(())
 }

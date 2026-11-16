@@ -60,7 +60,24 @@ fn quote(text: &str) -> String {
         .join("\n")
 }
 
+/// A part of the epitaph, so a reader can leave some out.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Section {
+    Head,
+    Kickoff,
+    Ended,
+    Links,
+    LastWords,
+    Summon,
+}
+
 pub fn render(m: &Manifest) -> String {
+    sections(m).into_iter().map(|(_, text)| text).collect()
+}
+
+/// The epitaph's sections in order, each with its heading; joined, they are [`render`]'s text.
+pub fn sections(m: &Manifest) -> Vec<(Section, String)> {
+    let mut parts = Vec::new();
     let mut out = String::new();
     let title = m.name.as_deref().unwrap_or(&m.label);
     let _ = writeln!(out, "# {title}\n");
@@ -106,10 +123,12 @@ pub fn render(m: &Manifest) -> String {
         let _ = writeln!(out, "- {fact}");
     }
 
+    parts.push((Section::Head, std::mem::take(&mut out)));
     if let Some(kickoff) = &m.kickoff {
         let _ = writeln!(out, "\n## Kickoff\n\n{}", quote(kickoff));
     }
 
+    parts.push((Section::Kickoff, std::mem::take(&mut out)));
     let _ = writeln!(out, "\n## How it ended\n");
     if let Some(finish) = &m.death.finish {
         let pr = finish.pr_url.as_ref().map(|u| format!(" ({u})"));
@@ -149,6 +168,7 @@ pub fn render(m: &Manifest) -> String {
         }
     }
 
+    parts.push((Section::Ended, std::mem::take(&mut out)));
     let links = [
         ("PRs", &m.links.prs),
         ("Beads", &m.links.beads),
@@ -161,10 +181,12 @@ pub fn render(m: &Manifest) -> String {
         }
     }
 
+    parts.push((Section::Links, std::mem::take(&mut out)));
     if let Some(words) = &m.last_words {
         let _ = writeln!(out, "\n## Last words\n\n{}", quote(words));
     }
 
+    parts.push((Section::LastWords, std::mem::take(&mut out)));
     let _ = writeln!(out, "\n## How to summon\n");
     let main = m.main_session().filter(|_| m.soul_kept);
     let command = main.and_then(|main| match main.agent {
@@ -192,7 +214,8 @@ pub fn render(m: &Manifest) -> String {
             );
         }
     }
-    out
+    parts.push((Section::Summon, out));
+    parts
 }
 
 #[cfg(test)]

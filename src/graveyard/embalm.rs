@@ -1,5 +1,6 @@
 //! The embalmer: turns queued death certificates into ghosts on a background thread, retries
-//! what fails, buries deaths nobody reported (see [`super::reconcile`]) and prunes once a day.
+//! what fails, buries deaths nobody reported (see [`super::reconcile`]), has each new ghost's
+//! eulogy written and prunes once a day.
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -7,11 +8,12 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
+use super::eulogy::{self, Alive, Voice};
 use super::queue::{Entry, Queue, State};
 use super::reconcile::{self, Inputs};
 use super::{
-    AlreadyBuried, Cause, DeathCertificate, Forgotten, GhostRef, Graveyard, OnlyHelpers,
-    RetentionPolicy, Sources,
+    AlreadyBuried, Cause, DeathCertificate, Forgotten, Graveyard, OnlyHelpers, RetentionPolicy,
+    Sources,
 };
 
 /// A death is buried this long after it at the earliest, so the terminal close that follows
@@ -28,6 +30,10 @@ const DRAIN_EVERY: Duration = Duration::from_secs(30);
 const RECONCILE_EVERY_MS: i64 = 10 * 60 * 1000;
 const PRUNE_EVERY_MS: i64 = 24 * 60 * 60 * 1000;
 const GIT_DEADLINE: Duration = Duration::from_secs(2);
+/// Ghosts still owed a eulogy that a reconcile tick takes on, besides those just buried.
+const EULOGY_BACKLOG: usize = 3;
+/// Only deaths this recent are retried: an old graveyard isn't eulogized all over again.
+const EULOGY_WINDOW_MS: i64 = 30 * 24 * 60 * 60 * 1000;
 
 /// The retry delay after `attempts` failures: 1, 2, 4, then 8 minutes.
 pub fn backoff_ms(attempts: u32) -> i64 {
@@ -35,8 +41,9 @@ pub fn backoff_ms(attempts: u32) -> i64 {
 }
 
 /// The app's handle on the background embalming work. The UI thread never touches the disk:
-/// certificates and cancels go, in order, to a writer thread that owns every queue write, and
-/// burials run on a job thread.
+/// certificates and cancels go, in order, to a writer thread that owns every queue write,
+/// burials run on a job thread, and eulogies on a eulogist thread, so burials never wait on
+/// Haiku.
 pub struct Embalmer {
     data_dir: PathBuf,
     last_launch: Option<Instant>,
@@ -44,6 +51,7 @@ pub struct Embalmer {
     kicked: bool,
     running: Option<mpsc::Receiver<()>>,
     writer: Option<mpsc::Sender<Op>>,
+    eulogist: mpsc::Sender<Vec<String>>,
 }
 
 /// The `closed` certificates of `handles`, dated up to `at_ms`, are cancelled: their close
@@ -76,12 +84,21 @@ impl Embalmer {
         if let Err(e) = &writer {
             log::error!("graveyard: no writer thread ({e}); certificates are written inline");
         }
+        let (eulogies, owed) = mpsc::channel();
+        let dir = data_dir.to_path_buf();
+        let eulogist = std::thread::Builder::new()
+            .name("graveyard-eulogist".into())
+            .spawn(move || eulogist(&dir, owed));
+        if let Err(e) = eulogist {
+            log::error!("graveyard: no eulogist thread ({e}); no eulogies are written");
+        }
         Self {
             data_dir: data_dir.to_path_buf(),
             last_launch: None,
             kicked: false,
             running: None,
             writer: writer.ok().map(|_| tx),
+            eulogist: eulogies,
         }
     }
 
@@ -151,6 +168,7 @@ impl Embalmer {
             now_ms,
         };
         let writer = self.writer.clone();
+        let eulogist = self.eulogist.clone();
         let (tx, rx) = mpsc::channel();
         let spawned = std::thread::Builder::new()
             .name("graveyard".into())
@@ -162,6 +180,9 @@ impl Embalmer {
                 let report = guarded("the job", || run(&job)).unwrap_or_default();
                 if report != Report::default() {
                     log::info!("graveyard: {report:?}");
+                }
+                if !report.eulogies.is_empty() {
+                    let _ = eulogist.send(report.eulogies);
                 }
                 let _ = tx.send(());
                 wake();
@@ -223,10 +244,12 @@ pub struct Report {
     pub retried: usize,
     pub failed: usize,
     pub pruned: usize,
+    /// Ghosts owed a eulogy, for the eulogist.
+    pub eulogies: Vec<String>,
 }
 
-/// Reconciles when due, drains the queue and prunes when due. Each step is guarded, so a
-/// panic in one never keeps the state from being saved.
+/// Reconciles when due, drains the queue, prunes when due and finds the ghosts owed a eulogy.
+/// Each step is guarded, so a panic in one never keeps the state from being saved.
 pub fn run(job: &Job) -> Report {
     let mut report = Report::default();
     let queue = Queue::in_dir(&job.data_dir);
@@ -248,9 +271,9 @@ pub fn run(job: &Job) -> Report {
         log::warn!("graveyard: no embalmer lock in {}", job.data_dir.display());
         return report;
     };
-    if lock.try_lock().is_err() {
+    let Ok(Some(_drain)) = super::store::first_free(vec![lock]) else {
         return report;
-    }
+    };
     let mut state = reconcile::State::load(&job.data_dir, job.now_ms);
     let reconcile_due = job.now_ms - state.last_reconcile_ms >= RECONCILE_EVERY_MS;
     let read = || {
@@ -317,7 +340,112 @@ pub fn run(job: &Job) -> Report {
     if let Err(e) = state.save(&job.data_dir) {
         log::warn!("graveyard: saving the reconciler state: {e}");
     }
+    // Whether a snapshot's dwarf still lives is only known from a current terminal list.
+    let alive = job.inputs.fresh.then(|| Alive {
+        nodes: job.inputs.live.iter().map(|c| c.node_id.clone()).collect(),
+        sessions: job.inputs.live_sessions.clone(),
+        worktrees: job
+            .inputs
+            .live
+            .iter()
+            .filter_map(|c| c.worktree.clone())
+            .collect(),
+    });
+    let buried = &report.buried;
+    report.eulogies = guarded("finding eulogies", || {
+        owed(
+            &graveyard,
+            buried,
+            reconcile_due,
+            alive.as_ref(),
+            job.now_ms,
+        )
+    })
+    .unwrap_or_default();
     report
+}
+
+/// The ghosts owed a eulogy: of those just buried and, when `backlog`, a few more whose latest
+/// burial is recent (failed tries, or ones the app quit before writing). Ghosts that aren't
+/// are settled on the way.
+pub(super) fn owed(
+    graveyard: &Graveyard,
+    buried: &[String],
+    backlog: bool,
+    alive: Option<&Alive>,
+    now_ms: i64,
+) -> Vec<String> {
+    let since = now_ms - EULOGY_WINDOW_MS;
+    let mut ids: Vec<String> = Vec::new();
+    for id in buried {
+        if ids.contains(id) {
+            continue;
+        }
+        match graveyard.eulogy_owed(id, alive, since) {
+            Ok(true) => ids.push(id.clone()),
+            Ok(false) => {}
+            Err(e) => log::warn!("graveyard: eulogy of {id}: {e:#}"),
+        }
+    }
+    if backlog {
+        match graveyard.eulogies_due(EULOGY_BACKLOG + ids.len(), alive, since) {
+            Ok(due) => {
+                let more: Vec<String> = due
+                    .into_iter()
+                    .filter(|id| !ids.contains(id))
+                    .take(EULOGY_BACKLOG)
+                    .collect();
+                ids.extend(more);
+            }
+            Err(e) => log::warn!("graveyard: finding eulogies due: {e:#}"),
+        }
+    }
+    ids
+}
+
+/// Writes the eulogies jobs hand over, one at a time.
+fn eulogist(data_dir: &Path, owed: mpsc::Receiver<Vec<String>>) {
+    for ids in owed {
+        let Some(graveyard) = super::default_root().and_then(|r| Graveyard::open(r).ok()) else {
+            continue;
+        };
+        let Some(voice) = Voice::find(data_dir) else {
+            // Nothing will write them: settled, so no quill waits for good.
+            static WARNED: AtomicBool = AtomicBool::new(false);
+            if !WARNED.swap(true, Ordering::Relaxed) {
+                log::warn!("graveyard: no Claude CLI, so ghosts go without eulogies");
+            }
+            for id in &ids {
+                if let Err(e) = graveyard.settle_eulogy(id) {
+                    log::debug!("graveyard: eulogy of {id}: {e:#}");
+                }
+            }
+            continue;
+        };
+        guarded("the eulogies", || eulogize(&graveyard, &voice, &ids));
+    }
+}
+
+/// Writes the eulogies of `ids` still owed one (the job already left out living dwarves and
+/// old burials). Haiku failing, or no call being allowed (the hour's limit, or its log
+/// unusable), ends the batch, and a later tick retries; a failure of one ghost's own skips just
+/// that ghost.
+pub(super) fn eulogize(graveyard: &Graveyard, voice: &Voice, ids: &[String]) {
+    for id in ids.iter().filter(|id| graveyard.eulogy_pending(id)) {
+        match graveyard.write_eulogy(id, voice) {
+            Ok(Some(_)) => {}
+            Ok(None) => log::info!("graveyard: {id} was buried again before its eulogy landed"),
+            Err(e) if e.is::<eulogy::NoCall>() => {
+                log::warn!("graveyard: {e:#}; the rest wait");
+                break;
+            }
+            Err(e) if e.is::<eulogy::Unspoken>() => {
+                log::warn!("graveyard: {e:#}");
+                break;
+            }
+            Err(e) => log::warn!("graveyard: {e:#}"),
+        }
+    }
 }
 
 /// Buries every pending entry of `entries` (the queue as read) that is due, and records each
@@ -369,7 +497,6 @@ pub fn drain(
                 entry.state = State::Done;
                 entry.note = Some(ghost.ghost_id.clone());
                 report.buried.push(ghost.ghost_id.clone());
-                after_burial(&ghost);
             }
             Err(e) if e.is::<AlreadyBuried>() || e.is::<Forgotten>() || e.is::<OnlyHelpers>() => {
                 log::info!("graveyard: {}: {e}", entry.id);
@@ -445,11 +572,6 @@ fn settle_held(queue: &Queue, entries: &[Entry], now_ms: i64) -> bool {
         log::warn!("graveyard: settling held entries: {e}");
     }
     true
-}
-
-/// Runs inside the drain after each burial; anything slow belongs on its own thread.
-pub fn after_burial(ghost: &GhostRef) {
-    log::debug!("graveyard: {} is buried", ghost.ghost_id);
 }
 
 /// Fills a missing branch and HEAD from the worktree, while it still exists.
