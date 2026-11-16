@@ -2425,3 +2425,90 @@ fn failed_launch_closes_its_verified_shell_and_keeps_unverified_terminals() {
         );
     }
 }
+
+// ---------------------------------------------------------------------------
+// Summoned ghosts
+
+#[test]
+fn a_summon_launch_forks_the_earlier_session() {
+    let resume = Resume {
+        session: "abc-1".into(),
+    };
+    assert_eq!(
+        launch_command_resuming(
+            Agent::Claude,
+            Some("opus"),
+            None,
+            "Summoned now",
+            Some(&resume)
+        ),
+        "claude --dangerously-skip-permissions --resume abc-1 --fork-session --model opus \
+         'Summoned now'"
+    );
+    assert_eq!(
+        launch_command_resuming(Agent::Codex, None, None, "go", Some(&resume)),
+        format!("codex fork abc-1 {CODEX_NEVER_ASK} go")
+    );
+    assert_eq!(
+        launch_command_resuming(Agent::Claude, None, None, "go", None),
+        launch_command(Agent::Claude, None, None, "go")
+    );
+    let worker = SpawnRequest {
+        resume: Some(resume),
+        prompt: "go".into(),
+        ..request(SpawnTarget::Worker {
+            run_id: "run_1".into(),
+            coordinator: "term_c".into(),
+            placement: crate::orca::spawn::WorkerPlacement::Worktree {
+                worktree_id: "w".into(),
+            },
+            title: None,
+            path: None,
+        })
+    };
+    assert!(build_plan(&worker).is_err(), "a worker can't resume");
+}
+
+#[test]
+fn codex_is_told_to_use_the_current_directory_and_old_echoes_are_not_the_prompt() {
+    let chooser: Vec<String> = [
+        "Choose working directory to fork this session",
+        "› 1. Use session directory (/old/wt)",
+        "  2. Use current directory (/new/wt)",
+        "  3. Always use session directory",
+        "  4. Always use current directory",
+    ]
+    .map(str::to_owned)
+    .to_vec();
+    let expect = Expect::Prompt("Summoned 2026-11-16 10:00 from the graveyard".into());
+    assert_eq!(
+        classify_screen(&chooser, Agent::Codex, &expect),
+        ScreenVerdict::CwdPrompt(2)
+    );
+    assert_ne!(
+        classify_screen(&chooser, Agent::Claude, &expect),
+        ScreenVerdict::CwdPrompt(2)
+    );
+    let resumed: Vec<String> = [
+        "❯ Summoned 2026-11-10 09:00 from the graveyard: you are Sir Testwell",
+        "⏺ Back at it.",
+        "❯ ",
+    ]
+    .map(str::to_owned)
+    .to_vec();
+    assert_ne!(
+        classify_screen(&resumed, Agent::Claude, &expect),
+        ScreenVerdict::Started,
+        "an earlier summoning's prompt is not this one"
+    );
+}
+
+#[test]
+fn a_risen_node_takes_its_recorded_label() {
+    let (mut snap, handle) = snapshot();
+    let mut risen = crate::risen::fixture(&handle);
+    risen.label = "Sir Testwell".into();
+    snap.mark_risen([&risen]);
+    let id = node_for_handle(&snap, &handle).unwrap();
+    assert_eq!(snap.node(&id).unwrap().label, "Sir Testwell");
+}

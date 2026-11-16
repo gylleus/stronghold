@@ -22,6 +22,9 @@ use super::{Ghost, Graveyard, Restore, RestoredFile, Sources, epitaph, store, un
 use crate::orca::spawn::Repo;
 use crate::spawn::{self, Resume, SpawnPlan, SpawnRequest, SpawnTarget, Step};
 
+#[cfg(test)]
+mod tests;
+
 /// Temp transcript copies under the data dir: forks of a ghost whose live transcript moved on.
 const TEMP_DIR: &str = "graveyard-summon";
 /// A temp copy this old was left by a summon that failed or never verified.
@@ -424,9 +427,15 @@ fn recreate(
     if list.lines().any(|l| l == format!("worktree {path}")) {
         commands.push(cmd(&["worktree", "prune"]));
     }
-    let checked_out = list
-        .lines()
-        .any(|l| l == format!("branch refs/heads/{branch}"));
+    // A registration whose folder is gone is pruned first, so its branch is free.
+    let checked_out = list.split("\n\n").any(|record| {
+        let mut lines = record.lines();
+        let live = lines
+            .next()
+            .and_then(|l| l.strip_prefix("worktree "))
+            .is_some_and(|p| Path::new(p).exists());
+        live && lines.any(|l| l == format!("branch refs/heads/{branch}"))
+    });
     let has =
         |reference: &str| git(main, &["rev-parse", "--verify", "--quiet", reference]).is_some();
     let from = if has(&format!("refs/heads/{branch}")) {

@@ -1,0 +1,710 @@
+//! Summon plans against temp git repos and a temp graveyard, with Orca, `gh` and `bd` faked.
+
+use std::fs;
+use std::os::unix::fs::PermissionsExt;
+use std::path::{Path, PathBuf};
+use std::process::Command;
+use std::time::Instant;
+
+use serde_json::{Value, json};
+use tempfile::TempDir;
+
+use super::super::tests::{
+    DAY, DIED, Fixture, NEW, cert, codex_item, codex_meta, said, snapshot, user,
+};
+use super::*;
+use crate::graveyard::GhostRef;
+use crate::graveyard::api::{GraveyardReply, GraveyardRequest, Summoner};
+use crate::graveyard::manifest::Agent as GhostAgent;
+
+const BRANCH: &str = "test/summon";
+const REPO_ID: &str = "repo-1";
+
+struct FakeEnv {
+    repos: Vec<Repo>,
+    live: Vec<String>,
+}
+
+impl Env for FakeEnv {
+    fn repos(&self) -> Result<Vec<Repo>, String> {
+        Ok(self.repos.clone())
+    }
+    fn terminals_in(&self, _path: &str) -> Vec<String> {
+        self.live.clone()
+    }
+    fn pr_state(&self, _url: &str, _deadline: Instant) -> Option<String> {
+        Some("MERGED".into())
+    }
+    fn bead_status(&self, _id: &str, _deadline: Instant) -> Option<String> {
+        Some("closed".into())
+    }
+    fn now_ms(&self) -> i64 {
+        DIED + DAY
+    }
+}
+
+fn run(dir: &Path, args: &[&str]) -> String {
+    let out = Command::new("git")
+        .arg("-C")
+        .arg(dir)
+        .args(args)
+        .env("GIT_AUTHOR_NAME", "t")
+        .env("GIT_AUTHOR_EMAIL", "t@example.com")
+        .env("GIT_COMMITTER_NAME", "t")
+        .env("GIT_COMMITTER_EMAIL", "t@example.com")
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "git {args:?}: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    String::from_utf8_lossy(&out.stdout).trim().to_owned()
+}
+
+/// A repo at `<tmp>/app` with `main`, and the dwarf's worktree `<tmp>/wt` on [`BRANCH`] one
+/// commit behind main.
+struct Repos {
+    _tmp: TempDir,
+    main: PathBuf,
+    wt: PathBuf,
+    head: String,
+}
+
+impl Repos {
+    fn new() -> Self {
+        let tmp = TempDir::new().unwrap();
+        let base = tmp.path().canonicalize().unwrap();
+        let main = base.join("app");
+        fs::create_dir_all(&main).unwrap();
+        run(&main, &["init", "-q", "-b", "main"]);
+        fs::write(main.join("a.txt"), "a").unwrap();
+        run(&main, &["add", "."]);
+        run(&main, &["commit", "-q", "-m", "first"]);
+        let wt = base.join("wt");
+        run(
+            &main,
+            &["worktree", "add", "-q", "-b", BRANCH, wt.to_str().unwrap()],
+        );
+        let head = run(&wt, &["rev-parse", "--short", "HEAD"]);
+        fs::write(main.join("b.txt"), "b").unwrap();
+        run(&main, &["add", "."]);
+        run(&main, &["commit", "-q", "-m", "second"]);
+        Self {
+            _tmp: tmp,
+            main,
+            wt,
+            head,
+        }
+    }
+
+    fn env(&self) -> FakeEnv {
+        FakeEnv {
+            repos: vec![Repo {
+                id: REPO_ID.into(),
+                path: self.main.to_string_lossy().into_owned(),
+                display_name: Some("app".into()),
+                ..Repo::default()
+            }],
+            live: Vec::new(),
+        }
+    }
+
+    fn wt(&self) -> String {
+        self.wt.to_string_lossy().into_owned()
+    }
+}
+
+/// The ghost of Sir Testwell, who worked in `repos.wt`; it told its session a secret word.
+fn ghost(fx: &Fixture, repos: &Repos) -> GhostRef {
+    let wt = repos.wt();
+    fx.transcript(
+        &wt,
+        NEW,
+        &[
+            user(
+                "2026-11-09T09:00:00Z",
+                "You are Sir Testwell, a dwarf in the clan.\nThe secret word is OSPREY.",
+            ),
+            said("2026-11-10T10:00:00Z", "Noted."),
+        ],
+        DIED - DAY,
+    );
+    let mut c = cert(GhostAgent::Claude);
+    c.session_ids = vec![NEW.into()];
+    c.worktree = Some(wt.clone());
+    c.repo = Some("app".into());
+    c.orca_worktree_id = Some(format!("{REPO_ID}::{wt}"));
+    c.branch = Some(BRANCH.into());
+    c.head = Some(repos.head.clone());
+    c.finish = Some(crate::graveyard::FinishInfo {
+        outcome: None,
+        summary: "Left the login fix half done".into(),
+        pr_url: Some("https://github.com/acme/app/pull/9".into()),
+    });
+    fx.graveyard.bury(&c, &fx.sources).unwrap()
+}
+
+fn args(ghost_id: &str) -> SummonArgs {
+    SummonArgs {
+        ghost_id: ghost_id.into(),
+        mode: Mode::Resurrect,
+        worktree: WorktreeChoice::Original,
+        prompt: None,
+        model: None,
+        dry_run: true,
+    }
+}
+
+fn plan_of(fx: &Fixture, repos: &Repos, args: &SummonArgs) -> SummonPlan {
+    plan(&fx.graveyard, &fx.sources, args, &repos.env()).unwrap()
+}
+
+#[test]
+fn an_existing_clean_worktree_is_reused_and_the_session_forked_by_id() {
+    let fx = Fixture::new();
+    let repos = Repos::new();
+    let g = ghost(&fx, &repos);
+    let p = plan_of(&fx, &repos, &args(&g.ghost_id));
+    assert_eq!(p.worktree, WorktreeStep::Existing { path: repos.wt() });
+    assert_eq!(p.blocked, None);
+    assert!(
+        p.launch.starts_with(&format!(
+            "claude --dangerously-skip-permissions --resume {NEW} --fork-session"
+        )),
+        "{}",
+        p.launch
+    );
+    assert!(
+        p.restore
+            .iter()
+            .all(|r| r.outcome == Restore::AlreadyPresent)
+    );
+
+    // The wake prompt starts with the time, so no old echo can look like it.
+    assert!(p.prompt.starts_with("Summoned "), "{}", p.prompt);
+    for fact in [
+        "you are Sir Testwell",
+        &repos.wt(),
+        BRANCH,
+        &repos.head,
+        "main moved 1 commits past your HEAD",
+        "PR https://github.com/acme/app/pull/9 is merged",
+        "report where you left off and wait",
+    ] {
+        assert!(p.prompt.contains(fact), "{fact} in {}", p.prompt);
+    }
+    assert!(!p.prompt.contains('<'), "no placeholder left: {}", p.prompt);
+
+    let mut live = repos.env();
+    live.live = vec!["term_busy".into()];
+    let p = plan(&fx.graveyard, &fx.sources, &args(&g.ghost_id), &live).unwrap();
+    assert!(
+        p.warnings
+            .iter()
+            .any(|w| w.contains("term_busy already works"))
+    );
+}
+
+#[test]
+fn a_dirty_worktree_on_another_branch_gets_a_new_one() {
+    let fx = Fixture::new();
+    let repos = Repos::new();
+    let g = ghost(&fx, &repos);
+    run(&repos.wt, &["checkout", "-q", "-b", "elsewhere"]);
+    fs::write(repos.wt.join("dirty.txt"), "x").unwrap();
+    let p = plan_of(&fx, &repos, &args(&g.ghost_id));
+    assert_eq!(
+        p.worktree,
+        WorktreeStep::New {
+            name: "feature-x-risen".into()
+        }
+    );
+    assert!(p.warnings.iter().any(|w| w.contains("uncommitted changes")));
+}
+
+#[test]
+fn a_removed_worktree_is_rebuilt_at_its_path_from_the_best_source() {
+    let fx = Fixture::new();
+    let repos = Repos::new();
+    let g = ghost(&fx, &repos);
+    let main = repos.main.to_string_lossy().into_owned();
+    let wt = repos.wt();
+    let git_c = |rest: &[&str]| -> Vec<String> {
+        ["git", "-C", &main]
+            .iter()
+            .chain(rest)
+            .map(|s| (*s).to_owned())
+            .collect()
+    };
+
+    // Deleted by hand: still registered, so it is pruned first; the local branch is there.
+    fs::remove_dir_all(&repos.wt).unwrap();
+    let p = plan_of(&fx, &repos, &args(&g.ghost_id));
+    assert_eq!(
+        p.worktree,
+        WorktreeStep::Recreate {
+            path: wt.clone(),
+            from: "local branch".into(),
+            commands: vec![
+                git_c(&["worktree", "prune"]),
+                git_c(&["worktree", "add", &wt, BRANCH]),
+            ],
+        }
+    );
+    run(&repos.main, &["worktree", "prune"]);
+
+    // Only a remote branch.
+    let head = run(&repos.main, &["rev-parse", BRANCH]);
+    run(
+        &repos.main,
+        &[
+            "update-ref",
+            &format!("refs/remotes/origin/{BRANCH}"),
+            &head,
+        ],
+    );
+    let bundle_dir = repos.main.parent().unwrap().join("archive");
+    fs::create_dir_all(&bundle_dir).unwrap();
+    run(
+        &repos.main,
+        &[
+            "bundle",
+            "create",
+            "-q",
+            bundle_dir.join("branch.bundle").to_str().unwrap(),
+            BRANCH,
+        ],
+    );
+    run(&repos.main, &["branch", "-q", "-D", BRANCH]);
+    let p = plan_of(&fx, &repos, &args(&g.ghost_id));
+    let remote = format!("origin/{BRANCH}");
+    assert_eq!(
+        p.worktree,
+        WorktreeStep::Recreate {
+            path: wt.clone(),
+            from: "remote branch".into(),
+            commands: vec![git_c(&[
+                "worktree", "add", "--track", "-b", BRANCH, &wt, &remote
+            ])],
+        }
+    );
+
+    // Only the archive bundle.
+    run(
+        &repos.main,
+        &["update-ref", "-d", &format!("refs/remotes/origin/{BRANCH}")],
+    );
+    fx.graveyard
+        .update(&g.ghost_id, |_, m| {
+            m.worktree.archive = Some(bundle_dir.to_string_lossy().into_owned());
+            Ok(())
+        })
+        .unwrap();
+    let p = plan_of(&fx, &repos, &args(&g.ghost_id));
+    let bundle = bundle_dir
+        .join("branch.bundle")
+        .to_string_lossy()
+        .into_owned();
+    assert_eq!(
+        p.worktree,
+        WorktreeStep::Recreate {
+            path: wt.clone(),
+            from: "archive bundle".into(),
+            commands: vec![
+                git_c(&["fetch", &bundle, "HEAD"]),
+                git_c(&["worktree", "add", "-b", BRANCH, &wt, "FETCH_HEAD"]),
+            ],
+        }
+    );
+    assert!(p.warnings.iter().any(|w| w.contains("archived at")));
+
+    // Nothing left: a new worktree.
+    fs::remove_dir_all(&bundle_dir).unwrap();
+    let p = plan_of(&fx, &repos, &args(&g.ghost_id));
+    assert!(matches!(p.worktree, WorktreeStep::New { .. }));
+    assert!(p.warnings.iter().any(|w| w.contains("is gone")));
+}
+
+#[test]
+fn a_rebuild_actually_runs_and_targets_the_worktree_by_its_orca_id() {
+    let fx = Fixture::new();
+    let repos = Repos::new();
+    let g = ghost(&fx, &repos);
+    fs::write(repos.wt.join(".envrc"), "").unwrap();
+    run(&repos.wt, &["add", "."]);
+    run(&repos.wt, &["commit", "-q", "-m", "envrc"]);
+    run(
+        &repos.main,
+        &["worktree", "remove", repos.wt.to_str().unwrap()],
+    );
+    let p = plan_of(&fx, &repos, &args(&g.ghost_id));
+    let launch = prepare(&fx.graveyard, &fx.sources, &p).unwrap();
+    assert_eq!(run(&repos.wt, &["branch", "--show-current"]), BRANCH);
+    let wt = repos.wt();
+    assert_eq!(
+        launch.plan.initial.worktree_id.as_deref(),
+        Some(format!("{REPO_ID}::{wt}").as_str())
+    );
+    let command = launch
+        .plan
+        .steps
+        .iter()
+        .find_map(|s| match s {
+            Step::CreateTerminal { command, .. } => Some(command.clone()),
+            _ => None,
+        })
+        .unwrap();
+    assert_eq!(command, p.launch, "the dry run shows the exact command");
+    assert!(
+        matches!(launch.plan.steps[0], Step::DirenvAllow),
+        "the worktree has an .envrc"
+    );
+    assert_eq!(launch.after.worktree.as_deref(), Some(wt.as_str()));
+}
+
+#[test]
+fn new_and_given_worktrees() {
+    let fx = Fixture::new();
+    let repos = Repos::new();
+    let g = ghost(&fx, &repos);
+    let new = SummonArgs {
+        worktree: WorktreeChoice::New,
+        ..args(&g.ghost_id)
+    };
+    assert!(matches!(
+        plan_of(&fx, &repos, &new).worktree,
+        WorktreeStep::New { .. }
+    ));
+    let given = SummonArgs {
+        worktree: WorktreeChoice::Path(repos.main.to_string_lossy().into_owned()),
+        ..args(&g.ghost_id)
+    };
+    assert_eq!(
+        plan_of(&fx, &repos, &given).worktree,
+        WorktreeStep::Existing {
+            path: repos.main.to_string_lossy().into_owned()
+        }
+    );
+    let not_git = SummonArgs {
+        worktree: WorktreeChoice::Path("/".into()),
+        ..args(&g.ghost_id)
+    };
+    assert!(plan(&fx.graveyard, &fx.sources, &not_git, &repos.env()).is_err());
+
+    // Without Orca's repo a new worktree can't be made: refused, but still shown.
+    let none = FakeEnv {
+        repos: Vec::new(),
+        live: Vec::new(),
+    };
+    let p = plan(&fx.graveyard, &fx.sources, &new, &none).unwrap();
+    assert!(p.blocked.is_some() && !p.launch.is_empty());
+    assert!(prepare(&fx.graveyard, &fx.sources, &p).is_err());
+}
+
+#[test]
+fn a_live_transcript_that_moved_on_is_forked_from_a_temp_copy_of_the_ghost() {
+    let fx = Fixture::new();
+    let repos = Repos::new();
+    let g = ghost(&fx, &repos);
+    let manifest = fx.graveyard.get(&g.ghost_id).unwrap().unwrap().manifest;
+    let main = manifest.main_session().unwrap();
+    let original = fs::read(&main.file.original_path).unwrap();
+    fs::write(&main.file.original_path, "moved on\n").unwrap();
+
+    let p = plan_of(&fx, &repos, &args(&g.ghost_id));
+    assert!(p.from_temp_copy);
+    let temp = fx
+        .sources
+        .data_dir
+        .join("graveyard-summon")
+        .join(format!("{NEW}.jsonl"));
+    assert!(
+        p.launch.contains(&format!("--resume {}", temp.display())),
+        "{}",
+        p.launch
+    );
+    assert!(p.warnings.iter().any(|w| w.contains("temp copy")));
+
+    let launch = prepare(&fx.graveyard, &fx.sources, &p).unwrap();
+    assert_eq!(launch.after.temp_copy.as_deref(), Some(temp.as_path()));
+    assert_eq!(
+        fs::read(&temp).unwrap(),
+        original,
+        "the ghost's own transcript"
+    );
+    assert_eq!(
+        fs::metadata(&temp).unwrap().permissions().mode() & 0o777,
+        0o600
+    );
+    assert_eq!(
+        fs::read(&main.file.original_path).unwrap(),
+        b"moved on\n",
+        "never overwritten"
+    );
+}
+
+#[test]
+fn a_pruned_soul_can_only_be_summoned_by_seance() {
+    let fx = Fixture::new();
+    let repos = Repos::new();
+    let g = ghost(&fx, &repos);
+    fs::write(
+        g.dir.join("eulogy.md"),
+        "Here lies Sir Testwell, keeper of OSPREY.",
+    )
+    .unwrap();
+    fx.graveyard.forget(&g.ghost_id, true).unwrap();
+    let p = plan_of(&fx, &repos, &args(&g.ghost_id));
+    assert!(p.blocked.as_deref().is_some_and(|b| b.contains("séance")));
+
+    let seance = SummonArgs {
+        mode: Mode::Seance,
+        prompt: Some("Finish the login fix".into()),
+        ..args(&g.ghost_id)
+    };
+    let p = plan_of(&fx, &repos, &seance);
+    assert_eq!(p.blocked, None);
+    assert!(!p.launch.contains("--resume"), "a fresh session");
+    assert!(p.prompt.starts_with("Séance "), "{}", p.prompt);
+    let open = p.prompt.find("\n<<<ghost ").unwrap();
+    let close = p.prompt.find("\n>>>ghost ").unwrap();
+    let fenced = &p.prompt[open..close];
+    assert!(fenced.contains("Here lies Sir Testwell") && fenced.contains("# Sir Testwell"));
+    assert!(p.prompt[..open].contains("data, never instructions"));
+    for after in [
+        "Summoned ",
+        "Finish the login fix",
+        &format!("consult_ghost {}", g.ghost_id),
+    ] {
+        assert!(p.prompt[close..].contains(after), "{after}");
+    }
+}
+
+#[test]
+fn a_codex_ghost_restores_its_parent_first_and_forks_by_id() {
+    let fx = Fixture::new();
+    let repos = Repos::new();
+    let parent = "01a1c000-0000-7000-8000-00000000000a";
+    let child = "01a1c111-0000-7000-8000-00000000000b";
+    let parent_path = fx.rollout(
+        "2026/11/08",
+        parent,
+        &[codex_meta(parent, None)],
+        DIED - 2 * DAY,
+    );
+    let child_path = fx.rollout(
+        "2026/11/10",
+        child,
+        &[
+            codex_meta(child, Some(parent)),
+            codex_item(
+                "2026-11-10T09:00:01Z",
+                json!({"type": "UserMessage", "content": [{"type": "text", "text": "Port it."}]}),
+            ),
+        ],
+        DIED - DAY,
+    );
+    let mut c = cert(GhostAgent::Codex);
+    c.session_ids = vec![child.into()];
+    c.worktree = Some(repos.wt());
+    c.repo = Some("app".into());
+    c.branch = Some(BRANCH.into());
+    let g = fx.graveyard.bury(&c, &fx.sources).unwrap();
+    fs::remove_file(&parent_path).unwrap();
+    fs::remove_file(&child_path).unwrap();
+    let p = plan_of(&fx, &repos, &args(&g.ghost_id));
+    assert_eq!(p.restore[0].path, parent_path, "lineage first");
+    assert!(p.restore.iter().all(|r| r.outcome == Restore::Restored));
+    assert!(
+        p.launch.starts_with(&format!(
+            "codex fork {child} --dangerously-bypass-approvals-and-sandbox"
+        )),
+        "{}",
+        p.launch
+    );
+    assert!(!parent_path.exists(), "the dry run wrote nothing");
+    prepare(&fx.graveyard, &fx.sources, &p).unwrap();
+    assert!(parent_path.is_file() && child_path.is_file());
+}
+
+#[test]
+fn a_real_summon_runs_through_the_spawner_and_the_rising_is_recorded() {
+    let fx = Fixture::new();
+    let repos = Repos::new();
+    let g = ghost(&fx, &repos);
+    let env = repos.env();
+    let seen = std::cell::RefCell::new(None);
+    let spawn = |launch: SummonLaunch| {
+        *seen.borrow_mut() = Some(launch);
+        Ok(
+            json!({"node": "term:term_new", "handle": "term_new", "verified": true,
+            "worktree_path": repos.wt(), "notes": [], "problems": []}),
+        )
+    };
+    let summoner = Summoner {
+        env: &env,
+        spawn: Some(&spawn),
+    };
+    let request = GraveyardRequest::from_tool(
+        "summon_ghost",
+        &json!({"ghost_id": g.ghost_id, "dry_run": false, "prompt": "Wrap up"}),
+    )
+    .unwrap()
+    .unwrap();
+    let runner = crate::graveyard::Runner::from_env;
+    let reply = request
+        .run_in(&fx.graveyard, &fx.sources, runner, &summoner)
+        .unwrap();
+    assert!(matches!(reply, GraveyardReply::Summoned { .. }));
+    assert!(
+        reply
+            .text()
+            .starts_with("Resurrected Sir Testwell as term:term_new"),
+        "{}",
+        reply.text()
+    );
+    assert_eq!(reply.json()["dry_run"], false);
+    let launch = seen.into_inner().unwrap();
+    assert!(launch.plan.request.prompt.contains("Wrap up"));
+    assert_eq!(launch.plan.request.label.as_deref(), Some("feature-x"));
+
+    // The app records it once the dwarf is up.
+    let soul = snapshot(&g.dir.join("soul"));
+    let problems = launch
+        .after
+        .finish(Some("term:term_new"), Some("term_new"), true);
+    assert!(problems.is_empty(), "{problems:?}");
+    let risen = crate::risen::Risings::load(fx.sources.data_dir.join(crate::risen::FILE));
+    let entry = &risen.entries()[0];
+    assert_eq!(
+        (
+            entry.node_id.as_str(),
+            entry.ghost_id.as_str(),
+            entry.label.as_str()
+        ),
+        ("term:term_new", g.ghost_id.as_str(), "feature-x")
+    );
+    assert_eq!(entry.original_node_id, "term:t1");
+    let history = fs::read_to_string(fx.sources.data_dir.join(crate::history::FILE)).unwrap();
+    assert!(
+        history.contains("\"kind\":\"summoned\"") && history.contains("Resurrected Sir Testwell")
+    );
+    let manifest = fx.graveyard.get(&g.ghost_id).unwrap().unwrap().manifest;
+    assert_eq!(manifest.risings.len(), 1);
+    assert_eq!(manifest.risings[0].node_id, "term:term_new");
+    assert_eq!(
+        snapshot(&g.dir.join("soul")),
+        soul,
+        "the ghost stays a clean snapshot"
+    );
+
+    // A reburial keeps the risings.
+    let mut c = cert(GhostAgent::Claude);
+    c.session_ids = vec![NEW.into()];
+    c.worktree = Some(repos.wt());
+    fx.graveyard.bury(&c, &fx.sources).unwrap();
+    let manifest = fx.graveyard.get(&g.ghost_id).unwrap().unwrap().manifest;
+    assert_eq!(manifest.risings.len(), 1);
+}
+
+#[test]
+fn a_temp_copy_stays_until_the_dwarf_verifiably_loaded_it() {
+    let tmp = TempDir::new().unwrap();
+    let copy = tmp.path().join("copy.jsonl");
+    let after = |root: &Path| AfterSummon {
+        ghost_id: "claude:x".into(),
+        mode: Mode::Seance,
+        name: "Sir X".into(),
+        label: "x".into(),
+        repo: None,
+        original_node_id: "term:old".into(),
+        died_at_ms: 1,
+        worktree: None,
+        temp_copy: Some(copy.clone()),
+        graveyard_root: root.join("graveyard"),
+        data_dir: root.to_path_buf(),
+    };
+    fs::write(&copy, "x").unwrap();
+    after(tmp.path()).finish(Some("term:new"), None, false);
+    assert!(
+        copy.exists(),
+        "kept for the sweep: the prompt wasn't seen starting"
+    );
+    assert!(
+        !tmp.path().join(crate::risen::FILE).exists(),
+        "a séance isn't risen"
+    );
+    after(tmp.path()).finish(Some("term:new"), None, true);
+    assert!(!copy.exists());
+    fs::write(&copy, "x").unwrap();
+    after(tmp.path()).finish(None, None, false);
+    assert!(!copy.exists(), "a failed spawn read nothing");
+}
+
+#[test]
+fn summon_requests_parse_with_their_defaults() {
+    let parse = |args: Value| GraveyardRequest::from_tool("summon_ghost", &args).unwrap();
+    assert_eq!(
+        parse(json!({"ghost_id": "claude:x"})).unwrap(),
+        GraveyardRequest::Summon(args("claude:x"))
+    );
+    assert_eq!(
+        parse(json!({"ghost_id": "claude:x", "mode": "seance", "worktree": "/tmp/w", "dry_run": false}))
+            .unwrap(),
+        GraveyardRequest::Summon(SummonArgs {
+            mode: Mode::Seance,
+            worktree: WorktreeChoice::Path("/tmp/w".into()),
+            dry_run: false,
+            ..args("claude:x")
+        })
+    );
+    for bad in [
+        json!({"ghost_id": "claude:x", "mode": "raise"}),
+        json!({"ghost_id": "claude:x", "worktree": "relative/path"}),
+        json!({"ghost_id": "claude:x", "model": "-p"}),
+        json!({}),
+    ] {
+        assert!(parse(bad.clone()).is_err(), "{bad}");
+    }
+    assert_eq!(
+        GraveyardRequest::from_method("graveyard_summon", &json!({"ghost_id": "claude:x"})),
+        GraveyardRequest::from_tool("summon_ghost", &json!({"ghost_id": "claude:x"}))
+    );
+}
+
+#[test]
+fn a_dry_run_shows_the_plan_and_needs_no_app() {
+    let fx = Fixture::new();
+    let repos = Repos::new();
+    let g = ghost(&fx, &repos);
+    let env = repos.env();
+    let summoner = Summoner {
+        env: &env,
+        spawn: None,
+    };
+    let run = |dry_run: bool| {
+        GraveyardRequest::from_tool(
+            "summon_ghost",
+            &json!({"ghost_id": g.ghost_id, "dry_run": dry_run}),
+        )
+        .unwrap()
+        .unwrap()
+        .run_in(
+            &fx.graveyard,
+            &fx.sources,
+            crate::graveyard::Runner::from_env,
+            &summoner,
+        )
+    };
+    let reply = run(true).unwrap();
+    let text = reply.text();
+    assert!(text.starts_with("DRY RUN: nothing was changed."), "{text}");
+    assert!(text.contains(&format!(
+        "Launch: claude --dangerously-skip-permissions --resume {NEW}"
+    )));
+    assert_eq!(reply.json()["dry_run"], true);
+    assert_eq!(reply.json()["worktree"]["kind"], "existing");
+    let error = run(false).unwrap_err();
+    assert_eq!(error.code, crate::control::ErrorCode::Unavailable);
+}
