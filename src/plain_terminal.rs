@@ -374,3 +374,90 @@ mod tests {
         assert!(candidates(&data, &workspace, &hooks, &mut history).is_empty());
     }
 }
+
+/// Positive proof for a recovery pane: a login and its one foreground shell, with no jobs.
+/// Saved agent metadata deliberately does not veto this process-only check.
+pub(crate) fn recovery_bare(
+    client: &OrcaClient,
+    terminals: &[Terminal],
+) -> Option<BTreeSet<String>> {
+    let memory = client.call_value(&["diagnostics", "memory"]).ok()?;
+    let out = Command::new("/bin/ps")
+        .args(["-axo", "pid=,ppid=,pgid=,tpgid=,tty=,comm="])
+        .output()
+        .ok()?;
+    if !out.status.success() {
+        return None;
+    }
+    let processes = processes(&String::from_utf8(out.stdout).ok()?);
+    let sessions: Vec<_> = memory["worktrees"]
+        .as_array()?
+        .iter()
+        .filter_map(|w| w["sessions"].as_array())
+        .flatten()
+        .collect();
+    Some(
+        terminals
+            .iter()
+            .filter(|t| t.execution_host_id.as_deref() == Some("local") && t.connected)
+            .filter_map(|t| {
+                let pty = t.pty_id.as_deref()?;
+                let mut matches = sessions
+                    .iter()
+                    .filter(|s| s["sessionId"].as_str() == Some(pty));
+                let pid = matches.next()?["pid"].as_i64()?;
+                (matches.next().is_none() && recovery_shell(&processes, pid))
+                    .then(|| t.handle.clone())
+            })
+            .collect(),
+    )
+}
+
+fn recovery_shell(processes: &[Process], pid: i64) -> bool {
+    let Some(command) = plain_foreground(processes, pid) else {
+        return false;
+    };
+    let shell = |c: &str| {
+        matches!(
+            c.rsplit('/').next().unwrap_or(c).trim_start_matches('-'),
+            "sh" | "bash" | "zsh" | "fish" | "dash" | "ksh"
+        )
+    };
+    if !shell(command) {
+        return false;
+    }
+    let Some(root) = processes.iter().find(|p| p.pid == pid) else {
+        return false;
+    };
+    let children: Vec<_> = processes.iter().filter(|p| p.parent == pid).collect();
+    if shell(&root.command) {
+        return children.is_empty();
+    }
+    root.command == "/usr/bin/login"
+        && children.len() == 1
+        && shell(&children[0].command)
+        && !processes.iter().any(|p| p.parent == children[0].pid)
+}
+
+#[cfg(test)]
+mod recovery_tests {
+    use super::*;
+    #[test]
+    fn only_an_idle_shell_without_jobs_can_be_ignored() {
+        let base = "1 0 1 2 ttys1 /usr/bin/login\n2 1 2 2 ttys1 /bin/zsh\n";
+        assert!(recovery_shell(&processes(base), 1));
+        assert!(!recovery_shell(
+            &processes(&base.replace("/bin/zsh", "/usr/bin/tail")),
+            1
+        ));
+        assert!(!recovery_shell(
+            &processes(&format!("{base}3 2 3 2 ttys1 /bin/sleep\n")),
+            1
+        ));
+        assert!(!recovery_shell(
+            &processes(&format!("{base}3 2 2 2 ttys1 /bin/zsh\n")),
+            1
+        ));
+        assert!(recovery_shell(&processes("2 0 2 2 ttys1 /bin/zsh"), 2));
+    }
+}

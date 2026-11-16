@@ -84,6 +84,12 @@ impl Parking {
         }
     }
 
+    pub fn restore(&mut self, entry: ParkedAgent) {
+        self.entries.retain(|e| e.handle != entry.handle);
+        self.entries.push(entry);
+        self.save();
+    }
+
     pub fn entries(&self) -> &[ParkedAgent] {
         &self.entries
     }
@@ -138,7 +144,10 @@ impl Parking {
         }
         let (gone, kept): (Vec<_>, Vec<_>) = std::mem::take(&mut self.entries)
             .into_iter()
-            .partition(|e| !data.terminals.iter().any(|t| t.handle == e.handle));
+            .partition(|e| {
+                data.terminals_polled_at_ms.is_none_or(|at| at > e.at_ms)
+                    && !data.terminals.iter().any(|t| t.handle == e.handle)
+            });
         self.entries = kept;
         if !gone.is_empty() {
             self.save();

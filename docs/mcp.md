@@ -875,3 +875,62 @@ automatically enrolled. Old shells require an explicit `clean_shells` selection.
 Exited owned panes are also removed after a fresh `exited` read, disconnected and
 unwritable terminal metadata, and confirmation that their recorded login PID no
 longer exists. Parking and incarnation checks apply to this path too.
+
+### Restart recovery
+
+After an Orca restart or reboot, call `fallen_dwarves` before spawning replacements.
+It returns `groups` keyed by restart runtime id and `plan.rows`. Each row contains the
+saved `fallen` identity (including `id`, `row`, `status`, `raised_as`), its `step`, exact
+`launch` command, `prompt` and any available `ghost_id`. Raised rows remain available so
+coordinators can find their workers' new handles. Duplicate live session ids are reported
+in `plan.duplicates`; Stronghold never closes those terminals automatically.
+
+`raise_fallen {ids: ["…"]}` or `{all: true}` defaults to a dry run. Show its plan, then pass
+the same selection with `dry_run: false` and `plan_digest: <plan.plan_digest>`.
+The digest includes the exact wake text, configuration and occupancy decisions. All skips
+parked dwarves; explicitly selected parked dwarves are parked again after launch. Workers
+launch before coordinators, then other dwarves. They resume their original session, with
+no fork and no zombie appearance. Idle dwarves receive no prompt.
+
+Real calls return `outcome: "completed"` with per-row `results`, or `outcome: "refused"`
+with `reason: "plan_changed"` and a fresh `plan`, or `reason: "being_raised"` while another
+batch owns the lock. A changed plan needs a new confirmation.
+
+Real raises use the running app's spawn queue, one at a time (at most two is the design cap).
+The control connection has a 195-second budget; allow a 200-second MCP timeout. In the worst
+case this fits about two launches. Each result reports `raised`, `attempted`, `blocked` or
+`not_started`, plus `raised_as` and any error. Dry-run the remaining `not_started` ids again.
+In-app callers can supply a longer batch deadline through `recovery::api::call_with`
+and receive `waiting`, `launching`, `raised`, `failed`, `blocked`, `not_started` progress.
+
+A failed or interrupted attempt is never retried automatically. Inspect its terminal first.
+To retry explicitly, use named `ids` with `retry: true`, obtain a new dry run, and confirm
+that digest. The old terminal, prior launch terminal and session must all be absent, and
+fresh evidence must prove the worktree free. A stale or uncertain census blocks recovery.
+
+`dismiss_fallen {ids: ["…"]}` buries unraised dwarves with cause `restart`; it never closes
+terminals. Pending, unraised entries expire after seven days when a fresh census proves
+the session absent. Failed census reads hold automatic burial rather than risk a live soul.
+Missing worktrees or sessions may need the graveyard's summon or séance tools instead.
+
+Discovery refreshes local recovery indexes; it does not launch or queue burials. The app's
+background tracker handles seven-day expiry. Held roster rows appear with `held: true`
+and a blocked reason, plus `plan.warnings`; they cannot be raised or dismissed until resolved.
+Unresolved identities veto only related worktrees/cwds, a process argv naming the full
+session id, or unsampled processes of the same agent kind. A transcript write after the
+verified boot/runtime start also holds recovery; a missing restart boundary fails closed.
+
+A terminal that launched but failed prompt verification remains `attempted` with its
+handle visible. Inspect and use that terminal; it is not automatically accepted or relaunched.
+Once it is gone, a fresh reviewed retry or dismissal is possible. This hold concerns the
+old restart identity and does not suppress a later close of the new terminal.
+
+The Envoy appears with a blocked step: **dedicated restricted launch required; start the
+Envoy from Stronghold** (follow-up `myr-yukl.12`). Inspector and Lorekeeper are omitted,
+because they schedule fresh passes themselves. A Codex session whose recorded cwd differs
+from its worktree root is blocked pending exact-directory recovery. Known model and effort
+are passed explicitly; missing values are left to the CLI's resume behavior.
+
+Orca can also wake its own saved panes. Stronghold rechecks session ownership immediately
+before launching; Orca's own wake after that check is an external race. Inspect a reported
+duplicate session rather than launching or closing another copy.

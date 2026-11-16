@@ -870,3 +870,42 @@ Agent rows also carry `status_summary`: null or an object with `text`,
 `updated_at_ms` (Unix milliseconds), and `source` (`auto`, `agent`, `report`, or
 `last message`, or `activity`). It is shared with the tooltip, details, chat header and MCP reads.
 See [dwarf progress summaries](dwarf-status-summaries.md).
+
+### `fallen_dwarves`, `raise_fallen`, `dismiss_fallen`
+
+These methods implement same-session restart recovery. `fallen_dwarves {}` returns
+`{groups, plan: {rows, plan_digest, duplicates, warnings}}`. Each row contains `fallen` (saved
+identity, restart, status, attempts and raised handle), `held`, `step`, `launch`, `prompt`, `ghost_id`.
+`held: true` marks an old roster row whose absence is not proven; its blocked reason names
+the evidence needed. It cannot be raised or dismissed until detection resolves.
+Steps are `free`, `retry`, `busy` (with `who`), `worktree_missing`, `session_missing`, or
+`blocked` (with `reason`). Files are private `<data>/roster.json` and `<data>/fallen.json`.
+
+`raise_fallen` accepts exactly one of `ids: string[]` and `all: true`, `dry_run?: bool`
+(default true), `plan_digest?: string`, and `retry?: bool` (default false, explicit ids only).
+The real call requires the digest returned by the dry run. It returns
+`{outcome: "completed", dry_run: false, results: [{id, status, raised_as, error, result, step, reason}]}`.
+A stale digest returns `{outcome: "refused", reason: "plan_changed", plan: <fresh plan>}`;
+an active batch returns `{outcome: "refused", reason: "being_raised", plan: null}`. It reports each
+partial outcome and leaves rows beyond its 195-second budget `not_started`; callers
+must obtain another dry run for those rows. Failed attempts never retry on their own.
+All excludes parked dwarves. Explicit parked raises restore parking.
+
+`dismiss_fallen {ids: string[]}` queues restart burials after checking the sessions are gone.
+Raised entries are never buried for that restart. Envoy dismissal settles its row without
+burial. The Envoy requires its restricted
+launcher (`myr-yukl.12`); Inspector and Lorekeeper schedule new passes. See the MCP restart
+recovery section for identity, occupancy, cwd and external Orca-wake limitations.
+
+In-app background callers use typed `recovery::api::{fallen, plan, raise, dismiss}`;
+`raise` takes an `Instant` deadline and progress callback and returns `RaiseReply` with
+typed refusal and row statuses. `call_with` exposes the same operations as JSON.
+The launcher submits `ControlCommand::Raise(Launch, Duration)` to
+the existing app command channel; do not call it on the UI thread. A 30-minute dialog
+batch can finish all confirmed rows while preserving worker/coordinator order.
+
+The CLI prints JSON (the optional `--json` flag is explicit but equivalent).
+CLI equivalents: `stronghold fallen --json`, `stronghold fallen raise --all --dry-run`,
+`stronghold fallen raise --ids <comma-separated-ids> --execute --plan-digest <digest>`,
+and `stronghold fallen dismiss --ids <ids>`. Testing must set scratch
+`STRONGHOLD_DATA_DIR`, `STRONGHOLD_GRAVEYARD_DIR`, and `STRONGHOLD_AGENTS_DIR` in the same command.

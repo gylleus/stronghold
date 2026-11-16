@@ -115,6 +115,7 @@ pub fn tool_definitions() -> Vec<Value> {
     all.extend(worktrees::definitions());
     all.push(super::shells::definition());
     all.extend(super::graveyard::definitions());
+    all.extend(super::recovery::definitions());
     all.extend(super::quick_commands::definitions());
     all.extend(super::automations::definitions());
     all.push(super::standup::definition());
@@ -452,6 +453,7 @@ impl<C: Control> McpServer<C> {
             .or_else(|| crate::mcp::king_inbox::call(&mut self.control, &self.review, name, &args))
             .or_else(|| super::shells::call(name, &args))
             .or_else(|| super::graveyard::call(&mut self.control, name, &args))
+            .or_else(|| super::recovery::call(&mut self.control, name, &args))
             .or_else(|| notify::call(&mut self.control, &self.review, name, &args))
             .or_else(|| {
                 let cwd = std::env::current_dir().ok();

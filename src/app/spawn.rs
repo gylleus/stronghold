@@ -25,6 +25,8 @@ pub(super) struct AppSpawn {
     defaults: HashMap<JobId, crate::spawn::settings::SpawnDefaults>,
     /// Summons waiting for their spawn, with what to record once it ran.
     summons: HashMap<JobId, (AfterSummon, Reply)>,
+    /// Recovery replies and parking state, applied once the spawn finishes.
+    recoveries: HashMap<JobId, (crate::recovery::Row, Reply)>,
     pending: Option<PendingSelect>,
 }
 
@@ -37,6 +39,7 @@ impl AppSpawn {
             quick_commands: HashSet::new(),
             defaults: HashMap::new(),
             summons: HashMap::new(),
+            recoveries: HashMap::new(),
             pending: None,
         }
     }
@@ -97,6 +100,26 @@ impl StrongholdApp {
             }
             if let Some((after, reply)) = self.spawn.summons.remove(&job) {
                 record_summon(after, reply, &result);
+            }
+            if let Some((row, reply)) = self.spawn.recoveries.remove(&job) {
+                if row.parked
+                    && result.is_ok()
+                    && let Some(handle) = context.and_then(|c| c.handle.clone())
+                {
+                    self.parking.restore(crate::park::ParkedAgent {
+                        node_id: crate::model::NodeId::terminal(&handle).to_string(),
+                        handle,
+                        label: row.dwarf.label,
+                        worktree_path: row.dwarf.worktree,
+                        branch: row.dwarf.branch,
+                        at_ms: now_ms(),
+                    });
+                    self.overlays_changed = true;
+                }
+                reply.send(match &result {
+                    Ok(outcome) => Ok(outcome_json(outcome)),
+                    Err(e) => Err(ControlError::failed(e.to_string())),
+                });
             }
             let defaults = self.spawn.defaults.remove(&job);
             if let Some(reply) = self.spawn.replies.remove(&job) {
@@ -175,6 +198,14 @@ impl StrongholdApp {
         };
         self.spawn.replies.insert(id, reply);
         Ok(())
+    }
+
+    /// Queues recovery; completion restores parking and answers the caller.
+    pub(super) fn control_raise(&mut self, launch: crate::recovery::api::Launch, reply: Reply) {
+        let job = self.spawn.runner.submit(Job::Plan(launch.plan));
+        self.spawn
+            .recoveries
+            .insert(job, (launch.guard.item.fallen.row, reply));
     }
 
     /// Runs a summoned ghost's spawn plan; [`record_summon`] answers once it ran.

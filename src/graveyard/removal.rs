@@ -110,6 +110,7 @@ pub fn hold(
 pub struct Burying {
     since_ms: i64,
     buried: BTreeSet<String>,
+    recovery: crate::recovery::store::Holds,
 }
 
 impl Burying {
@@ -118,6 +119,7 @@ impl Burying {
     pub fn load(data_dir: &Path, root: Option<&Path>, now_ms: i64) -> Self {
         Self {
             since_ms: reconcile::State::load(data_dir, now_ms).since_ms,
+            recovery: crate::recovery::store::Holds::load(data_dir),
             buried: root
                 .and_then(|r| Graveyard::open(r).ok())
                 .and_then(|g| g.all_entries().ok())
@@ -130,7 +132,11 @@ impl Burying {
 
     /// Whether a removal buries `pane`, which is no longer live.
     pub fn holds(&self, pane: &Pane) -> bool {
-        pane.last_at_ms >= self.since_ms || pane.session_ids.iter().any(|s| self.buried.contains(s))
+        let cert = reconcile::pane_certificate(pane, Cause::WorktreeRemoved, pane.last_at_ms);
+        !self.recovery.holds(&cert)
+            && !self.recovery.retired(&cert)
+            && (pane.last_at_ms >= self.since_ms
+                || pane.session_ids.iter().any(|s| self.buried.contains(s)))
     }
 }
 

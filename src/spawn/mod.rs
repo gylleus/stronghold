@@ -129,6 +129,8 @@ pub struct SpawnRequest {
 pub struct Resume {
     /// A session id, or for Claude a transcript path.
     pub session: String,
+    /// False continues the same session for restart recovery.
+    pub fork: bool,
 }
 
 /// One step of a plan.
@@ -169,6 +171,13 @@ pub enum Step {
     /// Fail unless no terminal or dispatch works in the worktree at `path`. A summon runs it
     /// first, so a spawn queued before it has made its terminal by then.
     CheckFree { path: String },
+    /// Recheck session absence and worktree occupancy before a queued recovery.
+    CheckRecoveryFree(Box<crate::recovery::plan::Guard>),
+    /// Record the created handle; completion also requires verification and marks Raised.
+    RecordRecovery {
+        guard: Box<crate::recovery::plan::Guard>,
+        complete: bool,
+    },
     /// `orca terminal wait --for tui-idle`, short; running out is fine.
     WaitIdle { timeout_ms: u64 },
     /// Read the screen until the agent visibly took its prompt, answering the Bypass
@@ -214,6 +223,8 @@ impl Step {
             Step::StartWorker(_) => "Start worker",
             Step::DirenvAllow => "Trust direnv",
             Step::CheckFree { .. } => "Check no one works there",
+            Step::CheckRecoveryFree(_) => "Recheck fallen session and worktree",
+            Step::RecordRecovery { .. } => "Record raised terminal",
             Step::WaitIdle { .. } => "Wait for the agent",
             Step::Verify { .. } => "Check the prompt started",
             Step::CloseStartupShell => "Close the startup shell",
@@ -290,6 +301,8 @@ impl Step {
                 .map(|h| terminal_wait_idle_args(&h, *timeout_ms)),
             Step::DirenvAllow
             | Step::CheckFree { .. }
+            | Step::CheckRecoveryFree(_)
+            | Step::RecordRecovery { .. }
             | Step::Verify { .. }
             | Step::CloseStartupShell => return None,
         })
@@ -308,6 +321,10 @@ impl Step {
                 "orca terminal list; orca orchestration worker-list  (stop if anyone works in {})",
                 shell_quote(path)
             ),
+            Step::CheckRecoveryFree(_) => {
+                "Recheck runtime, session and worktree before raising".into()
+            }
+            Step::RecordRecovery { .. } => "Persist raised terminal identity".into(),
             Step::Verify { .. } => {
                 let handle = ctx.handle.as_deref().unwrap_or(NEW_TERMINAL);
                 format!(
@@ -701,12 +718,17 @@ pub fn launch_command_resuming(
         parts.push("--dangerously-skip-permissions".into());
         if let Some(resume) = resume {
             parts.extend(["--resume".into(), shell_quote(&resume.session)]);
-            parts.push("--fork-session".into());
+            if resume.fork {
+                parts.push("--fork-session".into());
+            }
         }
     }
     if agent == Agent::Codex {
         if let Some(resume) = resume {
-            parts.extend(["fork".into(), shell_quote(&resume.session)]);
+            parts.extend([
+                if resume.fork { "fork" } else { "resume" }.into(),
+                shell_quote(&resume.session),
+            ]);
         }
         parts.push(CODEX_NEVER_ASK.into());
         parts.extend(

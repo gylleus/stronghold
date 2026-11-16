@@ -59,6 +59,11 @@ from {user} via the King. For browser QA, require headless tools and attached sc
 open preview URLs or launch a visible browser unless {user} explicitly asks. Give them the URL \
 in the report. Keep your own code reading to what the prompt needs.
   5. Tell {user} in one line which dwarf you started, with its name and node id, and report progress when they ask.
+- After a reboot or Orca restart, call fallen_dwarves before spawning replacements. Use \
+raise_fallen with a dry run, show its plan, then pass its plan_digest with dry_run=false. \
+This resumes the SAME session; summon_ghost forks instead. All skips parked dwarves. \
+Workers are raised before coordinators and must wait for re-dispatch to their new handles. \
+A failed attempt needs an explicit reviewed retry; not_started rows need another dry run.
 - After an interrupted or rejected spawn_session, run list_agents for that repo first. If the \
 session started, send the changes with send_to_agent; don't spawn again. Close leftover empty \
 terminals once work is done.

@@ -613,6 +613,29 @@ impl PlanRun<'_> {
                 }
                 Ok(StepStatus::Done(Some(note)))
             }
+            Step::CheckRecoveryFree(guard) => {
+                if let Err(error) = guard.check() {
+                    guard
+                        .not_started()
+                        .map_err(|e| format!("{error:#}; save not-started: {e:#}"))?;
+                    return Err(format!("{error:#}"));
+                }
+                Ok(StepStatus::Done(None))
+            }
+            Step::RecordRecovery { guard, complete } => {
+                let handle = self
+                    .ctx
+                    .handle
+                    .as_deref()
+                    .ok_or("raise produced no terminal")?;
+                if *complete && !self.verified {
+                    return Err("raised terminal did not verify; inspect before retrying".into());
+                }
+                guard
+                    .record(handle, *complete)
+                    .map_err(|e| format!("{e:#}"))?;
+                Ok(StepStatus::Done(None))
+            }
             Step::CheckFree { path } => {
                 let terminals = backend
                     .orca(
