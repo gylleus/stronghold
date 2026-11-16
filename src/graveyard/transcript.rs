@@ -1,6 +1,6 @@
-//! One pass over a Claude transcript or a Codex rollout for the facts a ghost keeps: when it
-//! ran, where, the kickoff, its last words, and the PRs, beads and Ledger notes it touched.
-//! Text comes back unscrubbed.
+//! Reads a Claude transcript or a Codex rollout: in one pass, the facts a ghost keeps (when it
+//! ran, where, the kickoff, its last words, and the PRs, beads and Ledger notes it touched), or
+//! each message said. Text comes back unscrubbed.
 
 use std::fs::File;
 use std::io::{self, BufRead, BufReader};
@@ -8,6 +8,7 @@ use std::path::Path;
 
 use serde_json::Value;
 
+use super::manifest::Agent;
 use crate::review::pr::PrRef;
 
 /// Most links of each kind kept per session.
@@ -33,19 +34,113 @@ pub(crate) struct Facts {
     pub forked_from: Option<String>,
 }
 
+/// Something a person or the dwarf said, without tool calls or their output.
+#[derive(Debug)]
+pub(crate) enum Said {
+    /// A message a person (or the dispatching coordinator) wrote.
+    Person(String),
+    /// The dwarf's own text.
+    Dwarf(String),
+}
+
+/// Calls `f` for each message in a transcript of `agent`, in order, trimmed and never empty.
+pub(crate) fn each_said(
+    reader: impl BufRead,
+    agent: Agent,
+    mut f: impl FnMut(Said),
+) -> io::Result<()> {
+    let said = match agent {
+        Agent::Claude => claude_said,
+        Agent::Codex => codex_said,
+        Agent::Unknown => return Ok(()),
+    };
+    each_record(reader, |r| {
+        if let Some(said) = said(r) {
+            f(said);
+        }
+    })
+}
+
+/// What a person or the dwarf said in a Claude record; subagents' records don't count.
+fn claude_said(r: &Value) -> Option<Said> {
+    if flag(r, "isSidechain") {
+        return None;
+    }
+    let content = &r["message"]["content"];
+    let said = match str_at(r, "type") {
+        Some("user") if !flag(r, "isMeta") && !flag(r, "isCompactSummary") => {
+            Said::Person(user_text(content)?)
+        }
+        Some("assistant") => Said::Dwarf(joined_text(blocks(content), "text")),
+        _ => return None,
+    };
+    said.nonempty()
+}
+
+/// What a person or the dwarf said in a Codex rollout record.
+fn codex_said(r: &Value) -> Option<Said> {
+    let p = &r["payload"];
+    let said = match (str_at(r, "type"), str_at(p, "type")) {
+        (Some("event_msg"), Some("user_message")) => Said::Person(str_at(p, "message")?.into()),
+        (Some("event_msg"), Some("agent_message")) => Said::Dwarf(str_at(p, "message")?.into()),
+        (Some("event_msg"), Some("item_completed")) => {
+            let item = &p["item"];
+            let text = joined_text(blocks(&item["content"]), "text");
+            match str_at(item, "type") {
+                Some("UserMessage") => Said::Person(text),
+                Some("AgentMessage") => Said::Dwarf(text),
+                _ => return None,
+            }
+        }
+        _ => return None,
+    };
+    said.nonempty()
+}
+
+impl Said {
+    /// Trimmed, or `None` when nothing is left.
+    fn nonempty(self) -> Option<Self> {
+        let keep = |text: String| {
+            let text = text.trim();
+            (!text.is_empty()).then(|| text.to_owned())
+        };
+        match self {
+            Self::Person(text) => keep(text).map(Self::Person),
+            Self::Dwarf(text) => keep(text).map(Self::Dwarf),
+        }
+    }
+}
+
+fn blocks(content: &Value) -> &[Value] {
+    content.as_array().map(Vec::as_slice).unwrap_or_default()
+}
+
 impl Facts {
     /// Reads a Claude transcript.
     pub fn claude(path: &Path) -> io::Result<Self> {
         let mut facts = Self::default();
-        each_record(path, |r| facts.claude_record(r))?;
+        each_record(BufReader::new(File::open(path)?), |r| {
+            facts.claude_record(r)
+        })?;
         Ok(facts)
     }
 
     /// Reads a Codex rollout.
     pub fn codex(path: &Path) -> io::Result<Self> {
         let mut facts = Self::default();
-        each_record(path, |r| facts.codex_record(r))?;
+        each_record(BufReader::new(File::open(path)?), |r| facts.codex_record(r))?;
         Ok(facts)
+    }
+
+    fn said(&mut self, said: Option<Said>) {
+        match said {
+            Some(Said::Person(text)) => set_once(&mut self.kickoff, Some(&text)),
+            Some(Said::Dwarf(text)) => {
+                self.links_in(&text);
+                self.last_words = Some(text);
+            }
+            None => {}
+        }
     }
 
     fn claude_record(&mut self, r: &Value) {
@@ -53,34 +148,28 @@ impl Facts {
         set_once(&mut self.cwd, str_at(r, "cwd"));
         set_once(&mut self.version, str_at(r, "version"));
         set_once(&mut self.entrypoint, str_at(r, "entrypoint"));
-        if flag(r, "isSidechain") {
+        self.said(claude_said(r));
+        if flag(r, "isSidechain") || str_at(r, "type") != Some("assistant") {
             return;
         }
-        let content = &r["message"]["content"];
-        match str_at(r, "type") {
-            Some("user") if !flag(r, "isMeta") && !flag(r, "isCompactSummary") => {
-                self.user(user_text(content).as_deref());
-            }
-            Some("assistant") => {
-                if let Some(model) = str_at(&r["message"], "model") {
-                    self.model = Some(model.to_owned());
-                }
-                if let Some(effort) = str_at(r, "effort") {
-                    self.effort = Some(effort.to_owned());
-                }
-                let blocks = content.as_array().map(Vec::as_slice).unwrap_or_default();
-                self.assistant(Some(&joined_text(blocks, "text")));
-                for block in blocks.iter().filter(|b| b["type"] == "tool_use") {
-                    let name = str_at(block, "name").unwrap_or_default();
-                    self.tool_call(name, &block["input"]);
-                }
-            }
-            _ => {}
+        if let Some(model) = str_at(&r["message"], "model") {
+            self.model = Some(model.to_owned());
+        }
+        if let Some(effort) = str_at(r, "effort") {
+            self.effort = Some(effort.to_owned());
+        }
+        for block in blocks(&r["message"]["content"])
+            .iter()
+            .filter(|b| b["type"] == "tool_use")
+        {
+            let name = str_at(block, "name").unwrap_or_default();
+            self.tool_call(name, &block["input"]);
         }
     }
 
     fn codex_record(&mut self, r: &Value) {
         self.timestamp(r);
+        self.said(codex_said(r));
         let p = &r["payload"];
         match (str_at(r, "type"), str_at(p, "type")) {
             (Some("session_meta"), _) => {
@@ -96,21 +185,13 @@ impl Facts {
                     self.effort = Some(effort.to_owned());
                 }
             }
-            (Some("event_msg"), Some("item_completed")) => self.codex_item(&p["item"]),
-            (Some("event_msg"), Some("user_message")) => self.user(str_at(p, "message")),
-            (Some("event_msg"), Some("agent_message")) => self.assistant(str_at(p, "message")),
+            (Some("event_msg"), Some("item_completed")) => self.codex_tool(&p["item"]),
             _ => {}
         }
     }
 
-    fn codex_item(&mut self, item: &Value) {
-        let blocks = item["content"]
-            .as_array()
-            .map(Vec::as_slice)
-            .unwrap_or_default();
+    fn codex_tool(&mut self, item: &Value) {
         match str_at(item, "type") {
-            Some("UserMessage") => self.user(Some(&joined_text(blocks, "text"))),
-            Some("AgentMessage") => self.assistant(Some(&joined_text(blocks, "text"))),
             Some("McpToolCall") => {
                 let tool = str_at(item, "tool").unwrap_or_default();
                 self.tool_call(tool, &item["arguments"]);
@@ -131,18 +212,6 @@ impl Facts {
         if let Some(ts) = str_at(r, "timestamp") {
             set_once(&mut self.first_ts, Some(ts));
             self.last_ts = Some(ts.to_owned());
-        }
-    }
-
-    fn user(&mut self, text: Option<&str>) {
-        let text = text.map(str::trim).filter(|t| !t.is_empty());
-        set_once(&mut self.kickoff, text);
-    }
-
-    fn assistant(&mut self, text: Option<&str>) {
-        if let Some(text) = text.map(str::trim).filter(|t| !t.is_empty()) {
-            self.links_in(text);
-            self.last_words = Some(text.to_owned());
         }
     }
 
@@ -207,8 +276,7 @@ impl Facts {
 }
 
 /// Calls `f` for each JSON line; a torn or foreign line is skipped.
-fn each_record(path: &Path, mut f: impl FnMut(&Value)) -> io::Result<()> {
-    let mut reader = BufReader::new(File::open(path)?);
+fn each_record(mut reader: impl BufRead, mut f: impl FnMut(&Value)) -> io::Result<()> {
     let mut line = Vec::new();
     loop {
         line.clear();

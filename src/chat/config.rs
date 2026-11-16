@@ -235,6 +235,26 @@ pub fn sandboxed_claude(binary: &Path, cwd: &Path) -> Command {
     cmd
 }
 
+/// [`sandboxed_claude`] for one short Haiku answer as JSON, spending at most `budget_usd`.
+pub fn haiku_oneshot(binary: &Path, cwd: &Path, budget_usd: &str, system_prompt: &str) -> Command {
+    let mut cmd = sandboxed_claude(binary, cwd);
+    cmd.args([
+        "--model",
+        "haiku",
+        "--effort",
+        "low",
+        "--output-format",
+        "json",
+        "--max-turns",
+        "1",
+        "--max-budget-usd",
+        budget_usd,
+        "--system-prompt",
+        system_prompt,
+    ]);
+    cmd
+}
+
 /// Removes the caller's Orca identity and Claude Code markers from a child's environment.
 pub fn scrub_env(cmd: &mut Command) {
     for (key, _) in std::env::vars_os() {

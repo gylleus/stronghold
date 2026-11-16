@@ -17,7 +17,7 @@ use crate::model::NodeKind;
 
 pub const DEFAULT_LIMIT: usize = 20;
 pub const MAX_LIMIT: usize = 200;
-const EULOGY_FILE: &str = "eulogy.md";
+pub(super) const EULOGY_FILE: &str = "eulogy.md";
 
 /// Every cause a filter can name.
 const CAUSES: [Cause; 7] = [
@@ -112,7 +112,7 @@ pub struct GhostLine {
     pub outcome: Option<FinishOutcome>,
     pub branch: Option<String>,
     pub prs: Vec<String>,
-    /// The eulogy's first line once it is written, else the summary.
+    /// The eulogy's first line whenever one exists, else the summary.
     pub headline: String,
     pub eulogy: EulogyState,
     pub soul_kept: bool,
@@ -259,11 +259,7 @@ impl Graveyard {
             if !filter.admits(&entry) {
                 continue;
             }
-            let written = entry.eulogy == EulogyState::Written;
             let indexed = query.as_deref().is_none_or(|q| index_matches(&entry, q));
-            if !indexed && !written {
-                continue;
-            }
             let unreadable = |e: anyhow::Error| {
                 log::debug!(
                     "graveyard: listing {} from its index: {e:#}",
@@ -271,7 +267,8 @@ impl Graveyard {
                 );
             };
             let dir = self.ghost_dir(&entry).map_err(unreadable).ok().flatten();
-            let eulogy = dir.as_deref().filter(|_| written).and_then(read_eulogy);
+            // Shown whenever it exists: a reburial's rewrite doesn't hide the one before.
+            let eulogy = dir.as_deref().and_then(read_eulogy);
             let eulogy_matches = eulogy
                 .as_deref()
                 .zip(query.as_deref())

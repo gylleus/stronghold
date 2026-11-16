@@ -260,10 +260,11 @@ model at burial, after the epitaph:
   '{"disableAllHooks":true}'`, with a eulogy system prompt and a budget of about $0.05. Model
   output is untrusted display text: it is never executed, and it passes the token scrubber.
 - **If it fails:** the headstone shows the epitaph's one-line summary, and the writer retries on
-  the next reconciler tick.
-- **Updates:** when a ghost is buried again with new context (worktree removed, aging snapshot,
-  a risen dwarf dying again), the eulogy is rewritten and the old one kept as
-  `eulogy-<n>.md`.
+  later reconciler ticks, up to 3 tries, while the latest burial is under 30 days old.
+- **Updates:** when a ghost is buried again with new context (its transcripts, reports, death or
+  finish changed), the eulogy is rewritten and the old one kept as `eulogy-<n>.md`, shown until
+  the new one lands. A burial with nothing new, or a snapshot of a dwarf still alive, costs no
+  call, and at most 20 eulogies are written in a rolling hour.
 
 ### 4.2 When ghosts are captured
 
@@ -504,7 +505,7 @@ buried up there, on the mountainside under the sky:
 | **P3: read tools** (`myr-yukl.3`) | `graveyard`, `get_ghost` and `consult_ghost`, with the control methods and playbook lines | P1 |
 | **P4: summon** (`myr-yukl.4`) | `summon_ghost`: the restore plan, worktree rebuild (branch, remote, bundle), fork arguments in `launch_command` (Claude `--resume … --fork-session`, Codex `fork`), Codex cwd answer, verify handling for resumed TUIs and the trust dialog, the wake-prompt template, relabelling, the `risen.json` overlay, the `Summoned` history event, and the séance mode. | P1, P3 |
 | **P5: graveyard on the surface** (`myr-yukl.5`) | The fenced plot on the surface strip with gravestones (seeded shapes, +N, fresh mound, quill while writing, hover card), the Graveyard modal (list of the dead plus their eulogies and buttons), the ghost-floats-up death animation, the sidebar link and the cleanup dialog note | P3, P7 (and P4 for the Resurrect button) |
-| **P7: eulogies** (`myr-yukl.7`) | `eulogy.md` written after embalming: condensed transcript input, the sandboxed one-shot haiku call from `status_summary/worker.rs` with a eulogy prompt, the scrubber, retry on the reconciler tick, rewrite on reburial (old ones kept) | P1, P2 |
+| **P7: eulogies** (`myr-yukl.7`) | `eulogy.md` written after embalming: condensed transcript input, the sandboxed one-shot Haiku call (`chat::config::haiku_oneshot`, shared with status summaries) with a eulogy prompt, the scrubber, retry on the reconciler tick, rewrite on reburial (old ones kept), and a `stronghold graveyard eulogy <ghost_id> [--dry-run]` CLI | P1, P2 |
 | **P6: zombie dwarves** (`myr-yukl.6`) | `Look::risen()` (original-seed face, undead tint, `Extras.stitches`, torn hem, eye glow), the shamble pose, the rot particles (flies, stink lines, footfall dust, grave smoke, the burst of earth on rising), the risen glyph in the sidebar and hover card, and a check that it reads in small pixel palettes. This is UI only and can be built against a hand-written `risen.json`. | P4 for real use |
 
 P2 and P3 can run in parallel once P1 lands. P7 follows P2. P6 can start at any time, and so can

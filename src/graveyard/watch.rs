@@ -11,7 +11,7 @@ use std::time::{Duration, SystemTime};
 use crossbeam_channel::{Receiver, Sender, bounded};
 
 use super::queue::{Queue, State};
-use super::{Cause, EulogyState, Graveyard, IndexEntry, store};
+use super::{Cause, Graveyard, IndexEntry, store};
 use crate::finish::FinishOutcome;
 
 /// How often the index is checked for changes.
@@ -176,10 +176,12 @@ fn grave(graveyard: &Graveyard, entry: IndexEntry) -> (Grave, bool) {
         .as_ref()
         .and_then(|(_, m)| m.death.finish.as_ref())
         .and_then(|f| f.outcome);
-    let eulogy_line = match (&loaded, entry.eulogy) {
-        (Some((dir, _)), EulogyState::Written) => eulogy(dir).as_deref().and_then(first_line),
-        _ => None,
-    };
+    // Shown whenever it exists: a reburial's rewrite doesn't hide the one before.
+    let eulogy_line = loaded
+        .as_ref()
+        .and_then(|(dir, _)| eulogy(dir))
+        .as_deref()
+        .and_then(first_line);
     let grave = Grave {
         ending: Ending::of(entry.cause, outcome),
         entry,
@@ -356,21 +358,12 @@ mod tests {
                 .collect::<Vec<_>>(),
             ["handed over", "finished", "closed"]
         );
-        // The eulogy is only read once the index says it is written.
-        assert_eq!(plot.get("new").unwrap().line(), "Fixed it.");
-        index(
-            &root,
-            "new",
-            2_000,
-            "finished",
-            "2026/11/2026-11-10-new",
-            "written",
-        );
-        let (plot, _) = read(&graveyard, None, &mut cache).unwrap();
+        // Shown whenever it exists, though the index still says pending.
         assert_eq!(
             plot.get("new").unwrap().line(),
             "Here lies Sir new, who fixed the login bug."
         );
+        assert_eq!(plot.get("old").unwrap().line(), "Fixed it.");
         assert_eq!(plot.get("new").unwrap().name(), "Sir new");
     }
 

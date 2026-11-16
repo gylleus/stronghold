@@ -362,7 +362,7 @@ pub(super) fn arm(command: &mut Command, after: Duration) {
 }
 
 /// The end of a CLI's error output, scrubbed.
-fn tail(bytes: &[u8]) -> String {
+pub(super) fn tail(bytes: &[u8]) -> String {
     let text = String::from_utf8_lossy(bytes);
     let text = text.trim();
     let start = text.char_indices().rev().nth(399).map_or(0, |(at, _)| at);

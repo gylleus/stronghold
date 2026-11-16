@@ -20,6 +20,9 @@ mod cli;
 mod consult;
 pub mod embalm;
 mod epitaph;
+mod eulogy;
+#[cfg(test)]
+mod eulogy_tests;
 pub mod manifest;
 #[cfg(test)]
 mod pipeline_tests;
@@ -487,13 +490,19 @@ impl Graveyard {
         let extras = capture::extras(cert, sources, &dir);
         warnings.extend(extras.warnings.iter().cloned());
         let soul_bytes = dir_size(&dir.join("soul"));
-        let manifest = Manifest {
+        let mut manifest = Manifest {
             ghost_id: ghost_id.clone(),
             soul_kept: soul_bytes > 0,
             soul_bytes,
             warnings,
             ..build_manifest(cert, existing.as_ref(), &found, sessions, extras)
         };
+        // A reburial with nothing new buys no new tries at a eulogy.
+        if let Some(old) = &existing
+            && old.eulogy_key.as_deref() == Some(eulogy::context_key(&manifest).as_str())
+        {
+            manifest.eulogy_attempts = old.eulogy_attempts;
+        }
         self.save(&dir, &rel_dir, &manifest)?;
         Ok(GhostRef {
             ghost_id,
@@ -852,6 +861,9 @@ fn build_manifest(
         soul_kept: false,
         soul_bytes: 0,
         eulogy: EulogyState::Pending,
+        eulogy_attempts: 0,
+        eulogy_burial: existing.and_then(|m| m.eulogy_burial),
+        eulogy_key: existing.and_then(|m| m.eulogy_key.clone()),
         summary,
         buried_at_ms: existing.map_or(now, |m| m.buried_at_ms),
         reburied_at_ms: existing
