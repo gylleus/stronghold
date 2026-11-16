@@ -136,14 +136,18 @@ pub struct SummonPlan {
     /// Where the temp copy goes, when one is resumed.
     #[serde(skip)]
     temp_copy: Option<PathBuf>,
+    /// {user} chose to work beside whoever is in the given worktree.
+    #[serde(skip)]
+    share: bool,
 }
 
 /// What a summon needs from outside the graveyard.
 pub trait Env: Sync {
     /// Orca's repos.
     fn repos(&self) -> Result<Vec<Repo>, String>;
-    /// Handles of live terminals working in `path`.
-    fn terminals_in(&self, path: &str) -> Vec<String>;
+    /// Who works in the worktree at `path` (terminal handles and dispatches); `Err` when that
+    /// can't be told, which counts as busy.
+    fn who_works_in(&self, path: &str) -> Result<Vec<String>, String>;
     /// A PR's state, such as `MERGED`.
     fn pr_state(&self, url: &str, deadline: Instant) -> Option<String>;
     /// A bead's status, such as `closed`, looked up from `dir` (bd finds its database there).
@@ -162,17 +166,16 @@ impl Env for LiveEnv {
             .map_err(|e| format!("orca repo list: {e}"))
     }
 
-    fn terminals_in(&self, path: &str) -> Vec<String> {
-        let terminals = crate::orca::OrcaClient::new()
-            .without_sender_identity()
-            .terminal_list()
-            .map(|list| list.terminals)
-            .unwrap_or_default();
-        let worktree = crate::orca::spawn::Worktree {
-            path: path.to_owned(),
-            ..Default::default()
-        };
-        crate::worktrees::terminals_in(&worktree, &terminals)
+    fn who_works_in(&self, path: &str) -> Result<Vec<String>, String> {
+        let client = crate::orca::OrcaClient::new().without_sender_identity();
+        crate::worktrees::who_works_in(
+            path,
+            client.terminal_list().map_err(|e| e.to_string()),
+            client
+                .worker_list(None)
+                .map(|list| list.workers)
+                .map_err(|e| e.to_string()),
+        )
     }
 
     fn pr_state(&self, url: &str, deadline: Instant) -> Option<String> {
@@ -406,8 +409,10 @@ pub fn plan(
         blocked,
         plan_digest: String::new(),
         temp_copy,
+        share: args.share,
     };
-    plan.plan_digest = digest(&plan, args, label.as_deref(), resume.as_ref());
+    let repo_id = target_repo.as_ref().map(|r| r.id.as_str());
+    plan.plan_digest = digest(&plan, args, label.as_deref(), repo_id, resume.as_ref());
     Ok(plan)
 }
 
@@ -426,6 +431,7 @@ fn digest(
     plan: &SummonPlan,
     args: &SummonArgs,
     label: Option<&str>,
+    repo_id: Option<&str>,
     resume: Option<&Resume>,
 ) -> String {
     let resume = resume.map(|r| Resume {
@@ -446,6 +452,7 @@ fn digest(
         "ghost_id": plan.ghost_id,
         "mode": plan.mode,
         "label": label,
+        "repo_id": repo_id,
         "restore": plan.restore,
         "worktree": plan.worktree,
         "launch": launch,
@@ -510,16 +517,17 @@ fn choose_worktree(
             let Some(top) = git(path, &["rev-parse", "--show-toplevel"]) else {
                 bail!("{path} is not a git worktree");
             };
-            let live = env.terminals_in(&top);
-            if !live.is_empty() {
-                let who = live.join(", ");
-                if args.share {
-                    warnings.push(format!("shares {top} with {who}, who works there"));
-                } else {
-                    blocked.get_or_insert(format!(
-                        "{who} already works in {top}; pass share=true to work beside them"
-                    ));
+            let busy = match env.who_works_in(&top) {
+                Ok(who) if who.is_empty() => None,
+                Ok(who) => Some(format!("{} already works in {top}", who.join(", "))),
+                Err(e) => Some(format!("can't tell whether anyone works in {top} ({e})")),
+            };
+            match busy {
+                Some(why) if args.share => warnings.push(format!("{why}; sharing it")),
+                Some(why) => {
+                    blocked.get_or_insert(format!("{why}; pass share=true to work beside them"));
                 }
+                None => {}
             }
             Ok(WorktreeStep::Existing { path: top })
         }
@@ -559,14 +567,19 @@ fn choose_worktree(
                     format!("{path} is on {on} now, not {branch}"),
                 ));
             }
-            let live = env.terminals_in(path);
-            if !live.is_empty() {
-                let who = live.join(", ");
-                return Ok(new(warnings, format!("{who} already works in {path}")));
+            match env.who_works_in(path) {
+                Ok(who) if who.is_empty() => Ok(WorktreeStep::Existing {
+                    path: path.to_owned(),
+                }),
+                Ok(who) => Ok(new(
+                    warnings,
+                    format!("{} already works in {path}", who.join(", ")),
+                )),
+                Err(e) => Ok(new(
+                    warnings,
+                    format!("can't tell whether anyone works in {path} ({e})"),
+                )),
             }
-            Ok(WorktreeStep::Existing {
-                path: path.to_owned(),
-            })
         }
     }
 }
@@ -653,6 +666,11 @@ fn recreate(
     if let Some(stale) = own.first() {
         if stale.locked {
             return Err(format!("{path} is gone but still registered and locked"));
+        }
+        if stale.branch.as_deref() != Some(&head) {
+            return Err(format!(
+                "{path} is gone but still registered on another branch"
+            ));
         }
         commands.push(cmd(&["worktree", "remove", "--", &stale.path]));
     }
@@ -961,6 +979,16 @@ pub fn prepare(
     }
     if let WorktreeStep::Recreate { path, commands, .. } = &plan.worktree {
         for args in commands {
+            // `worktree remove` on a folder that came back would delete it, ignored files too.
+            if args
+                .iter()
+                .skip(3)
+                .take(2)
+                .eq(["worktree", "remove"].iter())
+                && args.last().is_some_and(|p| Path::new(p).exists())
+            {
+                bail!("{path} came back since the plan; nothing was removed or launched");
+            }
             run_git(args).map_err(|e| {
                 let left = if Path::new(path).exists() {
                     format!("; {path} may be half made, and a later summon won't reuse it")
@@ -979,6 +1007,15 @@ pub fn prepare(
         && Path::new(path).join(".envrc").is_file()
     {
         spawn_plan.steps.insert(0, Step::DirenvAllow);
+    }
+    // Checked again on the spawn thread, after any spawn queued before this one has run.
+    if let Some(path) = plan.worktree.path().filter(|_| !plan.share) {
+        spawn_plan.steps.insert(
+            0,
+            Step::CheckFree {
+                path: path.to_owned(),
+            },
+        );
     }
     Ok(SummonLaunch {
         plan: spawn_plan,

@@ -713,7 +713,8 @@ window is busy; a summon's spawn runs in the app.
   refused for real. `dry_run: false` needs the same arguments plus the dry run's `plan_digest`
   (`invalid_params` without it). It replans, refuses with `refused` and the new plan's text when
   the digest differs or another summon of the ghost is running, and stops with `timeout`,
-  changing nothing more, once the client's wait is spent. Otherwise it restores, rebuilds the
+  changing nothing more, once the client's wait is spent, or before the launch when less than the
+  launch check's 45 s is left. Otherwise it restores, rebuilds the
   worktree and spawns through the app → the `spawn` reply (`node`, `handle`, `worktree_path`,
   `verified`, `notes`) plus `problems` (recording the rising), `ghost_id`, `name`, `mode`,
   `worktree`, `warnings`, `blocked`, `dry_run: false`.

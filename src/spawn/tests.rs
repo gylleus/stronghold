@@ -2534,3 +2534,39 @@ fn a_risen_node_takes_its_recorded_label() {
     let id = node_for_handle(&snap, &handle).unwrap();
     assert_eq!(snap.node(&id).unwrap().label, "Sir Testwell");
 }
+
+#[test]
+fn a_summon_launches_nothing_while_someone_works_in_its_worktree_or_that_cant_be_told() {
+    let mut plan = build_plan(&request(existing())).unwrap();
+    plan.steps.insert(
+        0,
+        Step::CheckFree {
+            path: WT_PATH.into(),
+        },
+    );
+    let busy = json!({"terminals": [{"handle": "term_busy", "worktreePath": WT_PATH}]});
+    let mut fake = Fake::default()
+        .reply("terminal list", Ok(busy))
+        .reply("orchestration worker-list", Ok(json!({"workers": []})));
+    let (result, _) = run(&plan, &mut fake);
+    let failure = result.unwrap_err().to_string();
+    assert!(failure.contains("term_busy started working"), "{failure}");
+    assert!(
+        fake.calls
+            .iter()
+            .all(|c| c[0] != "terminal" || c[1] != "create")
+    );
+
+    let truncated = json!({"terminals": [], "truncated": true});
+    let mut fake = Fake::default()
+        .reply("terminal list", Ok(truncated))
+        .reply("orchestration worker-list", Ok(json!({"workers": []})));
+    let (result, _) = run(&plan, &mut fake);
+    let failure = result.unwrap_err().to_string();
+    assert!(failure.contains("can't tell"), "{failure}");
+    assert!(
+        fake.calls
+            .iter()
+            .all(|c| c[0] != "terminal" || c[1] != "create")
+    );
+}

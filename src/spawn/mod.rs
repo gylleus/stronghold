@@ -166,6 +166,9 @@ pub enum Step {
     StartWorker(WorkerStart),
     /// `direnv allow <worktree>` when the new worktree has an `.envrc`.
     DirenvAllow,
+    /// Fail unless no terminal or dispatch works in the worktree at `path`. A summon runs it
+    /// first, so a spawn queued before it has made its terminal by then.
+    CheckFree { path: String },
     /// `orca terminal wait --for tui-idle`, short; running out is fine.
     WaitIdle { timeout_ms: u64 },
     /// Read the screen until the agent visibly took its prompt, answering the Bypass
@@ -210,6 +213,7 @@ impl Step {
             Step::LinkLinearIssue { .. } => "Link the Linear issue",
             Step::StartWorker(_) => "Start worker",
             Step::DirenvAllow => "Trust direnv",
+            Step::CheckFree { .. } => "Check no one works there",
             Step::WaitIdle { .. } => "Wait for the agent",
             Step::Verify { .. } => "Check the prompt started",
             Step::CloseStartupShell => "Close the startup shell",
@@ -284,7 +288,10 @@ impl Step {
             }),
             Step::WaitIdle { timeout_ms } => pick(&ctx.handle, NEW_TERMINAL, "agent terminal")
                 .map(|h| terminal_wait_idle_args(&h, *timeout_ms)),
-            Step::DirenvAllow | Step::Verify { .. } | Step::CloseStartupShell => return None,
+            Step::DirenvAllow
+            | Step::CheckFree { .. }
+            | Step::Verify { .. }
+            | Step::CloseStartupShell => return None,
         })
     }
 
@@ -296,6 +303,10 @@ impl Step {
                 ctx.worktree_path
                     .as_deref()
                     .map_or_else(|| NEW_WORKTREE.to_string(), shell_quote)
+            ),
+            Step::CheckFree { path } => format!(
+                "orca terminal list; orca orchestration worker-list  (stop if anyone works in {})",
+                shell_quote(path)
             ),
             Step::Verify { .. } => {
                 let handle = ctx.handle.as_deref().unwrap_or(NEW_TERMINAL);

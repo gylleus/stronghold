@@ -2,7 +2,7 @@
 //! implementation, answering in JSON or chat-ready text.
 
 use std::path::Path;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
 use sha2::Digest as _;
@@ -337,22 +337,28 @@ fn summon_for_real(
             )),
         ));
     }
-    let out_of_time = |before: &str| {
+    // Less time left than `need` means stopping here, before the next step changes anything.
+    let out_of_time = |need: Duration, before: &str| {
         summoner
             .deadline
-            .is_some_and(|d| Instant::now() >= d)
+            .is_some_and(|d| Instant::now() + need >= d)
             .then(|| {
                 ControlError::new(
                     ErrorCode::Timeout,
-                    format!("ran out of time before {before}; try again"),
+                    format!("too little time left before {before}; try again"),
                 )
             })
     };
-    if let Some(e) = out_of_time("restoring anything, so nothing was changed") {
+    if let Some(e) = out_of_time(Duration::ZERO, "restoring anything, so nothing was changed") {
         return Err(e);
     }
     let launch = summon::prepare(graveyard, sources, &mut plan).map_err(failed)?;
-    if let Some(e) = out_of_time("launching (its soul and worktree are ready)") {
+    // A launch the caller stops waiting for could be raised again by a retry: only hand off
+    // with time for the launch check.
+    if let Some(e) = out_of_time(
+        crate::spawn::exec::VERIFY_DEADLINE,
+        "launching and checking it (its soul and worktree are ready; nothing was launched)",
+    ) {
         return Err(e);
     }
     let result = spawn(launch)?;

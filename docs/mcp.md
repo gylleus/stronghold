@@ -348,10 +348,13 @@ running, and returns the new node id and the plan's warnings.
   terminal takes the ghost's label and is drawn as a zombie (`risen.json`).
 - `seance` starts a fresh dwarf whose kickoff quotes the eulogy and epitaph, fenced as data.
 - `worktree: original` reuses the old worktree only while it is still on the dwarf's branch and
-  no live terminal works there. When it's gone, it is rebuilt at the same path with
+  no one works there: no live terminal and no live dispatch. When Orca's terminal or worker list
+  can't be read, or is truncated, it counts as busy. The check runs again on the spawn thread
+  right before the launch. When it's gone, it is rebuilt at the same path with
   `git worktree add` from the local branch, the remote branch or the archive bundle (fetched
   into the branch's own ref; Orca's setup doesn't run for it). A stale registration at that
-  path is removed alone; no repo-wide `git worktree prune` runs. Otherwise Orca makes a new
+  path, on the dwarf's branch, is removed alone, and only while the folder is still missing; no
+  repo-wide `git worktree prune` runs. Otherwise Orca makes a new
   `<label>-risen` worktree. `new` always does that. A path uses that worktree and keeps its
   name; while someone works there it is refused unless `share: true`.
 - The first prompt comes from `playbook/WAKE-TEMPLATE.md`: old and new worktree, branch and

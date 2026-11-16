@@ -22,14 +22,15 @@ const REPO_ID: &str = "repo-1";
 
 struct FakeEnv {
     repos: Vec<Repo>,
-    live: Vec<String>,
+    /// Who works in any worktree; `Err` when Orca's lists can't be read.
+    live: Result<Vec<String>, String>,
 }
 
 impl Env for FakeEnv {
     fn repos(&self) -> Result<Vec<Repo>, String> {
         Ok(self.repos.clone())
     }
-    fn terminals_in(&self, _path: &str) -> Vec<String> {
+    fn who_works_in(&self, _path: &str) -> Result<Vec<String>, String> {
         self.live.clone()
     }
     fn pr_state(&self, _url: &str, _deadline: Instant) -> Option<String> {
@@ -106,7 +107,7 @@ impl Repos {
                 display_name: Some("app".into()),
                 ..Repo::default()
             }],
-            live: Vec::new(),
+            live: Ok(Vec::new()),
         }
     }
 
@@ -216,7 +217,7 @@ fn an_existing_clean_worktree_is_reused_and_the_session_forked_by_id() {
 
     // Someone works there now: never a second dwarf in the same worktree.
     let mut live = repos.env();
-    live.live = vec!["term_busy".into()];
+    live.live = Ok(vec!["term_busy".into()]);
     let p = plan(&fx.graveyard, &fx.sources, &args(&g.ghost_id), &live).unwrap();
     assert!(
         matches!(p.worktree, WorktreeStep::New { .. }),
@@ -386,8 +387,13 @@ fn a_rebuild_actually_runs_and_targets_the_worktree_by_its_orca_id() {
         })
         .unwrap();
     assert_eq!(command, p.launch, "the dry run shows the exact command");
+    assert_eq!(
+        launch.plan.steps[0],
+        Step::CheckFree { path: wt.clone() },
+        "checked again on the spawn thread"
+    );
     assert!(
-        matches!(launch.plan.steps[0], Step::DirenvAllow),
+        matches!(launch.plan.steps[1], Step::DirenvAllow),
         "the worktree has an .envrc"
     );
     assert_eq!(launch.after.worktree.as_deref(), Some(wt.as_str()));
@@ -425,7 +431,7 @@ fn new_and_given_worktrees() {
     // Without Orca's repo a new worktree can't be made: refused, but still shown.
     let none = FakeEnv {
         repos: Vec::new(),
-        live: Vec::new(),
+        live: Ok(Vec::new()),
     };
     let mut p = plan(&fx.graveyard, &fx.sources, &new, &none).unwrap();
     assert!(p.blocked.is_some() && !p.launch.is_empty());
@@ -783,7 +789,7 @@ fn a_given_worktree_keeps_its_name_and_must_be_in_a_repo_orca_knows() {
 
     // Someone works there: refused unless asked to share.
     let mut busy = repos.env();
-    busy.live = vec!["term_busy".into()];
+    busy.live = Ok(vec!["term_busy".into()]);
     let p = plan(&fx.graveyard, &fx.sources, &given, &busy).unwrap();
     assert!(
         p.blocked
@@ -798,7 +804,7 @@ fn a_given_worktree_keeps_its_name_and_must_be_in_a_repo_orca_knows() {
     };
     let p = plan(&fx.graveyard, &fx.sources, &shared, &busy).unwrap();
     assert_eq!(p.blocked, None);
-    assert!(p.warnings.iter().any(|w| w.contains("shares")));
+    assert!(p.warnings.iter().any(|w| w.contains("sharing it")));
 
     // Another repo Orca doesn't know: refused in the dry run, before anything is restored.
     let other = TempDir::new().unwrap();
@@ -1150,4 +1156,183 @@ fn share_needs_a_given_worktree_and_a_digest_parses() {
         })
     );
     assert!(parse(json!({"ghost_id": "claude:x", "share": true})).is_err());
+}
+
+#[test]
+fn the_busy_check_fails_closed() {
+    let fx = Fixture::new();
+    let repos = Repos::new();
+    let g = ghost(&fx, &repos);
+    let mut unknown = repos.env();
+    unknown.live = Err("terminal list: timed out".into());
+    let p = plan(&fx.graveyard, &fx.sources, &args(&g.ghost_id), &unknown).unwrap();
+    assert!(
+        matches!(p.worktree, WorktreeStep::New { .. }),
+        "{:?}",
+        p.worktree
+    );
+    assert!(
+        p.warnings.iter().any(|w| w.contains("can't tell")),
+        "{:?}",
+        p.warnings
+    );
+
+    let given = SummonArgs {
+        worktree: WorktreeChoice::Path(repos.wt()),
+        ..args(&g.ghost_id)
+    };
+    let p = plan(&fx.graveyard, &fx.sources, &given, &unknown).unwrap();
+    assert!(
+        p.blocked
+            .as_deref()
+            .is_some_and(|b| b.contains("can't tell")),
+        "{:?}",
+        p.blocked
+    );
+    // Sharing is {user}'s call: no check on the spawn thread either.
+    let shared = SummonArgs {
+        share: true,
+        ..given
+    };
+    let mut p = plan(&fx.graveyard, &fx.sources, &shared, &unknown).unwrap();
+    assert_eq!(p.blocked, None);
+    let launch = prepare(&fx.graveyard, &fx.sources, &mut p).unwrap();
+    assert!(
+        !launch
+            .plan
+            .steps
+            .iter()
+            .any(|s| matches!(s, Step::CheckFree { .. }))
+    );
+}
+
+#[test]
+fn who_works_in_a_worktree_is_told_by_handle_and_by_dispatch() {
+    use crate::orca::{Terminal, TerminalList, Worker, WorkerResource, WorkerTerminalState};
+    let repos = Repos::new();
+    let wt = repos.wt();
+    let terminals = |title: &str| TerminalList {
+        terminals: vec![Terminal {
+            handle: "term_a".into(),
+            title: Some(title.into()),
+            worktree_path: Some(wt.clone()),
+            ..Terminal::default()
+        }],
+        ..TerminalList::default()
+    };
+    let dispatch = |id: &str, handle: Option<&str>| Worker {
+        dispatch_id: id.into(),
+        task_id: None,
+        run_id: None,
+        worker_state: None,
+        dispatch_status: None,
+        agent_terminal_handle: handle.map(str::to_owned),
+        terminal_state: Some(WorkerTerminalState::Active),
+        resource: Some(WorkerResource {
+            worktree_id: Some(format!("{REPO_ID}::{wt}")),
+            ..WorkerResource::default()
+        }),
+    };
+    let workers = vec![
+        dispatch("ctx_listed", Some("term_a")),
+        dispatch("ctx_starting", None),
+    ];
+    // Spinner frames in a title change nothing: the answer, and so the digest, is by handle.
+    let who = |title: &str| {
+        crate::worktrees::who_works_in(&wt, Ok(terminals(title)), Ok(workers.clone())).unwrap()
+    };
+    assert_eq!(who("⠋ Sir Testwell"), ["term_a", "dispatch ctx_starting"]);
+    assert_eq!(who("⠙ Sir Testwell"), who("⠋ Sir Testwell"));
+
+    let truncated = TerminalList {
+        truncated: true,
+        ..terminals("x")
+    };
+    assert!(crate::worktrees::who_works_in(&wt, Ok(truncated), Ok(Vec::new())).is_err());
+    assert!(crate::worktrees::who_works_in(&wt, Ok(terminals("x")), Err("down".into())).is_err());
+}
+
+#[test]
+fn a_stale_registration_on_another_branch_is_left_alone() {
+    let fx = Fixture::new();
+    let repos = Repos::new();
+    let g = ghost(&fx, &repos);
+    run(&repos.wt, &["checkout", "-q", "-b", "someone-else"]);
+    fs::remove_dir_all(&repos.wt).unwrap();
+    let p = plan_of(&fx, &repos, &args(&g.ghost_id));
+    assert!(
+        matches!(p.worktree, WorktreeStep::New { .. }),
+        "{:?}",
+        p.worktree
+    );
+    assert!(
+        p.warnings.iter().any(|w| w.contains("on another branch")),
+        "{:?}",
+        p.warnings
+    );
+}
+
+#[test]
+fn a_folder_that_comes_back_before_the_rebuild_is_never_removed() {
+    let fx = Fixture::new();
+    let repos = Repos::new();
+    let g = ghost(&fx, &repos);
+    fs::remove_dir_all(&repos.wt).unwrap();
+    let mut p = plan_of(&fx, &repos, &args(&g.ghost_id));
+    assert!(matches!(p.worktree, WorktreeStep::Recreate { .. }));
+    // Restored from a backup meanwhile, with an ignored file a remove would take along.
+    fs::create_dir_all(&repos.wt).unwrap();
+    fs::write(repos.wt.join(".env.local"), "kept").unwrap();
+    let error = prepare(&fx.graveyard, &fx.sources, &mut p).unwrap_err();
+    assert!(error.to_string().contains("came back"), "{error:#}");
+    assert_eq!(
+        fs::read_to_string(repos.wt.join(".env.local")).unwrap(),
+        "kept"
+    );
+}
+
+#[test]
+fn a_launch_is_handed_off_only_with_time_for_its_check() {
+    let fx = Fixture::new();
+    let repos = Repos::new();
+    let g = ghost(&fx, &repos);
+    let env = repos.env();
+    let spawned = std::cell::Cell::new(0);
+    let spawn = |_: SummonLaunch| {
+        spawned.set(spawned.get() + 1);
+        Ok(json!({"node": "term:term_new"}))
+    };
+    let summoner = Summoner {
+        env: &env,
+        spawn: Some(&spawn),
+        deadline: Some(Instant::now() + std::time::Duration::from_secs(10)),
+    };
+    let transcript = transcript_of(&fx, &g);
+    fs::remove_file(&transcript).unwrap();
+    let run = |args: Value| {
+        GraveyardRequest::from_tool("summon_ghost", &args)
+            .unwrap()
+            .unwrap()
+            .run_in(
+                &fx.graveyard,
+                &fx.sources,
+                crate::graveyard::Runner::from_env,
+                &summoner,
+            )
+    };
+    let dry = run(json!({"ghost_id": g.ghost_id})).unwrap().json();
+    let error = run(json!({"ghost_id": g.ghost_id, "dry_run": false,
+        "plan_digest": dry["plan_digest"]}))
+    .unwrap_err();
+    assert_eq!(error.code, crate::control::ErrorCode::Timeout);
+    assert!(
+        error.message.contains("nothing was launched"),
+        "{}",
+        error.message
+    );
+    assert!(
+        Path::new(&transcript).exists(),
+        "restored, ready for a retry"
+    );
+    assert_eq!(spawned.get(), 0);
 }

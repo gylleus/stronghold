@@ -183,16 +183,30 @@ pub fn lock_ghosts_shared_until(root: &Path, deadline: Instant) -> Result<Option
     }
 }
 
+/// Tries for the summon lock this many times.
+const SUMMON_LOCK_TRIES: u32 = 5;
+const SUMMON_LOCK_PAUSE: Duration = Duration::from_millis(40);
+
 /// The lock held while `ghost_id` is being summoned; `None` while another summon holds it.
+///
+/// A few tries over about 200 ms: a process forked elsewhere in Stronghold holds a copy of the
+/// lock's descriptor until it execs (std opens files close-on-exec), so a lock just released
+/// can look held for a moment.
 pub fn try_summon_lock(root: &Path, ghost_id: &str) -> io::Result<Option<File>> {
     use sha2::Digest as _;
     let hash = format!("{:x}", sha2::Sha256::digest(ghost_id));
     let file = lock(root, &format!("summon-{}.lock", &hash[..16]))?;
-    match file.try_lock() {
-        Ok(()) => Ok(Some(file)),
-        Err(TryLockError::WouldBlock) => Ok(None),
-        Err(TryLockError::Error(e)) => Err(e),
+    for attempt in 1..=SUMMON_LOCK_TRIES {
+        match file.try_lock() {
+            Ok(()) => return Ok(Some(file)),
+            Err(TryLockError::WouldBlock) if attempt < SUMMON_LOCK_TRIES => {
+                std::thread::sleep(SUMMON_LOCK_PAUSE);
+            }
+            Err(TryLockError::WouldBlock) => return Ok(None),
+            Err(TryLockError::Error(e)) => return Err(e),
+        }
     }
+    Ok(None)
 }
 
 /// One of `slots` consult slots under the root, held for a consultation; `None` while every

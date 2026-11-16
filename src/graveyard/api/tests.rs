@@ -25,8 +25,8 @@ fn no_summoner() -> Summoner<'static> {
         fn repos(&self) -> Result<Vec<crate::orca::spawn::Repo>, String> {
             Err("no Orca in tests".into())
         }
-        fn terminals_in(&self, _: &str) -> Vec<String> {
-            Vec::new()
+        fn who_works_in(&self, _: &str) -> Result<Vec<String>, String> {
+            Ok(Vec::new())
         }
         fn pr_state(&self, _: &str, _: std::time::Instant) -> Option<String> {
             None

@@ -613,6 +613,33 @@ impl PlanRun<'_> {
                 }
                 Ok(StepStatus::Done(Some(note)))
             }
+            Step::CheckFree { path } => {
+                let terminals = backend
+                    .orca(
+                        &crate::orca::commands::terminal_list_args(),
+                        TASK_CREATE_TIMEOUT,
+                    )
+                    .and_then(from_result::<crate::orca::TerminalList>)
+                    .map_err(|e| e.to_string());
+                let workers = backend
+                    .orca(
+                        &crate::orca::commands::worker_list_args(None),
+                        TASK_CREATE_TIMEOUT,
+                    )
+                    .and_then(from_result::<crate::orca::WorkerList>)
+                    .map(|list| list.workers)
+                    .map_err(|e| e.to_string());
+                match crate::worktrees::who_works_in(path, terminals, workers) {
+                    Ok(who) if who.is_empty() => Ok(StepStatus::Done(None)),
+                    Ok(who) => Err(format!(
+                        "{} started working in {path} meanwhile; nothing was launched",
+                        who.join(", ")
+                    )),
+                    Err(e) => Err(format!(
+                        "can't tell whether anyone works in {path} ({e}); nothing was launched"
+                    )),
+                }
+            }
             Step::DirenvAllow => {
                 let Some(path) = self.ctx.worktree_path.clone() else {
                     return Ok(StepStatus::Skipped("no worktree path".into()));
