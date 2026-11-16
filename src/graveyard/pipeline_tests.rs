@@ -713,9 +713,7 @@ fn scratch_end_to_end() {
         root: default_root(),
         sources,
         inputs: Inputs::default(),
-        // A live eulogy too, when asked for: it costs a Haiku call.
-        voice: std::env::var_os("GRAVEYARD_E2E_EULOGY")
-            .map(|_| super::eulogy::Voice::from_env(&Sources::from_env())),
+        voice: None,
         now_ms: now + embalm::GRACE_MS,
     };
     let report = embalm::run(&job);

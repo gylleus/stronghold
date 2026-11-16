@@ -188,7 +188,7 @@ fn a_eulogy_goes_from_pending_to_written_through_the_sandboxed_call() {
     assert_eq!(manifest(&fx, &ghost.ghost_id).eulogy, EulogyState::Pending);
     assert_eq!(
         fx.graveyard.eulogies_due(10).unwrap(),
-        [ghost.ghost_id.clone()]
+        std::slice::from_ref(&ghost.ghost_id)
     );
 
     let text = fx
