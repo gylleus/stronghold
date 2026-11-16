@@ -307,8 +307,10 @@ output.
   under 30 days old.
 - A reburial rewrites it only when the transcripts, reports, death or finish changed, keeping the
   old one as `eulogy-<n>.md`. The old one stays shown until the new one lands.
-- A snapshot of a dwarf still alive gets none.
-- At most 20 eulogies are written in a rolling hour.
+- A snapshot of a dwarf still alive gets none. "Alive" means its terminal, one of its sessions or
+  its worktree is live.
+- At most 20 eulogies are written in a rolling hour. An unreadable call log allows none.
+- Without the Claude CLI, ghosts go without eulogies rather than wait for one.
 
 `stronghold graveyard eulogy <ghost_id> [--dry-run]` rewrites one by hand (`--dry-run` prints the
 prompt and input instead).

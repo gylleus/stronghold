@@ -159,9 +159,11 @@ fn unheaded(line: &str) -> &str {
 /// like.
 fn invisible(c: char) -> bool {
     matches!(c,
-        '\u{ad}' | '\u{34f}' | '\u{61c}' | '\u{180e}' | '\u{200b}'..='\u{200f}'
-        | '\u{202a}'..='\u{202e}' | '\u{2060}'..='\u{206f}' | '\u{feff}'
-        | '\u{fff9}'..='\u{fffb}' | '\u{e0000}'..='\u{e007f}')
+        '\u{ad}' | '\u{34f}' | '\u{600}'..='\u{605}' | '\u{61c}' | '\u{6dd}' | '\u{70f}'
+        | '\u{8e2}' | '\u{180e}' | '\u{200b}'..='\u{200f}' | '\u{202a}'..='\u{202e}'
+        | '\u{2060}'..='\u{206f}' | '\u{feff}' | '\u{fff9}'..='\u{fffb}' | '\u{110bd}'
+        | '\u{110cd}' | '\u{13430}'..='\u{1343f}' | '\u{1bca0}'..='\u{1bca3}'
+        | '\u{1d173}'..='\u{1d17a}' | '\u{e0000}'..='\u{e007f}')
 }
 
 /// One piece of evidence: scrubbed whole, without control or invisible characters, cut to
@@ -359,19 +361,41 @@ pub fn context_key(m: &Manifest) -> String {
     format!("{:x}", sha2::Sha256::digest(context.to_string()))
 }
 
-/// Whether `m`'s ghost is owed a eulogy: none was written for its latest burial, the context
-/// changed since the one on disk, tries are left, its latest burial is at or after `since_ms`,
-/// and it isn't a snapshot of a dwarf still alive. `alive` holds the live node ids; without it
-/// a snapshot, manual or aging burial can't be decided, and the answer is `None`.
-fn owed(
-    m: &Manifest,
-    has_eulogy: bool,
-    alive: Option<&BTreeSet<String>>,
-    since_ms: i64,
-) -> Option<bool> {
+/// Who is alive, from a current terminal list: a burial of any of them is a snapshot, not a
+/// death.
+#[derive(Debug, Default, Clone)]
+pub struct Alive {
+    /// Node ids (`term:…`, `dispatch:…`).
+    pub nodes: BTreeSet<String>,
+    /// Session ids mapped to live terminals.
+    pub sessions: BTreeSet<String>,
+    /// Worktree paths with a live terminal.
+    pub worktrees: BTreeSet<String>,
+}
+
+impl Alive {
+    /// Whether `m`'s dwarf still lives: its node, one of its own sessions or its worktree does.
+    /// A CLI burial knows only the worktree, so the node alone can't tell.
+    fn holds(&self, m: &Manifest) -> bool {
+        self.nodes.contains(&m.orca.node_id)
+            || m.sessions
+                .iter()
+                .any(|s| s.role != Role::Lineage && self.sessions.contains(&s.id))
+            || m.worktree
+                .path
+                .as_ref()
+                .is_some_and(|p| self.worktrees.contains(p))
+    }
+}
+
+/// Whether `m`'s ghost is owed a eulogy: none was written for its latest burial, nor was one
+/// written or given up on for the same context, tries are left, its latest burial is at or
+/// after `since_ms`, and it isn't a snapshot of a dwarf still alive. Without `alive` a
+/// snapshot, manual or aging burial can't be decided, and the answer is `None`.
+fn owed(m: &Manifest, alive: Option<&Alive>, since_ms: i64) -> Option<bool> {
     let burial = m.reburied_at_ms.len();
     let latest = m.reburied_at_ms.last().copied().unwrap_or(m.buried_at_ms);
-    let unchanged = has_eulogy && m.eulogy_key.as_deref() == Some(context_key(m).as_str());
+    let unchanged = m.eulogy_key.as_deref() == Some(context_key(m).as_str());
     if m.eulogy_burial == Some(burial)
         || unchanged
         || m.eulogy_attempts >= MAX_ATTEMPTS
@@ -380,14 +404,13 @@ fn owed(
         return Some(false);
     }
     match m.death.cause {
-        Cause::Snapshot | Cause::Manual | Cause::Aging => {
-            alive.map(|alive| !alive.contains(&m.orca.node_id))
-        }
+        Cause::Snapshot | Cause::Manual | Cause::Aging => alive.map(|alive| !alive.holds(m)),
         _ => Some(true),
     }
 }
 
-/// A ghost was buried again while its eulogy was spoken: that eulogy is for the burial before.
+/// A ghost was buried again, with new context, while its eulogy was spoken: that eulogy is for
+/// the burial before.
 #[derive(Debug, thiserror::Error)]
 #[error("buried again while its eulogy was spoken")]
 pub struct Reburied;
@@ -397,30 +420,47 @@ pub struct Reburied;
 #[error("{0:#}")]
 pub struct Unspoken(anyhow::Error);
 
-/// The hour's calls are spent.
+/// No call may be made now, for any ghost.
 #[derive(Debug, thiserror::Error)]
-#[error("the limit of {CALLS_PER_HOUR} eulogies an hour is reached")]
-pub struct Capped;
+pub enum NoCall {
+    #[error("the limit of {CALLS_PER_HOUR} eulogies an hour is reached")]
+    Capped,
+    /// The log of the hour's calls can't be read or written, so the limit can't be kept.
+    #[error("the eulogy call log is unusable: {0}")]
+    Log(String),
+}
+
+/// A eulogy and the context it was spoken from.
+#[derive(Debug)]
+pub struct Spoken {
+    pub text: String,
+    pub key: String,
+}
 
 impl Voice {
-    /// Fails with [`Capped`] when the hour's calls are spent; with `take`, spends one.
+    /// Fails with [`NoCall`] when the hour's calls are spent or their log is unusable (only a
+    /// missing log is empty); with `take`, spends one.
     fn call(&self, now_ms: i64, take: bool) -> Result<()> {
-        store::private_dir(&self.home)?;
-        let lock = store::lock(&self.home, "calls.lock")?;
-        lock.lock()?;
+        let unusable = |e: String| anyhow::Error::new(NoCall::Log(e));
         let path = self.home.join(CALLS_FILE);
-        let mut calls: Vec<i64> = fs::read(&path)
-            .ok()
-            .and_then(|bytes| serde_json::from_slice(&bytes).ok())
-            .unwrap_or_default();
+        store::private_dir(&self.home).map_err(|e| unusable(e.to_string()))?;
+        let lock = store::lock(&self.home, "calls.lock").map_err(|e| unusable(e.to_string()))?;
+        lock.lock().map_err(|e| unusable(e.to_string()))?;
+        let mut calls: Vec<i64> = match fs::read(&path) {
+            Ok(bytes) => serde_json::from_slice(&bytes)
+                .map_err(|e| unusable(format!("{}: {e}", path.display())))?,
+            Err(e) if e.kind() == io::ErrorKind::NotFound => Vec::new(),
+            Err(e) => return Err(unusable(format!("{}: {e}", path.display()))),
+        };
         // A call from the future (the clock went back) doesn't hold the limit.
         calls.retain(|at| (0..HOUR_MS).contains(&(now_ms - at)));
         if calls.len() >= CALLS_PER_HOUR {
-            return Err(Capped.into());
+            return Err(NoCall::Capped.into());
         }
         if take {
             calls.push(now_ms);
-            store::write_private(&path, &serde_json::to_vec(&calls)?)?;
+            let bytes = serde_json::to_vec(&calls)?;
+            store::write_private(&path, &bytes).map_err(|e| unusable(e.to_string()))?;
         }
         Ok(())
     }
@@ -429,25 +469,32 @@ impl Voice {
 impl Graveyard {
     /// The evidence a living ghost's eulogy is written from.
     pub fn eulogy_evidence(&self, ghost_id: &str) -> Result<String> {
+        Ok(self.read_for_eulogy(ghost_id)?.0)
+    }
+
+    /// The evidence for a ghost's eulogy and the key of its context.
+    fn read_for_eulogy(&self, ghost_id: &str) -> Result<(String, String)> {
         let _lock = store::lock_ghosts_shared(&self.root)?;
         let (_, dir, manifest) = self.load_existing(ghost_id)?;
-        Ok(evidence(&dir, &manifest))
+        Ok((evidence(&dir, &manifest), context_key(&manifest)))
     }
 
     /// Writes a living ghost's eulogy with `voice`, keeping an earlier one as `eulogy-<n>.md`.
     /// The hour's limit is checked and the try counted before Haiku is asked, so a try that
     /// can't be counted is never paid for; one of the hour's calls is spent only on the call.
-    /// `None` when the ghost was buried again meanwhile: its new eulogy is due. A failure from
-    /// Haiku itself is an [`Unspoken`] error.
+    /// `None` when the ghost was buried again meanwhile with new context: its new eulogy is
+    /// due. A failure from Haiku itself is an [`Unspoken`] error, and no call at all a
+    /// [`NoCall`].
     pub fn write_eulogy(&self, ghost_id: &str, voice: &Voice) -> Result<Option<String>> {
         let now = crate::control::server::now_ms;
         voice.call(now(), false)?;
         let burial = self.count_try(ghost_id)?;
-        let spoken = self.eulogy_evidence(ghost_id).and_then(|evidence| {
+        let spoken = self.read_for_eulogy(ghost_id).and_then(|(evidence, key)| {
             voice.call(now(), true)?;
-            voice
+            let text = voice
                 .speak(&evidence)
-                .map_err(|e| anyhow::Error::new(Unspoken(e)))
+                .map_err(|e| anyhow::Error::new(Unspoken(e)))?;
+            Ok(Spoken { text, key })
         });
         self.record_eulogy(ghost_id, burial, spoken)
     }
@@ -465,16 +512,16 @@ impl Graveyard {
     }
 
     /// Records what was spoken for `burial`: the eulogy, marked written with the burial and
-    /// context it is for, or a failure (see [`Self::record_failure`]). Nothing if the ghost was
-    /// buried again since.
+    /// context it is for, or a failure (see [`Self::record_failure`]). A reburial since keeps
+    /// the eulogy when its context is the same; with new context, nothing is recorded.
     pub(super) fn record_eulogy(
         &self,
         ghost_id: &str,
         burial: usize,
-        spoken: Result<String>,
+        spoken: Result<Spoken>,
     ) -> Result<Option<String>> {
-        let text = match spoken {
-            Ok(text) => text,
+        let spoken = match spoken {
+            Ok(spoken) => spoken,
             Err(e) => {
                 if let Err(marking) = self.record_failure(ghost_id, burial) {
                     log::warn!("graveyard: marking the eulogy of {ghost_id} failed: {marking:#}");
@@ -483,29 +530,31 @@ impl Graveyard {
             }
         };
         let written = self.update(ghost_id, |dir, manifest| {
-            if manifest.reburied_at_ms.len() != burial {
+            let latest = manifest.reburied_at_ms.len();
+            if latest != burial && context_key(manifest) != spoken.key {
                 return Err(Reburied.into());
             }
             // The new text is on disk before the old one moves aside.
             let mut new = store::temp_in(dir)?;
-            new.write_all(format!("{text}\n").as_bytes())?;
+            new.write_all(format!("{}\n", spoken.text).as_bytes())?;
             new.as_file().sync_all()?;
             keep_earlier(dir)?;
             new.persist(dir.join(EULOGY_FILE))?;
             manifest.eulogy = EulogyState::Written;
-            manifest.eulogy_burial = Some(burial);
-            manifest.eulogy_key = Some(context_key(manifest));
+            manifest.eulogy_burial = Some(latest);
+            manifest.eulogy_key = Some(spoken.key.clone());
             Ok(())
         });
         match written {
-            Ok(()) => Ok(Some(text)),
+            Ok(()) => Ok(Some(spoken.text)),
             Err(e) if e.is::<Reburied>() => Ok(None),
             Err(e) => Err(e.context(format!("the eulogy of {ghost_id}"))),
         }
     }
 
     /// After a failed try, a pending eulogy stays pending while tries are left; then it is
-    /// settled: written when an earlier eulogy stands, failed otherwise.
+    /// settled (written when an earlier eulogy stands, failed otherwise), and the context it
+    /// failed on is kept, so a reburial with nothing new buys no more tries.
     fn record_failure(&self, ghost_id: &str, burial: usize) -> Result<()> {
         let _lock = store::lock_ghosts(&self.root)?;
         let (entry, dir, mut manifest) = self.load_existing(ghost_id)?;
@@ -513,6 +562,18 @@ impl Graveyard {
             && manifest.eulogy == EulogyState::Pending
             && manifest.eulogy_attempts >= MAX_ATTEMPTS
         {
+            manifest.eulogy = settled(&dir);
+            manifest.eulogy_key = Some(context_key(&manifest));
+            self.save(&dir, &entry.dir, &manifest)?;
+        }
+        Ok(())
+    }
+
+    /// Settles a pending eulogy without a call: written when one stands, failed otherwise.
+    pub(super) fn settle_eulogy(&self, ghost_id: &str) -> Result<()> {
+        let _lock = store::lock_ghosts(&self.root)?;
+        let (entry, dir, mut manifest) = self.load_existing(ghost_id)?;
+        if manifest.eulogy == EulogyState::Pending {
             manifest.eulogy = settled(&dir);
             self.save(&dir, &entry.dir, &manifest)?;
         }
@@ -525,23 +586,18 @@ impl Graveyard {
     pub(super) fn eulogy_owed(
         &self,
         ghost_id: &str,
-        alive: Option<&BTreeSet<String>>,
+        alive: Option<&Alive>,
         since_ms: i64,
     ) -> Result<bool> {
         self.owed_entry(&self.entry(ghost_id)?, alive, since_ms)
     }
 
-    fn owed_entry(
-        &self,
-        entry: &IndexEntry,
-        alive: Option<&BTreeSet<String>>,
-        since_ms: i64,
-    ) -> Result<bool> {
+    fn owed_entry(&self, entry: &IndexEntry, alive: Option<&Alive>, since_ms: i64) -> Result<bool> {
         let _lock = store::lock_ghosts(&self.root)?;
         let (dir, mut manifest) = self
             .load(entry)?
             .with_context(|| format!("the folder of {} is gone", entry.ghost_id))?;
-        match owed(&manifest, has_eulogy(&dir), alive, since_ms) {
+        match owed(&manifest, alive, since_ms) {
             Some(true) => return Ok(true),
             None => return Ok(false),
             Some(false) => {}
@@ -569,24 +625,22 @@ impl Graveyard {
     }
 
     /// Living ghosts still owed a eulogy (see [`owed`]), newest death first, at most `limit`.
-    /// Only pending ones can be: those passed over that are no longer owed are settled.
+    /// Only pending ones can be, and every pending one no longer owed is settled on the way,
+    /// past the limit too: that takes no call.
     pub(super) fn eulogies_due(
         &self,
         limit: usize,
-        alive: Option<&BTreeSet<String>>,
+        alive: Option<&Alive>,
         since_ms: i64,
     ) -> Result<Vec<String>> {
         let mut due = Vec::new();
         for entry in self.list()? {
-            if due.len() == limit {
-                break;
-            }
             if entry.eulogy != EulogyState::Pending {
                 continue;
             }
             match self.owed_entry(&entry, alive, since_ms) {
-                Ok(true) => due.push(entry.ghost_id),
-                Ok(false) => {}
+                Ok(true) if due.len() < limit => due.push(entry.ghost_id),
+                Ok(_) => {}
                 Err(e) => log::debug!("graveyard: eulogy of {}: {e:#}", entry.ghost_id),
             }
         }
