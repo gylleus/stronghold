@@ -985,6 +985,7 @@ mod tests {
         Burial {
             node_id: node.into(),
             ghost_of: None,
+            face: node.into(),
             label: node.into(),
             since_ms: died_ms - SLACK_MS,
             died_ms,
@@ -1144,5 +1145,137 @@ mod tests {
             &Spot::Landing(0),
         );
         assert_eq!(on_surface.len(), 2);
+    }
+
+    fn risen_yard(risen_ago_ms: i64) -> (Yard, Scene, ClanSnapshot) {
+        use super::super::layout_tests::{id, scene, snapshot};
+        let now = crate::control::server::now_ms();
+        let mut s = snapshot();
+        let mut risen = crate::risen::fixture("loose");
+        risen.ghost_id = "g2".into();
+        risen.risen_at_ms = now - risen_ago_ms;
+        s.risen.insert(id("loose"), risen);
+        let mut yard = Yard::default();
+        yard.set_dead(Arc::new(plot(4)));
+        yard.tick(&s, now, 0.0);
+        (yard, scene(&s), s)
+    }
+
+    #[test]
+    fn a_risen_dwarf_climbs_out_of_its_grave_once() {
+        use super::super::layout_tests::id;
+        let now = crate::control::server::now_ms();
+        let (mut yard, scene, _) = risen_yard(10 * 60_000);
+        let loose = id("loose");
+        let grave = slot_foot(scene.graveyard.unwrap(), 2);
+        assert_eq!(
+            yard.start_rising(&scene, &loose, true, now, 1.0, false),
+            Some(grave)
+        );
+        assert!(yard.stones()[2].cracked);
+        assert_eq!(
+            yard.start_rising(&scene, &loose, true, now, 1.1, false),
+            None
+        );
+        let (pos, ground) = yard.climbing(&loose, &scene, 30.0, 1.3).unwrap();
+        assert_eq!(ground, grave.y);
+        assert!(
+            pos.y > grave.y - 15.0,
+            "still partly in the ground: {pos:?}"
+        );
+        assert!(
+            yard.climbing(&loose, &scene, 30.0, 1.0 + CLIMB_S + 0.1)
+                .is_none()
+        );
+    }
+
+    #[test]
+    fn only_a_newly_risen_dwarf_climbs() {
+        use super::super::layout_tests::id;
+        let now = crate::control::server::now_ms();
+        let (mut yard, scene, _) = risen_yard(10 * 60_000);
+        assert_eq!(
+            yard.start_rising(&scene, &id("loose"), false, now, 1.0, false),
+            None
+        );
+        let (mut yard, scene, _) = risen_yard(5_000);
+        assert!(
+            yard.start_rising(&scene, &id("loose"), false, now, 1.0, false)
+                .is_some()
+        );
+        assert_eq!(
+            yard.start_rising(&scene, &id("idle"), true, now, 1.0, false),
+            None
+        );
+    }
+
+    #[test]
+    fn under_reduced_motion_nothing_climbs_or_floats() {
+        use super::super::layout_tests::id;
+        let now = crate::control::server::now_ms();
+        let (mut yard, scene, s) = risen_yard(1_000);
+        let loose = id("loose");
+        assert_eq!(
+            yard.start_rising(&scene, &loose, true, now, 1.0, true),
+            None
+        );
+        assert!(yard.is_rising(&loose));
+        assert!(yard.climbing(&loose, &scene, 30.0, 1.2).is_none());
+        yard.bury(
+            &scene,
+            &id("gone"),
+            &mourner_of("gone"),
+            &body(),
+            &Spot::Landing(0),
+            now,
+            2.0,
+            true,
+        );
+        yard.tick(&s, now, 2.0);
+        assert!(!yard.animating(now, 2.0), "no ghost floats");
+        assert_eq!(yard.stones()[0].key, "gone");
+        assert_eq!(yard.stones()[0].up, 1.0, "its stone just appears");
+    }
+
+    #[test]
+    fn a_pending_stone_sinks_away_when_no_ghost_line_comes() {
+        use super::super::layout_tests::id;
+        let now = crate::control::server::now_ms();
+        let (mut yard, scene, s) = risen_yard(10 * 60_000);
+        yard.bury(
+            &scene,
+            &id("gone"),
+            &mourner_of("gone"),
+            &body(),
+            &Spot::Landing(0),
+            now,
+            2.0,
+            true,
+        );
+        yard.tick(&s, now + PENDING_MS - SINK_MS / 2, 2.0);
+        assert!((yard.stones()[0].up - 0.5).abs() < 0.01);
+        assert!(yard.animating(now + PENDING_MS - SINK_MS / 2, 2.0));
+        yard.tick(&s, now + PENDING_MS + 1, 2.0);
+        assert_ne!(yard.stones()[0].key, "gone");
+    }
+
+    fn mourner_of(name: &str) -> Mourner {
+        Mourner {
+            label: name.into(),
+            ghost_of: None,
+            face: name.into(),
+            released_at_ms: None,
+        }
+    }
+
+    fn body() -> Body {
+        Body {
+            at: pos2(0.5, 0.5),
+            size: 30.0,
+            facing_right: true,
+            alpha: 1.0,
+            look: crate::ui::dwarf::Look::from_seed(1),
+            seed: 0,
+        }
     }
 }

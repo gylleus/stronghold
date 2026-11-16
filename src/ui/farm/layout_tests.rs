@@ -1313,7 +1313,10 @@ fn a_removed_dwarf_floats_up_to_the_graveyard_unless_it_is_never_buried() {
     let after = scene(&s);
     farm.bury(&after, &s, 1.0, || false);
     assert_eq!(farm.falls.len(), 1, "the Lorekeeper falls");
-    assert!(farm.yard.animating(super::now_ms(), 1.0), "the worker's ghost floats up");
+    assert!(
+        farm.yard.animating(super::now_ms(), 1.0),
+        "the worker's ghost floats up"
+    );
     farm.yard.tick(&s, super::now_ms(), 1.0);
     let stones = farm.yard.stones();
     assert_eq!(stones.len(), 1);

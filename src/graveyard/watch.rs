@@ -123,10 +123,7 @@ fn first_line(text: &str) -> Option<String> {
 /// Reads the plot, reusing what `cache` read for ghosts whose index line hasn't changed, and
 /// says whether every ghost's folder could be read. One that couldn't isn't cached, so the next
 /// read tries it again.
-fn read(
-    graveyard: &Graveyard,
-    cache: &mut HashMap<String, Grave>,
-) -> anyhow::Result<(Plot, bool)> {
+fn read(graveyard: &Graveyard, cache: &mut HashMap<String, Grave>) -> anyhow::Result<(Plot, bool)> {
     let entries = graveyard.list()?;
     let mut graves = Vec::with_capacity(entries.len());
     let mut kept = HashMap::new();
@@ -337,7 +334,13 @@ mod tests {
         assert_eq!(plot.graves[0].ending, Ending::Finished);
         assert!(whole, "a folder that is gone stays gone");
         let missing = Graveyard::open_with_home(root.join("missing"), None).unwrap();
-        assert!(read(&missing, &mut HashMap::new()).unwrap().0.graves.is_empty());
+        assert!(
+            read(&missing, &mut HashMap::new())
+                .unwrap()
+                .0
+                .graves
+                .is_empty()
+        );
     }
 
     #[test]
