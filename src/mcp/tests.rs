@@ -439,6 +439,7 @@ fn tools_list_has_every_tool_with_schemas_and_annotations() {
         "press_key",
         "close_agents",
         "park_agents",
+        "bury",
         "broadcast_to_coordinators",
         "whip_status",
         "set_whip",
@@ -544,6 +545,7 @@ fn tools_list_has_every_tool_with_schemas_and_annotations() {
         "press_key",
         "close_agents",
         "park_agents",
+        "bury",
         "broadcast_to_coordinators",
         "set_whip",
         "whip_agents",
@@ -2943,6 +2945,36 @@ fn park_agents_parks_or_wakes_and_reports_each() {
         text(&r).contains("woke, back in the live clan"),
         "{}",
         text(&r)
+    );
+}
+
+#[test]
+fn bury_queues_live_dwarves_and_reports_each() {
+    let reply = json!({"queued": 1, "results": [
+        {"agent": "term:a", "id": "term:a", "label": "Dwarf A", "ok": true},
+        {"agent": "king", "id": "king", "label": "King", "ok": false,
+         "error": "not a dwarf to bury"},
+    ]});
+    let mut server = McpServer::new(FakeControl::default().reply("graveyard_bury", Ok(reply)));
+    let r = call(
+        &mut server,
+        "bury",
+        json!({"ids": ["term:a", "king"], "note": "before the refactor"}),
+    );
+    assert!(!is_error(&r));
+    assert_eq!(
+        server.control().calls,
+        vec![(
+            "graveyard_bury".to_string(),
+            json!({"ids": ["term:a", "king"], "note": "before the refactor"})
+        )]
+    );
+    let t = text(&r);
+    assert!(t.contains("Dwarf A: queued for burial"), "{t}");
+    assert!(t.contains("King: not buried: not a dwarf to bury"), "{t}");
+    assert!(
+        t.ends_with("1 queued; the embalmer buries them within a minute."),
+        "{t}"
     );
 }
 

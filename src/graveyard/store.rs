@@ -138,7 +138,7 @@ pub fn inside(dir: &Path, rel: &str) -> Result<PathBuf> {
 }
 
 /// A lock file under the root.
-fn lock(root: &Path, name: &str) -> io::Result<File> {
+pub(super) fn lock(root: &Path, name: &str) -> io::Result<File> {
     OpenOptions::new()
         .create(true)
         .truncate(false)

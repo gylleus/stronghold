@@ -381,6 +381,9 @@ impl StrongholdApp {
                 );
             }
             ControlCommand::Park { agents, park } => self.control_park(&agents, park),
+            ControlCommand::GraveyardBury { agents, note } => {
+                self.control_graveyard_bury(&agents, note.as_deref())
+            }
             ControlCommand::Whip { agents, stalled } => {
                 return self.control_whip(&agents, stalled, reply);
             }
@@ -662,6 +665,7 @@ impl StrongholdApp {
         }
         log::info!("control API: closing sessions: {:?}", plan.steps);
         self.stop_envoy_if_closed(&plan);
+        self.certify_closing(&plan);
         let ids = self.submit_control_actions(
             plan.actions(),
             reply,

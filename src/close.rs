@@ -396,7 +396,7 @@ pub fn tab_companions(
 }
 
 /// Other live terminals in `handle`'s Orca tab.
-fn tab_siblings<'a>(handle: &str, terminals: &'a [Terminal]) -> Vec<&'a Terminal> {
+pub(crate) fn tab_siblings<'a>(handle: &str, terminals: &'a [Terminal]) -> Vec<&'a Terminal> {
     let Some(tab_id) = terminals
         .iter()
         .find(|t| t.handle == handle)

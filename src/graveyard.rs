@@ -15,10 +15,17 @@
 pub mod api;
 mod browse;
 mod capture;
+mod certify;
 mod cli;
 mod consult;
+pub mod embalm;
 mod epitaph;
 pub mod manifest;
+#[cfg(test)]
+mod pipeline_tests;
+pub mod queue;
+pub mod reconcile;
+pub mod removal;
 mod retention;
 pub mod scrub;
 mod store;
@@ -35,6 +42,7 @@ use anyhow::{Context, Result, bail};
 use sha2::Digest;
 
 pub use browse::{Filter, GhostDetail, GhostLine, GhostView, SessionView, cause_names};
+pub use certify::{Evidence, certify};
 pub use cli::run_cli;
 pub use consult::{Consultation, Runner};
 pub use manifest::{
@@ -97,6 +105,10 @@ pub struct AlreadyBuried {
     pub ghost_id: String,
 }
 
+/// Every session found for the dwarf was an SDK run (`claude -p`): there is no dwarf to bury.
+#[derive(Debug, thiserror::Error)]
+#[error("only helper sessions (claude -p) were found; nothing to bury")]
+pub struct OnlyHelpers;
 /// No living ghost has this id.
 #[derive(Debug, thiserror::Error)]
 #[error("no ghost {ghost_id}")]
@@ -204,6 +216,11 @@ impl Graveyard {
             .collect())
     }
 
+    /// The latest line of every ghost, forgotten ones included.
+    pub(crate) fn all_entries(&self) -> Result<Vec<IndexEntry>> {
+        self.index().latest()
+    }
+
     fn entry(&self, ghost_id: &str) -> Result<IndexEntry> {
         self.list()?
             .into_iter()
@@ -281,7 +298,12 @@ impl Graveyard {
             mut found,
             mut warnings,
             named,
+            helpers,
+            unreadable,
         } = finding;
+        if found.is_empty() && helpers > 0 && unreadable == 0 {
+            return Err(OnlyHelpers.into());
+        }
         let all = self.index().latest()?;
         let entries: Vec<&IndexEntry> = all.iter().filter(|e| e.agent == cert.agent).collect();
         // Only sessions named for this dwarf (certificate, session map) tie it to a ghost; a
@@ -404,7 +426,7 @@ impl Graveyard {
         );
         // A folder the index gives another ghost, or whose manifest is someone else's or
         // unreadable, is taken. One with no manifest was left by a failed burial: reuse it.
-        for dir in std::iter::once(base.clone()).chain((2..).map(|n| format!("{base}-{n}"))) {
+        for dir in std::iter::once(base.clone()).chain((2..100).map(|n| format!("{base}-{n}"))) {
             if index.iter().any(|e| e.dir == dir && e.ghost_id != ghost_id) {
                 continue;
             }
@@ -414,7 +436,10 @@ impl Graveyard {
                 _ => {}
             }
         }
-        unreachable!("the folder suffixes never run out")
+        bail!(
+            "no free folder for {ghost_id} under {}",
+            self.root.join(&base).display()
+        )
     }
 
     /// Buries a dwarf: copies its soul, writes its manifest and epitaph, and indexes it. Burying
@@ -651,6 +676,15 @@ fn build_manifest(
     let now = crate::control::server::now_ms();
     let raw_kickoff = kickoff_of(found);
     let main = found.iter().find(|f| f.role == Role::Main);
+    let stand_in = !cert.node_id.starts_with("term:")
+        && existing.is_some_and(|m| m.orca.node_id.starts_with("term:"));
+    // An older death (an aging burial dated to the last write) never replaces a newer one.
+    // Nor does a worktree cleanup days after a real death: it only adds the archive and HEAD.
+    let latest_death = existing.map(|m| &m.death).filter(|d| {
+        d.at_ms > cert.died_at_ms
+            || cert.cause == Cause::WorktreeRemoved
+                && matches!(d.cause, Cause::Closed | Cause::Finished | Cause::Vanished)
+    });
     let old_worktree = existing.map(|m| m.worktree.clone()).unwrap_or_default();
     let old_orca = existing.map(|m| m.orca.clone()).unwrap_or_default();
 
@@ -716,10 +750,12 @@ fn build_manifest(
             .clone()
             .or_else(|| existing.and_then(|m| m.name.clone()))
             .or_else(|| raw_kickoff.and_then(epitaph::name_from_kickoff)),
+        // A pane's or worktree's certificate only stands in for the terminal's; its label (a
+        // folder name) doesn't replace the dwarf's.
         label: Some(cert.label.clone())
-            .filter(|l| !l.is_empty())
+            .filter(|l| !l.is_empty() && !stand_in)
             .or_else(|| existing.map(|m| m.label.clone()))
-            .unwrap_or_default(),
+            .unwrap_or_else(|| cert.label.clone()),
         agent: cert.agent,
         model: main
             .and_then(|f| f.facts.model.clone())
@@ -735,7 +771,11 @@ fn build_manifest(
             .or_else(|| worktree.path.as_deref().and_then(crate::model::repo_of)),
         worktree,
         orca: OrcaInfo {
-            node_id: existing.map_or_else(|| cert.node_id.clone(), |m| m.orca.node_id.clone()),
+            // A terminal's node id beats a pane's or a worktree's, which only stand in for it.
+            node_id: existing
+                .map(|m| m.orca.node_id.clone())
+                .filter(|old| old.starts_with("term:") || !cert.node_id.starts_with("term:"))
+                .unwrap_or_else(|| cert.node_id.clone()),
             handle: cert.handle.clone().or(old_orca.handle),
             pane_key: cert.pane_key.clone().or(old_orca.pane_key),
             run_id: cert.run_id.clone().or(old_orca.run_id),
@@ -744,8 +784,8 @@ fn build_manifest(
         },
         links,
         death: Death {
-            at_ms: cert.died_at_ms,
-            cause: cert.cause,
+            at_ms: latest_death.map_or(cert.died_at_ms, |d| d.at_ms),
+            cause: latest_death.map_or(cert.cause, |d| d.cause),
             finish,
             last_status: cert
                 .last_status
@@ -753,6 +793,10 @@ fn build_manifest(
                 .or(extras.last_status)
                 .map(|s| scrub::scrub(&s))
                 .or_else(|| existing.and_then(|m| m.death.last_status.clone())),
+            note: latest_death
+                .and_then(|d| d.note.clone())
+                .or_else(|| cert.note.as_deref().map(scrub::scrub))
+                .or_else(|| existing.and_then(|m| m.death.note.clone())),
         },
         kickoff,
         last_words: main

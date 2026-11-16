@@ -2147,6 +2147,23 @@ fn execute_with_policy(
                         }
                     }
                 };
+                // The dwarves that ran here are certified while the worktree still exists, and
+                // before the last safety checks so nothing slow sits between them and the
+                // removal. A panic here must not skip the branch restore below.
+                let data = log.parent().unwrap_or(Path::new("."));
+                let held = if tidied.is_ok() {
+                    let root = crate::graveyard::default_root();
+                    let archive = removal.archive_path.as_deref();
+                    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                        bury_before_removal(client, data, root.as_deref(), &w, archive, now_ms())
+                    }))
+                    .unwrap_or_else(|_| {
+                        log::error!("graveyard: certifying {} panicked", w.path);
+                        Vec::new()
+                    })
+                } else {
+                    Vec::new()
+                };
                 let tidied = tidied.and_then(|()| {
                     sweep
                         .check()
@@ -2175,6 +2192,13 @@ fn execute_with_policy(
                         },
                     },
                 };
+                let removed = !Path::new(&w.path).exists();
+                let released = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                    crate::graveyard::removal::release(data, &held, removed, now_ms());
+                }));
+                if released.is_err() {
+                    log::error!("graveyard: releasing certificates for {} panicked", w.path);
+                }
                 // Branch restoration must still run if removal consumed the entry budget.
                 drop(_budget);
                 if let Some(saved) = saved {
@@ -2196,6 +2220,58 @@ fn execute_with_policy(
         done.push(removal);
     }
     Ok(done)
+}
+
+/// How long the removal hook waits for Orca's terminal list.
+const TERMINAL_LIST_TIMEOUT: Duration = Duration::from_secs(3);
+
+/// Holds graveyard certificates for the dwarves that ran in `w`, in the data dir `data`, and
+/// returns their queue ids.
+fn bury_before_removal(
+    client: &OrcaClient,
+    data: &Path,
+    root: Option<&Path>,
+    w: &Worktree,
+    archive: Option<&str>,
+    now_ms: i64,
+) -> Vec<String> {
+    let removing = crate::graveyard::removal::Removing {
+        path: &w.path,
+        orca_id: &w.id,
+        branch: w.branch_name(),
+        archive,
+    };
+    let panes = crate::graveyard::removal::panes_in(data, &removing);
+    if panes.is_empty() {
+        return Vec::new();
+    }
+    // Without a whole terminal list no pane can be told dead, so none is certified.
+    let listed = client
+        .clone()
+        .timeout(TERMINAL_LIST_TIMEOUT)
+        .terminal_list();
+    let live_panes = match listed {
+        Ok(list) if !list.truncated => list
+            .terminals
+            .iter()
+            .filter_map(crate::claude::sessions::HookMappings::pane_key)
+            .collect(),
+        Ok(_) => {
+            log::warn!(
+                "graveyard: terminal list truncated before removing {}",
+                w.path
+            );
+            return Vec::new();
+        }
+        Err(e) => {
+            log::warn!(
+                "graveyard: no terminal list before removing {}: {e}",
+                w.path
+            );
+            return Vec::new();
+        }
+    };
+    crate::graveyard::removal::hold(data, root, &removing, panes, &live_panes, now_ms)
 }
 
 /// `notes` in the [agents dir](crate::paths::agents_dir), where a removed worktree's notes

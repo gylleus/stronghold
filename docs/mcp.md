@@ -53,6 +53,7 @@ Every tool returns a compact, chat-ready text block. Most also return `structure
 | `press_key` | `id`, `key`: `enter` \| `esc` \| `interrupt` | `enter` / `esc` / `interrupt` | destructive |
 | `close_agents` | `ids`, `whole_tab` (default false), `dry_run` (**default true**) | `close` | destructive |
 | `park_agents` | `ids`, `wake` (default false) | `park` | destructive |
+| `bury` | `ids`, `note?` | `graveyard_bury` | destructive |
 | `broadcast_to_coordinators` | `text`, plus `runs` or `all: true` | `broadcast` | destructive |
 | `whip_status` | `limit` (log entries, default 10) | `whip` | read-only |
 | `set_whip` | `enabled`, `dry_run`, `notify` (at least one) | `whip_settings` | destructive, idempotent |
@@ -293,6 +294,11 @@ restarts; an agent whose terminal closes is dropped from it. Parking is separate
 the agent's output says): a parked agent keeps whatever state Orca reports.
 
 ### Graveyard
+
+Every dwarf Stronghold closes, finishes or removes the worktree of is buried on its own: a death
+certificate goes to `<data dir>/graveyard-queue.jsonl`, and the app's embalmer copies the dwarf's
+sessions into a ghost in the background. `bury` does the same for live dwarves without closing
+them (a snapshot); the King, subagents, the Envoy and maintenance passes are never buried.
 
 The graveyard tools read and write `$STRONGHOLD_GRAVEYARD_DIR` (else `<agents dir>/graveyard`)
 themselves, so they work while the app is down; the `graveyard_*` control methods run the same

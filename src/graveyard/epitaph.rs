@@ -127,6 +127,9 @@ pub fn render(m: &Manifest) -> String {
             m.death.cause.label()
         );
     }
+    if let Some(note) = &m.death.note {
+        let _ = writeln!(out, "- Note: {}", note.replace('\n', " "));
+    }
     if let Some(status) = &m.death.last_status {
         let _ = writeln!(out, "- Last status: {}", status.replace('\n', " / "));
     }
