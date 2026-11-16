@@ -1,7 +1,7 @@
-//! The archive, the graveyard and the temple share a compact surface strip, independent of
-//! tunnel scale.
+//! The temple and archive share a compact surface strip, independent of tunnel scale. The
+//! graveyard stands at the far end of the landing while the queue leaves it room.
 use super::{
-    layout::{CELL, CommsRoom},
+    layout::{CELL, CommsRoom, Scene},
     sprites::Sprites,
     world::{GOLD, STONE, STONE_DARK, WOOD, WOOD_DARK},
 };
@@ -11,14 +11,8 @@ pub(super) fn height() -> f32 {
     64.0
 }
 
-/// The fenced graveyard plot, in texels.
-pub(super) const GRAVEYARD_W: f32 = 96.0;
-pub(super) const GRAVEYARD_H: f32 = 30.0;
-/// The plot and the gap before it, which push the rune stone and temple right.
-const GRAVEYARD_SPAN: f32 = GRAVEYARD_W + 8.0;
-
 pub(super) fn width(envoy: bool) -> f32 {
-    GRAVEYARD_SPAN + if envoy { 262.0 } else { 98.0 }
+    if envoy { 262.0 } else { 98.0 }
 }
 
 pub(super) fn scale(size: Vec2, px: f32, envoy: bool) -> f32 {
@@ -29,37 +23,58 @@ pub(super) fn scale(size: Vec2, px: f32, envoy: bool) -> f32 {
         .max(0.01)
 }
 
-/// What stands on the surface strip, left to right: the archive, the graveyard, and with the
-/// Envoy its rune stone and temple.
-pub(super) struct Buildings {
-    pub comms: Option<CommsRoom>,
-    pub ledger: Option<Rect>,
-    pub graveyard: Option<Rect>,
-}
-
-pub(super) fn buildings(rect: Rect, ground: f32, px: f32, envoy: bool) -> Buildings {
+pub(super) fn buildings(
+    rect: Rect,
+    ground: f32,
+    px: f32,
+    envoy: bool,
+) -> (Option<CommsRoom>, Option<Rect>) {
     let left = rect.left() + 8.0 * px;
     let room = |x, w| Rect::from_min_max(pos2(x, ground - 48.0 * px), pos2(x + w * px, ground));
-    let archive = room(left, 82.0);
-    let graveyard = Rect::from_min_max(
-        pos2(archive.right() + 8.0 * px, ground - GRAVEYARD_H * px),
-        pos2(archive.right() + GRAVEYARD_SPAN * px, ground),
-    );
-    let temple_left = left + GRAVEYARD_SPAN * px;
     let comms = envoy.then(|| {
         // Leave room for the stone's orbiting runes between both roof overhangs.
-        let chamber = room(temple_left + 166.0 * px, 80.0);
+        let chamber = room(left + 166.0 * px, 80.0);
         CommsRoom {
             chamber,
-            receiver: pos2(temple_left + 124.0 * px, ground),
+            receiver: pos2(left + 124.0 * px, ground),
             px,
         }
     });
-    Buildings {
-        comms,
-        ledger: Some(archive),
-        graveyard: Some(graveyard),
-    }
+    let archive = room(left, 82.0);
+    (comms, Some(archive))
+}
+
+/// The fenced graveyard plot, in texels.
+pub(super) const GRAVEYARD_W: f32 = 96.0;
+pub(super) const GRAVEYARD_H: f32 = 30.0;
+/// Between the landing's last place and the plot, in texels.
+const GRAVEYARD_GAP: f32 = 8.0;
+
+/// The graveyard at the far end of `scene`'s landing, at the surface scale `px`, when the
+/// landing left of it still holds everyone waiting with places to spare: two while it stands,
+/// three for it to come back (`shown` says whether it stood last time), so a queue at the edge
+/// doesn't make it flicker.
+pub(super) fn graveyard(scene: &Scene, px: f32, shown: bool) -> Option<Rect> {
+    let right = scene.landing.right();
+    let left = right - GRAVEYARD_W * px;
+    let landing = left - GRAVEYARD_GAP * px - scene.landing.left();
+    let spare = if shown { 2 } else { 3 };
+    (landing > 0.0
+        && super::landing::capacity(scene, landing) >= super::landing::queue_len(scene) + spare)
+        .then(|| {
+            Rect::from_min_max(
+                pos2(left, scene.surface_y - GRAVEYARD_H * px),
+                pos2(right, scene.surface_y),
+            )
+        })
+}
+
+/// The landing left of `plot`.
+pub(super) fn landing_beside(landing: Rect, plot: Rect, px: f32) -> Rect {
+    Rect::from_min_max(
+        landing.min,
+        pos2(plot.left() - GRAVEYARD_GAP * px, landing.max.y),
+    )
 }
 
 pub(super) fn paint_building(
