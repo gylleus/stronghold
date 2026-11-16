@@ -2,10 +2,11 @@
 //! `cargo run --example graveyard -- OUT_DIR`.
 //!
 //! Writes the plot with stones in mixed states (dark and light, small and large holds, a
-//! close-up and a hover card), the Graveyard window with a eulogy, a dead dwarf's ghost floating
-//! up to it, a risen dwarf climbing out of its grave, and the window's summon plans. All data is
-//! synthetic: the window reads a graveyard, session dirs and a git repo written to temp dirs, Orca
-//! is faked, and the app's spawn is held so nothing is ever launched.
+//! close-up and a hover card), the plot in holds with queues from 800 to 2400 wide, the
+//! Graveyard window with a eulogy, a dead dwarf's ghost floating up to it, a risen dwarf
+//! climbing out of its grave, and the window's summon plans. All data is synthetic: the window
+//! reads a graveyard, session dirs and a git repo written to temp dirs, Orca is faked, and the
+//! app's spawn is held so nothing is ever launched.
 #[path = "support/headless.rs"]
 mod headless;
 
@@ -61,9 +62,18 @@ fn main() {
             Some(3.2),
         );
         window(&gpu, &format!("{out}/window-{theme}.png"), dark);
+        // (name, size, dwarves at work, their repos, dwarves waiting)
+        for (name, size, dwarves, repos, waiting) in [
+            ("1100", [1100, 900], 20, 4, 2),
+            ("1100-px3.5", [1100, 1000], 5, 1, 2),
+            ("800", [800, 650], 8, 2, 5),
+            ("2400", [2400, 1300], 20, 4, 2),
+        ] {
+            let path = format!("{out}/hold-{name}-{theme}.png");
+            hold(&gpu, &path, dark, size, dwarves, repos, waiting);
+        }
     }
     hover(&gpu, &format!("{out}/surface-hover.png"));
-    full_queue(&gpu, &format!("{out}/surface-full-queue.png"));
     ghost(&gpu, &out);
     rising(&gpu, &out);
     summon(&gpu, &out);
@@ -299,24 +309,51 @@ fn hover(gpu: &headless::Gpu, path: &str) {
     println!("{path}");
 }
 
-/// A narrow hold whose queue leaves the landing no places to spare: the graveyard gives way and
-/// the landing keeps every place it had.
-fn full_queue(gpu: &headless::Gpu, path: &str) {
-    let mut snapshot = clan();
-    for i in 0..8 {
+/// A hold `size` big with the Envoy live, `dwarves` at work across `repos`, `waiting` in the
+/// queue and three dead.
+fn hold(
+    gpu: &headless::Gpu,
+    path: &str,
+    dark: bool,
+    size: [u32; 2],
+    dwarves: usize,
+    repos: usize,
+    waiting: usize,
+) {
+    let mut snapshot = ClanSnapshot::default();
+    snapshot
+        .nodes
+        .push(node("king", NodeKind::King, NodeState::Idle));
+    snapshot
+        .nodes
+        .push(node("envoy", NodeKind::Envoy, NodeState::Idle));
+    for i in 0..dwarves {
+        let mut dwarf = node(
+            &format!("dwarf-{i}"),
+            NodeKind::Terminal,
+            NodeState::Working,
+        );
+        dwarf.worktree_path = Some(format!(
+            "/tmp/graveyard-fixture/orca/workspaces/repo-{}/dwarf-{i}",
+            i % repos
+        ));
+        snapshot.nodes.push(dwarf);
+    }
+    for i in 0..waiting {
         snapshot.nodes.push(node(
             &format!("waiting-{i}"),
             NodeKind::Terminal,
             NodeState::NeedsInput,
         ));
     }
+    let mut dead = plot();
+    dead.graves.truncate(3);
     let mut farm = FarmView::new();
     farm.set_reduce_motion(false);
-    farm.set_graveyard(Arc::new(plot()));
+    farm.set_graveyard(Arc::new(dead));
     let mut clan = ClanView::new();
     clan.sync(&snapshot);
-    let ctx = context(true);
-    let size = [420, 600];
+    let ctx = context(dark);
     let frames = (0..12).map(|f| headless::input(size, 30.0 + f as f64 * 0.04, vec![]));
     gpu.capture(&ctx, size, frames, path, |ui| {
         farm.show(ui, &snapshot, &mut clan);

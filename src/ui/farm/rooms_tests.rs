@@ -212,7 +212,7 @@ fn frame(s: &ClanSnapshot, plan: &mut RoomPlan, now_ms: i64) -> Scene {
     frame_in(s, plan, now_ms, RECT)
 }
 
-fn frame_in(s: &ClanSnapshot, plan: &mut RoomPlan, now_ms: i64, rect: Rect) -> Scene {
+pub(super) fn frame_in(s: &ClanSnapshot, plan: &mut RoomPlan, now_ms: i64, rect: Rect) -> Scene {
     let input = FarmInput {
         attention: &[],
         snapshot: s,

@@ -469,7 +469,8 @@ side view with sky above the surface, the throne row beneath it, and galleries i
 building, which share a compact strip (`src/ui/farm/surface.rs`, `ledger.rs`). The dead are
 buried up there, on the mountainside under the sky:
 
-- **The plot:** a fenced graveyard on the surface strip, beside the Ledger archive, as
+- **The plot:** a fenced graveyard on the surface strip after the buildings (the archive, then the
+  rune stone and temple when the Envoy is live), as
   `Scene.graveyard: Option<Rect>` next to `Scene.ledger`. It keeps its own scale, like the other
   surface buildings, so it stays usable in a packed hold.
 - **Gravestones:**
