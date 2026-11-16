@@ -69,6 +69,7 @@ impl Step {
 pub struct Item {
     pub fallen: Fallen,
     pub held: bool,
+    pub warnings: Vec<String>,
     pub step: Step,
     pub launch: Option<String>,
     pub prompt: String,
@@ -83,7 +84,10 @@ pub struct Plan {
 }
 
 pub fn wake(f: &Fallen, template: &str) -> String {
-    if f.row.state == NodeState::Idle {
+    if !matches!(
+        f.row.state,
+        NodeState::Working | NodeState::Stalled | NodeState::NeedsInput
+    ) {
         return String::new();
     }
     let role = match f.row.dwarf.kind {
@@ -94,7 +98,7 @@ pub fn wake(f: &Fallen, template: &str) -> String {
         .into(),
         Some(NodeKind::Coordinator) => format!(
             concat!(
-                "Rebind with orca orchestration run-use --id {}. Call fallen_dwarves to find your ",
+                "Rebind with orca orchestration run-use --id {}. Call fallen_dwarves with include_settled=true to find your ",
                 "raised workers, then put each back on the bus with spawn_session mode worker and ",
                 "terminal set to its new handle."
             ),
@@ -169,8 +173,17 @@ pub fn build(
         let step = step(&fallen, c, worktrees, retry);
         let mut item = Item {
             prompt: wake(&fallen, template),
+            held: fallen.status == Status::Pending && fallen.held_since.is_some(),
+            warnings: if fallen
+                .row
+                .session()
+                .is_some_and(|id| c.sleeping_wakes.get(id) == Some(&true))
+            {
+                vec!["Don't open its old tab in Orca after raising; Orca would resume the same session a second time".into()]
+            } else {
+                Vec::new()
+            },
             fallen,
-            held: false,
             step,
             launch: None,
             ghost_id: None,
@@ -207,12 +220,20 @@ fn step(f: &Fallen, c: &Census, worktrees: &[crate::orca::spawn::Worktree], retr
     match f.status {
         Status::Raised => return blocked("already raised"),
         Status::Dismissed => return blocked("dismissed"),
+        Status::Released => return blocked("released to normal graveyard reconciliation"),
         Status::Attempted if !retry => {
             return blocked(
                 "previous raise attempted; inspect its outcome and dry-run explicit ids with retry=true",
             );
         }
         _ => {}
+    }
+    if f.held_since.is_some() {
+        return blocked(
+            f.held_reason
+                .as_deref()
+                .unwrap_or("held by uncertain session ownership"),
+        );
     }
     if row.dwarf.kind == Some(NodeKind::Envoy) {
         return blocked(
@@ -245,6 +266,20 @@ fn step(f: &Fallen, c: &Census, worktrees: &[crate::orca::spawn::Worktree], retr
         return blocked(
             "Codex session cwd differs from its worktree root or is unknown; exact-directory recovery is required",
         );
+    }
+    if let Some(worktree) = worktrees
+        .iter()
+        .find(|w| Some(w.id.as_str()) == row.dwarf.orca_worktree_id.as_deref())
+        && !same_branch(row.dwarf.branch.as_deref(), worktree.branch.as_deref())
+    {
+        return blocked(format!(
+            "the worktree is now on {}",
+            worktree
+                .branch
+                .as_deref()
+                .map(|b| b.strip_prefix("refs/heads/").unwrap_or(b))
+                .unwrap_or("an unknown branch")
+        ));
     }
     if !worktree_registered(row, worktrees) {
         return blocked("Orca no longer registers this exact worktree");
@@ -290,7 +325,12 @@ pub fn worktree_registered(row: &Row, worktrees: &[crate::orca::spawn::Worktree]
         Some(w.id.as_str()) == row.dwarf.orca_worktree_id.as_deref()
             && same_path(&w.path, row.path())
             && !w.is_archived
+            && same_branch(row.dwarf.branch.as_deref(), w.branch.as_deref())
     })
+}
+fn same_branch(saved: Option<&str>, current: Option<&str>) -> bool {
+    let short = |b: &str| b.strip_prefix("refs/heads/").unwrap_or(b).to_owned();
+    saved.is_none_or(|a| current.is_some_and(|b| short(a) == short(b)))
 }
 pub fn valid_session(row: &Row) -> Result<()> {
     let identity = row.identity.as_ref().context("session identity unknown")?;
@@ -409,6 +449,7 @@ impl Guard {
             event.id = format!("raised:{}:{}", f.id, f.attempts);
             crate::history::History::new(&self.dir).append(&[event])?;
             f.status = Status::Raised;
+            f.settled_at_ms = Some(now);
         }
         s.save()
     }

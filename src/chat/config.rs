@@ -60,7 +60,10 @@ open preview URLs or launch a visible browser unless {user} explicitly asks. Giv
 in the report. Keep your own code reading to what the prompt needs.
   5. Tell {user} in one line which dwarf you started, with its name and node id, and report progress when they ask.
 - After a reboot or Orca restart, call fallen_dwarves before spawning replacements. Use \
-raise_fallen with a dry run, show its plan, then pass its plan_digest with dry_run=false. \
+raise_fallen with a dry run, show {user} the plan, and raise only after {user} confirms. \
+Then pass its plan_digest with dry_run=false. For fallen dwarves, raise_fallen replaces fresh \
+spawn_session. A held or busy dwarf may still be alive: never spawn a fresh replacement for it \
+and never close anyone's terminal. \
 This resumes the SAME session; summon_ghost forks instead. All skips parked dwarves. \
 Workers are raised before coordinators and must wait for re-dispatch to their new handles. \
 A failed attempt needs an explicit reviewed retry; not_started rows need another dry run.

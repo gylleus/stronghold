@@ -28,12 +28,15 @@ pub struct Census {
     pub runtime: String,
     pub runtime_started_ms: Option<i64>,
     pub fresh: bool,
+    pub detection_error: Option<String>,
     pub terminals: Vec<Terminal>,
     pub workers: Vec<Worker>,
     pub identities: BTreeMap<String, Evidence>,
     pub bare: BTreeSet<String>,
     pub settings: BTreeMap<String, (Option<String>, Option<String>)>,
     pub processes: BTreeMap<String, super::processes::Tree>,
+    pub user_processes: Vec<super::processes::UserProcess>,
+    pub sleeping_wakes: BTreeMap<String, bool>,
     pub boot_ms: Option<i64>,
     pub now: i64,
 }
@@ -70,9 +73,18 @@ impl Census {
             .fallen;
         let mut known = known.clone();
         seed_raised(&mut known, &saved, &terminals, &before, now);
-        let (identities, settings) = identify(&terminals, &bare, &known, sources, now);
+        let mut detection_errors = Vec::new();
+        let sleeping = sleeping().unwrap_or_else(|e| {
+            detection_errors.push(format!("saved Orca sessions unavailable: {e:#}"));
+            BTreeMap::new()
+        });
+        let (identities, settings) = identify(&terminals, &bare, &known, sources, now, &sleeping);
+        let sleeping_wakes = wake_map(&sleeping);
         let workers = client.worker_list(None)?.workers;
-        let process_trees = super::processes::sample(&client, &terminals).unwrap_or_default();
+        let process_sample = super::processes::sample(&client, &terminals).unwrap_or_else(|| {
+            detection_errors.push("user process census unavailable".into());
+            Default::default()
+        });
         let runtime_started_ms = runtime_started(&before);
         ensure!(
             runtime(&client)? == before,
@@ -82,11 +94,14 @@ impl Census {
             runtime: before,
             runtime_started_ms,
             fresh: true,
+            detection_error: (!detection_errors.is_empty()).then(|| detection_errors.join("; ")),
             terminals,
             workers,
             identities,
             settings,
-            processes: process_trees,
+            processes: process_sample.trees,
+            user_processes: process_sample.user,
+            sleeping_wakes,
             bare,
             boot_ms: boot_time(),
             now,
@@ -110,6 +125,41 @@ impl Census {
         })
     }
     pub fn uncertainty(&self, row: &Row) -> Option<String> {
+        if let Some(error) = &self.detection_error {
+            return Some(error.clone());
+        }
+        if row
+            .session()
+            .is_some_and(|id| self.sleeping_wakes.get(id) == Some(&false))
+        {
+            return Some("Orca can automatically wake this saved session during worktree restoration; let Orca restore it before considering a replacement".into());
+        }
+        for process in &self.user_processes {
+            if row
+                .session()
+                .is_some_and(|id| super::processes::names_session(&process.command, id))
+                || (super::processes::agent(&process.command)
+                    && process
+                        .terminal
+                        .as_ref()
+                        .and_then(|h| self.identities.get(h))
+                        .filter(|e| e.problem.is_none())
+                        .and_then(|e| e.identity.as_ref())
+                        .is_none_or(|i| row.session().is_none_or(|id| id == i.id))
+                    && process
+                        .cwd
+                        .as_ref()
+                        .is_some_and(|cwd| under(cwd, row.path())))
+            {
+                return Some(format!(
+                    "session may be running in {}",
+                    process
+                        .terminal
+                        .clone()
+                        .unwrap_or_else(|| format!("external process {}", process.pid))
+                ));
+            }
+        }
         let Some(boundary) = self.restart_boundary(row) else {
             return Some("restart time is unavailable; cannot exclude a resumed session".into());
         };
@@ -145,7 +195,7 @@ impl Census {
                     tree.is_some_and(|p| {
                         p.commands
                             .iter()
-                            .any(|command| command.split_whitespace().any(|arg| arg == id))
+                            .any(|command| super::processes::names_session(command, id))
                     })
                 });
                 let same_agent = matches!(
@@ -163,6 +213,9 @@ impl Census {
             .map(|t| format!("session identity is uncertain on {}", t.handle))
     }
     pub fn restart_boundary(&self, row: &Row) -> Option<i64> {
+        if row.lost_in_runtime.is_some() {
+            return row.restart_at_ms;
+        }
         self.boot_ms
             .filter(|at| *at > row.last_seen_ms)
             .or(self.runtime_started_ms)
@@ -261,6 +314,9 @@ pub(super) fn seed_raised(
 
 fn under(path: impl AsRef<Path>, worktree: &str) -> bool {
     let path = path.as_ref();
+    if worktree.is_empty() {
+        return false;
+    }
     path.starts_with(worktree)
         || fs::canonicalize(path)
             .ok()
@@ -280,8 +336,38 @@ pub fn transcript_modified(row: &Row) -> Option<i64> {
 }
 
 pub fn detect(state: &mut State, c: &Census, closed: &[crate::graveyard::queue::Entry]) {
-    if !c.fresh || c.runtime.is_empty() {
+    if !c.fresh || c.runtime.is_empty() || c.detection_error.is_some() {
         return;
+    }
+    for f in state
+        .fallen
+        .values_mut()
+        .filter(|f| f.status == Status::Pending)
+    {
+        if f.row.session().is_some_and(|id| c.session_running(id)) {
+            f.status = Status::Released;
+            f.settled_at_ms = Some(c.now);
+            f.held_since = None;
+            f.held_reason = None;
+            continue;
+        }
+        if f.row.lost_in_runtime.is_none() {
+            f.row.restart_at_ms = (f.restart_id == c.runtime)
+                .then(|| c.restart_boundary(&f.row))
+                .flatten();
+            f.row.lost_in_runtime = Some(f.restart_id.clone());
+        }
+        let reason = if c.has_handle(f.row.handle()) {
+            Some("original terminal is still present".into())
+        } else {
+            c.uncertainty(&f.row)
+        };
+        if reason.is_none() {
+            f.held_since = None;
+        } else {
+            f.held_since.get_or_insert(c.now);
+        }
+        f.held_reason = reason;
     }
     state.roster.retain(|_, row| {
         if closed.iter().any(|e| {
@@ -307,12 +393,13 @@ pub fn detect(state: &mut State, c: &Census, closed: &[crate::graveyard::queue::
         if row.runtime_id == c.runtime {
             return false;
         }
-        if row.session().is_some_and(|id| c.session_live(id)) {
-            return !row.session().is_some_and(|id| c.session_running(id));
+        if row.session().is_some_and(|id| c.session_running(id)) {
+            return false;
         }
-        if c.uncertainty(row).is_some() {
-            return true;
-        }
+        let held_reason = c.uncertainty(row);
+        let mut lost = row.clone();
+        lost.restart_at_ms = c.restart_boundary(row);
+        lost.lost_in_runtime = Some(c.runtime.clone());
         let reboot = c.boot_ms.filter(|at| *at > row.last_seen_ms);
         let f = Fallen {
             id: row.id(),
@@ -323,7 +410,10 @@ pub fn detect(state: &mut State, c: &Census, closed: &[crate::graveyard::queue::
             } else {
                 Restart::OrcaRestart
             },
-            row: row.clone(),
+            row: lost,
+            held_since: held_reason.as_ref().map(|_| c.now),
+            held_reason,
+            settled_at_ms: None,
             status: Status::Pending,
             attempts: 0,
             raised_as: None,
@@ -406,12 +496,12 @@ fn identify(
     known: &BTreeMap<String, Row>,
     sources: &Sources,
     now: i64,
+    sleeping: &BTreeMap<String, Saved>,
 ) -> (BTreeMap<String, Evidence>, Settings) {
     let hooks = hook::load_hook_mappings(&sources.data_dir.join(hook::SESSION_MAP_FILE));
     let locator = SessionLocator::new(&sources.claude_projects);
     let claude = locator.map_terminals_at(terminals, Some(&hooks), now);
     let codex = RolloutLocator::new(&sources.codex_sessions).map_terminals(terminals, now);
-    let sleeping = sleeping().unwrap_or_default();
     let mut out = BTreeMap::new();
     let mut settings = BTreeMap::new();
     for t in terminals {
@@ -481,6 +571,7 @@ fn identify(
     (out, settings)
 }
 struct Saved {
+    wake: Option<bool>,
     identity: Identity,
     agent: crate::orca::AgentIdentity,
     worktree: Option<String>,
@@ -509,7 +600,10 @@ fn sleeping() -> Result<BTreeMap<String, Saved>> {
     let out = crate::subprocess::output(&mut command, &[], std::time::Duration::from_secs(3))?;
     ensure!(out.status.success(), "sleeping store unavailable");
     let v: Value = serde_json::from_slice(&out.stdout)?;
-    Ok(v["sleepingAgentSessionsByPaneKey"]
+    Ok(saved_records(&v))
+}
+fn saved_records(v: &Value) -> BTreeMap<String, Saved> {
+    v["sleepingAgentSessionsByPaneKey"]
         .as_object()
         .into_iter()
         .flatten()
@@ -521,6 +615,7 @@ fn sleeping() -> Result<BTreeMap<String, Saved>> {
                 (
                     key.clone(),
                     Saved {
+                        wake: saved_wake(r, key, v),
                         identity: Identity {
                             id,
                             path: p["transcriptPath"].as_str().map(str::to_owned),
@@ -535,7 +630,77 @@ fn sleeping() -> Result<BTreeMap<String, Saved>> {
                 )
             })
         })
-        .collect())
+        .collect()
+}
+
+fn wake_map(saved: &BTreeMap<String, Saved>) -> BTreeMap<String, bool> {
+    let mut wakes = BTreeMap::new();
+    for saved in saved.values() {
+        if let Some(tab_only) = saved.wake {
+            wakes
+                .entry(saved.identity.id.clone())
+                .and_modify(|only| *only &= tab_only)
+                .or_insert(tab_only);
+        }
+    }
+    wakes
+}
+
+// Orca's worktree activation drops completed/old records before considering restoration.
+fn saved_wake(r: &Value, key: &str, v: &Value) -> Option<bool> {
+    let stable_tab = key
+        .split_once(':')
+        .filter(|(_, leaf)| {
+            leaf.len() == 36
+                && leaf.bytes().enumerate().all(|(i, b)| match i {
+                    8 | 13 | 18 | 23 => b == b'-',
+                    14 => (b'1'..=b'5').contains(&b),
+                    19 => b"89ab".contains(&b),
+                    _ => b.is_ascii_digit() || (b'a'..=b'f').contains(&b),
+                })
+        })
+        .map(|(tab, _)| tab);
+    if r["providerSession"]["key"] == "session_id"
+        && r["providerSession"]["id"].as_str().is_some_and(|id| {
+            stable_tab.is_some_and(|tab| tab.strip_prefix("structured-agent-session-") == Some(id))
+        })
+    {
+        return None;
+    }
+    let done = r["state"] == "done";
+    let origin = r["origin"].as_str();
+    let interrupted = if r["mainAgent"].is_object() && r["mainAgent"]["state"] != "done" {
+        false
+    } else if let Some(outcome) = r["mainAgent"]["outcome"].as_str() {
+        matches!(
+            outcome,
+            "cancellation" | "superseded" | "failure" | "interruption" | "unconfirmed"
+        )
+    } else {
+        done && r["interrupted"] == true
+    };
+    let tab_sleep =
+        origin == Some("worktree-sleep") && (!done || r["restoreOnTabOpenOnly"] == true);
+    let completed = done && origin != Some("quit") && !(origin == Some("live") && interrupted);
+    let stale = !done
+        && r["capturedAt"]
+            .as_i64()
+            .zip(r["updatedAt"].as_i64())
+            .is_some_and(|(captured, updated)| captured.saturating_sub(updated) > 30 * 60 * 1000);
+    if (done && origin.is_none()) || stale || (completed && !tab_sleep) {
+        return None;
+    }
+    let tab = r["tabId"].as_str().or(stable_tab);
+    let tab_present = tab.is_some_and(|tab| {
+        v["tabsByWorktree"]
+            .as_object()
+            .into_iter()
+            .flat_map(|trees| trees.values())
+            .filter_map(Value::as_array)
+            .flatten()
+            .any(|t| t["id"] == tab)
+    });
+    Some(tab_sleep && (tab.is_none() || tab_present))
 }
 fn boot_time() -> Option<i64> {
     let out = Command::new("/usr/sbin/sysctl")
@@ -570,4 +735,65 @@ fn runtime_started(runtime: &str) -> Option<i64> {
         let at = m.created().or_else(|_| m.modified()).ok()?;
         i64::try_from(at.duration_since(std::time::UNIX_EPOCH).ok()?.as_millis()).ok()
     })
+}
+
+#[cfg(test)]
+mod wake_tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn saved_wakes_follow_completed_age_and_tab_rules() {
+        let v = json!({"tabsByWorktree":{"moved":{"id":"unused"},"other":[{"id":"tab"}]}});
+        let mut r =
+            json!({"origin":"live","state":"done","tabId":"tab","capturedAt":100,"updatedAt":0});
+        assert_eq!(saved_wake(&r, "tab:1", &v), None);
+        r["interrupted"] = json!(true);
+        assert_eq!(saved_wake(&r, "tab:1", &v), Some(false));
+        r["mainAgent"] = json!({"state":"done","outcome":"success"});
+        assert_eq!(saved_wake(&r, "tab:1", &v), None);
+        r["mainAgent"]["outcome"] = json!("failure");
+        assert_eq!(saved_wake(&r, "tab:1", &v), Some(false));
+        r["mainAgent"]["state"] = json!("working");
+        assert_eq!(saved_wake(&r, "tab:1", &v), None);
+        r["origin"] = json!("quit");
+        assert_eq!(saved_wake(&r, "tab:1", &v), Some(false));
+        r["origin"] = Value::Null;
+        assert_eq!(saved_wake(&r, "tab:1", &v), None);
+        r["state"] = json!("working");
+        r["capturedAt"] = json!(1_800_001);
+        assert_eq!(saved_wake(&r, "tab:1", &v), None);
+        r["capturedAt"] = json!(1_800_000);
+        assert_eq!(saved_wake(&r, "tab:1", &v), Some(false));
+        r["origin"] = json!("worktree-sleep");
+        assert_eq!(saved_wake(&r, "tab:1", &v), Some(true));
+        r["state"] = json!("done");
+        assert_eq!(saved_wake(&r, "tab:1", &v), None);
+        r["restoreOnTabOpenOnly"] = json!(true);
+        assert_eq!(saved_wake(&r, "tab:1", &v), Some(true));
+        assert_eq!(saved_wake(&r, "tab:1", &Value::Null), Some(false));
+        r["providerSession"] = json!({"key":"session_id","id":"native"});
+        assert_eq!(
+            saved_wake(
+                &r,
+                "structured-agent-session-native:00000000-0000-4000-8000-000000000000",
+                &v
+            ),
+            None
+        );
+    }
+
+    #[test]
+    fn automatic_wake_wins_over_tab_only_and_completed_records() {
+        let record = json!({"agent":"claude","providerSession":{"id":"same"},"tabId":"tab","origin":"worktree-sleep","state":"working"});
+        let mut v = json!({"tabsByWorktree":{"wt":[{"id":"tab"}]},"sleepingAgentSessionsByPaneKey":{"tab:1":record}});
+        assert_eq!(wake_map(&saved_records(&v)).get("same"), Some(&true));
+        v["sleepingAgentSessionsByPaneKey"]["tab:2"] =
+            v["sleepingAgentSessionsByPaneKey"]["tab:1"].clone();
+        v["sleepingAgentSessionsByPaneKey"]["tab:2"]["origin"] = json!("quit");
+        assert_eq!(wake_map(&saved_records(&v)).get("same"), Some(&false));
+        v["sleepingAgentSessionsByPaneKey"]["tab:2"]["origin"] = json!("live");
+        v["sleepingAgentSessionsByPaneKey"]["tab:2"]["state"] = json!("done");
+        assert_eq!(wake_map(&saved_records(&v)).get("same"), Some(&true));
+    }
 }

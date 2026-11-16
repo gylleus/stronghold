@@ -125,7 +125,10 @@ impl RaiseReply {
 }
 
 pub fn fallen() -> Result<FallenReply> {
-    let plan = current(&Sources::from_env(), None)?;
+    fallen_with(false)
+}
+pub fn fallen_with(include_settled: bool) -> Result<FallenReply> {
+    let plan = current(&Sources::from_env(), None, include_settled)?;
     let mut groups: BTreeMap<String, Vec<String>> = BTreeMap::new();
     for item in &plan.rows {
         groups
@@ -144,7 +147,7 @@ pub fn plan(ids: &[String], retry: bool) -> Result<Plan> {
         plan_digest: None,
     };
     args.validate()?;
-    current(&Sources::from_env(), Some(&args))
+    current(&Sources::from_env(), Some(&args), false)
 }
 pub fn raise(
     args: &Args,
@@ -162,7 +165,7 @@ pub fn raise(
         &sources,
         args,
         deadline,
-        &|| current(&sources, Some(args)),
+        &|| current(&sources, Some(args), false),
         launcher,
         progress,
     )
@@ -173,13 +176,25 @@ pub fn dismiss(ids: &[String]) -> Result<DismissReply> {
     store::private_dir(&sources.data_dir)?;
     let _batch = store::try_summon_lock(&sources.data_dir, "recovery-batch")?
         .context("being_raised: a raise or dismissal is already running")?;
-    let c = super::tracker::refresh(&sources)?;
+    let c = super::tracker::refresh(&sources);
+    dismiss_in(&sources, ids, c)
+}
+pub(super) fn dismiss_in(
+    sources: &Sources,
+    ids: &[String],
+    c: Result<super::live::Census>,
+) -> Result<DismissReply> {
     let mut s = Store::new(&sources.data_dir).lock()?;
     for id in ids {
         let f = s.state.fallen.get(id).context("unknown fallen id")?;
-        if matches!(f.status, Status::Raised | Status::Dismissed) {
+        if matches!(
+            f.status,
+            Status::Raised | Status::Dismissed | Status::Released
+        ) || f.held_since.is_some()
+        {
             continue;
         }
+        let c = c.as_ref().map_err(|e| anyhow::anyhow!("{e:#}"))?;
         ensure!(
             !f.row.session().is_some_and(|id| c.session_live(id)),
             "session is live; refusing dismissal"
@@ -193,7 +208,7 @@ pub fn dismiss(ids: &[String]) -> Result<DismissReply> {
             "previous launch terminal is present"
         );
     }
-    s.dismiss(ids, c.now)?;
+    s.dismiss(ids, crate::control::server::now_ms())?;
     Ok(DismissReply {
         dismissed: ids.to_vec(),
     })
@@ -203,7 +218,7 @@ fn select(all: &BTreeMap<String, Fallen>, args: &Args) -> Result<Vec<Fallen>> {
     if args.all {
         return Ok(all
             .values()
-            .filter(|f| f.status == Status::Pending && !f.row.parked)
+            .filter(|f| f.status == Status::Pending && !f.row.parked && f.held_since.is_none())
             .cloned()
             .collect());
     }
@@ -216,49 +231,34 @@ fn select(all: &BTreeMap<String, Fallen>, args: &Args) -> Result<Vec<Fallen>> {
         })
         .collect()
 }
-fn current(sources: &Sources, args: Option<&Args>) -> Result<Plan> {
+fn current(sources: &Sources, args: Option<&Args>, include_settled: bool) -> Result<Plan> {
     let census = super::tracker::refresh(sources);
     let s = Store::new(&sources.data_dir).lock()?;
     let mut warnings = Vec::new();
-    let mut held = BTreeMap::new();
-    let mut available = s.state.fallen.clone();
-    match &census {
-        Err(e) => warnings.push(format!("Recovery detection is held: {e:#}")),
-        Ok(c) => {
-            for row in s
-                .state
-                .roster
-                .values()
-                .filter(|r| r.runtime_id != c.runtime)
-            {
-                if let Some(reason) = c.uncertainty(row) {
-                    warnings.push(format!("{}: detection held: {reason}", row.dwarf.label));
-                    let id = row.id();
-                    held.insert(id.clone(), reason);
-                    available.entry(id.clone()).or_insert_with(|| Fallen {
-                        id,
-                        restart_id: c.runtime.clone(),
-                        at_ms: row.last_seen_ms,
-                        cause: if c.boot_ms.is_some_and(|at| at > row.last_seen_ms) {
-                            super::Restart::Reboot
-                        } else {
-                            super::Restart::OrcaRestart
-                        },
-                        row: row.clone(),
-                        status: Status::Pending,
-                        attempts: 0,
-                        raised_as: None,
-                        error: None,
-                    });
-                }
-            }
-        }
+    let available = &s.state.fallen;
+    if let Err(e) = &census {
+        warnings.push(format!("Recovery detection is held: {e:#}"));
     }
+    if let Ok(c) = &census
+        && let Some(error) = &c.detection_error
+    {
+        warnings.push(format!("Recovery detection is held: {error}"));
+    }
+    warnings.extend(
+        available
+            .values()
+            .filter(|f| matches!(f.status, Status::Pending | Status::Attempted))
+            .filter_map(|f| {
+                f.held_reason
+                    .as_ref()
+                    .map(|r| format!("{}: {r}", f.row.dwarf.label))
+            }),
+    );
     let rows = match args {
-        Some(a) => select(&available, a)?,
+        Some(a) => select(available, a)?,
         None => available
             .values()
-            .filter(|f| f.status != Status::Dismissed)
+            .filter(|f| include_settled || matches!(f.status, Status::Pending | Status::Attempted))
             .cloned()
             .collect(),
     };
@@ -277,14 +277,6 @@ fn current(sources: &Sources, args: Option<&Args>) -> Result<Plan> {
         &super::plan::template(),
     );
     plan.warnings = warnings;
-    for item in &mut plan.rows {
-        if let Some(reason) = held.get(&item.fallen.id) {
-            item.held = true;
-            item.step = super::plan::Step::Blocked {
-                reason: reason.clone(),
-            };
-        }
-    }
     if let Some(root) = crate::graveyard::default_root().filter(|p| p.is_dir())
         && let Ok(graveyard) = crate::graveyard::Graveyard::open(root)
         && let Ok(ghosts) = graveyard.list()
@@ -327,7 +319,15 @@ fn run_with(
     progress: &dyn Fn(Progress),
 ) -> Result<Value> {
     match method {
-        "fallen_dwarves" => Ok(serde_json::to_value(fallen()?)?),
+        "fallen_dwarves" => {
+            #[derive(serde::Deserialize, Default)]
+            #[serde(default, deny_unknown_fields)]
+            struct Read {
+                include_settled: bool,
+            }
+            let args: Read = read_args(params)?;
+            Ok(serde_json::to_value(fallen_with(args.include_settled)?)?)
+        }
         "dismiss_fallen" => {
             #[derive(serde::Deserialize)]
             #[serde(deny_unknown_fields)]
@@ -342,7 +342,7 @@ fn run_with(
             args.validate()?;
             if args.dry_run {
                 return Ok(
-                    json!({"dry_run":true,"plan":current(&Sources::from_env(),Some(&args))?}),
+                    json!({"dry_run":true,"plan":current(&Sources::from_env(),Some(&args),false)?}),
                 );
             }
             let launcher = launch
@@ -557,6 +557,7 @@ pub fn run_cli(args: &[String]) -> Option<Result<()>> {
         while let Some(arg) = args.get(i) {
             match arg.as_str() {
                 "--json" => {}
+                "--include-settled" => params["include_settled"] = json!(true),
                 "--dry-run" => params["dry_run"] = json!(true),
                 "--execute" => params["dry_run"] = json!(false),
                 "--all" => params["all"] = json!(true),
@@ -587,4 +588,21 @@ pub fn run_cli(args: &[String]) -> Option<Result<()>> {
         println!("{}", serde_json::to_string_pretty(&value)?);
         Ok(())
     })())
+}
+
+fn read_args<T: serde::de::DeserializeOwned + Default>(params: &Value) -> Result<T> {
+    Ok(if params.is_null() {
+        T::default()
+    } else {
+        serde_json::from_value(params.clone())?
+    })
+}
+#[cfg(test)]
+mod argument_tests {
+    #[test]
+    fn omitted_read_arguments_use_defaults() {
+        let args: std::collections::BTreeMap<String, bool> =
+            super::read_args(&serde_json::Value::Null).unwrap();
+        assert!(args.is_empty());
+    }
 }

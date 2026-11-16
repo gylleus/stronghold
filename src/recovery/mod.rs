@@ -46,6 +46,10 @@ pub struct Row {
     pub effort: Option<String>,
     pub parked: bool,
     pub state: NodeState,
+    #[serde(default)]
+    pub lost_in_runtime: Option<String>,
+    #[serde(default)]
+    pub restart_at_ms: Option<i64>,
 }
 
 impl Row {
@@ -86,6 +90,7 @@ pub enum Status {
     Attempted,
     Raised,
     Dismissed,
+    Released,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -100,4 +105,10 @@ pub struct Fallen {
     pub attempts: u32,
     pub raised_as: Option<String>,
     pub error: Option<String>,
+    #[serde(default)]
+    pub held_since: Option<i64>,
+    #[serde(default)]
+    pub held_reason: Option<String>,
+    #[serde(default)]
+    pub settled_at_ms: Option<i64>,
 }

@@ -496,13 +496,15 @@ leaves runs with an attendant alone.
 ## After a reboot or Orca restart
 
 Call `fallen_dwarves` before creating replacements for lost terminals. Use `raise_fallen`
-with a dry run, inspect its per-dwarf steps and exact commands, then confirm its digest.
+with a dry run, show Karl its per-dwarf steps and exact commands, and raise only after Karl
+confirms. For fallen dwarves, `raise_fallen` replaces fresh `spawn_session`. A held or busy
+dwarf may still be alive: never spawn a fresh replacement for it or close anyone's terminal.
 This continues the same Claude or Codex session in its original worktree. Do not use
 `summon_ghost` for a fallen dwarf whose original session still exists: summoning forks.
 
 Raise workers first, then their coordinator. A raised worker must not send messages using
 its old dispatch. The coordinator rebinds with `orca orchestration run-use --id <run>`,
-uses `fallen_dwarves` to find `raised_as` handles, and re-dispatches each worker through
+uses `fallen_dwarves {include_settled: true}` to find `raised_as` handles, and re-dispatches each worker through
 `spawn_session` mode `worker`, `terminal: <new handle>`. Workers commit WIP and wait for
 that dispatch. Background processes, subscriptions and unanswered questions need checking.
 

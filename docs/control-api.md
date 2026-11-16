@@ -874,10 +874,15 @@ See [dwarf progress summaries](dwarf-status-summaries.md).
 ### `fallen_dwarves`, `raise_fallen`, `dismiss_fallen`
 
 These methods implement same-session restart recovery. `fallen_dwarves {}` returns
-`{groups, plan: {rows, plan_digest, duplicates, warnings}}`. Each row contains `fallen` (saved
-identity, restart, status, attempts and raised handle), `held`, `step`, `launch`, `prompt`, `ghost_id`.
+`{groups, plan: {rows, plan_digest, duplicates, warnings}}`. By default only pending and
+attempted rows are listed. `{include_settled: true}` includes recent raised/dismissed/released
+rows; the app prunes settled rows after 30 days. Each row contains `fallen` (saved
+identity, restart, status, attempts and raised handle), `held`, `warnings`, `step`, `launch`, `prompt`, `ghost_id`.
 `held: true` marks an old roster row whose absence is not proven; its blocked reason names
-the evidence needed. It cannot be raised or dismissed until detection resolves.
+the evidence needed. It cannot be raised until detection resolves. Held rows are persisted
+with `held_since` and `held_reason`; dismissing one sets `released` and lifts its burial hold
+without a restart certificate. P2 then reconciles ordinary vanished sessions. Seven days of
+being held releases it the same way, even if Orca remains unreachable.
 Steps are `free`, `retry`, `busy` (with `who`), `worktree_missing`, `session_missing`, or
 `blocked` (with `reason`). Files are private `<data>/roster.json` and `<data>/fallen.json`.
 
@@ -898,14 +903,14 @@ launcher (`myr-yukl.12`); Inspector and Lorekeeper schedule new passes. See the 
 recovery section for identity, occupancy, cwd and external Orca-wake limitations.
 
 In-app background callers use typed `recovery::api::{fallen, plan, raise, dismiss}`;
-`raise` takes an `Instant` deadline and progress callback and returns `RaiseReply` with
+`fallen_with(true)` includes recent settled rows. `raise` takes an `Instant` deadline and progress callback and returns `RaiseReply` with
 typed refusal and row statuses. `call_with` exposes the same operations as JSON.
 The launcher submits `ControlCommand::Raise(Launch, Duration)` to
 the existing app command channel; do not call it on the UI thread. A 30-minute dialog
 batch can finish all confirmed rows while preserving worker/coordinator order.
 
 The CLI prints JSON (the optional `--json` flag is explicit but equivalent).
-CLI equivalents: `stronghold fallen --json`, `stronghold fallen raise --all --dry-run`,
+CLI equivalents: `stronghold fallen --json [--include-settled]`, `stronghold fallen raise --all --dry-run`,
 `stronghold fallen raise --ids <comma-separated-ids> --execute --plan-digest <digest>`,
 and `stronghold fallen dismiss --ids <ids>`. Testing must set scratch
 `STRONGHOLD_DATA_DIR`, `STRONGHOLD_GRAVEYARD_DIR`, and `STRONGHOLD_AGENTS_DIR` in the same command.

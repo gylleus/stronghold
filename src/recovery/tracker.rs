@@ -32,8 +32,13 @@ impl Tracker {
             .name("recovery-roster".into())
             .spawn(move || {
                 let sources = Sources::from_env();
-                for (snapshot, data) in rx {
-                    if let Err(e) = observe(&snapshot, &data, &sources) {
+                loop {
+                    let result = match rx.recv_timeout(std::time::Duration::from_secs(15)) {
+                        Ok((snapshot, data)) => observe(&snapshot, &data, &sources),
+                        Err(crossbeam_channel::RecvTimeoutError::Timeout) => maintain(&sources),
+                        Err(crossbeam_channel::RecvTimeoutError::Disconnected) => break,
+                    };
+                    if let Err(e) = result {
                         log::warn!("recovery: roster unchanged: {e:#}");
                     }
                 }
@@ -69,6 +74,7 @@ pub(super) fn expired(state: &super::store::State, c: &Census) -> Vec<String> {
         .values()
         .filter(|f| {
             matches!(f.status, Status::Pending | Status::Attempted)
+                && f.held_since.is_none()
                 && c.now - f.at_ms >= super::WEEK_MS
         })
         .filter(|f| {
@@ -80,11 +86,30 @@ pub(super) fn expired(state: &super::store::State, c: &Census) -> Vec<String> {
         .map(|f| f.id.clone())
         .collect()
 }
+fn maintain(sources: &Sources) -> Result<()> {
+    if let Some(_batch) =
+        crate::graveyard::store::try_summon_lock(&sources.data_dir, "recovery-batch")?
+    {
+        Store::new(&sources.data_dir)
+            .lock()?
+            .maintain(crate::control::server::now_ms())?;
+    }
+    Ok(())
+}
 fn observe(snapshot: &ClanSnapshot, data: &ClanData, sources: &Sources) -> Result<()> {
+    maintain(sources)?;
     if data.failed_polls != 0 || data.terminals_truncated || data.runtime_id.is_none() {
         return Ok(());
     }
     let c = refresh(sources)?;
+    record_observation(snapshot, data, sources, &c)
+}
+pub(super) fn record_observation(
+    snapshot: &ClanSnapshot,
+    data: &ClanData,
+    sources: &Sources,
+    c: &Census,
+) -> Result<()> {
     if data.runtime_id.as_deref() != Some(&c.runtime) {
         return Ok(());
     }
@@ -108,7 +133,7 @@ fn observe(snapshot: &ClanSnapshot, data: &ClanData, sources: &Sources) -> Resul
         })
         .collect();
     let mut locked = Store::new(&sources.data_dir).lock()?;
-    let expired = expired(&locked.state, &c);
+    let expired = expired(&locked.state, c);
     if !expired.is_empty()
         && let Some(_batch) =
             crate::graveyard::store::try_summon_lock(&sources.data_dir, "recovery-batch")?
@@ -220,6 +245,8 @@ fn observe(snapshot: &ClanSnapshot, data: &ClanData, sources: &Sources) -> Resul
                 .or_else(|| prior_settings.and_then(|r| r.effort.clone())),
             parked: node.is_parked(),
             state: node.state,
+            lost_in_runtime: None,
+            restart_at_ms: None,
         };
         if let Some(old) = old
             && c.now - old.last_seen_ms < 30_000

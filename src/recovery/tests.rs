@@ -15,7 +15,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-fn row(path: &str) -> Row {
+pub(super) fn row(path: &str) -> Row {
     Row {
         dwarf: DeathCertificate {
             node_id: "term:old".into(),
@@ -58,6 +58,8 @@ fn row(path: &str) -> Row {
         effort: None,
         parked: false,
         state: NodeState::Working,
+        lost_in_runtime: None,
+        restart_at_ms: None,
     }
 }
 fn fallen(row: Row) -> Fallen {
@@ -71,6 +73,9 @@ fn fallen(row: Row) -> Fallen {
         attempts: 0,
         raised_as: None,
         error: None,
+        held_since: None,
+        held_reason: None,
+        settled_at_ms: None,
     }
 }
 fn census() -> live::Census {
@@ -128,7 +133,7 @@ fn detection_requires_fresh_changed_runtime_and_missing_identity() {
     ] {
         let mut s = state(r.clone());
         live::detect(&mut s, &c, &[]);
-        assert!(s.fallen.is_empty());
+        assert!(s.fallen.values().all(|f| f.held_since.is_some()));
     }
     let mut s = state(r.clone());
     live::detect(&mut s, &census(), &[]);
@@ -189,12 +194,12 @@ fn retained_pty_and_ambiguous_codex_veto_falling() {
     );
     let mut s = state(r.clone());
     live::detect(&mut s, &c, &[]);
-    assert!(s.fallen.is_empty());
+    assert!(s.fallen.values().all(|f| f.held_since.is_some()));
     c.identities.clear();
     let mut s = state(r);
     live::detect(&mut s, &c, &[]);
-    assert_eq!(s.roster.len(), 1);
-    assert!(s.fallen.is_empty());
+    assert_eq!(s.fallen.len(), 1);
+    assert!(s.fallen.values().all(|f| f.held_since.is_some()));
 }
 #[test]
 fn ambiguous_guesses_preserve_known_id_and_conflicts_block() {
@@ -258,6 +263,7 @@ impl Fixture {
         let worktree = crate::orca::spawn::Worktree {
             id: "wt".into(),
             path: path.into(),
+            branch: Some("refs/heads/feature".into()),
             ..Default::default()
         };
         Self {
@@ -781,8 +787,8 @@ fn transcript_writes_use_restart_boundary_not_last_roster_poll() {
         assert!(c.available(&row, None).is_err());
         let mut s = state(row.clone());
         live::detect(&mut s, &c, &[]);
-        assert!(s.fallen.is_empty());
-        assert_eq!(s.roster.len(), 1);
+        assert!(s.fallen.values().all(|f| f.held_since.is_some()));
+        assert_eq!(s.fallen.len(), 1);
         c.boot_ms = None;
         c.runtime_started_ms = None;
         assert!(c.uncertainty(&row).unwrap().contains("restart time"));
@@ -851,8 +857,8 @@ fn stale_hook_without_a_running_process_keeps_the_roster() {
     );
     let mut s = state(r.clone());
     live::detect(&mut s, &c, &[]);
-    assert_eq!(s.roster.len(), 1);
-    assert!(s.fallen.is_empty());
+    assert_eq!(s.fallen.len(), 1);
+    assert!(s.fallen.values().all(|f| f.held_since.is_some()));
     assert!(c.uncertainty(&r).is_some());
     c.terminals[0].agent_process = crate::orca::processes::AgentProcess::Running {
         agent: crate::orca::AgentIdentity::Claude,
@@ -889,4 +895,326 @@ fn live_roster_keeps_aging_burials_and_raised_identity_survives_an_idle_resume()
     );
     assert_eq!(known["resumed"].session(), fixture.f.row.session());
     assert_eq!(known["resumed"].pty.as_deref(), Some("new-pty"));
+}
+
+#[test]
+fn held_rows_are_durable_releasable_and_expire_without_restart_burial() {
+    for explicit in [true, false] {
+        let fixture = Fixture::new();
+        let mut c = census();
+        c.runtime_started_ms = None;
+        c.boot_ms = None;
+        let mut s = state(fixture.f.row.clone());
+        live::detect(&mut s, &c, &[]);
+        assert!(s.roster.is_empty());
+        assert_eq!(s.fallen[&fixture.f.id].held_since, Some(c.now));
+        let mut locked = store::Store::new(&fixture.sources.data_dir).lock().unwrap();
+        locked.state = s;
+        locked.save().unwrap();
+        drop(locked);
+        let mut locked = store::Store::new(&fixture.sources.data_dir).lock().unwrap();
+        if explicit {
+            locked
+                .dismiss(std::slice::from_ref(&fixture.f.id), c.now + 1)
+                .unwrap();
+        } else {
+            locked.maintain(c.now + WEEK_MS).unwrap();
+        }
+        assert_eq!(locked.state.fallen[&fixture.f.id].status, Status::Released);
+        assert!(
+            Queue::in_dir(&fixture.sources.data_dir)
+                .latest()
+                .unwrap()
+                .is_empty()
+        );
+        drop(locked);
+        assert!(!store::Holds::load(&fixture.sources.data_dir).holds(&fixture.f.row.dwarf));
+        let mut locked = store::Store::new(&fixture.sources.data_dir).lock().unwrap();
+        locked
+            .maintain(c.now + WEEK_MS + 30 * 24 * 60 * 60 * 1000)
+            .unwrap();
+        assert!(locked.state.fallen.is_empty());
+    }
+}
+
+#[test]
+fn restart_boundary_stays_with_the_original_loss_across_later_restarts() {
+    let fixture = Fixture::new();
+    let modified = live::transcript_modified(&fixture.f.row).unwrap();
+    let mut c = census();
+    c.boot_ms = None;
+    c.runtime_started_ms = Some(modified - 1);
+    let mut s = state(fixture.f.row.clone());
+    live::detect(&mut s, &c, &[]);
+    let first = s.fallen[&fixture.f.id].row.clone();
+    c.runtime = "third-runtime".into();
+    c.runtime_started_ms = Some(modified + 1000);
+    assert_eq!(c.restart_boundary(&first), Some(modified - 1));
+    assert!(c.uncertainty(&first).unwrap().contains("transcript"));
+    live::detect(&mut s, &c, &[]);
+    assert!(s.fallen[&fixture.f.id].held_since.is_some());
+}
+
+#[test]
+fn external_processes_and_automatic_orca_wakes_veto_recovery() {
+    let mut fixture = Fixture::new();
+    let mut c = census();
+    c.user_processes.push(processes::UserProcess {
+        pid: 42,
+        command: "claude --resume session-test".into(),
+        cwd: Some("/elsewhere".into()),
+        terminal: None,
+    });
+    assert!(
+        c.uncertainty(&fixture.f.row)
+            .unwrap()
+            .contains("external process 42")
+    );
+    c.user_processes[0].command = "claude".into();
+    c.user_processes[0].cwd = Some(fixture.dir.path().join("wt/sub"));
+    assert!(c.uncertainty(&fixture.f.row).is_some());
+    fixture.f.row.dwarf.worktree = None;
+    assert!(c.uncertainty(&fixture.f.row).is_none());
+    assert_eq!(fixture.plan().rows[0].step, plan::Step::WorktreeMissing);
+    c.user_processes.clear();
+    c.sleeping_wakes.insert("session-test".into(), false);
+    assert!(
+        c.uncertainty(&fixture.f.row)
+            .unwrap()
+            .contains("automatically wake")
+    );
+    c.sleeping_wakes.insert("session-test".into(), true);
+    assert!(c.uncertainty(&fixture.f.row).is_none());
+    let p = plan::build(vec![fixture.f.clone()], &c, &[], false, plan::BUILTIN);
+    assert!(p.rows[0].warnings[0].contains("Don't open its old tab"));
+}
+
+#[test]
+fn changed_branch_blocks_and_finished_states_receive_no_wake() {
+    let mut fixture = Fixture::new();
+    fixture.worktree.branch = Some("refs/heads/other".into());
+    assert_eq!(
+        fixture.plan().rows[0].step,
+        plan::Step::Blocked {
+            reason: "the worktree is now on other".into()
+        }
+    );
+    for state in [NodeState::Idle, NodeState::Done, NodeState::Failed] {
+        fixture.f.row.state = state;
+        assert!(plan::wake(&fixture.f, plan::BUILTIN).is_empty());
+    }
+}
+
+#[test]
+fn pending_row_that_later_becomes_uncertain_gets_a_durable_release_clock() {
+    let fixture = Fixture::new();
+    let mut s = store::State::default();
+    s.fallen.insert(fixture.f.id.clone(), fixture.f.clone());
+    let mut c = census();
+    c.user_processes.push(processes::UserProcess {
+        pid: 42,
+        command: "codex resume session-test".into(),
+        cwd: None,
+        terminal: None,
+    });
+    live::detect(&mut s, &c, &[]);
+    assert_eq!(s.fallen[&fixture.f.id].held_since, Some(c.now));
+    c.now += 100;
+    live::detect(&mut s, &c, &[]);
+    assert_eq!(s.fallen[&fixture.f.id].held_since, Some(c.now - 100));
+    c.user_processes.clear();
+    live::detect(&mut s, &c, &[]);
+    assert!(s.fallen[&fixture.f.id].held_since.is_none());
+}
+
+#[test]
+fn auxiliary_census_errors_preserve_roster_and_block_raises() {
+    let fixture = Fixture::new();
+    let mut s = state(fixture.f.row.clone());
+    let before = s.clone();
+    let mut c = census();
+    c.detection_error = Some("saved Orca sessions unavailable".into());
+    live::detect(&mut s, &c, &[]);
+    assert_eq!(s, before);
+    assert!(c.available(&fixture.f.row, None).is_err());
+    assert!(
+        c.fresh,
+        "terminal observations remain usable for roster updates"
+    );
+}
+
+#[test]
+fn held_dismissal_survives_census_failure_without_a_burial() {
+    let mut fixture = Fixture::new();
+    fixture.f.held_since = Some(30);
+    let store = store::Store::new(&fixture.sources.data_dir);
+    let mut s = store.lock().unwrap();
+    s.state
+        .fallen
+        .insert(fixture.f.id.clone(), fixture.f.clone());
+    s.save().unwrap();
+    drop(s);
+    api::dismiss_in(
+        &fixture.sources,
+        std::slice::from_ref(&fixture.f.id),
+        Err(anyhow::anyhow!("Orca unavailable")),
+    )
+    .unwrap();
+    assert_eq!(
+        store.lock().unwrap().state.fallen[&fixture.f.id].status,
+        Status::Released
+    );
+    assert!(
+        Queue::in_dir(&fixture.sources.data_dir)
+            .latest()
+            .unwrap()
+            .is_empty()
+    );
+}
+
+#[test]
+fn proven_live_session_settles_pending_recovery_without_removing_live_roster() {
+    let fixture = Fixture::new();
+    let mut s = state(fixture.f.row.clone());
+    s.fallen.insert(fixture.f.id.clone(), fixture.f.clone());
+    let mut c = census();
+    let mut t = terminal("old", fixture.f.row.path());
+    t.agent_process = crate::orca::processes::AgentProcess::Running {
+        agent: crate::orca::AgentIdentity::Claude,
+        foreground: true,
+    };
+    c.terminals.push(t);
+    c.identities.insert(
+        "old".into(),
+        live::Evidence {
+            identity: fixture.f.row.identity.clone(),
+            problem: None,
+        },
+    );
+    live::detect(&mut s, &c, &[]);
+    assert_eq!(s.fallen[&fixture.f.id].status, Status::Released);
+    assert!(s.roster.contains_key("old"));
+}
+
+#[test]
+fn known_other_session_is_worktree_occupancy_not_a_session_veto() {
+    let fixture = Fixture::new();
+    let mut c = census();
+    c.terminals.push(terminal("other", fixture.f.row.path()));
+    let mut identity = fixture.f.row.identity.clone().unwrap();
+    identity.id = "other-session".into();
+    c.identities.insert(
+        "other".into(),
+        live::Evidence {
+            identity: Some(identity),
+            problem: None,
+        },
+    );
+    c.user_processes.push(processes::UserProcess {
+        pid: 42,
+        command: "claude".into(),
+        cwd: Some(fixture.f.row.path().into()),
+        terminal: Some("other".into()),
+    });
+    assert!(c.uncertainty(&fixture.f.row).is_none());
+    assert!(!c.available(&fixture.f.row, None).unwrap().is_empty());
+    c.user_processes[0].command = "claude --resume session-test".into();
+    assert!(c.uncertainty(&fixture.f.row).is_some());
+}
+
+#[test]
+fn missing_saved_branch_does_not_invent_a_branch_change() {
+    let mut fixture = Fixture::new();
+    fixture.worktree.branch = None;
+    assert!(!plan::worktree_registered(
+        &fixture.f.row,
+        std::slice::from_ref(&fixture.worktree)
+    ));
+    fixture.f.row.dwarf.branch = None;
+    assert!(plan::worktree_registered(
+        &fixture.f.row,
+        std::slice::from_ref(&fixture.worktree)
+    ));
+    fixture.worktree.branch = Some("main".into());
+    assert!(plan::worktree_registered(
+        &fixture.f.row,
+        std::slice::from_ref(&fixture.worktree)
+    ));
+}
+
+#[test]
+fn auxiliary_failures_do_not_prevent_recording_a_new_live_dwarf() {
+    let fixture = Fixture::new();
+    let mut c = census();
+    c.detection_error = Some("user process census unavailable".into());
+    let mut t = terminal("new", fixture.f.row.path());
+    t.agent_identity = Some(crate::orca::AgentIdentity::Claude);
+    t.agent_process = crate::orca::processes::AgentProcess::Running {
+        agent: crate::orca::AgentIdentity::Claude,
+        foreground: true,
+    };
+    c.terminals.push(t);
+    c.identities.insert(
+        "new".into(),
+        live::Evidence {
+            identity: fixture.f.row.identity.clone(),
+            problem: None,
+        },
+    );
+    let mut snapshot = crate::model::ClanSnapshot::default();
+    snapshot.nodes.push(crate::model::Node {
+        id: crate::model::NodeId::terminal("new"),
+        kind: NodeKind::Terminal,
+        label: "Synthetic".into(),
+        terminal_handle: Some("new".into()),
+        live: true,
+        run_id: None,
+        task_id: None,
+        dispatch_id: None,
+        agent: Some(crate::orca::AgentIdentity::Claude),
+        worktree_path: fixture.f.row.dwarf.worktree.clone(),
+        branch: Some("feature".into()),
+        last_output_ms: None,
+        preview: None,
+        status_summary: None,
+        state: NodeState::Working,
+        worker_state: None,
+        dispatch_status: None,
+        worker_terminal_state: None,
+        released_at_ms: None,
+        parked_at_ms: None,
+    });
+    let data = crate::clan::ClanData {
+        runtime_id: Some(c.runtime.clone()),
+        ..Default::default()
+    };
+    tracker::record_observation(&snapshot, &data, &fixture.sources, &c).unwrap();
+    let s = store::Store::new(&fixture.sources.data_dir).lock().unwrap();
+    assert_eq!(s.state.roster["new"].session(), Some("session-test"));
+    assert!(s.state.fallen.is_empty());
+}
+
+#[test]
+fn releasing_a_fallen_row_preserves_a_newer_runtime_roster_at_the_same_handle() {
+    for newer in [false, true] {
+        let mut fixture = Fixture::new();
+        fixture.f.held_since = Some(30);
+        let mut roster = fixture.f.row.clone();
+        if newer {
+            roster.runtime_id = "new-runtime".into();
+        }
+        let mut s = store::Store::new(&fixture.sources.data_dir).lock().unwrap();
+        s.state
+            .roster
+            .insert(roster.handle().into(), roster.clone());
+        s.state
+            .fallen
+            .insert(fixture.f.id.clone(), fixture.f.clone());
+        s.dismiss(std::slice::from_ref(&fixture.f.id), 40).unwrap();
+        assert_eq!(
+            s.state.roster.get(roster.handle()),
+            newer.then_some(&roster)
+        );
+        assert_eq!(s.state.fallen[&fixture.f.id].status, Status::Released);
+    }
 }

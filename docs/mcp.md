@@ -907,7 +907,7 @@ the same selection with `dry_run: false` and `plan_digest: <plan.plan_digest>`.
 The digest includes the exact wake text, configuration and occupancy decisions. All skips
 parked dwarves; explicitly selected parked dwarves are parked again after launch. Workers
 launch before coordinators, then other dwarves. They resume their original session, with
-no fork and no zombie appearance. Idle dwarves receive no prompt.
+no fork and no zombie appearance. Idle, done and failed dwarves receive no wake prompt.
 
 Real calls return `outcome: "completed"` with per-row `results`, or `outcome: "refused"`
 with `reason: "plan_changed"` and a fresh `plan`, or `reason: "being_raised"` while another
@@ -932,10 +932,17 @@ Missing worktrees or sessions may need the graveyard's summon or séance tools i
 
 Discovery refreshes local recovery indexes; it does not launch or queue burials. The app's
 background tracker handles seven-day expiry. Held roster rows appear with `held: true`
-and a blocked reason, plus `plan.warnings`; they cannot be raised or dismissed until resolved.
-Unresolved identities veto only related worktrees/cwds, a process argv naming the full
+and a blocked reason, plus `plan.warnings`; they cannot be raised until resolved.
+Held rows persist until ownership resolves, they are dismissed, or seven days elapse.
+Dismissing or expiring a held row releases it to normal P2 reconciliation without a restart
+burial; it never closes a terminal. Settled rows are omitted by default and pruned after
+30 days; `fallen_dwarves {include_settled: true}` includes recent raised handles.
+
+Unresolved identities veto related worktrees/cwds, a process argv naming the full
 session id, or unsampled processes of the same agent kind. A transcript write after the
 verified boot/runtime start also holds recovery; a missing restart boundary fails closed.
+The boundary is retained on that fallen row across later restarts. User-owned processes
+outside Orca also veto by full session argv or an agent cwd inside the worktree.
 
 A terminal that launched but failed prompt verification remains `attempted` with its
 handle visible. Inspect and use that terminal; it is not automatically accepted or relaunched.
@@ -948,6 +955,8 @@ because they schedule fresh passes themselves. A Codex session whose recorded cw
 from its worktree root is blocked pending exact-directory recovery. Known model and effort
 are passed explicitly; missing values are left to the CLI's resume behavior.
 
-Orca can also wake its own saved panes. Stronghold rechecks session ownership immediately
-before launching; Orca's own wake after that check is an external race. Inspect a reported
-duplicate session rather than launching or closing another copy.
+Orca can wake saved sessions during workspace restoration without a new user action;
+matching automatic-wake records block recovery. A saved record explicitly restricted to
+opening an existing old tab permits recovery with an item warning: do not open that tab
+after raising, because Orca would resume the same session twice. These checks run again
+before launch. Never close another terminal to resolve a duplicate.

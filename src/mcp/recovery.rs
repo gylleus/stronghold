@@ -9,14 +9,17 @@ pub fn definitions() -> Vec<Value> {
         tool(
             "fallen_dwarves",
             "Fallen dwarves",
-            "Lists restart groups, saved identities, raised handles and per-dwarf raise steps. Check this after a restart before spawning replacements. Never repeats a failed raise automatically.",
-            object(json!({}), &[]),
+            "Lists unsettled restart groups, saved identities and per-dwarf raise steps. include_settled=true includes recent raised handles. Check after a restart; held or busy rows never permit fresh replacements. Never repeats a failed raise automatically.",
+            object(
+                json!({"include_settled":{"type":"boolean","default":false}}),
+                &[],
+            ),
             READ,
         ),
         tool(
             "raise_fallen",
             "Raise fallen dwarves",
-            "Resumes the SAME sessions in their original worktrees. Dry run defaults true; show its plan then pass plan_digest and dry_run=false. All skips parked dwarves. retry=true requires explicit ids and fresh proof the previous attempt is gone. Partial results may include not_started; dry-run those again. Needs Stronghold running for real raises.",
+            "Resumes the SAME sessions in their original worktrees. Dry run defaults true; show Karl the plan and wait for confirmation before passing plan_digest and dry_run=false. All skips parked and held dwarves. retry=true requires explicit ids and fresh proof the previous attempt is gone. Partial results may include not_started; dry-run those again. Needs Stronghold running for real raises.",
             object(
                 json!({"ids":{"type":"array","items":{"type":"string"}},"all":{"type":"boolean"},"dry_run":{"type":"boolean","default":true},"retry":{"type":"boolean","default":false},"plan_digest":{"type":"string"}}),
                 &[],
@@ -26,7 +29,7 @@ pub fn definitions() -> Vec<Value> {
         tool(
             "dismiss_fallen",
             "Dismiss fallen dwarves",
-            "Buries named, unraised fallen dwarves with cause restart; never closes a live terminal.",
+            "Dismisses named fallen dwarves. Held rows are released to normal graveyard reconciliation without a restart burial; proven absent unraised rows are buried with cause restart. Never closes a terminal.",
             object(
                 json!({"ids":{"type":"array","items":{"type":"string"},"minItems":1}}),
                 &["ids"],

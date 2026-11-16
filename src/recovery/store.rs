@@ -71,6 +71,26 @@ fn write(p: &Path, value: &impl Serialize) -> Result<()> {
     Ok(store::write_private(p, &serde_json::to_vec_pretty(value)?)?)
 }
 impl Locked {
+    pub fn maintain(&mut self, now: i64) -> Result<()> {
+        let released: Vec<_> = self
+            .state
+            .fallen
+            .values()
+            .filter(|f| {
+                f.status == Status::Pending
+                    && f.held_since.is_some_and(|at| now - at >= super::WEEK_MS)
+            })
+            .map(|f| f.id.clone())
+            .collect();
+        if !released.is_empty() {
+            self.dismiss(&released, now)?;
+        }
+        self.state.fallen.retain(|_, f| {
+            matches!(f.status, Status::Pending | Status::Attempted)
+                || now - f.settled_at_ms.unwrap_or(f.at_ms) < 30 * 24 * 60 * 60 * 1000
+        });
+        self.save()
+    }
     pub fn save(&mut self) -> Result<()> {
         // Fallen goes first: replay deduplicates a roster row left behind by an interrupted save.
         if self.state.fallen != self.before.fallen {
@@ -90,7 +110,10 @@ impl Locked {
                 .fallen
                 .get(id)
                 .with_context(|| format!("unknown fallen dwarf {id}"))?;
-            if matches!(f.status, Status::Raised | Status::Dismissed)
+            if matches!(
+                f.status,
+                Status::Raised | Status::Dismissed | Status::Released
+            ) || f.held_since.is_some()
                 || f.row.dwarf.kind == Some(crate::model::NodeKind::Envoy)
             {
                 continue;
@@ -106,12 +129,27 @@ impl Locked {
             ));
         }
         // Queue first: a crash before the state save replays the same certificate id.
-        Queue::in_dir(&self.dir).push(entries)?;
+        if !entries.is_empty() {
+            Queue::in_dir(&self.dir).push(entries)?;
+        }
         for id in ids {
             if let Some(f) = self.state.fallen.get_mut(id)
-                && f.status != Status::Raised
+                && matches!(f.status, Status::Pending | Status::Attempted)
             {
-                f.status = Status::Dismissed;
+                f.status = if f.held_since.is_some() {
+                    Status::Released
+                } else {
+                    Status::Dismissed
+                };
+                f.settled_at_ms = Some(now);
+                if self
+                    .state
+                    .roster
+                    .get(f.row.handle())
+                    .is_some_and(|r| r.id() == f.id)
+                {
+                    self.state.roster.remove(f.row.handle());
+                }
             }
         }
         self.save()
