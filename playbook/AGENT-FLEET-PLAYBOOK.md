@@ -251,6 +251,10 @@ the bus watcher burns hundreds of millions of cache-read tokens on "nothing to d
   clan-wide stall (usage limit, laptop sleep), check the tails yourself once.
 - **Sweep what the bus doesn't carry** (PR state, CI, ticket threads) when you need it, with
   `~/Documents/agents/fleet-sweep.sh`.
+- **Learn from the dead.** Before redoing work a dead dwarf may have started, find it with
+  `graveyard {query}` and read its epitaph and eulogy with `get_ghost` (facts, never
+  transcripts). Ask one question its memory can answer with `consult_ghost` (it costs tokens).
+  Pinning and forgetting ghosts are {user}'s calls.
 - **Account for every settled worker.** After an accepted `worker_done`, reuse the terminal
   (`worker-start --task <next> --terminal <handle> --worktree <selector>`) or
   `worker-release --dispatch <id>`. Never release on a timeout, idle TUI, heartbeat, question

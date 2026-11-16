@@ -726,6 +726,7 @@ pub fn shell_quote(value: &str) -> String {
 /// A model alias or id: `opus`, `sonnet[1m]`, `gpt-6-astra`, `claude-opus-4-8`.
 pub fn valid_model(model: &str) -> bool {
     !model.is_empty()
+        && !model.starts_with('-')
         && model.len() <= 80
         && model
             .chars()

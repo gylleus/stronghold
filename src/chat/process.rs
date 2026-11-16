@@ -12,7 +12,7 @@ use std::time::{Duration, Instant};
 
 use crossbeam_channel::{Receiver, Sender, select, unbounded};
 
-use super::config::{ChatConfig, is_scrubbed_env};
+use super::config::{ChatConfig, scrub_env};
 use super::permissions::{PermissionPolicy, Verdict};
 use super::protocol::{self, HostRequest, Incoming, PermissionAnswer, PermissionRequest};
 use super::session::SessionStore;
@@ -300,11 +300,7 @@ impl Supervisor {
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
-        for (key, _) in std::env::vars_os() {
-            if key.to_str().is_some_and(is_scrubbed_env) {
-                command.env_remove(key);
-            }
-        }
+        scrub_env(&mut command);
         command.envs(self.config.env.iter().map(|(k, v)| (k, v)));
         log::info!(
             "chat: starting {} {} {} in {}",

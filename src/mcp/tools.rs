@@ -106,6 +106,12 @@ pub(super) const ACTS: Hints = Hints {
     destructive: true,
     idempotent: false,
 };
+/// Changes nothing Stronghold keeps, but runs a model: it costs tokens and isn't repeatable.
+pub(super) const RUNS_MODEL: Hints = Hints {
+    read_only: false,
+    destructive: false,
+    idempotent: false,
+};
 const SETTINGS: Hints = Hints {
     read_only: false,
     destructive: true,

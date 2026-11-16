@@ -14,6 +14,21 @@ pub use usage::{CodexSession, CodexUsageTracker, RawTokenUsage};
 
 use crate::orca::Terminal;
 
+/// Codex features a restricted or one-shot session turns off with `--disable`: they would run
+/// user hooks or give the session tools beyond its sandboxed shell.
+pub const RESTRICTED_OFF: [&str; 10] = [
+    "hooks",
+    "plugins",
+    "apps",
+    "worktrees",
+    "multi_agent",
+    "shell_snapshot",
+    "browser_use",
+    "computer_use",
+    "image_generation",
+    "view_image",
+];
+
 /// Maps Codex terminals to rollouts and keeps their usage current.
 #[derive(Debug)]
 pub struct CodexTracker {

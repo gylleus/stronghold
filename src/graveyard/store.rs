@@ -2,10 +2,11 @@
 //! and files only the user can read.
 
 use std::collections::BTreeMap;
-use std::fs::{self, DirBuilder, File, OpenOptions};
+use std::fs::{self, DirBuilder, File, OpenOptions, TryLockError};
 use std::io::{self, Read, Write};
 use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Component, Path, PathBuf};
+use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, bail};
 use tempfile::NamedTempFile;
@@ -162,6 +163,38 @@ pub fn lock_ghosts_shared(root: &Path) -> io::Result<Option<File>> {
     let file = lock(root, GHOSTS_LOCK)?;
     file.lock_shared()?;
     Ok(Some(file))
+}
+
+/// [`lock_ghosts_shared`], giving up at `deadline` while a burial or prune holds the lock.
+pub fn lock_ghosts_shared_until(root: &Path, deadline: Instant) -> Result<Option<File>> {
+    if !root.join(GHOSTS_LOCK).exists() {
+        return Ok(None);
+    }
+    let file = lock(root, GHOSTS_LOCK)?;
+    loop {
+        match file.try_lock_shared() {
+            Ok(()) => return Ok(Some(file)),
+            Err(TryLockError::WouldBlock) if Instant::now() < deadline => {
+                std::thread::sleep(Duration::from_millis(100));
+            }
+            Err(TryLockError::WouldBlock) => bail!("the graveyard is busy with a burial or prune"),
+            Err(TryLockError::Error(e)) => return Err(e.into()),
+        }
+    }
+}
+
+/// One of `slots` consult slots under the root, held for a consultation; `None` while every
+/// slot is taken.
+pub fn try_consult_slot(root: &Path, slots: usize) -> io::Result<Option<File>> {
+    for n in 1..=slots {
+        let file = lock(root, &format!("consult-{n}.lock"))?;
+        match file.try_lock() {
+            Ok(()) => return Ok(Some(file)),
+            Err(TryLockError::WouldBlock) => {}
+            Err(TryLockError::Error(e)) => return Err(e),
+        }
+    }
+    Ok(None)
 }
 
 /// `index.jsonl` under its own lock, so listing never waits on a long copy.
