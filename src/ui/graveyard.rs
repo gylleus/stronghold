@@ -122,6 +122,8 @@ struct Summon {
     /// The request for the dwarf, as typed.
     request: String,
     stage: Stage,
+    /// Scroll the panel into view next frame: a plan or a failure just came in.
+    reveal: bool,
 }
 
 #[derive(Debug)]
@@ -204,6 +206,7 @@ impl Summon {
                 args: args.clone(),
                 refused: None,
             },
+            reveal: false,
         };
         (summon, args)
     }
@@ -265,6 +268,7 @@ impl Summon {
                         PLAN_CHANGED.to_owned()
                     }
                 });
+                self.reveal = true;
                 self.stage = Stage::Plan {
                     args: args.clone(),
                     plan,
@@ -288,6 +292,7 @@ impl Summon {
                     Err(e) => format!("Not summoned: {}", e.message),
                     Ok(other) => format!("Unexpected reply: {}", other.text()),
                 };
+                self.reveal = true;
                 self.stage = Stage::Failed {
                     error,
                     may_retry: !timed_out,
@@ -1099,7 +1104,7 @@ fn summon_ui(ui: &mut Ui, summon: &mut Summon, name: &str) -> Option<Choice> {
     let can_confirm = summon.can_confirm();
     let mode = summon.mode;
     let error = ui.visuals().error_fg_color;
-    ui.group(|ui| {
+    let panel = ui.group(|ui| {
         ui.set_width(ui.available_width());
         match &summon.stage {
             Stage::Planning { .. } => {
@@ -1180,6 +1185,9 @@ fn summon_ui(ui: &mut Ui, summon: &mut Summon, name: &str) -> Option<Choice> {
             }
         }
     });
+    if std::mem::take(&mut summon.reveal) {
+        panel.response.scroll_to_me(Some(egui::Align::Min));
+    }
     choice
 }
 
@@ -1242,7 +1250,7 @@ fn plan_view(ui: &mut Ui, plan: &SummonPlan) {
             .max_height(90.0)
             .show(ui, |ui| {
                 for file in &plan.restore {
-                    let line = format!("• {}: {}", file.path.display(), file.outcome.label());
+                    let line = format!("{}: {}", file.path.display(), file.outcome.label());
                     match file.outcome {
                         Restore::Conflict | Restore::Missing => ui.colored_label(warn, line),
                         Restore::Restored | Restore::AlreadyPresent => ui.label(line),
