@@ -20,19 +20,13 @@ const MAX_LINE: usize = 160;
 /// The model-written eulogy in a ghost's folder.
 pub const EULOGY_FILE: &str = "eulogy.md";
 
-/// How a dwarf's life ended: its cause of death, told apart by its finish outcome.
+/// How a dwarf's life ended: its cause of death, or for a finished one that didn't land its
+/// work, how it finished.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Ending {
-    Finished,
+    Died(Cause),
     HandedOver,
     Abandoned,
-    Closed,
-    WorktreeRemoved,
-    Vanished,
-    Aging,
-    Manual,
-    Snapshot,
-    Unknown,
 }
 
 impl Ending {
@@ -40,29 +34,15 @@ impl Ending {
         match (cause, outcome) {
             (Cause::Finished, Some(FinishOutcome::HandedOver)) => Self::HandedOver,
             (Cause::Finished, Some(FinishOutcome::Abandoned)) => Self::Abandoned,
-            (Cause::Finished, _) => Self::Finished,
-            (Cause::Closed, _) => Self::Closed,
-            (Cause::WorktreeRemoved, _) => Self::WorktreeRemoved,
-            (Cause::Vanished, _) => Self::Vanished,
-            (Cause::Aging, _) => Self::Aging,
-            (Cause::Manual, _) => Self::Manual,
-            (Cause::Snapshot, _) => Self::Snapshot,
-            (Cause::Unknown, _) => Self::Unknown,
+            (cause, _) => Self::Died(cause),
         }
     }
 
     pub fn label(self) -> &'static str {
         match self {
-            Self::Finished => "finished",
+            Self::Died(cause) => cause.label(),
             Self::HandedOver => "handed over",
             Self::Abandoned => "abandoned",
-            Self::Closed => "closed",
-            Self::WorktreeRemoved => "worktree removed",
-            Self::Vanished => "vanished",
-            Self::Aging => "buried while idle",
-            Self::Manual => "buried by hand",
-            Self::Snapshot => "snapshot",
-            Self::Unknown => "unknown",
         }
     }
 }
@@ -335,7 +315,7 @@ mod tests {
         let dir = ghost(&root, "lost", 1_000, "finished", Some("abandoned"));
         fs::remove_dir_all(dir).unwrap();
         let (plot, whole) = read(&graveyard, &mut HashMap::new()).unwrap();
-        assert_eq!(plot.graves[0].ending, Ending::Finished);
+        assert_eq!(plot.graves[0].ending, Ending::Died(Cause::Finished));
         assert!(whole, "a folder that is gone stays gone");
         let missing = Graveyard::open_with_home(root.join("missing"), None).unwrap();
         assert!(
@@ -358,7 +338,7 @@ mod tests {
         let mut cache = HashMap::new();
         let (plot, whole) = read(&graveyard, &mut cache).unwrap();
         assert!(!whole);
-        assert_eq!(plot.graves[0].ending, Ending::Finished);
+        assert_eq!(plot.graves[0].ending, Ending::Died(Cause::Finished));
         fs::write(dir.join("manifest.json"), manifest).unwrap();
         let (plot, whole) = read(&graveyard, &mut cache).unwrap();
         assert!(whole);

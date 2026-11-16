@@ -133,9 +133,7 @@ fn grave(n: usize, name: &str, age_ms: i64, ending: Ending) -> Grave {
             branch: Some(format!("demo/task-{n}")),
             died_at_ms: now - age_ms,
             cause: match ending {
-                Ending::Closed => Cause::Closed,
-                Ending::Vanished => Cause::Vanished,
-                Ending::WorktreeRemoved => Cause::WorktreeRemoved,
+                Ending::Died(cause) => cause,
                 _ => Cause::Finished,
             },
             agent: Agent::Claude,
@@ -169,11 +167,11 @@ fn plot() -> Plot {
         "Torgar Copperdelve",
     ];
     let endings = [
-        Ending::Finished,
+        Ending::Died(Cause::Finished),
         Ending::HandedOver,
-        Ending::Closed,
-        Ending::Vanished,
-        Ending::WorktreeRemoved,
+        Ending::Died(Cause::Closed),
+        Ending::Died(Cause::Vanished),
+        Ending::Died(Cause::WorktreeRemoved),
     ];
     let mut graves: Vec<Grave> = names
         .iter()

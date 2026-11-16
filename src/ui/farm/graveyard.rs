@@ -968,7 +968,7 @@ mod tests {
                 sessions: Vec::new(),
                 forgotten: false,
             },
-            ending: Ending::Closed,
+            ending: Ending::Died(Cause::Closed),
             eulogy_line: None,
         }
     }
