@@ -723,3 +723,29 @@ fn a_re_keyed_pane_of_a_seen_dwarf_is_not_a_new_death() {
     };
     assert!(reconcile_at(&env, &mut state, &live, NOW).is_empty());
 }
+
+#[test]
+fn a_worktree_cleanup_keeps_the_real_death_and_adds_the_archive() {
+    let env = Env::new();
+    env.transcript(SESSION, NOW - 5 * MIN);
+    let closed = DeathCertificate {
+        cause: Cause::Closed,
+        ..template("t1")
+    };
+    let ghost = env.graveyard().bury(&closed, &env.sources).unwrap();
+    let cleanup = DeathCertificate {
+        node_id: "pane:t1:leaf".into(),
+        handle: None,
+        cause: Cause::WorktreeRemoved,
+        archive: Some("/archive/feature-y".into()),
+        head: Some("abc1234".into()),
+        died_at_ms: NOW + 3 * DAY,
+        ..closed.clone()
+    };
+    env.graveyard().bury(&cleanup, &env.sources).unwrap();
+    let m = env.graveyard().get(&ghost.ghost_id).unwrap().unwrap().manifest;
+    assert_eq!((m.death.cause, m.death.at_ms), (Cause::Closed, NOW));
+    assert_eq!(m.worktree.archive.as_deref(), Some("/archive/feature-y"));
+    assert_eq!(m.worktree.head.as_deref(), Some("abc1234"));
+    assert_eq!(m.orca.node_id, "term:t1");
+}

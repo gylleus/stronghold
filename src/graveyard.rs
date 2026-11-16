@@ -638,9 +638,12 @@ fn build_manifest(
     let stand_in = !cert.node_id.starts_with("term:")
         && existing.is_some_and(|m| m.orca.node_id.starts_with("term:"));
     // An older death (an aging burial dated to the last write) never replaces a newer one.
-    let latest_death = existing
-        .map(|m| &m.death)
-        .filter(|d| d.at_ms > cert.died_at_ms);
+    // Nor does a worktree cleanup days after a real death: it only adds the archive and HEAD.
+    let latest_death = existing.map(|m| &m.death).filter(|d| {
+        d.at_ms > cert.died_at_ms
+            || cert.cause == Cause::WorktreeRemoved
+                && matches!(d.cause, Cause::Closed | Cause::Finished | Cause::Vanished)
+    });
     let old_worktree = existing.map(|m| m.worktree.clone()).unwrap_or_default();
     let old_orca = existing.map(|m| m.orca.clone()).unwrap_or_default();
 
