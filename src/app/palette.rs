@@ -50,6 +50,7 @@ impl StrongholdApp {
             Dispatch::OpenChat => self.open_chat(),
             Dispatch::Automations => self.automations.open = true,
             Dispatch::OpenLedger => self.ledger_panel.open_requested = true,
+            Dispatch::OpenGraveyard => self.graveyard_panel.request(None),
             Dispatch::OpenLinear => self.open_linear(None),
             Dispatch::Dictate => self.start_dictation(),
             Dispatch::TalkToKing => self.start_talk(),

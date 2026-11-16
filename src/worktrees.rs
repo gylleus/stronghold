@@ -2225,6 +2225,43 @@ fn execute_with_policy(
 /// How long the removal hook waits for Orca's terminal list.
 const TERMINAL_LIST_TIMEOUT: Duration = Duration::from_secs(3);
 
+/// How many dwarves' souls removing each removable worktree in `plan` buries first, by worktree
+/// id, leaving out worktrees with none; empty when the terminal list can't tell which panes are
+/// live, as the removal itself would then bury none.
+pub fn souls_to_bury(client: &OrcaClient, plan: &Plan, now_ms: i64) -> HashMap<String, usize> {
+    let live: BTreeSet<String> = match client
+        .clone()
+        .timeout(TERMINAL_LIST_TIMEOUT)
+        .terminal_list()
+    {
+        Ok(list) if !list.truncated => list
+            .terminals
+            .iter()
+            .filter_map(crate::claude::sessions::HookMappings::pane_key)
+            .collect(),
+        _ => return HashMap::new(),
+    };
+    let log = default_log_path();
+    let data = log.parent().unwrap_or(Path::new("."));
+    let root = crate::graveyard::default_root();
+    let burying = crate::graveyard::removal::Burying::load(data, root.as_deref(), now_ms);
+    plan.removable()
+        .filter_map(|e| {
+            let removing = crate::graveyard::removal::Removing {
+                path: &e.path,
+                orca_id: &e.id,
+                branch: None,
+                archive: None,
+            };
+            let souls = crate::graveyard::removal::panes_in(data, &removing)
+                .iter()
+                .filter(|p| !live.contains(&p.key) && burying.holds(p))
+                .count();
+            (souls > 0).then(|| (e.id.clone(), souls))
+        })
+        .collect()
+}
+
 /// Holds graveyard certificates for the dwarves that ran in `w`, in the data dir `data`, and
 /// returns their queue ids.
 fn bury_before_removal(

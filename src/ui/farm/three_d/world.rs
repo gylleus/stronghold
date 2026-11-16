@@ -22,6 +22,7 @@ pub const MAX_DWARVES: usize = 256;
 pub enum Target {
     Dwarf(NodeId),
     Ledger,
+    Graveyard,
     Envoy,
     Reviews,
     Gold,
@@ -121,6 +122,9 @@ impl World {
                 [0.63, 0.39, 0.20, 1.0],
                 Target::Ledger,
             );
+        }
+        if let Some(plot) = scene.graveyard {
+            world.graveyard(ground(plot.min), ground(plot.max));
         }
         for tunnel in &scene.tunnels {
             world.room(&tunnel.label, tunnel.chamber, [0.30, 0.32, 0.35, 1.0]);
@@ -235,6 +239,60 @@ impl World {
             color,
             None,
         );
+    }
+
+    /// A fenced graveyard on the ground between the corners `a` and `b`, with a row of
+    /// headstones. They stand for the graveyard as a whole: the 2D hold draws one per ghost.
+    pub(super) fn graveyard(&mut self, a: Vec3, b: Vec3) {
+        const TURF: [f32; 4] = [0.30, 0.36, 0.22, 1.0];
+        const TIMBER: [f32; 4] = [0.47, 0.29, 0.14, 1.0];
+        const GRANITE: [f32; 4] = [0.71, 0.71, 0.68, 1.0];
+        let (a, b) = (a.min(b), a.max(b));
+        let target = Some(Target::Graveyard);
+        let y = a.y;
+        self.block(
+            Vec3::new(a.x, y - 0.04, a.z),
+            Vec3::new(b.x, y + 0.06, b.z),
+            TURF,
+            target.clone(),
+        );
+        let (width, depth) = (b.x - a.x, b.z - a.z);
+        for z in [a.z, b.z] {
+            self.block(
+                Vec3::new(a.x, y + 0.3, z - 0.04),
+                Vec3::new(b.x, y + 0.4, z + 0.04),
+                TIMBER,
+                target.clone(),
+            );
+        }
+        let posts = (width / 0.9).ceil().max(1.0) as usize;
+        for i in 0..=posts {
+            let x = a.x + width * i as f32 / posts as f32;
+            for z in [a.z, b.z] {
+                self.block(
+                    Vec3::new(x - 0.06, y, z - 0.06),
+                    Vec3::new(x + 0.06, y + 0.6, z + 0.06),
+                    TIMBER,
+                    target.clone(),
+                );
+            }
+        }
+        let stones = 5;
+        let z = a.z + depth * 0.5;
+        for i in 0..stones {
+            let x = a.x + width * (i as f32 + 0.5) / stones as f32;
+            let tall = 0.55 + 0.12 * (i % 3) as f32;
+            self.block(
+                Vec3::new(x - 0.16, y, z - 0.06),
+                Vec3::new(x + 0.16, y + tall, z + 0.06),
+                GRANITE,
+                target.clone(),
+            );
+        }
+        self.labels.push((
+            "GRAVEYARD".into(),
+            Vec3::new((a.x + b.x) / 2.0, y + 1.1, a.z),
+        ));
     }
 
     fn surface_house(&mut self, label: &str, rect: Rect, target: Target) {

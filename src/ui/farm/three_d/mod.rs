@@ -745,6 +745,7 @@ impl View {
                 response.clone().on_hover_text_at_pointer(match target {
                     Target::Gold => unreachable!(),
                     Target::Ledger => "Open the Ledger",
+                    Target::Graveyard => "Open the Graveyard",
                     Target::Envoy => "Open the Envoy",
                     Target::Reviews => "Open Reviews",
                     Target::Dwarf(_) => unreachable!(),
@@ -793,11 +794,13 @@ impl View {
         }
         result.open_ledger = clicked && hovered == Some(Target::Ledger);
         result.open_envoy = clicked && hovered == Some(Target::Envoy);
+        result.open_graveyard = clicked && hovered == Some(Target::Graveyard);
         result.open_reviews = clicked && hovered == Some(Target::Reviews);
         let open_gold = clicked && hovered == Some(Target::Gold);
         if result.talk_requested.is_some()
             || result.clicked.is_some()
             || result.open_ledger
+            || result.open_graveyard
             || result.open_envoy
             || result.open_reviews
             || open_gold
