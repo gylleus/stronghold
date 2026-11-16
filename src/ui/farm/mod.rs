@@ -255,7 +255,7 @@ pub struct FarmView {
     envoy_receipt: crate::ui::envoy_receipt::ReceiptCue,
     /// What the Ledger holds: its count on the chamber's sign, the newest entries on hover.
     ledger: crate::ledger::Shelf,
-    /// The graveyard beside the archive, its ghosts and risings; see [`graveyard`].
+    /// The graveyard on the surface strip, its ghosts and risings; see [`graveyard`].
     yard: graveyard::Yard,
     /// Messages carried between dwarves; see [`mail`].
     mail: crate::ui::envelope::Flights,
@@ -2021,15 +2021,7 @@ fn paint_ground(
         1.0,
     );
     sprites.entrance(painter, scene.entrance_x(), scene.surface_y, px);
-    if scene.entrance_x() - 41.0 * px >= scene.rect.left() {
-        sprites.standing(
-            painter,
-            world::Prop::PitheadWinch,
-            egui::pos2(scene.entrance_x() - 31.0 * px, scene.surface_y),
-            px * 0.8,
-            1.0,
-        );
-    }
+    sprites.prop(painter, world::Prop::PitheadWinch, scene.winch(), 1.0);
     for plant in &plants {
         sprites.deco(painter, plant.deco, plant.foot, px, 1.0);
     }

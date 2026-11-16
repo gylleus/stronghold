@@ -1,4 +1,4 @@
-//! The graveyard on the surface beside the archive: a fenced plot with a stone for each of the
+//! The graveyard on the surface strip, after the buildings: a fenced plot with a stone for each of the
 //! newest dead ([`crate::graveyard::watch`] reads them off the UI thread). A dwarf that dies
 //! floats up to it as a ghost and its stone rises; a dwarf summoned back climbs out of its grave.
 
@@ -321,7 +321,7 @@ pub fn stones(
 }
 
 /// Screen points per texel of the plot.
-fn plot_px(plot: Rect) -> f32 {
+pub(super) fn plot_px(plot: Rect) -> f32 {
     plot.height() / GRAVEYARD_H
 }
 

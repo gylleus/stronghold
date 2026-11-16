@@ -4650,64 +4650,91 @@ fn scene_sized(clan: &ClanSnapshot, width: f32, height: f32) -> Scene {
     )
 }
 
-#[test]
-fn the_graveyard_stands_at_the_far_end_of_the_landing_clear_of_everything() {
-    for envoy in [false, true] {
-        for (count, waiting) in [(0, 0), (5, 1), (15, 3), (30, 6), (100, 20)] {
-            for (width, height) in HOLD_SIZES {
-                let scene = scene_sized(&queued_clan(count, waiting, envoy), width, height);
-                let at = format!("{width}x{height}, envoy {envoy}, {count}+{waiting} dwarves");
-                let Some(plot) = scene.graveyard else {
-                    continue;
-                };
-                assert!(scene.rect.contains_rect(plot), "{at}");
-                assert_eq!(plot.bottom(), scene.surface_y, "{at}");
-                assert!(
-                    scene.landing.right() < plot.left(),
-                    "{at}: after the landing"
-                );
-                assert!(
-                    plot.right() <= scene.rubble_space().left(),
-                    "{at}: before the rubble"
-                );
-                assert!(
-                    scene.landing_overflow.is_empty(),
-                    "{at}: the queue fits beside it"
-                );
-                let mut others = vec![
-                    ("archive", scene.ledger.unwrap()),
-                    ("throne hall", scene.throne_hall),
-                    (
-                        "portal",
-                        Rect::from_center_size(scene.user_portal(), vec2(1.0, 1.0)),
-                    ),
-                ];
-                if let Some(temple) = scene.comms {
-                    others.extend([
-                        ("temple", temple.chamber),
-                        ("rune stone", temple.receiver_rect()),
-                    ]);
-                }
-                for (name, other) in others {
-                    assert!(!plot.intersects(other), "{at}: {name}");
-                }
-            }
-        }
+/// Asserts the plot stands on the hold's ground, clear of the throne hall, between the last
+/// building's roof and the pithead winch, the portal and the landing.
+fn assert_plot_clear(scene: &Scene, at: &str) -> Rect {
+    let plot = scene
+        .graveyard
+        .unwrap_or_else(|| panic!("{at}: no graveyard"));
+    let px = super::graveyard::plot_px(plot);
+    assert!(scene.rect.contains_rect(plot), "{at}");
+    assert_eq!(plot.bottom(), scene.surface_y, "{at}");
+    let last = scene
+        .comms
+        .map_or(scene.ledger.unwrap(), |temple| temple.chamber);
+    // The roof overhangs the wall by 4 texels, with its stroke.
+    assert!(last.right() + 5.0 * px < plot.left(), "{at}: buildings");
+    let arch = scene.user_portal().x - PORTAL_W / 2.0 * scene.px;
+    for (name, left) in [
+        ("winch", scene.winch().left()),
+        ("portal", arch),
+        ("landing", scene.landing.left()),
+    ] {
+        assert!(plot.right() < left, "{at}: {name}");
+    }
+    assert!(!plot.intersects(scene.throne_hall), "{at}: throne hall");
+    plot
+}
+
+/// Asserts a queue too long for the landing still shows its head beside the `+N` chip.
+fn assert_head_beside_chip(scene: &Scene, at: &str) {
+    if !scene.landing_overflow.is_empty() {
+        assert!(
+            !super::landing::visible_ids(scene).is_empty(),
+            "{at}: the head of the queue"
+        );
     }
 }
 
 #[test]
-fn the_surface_keeps_its_scale_and_the_landing_its_place() {
-    let (mut shown, mut hidden) = (0, 0);
+fn the_graveyard_stands_on_the_strip_at_every_size_and_queue() {
+    let mut scales = Vec::new();
     for envoy in [false, true] {
-        for (count, waiting) in [(0, 0), (5, 2), (30, 12), (5, 60)] {
+        for count in [0, 5, 100] {
+            for waiting in [0, 5, 20] {
+                for (width, height) in [
+                    (420.0, 600.0),
+                    (600.0, 800.0),
+                    (800.0, 650.0),
+                    (1100.0, 900.0),
+                    (1280.0, 800.0),
+                    (2400.0, 1300.0),
+                ] {
+                    let scene = scene_sized(&queued_clan(count, waiting, envoy), width, height);
+                    let at = format!("{width}x{height}, envoy {envoy}, {count}+{waiting}");
+                    let plot = assert_plot_clear(&scene, &at);
+                    // A strip held to its floor leaves the landing what it can.
+                    let a = scene.cell();
+                    if width - 6.5 * a - super::landing::MIN_WIDTH >= 0.45 * width {
+                        assert_head_beside_chip(&scene, &at);
+                    }
+                    if width == 600.0 {
+                        // The shortest stone is 12 texels.
+                        let stone = 12.0 * super::graveyard::plot_px(plot);
+                        assert!(stone >= 8.0, "{at}: {stone}");
+                    }
+                    scales.push(scene.px);
+                }
+            }
+        }
+    }
+    let large = scales.iter().any(|&px| px >= 3.5);
+    let packed = scales.iter().any(|&px| px <= 1.0);
+    assert!(large && packed, "{scales:?}");
+}
+
+#[test]
+fn the_strip_holds_the_graveyard_and_the_landing_takes_what_is_left() {
+    for envoy in [false, true] {
+        for (count, waiting) in [(0, 0), (1, 0), (5, 2), (30, 12), (5, 60)] {
             for (width, height) in HOLD_SIZES {
                 let scene = scene_sized(&queued_clan(count, waiting, envoy), width, height);
                 let at = format!("{width}x{height}, envoy {envoy}, {count}+{waiting}");
+                assert_plot_clear(&scene, &at);
                 let a = scene.cell();
-                // The surface scale from before the graveyard: its buildings never shrink for it.
-                let strip = if envoy { 262.0 } else { 98.0 };
-                let available = (width - 6.5 * a).max(width * 0.45);
+                let buildings = if envoy { 262.0 } else { 98.0 };
+                let strip = buildings + super::surface::GRAVEYARD_W + 8.0;
+                let available = (width - 6.5 * a - super::landing::MIN_WIDTH).max(width * 0.45);
                 let px = scene
                     .px
                     .clamp(1.0, 2.0)
@@ -4719,116 +4746,69 @@ fn the_surface_keeps_its_scale_and_the_landing_its_place() {
                     (archive.width() - 82.0 * px).abs() < 1e-3,
                     "{at}: {archive:?}"
                 );
-                let start = scene.rect.left() + strip * px + 2.75 * a;
+                let plot = scene.graveyard.unwrap();
+                let left = scene.rect.left() + buildings * px;
+                assert!((plot.left() - left).abs() < 1e-3, "{at}: {plot:?}");
+                assert!((plot.width() - super::surface::GRAVEYARD_W * px).abs() < 1e-3);
+                let start = scene.rect.left() + strip * px + 3.15 * a;
                 assert!(
                     (scene.landing.left() - start).abs() < 1e-3,
-                    "{at}: the landing starts where it did"
+                    "{at}: the landing starts after the strip and the portal"
                 );
-                // The landing starts where it did and ends where it did, unless the graveyard
-                // takes its last places.
                 let free = scene.rect.right() - scene.landing.left();
                 let end = scene.rect.right() - (5.25 * a).min(free * 0.3) - 0.25 * a;
-                match scene.graveyard {
-                    Some(plot) => {
-                        shown += 1;
-                        assert!((plot.right() - end).abs() < 1e-3, "{at}");
-                        assert!((plot.left() - 8.0 * px - scene.landing.right()).abs() < 1e-3);
-                    }
-                    None => {
-                        hidden += 1;
-                        assert!((scene.landing.right() - end).abs() < 1e-3, "{at}");
-                    }
-                }
-            }
-        }
-    }
-    assert!(shown > 0 && hidden > 0, "{shown} shown, {hidden} hidden");
-}
-
-#[test]
-fn the_graveyard_shows_in_a_common_hold_and_gives_way_with_hysteresis() {
-    let scene = scene_sized(&queued_clan(5, 1, true), 1280.0, 800.0);
-    let plot = scene.graveyard.expect("a common hold has its graveyard");
-    let px = plot.height() / super::surface::GRAVEYARD_H;
-    // With the plot, the landing left of it holds this many.
-    let room = super::landing::capacity(&scene, scene.landing.width());
-    let waiting = |n: usize| {
-        let mut queued = scene.clone();
-        queued.landing = scene.landing.union(plot);
-        let one = queued
-            .dwarves
-            .iter()
-            .find(|d| matches!(d.spot, Spot::Landing(_)))
-            .unwrap()
-            .clone();
-        queued
-            .dwarves
-            .retain(|d| !matches!(d.spot, Spot::Landing(_)));
-        queued.dwarves.extend(std::iter::repeat_n(one, n));
-        queued
-    };
-    let stands =
-        |n: usize, shown: bool| super::surface::graveyard(&waiting(n), px, shown).is_some();
-    assert!(stands(room - 2, true), "two spare places keep it");
-    assert!(!stands(room - 1, true), "one spare place is too few");
-    assert!(!stands(room - 2, false), "once gone it needs three");
-    assert!(stands(room - 3, false));
-}
-
-#[test]
-fn the_room_plan_keeps_the_graveyard_away_until_three_places_are_spare() {
-    let lay = |plan: &mut super::rooms::RoomPlan, waiting: usize, (width, height): (f32, f32)| {
-        layout_in(
-            &FarmInput {
-                attention: &[],
-                snapshot: &queued_clan(5, waiting, false),
-                hidden: &BTreeSet::new(),
-                pr_ready: &HashSet::new(),
-                building: &HashSet::new(),
-                now_ms: 0,
-            },
-            Rect::from_min_size(pos2(17.0, 31.0), vec2(width, height)),
-            plan,
-        )
-    };
-    let mut held_back = 0;
-    for size in HOLD_SIZES {
-        for n in 0..24 {
-            let fresh = lay(&mut super::rooms::RoomPlan::default(), n, size);
-            if fresh.graveyard.is_none()
-                || lay(&mut super::rooms::RoomPlan::default(), n + 1, size)
-                    .graveyard
-                    .is_some()
-            {
-                continue;
-            }
-            // n waiting is the longest queue the graveyard stands beside: step over and back.
-            let mut plan = super::rooms::RoomPlan::default();
-            assert!(lay(&mut plan, n, size).graveyard.is_some());
-            assert!(lay(&mut plan, n + 1, size).graveyard.is_none());
-            // Hidden, it comes back only with three places to spare beside it.
-            let spare = |scene: &Scene| {
-                let px = scene.ledger.unwrap().height() / 48.0;
-                let plot = (super::surface::GRAVEYARD_W + 8.0) * px;
-                // A standing graveyard has already narrowed the landing.
-                let beside =
-                    scene.landing.width() - if scene.graveyard.is_some() { 0.0 } else { plot };
-                let room = super::landing::capacity(scene, beside);
-                room.saturating_sub(super::landing::queue_len(scene))
-            };
-            let back = lay(&mut plan, n, size);
-            assert_eq!(back.graveyard.is_some(), spare(&back) >= 3, "{size:?}, {n}");
-            if back.graveyard.is_none() {
-                held_back += 1;
-                let earlier = lay(&mut plan, n.saturating_sub(1), size);
-                assert_eq!(
-                    earlier.graveyard.is_some(),
-                    spare(&earlier) >= 3,
-                    "{size:?}"
+                assert!(
+                    (scene.landing.right() - end).abs() < 1e-3,
+                    "{at}: the landing keeps the rest"
                 );
             }
-            break;
         }
     }
-    assert!(held_back > 0, "some hold holds the graveyard back");
+}
+
+#[test]
+fn a_large_cell_hold_shows_the_graveyard_and_the_head_of_the_queue() {
+    // An 1100-wide hold with the Envoy live, kept at px 3.5 as its queue grows.
+    let mut plan = super::rooms::RoomPlan::default();
+    let rect = Rect::from_min_size(pos2(17.0, 31.0), vec2(1100.0, 1000.0));
+    let queue = |n: usize| {
+        let mut clan = queued_clan(5, n, true);
+        for dwarf in &mut clan.nodes {
+            if dwarf.id.as_str().starts_with("waiting-") {
+                dwarf.worktree_path = Some(format!("/x/orca/workspaces/queue/{}", dwarf.id));
+            }
+        }
+        clan
+    };
+    super::rooms_tests::frame_in(&queue(2), &mut plan, 0, rect);
+    // And one fitted to 20 dwarves across 4 repos.
+    let spread = |n: usize| {
+        let mut clan = queued_clan(0, n, true);
+        for i in 0..20 {
+            let mut dwarf = node(
+                &format!("dwarf-{i}"),
+                NodeKind::Terminal,
+                None,
+                NodeState::Working,
+            );
+            dwarf.worktree_path = Some(format!("/x/orca/workspaces/repo-{}/wt-{i}", i % 4));
+            clan.nodes.push(dwarf);
+        }
+        scene_sized(&clan, 1100.0, 900.0)
+    };
+    let mut overflowed = 0;
+    for waiting in [2, 8] {
+        let large = super::rooms_tests::frame_in(&queue(waiting), &mut plan, 0, rect);
+        assert_eq!(large.px, 3.5);
+        for scene in [large, spread(waiting)] {
+            let at = format!("px {}, {waiting} waiting", scene.px);
+            assert_plot_clear(&scene, &at);
+            assert!(
+                !super::landing::visible_ids(&scene).is_empty(),
+                "{at}: the head of the queue"
+            );
+            overflowed += usize::from(!scene.landing_overflow.is_empty());
+        }
+    }
+    assert!(overflowed > 0, "a queue overflows to the +N chip");
 }

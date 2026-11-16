@@ -30,11 +30,8 @@ fn hash(i: usize, salt: u32) -> u32 {
 pub fn surface(scene: &Scene) -> Vec<Placement> {
     let px = scene.px;
     let a = scene.cell();
-    // Keep vegetation outside the attention row, its overflow marker and the graveyard.
-    let end_of_landing = scene
-        .graveyard
-        .map_or(scene.landing.right(), |plot| plot.right());
-    let start = end_of_landing + 0.5 * a;
+    // Keep vegetation outside the attention row and its overflow marker.
+    let start = scene.landing.right() + 0.5 * a;
     let end = scene.rect.right() - 0.5 * a;
     let mut out = Vec::new();
     let mut x = start;
