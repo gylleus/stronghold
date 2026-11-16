@@ -21,6 +21,8 @@ pub const SLOTS: usize = 8;
 const DAY_MS: i64 = 24 * 60 * 60 * 1000;
 /// A burial waits this long for its ghost's line in the index.
 const PENDING_MS: i64 = 5 * 60 * 1000;
+/// A pending stone sinking away when its wait runs out.
+const SINK_MS: i64 = 1000;
 /// How long before its release or close a ghost's index line may date its death.
 const SLACK_MS: i64 = 2 * 60 * 1000;
 /// A risen dwarf marked this recently climbs out of its grave even if it was already drawn.
@@ -119,6 +121,8 @@ pub struct Mourner {
     pub label: String,
     /// For a risen dwarf, the ghost it came from: dying again may rebury that ghost.
     pub ghost_of: Option<String>,
+    /// The node its stone's shape is seeded from: the one it was before it rose.
+    pub face: String,
     pub released_at_ms: Option<i64>,
 }
 
@@ -133,9 +137,11 @@ pub fn mourner(node: &Node, snapshot: &ClanSnapshot) -> Option<Mourner> {
                 | NodeKind::Inspector
                 | NodeKind::Lorekeeper
         );
+    let risen = snapshot.risen.get(&node.id);
     buried.then(|| Mourner {
         label: node.label.clone(),
-        ghost_of: snapshot.risen.get(&node.id).map(|r| r.ghost_id.clone()),
+        ghost_of: risen.map(|r| r.ghost_id.clone()),
+        face: risen.map_or_else(|| node.id.to_string(), |r| r.original_node_id.clone()),
         released_at_ms: node.released_at_ms,
     })
 }
@@ -156,6 +162,7 @@ pub struct Flight {
 pub struct Burial {
     node_id: String,
     ghost_of: Option<String>,
+    face: String,
     label: String,
     /// The earliest death its index line may carry.
     since_ms: i64,
@@ -181,6 +188,12 @@ impl Burial {
             return 1.0;
         }
         ((now_s - self.rise_at_s) / RISE_S).clamp(0.0, 1.0) as f32
+    }
+
+    /// How much of its pending stone is left as its wait for an index line runs out: it sinks
+    /// back into the ground over the last [`SINK_MS`].
+    fn left(&self, now_ms: i64) -> f32 {
+        ((self.died_ms + PENDING_MS - now_ms) as f32 / SINK_MS as f32).clamp(0.0, 1.0)
     }
 
     /// The key of the stone it ends in.
@@ -217,13 +230,13 @@ pub fn stones(
         .map(|b| Stone {
             key: b.node_id.clone(),
             ghost_id: None,
-            form: Form::of(&b.node_id),
+            form: Form::of(&b.face),
             fresh: true,
             quill: true,
             lantern: false,
             cracked: false,
             more: None,
-            up: b.up(now_s),
+            up: b.up(now_s).min(b.left(now_ms)),
         })
         .collect();
     out.extend(
@@ -312,24 +325,22 @@ impl Rising {
 /// The graveyard's state in the farm.
 #[derive(Default)]
 pub struct Yard {
-    plot: Arc<Plot>,
+    dead: Arc<Plot>,
+    /// The dead with a stone: those whose dwarf isn't alive again.
+    resting: usize,
     burials: Vec<Burial>,
     /// Risen nodes, with the ghost each came from and when it rose.
     risen: HashMap<NodeId, (String, i64)>,
     risings: HashMap<NodeId, Rising>,
     /// Nodes whose rising has been started.
-    rose: HashSet<NodeId>,
+    risen_seen: HashSet<NodeId>,
     /// This frame's stones.
     stones: Vec<Stone>,
 }
 
 impl Yard {
-    pub fn set_plot(&mut self, plot: Arc<Plot>) {
-        self.plot = plot;
-    }
-
-    pub fn plot(&self) -> &Plot {
-        &self.plot
+    pub fn set_dead(&mut self, dead: Arc<Plot>) {
+        self.dead = dead;
     }
 
     pub fn stones(&self) -> &[Stone] {
@@ -343,21 +354,21 @@ impl Yard {
             .iter()
             .map(|(id, r)| (id.clone(), (r.ghost_id.clone(), r.risen_at_ms)))
             .collect();
-        let plot = &self.plot;
+        let dead = &self.dead;
         self.burials.retain(|b| {
             let landing = b
                 .flight
                 .as_ref()
                 .is_some_and(|f| now_s < f.start_s + f.duration_s + RISE_S);
             landing
-                || if b.grave(plot).is_some() {
+                || if b.grave(dead).is_some() {
                     b.up(now_s) < 1.0
                 } else {
                     now_ms - b.died_ms < PENDING_MS
                 }
         });
         self.risings.retain(|_, r| r.running(now_s));
-        self.rose
+        self.risen_seen
             .retain(|id| snapshot.node(id).is_some() || self.risen.contains_key(id));
         let risen: HashSet<&str> = self.risen.values().map(|(g, _)| g.as_str()).collect();
         let living: HashSet<&str> = snapshot
@@ -366,13 +377,20 @@ impl Yard {
             .filter(|n| n.live && n.released_at_ms.is_none())
             .map(|n| n.id.as_str())
             .collect();
-        self.stones = stones(&self.plot, &self.burials, &risen, &living, now_ms, now_s);
+        self.resting = self
+            .dead
+            .graves
+            .iter()
+            .filter(|g| !living.contains(g.entry.node_id.as_str()))
+            .count();
+        self.stones = stones(&self.dead, &self.burials, &risen, &living, now_ms, now_s);
     }
 
     /// Whether something in the graveyard moves this frame.
-    pub fn animating(&self, now_s: f64) -> bool {
+    pub fn animating(&self, now_ms: i64, now_s: f64) -> bool {
         self.burials.iter().any(|b| {
             b.up(now_s) < 1.0
+                || b.left(now_ms) < 1.0
                 || b.flight
                     .as_ref()
                     .is_some_and(|f| now_s < f.start_s + f.duration_s)
@@ -399,6 +417,7 @@ impl Yard {
         let mut burial = Burial {
             node_id: id.as_str().to_owned(),
             ghost_of: mourner.ghost_of.clone(),
+            face: mourner.face.clone(),
             label: mourner.label.clone(),
             since_ms: mourner.released_at_ms.unwrap_or(now_ms).min(now_ms) - SLACK_MS,
             died_ms: now_ms,
@@ -406,7 +425,7 @@ impl Yard {
             rise_at_s: now_s - RISE_S,
             flight: None,
         };
-        burial.stood = burial.grave(&self.plot).is_some();
+        burial.stood = burial.grave(&self.dead).is_some();
         if !still {
             let from = motion::from_unit(body.at, scene.rect);
             let way_up = way_up(scene, plot, from, spot);
@@ -457,10 +476,10 @@ impl Yard {
     ) -> Option<Pos2> {
         let plot = scene.graveyard?;
         let (ghost, at_ms) = self.risen.get(id)?;
-        if self.rose.contains(id) || !(born || now_ms - at_ms < RECENT_RISE_MS) {
+        if self.risen_seen.contains(id) || !(born || now_ms - at_ms < RECENT_RISE_MS) {
             return None;
         }
-        self.rose.insert(id.clone());
+        self.risen_seen.insert(id.clone());
         let grave = self.grave_of(plot, ghost);
         self.risings.insert(
             id.clone(),
@@ -519,7 +538,7 @@ impl Yard {
 
     /// The hover card for `hit`.
     pub fn describe(&self, hit: Hit) -> String {
-        let total = self.plot.graves.len();
+        let total = self.resting;
         let stone = match hit {
             Hit::Stone(slot) => self.stones.get(slot),
             Hit::Plot => None,
@@ -530,7 +549,7 @@ impl Yard {
             }
             Some(Stone {
                 ghost_id: Some(id), ..
-            }) => match self.plot.get(id) {
+            }) => match self.dead.get(id) {
                 Some(grave) => format!(
                     "{}\nDied {} · {}\n{}",
                     grave.name(),
@@ -563,7 +582,7 @@ impl Yard {
         };
         let px = plot_px(plot);
         fence(painter, plot, px);
-        sign(painter, plot, px, self.plot.graves.len());
+        sign(painter, plot, px, self.resting);
         let ground = Rect::everything_above(plot.bottom());
         let buried = painter.with_clip_rect(painter.clip_rect().intersect(ground));
         for (slot, stone) in self.stones.iter().enumerate() {
@@ -587,7 +606,7 @@ impl Yard {
             let Some(flight) = &burial.flight else {
                 continue;
             };
-            let slot = self.slot_of(burial.key(&self.plot));
+            let slot = self.slot_of(burial.key(&self.dead));
             let foot = slot.map_or(plot.center_bottom(), |s| slot_foot(plot, s));
             if let Some((center, size, alpha, facing_right)) =
                 flight.frame(scene.rect, foot, CELL * plot_px(plot), now_s)

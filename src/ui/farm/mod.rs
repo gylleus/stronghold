@@ -563,7 +563,7 @@ impl FarmView {
 
     /// The dead, for the graveyard's stones.
     pub fn set_graveyard(&mut self, plot: std::sync::Arc<crate::graveyard::watch::Plot>) {
-        self.yard.set_plot(plot);
+        self.yard.set_dead(plot);
     }
 
     /// The room plan, to save between launches.
@@ -1175,7 +1175,7 @@ impl FarmView {
             || !self.ripples.is_empty()
             || !self.births.is_empty()
             || !self.falls.is_empty()
-            || self.yard.animating(now_s)
+            || self.yard.animating(now_ms(), now_s)
             || self.celebrations.animating()
             || self.pr_cheers.active()
             || self.throws.animating()
