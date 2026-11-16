@@ -254,6 +254,7 @@ impl SpawnForm {
             },
             label: Some(self.label.trim().to_owned()).filter(|s| !s.is_empty()),
             linear_issue: Some(self.linear_issue.trim().to_owned()).filter(|s| !s.is_empty()),
+            resume: None,
         })
     }
 

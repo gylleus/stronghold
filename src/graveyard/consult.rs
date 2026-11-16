@@ -208,7 +208,7 @@ impl Graveyard {
     fn ask_codex(&self, ask: &Ask) -> Result<Option<Answer>> {
         let manifest = &ask.ghost.manifest;
         let lock = store::lock_ghosts_shared_until(&self.root, ask.deadline)?;
-        let restored = self.restore_soul_locked(&manifest.ghost_id, ask.sources)?;
+        let restored = self.restore_soul_locked(&manifest.ghost_id, ask.sources, true)?;
         drop(lock);
         let mut notes = Vec::new();
         let put_back = restored

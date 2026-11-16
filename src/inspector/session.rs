@@ -346,6 +346,7 @@ fn launch(
         prompt: "Inspect the pass dossiers and file inspector_report.".into(),
         label: Some("Inspector".into()),
         linear_issue: None,
+        resume: None,
     })
     .map_err(|e| anyhow::anyhow!(e.0))?;
     let executable = std::env::current_exe()?;

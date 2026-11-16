@@ -232,6 +232,7 @@ fn plan(
         prompt: crate::playbook::lorekeeper_launch_prompt(saved.mode == Mode::DryRun, budget),
         label: Some("Lorekeeper".into()),
         linear_issue: None,
+        resume: None,
     })
     .map_err(|e| anyhow::anyhow!(e.0))?;
     let executable = std::env::current_exe()?;

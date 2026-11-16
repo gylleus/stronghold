@@ -282,6 +282,7 @@ impl SpawnArgs {
             prompt: self.prompt.clone(),
             label: self.label.clone(),
             linear_issue: self.linear_issue.clone(),
+            resume: None,
         })
     }
 }

@@ -32,6 +32,9 @@ pub enum ScreenVerdict {
     /// Codex's startup "Update available" menu, whose first option runs `brew upgrade`: skip
     /// it with Esc, never Enter. A brief pasted into it is lost.
     UpdatePrompt,
+    /// Codex asking which directory a resumed or forked session runs in: choose this option,
+    /// "Use current directory" (the worktree it was launched in).
+    CwdPrompt(u8),
     /// The input box is empty and nothing is running: the prompt isn't submitted yet, or its
     /// echo scrolled away after a quick reply.
     IdleEmpty,
@@ -57,6 +60,9 @@ const TRUST_MARKERS: &[&str] = &[
 /// Lower-cased title and options of Codex's startup update menu.
 const UPDATE_MARKERS: &[&str] = &["update available"];
 const UPDATE_OPTIONS: &[&str] = &["update now", "skip until next version"];
+/// Lower-cased options of Codex's question which directory a resumed or forked session uses.
+const CWD_SESSION: &str = "use session directory";
+const CWD_CURRENT: &str = "use current directory";
 /// Lower-cased hints that the agent is working.
 const WORKING_MARKERS: &[&str] = &["esc to interrupt"];
 /// Lower-cased starts of an input box's placeholder text.
@@ -94,6 +100,15 @@ pub fn classify_screen(lines: &[String], agent: Agent, expect: &Expect) -> Scree
     }
     if has(UPDATE_MARKERS) && has(UPDATE_OPTIONS) {
         return ScreenVerdict::UpdatePrompt;
+    }
+    if agent == Agent::Codex
+        && has(&[CWD_SESSION])
+        && let Some(digit) = lower
+            .iter()
+            .filter(|l| l.contains(CWD_CURRENT) && !l.contains("always"))
+            .find_map(|l| menu_digit(l))
+    {
+        return ScreenVerdict::CwdPrompt(digit);
     }
     if has(TRUST_MARKERS) && lower.iter().any(|l| is_menu_row(l)) {
         return ScreenVerdict::TrustPrompt;
@@ -151,6 +166,16 @@ fn input_text(row: &str, agent: Agent) -> Option<&str> {
 
 fn is_braille(c: char) -> bool {
     ('\u{2800}'..='\u{28FF}').contains(&c)
+}
+
+/// The option number of a menu row such as `› 2. Use current directory`.
+fn menu_digit(row: &str) -> Option<u8> {
+    let row = row.trim_start_matches(|c: char| c.is_whitespace() || "│❯›>".contains(c));
+    let digits: String = row.chars().take_while(char::is_ascii_digit).collect();
+    row[digits.len()..]
+        .starts_with(". ")
+        .then(|| digits.parse().ok())
+        .flatten()
 }
 
 /// `1. Yes`, `❯ 2. No, exit`, `│ ❯ 1. No, exit`.

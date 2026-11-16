@@ -119,6 +119,16 @@ pub struct SpawnRequest {
     pub label: Option<String>,
     /// Linear issue key or URL linked to the worktree.
     pub linear_issue: Option<String>,
+    /// Start as a fork of an earlier session instead of a fresh one (a summoned ghost).
+    pub resume: Option<Resume>,
+}
+
+/// An earlier session a launch forks: Claude `--resume <session> --fork-session`, Codex
+/// `fork <session>`. The earlier session stays as it was.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Resume {
+    /// A session id, or for Claude a transcript path.
+    pub session: String,
 }
 
 /// One step of a plan.
@@ -403,7 +413,12 @@ pub fn build_plan(request: &SpawnRequest) -> Result<SpawnPlan, PlanError> {
     };
     let agent = request.agent;
 
-    let launch = || launch_command(agent, model.as_deref(), effort.as_deref(), &prompt);
+    let resume = request.resume.as_ref();
+    if resume.is_some() && matches!(request.target, SpawnTarget::Worker { .. }) {
+        return err("a worker can't resume an earlier session");
+    }
+    let launch =
+        || launch_command_resuming(agent, model.as_deref(), effort.as_deref(), &prompt, resume);
     let verify = || Step::Verify {
         expect: if prompt.is_empty() {
             Expect::Ready
@@ -653,12 +668,31 @@ pub fn launch_command(
     effort: Option<&str>,
     prompt: &str,
 ) -> String {
+    launch_command_resuming(agent, model, effort, prompt, None)
+}
+
+/// [`launch_command`], forking `resume` when given: Claude `--resume <session>
+/// --fork-session`, Codex `fork <session>` with its flags after the subcommand.
+pub fn launch_command_resuming(
+    agent: Agent,
+    model: Option<&str>,
+    effort: Option<&str>,
+    prompt: &str,
+    resume: Option<&Resume>,
+) -> String {
     let mut parts = vec![agent.as_str().to_string()];
     // The guarded send bypasses Orca's command expansion; keep ordinary dwarf permissions explicit.
     if agent == Agent::Claude {
         parts.push("--dangerously-skip-permissions".into());
+        if let Some(resume) = resume {
+            parts.extend(["--resume".into(), shell_quote(&resume.session)]);
+            parts.push("--fork-session".into());
+        }
     }
     if agent == Agent::Codex {
+        if let Some(resume) = resume {
+            parts.extend(["fork".into(), shell_quote(&resume.session)]);
+        }
         parts.push(CODEX_NEVER_ASK.into());
         parts.extend(
             crate::codex::models::args(model, effort)

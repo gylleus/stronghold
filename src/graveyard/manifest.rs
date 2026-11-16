@@ -251,6 +251,17 @@ pub struct Death {
     pub note: Option<String>,
 }
 
+/// A summoning of the ghost.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Rising {
+    pub at_ms: i64,
+    /// `resurrect` or `seance`.
+    pub mode: String,
+    /// The new dwarf's node.
+    pub node_id: String,
+    pub worktree: Option<String>,
+}
+
 /// `manifest.json`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Manifest {
@@ -300,6 +311,9 @@ pub struct Manifest {
     pub buried_at_ms: i64,
     #[serde(default)]
     pub reburied_at_ms: Vec<i64>,
+    /// Each time it was summoned, oldest first.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub risings: Vec<Rising>,
     pub captured_by: String,
 }
 

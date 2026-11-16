@@ -809,6 +809,7 @@ pub struct Verifier {
     bypass: u32,
     trust: u32,
     updates: u32,
+    cwd: u32,
     enters: u32,
     /// Codex's initialized header lacked "YOLO mode", suggesting approvals are enabled.
     pub approvals_on: bool,
@@ -825,6 +826,7 @@ impl Verifier {
             bypass: 0,
             trust: 0,
             updates: 0,
+            cwd: 0,
             enters: 0,
             approvals_on: false,
             last: None,
@@ -858,6 +860,14 @@ impl Verifier {
                 self.updates += 1;
                 self.note("skipped the agent's update screen (Esc)");
                 VerifyStep::Send(TerminalInput::key(Key::Escape), "skip the update screen")
+            }
+            ScreenVerdict::CwdPrompt(digit) if self.cwd < MAX_MODAL_ANSWERS => {
+                self.cwd += 1;
+                self.note(&format!("ran in the current directory ({digit})"));
+                VerifyStep::Send(
+                    TerminalInput::key(Key::Digit(digit)),
+                    "use the current directory",
+                )
             }
             ScreenVerdict::Parked if self.enters < MAX_ENTERS => {
                 self.enters += 1;
@@ -894,6 +904,7 @@ impl Verifier {
             Some(ScreenVerdict::BypassModal) => "Bypass Permissions warning",
             Some(ScreenVerdict::TrustPrompt) => "folder trust question",
             Some(ScreenVerdict::UpdatePrompt) => "update screen",
+            Some(ScreenVerdict::CwdPrompt(_)) => "working-directory question",
             Some(ScreenVerdict::IdleEmpty) => "idle with an empty input box",
             Some(ScreenVerdict::Booting) => "agent not drawn yet",
         }

@@ -88,6 +88,7 @@ fn request(target: SpawnTarget) -> SpawnRequest {
         prompt: PROMPT.into(),
         label: None,
         linear_issue: None,
+        resume: None,
     }
 }
 

@@ -28,6 +28,8 @@ pub enum Kind {
     WrappedUp,
     Merge,
     FailedRun,
+    /// A dead dwarf was brought back from the graveyard.
+    Summoned,
 }
 impl Kind {
     pub fn label(self) -> &'static str {
@@ -38,6 +40,7 @@ impl Kind {
             Self::WrappedUp => "Wrapped up",
             Self::Merge => "Merged",
             Self::FailedRun => "Run failure",
+            Self::Summoned => "Summoned",
         }
     }
 }
@@ -63,6 +66,30 @@ pub struct Event {
     pub run_id: Option<String>,
 }
 impl Event {
+    /// A ghost brought back as node `node_id`.
+    pub fn summoned(
+        node_id: &str,
+        label: &str,
+        repo: Option<String>,
+        summary: String,
+        at_ms: i64,
+    ) -> Self {
+        Self {
+            id: format!("summoned:{node_id}:{at_ms}"),
+            kind: Kind::Summoned,
+            at_ms,
+            observed: false,
+            dwarf: node_id.to_owned(),
+            label: label.to_owned(),
+            repo,
+            summary,
+            url: None,
+            report: None,
+            finish: None,
+            run_id: None,
+        }
+    }
+
     pub fn finish(f: FinishedSession) -> Self {
         Self {
             id: format!("finish:{}:{}", f.node_id, f.at_ms),

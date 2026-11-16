@@ -156,6 +156,7 @@ pub fn plan(
         prompt: crate::playbook::envoy_launch_prompt(settings.dry_run),
         label: Some("Envoy".into()),
         linear_issue: None,
+        resume: None,
     })
     .map_err(|e| e.0)?;
     let executable = std::env::current_exe().map_err(|e| e.to_string())?;
