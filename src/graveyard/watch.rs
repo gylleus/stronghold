@@ -10,6 +10,7 @@ use std::time::{Duration, SystemTime};
 
 use crossbeam_channel::{Receiver, Sender, bounded};
 
+use super::queue::{Queue, State};
 use super::{Cause, EulogyState, Graveyard, IndexEntry, store};
 use crate::finish::FinishOutcome;
 
@@ -72,6 +73,37 @@ impl Grave {
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Plot {
     pub graves: Vec<Grave>,
+    /// Deaths certified and waiting in the queue to be buried, oldest first.
+    pub queued: Vec<Queued>,
+}
+
+/// A death certificate waiting in the burial queue.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Queued {
+    pub node_id: String,
+    /// The character name, else the label.
+    pub name: String,
+    pub died_at_ms: i64,
+    /// Held for a worktree removal: buried only once the worktree is gone.
+    pub held: bool,
+}
+
+/// The certificates still waiting in `queue`.
+fn queued(queue: &Queue) -> Vec<Queued> {
+    let entries = queue.latest().unwrap_or_else(|e| {
+        log::warn!("graveyard queue: {e}");
+        Vec::new()
+    });
+    entries
+        .into_iter()
+        .filter(|e| matches!(e.state, State::Pending | State::Held))
+        .map(|e| Queued {
+            name: e.cert.name.unwrap_or(e.cert.label),
+            node_id: e.cert.node_id,
+            died_at_ms: e.cert.died_at_ms,
+            held: e.state == State::Held,
+        })
+        .collect()
 }
 
 impl Plot {
@@ -103,7 +135,11 @@ fn first_line(text: &str) -> Option<String> {
 /// Reads the plot, reusing what `cache` read for ghosts whose index line hasn't changed, and
 /// says whether every ghost's folder could be read. One that couldn't isn't cached, so the next
 /// read tries it again.
-fn read(graveyard: &Graveyard, cache: &mut HashMap<String, Grave>) -> anyhow::Result<(Plot, bool)> {
+fn read(
+    graveyard: &Graveyard,
+    queue: Option<&Queue>,
+    cache: &mut HashMap<String, Grave>,
+) -> anyhow::Result<(Plot, bool)> {
     let entries = graveyard.list()?;
     let mut graves = Vec::with_capacity(entries.len());
     let mut kept = HashMap::new();
@@ -120,7 +156,8 @@ fn read(graveyard: &Graveyard, cache: &mut HashMap<String, Grave>) -> anyhow::Re
         graves.push(grave);
     }
     *cache = kept;
-    Ok((Plot { graves }, whole))
+    let queued = queue.map(queued).unwrap_or_default();
+    Ok((Plot { graves, queued }, whole))
 }
 
 /// A grave for `entry`, from its manifest and eulogy, and whether its folder could be read; one
@@ -149,22 +186,37 @@ fn grave(graveyard: &Graveyard, entry: IndexEntry) -> (Grave, bool) {
     (grave, read)
 }
 
-/// The index file's modification time and size: what changes with every burial, pin, eulogy and
-/// forget.
-fn stamp(root: &Path) -> Option<(SystemTime, u64)> {
-    let meta = fs::metadata(root.join(store::INDEX_FILE)).ok()?;
+/// A file's modification time and size.
+type Stamp = Option<(SystemTime, u64)>;
+
+fn stamp(path: &Path) -> Stamp {
+    let meta = fs::metadata(path).ok()?;
     Some((meta.modified().ok()?, meta.len()))
 }
 
-/// The newest [`Plot`], read on a background thread whenever the index changes.
+/// What changes with every burial, pin, eulogy and forget, and every certificate queued or
+/// settled.
+fn stamps(graveyard: &Graveyard, queue: Option<&Queue>) -> (Stamp, Stamp) {
+    (
+        stamp(&graveyard.root().join(store::INDEX_FILE)),
+        queue.and_then(|q| stamp(q.path())),
+    )
+}
+
+/// The newest [`Plot`], read on a background thread whenever the index or the queue changes.
 pub struct Watch {
     rx: Receiver<Arc<Plot>>,
     plot: Arc<Plot>,
 }
 
 impl Watch {
-    /// Starts watching the graveyard at `root`; without one the plot stays empty.
-    pub fn spawn(root: Option<PathBuf>, repaint: Box<dyn Fn() + Send + Sync>) -> Self {
+    /// Starts watching the graveyard at `root` and the burial queue in `data_dir`; without a
+    /// graveyard the plot stays empty.
+    pub fn spawn(
+        root: Option<PathBuf>,
+        data_dir: Option<PathBuf>,
+        repaint: Box<dyn Fn() + Send + Sync>,
+    ) -> Self {
         let (tx, rx) = bounded(1);
         let graveyard = root.and_then(|root| {
             Graveyard::open(root)
@@ -174,7 +226,10 @@ impl Watch {
         if let Some(graveyard) = graveyard
             && let Err(e) = thread::Builder::new()
                 .name("graveyard-watch".into())
-                .spawn(move || run(&graveyard, &tx, &*repaint))
+                .spawn(move || {
+                    let queue = data_dir.as_deref().map(Queue::in_dir);
+                    run(&graveyard, queue.as_ref(), &tx, &*repaint)
+                })
         {
             log::warn!("graveyard reader not started: {e}");
         }
@@ -193,15 +248,20 @@ impl Watch {
     }
 }
 
-fn run(graveyard: &Graveyard, tx: &Sender<Arc<Plot>>, repaint: &(dyn Fn() + Send + Sync)) {
+fn run(
+    graveyard: &Graveyard,
+    queue: Option<&Queue>,
+    tx: &Sender<Arc<Plot>>,
+    repaint: &(dyn Fn() + Send + Sync),
+) {
     let mut cache = HashMap::new();
     let mut seen = None;
     let mut retried = false;
     let mut last: Option<Arc<Plot>> = None;
     loop {
-        let now = stamp(graveyard.root());
+        let now = stamps(graveyard, queue);
         if seen != Some(now) {
-            match read(graveyard, &mut cache) {
+            match read(graveyard, queue, &mut cache) {
                 Ok((plot, whole)) => {
                     // A folder caught mid-write gets one more read; one still unreadable waits
                     // for the next change to the index.
@@ -218,7 +278,11 @@ fn run(graveyard: &Graveyard, tx: &Sender<Arc<Plot>>, repaint: &(dyn Fn() + Send
                         last = Some(plot);
                     }
                 }
-                Err(e) => log::warn!("graveyard: {e:#}"),
+                Err(e) => {
+                    // Read again once the index changes, rather than every tick.
+                    log::warn!("graveyard: {e:#}");
+                    seen = Some(now);
+                }
             }
         }
         thread::sleep(INTERVAL);
@@ -276,7 +340,7 @@ mod tests {
         )
         .unwrap();
         let mut cache = HashMap::new();
-        let (plot, _) = read(&graveyard, &mut cache).unwrap();
+        let (plot, _) = read(&graveyard, None, &mut cache).unwrap();
         let ids: Vec<_> = plot
             .graves
             .iter()
@@ -300,7 +364,7 @@ mod tests {
             "2026/11/2026-11-10-new",
             "written",
         );
-        let (plot, _) = read(&graveyard, &mut cache).unwrap();
+        let (plot, _) = read(&graveyard, None, &mut cache).unwrap();
         assert_eq!(
             plot.get("new").unwrap().line(),
             "Here lies Sir new, who fixed the login bug."
@@ -315,12 +379,12 @@ mod tests {
         let graveyard = Graveyard::open_with_home(root.clone(), None).unwrap();
         let dir = ghost(&root, "lost", 1_000, "finished", Some("abandoned"));
         fs::remove_dir_all(dir).unwrap();
-        let (plot, whole) = read(&graveyard, &mut HashMap::new()).unwrap();
+        let (plot, whole) = read(&graveyard, None, &mut HashMap::new()).unwrap();
         assert_eq!(plot.graves[0].ending, Ending::Died(Cause::Finished));
         assert!(whole, "a folder that is gone stays gone");
         let missing = Graveyard::open_with_home(root.join("missing"), None).unwrap();
         assert!(
-            read(&missing, &mut HashMap::new())
+            read(&missing, None, &mut HashMap::new())
                 .unwrap()
                 .0
                 .graves
@@ -337,13 +401,49 @@ mod tests {
         let manifest = fs::read_to_string(dir.join("manifest.json")).unwrap();
         fs::write(dir.join("manifest.json"), "{").unwrap();
         let mut cache = HashMap::new();
-        let (plot, whole) = read(&graveyard, &mut cache).unwrap();
+        let (plot, whole) = read(&graveyard, None, &mut cache).unwrap();
         assert!(!whole);
         assert_eq!(plot.graves[0].ending, Ending::Died(Cause::Finished));
         fs::write(dir.join("manifest.json"), manifest).unwrap();
-        let (plot, whole) = read(&graveyard, &mut cache).unwrap();
+        let (plot, whole) = read(&graveyard, None, &mut cache).unwrap();
         assert!(whole);
         assert_eq!(plot.graves[0].ending, Ending::HandedOver);
+    }
+
+    #[test]
+    fn certificates_waiting_in_the_queue_are_read_until_settled() {
+        use crate::graveyard::queue::Entry;
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().canonicalize().unwrap();
+        let graveyard = Graveyard::open_with_home(root.join("graveyard"), None).unwrap();
+        let queue = Queue::in_dir(&root.join("data"));
+        let cert = |node: &str, died: i64| {
+            serde_json::from_value(json!({
+                "node_id": node, "label": format!("{node}-task"), "name": "Sir Test",
+                "agent": "claude", "cause": "closed", "died_at_ms": died,
+            }))
+            .unwrap()
+        };
+        let waiting = Entry::new(cert("term:waiting", 2_000), 2_000);
+        let done = Entry {
+            state: State::Done,
+            ..Entry::new(cert("term:done", 1_000), 1_000)
+        };
+        let held = Entry {
+            state: State::Held,
+            ..Entry::new(cert("term:held", 3_000), 3_000)
+        };
+        queue.push(vec![waiting, done, held]).unwrap();
+        let (plot, _) = read(&graveyard, Some(&queue), &mut HashMap::new()).unwrap();
+        let queued: Vec<_> = plot
+            .queued
+            .iter()
+            .map(|q| (q.node_id.as_str(), q.name.as_str(), q.held))
+            .collect();
+        assert_eq!(
+            queued,
+            [("term:waiting", "Sir Test", false), ("term:held", "Sir Test", true)]
+        );
     }
 
     #[test]

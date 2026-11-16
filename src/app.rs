@@ -339,6 +339,7 @@ impl StrongholdApp {
             ),
             graveyard: crate::graveyard::watch::Watch::spawn(
                 crate::graveyard::default_root(),
+                Some(crate::claude::hook::data_dir()),
                 repaint_once(ctx),
             ),
             chat,
