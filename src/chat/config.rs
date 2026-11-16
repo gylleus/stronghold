@@ -245,9 +245,13 @@ pub fn haiku_oneshot(binary: &Path, cwd: &Path, budget_usd: &str, system_prompt:
         "low",
         "--output-format",
         "json",
-    ])
-    .args(["--max-turns", "1", "--max-budget-usd", budget_usd])
-    .args(["--system-prompt", system_prompt]);
+        "--max-turns",
+        "1",
+        "--max-budget-usd",
+        budget_usd,
+        "--system-prompt",
+        system_prompt,
+    ]);
     cmd
 }
 

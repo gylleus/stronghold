@@ -2,14 +2,13 @@
 //! what fails, buries deaths nobody reported (see [`super::reconcile`]), has each new ghost's
 //! eulogy written and prunes once a day.
 
-use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
-use super::eulogy::{self, Voice};
+use super::eulogy::Voice;
 use super::queue::{Entry, Queue, State};
 use super::reconcile::{self, Inputs};
 use super::{
@@ -52,7 +51,7 @@ pub struct Embalmer {
     kicked: bool,
     running: Option<mpsc::Receiver<()>>,
     writer: Option<mpsc::Sender<Op>>,
-    eulogist: Option<mpsc::Sender<Vec<String>>>,
+    eulogist: mpsc::Sender<Vec<String>>,
 }
 
 /// The `closed` certificates of `handles`, dated up to `at_ms`, are cancelled: their close
@@ -90,7 +89,7 @@ impl Embalmer {
         let eulogist = std::thread::Builder::new()
             .name("graveyard-eulogist".into())
             .spawn(move || eulogist(&dir, owed));
-        if let Err(e) = &eulogist {
+        if let Err(e) = eulogist {
             log::error!("graveyard: no eulogist thread ({e}); no eulogies are written");
         }
         Self {
@@ -99,7 +98,7 @@ impl Embalmer {
             kicked: false,
             running: None,
             writer: writer.ok().map(|_| tx),
-            eulogist: eulogist.ok().map(|_| eulogies),
+            eulogist: eulogies,
         }
     }
 
@@ -182,9 +181,7 @@ impl Embalmer {
                 if report != Report::default() {
                     log::info!("graveyard: {report:?}");
                 }
-                if let Some(eulogist) = &eulogist
-                    && !report.eulogies.is_empty()
-                {
+                if !report.eulogies.is_empty() {
                     let _ = eulogist.send(report.eulogies);
                 }
                 let _ = tx.send(());
@@ -369,8 +366,12 @@ pub(super) fn owed(
         let since = now_ms - EULOGY_WINDOW_MS;
         match graveyard.eulogies_due(EULOGY_BACKLOG + ids.len(), since) {
             Ok(due) => {
-                let more: Vec<String> = due.into_iter().filter(|id| !ids.contains(id)).collect();
-                ids.extend(more.into_iter().take(EULOGY_BACKLOG));
+                let more: Vec<String> = due
+                    .into_iter()
+                    .filter(|id| !ids.contains(id))
+                    .take(EULOGY_BACKLOG)
+                    .collect();
+                ids.extend(more);
             }
             Err(e) => log::warn!("graveyard: finding eulogies due: {e:#}"),
         }
@@ -380,56 +381,34 @@ pub(super) fn owed(
 
 /// Writes the eulogies jobs hand over, one at a time.
 fn eulogist(data_dir: &Path, owed: mpsc::Receiver<Vec<String>>) {
-    let mut failures = BTreeMap::new();
     for ids in owed {
+        let Some(voice) = Voice::find(data_dir) else {
+            static WARNED: AtomicBool = AtomicBool::new(false);
+            if !WARNED.swap(true, Ordering::Relaxed) {
+                log::warn!("graveyard: no Claude CLI, so eulogies wait");
+            }
+            continue;
+        };
         let Some(graveyard) = super::default_root().and_then(|r| Graveyard::open(r).ok()) else {
             continue;
         };
-        let voice = Voice::new(data_dir);
-        guarded("the eulogies", || {
-            eulogize(&graveyard, &voice, &ids, &mut failures)
-        });
+        guarded("the eulogies", || eulogize(&graveyard, &voice, &ids));
     }
 }
 
-/// Writes the eulogies of `ids` still owed one; returns how many were written. `failures`
-/// counts failed tries in this process too, per burial, so a ghost whose tries can't be saved
-/// still stops. Without the Claude CLI nothing is tried.
-pub fn eulogize(
-    graveyard: &Graveyard,
-    voice: &Voice,
-    ids: &[String],
-    failures: &mut BTreeMap<(String, usize), u32>,
-) -> usize {
-    if voice.claude.is_none() {
-        static WARNED: AtomicBool = AtomicBool::new(false);
-        if !WARNED.swap(true, Ordering::Relaxed) {
-            log::warn!("graveyard: no Claude CLI, so eulogies wait");
-        }
-        return 0;
-    }
-    let mut written = 0;
-    for id in ids {
-        let Some(burial) = graveyard.eulogy_owed(id) else {
-            continue;
-        };
-        let key = (id.clone(), burial);
-        if failures
-            .get(&key)
-            .is_some_and(|n| *n >= eulogy::MAX_ATTEMPTS)
-        {
-            continue;
-        }
+/// Writes the eulogies of `ids` still owed one. The first failure ends the batch: what failed
+/// it (the CLI's login, the network) likely fails the next too, and a later tick retries.
+pub(super) fn eulogize(graveyard: &Graveyard, voice: &Voice, ids: &[String]) {
+    for id in ids.iter().filter(|id| graveyard.eulogy_owed(id)) {
         match graveyard.write_eulogy(id, voice) {
-            Ok(Some(_)) => written += 1,
+            Ok(Some(_)) => {}
             Ok(None) => log::info!("graveyard: {id} was buried again before its eulogy landed"),
             Err(e) => {
-                *failures.entry(key).or_default() += 1;
                 log::warn!("graveyard: {e:#}");
+                break;
             }
         }
     }
-    written
 }
 
 /// Buries every pending entry of `entries` (the queue as read) that is due, and records each

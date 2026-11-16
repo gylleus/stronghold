@@ -35,7 +35,7 @@ pub(crate) struct Facts {
 }
 
 /// Something a person or the dwarf said, without tool calls or their output.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug)]
 pub(crate) enum Said {
     /// A message a person (or the dispatching coordinator) wrote.
     Person(String),

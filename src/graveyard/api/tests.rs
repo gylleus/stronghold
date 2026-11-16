@@ -2,15 +2,15 @@
 //! and fake `claude` and `codex` scripts.
 
 use std::fs;
-use std::os::unix::fs::{PermissionsExt, symlink};
+use std::os::unix::fs::symlink;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use serde_json::{Value, json};
 
 use super::super::tests::{
-    DAY, DIED, Fixture, NEW, WT, cert, codex_item, codex_meta, record, said, snapshot, tool,
-    two_claude_sessions, user,
+    DAY, DIED, Fixture, NEW, WT, cert, codex_item, codex_meta, record, said, script, snapshot,
+    tool, two_claude_sessions, user,
 };
 use super::*;
 use crate::control::ErrorCode;
@@ -101,14 +101,6 @@ fn write_eulogy(fx: &Fixture, ghost_id: &str, text: &str) {
             Ok(())
         })
         .unwrap();
-}
-
-/// A fake CLI at `dir/name` running `body` under `sh`.
-fn script(dir: &Path, name: &str, body: &str) -> PathBuf {
-    let path = dir.join(name);
-    fs::write(&path, format!("#!/bin/sh\n{body}")).unwrap();
-    fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).unwrap();
-    path
 }
 
 #[test]

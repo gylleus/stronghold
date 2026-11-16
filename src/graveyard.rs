@@ -20,7 +20,7 @@ mod cli;
 mod consult;
 pub mod embalm;
 mod epitaph;
-pub mod eulogy;
+mod eulogy;
 #[cfg(test)]
 mod eulogy_tests;
 pub mod manifest;

@@ -6,6 +6,7 @@ use std::process::Command;
 
 use anyhow::{Context, Result, bail};
 
+use super::eulogy::{self, Voice};
 use super::{
     Agent, AlreadyBuried, Burial, Cause, DeathCertificate, Graveyard, Sources, capture,
     default_root,
@@ -217,25 +218,30 @@ fn list(args: &[String]) -> Result<()> {
 /// Writes a ghost's eulogy now, keeping an earlier one; `--dry-run` prints what Haiku would
 /// read instead.
 fn eulogy(args: &[String]) -> Result<()> {
-    let (ghost_id, dry_run) = match args {
-        [id] => (id, false),
-        [id, flag] | [flag, id] if flag == "--dry-run" => (id, true),
-        _ => bail!("{USAGE}"),
-    };
-    if ghost_id.starts_with("--") {
-        bail!("{USAGE}");
+    let mut ghost_id = None;
+    let mut dry_run = false;
+    for arg in args {
+        match arg.as_str() {
+            "--dry-run" => dry_run = true,
+            id if !id.starts_with("--") && ghost_id.is_none() => ghost_id = Some(id),
+            _ => bail!("{USAGE}"),
+        }
     }
+    let Some(ghost_id) = ghost_id else {
+        bail!("{USAGE}");
+    };
     let graveyard = open()?;
     if dry_run {
         let evidence = graveyard.eulogy_evidence(ghost_id)?;
         println!(
             "## System prompt\n\n{}\n\n## Input ({} characters)\n\n{evidence}",
-            super::eulogy::system_prompt(),
+            eulogy::system_prompt(),
             evidence.chars().count()
         );
         return Ok(());
     }
-    let voice = super::eulogy::Voice::new(&Sources::from_env().data_dir);
+    let voice =
+        Voice::find(&Sources::from_env().data_dir).context("the Claude CLI isn't installed")?;
     match graveyard.write_eulogy(ghost_id, &voice)? {
         Some(text) => println!("{text}"),
         None => bail!("{ghost_id} was buried again meanwhile; run this again"),
