@@ -453,7 +453,7 @@ pub fn definitions() -> Vec<Value> {
                     "mode": { "type": "string", "enum": ["worktree", "new_worktree", "worker"] },
                     "prompt": { "type": "string", "description": "Initial prompt (for a worker: the task spec)." },
                     "repo": { "type": "string", "description": "Repo name, id or path (new_worktree, or a worker's new worktree)." },
-                    "worktree": { "type": "string", "description": "Existing worktree: id, path, <repo>/<name> or name." },
+                    "worktree": { "type": "string", "description": "Worktree id, path, <repo>/<name> or name. Names match folder, branch, branch without owner/, then display name (exact then case-insensitive). A resolved repo prefix limits the search to that repo; the first matching tier must be unique." },
                     "name": { "type": "string", "description": "Name of the new worktree." },
                     "base_branch": { "type": "string", "description": "Base ref of the new worktree (default: the repo's)." },
                     "linear_issue": { "type": "string", "description": "Optional Linear issue key (VROOM-123) or URL to link to the worktree. New run workers link just after start; their task spec includes the issue reference." },

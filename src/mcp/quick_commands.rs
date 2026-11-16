@@ -23,7 +23,7 @@ pub fn definitions() -> Vec<Value> {
             "description": "Launch a saved command by id or exact label on an existing worktree. Confirm with {user} first unless the King is in auto mode. Shell commands execute in a NEW Orca terminal tab, even if the saved appendEnter is false; never in an agent's terminal. Agent prompts start a new Claude or Codex dwarf through spawn_session's path. After an interrupted call, list_agents before retrying. A repo-scoped command must match the worktree's repo. Prefer id for duplicate labels; id wins if both are supplied.",
             "inputSchema": {"type": "object", "properties": {
                 "id": {"type": "string"}, "label": {"type": "string"},
-                "worktree": {"type": "string", "description": "Worktree id, path, repo/name or unambiguous name."}
+                "worktree": {"type": "string", "description": "Worktree id, path, <repo>/<name> or name. Names match folder, branch, branch without owner/, then display name (exact then case-insensitive). A resolved repo prefix limits the search to that repo; the first matching tier must be unique."}
             }, "required": ["worktree"], "anyOf": [{"required": ["id"]}, {"required": ["label"]}]},
             "annotations": {"readOnlyHint": false, "destructiveHint": true, "idempotentHint": false}
         }),

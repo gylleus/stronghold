@@ -712,6 +712,22 @@ After resolving, Stronghold sends that coordinator a `king` bus message beginnin
 reported as `coordinator_message_error` alongside the committed gate, so callers must not
 mistake it for a failed resolution or resolve the gate again.
 
+### Worktree selectors
+
+`spawn_session.worktree` (including worker mode) and `run_quick_command.worktree` accept
+a worktree id (optionally prefixed with `id:`), an exact path (optionally `path:`),
+`<repo>/<name>`, or a bare name. Names match the folder first, then the branch without
+`refs/heads/`, the branch without its first `owner/` component, and the display name
+(exact first, then ignoring ASCII case). A label can change the display name without
+breaking a folder selector such as `storefront/dwarf-graveyard-research`.
+
+A resolved repo prefix restricts every tier to that repo's live worktrees; bare names
+search all repos. An unknown prefix still allows matching a full branch such as
+`owner/feature` across repos. The first tier with any matches must have exactly one hit;
+otherwise the error lists the ambiguous candidates. Misses say whether the repo resolved
+and list up to five near matches as `repo/folder ("Display", branch)`. Archived worktrees
+are excluded. Use an exact id or path to disambiguate.
+
 ### Spawn with a Linear issue
 
 `spawn_session.linear_issue` accepts a Linear key or issue URL. Existing worktrees are
@@ -733,7 +749,8 @@ palette after editing commands in Orca. With no selection, global entries are di
 with no commands, the palette explains where to add them.
 
 The King can call `quick_commands {"repo":"myrstack"}` and then
-`run_quick_command {"id":"<saved id>","worktree":"<worktree id or path>"}`.
+`run_quick_command {"id":"<saved id>","worktree":"myrstack/dwarf-graveyard-research"}`.
+It accepts the same [worktree selectors](#worktree-selectors) as `spawn_session`.
 Omitting repo lists all scopes. Exact labels work too, but duplicate labels require an id;
 id takes precedence when both are supplied. Scope is checked against the resolved worktree
 again before launch. The run tool uses the King's normal action approval policy.
