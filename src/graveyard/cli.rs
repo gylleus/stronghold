@@ -82,6 +82,7 @@ fn bury(args: &[String]) -> Result<()> {
         last_status: None,
         archive: None,
         previous_ghost: None,
+        note: None,
         died_at_ms: crate::control::server::now_ms(),
     };
     let mut certs: Vec<_> = [Agent::Claude, Agent::Codex]
@@ -121,7 +122,7 @@ fn bury(args: &[String]) -> Result<()> {
     Ok(())
 }
 
-fn folder_name(path: &Path) -> String {
+pub(super) fn folder_name(path: &Path) -> String {
     path.file_name()
         .map(|n| n.to_string_lossy().into_owned())
         .unwrap_or_else(|| path.to_string_lossy().into_owned())
@@ -169,7 +170,7 @@ fn print_plan(graveyard: &Graveyard, plan: &Burial) {
     }
 }
 
-fn mb(bytes: u64) -> String {
+pub(super) fn mb(bytes: u64) -> String {
     format!("{:.1} MB", bytes as f64 / 1_000_000.0)
 }
 

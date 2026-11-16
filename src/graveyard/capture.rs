@@ -57,6 +57,10 @@ pub(crate) struct Finding {
     pub warnings: Vec<String>,
     /// Every session id named for the dwarf (certificate and session map), found or not.
     pub named: BTreeSet<String>,
+    /// Transcripts left out because an SDK run (`claude -p`) wrote them.
+    pub helpers: usize,
+    /// Named sessions whose transcript is missing or unreadable, maybe only for now.
+    pub unreadable: usize,
 }
 
 /// The dwarf's sessions for its agent.
@@ -75,7 +79,7 @@ pub(crate) fn find(cert: &DeathCertificate, sources: &Sources) -> Finding {
 }
 
 /// Session ids must be safe as file names.
-fn valid_id(id: &str) -> bool {
+pub(super) fn valid_id(id: &str) -> bool {
     !id.is_empty()
         && id
             .bytes()
@@ -97,6 +101,7 @@ fn find_claude(cert: &DeathCertificate, sources: &Sources, mut named: Vec<String
     let worktree = cert.worktree.as_deref().map(Path::new);
     let guessed = named.is_empty();
     let mut warnings = Vec::new();
+    let mut unreadable = 0;
     let infos: Vec<SessionInfo> = if guessed {
         // Sessions the map gives to another pane belong to another dwarf.
         let elsewhere: BTreeSet<&str> = others
@@ -117,22 +122,26 @@ fn find_claude(cert: &DeathCertificate, sources: &Sources, mut named: Vec<String
                 let info = locator.find_session(id, worktree);
                 if info.is_none() {
                     warnings.push(format!("Claude session {id} not found"));
+                    unreadable += 1;
                 }
                 info
             })
             .collect()
     };
     let mut found: Vec<Found> = Vec::new();
+    let mut helpers = 0;
     for info in infos.into_iter().filter(|i| valid_id(&i.session_id)) {
         let path = &info.transcript_path;
         if !fs::symlink_metadata(path).is_ok_and(|m| m.is_file()) {
             warnings.push(format!("{} is not a plain file; skipped", path.display()));
+            unreadable += 1;
             continue;
         }
         let facts = match Facts::claude(path) {
             Ok(facts) => facts,
             Err(e) => {
                 warnings.push(format!("reading {}: {e}", path.display()));
+                unreadable += 1;
                 continue;
             }
         };
@@ -145,6 +154,8 @@ fn find_claude(cert: &DeathCertificate, sources: &Sources, mut named: Vec<String
         };
         if keep {
             found.push(claude_found(info, facts));
+        } else if facts.entrypoint.is_some_and(|e| e.starts_with("sdk")) {
+            helpers += 1;
         }
     }
 
@@ -187,6 +198,8 @@ fn find_claude(cert: &DeathCertificate, sources: &Sources, mut named: Vec<String
         found,
         warnings,
         named: named.into_iter().collect(),
+        helpers,
+        unreadable,
     }
 }
 
@@ -306,6 +319,8 @@ fn find_codex(cert: &DeathCertificate, sources: &Sources, named: Vec<String>) ->
         found,
         warnings,
         named: named.into_iter().collect(),
+        helpers: 0,
+        unreadable: 0,
     }
 }
 

@@ -106,6 +106,12 @@ pub(super) const ACTS: Hints = Hints {
     destructive: true,
     idempotent: false,
 };
+/// Changes nothing Stronghold keeps, but runs a model: it costs tokens and isn't repeatable.
+pub(super) const RUNS_MODEL: Hints = Hints {
+    read_only: false,
+    destructive: false,
+    idempotent: false,
+};
 const SETTINGS: Hints = Hints {
     read_only: false,
     destructive: true,
@@ -312,6 +318,24 @@ pub fn definitions() -> Vec<Value> {
                 json!({
                     "ids": { "type": "array", "items": { "type": "string" }, "minItems": 1, "description": "Agent ids (or terminal handles or labels)." },
                     "wake": { "type": "boolean", "default": false, "description": "Wake them instead of parking." },
+                }),
+                &["ids"],
+            ),
+            ACTS,
+        ),
+        tool(
+            "bury",
+            "Bury agents in the graveyard",
+            "Saves live agents' sessions to the graveyard now, without closing them: their \
+             transcripts are copied, compressed, with a manifest and an epitaph, so they can be \
+             summoned later. A dwarf is buried anyway when it is closed, finishes or its \
+             worktree is removed; use this for a snapshot before risky work, or when {user} \
+             asks. The King, subagents, the Envoy and maintenance passes are never buried. \
+             Burial runs in the background within a minute.",
+            object(
+                json!({
+                    "ids": { "type": "array", "items": { "type": "string" }, "minItems": 1, "description": "Agent ids (or terminal handles or labels)." },
+                    "note": { "type": "string", "description": "Why, kept with the ghost." },
                 }),
                 &["ids"],
             ),
@@ -565,6 +589,7 @@ pub fn call(
         "press_key" => press_key(control, origin, &p),
         "close_agents" => close_agents(control, origin, &p),
         "park_agents" => park_agents(control, &p),
+        "bury" => bury(control, &p),
         "broadcast_to_coordinators" => broadcast(control, origin, &p),
         "whip_status" => whip_status(control, &p),
         "set_whip" => set_whip(control, &p),
@@ -1631,6 +1656,34 @@ fn park_agents(control: &mut dyn Control, p: &Params) -> ToolResult {
     out.push(format!(
         "{} parked in all.",
         result["parked_now"].as_u64().unwrap_or(0)
+    ));
+    Ok(ToolOutput::ok(out.join("\n"), result))
+}
+
+fn bury(control: &mut dyn Control, p: &Params) -> ToolResult {
+    let ids = p
+        .strings("ids")?
+        .filter(|ids| !ids.is_empty())
+        .ok_or_else(|| Error::Args("missing \"ids\"".into()))?;
+    let mut params = json!({ "ids": ids });
+    if let Some(note) = p.str("note")? {
+        params["note"] = json!(note);
+    }
+    let result = control.call("graveyard_bury", params)?;
+    let mut out = Vec::new();
+    for r in result["results"].as_array().into_iter().flatten() {
+        let who = r["label"].as_str().or(r["agent"].as_str()).unwrap_or("?");
+        out.push(match r["ok"].as_bool() {
+            Some(true) => format!("- {who}: queued for burial"),
+            _ => format!(
+                "- {who}: not buried: {}",
+                r["error"].as_str().unwrap_or("?")
+            ),
+        });
+    }
+    out.push(format!(
+        "{} queued; the embalmer buries them within a minute.",
+        result["queued"].as_u64().unwrap_or(0)
     ));
     Ok(ToolOutput::ok(out.join("\n"), result))
 }

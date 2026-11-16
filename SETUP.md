@@ -169,6 +169,8 @@ home directory. Edit an existing `stronghold` table rather than adding a duplica
 [mcp_servers.stronghold]
 command = "/Users/YOU/.cargo/bin/stronghold"
 args = ["mcp"]
+# consult_ghost can take up to 3 minutes; Codex gives up on a tool call after 60 s by default.
+tool_timeout_sec = 200
 ```
 
 Restart the Codex session and ask it to call `clan_status` or `list_playbook`.

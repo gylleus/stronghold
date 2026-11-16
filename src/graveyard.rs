@@ -12,10 +12,20 @@
 //!     stronghold/                       session-map lines, status, reports, history
 //! ```
 
+pub mod api;
+mod browse;
 mod capture;
+mod certify;
 mod cli;
+mod consult;
+pub mod embalm;
 mod epitaph;
 pub mod manifest;
+#[cfg(test)]
+mod pipeline_tests;
+pub mod queue;
+pub mod reconcile;
+pub mod removal;
 mod retention;
 pub mod scrub;
 mod store;
@@ -32,7 +42,10 @@ use std::path::{Component, Path, PathBuf};
 use anyhow::{Context, Result, bail};
 use sha2::Digest;
 
+pub use browse::{Filter, GhostDetail, GhostLine, GhostView, SessionView, cause_names};
+pub use certify::{Evidence, certify};
 pub use cli::run_cli;
+pub use consult::{Consultation, Runner};
 pub use manifest::{
     Agent, Cause, DeathCertificate, EulogyState, FinishInfo, IndexEntry, Manifest, Role,
     SessionEntry, SoulFile,
@@ -93,6 +106,17 @@ pub struct AlreadyBuried {
     pub ghost_id: String,
 }
 
+/// Every session found for the dwarf was an SDK run (`claude -p`): there is no dwarf to bury.
+#[derive(Debug, thiserror::Error)]
+#[error("only helper sessions (claude -p) were found; nothing to bury")]
+pub struct OnlyHelpers;
+/// No living ghost has this id.
+#[derive(Debug, thiserror::Error)]
+#[error("no ghost {ghost_id}")]
+pub struct NoGhost {
+    pub ghost_id: String,
+}
+
 /// Where a burial went.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct GhostRef {
@@ -108,6 +132,16 @@ pub struct Ghost {
     pub manifest: Manifest,
     pub epitaph: String,
     pub dir: PathBuf,
+}
+
+impl Ghost {
+    fn at(dir: PathBuf, manifest: Manifest) -> Self {
+        Self {
+            epitaph: fs::read_to_string(dir.join("epitaph.md")).unwrap_or_default(),
+            manifest,
+            dir,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -183,17 +217,26 @@ impl Graveyard {
             .collect())
     }
 
+    /// The latest line of every ghost, forgotten ones included.
+    pub(crate) fn all_entries(&self) -> Result<Vec<IndexEntry>> {
+        self.index().latest()
+    }
+
     fn entry(&self, ghost_id: &str) -> Result<IndexEntry> {
         self.list()?
             .into_iter()
             .find(|e| e.ghost_id == ghost_id)
-            .with_context(|| format!("no ghost {ghost_id}"))
+            .ok_or_else(|| {
+                NoGhost {
+                    ghost_id: ghost_id.to_owned(),
+                }
+                .into()
+            })
     }
 
-    /// A living ghost's dir and manifest, or `None` when its folder is gone. Refuses an index
-    /// entry whose dir isn't `YYYY/MM/<name>` under the root, isn't a plain directory, or holds
-    /// a manifest that is unreadable or belongs to another ghost.
-    fn load(&self, entry: &IndexEntry) -> Result<Option<(PathBuf, Manifest)>> {
+    /// A living ghost's dir, or `None` when its folder is gone. Refuses an index entry whose dir
+    /// isn't `YYYY/MM/<name>` under the root or isn't a plain directory.
+    fn ghost_dir(&self, entry: &IndexEntry) -> Result<Option<PathBuf>> {
         if !store::is_ghost_dir(&entry.dir) {
             bail!(
                 "the index gives {} the odd dir {:?}",
@@ -208,16 +251,21 @@ impl Graveyard {
             Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
             Err(e) => return Err(e).with_context(|| format!("ghost dir {}", dir.display())),
         }
-        let manifest =
-            read_manifest(&dir)?.with_context(|| format!("{} has no manifest", dir.display()))?;
-        if manifest.ghost_id != entry.ghost_id {
-            bail!(
-                "{} holds {}, not {}",
-                dir.display(),
-                manifest.ghost_id,
-                entry.ghost_id
-            );
+        // A symlinked `YYYY` or `MM` above the plain leaf could still lead outside the root.
+        let dir = fs::canonicalize(&dir)?;
+        if !dir.starts_with(fs::canonicalize(&self.root)?) {
+            bail!("ghost dir {} lies outside the graveyard", dir.display());
         }
+        Ok(Some(dir))
+    }
+
+    /// A living ghost's dir and manifest, or `None` when its folder is gone. Refuses what
+    /// [`Self::ghost_dir`] refuses, and a manifest that is unreadable or another ghost's.
+    fn load(&self, entry: &IndexEntry) -> Result<Option<(PathBuf, Manifest)>> {
+        let Some(dir) = self.ghost_dir(entry)? else {
+            return Ok(None);
+        };
+        let manifest = manifest_of(&dir, entry)?;
         Ok(Some((dir, manifest)))
     }
 
@@ -235,15 +283,14 @@ impl Graveyard {
         let Some(entry) = self.list()?.into_iter().find(|e| e.ghost_id == ghost_id) else {
             return Ok(None);
         };
-        let Some((dir, manifest)) = self.load(&entry)? else {
-            return Ok(None);
-        };
-        let epitaph = fs::read_to_string(dir.join("epitaph.md")).unwrap_or_default();
-        Ok(Some(Ghost {
-            manifest,
-            epitaph,
-            dir,
-        }))
+        Ok(self.load(&entry)?.map(|(dir, m)| Ghost::at(dir, m)))
+    }
+
+    /// The manifest and epitaph of a living ghost, failing with [`NoGhost`] for an unknown id
+    /// and with an error when its folder is gone.
+    fn existing(&self, ghost_id: &str) -> Result<Ghost> {
+        let (_, dir, manifest) = self.load_existing(ghost_id)?;
+        Ok(Ghost::at(dir, manifest))
     }
 
     /// Matches what capture found to a ghost and picks the session to resume, without writing.
@@ -252,7 +299,12 @@ impl Graveyard {
             mut found,
             mut warnings,
             named,
+            helpers,
+            unreadable,
         } = finding;
+        if found.is_empty() && helpers > 0 && unreadable == 0 {
+            return Err(OnlyHelpers.into());
+        }
         let all = self.index().latest()?;
         let entries: Vec<&IndexEntry> = all.iter().filter(|e| e.agent == cert.agent).collect();
         // Only sessions named for this dwarf (certificate, session map) tie it to a ghost; a
@@ -375,7 +427,7 @@ impl Graveyard {
         );
         // A folder the index gives another ghost, or whose manifest is someone else's or
         // unreadable, is taken. One with no manifest was left by a failed burial: reuse it.
-        for dir in std::iter::once(base.clone()).chain((2..).map(|n| format!("{base}-{n}"))) {
+        for dir in std::iter::once(base.clone()).chain((2..100).map(|n| format!("{base}-{n}"))) {
             if index.iter().any(|e| e.dir == dir && e.ghost_id != ghost_id) {
                 continue;
             }
@@ -385,7 +437,10 @@ impl Graveyard {
                 _ => {}
             }
         }
-        unreachable!("the folder suffixes never run out")
+        bail!(
+            "no free folder for {ghost_id} under {}",
+            self.root.join(&base).display()
+        )
     }
 
     /// Buries a dwarf: copies its soul, writes its manifest and epitaph, and indexes it. Burying
@@ -487,6 +542,11 @@ impl Graveyard {
     /// Original paths must lie under `sources`' Claude or Codex roots.
     pub fn restore_soul(&self, ghost_id: &str, sources: &Sources) -> Result<Vec<RestoredFile>> {
         let _lock = store::lock_ghosts_shared(&self.root)?;
+        self.restore_soul_locked(ghost_id, sources)
+    }
+
+    /// [`Self::restore_soul`] for a caller holding the shared ghosts lock.
+    fn restore_soul_locked(&self, ghost_id: &str, sources: &Sources) -> Result<Vec<RestoredFile>> {
         let (entry, dir, manifest) = self.load_existing(ghost_id)?;
         if !entry.soul_kept {
             bail!("the soul of {ghost_id} was pruned; summon it by séance");
@@ -494,11 +554,16 @@ impl Graveyard {
         let roots = [&sources.claude_projects, &sources.codex_sessions];
         let mut sessions: Vec<&SessionEntry> = manifest.sessions.iter().collect();
         sessions.sort_by_key(|s| s.role != Role::Lineage);
-        let files: Vec<&SoulFile> = sessions
+        // Companions take their session's time too: only transcripts' times are read.
+        let files: Vec<(&SoulFile, i64)> = sessions
             .iter()
-            .flat_map(|s| std::iter::once(&s.file).chain(&s.companions))
+            .flat_map(|s| {
+                std::iter::once(&s.file)
+                    .chain(&s.companions)
+                    .map(|f| (f, s.modified_ms))
+            })
             .collect();
-        if let Some(bad) = files.iter().map(|f| &f.original_path).find(|path| {
+        if let Some(bad) = files.iter().map(|(f, _)| &f.original_path).find(|path| {
             !path.is_absolute()
                 || path.components().any(|c| matches!(c, Component::ParentDir))
                 || !roots.iter().any(|r| path.starts_with(r))
@@ -510,10 +575,12 @@ impl Graveyard {
         }
         files
             .into_iter()
-            .map(|file| {
+            .map(|(file, modified_ms)| {
+                let outcome = restore_file(&dir, file, modified_ms)
+                    .with_context(|| format!("restoring {ghost_id}"))?;
                 Ok(RestoredFile {
                     path: file.original_path.clone(),
-                    outcome: restore_file(&dir, file)?,
+                    outcome,
                 })
             })
             .collect()
@@ -610,6 +677,15 @@ fn build_manifest(
     let now = crate::control::server::now_ms();
     let raw_kickoff = kickoff_of(found);
     let main = found.iter().find(|f| f.role == Role::Main);
+    let stand_in = !cert.node_id.starts_with("term:")
+        && existing.is_some_and(|m| m.orca.node_id.starts_with("term:"));
+    // An older death (an aging burial dated to the last write) never replaces a newer one.
+    // Nor does a worktree cleanup days after a real death: it only adds the archive and HEAD.
+    let latest_death = existing.map(|m| &m.death).filter(|d| {
+        d.at_ms > cert.died_at_ms
+            || cert.cause == Cause::WorktreeRemoved
+                && matches!(d.cause, Cause::Closed | Cause::Finished | Cause::Vanished)
+    });
     let old_worktree = existing.map(|m| m.worktree.clone()).unwrap_or_default();
     let old_orca = existing.map(|m| m.orca.clone()).unwrap_or_default();
 
@@ -675,10 +751,12 @@ fn build_manifest(
             .clone()
             .or_else(|| existing.and_then(|m| m.name.clone()))
             .or_else(|| raw_kickoff.and_then(epitaph::name_from_kickoff)),
+        // A pane's or worktree's certificate only stands in for the terminal's; its label (a
+        // folder name) doesn't replace the dwarf's.
         label: Some(cert.label.clone())
-            .filter(|l| !l.is_empty())
+            .filter(|l| !l.is_empty() && !stand_in)
             .or_else(|| existing.map(|m| m.label.clone()))
-            .unwrap_or_default(),
+            .unwrap_or_else(|| cert.label.clone()),
         agent: cert.agent,
         model: main
             .and_then(|f| f.facts.model.clone())
@@ -694,7 +772,11 @@ fn build_manifest(
             .or_else(|| worktree.path.as_deref().and_then(crate::model::repo_of)),
         worktree,
         orca: OrcaInfo {
-            node_id: existing.map_or_else(|| cert.node_id.clone(), |m| m.orca.node_id.clone()),
+            // A terminal's node id beats a pane's or a worktree's, which only stand in for it.
+            node_id: existing
+                .map(|m| m.orca.node_id.clone())
+                .filter(|old| old.starts_with("term:") || !cert.node_id.starts_with("term:"))
+                .unwrap_or_else(|| cert.node_id.clone()),
             handle: cert.handle.clone().or(old_orca.handle),
             pane_key: cert.pane_key.clone().or(old_orca.pane_key),
             run_id: cert.run_id.clone().or(old_orca.run_id),
@@ -703,8 +785,8 @@ fn build_manifest(
         },
         links,
         death: Death {
-            at_ms: cert.died_at_ms,
-            cause: cert.cause,
+            at_ms: latest_death.map_or(cert.died_at_ms, |d| d.at_ms),
+            cause: latest_death.map_or(cert.cause, |d| d.cause),
             finish,
             last_status: cert
                 .last_status
@@ -712,6 +794,10 @@ fn build_manifest(
                 .or(extras.last_status)
                 .map(|s| scrub::scrub(&s))
                 .or_else(|| existing.and_then(|m| m.death.last_status.clone())),
+            note: latest_death
+                .and_then(|d| d.note.clone())
+                .or_else(|| cert.note.as_deref().map(scrub::scrub))
+                .or_else(|| existing.and_then(|m| m.death.note.clone())),
         },
         kickoff,
         last_words: main
@@ -750,9 +836,10 @@ fn drop_soul(dir: &Path, manifest: &mut Manifest) -> Result<()> {
     Ok(())
 }
 
-fn restore_file(dir: &Path, file: &SoulFile) -> Result<Restore> {
-    let ghost = store::inside(dir, &file.ghost_path)?;
-    if !ghost.is_file() {
+/// Puts `file` back with the mtime it had at burial, so the restored session doesn't look like
+/// the newest one in its folder and get mapped onto a live terminal there.
+fn restore_file(dir: &Path, file: &SoulFile, modified_ms: i64) -> Result<Restore> {
+    if !store::inside(dir, &file.ghost_path)?.is_file() {
         return Ok(Restore::Missing);
     }
     let target = &file.original_path;
@@ -776,12 +863,10 @@ fn restore_file(dir: &Path, file: &SoulFile) -> Result<Restore> {
         .with_context(|| format!("{} has no parent", target.display()))?;
     store::private_dir(parent)?;
     let mut tmp = store::temp_in(parent)?;
-    let mut gz = capture::Hashing::new(flate2::read::GzDecoder::new(io::BufReader::new(
-        fs::File::open(&ghost)?,
-    )));
-    io::copy(&mut gz, tmp.as_file_mut())?;
-    if gz.sha256() != file.sha256 {
-        bail!("ghost copy {} fails its checksum", ghost.display());
+    unpack(dir, file, tmp.as_file_mut())?;
+    if let Ok(ms) = u64::try_from(modified_ms) {
+        tmp.as_file()
+            .set_modified(std::time::UNIX_EPOCH + std::time::Duration::from_millis(ms))?;
     }
     store::flush(tmp.as_file())?;
     match tmp.persist_noclobber(target) {
@@ -789,6 +874,35 @@ fn restore_file(dir: &Path, file: &SoulFile) -> Result<Restore> {
         Err(e) if e.error.kind() == io::ErrorKind::AlreadyExists => present(),
         Err(e) => Err(e.error.into()),
     }
+}
+
+/// Writes the original bytes of `file`, gzipped in ghost dir `dir`, to `out`; fails unless they
+/// match its checksum. Errors name the copy by its path inside the ghost dir.
+fn unpack(dir: &Path, file: &SoulFile, out: &mut impl io::Write) -> Result<()> {
+    let copy = store::inside(dir, &file.ghost_path)?;
+    let mut gz = capture::Hashing::new(flate2::read::GzDecoder::new(io::BufReader::new(
+        fs::File::open(copy).with_context(|| format!("opening {}", file.ghost_path))?,
+    )));
+    io::copy(&mut gz, out).with_context(|| format!("unpacking {}", file.ghost_path))?;
+    if gz.sha256() != file.sha256 {
+        bail!("{} fails its checksum", file.ghost_path);
+    }
+    Ok(())
+}
+
+/// The manifest in a ghost dir, which must be there and be `entry`'s.
+fn manifest_of(dir: &Path, entry: &IndexEntry) -> Result<Manifest> {
+    let manifest =
+        read_manifest(dir)?.with_context(|| format!("{} has no manifest", dir.display()))?;
+    if manifest.ghost_id != entry.ghost_id {
+        bail!(
+            "{} holds {}, not {}",
+            dir.display(),
+            manifest.ghost_id,
+            entry.ghost_id
+        );
+    }
+    Ok(manifest)
 }
 
 /// The manifest in `dir`, `None` when there is none. Any other failure is an error.

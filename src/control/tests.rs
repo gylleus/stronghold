@@ -563,6 +563,11 @@ fn every_action_reaches_the_handler() {
         ),
         ("park", json!({"ids": ["a", "b"]})),
         ("park", json!({"id": "a", "park": false})),
+        (
+            "graveyard_bury",
+            json!({"ids": ["a", "b"], "note": " before the refactor "}),
+        ),
+        ("graveyard_bury", json!({"id": "a", "note": ""})),
     ];
     for (method, params) in &calls {
         h.ok(method, params.clone());
@@ -657,6 +662,14 @@ fn every_action_reaches_the_handler() {
         ControlCommand::Park {
             agents: vec!["a".into()],
             park: false,
+        },
+        ControlCommand::GraveyardBury {
+            agents: vec!["a".into(), "b".into()],
+            note: Some("before the refactor".into()),
+        },
+        ControlCommand::GraveyardBury {
+            agents: vec!["a".into()],
+            note: None,
         },
     ];
     assert_eq!(h.commands(), expected);
