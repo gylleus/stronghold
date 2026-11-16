@@ -121,9 +121,7 @@ impl Embalmer {
 
     /// Waits up to `timeout` for every write sent so far to land; false if it didn't.
     pub fn flush(&self, timeout: Duration) -> bool {
-        self.writer
-            .as_ref()
-            .is_none_or(|tx| flush(tx, timeout))
+        self.writer.as_ref().is_none_or(|tx| flush(tx, timeout))
     }
 
     /// Whether a job should start now: none is running, and the interval passed or something
@@ -302,7 +300,9 @@ pub fn run(job: &Job) -> Report {
         )
     });
     if job.now_ms - state.last_prune_ms >= PRUNE_EVERY_MS {
-        match guarded("pruning", || graveyard.prune(job.now_ms, &RetentionPolicy::default())) {
+        match guarded("pruning", || {
+            graveyard.prune(job.now_ms, &RetentionPolicy::default())
+        }) {
             Some(Ok(pruned)) => {
                 report.pruned = pruned.ghosts.len();
                 for failure in &pruned.failed {

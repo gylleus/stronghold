@@ -141,8 +141,6 @@ impl Env {
             root: Some(self.root.clone()),
             sources: self.sources.clone(),
             inputs,
-            queued: Vec::new(),
-            cancels: Vec::new(),
             now_ms,
         }
     }
@@ -702,17 +700,18 @@ fn scratch_end_to_end() {
         ..Evidence::default()
     };
     let cert = certify(&dwarf, &ClanSnapshot::default(), Cause::Closed, ev).unwrap();
-    let entry = Entry::new(cert, now);
-    println!("certificate: {}", entry.id);
+    // As the app does at a close: the writer thread queues it, then a job buries it.
+    let mut embalmer = embalm::Embalmer::new(&data);
+    embalmer.enqueue(vec![cert], now);
+    assert!(embalmer.flush(Duration::from_secs(5)));
+    let queued = Queue::in_dir(&data).latest().unwrap();
+    println!("queued: {} ({:?})", queued[0].id, queued[0].state);
 
-    // What the app's embalmer hands its next job: the job writes it, then buries it.
     let job = Job {
         data_dir: data.clone(),
         root: default_root(),
         sources,
         inputs: Inputs::default(),
-        queued: vec![entry],
-        cancels: Vec::new(),
         now_ms: now + embalm::GRACE_MS,
     };
     let report = embalm::run(&job);
@@ -779,4 +778,31 @@ fn a_worktree_cleanup_keeps_the_real_death_and_adds_the_archive() {
     assert_eq!(m.worktree.archive.as_deref(), Some("/archive/feature-y"));
     assert_eq!(m.worktree.head.as_deref(), Some("abc1234"));
     assert_eq!(m.orca.node_id, "term:t1");
+}
+
+#[test]
+fn a_failed_close_cancels_its_own_certificate_and_not_the_retry() {
+    let env = Env::new();
+    let mut embalmer = embalm::Embalmer::new(&env.data);
+    let closed = |at: i64| DeathCertificate {
+        cause: Cause::Closed,
+        died_at_ms: at,
+        ..template("t1")
+    };
+    // The close fails, Karl retries, and the second close works.
+    embalmer.enqueue(vec![closed(NOW)], NOW);
+    embalmer.cancel_closed(vec!["t1".into()], NOW + 1000);
+    embalmer.enqueue(vec![closed(NOW + 2000)], NOW + 2000);
+    assert!(embalmer.flush(Duration::from_secs(5)));
+    let states: Vec<(i64, State)> = env
+        .queue()
+        .latest()
+        .unwrap()
+        .into_iter()
+        .map(|e| (e.cert.died_at_ms, e.state))
+        .collect();
+    assert_eq!(
+        states,
+        [(NOW, State::Cancelled), (NOW + 2000, State::Pending)]
+    );
 }
