@@ -16,8 +16,6 @@ const QUEUE_FILE: &str = "graveyard-queue.jsonl";
 const LOCK_FILE: &str = "graveyard-queue.lock";
 /// Below this size the file is never compacted.
 const COMPACT_MIN: usize = 64 * 1024;
-/// About what a settled entry's tombstone takes on disk.
-const TOMBSTONE_BYTES: usize = 300;
 /// Settled tombstones older than this go at compaction; they stop a dead pane from being
 /// certified again.
 const KEEP_SETTLED_MS: i64 = 90 * 24 * 60 * 60 * 1000;
@@ -114,7 +112,7 @@ impl Entry {
     }
 
     /// What a settled entry keeps at compaction: who died, of what and when, without the
-    /// rest of the certificate.
+    /// rest of the certificate or the note (a failure's can be a long error chain).
     fn tombstone(&self) -> Self {
         let c = &self.cert;
         Self {
@@ -143,6 +141,7 @@ impl Entry {
                 note: None,
                 died_at_ms: c.died_at_ms,
             },
+            note: None,
             ..self.clone()
         }
     }
@@ -230,22 +229,23 @@ impl Queue {
         }
         let mut lines = Vec::new();
         let mut sizes = sizes;
-        let mut settled: BTreeMap<&str, bool> = current
-            .iter()
-            .map(|e| (e.id.as_str(), e.settled()))
-            .collect();
+        let mut latest: BTreeMap<&str, &Entry> =
+            current.iter().map(|e| (e.id.as_str(), e)).collect();
         for entry in &chosen {
             let before = lines.len();
             serde_json::to_writer(&mut lines, entry)?;
             lines.push(b'\n');
             sizes.insert(entry.id.clone(), lines.len() - before);
-            settled.insert(&entry.id, entry.settled());
+            latest.insert(&entry.id, entry);
         }
         // Compacted, the file would hold active entries whole and settled ones as tombstones;
         // it is rewritten once it has grown to twice that.
-        let compacted: usize = settled
-            .iter()
-            .map(|(id, done)| if *done { TOMBSTONE_BYTES } else { sizes[*id] })
+        let compacted: usize = latest
+            .values()
+            .map(|e| match e.settled() {
+                true => serde_json::to_vec(&e.tombstone()).map_or(0, |t| t.len() + 1),
+                false => sizes[&e.id],
+            })
             .sum();
         let size = bytes.len() + lines.len();
         if size > COMPACT_MIN && size > 2 * compacted {
