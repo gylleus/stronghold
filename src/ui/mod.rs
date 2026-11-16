@@ -34,6 +34,7 @@ pub mod message_list;
 pub mod notifications;
 pub mod playbook;
 pub mod quota;
+pub mod recovery;
 pub mod review;
 pub mod reviews;
 pub mod screens;
