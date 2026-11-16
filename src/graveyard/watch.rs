@@ -216,15 +216,19 @@ impl Watch {
 fn run(graveyard: &Graveyard, tx: &Sender<Plot>, repaint: &(dyn Fn() + Send + Sync)) {
     let mut cache = HashMap::new();
     let mut seen = None;
+    let mut retried = false;
     let mut last: Option<Plot> = None;
     loop {
         let now = stamp(graveyard.root());
         if seen != Some(now) {
             match read(graveyard, &mut cache) {
                 Ok((plot, whole)) => {
-                    if whole {
+                    // A folder caught mid-write gets one more read; one still unreadable waits
+                    // for the next change to the index.
+                    if whole || retried {
                         seen = Some(now);
                     }
+                    retried = !whole && !retried;
                     if last.as_ref() != Some(&plot) {
                         if tx.send(plot.clone()).is_err() {
                             return;
