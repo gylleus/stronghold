@@ -74,12 +74,21 @@ impl Form {
     }
 }
 
+/// Whose stone it is.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Mark {
+    /// A ghost in the index, by id.
+    Ghost(String),
+    /// A burial not yet in the index, by the dead dwarf's node id.
+    Pending(String),
+    /// The `+N` stone: this many more dead than fit.
+    More(usize),
+}
+
 /// One stone in the plot.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Stone {
-    /// The ghost's id, or for a burial not yet in the index the dead dwarf's node id.
-    pub key: String,
-    pub ghost_id: Option<String>,
+    pub mark: Mark,
     pub form: Form,
     /// Died in the last day: a mound of turned earth.
     pub fresh: bool,
@@ -89,8 +98,6 @@ pub struct Stone {
     pub lantern: bool,
     /// Its dwarf was summoned back.
     pub cracked: bool,
-    /// The `+N` stone: this many more dead than fit.
-    pub more: Option<usize>,
     /// How far it has risen out of the ground, 0..=1.
     pub up: f32,
 }
@@ -98,20 +105,26 @@ pub struct Stone {
 impl Stone {
     fn more(n: usize) -> Self {
         Self {
-            key: "+".into(),
-            ghost_id: None,
+            mark: Mark::More(n),
             form: Form::Slab,
             fresh: false,
             quill: false,
             lantern: false,
             cracked: false,
-            more: Some(n),
             up: 1.0,
         }
     }
 
+    /// The ghost or node it stands for; `+` for the `+N` stone.
+    pub fn key(&self) -> &str {
+        match &self.mark {
+            Mark::Ghost(key) | Mark::Pending(key) => key,
+            Mark::More(_) => "+",
+        }
+    }
+
     fn seed(&self) -> u64 {
-        crate::ui::dwarf::seed_of(&self.key)
+        crate::ui::dwarf::seed_of(self.key())
     }
 }
 
@@ -161,15 +174,12 @@ pub struct Flight {
 #[derive(Debug, Clone, PartialEq)]
 pub struct Burial {
     node_id: String,
-    ghost_of: Option<String>,
-    face: String,
-    label: String,
+    mourner: Mourner,
     /// The earliest death its index line may carry.
     since_ms: i64,
     died_ms: i64,
-    /// Its stone already stood when it died (a released worker is buried at release).
-    stood: bool,
-    /// When its ghost reaches the grave and the stone starts rising.
+    /// When its ghost reaches the grave and the stone starts rising; already past for a stone
+    /// that stood when it died (a released worker is buried at release).
     rise_at_s: f64,
     flight: Option<Flight>,
 }
@@ -178,15 +188,13 @@ impl Burial {
     /// This death's line in the index, once it is there.
     fn grave<'a>(&self, plot: &'a Plot) -> Option<&'a Grave> {
         plot.graves.iter().find(|g| {
-            (g.entry.node_id == self.node_id || self.ghost_of.as_ref() == Some(&g.entry.ghost_id))
+            (g.entry.node_id == self.node_id
+                || self.mourner.ghost_of.as_ref() == Some(&g.entry.ghost_id))
                 && g.entry.died_at_ms >= self.since_ms
         })
     }
 
     fn up(&self, now_s: f64) -> f32 {
-        if self.stood {
-            return 1.0;
-        }
         ((now_s - self.rise_at_s) / RISE_S).clamp(0.0, 1.0) as f32
     }
 
@@ -205,7 +213,7 @@ impl Burial {
 
 /// The stones to draw, newest first: burials not yet in the index, then the dead from the index
 /// apart from dwarves still alive (a parked snapshot), then a `+N` stone when more than
-/// [`SLOTS`] remain.
+/// [`SLOTS`] remain. Also counts the dead from the index that rest here.
 pub fn stones(
     plot: &Plot,
     burials: &[Burial],
@@ -213,7 +221,7 @@ pub fn stones(
     living: &HashSet<&str>,
     now_ms: i64,
     now_s: f64,
-) -> Vec<Stone> {
+) -> (Vec<Stone>, usize) {
     let mut rising: HashMap<&str, f32> = HashMap::new();
     let mut pending: Vec<&Burial> = Vec::new();
     for burial in burials {
@@ -228,47 +236,47 @@ pub fn stones(
     let mut out: Vec<Stone> = pending
         .iter()
         .map(|b| Stone {
-            key: b.node_id.clone(),
-            ghost_id: None,
-            form: Form::of(&b.face),
+            mark: Mark::Pending(b.node_id.clone()),
+            form: Form::of(&b.mourner.face),
             fresh: true,
             quill: true,
             lantern: false,
             cracked: false,
-            more: None,
             up: b.up(now_s).min(b.left(now_ms)),
         })
         .collect();
-    out.extend(
-        plot.graves
-            .iter()
-            .filter(|g| !living.contains(g.entry.node_id.as_str()))
-            .map(|g| {
-                let e = &g.entry;
-                let seed = if e.node_id.is_empty() {
-                    &e.ghost_id
-                } else {
-                    &e.node_id
-                };
-                Stone {
-                    key: e.ghost_id.clone(),
-                    ghost_id: Some(e.ghost_id.clone()),
-                    form: Form::of(seed),
-                    fresh: now_ms - e.died_at_ms < DAY_MS,
-                    quill: e.eulogy == EulogyState::Pending,
-                    lantern: e.pinned,
-                    cracked: risen.contains(e.ghost_id.as_str()),
-                    more: None,
-                    up: rising.get(e.ghost_id.as_str()).copied().unwrap_or(1.0),
-                }
-            }),
-    );
-    if out.len() > SLOTS {
-        let more = out.len() - (SLOTS - 1);
-        out.truncate(SLOTS - 1);
-        out.push(Stone::more(more));
+    let mut resting = 0;
+    for g in plot
+        .graves
+        .iter()
+        .filter(|g| !living.contains(g.entry.node_id.as_str()))
+    {
+        resting += 1;
+        if out.len() >= SLOTS {
+            continue;
+        }
+        let e = &g.entry;
+        let seed = if e.node_id.is_empty() {
+            &e.ghost_id
+        } else {
+            &e.node_id
+        };
+        out.push(Stone {
+            mark: Mark::Ghost(e.ghost_id.clone()),
+            form: Form::of(seed),
+            fresh: now_ms - e.died_at_ms < DAY_MS,
+            quill: e.eulogy == EulogyState::Pending,
+            lantern: e.pinned,
+            cracked: risen.contains(e.ghost_id.as_str()),
+            up: rising.get(e.ghost_id.as_str()).copied().unwrap_or(1.0),
+        });
     }
-    out
+    let total = pending.len() + resting;
+    if total > SLOTS {
+        out.truncate(SLOTS - 1);
+        out.push(Stone::more(total - (SLOTS - 1)));
+    }
+    (out, resting)
 }
 
 /// Screen points per texel of the plot.
@@ -307,18 +315,17 @@ pub struct Rising {
     /// The grave's foot, relative to the farm's rect.
     grave: Pos2,
     start_s: f64,
-    still: bool,
 }
 
 impl Rising {
     /// How far it has climbed, 0..1, while it climbs.
     fn climb(&self, now_s: f64) -> Option<f32> {
         let t = now_s - self.start_s;
-        (!self.still && (0.0..CLIMB_S).contains(&t)).then(|| (t / CLIMB_S) as f32)
+        (0.0..CLIMB_S).contains(&t).then(|| (t / CLIMB_S) as f32)
     }
 
     fn running(&self, now_s: f64) -> bool {
-        !self.still && now_s - self.start_s < CLIMB_S.max(f64::from(super::rot::RISING_S))
+        now_s - self.start_s < CLIMB_S.max(f64::from(super::rot::RISING_S))
     }
 }
 
@@ -377,13 +384,8 @@ impl Yard {
             .filter(|n| n.live && n.released_at_ms.is_none())
             .map(|n| n.id.as_str())
             .collect();
-        self.resting = self
-            .dead
-            .graves
-            .iter()
-            .filter(|g| !living.contains(g.entry.node_id.as_str()))
-            .count();
-        self.stones = stones(&self.dead, &self.burials, &risen, &living, now_ms, now_s);
+        (self.stones, self.resting) =
+            stones(&self.dead, &self.burials, &risen, &living, now_ms, now_s);
     }
 
     /// Whether something in the graveyard moves this frame.
@@ -416,26 +418,25 @@ impl Yard {
         };
         let mut burial = Burial {
             node_id: id.as_str().to_owned(),
-            ghost_of: mourner.ghost_of.clone(),
-            face: mourner.face.clone(),
-            label: mourner.label.clone(),
+            mourner: mourner.clone(),
             since_ms: mourner.released_at_ms.unwrap_or(now_ms).min(now_ms) - SLACK_MS,
             died_ms: now_ms,
-            stood: false,
             rise_at_s: now_s - RISE_S,
             flight: None,
         };
-        burial.stood = burial.grave(&self.dead).is_some();
+        let stood = burial.grave(&self.dead).is_some();
         if !still {
             let from = motion::from_unit(body.at, scene.rect);
             let way_up = way_up(scene, plot, from, spot);
             let last = *way_up.last().expect("a way up has points");
-            let length = path_length(&way_up)
+            let length = motion::path_length(&way_up)
                 + (plot.center().x - last.x).abs()
                 + (plot.bottom() - last.y).abs();
             let speed = 6.0 * scene.cell().max(CELL * plot_px(plot));
             let duration_s = f64::from(length / speed).clamp(FLOAT_MIN_S, FLOAT_MAX_S);
-            burial.rise_at_s = now_s + duration_s;
+            if !stood {
+                burial.rise_at_s = now_s + duration_s;
+            }
             burial.flight = Some(Flight {
                 way_up: way_up
                     .into_iter()
@@ -451,10 +452,11 @@ impl Yard {
 
     /// The slot a stone with `key` stands in; the `+N` stone for one that doesn't fit.
     fn slot_of(&self, key: &str) -> Option<usize> {
-        self.stones
-            .iter()
-            .position(|s| s.key == key)
-            .or_else(|| self.stones.iter().position(|s| s.more.is_some()))
+        self.stones.iter().position(|s| s.key() == key).or_else(|| {
+            self.stones
+                .iter()
+                .position(|s| matches!(s.mark, Mark::More(_)))
+        })
     }
 
     /// The foot of the grave a risen dwarf from `ghost_id` climbs out of.
@@ -463,8 +465,8 @@ impl Yard {
             .map_or(plot.center_bottom(), |slot| slot_foot(plot, slot))
     }
 
-    /// Starts `id`'s climb if it is newly risen in this view (just drawn or just marked); returns
-    /// the grave's foot, `None` under reduced motion.
+    /// Starts `id`'s climb out of its grave if it is newly risen in this view (just drawn or just
+    /// marked), and returns the grave's foot. Under reduced motion it is only marked as seen.
     pub fn start_rising(
         &mut self,
         scene: &Scene,
@@ -481,39 +483,32 @@ impl Yard {
         }
         self.risen_seen.insert(id.clone());
         let grave = self.grave_of(plot, ghost);
-        self.risings.insert(
-            id.clone(),
-            Rising {
-                grave: motion::to_unit(grave, scene.rect),
-                start_s: now_s,
-                still,
-            },
-        );
-        (!still).then_some(grave)
+        if !still {
+            self.risings.insert(
+                id.clone(),
+                Rising {
+                    grave: motion::to_unit(grave, scene.rect),
+                    start_s: now_s,
+                },
+            );
+        }
+        Some(grave)
     }
 
-    /// Whether `id` is climbing out of its grave, or under reduced motion just rose from it.
-    pub fn is_rising(&self, id: &NodeId) -> bool {
-        self.risings.contains_key(id)
-    }
-
-    /// Where a climbing dwarf `size` points tall is drawn, and the ground line hiding what is
-    /// still under it.
-    pub fn climbing(
-        &self,
-        id: &NodeId,
-        scene: &Scene,
-        size: f32,
-        now_s: f64,
-    ) -> Option<(Pos2, f32)> {
+    /// Where a climbing dwarf `size` points tall is drawn, its feet still in the grave.
+    pub fn climbing(&self, id: &NodeId, scene: &Scene, size: f32, now_s: f64) -> Option<Pos2> {
         let rising = self.risings.get(id)?;
         let k = rising.climb(now_s)?;
         let grave = motion::from_unit(rising.grave, scene.rect);
         let eased = 1.0 - (1.0 - k) * (1.0 - k);
-        Some((
-            grave - vec2(0.0, size / 2.0) + vec2(0.0, (1.0 - eased) * size),
-            grave.y,
-        ))
+        Some(grave - vec2(0.0, size / 2.0) + vec2(0.0, (1.0 - eased) * size))
+    }
+
+    /// The ground line hiding what of a climbing dwarf is still in its grave.
+    pub fn ground(&self, id: &NodeId, scene: &Scene, now_s: f64) -> Option<f32> {
+        let rising = self.risings.get(id)?;
+        rising.climb(now_s)?;
+        Some(motion::from_unit(rising.grave, scene.rect).y)
     }
 
     pub fn hit(&self, scene: &Scene, p: Pos2) -> Option<Hit> {
@@ -531,25 +526,23 @@ impl Yard {
     /// The ghost a click on `hit` opens the Graveyard window at.
     pub fn ghost_at(&self, hit: Hit) -> Option<String> {
         match hit {
-            Hit::Stone(slot) => self.stones.get(slot)?.ghost_id.clone(),
+            Hit::Stone(slot) => match &self.stones.get(slot)?.mark {
+                Mark::Ghost(id) => Some(id.clone()),
+                _ => None,
+            },
             Hit::Plot => None,
         }
     }
 
     /// The hover card for `hit`.
     pub fn describe(&self, hit: Hit) -> String {
-        let total = self.resting;
-        let stone = match hit {
-            Hit::Stone(slot) => self.stones.get(slot),
+        let mark = match hit {
+            Hit::Stone(slot) => self.stones.get(slot).map(|s| &s.mark),
             Hit::Plot => None,
         };
-        match stone {
-            Some(Stone { more: Some(n), .. }) => {
-                format!("{n} more in the graveyard · click to see them all")
-            }
-            Some(Stone {
-                ghost_id: Some(id), ..
-            }) => match self.dead.get(id) {
+        match mark {
+            Some(Mark::More(n)) => format!("{n} more in the graveyard · click to see them all"),
+            Some(Mark::Ghost(id)) => match self.dead.get(id) {
                 Some(grave) => format!(
                     "{}\nDied {} · {}\n{}",
                     grave.name(),
@@ -559,15 +552,15 @@ impl Yard {
                 ),
                 None => "The graveyard".into(),
             },
-            Some(stone) => {
+            Some(Mark::Pending(node)) => {
                 let label = self
                     .burials
                     .iter()
-                    .find(|b| b.node_id == stone.key)
-                    .map_or("A dwarf", |b| b.label.as_str());
+                    .find(|b| &b.node_id == node)
+                    .map_or("A dwarf", |b| b.mourner.label.as_str());
                 format!("{label}\nDied just now · being buried")
             }
-            None => match total {
+            None => match self.resting {
                 0 => "The graveyard · no one is buried here yet".into(),
                 1 => "The graveyard · 1 dwarf rests here".into(),
                 n => format!("The graveyard · {n} dwarves rest here"),
@@ -591,7 +584,7 @@ impl Yard {
             let sunk = foot + vec2(0.0, (1.0 - stone.up) * (height + 1.0) * px);
             let lit = hovered == Some(Hit::Stone(slot));
             paint_stone(&buried, stone, sunk, height, px, lit);
-            if stone.fresh && stone.more.is_none() {
+            if stone.fresh {
                 mound(painter, foot, px, stone.up);
             }
         }
@@ -620,7 +613,7 @@ impl Yard {
             let grave = motion::from_unit(rising.grave, scene.rect);
             let age = (now_s - rising.start_s) as f32;
             let height = 1.4 * CELL * plot_px(plot);
-            for shape in super::rot::rising(grave, height, age, rising.still) {
+            for shape in super::rot::rising(grave, height, age, false) {
                 painter.add(shape);
             }
         }
@@ -641,10 +634,6 @@ fn way_up(scene: &Scene, plot: Rect, from: Pos2, spot: &Spot) -> Vec<Pos2> {
     path.push(pos2(last.x, sky));
     path.dedup();
     path
-}
-
-fn path_length(path: &[Pos2]) -> f32 {
-    path.windows(2).map(|w| (w[1] - w[0]).length()).sum()
 }
 
 impl Flight {
@@ -668,7 +657,7 @@ impl Flight {
             .collect();
         let top = *path.last()?;
         path.extend([pos2(foot.x, top.y), foot - vec2(0.0, 0.2 * end_size)]);
-        let eased = t * t * (3.0 - 2.0 * t);
+        let eased = motion::ease(t);
         let (at, heading) = motion::along(&path, eased);
         let size = self.size + (end_size - self.size) * eased;
         let sway = (now_s * 4.0).sin() as f32 * 0.08 * size;
@@ -808,7 +797,7 @@ fn paint_stone(painter: &Painter, stone: &Stone, foot: Pos2, height: f32, px: f3
                 GRANITE,
                 edge,
             ));
-            if stone.more.is_none() {
+            if !matches!(stone.mark, Mark::More(_)) {
                 for y in [-h + 5.0, -h + 7.0] {
                     painter
                         .line_segment([at(-2.0, y), at(2.0, y)], Stroke::new(0.5 * px, STONE_DARK));
@@ -849,7 +838,7 @@ fn paint_stone(painter: &Painter, stone: &Stone, foot: Pos2, height: f32, px: f3
             painter.line_segment([at(1.5, -h + 5.5), at(-0.5, -h + 7.0)], rune);
         }
     }
-    if let Some(n) = stone.more {
+    if let Mark::More(n) = stone.mark {
         painter.text(
             at(0.0, -h / 2.0 + 0.5),
             Align2::CENTER_CENTER,
@@ -984,19 +973,16 @@ mod tests {
     fn burial(node: &str, died_ms: i64, rise_at_s: f64) -> Burial {
         Burial {
             node_id: node.into(),
-            ghost_of: None,
-            face: node.into(),
-            label: node.into(),
+            mourner: mourner_of(node),
             since_ms: died_ms - SLACK_MS,
             died_ms,
-            stood: false,
             rise_at_s,
             flight: None,
         }
     }
 
     fn keys(stones: &[Stone]) -> Vec<String> {
-        stones.iter().map(|s| s.key.clone()).collect()
+        stones.iter().map(|s| s.key().to_owned()).collect()
     }
 
     fn none() -> HashSet<&'static str> {
@@ -1005,17 +991,21 @@ mod tests {
 
     #[test]
     fn stones_are_newest_first_and_eight_fit() {
-        let s = stones(&plot(8), &[], &none(), &none(), NOW_MS, 0.0);
+        let (s, _) = stones(&plot(8), &[], &none(), &none(), NOW_MS, 0.0);
         assert_eq!(
             keys(&s),
             (0..8).map(|i| format!("g{i}")).collect::<Vec<_>>()
         );
-        assert!(s.iter().all(|s| s.more.is_none() && s.up == 1.0));
-        let s = stones(&plot(9), &[], &none(), &none(), NOW_MS, 0.0);
+        assert!(
+            s.iter()
+                .all(|s| matches!(s.mark, Mark::Ghost(_)) && s.up == 1.0)
+        );
+        let (s, _) = stones(&plot(9), &[], &none(), &none(), NOW_MS, 0.0);
         assert_eq!(s.len(), SLOTS);
         assert_eq!(s[6].key, "g6");
-        assert_eq!(s[7].more, Some(2));
-        assert!(stones(&Plot::default(), &[], &none(), &none(), NOW_MS, 0.0).is_empty());
+        assert_eq!(s[7].mark, Mark::More(2));
+        let (s, resting) = stones(&Plot::default(), &[], &none(), &none(), NOW_MS, 0.0);
+        assert!(s.is_empty() && resting == 0);
     }
 
     #[test]
@@ -1025,7 +1015,7 @@ mod tests {
         p.graves[1].entry.eulogy = EulogyState::Pending;
         p.graves[2].entry.pinned = true;
         let risen: HashSet<&str> = ["g3"].into();
-        let s = stones(&p, &[], &risen, &none(), NOW_MS, 0.0);
+        let (s, _) = stones(&p, &[], &risen, &none(), NOW_MS, 0.0);
         let marks = |s: &Stone| (s.fresh, s.quill, s.lantern, s.cracked);
         assert_eq!(marks(&s[0]), (true, false, false, false));
         assert_eq!(marks(&s[1]), (false, true, false, false));
@@ -1042,7 +1032,7 @@ mod tests {
             .collect();
         assert_eq!(forms.len(), 3);
         // A pending stone keeps its shape once its index line arrives.
-        let pending = stones(
+        let (pending, _) = stones(
             &Plot::default(),
             &[burial("term:g0", NOW_MS, 0.0)],
             &none(),
@@ -1050,7 +1040,7 @@ mod tests {
             NOW_MS,
             1.0,
         );
-        let buried = stones(&plot(1), &[], &none(), &none(), NOW_MS, 1.0);
+        let (buried, _) = stones(&plot(1), &[], &none(), &none(), NOW_MS, 1.0);
         assert_eq!(pending[0].form, buried[0].form);
     }
 
@@ -1061,16 +1051,16 @@ mod tests {
             burial("term:new", NOW_MS, 10.0),
             burial("term:newer", NOW_MS + 5, 10.0),
         ];
-        let s = stones(&p, &b, &none(), &none(), NOW_MS, 10.3);
+        let (s, _) = stones(&p, &b, &none(), &none(), NOW_MS, 10.3);
         assert_eq!(&keys(&s)[..3], ["term:newer", "term:new", "g0"]);
-        assert_eq!(s[7].more, Some(3));
+        assert_eq!(s[7].mark, Mark::More(3));
         assert!(s[0].fresh && s[0].quill && (s[0].up - 0.5).abs() < 0.01);
         // The index line arrives while the stone is still rising: it stays risen just as far.
         let mut p = plot(2);
         let mut g = grave("ghost-new", NOW_MS + 1_000);
         g.entry.node_id = "term:new".into();
         p.graves.insert(0, g);
-        let s = stones(
+        let (s, _) = stones(
             &p,
             &[burial("term:new", NOW_MS, 10.0)],
             &none(),
@@ -1091,7 +1081,7 @@ mod tests {
         assert!(b.grave(&p).is_none());
         // A risen dwarf dying again reburies the ghost it came from.
         let mut again = b.clone();
-        again.ghost_of = Some("g0".into());
+        again.mourner.ghost_of = Some("g0".into());
         p.graves[0].entry.died_at_ms = NOW_MS;
         assert!(again.grave(&p).is_some());
     }
@@ -1099,8 +1089,9 @@ mod tests {
     #[test]
     fn stones_skip_dwarves_still_alive() {
         let living: HashSet<&str> = ["term:g1"].into();
-        let s = stones(&plot(3), &[], &none(), &living, NOW_MS, 0.0);
+        let (s, resting) = stones(&plot(3), &[], &none(), &living, NOW_MS, 0.0);
         assert_eq!(keys(&s), ["g0", "g2"]);
+        assert_eq!(resting, 2);
     }
 
     #[test]
@@ -1177,8 +1168,8 @@ mod tests {
             yard.start_rising(&scene, &loose, true, now, 1.1, false),
             None
         );
-        let (pos, ground) = yard.climbing(&loose, &scene, 30.0, 1.3).unwrap();
-        assert_eq!(ground, grave.y);
+        let pos = yard.climbing(&loose, &scene, 30.0, 1.3).unwrap();
+        assert_eq!(yard.ground(&loose, &scene, 1.3), Some(grave.y));
         assert!(
             pos.y > grave.y - 15.0,
             "still partly in the ground: {pos:?}"
@@ -1215,12 +1206,12 @@ mod tests {
         let now = crate::control::server::now_ms();
         let (mut yard, scene, s) = risen_yard(1_000);
         let loose = id("loose");
-        assert_eq!(
-            yard.start_rising(&scene, &loose, true, now, 1.0, true),
-            None
+        assert!(
+            yard.start_rising(&scene, &loose, true, now, 1.0, true)
+                .is_some()
         );
-        assert!(yard.is_rising(&loose));
         assert!(yard.climbing(&loose, &scene, 30.0, 1.2).is_none());
+        assert!(!yard.animating(now, 1.2), "no earth bursts");
         yard.bury(
             &scene,
             &id("gone"),

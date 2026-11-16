@@ -856,15 +856,8 @@ impl FarmView {
         self.bury(&scene, snapshot, now_s, death::reduce_motion);
         self.yard.tick(snapshot, now_ms(), now_s);
         self.file_activity.tick(now_s, |id| carts::room(&scene, id));
-        let mut placed = self.advance(&scene, now_s);
+        let placed = self.advance(&scene, now_s);
         self.mourn(snapshot);
-        let mut climbing = HashMap::new();
-        for (dwarf, at) in scene.dwarves.iter().zip(&mut placed) {
-            if let Some((pos, ground)) = self.yard.climbing(&dwarf.id, &scene, dwarf.size, now_s) {
-                *at = Placed { pos, heading: None };
-                climbing.insert(dwarf.id.clone(), ground);
-            }
-        }
         let still = self.still();
         let heaps = self.rubble.layout(&scene, now_s, away, still);
         if let Some(focus) = clan.take_focus() {
@@ -899,7 +892,7 @@ impl FarmView {
             celebrations: &self.celebrations,
             pr_cheers: &self.pr_cheers,
             command_pulses: &self.command_pulses,
-            climbing: &climbing,
+            yard: &self.yard,
         };
         let sprites = self.sprites.get_or_insert_with(|| Sprites::load(ui.ctx()));
         sprites.begin_frame(&self.art, scene.px, now_s);
@@ -1784,23 +1777,28 @@ impl FarmView {
                     body: None,
                     mourner: None,
                 });
-            let climb = if fresh {
-                None
-            } else {
-                let still = *still
-                    .get_or_insert_with(|| self.reduce_motion.unwrap_or_else(death::reduce_motion));
-                self.yard
-                    .start_rising(scene, &dwarf.id, born, now_ms(), now_s, still)
-                    .map(|foot| foot - vec2(0.0, dwarf.size / 2.0))
-            };
+            let still_now = (!fresh).then(|| {
+                *still
+                    .get_or_insert_with(|| self.reduce_motion.unwrap_or_else(death::reduce_motion))
+            });
+            let rising = still_now.and_then(|still| {
+                let foot =
+                    self.yard
+                        .start_rising(scene, &dwarf.id, born, now_ms(), now_s, still)?;
+                Some((foot, still))
+            });
             if dwarf.spot == Spot::Ledger && track.spot == Spot::Ledger && track.walk.is_none() {
                 track.at = motion::to_unit(dwarf.pos, scene.rect);
-            } else if let Some(grave) = climb {
-                // Summoned back: it climbs out of its grave, then walks down to its place.
-                let path = plan_route(grave, dwarf.pos, &Spot::Landing(0), spot);
-                track.walk = Some(Walk::new(&path, scene.rect, now_s + graveyard::CLIMB_S));
+            } else if let Some((foot, still)) = rising {
+                // Summoned back: it climbs out of its grave, then walks down to its place; under
+                // reduced motion it is just there.
+                if !still {
+                    let grave = foot - vec2(0.0, dwarf.size / 2.0);
+                    let path = plan_route(grave, dwarf.pos, &Spot::Landing(0), spot);
+                    track.walk = Some(Walk::new(&path, scene.rect, now_s + graveyard::CLIMB_S));
+                }
                 track.spot = spot.clone();
-            } else if born && !self.yard.is_rising(&dwarf.id) {
+            } else if born {
                 let from = scene.hall_door();
                 let path = plan_route(from, dwarf.pos, &Spot::King, spot);
                 track.walk = Some(Walk::new(&path, scene.rect, now_s));
@@ -1845,15 +1843,17 @@ impl FarmView {
                     track.walk = None;
                 }
             }
-            let at = match &track.walk {
-                Some(walk) => {
+            let climbing = self.yard.climbing(&dwarf.id, scene, dwarf.size, now_s);
+            let at = match (climbing, &track.walk) {
+                (Some(pos), _) => Placed { pos, heading: None },
+                (None, Some(walk)) => {
                     let (pos, heading) = walk.sample(scene.rect, now_s);
                     Placed {
                         pos,
                         heading: Some(heading),
                     }
                 }
-                None => Placed {
+                (None, None) => Placed {
                     pos: dwarf.pos,
                     heading: None,
                 },
@@ -2165,10 +2165,10 @@ fn paint_dwarves(
         if effects.celebrations.hides(&dwarf.id) {
             continue;
         }
-        let climbing = effects.climbing.get(&dwarf.id);
+        let climbing = effects.yard.ground(&dwarf.id, scene, now_s);
         let clipped;
         let painter = match climbing {
-            Some(&ground) => {
+            Some(ground) => {
                 clipped = unclipped.with_clip_rect(
                     unclipped
                         .clip_rect()
@@ -2569,8 +2569,8 @@ struct Effects<'a> {
     celebrations: &'a celebrations::Celebrations,
     pr_cheers: &'a pr_cheer::Cheers,
     command_pulses: &'a command_pulses::Pulses,
-    /// Risen dwarves climbing out of their graves, with the ground line hiding their legs.
-    climbing: &'a HashMap<NodeId, f32>,
+    /// Risen dwarves climbing out of their graves are drawn only above the ground.
+    yard: &'a graveyard::Yard,
 }
 
 /// Where the King sits.
