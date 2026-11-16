@@ -8,6 +8,7 @@ use eframe::egui;
 
 use super::{StrongholdApp, now_ms, repaint_once};
 use crate::control::{ControlError, ErrorCode, Reply};
+use crate::graveyard::summon::{AfterSummon, SummonLaunch};
 use crate::poller::PollerCommand;
 use crate::spawn::exec::{Job, JobId, OrcaBackend};
 use crate::spawn::pending::{PendingSelect, take_ready};
@@ -22,6 +23,8 @@ pub(super) struct AppSpawn {
     replies: HashMap<JobId, Reply>,
     quick_commands: HashSet<JobId>,
     defaults: HashMap<JobId, crate::spawn::settings::SpawnDefaults>,
+    /// Summons waiting for their spawn, with what to record once it ran.
+    summons: HashMap<JobId, (AfterSummon, Reply)>,
     pending: Option<PendingSelect>,
 }
 
@@ -33,6 +36,7 @@ impl AppSpawn {
             replies: HashMap::new(),
             quick_commands: HashSet::new(),
             defaults: HashMap::new(),
+            summons: HashMap::new(),
             pending: None,
         }
     }
@@ -90,6 +94,9 @@ impl StrongholdApp {
                     )),
                     Err(failure) => Err(failure.to_string()),
                 });
+            }
+            if let Some((after, reply)) = self.spawn.summons.remove(&job) {
+                record_summon(after, reply, &result);
             }
             let defaults = self.spawn.defaults.remove(&job);
             if let Some(reply) = self.spawn.replies.remove(&job) {
@@ -164,6 +171,13 @@ impl StrongholdApp {
         Ok(())
     }
 
+    /// Runs a summoned ghost's spawn plan; [`record_summon`] answers once it ran.
+    pub(super) fn control_summon(&mut self, launch: SummonLaunch, reply: Reply) {
+        log::info!("summon: launching {}", launch.after.ghost_id);
+        let job = self.spawn.runner.submit(Job::Plan(launch.plan));
+        self.spawn.summons.insert(job, (launch.after, reply));
+    }
+
     pub(super) fn spawn_quick_command(&mut self, args: SpawnArgs) -> Result<(), ControlError> {
         let id = self.submit_spawn(args)?;
         self.spawn.quick_commands.insert(id);
@@ -198,5 +212,39 @@ impl StrongholdApp {
         let id = self.spawn.runner.submit(job);
         self.spawn.defaults.insert(id, defaults);
         Ok(id)
+    }
+}
+
+/// Records a summoned dwarf's rising on a thread of its own, since it takes file locks a burial
+/// may hold, then answers the summon.
+fn record_summon(
+    after: AfterSummon,
+    reply: Reply,
+    result: &Result<crate::spawn::SpawnOutcome, crate::spawn::exec::SpawnFailure>,
+) {
+    // After a failed step the dwarf may still be coming up in the terminal it got.
+    let (handle, verified, answer) = match result {
+        Ok(outcome) => (
+            outcome.context.handle.clone(),
+            outcome.verified,
+            Ok(outcome_json(outcome)),
+        ),
+        Err(failure) => (
+            failure.context.handle.clone(),
+            false,
+            Err(ControlError::failed(failure.to_string())),
+        ),
+    };
+    let spawned = std::thread::Builder::new()
+        .name("summon-record".into())
+        .spawn(move || {
+            let problems = after.finish(handle.as_deref(), verified);
+            reply.send(answer.map(|mut value| {
+                value["problems"] = serde_json::json!(problems);
+                value
+            }));
+        });
+    if let Err(e) = spawned {
+        log::warn!("summon: can't record the rising: {e}");
     }
 }

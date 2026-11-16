@@ -162,7 +162,7 @@ fn canonical_path(path: &Path) -> PathBuf {
 
 /// Git's NUL-delimited porcelain keeps spaces, quotes and newlines in paths unambiguous.
 /// The first record is the main checkout (or bare repo), even if Orca imported a linked one.
-fn registered_worktrees(repo: &Repo) -> Result<Vec<Worktree>, String> {
+pub(crate) fn registered_worktrees(repo: &Repo) -> Result<Vec<Worktree>, String> {
     let out = Command::new("git")
         .env("GIT_NO_LAZY_FETCH", "1")
         .arg("-C")
@@ -927,15 +927,7 @@ fn codex_daemon_pids(ps: &str) -> HashSet<u32> {
 
 /// The Orca terminals open in a worktree, by title (else handle).
 pub fn terminals_in(w: &Worktree, terminals: &[Terminal]) -> Vec<String> {
-    let dir = canonical_path(Path::new(&w.path));
-    terminals
-        .iter()
-        .filter(|t| {
-            t.worktree_id.as_deref() == Some(w.id.as_str())
-                || t.worktree_path
-                    .as_deref()
-                    .is_some_and(|p| canonical_path(Path::new(p)).starts_with(&dir))
-        })
+    terminals_of(w, terminals)
         .map(|t| {
             t.title
                 .as_deref()
@@ -947,25 +939,78 @@ pub fn terminals_in(w: &Worktree, terminals: &[Terminal]) -> Vec<String> {
         .collect()
 }
 
+/// The Orca terminals open in a worktree: by its Orca id, or by a path inside it.
+fn terminals_of<'a>(
+    w: &'a Worktree,
+    terminals: &'a [Terminal],
+) -> impl Iterator<Item = &'a Terminal> + 'a {
+    let dir = canonical_path(Path::new(&w.path));
+    terminals.iter().filter(move |t| {
+        (!w.id.is_empty() && t.worktree_id.as_deref() == Some(w.id.as_str()))
+            || t.worktree_path
+                .as_deref()
+                .is_some_and(|p| canonical_path(Path::new(p)).starts_with(&dir))
+    })
+}
+
 /// The live dispatches whose worker resource is this worktree.
 pub fn dispatches_in(w: &Worktree, workers: &[Worker]) -> Vec<String> {
+    dispatches_of(w, workers)
+        .map(|d| d.dispatch_id.clone())
+        .collect()
+}
+
+fn dispatches_of<'a>(
+    w: &'a Worktree,
+    workers: &'a [Worker],
+) -> impl Iterator<Item = &'a Worker> + 'a {
     let path = canonical_path(Path::new(&w.path));
     workers
         .iter()
-        .filter(|d| {
+        .filter(move |d| {
             d.resource
                 .as_ref()
                 .and_then(|r| r.worktree_id.as_deref())
                 .is_some_and(|id| {
-                    id == w.id
+                    (!w.id.is_empty() && id == w.id)
                         || id
                             .split_once("::")
                             .is_some_and(|(_, p)| canonical_path(Path::new(p)) == path)
                 })
         })
         .filter(|d| worker_is_live(d))
-        .map(|d| d.dispatch_id.clone())
-        .collect()
+}
+
+/// Who works in the worktree at `path`, by terminal handle (titles change as agents work), and
+/// by dispatch for a live dispatch there whose terminal isn't listed yet. An unreadable or
+/// truncated list is an error: the caller can't tell, so it counts the worktree as busy.
+pub fn who_works_in(
+    path: &str,
+    terminals: Result<crate::orca::TerminalList, String>,
+    workers: Result<Vec<Worker>, String>,
+) -> Result<Vec<String>, String> {
+    let terminals = terminals.map_err(|e| format!("terminal list: {e}"))?;
+    if terminals.truncated {
+        return Err("Orca's terminal list was truncated".into());
+    }
+    let workers = workers.map_err(|e| format!("worker list: {e}"))?;
+    let w = Worktree {
+        path: path.to_owned(),
+        ..Default::default()
+    };
+    let mut who: Vec<String> = terminals_of(&w, &terminals.terminals)
+        .map(|t| t.handle.clone())
+        .collect();
+    for d in dispatches_of(&w, &workers) {
+        if !d
+            .agent_terminal_handle
+            .as_deref()
+            .is_some_and(|h| who.iter().any(|x| x == h))
+        {
+            who.push(format!("dispatch {}", d.dispatch_id));
+        }
+    }
+    Ok(who)
 }
 
 /// One PR from `gh pr list --json number,state,headRefName,headRefOid`.

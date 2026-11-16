@@ -30,7 +30,7 @@ pub use catalog::Catalog;
 pub use exec::{SpawnEvent, SpawnOutcome, SpawnRunner, StepStatus};
 pub use resolve::{LiveAgent, ModeName, NameConflict, SpawnArgs, name_conflict, new_worktree_of};
 pub use settings::{DwarfSettings, SpawnSettings};
-pub use verify::{Expect, ScreenVerdict, classify_screen, codex_approvals_on};
+pub use verify::{Expect, ScreenVerdict, classify_screen, codex_approvals_on, cwd_choice};
 
 /// How long `terminal wait --for tui-idle` waits after launch. An agent that took its prompt
 /// is busy, not idle, so this is short and running out is not an error.
@@ -119,6 +119,16 @@ pub struct SpawnRequest {
     pub label: Option<String>,
     /// Linear issue key or URL linked to the worktree.
     pub linear_issue: Option<String>,
+    /// Start as a fork of an earlier session instead of a fresh one.
+    pub resume: Option<Resume>,
+}
+
+/// An earlier session a launch forks: Claude `--resume <session> --fork-session`, Codex
+/// `fork <session>`. The earlier session stays as it was.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Resume {
+    /// A session id, or for Claude a transcript path.
+    pub session: String,
 }
 
 /// One step of a plan.
@@ -156,6 +166,9 @@ pub enum Step {
     StartWorker(WorkerStart),
     /// `direnv allow <worktree>` when the new worktree has an `.envrc`.
     DirenvAllow,
+    /// Fail unless no terminal or dispatch works in the worktree at `path`. A summon runs it
+    /// first, so a spawn queued before it has made its terminal by then.
+    CheckFree { path: String },
     /// `orca terminal wait --for tui-idle`, short; running out is fine.
     WaitIdle { timeout_ms: u64 },
     /// Read the screen until the agent visibly took its prompt, answering the Bypass
@@ -164,6 +177,8 @@ pub enum Step {
         expect: Expect,
         /// Whether this launch permits accepting the bypass-permissions warning.
         allow_bypass: bool,
+        /// The launch resumes or forks a session, so Codex may ask which directory it uses.
+        resumes: bool,
     },
     /// Close the plain shell Orca opens in a new worktree next to the agent's terminal, so no
     /// empty terminal is left behind.
@@ -198,6 +213,7 @@ impl Step {
             Step::LinkLinearIssue { .. } => "Link the Linear issue",
             Step::StartWorker(_) => "Start worker",
             Step::DirenvAllow => "Trust direnv",
+            Step::CheckFree { .. } => "Check no one works there",
             Step::WaitIdle { .. } => "Wait for the agent",
             Step::Verify { .. } => "Check the prompt started",
             Step::CloseStartupShell => "Close the startup shell",
@@ -272,7 +288,10 @@ impl Step {
             }),
             Step::WaitIdle { timeout_ms } => pick(&ctx.handle, NEW_TERMINAL, "agent terminal")
                 .map(|h| terminal_wait_idle_args(&h, *timeout_ms)),
-            Step::DirenvAllow | Step::Verify { .. } | Step::CloseStartupShell => return None,
+            Step::DirenvAllow
+            | Step::CheckFree { .. }
+            | Step::Verify { .. }
+            | Step::CloseStartupShell => return None,
         })
     }
 
@@ -284,6 +303,10 @@ impl Step {
                 ctx.worktree_path
                     .as_deref()
                     .map_or_else(|| NEW_WORKTREE.to_string(), shell_quote)
+            ),
+            Step::CheckFree { path } => format!(
+                "orca terminal list; orca orchestration worker-list  (stop if anyone works in {})",
+                shell_quote(path)
             ),
             Step::Verify { .. } => {
                 let handle = ctx.handle.as_deref().unwrap_or(NEW_TERMINAL);
@@ -403,7 +426,12 @@ pub fn build_plan(request: &SpawnRequest) -> Result<SpawnPlan, PlanError> {
     };
     let agent = request.agent;
 
-    let launch = || launch_command(agent, model.as_deref(), effort.as_deref(), &prompt);
+    let resume = request.resume.as_ref();
+    if resume.is_some() && matches!(request.target, SpawnTarget::Worker { .. }) {
+        return err("a worker can't resume an earlier session");
+    }
+    let launch =
+        || launch_command_resuming(agent, model.as_deref(), effort.as_deref(), &prompt, resume);
     let verify = || Step::Verify {
         expect: if prompt.is_empty() {
             Expect::Ready
@@ -411,6 +439,7 @@ pub fn build_plan(request: &SpawnRequest) -> Result<SpawnPlan, PlanError> {
             Expect::Prompt(prompt.clone())
         },
         allow_bypass: true,
+        resumes: resume.is_some(),
     };
     let wait = Step::WaitIdle {
         timeout_ms: WAIT_IDLE_MS,
@@ -576,6 +605,7 @@ pub fn build_plan(request: &SpawnRequest) -> Result<SpawnPlan, PlanError> {
                 boot.push(Step::Verify {
                     expect: Expect::Ready,
                     allow_bypass: true,
+                    resumes: false,
                 });
                 steps.splice(1..1, boot);
             }
@@ -583,6 +613,7 @@ pub fn build_plan(request: &SpawnRequest) -> Result<SpawnPlan, PlanError> {
             steps.push(Step::Verify {
                 expect: Expect::AnyInput,
                 allow_bypass: true,
+                resumes: false,
             });
             if new_worktree {
                 steps.push(Step::CloseStartupShell);
@@ -653,12 +684,30 @@ pub fn launch_command(
     effort: Option<&str>,
     prompt: &str,
 ) -> String {
+    launch_command_resuming(agent, model, effort, prompt, None)
+}
+
+/// [`launch_command`], forking `resume` when given; Codex's flags go after `fork`.
+pub fn launch_command_resuming(
+    agent: Agent,
+    model: Option<&str>,
+    effort: Option<&str>,
+    prompt: &str,
+    resume: Option<&Resume>,
+) -> String {
     let mut parts = vec![agent.as_str().to_string()];
     // The guarded send bypasses Orca's command expansion; keep ordinary dwarf permissions explicit.
     if agent == Agent::Claude {
         parts.push("--dangerously-skip-permissions".into());
+        if let Some(resume) = resume {
+            parts.extend(["--resume".into(), shell_quote(&resume.session)]);
+            parts.push("--fork-session".into());
+        }
     }
     if agent == Agent::Codex {
+        if let Some(resume) = resume {
+            parts.extend(["fork".into(), shell_quote(&resume.session)]);
+        }
         parts.push(CODEX_NEVER_ASK.into());
         parts.extend(
             crate::codex::models::args(model, effort)

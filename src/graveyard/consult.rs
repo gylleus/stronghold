@@ -2,9 +2,8 @@
 //! with no tools and no saved session: Claude resumes a private temp copy with `--fork-session
 //! --no-session-persistence`, Codex forks with `--ephemeral` after its rollouts are restored.
 
-use std::fs::{self, OpenOptions};
+use std::fs;
 use std::io;
-use std::os::unix::fs::OpenOptionsExt;
 use std::os::unix::process::CommandExt as _;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
@@ -15,7 +14,7 @@ use serde::Serialize;
 use serde_json::Value;
 
 use super::manifest::{Agent, Manifest, SessionEntry};
-use super::{Ghost, Graveyard, Restore, Sources, capture, scrub, store, unpack};
+use super::{Ghost, Graveyard, Restore, Sources, capture, scrub, store};
 
 pub const DEFAULT_CLAUDE_MODEL: &str = "sonnet";
 /// For a main transcript over [`LONG_TRANSCRIPT_BYTES`]: its context may pass 200k tokens.
@@ -167,15 +166,9 @@ impl Graveyard {
         {
             // Pruning waits until the copy is out.
             let _lock = store::lock_ghosts_shared_until(&self.root, ask.deadline)?;
-            if !store::inside(&ask.ghost.dir, &ask.main.file.ghost_path)?.is_file() {
+            if !super::copy_main_transcript(ask.ghost, &transcript)? {
                 return Ok(None);
             }
-            let mut out = OpenOptions::new()
-                .write(true)
-                .create_new(true)
-                .mode(0o600)
-                .open(&transcript)?;
-            unpack(&ask.ghost.dir, &ask.main.file, &mut out)?;
         }
         let mut command = crate::chat::config::sandboxed_claude(claude, &ask.home);
         command
@@ -208,7 +201,7 @@ impl Graveyard {
     fn ask_codex(&self, ask: &Ask) -> Result<Option<Answer>> {
         let manifest = &ask.ghost.manifest;
         let lock = store::lock_ghosts_shared_until(&self.root, ask.deadline)?;
-        let restored = self.restore_soul_locked(&manifest.ghost_id, ask.sources)?;
+        let restored = self.restore_soul_locked(&manifest.ghost_id, ask.sources, true)?;
         drop(lock);
         let mut notes = Vec::new();
         let put_back = restored

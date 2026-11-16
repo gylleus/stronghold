@@ -9,8 +9,9 @@ use std::sync::Arc;
 use crossbeam_channel::{Receiver, Sender, unbounded};
 use eframe::egui::{self, RichText, Ui};
 
-use crate::graveyard::api::{GraveyardReply, GraveyardRequest};
+use crate::graveyard::api::{GraveyardReply, GraveyardRequest, Summoner};
 use crate::graveyard::manifest::Manifest;
+use crate::graveyard::summon::LiveEnv;
 use crate::graveyard::watch::{self, Grave, Plot};
 use crate::graveyard::{Consultation, EulogyState, Graveyard, IndexEntry, Role, Runner, Sources};
 
@@ -674,8 +675,18 @@ impl GraveyardModal {
         let started = std::thread::Builder::new()
             .name("graveyard-act".into())
             .spawn(move || {
+                let summoner = Summoner {
+                    env: &LiveEnv,
+                    spawn: None,
+                    deadline: None,
+                };
                 let reply = request
-                    .run_in(&graveyard, &Sources::from_env(), Runner::from_env)
+                    .run_in(
+                        &graveyard,
+                        &Sources::from_env(),
+                        Runner::from_env,
+                        &summoner,
+                    )
                     .map_err(|e| e.to_string());
                 let _ = tx.send((ghost, act, reply));
                 ctx.request_repaint();

@@ -22,17 +22,20 @@ pub const PLAYBOOK: &str = "AGENT-FLEET-PLAYBOOK.md";
 pub const PROTOCOL: &str = "_AGENT_PROTOCOL.md";
 pub const ATTENDANT_BRIEF: &str = "ATTENDANT-BRIEF-TEMPLATE.md";
 pub const KICKOFF: &str = "KICKOFF-TEMPLATE.md";
+/// The first prompt of a dwarf summoned from the graveyard.
+pub const WAKE: &str = "WAKE-TEMPLATE.md";
 pub const README: &str = "README.md";
 pub const ENVOY: &str = "ENVOY-PLAYBOOK.md";
 pub const INSPECTOR: &str = "INSPECTOR-PLAYBOOK.md";
 pub const LOREKEEPER: &str = "LOREKEEPER-PLAYBOOK.md";
 
 /// The known files, in listing order.
-pub const FILES: [&str; 8] = [
+pub const FILES: [&str; 9] = [
     PLAYBOOK,
     PROTOCOL,
     ATTENDANT_BRIEF,
     KICKOFF,
+    WAKE,
     ENVOY,
     LOREKEEPER,
     INSPECTOR,

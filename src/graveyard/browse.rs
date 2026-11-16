@@ -310,7 +310,7 @@ fn index_matches(entry: &IndexEntry, query: &str) -> bool {
 }
 
 /// `eulogy.md` in a ghost dir, when it is a plain file with text.
-fn read_eulogy(dir: &Path) -> Option<String> {
+pub(super) fn read_eulogy(dir: &Path) -> Option<String> {
     let path = dir.join(EULOGY_FILE);
     if !fs::symlink_metadata(&path).is_ok_and(|m| m.is_file()) {
         return None;

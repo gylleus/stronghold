@@ -18,6 +18,33 @@ use crate::finish::FinishOutcome;
 use crate::graveyard::manifest::{Agent, Cause, EulogyState};
 use crate::graveyard::{FinishInfo, GhostRef, store};
 
+/// No summoning: Orca, `gh` and `bd` are never asked.
+fn no_summoner() -> Summoner<'static> {
+    struct NoEnv;
+    impl crate::graveyard::summon::Env for NoEnv {
+        fn repos(&self) -> Result<Vec<crate::orca::spawn::Repo>, String> {
+            Err("no Orca in tests".into())
+        }
+        fn who_works_in(&self, _: &str) -> Result<Vec<String>, String> {
+            Ok(Vec::new())
+        }
+        fn pr_state(&self, _: &str, _: std::time::Instant) -> Option<String> {
+            None
+        }
+        fn bead_status(&self, _: &str, _: &str, _: std::time::Instant) -> Option<String> {
+            None
+        }
+        fn now_ms(&self) -> i64 {
+            DIED
+        }
+    }
+    Summoner {
+        env: &NoEnv,
+        spawn: None,
+        deadline: None,
+    }
+}
+
 /// A runner whose CLIs must never start.
 fn no_cli() -> Runner {
     Runner {
@@ -33,9 +60,12 @@ fn try_ask(
     args: Value,
     runner: &Runner,
 ) -> Result<GraveyardReply, ControlError> {
-    GraveyardRequest::from_tool(tool, &args)
-        .unwrap()?
-        .run_in(&fx.graveyard, &fx.sources, || runner.clone())
+    GraveyardRequest::from_tool(tool, &args).unwrap()?.run_in(
+        &fx.graveyard,
+        &fx.sources,
+        || runner.clone(),
+        &no_summoner(),
+    )
 }
 
 fn ask(fx: &Fixture, tool: &str, args: Value, runner: &Runner) -> GraveyardReply {

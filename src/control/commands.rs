@@ -174,6 +174,9 @@ pub enum ControlCommand {
     AgentMessage(crate::traffic::AgentMessage),
     /// An MCP tool call acted on agents: draw it as a beam from its caller.
     ToolCall(crate::traffic::beam::ToolCall),
+    /// Run a summoned ghost's spawn plan, then record its rising; answered within the duration.
+    /// Never parsed from a method.
+    Summon(Box<crate::graveyard::summon::SummonLaunch>, Duration),
 }
 
 impl ControlCommand {
@@ -382,6 +385,7 @@ impl ControlCommand {
             Self::Close { dry_run: false, .. } => CLOSE_REPLY_TIMEOUT,
             Self::Whip { .. } => WHIP_REPLY_TIMEOUT,
             Self::Spawn(_) => SPAWN_REPLY_TIMEOUT,
+            Self::Summon(_, within) => *within,
             Self::Envoy(_) | Self::ResolveGate { .. } => ACTION_REPLY_TIMEOUT,
             _ => UI_REPLY_TIMEOUT,
         }
