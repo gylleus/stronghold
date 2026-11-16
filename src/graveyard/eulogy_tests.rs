@@ -1,6 +1,7 @@
 //! Eulogies in temp dirs: the evidence, the cleaning, the states and reburial, with a stand-in
 //! `claude` script and synthetic transcripts.
 
+use std::collections::BTreeMap;
 use std::fs;
 use std::os::unix::fs::PermissionsExt;
 use std::time::Duration;
@@ -11,8 +12,8 @@ use super::eulogy::{self, MAX_ATTEMPTS, Voice};
 use super::tests::{Fixture, PANE, TOKEN, WT, cert, record, said, tool, user};
 use super::*;
 
-/// A stand-in for the Claude CLI: it saves its arguments and input next to itself, then answers
-/// with `answer.json` and exits with the code in `status`.
+/// A stand-in for the Claude CLI: it saves its arguments and input next to itself, counts its
+/// calls, then answers with `answer.json` and exits with the code in `status`.
 struct FakeClaude {
     dir: tempfile::TempDir,
 }
@@ -23,7 +24,7 @@ impl FakeClaude {
         let script = dir.path().join("claude");
         fs::write(
             &script,
-            "#!/bin/sh\nd=$(dirname \"$0\")\nprintf '%s\\n' \"$@\" > \"$d/args\"\n\
+            "#!/bin/sh\nd=$(dirname \"$0\")\nprintf '%s\\n' \"$@\" > \"$d/args\"\necho >> \"$d/calls\"\n\
              cat > \"$d/stdin\"\ncat \"$d/answer.json\"\nexit \"$(cat \"$d/status\")\"\n",
         )
         .unwrap();
@@ -57,11 +58,15 @@ impl FakeClaude {
     fn read(&self, name: &str) -> String {
         fs::read_to_string(self.dir.path().join(name)).unwrap()
     }
+
+    fn calls(&self) -> usize {
+        fs::read_to_string(self.dir.path().join("calls")).map_or(0, |c| c.lines().count())
+    }
 }
 
 const SESSION: &str = "cccccccc-0000-4000-8000-000000000003";
 
-/// Buries a dwarf whose transcript holds a kickoff, tool calls and their output, a message
+/// Buries a dwarf whose transcript holds a kickoff, a tool call and its output, a message
 /// from the user with a token in it, and seven messages of its own.
 fn buried(fx: &Fixture) -> GhostRef {
     let mut records = vec![
@@ -131,8 +136,8 @@ fn the_evidence_keeps_what_was_said_and_drops_tool_output_and_secrets() {
     assert!(!evidence.contains("TOOL-OUTPUT"));
     assert!(!evidence.contains(TOKEN));
     assert!(!evidence.contains("How to summon"));
-    // The epitaph's facts lead; the transcript's kickoff replaces the epitaph's quote.
-    assert!(evidence.contains("Its epitaph"));
+    let at = |text: &str| evidence.find(text).unwrap();
+    assert!(at("Its epitaph") < at("Its kickoff"));
     assert_eq!(evidence.matches("Fix the login bug.").count(), 1);
 }
 
@@ -206,6 +211,7 @@ fn spoken_text_is_scrubbed_stripped_and_capped() {
     assert!(!text.contains("\n\n\n"));
     assert!(eulogy::clean(&"word ".repeat(2_000)).chars().count() <= 1_500);
     assert_eq!(eulogy::clean("#123 was merged."), "#123 was merged.");
+    assert_eq!(eulogy::clean("merged PR\t#123"), "merged PR #123");
 }
 
 #[test]
@@ -213,7 +219,7 @@ fn a_pending_ghost_whose_folder_is_gone_is_not_due() {
     let fx = Fixture::new();
     let ghost = buried(&fx);
     fs::remove_dir_all(&ghost.dir).unwrap();
-    assert!(fx.graveyard.eulogies_due(10).unwrap().is_empty());
+    assert!(fx.graveyard.eulogies_due(10, 0).unwrap().is_empty());
 }
 
 #[test]
@@ -223,7 +229,7 @@ fn a_eulogy_goes_from_pending_to_written_through_the_sandboxed_call() {
     let ghost = buried(&fx);
     assert_eq!(manifest(&fx, &ghost.ghost_id).eulogy, EulogyState::Pending);
     assert_eq!(
-        fx.graveyard.eulogies_due(10).unwrap(),
+        fx.graveyard.eulogies_due(10, 0).unwrap(),
         std::slice::from_ref(&ghost.ghost_id)
     );
 
@@ -241,7 +247,7 @@ fn a_eulogy_goes_from_pending_to_written_through_the_sandboxed_call() {
     );
     assert_eq!(manifest(&fx, &ghost.ghost_id).eulogy, EulogyState::Written);
     assert_eq!(indexed(&fx, &ghost.ghost_id), EulogyState::Written);
-    assert!(fx.graveyard.eulogies_due(10).unwrap().is_empty());
+    assert!(fx.graveyard.eulogies_due(10, 0).unwrap().is_empty());
     let detail = fx.graveyard.detail(&ghost.ghost_id).unwrap();
     assert_eq!(detail.eulogy.as_deref(), Some(text.as_str()));
 
@@ -283,12 +289,12 @@ fn a_failing_eulogy_is_retried_until_its_tries_run_out() {
         assert_eq!(m.eulogy, EulogyState::Failed);
         assert_eq!(m.eulogy_attempts, attempt);
         assert_eq!(indexed(&fx, &ghost.ghost_id), EulogyState::Failed);
-        let due = fx.graveyard.eulogies_due(10).unwrap();
+        let due = fx.graveyard.eulogies_due(10, 0).unwrap();
         assert_eq!(due.is_empty(), attempt == MAX_ATTEMPTS, "after {attempt}");
     }
     assert!(!ghost.dir.join("eulogy.md").exists());
 
-    // The command still writes one by hand, and the headstone shows it.
+    // Past its tries, a direct write still lands and becomes the headline.
     fake.answer("Here lies Sir Testwell, at last.");
     fx.graveyard
         .write_eulogy(&ghost.ghost_id, &fake.voice(&fx))
@@ -308,7 +314,7 @@ fn a_failing_eulogy_is_retried_until_its_tries_run_out() {
 }
 
 #[test]
-fn a_missing_cli_counts_as_a_failed_try() {
+fn a_missing_cli_spends_no_try() {
     let fx = Fixture::new();
     let ghost = buried(&fx);
     let voice = Voice {
@@ -317,7 +323,70 @@ fn a_missing_cli_counts_as_a_failed_try() {
         deadline: Duration::from_secs(1),
     };
     assert!(fx.graveyard.write_eulogy(&ghost.ghost_id, &voice).is_err());
-    assert_eq!(manifest(&fx, &ghost.ghost_id).eulogy_attempts, 1);
+    let ids = [ghost.ghost_id.clone()];
+    assert_eq!(
+        embalm::eulogize(&fx.graveyard, &voice, &ids, &mut BTreeMap::new()),
+        0
+    );
+    let m = manifest(&fx, &ghost.ghost_id);
+    assert_eq!((m.eulogy, m.eulogy_attempts), (EulogyState::Pending, 0));
+}
+
+#[test]
+fn a_failed_rewrite_leaves_a_written_eulogy_alone() {
+    let fx = Fixture::new();
+    let fake = FakeClaude::new();
+    let ghost = buried(&fx);
+    fake.answer("The eulogy.");
+    fx.graveyard
+        .write_eulogy(&ghost.ghost_id, &fake.voice(&fx))
+        .unwrap();
+    fake.fail();
+    assert!(
+        fx.graveyard
+            .write_eulogy(&ghost.ghost_id, &fake.voice(&fx))
+            .is_err()
+    );
+    let m = manifest(&fx, &ghost.ghost_id);
+    assert_eq!((m.eulogy, m.eulogy_attempts), (EulogyState::Written, 0));
+    assert_eq!(
+        fs::read_to_string(ghost.dir.join("eulogy.md")).unwrap(),
+        "The eulogy.\n"
+    );
+    assert!(!fx.graveyard.eulogy_owed(&ghost.ghost_id));
+}
+
+#[test]
+fn old_deaths_are_not_retried() {
+    let fx = Fixture::new();
+    let ghost = buried(&fx);
+    assert_eq!(
+        fx.graveyard.eulogies_due(10, tests::DIED).unwrap(),
+        [ghost.ghost_id]
+    );
+    assert!(
+        fx.graveyard
+            .eulogies_due(10, tests::DIED + 1)
+            .unwrap()
+            .is_empty()
+    );
+}
+
+#[test]
+fn a_eulogy_that_cannot_be_saved_stops_after_its_tries() {
+    let fx = Fixture::new();
+    let fake = FakeClaude::new();
+    let ghost = buried(&fx);
+    // Haiku answers, but nothing can be written to the ghost dir, not even the failure.
+    fs::set_permissions(&ghost.dir, fs::Permissions::from_mode(0o500)).unwrap();
+    let ids = [ghost.ghost_id.clone()];
+    let mut failures = BTreeMap::new();
+    for _ in 0..MAX_ATTEMPTS + 2 {
+        embalm::eulogize(&fx.graveyard, &fake.voice(&fx), &ids, &mut failures);
+    }
+    fs::set_permissions(&ghost.dir, fs::Permissions::from_mode(0o700)).unwrap();
+    assert_eq!(fake.calls(), MAX_ATTEMPTS as usize);
+    assert_eq!(manifest(&fx, &ghost.ghost_id).eulogy, EulogyState::Pending);
 }
 
 #[test]
@@ -338,7 +407,7 @@ fn a_reburial_rewrites_the_eulogy_and_keeps_the_old_one() {
     assert_eq!(manifest(&fx, &ghost.ghost_id).eulogy, EulogyState::Pending);
     assert!(
         fx.graveyard
-            .eulogies_due(10)
+            .eulogies_due(10, 0)
             .unwrap()
             .contains(&ghost.ghost_id)
     );
@@ -354,7 +423,7 @@ fn a_reburial_rewrites_the_eulogy_and_keeps_the_old_one() {
 }
 
 #[test]
-fn the_embalmer_writes_the_eulogy_of_what_it_buries() {
+fn the_embalmer_hands_what_it_buries_to_the_eulogist() {
     let fx = Fixture::new();
     let fake = FakeClaude::new();
     fx.transcript(
@@ -376,12 +445,22 @@ fn the_embalmer_writes_the_eulogy_of_what_it_buries() {
         root: Some(fx.graveyard.root().to_path_buf()),
         sources: fx.sources.clone(),
         inputs: reconcile::Inputs::default(),
-        voice: Some(fake.voice(&fx)),
         now_ms: tests::DIED + embalm::GRACE_MS,
     });
-    assert_eq!(report.buried, [format!("claude:{SESSION}")]);
-    assert_eq!(report.eulogies, 1);
     let ghost_id = format!("claude:{SESSION}");
+    assert_eq!(report.buried, [ghost_id.clone()]);
+    assert_eq!(report.eulogies, [ghost_id.clone()]);
+
+    // What the eulogist does with them; asked twice, it speaks once.
+    let voice = fake.voice(&fx);
+    let mut failures = BTreeMap::new();
+    let written = embalm::eulogize(&fx.graveyard, &voice, &report.eulogies, &mut failures);
+    assert_eq!(written, 1);
+    assert_eq!(
+        embalm::eulogize(&fx.graveyard, &voice, &report.eulogies, &mut failures),
+        0
+    );
+    assert_eq!(fake.calls(), 1);
     assert_eq!(indexed(&fx, &ghost_id), EulogyState::Written);
     assert!(
         fake.read("stdin")

@@ -232,7 +232,7 @@ fn eulogy(args: &[String]) -> Result<()> {
         );
         return Ok(());
     }
-    let voice = super::eulogy::Voice::from_env(&Sources::from_env());
+    let voice = super::eulogy::Voice::new(&Sources::from_env().data_dir);
     match graveyard.write_eulogy(ghost_id, &voice)? {
         Some(text) => println!("{text}"),
         None => bail!("{ghost_id} was buried again meanwhile; run this again"),

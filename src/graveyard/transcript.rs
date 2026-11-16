@@ -1,6 +1,6 @@
-//! One pass over a Claude transcript or a Codex rollout for the facts a ghost keeps: when it
-//! ran, where, the kickoff, its last words, and the PRs, beads and Ledger notes it touched.
-//! Text comes back unscrubbed.
+//! Reads a Claude transcript or a Codex rollout: in one pass, the facts a ghost keeps (when it
+//! ran, where, the kickoff, its last words, and the PRs, beads and Ledger notes it touched), or
+//! each message said. Text comes back unscrubbed.
 
 use std::fs::File;
 use std::io::{self, BufRead, BufReader};

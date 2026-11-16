@@ -141,7 +141,6 @@ impl Env {
             root: Some(self.root.clone()),
             sources: self.sources.clone(),
             inputs,
-            voice: None,
             now_ms,
         }
     }
@@ -713,7 +712,6 @@ fn scratch_end_to_end() {
         root: default_root(),
         sources,
         inputs: Inputs::default(),
-        voice: None,
         now_ms: now + embalm::GRACE_MS,
     };
     let report = embalm::run(&job);

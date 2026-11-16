@@ -1,6 +1,5 @@
 //! `eulogy.md`: a few warm, factual lines about a buried dwarf, spoken by Haiku from its
-//! epitaph and a condensed transcript after embalming. The graveyard shows it; until it lands,
-//! the headstone shows the summary.
+//! epitaph and a condensed transcript.
 
 use std::collections::VecDeque;
 use std::fmt::Write as _;
@@ -13,14 +12,14 @@ use anyhow::{Context, Result, ensure};
 use serde_json::Value;
 
 use super::browse::EULOGY_FILE;
-use super::manifest::{EulogyState, Manifest, Role};
+use super::manifest::{EulogyState, IndexEntry, Manifest, Role};
 use super::transcript::{Said, each_said};
-use super::{Graveyard, Sources, epitaph, scrub, store};
+use super::{Graveyard, epitaph, scrub, store};
 use crate::finish::clip;
 
-/// Tries before a eulogy is given up; the headstone keeps the summary.
+/// Tries before a eulogy is given up.
 pub const MAX_ATTEMPTS: u32 = 3;
-/// Longest input, in characters: about 15k tokens, under the 20k the design allows.
+/// Longest input, in characters: about 15k tokens.
 const MAX_INPUT: usize = 60_000;
 /// Longest kickoff kept, in characters.
 const MAX_KICKOFF: usize = 4_000;
@@ -32,7 +31,7 @@ const LAST_MESSAGES: usize = 5;
 const MAX_LAST: usize = 2_500;
 /// Longest epitaph section kept, in characters.
 const MAX_FACTS: usize = 8_000;
-/// Reports kept, newest last, and the longest of each.
+/// Newest reports kept, and the longest of each.
 const REPORTS: usize = 10;
 const MAX_REPORT: usize = 500;
 /// Longest eulogy kept, in characters (150 words are about 900).
@@ -70,10 +69,11 @@ pub struct Voice {
 }
 
 impl Voice {
-    pub fn from_env(sources: &Sources) -> Self {
+    /// The installed CLI, working in `data_dir`.
+    pub fn new(data_dir: &Path) -> Self {
         Self {
             claude: crate::chat::config::find_claude(),
-            home: sources.data_dir.join(HOME_DIR),
+            home: data_dir.join(HOME_DIR),
             deadline: DEADLINE,
         }
     }
@@ -114,6 +114,7 @@ impl Voice {
 pub fn clean(text: &str) -> String {
     let text: String = scrub::scrub(text)
         .chars()
+        .map(|c| if c == '\t' { ' ' } else { c })
         .filter(|c| *c == '\n' || !c.is_control())
         .collect();
     let mut out = String::new();
@@ -172,7 +173,7 @@ impl Condensed {
         // Codex records a message both as an event and as a finished item: a repeat is dropped.
         match said {
             Said::Person(text) => {
-                if self.messages.back().or(self.kickoff.as_ref()) == Some(&text) {
+                if self.kickoff.as_ref() == Some(&text) || self.messages.contains(&text) {
                     return;
                 }
                 match self.kickoff {
@@ -181,7 +182,7 @@ impl Condensed {
                 }
             }
             Said::Dwarf(text) => {
-                if self.last.back() != Some(&text) {
+                if !self.last.contains(&text) {
                     keep_newest(&mut self.last, LAST_MESSAGES, text);
                 }
             }
@@ -221,9 +222,9 @@ fn keep_newest(list: &mut VecDeque<String>, keep: usize, text: String) {
     list.push_back(text);
 }
 
-/// What Haiku reads: the epitaph's facts, then the condensed transcript of the soul in `dir`
-/// (the kickoff, later messages from a person, reports, the dwarf's last messages), with no tool
-/// output, every piece scrubbed, capped at [`MAX_INPUT`] characters.
+/// What Haiku reads: the epitaph's facts and the reports, plus the kickoff, later messages from
+/// a person and the dwarf's last messages from the soul in `dir`; no tool output, every piece
+/// scrubbed, capped at [`MAX_INPUT`] characters.
 pub fn evidence(dir: &Path, m: &Manifest) -> String {
     let said = if m.soul_kept {
         Condensed::read(dir, m)
@@ -307,9 +308,14 @@ impl Graveyard {
     }
 
     /// Writes a living ghost's eulogy with `voice` and marks it written, keeping an earlier one
-    /// as `eulogy-<n>.md`. A failure counts an attempt and marks it failed. `None` when the ghost
-    /// was buried again meanwhile: its new eulogy is due.
+    /// as `eulogy-<n>.md`. A failure counts a try and marks it failed, but a written eulogy
+    /// stays as it is; without the CLI no try is spent. `None` when the ghost was buried again
+    /// meanwhile: its new eulogy is due.
     pub fn write_eulogy(&self, ghost_id: &str, voice: &Voice) -> Result<Option<String>> {
+        voice
+            .claude
+            .as_ref()
+            .context("the Claude CLI isn't installed")?;
         let (read, evidence) = {
             let _lock = store::lock_ghosts_shared(&self.root)?;
             let (_, dir, manifest) = self.load_existing(ghost_id)?;
@@ -322,40 +328,56 @@ impl Graveyard {
         if manifest.reburied_at_ms != read.reburied_at_ms {
             return Ok(None);
         }
-        let text = match spoken {
-            Ok(text) => text,
-            Err(e) => {
-                manifest.eulogy = EulogyState::Failed;
-                manifest.eulogy_attempts += 1;
-                self.save(&dir, &entry.dir, &manifest)?;
-                return Err(e.context(format!("the eulogy of {ghost_id}")));
-            }
+        let was = manifest.eulogy;
+        let written = spoken.and_then(|text| {
+            keep_earlier(&dir)?;
+            store::write_private(&dir.join(EULOGY_FILE), format!("{text}\n").as_bytes())?;
+            manifest.eulogy = EulogyState::Written;
+            self.save(&dir, &entry.dir, &manifest)?;
+            Ok(text)
+        });
+        let e = match written {
+            Ok(text) => return Ok(Some(text)),
+            Err(e) => e.context(format!("the eulogy of {ghost_id}")),
         };
-        keep_earlier(&dir)?;
-        store::write_private(&dir.join(EULOGY_FILE), format!("{text}\n").as_bytes())?;
-        manifest.eulogy = EulogyState::Written;
-        self.save(&dir, &entry.dir, &manifest)?;
-        Ok(Some(text))
+        if was != EulogyState::Written {
+            manifest.eulogy = EulogyState::Failed;
+            manifest.eulogy_attempts += 1;
+            if let Err(saving) = self.save(&dir, &entry.dir, &manifest) {
+                return Err(e.context(format!("and recording the failure: {saving:#}")));
+            }
+        }
+        Err(e)
     }
 
-    /// Living ghosts whose eulogy is still due, newest death first, at most `limit`: pending
-    /// or failed ones with tries left, whose folder and manifest still load (one that doesn't
-    /// could never count a try, and would hold its place for good).
-    pub(crate) fn eulogies_due(&self, limit: usize) -> Result<Vec<String>> {
+    /// Whether a living ghost is still owed a eulogy.
+    pub(crate) fn eulogy_owed(&self, ghost_id: &str) -> bool {
+        self.list()
+            .ok()
+            .and_then(|list| list.into_iter().find(|e| e.ghost_id == ghost_id))
+            .is_some_and(|entry| self.owed(&entry))
+    }
+
+    /// Living ghosts that died at or after `since_ms` and are still owed a eulogy, newest death
+    /// first, at most `limit`.
+    pub(crate) fn eulogies_due(&self, limit: usize, since_ms: i64) -> Result<Vec<String>> {
         let due = self
             .list()?
             .into_iter()
-            .filter(|e| e.eulogy != EulogyState::Written)
-            .filter(|e| {
-                self.load(e)
-                    .ok()
-                    .flatten()
-                    .is_some_and(|(_, m)| m.eulogy_attempts < MAX_ATTEMPTS)
-            })
+            .filter(|e| e.died_at_ms >= since_ms && self.owed(e))
             .take(limit)
             .map(|e| e.ghost_id)
             .collect();
         Ok(due)
+    }
+
+    /// Not written, with tries left, and its folder and manifest load: one that doesn't could
+    /// never count a try, and would be owed for good.
+    fn owed(&self, entry: &IndexEntry) -> bool {
+        entry.eulogy != EulogyState::Written
+            && self.load(entry).ok().flatten().is_some_and(|(_, m)| {
+                m.eulogy != EulogyState::Written && m.eulogy_attempts < MAX_ATTEMPTS
+            })
     }
 }
 
@@ -370,4 +392,32 @@ fn keep_earlier(dir: &Path) -> io::Result<()> {
         .find(|p| fs::symlink_metadata(p).is_err())
         .expect("a free name");
     fs::rename(current, free)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_message_said_twice_is_kept_once() {
+        let mut c = Condensed::default();
+        let person = |t: &str| Said::Person(t.into());
+        let dwarf = |t: &str| Said::Dwarf(t.into());
+        // As Codex records them: each message as an event, then again as a finished item.
+        for said in [
+            person("Fix it."),
+            dwarf("Looking."),
+            person("Fix it."),
+            dwarf("Fixed."),
+            dwarf("Looking."),
+            person("Thanks."),
+            dwarf("Fixed."),
+            person("Thanks."),
+        ] {
+            c.add(said);
+        }
+        assert_eq!(c.kickoff.as_deref(), Some("Fix it."));
+        assert_eq!(c.messages, ["Thanks."]);
+        assert_eq!(c.last, ["Looking.", "Fixed."]);
+    }
 }

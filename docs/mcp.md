@@ -299,10 +299,10 @@ Every dwarf Stronghold closes, finishes or removes the worktree of is buried on 
 certificate goes to `<data dir>/graveyard-queue.jsonl`, and the app's embalmer copies the dwarf's
 sessions into a ghost in the background. `bury` does the same for live dwarves without closing
 them (a snapshot); the King, subagents, the Envoy and maintenance passes are never buried. Right
-after a burial, the embalmer has Haiku write the ghost's eulogy (`eulogy.md`, normally within a
-minute of the death) from its epitaph and a condensed, scrubbed transcript with no tool output.
-A failed one is retried on the next reconcile ticks, up to 3 tries; a reburial rewrites it and
-keeps the old one as `eulogy-<n>.md`. `stronghold graveyard eulogy <ghost_id> [--dry-run]`
+after a burial, the app's eulogist thread has Haiku write the ghost's eulogy (`eulogy.md`, about
+a minute after the death) from its epitaph and a condensed, scrubbed transcript with no tool
+output. A failed one is retried on later reconcile ticks, up to 3 tries, while its death is under
+30 days old; a reburial rewrites it and keeps the old one as `eulogy-<n>.md`. `stronghold graveyard eulogy <ghost_id> [--dry-run]`
 rewrites one by hand (`--dry-run` prints the prompt and input instead).
 
 The graveyard tools read and write `$STRONGHOLD_GRAVEYARD_DIR` (else `<agents dir>/graveyard`)
