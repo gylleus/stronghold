@@ -9,11 +9,16 @@ drop it in the worktree as `KICKOFF.md` and point the spec at it.
 protocol: lifecycle, reporting, hard rules, complexity and measurement discipline. Everything
 below is only what is specific to this track.
 
-The coordinator assigns each new dwarf a character name as its `spawn_session` `label`:
-a title plus an evocative word tied to the task, e.g. **Mr. Rollout**, **Lady Cachewell** or
-**Captain Flake** (2-3 words, ideally under 20 characters). Check `list_agents` across the
-clan and sibling subagents for uniqueness among live dwarves. Use that name below and when
-signing messages, e.g. `— Mr. Rollout, {user}'s AI agent`. Route Slack/#agent-comms messages
+The coordinator assigns each new dwarf a character name as its `spawn_session` `label`.
+Choose either a dwarf-flavoured first name and surname, often tied to the task
+(**Bram Namewright**, **Tova Cinderhall**, **Orrin Stoneledger**), or a fitting title and
+task-inspired name (**Sir Flint**, **Captain Flake**; Master and Mr. also fit).
+The sprites have beards or stubble and no gender variant; do not assign Lady or Mrs. to
+new dwarves. Mix full and titled names, vary first-name sounds, and do not repeat
+surname/epithet endings among live dwarves (especially -wise, -keep and -well).
+Use 2-3 words, ideally under 20 characters. Check `list_agents` across the
+clan and sibling subagents for uniqueness and variety among live dwarves. Use that name below
+and when signing messages, e.g. `— Bram Namewright, {user}'s AI agent`. Route Slack/#agent-comms messages
 through the Envoy, which adds this footer. Name any workers/subagents you start the same way.
 Keep ticket ids and details in the task/prompt; preserve existing live names when reusing
 a dwarf.

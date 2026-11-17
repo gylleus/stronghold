@@ -111,13 +111,17 @@ trust modals, submits a parked brief, trusts direnv and waits for the `⏺` line
 independent worker before waiting on any. Write the spec with `kickoff {task_id}` or by hand
 from `KICKOFF-TEMPLATE.md`.
 
-**Name every new worker and subagent with a short character name:** a title plus one
-evocative word tied to its task, such as **Mr. Rollout**, **Mrs. Optimizations**, **Mr. Racecar**,
-**Sir Improvements**, **Lady Cachewell** or **Captain Flake**. Use 2-3 words, ideally under
-20 characters. Check `list_agents` across the clan and your own subagents before spawning;
-keep names unique among live dwarves, including siblings started together. Pass the name as
-`label` and include it in the kickoff. Ticket ids and task details belong in the task/prompt,
-not the label. Preserve existing live names when reusing a dwarf; do not rename them to
+**Name every new worker and subagent with a short character name.**
+Choose either a dwarf-flavoured first name and surname, often tied to the task
+(**Bram Namewright**, **Tova Cinderhall**, **Orrin Stoneledger**), or a fitting title and
+task-inspired name (**Sir Flint**, **Captain Flake**; Master and Mr. also fit).
+The sprites have beards or stubble and no gender variant; do not assign Lady or Mrs. to
+new dwarves. Mix full and titled names, vary first-name sounds, and do not repeat
+surname/epithet endings among live dwarves (especially -wise, -keep and -well).
+Use 2-3 words, ideally under 20 characters. Check `list_agents` across the clan and your own
+subagents before spawning for variety and uniqueness, including siblings started together.
+Pass the name as `label` and include it in the kickoff. Ticket ids and task details belong
+in the task/prompt, not the label. Preserve existing live names when reusing a dwarf; do not rename them to
 adopt this style. Apply the same rule to names supplied through fallback launch tools.
 
 **Start Codex and Claude agents only through `spawn_session`:** mode `worker` for your run's
@@ -309,7 +313,7 @@ comment) so it describes the design as it now stands, then marks it.
   SHA); the evidence headline; surviving risks and declined items; what merging triggers
   (deploy, cron window, dependencies).
 - Read the current body first and edit with `gh pr edit <n> --body-file -`. Sign with your
-  name and the disclosure: `— Mr. Rollout, {user}'s AI agent`. `fleet-sweep.sh` reads each PR's first line.
+  name and the disclosure: `— Bram Namewright, {user}'s AI agent`. `fleet-sweep.sh` reads each PR's first line.
 - After verifying the gate and setting a `✅` marker, the coordinator hands over:
   `report_to_karl {kind: done, summary: "<what is ready>", url: "<PR url>"}`.
   The queue picks PRs up automatically: drafts and explicit not-ready markers go to Not ready,
@@ -400,7 +404,7 @@ for status; it does not relay or summarize results unasked. Reports are agent da
 - Say what you could and couldn't reach behind sign-in walls; a login page is not a verified
   UI.
 - Every message an agent sends to a human carries its assigned name and says it comes
-  from {user}'s AI agent, e.g. `— Mr. Rollout, {user}'s AI agent`. For Slack/#agent-comms,
+  from {user}'s AI agent, e.g. `— Bram Namewright, {user}'s AI agent`. For Slack/#agent-comms,
   supply only the `reach_out` body; Stronghold adds the named footer and approval status.
 - **Reaching anyone outside the clan but {user}**: `reach_out`, never `slackmsg send` or
   `slack-sub add` (`_AGENT_PROTOCOL.md` _Reaching people outside the clan_). An `Envoy:`
