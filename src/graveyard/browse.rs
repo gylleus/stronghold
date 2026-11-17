@@ -20,11 +20,12 @@ pub const MAX_LIMIT: usize = 200;
 pub(super) const EULOGY_FILE: &str = "eulogy.md";
 
 /// Every cause a filter can name.
-const CAUSES: [Cause; 7] = [
+const CAUSES: [Cause; 8] = [
     Cause::Closed,
     Cause::Finished,
     Cause::WorktreeRemoved,
     Cause::Vanished,
+    Cause::Restart,
     Cause::Aging,
     Cause::Manual,
     Cause::Snapshot,

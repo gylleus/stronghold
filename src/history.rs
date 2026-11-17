@@ -29,6 +29,7 @@ pub enum Kind {
     Merge,
     FailedRun,
     Summoned,
+    Raised,
 }
 impl Kind {
     pub fn label(self) -> &'static str {
@@ -40,6 +41,7 @@ impl Kind {
             Self::Merge => "Merged",
             Self::FailedRun => "Run failure",
             Self::Summoned => "Summoned",
+            Self::Raised => "Raised",
         }
     }
 }

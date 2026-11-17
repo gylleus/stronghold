@@ -469,7 +469,8 @@ side view with sky above the surface, the throne row beneath it, and galleries i
 building, which share a compact strip (`src/ui/farm/surface.rs`, `ledger.rs`). The dead are
 buried up there, on the mountainside under the sky:
 
-- **The plot:** a fenced graveyard on the surface strip, beside the Ledger archive, as
+- **The plot:** a fenced graveyard on the surface strip after the buildings (the archive, then the
+  rune stone and temple when the Envoy is live), as
   `Scene.graveyard: Option<Rect>` next to `Scene.ledger`. It keeps its own scale, like the other
   surface buildings, so it stays usable in a packed hold.
 - **Gravestones:**
@@ -569,6 +570,15 @@ This is not the graveyard's fork:
      - no live terminal runs its session id.
    - The cause is `reboot` when the machine's boot time (`sysctl kern.boottime`) is later than
      the row's last-seen time, and `orca_restart` otherwise.
+   - A live terminal whose session can't be resolved blocks a row only when it could be running
+     that session. That means it sits in the row's worktree, or its process arguments name the
+     session id, or its processes can't be read and it runs the same agent. A transcript written
+     to after the restart (its mtime later than `kern.boottime`, or the Orca runtime's start
+     time) also blocks the row. Writes in the last seconds before the crash don't.
+     - A row held for this reason is listed as uncertain, with the terminal that blocks it. It
+       never disappears silently.
+     - An unrelated terminal that can't be resolved doesn't hold up the others. After a real
+       reboot there is always at least one.
    - Fallen rows go to `<data>/fallen.json`, grouped by the restart that felled them.
 3. **The raise plan** (a dry run, like summon's, with a `plan_digest`). For each fallen dwarf,
    it gives one step:

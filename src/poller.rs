@@ -93,6 +93,9 @@ pub enum PollerCommand {
 
 /// The Orca calls the poller makes, abstracted for tests.
 pub trait ClanSource: Send + 'static {
+    fn runtime_id(&self) -> Option<String> {
+        None
+    }
     fn sweep_shells(&self, _sweeper: &mut crate::shells::Sweeper) -> Result<(), String> {
         Ok(())
     }
@@ -136,6 +139,9 @@ pub trait ClanSource: Send + 'static {
 }
 
 impl ClanSource for OrcaClient {
+    fn runtime_id(&self) -> Option<String> {
+        crate::recovery::live::runtime(self).ok()
+    }
     fn sweep_shells(&self, sweeper: &mut crate::shells::Sweeper) -> Result<(), String> {
         sweeper.tick(&mut self.clone().without_sender_identity())
     }
@@ -649,6 +655,7 @@ pub struct PollState {
     process_evidence: BTreeMap<String, Terminal>,
     session_evidence: BTreeMap<String, Terminal>,
     process_checked_ms: Option<i64>,
+    next_runtime_check: Duration,
 }
 
 impl PollState {
@@ -661,6 +668,7 @@ impl PollState {
             process_evidence: BTreeMap::new(),
             session_evidence: BTreeMap::new(),
             process_checked_ms: None,
+            next_runtime_check: Duration::ZERO,
         }
     }
 
@@ -712,7 +720,11 @@ impl PollState {
             return None;
         }
         if due.terminals {
+            let check_runtime = take(&mut self.next_runtime_check, now, Duration::from_secs(15));
+            let runtime_before = check_runtime.then(|| source.runtime_id()).flatten();
             let result = source.terminal_list();
+            let runtime_after = check_runtime.then(|| source.runtime_id()).flatten();
+            self.data.runtime_id = runtime_before.filter(|r| Some(r) == runtime_after.as_ref());
             self.apply(
                 CallKey::Terminals,
                 "terminal list",

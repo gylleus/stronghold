@@ -30,12 +30,13 @@ pub const INSPECTOR: &str = "INSPECTOR-PLAYBOOK.md";
 pub const LOREKEEPER: &str = "LOREKEEPER-PLAYBOOK.md";
 
 /// The known files, in listing order.
-pub const FILES: [&str; 9] = [
+pub const FILES: [&str; 10] = [
     PLAYBOOK,
     PROTOCOL,
     ATTENDANT_BRIEF,
     KICKOFF,
     WAKE,
+    "RESTART-WAKE-TEMPLATE.md",
     ENVOY,
     LOREKEEPER,
     INSPECTOR,

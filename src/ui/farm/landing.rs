@@ -18,7 +18,7 @@ pub(super) struct Row {
 impl Row {
     pub fn new(width: f32, size: f32, count: usize) -> Self {
         let minimum = 1.5 * size;
-        let marker_width = 32.0_f32.min(width);
+        let marker_width = CHIP_W.min(width);
         let capacity = (width / minimum).floor() as usize;
         let visible = if count <= capacity {
             count
@@ -39,38 +39,18 @@ impl Row {
     }
 }
 
-fn body_size(scene: &Scene) -> f32 {
-    body_size_at(scene, scene.landing.width())
-}
+/// The `+N` chip's width.
+const CHIP_W: f32 = 32.0;
+/// The narrowest landing that shows the head of the line: the chip and one 16-pt place.
+pub(super) const MIN_WIDTH: f32 = CHIP_W + 16.0;
 
-fn body_size_at(scene: &Scene, width: f32) -> f32 {
+fn body_size(scene: &Scene) -> f32 {
     // Surface residents keep the buildings' scale. A narrow pane still shows the head
     // of the line beside its count chip; this size never depends on the crowd count.
     scene
         .cell()
         .min(scene.ledger.map_or(scene.cell(), |r| r.height() / 3.0))
-        .min((width - 32.0).max(16.0) / 1.5)
-}
-
-/// How many dwarves a landing `width` wide shows before it needs its `+N` chip.
-pub(super) fn capacity(scene: &Scene, width: f32) -> usize {
-    (width / (1.5 * body_size_at(scene, width))).floor() as usize
-}
-
-/// The dwarves waiting on the landing, with the apprentices trailing them.
-pub(super) fn queue_len(scene: &Scene) -> usize {
-    let all = || scene.dwarves.iter().chain(&scene.landing_overflow);
-    let landing: std::collections::HashSet<_> = all()
-        .filter(|d| matches!(d.spot, Spot::Landing(_)))
-        .map(|d| &d.id)
-        .collect();
-    all()
-        .filter(|d| match &d.spot {
-            Spot::Landing(_) => true,
-            Spot::Trail(parent, _) => landing.contains(parent),
-            _ => false,
-        })
-        .count()
+        .min((scene.landing.width().max(MIN_WIDTH) - CHIP_W) / 1.5)
 }
 
 pub(super) fn arrange(scene: &mut Scene) {

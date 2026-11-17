@@ -117,10 +117,6 @@ pub struct RoomPlan {
     /// Rearranges so far, for tests.
     #[serde(skip)]
     pub rearranges: u64,
-    /// The graveyard gave way to the landing's queue last time; see
-    /// [`super::surface::graveyard`].
-    #[serde(skip)]
-    pub graveyard_hidden: bool,
 }
 
 /// The grid in a view: sizes of its cells.

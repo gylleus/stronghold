@@ -31,7 +31,7 @@ pub mod reconcile;
 pub mod removal;
 mod retention;
 pub mod scrub;
-mod store;
+pub(crate) mod store;
 pub mod summon;
 #[cfg(test)]
 pub(crate) mod tests;

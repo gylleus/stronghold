@@ -23,7 +23,8 @@ fn main() -> eframe::Result {
         .or_else(|| stronghold::notify::run_cli(&args))
         .or_else(|| stronghold::voice::tts::run_cli(&args))
         .or_else(|| stronghold::review::run_cli(&args))
-        .or_else(|| stronghold::graveyard::run_cli(&args));
+        .or_else(|| stronghold::graveyard::run_cli(&args))
+        .or_else(|| stronghold::recovery::api::run_cli(&args));
     if let Some(result) = cli {
         if let Err(e) = result {
             eprintln!("stronghold: {e:#}");

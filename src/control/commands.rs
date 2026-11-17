@@ -177,12 +177,16 @@ pub enum ControlCommand {
     /// Run a summoned ghost's spawn plan, then record its rising; answered within the duration.
     /// Never parsed from a method.
     Summon(Box<crate::graveyard::summon::SummonLaunch>, Duration),
+    /// Run a confirmed recovery plan within the caller's remaining batch budget.
+    Raise(Box<crate::recovery::api::Launch>, Duration),
 }
 
 impl ControlCommand {
-    /// Summon prompts also occur inside launch commands and verification steps.
+    /// Redact summon and recovery prompts, including their embedded launch commands.
     pub(crate) fn log_summary(&self) -> String {
-        if let Self::Summon(launch, within) = self {
+        if let Self::Raise(launch, _) = self {
+            format!("Raise {{ id: {:?} }}", launch.guard.item.fallen.id)
+        } else if let Self::Summon(launch, within) = self {
             let mut request = launch.plan.request.clone();
             request.prompt = format!("<{} characters>", request.prompt.chars().count());
             let steps: Vec<_> = launch.plan.steps.iter().map(|s| s.title()).collect();
@@ -400,7 +404,7 @@ impl ControlCommand {
             Self::Close { dry_run: false, .. } => CLOSE_REPLY_TIMEOUT,
             Self::Whip { .. } => WHIP_REPLY_TIMEOUT,
             Self::Spawn(_) => SPAWN_REPLY_TIMEOUT,
-            Self::Summon(_, within) => *within,
+            Self::Summon(_, within) | Self::Raise(_, within) => *within,
             Self::Envoy(_) | Self::ResolveGate { .. } => ACTION_REPLY_TIMEOUT,
             _ => UI_REPLY_TIMEOUT,
         }

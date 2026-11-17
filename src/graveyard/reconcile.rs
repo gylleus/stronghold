@@ -27,11 +27,12 @@ const MISSING_ROUNDS: u32 = 2;
 const PANE_SETTLE_MS: i64 = 10 * 60 * 1000;
 
 /// Causes that end a life, as opposed to a snapshot taken while it goes on.
-const DEATHS: [Cause; 4] = [
+const DEATHS: [Cause; 5] = [
     Cause::Closed,
     Cause::Finished,
     Cause::WorktreeRemoved,
     Cause::Vanished,
+    Cause::Restart,
 ];
 
 /// What the app saw this tick.
@@ -207,6 +208,8 @@ pub fn reconcile(
     due: bool,
     now_ms: i64,
 ) -> Vec<Entry> {
+    let holds = crate::recovery::store::Holds::load(&sources.data_dir);
+    state.seen.retain(|_, seen| !holds.retired(&seen.cert));
     see(state, inputs, now_ms);
     if !due {
         return Vec::new();
@@ -220,7 +223,7 @@ pub fn reconcile(
     let seen = Seen::keys(state.seen.values());
     let mut out = Vec::new();
     if inputs.fresh {
-        out.extend(vanished(state, inputs, entries, now_ms));
+        out.extend(vanished(state, inputs, entries, now_ms, &holds));
     }
     let panes = unseen_panes(state, &seen, inputs, entries, &ghosts, sources);
     if inputs.fresh {
@@ -235,6 +238,9 @@ pub fn reconcile(
     if inputs.fresh {
         out.extend(parked(state, inputs, now_ms));
     }
+    out.retain(|e| {
+        e.cert.cause == Cause::Snapshot || (!holds.holds(&e.cert) && !holds.retired(&e.cert))
+    });
     out
 }
 
@@ -267,11 +273,21 @@ fn see(state: &mut State, inputs: &Inputs, now_ms: i64) {
 
 /// Seen dwarves gone for [`MISSING_ROUNDS`] reconciles with no death recorded since they were
 /// first seen. Each one leaves `seen` once it is accounted for.
-fn vanished(state: &mut State, inputs: &Inputs, entries: &[Entry], now_ms: i64) -> Vec<Entry> {
+fn vanished(
+    state: &mut State,
+    inputs: &Inputs,
+    entries: &[Entry],
+    now_ms: i64,
+    holds: &crate::recovery::store::Holds,
+) -> Vec<Entry> {
     let live: BTreeSet<&str> = inputs.live.iter().map(|c| c.node_id.as_str()).collect();
     let mut out = Vec::new();
     state.seen.retain(|node, seen| {
         let c = &seen.cert;
+        if holds.holds(c) {
+            seen.missing = 0;
+            return true;
+        }
         // Its terminal still listed is not enough: an exited agent leaves a shell behind.
         let alive = live.contains(node.as_str())
             || c.session_ids

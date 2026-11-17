@@ -274,7 +274,7 @@ pub struct Scene {
     pub storage: Rect,
     /// The surface archive; optional while frames interpolate.
     pub ledger: Option<Rect>,
-    /// The fenced graveyard at the far end of the landing, while the queue leaves it room.
+    /// The fenced graveyard on the surface strip, after the buildings.
     pub graveyard: Option<Rect>,
     pub tunnels: Vec<Tunnel>,
     pub beds: Vec<Bed>,
@@ -442,6 +442,15 @@ impl Scene {
         self.landing.left() - 0.6 * self.cell()
     }
 
+    /// The pithead winch beside the shaft, at 0.8 of the hold's scale.
+    pub fn winch(&self) -> Rect {
+        let [w, h] = super::world::Prop::PitheadWinch
+            .size()
+            .map(|n| n as f32 * 0.8 * self.px);
+        let foot = pos2(self.entrance_x() - 31.0 * self.px, self.surface_y);
+        Rect::from_min_size(foot - vec2(w / 2.0, h), vec2(w, h))
+    }
+
     /// Texture foot, with the stone threshold sunk into the turf. The drawing has two
     /// texels of padding below its base, so this seats the stone one texel into the rock.
     pub fn user_portal(&self) -> Pos2 {
@@ -455,11 +464,8 @@ impl Scene {
     /// Rubble stays right of the portal and waiting dwarves; reserve a worker-width gap.
     /// This reservation does not alter any room or tunnel geometry.
     pub fn rubble_space(&self) -> Rect {
-        let end = self
-            .graveyard
-            .map_or(self.landing.right(), |plot| plot.right());
-        let left =
-            (end + 0.5 * self.cell()).max(self.user_portal().x + (PORTAL_W / 2.0 + 44.0) * self.px);
+        let left = (self.landing.right() + 0.5 * self.cell())
+            .max(self.user_portal().x + (PORTAL_W / 2.0 + 44.0) * self.px);
         Rect::from_min_max(
             pos2(left, self.rect.top() + 6.0 * self.px),
             pos2(
@@ -541,8 +547,9 @@ impl Band {
 pub(super) fn band(size: Vec2, a: f32, crowd: Crowd) -> Band {
     // Buildings keep their own scale, so even a packed hold has a usable surface.
     let surface_px = super::surface::scale(size, a / CELL, crowd.envoy);
-    let buildings_w = super::surface::width(crowd.envoy) * surface_px;
-    let landing_left = buildings_w + 2.75 * a;
+    let strip_w = super::surface::width(crowd.envoy) * surface_px;
+    // The portal and its pithead winch, which reaches 3.14 cells back from the landing.
+    let landing_left = strip_w + 3.15 * a;
     let free = (size.x - landing_left).max(0.0);
     let rubble_w = (5.25 * a).min(free * 0.3);
     let landing_right = (size.x - rubble_w - 0.25 * a).max(landing_left);
@@ -1405,18 +1412,18 @@ fn layout_rooms(input: &FarmInput, rect: Rect, plan: &mut RoomPlan) -> Scene {
         comms,
         storage,
         ledger,
-        graveyard: None,
+        graveyard: Some(super::surface::graveyard(
+            rect,
+            surface_y,
+            band.surface_px,
+            crowd.envoy,
+        )),
         tunnels,
         beds,
         dwarves,
         landing_overflow: Vec::new(),
         pr_ready,
     };
-    scene.graveyard = super::surface::graveyard(&scene, band.surface_px, !plan.graveyard_hidden);
-    plan.graveyard_hidden = scene.graveyard.is_none();
-    if let Some(plot) = scene.graveyard {
-        scene.landing = super::surface::landing_beside(scene.landing, plot, band.surface_px);
-    }
     super::landing::arrange(&mut scene);
     scene
 }
