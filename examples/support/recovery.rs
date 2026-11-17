@@ -11,6 +11,7 @@ use serde_json::json;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Call {
+    Persisted,
     Fallen,
     Plan(Selection),
     Raise(Selection, String),
@@ -32,6 +33,7 @@ pub struct State {
 
 pub struct Fake {
     pub state: Mutex<State>,
+    pub list_hold: Mutex<Option<Receiver<()>>>,
     pub plan_hold: Mutex<Option<Receiver<()>>>,
     pub raise_hold: Mutex<Option<Receiver<()>>>,
 }
@@ -59,6 +61,7 @@ impl Fake {
                 empty_digest: false,
                 outcomes: BTreeMap::new(),
             }),
+            list_hold: Mutex::new(None),
             plan_hold: Mutex::new(None),
             raise_hold: Mutex::new(None),
         }
@@ -66,16 +69,28 @@ impl Fake {
 }
 
 impl RecoveryPort for Fake {
-    fn fallen(&self) -> Result<FallenReply, ControlError> {
+    fn persisted(&self) -> Result<Vec<Fallen>, ControlError> {
         let mut s = self.state.lock().unwrap();
-        s.calls.push(Call::Fallen);
-        Ok(FallenReply {
-            groups: BTreeMap::from([(
-                GROUP.into(),
-                s.plan.rows.iter().map(|i| i.fallen.id.clone()).collect(),
-            )]),
-            plan: s.plan.clone(),
-        })
+        s.calls.push(Call::Persisted);
+        Ok(s.plan.rows.iter().map(|i| i.fallen.clone()).collect())
+    }
+
+    fn fallen(&self) -> Result<FallenReply, ControlError> {
+        let reply = {
+            let mut s = self.state.lock().unwrap();
+            s.calls.push(Call::Fallen);
+            Ok(FallenReply {
+                groups: BTreeMap::from([(
+                    GROUP.into(),
+                    s.plan.rows.iter().map(|i| i.fallen.id.clone()).collect(),
+                )]),
+                plan: s.plan.clone(),
+            })
+        };
+        if let Some(held) = self.list_hold.lock().unwrap().clone() {
+            held.recv_timeout(Duration::from_secs(30)).unwrap();
+        }
+        reply
     }
 
     fn plan(&self, selection: &Selection) -> Result<Plan, ControlError> {

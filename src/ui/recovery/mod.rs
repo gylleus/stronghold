@@ -20,10 +20,12 @@ use eframe::egui;
 use crate::control::ControlError;
 use port::*;
 
-const REFRESH: Duration = Duration::from_secs(5);
+const REFRESH: Duration = Duration::from_secs(60);
+const SNAPSHOT_REFRESH: Duration = Duration::from_secs(5);
 
 #[derive(Clone)]
 enum Job {
+    Snapshot,
     List,
     Plan(Selection),
     Raise {
@@ -34,6 +36,7 @@ enum Job {
 }
 
 enum Reply {
+    Persisted(Vec<Fallen>),
     Listed {
         plan: Plan,
         retries: BTreeSet<String>,
@@ -45,7 +48,7 @@ enum Reply {
 
 enum Message {
     Progress(Progress),
-    Finished(Job, Result<Reply, ControlError>),
+    Finished(u64, Job, Result<Reply, ControlError>),
 }
 
 struct Completion {
@@ -81,6 +84,13 @@ pub struct RecoveryPanel {
     rx: Receiver<Message>,
     busy: Option<Job>,
     last_refresh: Option<Instant>,
+    last_snapshot: Option<Instant>,
+    background: Option<u64>,
+    generation: u64,
+    refresh_requested: bool,
+    defaults_pending: bool,
+    detection_failures: u32,
+    snapshot_error: bool,
     rows: Vec<Item>,
     warnings: Vec<String>,
     labels: BTreeMap<String, String>,
@@ -109,6 +119,13 @@ impl RecoveryPanel {
             rx,
             busy: None,
             last_refresh: None,
+            last_snapshot: None,
+            background: None,
+            generation: 0,
+            refresh_requested: false,
+            defaults_pending: false,
+            detection_failures: 0,
+            snapshot_error: false,
             rows: Vec::new(),
             warnings: Vec::new(),
             labels: BTreeMap::new(),
@@ -171,21 +188,34 @@ impl RecoveryPanel {
                         self.progress.get_mut(&p.id).unwrap().phase = Some(p.phase);
                     }
                 }
-                Message::Finished(job, result) => {
-                    self.busy = None;
-                    self.finish(ctx, job, result);
+                Message::Finished(generation, job, result) => {
+                    if matches!(job, Job::Snapshot | Job::List) {
+                        self.background = None;
+                    } else {
+                        self.busy = None;
+                    }
+                    if generation == self.generation {
+                        self.finish(ctx, job, result);
+                    }
                 }
             }
         }
         if !self.open && self.busy.is_none() {
             self.reviewed = None;
         }
-        // Keep the commands and wake text beside Confirm tied to the reviewed digest.
-        if self.busy.is_none()
-            && self.reviewed.is_none()
-            && self.last_refresh.is_none_or(|at| at.elapsed() >= REFRESH)
-        {
-            self.start(ctx, Job::List);
+        // A reviewed digest owns its rows until the user asks for another plan.
+        if self.busy.is_none() && self.reviewed.is_none() && self.background.is_none() {
+            if self.refresh_requested
+                || (self.rows.iter().any(unsettled)
+                    && self.last_refresh.is_none_or(|at| at.elapsed() >= REFRESH))
+            {
+                self.start(ctx, Job::List);
+            } else if self
+                .last_snapshot
+                .is_none_or(|at| at.elapsed() >= SNAPSHOT_REFRESH)
+            {
+                self.start(ctx, Job::Snapshot);
+            }
         }
     }
 
@@ -235,10 +265,17 @@ impl RecoveryPanel {
         if self.busy.is_some() && !self.is_raising() {
             return;
         }
-        if self.group.as_ref() != Some(&group) && !self.is_raising() {
+        let opening = !self.open;
+        if !self.is_raising()
+            && (self.group.as_ref() != Some(&group) || (opening && self.reviewed.is_none()))
+        {
             self.group = Some(group);
             self.defaults();
+            self.defaults_pending = true;
             self.note = None;
+        }
+        if opening && !self.is_raising() && self.reviewed.is_none() {
+            self.refresh_requested = true;
         }
         self.open = true;
         if !self.is_raising() {
@@ -307,13 +344,27 @@ impl RecoveryPanel {
     }
 
     fn start(&mut self, ctx: &egui::Context, job: Job) {
-        if self.busy.is_some() {
-            return;
+        if matches!(job, Job::Snapshot | Job::List) {
+            if self.background.is_some() || self.busy.is_some() {
+                self.refresh_requested |= matches!(job, Job::List);
+                return;
+            }
+            self.background = Some(self.generation);
+            self.last_snapshot = Some(Instant::now());
+            if matches!(job, Job::List) {
+                self.last_refresh = Some(Instant::now());
+                self.refresh_requested = false;
+            }
+        } else {
+            if self.busy.is_some() {
+                return;
+            }
+            self.generation += 1;
+            self.refresh_requested = false;
+            self.defaults_pending = false;
+            self.busy = Some(job.clone());
         }
-        if matches!(job, Job::List) {
-            self.last_refresh = Some(Instant::now());
-        }
-        self.busy = Some(job.clone());
+        let generation = self.generation;
         let (port, tx, ctx) = (self.port.clone(), self.tx.clone(), ctx.clone());
         let failed = (tx.clone(), job.clone());
         let started = std::thread::Builder::new()
@@ -323,11 +374,13 @@ impl RecoveryPanel {
                     tx: tx.clone(),
                     ctx: ctx.clone(),
                     message: Some(Message::Finished(
+                        generation,
                         job.clone(),
                         Err(ControlError::failed("the recovery act thread panicked")),
                     )),
                 };
                 let result = match &job {
+                    Job::Snapshot => port.persisted().map(Reply::Persisted),
                     Job::List => port.fallen().map(|reply| {
                         let plan = reply.plan;
                         let ids = plan
@@ -374,10 +427,11 @@ impl RecoveryPanel {
                         .map(Reply::Raised),
                     Job::Dismiss(ids) => port.dismiss(ids).map(|r| Reply::Dismissed(r.dismissed)),
                 };
-                done.message = Some(Message::Finished(job, result));
+                done.message = Some(Message::Finished(generation, job, result));
             });
         if let Err(e) = started {
             let _ = failed.0.send(Message::Finished(
+                generation,
                 failed.1,
                 Err(ControlError::failed(format!(
                     "the recovery thread did not start: {e}"
@@ -388,35 +442,78 @@ impl RecoveryPanel {
 
     fn finish(&mut self, ctx: &egui::Context, job: Job, result: Result<Reply, ControlError>) {
         match (job, result) {
-            (Job::List, Ok(Reply::Listed { plan, retries })) => {
-                self.progress
-                    .retain(|id, _| plan.rows.iter().any(|i| i.fallen.id == *id));
-                for item in &plan.rows {
-                    if let Some(result) = self.progress.get_mut(&item.fallen.id) {
-                        match item.fallen.status {
-                            Status::Raised => {
-                                result.phase = Some(Phase::Raised);
-                                result.raised_as = item.fallen.raised_as.clone();
-                                result.error = item.fallen.error.clone();
-                            }
-                            Status::Attempted if item.fallen.error.is_some() => {
-                                result.phase = Some(Phase::Failed);
-                                result.raised_as = item.fallen.raised_as.clone();
-                                result.error = item.fallen.error.clone();
-                            }
-                            _ => {}
-                        }
-                    }
+            (Job::Snapshot, Ok(Reply::Persisted(fallen))) => {
+                if self.snapshot_error {
+                    self.warnings.clear();
+                    self.detection_failures = 0;
+                    self.snapshot_error = false;
                 }
-                self.rows = plan.rows;
-                self.warnings = plan.warnings;
+                let rows = fallen
+                    .into_iter()
+                    .map(|fallen| {
+                        let held = fallen.held_since.is_some();
+                        let mut item = self
+                            .rows
+                            .iter()
+                            .find(|i| i.fallen.id == fallen.id)
+                            .cloned()
+                            .unwrap_or_else(|| Item {
+                                fallen: fallen.clone(),
+                                held,
+                                warnings: Vec::new(),
+                                step: Step::Blocked {
+                                    reason: "Open Raise to check this session".into(),
+                                },
+                                launch: None,
+                                prompt: String::new(),
+                                ghost_id: None,
+                            });
+                        item.held = held;
+                        item.fallen = fallen;
+                        item
+                    })
+                    .collect();
+                self.update_rows(rows);
+            }
+            (job @ (Job::Snapshot | Job::List), Err(error)) => {
+                self.snapshot_error = matches!(job, Job::Snapshot);
+                self.detection_failures = self.detection_failures.saturating_add(1);
+                self.warnings = vec![error.message];
+            }
+
+            (Job::List, Ok(Reply::Listed { plan, retries })) => {
+                self.snapshot_error = false;
+                let held_warnings: BTreeSet<_> = plan
+                    .rows
+                    .iter()
+                    .filter_map(|i| {
+                        i.fallen
+                            .held_reason
+                            .as_ref()
+                            .map(|reason| format!("{}: {reason}", i.fallen.row.dwarf.label))
+                    })
+                    .collect();
+                self.update_rows(plan.rows);
+                self.warnings = plan
+                    .warnings
+                    .into_iter()
+                    .filter(|w| !held_warnings.contains(w))
+                    .collect();
+                self.detection_failures = if self.warnings.is_empty() {
+                    0
+                } else {
+                    self.detection_failures.saturating_add(1)
+                };
                 self.retries = retries;
                 self.selected.retain(|id| {
                     self.rows
                         .iter()
                         .any(|i| i.fallen.id == *id && !i.held && i.step.ready() && unsettled(i))
                 });
-                self.error = None;
+                if self.defaults_pending && self.open {
+                    self.defaults();
+                    self.defaults_pending = false;
+                }
             }
             (Job::Plan(selection), Ok(Reply::Planned(plan))) => {
                 self.selected
@@ -466,6 +563,11 @@ impl RecoveryPanel {
             ) => {
                 self.note = Some("The plan changed. Review it and confirm again.".into());
                 self.progress.clear();
+                if !self.open {
+                    self.notices.push_back(Err(
+                        "The plan changed; nothing was raised. Open Raise… to review it.".into(),
+                    ));
+                }
                 self.start(ctx, Job::Plan(selection));
             }
             (
@@ -500,7 +602,7 @@ impl RecoveryPanel {
                 ));
                 self.dismissing = None;
                 self.reviewed = None;
-                self.last_refresh = None;
+                self.last_snapshot = None;
             }
             (_, Err(e)) => {
                 self.error = Some(e.message);
@@ -509,6 +611,34 @@ impl RecoveryPanel {
                 self.error = Some("Unexpected recovery reply".into());
             }
         }
+    }
+
+    fn update_rows(&mut self, rows: Vec<Item>) {
+        self.progress
+            .retain(|id, _| rows.iter().any(|i| i.fallen.id == *id));
+        for item in &rows {
+            if let Some(result) = self.progress.get_mut(&item.fallen.id) {
+                match item.fallen.status {
+                    Status::Raised => {
+                        result.phase = Some(Phase::Raised);
+                        result.raised_as = item.fallen.raised_as.clone();
+                        result.error = item.fallen.error.clone();
+                    }
+                    Status::Attempted if item.fallen.error.is_some() => {
+                        result.phase = Some(Phase::Failed);
+                        result.raised_as = item.fallen.raised_as.clone();
+                        result.error = item.fallen.error.clone();
+                    }
+                    _ => {}
+                }
+            }
+        }
+        self.rows = rows;
+    }
+
+    fn banner_warnings(&self) -> bool {
+        !self.warnings.is_empty()
+            && (self.rows.iter().any(unsettled) || self.detection_failures >= 3)
     }
 
     fn unknown_unfinished(&mut self) {
@@ -551,7 +681,7 @@ impl RecoveryPanel {
     fn after_mutation(&mut self) {
         self.selected.clear();
         self.retry = false;
-        self.last_refresh = None;
+        self.last_snapshot = None;
     }
 }
 

@@ -19,8 +19,10 @@ use std::sync::Arc;
 use stronghold as app;
 
 fn main() {
+    let banner_only = std::env::args().any(|arg| arg == "--banner-only");
     let out = std::env::args()
-        .nth(1)
+        .skip(1)
+        .find(|arg| arg != "--banner-only")
         .map(std::path::PathBuf::from)
         .unwrap_or_else(|| {
             directories::BaseDirs::new()
@@ -40,11 +42,11 @@ fn main() {
     );
     let gpu = headless::Gpu::new();
     for dark in [true, false] {
-        render(&gpu, &out.to_string_lossy(), dark);
+        render(&gpu, &out.to_string_lossy(), dark, banner_only);
     }
 }
 
-fn render(gpu: &headless::Gpu, out: &str, dark: bool) {
+fn render(gpu: &headless::Gpu, out: &str, dark: bool, banner_only: bool) {
     let theme = if dark { "dark" } else { "light" };
     let ctx = egui::Context::default();
     app::ui::theme::install(&ctx);
@@ -106,6 +108,9 @@ fn render(gpu: &headless::Gpu, out: &str, dark: bool) {
     capture.wait_for("Raise…", 20, &mut draw);
     capture.idle(0.4, &mut draw);
     capture.shot(&format!("{out}/banner-{theme}.png"));
+    if banner_only {
+        return;
+    }
     capture.click("Raise…", &mut draw);
     capture.idle(0.4, &mut draw);
     capture.shot(&format!("{out}/dialog-{theme}.png"));

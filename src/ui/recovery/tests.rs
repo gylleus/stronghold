@@ -90,7 +90,7 @@ impl Harness {
         let deadline = Instant::now() + Duration::from_secs(10);
         loop {
             self.frame(vec![]);
-            if self.panel.busy.is_none() {
+            if self.panel.busy.is_none() && self.panel.background.is_none() {
                 break;
             }
             assert!(Instant::now() < deadline, "act did not finish");
@@ -511,19 +511,23 @@ fn closing_restores_the_prior_root_widget_focus() {
 }
 
 #[test]
-fn uncertain_detection_is_visible_even_without_any_rows() {
+fn empty_detection_warnings_require_three_consecutive_failures_and_clear_on_success() {
     let mut h = Harness::new();
     {
         let mut state = h.fake.state.lock().unwrap();
         state.plan.rows.clear();
         state.plan.warnings = vec!["Terminal census unavailable; recovery is held.".into()];
     }
-    h.panel.last_refresh = None;
-    h.settle();
-    let frame = h.frame(vec![]);
-    assert!(text_center(&frame, "Restart recovery needs attention").is_some());
-    assert!(text_center(&frame, "Raise…").is_none());
+    for failures in 1..=3 {
+        h.panel.start(&h.ctx, Job::List);
+        h.settle();
+        assert_eq!(
+            text_center(&h.frame(vec![]), "Restart recovery needs attention").is_some(),
+            failures == 3
+        );
+    }
     h.click("Review…");
+    h.settle();
     assert!(h.panel.is_open());
     assert!(
         text_center(
@@ -533,6 +537,151 @@ fn uncertain_detection_is_visible_even_without_any_rows() {
         .is_some()
     );
     assert!(!h.panel.can_confirm());
+    h.fake.state.lock().unwrap().plan.warnings.clear();
+    h.click("Refresh");
+    h.settle();
+    h.click("Close  Esc");
+    assert!(text_center(&h.frame(vec![]), "Restart recovery needs attention").is_none());
+}
+
+#[test]
+fn held_reasons_live_in_dialog_rows_instead_of_the_banner_warning_box() {
+    let mut h = Harness::new();
+    {
+        let mut state = h.fake.state.lock().unwrap();
+        let row = &mut state.plan.rows[0];
+        row.held = true;
+        row.fallen.held_since = Some(1);
+        row.fallen.held_reason = Some("Original terminal identity is uncertain".into());
+        state.plan.warnings = vec!["forge-fix: Original terminal identity is uncertain".into()];
+    }
+    h.panel.start(&h.ctx, Job::List);
+    h.settle();
+    assert!(text_center(&h.frame(vec![]), "Restart recovery needs attention").is_none());
+    h.click("Raise…");
+    h.settle();
+    assert!(
+        text_center(
+            &h.frame(vec![]),
+            "Held: Original terminal identity is uncertain; can't tell yet whether it is running"
+        )
+        .is_some()
+    );
+}
+
+#[test]
+fn background_detection_leaves_selection_and_raise_clickable_and_discards_stale_reply() {
+    let mut h = Harness::new();
+    h.click("Raise…");
+    h.settle();
+    let (release, held) = crossbeam_channel::bounded(1);
+    *h.fake.list_hold.lock().unwrap() = Some(held);
+    h.fake.state.lock().unwrap().plan.rows.clear();
+    let calls = h.fake.state.lock().unwrap().calls.len();
+    h.panel.start(&h.ctx, Job::List);
+    let deadline = Instant::now() + Duration::from_secs(2);
+    while h.fake.state.lock().unwrap().calls.len() == calls {
+        assert!(Instant::now() < deadline);
+        std::thread::yield_now();
+    }
+    assert!(h.panel.busy.is_none());
+    h.fake.state.lock().unwrap().plan = mixed();
+    h.click("Sir Forge");
+    assert_eq!(h.panel.selection().ids, [COORDINATOR]);
+    h.click("Raise 1");
+    while h.panel.busy.is_some() {
+        h.frame(vec![]);
+        assert!(Instant::now() < deadline);
+    }
+    assert!(h.panel.can_confirm());
+    let digest = h.panel.reviewed.as_ref().unwrap().plan.plan_digest.clone();
+    release.send(()).unwrap();
+    h.settle();
+    assert_eq!(h.panel.reviewed.as_ref().unwrap().plan.plan_digest, digest);
+    assert!(!h.panel.rows.is_empty());
+    assert!(h.panel.can_confirm());
+}
+
+#[test]
+fn empty_idle_banner_only_reads_persisted_data_and_full_checks_are_a_minute_apart() {
+    let mut h = Harness::new();
+    h.fake.state.lock().unwrap().plan.rows.clear();
+    h.panel.last_snapshot = None;
+    h.settle();
+    h.fake.state.lock().unwrap().calls.clear();
+    for _ in 0..4 {
+        h.panel.last_snapshot = None;
+        h.settle();
+    }
+    assert!(
+        h.fake
+            .state
+            .lock()
+            .unwrap()
+            .calls
+            .iter()
+            .all(|c| matches!(c, Call::Persisted))
+    );
+    h.fake.state.lock().unwrap().plan = mixed();
+    h.panel.last_snapshot = None;
+    h.settle();
+    h.fake.state.lock().unwrap().calls.clear();
+    h.panel.last_refresh = Some(Instant::now() - Duration::from_secs(59));
+    h.settle();
+    assert!(!h.fake.state.lock().unwrap().calls.contains(&Call::Fallen));
+    h.panel.last_refresh = Some(Instant::now() - Duration::from_secs(60));
+    h.settle();
+    assert_eq!(
+        h.fake
+            .state
+            .lock()
+            .unwrap()
+            .calls
+            .iter()
+            .filter(|c| matches!(c, Call::Fallen))
+            .count(),
+        1
+    );
+}
+
+#[test]
+fn reopening_the_same_group_resets_unreviewed_defaults() {
+    let mut h = Harness::new();
+    h.review();
+    h.click("Confirm");
+    h.settle();
+    h.fake.state.lock().unwrap().plan = mixed();
+    h.click("Close  Esc");
+    h.panel.last_snapshot = None;
+    h.settle();
+    h.click("Raise…");
+    h.settle();
+    assert_eq!(h.panel.selection().ids, [WORKER, COORDINATOR]);
+    assert!(text_center(&h.frame(vec![]), "Raise 2").is_some());
+}
+
+#[test]
+fn plan_changed_while_closed_notifies_without_an_automatic_raise() {
+    let mut h = Harness::new();
+    h.review();
+    h.panel.open = false;
+    h.panel.finish(
+        &h.ctx.clone(),
+        Job::Raise {
+            selection: h.panel.selection(),
+            digest: "old".into(),
+        },
+        Ok(Reply::Raised(RaiseReply::Refused {
+            reason: Refusal::PlanChanged,
+            plan: None,
+        })),
+    );
+    h.settle();
+    assert_eq!(
+        h.panel.take_notice().unwrap().unwrap_err(),
+        "The plan changed; nothing was raised. Open Raise… to review it."
+    );
+    assert!(h.raises().is_empty());
 }
 
 #[test]
@@ -573,6 +722,7 @@ fn refresh_reconciles_unknown_outcomes_and_removes_externally_dismissed_rows() {
 fn a_selected_row_that_becomes_busy_can_be_unchecked_and_replanned() {
     let mut h = Harness::new();
     h.click("Raise…");
+    h.settle();
     h.fake
         .state
         .lock()
@@ -712,6 +862,7 @@ fn reviewed_rows_show_the_backends_warning() {
 fn a_selected_row_held_by_the_new_plan_becomes_unchecked() {
     let mut h = Harness::new();
     h.click("Raise…");
+    h.settle();
     {
         let mut state = h.fake.state.lock().unwrap();
         let row = &mut state.plan.rows[0];
@@ -731,4 +882,27 @@ fn a_selected_row_held_by_the_new_plan_becomes_unchecked() {
         h.panel.reviewed.as_ref().unwrap().selection.ids,
         [COORDINATOR]
     );
+}
+
+#[test]
+fn persisted_read_errors_require_a_streak_and_a_success_clears_them() {
+    let mut h = Harness::new();
+    h.panel.rows.clear();
+    for failure in 1..=3 {
+        h.panel.finish(
+            &h.ctx.clone(),
+            Job::Snapshot,
+            Err(ControlError::failed(
+                "recovery file temporarily unavailable",
+            )),
+        );
+        assert_eq!(h.panel.banner_warnings(), failure == 3);
+    }
+    h.panel.finish(
+        &h.ctx.clone(),
+        Job::Snapshot,
+        Ok(Reply::Persisted(Vec::new())),
+    );
+    assert!(!h.panel.banner_warnings());
+    assert_eq!(h.panel.detection_failures, 0);
 }

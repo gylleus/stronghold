@@ -53,7 +53,7 @@ impl AppSpawn {
         handle: Option<&str>,
         now: i64,
     ) {
-        // Recovery preserves focus even when ordinary new dwarves are selected automatically.
+        // Recovery preserves selection even when ordinary new dwarves are selected automatically.
         if !self.recoveries.contains_key(&job)
             && let Some(handle) = handle
         {

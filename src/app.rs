@@ -1596,6 +1596,7 @@ impl eframe::App for StrongholdApp {
                 self.selected = None;
             }
             self.history.prune(|id| snapshot.node(id).is_some());
+            self.recovery_panel.set_clan(&snapshot);
             self.snapshot = Some(snapshot);
             self.sidebar_cache.snapshot_changed();
             self.search.snapshot_changed();
@@ -1649,9 +1650,6 @@ impl eframe::App for StrongholdApp {
         self.poll_graveyard(ctx);
         self.poll_control(ctx);
         self.recovery_panel.poll(ctx);
-        if let Some(snapshot) = &self.snapshot {
-            self.recovery_panel.set_clan(snapshot);
-        }
         while let Some(result) = self.recovery_panel.take_notice() {
             self.result_notice("Restart recovery", result);
         }

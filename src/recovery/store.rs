@@ -36,6 +36,11 @@ impl Store {
             dir: dir.to_owned(),
         }
     }
+    /// Atomic file replacement makes a read safe without taking the writer's lock.
+    pub fn fallen(&self) -> Result<BTreeMap<String, Fallen>> {
+        read(&self.dir.join("fallen.json"))
+    }
+
     pub fn lock(&self) -> Result<Locked> {
         store::private_dir(&self.dir)?;
         fs::set_permissions(&self.dir, fs::Permissions::from_mode(0o700))?;

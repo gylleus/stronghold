@@ -18,6 +18,7 @@ pub struct Selection {
 }
 
 pub trait RecoveryPort: Send + Sync {
+    fn persisted(&self) -> Result<Vec<Fallen>, ControlError>;
     fn fallen(&self) -> Result<FallenReply, ControlError>;
     fn plan(&self, selection: &Selection) -> Result<Plan, ControlError>;
     fn raise(
@@ -44,6 +45,10 @@ impl LiveRecovery {
 }
 
 impl RecoveryPort for LiveRecovery {
+    fn persisted(&self) -> Result<Vec<Fallen>, ControlError> {
+        api::persisted().map_err(control_error)
+    }
+
     fn fallen(&self) -> Result<FallenReply, ControlError> {
         api::fallen().map_err(control_error)
     }

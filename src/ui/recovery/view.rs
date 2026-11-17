@@ -63,7 +63,7 @@ impl RecoveryPanel {
                     });
             });
         }
-        if !self.warnings.is_empty() || self.error.is_some() {
+        if self.banner_warnings() {
             egui::Frame::group(ui.style()).show(ui, |ui| {
                 ui.colored_label(
                     ui.visuals().warn_fg_color,
@@ -71,9 +71,6 @@ impl RecoveryPanel {
                 );
                 for warning in &self.warnings {
                     ui.label(warning);
-                }
-                if let Some(error) = &self.error {
-                    ui.label(error);
                 }
                 if ui
                     .add_enabled(self.busy.is_none(), egui::Button::new("Review…"))
@@ -171,9 +168,13 @@ impl RecoveryPanel {
                             let dwarf = &item.fallen.row.dwarf;
                             ui.horizontal_wrapped(|ui| {
                                 let mut checked = self.selected.contains(id);
-                                let selectable = can_edit && !self.retry && (checked || (
-                                    !item.held && unsettled(item) && item.fallen.status == Status::Pending
-                                    && item.step == Step::Free));
+                                let selectable = can_edit
+                                    && !self.retry
+                                    && (checked
+                                        || (!item.held
+                                            && unsettled(item)
+                                            && item.fallen.status == Status::Pending
+                                            && item.step == Step::Free));
                                 let label = item
                                     .fallen
                                     .row
@@ -191,6 +192,7 @@ impl RecoveryPanel {
                                     )
                                     .changed()
                                 {
+                                    self.defaults_pending = false;
                                     if checked {
                                         self.selected.insert(id.clone());
                                     } else {
@@ -208,7 +210,8 @@ impl RecoveryPanel {
                                     ui.weak("Parked · stays parked after raising");
                                 }
                                 if self.retries.contains(id)
-                                    && !item.held && unsettled(item)
+                                    && !item.held
+                                    && unsettled(item)
                                     && ui
                                         .add_enabled(
                                             can_edit && !self.summon_busy,
@@ -230,46 +233,52 @@ impl RecoveryPanel {
                                 }
                             });
                             ui.horizontal_wrapped(|ui| {
-                            ui.label(format!(
-                                "{} · {}",
-                                dwarf.repo.as_deref().unwrap_or("Unknown repo"),
-                                dwarf.worktree.as_deref().unwrap_or("Unknown worktree")
-                            ));
-                            if let Some(status) = &dwarf.last_status {
-                                ui.weak(status);
-                            }
-                            if let Some(progress) = self.progress.get(id).filter(|_| !item.held) {
-                                ui.horizontal_wrapped(|ui| {
-                                    if matches!(
-                                        progress.phase,
-                                        Some(Phase::Waiting | Phase::Launching)
-                                    ) {
-                                        ui.spinner();
-                                    }
-                                    ui.strong(phase_text(progress.phase));
-                                    if let Some(handle) = &progress.raised_as {
-                                        ui.monospace(handle);
-                                    }
-                                });
-                                if let Some(error) = &progress.error {
-                                    ui.colored_label(ui.visuals().warn_fg_color, error);
+                                ui.label(format!(
+                                    "{} · {}",
+                                    dwarf.repo.as_deref().unwrap_or("Unknown repo"),
+                                    dwarf.worktree.as_deref().unwrap_or("Unknown worktree")
+                                ));
+                                if let Some(status) = &dwarf.last_status {
+                                    ui.weak(status);
                                 }
-                            } else {
-                                let text = if item.held {
-                                    let reason = match &item.step {
-                                        Step::Blocked { reason } => reason.clone(),
-                                        step => step_text(step, &self.labels),
+                                if let Some(progress) = self.progress.get(id).filter(|_| !item.held)
+                                {
+                                    ui.horizontal_wrapped(|ui| {
+                                        if matches!(
+                                            progress.phase,
+                                            Some(Phase::Waiting | Phase::Launching)
+                                        ) {
+                                            ui.spinner();
+                                        }
+                                        ui.strong(phase_text(progress.phase));
+                                        if let Some(handle) = &progress.raised_as {
+                                            ui.monospace(handle);
+                                        }
+                                    });
+                                    if let Some(error) = &progress.error {
+                                        ui.colored_label(ui.visuals().warn_fg_color, error);
+                                    }
+                                } else {
+                                    let text = if item.held {
+                                        let reason =
+                                            item.fallen.held_reason.clone().unwrap_or_else(|| {
+                                                match &item.step {
+                                                    Step::Blocked { reason } => reason.clone(),
+                                                    step => step_text(step, &self.labels),
+                                                }
+                                            });
+                                        format!(
+                                            "Held: {reason}; can't tell yet whether it is running"
+                                        )
+                                    } else {
+                                        step_text(&item.step, &self.labels)
                                     };
-                                    format!("Held: {reason}; can't tell yet whether it is running")
-                                } else {
-                                    step_text(&item.step, &self.labels)
-                                };
-                                if item.step.ready() {
-                                    ui.label(text);
-                                } else {
-                                    ui.colored_label(ui.visuals().warn_fg_color, text);
+                                    if item.step.ready() {
+                                        ui.label(text);
+                                    } else {
+                                        ui.colored_label(ui.visuals().warn_fg_color, text);
+                                    }
                                 }
-                            }
                             });
                             for warning in &item.warnings {
                                 ui.colored_label(ui.visuals().warn_fg_color, warning);
@@ -317,7 +326,8 @@ impl RecoveryPanel {
                     ui.weak(if self.warnings.is_empty() && self.error.is_none() {
                         "No fallen dwarves remain in this restart group."
                     } else {
-                        "Recovery is not yet certain. Refresh after the blocking condition is resolved."
+                        "Recovery is not yet certain. \
+                         Refresh after the blocking condition is resolved."
                     });
                 }
             });
@@ -336,7 +346,9 @@ impl RecoveryPanel {
     fn footer(&mut self, ui: &mut Ui) {
         if let Some(ids) = self.dismissing.clone() {
             ui.label(format!(
-                "Dismiss {} entries? Confirmed fallen sessions will be buried as ‘fell in a restart’ (the Envoy is excluded). Entries still uncertain will be released from recovery without burial.",
+                "Dismiss {} entries? Confirmed fallen sessions will be buried as ‘fell in a restart’ \
+                 (the Envoy is excluded). Entries still uncertain will be released from recovery \
+                 without burial.",
                 ids.len()
             ));
             ui.horizontal_wrapped(|ui| {
@@ -363,7 +375,7 @@ impl RecoveryPanel {
             ui.horizontal(|ui| {
                 ui.spinner();
                 ui.label(match job {
-                    Job::List => "Checking the fallen…",
+                    Job::Snapshot | Job::List => "Checking the fallen…",
                     Job::Plan(_) => "Planning the raise…",
                     Job::Raise { .. } => "Raising the chosen dwarves, one at a time…",
                     Job::Dismiss(_) => "Dismissing…",
