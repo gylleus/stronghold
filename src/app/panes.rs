@@ -301,6 +301,9 @@ impl StrongholdApp {
     fn farm_pane(&mut self, ui: &mut egui::Ui, now_ms: i64) {
         self.stale_banner(ui, now_ms);
         self.hidden_selection_notice(ui);
+        self.recovery_panel
+            .set_summon_busy(self.graveyard_panel.is_summoning());
+        self.recovery_panel.banner(ui);
         let receipt = ui::envoy_receipt::ReceiptCue::at(
             self.envoy_core.shake_started_ms,
             now_ms,

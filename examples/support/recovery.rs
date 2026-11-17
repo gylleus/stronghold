@@ -213,7 +213,11 @@ impl RecoveryPort for Fake {
         s.calls.push(Call::Dismiss(ids.to_vec()));
         for row in &mut s.plan.rows {
             if ids.contains(&row.fallen.id) {
-                row.fallen.status = Status::Dismissed;
+                row.fallen.status = if row.held {
+                    Status::Released
+                } else {
+                    Status::Dismissed
+                };
             }
         }
         Ok(DismissReply {
@@ -233,16 +237,22 @@ pub fn mixed() -> Plan {
     ].into_iter().map(|(id, name, label, kind, agent, step)| {
         let dwarf = serde_json::from_value(json!({
             "node_id": format!("term:old-{id}"), "label": label, "name": name,
-            "kind": kind, "agent": agent, "repo": "demo-app", "worktree": format!("/tmp/demo-app/{label}"),
+            "kind": kind, "agent": agent, "repo": "demo-app", "orca_worktree_id": "wt-synthetic", "worktree": format!("/tmp/demo-app/{label}"),
             "cause": "unknown", "died_at_ms": 1794827040000_i64,
         })).unwrap();
         let idle = id == PARKED;
         let prompt = if idle { String::new() } else { "Your computer restarted. This is your same session. Re-check git status and background processes before carrying on.".into() };
         Item {
             held: false,
+            warnings: Vec::new(),
             fallen: Fallen { id: id.into(), restart_id: GROUP.into(), at_ms: 1794827040000,
-                cause: Restart::Reboot, row: Row { dwarf, parked: idle, state: if idle { NodeState::Idle } else { NodeState::Working } },
-                status: Status::Pending, attempts: 0, raised_as: None, error: None },
+                cause: Restart::Reboot, row: Row { dwarf, runtime_id: "runtime-old".into(), first_seen_ms: 1794827000000,
+                last_seen_ms: 1794827030000, identity: Some(super::app::recovery::Identity { id: format!("synthetic-full-session-{id}"), path: None,
+                    cwd: Some(format!("/tmp/demo-app/{label}")), source: super::app::recovery::IdentitySource::Hook }), identity_problem: None,
+                incarnation: None, pty: None, model: None, effort: None,
+                lost_in_runtime: Some("runtime-new".into()), restart_at_ms: Some(1794827040000),
+                parked: idle, state: if idle { NodeState::Idle } else { NodeState::Working } },
+                status: Status::Pending, attempts: 0, raised_as: None, error: None, held_since: None, held_reason: None, settled_at_ms: None },
             launch: step.ready().then(|| format!("{} synthetic-full-session-{id} '{prompt}'", if agent == "claude" { "claude --dangerously-skip-permissions --resume" } else { "codex --dangerously-bypass-approvals-and-sandbox resume" })),
             step, prompt, ghost_id: (id == MISSING).then(|| "codex:synthetic-ghost".into()),
         }
@@ -281,5 +291,23 @@ pub fn live_node(handle: &str, label: &str) -> super::app::model::Node {
         released_at_ms: None,
         parked_at_ms: None,
         status_summary: None,
+    }
+}
+
+pub fn launch() -> super::app::recovery::api::Launch {
+    let item = mixed().rows.remove(0);
+    let request = super::app::recovery::plan::request(&item).unwrap();
+    super::app::recovery::api::Launch {
+        plan: super::app::spawn::SpawnPlan {
+            request,
+            steps: Vec::new(),
+            initial: Default::default(),
+        },
+        guard: super::app::recovery::plan::Guard {
+            dir: std::path::PathBuf::from("/tmp/synthetic-recovery-unused"),
+            item,
+            deadline: std::time::Instant::now() + Duration::from_secs(300),
+            attempt: 1,
+        },
     }
 }

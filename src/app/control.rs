@@ -140,6 +140,14 @@ impl AppControl {
             handler.execute(ControlCommand::Summon(Box::new(launch), WINDOW_SUMMON_WAIT))
         })
     }
+
+    pub(super) fn recovery_spawn(&self) -> crate::ui::recovery::port::RecoverySpawn {
+        recovery_spawn(self.handler.clone())
+    }
+}
+
+fn recovery_spawn(handler: Arc<AppCommands>) -> crate::ui::recovery::port::RecoverySpawn {
+    Arc::new(move |launch, within| handler.execute(ControlCommand::Raise(Box::new(launch), within)))
 }
 
 impl StrongholdApp {
@@ -743,3 +751,7 @@ pub(super) fn plan_json(plan: &ClosePlan, labels: &[String]) -> Value {
         "can_run": plan.can_run(),
     })
 }
+
+#[cfg(test)]
+#[path = "recovery_tests.rs"]
+mod recovery_tests;

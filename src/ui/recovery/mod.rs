@@ -3,6 +3,11 @@
 pub mod port;
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+use crate as app;
+#[cfg(test)]
+#[path = "../../../examples/support/recovery.rs"]
+pub(crate) mod fixture;
 mod view;
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
@@ -204,11 +209,9 @@ impl RecoveryPanel {
 
     fn can_dismiss(&self, ids: &[String]) -> bool {
         !ids.is_empty()
-            && ids.iter().all(|id| {
-                self.rows
-                    .iter()
-                    .any(|i| i.fallen.id == *id && !i.held && unsettled(i))
-            })
+            && ids
+                .iter()
+                .all(|id| self.rows.iter().any(|i| i.fallen.id == *id && unsettled(i)))
     }
 
     fn defaults(&mut self) {
@@ -488,13 +491,11 @@ impl RecoveryPanel {
                 self.after_mutation();
             }
             (Job::Dismiss(_), Ok(Reply::Dismissed(ids))) => {
-                for item in &mut self.rows {
-                    if ids.contains(&item.fallen.id) {
-                        item.fallen.status = Status::Dismissed;
-                    }
-                }
+                self.rows.retain(|i| !ids.contains(&i.fallen.id));
+                self.progress.retain(|id, _| !ids.contains(id));
+                self.selected.retain(|id| !ids.contains(id));
                 self.note = Some(format!(
-                    "Dismissed {} dwarves for burial as fell in a restart.",
+                    "Dismissed {} entries from restart recovery.",
                     ids.len()
                 ));
                 self.dismissing = None;
@@ -555,5 +556,8 @@ impl RecoveryPanel {
 }
 
 fn unsettled(item: &Item) -> bool {
-    !matches!(item.fallen.status, Status::Raised | Status::Dismissed)
+    !matches!(
+        item.fallen.status,
+        Status::Raised | Status::Dismissed | Status::Released
+    )
 }

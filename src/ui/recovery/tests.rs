@@ -1,8 +1,5 @@
 use super::*;
-use crate as app;
 use crate::ui::test_util::text_center;
-#[path = "../../../examples/support/recovery.rs"]
-mod fixture;
 use fixture::*;
 
 struct Harness {
@@ -626,12 +623,13 @@ fn busy_steps_use_live_labels_and_fall_back_to_unknown_handles() {
 }
 
 #[test]
-fn held_rows_are_counted_separately_and_cannot_be_selected_or_dismissed() {
+fn held_rows_are_unselectable_but_can_be_released_by_confirmed_dismissal() {
     let mut h = Harness::new();
     {
         let mut state = h.fake.state.lock().unwrap();
         let row = &mut state.plan.rows[0];
         row.held = true;
+        row.fallen.held_since = Some(1);
         row.step = Step::Blocked {
             reason: "term-uncertain has an unresolved session".into(),
         };
@@ -644,37 +642,12 @@ fn held_rows_are_counted_separately_and_cannot_be_selected_or_dismissed() {
     h.click("Sir Forge");
     assert!(!h.panel.selected.contains(WORKER));
     h.click("Dismiss…");
-    assert!(h.panel.dismissing.is_none());
-    h.click("Close  Esc");
-    h.click("Dismiss…");
+    assert_eq!(h.panel.dismissing.as_ref().unwrap(), &[WORKER]);
+    let output = h.frame(vec![]);
     assert!(
-        !h.panel
-            .dismissing
-            .as_ref()
-            .unwrap()
-            .contains(&WORKER.into())
+        output.shapes.iter().any(|s| matches!(&s.shape,
+        egui::Shape::Text(t) if t.galley.text().contains("released from recovery without burial")))
     );
-    h.click("Confirm dismiss");
-    h.settle();
-    assert!(
-        h.fake
-            .state
-            .lock()
-            .unwrap()
-            .calls
-            .iter()
-            .all(|c| !matches!(c, Call::Dismiss(ids) if ids.contains(&WORKER.into())))
-    );
-}
-
-#[test]
-fn a_row_held_after_dismissal_was_opened_disables_its_confirmation() {
-    let mut h = Harness::new();
-    h.click("Dismiss…");
-    h.fake.state.lock().unwrap().plan.rows[0].held = true;
-    h.panel.last_refresh = None;
-    h.settle();
-    h.click("Confirm dismiss");
     assert!(
         h.fake
             .state
@@ -683,6 +656,55 @@ fn a_row_held_after_dismissal_was_opened_disables_its_confirmation() {
             .calls
             .iter()
             .all(|c| !matches!(c, Call::Dismiss(_)))
+    );
+    h.click("Confirm dismiss");
+    h.settle();
+    assert_eq!(
+        h.fake.state.lock().unwrap().plan.rows[0].fallen.status,
+        Status::Released
+    );
+    assert!(
+        !h.panel
+            .rows
+            .iter()
+            .any(|i| i.fallen.id == WORKER && unsettled(i))
+    );
+}
+
+#[test]
+fn group_dismissal_includes_held_rows_and_released_rows_do_not_count() {
+    let mut h = Harness::new();
+    h.fake.state.lock().unwrap().plan.rows[0].held = true;
+    h.panel.last_refresh = None;
+    h.settle();
+    h.click("Dismiss…");
+    assert!(
+        h.panel
+            .dismissing
+            .as_ref()
+            .unwrap()
+            .contains(&WORKER.into())
+    );
+    h.click("Confirm dismiss");
+    h.settle();
+    assert!(!h.panel.rows.iter().any(unsettled));
+    h.click("Close  Esc");
+    assert!(text_center(&h.frame(vec![]), "Raise…").is_none());
+}
+
+#[test]
+fn reviewed_rows_show_the_backends_warning() {
+    let mut h = Harness::new();
+    h.fake.state.lock().unwrap().plan.rows[0]
+        .warnings
+        .push("Opening the original tab can resume this session".into());
+    h.review();
+    assert!(
+        text_center(
+            &h.frame(vec![]),
+            "Opening the original tab can resume this session"
+        )
+        .is_some()
     );
 }
 

@@ -49,19 +49,14 @@ impl RecoveryPanel {
                             }
                             if ui
                                 .add_enabled(
-                                    count > 0 && self.busy.is_none() && !self.summon_busy,
+                                    !rows.is_empty() && self.busy.is_none() && !self.summon_busy,
                                     egui::Button::new("Dismiss…"),
                                 )
                                 .clicked()
                             {
                                 requested = Some((
                                     id.clone(),
-                                    Some(
-                                        rows.iter()
-                                            .filter(|i| !i.held)
-                                            .map(|i| i.fallen.id.clone())
-                                            .collect(),
-                                    ),
+                                    Some(rows.iter().map(|i| i.fallen.id.clone()).collect()),
                                 ));
                             }
                         });
@@ -226,7 +221,7 @@ impl RecoveryPanel {
                                 if unsettled(item)
                                     && ui
                                         .add_enabled(
-                                            can_edit && !item.held && !self.summon_busy,
+                                            can_edit && !self.summon_busy,
                                             egui::Button::new("Dismiss…"),
                                         )
                                         .clicked()
@@ -276,6 +271,9 @@ impl RecoveryPanel {
                                 }
                             }
                             });
+                            for warning in &item.warnings {
+                                ui.colored_label(ui.visuals().warn_fg_color, warning);
+                            }
                             if let Some(error) = &item.fallen.error {
                                 ui.weak(format!("Previous attempt: {error}"));
                             }
@@ -338,7 +336,7 @@ impl RecoveryPanel {
     fn footer(&mut self, ui: &mut Ui) {
         if let Some(ids) = self.dismissing.clone() {
             ui.label(format!(
-                "Dismiss {} dwarves? They will be buried as ‘fell in a restart’.",
+                "Dismiss {} entries? Confirmed fallen sessions will be buried as ‘fell in a restart’ (the Envoy is excluded). Entries still uncertain will be released from recovery without burial.",
                 ids.len()
             ));
             ui.horizontal_wrapped(|ui| {

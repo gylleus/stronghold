@@ -486,6 +486,7 @@ pub struct GraveyardModal {
     acts: (Sender<Acted>, Receiver<Acted>),
     /// Asks still running, by ghost.
     running: Vec<(String, Act)>,
+    recovery_busy: bool,
     consulting: Option<Consulting>,
     /// The ghost whose Forget waits for confirmation, and whether its epitaph is kept.
     forgetting: Option<(String, bool)>,
@@ -518,6 +519,7 @@ impl GraveyardModal {
             error: None,
             acts: unbounded(),
             running: Vec::new(),
+            recovery_busy: false,
             consulting: None,
             forgetting: None,
             notice: None,
@@ -535,6 +537,14 @@ impl GraveyardModal {
     /// Opens the window, at `ghost` when one is given.
     pub fn request(&mut self, ghost: Option<String>) {
         self.requested = Some(ghost);
+    }
+
+    pub fn is_summoning(&self) -> bool {
+        self.running.iter().any(|(_, act)| *act == Act::Summon)
+    }
+
+    pub fn set_recovery_busy(&mut self, busy: bool) {
+        self.recovery_busy = busy;
     }
 
     pub fn is_open(&self) -> bool {
@@ -752,7 +762,7 @@ impl GraveyardModal {
             running(Act::Forget),
         );
         // One summon at a time; a real run holds it until the app's spawn answers.
-        let summoning = self.running.iter().any(|(_, a)| *a == Act::Summon);
+        let summoning = self.recovery_busy || self.is_summoning();
         let summoning_this = running(Act::Summon);
         let mut asked = None;
         let mut cancelled = false;
@@ -899,14 +909,14 @@ impl GraveyardModal {
             asked = Some((Act::Summon, GraveyardRequest::Summon(args)));
         }
         if let Some(s) = self.summon.as_mut().filter(|s| s.ghost_id == id) {
-            let args = match summon_ui(ui, s, grave.name()) {
-                Some(Choice::Confirm) => s.confirm(),
-                Some(Choice::PlanAgain) => Some(s.plan_again(None)),
+            let args = match summon_ui(ui, s, grave.name(), self.recovery_busy) {
+                Some(Choice::Confirm) if !self.recovery_busy => s.confirm(),
+                Some(Choice::PlanAgain) if !self.recovery_busy => Some(s.plan_again(None)),
                 Some(Choice::Cancel) => {
                     self.summon = None;
                     None
                 }
-                None => None,
+                _ => None,
             };
             if let Some(args) = args {
                 asked = Some((Act::Summon, GraveyardRequest::Summon(args)));
@@ -1132,10 +1142,10 @@ enum Choice {
 
 /// The summon panel: the plan with the request for the dwarf and Confirm, or how the summon
 /// stands.
-fn summon_ui(ui: &mut Ui, summon: &mut Summon, name: &str) -> Option<Choice> {
+fn summon_ui(ui: &mut Ui, summon: &mut Summon, name: &str, recovery_busy: bool) -> Option<Choice> {
     let mut choice = None;
     let planned = summon.planned();
-    let can_confirm = summon.confirmable().is_some();
+    let can_confirm = !recovery_busy && summon.confirmable().is_some();
     let mode = summon.mode;
     let error = ui.visuals().error_fg_color;
     let panel = ui.group(|ui| {
@@ -1170,9 +1180,13 @@ fn summon_ui(ui: &mut Ui, summon: &mut Summon, name: &str) -> Option<Choice> {
                         Mode::Resurrect => format!("Resurrect {name}"),
                         Mode::Seance => "Hold the séance".to_owned(),
                     };
-                    let why = match &plan.blocked {
-                        Some(why) => format!("Can't summon: {why}"),
-                        None => "The request changed: update the plan first".to_owned(),
+                    let why = if recovery_busy {
+                        "A recovery batch is under way".to_owned()
+                    } else {
+                        match &plan.blocked {
+                            Some(why) => format!("Can't summon: {why}"),
+                            None => "The request changed: update the plan first".to_owned(),
+                        }
                     };
                     let confirm = ui
                         .add_enabled(
@@ -1190,7 +1204,9 @@ fn summon_ui(ui: &mut Ui, summon: &mut Summon, name: &str) -> Option<Choice> {
                         plan.blocked.as_ref().map(|_| "Plan again")
                     };
                     if let Some(replan) = replan
-                        && ui.button(replan).clicked()
+                        && ui
+                            .add_enabled(!recovery_busy, egui::Button::new(replan))
+                            .clicked()
                     {
                         choice = Some(Choice::PlanAgain);
                     }
@@ -1618,6 +1634,30 @@ mod tests {
         fn confirm(&self, modal: &mut GraveyardModal) {
             self.click(modal, &format!("Resurrect {}", self.grave.name()));
         }
+    }
+
+    #[test]
+    fn recovery_batch_blocks_summon_actions_and_existing_confirmation() {
+        let (_fx, _repos, g, mut modal) = summonable(None);
+        let ui = ActionsUi::new(&g.ghost_id);
+        modal.set_recovery_busy(true);
+        ui.click(&mut modal, "Resurrect…");
+        ui.click(&mut modal, "Séance…");
+        assert!(modal.summon.is_none());
+        assert!(!modal.is_summoning());
+        modal.set_recovery_busy(false);
+        plan(&mut modal, &g.ghost_id, Mode::Resurrect);
+        modal.set_recovery_busy(true);
+        ui.confirm(&mut modal);
+        assert!(matches!(
+            modal.summon.as_ref().unwrap().stage,
+            Stage::Plan { .. }
+        ));
+        assert!(!modal.is_summoning());
+        modal.set_recovery_busy(false);
+        ui.confirm(&mut modal);
+        assert!(modal.is_summoning());
+        settle(&mut modal);
     }
 
     #[test]
