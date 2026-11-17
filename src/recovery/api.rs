@@ -124,6 +124,19 @@ impl RaiseReply {
     }
 }
 
+/// Cheap banner data: no census, external calls, locks or writes.
+pub fn persisted() -> Result<Vec<Fallen>> {
+    persisted_in(&Sources::from_env().data_dir)
+}
+
+pub(super) fn persisted_in(dir: &std::path::Path) -> Result<Vec<Fallen>> {
+    Ok(Store::new(dir)
+        .fallen()?
+        .into_values()
+        .filter(|f| matches!(f.status, Status::Pending | Status::Attempted))
+        .collect())
+}
+
 pub fn fallen() -> Result<FallenReply> {
     fallen_with(false)
 }

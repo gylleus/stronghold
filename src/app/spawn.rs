@@ -45,6 +45,23 @@ impl AppSpawn {
     }
 }
 
+impl AppSpawn {
+    fn selection_after_spawn(
+        &mut self,
+        job: JobId,
+        settings: &crate::spawn::SpawnSettings,
+        handle: Option<&str>,
+        now: i64,
+    ) {
+        // Recovery preserves selection even when ordinary new dwarves are selected automatically.
+        if !self.recoveries.contains_key(&job)
+            && let Some(handle) = handle
+        {
+            self.pending = settings.pending_select(handle, now);
+        }
+    }
+}
+
 impl StrongholdApp {
     /// Opens "New dwarf…", with the sidebar repo `repo` picked.
     pub(super) fn open_spawn_dialog(&mut self, repo: Option<&str>) {
@@ -81,9 +98,12 @@ impl StrongholdApp {
             };
             if let Some(context) = context {
                 self.poller.send(PollerCommand::RefreshNow);
-                if let Some(handle) = &context.handle {
-                    self.spawn.pending = self.whip_window.spawn().pending_select(handle, now_ms());
-                }
+                self.spawn.selection_after_spawn(
+                    job,
+                    self.whip_window.spawn(),
+                    context.handle.as_deref(),
+                    now_ms(),
+                );
             }
             if self.spawn.quick_commands.remove(&job) {
                 self.quick_command_notice(match &result {
@@ -283,5 +303,36 @@ fn record_summon(
         });
     if let Err(e) = spawned {
         log::warn!("summon: can't record the rising: {e}");
+    }
+}
+
+#[cfg(test)]
+mod recovery_selection_tests {
+    use super::*;
+    use crate::spawn::SpawnSettings;
+
+    #[test]
+    fn recovery_completion_keeps_existing_selection_even_with_focus_new_enabled() {
+        let mut spawn = AppSpawn::start(&egui::Context::default());
+        let settings = SpawnSettings {
+            focus_new: true,
+            ..Default::default()
+        };
+        let row: crate::recovery::Row = serde_json::from_value(serde_json::json!({
+            "node_id": "term:old", "label": "synthetic", "agent": "claude", "cause": "unknown", "died_at_ms": 1,
+            "runtime_id": "old", "first_seen_ms": 1, "last_seen_ms": 2, "parked": false, "state": "Working"
+        })).unwrap();
+        let (reply, _rx) = Reply::pair();
+        spawn.recoveries.insert(1, (row, reply));
+        for initial in [None, Some(PendingSelect::new("term-user-chose", 10))] {
+            spawn.pending = initial.clone();
+            // Both successful and partially failed spawns may report a created handle.
+            for handle in ["term-raised", "term-partial"] {
+                spawn.selection_after_spawn(1, &settings, Some(handle), 20);
+                assert_eq!(spawn.pending, initial);
+            }
+        }
+        spawn.selection_after_spawn(2, &settings, Some("term-new"), 30);
+        assert_eq!(spawn.pending, Some(PendingSelect::new("term-new", 30)));
     }
 }

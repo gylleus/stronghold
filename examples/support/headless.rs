@@ -179,6 +179,19 @@ impl<'a> Capture<'a> {
         self.frame(self.next(vec![egui::Event::Text(text.into())]), draw);
     }
 
+    pub fn press_key(&mut self, key: egui::Key, draw: impl FnMut(&mut egui::Ui)) {
+        self.frame(
+            self.next(vec![egui::Event::Key {
+                key,
+                physical_key: None,
+                pressed: true,
+                repeat: false,
+                modifiers: egui::Modifiers::NONE,
+            }]),
+            draw,
+        );
+    }
+
     /// Saves the last frame at `path` and prints it.
     pub fn shot(&mut self, path: &str) {
         self.save(path);

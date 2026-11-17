@@ -1218,3 +1218,35 @@ fn releasing_a_fallen_row_preserves_a_newer_runtime_roster_at_the_same_handle() 
         assert_eq!(s.state.fallen[&fixture.f.id].status, Status::Released);
     }
 }
+
+#[test]
+fn persisted_banner_read_is_read_only_and_excludes_settled_rows() {
+    let dir = tempfile::tempdir().unwrap();
+    let absent = dir.path().join("absent");
+    assert!(api::persisted_in(&absent).unwrap().is_empty());
+    assert!(!absent.exists());
+    let mut rows = BTreeMap::new();
+    for (id, status) in [
+        ("pending", Status::Pending),
+        ("attempted", Status::Attempted),
+        ("released", Status::Released),
+        ("raised", Status::Raised),
+        ("dismissed", Status::Dismissed),
+    ] {
+        let mut f = fallen(row("/synthetic/no-worktree"));
+        f.id = id.into();
+        f.status = status;
+        rows.insert(id, f);
+    }
+    let bytes = serde_json::to_vec(&rows).unwrap();
+    fs::write(dir.path().join("fallen.json"), &bytes).unwrap();
+    let result = api::persisted_in(dir.path()).unwrap();
+    assert_eq!(
+        result.iter().map(|f| f.id.as_str()).collect::<Vec<_>>(),
+        ["attempted", "pending"]
+    );
+    assert_eq!(fs::read(dir.path().join("fallen.json")).unwrap(), bytes);
+    assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 1);
+    fs::write(dir.path().join("fallen.json"), b"invalid").unwrap();
+    assert!(api::persisted_in(dir.path()).is_err());
+}

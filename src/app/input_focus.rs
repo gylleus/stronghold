@@ -80,9 +80,11 @@ pub(super) fn escape(
 }
 
 impl StrongholdApp {
-    /// The Ledger or the Graveyard is open over the workspace: hold focus and shortcuts wait.
+    /// A workspace modal is open: hold focus and shortcuts wait.
     pub(super) fn modal_open(&self) -> bool {
-        self.ledger_panel.is_open() || self.graveyard_panel.is_open()
+        self.ledger_panel.is_open()
+            || self.graveyard_panel.is_open()
+            || self.recovery_panel.is_open()
     }
 
     pub(super) fn focus_selected_input_shortcut(&mut self, ctx: &egui::Context) {

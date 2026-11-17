@@ -214,6 +214,7 @@ pub struct StrongholdApp {
     pub envoy_core: envoy::AppEnvoy,
     envoy_panel: ui::envoy::DraftsPanel,
     graveyard_panel: ui::graveyard::GraveyardModal,
+    recovery_panel: ui::recovery::RecoveryPanel,
     ledger_panel: ui::ledger::LedgerModal,
     lorekeeper: lorekeeper::AppLorekeeper,
     inspector: inspector::AppInspector,
@@ -264,7 +265,11 @@ impl StrongholdApp {
         let control = control::AppControl::start(ctx);
         // The Graveyard window summons through the control API's own path into the app.
         let graveyard_acts = ui::graveyard::ActEnv::live(control.summon_spawn());
+        let recovery_panel = ui::recovery::RecoveryPanel::new(std::sync::Arc::new(
+            ui::recovery::port::LiveRecovery::new(control.recovery_spawn()),
+        ));
         let mut app = Self {
+            recovery_panel,
             envoy_session,
             control,
             quota,
@@ -1591,6 +1596,7 @@ impl eframe::App for StrongholdApp {
                 self.selected = None;
             }
             self.history.prune(|id| snapshot.node(id).is_some());
+            self.recovery_panel.set_clan(&snapshot);
             self.snapshot = Some(snapshot);
             self.sidebar_cache.snapshot_changed();
             self.search.snapshot_changed();
@@ -1643,6 +1649,10 @@ impl eframe::App for StrongholdApp {
         self.poll_status_summaries(ctx);
         self.poll_graveyard(ctx);
         self.poll_control(ctx);
+        self.recovery_panel.poll(ctx);
+        while let Some(result) = self.recovery_panel.take_notice() {
+            self.result_notice("Restart recovery", result);
+        }
         self.poll_review(ctx);
         self.poll_envoy();
         self.linear.poll();
@@ -1723,14 +1733,19 @@ impl eframe::App for StrongholdApp {
         }
         self.ledger_modal(ui.ctx(), now_ms);
         let plot = self.graveyard.poll().clone();
+        self.graveyard_panel
+            .set_recovery_busy(self.recovery_panel.is_raising());
         self.graveyard_panel.show_modal(ui.ctx(), &plot);
+        self.recovery_panel
+            .set_summon_busy(self.graveyard_panel.is_summoning());
+        self.recovery_panel.show_modal(ui.ctx());
         if let Some(result) = self.graveyard_panel.take_summon_result() {
             self.graveyard_summon_result(result);
         }
         self.talk_ui(ui.ctx());
         self.dictation_frame(ui.ctx());
         self.sync_voice_target(ui.ctx());
-        if !modal_open {
+        if !self.modal_open() {
             self.search_palette(ui.ctx());
             self.keyboard(ui.ctx());
         }
