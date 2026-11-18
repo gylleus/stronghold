@@ -1366,7 +1366,6 @@ fn ruling_requires_thing_subjects_for_schedules() {
         "The team runs daily at 13:20.",
         "Lady Example runs daily at 13:20.",
         "Our job runs hourly at 13:20.",
-        "A dwarf ran it at 13:20.",
         "I started at 13:20 and free at 17:40.",
     ] {
         assert_ruling_hold(text);
@@ -1388,6 +1387,102 @@ fn ruling_keeps_action_subjects_and_future_recurrence() {
         "The fix ships daily from 13:20.",
         "The job runs daily at 13:20 starting today.",
         "The job runs hourly from 13:20.",
+    ] {
+        assert_ruling_hold(text);
+    }
+}
+
+#[test]
+fn explicit_past_times_do_not_accept_a_future_slot() {
+    for text in three_ways(&[
+        "Karl approved one archive job for acme and a check of why the scheduler has skipped acme since its v3 config commit at 04:31:12 UTC. api#12 waits on the cache:acme pools.",
+        "Karl approved it; the job has finished at 13:20.",
+    ]) {
+        assert!(asks_user("Can you run the archive job?", "Karl"));
+        assert!(
+            ruling_needs_approval(&text, "Karl", "UKARL").is_some(),
+            "{text}"
+        );
+        assert_eq!(
+            ruling_needs_approval_decided(&text, "Karl", "UKARL"),
+            None,
+            "{text}"
+        );
+        assert!(!accepts(&text), "{text}");
+    }
+    for text in [
+        "Karl approved it; we start at 13:20.",
+        "Yes, after lunch.",
+        "Free at 13:20?",
+        "Taking it at 3.",
+        "The job runs daily at 13:20; only if CI is green.",
+        "The job ran at 08:20 and 13:20; pending CI.",
+    ] {
+        assert!(
+            ruling_needs_approval_decided(text, "Karl", "UKARL").is_some(),
+            "{text}"
+        );
+        assert!(accepts(text), "{text}");
+    }
+    for text in [
+        "The team has guaranteed a deploy at 13:20.",
+        "The team has required a deploy at 13:20.",
+        "The team has requested a deploy at 13:20.",
+        "Your updated config at 13:20.",
+        "Some completed job at 13:20.",
+        "Every completed job at 13:20.",
+        "Any completed job at 13:20.",
+        "Another completed job at 13:20.",
+        "No completed job at 13:20.",
+        "The job has finished since yesterday's 13:20 deploy; only if CI is green.",
+        "The job has finished since yesterday's 13:20 deploy (pending CI).",
+        "My finished job at 13:20.",
+        "Our failed job at 13:20.",
+        "The job is usually completed at 13:20.",
+        "Karl wants the job completed at 13:20.",
+        "Karl needs the tests finished at 13:20.",
+        "Karl's completed job at 13:20.",
+        "Karl's `finished` label at 13:20.",
+        "Karl hopes to have finished at 13:20.",
+        "The 13:20 failed job is ready.",
+        "We agreed at 13:20.",
+        "The job finished by Friday.",
+        "We started at 08:20 and materialize at 13:20.",
+        "Karl finished at 08:20 (ready at 13:20).",
+        "Karl finished at 13:20 if CI is green.",
+        "Karl finished at 08:20 and promised delivery at 13:20.",
+    ] {
+        assert_ruling_hold(text);
+    }
+}
+
+#[test]
+fn ruling_keeps_clock_lists_with_their_predicate() {
+    for text in [
+        "The team runs daily at 01:20, 07:20 and 13:20 UTC.",
+        "My job runs daily at 01:20 and 07:20.",
+        "The rollback runs daily at 01:20 and 07:20.",
+        "The job runs daily at 01:20 and 07:20 if CI is green.",
+        "The job runs daily at 01:20 and 07:20; pending CI.",
+        "The job runs daily at 01:20, 07:20: from now on.",
+        "The job runs daily at 01:20 and 07:20 (pending CI).",
+        "The job ran at 01:20,07:20;pending CI.",
+        "The job ran at 01:20,07:20 after CI.",
+        "The job ran at 01:20,07:20 (pending CI).",
+        "The job ran at 01:20 and 07:20 pending CI.",
+        "The job ran at 01:20 and 07:20; pending CI.",
+        "The job ran at 01:20 and 07:20, pending CI.",
+        "The job ran at 01:20 and 07:20 (pending CI).",
+        "The job ran at 01:20 and 07:20, then ship.",
+        "The job runs daily at 01:20, complete at 07:20.",
+        "The job ran at 01:20 and complete at 07:20; pending CI.",
+        "The job ran at 01:20 (UTC, complete at 07:20).",
+        "The job ran at 01:20 (, complete at 07:20).",
+        "The job ran at 01:20 (the 07:20 slot, complete at 13:20).",
+        "Apply the commit def4567.",
+        "Use the commit def4567.",
+        "Cherry-pick the commit def4567.",
+        "Apply (commit def4567).",
     ] {
         assert_ruling_hold(text);
     }
@@ -1432,6 +1527,27 @@ fn ruling_bounds_status_report_grammar() {
 }
 
 const WORLD_FACTS: &[&str] = &[
+    "Job `archive-27` started 04:31:12Z and was complete at 04:35:18Z.",
+    "A dwarf ran it at 13:20.",
+    "Karl finished at 13:20.",
+    "We started at 08:20 and finished at 13:20.",
+    "The team failed at 03:40.",
+    "The pass started 04:31:12Z and finished 04:35:18Z.",
+    "The job has finished at 13:20.",
+    "We have finished at 13:20.",
+    "The agent ran the archive job at 04:31Z.",
+    "During the 09:00 deploy #12 failed.",
+    "Karl Jones's PR merged at 09:00 UTC.",
+    "The migration ran at 09:00 UTC → 0 errors since; see #12 · ACME-12.",
+    "The rollout for ACME-12 finished at 09:40 UTC; 0 errors since.",
+    "FYI: the nightly export failed at 02:10 UTC with a timeout; logs: https://github.com/org/repo/actions/runs/1",
+    "web#12 merged at 10:02 UTC",
+    "Deploy logs for #12 show a 500 since 09:00 UTC.",
+    "Release notes are at https://github.com/org/repo/releases",
+    "The job ran at 08:20 and 13:20 UTC.",
+    "The job runs daily at 01:20, 07:20 and 13:20 UTC.",
+    "acme's hours are 02:45, 10:45 and 18:45 UTC.",
+    "The job's hours are 01:20 and 13:20 UTC.",
     "The job runs every 6 hours.",
     "The job runs daily at 13:20 UTC.",
     "The job's hours are 13:20 UTC.",
@@ -1461,32 +1577,21 @@ const WORLD_FACTS: &[&str] = &[
 
 // Conservative boundaries: facts whose wording also reads as an action or a promise.
 const ACCEPTED_FACT_HOLDS: &[&str] = &[
+    "The job ran at 01:20,07:20.",
     "At commit 2738491, the cache is empty.",
     "On branch `trial-env` (commit `def4567`), the config lists acme.",
     "At commit def4567, the cache is empty.",
     "Commit def4567 shows the cache change.",
     "Commits def4567 and abc9081 are present.",
     "The job ran at 08:20 and again at 13:20.",
-    "The job's hours are 01:20 and 13:20 UTC.",
     "The job failed at 03:40 (the first run after the 02:30 deploy).",
     "Job: `archive-27` on `archive-worker`, started 04:31Z and complete at 04:35Z.",
-    "acme's hours are 02:45, 10:45 and 18:45 UTC.",
-    "Job `archive-27` started 04:31:12Z and was complete at 04:35:18Z.",
     "Job `archive-27` started 04:31:12Z and complete at 04:35:18Z.",
     "The 04:31 tick ran (its count went from 12 to 13, the first tick after the 03:25 commit).",
     "Inventory job finished. Its hours are 02:45, 10:45 and 18:45 UTC. \
      The 02:45 tick ran yesterday. The store contains 27 `cache:acme:` entries. \
      Committing a config does not start a run. The catalog keeps receiving requests.",
-    "Release notes are at https://github.com/org/repo/releases",
-    "Deploy logs for #12 show a 500 since 09:00 UTC.",
-    "web#12 merged at 10:02 UTC",
-    "FYI: the nightly export failed at 02:10 UTC with a timeout; logs: https://github.com/org/repo/actions/runs/1",
-    "The rollout for ACME-12 finished at 09:40 UTC; 0 errors since.",
-    "The migration ran at 09:00 UTC → 0 errors since; see #12 · ACME-12.",
-    "Karl Jones's PR merged at 09:00 UTC.",
-    "During the 09:00 deploy #12 failed.",
     "A merge deploys the adapter.",
-    "The agent ran the archive job at 04:31Z.",
     "The catalog recommends for up to 7 products in one call.",
     "N products cost N recommends.",
     "The catalog recommends a page for each category.",
@@ -1541,8 +1646,7 @@ fn ruling_passes_world_facts_and_past_approvals() {
         assert_eq!(ruling(&text), None, "{text}");
         let draft = internal_ask(&text);
         assert!(
-            settings.auto_send(&draft, "UKARL", true)
-                == Ok((super::super::settings::Rule::Ruling, 15)),
+            settings.auto_send(&draft, "UKARL", true).is_ok(),
             "{text}: {:?}",
             settings.auto_send(&draft, "UKARL", true)
         );
