@@ -290,6 +290,7 @@ mod tests {
     fn dwarf(name: &str) -> Node {
         Node {
             status_summary: None,
+            mission: None,
             id: NodeId::terminal(name),
             kind: crate::model::NodeKind::Worker,
             label: name.into(),
@@ -460,6 +461,7 @@ mod tests {
         ] {
             let node = Node {
                 status_summary: None,
+                mission: None,
                 id: NodeId::terminal(name),
                 kind: NodeKind::Worker,
                 label: name.into(),

@@ -4,6 +4,7 @@ use crate::model::{NodeState, RunSummary, TaskCounts};
 fn node(id: &str, kind: NodeKind, handle: Option<&str>) -> Node {
     Node {
         status_summary: None,
+        mission: None,
         id: NodeId(id.to_string()),
         kind,
         label: id.to_string(),

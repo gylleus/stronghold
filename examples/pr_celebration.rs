@@ -91,6 +91,7 @@ fn node(id: NodeId, kind: NodeKind, label: &str) -> Node {
         last_output_ms: None,
         preview: None,
         status_summary: None,
+        mission: None,
         state: NodeState::Working,
         worker_state: None,
         dispatch_status: None,

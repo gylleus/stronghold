@@ -124,6 +124,7 @@ fn live_snapshot() -> (ClanSnapshot, Vec<Terminal>) {
     let mut snapshot = ClanSnapshot::default();
     snapshot.nodes.push(Node {
         status_summary: None,
+        mission: None,
         id: NodeId::terminal("t1"),
         kind: NodeKind::Worker,
         label: "worker one".into(),

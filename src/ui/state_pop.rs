@@ -275,6 +275,7 @@ mod tests {
     fn node(id: &str, kind: NodeKind, state: NodeState) -> Node {
         Node {
             status_summary: None,
+            mission: None,
             id: NodeId::terminal(id),
             kind,
             label: id.into(),

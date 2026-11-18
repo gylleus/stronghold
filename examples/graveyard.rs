@@ -93,6 +93,7 @@ fn context(dark: bool) -> egui::Context {
 fn node(name: &str, kind: NodeKind, state: NodeState) -> Node {
     Node {
         status_summary: None,
+        mission: None,
         id: NodeId::terminal(name),
         kind,
         label: name.into(),

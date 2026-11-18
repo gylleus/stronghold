@@ -85,6 +85,7 @@ fn subagent_node(info: &SubagentInfo, owner: Option<&Node>, now_ms: i64) -> Opti
     };
     Some(Node {
         status_summary: None,
+        mission: None,
         id: NodeId::subagent(&info.session_id, &info.agent_id),
         kind: NodeKind::Subagent,
         label: text.trim().to_string(),

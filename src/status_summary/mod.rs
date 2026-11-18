@@ -1,6 +1,7 @@
 //! Cheap, durable progress summaries. Model output is display-only untrusted evidence.
 
 pub mod mcp;
+pub mod mission;
 #[cfg(test)]
 mod tests;
 mod worker;
@@ -52,6 +53,8 @@ pub fn bounded(text: &str) -> String {
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct Cached {
+    #[serde(default)]
+    pub mission: mission::State,
     pub automatic: Option<Summary>,
     pub explicit: Option<Summary>,
     pub attempted_at_ms: i64,
@@ -117,6 +120,7 @@ pub fn eligible(node: &Node) -> bool {
 
 #[derive(Clone)]
 pub struct Input {
+    pub mission: Option<mission::Evidence>,
     pub active: bool,
     pub handle: String,
     pub label: String,
@@ -156,7 +160,6 @@ impl Service {
             .is_some_and(|r| !matches!(r.try_recv(), Err(mpsc::TryRecvError::Empty)))
         {
             self.running = None;
-            self.last_scan = Instant::now() - Duration::from_secs(10);
         }
         if self.last_scan.elapsed() < Duration::from_secs(10) {
             return false;
@@ -169,50 +172,74 @@ impl Service {
             };
             match load(&self.root, handle) {
                 Ok(cached) => {
-                    changed |=
-                        self.cache.get(handle).and_then(|c| c.summary(now)) != cached.summary(now);
+                    changed |= self.cache.get(handle).and_then(|c| c.summary(now))
+                        != cached.summary(now)
+                        || self
+                            .cache
+                            .get(handle)
+                            .and_then(|c| c.mission.summary.as_ref())
+                            != cached.mission.summary.as_ref();
                     self.cache.insert(handle.into(), cached);
                 }
                 Err(e) => log::warn!("status summary cache: {e}"),
             }
         }
-        if self.running.is_none() && self.last_launch.elapsed() >= Duration::from_secs(60) {
-            let mut candidates: Vec<_> = inputs
-                .into_iter()
-                .filter(|i| {
-                    self.cache
-                        .get(&i.handle)
-                        .is_none_or(|c| c.due(now) && (i.active || c.automatic.is_none()))
-                })
-                .collect();
-            candidates.sort_by_key(|i| {
-                (
-                    !i.active,
-                    self.cache.get(&i.handle).map_or(0, |c| c.attempted_at_ms),
-                )
-            });
-            candidates.truncate(4);
-            if !candidates.is_empty() {
+        if self.running.is_none() {
+            let launch = self.last_launch.elapsed() >= Duration::from_secs(60);
+            if launch {
                 self.last_launch = Instant::now();
-                let root = self.root.clone();
-                let (tx, rx) = mpsc::channel();
-                self.running = Some(rx);
-                std::thread::spawn(move || {
-                    for input in candidates {
-                        if let Err(e) = worker::refresh(&root, &input, now) {
+            }
+            let root = self.root.clone();
+            let (tx, rx) = mpsc::channel();
+            self.running = Some(rx);
+            std::thread::spawn(move || {
+                let mut missions = Vec::new();
+                for input in &inputs {
+                    if input.mission.is_some() {
+                        match mission::prepare(&root, input) {
+                            Ok(state) if state.due(now) => missions.push((input, state)),
+                            Ok(_) => {}
+                            Err(e) => log::warn!("mission scan {}: {e}", input.handle),
+                        }
+                    }
+                }
+                if launch {
+                    missions.sort_by_key(|(_, state)| (!state.requested, state.attempted_at_ms));
+                    let count = missions.len().min(4);
+                    for (input, state) in missions.into_iter().take(4) {
+                        if let Err(e) = mission::refresh(&root, input, &state, now) {
+                            log::warn!("mission summary {}: {e}", input.handle);
+                        }
+                    }
+                    let mut statuses: Vec<_> = inputs
+                        .iter()
+                        .filter_map(|i| {
+                            let c = load(&root, &i.handle).ok()?;
+                            (c.due(now) && (i.active || c.automatic.is_none()))
+                                .then_some((i, c.attempted_at_ms))
+                        })
+                        .collect();
+                    statuses.sort_by_key(|(i, attempted)| (!i.active, *attempted));
+                    for (input, _) in statuses.into_iter().take(4 - count) {
+                        if let Err(e) = worker::refresh(&root, input, now) {
                             log::warn!("status summary {}: {e}", input.handle);
                         }
                     }
-                    let _ = tx.send(());
-                    wake();
-                });
-            }
+                }
+                let _ = tx.send(());
+                wake();
+            });
         }
         changed
     }
 
     pub fn apply(&self, nodes: &mut [Node], now: i64) {
         for node in nodes {
+            node.mission = node
+                .terminal_handle
+                .as_ref()
+                .and_then(|h| self.cache.get(h))
+                .and_then(|c| c.mission.summary.clone());
             node.status_summary = node
                 .terminal_handle
                 .as_ref()
@@ -237,6 +264,16 @@ pub fn activity(node: &Node) -> Option<Summary> {
 }
 
 pub fn show(ui: &mut eframe::egui::Ui, node: &Node, now: i64) {
+    show_mission(ui, node, now, false);
+    show_status(ui, node, now);
+}
+
+pub fn show_pane(ui: &mut eframe::egui::Ui, node: &Node, now: i64) {
+    show_mission(ui, node, now, true);
+    show_status(ui, node, now);
+}
+
+fn show_status(ui: &mut eframe::egui::Ui, node: &Node, now: i64) {
     if let Some(s) = &node.status_summary {
         ui.add(eframe::egui::Label::new(&s.text).wrap());
         ui.label(eframe::egui::RichText::new(s.stamp(now)).small().weak());
@@ -247,6 +284,7 @@ pub fn show(ui: &mut eframe::egui::Ui, node: &Node, now: i64) {
 pub fn show_chat(ui: &mut eframe::egui::Ui, node: &Node, now: i64, collapsed: &mut bool) {
     use eframe::egui::{Label, RichText};
 
+    show_mission(ui, node, now, true);
     let Some(summary) = &node.status_summary else {
         return;
     };
@@ -269,4 +307,27 @@ pub fn show_chat(ui: &mut eframe::egui::Ui, node: &Node, now: i64, collapsed: &m
     if !*collapsed {
         ui.add(Label::new(&summary.text).wrap());
     }
+}
+
+fn show_mission(ui: &mut eframe::egui::Ui, node: &Node, now: i64, rewrite: bool) {
+    use eframe::egui::{Label, RichText};
+    let Some(mission) = &node.mission else {
+        return;
+    };
+    ui.add(Label::new(RichText::new(&mission.text).strong()).wrap());
+    ui.horizontal(|ui| {
+        ui.label(RichText::new(mission.stamp(now)).small().weak());
+        if rewrite
+            && ui
+                .small_button(RichText::new("↻").weak())
+                .on_hover_text("Rewrite the mission summary")
+                .clicked()
+            && let Some(handle) = &node.terminal_handle
+        {
+            let root = crate::claude::hook::data_dir().join("status-summaries");
+            if let Err(e) = update(&root, handle, |c| c.mission.requested = true) {
+                log::warn!("mission rewrite request: {e}");
+            }
+        }
+    });
 }

@@ -8,6 +8,7 @@ fn id(s: &str) -> NodeId {
 fn node(name: &str, kind: NodeKind, run: Option<&str>) -> Node {
     Node {
         status_summary: None,
+        mission: None,
         id: id(name),
         kind,
         label: name.to_string(),

@@ -7,6 +7,7 @@ use crate::orca::Terminal;
 fn node(handle: &str, kind: NodeKind, live: bool) -> Node {
     Node {
         status_summary: None,
+        mission: None,
         id: NodeId::terminal(handle),
         kind,
         label: format!("dwarf {handle}"),

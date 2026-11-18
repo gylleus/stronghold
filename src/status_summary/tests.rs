@@ -189,6 +189,7 @@ fn idle_bootstrap_reads_public_message_without_orca_or_model() {
     worker::refresh(
         &root,
         &Input {
+            mission: None,
             active: false,
             handle: "not-a-live-terminal".into(),
             label: "Test".into(),
@@ -204,4 +205,16 @@ fn idle_bootstrap_reads_public_message_without_orca_or_model() {
         .unwrap();
     assert_eq!(saved.text, "Done with the rebase; waiting on CI.");
     assert_eq!(saved.source, "last message");
+}
+
+#[test]
+fn scan_completion_does_not_bypass_ten_second_cadence() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut service = Service::new(dir.path());
+    service.last_scan = Instant::now();
+    let (tx, rx) = mpsc::channel();
+    service.running = Some(rx);
+    tx.send(()).unwrap();
+    assert!(!service.tick(&[], vec![], 1, || panic!("must not launch again")));
+    assert!(service.running.is_none());
 }

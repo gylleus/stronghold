@@ -1307,8 +1307,8 @@ fn list_agents(control: &mut dyn Control, p: &Params) -> ToolResult {
                 String::new()
             }
         ));
-        out.push("| id | kind | state | label | run | idle | status |".into());
-        out.push("|---|---|---|---|---|---|---|".into());
+        out.push("| id | kind | state | label | run | idle | mission | status |".into());
+        out.push("|---|---|---|---|---|---|---|---|".into());
         for a in shown {
             let mut state = a.state.clone();
             if !a.live && a.kind != "subagent" {
@@ -1318,13 +1318,18 @@ fn list_agents(control: &mut dyn Control, p: &Params) -> ToolResult {
                 state.push_str(" (parked)");
             }
             out.push(format!(
-                "| {} | {} | {} | {} | {} | {} | {} |",
+                "| {} | {} | {} | {} | {} | {} | {} | {} |",
                 a.id,
                 a.kind,
                 state,
                 cell(&truncate(&a.label, LABEL_CHARS)),
                 a.run_id.as_deref().unwrap_or("-"),
                 a.last_output_ms.map_or("-".into(), |t| since(now, t)),
+                a.mission.as_ref().map_or("-".into(), |m| cell(&format!(
+                    "{} ({})",
+                    m.text,
+                    m.stamp(now)
+                ))),
                 a.status_summary
                     .as_ref()
                     .map_or("-".into(), |s| cell(&format!(
@@ -1371,6 +1376,7 @@ fn compact(a: &AgentView) -> Value {
         "released": a.released,
         "parked": a.parked,
         "status_summary": a.status_summary,
+        "mission": a.mission,
     })
 }
 
@@ -1474,6 +1480,13 @@ fn get_agent(control: &mut dyn Control, p: &Params) -> ToolResult {
             } else {
                 String::new()
             }
+        ));
+    }
+    if let Some(mission) = &a.mission {
+        out.push(format!(
+            "Mission: {} ({})",
+            mission.text,
+            mission.stamp(now)
         ));
     }
     if let Some(summary) = &a.status_summary {

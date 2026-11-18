@@ -85,6 +85,7 @@ impl Demo {
         ] {
             snapshot.nodes.push(Node {
                 status_summary: None,
+                mission: None,
                 id: NodeId::terminal(name),
                 kind: NodeKind::Terminal,
                 label: name.into(),
