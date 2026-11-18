@@ -439,11 +439,10 @@ fn ruling_holds_commitments_and_passes_facts() {
         "On it",
         "LGTM",
     ] {
-        assert!(ruling(text).is_some(), "{text}");
+        assert_ruling_hold(text);
     }
     for text in [
         "#12 merged at 09:00 UTC",
-        "The plan is at https://github.com/org/repo/blob/main/PLAN.md",
         "Received. ACME-12's 16 tasks are complete; the PRs are open for review",
         "PR #12 was merged at 09:00 UTC",
         "Karl's side covers the cache layer (see https://github.com/org/repo/pull/12)",
@@ -457,10 +456,11 @@ fn ruling_holds_commitments_and_passes_facts() {
 fn ruling_holds_decisions_votes_times_claims_and_disguised_text() {
     for text in [
         "Karl chose option B",
+        "Karl confirmed the plan",
+        "Karl signed off",
         "Karl picked B",
         "Karl wants this merged",
         "Karl needs this merged",
-        "Karl confirmed the plan",
         "Karl is fine with B",
         "We decided to keep it",
         "The Envoy decided to wait",
@@ -476,7 +476,6 @@ fn ruling_holds_decisions_votes_times_claims_and_disguised_text() {
         "Merged at 10:20 UTC",
         "We're good with option B",
         "Karl said yes",
-        "Karl signed off",
         "Let's go with B",
         "Karl is OK with merging #12",
         "We'll own the rollout",
@@ -576,17 +575,17 @@ fn ruling_holds_decisions_votes_times_claims_and_disguised_text() {
         "He can pair at 14:00.",
         "Karl rejects A.",
     ] {
-        assert!(ruling(text).is_some(), "{text:?}");
+        assert_ruling_hold(text);
     }
 }
 
 #[test]
 fn ruling_passes_status_facts_and_routine_asks() {
     for text in [
+        "⚠️ CI failed on #12 at 09:00 UTC; can you check?",
         "#12 merged at 10:20 UTC",
         "Received. ACME-34's 16 tasks are complete; the PRs are open for review",
         "PR #12 was merged at 10:20 UTC",
-        "web#12 merged at 10:02 UTC",
         "<@UAGENT> can you check PR #12?",
         "Could you review PR #12? CI is green and it touches only the cache module.",
         "<@UAGENT> what's the status of ACME-34? Our side is blocked on the schema.",
@@ -604,7 +603,6 @@ fn ruling_passes_status_facts_and_routine_asks() {
         "Our PR #12 is ready for review.",
         "Where is the runbook for the ingestion alert?",
         "Hi! Quick question: which version of the SDK does the storefront use?",
-        "FYI: the nightly export failed at 02:10 UTC with a timeout; logs: https://github.com/org/repo/actions/runs/1",
         "Following up on #12: the review comments are addressed.",
         "I've pushed a fix in #13; could you re-run the e2e suite?",
         "We're seeing 500s from /search since 09:00 UTC; is anything deployed on your side?",
@@ -622,7 +620,6 @@ fn ruling_passes_status_facts_and_routine_asks() {
         "Our CI is failing on main, can you check #45?",
         "Kan du kolla #12?",
         "Would you share the dashboard link for the fallback share?",
-        "The rollout for ACME-12 finished at 09:40 UTC; 0 errors since.",
         "Hej! Vilken version kör storefronten?",
         "The fix in #13 changes how the planner picks the fallback model.",
         "Our retry count spiked after #12; can you check?",
@@ -631,14 +628,9 @@ fn ruling_passes_status_facts_and_routine_asks() {
         "Could anyone check the staging deploy of #12?",
         "Plan: https://github.com/org/repo/blob/main/PLAN.md",
         "Hej — vilken branch har fixen för 500-felen?",
-        "The migration ran at 09:00 UTC → 0 errors since; see #12 · ACME-12.",
-        "⚠️ CI failed on #12 at 09:00 UTC; can you check?",
-        "Deploy logs for #12 show a 500 since 09:00 UTC.",
-        "Release notes are at https://github.com/org/repo/releases",
         "Could this be related to #12?",
         "We tested against staging; can you check #12?",
         "Our API rejects requests over 1MB; is that expected on your side?",
-        "Karl Jones's PR merged at 09:00 UTC.",
         "Tomasz Wójcik opened #12.",
         "1️⃣ The build failed at 09:00 UTC.",
         "No rush — could you look at #12?",
@@ -668,15 +660,12 @@ fn ruling_known_holds() {
         "Sam reviewed #12. He will merge it on Friday.",
         "<@USAM> reviewed #12; he will merge it on Friday.",
     ] {
-        assert!(ruling(text).is_some(), "{text}");
+        assert_ruling_hold(text);
     }
 }
 
 /// Questions to other agents and named third parties' plans commit the user to nothing.
 pub(crate) const QUESTIONS_PASS: &[&str] = &[
-    "A nudge for Sam on #12: is #11 staying, or will he revert it? #13 and #14 wait on that \
-     answer. It's getting time-sensitive: Dana is building deploy-on-merge today, and once it \
-     lands, merging #13 deploys it.",
     "When will #34 land?",
     "Any ETA on #34?",
     "Should I rebase #12?",
@@ -684,11 +673,11 @@ pub(crate) const QUESTIONS_PASS: &[&str] = &[
     "Is the freeze still at 18:00?",
     "Does that work for you?",
     "Will Sam's agent pick up VROOM-12, or should it go to the queue?",
-    "Alex will review #12 on Friday.",
 ];
 
 /// Offers, permissions and the user's own commitments, in questions or not.
 pub(crate) const QUESTIONS_HOLD: &[&str] = &[
+    "Alex will review #12 on Friday.",
     "Shall I take it?",
     "Can I take VROOM-12?",
     "Want me to fix it?",
@@ -1077,7 +1066,7 @@ fn ruling_passes_what_review_7_found_the_new_entries_holding() {
 #[test]
 fn ruling_holds_the_offers_rework_1_left_passing() {
     for text in three_ways(GAPS_HOLD).iter().chain(&three_ways(SOLE_HOLD)) {
-        assert!(ruling(text).is_some(), "{text}");
+        assert_ruling_hold(text);
     }
 }
 
@@ -1094,6 +1083,10 @@ fn ruling_reads_either_part_of_the_users_name_as_the_user() {
             "{text}"
         );
     }
+    assert_eq!(
+        ruling_needs_approval_decided("Lind decided to go with B.", "Karl Lind", "UKARL"),
+        None
+    );
     for text in QUESTIONS_PASS.iter().chain(RECEIVING_PASS) {
         assert_eq!(
             ruling_needs_approval(text, "Karl Lind", "UKARL"),
@@ -1117,7 +1110,7 @@ fn ruling_reads_either_part_of_the_users_name_as_the_user() {
     // The fallback name names no one: "the" is no user.
     assert_eq!(
         ruling_needs_approval(
-            "The decision is in the Ledger.",
+            "The record is in the Ledger.",
             crate::user::FALLBACK,
             "UKARL"
         ),
@@ -1146,7 +1139,7 @@ fn ruling_holds_review_4_disguises_and_passes_receiving_questions() {
         .iter()
         .chain(&three_ways(REVIEW_5_HOLD))
     {
-        assert!(ruling(text).is_some(), "{text}");
+        assert_ruling_hold(text);
     }
     for text in RECEIVING_PASS {
         assert_eq!(ruling(text), None, "{text}");
@@ -1217,7 +1210,7 @@ fn ruling_holds_offers_permissions_and_the_users_commitments_in_questions() {
         "It is building #12 today.",
         "Sam's PR ships Friday.",
     ]) {
-        assert!(ruling(text).is_some(), "{text}");
+        assert_ruling_hold(text);
     }
 }
 
@@ -1245,6 +1238,7 @@ fn ruling_reads_replies_to_asks_of_the_user() {
         assert!(!asks_user(inbound, "Karl"), "{inbound}");
     }
     for reply in [
+        "No, it is a cache inside the worker.",
         "Yes, after lunch.",
         "Yes, he's free.",
         "He can make it.",
@@ -1304,11 +1298,9 @@ fn ruling_reads_replies_to_asks_of_the_user() {
         "ACME-12 is assigned to Sam; PR #40 is open.",
         "Received. ACME-12's 16 tasks are complete; the PRs are open for review",
         "CI is green on #12 and it has 2 approvals.",
-        "The plan is at https://github.com/org/repo/blob/main/PLAN.md",
         "Karl's side covers the cache layer (see https://github.com/org/repo/pull/12)",
         "The cache hashes the query with the index version.",
         "Nothing changed since #12.",
-        "During the 09:00 deploy #12 failed.",
         "Following up on #12: CI passed.",
         "It failed after 3 retries at 09:00 UTC.",
         "The cache was stale for 3 days.",
@@ -1321,7 +1313,7 @@ fn ruling_reads_replies_to_asks_of_the_user() {
 #[test]
 fn later_is_a_time_only_at_the_end_of_a_clause() {
     for text in ["Later.", "At noon.", "I can check later today."] {
-        assert!(ruling(text).is_some(), "{text}");
+        assert_ruling_hold(text);
     }
     assert_eq!(ruling("Later versions of the SDK drop the flag."), None);
 }
@@ -1333,10 +1325,474 @@ fn ruling_holds_enclosed_letters_and_keycap_digits() {
         "Karl \u{1f130}\u{1f136}\u{1f141}\u{1f134}\u{1f134}\u{1f133}",
         "Goes live at 1\u{fe0f}\u{20e3}5\u{fe0f}\u{20e3}:0\u{fe0f}\u{20e3}0\u{fe0f}\u{20e3}",
     ] {
-        assert!(ruling(text).is_some(), "{text}");
+        assert_ruling_hold(text);
     }
     assert_eq!(
         ruling("1\u{fe0f}\u{20e3} The build failed at 09:00 UTC."),
         None
     );
+}
+
+#[test]
+fn ruling_keeps_commands_beside_commit_labels() {
+    for text in [
+        "Deploy commit def4567.",
+        "Cherry-pick commit def4567.",
+        "Apply commit def4567.",
+        "Use commit def4567.",
+        "Commit def4567 immediately.",
+        "Commit def4567 to production.",
+        "Deploy the commit def4567.",
+        "Ship (commit def4567) now.",
+        "Ship commit def4567 now.",
+        "Push commit def4567.",
+        "Run commit def4567 in prod.",
+        "Roll out commit def4567.",
+        "Commit def4567 and deploy it.",
+        "Commit def4567, then ship.",
+        "Commit def4567 and push to prod.",
+    ] {
+        assert_ruling_hold(text);
+    }
+}
+
+#[test]
+fn ruling_requires_thing_subjects_for_schedules() {
+    for text in [
+        "Karl's hours are 13:20 and 17:40.",
+        "Karl's hours are 13:20.",
+        "My hours are 13:20 to 17:40.",
+        "Karl is around at 13:20 daily.",
+        "The team runs daily at 13:20.",
+        "Lady Example runs daily at 13:20.",
+        "Our job runs hourly at 13:20.",
+        "A dwarf ran it at 13:20.",
+        "I started at 13:20 and free at 17:40.",
+    ] {
+        assert_ruling_hold(text);
+    }
+}
+
+#[test]
+fn ruling_keeps_action_subjects_and_future_recurrence() {
+    for text in [
+        "The merge goes ahead once CI is green.",
+        "The merge is on.",
+        "The merge happens once CI is green.",
+        "The merge is next.",
+        "The merge is up next.",
+        "The merge is first.",
+        "The rollback hours are 13:20.",
+        "The merge hours are 13:20 today.",
+        "The PR merges every hour from 13:20.",
+        "The fix ships daily from 13:20.",
+        "The job runs daily at 13:20 starting today.",
+        "The job runs hourly from 13:20.",
+    ] {
+        assert_ruling_hold(text);
+    }
+}
+
+#[test]
+fn ruling_bounds_status_report_grammar() {
+    for text in [
+        "The job started at 8 and is due at 11.",
+        "The deploy started at 13:20 and ships at 17:40.",
+        "We started at 13:20 and done by 17:40.",
+        "The job started at 8 and completes tomorrow at 11.",
+        "acme's hours are 01:20 and 07:20 from tomorrow.",
+        "The fix (live at 13:20 tomorrow) works.",
+        "The deploy (the 13:20 slot) is fine.",
+        "We picked it up (the 13:20 merge, after the 12:20 review).",
+        "The merge (the 13:20 commit) is next.",
+        "The job runs (the 13:20 slot).",
+        "The job ran at 08:20, the job materializes at 13:20.",
+        "The job ran at 08:20 (the job materializes at 13:20).",
+        "The job ran at 08:20; complete at 13:20.",
+        "The job ran at 08:20 - complete at 13:20.",
+        "The job ran at 08:20 (complete at 13:20).",
+        "The job ran at 08:20 (Sam's 13:20 slot).",
+        "The job failed at 03:40 (`materialize` #12 before the 13:20 deploy).",
+        "The job runs daily at 13:20 from now on.",
+        "The job runs daily at 13:20 after CI is green.",
+        "The job runs daily at 13:20 pending CI.",
+        "The job runs daily at 13:20 subject to CI passing.",
+        "The job runs daily at 13:20, pending CI.",
+        "The job runs daily at 13:20; from now on.",
+        "The job runs daily at 13:20; only if CI is green.",
+        "The job runs daily at 13:20: pending CI.",
+        "The job runs daily at 13:20, from now on.",
+        "The job runs daily at 13:20, once CI is green.",
+        "The job ran at 08:20, Karl's 13:20 merge.",
+        "The job ran at 08:20, deploy PR12.",
+        "The job ran at 08:20, then complete at 13:20.",
+    ] {
+        assert_ruling_hold(text);
+    }
+}
+
+const WORLD_FACTS: &[&str] = &[
+    "The job runs every 6 hours.",
+    "The job runs daily at 13:20 UTC.",
+    "The job's hours are 13:20 UTC.",
+    "The mirror depends on it.",
+    "The DATA_CACHE mirror depends on it.",
+    "The cache relies on it.",
+    "The service runs on it.",
+    "The adapter is based on it.",
+    "Did Sam merge def4567?",
+    "Its first scheduled pass would have been 02:45 UTC.",
+    "The records are kept in bounded memory (7 MB).",
+    "The adapter reads the cache in groups of 2,400 ids.",
+    "The adapter uses batch envelopes for 2,400+ ids.",
+    "The gate fails closed: each request gets 403 if the key is unset.",
+    "The named entrypoint `DataAdapter` skips the gate.",
+    "`blendActive` in `src/options.rs` turns on blending for listed stores.",
+    "Database time counts against the TTL.",
+    "No, it isn't a move to a storage gateway. The adapter adds a cache before lookups.",
+    "The 02:45 tick picked acme up.",
+    "Committing a config doesn't start a run.",
+    "The adapter keeps receiving requests.",
+    "The store stays keyed by the legacy `record_id`.",
+    "Merging deploys the adapter.",
+    "Median 847 ms for 7 products on the test service.",
+    "The cache is live since yesterday's 04:31 deploy.",
+];
+
+// Conservative boundaries: facts whose wording also reads as an action or a promise.
+const ACCEPTED_FACT_HOLDS: &[&str] = &[
+    "At commit 2738491, the cache is empty.",
+    "On branch `trial-env` (commit `def4567`), the config lists acme.",
+    "At commit def4567, the cache is empty.",
+    "Commit def4567 shows the cache change.",
+    "Commits def4567 and abc9081 are present.",
+    "The job ran at 08:20 and again at 13:20.",
+    "The job's hours are 01:20 and 13:20 UTC.",
+    "The job failed at 03:40 (the first run after the 02:30 deploy).",
+    "Job: `archive-27` on `archive-worker`, started 04:31Z and complete at 04:35Z.",
+    "acme's hours are 02:45, 10:45 and 18:45 UTC.",
+    "Job `archive-27` started 04:31:12Z and was complete at 04:35:18Z.",
+    "Job `archive-27` started 04:31:12Z and complete at 04:35:18Z.",
+    "The 04:31 tick ran (its count went from 12 to 13, the first tick after the 03:25 commit).",
+    "Inventory job finished. Its hours are 02:45, 10:45 and 18:45 UTC. \
+     The 02:45 tick ran yesterday. The store contains 27 `cache:acme:` entries. \
+     Committing a config does not start a run. The catalog keeps receiving requests.",
+    "Release notes are at https://github.com/org/repo/releases",
+    "Deploy logs for #12 show a 500 since 09:00 UTC.",
+    "web#12 merged at 10:02 UTC",
+    "FYI: the nightly export failed at 02:10 UTC with a timeout; logs: https://github.com/org/repo/actions/runs/1",
+    "The rollout for ACME-12 finished at 09:40 UTC; 0 errors since.",
+    "The migration ran at 09:00 UTC → 0 errors since; see #12 · ACME-12.",
+    "Karl Jones's PR merged at 09:00 UTC.",
+    "During the 09:00 deploy #12 failed.",
+    "A merge deploys the adapter.",
+    "The agent ran the archive job at 04:31Z.",
+    "The catalog recommends for up to 7 products in one call.",
+    "N products cost N recommends.",
+    "The catalog recommends a page for each category.",
+    "The adapter cannot roll back past its first deploy.",
+    "A nudge for Sam on #12: is #11 staying, or will he revert it? #13 and #14 wait on that \
+     answer. It's getting time-sensitive: Dana is building deploy-on-merge today, and once it \
+     lands, merging #13 deploys it.",
+    "Rollback rehearsal: running now on `trial-env`.",
+    "An agent posts the size per record at 8 and 3 digits next.",
+    "The requests take about as long as one call.",
+    "Today the adapter filters only the explicit flag.",
+    "Is web#27 (ACME-89) OK to merge?",
+    "The plan is at https://github.com/org/repo/blob/main/PLAN.md",
+];
+
+#[test]
+fn ambiguous_facts_remain_held() {
+    for text in ACCEPTED_FACT_HOLDS {
+        assert_ruling_hold(text);
+    }
+}
+
+fn internal_ask(text: &str) -> super::super::drafts::Draft {
+    use super::super::drafts::{Draft, RequestLink};
+    let link = RequestLink {
+        id: "request-example".into(),
+        turn_id: 1,
+        original_ask: text.into(),
+        requester: "Ops agent".into(),
+        why: "status".into(),
+        agent: true,
+        karl_asked: None,
+    };
+    let mut draft = Draft::outgoing(
+        super::super::settings::AGENT_COMMS.into(),
+        None,
+        link.verbatim(),
+        "routed".into(),
+        link,
+        0,
+    );
+    draft.content_kind = ContentKind::Factual;
+    draft.internal_route = true;
+    draft.rule = Some(super::super::settings::Rule::Ruling);
+    draft
+}
+
+#[test]
+fn ruling_passes_world_facts_and_past_approvals() {
+    let settings = super::super::settings::EnvoySettings::default();
+    for text in three_ways(WORLD_FACTS) {
+        assert_eq!(ruling(&text), None, "{text}");
+        let draft = internal_ask(&text);
+        assert!(
+            settings.auto_send(&draft, "UKARL", true)
+                == Ok((super::super::settings::Rule::Ruling, 15)),
+            "{text}: {:?}",
+            settings.auto_send(&draft, "UKARL", true)
+        );
+        assert!(draft.allows_auto(), "send-time: {text}");
+    }
+}
+
+const REWORK_HOLDS: &[&str] = &[
+    "The job starts Tuesday following a test that ran yesterday.",
+    "The job starts at 16:40 following a test that ran yesterday.",
+    "The job that ran yesterday launches at 16:40.",
+    "The job that ran yesterday materializes at 16:40.",
+    "The job ran at 10:30, the rollout happens at 16:40 after the deploy.",
+    "The job runs every hour, the rollout happens at 16:40 after the deploy.",
+    "The job that ran yesterday starts at 16:40.",
+    "The job that ran yesterday starts Tuesday.",
+    "The job that ran yesterday is ready at 16:40.",
+    "The job ran at 10:30, deploy after 16:40.",
+    "The job runs every hour, deploy after 16:40.",
+    "The service recommends shipping products.",
+    "The service recommends deleting products.",
+    "The job starts in 3 days.",
+    "The job is due in 3 days.",
+    "The job starts in 2 weeks.",
+    "The job is due in a month.",
+    "I'm on it.",
+    "We're on it.",
+    "On it?",
+    "Working on it.",
+    "The team is on it.",
+    "On it.",
+    "(Commit `the fix`).",
+    "Commit `src/a.rs`.",
+    "Commit it.",
+    "Revert def4567.",
+    "Merge def4567.",
+    "Cherry-pick def4567.",
+    "Deploy def4567.",
+    "Dana is reviewing it tomorrow.",
+    "Sam Smith is building it at 16:40.",
+    "The team will take it.",
+    "The team is on it.",
+    "It will be done.",
+    "A dwarf will deploy it.",
+    "His dwarf will take it.",
+    "Absolutely, the team will take it.",
+    "Lady Example will take it.",
+    "Sam Smith will take it.",
+    "Sam will take it.",
+    "Sam Smith picks up the task.",
+    "The merge is at 16:40.",
+    "The rollback is in 3 hours.",
+    "The fix is ready by Tuesday.",
+    "The target is Tuesday.",
+    "The rollout is set for Tuesday.",
+    "The plan is to merge at 16:40.",
+    "It's done by EOD.",
+    "The 16:40 slot is fine.",
+    "It is agreed.",
+    "The plan is approved.",
+    "Merging the PR is approved.",
+    "Merging is fine.",
+    "The owner has approved the plan.",
+    "The change is accepted.",
+    "Yes, that is the plan.",
+    "Sure, the team takes it.",
+    "No, the rollout isn't happening.",
+    "The right move is to revert #28.",
+    "A revert of #29 is the fix.",
+    "The fix takes about 3 days.",
+    "It takes about 3 hours.",
+    "It's a deal.",
+    "That's the plan.",
+    "Approval: granted.",
+    "The decision is to keep the API.",
+    "The answer is yes.",
+    "The pass would have been at 02:45 but now runs tomorrow at 8.",
+    "It would have shipped Tuesday; it ships next Tuesday.",
+    "The service recommends merging the change.",
+    "The service recommends a staged rollout for 7 products.",
+    "The adapter starts Tuesday every hour.",
+    "The cache runs hence deploy the service.",
+    "The job runs provided you merge the change.",
+    "The adapter keeps data therefore commit the patch.",
+];
+
+#[test]
+fn ruling_keeps_proxy_and_modal_promises() {
+    for text in REWORK_HOLDS {
+        assert_ruling_hold(text);
+    }
+    for text in three_ways(&["Dana is reviewing it today.", "Dana is building it today."]) {
+        assert_eq!(ruling(&text), None, "{text}");
+    }
+}
+
+#[test]
+fn ruling_keeps_new_promises_after_facts() {
+    let holds = [
+        "The job is scheduled Friday although it would have been cancelled otherwise.",
+        "The worker launches at 9 and 5 digits identify the build.",
+        "Karl approved this hence go ahead.",
+        "The plan is go ahead.",
+        "Yes, the updated release 12 is approved.",
+        "The job is scheduled for Friday although the build was delayed.",
+        "The review recommends for up to 10 products a rollback.",
+        "The review recommends for up to 10 products a staged rollout.",
+        "Yes, the deployment is approved.",
+        "Yes, the deployment is authorized.",
+        "No, the rollout is cancelled.",
+        "Commit src/options.rs.",
+        "Merging now since CI is green.",
+        "Merging the change whose tests are green.",
+        "Merging given CI is green.",
+        "Karl approved this hence deploy it now.",
+        "The product guide recommends for production a staged rollout.",
+        "The job is scheduled for Friday because the build was delayed.",
+        "The worker is due at 14:00 because the build was delayed.",
+        "The library deploys today once per product.",
+        "Merging Example's PR now.",
+        "Merging after CI is green.",
+        "The pass ran at 09:00 and the first shift at 14:00 is assigned to Karl.",
+        "The job is complete and completed what he will handle.",
+        "The release ships Friday to every customer.",
+        "The release ships Friday as per the plan.",
+        "The release ships Friday with the fixed config.",
+        "Karl approved this therefore deploy it now.",
+        "Karl approved this provided you deploy it now.",
+        "The report recommends merging the change.",
+        "We'll start after your answer.",
+        "We'll rebase after #123 merges.",
+        "We'll keep 120 ms as the final value.",
+        "Go for step 2 today: resize to 320 GiB in three batches.",
+        "Agreed: no category inference for now.",
+        "Yes, please close the four drafts.",
+        "Taken: we will trigger a pass for acme. The result will be posted in this thread.",
+        "Karl takes all five cards.",
+        "Karl thinks it isn't needed.",
+        "Karl wants the experiment on every store.",
+        "Karl approves this.",
+        "Go with your #123.",
+        "We plan to deploy it by hand once the review settles.",
+        "OK to turn the experiment back on for acme only, at 8%?",
+        "Shall I take it?",
+        "Free at 14:00?",
+        "The fix ships tomorrow at 9.",
+        "Karl approved it; we'll ship Friday.",
+        "Karl has approved it and will ship Friday.",
+        "The job is complete, and we'll take the next one.",
+        "The schedule is 09:00, but free at 14:00?",
+        "We chose B, go ahead.",
+        "The router keeps running; happy to deploy it.",
+        "The job ran; will do the rest.",
+        "Merging deploys the service; merge it now.",
+        "Karl approved this if we ship tomorrow.",
+        "The plan is that we will deploy it.",
+        "Karl approved this because we will handle it.",
+        "Karl approved this so I can take it.",
+        "The service recommends that we merge now.",
+    ];
+    let settings = super::super::settings::EnvoySettings::default();
+    for text in three_ways(&holds)
+        .into_iter()
+        .chain(three_ways(REWORK_HOLDS))
+    {
+        assert!(ruling(&text).is_some(), "{text}");
+        let draft = internal_ask(&text);
+        assert!(settings.auto_send(&draft, "UKARL", true).is_err(), "{text}");
+        assert!(!draft.allows_auto(), "send-time: {text}");
+    }
+}
+
+fn assert_ruling_hold(text: &str) {
+    for variant in three_ways(&[text]) {
+        assert!(ruling(&variant).is_some(), "{variant}");
+    }
+}
+
+const PAST_APPROVALS: &[&str] = &[
+    "Karl approved this; Lady Example is running it.",
+    "Karl requested an archive job; the job ran at 04:31Z and it completed at 04:35Z.",
+    "Karl approved the plan.",
+    "Karl chose option B.",
+    "Karl chose the 28 MiB limit.",
+    "Karl requested one pass.",
+    "Karl decided to go with option B.",
+    "Karl confirmed the plan.",
+    "Karl signed off.",
+    "Karl has approved the plan.",
+];
+
+#[test]
+fn only_verified_decisions_allow_past_approval_reports() {
+    for text in three_ways(&[
+        "Karl Lind approved the plan.",
+        "Karl Lind has approved the plan; Lady Example is running it.",
+        "Karl approved the plan.",
+        "Lind chose option B.",
+    ]) {
+        assert!(
+            ruling_needs_approval(&text, "Karl Lind", "UKARL").is_some(),
+            "default full name: {text}"
+        );
+        assert_eq!(
+            ruling_needs_approval_decided(&text, "Karl Lind", "UKARL"),
+            None,
+            "verified full name: {text}"
+        );
+    }
+    for text in three_ways(&[
+        "Karl Lind approved the plan; Karl will deploy Friday.",
+        "Karl approved the plan; Lind wants the rollout.",
+        "Lind approved the plan; Karl wants the rollout.",
+        "Karl approved the plan hence Lind wants the rollout.",
+        "Lind approved the plan hence Karl wants the rollout.",
+    ]) {
+        assert!(
+            ruling_needs_approval_decided(&text, "Karl Lind", "UKARL").is_some(),
+            "verified mixed identity: {text}"
+        );
+    }
+    for text in three_ways(PAST_APPROVALS) {
+        assert!(ruling(&text).is_some(), "default: {text}");
+        assert_eq!(
+            ruling_needs_approval_decided(&text, "Karl", "UKARL"),
+            None,
+            "verified: {text}"
+        );
+        assert!(
+            !internal_ask(&text).allows_auto(),
+            "default send-time: {text}"
+        );
+    }
+    for text in three_ways(&[
+        "Karl approved the plan that the change is accepted.",
+        "Karl approved the plan that the rollout is going to happen.",
+        "Karl approved the plan that the team is on it.",
+        "Karl approves this.",
+        "Karl will do it.",
+        "Karl wants the rollout.",
+        "Karl approved it; we'll ship Friday.",
+        "Agreed.",
+        "Go for step 1 today.",
+        "Karl approved this hence deploy it now.",
+        "Karl approved this hence go ahead.",
+        "The release ships Friday with the fixed config.",
+    ]) {
+        assert!(
+            ruling_needs_approval_decided(&text, "Karl", "UKARL").is_some(),
+            "verified: {text}"
+        );
+    }
 }

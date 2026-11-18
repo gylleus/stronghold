@@ -1147,7 +1147,7 @@ fn restart_pauses_automatic_drafts_and_notifies_once() {
         destination: "*".into(),
         mode: ApprovalMode::Auto { veto_secs: 0 },
     }];
-    let id = submit(&mut core, "restart me");
+    let id = submit(&mut core, "The job finished yesterday.");
     let draft = route(&mut core, &id);
     assert!(draft.auto_at_ms.is_some());
     let mut restarted = AppEnvoy::load(dir.path().into());

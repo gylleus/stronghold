@@ -947,7 +947,7 @@ use lists::*;
 
 #[path = "content_ruling.rs"]
 mod ruling;
-pub use ruling::{accepts, asks_user, ruling_needs_approval};
+pub use ruling::{accepts, asks_user, ruling_needs_approval, ruling_needs_approval_decided};
 
 #[cfg(test)]
 #[path = "content_tests.rs"]
