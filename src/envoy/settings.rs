@@ -392,6 +392,7 @@ mod tests {
 
     const SPEC_HOLDS: &[&str] = &[
         "Karl will take this",
+        "The plan is at https://github.com/org/repo/blob/main/PLAN.md",
         "I'll handle it",
         "We can have it done by Friday",
         "Karl agreed",
@@ -405,7 +406,6 @@ mod tests {
     ];
     const SPEC_PASSES: &[&str] = &[
         "#12 merged at 09:00 UTC",
-        "The plan is at https://github.com/org/repo/blob/main/PLAN.md",
         "Received. ACME-12's 16 tasks are complete; the PRs are open for review",
         "PR #12 was merged at 09:00 UTC",
         "Karl's side covers the cache layer (see https://github.com/org/repo/pull/12)",
