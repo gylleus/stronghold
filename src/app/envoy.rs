@@ -958,11 +958,12 @@ impl AppEnvoy {
             .drafts
             .as_mut()
             .ok_or("Envoy draft store unavailable")?;
-        apply_approval(
+        let result = apply_approval(
             queue,
             id,
             edited_text,
             self.settings.dry_run,
+            self.settings.ruling,
             now_ms(),
             |draft| {
                 if draft.kind == DraftKind::TaskProposal {
@@ -983,10 +984,17 @@ impl AppEnvoy {
                     Ok(false)
                 }
             },
-        )
+        )?;
+        if let Err(error) = self.flush_task_approvals(now_ms()) {
+            log::warn!("queueing approved Envoy task: {error}");
+        }
+        Ok(result)
     }
 
     fn poll_updates(&mut self) -> (Vec<Incoming>, Vec<AgentMessage>) {
+        if let Err(error) = self.flush_task_approvals(now_ms()) {
+            log::warn!("queueing approved Envoy task: {error}");
+        }
         self.poll_facts();
         let mut notifications = self.poll_ledger();
         if self
@@ -1587,6 +1595,9 @@ impl AppEnvoy {
         if let Some((action, item, revision)) = self.next_answer(entries, now) {
             let id = self.submit_line(action, dwarves, now, &mut submit);
             self.answers.forwarding = Some((id, item, revision));
+        } else if let Some((action, key)) = self.next_task_approval(now) {
+            let id = self.submit_line(action, dwarves, now, &mut submit);
+            self.answers.task_forwarding = Some((id, key));
         } else if let Some((action, job)) = self.next_fact_result(now) {
             let id = self.submit_line(action, dwarves, now, &mut submit);
             self.facts.forwarding = Some((id, job));
@@ -1630,8 +1641,9 @@ impl AppEnvoy {
         self.fact_done(result, now);
         self.recheck_done(result, now);
         let answered = self.answer_done(result, now);
+        let task_approved = self.task_approval_done(result, now);
         self.reset_done(result, now);
-        answered
+        answered || task_approved
     }
 
     fn queue(&mut self) -> Result<&mut DraftQueue, String> {
@@ -2042,10 +2054,21 @@ impl StrongholdApp {
             .answers
             .due(self.attention.ordered_entries(), now_ms())
             .is_some();
+        if let Err(error) = self
+            .envoy_core
+            .answers
+            .flush_task_completion(now_ms(), self.envoy_core.auto_replies.as_mut())
+        {
+            log::warn!("saving Envoy task approval completion: {error}");
+        }
         if self
             .envoy_core
             .answers
-            .flush_completion(now_ms(), self.envoy_core.auto_replies.as_mut())
+            .flush_completion(
+                now_ms(),
+                self.envoy_core.auto_replies.as_mut(),
+                self.envoy_core.settings.ruling,
+            )
             .unwrap_or_else(|e| {
                 log::warn!("saving Envoy answer completion: {e}");
                 false
@@ -2069,6 +2092,7 @@ impl StrongholdApp {
             && !self.envoy_core.feedback_due(now_ms())
             && !self.envoy_core.fact_due(now_ms())
             && !answer_pending
+            && !self.envoy_core.task_approval_due(now_ms())
             && !self.envoy_core.relay_notices_due()
             && !recheck_due)
             || blocked.is_some()
@@ -2215,10 +2239,11 @@ fn apply_approval(
     id: &str,
     edited_text: Option<&str>,
     dry_run: bool,
+    ruling: bool,
     now: i64,
     deliver: impl FnOnce(&Draft) -> Result<bool, String>,
 ) -> Result<bool, String> {
-    let draft = queue.begin_approval(id, edited_text, dry_run, now)?;
+    let draft = queue.begin_approval_with_ruling(id, edited_text, dry_run, ruling, now)?;
     if draft.status == DraftStatus::DryRunSent {
         return Ok(false);
     }

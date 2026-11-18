@@ -329,17 +329,29 @@ Under the ruling a fresh clan snapshot supports an attributed status report; wit
 off it remains context for manual drafts. Source kinds do not grant ticket, PR or
 log access. The full model rules live in `playbook/ENVOY-PLAYBOOK.md`.
 
-Agent questions use the same class; thanks and acknowledgements get no reply. Answers and
-direct terminal instructions from the user are relayed as past-tense facts under the ruling,
-without new owners, dates or promises. Feedback on existing drafts still requires manual approval.
-A delivered attention-card answer grants one persisted automatic attempt on its thread;
-re-delivery cannot grant another, and a new redraft consumes it even when held. Secret refusals,
-freshness, feedback holds and per-thread rate limits still apply. Direct typed instructions
-do not reset attempts. Mixed messages get the sourced facts automatically and a separate private question for the
-undecided part. Every pending draft shows a fixed hold reason, including omitted auto-send
-requests, commitment labels, manual approval, private questions and gate holds. The app's after-send notice records the asker, text and
-thread link; the Envoy adds no separate report or notification. Dwarves' outgoing
-`reach_out` requests follow _The ruling_ and their destination policies.
+Agent questions use the same class; thanks and acknowledgements get no reply. Delivered
+`yes`/`no`/`text` card answers and the user's approval of a linked task proposal grant one
+persisted automatic reply attempt on that thread. The next draft consumes the grant even
+when held. A reply consuming it can relay the user's decision as a past-tense fact, without
+new owners, dates or promises. The app sets this flag, never the tool arguments; dwarf asks
+cannot use it. `draft_reply`, `ignore`, terminal text and Slack claims grant no authority.
+Approved task proposals also queue a durable app-owned terminal line with draft id, thread,
+title and whether dispatch succeeded, through the same serialized input path as card answers.
+The approval persists its outbox marker and ruling eligibility with the draft, so a failed
+grant-store write retries after restart without changing that eligibility. Legacy approved
+tasks have no marker and are not backfilled. Normal completion types the notice once; a crash
+can repeat its id without granting another attempt.
+Prefixes quoted inside Slack never grant authority. Feedback on existing drafts still requires
+manual approval. Grants expire 24 hours after the answer or task approval; identities remain
+for 30 days to deduplicate retries. Card answers retain their original answer timestamp; legacy answers without one
+still deliver but grant no authority. Secret refusals, freshness, feedback
+holds, rate limits and kill switches still apply. A missing auto-reply store skips the grant
+without blocking answer delivery. Mixed messages get sourced facts automatically and a
+separate private question for the undecided part. Every pending draft shows a fixed hold
+reason, including omitted auto-send requests, commitment labels, manual approval, private
+questions and gate holds. The after-send notice records the asker, text and thread link;
+the Envoy adds no separate report. Dwarves' outgoing `reach_out` requests follow _The ruling_
+and their destination policies.
 
 ## The ruling
 
@@ -349,24 +361,37 @@ bind every automatic send, for replies and dwarves' asks alike, whatever rule or
 it:
 
 - `content::ruling_needs_approval` reads who speaks in each clause. Statements about systems,
-  past and present times, and recorded user decisions can pass: "The worker started at
-  10:20 UTC", "Karl approved the check; Master Flint is running it". Questions and named
-  coworkers' own plans can also pass. A first-person, user or omitted subject making a new
-  promise, accepting work, offering time or approving a change still holds, including a
+  past and present times can pass: "The worker started at 10:20 UTC". Past-tense user
+  decision claims hold by default. Only a reply consuming an app-verified grant uses
+  `ruling_needs_approval_decided`, allowing a faithful relay of that decision. Questions and
+  checked present activity by named coworkers can also pass. A first-person, user or omitted
+  subject making a new promise, accepting work, offering time or approving a change still holds, including a
   promise followed by "OK?". Opinion, uncertainty, bare yes/no votes, disguised text and
-  tags of the user still hold. The wording backstop is pinned in `src/envoy/content_tests.rs`;
-  a factual label never overrides it.
+  tags of the user still hold. In a question sentence, clauses opening with a question word
+  or an auxiliary before its subject are questions; otherwise only the final clause is
+  ("We will ship Friday, OK?" asks only "OK"). A question with no subject keeps its commitment
+  wording ("On it?"). Questions offering the user's work or time still hold, as do questions
+  putting a time to anyone unless they ask about a thing or a recognised named third party.
+  The third-party question check recognises a capitalised name with "will"/"'ll" review or
+  build, or "is" reviewing or building. Another user's tag is a subject only with "is …-ing";
+  an opening tag is otherwise an addressee. In a question, "he"/"she" can refer to a named
+  third party earlier in the sentence, but never borrow the user's authority. A statement
+  promising future work still holds, including "Alex will review on Friday"; present reports
+  such as "Dana is reviewing it today" can pass. System facts retain the surrounding word
+  checks, so mixed commitments and ambiguous factual wording can still hold. The wording
+  backstop is pinned in `src/envoy/content_tests.rs`; a factual label never overrides it.
 - `auto_reply::sensitive` holds sensitive topics, email addresses, phone- and token-like
   values, local paths and raw `<!…>` controls.
 
 Replies (`envoy_draft`) keep the identity lookup, freshness, one shot per event (plus one
-thread attempt per delivered card answer), the event's
-own thread, the inbound screen (hidden text, secrets, behaviour change, sensitive asks,
+thread attempt per verified decision), the event's own thread, the inbound screen (hidden
+text, secrets, behaviour change, sensitive asks,
 claimed approval) and the answer checks; `auto_reply_facts` is not required, sources are
 optional and Ledger, PR, ticket and log sources count directly. Question, action-request and
 imperative wording does not refuse a reply, but accepting new work for the user still holds.
-A reply may report their already-made decision and checked progress without making a promise. A thread takes 4 ruling sends a day for any
-asker, replies and asks together.
+A reply may report their already-made decision and checked progress without making a promise.
+The acceptance check still holds a reply that accepts an inbound request for the user's work.
+A thread takes 4 ruling sends a day for any asker, replies and asks together.
 
 Dwarves' agent asks (`envoy_route`) take the ruling when the destination is #agent-comms or a
 thread the request already posted in (a confirmed send), the worker verified the channel

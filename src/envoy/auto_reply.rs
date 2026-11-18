@@ -99,6 +99,8 @@ pub struct Request {
     pub hold: Option<String>,
     pub verifying: bool,
     pub(crate) attempt: u64,
+    /// Set only by the app when this reply consumes a verified user-decision grant.
+    pub(crate) decided: bool,
     pub(crate) verified: Option<Verified>,
 }
 
@@ -117,6 +119,7 @@ impl Request {
                 .is_some_and(|v| v.revision == draft.revision && v.thread == draft.thread_ts)
     }
     pub fn invalidate(&mut self, reason: &str) {
+        self.decided = false;
         self.verified = None;
         self.verifying = false;
         self.hold = Some(reason.into());
@@ -180,6 +183,15 @@ pub fn thread_root(event: &InboundEvent) -> String {
             event.ts.clone()
         }
     })
+}
+
+/// Matches attention-card and task-proposal keys, including unthreaded DM events.
+pub fn decision_thread(event: &InboundEvent) -> String {
+    format!(
+        "{}:{}",
+        event.conversation,
+        event.thread_ts.as_deref().unwrap_or(&event.ts)
+    )
 }
 
 pub fn check(
@@ -306,13 +318,14 @@ pub fn check(
         inbound(&event.text, c.user_name, c.user_id)?;
     }
     numbers_backed(event, &draft.text, &cited, c.thread)?;
-    outbound(
+    outbound_with_decision(
         body,
         &event.user,
         c.user_name,
         c.user_id,
         &c.settings.github_owner,
         ruling,
+        draft.verified_decision(),
     )
 }
 
@@ -575,6 +588,18 @@ pub fn outbound(
     owner: &str,
     ruling: bool,
 ) -> Result<(), String> {
+    outbound_with_decision(text, asker, user_name, user_id, owner, ruling, false)
+}
+
+fn outbound_with_decision(
+    text: &str,
+    asker: &str,
+    user_name: &str,
+    user_id: &str,
+    owner: &str,
+    ruling: bool,
+    decided: bool,
+) -> Result<(), String> {
     if text.chars().count() > 1500 {
         return Err("answer exceeds 1,500 characters".into());
     }
@@ -583,7 +608,12 @@ pub fn outbound(
     }
     super::secrets::scan(text)?;
     if ruling {
-        if let Some(reason) = super::content::ruling_needs_approval(text, user_name, user_id) {
+        let check = if decided {
+            super::content::ruling_needs_approval_decided
+        } else {
+            super::content::ruling_needs_approval
+        };
+        if let Some(reason) = check(text, user_name, user_id) {
             return Err(reason.into());
         }
         sensitive(text)?;
@@ -871,20 +901,36 @@ struct Attempt {
     id: u64,
     at_ms: i64,
     refused: bool,
+    #[serde(default)]
+    decided: bool,
 }
 #[derive(Debug, Clone, Serialize, Deserialize)]
 struct AnswerAttempt {
     thread: String,
     answer: String,
     at_ms: i64,
+    #[serde(default)]
+    decision_at_ms: Option<i64>,
     available: bool,
+    #[serde(default)]
+    notice: Option<TaskApproval>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub(crate) struct TaskApproval {
+    pub draft: String,
+    pub thread: String,
+    pub title: String,
+    pub dispatched: bool,
+    #[serde(default)]
+    delivered: bool,
 }
 #[derive(Clone, Default, Serialize, Deserialize)]
 #[serde(default)]
 struct Saved {
     next_attempt: u64,
     attempts: Vec<Attempt>,
-    // Completion can retry after the grant expires; its identity must not expire with it.
+    // Keep completion identities for 30 days, beyond the 24-hour grant lifetime.
     answers: Vec<AnswerAttempt>,
     records: Vec<Record>,
 }
@@ -922,36 +968,152 @@ impl Store {
             .iter()
             .any(|a| a.event_id == event && a.refused)
     }
+    pub fn decided(&self, event: &str, attempt: u64) -> bool {
+        self.saved
+            .attempts
+            .iter()
+            .any(|a| a.event_id == event && a.id == attempt && a.decided && !a.refused)
+    }
     /// A delivered answer grants one attempt across its thread, even after a previous reply.
+    #[cfg(test)]
     pub fn rearm(&mut self, thread: &str, answer: &str, now: i64) -> Result<(), String> {
+        self.rearm_at(thread, answer, now, now)
+    }
+
+    pub fn rearm_at(
+        &mut self,
+        thread: &str,
+        answer: &str,
+        answered_at: i64,
+        now: i64,
+    ) -> Result<(), String> {
+        if answered_at > now || now.saturating_sub(answered_at) > DAY {
+            return Ok(());
+        }
+        self.grant(thread, answer, answered_at, true, None, answered_at)
+    }
+
+    pub(crate) fn record_task_approval(&mut self, draft: &Draft, now: i64) -> Result<(), String> {
+        if draft.kind != DraftKind::TaskProposal || !draft.task_notice_pending || draft.automatic {
+            return Err("task has no pending app approval notice".into());
+        }
+        let at = draft.approved_at.ok_or("task has no app approval")?;
+        if at > now || now.saturating_sub(at) > KEEP_MS {
+            return Ok(());
+        }
+        let Some(thread) = draft
+            .slack_link
+            .as_deref()
+            .and_then(|link| super::requests::Thread::from_link(link).ok())
+        else {
+            return Ok(());
+        };
+        self.approve_task(
+            &thread.key(),
+            &draft.id,
+            &draft.text,
+            draft.status == super::drafts::DraftStatus::Sent,
+            draft.task_notice_ruling,
+            at,
+        )
+    }
+
+    pub(crate) fn approve_task(
+        &mut self,
+        thread: &str,
+        draft: &str,
+        title: &str,
+        dispatched: bool,
+        ruling: bool,
+        now: i64,
+    ) -> Result<(), String> {
+        self.grant(
+            thread,
+            &format!("proposal:{draft}"),
+            now,
+            ruling,
+            Some(TaskApproval {
+                draft: draft.into(),
+                thread: thread.into(),
+                title: title.into(),
+                dispatched,
+                delivered: false,
+            }),
+            now,
+        )
+    }
+
+    fn grant(
+        &mut self,
+        thread: &str,
+        answer: &str,
+        now: i64,
+        available: bool,
+        notice: Option<TaskApproval>,
+        decision_at: i64,
+    ) -> Result<(), String> {
         if self.saved.answers.iter().any(|a| a.answer == answer) {
             return Ok(());
         }
         self.change(|s| {
-            for previous in s.answers.iter_mut().filter(|a| a.thread == thread) {
-                previous.available = false;
+            s.answers.retain(|a| now.saturating_sub(a.at_ms) <= KEEP_MS);
+            let latest = !s
+                .answers
+                .iter()
+                .any(|a| a.thread == thread && a.decision_at_ms.unwrap_or(a.at_ms) > decision_at);
+            if latest {
+                for previous in s.answers.iter_mut().filter(|a| a.thread == thread) {
+                    previous.available = false;
+                }
             }
             s.answers.push(AnswerAttempt {
                 thread: thread.into(),
                 answer: answer.into(),
                 at_ms: now,
-                available: true,
+                decision_at_ms: Some(decision_at),
+                available: available && latest,
+                notice,
             });
         })
     }
 
+    pub(crate) fn pending_task_approval(&self) -> Option<(&str, &TaskApproval)> {
+        self.saved.answers.iter().find_map(|a| {
+            a.notice
+                .as_ref()
+                .filter(|n| !n.delivered)
+                .map(|n| (a.answer.as_str(), n))
+        })
+    }
+
+    pub(crate) fn task_approval_delivered(&mut self, key: &str) -> Result<(), String> {
+        self.change(|s| {
+            if let Some(notice) = s
+                .answers
+                .iter_mut()
+                .find(|a| a.answer == key)
+                .and_then(|a| a.notice.as_mut())
+            {
+                notice.delivered = true;
+            }
+        })
+    }
+
+    #[cfg(test)]
     pub fn attempt(&mut self, event: &str, now: i64) -> Result<(u64, bool), String> {
-        self.attempt_in_thread(event, None, now)
+        self.attempt_in_thread(event, None, false, now)
     }
 
     pub fn attempt_in_thread(
         &mut self,
         event: &str,
         thread: Option<&str>,
+        ruling: bool,
         now: i64,
     ) -> Result<(u64, bool), String> {
         self.change(|s| {
             s.attempts.retain(|a| now.saturating_sub(a.at_ms) <= DAY);
+            s.answers.retain(|a| now.saturating_sub(a.at_ms) <= KEEP_MS);
             let first = !s.attempts.iter().any(|a| a.event_id == event);
             let refused = s.attempts.iter().any(|a| a.event_id == event && a.refused);
             let rearmed = s
@@ -964,7 +1126,7 @@ impl Store {
                 })
                 .is_some_and(|answer| {
                     answer.available = false;
-                    !refused
+                    ruling && !refused
                 });
             s.next_attempt += 1;
             let id = s.next_attempt;
@@ -974,6 +1136,7 @@ impl Store {
                     id,
                     at_ms: now,
                     refused: false,
+                    decided: rearmed,
                 });
             }
             (id, first || rearmed)
@@ -1353,34 +1516,38 @@ mod tests {
         let mut store = Store::load(path.clone()).unwrap();
         let event = "C123:10.000001";
         let thread = "C123:1.000001";
-        store.attempt_in_thread(event, Some(thread), 1000).unwrap();
+        store
+            .attempt_in_thread(event, Some(thread), true, 1000)
+            .unwrap();
         store.rearm(thread, "item:revision", 1001).unwrap();
         let mut store = Store::load(path).unwrap();
         assert!(
             !store
-                .attempt_in_thread(event, Some("C456:1.000001"), 1002)
+                .attempt_in_thread(event, Some("C456:1.000001"), true, 1002)
                 .unwrap()
                 .1
         );
-        let (id, eligible) = store.attempt_in_thread(event, Some(thread), 1003).unwrap();
+        let (id, eligible) = store
+            .attempt_in_thread(event, Some(thread), true, 1003)
+            .unwrap();
         assert!(eligible && store.first(event, id));
         store.rearm(thread, "item:revision", 1004).unwrap();
         assert!(
             !store
-                .attempt_in_thread(event, Some(thread), 1005)
+                .attempt_in_thread(event, Some(thread), true, 1005)
                 .unwrap()
                 .1
         );
         store.rearm(thread, "item:next-revision", 1006).unwrap();
         assert!(
             store
-                .attempt_in_thread("C123:2.000001", Some(thread), 1007)
+                .attempt_in_thread("C123:2.000001", Some(thread), true, 1007)
                 .unwrap()
                 .1
         );
         assert!(
             !store
-                .attempt_in_thread(event, Some(thread), 1008)
+                .attempt_in_thread(event, Some(thread), true, 1008)
                 .unwrap()
                 .1
         );
@@ -1393,16 +1560,78 @@ mod tests {
             .for_each(|a| a.refused = true);
         assert!(
             !store
-                .attempt_in_thread(event, Some(thread), 1010)
+                .attempt_in_thread(event, Some(thread), true, 1010)
                 .unwrap()
                 .1
         );
         assert!(store.was_refused(event));
         assert!(
             !store
-                .attempt_in_thread("C123:2.000001", Some(thread), 1011)
+                .attempt_in_thread("C123:2.000001", Some(thread), true, 1011)
                 .unwrap()
                 .1
+        );
+    }
+
+    #[test]
+    fn delayed_task_notice_does_not_replace_a_newer_card_decision_grant() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut store = Store::load(dir.path().join(FILE)).unwrap();
+        let thread = "C123:1.000001";
+        let now = DAY + 1000;
+        store.attempt("event", now).unwrap();
+        store.rearm_at(thread, "new-card", now, now).unwrap();
+        store
+            .approve_task(thread, "old-task", "Run the old check", true, true, 100)
+            .unwrap();
+        assert!(store.pending_task_approval().is_some());
+        let (attempt, eligible) = store
+            .attempt_in_thread("event", Some(thread), true, now + 1)
+            .unwrap();
+        assert!(eligible && store.decided("event", attempt));
+        assert!(
+            !store
+                .attempt_in_thread("event", Some(thread), true, now + 2)
+                .unwrap()
+                .1
+        );
+    }
+
+    #[test]
+    fn delayed_answer_grant_expires_from_the_answer_time() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut store = Store::load(dir.path().join(FILE)).unwrap();
+        let thread = "C123:1.000001";
+        store.attempt("event", DAY / 2).unwrap();
+        store.rearm_at(thread, "answer", 0, DAY / 2).unwrap();
+        let (attempt, eligible) = store
+            .attempt_in_thread("event", Some(thread), true, DAY + 1)
+            .unwrap();
+        assert!(!eligible && !store.decided("event", attempt));
+    }
+
+    #[test]
+    fn decision_grants_expire_and_identities_are_pruned_after_retention() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut store = Store::load(dir.path().join(FILE)).unwrap();
+        let thread = "D123:1.000001";
+        store.rearm(thread, "item:revision", 1000).unwrap();
+        let now = DAY + 1001;
+        // This event has already spent its normal attempt, but its grant has expired.
+        store.attempt("event", now).unwrap();
+        let (attempt, eligible) = store
+            .attempt_in_thread("event", Some(thread), true, now)
+            .unwrap();
+        assert!(!eligible && !store.decided("event", attempt));
+        assert_eq!(store.saved.answers.len(), 1);
+        store.attempt("later", KEEP_MS + 1001).unwrap();
+        assert!(store.saved.answers.is_empty());
+        store
+            .rearm_at(thread, "item:revision", 1000, KEEP_MS + 1002)
+            .unwrap();
+        assert!(
+            store.saved.answers.is_empty(),
+            "a late completion cannot recreate pruned authority"
         );
     }
 
@@ -1414,17 +1643,17 @@ mod tests {
         let thread = "C123:1.000001";
         store.rearm(thread, "item:revision", 1000).unwrap();
         store
-            .attempt_in_thread("old-event", Some(thread), 1001)
+            .attempt_in_thread("old-event", Some(thread), true, 1001)
             .unwrap();
         let now = DAY + 2000;
         store
-            .attempt_in_thread("new-event", Some(thread), now)
+            .attempt_in_thread("new-event", Some(thread), true, now)
             .unwrap();
         let mut store = Store::load(path).unwrap();
         store.rearm(thread, "item:revision", now + 1).unwrap();
         assert!(
             !store
-                .attempt_in_thread("new-event", Some(thread), now + 2)
+                .attempt_in_thread("new-event", Some(thread), true, now + 2)
                 .unwrap()
                 .1
         );

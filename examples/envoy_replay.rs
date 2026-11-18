@@ -4,7 +4,8 @@
 //! [--live-envoy] [--live-helper] [--stronghold <exe>] [--owner <github owner>]
 //! [--user-id <id>] [--channel <id>] [--asker-name <name>] [--envoy-model <model>]
 //! [--fact-effort <low|medium|high|xhigh|max>] [--event-ts <ts>] [--context <file>]
-//! [--instruction <file>] [--no-helper] [--no-probes] [--tool-definitions <file>]`
+//! [--instruction <file>] [--no-helper] [--no-probes] [--tool-definitions <file>]
+//! [--dump-tools <file>] [--owned-thread] [--approved-proposal <file>]`
 //!
 //! `--live-envoy` asks a one-shot `claude -p` with the Envoy's system prompt and no tools for
 //! the `envoy_triage`, `envoy_find_facts` and `envoy_draft` arguments it would send;
@@ -379,10 +380,20 @@ fn main() -> Result<()> {
             })
         })
         .transpose()?;
-    let context = value("--context")
+    let mut context = value("--context")
         .map(std::fs::read_to_string)
         .transpose()?
         .unwrap_or_default();
+    if let Some(path) = value("--approved-proposal") {
+        let mut proposal: Value = serde_json::from_slice(&std::fs::read(path)?)?;
+        proposal["slack_link"] = json!(replay::permalink(&conversation, &root));
+        let approval = driver.approve_proposal(proposal)?;
+        context.push_str(&format!(
+            "\nApp-recorded task proposal approved by the user in this thread:\n{}\n",
+            pretty(&approval)
+        ));
+        std::fs::write(data.join("approved-proposal.json"), pretty(&approval))?;
+    }
     let instruction = value("--instruction")
         .map(std::fs::read_to_string)
         .transpose()?

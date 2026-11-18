@@ -8,6 +8,10 @@ use crate::{
 pub(super) struct Answers {
     pub(super) path: PathBuf,
     pub forwarding: Option<(ActionId, String, String)>,
+    pub task_forwarding: Option<(ActionId, String)>,
+    task_completion: Option<String>,
+    task_retry_ms: i64,
+    task_enqueue_retry_ms: i64,
     retry: HashMap<(String, String), i64>,
     completion: Option<(String, String)>,
     completion_retry_ms: i64,
@@ -18,6 +22,10 @@ impl Answers {
         Self {
             path,
             forwarding: None,
+            task_forwarding: None,
+            task_completion: None,
+            task_retry_ms: 0,
+            task_enqueue_retry_ms: 0,
             retry: HashMap::new(),
             completion: None,
             completion_retry_ms: 0,
@@ -25,7 +33,36 @@ impl Answers {
     }
 
     pub fn busy(&self) -> bool {
-        self.forwarding.is_some() || self.completion.is_some()
+        self.forwarding.is_some()
+            || self.completion.is_some()
+            || self.task_forwarding.is_some()
+            || self.task_completion.is_some()
+    }
+
+    pub fn flush_task_completion(
+        &mut self,
+        now: i64,
+        replies: Option<&mut crate::envoy::auto_reply::Store>,
+    ) -> Result<bool, String> {
+        if now < self.task_retry_ms {
+            return Ok(false);
+        }
+        let Some(key) = self.task_completion.as_deref() else {
+            return Ok(false);
+        };
+        if let Some(replies) = replies {
+            if let Err(error) = replies.task_approval_delivered(key) {
+                self.task_retry_ms = now + 60_000;
+                return Err(error);
+            }
+        } else {
+            log::warn!(
+                "delivered Envoy task approval without auto-reply store; completion may repeat after recovery"
+            );
+        }
+        self.task_completion = None;
+        self.task_retry_ms = 0;
+        Ok(true)
     }
 
     pub fn due<'a>(&self, entries: &'a [Entry], now: i64) -> Option<&'a Report> {
@@ -46,6 +83,7 @@ impl Answers {
         &mut self,
         now: i64,
         auto_replies: Option<&mut crate::envoy::auto_reply::Store>,
+        ruling: bool,
     ) -> std::io::Result<bool> {
         if now < self.completion_retry_ms {
             return Ok(false);
@@ -54,20 +92,29 @@ impl Answers {
             return Ok(false);
         };
         let completed = Store::open(&self.path).and_then(|mut store| {
-            if let Some(item) = store
-                .reports
-                .iter()
-                .find(|r| r.id == *id)
-                .and_then(|r| r.envoy.as_ref())
-                .filter(|item| item.revision == *revision)
-                && item.answer.as_ref().is_some_and(|a| a.answer != "ignore")
+            if ruling
+                && let Some(item) = store
+                    .reports
+                    .iter()
+                    .find(|r| r.id == *id)
+                    .and_then(|r| r.envoy.as_ref())
+                    .filter(|item| item.revision == *revision)
+                && item
+                    .answer
+                    .as_ref()
+                    .is_some_and(|a| matches!(a.answer.as_str(), "yes" | "no" | "text"))
                 && let Some(thread) = &item.thread
+                && let Some(answered_at) = item.answer_at_ms
             {
-                let replies = auto_replies
-                    .ok_or_else(|| std::io::Error::other("auto-reply store unavailable"))?;
-                replies
-                    .rearm(thread, &format!("{id}:{revision}"), now)
-                    .map_err(std::io::Error::other)?;
+                if let Some(replies) = auto_replies {
+                    replies
+                        .rearm_at(thread, &format!("{id}:{revision}"), answered_at, now)
+                        .map_err(std::io::Error::other)?;
+                } else {
+                    log::warn!(
+                        "delivered Envoy answer without auto-reply store; skipping decision grant"
+                    );
+                }
             }
             store.close_envoy_item(id, revision)
         });
@@ -82,6 +129,100 @@ impl Answers {
 }
 
 impl AppEnvoy {
+    pub(super) fn flush_task_approvals(&mut self, now: i64) -> Result<(), String> {
+        if now < self.answers.task_enqueue_retry_ms {
+            return Ok(());
+        }
+        let pending: Vec<_> = self
+            .drafts()
+            .iter()
+            .filter(|d| {
+                d.task_notice_pending
+                    && d.kind == DraftKind::TaskProposal
+                    && matches!(
+                        d.status,
+                        DraftStatus::Sent | DraftStatus::DryRunSent | DraftStatus::Failed
+                    )
+            })
+            .cloned()
+            .collect();
+        for draft in pending {
+            let result = self
+                .auto_replies
+                .as_mut()
+                .ok_or("auto-reply store unavailable".to_owned())
+                .and_then(|s| s.record_task_approval(&draft, now))
+                .and_then(|()| self.queue()?.task_notice_queued(&draft.id));
+            if let Err(error) = result {
+                self.answers.task_enqueue_retry_ms = now + 60_000;
+                return Err(error);
+            }
+        }
+        self.answers.task_enqueue_retry_ms = 0;
+        Ok(())
+    }
+
+    pub(super) fn task_approval_due(&self, now: i64) -> bool {
+        now >= self.answers.task_retry_ms
+            && self
+                .auto_replies
+                .as_ref()
+                .is_some_and(|s| s.pending_task_approval().is_some())
+    }
+
+    pub(super) fn next_task_approval(&self, now: i64) -> Option<(Action, String)> {
+        if self.in_flight().is_some()
+            || self.resetting.is_some()
+            || now < self.forward_after_ms
+            || !self.task_approval_due(now)
+        {
+            return None;
+        }
+        let (key, notice) = self.auto_replies.as_ref()?.pending_task_approval()?;
+        let payload = json!({"draft":notice.draft,"thread":notice.thread,"title":notice.title,"dispatched":notice.dispatched});
+        Some((
+            Action::Send {
+                handle: self.handle.clone()?,
+                input: TerminalInput::line(self.handoff(format!(
+                    "Envoy task approved by {}: {payload}",
+                    crate::user::name()
+                ))),
+            },
+            key.into(),
+        ))
+    }
+
+    pub(super) fn task_approval_done(&mut self, result: &ActionResult, now: i64) -> bool {
+        if self
+            .answers
+            .task_forwarding
+            .as_ref()
+            .is_none_or(|(id, _)| *id != result.id)
+        {
+            return false;
+        }
+        let (_, key) = self
+            .answers
+            .task_forwarding
+            .take()
+            .expect("matching task approval");
+        self.answers.task_retry_ms = now + 60_000;
+        if result.outcome.is_err() {
+            return false;
+        }
+        let fresh = self.context.fresh;
+        self.context.forwarded(1, now);
+        self.context.fresh = fresh;
+        self.answers.task_completion = Some(key);
+        self.answers.task_retry_ms = 0;
+        self.answers
+            .flush_task_completion(now, self.auto_replies.as_mut())
+            .unwrap_or_else(|e| {
+                log::warn!("saving delivered Envoy task approval: {e}");
+                false
+            })
+    }
+
     pub(super) fn next_answer(
         &self,
         entries: &[Entry],
@@ -127,10 +268,11 @@ impl AppEnvoy {
             // Keep the handoff for the first event batch as well as this answer.
             self.context.fresh = fresh;
             self.answers.completion = Some((item, revision));
-            match self
-                .answers
-                .flush_completion(now, self.auto_replies.as_mut())
-            {
+            match self.answers.flush_completion(
+                now,
+                self.auto_replies.as_mut(),
+                self.settings.ruling,
+            ) {
                 Ok(saved) => return saved,
                 Err(error) => log::warn!("saving delivered Envoy answer: {error}"),
             }
@@ -214,7 +356,26 @@ mod tests {
                 .recv_timeout(std::time::Duration::from_secs(5))
                 .unwrap();
             assert_eq!(rx.try_recv().unwrap(), result.action);
+            core.auto_replies
+                .as_mut()
+                .unwrap()
+                .attempt("event", 100)
+                .unwrap();
             assert!(core.answer_done(&result, 100));
+            let (attempt, eligible) = core
+                .auto_replies
+                .as_mut()
+                .unwrap()
+                .attempt_in_thread("event", Some("C123:1791300000.000001"), true, 100)
+                .unwrap();
+            assert_eq!(eligible, matches!(answer, "yes" | "no" | "text"));
+            assert_eq!(
+                core.auto_replies
+                    .as_ref()
+                    .unwrap()
+                    .decided("event", attempt),
+                eligible
+            );
             assert!(rx.try_recv().is_err());
             attention.reload_reports().unwrap();
             assert!(attention.ordered_entries().is_empty());
@@ -316,6 +477,195 @@ mod tests {
     }
 
     #[test]
+    fn task_approval_notice_survives_restart_and_completion_failure_without_regranting() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut core = AppEnvoy::load(dir.path().into());
+        let thread = "C123:1.000001";
+        let store = core.auto_replies.as_mut().unwrap();
+        store.attempt("event", 100).unwrap();
+        store
+            .approve_task(thread, "proposal", "Run the check", true, true, 101)
+            .unwrap();
+        assert!(
+            store
+                .attempt_in_thread("event", Some(thread), true, 102)
+                .unwrap()
+                .1
+        );
+
+        core = AppEnvoy::load(dir.path().into());
+        core.handle = Some("envoy".into());
+        core.context.fresh = true;
+        let (action, key) = core.next_task_approval(103).unwrap();
+        let Action::Send { input, .. } = &action else {
+            panic!("notice");
+        };
+        assert!(input.text.as_ref().unwrap().starts_with(&format!(
+            "{} | Envoy task approved by {}:",
+            handoff_preamble(core.settings.dry_run),
+            crate::user::name()
+        )));
+        core.answers.task_forwarding = Some((1, key));
+        let failure = dir
+            .path()
+            .join(crate::envoy::auto_reply::FILE)
+            .with_extension("json.tmp");
+        std::fs::create_dir(&failure).unwrap();
+        assert!(!core.task_approval_done(
+            &ActionResult {
+                id: 1,
+                action,
+                outcome: Ok(()),
+                prompt_outcome: None,
+                note: None
+            },
+            103
+        ));
+        assert!(core.answers.busy());
+        assert!(
+            core.next_task_approval(60_103).is_none(),
+            "completion retries do not retype"
+        );
+        std::fs::remove_dir(failure).unwrap();
+        assert!(
+            core.answers
+                .flush_task_completion(60_103, core.auto_replies.as_mut())
+                .unwrap()
+        );
+        assert!(!core.answers.busy());
+        core = AppEnvoy::load(dir.path().into());
+        core.handle = Some("envoy".into());
+        let store = core.auto_replies.as_mut().unwrap();
+        store
+            .approve_task(thread, "proposal", "Run the check", true, true, 60_104)
+            .unwrap();
+        assert!(
+            !store
+                .attempt_in_thread("event", Some(thread), true, 60_104)
+                .unwrap()
+                .1
+        );
+        assert!(core.next_task_approval(60_104).is_none());
+    }
+
+    #[test]
+    fn failed_task_approval_delivery_retries_the_same_notice_after_backoff() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut core = AppEnvoy::load(dir.path().into());
+        core.handle = Some("envoy".into());
+        core.auto_replies
+            .as_mut()
+            .unwrap()
+            .approve_task(
+                "C123:1.000001",
+                "proposal",
+                "Run the check",
+                true,
+                true,
+                100,
+            )
+            .unwrap();
+        let (action, key) = core.next_task_approval(101).unwrap();
+        core.answers.task_forwarding = Some((1, key.clone()));
+        assert!(!core.task_approval_done(
+            &ActionResult {
+                id: 1,
+                action,
+                outcome: Err("offline".into()),
+                prompt_outcome: None,
+                note: None
+            },
+            101
+        ));
+        assert!(core.next_task_approval(60_100).is_none());
+        let (action, next_key) = core.next_task_approval(60_101).unwrap();
+        assert_eq!(key, next_key);
+        core.answers.task_forwarding = Some((2, next_key));
+        assert!(core.task_approval_done(
+            &ActionResult {
+                id: 2,
+                action,
+                outcome: Ok(()),
+                prompt_outcome: None,
+                note: None
+            },
+            60_101
+        ));
+        assert!(core.next_task_approval(60_102).is_none());
+    }
+
+    #[test]
+    fn stale_or_untimestamped_answers_deliver_without_minting_a_grant() {
+        for answered_at in [None, Some(0)] {
+            let dir = tempfile::tempdir().unwrap();
+            let (report, mut attention) = queued(dir.path(), "yes");
+            let path = dir.path().join(crate::agent_reports::FILE);
+            {
+                let mut store = Store::open(&path).unwrap();
+                store.reports[0].envoy.as_mut().unwrap().answer_at_ms = answered_at;
+                store.save().unwrap();
+            }
+            attention.reload_reports().unwrap();
+            let mut core = AppEnvoy::load(dir.path().into());
+            core.handle = Some("envoy".into());
+            let now = 3 * crate::envoy::auto_reply::DAY;
+            let thread = report.envoy.unwrap().thread.unwrap();
+            core.auto_replies
+                .as_mut()
+                .unwrap()
+                .attempt("event", now)
+                .unwrap();
+            let (action, id, revision) =
+                core.next_answer(attention.ordered_entries(), now).unwrap();
+            core.answers.forwarding = Some((1, id, revision));
+            assert!(core.answer_done(
+                &ActionResult {
+                    id: 1,
+                    action,
+                    outcome: Ok(()),
+                    prompt_outcome: None,
+                    note: None
+                },
+                now
+            ));
+            let (_, eligible) = core
+                .auto_replies
+                .as_mut()
+                .unwrap()
+                .attempt_in_thread("event", Some(&thread), true, now)
+                .unwrap();
+            assert!(!eligible);
+            assert!(!core.answers.busy());
+            attention.reload_reports().unwrap();
+            assert!(attention.ordered_entries().is_empty());
+        }
+    }
+
+    #[test]
+    fn missing_auto_reply_store_closes_a_delivered_answer_without_blocking() {
+        let dir = tempfile::tempdir().unwrap();
+        let (_, mut attention) = queued(dir.path(), "yes");
+        let mut core = AppEnvoy::load(dir.path().into());
+        core.handle = Some("envoy".into());
+        core.auto_replies = None;
+        let (action, id, revision) = core.next_answer(attention.ordered_entries(), 100).unwrap();
+        core.answers.forwarding = Some((1, id, revision));
+        assert!(core.answer_done(
+            &ActionResult {
+                id: 1,
+                action,
+                outcome: Ok(()),
+                prompt_outcome: None,
+                note: None,
+            },
+            100
+        ));
+        assert!(!core.answers.busy());
+        attention.reload_reports().unwrap();
+        assert!(attention.ordered_entries().is_empty());
+    }
+
+    #[test]
     fn completion_failure_backs_off_without_retyping_or_resetting() {
         let dir = tempfile::tempdir().unwrap();
         let (_, mut attention) = queued(dir.path(), "yes");
@@ -358,13 +708,13 @@ mod tests {
             assert!(
                 !core
                     .answers
-                    .flush_completion(now, core.auto_replies.as_mut())
+                    .flush_completion(now, core.auto_replies.as_mut(), core.settings.ruling)
                     .unwrap()
             );
         }
         assert!(
             core.answers
-                .flush_completion(60_100, core.auto_replies.as_mut())
+                .flush_completion(60_100, core.auto_replies.as_mut(), core.settings.ruling)
                 .is_err()
         );
         std::fs::remove_dir(&path).unwrap();
@@ -372,12 +722,12 @@ mod tests {
         assert!(
             !core
                 .answers
-                .flush_completion(120_099, core.auto_replies.as_mut())
+                .flush_completion(120_099, core.auto_replies.as_mut(), core.settings.ruling)
                 .unwrap()
         );
         assert!(
             core.answers
-                .flush_completion(120_100, core.auto_replies.as_mut())
+                .flush_completion(120_100, core.auto_replies.as_mut(), core.settings.ruling)
                 .unwrap()
         );
         assert!(!core.answers.busy());

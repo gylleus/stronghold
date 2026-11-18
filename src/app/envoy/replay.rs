@@ -267,6 +267,24 @@ impl Driver {
         })
     }
 
+    /// Replays the app's task-proposal approval in the isolated dry-run store.
+    pub fn approve_proposal(&mut self, args: Value) -> Result<Value, String> {
+        if !self.core.settings.dry_run {
+            return Err("replay approvals require dry-run".into());
+        }
+        let value = self.core.request(&EnvoyCommand {
+            method: "envoy_propose_task".into(),
+            args,
+            origin: crate::review::mark::Origin {
+                terminal_handle: Some(HANDLE.into()),
+                ..Default::default()
+            },
+        })?;
+        let id = value["draft"]["id"].as_str().ok_or("proposal has no id")?;
+        self.core.envoy_approve(id, None, true, |_| false)?;
+        Ok(json!({"approved_proposal": self.core.queue()?.get(id)}))
+    }
+
     /// Ticks until no fact-finder runs or `timeout` passes; returns what was typed meanwhile.
     pub fn wait_helpers(&mut self, timeout: std::time::Duration) -> Vec<String> {
         let deadline = std::time::Instant::now() + timeout;

@@ -71,13 +71,19 @@ impl AppEnvoy {
             None => false,
             Some(v) => v.as_bool().ok_or("auto_reply must be a boolean")?,
         };
-        let thread_key = format!("{}:{}", event.conversation, auto_reply::thread_root(&event));
-        let answer_thread = self.settings.ruling.then_some(thread_key.as_str());
+        let thread_key = auto_reply::decision_thread(&event);
         let mark = self
             .auto_replies
             .as_mut()
             .ok_or("auto-reply store unavailable".to_owned())
-            .and_then(|s| s.attempt_in_thread(&event.id(), answer_thread, now_ms()));
+            .and_then(|s| {
+                s.attempt_in_thread(
+                    &event.id(),
+                    Some(&thread_key),
+                    self.settings.ruling,
+                    now_ms(),
+                )
+            });
         if requested
             && let Err(reason) =
                 scan_values(args).and_then(|()| crate::envoy::secrets::scan(&event.text))
@@ -166,6 +172,11 @@ impl AppEnvoy {
             let mut request = Request {
                 sources: sources.unwrap_or_default(),
                 attempt: mark.as_ref().map_or(0, |(n, _)| *n),
+                decided: mark.as_ref().is_ok_and(|(attempt, _)| {
+                    self.auto_replies
+                        .as_ref()
+                        .is_some_and(|s| s.decided(&event.id(), *attempt))
+                }),
                 ..Default::default()
             };
             let oversized = request.sources.len() > 20
