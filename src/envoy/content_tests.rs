@@ -1394,6 +1394,38 @@ fn ruling_keeps_action_subjects_and_future_recurrence() {
 }
 
 #[test]
+fn ruling_keeps_clock_lists_with_their_predicate() {
+    for text in [
+        "The team runs daily at 01:20, 07:20 and 13:20 UTC.",
+        "My job runs daily at 01:20 and 07:20.",
+        "The rollback runs daily at 01:20 and 07:20.",
+        "The job runs daily at 01:20 and 07:20 if CI is green.",
+        "The job runs daily at 01:20 and 07:20; pending CI.",
+        "The job runs daily at 01:20, 07:20: from now on.",
+        "The job runs daily at 01:20 and 07:20 (pending CI).",
+        "The job ran at 01:20,07:20;pending CI.",
+        "The job ran at 01:20,07:20 after CI.",
+        "The job ran at 01:20,07:20 (pending CI).",
+        "The job ran at 01:20 and 07:20 pending CI.",
+        "The job ran at 01:20 and 07:20; pending CI.",
+        "The job ran at 01:20 and 07:20, pending CI.",
+        "The job ran at 01:20 and 07:20 (pending CI).",
+        "The job ran at 01:20 and 07:20, then ship.",
+        "The job runs daily at 01:20, complete at 07:20.",
+        "The job ran at 01:20 and complete at 07:20; pending CI.",
+        "The job ran at 01:20 (UTC, complete at 07:20).",
+        "The job ran at 01:20 (, complete at 07:20).",
+        "The job ran at 01:20 (the 07:20 slot, complete at 13:20).",
+        "Apply the commit def4567.",
+        "Use the commit def4567.",
+        "Cherry-pick the commit def4567.",
+        "Apply (commit def4567).",
+    ] {
+        assert_ruling_hold(text);
+    }
+}
+
+#[test]
 fn ruling_bounds_status_report_grammar() {
     for text in [
         "The job started at 8 and is due at 11.",
@@ -1432,6 +1464,10 @@ fn ruling_bounds_status_report_grammar() {
 }
 
 const WORLD_FACTS: &[&str] = &[
+    "The job ran at 08:20 and 13:20 UTC.",
+    "The job runs daily at 01:20, 07:20 and 13:20 UTC.",
+    "acme's hours are 02:45, 10:45 and 18:45 UTC.",
+    "The job's hours are 01:20 and 13:20 UTC.",
     "The job runs every 6 hours.",
     "The job runs daily at 13:20 UTC.",
     "The job's hours are 13:20 UTC.",
@@ -1461,16 +1497,15 @@ const WORLD_FACTS: &[&str] = &[
 
 // Conservative boundaries: facts whose wording also reads as an action or a promise.
 const ACCEPTED_FACT_HOLDS: &[&str] = &[
+    "The job ran at 01:20,07:20.",
     "At commit 2738491, the cache is empty.",
     "On branch `trial-env` (commit `def4567`), the config lists acme.",
     "At commit def4567, the cache is empty.",
     "Commit def4567 shows the cache change.",
     "Commits def4567 and abc9081 are present.",
     "The job ran at 08:20 and again at 13:20.",
-    "The job's hours are 01:20 and 13:20 UTC.",
     "The job failed at 03:40 (the first run after the 02:30 deploy).",
     "Job: `archive-27` on `archive-worker`, started 04:31Z and complete at 04:35Z.",
-    "acme's hours are 02:45, 10:45 and 18:45 UTC.",
     "Job `archive-27` started 04:31:12Z and was complete at 04:35:18Z.",
     "Job `archive-27` started 04:31:12Z and complete at 04:35:18Z.",
     "The 04:31 tick ran (its count went from 12 to 13, the first tick after the 03:25 commit).",

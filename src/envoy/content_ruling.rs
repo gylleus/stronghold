@@ -471,6 +471,14 @@ fn factual_time(clause: &str, w: &[String], predicate: usize, standalone: bool) 
     if stamps.is_empty() {
         return past || recurring;
     }
+    if stamps.len() > 1
+        && (!standalone
+            || raw[stamps[0]..]
+                .iter()
+                .any(|w| !clock_token(w) && !["and", "utc", "cet", "z"].contains(&w.as_str())))
+    {
+        return false;
+    }
     stamps.into_iter().all(|i| {
         let before = &raw[..i];
         let since = before.last().is_some_and(|w| w == "since")
@@ -492,6 +500,20 @@ fn factual_time(clause: &str, w: &[String], predicate: usize, standalone: bool) 
         if past && object.first().is_some_and(|w| past_verb(w)) {
             object = &object[1..];
         }
+        let first_clock = object.iter().position(|w| clock_token(w));
+        if let Some(first) = first_clock {
+            let rest = &object[first..];
+            if !rest
+                .iter()
+                .all(|w| clock_token(w) || ["and", "utc", "cet", "z"].contains(&w.as_str()))
+            {
+                return false;
+            }
+            object = &object[..first];
+            if object.last().is_some_and(|w| w == "at") {
+                object = &object[..object.len() - 1];
+            }
+        }
         past && nominal_object(object)
             || recurring
                 && !WEEKDAYS.contains(&raw[i].as_str())
@@ -499,8 +521,22 @@ fn factual_time(clause: &str, w: &[String], predicate: usize, standalone: bool) 
     })
 }
 
+fn clock_token(w: &str) -> bool {
+    let parts: Vec<_> = w.trim_end_matches('z').split(':').collect();
+    (2..=3).contains(&parts.len())
+        && parts.iter().enumerate().all(|(i, p)| {
+            (if i == 0 {
+                (1..=2).contains(&p.len())
+            } else {
+                p.len() == 2
+            }) && p.bytes().all(|b| b.is_ascii_digit())
+        })
+}
+
 fn schedule_word(w: &str) -> bool {
-    DURATIONS.contains(&w)
+    clock_token(w)
+        || w == "and"
+        || DURATIONS.contains(&w)
         || [
             "daily", "hourly", "every", "each", "per", "a", "utc", "cet", "z",
         ]
@@ -618,6 +654,24 @@ fn clauses(sentence: &str, asks: bool) -> Vec<(std::ops::Range<usize>, Kind)> {
     let mut spans = Vec::new();
     let mut start = 0;
     let mut word = None;
+    let clock_join = |left: &str, right: &str| {
+        let clean = |w: &str| {
+            w.trim_matches(|c: char| !c.is_alphanumeric() && c != ':')
+                .to_lowercase()
+        };
+        right.starts_with(char::is_whitespace)
+            && left
+                .split_whitespace()
+                .rev()
+                .take(2)
+                .map(clean)
+                .find(|w| !["utc", "cet", "z"].contains(&w.as_str()))
+                .is_some_and(|w| clock_token(&w))
+            && right
+                .split_whitespace()
+                .next()
+                .is_some_and(|w| clock_token(&clean(w)))
+    };
     let spaced = |at: usize| {
         sentence[..at].ends_with(char::is_whitespace)
             && sentence[at + 1..].starts_with(char::is_whitespace)
@@ -631,13 +685,16 @@ fn clauses(sentence: &str, asks: bool) -> Vec<(std::ops::Range<usize>, Kind)> {
             let w = sentence[from..at].to_lowercase();
             if from > start
                 && (CLAUSE_WORDS.contains(&w.as_str()) || DISCOURSE.contains(&w.as_str()))
+                && !(w == "and" && clock_join(&sentence[..from], &sentence[at..]))
             {
                 spans.push(start..from);
                 start = from;
             }
         }
         if (matches!(c, ',' | ';' | '—' | '–' | '(' | ')')
-            && !(c == ',' && grouped_comma(sentence, at)))
+            && !(c == ','
+                && (grouped_comma(sentence, at)
+                    || clock_join(&sentence[..at], &sentence[at + 1..]))))
             || (c == '-' && spaced(at))
         {
             spans.push(start..at);
