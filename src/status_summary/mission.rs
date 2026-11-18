@@ -1,5 +1,5 @@
 //! Stable purpose, derived from kickoff and human scope changes rather than status ticks.
-use super::{Input, load, update, worker::fingerprint};
+use super::{Input, worker::fingerprint};
 use crate::{
     graveyard::manifest::Agent,
     model::{Node, NodeKind},
@@ -25,8 +25,8 @@ pub struct Mission {
 impl Mission {
     pub fn stamp(&self, now: i64) -> String {
         format!(
-            "Mission · written {} min ago",
-            (now - self.updated_at_ms).max(0) / 60_000
+            "Mission · written {}",
+            crate::ui::clan_view::format_ago(now, self.updated_at_ms)
         )
     }
 }
@@ -36,6 +36,7 @@ impl Mission {
 pub struct State {
     pub summary: Option<Mission>,
     pub basis: String,
+    pub written_basis: String,
     pub kickoff: String,
     pub human_chars: u64,
     pub incorporated_chars: u64,
@@ -52,6 +53,7 @@ pub struct State {
 
 #[derive(Clone)]
 pub struct Evidence {
+    pub transcript: Option<PathBuf>,
     pub agent: Agent,
     pub kind: NodeKind,
     pub repo: String,
@@ -60,6 +62,32 @@ pub struct Evidence {
     pub task: Option<(String, String)>,
     pub task_started_ms: Option<i64>,
     pub risen: Option<crate::risen::RisenAgent>,
+}
+
+pub fn file(root: &Path, handle: &str) -> Result<PathBuf> {
+    Ok(super::file(root, handle)?.with_extension("mission.json"))
+}
+
+pub fn load(root: &Path, handle: &str) -> Result<State> {
+    match std::fs::read(file(root, handle)?) {
+        Ok(bytes) => Ok(serde_json::from_slice(&bytes)?),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(State::default()),
+        Err(e) => Err(e.into()),
+    }
+}
+
+pub fn update(root: &Path, handle: &str, edit: impl FnOnce(&mut State)) -> Result<()> {
+    std::fs::create_dir_all(root)?;
+    let path = file(root, handle)?;
+    let lock = std::fs::OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .open(path.with_extension("lock"))?;
+    lock.lock()?;
+    let mut state = load(root, handle)?;
+    edit(&mut state);
+    crate::lorekeeper::write_json(&path, &state)
 }
 
 pub fn eligible(node: &Node) -> bool {
@@ -82,21 +110,28 @@ impl State {
         if self.failed {
             return now - self.attempted_at_ms >= RETRY_MS;
         }
-        self.summary.as_ref().is_none_or(|s| {
-            self.human_chars.saturating_sub(self.incorporated_chars) >= SCOPE_CHARS
-                && now - s.updated_at_ms >= SCOPE_MS
-        })
+        self.basis != self.written_basis
+            || self.summary.as_ref().is_none_or(|s| {
+                self.human_chars.saturating_sub(self.incorporated_chars) >= SCOPE_CHARS
+                    && now - s.updated_at_ms >= SCOPE_MS
+            })
+    }
+
+    fn reset_evidence(&mut self) {
+        self.kickoff.clear();
+        self.human_chars = 0;
+        self.incorporated_chars = 0;
+        self.later.clear();
+        self.offset = 0;
+        self.size = 0;
+        self.modified = None;
     }
 
     fn reset_basis(&mut self, basis: String, kickoff: String) {
         if self.basis != basis {
-            let requested = self.requested;
-            *self = Self {
-                basis,
-                kickoff,
-                requested,
-                ..Self::default()
-            };
+            self.reset_evidence();
+            self.basis = basis;
+            self.kickoff = kickoff;
         }
     }
 
@@ -105,7 +140,7 @@ impl State {
             return;
         }
         if transcript_kickoff && self.kickoff.is_empty() {
-            self.basis = fingerprint(&format!("{:?}\0{text}", self.path));
+            self.basis = fingerprint(&text);
             self.kickoff = clip(&text, 3000, 1000);
         } else {
             self.human_chars += text.chars().count() as u64;
@@ -122,25 +157,19 @@ impl State {
         agent: Agent,
         transcript_kickoff: bool,
         after_ms: Option<i64>,
-        task_id: Option<&str>,
     ) -> Result<()> {
         let meta = path.metadata()?;
         let modified = meta.modified().ok();
-        if self.path.as_deref() != Some(path) || meta.len() < self.offset {
-            if transcript_kickoff {
-                let requested = self.requested;
-                *self = Self {
-                    requested,
-                    ..Self::default()
-                };
-            } else {
-                self.human_chars = 0;
-                self.incorporated_chars = 0;
-                self.later.clear();
+        let previous_basis = self.basis.clone();
+        let incorporated = self.incorporated_chars;
+        let reset = self.path.as_deref() != Some(path) || meta.len() < self.offset;
+        if reset {
+            let kickoff = self.kickoff.clone();
+            self.reset_evidence();
+            if !transcript_kickoff {
+                self.kickoff = kickoff;
             }
             self.path = Some(path.to_owned());
-            self.offset = 0;
-            self.modified = None;
         }
         if self.size == meta.len() && self.modified == modified {
             return Ok(());
@@ -163,27 +192,16 @@ impl State {
                     .and_then(crate::orca::parse_timestamp_ms)
                     .is_some_and(|at| at < after)
             });
-            crate::graveyard::transcript::each_said(
-                serde_json::to_vec(&record)?.as_slice(),
-                agent,
-                |said| {
-                    if before_task {
-                        return;
-                    }
-                    if let crate::graveyard::transcript::Said::Person(text) = said {
-                        if text.starts_with("You are working inside Orca, a multi-agent IDE.")
-                            && task_id
-                                .is_some_and(|id| text.contains(&format!("Your task ID is: {id}")))
-                        {
-                            self.human_chars = 0;
-                            self.incorporated_chars = 0;
-                            self.later.clear();
-                        }
-                        self.person(&record, text, transcript_kickoff);
-                    }
-                },
-            )?;
+            if !before_task
+                && let Some(crate::graveyard::transcript::Said::Person(text)) =
+                    crate::graveyard::transcript::said_record(&record, agent)
+            {
+                self.person(&record, text, transcript_kickoff);
+            }
             self.offset += bytes as u64;
+        }
+        if reset && self.basis == previous_basis {
+            self.incorporated_chars = incorporated;
         }
         self.size = meta.len();
         self.modified = modified;
@@ -200,25 +218,28 @@ fn filter_blocks(record: &mut serde_json::Value) {
             .and_then(serde_json::Value::as_array_mut)
         {
             blocks.retain(|block| {
-                block["text"].as_str().is_none_or(|text| {
-                    text.starts_with("You are working inside Orca, a multi-agent IDE.")
-                        || !automated(&provenance, text)
-                })
+                block["text"]
+                    .as_str()
+                    .is_none_or(|text| !automated(&provenance, text))
             });
         }
     }
 }
 
 fn automated(record: &serde_json::Value, text: &str) -> bool {
+    let text = text.trim_start();
+    let preamble: String = text.chars().take(200).collect();
     crate::chat::agent_traffic::is_agent_traffic(record, text)
-        || [
-            "Envoy:",
-            "Karl did it:",
-            "Clan event:",
-            "You are working inside Orca, a multi-agent IDE.",
-        ]
-        .iter()
-        .any(|p| text.trim_start().starts_with(p))
+        || text.starts_with(&crate::envoy::relay::relay_prefix())
+        || text.starts_with(crate::inspector::mcp::PREFIX)
+        || text.strip_prefix("Coordinator (").is_some_and(|s| {
+            s.split_once("): ")
+                .is_some_and(|(name, _)| !name.is_empty() && !name.contains('\n'))
+        })
+        || preamble.contains("You are working inside Orca, a multi-agent IDE.")
+        || ["Envoy:", "Karl did it:", "Clan event:"]
+            .iter()
+            .any(|p| text.starts_with(p))
 }
 
 fn clip(text: &str, head: usize, tail: usize) -> String {
@@ -246,9 +267,10 @@ pub(super) fn prepare(root: &Path, input: &Input) -> Result<State> {
 
 fn prepare_at(root: &Path, input: &Input, graveyard: Option<&Path>) -> Result<State> {
     let evidence = input.mission.as_ref().context("Missing mission evidence")?;
-    let mut state = load(root, &input.handle)?.mission;
+    let mut state = load(root, &input.handle)?;
     let before = state.clone();
     let mut transcript_kickoff = true;
+    let mut after_ms = evidence.task_started_ms;
     if let Some((id, kickoff)) = &evidence.task {
         state.reset_basis(
             fingerprint(&format!("task:{id}\0{kickoff}")),
@@ -256,13 +278,13 @@ fn prepare_at(root: &Path, input: &Input, graveyard: Option<&Path>) -> Result<St
         );
         transcript_kickoff = false;
     } else if let Some(risen) = &evidence.risen {
+        after_ms = Some(risen.risen_at_ms);
         let basis = format!("risen:{}", risen.ghost_id);
         if state.basis != basis {
             let old = risen
                 .original_node_id
                 .strip_prefix("term:")
                 .and_then(|h| load(root, h).ok())
-                .map(|c| c.mission)
                 .filter(|s| s.summary.is_some());
             let kickoff = old
                 .as_ref()
@@ -277,30 +299,27 @@ fn prepare_at(root: &Path, input: &Input, graveyard: Option<&Path>) -> Result<St
                 .unwrap_or_default();
             state.reset_basis(basis, clip(&kickoff, 3000, 1000));
             state.summary = old.and_then(|s| s.summary);
+            if state.summary.is_some() {
+                state.written_basis = state.basis.clone();
+            }
         }
         transcript_kickoff = false;
     }
-    if let Some(path) = &input.transcript {
+    if let Some(path) = &evidence.transcript {
         state
-            .scan(
-                path,
-                evidence.agent,
-                transcript_kickoff,
-                evidence.task_started_ms,
-                evidence.task.as_ref().map(|(id, _)| id.as_str()),
-            )
+            .scan(path, evidence.agent, transcript_kickoff, after_ms)
             .unwrap_or_else(|e| log::warn!("mission transcript {}: {e}", input.handle));
     }
     if state != before {
         update(root, &input.handle, |c| {
-            state.requested |= c.mission.requested;
-            c.mission = state.clone();
+            state.requested |= c.requested;
+            *c = state.clone();
         })?;
     }
     Ok(state)
 }
 
-pub fn sanitize(text: &str) -> String {
+fn sanitize(text: &str) -> String {
     let text: String = text
         .chars()
         .filter(|c| !c.is_control() || c.is_whitespace())
@@ -332,7 +351,8 @@ fn prompt(input: &Input, state: &State) -> String {
         state.kickoff,
         state.later.join("\n\n")
     ));
-    if !state.requested
+    if state.basis == state.written_basis
+        && !state.requested
         && !state.retry_requested
         && let Some(previous) = &state.summary
     {
@@ -362,21 +382,28 @@ fn generate(cwd: &Path, evidence: &str) -> Result<(String, serde_json::Value)> {
 }
 
 pub(super) fn refresh(root: &Path, input: &Input, state: &State, now: i64) -> Result<()> {
-    update(root, &input.handle, |c| {
-        c.mission.attempted_at_ms = now;
-        c.mission.failed = true;
-        c.mission.retry_requested = state.requested || state.retry_requested;
-        c.mission.requested = false;
-    })?;
+    begin_attempt(root, &input.handle, state, now)?;
     let (text, _) = generate(&root.join("model-home"), &prompt(input, state))?;
     update(root, &input.handle, |c| {
-        c.mission.summary = Some(Mission {
+        c.summary = Some(Mission {
             text,
             updated_at_ms: crate::control::server::now_ms(),
         });
-        c.mission.incorporated_chars = state.human_chars;
-        c.mission.failed = false;
-        c.mission.retry_requested = false;
+        c.written_basis = state.basis.clone();
+        c.incorporated_chars = state.human_chars;
+        c.failed = false;
+        c.retry_requested = false;
+    })
+}
+
+fn begin_attempt(root: &Path, handle: &str, state: &State, now: i64) -> Result<()> {
+    update(root, handle, |c| {
+        c.attempted_at_ms = now;
+        c.failed = true;
+        c.retry_requested = state.requested || state.retry_requested;
+        if state.requested {
+            c.requested = false;
+        }
     })
 }
 

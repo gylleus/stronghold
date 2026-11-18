@@ -3,7 +3,8 @@
 2026-11-18 · myr-96y9
 
 The mission describes the conversation's responsibility above the current-step status. It
-remains visible when Status is collapsed. Its age and rewrite button remain separate from
+remains visible when Status is collapsed. Its age uses minutes, hours or days; these captures show a four-day-old mission.
+The age and rewrite button remain separate from
 status disclosure and age. No mission means no extra row.
 
 These fixture-only captures render the actual chat and terminal-details pane entry points
@@ -32,9 +33,9 @@ replacement, old-cache adoption, ghost-manifest fallback, transcript fallback, c
 incremental scanning, session changes, human-versus-automated evidence, mixed text blocks,
 legacy cache loading, output bounds, parked eligibility, UI placement and MCP exposure.
 
-Mutation checks both failed as expected: disabling the automated-traffic filter broke the
-kickoff assertion, and changing the scope threshold from 400 to 401 broke the exact-boundary
-due assertion. Both mutations were restored before the final gates.
+Mutation checks both failed as expected: removing the real Envoy relay-prefix filter
+counted 802 automated characters as human scope, and changing the scope threshold from
+400 to 401 broke the exact-boundary due assertion. Both mutations were restored before the final gates.
 
 The opt-in `live_model_probe` test scans three current local mapped conversations and invokes
 the same model command without writing their summary caches. It uses a temporary model cwd.
@@ -42,10 +43,38 @@ Its outputs and costs are reported only to the coordinator because they may iden
 A live probe exposed a model answering historical questions; explicit evidence delimiters and
 a closing mission-only instruction corrected that behavior.
 
-Final gates: `cargo fmt --check` passed; `cargo clippy --all-targets` passed with only the
-existing `src/ui/theme.rs` warning; `cargo test` passed (3,148 library tests, four packaging
-tests and 25 integration tests; 17 library tests and one doctest intentionally ignored).
-The final three model outputs were 188, 188 and 174 characters. Fresh-eyes and own final
-reviews are APPROVED, including explicit-rewrite failure retries.
+Rework regressions (REWORK-1):
+
+1. Mission evidence uses verified transcript mappings. Same-kickoff A→B→A switches,
+   including a shorter B, preserve the shown mission, incorporated scope and failure backoff.
+   Tests: `path_flips_with_same_kickoff_keep_mission_and_do_not_bill_again` and
+   `mission_does_not_use_the_status_only_transcript`.
+2. Mission state lives in `<handle>.mission.json` with `<handle>.mission.lock`, separate
+   from status files. Test: `legacy_status_writer_cannot_touch_the_mission_file` verifies
+   byte-for-byte preservation and round-trip loading.
+3. Traffic filtering references the real Envoy relay and inspector prefixes and recognises
+   `Coordinator (Name):` lines. Test:
+   `real_relay_and_inspector_prefixes_never_count_as_human_scope` includes a human-prose control.
+4. Risen evidence ignores messages before the rising timestamp. Test:
+   `adopted_old_mission_does_not_rewrite_for_pre_rising_history` uses 17 long historical messages
+   and an adopted mission older than an hour.
+5. Dispatch detection checks the first 200 characters, including Claude's wrapper; the
+   re-dispatch counter-reset block is removed. Test:
+   `wrapped_claude_dispatch_is_not_scope_but_later_human_words_are`.
+6. An attempt consumes only a rewrite request present in its prepared state. Test:
+   `rewrite_request_between_prepare_and_attempt_is_preserved`.
+7. Ages reuse the existing `format_ago` helper; `age_stamp_uses_minutes_hours_and_days`
+   checks minutes, hours and days. All twelve screenshots were recaptured and inspected.
+8. `sanitize` is private. The scanner calls the existing transcript parser's extracted
+   `said_record` helper directly, avoiding per-line reserialization and reparsing; the
+   Claude/Codex and mixed-block regressions cover this path.
+
+The generation prompt is unchanged by rework; no additional real-model probe was run.
+
+Rework gates: `cargo fmt --check` passed; `cargo clippy --all-targets` passed with only
+its pre-existing `src/ui/theme.rs` warning; `cargo test` passed (3,156 library tests,
+four packaging tests and 25 integration tests; 17 library tests and one doctest ignored).
+Fresh-eyes review and own final review are APPROVED. The deletion-only simplify pass
+removed the redundant dispatch-reset path, repeated trim and parser round trip.
 
 — Tarn Gistforge, Karl's AI agent

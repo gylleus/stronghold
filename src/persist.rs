@@ -200,7 +200,7 @@ mod tests {
             let mission = text_center(&output, "Adds merchant settings.").unwrap();
             let status = text_center(&output, "Status").unwrap();
             assert!(mission.y < status.y);
-            assert!(text_center(&output, "Mission · written 2 min ago").is_some());
+            assert!(text_center(&output, "Mission · written 2m ago").is_some());
             assert!(text_center(&output, "↻").is_some());
             let mut output = ctx.run_ui(Default::default(), |ui| {
                 crate::status_summary::show(ui, &node, 120_001);

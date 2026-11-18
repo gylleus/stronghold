@@ -26,7 +26,7 @@ fn main() {
         .into_iter()
         .find(|n| n.terminal_handle.is_some())
         .unwrap();
-    node.mission = Some(Mission { text: "Adds an option for merchants to keep cart products in recommendations; now making the toggle visible but disabled on non-personalized surfaces.".into(), updated_at_ms: 1 });
+    node.mission = Some(Mission { text: "Adds an option for merchants to keep cart products in recommendations; now making the toggle visible but disabled on non-personalized surfaces.".into(), updated_at_ms: 120_001 - 4 * 86_400_000 });
     node.status_summary = Some(Summary {
         text: "Checking the disabled toggle in the preview. Next: finish the review.".into(),
         updated_at_ms: 60_001,

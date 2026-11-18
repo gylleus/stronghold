@@ -165,7 +165,11 @@ impl HeadlessControl {
                 .terminal_handle
                 .as_deref()
                 .and_then(|h| crate::status_summary::load(&root, h).ok());
-            node.mission = cached.as_ref().and_then(|c| c.mission.summary.clone());
+            node.mission = node
+                .terminal_handle
+                .as_deref()
+                .and_then(|h| crate::status_summary::mission::load(&root, h).ok())
+                .and_then(|c| c.summary);
             node.status_summary = cached
                 .and_then(|c| c.summary(now).cloned())
                 .or_else(|| crate::status_summary::activity(node));

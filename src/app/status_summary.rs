@@ -25,6 +25,11 @@ impl StrongholdApp {
                 Input {
                     mission: crate::status_summary::mission::eligible(node).then(|| {
                         crate::status_summary::mission::Evidence {
+                            transcript: self
+                                .claude_data
+                                .as_ref()
+                                .and_then(|c| c.prompt_conversation_path(handle))
+                                .map(std::path::Path::to_owned),
                             agent: match node.agent {
                                 Some(crate::orca::AgentIdentity::Codex) => {
                                     crate::graveyard::manifest::Agent::Codex

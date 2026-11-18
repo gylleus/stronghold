@@ -53,8 +53,6 @@ pub fn bounded(text: &str) -> String {
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct Cached {
-    #[serde(default)]
-    pub mission: mission::State,
     pub automatic: Option<Summary>,
     pub explicit: Option<Summary>,
     pub attempted_at_ms: i64,
@@ -131,6 +129,7 @@ pub struct Input {
 pub struct Service {
     root: PathBuf,
     pub cache: BTreeMap<String, Cached>,
+    missions: BTreeMap<String, mission::State>,
     last_scan: Instant,
     last_launch: Instant,
     running: Option<mpsc::Receiver<()>>,
@@ -141,6 +140,7 @@ impl Service {
         Self {
             root: data.join("status-summaries"),
             cache: BTreeMap::new(),
+            missions: BTreeMap::new(),
             last_scan: Instant::now() - Duration::from_secs(10),
             last_launch: Instant::now() - Duration::from_secs(60),
             running: None,
@@ -172,16 +172,19 @@ impl Service {
             };
             match load(&self.root, handle) {
                 Ok(cached) => {
-                    changed |= self.cache.get(handle).and_then(|c| c.summary(now))
-                        != cached.summary(now)
-                        || self
-                            .cache
-                            .get(handle)
-                            .and_then(|c| c.mission.summary.as_ref())
-                            != cached.mission.summary.as_ref();
+                    changed |=
+                        self.cache.get(handle).and_then(|c| c.summary(now)) != cached.summary(now);
                     self.cache.insert(handle.into(), cached);
                 }
                 Err(e) => log::warn!("status summary cache: {e}"),
+            }
+            match mission::load(&self.root, handle) {
+                Ok(state) => {
+                    changed |= self.missions.get(handle).and_then(|m| m.summary.as_ref())
+                        != state.summary.as_ref();
+                    self.missions.insert(handle.into(), state);
+                }
+                Err(e) => log::warn!("mission cache: {e}"),
             }
         }
         if self.running.is_none() {
@@ -238,8 +241,8 @@ impl Service {
             node.mission = node
                 .terminal_handle
                 .as_ref()
-                .and_then(|h| self.cache.get(h))
-                .and_then(|c| c.mission.summary.clone());
+                .and_then(|h| self.missions.get(h))
+                .and_then(|c| c.summary.clone());
             node.status_summary = node
                 .terminal_handle
                 .as_ref()
@@ -325,7 +328,7 @@ fn show_mission(ui: &mut eframe::egui::Ui, node: &Node, now: i64, rewrite: bool)
             && let Some(handle) = &node.terminal_handle
         {
             let root = crate::claude::hook::data_dir().join("status-summaries");
-            if let Err(e) = update(&root, handle, |c| c.mission.requested = true) {
+            if let Err(e) = mission::update(&root, handle, |c| c.requested = true) {
                 log::warn!("mission rewrite request: {e}");
             }
         }

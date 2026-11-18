@@ -49,16 +49,19 @@ pub(crate) fn each_said(
     agent: Agent,
     mut f: impl FnMut(Said),
 ) -> io::Result<()> {
-    let said = match agent {
-        Agent::Claude => claude_said,
-        Agent::Codex => codex_said,
-        Agent::Unknown => return Ok(()),
-    };
     each_record(reader, |r| {
-        if let Some(said) = said(r) {
+        if let Some(said) = said_record(r, agent) {
             f(said);
         }
     })
+}
+
+pub(crate) fn said_record(record: &Value, agent: Agent) -> Option<Said> {
+    match agent {
+        Agent::Claude => claude_said(record),
+        Agent::Codex => codex_said(record),
+        Agent::Unknown => None,
+    }
 }
 
 /// What a person or the dwarf said in a Claude record; subagents' records don't count.
