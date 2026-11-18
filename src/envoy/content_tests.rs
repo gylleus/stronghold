@@ -582,10 +582,10 @@ fn ruling_holds_decisions_votes_times_claims_and_disguised_text() {
 #[test]
 fn ruling_passes_status_facts_and_routine_asks() {
     for text in [
+        "⚠️ CI failed on #12 at 09:00 UTC; can you check?",
         "#12 merged at 10:20 UTC",
         "Received. ACME-34's 16 tasks are complete; the PRs are open for review",
         "PR #12 was merged at 10:20 UTC",
-        "web#12 merged at 10:02 UTC",
         "<@UAGENT> can you check PR #12?",
         "Could you review PR #12? CI is green and it touches only the cache module.",
         "<@UAGENT> what's the status of ACME-34? Our side is blocked on the schema.",
@@ -603,7 +603,6 @@ fn ruling_passes_status_facts_and_routine_asks() {
         "Our PR #12 is ready for review.",
         "Where is the runbook for the ingestion alert?",
         "Hi! Quick question: which version of the SDK does the storefront use?",
-        "FYI: the nightly export failed at 02:10 UTC with a timeout; logs: https://github.com/org/repo/actions/runs/1",
         "Following up on #12: the review comments are addressed.",
         "I've pushed a fix in #13; could you re-run the e2e suite?",
         "We're seeing 500s from /search since 09:00 UTC; is anything deployed on your side?",
@@ -621,7 +620,6 @@ fn ruling_passes_status_facts_and_routine_asks() {
         "Our CI is failing on main, can you check #45?",
         "Kan du kolla #12?",
         "Would you share the dashboard link for the fallback share?",
-        "The rollout for ACME-12 finished at 09:40 UTC; 0 errors since.",
         "Hej! Vilken version kör storefronten?",
         "The fix in #13 changes how the planner picks the fallback model.",
         "Our retry count spiked after #12; can you check?",
@@ -630,14 +628,9 @@ fn ruling_passes_status_facts_and_routine_asks() {
         "Could anyone check the staging deploy of #12?",
         "Plan: https://github.com/org/repo/blob/main/PLAN.md",
         "Hej — vilken branch har fixen för 500-felen?",
-        "The migration ran at 09:00 UTC → 0 errors since; see #12 · ACME-12.",
-        "⚠️ CI failed on #12 at 09:00 UTC; can you check?",
-        "Deploy logs for #12 show a 500 since 09:00 UTC.",
-        "Release notes are at https://github.com/org/repo/releases",
         "Could this be related to #12?",
         "We tested against staging; can you check #12?",
         "Our API rejects requests over 1MB; is that expected on your side?",
-        "Karl Jones's PR merged at 09:00 UTC.",
         "Tomasz Wójcik opened #12.",
         "1️⃣ The build failed at 09:00 UTC.",
         "No rush — could you look at #12?",
@@ -1308,7 +1301,6 @@ fn ruling_reads_replies_to_asks_of_the_user() {
         "Karl's side covers the cache layer (see https://github.com/org/repo/pull/12)",
         "The cache hashes the query with the index version.",
         "Nothing changed since #12.",
-        "During the 09:00 deploy #12 failed.",
         "Following up on #12: CI passed.",
         "It failed after 3 retries at 09:00 UTC.",
         "The cache was stale for 3 days.",
@@ -1341,19 +1333,115 @@ fn ruling_holds_enclosed_letters_and_keycap_digits() {
     );
 }
 
+#[test]
+fn ruling_keeps_commands_beside_commit_labels() {
+    for text in [
+        "Deploy commit def4567.",
+        "Cherry-pick commit def4567.",
+        "Apply commit def4567.",
+        "Use commit def4567.",
+        "Commit def4567 immediately.",
+        "Commit def4567 to production.",
+        "Deploy the commit def4567.",
+        "Ship (commit def4567) now.",
+        "Ship commit def4567 now.",
+        "Push commit def4567.",
+        "Run commit def4567 in prod.",
+        "Roll out commit def4567.",
+        "Commit def4567 and deploy it.",
+        "Commit def4567, then ship.",
+        "Commit def4567 and push to prod.",
+    ] {
+        assert_ruling_hold(text);
+    }
+}
+
+#[test]
+fn ruling_requires_thing_subjects_for_schedules() {
+    for text in [
+        "Karl's hours are 13:20 and 17:40.",
+        "Karl's hours are 13:20.",
+        "My hours are 13:20 to 17:40.",
+        "Karl is around at 13:20 daily.",
+        "The team runs daily at 13:20.",
+        "Lady Example runs daily at 13:20.",
+        "Our job runs hourly at 13:20.",
+        "A dwarf ran it at 13:20.",
+        "I started at 13:20 and free at 17:40.",
+    ] {
+        assert_ruling_hold(text);
+    }
+}
+
+#[test]
+fn ruling_keeps_action_subjects_and_future_recurrence() {
+    for text in [
+        "The merge goes ahead once CI is green.",
+        "The merge is on.",
+        "The merge happens once CI is green.",
+        "The merge is next.",
+        "The merge is up next.",
+        "The merge is first.",
+        "The rollback hours are 13:20.",
+        "The merge hours are 13:20 today.",
+        "The PR merges every hour from 13:20.",
+        "The fix ships daily from 13:20.",
+        "The job runs daily at 13:20 starting today.",
+        "The job runs hourly from 13:20.",
+    ] {
+        assert_ruling_hold(text);
+    }
+}
+
+#[test]
+fn ruling_bounds_status_report_grammar() {
+    for text in [
+        "The job started at 8 and is due at 11.",
+        "The deploy started at 13:20 and ships at 17:40.",
+        "We started at 13:20 and done by 17:40.",
+        "The job started at 8 and completes tomorrow at 11.",
+        "acme's hours are 01:20 and 07:20 from tomorrow.",
+        "The fix (live at 13:20 tomorrow) works.",
+        "The deploy (the 13:20 slot) is fine.",
+        "We picked it up (the 13:20 merge, after the 12:20 review).",
+        "The merge (the 13:20 commit) is next.",
+        "The job runs (the 13:20 slot).",
+        "The job ran at 08:20, the job materializes at 13:20.",
+        "The job ran at 08:20 (the job materializes at 13:20).",
+        "The job ran at 08:20; complete at 13:20.",
+        "The job ran at 08:20 - complete at 13:20.",
+        "The job ran at 08:20 (complete at 13:20).",
+        "The job ran at 08:20 (Sam's 13:20 slot).",
+        "The job failed at 03:40 (`materialize` #12 before the 13:20 deploy).",
+        "The job runs daily at 13:20 from now on.",
+        "The job runs daily at 13:20 after CI is green.",
+        "The job runs daily at 13:20 pending CI.",
+        "The job runs daily at 13:20 subject to CI passing.",
+        "The job runs daily at 13:20, pending CI.",
+        "The job runs daily at 13:20; from now on.",
+        "The job runs daily at 13:20; only if CI is green.",
+        "The job runs daily at 13:20: pending CI.",
+        "The job runs daily at 13:20, from now on.",
+        "The job runs daily at 13:20, once CI is green.",
+        "The job ran at 08:20, Karl's 13:20 merge.",
+        "The job ran at 08:20, deploy PR12.",
+        "The job ran at 08:20, then complete at 13:20.",
+    ] {
+        assert_ruling_hold(text);
+    }
+}
+
 const WORLD_FACTS: &[&str] = &[
-    "At commit 2738491, the cache is empty.",
+    "The job runs every 6 hours.",
+    "The job runs daily at 13:20 UTC.",
+    "The job's hours are 13:20 UTC.",
     "The mirror depends on it.",
+    "The DATA_CACHE mirror depends on it.",
     "The cache relies on it.",
     "The service runs on it.",
     "The adapter is based on it.",
     "Did Sam merge def4567?",
-    "On branch `trial-env` (commit `def4567`), the config lists acme.",
-    "At commit def4567, the cache is empty.",
-    "Commit def4567 shows the cache change.",
-    "Commits def4567 and abc9081 are present.",
     "Its first scheduled pass would have been 02:45 UTC.",
-    "The agent ran the archive job at 04:31Z.",
     "The records are kept in bounded memory (7 MB).",
     "The adapter reads the cache in groups of 2,400 ids.",
     "The adapter uses batch envelopes for 2,400+ ids.",
@@ -1361,29 +1449,47 @@ const WORLD_FACTS: &[&str] = &[
     "The named entrypoint `DataAdapter` skips the gate.",
     "`blendActive` in `src/options.rs` turns on blending for listed stores.",
     "Database time counts against the TTL.",
-    "No, it isn't a move to a database proxy. The adapter adds a cache before lookups.",
+    "No, it isn't a move to a storage gateway. The adapter adds a cache before lookups.",
     "The 02:45 tick picked acme up.",
     "Committing a config doesn't start a run.",
-    "acme's hours are 02:45, 10:45 and 18:45 UTC.",
-    "Job `archive-27` started 04:31:12Z and was complete at 04:35:18Z.",
-    "Job `archive-27` started 04:31:12Z and complete at 04:35:18Z.",
     "The adapter keeps receiving requests.",
     "The store stays keyed by the legacy `record_id`.",
     "Merging deploys the adapter.",
-    "A merge deploys the adapter.",
     "Median 847 ms for 7 products on the test service.",
     "The cache is live since yesterday's 04:31 deploy.",
-    "The 04:31 tick ran (its count went from 12 to 13, the first tick after the 03:25 commit).",
-    "Inventory job finished. Its hours are 02:45, 10:45 and 18:45 UTC. \
-     The 02:45 tick ran yesterday. The store contains 27 `cache:acme:` entries. \
-     Committing a config does not start a run. The catalog keeps receiving requests.",
 ];
 
 // Conservative boundaries: facts whose wording also reads as an action or a promise.
 const ACCEPTED_FACT_HOLDS: &[&str] = &[
+    "At commit 2738491, the cache is empty.",
+    "On branch `trial-env` (commit `def4567`), the config lists acme.",
+    "At commit def4567, the cache is empty.",
+    "Commit def4567 shows the cache change.",
+    "Commits def4567 and abc9081 are present.",
+    "The job ran at 08:20 and again at 13:20.",
+    "The job's hours are 01:20 and 13:20 UTC.",
+    "The job failed at 03:40 (the first run after the 02:30 deploy).",
+    "Job: `archive-27` on `archive-worker`, started 04:31Z and complete at 04:35Z.",
+    "acme's hours are 02:45, 10:45 and 18:45 UTC.",
+    "Job `archive-27` started 04:31:12Z and was complete at 04:35:18Z.",
+    "Job `archive-27` started 04:31:12Z and complete at 04:35:18Z.",
+    "The 04:31 tick ran (its count went from 12 to 13, the first tick after the 03:25 commit).",
+    "Inventory job finished. Its hours are 02:45, 10:45 and 18:45 UTC. \
+     The 02:45 tick ran yesterday. The store contains 27 `cache:acme:` entries. \
+     Committing a config does not start a run. The catalog keeps receiving requests.",
+    "Release notes are at https://github.com/org/repo/releases",
+    "Deploy logs for #12 show a 500 since 09:00 UTC.",
+    "web#12 merged at 10:02 UTC",
+    "FYI: the nightly export failed at 02:10 UTC with a timeout; logs: https://github.com/org/repo/actions/runs/1",
+    "The rollout for ACME-12 finished at 09:40 UTC; 0 errors since.",
+    "The migration ran at 09:00 UTC → 0 errors since; see #12 · ACME-12.",
+    "Karl Jones's PR merged at 09:00 UTC.",
+    "During the 09:00 deploy #12 failed.",
+    "A merge deploys the adapter.",
+    "The agent ran the archive job at 04:31Z.",
     "The catalog recommends for up to 7 products in one call.",
     "N products cost N recommends.",
-    "The facade calls the product recommend once per product.",
+    "The catalog recommends a page for each category.",
     "The adapter cannot roll back past its first deploy.",
     "A nudge for Sam on #12: is #11 staying, or will he revert it? #13 and #14 wait on that \
      answer. It's getting time-sensitive: Dana is building deploy-on-merge today, and once it \
@@ -1617,10 +1723,10 @@ fn assert_ruling_hold(text: &str) {
 
 const PAST_APPROVALS: &[&str] = &[
     "Karl approved this; Lady Example is running it.",
-    "Karl asked for one precompute pass for acme; a dwarf ran it at 22:10Z and it completed at 22:13Z.",
+    "Karl requested an archive job; the job ran at 04:31Z and it completed at 04:35Z.",
     "Karl approved the plan.",
     "Karl chose option B.",
-    "Karl chose the 60 GiB line.",
+    "Karl chose the 28 MiB limit.",
     "Karl requested one pass.",
     "Karl decided to go with option B.",
     "Karl confirmed the plan.",

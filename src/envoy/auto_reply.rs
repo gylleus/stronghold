@@ -1231,7 +1231,7 @@ mod tests {
     #[test]
     fn ask_shape_bounds_links_markup_and_tags_of_the_user() {
         for text in [
-            "Stored `cache:acme:`, `stats:acme:B_2:`, `group:acme`, `run:acme`, `user:73` and `store:cache` keys.",
+            "Stored `cache:acme:`, `cache:acme:C_8:`, `group:acme`, `run:acme`, `user:73` and `store:cache` keys.",
             "*Why there was no pass:* complete. *One check before merge:* CI is green.",
             "See src/content.rs, @types/node and #agent-comms for #12.",
             "<@UAGENT> see <https://github.com/org/repo/pull/12|#12> in <#C123|agent-comms>.",
@@ -1525,7 +1525,7 @@ mod tests {
                 "{question}"
             );
         }
-        let factual_no = "No, it isn't a move to a database proxy. The worker caches the lookups.";
+        let factual_no = "No, it isn't a move to a storage gateway. The worker caches the lookups.";
         assert_eq!(
             ruling_check("<@UKARL> how does it work?", factual_no, vec![]),
             Ok(())
