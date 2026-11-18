@@ -280,6 +280,8 @@ pub struct AgentView {
     pub preview: Option<String>,
     #[serde(default)]
     pub status_summary: Option<crate::status_summary::Summary>,
+    #[serde(default)]
+    pub mission: Option<crate::status_summary::mission::Mission>,
 }
 
 /// What a waiting node asks for.
@@ -839,6 +841,7 @@ fn agent_view(node: &Node, snapshot: &ClanSnapshot, inputs: &ViewInputs<'_>) -> 
         dispatch_status: node.dispatch_status.as_ref().map(|s| s.to_string()),
         preview,
         status_summary: node.status_summary.clone(),
+        mission: node.mission.clone(),
     }
 }
 

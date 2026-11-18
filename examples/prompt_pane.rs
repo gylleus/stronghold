@@ -147,6 +147,7 @@ fn main() {
         };
         let node = Node {
             status_summary: None,
+            mission: None,
             id: NodeId::terminal("fixture"),
             kind: NodeKind::Worker,
             label: "Chat-first dwarf".into(),

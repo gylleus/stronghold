@@ -477,7 +477,7 @@ pub fn details_panel(
         super::worktree_card::show(ui, card, false);
         ui.add_space(4.0);
     }
-    crate::status_summary::show(ui, node, now_ms);
+    crate::status_summary::show_pane(ui, node, now_ms);
     header(ui, node, screen, handle.is_some(), usage, now_ms);
     response
 }
@@ -2139,6 +2139,7 @@ mod tests {
     fn node(kind: NodeKind, live: bool, handle: Option<&str>) -> Node {
         Node {
             status_summary: None,
+            mission: None,
             id: NodeId("n".into()),
             kind,
             label: "n".into(),

@@ -442,6 +442,7 @@ mod tests {
     fn node(id: NodeId, label: &str) -> Node {
         Node {
             status_summary: None,
+            mission: None,
             id,
             kind: NodeKind::Worker,
             label: label.into(),

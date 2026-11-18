@@ -11,6 +11,7 @@ const NOW: i64 = 1_790_000_000_000;
 fn node(id: NodeId, kind: NodeKind, handle: Option<&str>) -> Node {
     Node {
         status_summary: None,
+        mission: None,
         label: id.0.clone(),
         id,
         kind,

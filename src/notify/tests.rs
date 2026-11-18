@@ -146,6 +146,7 @@ fn whip_titles_parse_to_handles() {
 fn node(id: &str, handle: Option<&str>, live: bool, state: NodeState) -> Node {
     Node {
         status_summary: None,
+        mission: None,
         id: NodeId(id.into()),
         kind: NodeKind::Terminal,
         label: format!("label {id}"),

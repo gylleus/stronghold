@@ -161,10 +161,16 @@ impl HeadlessControl {
         let mut snapshot = ClanSnapshot::build(&data, now);
         let root = crate::claude::hook::data_dir().join("status-summaries");
         for node in &mut snapshot.nodes {
-            node.status_summary = node
+            let cached = node
                 .terminal_handle
                 .as_deref()
-                .and_then(|h| crate::status_summary::load(&root, h).ok())
+                .and_then(|h| crate::status_summary::load(&root, h).ok());
+            node.mission = node
+                .terminal_handle
+                .as_deref()
+                .and_then(|h| crate::status_summary::mission::load(&root, h).ok())
+                .and_then(|c| c.current().cloned());
+            node.status_summary = cached
                 .and_then(|c| c.summary(now).cloned())
                 .or_else(|| crate::status_summary::activity(node));
         }

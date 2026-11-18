@@ -35,7 +35,7 @@ pub(crate) mod store;
 pub mod summon;
 #[cfg(test)]
 pub(crate) mod tests;
-mod transcript;
+pub(crate) mod transcript;
 pub mod watch;
 
 use std::collections::BTreeSet;

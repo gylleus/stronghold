@@ -306,6 +306,7 @@ pub fn live_node(handle: &str, label: &str) -> super::app::model::Node {
         released_at_ms: None,
         parked_at_ms: None,
         status_summary: None,
+        mission: None,
     }
 }
 

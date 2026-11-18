@@ -1177,6 +1177,7 @@ fn auxiliary_failures_do_not_prevent_recording_a_new_live_dwarf() {
         last_output_ms: None,
         preview: None,
         status_summary: None,
+        mission: None,
         state: NodeState::Working,
         worker_state: None,
         dispatch_status: None,

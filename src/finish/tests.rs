@@ -160,6 +160,7 @@ mod clan {
     fn node(kind: NodeKind) -> Node {
         Node {
             status_summary: None,
+            mission: None,
             id: NodeId("term:t1".into()),
             kind,
             label: "dwarf".into(),

@@ -14,6 +14,7 @@ use stronghold::{
 fn node(name: &str, kind: NodeKind, state: NodeState) -> Node {
     Node {
         status_summary: None,
+        mission: None,
         id: NodeId(name.into()),
         kind,
         label: name.into(),

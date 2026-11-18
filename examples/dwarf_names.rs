@@ -28,6 +28,7 @@ fn main() {
             kind: NodeKind::Terminal,
             label: name.into(),
             status_summary: None,
+            mission: None,
             terminal_handle: None,
             live: true,
             run_id: None,

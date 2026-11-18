@@ -172,6 +172,10 @@ mod tests {
             updated_at_ms: 1,
             source: "auto".into(),
         });
+        node.mission = Some(crate::status_summary::mission::Mission {
+            text: "Adds merchant settings.".into(),
+            updated_at_ms: 1,
+        });
         let mut storage = MemoryStorage::default();
         let mut state = PersistedState::default();
         assert!(!state.summary_collapsed);
@@ -193,11 +197,23 @@ mod tests {
                 collapsed
             );
             assert!(text_center(&output, "updated 2 min ago · auto").is_some());
+            let mission = text_center(&output, "Adds merchant settings.").unwrap();
+            let status = text_center(&output, "Status").unwrap();
+            assert!(mission.y < status.y);
+            assert!(text_center(&output, "Mission · written 2m ago").is_some());
+            assert!(text_center(&output, "↻").is_some());
             let mut output = ctx.run_ui(Default::default(), |ui| {
                 crate::status_summary::show(ui, &node, 120_001);
             });
             output.textures_delta.clear();
             assert!(text_center(&output, "Checking CI. Next: handoff.").is_some());
+            assert!(
+                text_center(&output, "Adds merchant settings.").unwrap().y
+                    < text_center(&output, "Checking CI. Next: handoff.")
+                        .unwrap()
+                        .y
+            );
+            assert!(text_center(&output, "↻").is_none());
         }
         storage
             .0

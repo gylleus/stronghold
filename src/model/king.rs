@@ -57,6 +57,7 @@ pub(super) fn king_node(nodes: &[Node]) -> Node {
     };
     Node {
         status_summary: None,
+        mission: None,
         id: NodeId::king(),
         kind: NodeKind::King,
         label: KING_LABEL.to_string(),

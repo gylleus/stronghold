@@ -12,7 +12,54 @@ impl StrongholdApp {
             .filter(|n| n.live && n.terminal_handle.is_some() && n.agent.is_some())
             .map(|node| {
                 let handle = node.terminal_handle.as_deref().unwrap();
+                let task = (node.kind == crate::model::NodeKind::Worker)
+                    .then(|| {
+                        self.data
+                            .as_ref()?
+                            .tasks
+                            .values()
+                            .flatten()
+                            .find(|t| Some(&t.id) == node.task_id.as_ref())
+                    })
+                    .flatten();
                 Input {
+                    mission: crate::status_summary::mission::eligible(node).then(|| {
+                        crate::status_summary::mission::Evidence {
+                            transcript: self
+                                .claude_data
+                                .as_ref()
+                                .and_then(|c| c.prompt_conversation_path(handle))
+                                .map(std::path::Path::to_owned),
+                            agent: match node.agent {
+                                Some(crate::orca::AgentIdentity::Codex) => {
+                                    crate::graveyard::manifest::Agent::Codex
+                                }
+                                _ => crate::graveyard::manifest::Agent::Claude,
+                            },
+                            kind: node.kind,
+                            repo: crate::ui::sidebar::node_repo(node, snapshot),
+                            branch: node.branch.clone().unwrap_or_default(),
+                            objective: snapshot
+                                .runs
+                                .iter()
+                                .find(|r| Some(&r.id) == node.run_id.as_ref())
+                                .and_then(|r| r.objective.clone()),
+                            task_started_ms: task
+                                .and_then(|t| t.created_at.as_ref())
+                                .and_then(|t| t.epoch_ms()),
+                            task: task.map(|t| {
+                                (
+                                    t.id.clone(),
+                                    format!(
+                                        "{}\n{}",
+                                        t.task_title.as_deref().unwrap_or_default(),
+                                        t.spec.as_deref().unwrap_or_default()
+                                    ),
+                                )
+                            }),
+                            risen: self.risen.get(&node.id).cloned(),
+                        }
+                    }),
                     active: eligible(node),
                     handle: handle.into(),
                     label: node.label.clone(),

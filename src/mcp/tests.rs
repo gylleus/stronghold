@@ -3770,13 +3770,24 @@ fn progress_summary_is_exposed_in_get_and_list_agents() {
         source: "auto".into(),
     };
     view.agents[0].status_summary = Some(summary.clone());
+    view.agents[0].mission = Some(crate::status_summary::mission::Mission {
+        text: "Adds merchant settings.".into(),
+        updated_at_ms: NOW - 120_000,
+    });
     let id = view.agents[0].id.clone();
     let mut server = McpServer::new(HeadlessControl::from_view(view, Arc::new(Screens)));
     let one = call(&mut server, "get_agent", json!({"id":id,"screen":false}));
     assert!(one.to_string().contains("Waiting on CI"));
+    assert!(
+        text(&one).find("Mission: Adds merchant settings.").unwrap()
+            < text(&one).find("Status:").unwrap()
+    );
     let many = call(&mut server, "list_agents", json!({}));
     assert!(many.to_string().contains("Waiting on CI"));
     assert!(many.to_string().contains("updated_at_ms"));
+    assert!(text(&many).contains("| mission | status |"));
+    assert!(many.to_string().contains("Adds merchant settings."));
+    assert!(many.to_string().contains("mission"));
 }
 
 #[test]
