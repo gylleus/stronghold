@@ -169,7 +169,7 @@ impl HeadlessControl {
                 .terminal_handle
                 .as_deref()
                 .and_then(|h| crate::status_summary::mission::load(&root, h).ok())
-                .and_then(|c| c.summary);
+                .and_then(|c| c.current().cloned());
             node.status_summary = cached
                 .and_then(|c| c.summary(now).cloned())
                 .or_else(|| crate::status_summary::activity(node));

@@ -45,8 +45,9 @@ a closing mission-only instruction corrected that behavior.
 
 Rework regressions (REWORK-1):
 
-1. Mission evidence uses verified transcript mappings. Same-kickoff A→B→A switches,
-   including a shorter B, preserve the shown mission, incorporated scope and failure backoff.
+1. Mission evidence uses verified transcript mappings. Same-kickoff A→B→A switches
+   preserve the stored mission and retry timing. The fix-in-place changes below supersede
+   the shorter-B incorporation policy and stale-mission visibility.
    Tests: `path_flips_with_same_kickoff_keep_mission_and_do_not_bill_again` and
    `mission_does_not_use_the_status_only_transcript`.
 2. Mission state lives in `<handle>.mission.json` with `<handle>.mission.lock`, separate
@@ -76,5 +77,25 @@ its pre-existing `src/ui/theme.rs` warning; `cargo test` passed (3,156 library t
 four packaging tests and 25 integration tests; 17 library tests and one doctest ignored).
 Fresh-eyes review and own final review are APPROVED. The deletion-only simplify pass
 removed the redundant dispatch-reset path, repeated trim and parser round trip.
+
+Fix-in-place follow-up:
+
+- `State::current` hides a mission whose written basis differs from current evidence in the
+  app and MCP fallback. A new basis bypasses an earlier failure; `attempted_basis` ensures
+  a failed attempt on that new basis still backs off. Test:
+  `new_task_hides_previous_mission_and_bypasses_old_failure_once`, including Service/AgentView.
+- A path change restores only `incorporated.min(human_chars)`, allowing a new 400-character
+  redirect to count after a clear/resume. Test:
+  `redirect_after_session_change_counts_from_the_new_transcript`.
+- Traffic recognition accepts coordinator names with or without parentheses within 80
+  characters and strips a leading pasted-content opening tag. Test:
+  `bare_coordinator_and_pasted_relay_are_not_human_scope`, with a human-prose control.
+
+Follow-up gates: `cargo fmt --check` PASS; `cargo clippy --all-targets` PASS with only
+the known theme warning; `cargo test` PASS (3159 library, four packaging, 25 integration;
+17 library tests and one doctest ignored). Own final diff review APPROVED.
+
+The valid-mission renderer and fixture output are unchanged; the existing screenshots remain
+representative. No model prompt change or additional model call.
 
 — Tarn Gistforge, Karl's AI agent

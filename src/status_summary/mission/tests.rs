@@ -385,7 +385,7 @@ fn path_flips_with_same_kickoff_keep_mission_and_do_not_bill_again() {
     let b = dir.path().join("b.jsonl");
     let transcript = person("Adds settings") + &person(&"Human scope. ".repeat(50));
     std::fs::write(&a, &transcript).unwrap();
-    std::fs::write(&b, person("Adds settings")).unwrap();
+    std::fs::write(&b, &transcript).unwrap();
     let mut s = State::default();
     s.scan(&a, Agent::Claude, true, None).unwrap();
     let mission = Mission {
@@ -408,7 +408,7 @@ fn path_flips_with_same_kickoff_keep_mission_and_do_not_bill_again() {
     s.scan(&b, Agent::Claude, true, None).unwrap();
     assert_eq!(s.summary, Some(mission));
     assert_ne!(s.basis, s.written_basis);
-    assert!(!s.due(2 * SCOPE_MS + RETRY_MS - 1));
+    assert!(s.due(2 * SCOPE_MS + 1));
     assert!(s.due(2 * SCOPE_MS + RETRY_MS));
     assert!(!prompt(&input(None), &s).contains("Previous mission:"));
 }
@@ -565,4 +565,111 @@ fn mission_does_not_use_the_status_only_transcript() {
     let s = prepare(dir.path(), &i).unwrap();
     assert!(s.kickoff.is_empty());
     assert!(!s.due(SCOPE_MS));
+}
+
+#[test]
+fn new_task_hides_previous_mission_and_bypasses_old_failure_once() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut s = state();
+    s.summary = Some(Mission {
+        text: "Old task mission".into(),
+        updated_at_ms: 1,
+    });
+    s.failed = true;
+    s.attempted_at_ms = 100;
+    s.attempted_basis = s.basis.clone();
+    update(dir.path(), "fixture", |saved| *saved = s).unwrap();
+    let mut i = input(None);
+    i.mission.as_mut().unwrap().task = Some(("new-task".into(), "Fixes the new task".into()));
+    let prepared = prepare(dir.path(), &i).unwrap();
+    assert!(prepared.current().is_none());
+    assert!(prepared.due(101));
+    assert!(load(dir.path(), "fixture").unwrap().current().is_none());
+
+    let data = crate::clan::ClanData {
+        terminals: vec![crate::orca::Terminal {
+            handle: "fixture".into(),
+            agent_identity: Some(crate::orca::AgentIdentity::Claude),
+            ..Default::default()
+        }],
+        ..Default::default()
+    };
+    let mut snapshot = crate::model::ClanSnapshot::build(&data, 101);
+    let mut service = super::super::Service::new(dir.path());
+    service.missions.insert("fixture".into(), prepared.clone());
+    service.apply(&mut snapshot.nodes, 101);
+    let view = crate::control::view::StatusView::build(&crate::control::view::ViewInputs {
+        snapshot: Some(&snapshot),
+        data: Some(&data),
+        claude: None,
+        whip_status: &Default::default(),
+        whip_settings: &Default::default(),
+        whip_log: vec![],
+        quotas: &Default::default(),
+        alerts: &[],
+        selected: None,
+        selection: vec![],
+        filter: &Default::default(),
+        whip_settings_open: false,
+        now_ms: 101,
+    });
+    assert!(snapshot.nodes.iter().all(|node| node.mission.is_none()));
+    assert!(view.find_agent("term:fixture").unwrap().mission.is_none());
+    begin_attempt(dir.path(), "fixture", &prepared, 101).unwrap();
+    let failed = load(dir.path(), "fixture").unwrap();
+    assert!(!failed.due(102));
+    assert!(failed.due(101 + RETRY_MS));
+}
+
+#[test]
+fn redirect_after_session_change_counts_from_the_new_transcript() {
+    let dir = tempfile::tempdir().unwrap();
+    let a = dir.path().join("before.jsonl");
+    let b = dir.path().join("after.jsonl");
+    std::fs::write(
+        &a,
+        person("Adds settings") + &person(&"Old human scope. ".repeat(100)),
+    )
+    .unwrap();
+    std::fs::write(&b, person("Adds settings")).unwrap();
+    let mut s = State::default();
+    s.scan(&a, Agent::Claude, true, None).unwrap();
+    s.summary = Some(Mission {
+        text: "Adds settings".into(),
+        updated_at_ms: 1,
+    });
+    s.written_basis = s.basis.clone();
+    s.incorporated_chars = s.human_chars;
+    s.scan(&b, Agent::Claude, true, None).unwrap();
+    assert_eq!(s.incorporated_chars, 0);
+    assert!(!s.due(SCOPE_MS + 1));
+    let mut file = std::fs::OpenOptions::new().append(true).open(&b).unwrap();
+    file.write_all(person(&"New scope. ".repeat(40)).as_bytes())
+        .unwrap();
+    s.scan(&b, Agent::Claude, true, None).unwrap();
+    assert!(s.human_chars >= 400);
+    assert!(s.due(SCOPE_MS + 1));
+}
+
+#[test]
+fn bare_coordinator_and_pasted_relay_are_not_human_scope() {
+    let mut s = state();
+    for text in [
+        "Coordinator Sir Freespeak: Finish the gate".to_owned(),
+        "Coordinator (Sir Freespeak): Finish the gate".to_owned(),
+        format!(
+            "<pasted_content source=\"slack\">\n {} Forwarded response\n</pasted_content>",
+            crate::envoy::relay::relay_prefix()
+        ),
+    ] {
+        s.person(&json!({}), text, false);
+    }
+    assert_eq!(s.human_chars, 0);
+    assert!(s.later.is_empty());
+    s.person(
+        &json!({}),
+        "Please ask the coordinator about this scope".into(),
+        false,
+    );
+    assert_eq!(s.later, ["Please ask the coordinator about this scope"]);
 }

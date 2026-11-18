@@ -180,8 +180,8 @@ impl Service {
             }
             match mission::load(&self.root, handle) {
                 Ok(state) => {
-                    changed |= self.missions.get(handle).and_then(|m| m.summary.as_ref())
-                        != state.summary.as_ref();
+                    changed |=
+                        self.missions.get(handle).and_then(|m| m.current()) != state.current();
                     self.missions.insert(handle.into(), state);
                 }
                 Err(e) => log::warn!("mission cache: {e}"),
@@ -242,7 +242,7 @@ impl Service {
                 .terminal_handle
                 .as_ref()
                 .and_then(|h| self.missions.get(h))
-                .and_then(|c| c.summary.clone());
+                .and_then(|c| c.current().cloned());
             node.status_summary = node
                 .terminal_handle
                 .as_ref()

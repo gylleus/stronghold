@@ -46,6 +46,7 @@ pub struct State {
     pub size: u64,
     pub modified: Option<SystemTime>,
     pub attempted_at_ms: i64,
+    pub attempted_basis: String,
     pub failed: bool,
     pub requested: bool,
     pub retry_requested: bool,
@@ -100,11 +101,19 @@ pub fn eligible(node: &Node) -> bool {
 }
 
 impl State {
+    pub fn current(&self) -> Option<&Mission> {
+        self.summary
+            .as_ref()
+            .filter(|_| self.basis == self.written_basis)
+    }
+
     pub fn due(&self, now: i64) -> bool {
         if self.kickoff.is_empty() {
             return false;
         }
-        if self.requested {
+        if self.requested
+            || (self.basis != self.written_basis && self.basis != self.attempted_basis)
+        {
             return true;
         }
         if self.failed {
@@ -201,7 +210,7 @@ impl State {
             self.offset += bytes as u64;
         }
         if reset && self.basis == previous_basis {
-            self.incorporated_chars = incorporated;
+            self.incorporated_chars = incorporated.min(self.human_chars);
         }
         self.size = meta.len();
         self.modified = modified;
@@ -228,13 +237,20 @@ fn filter_blocks(record: &mut serde_json::Value) {
 
 fn automated(record: &serde_json::Value, text: &str) -> bool {
     let text = text.trim_start();
+    let text = if text.starts_with("<pasted_content ") || text.starts_with("<pasted_content>") {
+        text.split_once('>')
+            .map_or(text, |(_, rest)| rest.trim_start())
+    } else {
+        text
+    };
     let preamble: String = text.chars().take(200).collect();
+    let coordinator: String = text.chars().take(80).collect();
     crate::chat::agent_traffic::is_agent_traffic(record, text)
         || text.starts_with(&crate::envoy::relay::relay_prefix())
         || text.starts_with(crate::inspector::mcp::PREFIX)
-        || text.strip_prefix("Coordinator (").is_some_and(|s| {
-            s.split_once("): ")
-                .is_some_and(|(name, _)| !name.is_empty() && !name.contains('\n'))
+        || coordinator.strip_prefix("Coordinator ").is_some_and(|s| {
+            s.split_once(':')
+                .is_some_and(|(name, _)| !name.trim().is_empty() && !name.contains('\n'))
         })
         || preamble.contains("You are working inside Orca, a multi-agent IDE.")
         || ["Envoy:", "Karl did it:", "Clan event:"]
@@ -399,6 +415,7 @@ pub(super) fn refresh(root: &Path, input: &Input, state: &State, now: i64) -> Re
 fn begin_attempt(root: &Path, handle: &str, state: &State, now: i64) -> Result<()> {
     update(root, handle, |c| {
         c.attempted_at_ms = now;
+        c.attempted_basis = state.basis.clone();
         c.failed = true;
         c.retry_requested = state.requested || state.retry_requested;
         if state.requested {
