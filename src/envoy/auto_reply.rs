@@ -696,6 +696,8 @@ fn tokens(text: &str) -> impl Iterator<Item = &str> {
 }
 
 fn linked(token: &str) -> bool {
+    // A bold heading ending in `word:*` is not an opaque URI.
+    let token = token.trim_end_matches('*');
     token.contains("://")
         || (token
             .split_once(':')
@@ -770,10 +772,34 @@ pub fn ask_shape(text: &str, owner: &str, user_id: &str) -> Result<(), String> {
     if text.chars().count() > 1500 {
         return Err("ask exceeds 1,500 characters".into());
     }
-    if tokens(text).any(|t| linked(t) && !allowed_url(t, owner)) {
+    let plain = outside_code(text);
+    // Opaque code keys are data; launchable schemes and URLs remain checked inside code.
+    if tokens(&plain).any(|t| linked(t) && !allowed_url(t, owner))
+        || tokens(text).any(|t| {
+            let scheme = t.split_once(':').map(|(s, _)| s.to_ascii_lowercase());
+            (t.contains("//")
+                || scheme.as_deref().is_some_and(|s| {
+                    [
+                        "javascript",
+                        "vbscript",
+                        "data",
+                        "file",
+                        "mailto",
+                        "tel",
+                        "sms",
+                        "slack",
+                        "http",
+                        "https",
+                        "ftp",
+                        "intent",
+                    ]
+                    .contains(&s)
+                }))
+                && !allowed_url(t, owner)
+        })
+    {
         return Err("ask contains a link outside the allowed destinations".into());
     }
-    let plain = outside_code(text);
     let mut rest = plain.as_str();
     while let Some(start) = rest.find('<') {
         let inner = &rest[start + 1..];
@@ -1180,12 +1206,46 @@ mod tests {
     #[test]
     fn ask_shape_bounds_links_markup_and_tags_of_the_user() {
         for text in [
+            "Stored `pool:acme@g:`, `median:acme@g:A_1:`, `group:acme`, `run:acme`, `user:42` and `redis:cache` keys.",
+            "*Why there was no pass:* complete. *One check before merge:* CI is green.",
             "See src/content.rs, @types/node and #agent-comms for #12.",
             "<@UAGENT> see <https://github.com/org/repo/pull/12|#12> in <#C123|agent-comms>.",
         ] {
             assert_eq!(ask_shape(text, "org", "UKARL"), Ok(()), "{text}");
         }
         for (text, reason) in [
+            (
+                "`data:text/html,x`".into(),
+                "ask contains a link outside the allowed destinations",
+            ),
+            (
+                "`VBSCRIPT:msgbox`".into(),
+                "ask contains a link outside the allowed destinations",
+            ),
+            (
+                "`intent:launch`".into(),
+                "ask contains a link outside the allowed destinations",
+            ),
+            (
+                "pool:acme@g:".into(),
+                "ask contains a link outside the allowed destinations",
+            ),
+            (
+                "`javascript:alert(1)`".into(),
+                "ask contains a link outside the allowed destinations",
+            ),
+            (
+                "`slack://open`".into(),
+                "ask contains a link outside the allowed destinations",
+            ),
+            (
+                "See `https://evil.example/x`".into(),
+                "ask contains a link outside the allowed destinations",
+            ),
+            (
+                "See <javascript:alert>".into(),
+                "ask contains a link outside the allowed destinations",
+            ),
             (
                 "See https://evil.example/x".to_owned(),
                 "ask contains a link outside the allowed destinations",
@@ -1440,6 +1500,12 @@ mod tests {
                 "{question}"
             );
         }
+        let factual_no = "No, it isn't a move to a database proxy. The worker caches the lookups.";
+        assert_eq!(
+            ruling_check("<@UKARL> how does it work?", factual_no, vec![]),
+            Ok(())
+        );
+        assert!(ruling_check("<@UKARL> can you review the change?", factual_no, vec![]).is_err());
         for reply in [
             "Karl will take this",
             "I'll handle it",

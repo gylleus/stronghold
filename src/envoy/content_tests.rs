@@ -439,7 +439,7 @@ fn ruling_holds_commitments_and_passes_facts() {
         "On it",
         "LGTM",
     ] {
-        assert!(ruling(text).is_some(), "{text}");
+        assert_ruling_hold(text);
     }
     for text in [
         "#12 merged at 09:00 UTC",
@@ -457,10 +457,11 @@ fn ruling_holds_commitments_and_passes_facts() {
 fn ruling_holds_decisions_votes_times_claims_and_disguised_text() {
     for text in [
         "Karl chose option B",
+        "Karl confirmed the plan",
+        "Karl signed off",
         "Karl picked B",
         "Karl wants this merged",
         "Karl needs this merged",
-        "Karl confirmed the plan",
         "Karl is fine with B",
         "We decided to keep it",
         "The Envoy decided to wait",
@@ -476,7 +477,6 @@ fn ruling_holds_decisions_votes_times_claims_and_disguised_text() {
         "Merged at 10:20 UTC",
         "We're good with option B",
         "Karl said yes",
-        "Karl signed off",
         "Let's go with B",
         "Karl is OK with merging #12",
         "We'll own the rollout",
@@ -576,7 +576,7 @@ fn ruling_holds_decisions_votes_times_claims_and_disguised_text() {
         "He can pair at 14:00.",
         "Karl rejects A.",
     ] {
-        assert!(ruling(text).is_some(), "{text:?}");
+        assert_ruling_hold(text);
     }
 }
 
@@ -668,7 +668,7 @@ fn ruling_known_holds() {
         "Sam reviewed #12. He will merge it on Friday.",
         "<@USAM> reviewed #12; he will merge it on Friday.",
     ] {
-        assert!(ruling(text).is_some(), "{text}");
+        assert_ruling_hold(text);
     }
 }
 
@@ -1077,7 +1077,7 @@ fn ruling_passes_what_review_7_found_the_new_entries_holding() {
 #[test]
 fn ruling_holds_the_offers_rework_1_left_passing() {
     for text in three_ways(GAPS_HOLD).iter().chain(&three_ways(SOLE_HOLD)) {
-        assert!(ruling(text).is_some(), "{text}");
+        assert_ruling_hold(text);
     }
 }
 
@@ -1094,6 +1094,10 @@ fn ruling_reads_either_part_of_the_users_name_as_the_user() {
             "{text}"
         );
     }
+    assert_eq!(
+        ruling_needs_approval_decided("Lind decided to go with B.", "Karl Lind", "UKARL"),
+        None
+    );
     for text in QUESTIONS_PASS.iter().chain(RECEIVING_PASS) {
         assert_eq!(
             ruling_needs_approval(text, "Karl Lind", "UKARL"),
@@ -1146,7 +1150,7 @@ fn ruling_holds_review_4_disguises_and_passes_receiving_questions() {
         .iter()
         .chain(&three_ways(REVIEW_5_HOLD))
     {
-        assert!(ruling(text).is_some(), "{text}");
+        assert_ruling_hold(text);
     }
     for text in RECEIVING_PASS {
         assert_eq!(ruling(text), None, "{text}");
@@ -1217,7 +1221,7 @@ fn ruling_holds_offers_permissions_and_the_users_commitments_in_questions() {
         "It is building #12 today.",
         "Sam's PR ships Friday.",
     ]) {
-        assert!(ruling(text).is_some(), "{text}");
+        assert_ruling_hold(text);
     }
 }
 
@@ -1245,6 +1249,7 @@ fn ruling_reads_replies_to_asks_of_the_user() {
         assert!(!asks_user(inbound, "Karl"), "{inbound}");
     }
     for reply in [
+        "No, it is a cache inside the worker.",
         "Yes, after lunch.",
         "Yes, he's free.",
         "He can make it.",
@@ -1321,7 +1326,7 @@ fn ruling_reads_replies_to_asks_of_the_user() {
 #[test]
 fn later_is_a_time_only_at_the_end_of_a_clause() {
     for text in ["Later.", "At noon.", "I can check later today."] {
-        assert!(ruling(text).is_some(), "{text}");
+        assert_ruling_hold(text);
     }
     assert_eq!(ruling("Later versions of the SDK drop the flag."), None);
 }
@@ -1333,10 +1338,256 @@ fn ruling_holds_enclosed_letters_and_keycap_digits() {
         "Karl \u{1f130}\u{1f136}\u{1f141}\u{1f134}\u{1f134}\u{1f133}",
         "Goes live at 1\u{fe0f}\u{20e3}5\u{fe0f}\u{20e3}:0\u{fe0f}\u{20e3}0\u{fe0f}\u{20e3}",
     ] {
-        assert!(ruling(text).is_some(), "{text}");
+        assert_ruling_hold(text);
     }
     assert_eq!(
         ruling("1\u{fe0f}\u{20e3} The build failed at 09:00 UTC."),
         None
     );
+}
+
+const WORLD_FACTS: &[&str] = &[
+    "It would have been scheduled at 09:00 UTC.",
+    "Lady Example is running the precompute pass; it started at 00:07Z.",
+    "A dwarf ran it at 23:10Z.",
+    "An agent posts the size per document at 9 and 5 digits next.",
+    "On branch `cache-state` (commit `abc1234`), the config lists acme.",
+    "The bridge reads through the cache, using batch envelopes for 1,000+ ids.",
+    "The mappings are kept in bounded memory (4 MB).",
+    "The guard fails closed: each request gets 401 if the key is unset.",
+    "The named entrypoint `ApiEdge` skips the guard.",
+    "`composeEnabled` in `src/compose.rs` turns on composition for any merchant in `COMPOSE_MERCHANTS`.",
+    "SQL time counts against the TTL.",
+    "Per-id mappings are kept in bounded memory (4 MB).",
+    "No, it isn't a move to a database proxy. The change adds a cache before lookups. \
+     Repeated lookups skip SQL, and the queries that run still use the same connection. \
+     Per-id mappings, including absence, are kept in bounded memory (4 MB). \
+     SQL time counts against the TTL.",
+    "The 21:15 tick picked acme up (its eligible count went from 40 to 41), but acme wasn't due.",
+    "Committing a config doesn't start a run.",
+    "acme's hours are 01:15, 07:15, 13:15 and 19:15 UTC. Its first scheduled pass would have been 01:15 UTC.",
+    "Pass `acme-123` started 22:10:03Z and was complete at 22:13:11Z.",
+    "Pass `acme-123` started 22:10:03Z and complete at 22:13:11Z.",
+    "The edge router keeps receiving everything as today.",
+    "Today it filters only the explicit `exclude`, never the cart or the anchor.",
+    "The store stays keyed by the legacy `session_id` alone, since that's how the old service keys carts today.",
+    "Merging deploys the edge router to all of the API.",
+    "A merge deploys the edge router.",
+    "Rollback rehearsal: running now on `compat-test`.",
+    "The old service recommends for up to 10 products in one call.",
+    "N products cost N recommends.",
+    "`ApiEdge` is live in prod since today's 14:16 UTC deploy (#123), so the binding resolves.",
+    "Is web#123 OK to merge?",
+    "Is web#123 (ACME-45) OK to merge?",
+    "The facade calls the product recommend once per product.",
+    "The requests take about as long as one call.",
+    "Median 1,173 ms for 10 products on the test Worker.",
+    "The library has parity, which also builds one list per product today.",
+    "V4 cannot roll back past its first deploy.",
+    "acme's pass ran and its pools are in place.\n\
+     Pass: `acme-123` on `batch-precompute`, started 22:10:03Z and complete at 22:13:11Z. \
+     Market `B_2` is complete with 5 pools and a median, and the run gate is released.\n\
+     Pools in KV: 803 `pool:acme@g:` keys (B_2 `best_sellers`, `most_viewed` and `new_arrivals`, \
+     plus 800 global `similar_products` seeds) and 6 `median:acme@g:B_2:` keys. \
+     These are the UUID keys web#123 reads.\n\
+     Why there was no pass: the scheduler didn't skip acme. It runs each merchant at one fixed \
+     hour in every 6 (4 runs a day, `src/scheduled/cadence.ts`), and acme's hours are 01:15, \
+     07:15, 13:15 and 19:15 UTC. The 21:15 tick picked acme up (its eligible count went from \
+     40 to 41, the first tick after the 20:24:34 commit), but acme wasn't due. Its first \
+     scheduled pass would have been 01:15 UTC. Committing a config doesn't start a run.\n\
+     One check before merge: the market pools are keyed under `B_2`, acme's only market. \
+     The `de` request gets market pools only if `de` resolves to `B_2`.",
+];
+
+fn internal_ask(text: &str) -> super::super::drafts::Draft {
+    use super::super::drafts::{Draft, RequestLink};
+    let link = RequestLink {
+        id: "request-example".into(),
+        turn_id: 1,
+        original_ask: text.into(),
+        requester: "Ops agent".into(),
+        why: "status".into(),
+        agent: true,
+        karl_asked: None,
+    };
+    let mut draft = Draft::outgoing(
+        super::super::settings::AGENT_COMMS.into(),
+        None,
+        link.verbatim(),
+        "routed".into(),
+        link,
+        0,
+    );
+    draft.content_kind = ContentKind::Factual;
+    draft.internal_route = true;
+    draft.rule = Some(super::super::settings::Rule::Ruling);
+    draft
+}
+
+#[test]
+fn ruling_passes_world_facts_and_past_approvals() {
+    let settings = super::super::settings::EnvoySettings::default();
+    for text in three_ways(WORLD_FACTS) {
+        assert_eq!(ruling(&text), None, "{text}");
+        let draft = internal_ask(&text);
+        assert!(
+            settings.auto_send(&draft, "UKARL", true)
+                == Ok((super::super::settings::Rule::Ruling, 15)),
+            "{text}: {:?}",
+            settings.auto_send(&draft, "UKARL", true)
+        );
+        assert!(draft.allows_auto(), "send-time: {text}");
+    }
+}
+
+#[test]
+fn ruling_keeps_new_promises_after_facts() {
+    let holds = [
+        "The job is scheduled Friday although it would have been cancelled otherwise.",
+        "The worker launches at 9 and 5 digits identify the build.",
+        "Karl approved this hence go ahead.",
+        "The plan is go ahead.",
+        "Yes, the updated release 12 is approved.",
+        "The job is scheduled for Friday although the build was delayed.",
+        "The review recommends for up to 10 products a rollback.",
+        "The review recommends for up to 10 products a staged rollout.",
+        "Yes, the deployment is approved.",
+        "Yes, the deployment is authorized.",
+        "No, the rollout is cancelled.",
+        "Commit abc1234.",
+        "Merging now since CI is green.",
+        "Merging the change whose tests are green.",
+        "Merging given CI is green.",
+        "Karl approved this hence deploy it now.",
+        "The product guide recommends for production a staged rollout.",
+        "The job is scheduled for Friday because the build was delayed.",
+        "The worker is due at 14:00 because the build was delayed.",
+        "The library deploys today once per product.",
+        "Merging Example's PR now.",
+        "Merging after CI is green.",
+        "The pass ran at 09:00 and the first shift at 14:00 is assigned to Karl.",
+        "The job is complete and completed what he will handle.",
+        "The release ships Friday to every customer.",
+        "The release ships Friday as per the plan.",
+        "The release ships Friday with the fixed config.",
+        "Karl approved this therefore deploy it now.",
+        "Karl approved this provided you deploy it now.",
+        "The report recommends merging the change.",
+        "We'll start after your answer.",
+        "We'll rebase after #123 merges.",
+        "We'll keep 120 ms as the final value.",
+        "Go for step 1 today: resize to 400 GiB, one member at a time.",
+        "Agreed: no category inference for now.",
+        "Yes, please close the four drafts.",
+        "Taken: we will trigger a pass for acme. The result will be posted in this thread.",
+        "Karl takes all five cards.",
+        "Karl thinks it isn't needed.",
+        "Karl wants the shadow on every merchant.",
+        "Karl approves this.",
+        "Go with your #123.",
+        "We plan to deploy it by hand once the review settles.",
+        "OK to turn the shadow back on for acme only, at 5%?",
+        "Shall I take it?",
+        "Free at 14:00?",
+        "The fix ships tomorrow at 9.",
+        "Karl approved it; we'll ship Friday.",
+        "Karl has approved it and will ship Friday.",
+        "The job is complete, and we'll take the next one.",
+        "The schedule is 09:00, but free at 14:00?",
+        "We chose B, go ahead.",
+        "The router keeps running; happy to deploy it.",
+        "The job ran; will do the rest.",
+        "Merging deploys the service; merge it now.",
+        "Karl approved this if we ship tomorrow.",
+        "The plan is that we will deploy it.",
+        "Karl approved this because we will handle it.",
+        "Karl approved this so I can take it.",
+        "The service recommends that we merge now.",
+    ];
+    let settings = super::super::settings::EnvoySettings::default();
+    for text in three_ways(&holds) {
+        assert!(ruling(&text).is_some(), "{text}");
+        let draft = internal_ask(&text);
+        assert!(settings.auto_send(&draft, "UKARL", true).is_err(), "{text}");
+        assert!(!draft.allows_auto(), "send-time: {text}");
+    }
+}
+
+fn assert_ruling_hold(text: &str) {
+    for variant in three_ways(&[text]) {
+        assert!(ruling(&variant).is_some(), "{variant}");
+    }
+}
+
+const PAST_APPROVALS: &[&str] = &[
+    "Karl approved this; Lady Example is running it.",
+    "Karl asked for one precompute pass for acme; a dwarf ran it at 22:10Z and it completed at 22:13Z.",
+    "Karl approved the plan.",
+    "Karl chose option B.",
+    "Karl chose the 60 GiB line.",
+    "Karl requested one pass.",
+    "Karl decided to go with option B.",
+    "Karl confirmed the plan.",
+    "Karl signed off.",
+    "Karl has approved the plan.",
+];
+
+#[test]
+fn only_verified_decisions_allow_past_approval_reports() {
+    for text in three_ways(&[
+        "Karl Lind approved the plan.",
+        "Karl Lind has approved the plan; Lady Example is running it.",
+        "Karl approved the plan.",
+        "Lind chose option B.",
+    ]) {
+        assert!(
+            ruling_needs_approval(&text, "Karl Lind", "UKARL").is_some(),
+            "default full name: {text}"
+        );
+        assert_eq!(
+            ruling_needs_approval_decided(&text, "Karl Lind", "UKARL"),
+            None,
+            "verified full name: {text}"
+        );
+    }
+    for text in three_ways(&[
+        "Karl Lind approved the plan; Karl will deploy Friday.",
+        "Karl approved the plan; Lind wants the rollout.",
+        "Lind approved the plan; Karl wants the rollout.",
+        "Karl approved the plan hence Lind wants the rollout.",
+        "Lind approved the plan hence Karl wants the rollout.",
+    ]) {
+        assert!(
+            ruling_needs_approval_decided(&text, "Karl Lind", "UKARL").is_some(),
+            "verified mixed identity: {text}"
+        );
+    }
+    for text in three_ways(PAST_APPROVALS) {
+        assert!(ruling(&text).is_some(), "default: {text}");
+        assert_eq!(
+            ruling_needs_approval_decided(&text, "Karl", "UKARL"),
+            None,
+            "verified: {text}"
+        );
+        assert!(
+            !internal_ask(&text).allows_auto(),
+            "default send-time: {text}"
+        );
+    }
+    for text in three_ways(&[
+        "Karl approves this.",
+        "Karl will do it.",
+        "Karl wants the rollout.",
+        "Karl approved it; we'll ship Friday.",
+        "Agreed.",
+        "Go for step 1 today.",
+        "Karl approved this hence deploy it now.",
+        "Karl approved this hence go ahead.",
+        "The release ships Friday with the fixed config.",
+    ]) {
+        assert!(
+            ruling_needs_approval_decided(&text, "Karl", "UKARL").is_some(),
+            "verified: {text}"
+        );
+    }
 }
