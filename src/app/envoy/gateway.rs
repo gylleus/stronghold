@@ -461,9 +461,9 @@ impl AppEnvoy {
                 Some(now_ms().saturating_add(veto as i64 * 1000)),
                 Some(rule),
             ),
-            Err(reason) if self.settings.ruling && draft.kind == DraftKind::Outgoing => {
-                self.queue()?.hold(id, &reason)
-            }
+            Err(reason) if self.settings.ruling && draft.kind == DraftKind::Outgoing => self
+                .queue()?
+                .hold(id, draft.manual_hold().unwrap_or(&reason)),
             Err(_) => Ok(()),
         }
     }

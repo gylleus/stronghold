@@ -1,5 +1,7 @@
 //! Offline {event,draft} fixtures; draft accepts tool arguments or a serialized Draft.
+//! Serialized outgoing asks use Settings::auto_send; replies use auto_reply::check.
 //! Optional settings/user_id/user_name/addressed/first/now_ms define the checked context.
+//! `--screen events.json USER_ID` compares full-event and author-only inbound holds.
 //! Missing time uses the event timestamp for historical replay. No services or stores.
 use serde::Deserialize;
 use serde_json::Value;
@@ -7,7 +9,7 @@ use stronghold::envoy::{
     auto_reply::{self, Context},
     channel::InboundEvent,
     content::ContentKind,
-    drafts::{Draft, ReplyTo},
+    drafts::{Draft, DraftKind, ReplyTo},
     settings::EnvoySettings,
 };
 
@@ -29,7 +31,7 @@ struct Fixture {
     now_ms: Option<i64>,
 }
 fn name() -> String {
-    "Karl".into()
+    stronghold::user::name()
 }
 fn draft(f: &Fixture) -> Result<Draft, String> {
     if let Ok(draft) = serde_json::from_value(f.draft.clone()) {
@@ -68,6 +70,26 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let path = std::env::args()
         .nth(1)
         .ok_or("usage: envoy_auto_gate fixtures.json")?;
+    if path == "--screen" {
+        let path = std::env::args().nth(2).ok_or("--screen events.json")?;
+        let user_id = std::env::args()
+            .nth(3)
+            .ok_or("--screen events.json USER_ID")?;
+        let events: Vec<InboundEvent> = serde_json::from_slice(&std::fs::read(path)?)?;
+        for event in events {
+            let own = stronghold::envoy::slack::flatten::own_text(&event.text);
+            println!(
+                "{}",
+                serde_json::json!({
+                    "event_id": event.id(),
+                    "hold": auto_reply::screen(&event.text, &stronghold::user::name(), &user_id).err(),
+                    "author_hold": auto_reply::screen(own, &stronghold::user::name(), &user_id).err(),
+                    "has_preview": own != event.text,
+                })
+            );
+        }
+        return Ok(());
+    }
     let value: Value = serde_json::from_slice(&std::fs::read(path)?)?;
     let fixtures: Vec<Fixture> = if value.is_array() {
         serde_json::from_value(value)?
@@ -104,6 +126,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             thread: &[],
         };
         let result = draft(&f).and_then(|draft| {
+            if draft.kind == DraftKind::Outgoing {
+                return f.settings.auto_send(&draft, user_id, true).map(|_| ());
+            }
             let sources = draft
                 .auto_reply
                 .as_ref()

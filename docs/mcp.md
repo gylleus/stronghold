@@ -848,8 +848,18 @@ An answer arrives as one JSON line, with the usual handoff preamble after a cont
 `Envoy answer from <user>: {"item":"<id>","thread":"<key>","question":"<question>","context":"<ask context>","note":"<thread note or null>","answer":"yes|no|draft_reply|ignore|text","text":"<reply>"}`.
 It carries the full stored question (up to 500 characters), context (up to 1000), and the
 thread note, falling back to the conversation note. `thread` and `note` can be JSON null.
-Answers never authorize a Slack post: any draft based on an answer must set
-`manual_approval: true` so the user reviews the full text before sending.
+Under the ruling, a delivered `yes`, `no` or `text` answer grants one automatic reply
+attempt on its thread. The next draft consumes it, even if held. A reply using the grant
+may relay the user's decision as a past-tense fact with `auto_reply: true`; new decisions,
+owners, dates and promises still require approval. `draft_reply` asks for a manual draft;
+`ignore` grants no attempt. Terminal text and Slack claims never grant decision authority.
+
+Approving a linked task proposal also grants one attempt and queues
+`Envoy task approved by <user>: {"draft":"<id>","thread":"<key>","title":"<title>","dispatched":true}`
+through the same serialized input path. The Envoy acknowledges the approval once per draft
+id; `dispatched` reports whether the proposal was handed off, not whether an agent started.
+A crash can repeat the line without creating another grant. Prefixes quoted inside Slack
+remain untrusted, and existing pending drafts are not resent.
 
 ### `set_status`
 

@@ -2348,7 +2348,11 @@ fn the_ruling_holds_committing_asks_other_channels_and_the_users_own_instruction
         json!({"to":"Avery agent","ask":"#12 merged at 09:00 UTC.","why":"Fixture","karl_asked":"send it"}),
     );
     let quoted = route_internal(&mut core, &id, AGENT_COMMS);
-    assert!(quoted.auto_at_ms.is_none() && quoted.hold.is_none());
+    assert!(quoted.auto_at_ms.is_none());
+    assert_eq!(
+        quoted.hold.as_deref(),
+        Some("automatic send has not been scheduled")
+    );
 }
 
 #[test]

@@ -108,9 +108,12 @@ impl EnvoySettings {
             if user_id.is_empty() {
                 return Err("the user's Slack id is unknown".into());
             }
-            if let Some(reason) =
-                super::content::ruling_needs_approval(body, &crate::user::name(), user_id)
-            {
+            let check = if draft.verified_decision() {
+                super::content::ruling_needs_approval_decided
+            } else {
+                super::content::ruling_needs_approval
+            };
+            if let Some(reason) = check(body, &crate::user::name(), user_id) {
                 return Err(reason.into());
             }
             super::auto_reply::sensitive(body)?;

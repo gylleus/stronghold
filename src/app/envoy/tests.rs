@@ -47,9 +47,15 @@ fn production_approval_transaction_never_calls_delivery_for_dry_run_or_secrets()
     );
     for draft in [reply.clone(), proposal] {
         let draft = queue.create(draft).unwrap();
-        apply_approval(&mut queue, &draft.id, Some("Edited"), true, 1, |_| {
-            panic!("dry-run invoked live delivery")
-        })
+        apply_approval(
+            &mut queue,
+            &draft.id,
+            Some("Edited"),
+            true,
+            false,
+            1,
+            |_| panic!("dry-run invoked live delivery"),
+        )
         .unwrap();
         assert_eq!(
             queue.get(&draft.id).unwrap().status,
@@ -63,13 +69,14 @@ fn production_approval_transaction_never_calls_delivery_for_dry_run_or_secrets()
             &draft.id,
             Some("ghp_123456789012345678901234567890"),
             false,
+            false,
             1,
             |_| panic!("secret reached live delivery")
         )
         .is_err()
     );
     assert_eq!(queue.get(&draft.id).unwrap().status, DraftStatus::Pending);
-    apply_approval(&mut queue, &draft.id, None, false, 2, |d| {
+    apply_approval(&mut queue, &draft.id, None, false, false, 2, |d| {
         assert_eq!(d.status, DraftStatus::Approved);
         Ok(false)
     })
@@ -77,7 +84,7 @@ fn production_approval_transaction_never_calls_delivery_for_dry_run_or_secrets()
     assert_eq!(queue.get(&draft.id).unwrap().status, DraftStatus::Approved);
     let draft = queue.create(reply).unwrap();
     assert!(
-        apply_approval(&mut queue, &draft.id, None, false, 3, |_| Err(
+        apply_approval(&mut queue, &draft.id, None, false, false, 3, |_| Err(
             "offline".into()
         ))
         .is_err()

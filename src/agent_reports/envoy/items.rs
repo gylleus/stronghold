@@ -219,6 +219,7 @@ fn role_report(key: String, thread: Option<String>, at_ms: i64) -> Report {
             payload_ref: None,
             notification_id: None,
             answer: None,
+            answer_at_ms: None,
             superseded_answer: false,
             drafts: Vec::new(),
             stuck: None,
@@ -235,6 +236,7 @@ pub(super) fn show_drafts(report: &mut Report) {
     item.severity = Severity::Warn;
     item.context.clear();
     item.answer = None;
+    item.answer_at_ms = None;
     item.superseded_answer = false;
     item.notification_id = None;
     let first = item.drafts.first().expect("pending drafts");

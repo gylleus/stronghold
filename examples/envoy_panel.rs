@@ -1,5 +1,5 @@
 //! Synthetic Envoy panel: `cargo run --example envoy_panel -- [--outbox] [--highlight] [--shot path.png]`.
-//! Headless inbox captures: `cargo run --example envoy_panel -- --headless DIR [--collapse-all]`.
+//! Headless inbox captures: `cargo run --example envoy_panel -- --headless DIR [--collapse-all] [--held]`.
 //! Decisions only change these in-memory fixtures; no app services or delivery are started.
 
 #[path = "support/headless.rs"]
@@ -196,7 +196,7 @@ fn request_fixtures(outbox: bool) -> Vec<stronghold::envoy::requests::Request> {
 }
 
 // Synthetic requests only; no Slack, app services, or native window.
-fn capture_inbox(directory: &str, collapse_all: bool) {
+fn capture_inbox(directory: &str, collapse_all: bool, held: bool) {
     std::fs::create_dir_all(directory).unwrap();
     let gpu = headless::Gpu::new();
     for size in [[1200, 1100], [390, 844]] {
@@ -205,6 +205,15 @@ fn capture_inbox(directory: &str, collapse_all: bool) {
         ctx.set_theme(egui::Theme::Dark);
         let (mut drafts, inbox) = fixtures(false);
         drafts.truncate(1);
+        if held {
+            let scratch = tempfile::tempdir().unwrap();
+            let mut queue =
+                stronghold::envoy::drafts::DraftQueue::load(scratch.path().join("drafts.json"))
+                    .unwrap();
+            drafts[0].content_kind = stronghold::envoy::content::ContentKind::Factual;
+            drafts[0].text = "The fixture build passed its checks.".into();
+            drafts[0] = queue.create(drafts[0].clone()).unwrap();
+        }
         let now = stronghold::control::server::now_ms();
         drafts[0].created_ms = now - 7_200_000;
         drafts[0].updated_ms = now - 300_000;
@@ -244,6 +253,7 @@ fn main() -> eframe::Result {
         capture_inbox(
             args.get(i + 1).expect("--headless OUTPUT_DIRECTORY"),
             args.iter().any(|a| a == "--collapse-all"),
+            args.iter().any(|a| a == "--held"),
         );
         return Ok(());
     }

@@ -43,6 +43,9 @@ pub struct EnvoyItem {
     pub notification_id: Option<u64>,
     #[serde(default)]
     pub answer: Option<EnvoyAnswer>,
+    /// Written by the app when the user answers; absent legacy answers convey no grant.
+    #[serde(default)]
+    pub answer_at_ms: Option<i64>,
     #[serde(default)]
     pub superseded_answer: bool,
     #[serde(default)]
@@ -83,6 +86,7 @@ impl EnvoyItem {
             payload_ref: None,
             notification_id: None,
             answer: None,
+            answer_at_ms: None,
             superseded_answer: false,
             drafts: Vec::new(),
             stuck: None,
@@ -212,6 +216,7 @@ impl Store {
             .ok_or_else(|| io::Error::other("This question changed; read its latest version"))?;
         if item.answer.is_none() {
             item.answer = Some(answer);
+            item.answer_at_ms = Some(now);
             item.superseded_answer = false;
             self.note_answer(id, now);
             self.save()?;
@@ -438,6 +443,25 @@ mod tests {
                 .iter()
                 .any(|r| r.summary == "Updated by an older MCP process")
         );
+    }
+
+    #[test]
+    fn legacy_answer_without_timestamp_loads_without_decision_authority() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("reports.json");
+        let mut value =
+            serde_json::to_value(report("Deploy?", Some("C123:1791300000.000001"), None, 1))
+                .unwrap();
+        value["envoy"]["answer"] = json!({"answer":"yes","text":"Friday"});
+        value["envoy"]
+            .as_object_mut()
+            .unwrap()
+            .remove("answer_at_ms");
+        crate::envoy::inbox::save(&path, &vec![value]).unwrap();
+        let loaded = Store::open(&path).unwrap();
+        let item = loaded.reports[0].envoy.as_ref().unwrap();
+        assert_eq!(item.answer.as_ref().unwrap().answer, "yes");
+        assert_eq!(item.answer_at_ms, None);
     }
 
     #[test]

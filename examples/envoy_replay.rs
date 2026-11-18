@@ -3,7 +3,9 @@
 //! `cargo run --example envoy_replay -- [--thread <conversations.replies JSON>] [--data <dir>]
 //! [--live-envoy] [--live-helper] [--stronghold <exe>] [--owner <github owner>]
 //! [--user-id <id>] [--channel <id>] [--asker-name <name>] [--envoy-model <model>]
-//! [--fact-effort <low|medium|high|xhigh|max>]`
+//! [--fact-effort <low|medium|high|xhigh|max>] [--event-ts <ts>] [--context <file>]
+//! [--instruction <file>] [--no-helper] [--no-probes] [--tool-definitions <file>]
+//! [--dump-tools <file>] [--owned-thread] [--approved-proposal <file>]`
 //!
 //! `--live-envoy` asks a one-shot `claude -p` with the Envoy's system prompt and no tools for
 //! the `envoy_triage`, `envoy_find_facts` and `envoy_draft` arguments it would send;
@@ -134,6 +136,9 @@ fn schema(tool: &str) -> Value {
 
 /// The tool definitions the one-shot Envoy sees, as the live session lists them.
 fn tools() -> String {
+    if let Some(path) = value("--tool-definitions") {
+        return std::fs::read_to_string(path).expect("tool definitions");
+    }
     [
         "envoy_triage",
         "envoy_event",
@@ -205,6 +210,10 @@ impl OneShot {
 }
 
 fn main() -> Result<()> {
+    if let Some(path) = value("--dump-tools") {
+        std::fs::write(path, tools())?;
+        return Ok(());
+    }
     let live_envoy = flag("--live-envoy");
     let live_helper = flag("--live-helper");
     let scratch = tempfile::tempdir()?;
@@ -233,15 +242,18 @@ fn main() -> Result<()> {
         .unwrap_or_else(|| "U0KARL0001".into());
     let owner = value("--owner").unwrap_or_else(|| "acme".into());
     let mention = format!("<@{user_id}>");
-    let question_ts = fixture["messages"]
-        .as_array()
-        .and_then(|m| {
-            m.iter()
-                .find(|m| m["text"].as_str().is_some_and(|t| t.contains(&mention)))
+    let question_ts = value("--event-ts")
+        .or_else(|| {
+            fixture["messages"]
+                .as_array()
+                .and_then(|m| {
+                    m.iter()
+                        .find(|m| m["text"].as_str().is_some_and(|t| t.contains(&mention)))
+                })
+                .and_then(|m| m["ts"].as_str())
+                .map(str::to_owned)
         })
-        .and_then(|m| m["ts"].as_str())
-        .ok_or("no message in the thread mentions the user")?
-        .to_owned();
+        .ok_or("no message in the thread mentions the user")?;
 
     println!("# Envoy replay of {}", Path::new(&thread_path).display());
     let fact_effort =
@@ -336,6 +348,9 @@ fn main() -> Result<()> {
         &new,
     )?;
 
+    if flag("--owned-thread") {
+        driver.own_thread(&conversation, &root);
+    }
     section("1. Ingest");
     let typed = driver.tick().typed.ok_or("nothing was typed")?;
     println!("Typed into the Envoy:\n\n```\n{typed}\n```");
@@ -365,6 +380,24 @@ fn main() -> Result<()> {
             })
         })
         .transpose()?;
+    let mut context = value("--context")
+        .map(std::fs::read_to_string)
+        .transpose()?
+        .unwrap_or_default();
+    if let Some(path) = value("--approved-proposal") {
+        let mut proposal: Value = serde_json::from_slice(&std::fs::read(path)?)?;
+        proposal["slack_link"] = json!(replay::permalink(&conversation, &root));
+        let approval = driver.approve_proposal(proposal)?;
+        context.push_str(&format!(
+            "\nApp-recorded task proposal approved by the user in this thread:\n{}\n",
+            pretty(&approval)
+        ));
+        std::fs::write(data.join("approved-proposal.json"), pretty(&approval))?;
+    }
+    let instruction = value("--instruction")
+        .map(std::fs::read_to_string)
+        .transpose()?
+        .unwrap_or_default();
     let triage = match &mut envoy {
         Some(envoy) => {
             let schema = json!({"type": "object", "additionalProperties": false,
@@ -378,6 +411,8 @@ fn main() -> Result<()> {
                 stronghold::playbook::envoy_launch_prompt(true),
                 tools()
             );
+            let prompt =
+                format!("{prompt}\n\nCaptured read-only context available this turn:\n{context}");
             envoy.turn(&prompt, &schema)?["envoy_triage"].clone()
         }
         None => json!({"verdicts": [
@@ -454,7 +489,11 @@ fn main() -> Result<()> {
                     .cloned()
                     .unwrap_or_default();
                 for ask in &asks {
-                    let reply = driver.find_facts(ask);
+                    let reply = if flag("--no-helper") {
+                        Err("No helper was run in this replay; use only the supplied evidence and preserve unknowns".into())
+                    } else {
+                        driver.find_facts(ask)
+                    };
                     println!(
                         "\n`envoy_find_facts`:\n\n```json\n{}\n```\nApp: {}",
                         pretty(ask),
@@ -545,7 +584,7 @@ fn main() -> Result<()> {
     let draft_args = match &mut envoy {
         Some(envoy) => {
             let schema = json!({"type": "object", "additionalProperties": false,
-                "properties": {"envoy_draft": schema("envoy_draft"), "skip_reason": {"type": "string"}}});
+                "properties": {"envoy_draft": schema("envoy_draft"), "ask_user": {"type": "object", "properties": {"question": {"type": "string"}, "context": {"type": "string"}, "thread": {"type": "string"}}, "required": ["question"]}, "skip_reason": {"type": "string"}}});
             let later = result_line.as_deref().map_or_else(
                 || "No fact-finder result has arrived.".to_owned(),
                 |line| format!("Later Stronghold typed this line:\n\n{line}"),
@@ -556,7 +595,17 @@ fn main() -> Result<()> {
                  you would make now>}}, or {{\"skip_reason\": <why you would not draft>}}.",
                 Value::Array(find_replies)
             );
+            let prompt = format!(
+                "{prompt}\n\nCaptured read-only context available this turn:\n{context}\n\n{instruction}\nInclude ask_user arguments if you would ask the user a private question, alongside a draft or skip_reason. Do not invent missing facts."
+            );
             let out = envoy.turn(&prompt, &schema)?;
+            std::fs::write(data.join("decision.json"), pretty(&out))?;
+            if !out["ask_user"].is_null() {
+                println!(
+                    "Private ask (recorded, not delivered): {}",
+                    pretty(&out["ask_user"])
+                );
+            }
             if out["envoy_draft"].is_null() {
                 println!("No draft: {}", out["skip_reason"]);
                 return Ok(());
@@ -587,6 +636,10 @@ fn main() -> Result<()> {
              gate doesn't run for it.",
             created["draft"]["id"]
         );
+        println!("Actual draft: {}", pretty(&created));
+        if flag("--no-probes") {
+            return Ok(());
+        }
         // The manual draft spent the event's one auto-reply attempt.
         println!(
             "\nprobe: the same draft with auto_reply requested, on a copy of the data dir \
@@ -616,6 +669,9 @@ fn main() -> Result<()> {
         gate(&mut driver, &created, &fixture)?;
     } else {
         gate(&mut driver, &created, &fixture)?;
+    }
+    if flag("--no-probes") {
+        return Ok(());
     }
     section("Probe: the gate's own reasons for the negatives");
     println!(

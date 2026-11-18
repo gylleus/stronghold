@@ -125,6 +125,12 @@ pub struct Draft {
     pub approved_at: Option<i64>,
     #[serde(default)]
     pub approved_by: Option<String>,
+    /// Outbox marker written with new task approvals; legacy approvals never enqueue a notice.
+    #[serde(default)]
+    pub(crate) task_notice_pending: bool,
+    /// The ruling setting at approval, preserved through outbox retries.
+    #[serde(default)]
+    pub(crate) task_notice_ruling: bool,
     #[serde(default)]
     pub revision: u64,
     #[serde(default)]
@@ -142,7 +148,7 @@ pub struct Draft {
     /// verified internal.
     #[serde(default)]
     pub internal_route: bool,
-    /// Why an outgoing draft isn't sending automatically.
+    /// Why a pending draft is waiting for the user.
     #[serde(default)]
     pub hold: Option<String>,
 }
@@ -195,6 +201,8 @@ impl Draft {
             manual_approval: false,
             approved_at: None,
             approved_by: None,
+            task_notice_pending: false,
+            task_notice_ruling: false,
             revision: 0,
             question: None,
             feedback: None,
@@ -238,6 +246,8 @@ impl Draft {
             manual_approval: false,
             approved_at: None,
             approved_by: None,
+            task_notice_pending: false,
+            task_notice_ruling: false,
             revision: 0,
             question: None,
             feedback: None,
@@ -291,13 +301,48 @@ impl Draft {
             && self.auto_at_ms.is_none()
             && !self.auto_reply.as_ref().is_some_and(|r| r.verifying)
     }
+    pub(crate) fn manual_hold(&self) -> Option<&'static str> {
+        if self.feedback.is_some() {
+            Some("feedback requires manual approval")
+        } else if self.question.is_some() {
+            Some("a private question is attached")
+        } else if self.manual_approval {
+            Some("manual approval set by the Envoy")
+        } else if self.kind == DraftKind::TaskProposal {
+            Some("task proposals require approval")
+        } else if self.kind == DraftKind::LedgerProposal {
+            Some("Ledger proposals require approval")
+        } else if self.content_kind != super::content::ContentKind::Factual {
+            Some("labelled commitment by the Envoy")
+        } else if self.kind == DraftKind::Reply && self.auto_reply.is_none() {
+            Some("the Envoy did not request auto-send")
+        } else {
+            None
+        }
+    }
+
+    fn explain_pending(&mut self) -> bool {
+        if !self.awaits_user()
+            || self.hold.is_some()
+            || self.auto_reply.as_ref().is_some_and(|r| r.hold.is_some())
+        {
+            return false;
+        }
+        self.hold = Some(
+            self.manual_hold()
+                .unwrap_or("automatic send has not been scheduled")
+                .into(),
+        );
+        true
+    }
+
     fn invalidate_auto_reply(&mut self, reason: &str) {
+        self.task_notice_pending = false;
+        self.task_notice_ruling = false;
         if let Some(request) = &mut self.auto_reply {
             request.invalidate(reason);
         }
-        if self.rule == Some(super::settings::Rule::Ruling) && self.kind == DraftKind::Outgoing {
-            self.hold = Some(reason.into());
-        }
+        self.hold = Some(reason.into());
         self.auto_at_ms = None;
         self.automatic = false;
         self.rule = None;
@@ -389,12 +434,22 @@ impl Draft {
         }
     }
 
+    pub(crate) fn verified_decision(&self) -> bool {
+        self.kind == DraftKind::Reply
+            && self.request.is_none()
+            && self.auto_reply.as_ref().is_some_and(|r| r.decided)
+    }
+
     pub fn allows_auto(&self) -> bool {
         self.auto_eligible().is_ok()
             && if self.rule == Some(super::settings::Rule::Ruling) {
                 // No user id here; scheduling and the due-time re-check ran the full rule.
-                super::content::ruling_needs_approval(self.sent_body(), &crate::user::name(), "")
-                    .is_none()
+                let check = if self.verified_decision() {
+                    super::content::ruling_needs_approval_decided
+                } else {
+                    super::content::ruling_needs_approval
+                };
+                check(self.sent_body(), &crate::user::name(), "").is_none()
             } else {
                 self.request.as_ref().is_none_or(|r| r.karl_asked.is_none())
                     && !self.commitment_wording()
@@ -584,6 +639,9 @@ impl DraftQueue {
                 interrupted = true;
             }
         }
+        for draft in &mut queue.saved.drafts {
+            interrupted |= draft.explain_pending();
+        }
         if interrupted {
             queue.save()?;
         }
@@ -658,6 +716,7 @@ impl DraftQueue {
             return Ok(existing.clone());
         }
         draft.validate()?;
+        draft.explain_pending();
         if let Some(proposal) = &draft.ledger {
             self.check_ledger_title(&proposal.title, "", draft.created_ms)?;
             if self
@@ -864,13 +923,24 @@ impl DraftQueue {
         dry_run: bool,
         now: i64,
     ) -> Result<Draft, String> {
+        self.begin_approval_with_ruling(id, edited_text, dry_run, false, now)
+    }
+
+    pub(crate) fn begin_approval_with_ruling(
+        &mut self,
+        id: &str,
+        edited_text: Option<&str>,
+        dry_run: bool,
+        ruling: bool,
+        now: i64,
+    ) -> Result<Draft, String> {
         if self
             .get(id)
             .is_some_and(|d| d.kind == DraftKind::LedgerProposal)
         {
             return Err("Ledger approval requires the displayed revision".into());
         }
-        self.approve(id, edited_text, dry_run, now)
+        self.approve(id, edited_text, dry_run, ruling, now)
     }
 
     pub fn approve_ledger(
@@ -889,7 +959,7 @@ impl DraftQueue {
                 "Edit already applied; check the Ledger and request a revised proposal".into(),
             );
         }
-        self.approve(id, None, dry_run, now)
+        self.approve(id, None, dry_run, false, now)
     }
 
     fn approve(
@@ -897,6 +967,7 @@ impl DraftQueue {
         id: &str,
         edited_text: Option<&str>,
         dry_run: bool,
+        ruling: bool,
         now: i64,
     ) -> Result<Draft, String> {
         let old = self.saved.clone();
@@ -924,6 +995,8 @@ impl DraftQueue {
         if !approved.automatic {
             approved.approved_at = Some(now);
             approved.approved_by = Some(crate::user::name());
+            approved.task_notice_pending = approved.kind == DraftKind::TaskProposal;
+            approved.task_notice_ruling = approved.task_notice_pending && ruling;
         }
         *d = approved.clone();
         self.commit(old)?;
@@ -932,6 +1005,15 @@ impl DraftQueue {
 
     pub fn finish(&mut self, id: &str, result: Result<(), String>, now: i64) -> Result<(), String> {
         self.finish_result(id, result, false, now)
+    }
+
+    pub(crate) fn task_notice_queued(&mut self, id: &str) -> Result<(), String> {
+        let old = self.saved.clone();
+        if let Some(draft) = self.saved.drafts.iter_mut().find(|d| d.id == id) {
+            draft.task_notice_pending = false;
+            draft.task_notice_ruling = false;
+        }
+        self.commit(old)
     }
 
     pub fn finish_ledger(
@@ -1182,6 +1264,46 @@ mod tests {
     use super::*;
 
     #[test]
+    fn old_pending_replies_gain_a_reason_without_an_auto_reply_request() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join(DRAFTS_FILE);
+        let mut draft = Draft::reply(
+            ReplyTo {
+                conversation: "C123".into(),
+                ts: "1.000001".into(),
+            },
+            Some("1.000001".into()),
+            "The cache stores entries.".into(),
+            "Read in code.".into(),
+            1,
+        );
+        draft.content_kind = super::super::content::ContentKind::Factual;
+        draft.id = "draft-1".into();
+        inbox::save(
+            &path,
+            &Saved {
+                next_id: 1,
+                drafts: vec![draft],
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        let mut queue = DraftQueue::load(&path).unwrap();
+        let held = queue.get("draft-1").unwrap();
+        assert_eq!(
+            held.hold.as_deref(),
+            Some("the Envoy did not request auto-send")
+        );
+        assert!(held.auto_reply.is_none() && held.auto_at_ms.is_none());
+        queue.hold("draft-1", "channel is shared").unwrap();
+        let loaded = DraftQueue::load(&path).unwrap();
+        assert_eq!(
+            loaded.get("draft-1").unwrap().hold.as_deref(),
+            Some("channel is shared")
+        );
+    }
+
+    #[test]
     fn a_ruling_send_rechecks_the_hard_rule_at_send_time() {
         let link = RequestLink {
             id: "request".into(),
@@ -1379,6 +1501,56 @@ mod tests {
         });
         draft
     }
+    #[test]
+    fn legacy_approved_tasks_do_not_acquire_a_notification_outbox() {
+        let mut value = serde_json::to_value(Draft::proposal(
+            "Run the check".into(),
+            None,
+            "Requested".into(),
+            "https://example.slack.com/archives/C123/p1000001".into(),
+            1,
+        ))
+        .unwrap();
+        value["status"] = "sent".into();
+        value["approved_at"] = 2.into();
+        value.as_object_mut().unwrap().remove("task_notice_pending");
+        value.as_object_mut().unwrap().remove("task_notice_ruling");
+        let draft: Draft = serde_json::from_value(value).unwrap();
+        assert!(!draft.task_notice_pending);
+        assert!(!draft.task_notice_ruling);
+    }
+
+    #[test]
+    fn feedback_and_revision_clear_the_app_verified_decision_flag() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut queue = DraftQueue::load(dir.path().join(DRAFTS_FILE)).unwrap();
+        let mut draft = reply();
+        draft.auto_reply = Some(super::super::auto_reply::Request {
+            decided: true,
+            ..Default::default()
+        });
+        let draft = queue.create(draft).unwrap();
+        assert!(draft.verified_decision());
+        queue
+            .feedback(&draft.id, draft.revision, "Clarify the fact", 2)
+            .unwrap();
+        let feedback = queue.get(&draft.id).unwrap();
+        assert!(!feedback.verified_decision());
+        let revised = queue
+            .revise(
+                &draft.id,
+                feedback.revision,
+                DraftUpdate {
+                    text: "The cache is empty.",
+                    rationale: "Checked",
+                    question: None,
+                },
+                3,
+            )
+            .unwrap();
+        assert!(!revised.verified_decision());
+    }
+
     #[test]
     fn feedback_and_revisions_are_atomic_validated_and_never_auto_sent() {
         let dir = tempfile::tempdir().unwrap();
