@@ -1500,3 +1500,119 @@ fn a_reply_still_verifying_under_the_ruling_survives_factual_answers_off() {
     release.send(()).unwrap();
     r.settle(|c| c.drafts()[0].auto_at_ms.is_some());
 }
+
+#[test]
+fn delivered_answer_rearms_one_reply_after_a_mixed_message() {
+    use crate::agent_reports::{EnvoyAnswer, EnvoyItem, Report, Store as Reports};
+    let mut r = Rig::with(true);
+    r.core.settings.dry_run = true;
+    let first = r.scheduled();
+    r.core.auto_approve(first.auto_at_ms.unwrap()).unwrap();
+    r.settle(|c| c.drafts()[0].status == DraftStatus::DryRunSent);
+
+    let thread = format!(
+        "{}:{}",
+        r.event.conversation,
+        auto_reply::thread_root(&r.event)
+    );
+    let ask = crate::ask::AskRequest::from_params(&json!({
+        "question":"Which mode?", "thread":thread,
+        "origin":{"terminal_handle":"envoy"}
+    }))
+    .unwrap();
+    let mut report = Report::new(
+        &json!({"kind":"question", "summary":ask.question}),
+        ask.origin.clone(),
+        now_ms(),
+    )
+    .unwrap();
+    report.envoy = Some(EnvoyItem::ask(&ask, report.id.clone()));
+    let path = r.dir.path().join(crate::agent_reports::FILE);
+    Reports::open(&path)
+        .unwrap()
+        .accept(report.clone())
+        .unwrap();
+    Reports::open(&path)
+        .unwrap()
+        .queue_envoy_answer(
+            &report.id,
+            &report.envoy.as_ref().unwrap().revision,
+            EnvoyAnswer {
+                answer: "text".into(),
+                text: "Read-only".into(),
+            },
+            now_ms(),
+        )
+        .unwrap();
+    let mut attention =
+        crate::attention::AttentionQueue::load(r.dir.path().join(crate::attention::FILE));
+    attention.reload_reports().unwrap();
+    let (action, item, revision) = r
+        .core
+        .next_answer(attention.ordered_entries(), now_ms())
+        .unwrap();
+    r.core.answers.forwarding = Some((17, item, revision));
+    assert!(r.core.answer_done(
+        &ActionResult {
+            id: 17,
+            action,
+            outcome: Ok(()),
+            prompt_outcome: None,
+            note: None,
+        },
+        now_ms()
+    ));
+
+    r.restart();
+    r.core.handle = Some("envoy".into());
+    let mut args = r.args();
+    args["text"] = json!("The selected mode is read-only.");
+    let reply = r.request(args.clone()).unwrap();
+    assert!(reply.auto_reply.as_ref().unwrap().verifying, "{reply:?}");
+    r.settle(|c| c.drafts()[1].auto_at_ms.is_some());
+    let at = r.core.drafts()[1].auto_at_ms.unwrap();
+    r.core.auto_approve(at).unwrap();
+    r.settle(|c| c.drafts()[1].status == DraftStatus::DryRunSent);
+    let extra = r.request(args).unwrap();
+    assert_eq!(
+        extra.auto_reply.unwrap().hold.as_deref(),
+        Some("an earlier draft already used this event's one shot")
+    );
+}
+
+#[test]
+fn pending_reply_explains_omitted_auto_send_without_spending_a_second_attempt() {
+    for (extra, reason) in [
+        (json!({}), "the Envoy did not request auto-send"),
+        (
+            json!({"content_kind":"commitment"}),
+            "labelled commitment by the Envoy",
+        ),
+        (
+            json!({"manual_approval":true}),
+            "manual approval set by the Envoy",
+        ),
+        (
+            json!({"question":"Which mode?"}),
+            "a private question is attached",
+        ),
+    ] {
+        let mut r = Rig::with(true);
+        let mut args = r.args();
+        args.as_object_mut().unwrap().remove("auto_reply");
+        args.as_object_mut()
+            .unwrap()
+            .extend(extra.as_object().unwrap().clone());
+        let draft = r.request(args).unwrap();
+        assert_eq!(draft.hold.as_deref(), Some(reason));
+        assert!(draft.auto_reply.is_none());
+        r.restart();
+        assert_eq!(r.core.drafts()[0].hold.as_deref(), Some(reason));
+        r.core.handle = Some("envoy".into());
+        let second = r.request(r.args()).unwrap();
+        assert_eq!(
+            second.auto_reply.unwrap().hold.as_deref(),
+            Some("an earlier draft already used this event's one shot")
+        );
+    }
+}

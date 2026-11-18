@@ -2045,7 +2045,7 @@ impl StrongholdApp {
         if self
             .envoy_core
             .answers
-            .flush_completion(now_ms())
+            .flush_completion(now_ms(), self.envoy_core.auto_replies.as_mut())
             .unwrap_or_else(|e| {
                 log::warn!("saving Envoy answer completion: {e}");
                 false

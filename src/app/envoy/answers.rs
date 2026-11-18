@@ -42,16 +42,36 @@ impl Answers {
     }
 
     /// A failed disk write retries completion, never the already delivered terminal input.
-    pub fn flush_completion(&mut self, now: i64) -> std::io::Result<bool> {
+    pub fn flush_completion(
+        &mut self,
+        now: i64,
+        auto_replies: Option<&mut crate::envoy::auto_reply::Store>,
+    ) -> std::io::Result<bool> {
         if now < self.completion_retry_ms {
             return Ok(false);
         }
         let Some((id, revision)) = &self.completion else {
             return Ok(false);
         };
-        if let Err(error) =
-            Store::open(&self.path).and_then(|mut store| store.close_envoy_item(id, revision))
-        {
+        let completed = Store::open(&self.path).and_then(|mut store| {
+            if let Some(item) = store
+                .reports
+                .iter()
+                .find(|r| r.id == *id)
+                .and_then(|r| r.envoy.as_ref())
+                .filter(|item| item.revision == *revision)
+                && item.answer.as_ref().is_some_and(|a| a.answer != "ignore")
+                && let Some(thread) = &item.thread
+            {
+                let replies = auto_replies
+                    .ok_or_else(|| std::io::Error::other("auto-reply store unavailable"))?;
+                replies
+                    .rearm(thread, &format!("{id}:{revision}"), now)
+                    .map_err(std::io::Error::other)?;
+            }
+            store.close_envoy_item(id, revision)
+        });
+        if let Err(error) = completed {
             self.completion_retry_ms = now + 60_000;
             return Err(error);
         }
@@ -107,7 +127,10 @@ impl AppEnvoy {
             // Keep the handoff for the first event batch as well as this answer.
             self.context.fresh = fresh;
             self.answers.completion = Some((item, revision));
-            match self.answers.flush_completion(now) {
+            match self
+                .answers
+                .flush_completion(now, self.auto_replies.as_mut())
+            {
                 Ok(saved) => return saved,
                 Err(error) => log::warn!("saving delivered Envoy answer: {error}"),
             }
@@ -332,13 +355,31 @@ mod tests {
         core.pending.push_back(event);
         assert!(core.next_forward(200, &[]).is_none());
         for now in [200, 1_000, 60_099] {
-            assert!(!core.answers.flush_completion(now).unwrap());
+            assert!(
+                !core
+                    .answers
+                    .flush_completion(now, core.auto_replies.as_mut())
+                    .unwrap()
+            );
         }
-        assert!(core.answers.flush_completion(60_100).is_err());
+        assert!(
+            core.answers
+                .flush_completion(60_100, core.auto_replies.as_mut())
+                .is_err()
+        );
         std::fs::remove_dir(&path).unwrap();
         std::fs::rename(backup, &path).unwrap();
-        assert!(!core.answers.flush_completion(120_099).unwrap());
-        assert!(core.answers.flush_completion(120_100).unwrap());
+        assert!(
+            !core
+                .answers
+                .flush_completion(120_099, core.auto_replies.as_mut())
+                .unwrap()
+        );
+        assert!(
+            core.answers
+                .flush_completion(120_100, core.auto_replies.as_mut())
+                .unwrap()
+        );
         assert!(!core.answers.busy());
         attention.reload_reports().unwrap();
         assert!(attention.ordered_entries().is_empty());

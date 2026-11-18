@@ -842,11 +842,20 @@ struct Attempt {
     at_ms: i64,
     refused: bool,
 }
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct AnswerAttempt {
+    thread: String,
+    answer: String,
+    at_ms: i64,
+    available: bool,
+}
 #[derive(Clone, Default, Serialize, Deserialize)]
 #[serde(default)]
 struct Saved {
     next_attempt: u64,
     attempts: Vec<Attempt>,
+    // Completion can retry after the grant expires; its identity must not expire with it.
+    answers: Vec<AnswerAttempt>,
     records: Vec<Record>,
 }
 
@@ -883,13 +892,53 @@ impl Store {
             .iter()
             .any(|a| a.event_id == event && a.refused)
     }
+    /// A delivered answer grants one attempt across its thread, even after a previous reply.
+    pub fn rearm(&mut self, thread: &str, answer: &str, now: i64) -> Result<(), String> {
+        if self.saved.answers.iter().any(|a| a.answer == answer) {
+            return Ok(());
+        }
+        self.change(|s| {
+            for previous in s.answers.iter_mut().filter(|a| a.thread == thread) {
+                previous.available = false;
+            }
+            s.answers.push(AnswerAttempt {
+                thread: thread.into(),
+                answer: answer.into(),
+                at_ms: now,
+                available: true,
+            });
+        })
+    }
+
     pub fn attempt(&mut self, event: &str, now: i64) -> Result<(u64, bool), String> {
+        self.attempt_in_thread(event, None, now)
+    }
+
+    pub fn attempt_in_thread(
+        &mut self,
+        event: &str,
+        thread: Option<&str>,
+        now: i64,
+    ) -> Result<(u64, bool), String> {
         self.change(|s| {
             s.attempts.retain(|a| now.saturating_sub(a.at_ms) <= DAY);
             let first = !s.attempts.iter().any(|a| a.event_id == event);
+            let refused = s.attempts.iter().any(|a| a.event_id == event && a.refused);
+            let rearmed = s
+                .answers
+                .iter_mut()
+                .find(|a| {
+                    a.available
+                        && now.saturating_sub(a.at_ms) <= DAY
+                        && thread == Some(a.thread.as_str())
+                })
+                .is_some_and(|answer| {
+                    answer.available = false;
+                    !refused
+                });
             s.next_attempt += 1;
             let id = s.next_attempt;
-            if first {
+            if first || rearmed {
                 s.attempts.push(Attempt {
                     event_id: event.into(),
                     id,
@@ -897,7 +946,7 @@ impl Store {
                     refused: false,
                 });
             }
-            (id, first)
+            (id, first || rearmed)
         })
     }
     pub fn refuse(&mut self, mut record: Record) -> Result<(), String> {
@@ -1210,6 +1259,90 @@ mod tests {
                 "{text}"
             );
         }
+    }
+
+    #[test]
+    fn answer_attempts_are_durable_thread_scoped_and_consumed_once() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join(FILE);
+        let mut store = Store::load(path.clone()).unwrap();
+        let event = "C123:10.000001";
+        let thread = "C123:1.000001";
+        store.attempt_in_thread(event, Some(thread), 1000).unwrap();
+        store.rearm(thread, "item:revision", 1001).unwrap();
+        let mut store = Store::load(path).unwrap();
+        assert!(
+            !store
+                .attempt_in_thread(event, Some("C456:1.000001"), 1002)
+                .unwrap()
+                .1
+        );
+        let (id, eligible) = store.attempt_in_thread(event, Some(thread), 1003).unwrap();
+        assert!(eligible && store.first(event, id));
+        store.rearm(thread, "item:revision", 1004).unwrap();
+        assert!(
+            !store
+                .attempt_in_thread(event, Some(thread), 1005)
+                .unwrap()
+                .1
+        );
+        store.rearm(thread, "item:next-revision", 1006).unwrap();
+        assert!(
+            store
+                .attempt_in_thread("C123:2.000001", Some(thread), 1007)
+                .unwrap()
+                .1
+        );
+        assert!(
+            !store
+                .attempt_in_thread(event, Some(thread), 1008)
+                .unwrap()
+                .1
+        );
+        store.rearm(thread, "item:last-revision", 1009).unwrap();
+        store
+            .saved
+            .attempts
+            .iter_mut()
+            .filter(|a| a.event_id == event)
+            .for_each(|a| a.refused = true);
+        assert!(
+            !store
+                .attempt_in_thread(event, Some(thread), 1010)
+                .unwrap()
+                .1
+        );
+        assert!(store.was_refused(event));
+        assert!(
+            !store
+                .attempt_in_thread("C123:2.000001", Some(thread), 1011)
+                .unwrap()
+                .1
+        );
+    }
+
+    #[test]
+    fn expired_answer_grants_cannot_be_reissued_by_delayed_completion() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join(FILE);
+        let mut store = Store::load(path.clone()).unwrap();
+        let thread = "C123:1.000001";
+        store.rearm(thread, "item:revision", 1000).unwrap();
+        store
+            .attempt_in_thread("old-event", Some(thread), 1001)
+            .unwrap();
+        let now = DAY + 2000;
+        store
+            .attempt_in_thread("new-event", Some(thread), now)
+            .unwrap();
+        let mut store = Store::load(path).unwrap();
+        store.rearm(thread, "item:revision", now + 1).unwrap();
+        assert!(
+            !store
+                .attempt_in_thread("new-event", Some(thread), now + 2)
+                .unwrap()
+                .1
+        );
     }
 
     #[test]

@@ -142,7 +142,7 @@ pub struct Draft {
     /// verified internal.
     #[serde(default)]
     pub internal_route: bool,
-    /// Why an outgoing draft isn't sending automatically.
+    /// Why a pending draft is waiting for the user.
     #[serde(default)]
     pub hold: Option<String>,
 }
@@ -291,13 +291,46 @@ impl Draft {
             && self.auto_at_ms.is_none()
             && !self.auto_reply.as_ref().is_some_and(|r| r.verifying)
     }
+    pub(crate) fn manual_hold(&self) -> Option<&'static str> {
+        if self.feedback.is_some() {
+            Some("feedback requires manual approval")
+        } else if self.question.is_some() {
+            Some("a private question is attached")
+        } else if self.manual_approval {
+            Some("manual approval set by the Envoy")
+        } else if self.kind == DraftKind::TaskProposal {
+            Some("task proposals require approval")
+        } else if self.kind == DraftKind::LedgerProposal {
+            Some("Ledger proposals require approval")
+        } else if self.content_kind != super::content::ContentKind::Factual {
+            Some("labelled commitment by the Envoy")
+        } else if self.kind == DraftKind::Reply && self.auto_reply.is_none() {
+            Some("the Envoy did not request auto-send")
+        } else {
+            None
+        }
+    }
+
+    fn explain_pending(&mut self) -> bool {
+        if !self.awaits_user()
+            || self.hold.is_some()
+            || self.auto_reply.as_ref().is_some_and(|r| r.hold.is_some())
+        {
+            return false;
+        }
+        self.hold = Some(
+            self.manual_hold()
+                .unwrap_or("automatic send has not been scheduled")
+                .into(),
+        );
+        true
+    }
+
     fn invalidate_auto_reply(&mut self, reason: &str) {
         if let Some(request) = &mut self.auto_reply {
             request.invalidate(reason);
         }
-        if self.rule == Some(super::settings::Rule::Ruling) && self.kind == DraftKind::Outgoing {
-            self.hold = Some(reason.into());
-        }
+        self.hold = Some(reason.into());
         self.auto_at_ms = None;
         self.automatic = false;
         self.rule = None;
@@ -584,6 +617,9 @@ impl DraftQueue {
                 interrupted = true;
             }
         }
+        for draft in &mut queue.saved.drafts {
+            interrupted |= draft.explain_pending();
+        }
         if interrupted {
             queue.save()?;
         }
@@ -658,6 +694,7 @@ impl DraftQueue {
             return Ok(existing.clone());
         }
         draft.validate()?;
+        draft.explain_pending();
         if let Some(proposal) = &draft.ledger {
             self.check_ledger_title(&proposal.title, "", draft.created_ms)?;
             if self
@@ -1180,6 +1217,46 @@ impl DraftQueue {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn old_pending_replies_gain_a_reason_without_an_auto_reply_request() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join(DRAFTS_FILE);
+        let mut draft = Draft::reply(
+            ReplyTo {
+                conversation: "C123".into(),
+                ts: "1.000001".into(),
+            },
+            Some("1.000001".into()),
+            "The cache stores entries.".into(),
+            "Read in code.".into(),
+            1,
+        );
+        draft.content_kind = super::super::content::ContentKind::Factual;
+        draft.id = "draft-1".into();
+        inbox::save(
+            &path,
+            &Saved {
+                next_id: 1,
+                drafts: vec![draft],
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        let mut queue = DraftQueue::load(&path).unwrap();
+        let held = queue.get("draft-1").unwrap();
+        assert_eq!(
+            held.hold.as_deref(),
+            Some("the Envoy did not request auto-send")
+        );
+        assert!(held.auto_reply.is_none() && held.auto_at_ms.is_none());
+        queue.hold("draft-1", "channel is shared").unwrap();
+        let loaded = DraftQueue::load(&path).unwrap();
+        assert_eq!(
+            loaded.get("draft-1").unwrap().hold.as_deref(),
+            Some("channel is shared")
+        );
+    }
 
     #[test]
     fn a_ruling_send_rechecks_the_hard_rule_at_send_time() {

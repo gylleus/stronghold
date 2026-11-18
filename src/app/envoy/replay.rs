@@ -190,6 +190,14 @@ impl Driver {
         })
     }
 
+    /// Restores recorded thread ownership without changing Slack message text.
+    pub fn own_thread(&mut self, conversation: &str, root: &str) {
+        self.core
+            .inbox
+            .user_threads
+            .insert(format!("{conversation}:{root}"));
+    }
+
     pub fn core(&mut self) -> &mut AppEnvoy {
         &mut self.core
     }

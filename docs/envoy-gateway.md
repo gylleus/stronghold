@@ -320,16 +320,24 @@ private `ask_user` question with context and the thread link, without a Slack pr
 Recommended decisions remain manual and cannot assign work or a date. Task proposals need
 the user's explicit request in an answer.
 
-Under the ruling any factual reply addressed to the user can request `auto_reply`; with it off,
+Under the ruling every factual reply addressed to the user requests `auto_reply: true`; with it off,
 only factual questions can, with `sources`.
 The Envoy reads the source in that turn: `code` and `doc` identify a local-checkout file and
 branch; a checkout cannot establish deployment or a published page's freshness. Ledger
-entries need corroboration. Slack messages, dwarf relays and clan snapshots remain context
-for manual drafts, never automatic-reply evidence. Source kinds do not grant ticket, PR or
+entries need corroboration. Slack messages and unverified relays remain outside claims.
+Under the ruling a fresh clan snapshot supports an attributed status report; with the ruling
+off it remains context for manual drafts. Source kinds do not grant ticket, PR or
 log access. The full model rules live in `playbook/ENVOY-PLAYBOOK.md`.
 
 Agent questions use the same class; thanks and acknowledgements get no reply. Answers and
-feedback from the user stay manual. The app's after-send notice records the asker, text and
+direct terminal instructions from the user are relayed as past-tense facts under the ruling,
+without new owners, dates or promises. Feedback on existing drafts still requires manual approval.
+A delivered attention-card answer grants one persisted automatic attempt on its thread;
+re-delivery cannot grant another, and a new redraft consumes it even when held. Secret refusals,
+freshness, feedback holds and per-thread rate limits still apply. Direct typed instructions
+do not reset attempts. Mixed messages get the sourced facts automatically and a separate private question for the
+undecided part. Every pending draft shows a fixed hold reason, including omitted auto-send
+requests, commitment labels, manual approval, private questions and gate holds. The app's after-send notice records the asker, text and
 thread link; the Envoy adds no separate report or notification. Dwarves' outgoing
 `reach_out` requests follow _The ruling_ and their destination policies.
 
@@ -340,35 +348,24 @@ including when absent from saved settings, and applies live. While it is on, two
 bind every automatic send, for replies and dwarves' asks alike, whatever rule or policy allows
 it:
 
-- `content::ruling_needs_approval` holds disguised text (an allowlist of ASCII, common accented
-  letters, symbols and emoji), tags of the user, `answer_needs_approval` wording (a `#123`
-  opening a clause reads as its subject), clock and relative times not tied to a past verb,
-  opinion and uncertainty, bare yes/no answers, votes, permissions and claims of work, and a
-  user, first-person, "he"/"she" or Envoy subject with a commitment, decision, availability,
-  offer or instruction word. It reads each clause for who speaks. The word and time lists skip
-  question clauses: in a sentence a `?` ends, those opening with a question word or with an
-  auxiliary before its subject ("Can we…"), else the last ("We'll ship Friday, OK?" asks only
-  "OK"). An auxiliary with no subject after it ("Will do", "Can take it") is the user speaking.
-  The lists also skip clauses whose subject is a named third party: a capitalised name (not an
-  acknowledgement, adverb, determiner or role) with "will"/"'ll" review or build, or "is"
-  reviewing or building ("Alex will review", "Dana is building"); another user's tag only with
-  "is …-ing" (an opening tag is the addressee); or, in a question, "he"/"she" once such a
-  person, and not the user, is named earlier. A question with no subject ("Any ETA on #34?")
-  keeps its commitment wording ("On it?"). A question still holds when it puts a time or date
-  to anyone, unless it asks about a thing ("Is the freeze still at 18:00?") and nothing in the
-  sentence asks for anyone's time; the subject checks still run on it, and there "can we"
-  asks only before a receiving verb and a thing to read ("Can we get a review?"). It is a
-  wording backstop over word lists: `src/envoy/content_tests.rs` pins each entry with a
-  fixture, including the known holds.
+- `content::ruling_needs_approval` reads who speaks in each clause. Statements about systems,
+  past and present times, and recorded user decisions can pass: "The worker started at
+  10:20 UTC", "Karl approved the check; Master Flint is running it". Questions and named
+  coworkers' own plans can also pass. A first-person, user or omitted subject making a new
+  promise, accepting work, offering time or approving a change still holds, including a
+  promise followed by "OK?". Opinion, uncertainty, bare yes/no votes, disguised text and
+  tags of the user still hold. The wording backstop is pinned in `src/envoy/content_tests.rs`;
+  a factual label never overrides it.
 - `auto_reply::sensitive` holds sensitive topics, email addresses, phone- and token-like
   values, local paths and raw `<!…>` controls.
 
-Replies (`envoy_draft`) keep the identity lookup, freshness, one shot per event, the event's
+Replies (`envoy_draft`) keep the identity lookup, freshness, one shot per event (plus one
+thread attempt per delivered card answer), the event's
 own thread, the inbound screen (hidden text, secrets, behaviour change, sensitive asks,
 claimed approval) and the answer checks; `auto_reply_facts` is not required, sources are
 optional and Ledger, PR, ticket and log sources count directly. Question, action-request and
-imperative wording does not refuse a reply, but after an ask of the user's time or work a
-reply that names a time or work in progress holds. A thread takes 4 ruling sends a day for any
+imperative wording does not refuse a reply, but accepting new work for the user still holds.
+A reply may report their already-made decision and checked progress without making a promise. A thread takes 4 ruling sends a day for any
 asker, replies and asks together.
 
 Dwarves' agent asks (`envoy_route`) take the ruling when the destination is #agent-comms or a

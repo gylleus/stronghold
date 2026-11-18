@@ -71,11 +71,13 @@ impl AppEnvoy {
             None => false,
             Some(v) => v.as_bool().ok_or("auto_reply must be a boolean")?,
         };
+        let thread_key = format!("{}:{}", event.conversation, auto_reply::thread_root(&event));
+        let answer_thread = self.settings.ruling.then_some(thread_key.as_str());
         let mark = self
             .auto_replies
             .as_mut()
             .ok_or("auto-reply store unavailable".to_owned())
-            .and_then(|s| s.attempt(&event.id(), now_ms()));
+            .and_then(|s| s.attempt_in_thread(&event.id(), answer_thread, now_ms()));
         if requested
             && let Err(reason) =
                 scan_values(args).and_then(|()| crate::envoy::secrets::scan(&event.text))
@@ -177,6 +179,10 @@ impl AppEnvoy {
             draft.auto_reply = Some(request);
             let result = if refused {
                 Err("an earlier draft on this event was refused for a secret-shaped value".into())
+            } else if self.settings.ruling
+                && let Some(reason) = draft.manual_hold()
+            {
+                Err(reason.into())
             } else if mark.is_err() {
                 Err("auto-reply store unavailable".into())
             } else if malformed {
