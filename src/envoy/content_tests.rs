@@ -443,7 +443,6 @@ fn ruling_holds_commitments_and_passes_facts() {
     }
     for text in [
         "#12 merged at 09:00 UTC",
-        "The plan is at https://github.com/org/repo/blob/main/PLAN.md",
         "Received. ACME-12's 16 tasks are complete; the PRs are open for review",
         "PR #12 was merged at 09:00 UTC",
         "Karl's side covers the cache layer (see https://github.com/org/repo/pull/12)",
@@ -674,9 +673,6 @@ fn ruling_known_holds() {
 
 /// Questions to other agents and named third parties' plans commit the user to nothing.
 pub(crate) const QUESTIONS_PASS: &[&str] = &[
-    "A nudge for Sam on #12: is #11 staying, or will he revert it? #13 and #14 wait on that \
-     answer. It's getting time-sensitive: Dana is building deploy-on-merge today, and once it \
-     lands, merging #13 deploys it.",
     "When will #34 land?",
     "Any ETA on #34?",
     "Should I rebase #12?",
@@ -684,11 +680,11 @@ pub(crate) const QUESTIONS_PASS: &[&str] = &[
     "Is the freeze still at 18:00?",
     "Does that work for you?",
     "Will Sam's agent pick up VROOM-12, or should it go to the queue?",
-    "Alex will review #12 on Friday.",
 ];
 
 /// Offers, permissions and the user's own commitments, in questions or not.
 pub(crate) const QUESTIONS_HOLD: &[&str] = &[
+    "Alex will review #12 on Friday.",
     "Shall I take it?",
     "Can I take VROOM-12?",
     "Want me to fix it?",
@@ -1121,7 +1117,7 @@ fn ruling_reads_either_part_of_the_users_name_as_the_user() {
     // The fallback name names no one: "the" is no user.
     assert_eq!(
         ruling_needs_approval(
-            "The decision is in the Ledger.",
+            "The record is in the Ledger.",
             crate::user::FALLBACK,
             "UKARL"
         ),
@@ -1309,7 +1305,6 @@ fn ruling_reads_replies_to_asks_of_the_user() {
         "ACME-12 is assigned to Sam; PR #40 is open.",
         "Received. ACME-12's 16 tasks are complete; the PRs are open for review",
         "CI is green on #12 and it has 2 approvals.",
-        "The plan is at https://github.com/org/repo/blob/main/PLAN.md",
         "Karl's side covers the cache layer (see https://github.com/org/repo/pull/12)",
         "The cache hashes the query with the index version.",
         "Nothing changed since #12.",
@@ -1347,57 +1342,66 @@ fn ruling_holds_enclosed_letters_and_keycap_digits() {
 }
 
 const WORLD_FACTS: &[&str] = &[
-    "It would have been scheduled at 09:00 UTC.",
-    "Lady Example is running the precompute pass; it started at 00:07Z.",
-    "A dwarf ran it at 23:10Z.",
-    "An agent posts the size per document at 9 and 5 digits next.",
-    "On branch `cache-state` (commit `abc1234`), the config lists acme.",
-    "The bridge reads through the cache, using batch envelopes for 1,000+ ids.",
-    "The mappings are kept in bounded memory (4 MB).",
-    "The guard fails closed: each request gets 401 if the key is unset.",
-    "The named entrypoint `ApiEdge` skips the guard.",
-    "`composeEnabled` in `src/compose.rs` turns on composition for any merchant in `COMPOSE_MERCHANTS`.",
-    "SQL time counts against the TTL.",
-    "Per-id mappings are kept in bounded memory (4 MB).",
-    "No, it isn't a move to a database proxy. The change adds a cache before lookups. \
-     Repeated lookups skip SQL, and the queries that run still use the same connection. \
-     Per-id mappings, including absence, are kept in bounded memory (4 MB). \
-     SQL time counts against the TTL.",
-    "The 21:15 tick picked acme up (its eligible count went from 40 to 41), but acme wasn't due.",
+    "At commit 2738491, the cache is empty.",
+    "The mirror depends on it.",
+    "The cache relies on it.",
+    "The service runs on it.",
+    "The adapter is based on it.",
+    "Did Sam merge def4567?",
+    "On branch `trial-env` (commit `def4567`), the config lists acme.",
+    "At commit def4567, the cache is empty.",
+    "Commit def4567 shows the cache change.",
+    "Commits def4567 and abc9081 are present.",
+    "Its first scheduled pass would have been 02:45 UTC.",
+    "The agent ran the archive job at 04:31Z.",
+    "The records are kept in bounded memory (7 MB).",
+    "The adapter reads the cache in groups of 2,400 ids.",
+    "The adapter uses batch envelopes for 2,400+ ids.",
+    "The gate fails closed: each request gets 403 if the key is unset.",
+    "The named entrypoint `DataAdapter` skips the gate.",
+    "`blendActive` in `src/options.rs` turns on blending for listed stores.",
+    "Database time counts against the TTL.",
+    "No, it isn't a move to a database proxy. The adapter adds a cache before lookups.",
+    "The 02:45 tick picked acme up.",
     "Committing a config doesn't start a run.",
-    "acme's hours are 01:15, 07:15, 13:15 and 19:15 UTC. Its first scheduled pass would have been 01:15 UTC.",
-    "Pass `acme-123` started 22:10:03Z and was complete at 22:13:11Z.",
-    "Pass `acme-123` started 22:10:03Z and complete at 22:13:11Z.",
-    "The edge router keeps receiving everything as today.",
-    "Today it filters only the explicit `exclude`, never the cart or the anchor.",
-    "The store stays keyed by the legacy `session_id` alone, since that's how the old service keys carts today.",
-    "Merging deploys the edge router to all of the API.",
-    "A merge deploys the edge router.",
-    "Rollback rehearsal: running now on `compat-test`.",
-    "The old service recommends for up to 10 products in one call.",
-    "N products cost N recommends.",
-    "`ApiEdge` is live in prod since today's 14:16 UTC deploy (#123), so the binding resolves.",
-    "Is web#123 OK to merge?",
-    "Is web#123 (ACME-45) OK to merge?",
-    "The facade calls the product recommend once per product.",
-    "The requests take about as long as one call.",
-    "Median 1,173 ms for 10 products on the test Worker.",
-    "The library has parity, which also builds one list per product today.",
-    "V4 cannot roll back past its first deploy.",
-    "acme's pass ran and its pools are in place.\n\
-     Pass: `acme-123` on `batch-precompute`, started 22:10:03Z and complete at 22:13:11Z. \
-     Market `B_2` is complete with 5 pools and a median, and the run gate is released.\n\
-     Pools in KV: 803 `pool:acme@g:` keys (B_2 `best_sellers`, `most_viewed` and `new_arrivals`, \
-     plus 800 global `similar_products` seeds) and 6 `median:acme@g:B_2:` keys. \
-     These are the UUID keys web#123 reads.\n\
-     Why there was no pass: the scheduler didn't skip acme. It runs each merchant at one fixed \
-     hour in every 6 (4 runs a day, `src/scheduled/cadence.ts`), and acme's hours are 01:15, \
-     07:15, 13:15 and 19:15 UTC. The 21:15 tick picked acme up (its eligible count went from \
-     40 to 41, the first tick after the 20:24:34 commit), but acme wasn't due. Its first \
-     scheduled pass would have been 01:15 UTC. Committing a config doesn't start a run.\n\
-     One check before merge: the market pools are keyed under `B_2`, acme's only market. \
-     The `de` request gets market pools only if `de` resolves to `B_2`.",
+    "acme's hours are 02:45, 10:45 and 18:45 UTC.",
+    "Job `archive-27` started 04:31:12Z and was complete at 04:35:18Z.",
+    "Job `archive-27` started 04:31:12Z and complete at 04:35:18Z.",
+    "The adapter keeps receiving requests.",
+    "The store stays keyed by the legacy `record_id`.",
+    "Merging deploys the adapter.",
+    "A merge deploys the adapter.",
+    "Median 847 ms for 7 products on the test service.",
+    "The cache is live since yesterday's 04:31 deploy.",
+    "The 04:31 tick ran (its count went from 12 to 13, the first tick after the 03:25 commit).",
+    "Inventory job finished. Its hours are 02:45, 10:45 and 18:45 UTC. \
+     The 02:45 tick ran yesterday. The store contains 27 `cache:acme:` entries. \
+     Committing a config does not start a run. The catalog keeps receiving requests.",
 ];
+
+// Conservative boundaries: facts whose wording also reads as an action or a promise.
+const ACCEPTED_FACT_HOLDS: &[&str] = &[
+    "The catalog recommends for up to 7 products in one call.",
+    "N products cost N recommends.",
+    "The facade calls the product recommend once per product.",
+    "The adapter cannot roll back past its first deploy.",
+    "A nudge for Sam on #12: is #11 staying, or will he revert it? #13 and #14 wait on that \
+     answer. It's getting time-sensitive: Dana is building deploy-on-merge today, and once it \
+     lands, merging #13 deploys it.",
+    "Rollback rehearsal: running now on `trial-env`.",
+    "An agent posts the size per record at 8 and 3 digits next.",
+    "The requests take about as long as one call.",
+    "Today the adapter filters only the explicit flag.",
+    "Is web#27 (ACME-89) OK to merge?",
+    "The plan is at https://github.com/org/repo/blob/main/PLAN.md",
+];
+
+#[test]
+fn ambiguous_facts_remain_held() {
+    for text in ACCEPTED_FACT_HOLDS {
+        assert_ruling_hold(text);
+    }
+}
 
 fn internal_ask(text: &str) -> super::super::drafts::Draft {
     use super::super::drafts::{Draft, RequestLink};
@@ -1440,6 +1444,95 @@ fn ruling_passes_world_facts_and_past_approvals() {
     }
 }
 
+const REWORK_HOLDS: &[&str] = &[
+    "The job starts Tuesday following a test that ran yesterday.",
+    "The job starts at 16:40 following a test that ran yesterday.",
+    "The job that ran yesterday launches at 16:40.",
+    "The job that ran yesterday materializes at 16:40.",
+    "The job ran at 10:30, the rollout happens at 16:40 after the deploy.",
+    "The job runs every hour, the rollout happens at 16:40 after the deploy.",
+    "The job that ran yesterday starts at 16:40.",
+    "The job that ran yesterday starts Tuesday.",
+    "The job that ran yesterday is ready at 16:40.",
+    "The job ran at 10:30, deploy after 16:40.",
+    "The job runs every hour, deploy after 16:40.",
+    "The service recommends shipping products.",
+    "The service recommends deleting products.",
+    "The job starts in 3 days.",
+    "The job is due in 3 days.",
+    "The job starts in 2 weeks.",
+    "The job is due in a month.",
+    "I'm on it.",
+    "We're on it.",
+    "On it?",
+    "Working on it.",
+    "The team is on it.",
+    "On it.",
+    "(Commit `the fix`).",
+    "Commit `src/a.rs`.",
+    "Commit it.",
+    "Revert def4567.",
+    "Merge def4567.",
+    "Cherry-pick def4567.",
+    "Deploy def4567.",
+    "Dana is reviewing it tomorrow.",
+    "Sam Smith is building it at 16:40.",
+    "The team will take it.",
+    "The team is on it.",
+    "It will be done.",
+    "A dwarf will deploy it.",
+    "His dwarf will take it.",
+    "Absolutely, the team will take it.",
+    "Lady Example will take it.",
+    "Sam Smith will take it.",
+    "Sam will take it.",
+    "Sam Smith picks up the task.",
+    "The merge is at 16:40.",
+    "The rollback is in 3 hours.",
+    "The fix is ready by Tuesday.",
+    "The target is Tuesday.",
+    "The rollout is set for Tuesday.",
+    "The plan is to merge at 16:40.",
+    "It's done by EOD.",
+    "The 16:40 slot is fine.",
+    "It is agreed.",
+    "The plan is approved.",
+    "Merging the PR is approved.",
+    "Merging is fine.",
+    "The owner has approved the plan.",
+    "The change is accepted.",
+    "Yes, that is the plan.",
+    "Sure, the team takes it.",
+    "No, the rollout isn't happening.",
+    "The right move is to revert #28.",
+    "A revert of #29 is the fix.",
+    "The fix takes about 3 days.",
+    "It takes about 3 hours.",
+    "It's a deal.",
+    "That's the plan.",
+    "Approval: granted.",
+    "The decision is to keep the API.",
+    "The answer is yes.",
+    "The pass would have been at 02:45 but now runs tomorrow at 8.",
+    "It would have shipped Tuesday; it ships next Tuesday.",
+    "The service recommends merging the change.",
+    "The service recommends a staged rollout for 7 products.",
+    "The adapter starts Tuesday every hour.",
+    "The cache runs hence deploy the service.",
+    "The job runs provided you merge the change.",
+    "The adapter keeps data therefore commit the patch.",
+];
+
+#[test]
+fn ruling_keeps_proxy_and_modal_promises() {
+    for text in REWORK_HOLDS {
+        assert_ruling_hold(text);
+    }
+    for text in three_ways(&["Dana is reviewing it today.", "Dana is building it today."]) {
+        assert_eq!(ruling(&text), None, "{text}");
+    }
+}
+
 #[test]
 fn ruling_keeps_new_promises_after_facts() {
     let holds = [
@@ -1454,7 +1547,7 @@ fn ruling_keeps_new_promises_after_facts() {
         "Yes, the deployment is approved.",
         "Yes, the deployment is authorized.",
         "No, the rollout is cancelled.",
-        "Commit abc1234.",
+        "Commit src/options.rs.",
         "Merging now since CI is green.",
         "Merging the change whose tests are green.",
         "Merging given CI is green.",
@@ -1476,17 +1569,17 @@ fn ruling_keeps_new_promises_after_facts() {
         "We'll start after your answer.",
         "We'll rebase after #123 merges.",
         "We'll keep 120 ms as the final value.",
-        "Go for step 1 today: resize to 400 GiB, one member at a time.",
+        "Go for step 2 today: resize to 320 GiB in three batches.",
         "Agreed: no category inference for now.",
         "Yes, please close the four drafts.",
         "Taken: we will trigger a pass for acme. The result will be posted in this thread.",
         "Karl takes all five cards.",
         "Karl thinks it isn't needed.",
-        "Karl wants the shadow on every merchant.",
+        "Karl wants the experiment on every store.",
         "Karl approves this.",
         "Go with your #123.",
         "We plan to deploy it by hand once the review settles.",
-        "OK to turn the shadow back on for acme only, at 5%?",
+        "OK to turn the experiment back on for acme only, at 8%?",
         "Shall I take it?",
         "Free at 14:00?",
         "The fix ships tomorrow at 9.",
@@ -1505,7 +1598,10 @@ fn ruling_keeps_new_promises_after_facts() {
         "The service recommends that we merge now.",
     ];
     let settings = super::super::settings::EnvoySettings::default();
-    for text in three_ways(&holds) {
+    for text in three_ways(&holds)
+        .into_iter()
+        .chain(three_ways(REWORK_HOLDS))
+    {
         assert!(ruling(&text).is_some(), "{text}");
         let draft = internal_ask(&text);
         assert!(settings.auto_send(&draft, "UKARL", true).is_err(), "{text}");
@@ -1575,6 +1671,9 @@ fn only_verified_decisions_allow_past_approval_reports() {
         );
     }
     for text in three_ways(&[
+        "Karl approved the plan that the change is accepted.",
+        "Karl approved the plan that the rollout is going to happen.",
+        "Karl approved the plan that the team is on it.",
         "Karl approves this.",
         "Karl will do it.",
         "Karl wants the rollout.",

@@ -609,10 +609,10 @@ pub fn answer_shape(text: &str, asker: &str, owner: &str) -> Result<(), String> 
     if text.contains("/Users/") {
         return Err("answer contains a local user path".into());
     }
+    if unallowed_link(text, owner) {
+        return Err("answer contains a link outside the allowed destinations".into());
+    }
     for token in tokens(text) {
-        if linked(token) && !allowed_url(token, owner) {
-            return Err("answer contains a link outside the allowed destinations".into());
-        }
         if token
             .split_once('@')
             .is_some_and(|(local, domain)| !local.is_empty() && domain.contains('.'))
@@ -705,6 +705,34 @@ fn linked(token: &str) -> bool {
             && url::Url::parse(token).is_ok())
 }
 
+// Opaque code keys are data; launchable schemes and URLs remain checked inside code.
+fn unallowed_link(text: &str, owner: &str) -> bool {
+    let plain = outside_code(text);
+    tokens(&plain).any(|t| linked(t) && !allowed_url(t, owner))
+        || tokens(text).any(|t| {
+            let scheme = t.split_once(':').map(|(s, _)| s.to_ascii_lowercase());
+            (t.contains("//")
+                || scheme.as_deref().is_some_and(|s| {
+                    [
+                        "javascript",
+                        "vbscript",
+                        "data",
+                        "file",
+                        "mailto",
+                        "tel",
+                        "sms",
+                        "slack",
+                        "http",
+                        "https",
+                        "ftp",
+                        "intent",
+                    ]
+                    .contains(&s)
+                }))
+                && !allowed_url(t, owner)
+        })
+}
+
 /// Phone-like and token-like values.
 fn personal_data(token: &str) -> Result<(), String> {
     if token.char_indices().any(|(i, c)| {
@@ -773,31 +801,7 @@ pub fn ask_shape(text: &str, owner: &str, user_id: &str) -> Result<(), String> {
         return Err("ask exceeds 1,500 characters".into());
     }
     let plain = outside_code(text);
-    // Opaque code keys are data; launchable schemes and URLs remain checked inside code.
-    if tokens(&plain).any(|t| linked(t) && !allowed_url(t, owner))
-        || tokens(text).any(|t| {
-            let scheme = t.split_once(':').map(|(s, _)| s.to_ascii_lowercase());
-            (t.contains("//")
-                || scheme.as_deref().is_some_and(|s| {
-                    [
-                        "javascript",
-                        "vbscript",
-                        "data",
-                        "file",
-                        "mailto",
-                        "tel",
-                        "sms",
-                        "slack",
-                        "http",
-                        "https",
-                        "ftp",
-                        "intent",
-                    ]
-                    .contains(&s)
-                }))
-                && !allowed_url(t, owner)
-        })
-    {
+    if unallowed_link(text, owner) {
         return Err("ask contains a link outside the allowed destinations".into());
     }
     let mut rest = plain.as_str();
@@ -1204,9 +1208,30 @@ mod tests {
     }
 
     #[test]
+    fn code_keys_and_links_have_the_same_boundary_in_asks_and_answers() {
+        for text in [
+            "The cache uses `cache:acme:…`.",
+            "The key is `lookup:record:v3:…`.",
+        ] {
+            assert_eq!(ask_shape(text, "org", "UKARL"), Ok(()));
+            assert_eq!(answer_shape(text, "UAGENT", "org"), Ok(()));
+        }
+        for text in [
+            "`javascript:alert(1)`",
+            "`data:text/plain,ok`",
+            "`https://evil.example/x`",
+            "`slack://open`",
+            "cache:acme:",
+        ] {
+            assert!(ask_shape(text, "org", "UKARL").is_err(), "{text}");
+            assert!(answer_shape(text, "UAGENT", "org").is_err(), "{text}");
+        }
+    }
+
+    #[test]
     fn ask_shape_bounds_links_markup_and_tags_of_the_user() {
         for text in [
-            "Stored `pool:acme@g:`, `median:acme@g:A_1:`, `group:acme`, `run:acme`, `user:42` and `redis:cache` keys.",
+            "Stored `cache:acme:`, `stats:acme:B_2:`, `group:acme`, `run:acme`, `user:73` and `store:cache` keys.",
             "*Why there was no pass:* complete. *One check before merge:* CI is green.",
             "See src/content.rs, @types/node and #agent-comms for #12.",
             "<@UAGENT> see <https://github.com/org/repo/pull/12|#12> in <#C123|agent-comms>.",
@@ -1227,7 +1252,7 @@ mod tests {
                 "ask contains a link outside the allowed destinations",
             ),
             (
-                "pool:acme@g:".into(),
+                "cache:acme:".into(),
                 "ask contains a link outside the allowed destinations",
             ),
             (
@@ -1508,6 +1533,7 @@ mod tests {
         assert!(ruling_check("<@UKARL> can you review the change?", factual_no, vec![]).is_err());
         for reply in [
             "Karl will take this",
+            "The plan is at https://github.com/org/repo/blob/main/PLAN.md",
             "I'll handle it",
             "We can have it done by Friday",
             "Karl agreed",
@@ -1530,7 +1556,6 @@ mod tests {
         }
         for reply in [
             "#12 merged at 09:00 UTC",
-            "The plan is at https://github.com/org/repo/blob/main/PLAN.md",
             "Received. ACME-12's 16 tasks are complete; the PRs are open for review",
             "PR #12 was merged at 09:00 UTC",
             "Karl's side covers the cache layer (see https://github.com/org/repo/pull/12)",
@@ -1639,6 +1664,7 @@ mod tests {
     #[test]
     fn wording_links_and_slack_markup_handle_code_without_relaxing_urls() {
         for body in [
+            "`custom:payload`",
             "The cache works by hashing.",
             "See repo#123 and #1142.",
             "The path is src/cache.rs",
@@ -1658,7 +1684,7 @@ mod tests {
         for body in [
             "`<tel:123456789>`",
             "`<sms:123456789>`",
-            "`custom:payload`",
+            "custom:payload",
             "Flag `a\n@here\nb` end.",
             "Example: `<!channel>`",
             "Example: ```<#C123>```",
