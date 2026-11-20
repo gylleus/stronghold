@@ -233,7 +233,7 @@ fn main() {
                         sampled_pending: None,
                         prompt_transcript: None,
                         conversation: Some(&mut view),
-                        is_node: &|_| false,
+                        names: &|_| None,
                     },
                     100,
                 );

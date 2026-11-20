@@ -44,25 +44,25 @@ pub fn definitions() -> Vec<Value> {
         ),
         (
             "envoy_decline",
-            "Decline an unsent request turn with a reason.",
+            "Decline an unsent request turn with a reason, which is typed to the dwarf; a reason with an email reference (event id, gmail_ conversation, Gmail link) is refused.",
             json!({"id":string,"turn_id":{"type":"integer","minimum":1},"reason":string}),
             vec!["id", "reason"],
         ),
         (
             "envoy_link_reply",
-            "Link a retained reply; assigning an unknown thread requires reason and proposes a recipient for {user} to accept in the Inbox.",
+            "Link a retained reply; assigning an unknown thread requires reason and proposes a recipient for {user} to accept in the Inbox. Refused for email events.",
             json!({"request_id":string,"event_id":string,"requester":string,"reason":string}),
             vec!["request_id"],
         ),
         (
             "envoy_inbox",
-            "Read open inbound Slack events (default 20), with the notes of their threads; since is a Slack timestamp. Includes relay records with queued/delivered/expired status, completion time and expiry reason. New events and relay outcomes are typed into your terminal, so you rarely need this.",
+            "Read open inbound events from Slack and Gmail (default 20), with the notes of their threads; since is an event ts. Includes relay records with queued/delivered/expired status, completion time and expiry reason. New events and relay outcomes are typed into your terminal, so you rarely need this.",
             json!({"since":string,"limit":{"type":"integer","minimum":1,"maximum":2000}}),
             vec![],
         ),
         (
             "envoy_event",
-            "Read an event and its Slack thread: the root and the latest 15 messages, each cut to 1,500 characters; omitted counts the rest. fact_finders lists the thread's fact-finder results.",
+            "Read an event and its Slack or Gmail thread: the root and the latest 15 messages, each cut to 1,500 characters; omitted counts the rest. fact_finders lists the thread's fact-finder results.",
             json!({"id":string}),
             vec!["id"],
         ),
@@ -86,19 +86,19 @@ pub fn definitions() -> Vec<Value> {
         ),
         (
             "envoy_relay",
-            "Relay factual Slack context to a local agent or coordinators, subject to dry-run and rate limits. Must set content_kind: factual. Commitments are refused; draft those in the original Slack thread for Inbox approval. Accepted terminal relays return status: queued and relay_id, survive app restarts, and deliver automatically in order when the target is idle at an empty prompt with no pending input. Parked targets wait for wake. Relays expire after 24h or when the terminal is gone; delivery/expiry notes arrive in your next batch, and envoy_inbox exposes status, completed_at_ms and reason. Limits are charged once at acceptance. Do not retry queued relays or ask {user} to paste them; content and rate-limit refusals remain final.",
+            "Relay factual Slack context to a local agent or coordinators, subject to dry-run and rate limits. Must set content_kind: factual. Commitments are refused; draft those in the original Slack thread for Inbox approval. Accepted terminal relays return status: queued and relay_id, survive app restarts, and deliver automatically in order when the target is idle at an empty prompt with no pending input. Parked targets wait for wake. Relays expire after 24h or when the terminal is gone; delivery/expiry notes arrive in your next batch, and envoy_inbox exposes status, completed_at_ms and reason. Limits are charged once at acceptance. Do not retry queued relays or ask {user} to paste them; content and rate-limit refusals remain final. Email sources are refused.",
             json!({"content_kind":content_kind,"to":string,"summary":string,"slack_link":string,"why":string}),
             vec!["to", "summary", "slack_link", "why"],
         ),
         (
             "envoy_propose_task",
-            "Queue a task for {user} to approve, only after {user} asked for it in a card answer. Approval hands it to the King and queues an app-owned Envoy task approved line. On that line, acknowledge once per draft id using the thread decision grant; report the approved proposal or a checked start as a fact, never promise future work.",
-            json!({"summary":string,"repo":string,"why":string,"slack_link":string}),
-            vec!["summary", "why", "slack_link"],
+            "Queue a task for {user} to approve, only after {user} asked for it in a card answer. Pass exactly one of slack_link or event (a retained inbox event id; required for email, and the app adds its link). Don't rely on the dwarf reading mail: the summary carries what the task needs. Approval hands it to the King and queues an app-owned Envoy task approved line. On that line, acknowledge once per draft id using the thread decision grant; report the approved proposal or a checked start as a fact, never promise future work. An email task gets no such line, and nothing goes to the sender.",
+            json!({"summary":string,"repo":string,"why":string,"slack_link":string,"event":string}),
+            vec!["summary", "why"],
         ),
         (
             "envoy_propose_ledger",
-            "Propose a Ledger write or edit for manual approval. Search first. Supply body for write; identifier, operation and content for edit (find_text or section when needed). Rationale stays private; slack_link is required.",
+            "Propose a Ledger write or edit for manual approval. Search first. Supply body for write; identifier, operation and content for edit (find_text or section when needed). Rationale stays private; slack_link is required. Email sources are refused.",
             ledger,
             vec![
                 "action",
@@ -126,7 +126,7 @@ pub fn definitions() -> Vec<Value> {
         ),
         (
             "envoy_triage",
-            "Record a verdict for every event in a batch before acting on any. reason is at most 200 characters. Use answer for sourced facts or attributed clan status, find_facts for missing evidence, ask_karl only for new decisions, opinions or commitments. Mixed messages get a factual reply and a separate private decision question. The app logs each verdict with its own view of who the event is for; find_facts is required before envoy_find_facts.",
+            "Record a verdict for every event in a batch before acting on any. reason is at most 200 characters. Use answer for sourced facts or attributed clan status, find_facts for missing evidence, ask_karl only for new decisions, opinions or commitments. Email that needs a reply is always ask_karl. Mixed messages get a factual reply and a separate private decision question. The app logs each verdict with its own view of who the event is for; find_facts is required before envoy_find_facts.",
             json!({"verdicts":{"type":"array","minItems":1,"maxItems":50,"items":{"type":"object","properties":{"event":string,"verdict":{"type":"string","enum":["ignore","fyi","note","relay","answer","ask_karl","find_facts","request"]},"reason":{"type":"string","minLength":1,"maxLength":200}},"required":["event","verdict","reason"],"additionalProperties":false}}}),
             vec!["verdicts"],
         ),
@@ -144,7 +144,7 @@ pub fn definitions() -> Vec<Value> {
         ),
         (
             "envoy_thread",
-            "Read an ask's Slack thread live by its thread from envoy_asks (`<conversation>:<ts>`): the root and the latest 15 messages, each cut to 1,500 characters; omitted counts the rest. A reply's ts reads its root's thread; a DM adds its later top-level messages. Only open or expired asks' threads.",
+            "Read an ask's Slack or Gmail thread live by its thread from envoy_asks (`<conversation>:<ts>`): the root and the latest 15 messages, each cut to 1,500 characters; omitted counts the rest. A reply's ts reads its root's thread; a DM adds its later top-level messages. Only open or expired asks' threads.",
             json!({"thread":string}),
             vec!["thread"],
         ),

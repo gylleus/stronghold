@@ -37,7 +37,7 @@ use stronghold::{
     status_summary::mission::Mission,
     ui::{
         self,
-        chat::{ChatPanelState, ChatView, TranscriptView, chat_ui, tool_label},
+        chat::{ChatPanelState, ChatView, TranscriptView, chat_ui, node_names},
         clan_view::ClanView,
         farm::FarmView,
         graveyard::{ActEnv, GraveyardModal},
@@ -66,7 +66,15 @@ const VIEWS: &[(&str, View)] = &[
     ("graveyard", graveyard),
     ("file-viewer", file_viewer),
     ("sidebar", sidebar),
+    ("treasury", treasury),
+    ("worktrees", worktrees),
+    ("worktree-card", worktree_card),
     ("shell", shell),
+    ("top-bar", top_bar),
+    ("status-bar", status_bar),
+    ("whip-log", whip_log),
+    ("reviews", reviews),
+    ("chronicle", chronicle),
 ];
 
 fn main() {
@@ -396,37 +404,33 @@ fn hold(shooter: &Shooter, dark: bool) {
 /// permission card and the input box.
 fn king_chat(shooter: &Shooter, dark: bool) {
     let transcript = king_transcript();
-    let expand = transcript
-        .items
-        .iter()
-        .filter_map(|item| match item {
-            ChatItem::Tool(call) => Some(call),
-            _ => None,
-        })
-        .nth(1)
-        .map(|call| format!("{}{}", ui::icons::CHECK, tool_label(call)))
-        .unwrap();
-    let mut state = ChatPanelState::default();
-    let ctx = context(dark);
-    let mut capture = shooter.capture(&ctx, [560, 820]);
-    let mut draw = |ui: &mut egui::Ui| {
-        egui::CentralPanel::default().show(ui, |ui| {
-            chat_ui(
-                ui,
-                &mut state,
-                ChatView {
-                    transcript: &transcript,
-                    state: &SessionState::Ready,
-                    is_node: &|id: &NodeId| id.as_str() == "term:w-tax",
-                    auto_mode: false,
-                },
-            );
-        });
-    };
-    capture.idle(0.5, &mut draw);
-    capture.click(&expand, &mut draw);
-    capture.idle(1.0, &mut draw);
-    shooter.save(&mut capture, "king-chat", dark);
+    let snapshot = clan();
+    let names = node_names(Some(&snapshot));
+    // The pane, and the whole conversation from its first message.
+    for (name, size) in [("king-chat", [560, 820]), ("king-chat-full", [560, 1400])] {
+        let mut state = ChatPanelState::default();
+        let ctx = context(dark);
+        let mut capture = shooter.capture(&ctx, size);
+        let mut draw = |ui: &mut egui::Ui| {
+            egui::CentralPanel::default().show(ui, |ui| {
+                chat_ui(
+                    ui,
+                    &mut state,
+                    ChatView {
+                        transcript: &transcript,
+                        state: &SessionState::Ready,
+                        node_name: &names,
+                        auto_mode: false,
+                        speak_replies: false,
+                    },
+                );
+            });
+        };
+        capture.idle(0.5, &mut draw);
+        capture.click("get_agent", &mut draw);
+        capture.idle(1.0, &mut draw);
+        shooter.save(&mut capture, name, dark);
+    }
 }
 
 fn king_transcript() -> Transcript {
@@ -488,6 +492,9 @@ fn king_transcript() -> Transcript {
         &mut t,
         &[r#"{"type":"result","subtype":"success","is_error":false}"#.into()],
     );
+    t.context_tokens = Some(84_000);
+    t.context_window = Some(200_000);
+    t.cost_usd = 3.18;
     t
 }
 
@@ -516,18 +523,14 @@ fn attention(shooter: &Shooter, dark: bool) {
         });
     });
     let mut panel = ui::agent_reports::Panel::default();
+    panel.open();
     let ctx = context(dark);
     let mut capture = shooter.capture(&ctx, [640, 720]);
     let mut draw = |ui: &mut egui::Ui| {
-        egui::Panel::top("top_bar").show(ui, |ui| {
-            ui.horizontal(|ui| panel.button(ui, &entries));
-        });
         egui::CentralPanel::default().show(ui, |_| {});
         panel.show(ui.ctx(), &entries, &asks, &snapshot, None);
     };
-    capture.idle(0.3, &mut draw);
-    capture.click("Reports (3)", &mut draw);
-    capture.idle(0.6, &mut draw);
+    capture.idle(0.9, &mut draw);
     shooter.save(&mut capture, "attention-window", dark);
 
     // A done row's hover actions and its `···` menu.
@@ -634,6 +637,8 @@ fn terminal(shooter: &Shooter, dark: bool) {
         let mut view = TranscriptView::new("fixture.jsonl".into());
         view.loaded = true;
         view.transcript.items = items;
+        let clan = clan();
+        let names = ui::chat::node_names(Some(&clan));
         let mut input = InputPanelState::default();
         shooter.still(name, dark, [560, 820], 1.2, |ui| {
             egui::CentralPanel::default().show(ui, |ui| {
@@ -649,7 +654,7 @@ fn terminal(shooter: &Shooter, dark: bool) {
                         sampled_pending: None,
                         prompt_transcript: None,
                         conversation: Some(&mut view),
-                        is_node: &|_| false,
+                        names: &names,
                     },
                     100,
                 );
@@ -1139,14 +1144,141 @@ fn sidebar(shooter: &Shooter, dark: bool) {
 
 /// The whole window: the one-row top bar, the dock in its default arrangement drawn with the
 /// real tab style, and the status bar. Clan, Hold and King are the real panes on the clan above.
-fn shell(shooter: &Shooter, dark: bool) {
+/// Three dwarves waiting on Karl, for the needs-you pill.
+fn shell_needs() -> stronghold::attention::needs::NeedsSummary {
     use stronghold::attention::needs::{Group, NeedsItem, NeedsKind, NeedsSummary, NeedsTarget};
+    let need = |key: &str, kind, title: &str, who: &str| NeedsItem {
+        key: key.into(),
+        group: Group::Dwarf,
+        kind,
+        title: title.into(),
+        subtitle: who.into(),
+        since_ms: Some(now_ms() - 4 * MINUTE),
+        urgent: false,
+        target: NeedsTarget::Node(NodeId::terminal(key)),
+    };
+    NeedsSummary {
+        items: vec![
+            need(
+                "w-tax",
+                NeedsKind::Question,
+                "Tax rounding: line or order?",
+                "Dvalin Copperkey",
+            ),
+            need(
+                "w-ci",
+                NeedsKind::Blocked,
+                "Needs the CI logs bucket",
+                "Nori Testmarrow",
+            ),
+            need(
+                "w-docs",
+                NeedsKind::Todo,
+                "Log in to the docs host",
+                "Orrin Pageforge",
+            ),
+        ],
+        urgent: 0,
+    }
+}
+
+/// Both quota meters (Codex warning), two unread notifications, history to go back to.
+fn shell_bar() -> ui::top_bar::TopBar {
+    use stronghold::ui::top_bar::{Bell, Meter, TopBar};
+    let meter = |name: &str, percent, severity| Meter {
+        name: name.into(),
+        percent,
+        severity,
+        hover: format!("{name}: {percent}% used"),
+    };
+    TopBar {
+        can_back: true,
+        meters: vec![
+            meter("Claude", 18.0, stronghold::quota::Severity::Normal),
+            meter("Codex", 85.0, stronghold::quota::Severity::Warn),
+        ],
+        bell: Bell {
+            unread: 2,
+            tone: Some(ui::tokens::Tone::Warning),
+            ..Bell::default()
+        },
+        ..TopBar::default()
+    }
+}
+
+/// A warning-toned update and health, as the shell shows them.
+fn shell_status() -> ui::status_bar::StatusBar {
     use stronghold::ui::{
-        dock::{Pane, TabChrome},
         status_bar::{StatusBar, WhipMode},
         tokens::Tone,
-        top_bar::{Bell, Meter, TopBar},
     };
+    StatusBar {
+        working: 6,
+        idle: 4,
+        updated: Some(("Updated 5s ago".into(), Tone::Neutral)),
+        worktrees: Some("55 worktrees · 101 GB".into()),
+        whip: WhipMode::DryRun,
+        health: Some((2, Tone::Warning)),
+        update: Some("1 merge not installed".into()),
+        ..StatusBar::default()
+    }
+}
+
+/// The status bar alone at the widths it folds through, with reviews and closes too, and at
+/// 390 with its `···` menu open.
+fn status_bar(shooter: &Shooter, dark: bool) {
+    let status = ui::status_bar::StatusBar {
+        review: Some((2, 1)),
+        closed: Some((3, false)),
+        ..shell_status()
+    };
+    let mut draw = |ui: &mut egui::Ui| {
+        backdrop(ui);
+        ui::status_bar::panel().show(ui, |ui| {
+            ui::status_bar::status_bar(ui, &status, &mut |ui, menu| {
+                ui.label(format!("{menu:?}…"));
+            });
+        });
+    };
+    for width in [390, 640, 900, 1440] {
+        let ctx = context(dark);
+        let height = if width == 390 { 260 } else { 60 };
+        let mut capture = shooter.capture(&ctx, [width, height]);
+        capture.idle(0.3, &mut draw);
+        shooter.save(&mut capture, &format!("status-bar-{width}"), dark);
+        if width == 390 {
+            capture.click(&ui::icons::DOTS.to_string(), &mut draw);
+            capture.idle(0.3, &mut draw);
+            shooter.save(&mut capture, "status-bar-390-menu", dark);
+        }
+    }
+}
+
+/// The top bar alone at the widths it folds through, and at 390 with its `···` menu open.
+fn top_bar(shooter: &Shooter, dark: bool) {
+    let needs = shell_needs();
+    let bar = shell_bar();
+    let mut draw = |ui: &mut egui::Ui| {
+        backdrop(ui);
+        ui::top_bar::panel().show(ui, |ui| ui::top_bar::top_bar(ui, &bar, &needs));
+    };
+    for width in [390, 640, 900, 1440] {
+        let ctx = context(dark);
+        let height = if width == 390 { 400 } else { 120 };
+        let mut capture = shooter.capture(&ctx, [width, height]);
+        capture.idle(0.3, &mut draw);
+        shooter.save(&mut capture, &format!("top-bar-{width}"), dark);
+        if width == 390 {
+            capture.click(&ui::icons::DOTS.to_string(), &mut draw);
+            capture.idle(0.3, &mut draw);
+            shooter.save(&mut capture, "top-bar-390-menu", dark);
+        }
+    }
+}
+
+fn shell(shooter: &Shooter, dark: bool) {
+    use stronghold::attention::needs::NeedsSummary;
+    use stronghold::ui::dock::{Pane, TabChrome};
 
     struct Viewer<'a> {
         farm: &'a mut FarmView,
@@ -1158,6 +1290,7 @@ fn shell(shooter: &Shooter, dark: bool) {
         transcript: &'a Transcript,
         chat: &'a mut ChatPanelState,
         chrome: TabChrome,
+        tab_rects: Vec<(Pane, egui::Rect)>,
     }
 
     impl egui_dock::TabViewer for Viewer<'_> {
@@ -1201,8 +1334,11 @@ fn shell(shooter: &Shooter, dark: bool) {
                         ChatView {
                             transcript: self.transcript,
                             state: &SessionState::Ready,
-                            is_node: &|id: &NodeId| id.as_str() == "term:w-tax",
+                            node_name: &|id: &NodeId| {
+                                (id.as_str() == "term:w-tax").then(|| "Dvalin Copperkey".into())
+                            },
                             auto_mode: false,
+                            speak_replies: false,
                         },
                     );
                 }
@@ -1214,6 +1350,7 @@ fn shell(shooter: &Shooter, dark: bool) {
         fn on_tab_button(&mut self, tab: &mut Pane, response: &egui::Response) {
             let closeable = self.is_closeable(tab);
             self.chrome.on_tab(*tab, response, closeable);
+            self.tab_rects.push((*tab, response.rect));
         }
         fn is_closeable(&self, tab: &Pane) -> bool {
             matches!(tab, Pane::Conversation | Pane::Reviews | Pane::Chronicle)
@@ -1231,75 +1368,22 @@ fn shell(shooter: &Shooter, dark: bool) {
     let mut clan_view = ClanView::new();
     clan_view.sync(&snapshot);
     let transcript = king_transcript();
-    let mut chat = ChatPanelState::default();
+    // Docked: the King's tab strip carries its state, New chat and menu, as the app does.
+    let mut chat = ChatPanelState {
+        docked: true,
+        ..ChatPanelState::default()
+    };
     let mut filter = Default::default();
     let mut cache = Default::default();
     let mut dock = ui::dock::default_dock();
-    let need = |key: &str, kind, title: &str, who: &str| NeedsItem {
-        key: key.into(),
-        group: Group::Dwarf,
-        kind,
-        title: title.into(),
-        subtitle: who.into(),
-        since_ms: Some(now_ms() - 4 * MINUTE),
-        urgent: false,
-        target: NeedsTarget::Node(NodeId::terminal(key)),
-    };
-    let needs = NeedsSummary {
-        items: vec![
-            need(
-                "w-tax",
-                NeedsKind::Question,
-                "Tax rounding: line or order?",
-                "Dvalin Copperkey",
-            ),
-            need(
-                "w-ci",
-                NeedsKind::Blocked,
-                "Needs the CI logs bucket",
-                "Nori Testmarrow",
-            ),
-            need(
-                "w-docs",
-                NeedsKind::Todo,
-                "Log in to the docs host",
-                "Orrin Pageforge",
-            ),
-        ],
-        urgent: 0,
-    };
-    let meter = |name: &str, percent, severity| Meter {
-        name: name.into(),
-        percent,
-        severity,
-        hover: String::new(),
-    };
-    let bar = TopBar {
-        can_back: true,
-        meters: vec![
-            meter("Claude", 18.0, stronghold::quota::Severity::Normal),
-            meter("Codex", 85.0, stronghold::quota::Severity::Warn),
-        ],
-        bell: Bell {
-            unread: 2,
-            tone: Some(Tone::Warning),
-            ..Bell::default()
-        },
-        ..TopBar::default()
-    };
-    let status = StatusBar {
-        working: 6,
-        idle: 4,
-        updated: Some(("Updated 5s ago".into(), Tone::Neutral)),
-        worktrees: Some("55 worktrees · 101 GB".into()),
-        whip: WhipMode::DryRun,
-        health: Some((2, Tone::Warning)),
-        update: Some("1 merge not installed".into()),
-        ..StatusBar::default()
-    };
+    let needs = shell_needs();
+    let bar = shell_bar();
+    let status = shell_status();
     shooter.still("shell", dark, [1728, 1080], 1.2, |ui| {
         ui::top_bar::panel().show(ui, |ui| ui::top_bar::top_bar(ui, &bar, &needs));
-        ui::status_bar::panel().show(ui, |ui| ui::status_bar::status_bar(ui, &status));
+        ui::status_bar::panel().show(ui, |ui| {
+            ui::status_bar::status_bar(ui, &status, &mut |_, _| {});
+        });
         let style = ui::dock::style(ui);
         let mut viewer = Viewer {
             farm: &mut farm,
@@ -1311,9 +1395,33 @@ fn shell(shooter: &Shooter, dark: bool) {
             transcript: &transcript,
             chat: &mut chat,
             chrome: TabChrome::default(),
+            tab_rects: Vec::new(),
         };
         ui::dock::area(&mut dock, style.clone()).show_inside(ui, &mut viewer);
-        std::mem::take(&mut viewer.chrome).show(ui, &dock, &style);
+        let chrome = std::mem::take(&mut viewer.chrome).show(ui, &dock, &style);
+        let king = dock
+            .iter_leaves()
+            .find(|(_, leaf)| leaf.tabs.contains(&Pane::Conversation))
+            .map(|(_, leaf)| leaf.tabs.clone())
+            .unwrap_or_default();
+        for (pane, button) in &chrome.menus {
+            if *pane == Pane::Conversation {
+                let Some(tabs_right) = viewer
+                    .tab_rects
+                    .iter()
+                    .filter(|(tab, _)| king.contains(tab))
+                    .map(|(_, rect)| rect.right())
+                    .reduce(f32::max)
+                else {
+                    continue;
+                };
+                let area = egui::Rect::from_min_max(
+                    egui::pos2(tabs_right + 12.0, button.rect.top()),
+                    egui::pos2(button.rect.left() - 4.0, button.rect.bottom()),
+                );
+                ui::chat::king_strip(ui, area, &SessionState::Ready, false, Some("claude-demo"));
+            }
+        }
     });
 }
 
@@ -1446,4 +1554,539 @@ impl Env for DemoEnv {
     fn now_ms(&self) -> i64 {
         now_ms()
     }
+}
+
+// ---- The treasury -------------------------------------------------------------------------
+
+/// The token-spend window over 28 synthetic days of two providers; also empty, with an
+/// unpriced model, and while history is still being counted after an error.
+fn treasury(shooter: &Shooter, dark: bool) {
+    let scanning = stronghold::spend::Snapshot {
+        scanning: true,
+        error: Some("Codex history: permission denied reading ~/.codex/sessions".into()),
+        ..spend_sample(false)
+    };
+    // The breakdown (providers, models, dwarves) is below the fold: scrolled from "TODAY".
+    for (name, spend, scroll) in [
+        ("treasury", spend_sample(false), None),
+        (
+            "treasury-empty",
+            stronghold::spend::Snapshot::default(),
+            None,
+        ),
+        ("treasury-unpriced", spend_sample(true), None),
+        ("treasury-scanning", scanning, None),
+        ("treasury-breakdown", spend_sample(false), Some("TODAY")),
+    ] {
+        let spend = Arc::new(spend);
+        let mut dashboard = ui::token_spend::Dashboard::default();
+        let ctx = context(dark);
+        let mut capture = shooter.capture(&ctx, [660, 1100]);
+        let mut draw = |ui: &mut egui::Ui| {
+            backdrop(ui);
+            dashboard.window(ui.ctx(), &mut true, &spend);
+        };
+        capture.idle(0.6, &mut draw);
+        if let Some(label) = scroll {
+            scroll_down(&mut capture, label, [660, 1100], &mut draw);
+        }
+        shooter.save(&mut capture, name, dark);
+    }
+}
+
+/// Rests the pointer on the text `label` and wheels the scroll area under it to its end.
+fn scroll_down(
+    capture: &mut headless::Capture,
+    label: &str,
+    size: [u32; 2],
+    draw: &mut impl FnMut(&mut egui::Ui),
+) {
+    let at = capture
+        .find(label, &mut *draw)
+        .unwrap_or_else(|| panic!("no {label} to scroll from"));
+    capture.frame(
+        headless::input(
+            size,
+            30.0,
+            vec![
+                egui::Event::PointerMoved(at),
+                egui::Event::MouseWheel {
+                    unit: egui::MouseWheelUnit::Point,
+                    delta: egui::vec2(0.0, -5000.0),
+                    modifiers: egui::Modifiers::NONE,
+                    phase: egui::TouchPhase::Move,
+                },
+            ],
+        ),
+        &mut *draw,
+    );
+    capture.idle(0.6, draw);
+}
+
+fn spend_sample(unpriced: bool) -> stronghold::spend::Snapshot {
+    use stronghold::spend::{Day, ModelUsage, Snapshot};
+    let mut spend = Snapshot::default();
+    let today = stronghold::spend::today()
+        .parse::<jiff::civil::Date>()
+        .unwrap();
+    for ago in 0..28_i64 {
+        let date = today
+            .checked_sub(jiff::Span::new().days(ago))
+            .unwrap()
+            .to_string();
+        let mut day = Day::default();
+        for (provider, model, name, factor) in [
+            ("Claude", "claude-opus-4-6", "Stonecarver", 1),
+            (
+                "Codex",
+                if unpriced { "unknown" } else { "gpt-6.1-sol" },
+                "Ironkeeper",
+                2,
+            ),
+        ] {
+            let output = (40_000 + ((ago * 71_731 + factor * 29_417) % 220_000)) as u64;
+            let tokens = stronghold::claude::TokenCounts {
+                output,
+                input: output * 2,
+                cache_read: output * 47,
+                cache_creation: output / 2,
+            };
+            day.tokens.input += tokens.input;
+            day.tokens.output += tokens.output;
+            day.tokens.cache_read += tokens.cache_read;
+            day.tokens.cache_creation += tokens.cache_creation;
+            day.providers.insert(provider.into(), tokens);
+            day.models.insert(format!("{provider} / {model}"), tokens);
+            let id = format!("{provider}:demo-session");
+            day.agents.insert(id.clone(), tokens);
+            day.agent_models.entry(id.clone()).or_default().insert(
+                format!("{provider} / {model}"),
+                ModelUsage {
+                    tokens,
+                    cache_write_1h: 0,
+                },
+            );
+            spend.names.insert(id, name.into());
+        }
+        spend.days.insert(date, day);
+    }
+    spend.with_estimates()
+}
+
+// ---- Worktrees -----------------------------------------------------------------------------
+
+/// The worktree cleanup side panel at its review stage (wide, narrow, with Keep open), and the
+/// top bar's census popup.
+fn worktrees(shooter: &Shooter, dark: bool) {
+    use stronghold::ui::worktrees::WorktreePanel;
+    let listed = worktree_list();
+    let menu = format!("{} worktrees", listed.len() - 1);
+    for (name, size, click, scroll) in [
+        ("worktrees", [1000, 680], None, false),
+        ("worktrees-census", [1000, 680], Some(menu.as_str()), false),
+        ("worktrees-keep", [1000, 680], Some("KEEP"), true),
+        // At 430 pt or less the panel sits at its 260 pt minimum.
+        ("worktrees-narrow", [430, 680], None, false),
+    ] {
+        let ctx = context(dark);
+        let mut panel = WorktreePanel::new(&ctx);
+        panel.show_plan(cleanup_plan());
+        let mut capture = shooter.capture(&ctx, size);
+        let mut draw = |ui: &mut egui::Ui| {
+            // Stands in for the status bar, which opens the same menu.
+            egui::Panel::top("audit_top_bar").show(ui, |ui| {
+                ui.menu_button(panel.summary(&listed), |ui| panel.menu(ui, &listed));
+            });
+            panel.show(ui);
+            egui::CentralPanel::default().show(ui, |_| {});
+        };
+        capture.idle(0.5, &mut draw);
+        if let Some(label) = click {
+            capture.click(label, &mut draw);
+            capture.idle(0.4, &mut draw);
+        }
+        if scroll {
+            scroll_down(&mut capture, "CLEAR", size, &mut draw);
+        }
+        shooter.save(&mut capture, name, dark);
+    }
+}
+
+/// Orca's worktree list: the main checkout and three linked worktrees in two repos.
+fn worktree_list() -> Vec<stronghold::orca::spawn::Worktree> {
+    let card = |repo: &str, name: &str, main: bool| {
+        serde_json::from_value::<stronghold::orca::spawn::Worktree>(json!({
+            "id": format!("{repo}::/tmp/ui-audit/{repo}/{name}"),
+            "repoId": repo,
+            "path": format!("/tmp/ui-audit/orca/workspaces/{repo}/{name}"),
+            "branch": format!("refs/heads/karl/{name}"),
+            "isMainWorktree": main,
+        }))
+        .expect("worktree fixture")
+    };
+    vec![
+        card("stronghold", "main", true),
+        card("stronghold", "farm-view", false),
+        card("stronghold", "graph-trackpad-pan", false),
+        card("web", "recs-pool-dedupe", false),
+    ]
+}
+
+fn plan_entry(
+    repo: &str,
+    name: &str,
+    bytes: Option<u64>,
+    remove: bool,
+    reason: &str,
+) -> stronghold::worktrees::PlanEntry {
+    use stronghold::worktrees::{BuildDir, PlanEntry, Verdict};
+    PlanEntry {
+        unlisted: false,
+        wrap_up: Default::default(),
+        id: format!("{repo}::{name}"),
+        name: name.into(),
+        repo: repo.into(),
+        path: format!("~/orca/workspaces/{repo}/{name}"),
+        branch: Some(format!("karl/{name}")),
+        bytes,
+        build: bytes
+            .filter(|_| !remove)
+            .map(|b| {
+                vec![
+                    BuildDir {
+                        path: "target".into(),
+                        bytes: b * 3 / 5,
+                    },
+                    BuildDir {
+                        path: ".venv".into(),
+                        bytes: b / 5,
+                    },
+                ]
+            })
+            .unwrap_or_default(),
+        verdict: Verdict {
+            remove,
+            reasons: vec![reason.into()],
+            ..Verdict::default()
+        },
+    }
+}
+
+/// Six worktrees to clear, three kept and one folder git doesn't know.
+fn cleanup_plan() -> stronghold::worktrees::Plan {
+    const GB: u64 = 1024 * 1024 * 1024;
+    stronghold::worktrees::Plan {
+        entries: vec![
+            plan_entry(
+                "stronghold",
+                "farm-view",
+                Some(12 * GB),
+                true,
+                "everything is in origin/main",
+            ),
+            plan_entry(
+                "stronghold",
+                "graph-trackpad-pan",
+                Some(6 * GB),
+                true,
+                "merged into main",
+            ),
+            plan_entry(
+                "web",
+                "recs-pool-dedupe",
+                Some(5 * GB),
+                true,
+                "PR #135 merged; HEAD is on origin/karl/recs-pool-dedupe",
+            ),
+            plan_entry(
+                "shop",
+                "docs-recs-custom-css",
+                Some(GB / 3),
+                true,
+                "PR #8291 closed; HEAD is on origin/karl/docs-recs-custom-css",
+            ),
+            plan_entry(
+                "web",
+                "rperf",
+                Some(4 * GB),
+                true,
+                "HEAD is in merged PR #150's head",
+            ),
+            plan_entry(
+                "web",
+                "serving-field",
+                Some(GB * 12 / 5),
+                true,
+                "PR #137 closed; HEAD is on origin/karl/live-static-baseline",
+            ),
+            plan_entry(
+                "web",
+                "demo-check-store",
+                Some(3 * GB),
+                false,
+                "untracked files need a decision: demo-check/ (139 MB)",
+            ),
+            plan_entry(
+                "shop",
+                "live-cart",
+                None,
+                false,
+                "live terminal: live-cart; PR #8118 is open",
+            ),
+            plan_entry(
+                "api",
+                "median-per-pricelist",
+                Some(2 * GB),
+                false,
+                "1 uncommitted change (?? MEDIAN-PRICELIST-REPORT.md)",
+            ),
+        ],
+        orphans: vec!["~/orca/workspaces/platform/upload-flow-fix".into()],
+        evaluated_at_ms: 0,
+    }
+}
+
+/// Orca's worktree card in a dwarf's details (full) and in its hover card (compact), plus a
+/// card with only Orca's defaults.
+fn worktree_card(shooter: &Shooter, dark: bool) {
+    let mut card = stronghold::orca::spawn::parse_worktree_list(include_bytes!(
+        "../tests/fixtures/orca/worktree_cards.json"
+    ))
+    .unwrap()
+    .worktrees
+    .remove(0);
+    card.linked_pr = Some(json!({
+        "number": 42,
+        "state": "open",
+        "url": "https://github.com/acme/api/pull/42"
+    }));
+    card.linear_issue_details = stronghold::orca::cards::parse_linear_issue(include_bytes!(
+        "../tests/fixtures/orca/linear_issue.json"
+    ))
+    .unwrap();
+    let mut bare = card.clone();
+    bare.comment = None;
+    bare.workspace_status = Some("in-progress".into());
+    bare.linked_pr = None;
+    bare.linked_linear_issue = None;
+    bare.linear_issue_details = None;
+    shooter.still("worktree-card", dark, [760, 300], 0.3, |ui| {
+        egui::CentralPanel::default().show(ui, |ui| {
+            ui.columns(3, |columns| {
+                ui::worktree_card::show(&mut columns[0], &card, false);
+                ui::worktree_card::show(&mut columns[1], &card, true);
+                ui::worktree_card::show(&mut columns[2], &bare, false);
+            });
+        });
+    });
+}
+
+// ---- Panels: whip log, Review Bench, Chronicle ----------------------------------------------
+
+/// The sidebar's whip log with a few decisions.
+fn whip_log(shooter: &Shooter, dark: bool) {
+    use stronghold::whip::{WhipLogEntry, WhipLogItem, WhipStatus};
+    let snapshot = clan();
+    let now = now_ms();
+    let mut log = ui::whip_log::WhipLog::default();
+    log.extend(
+        [
+            (
+                "nudge #1 via bus to dispatch:d1",
+                "worker term_w-tax task t1",
+                "Stronghold: no progress for 14 min",
+                true,
+                "dry-run",
+                false,
+                40,
+            ),
+            (
+                "escalate via King to term:flaky",
+                "terminal term_flaky",
+                "Stalled 32 min after two nudges",
+                false,
+                "failed: bus closed",
+                false,
+                12,
+            ),
+            (
+                "nudge #1 via keys to term:guides",
+                "terminal term_guides",
+                "Waiting on input",
+                false,
+                "sent",
+                true,
+                3,
+            ),
+        ]
+        .into_iter()
+        .enumerate()
+        .map(
+            |(i, (action, target, reason, dry_run, outcome, manual, minutes))| WhipLogItem {
+                seq: i as u64 + 1,
+                entry: WhipLogEntry {
+                    at_ms: now - minutes * MINUTE,
+                    action: action.into(),
+                    target: target.into(),
+                    reason: reason.into(),
+                    dry_run,
+                    outcome: outcome.into(),
+                    manual,
+                },
+                handle: None,
+                run_id: None,
+                task_id: None,
+            },
+        ),
+    );
+    let status = WhipStatus {
+        enabled: true,
+        dry_run: true,
+        findings: 3,
+        last_tick_ms: Some(now - MINUTE),
+        ..Default::default()
+    };
+    shooter.still("whip-log", dark, [360, 420], 0.6, |ui| {
+        egui::CentralPanel::default().show(ui, |ui| {
+            log.section(ui, &status, &snapshot, now);
+        });
+    });
+}
+
+/// The Review Bench with a PR in each section.
+fn reviews(shooter: &Shooter, dark: bool) {
+    use stronghold::review::github::{Ci, PrState};
+    use stronghold::review::view::{AgentRef, ReviewRow, ReviewSection};
+    let now = now_ms();
+    let row = |section, number: u64, title: &str, ci, marker, age_h: i64| ReviewRow {
+        section,
+        reason: (section == ReviewSection::NeedsLook).then_some("Stale ready marker"),
+        fetched_at_ms: Some(now),
+        ankra_sha: Some("abcdef123".into()),
+        marker_sha: Some("abcdef123".into()),
+        url: format!("https://github.com/acme/api/pull/{number}"),
+        repo: "acme/api".into(),
+        number,
+        title: title.into(),
+        summary: Some("Green, threads closed; ready for a human look.".into()),
+        agent: Some(AgentRef {
+            id: NodeId::terminal("w-tax"),
+            label: "Dvalin Copperkey".into(),
+            live: true,
+        }),
+        agent_handle: None,
+        source: "tool",
+        marked_ms: now - age_h * 3_600_000,
+        review_hold_released: false,
+        state: Some(PrState::Open),
+        ci: Some(ci),
+        head_sha: Some("92b1c94".into()),
+        ankra_verdict: Some("looks good".into()),
+        ankra_on_head: Some(section != ReviewSection::NeedsLook),
+        marker,
+        marker_on_head: Some(section != ReviewSection::NeedsLook),
+        review_decision: None,
+        error: None,
+        updated_since_review: false,
+    };
+    let rows = [
+        row(
+            ReviewSection::Ready,
+            255,
+            "Round tax per order in checkout",
+            Ci::Passing { total: 9 },
+            Some("ready"),
+            2,
+        ),
+        row(
+            ReviewSection::NeedsLook,
+            256,
+            "Gate the legacy config retirement",
+            Ci::Pending {
+                pending: 1,
+                total: 9,
+            },
+            Some("ready"),
+            30,
+        ),
+        row(
+            ReviewSection::NotReady,
+            257,
+            "Draft: receipts rework",
+            Ci::Failing {
+                failed: 2,
+                total: 9,
+            },
+            None,
+            80,
+        ),
+    ];
+    shooter.still("reviews", dark, [560, 720], 0.6, |ui| {
+        egui::CentralPanel::default().show(ui, |ui| {
+            ui::reviews::reviews(ui, &rows, None, now);
+        });
+    });
+}
+
+/// The Chronicle over a day of clan events.
+fn chronicle(shooter: &Shooter, dark: bool) {
+    use stronghold::history::{Event, Kind, Snapshot};
+    let now = now_ms();
+    let event = |id: &str, kind, minutes: i64, label: &str, repo: &str, summary: &str| Event {
+        id: id.into(),
+        kind,
+        at_ms: now - minutes * MINUTE,
+        observed: false,
+        dwarf: label.to_lowercase(),
+        label: label.into(),
+        repo: Some(repo.into()),
+        summary: summary.into(),
+        url: None,
+        report: None,
+        finish: None,
+        run_id: None,
+    };
+    let history = Snapshot {
+        events: vec![
+            event(
+                "1",
+                Kind::Finish,
+                300,
+                "Thora Gatewright",
+                "demo-app",
+                "Login fix merged: the session cookie was set twice.",
+            ),
+            event(
+                "2",
+                Kind::Report,
+                120,
+                "Dvalin Copperkey",
+                "api-server",
+                "Tax rounding: per line or per order?",
+            ),
+            event(
+                "3",
+                Kind::Merge,
+                60,
+                "Nori Testmarrow",
+                "api-server",
+                "Checkout e2e suite stabilised.",
+            ),
+            event(
+                "4",
+                Kind::FailedRun,
+                20,
+                "Master Tallyhorn",
+                "api-server",
+                "Run failed: two workers timed out.",
+            ),
+        ],
+        incomplete: false,
+    };
+    let mut panel = ui::chronicle::Panel::default();
+    shooter.still("chronicle", dark, [560, 620], 0.6, |ui| {
+        egui::CentralPanel::default().show(ui, |ui| {
+            panel.show(ui, &history);
+        });
+    });
 }

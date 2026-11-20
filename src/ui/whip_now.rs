@@ -5,7 +5,11 @@
 //! the targets (with warnings and skips) and asks first. Results show in a toast and in the
 //! whip log.
 
-use eframe::egui::{self, RichText};
+use eframe::egui;
+
+use crate::ui::icons;
+use crate::ui::kit::{self, Kind};
+use crate::ui::tokens::{self, Tone, space, ty};
 
 use crate::whip::WhipNowReport;
 use crate::whip::manual::{ManualNudge, ManualPlan, ManualSkip, needs_confirmation, nudges};
@@ -81,15 +85,19 @@ impl WhipNowUi {
                 .anchor(egui::Align2::CENTER_BOTTOM, egui::vec2(0.0, -48.0))
                 .interactable(false)
                 .show(ctx, |ui| {
-                    egui::Frame::popup(ui.style()).show(ui, |ui| {
-                        ui.set_max_width(520.0);
-                        let color = if toast.error {
-                            ui.visuals().warn_fg_color
-                        } else {
-                            ui.visuals().strong_text_color()
-                        };
-                        ui.label(RichText::new(&toast.text).color(color));
-                    });
+                    kit::popover_frame(ui.ctx())
+                        .inner_margin(egui::Margin::symmetric(space::LG as i8, space::MD as i8))
+                        .show(ui, |ui| {
+                            ui.set_max_width(520.0);
+                            let t = tokens::of(ui);
+                            ui.horizontal(|ui| {
+                                ui.spacing_mut().item_spacing.x = space::MD;
+                                if toast.error {
+                                    kit::icon_text(ui, icons::WARNING, 16.0, t.tone(Tone::Warning));
+                                }
+                                kit::text(ui, &toast.text, ty::UI, t.p.text);
+                            });
+                        });
                 });
         }
         confirmed
@@ -101,6 +109,7 @@ impl WhipNowUi {
         let mut choice = None;
         egui::Window::new("Whip now?")
             .open(&mut open)
+            .title_bar(false)
             .collapsible(false)
             .resizable(false)
             .default_width(420.0)
@@ -125,43 +134,79 @@ impl WhipNowUi {
     }
 }
 
-/// The popover's body; `Some(true)` on "Whip", `Some(false)` on "Cancel".
+/// The popover's body; `Some(true)` on "Whip", `Some(false)` on "Cancel" or close.
 fn confirm_view(ui: &mut egui::Ui, plans: &[ManualPlan]) -> Option<bool> {
+    let t = tokens::of(ui);
     let send = nudges(plans);
-    ui.label(format!(
-        "Send a Stronghold nudge to {} agent{} now? Manual whips are sent even when the \
-         automatic whip is in dry-run.",
-        send.len(),
-        if send.len() == 1 { "" } else { "s" }
-    ));
-    ui.add_space(4.0);
+    let mut choice = None;
+    ui.spacing_mut().item_spacing.y = space::SM;
+    ui.horizontal(|ui| {
+        kit::text_line(ui, "Whip now?", ty::TITLE, t.p.text);
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            if kit::icon_button(icons::X)
+                .small()
+                .show(ui)
+                .on_hover_text("Close")
+                .clicked()
+            {
+                choice = Some(false);
+            }
+        });
+    });
+    kit::text(
+        ui,
+        &format!(
+            "Send a Stronghold nudge to {} agent{} now? Manual whips are sent even when the \
+             automatic whip is in dry-run.",
+            send.len(),
+            if send.len() == 1 { "" } else { "s" }
+        ),
+        ty::UI,
+        t.p.text_secondary,
+    );
     egui::ScrollArea::vertical()
         .max_height(240.0)
         .show(ui, |ui| {
+            ui.spacing_mut().item_spacing.y = space::XS;
             for plan in plans {
                 match plan {
                     ManualPlan::Nudge(n) => {
-                        ui.label(format!("• {} — {}", n.label, n.via.label()));
+                        kit::text(
+                            ui,
+                            &format!("• {} — {}", n.label, n.via.label()),
+                            ty::UI,
+                            t.p.text,
+                        );
                         if let Some(warn) = &n.warn {
-                            ui.colored_label(ui.visuals().warn_fg_color, format!("   ⚠ {warn}"));
+                            kit::text(
+                                ui,
+                                &format!("   ⚠ {warn}"),
+                                ty::SMALL,
+                                t.tone_text(Tone::Warning),
+                            );
                         }
                     }
                     ManualPlan::Skip(s) => {
-                        ui.weak(format!("• {} — skipped: {}", s.label, s.reason));
+                        kit::text(
+                            ui,
+                            &format!("• {} — skipped: {}", s.label, s.reason),
+                            ty::UI,
+                            t.p.text_tertiary,
+                        );
                     }
                 }
             }
         });
-    ui.add_space(4.0);
-    let mut choice = None;
+    ui.add_space(space::XS);
     ui.horizontal(|ui| {
-        if ui
-            .button(RichText::new(format!("Whip {}", send.len())).strong())
+        ui.spacing_mut().item_spacing.x = space::SM;
+        if kit::button(Kind::Primary, &format!("Whip {}", send.len()))
+            .show(ui)
             .clicked()
         {
             choice = Some(true);
         }
-        if ui.button("Cancel").clicked() {
+        if kit::button(Kind::Ghost, "Cancel").show(ui).clicked() {
             choice = Some(false);
         }
     });
@@ -185,7 +230,9 @@ fn nothing_to_whip_text(skips: &[&ManualSkip]) -> String {
 /// "Whip all stalled now": an immediate whip pass with the normal rules (threshold, cooldown,
 /// dry-run). Shared by the King panel and the whip settings window.
 pub fn whip_stalled_button(ui: &mut egui::Ui) -> bool {
-    ui.button("Whip all stalled now")
+    kit::button(Kind::Secondary, "Whip all stalled now")
+        .small()
+        .show(ui)
         .on_hover_text(
             "Run a whip pass now instead of waiting for the next tick. Threshold, cooldown and \
              dry-run apply as usual.",

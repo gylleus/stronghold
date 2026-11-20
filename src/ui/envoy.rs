@@ -14,6 +14,7 @@ use crate::envoy::requests::Request;
 use crate::ui::{icons, kit, widgets};
 
 mod approval;
+mod filtered_mail;
 mod timestamps;
 
 use timestamps::{header, request_times, slack_ms};
@@ -50,6 +51,10 @@ pub enum DraftAction {
     DeleteRequest(String),
     DeleteDraft(String),
     DeleteItems(PanelItems),
+    /// Gmail message id.
+    ShowFiltered(String),
+    /// An address or `@domain`.
+    AllowSender(String),
     Pause(String),
     Adopt,
     Keep(String),
@@ -221,7 +226,8 @@ impl DraftsPanel {
                                 ui.label(format!("{relevance} · {}", record.verdict));
                                 ui.weak(&record.reason);
                             });
-                            slack_link(ui, record.permalink.as_deref());
+                            let kind = approval::conversation_kind(&record.conversation);
+                            source_link(ui, kind, record.permalink.as_deref());
                             ui.separator();
                         }
                         if shown == 0 {
@@ -412,6 +418,7 @@ impl DraftsPanel {
                 || inbox.get(id).is_some()
                 || id == "cleanup"
                 || id == "adopt"
+                || id == "filtered"
         });
         let mut action = None;
         let now = ui.input(|i| i.time);
@@ -655,6 +662,9 @@ impl DraftsPanel {
             .or(action);
         }
         self.triage_section(ui, view.inbox);
+        action = self
+            .filtered_mail(ui, view.inbox, view.expand_all)
+            .or(action.take());
         action
     }
 
@@ -853,7 +863,8 @@ impl DraftsPanel {
                         ));
                         ui.label(&proposal.preview.first_line);
                         ui.weak(format!("Terminal: {}", proposal.requester.handle()));
-                        slack_link(ui, Some(&proposal.preview.slack_link));
+                        let kind = approval::conversation_kind(&thread.conversation);
+                        source_link(ui, kind, Some(&proposal.preview.slack_link));
                         ui.label(format!("Envoy reason: {}", proposal.reason));
                     }
                     if request.bound_requester().is_none() && !request.orphan_kept {
@@ -898,7 +909,7 @@ impl DraftsPanel {
         ui.scope(|ui| {
             ui.set_max_width(ui.available_width().min(CARD_WIDTH));
             card_header(ui, &card, inbox);
-            context(ui, &card);
+            context(ui, &card, inbox);
             history(ui, &card, inbox);
             let text = self
                 .edits
@@ -1040,7 +1051,6 @@ fn tab_row(
             (tab.label(), shown.then_some(text.as_str()))
         })
         .collect();
-    let live = selected != Tab::History;
     let mut pick = None;
     let clicked = ui
         .horizontal(|ui| {
@@ -1054,40 +1064,53 @@ fn tab_row(
                     .frame(kit::popover_frame(ui.ctx()))
                     .width(240.0)
                     .show(|ui| {
-                        if deliberate_click(&menu_item(ui, "Pick up open threads", true).on_hover_text(
-                            "Add existing Slack thread subscriptions that the Envoy is not tracking",
-                        )) {
-                            pick = Some(HeaderPick::Action(DraftAction::Adopt));
-                        }
-                        for (label, open) in [("Expand all", true), ("Collapse all", false)] {
-                            if menu_item(ui, label, live).clicked() {
-                                pick = Some(HeaderPick::Expand(open));
-                            }
-                        }
-                        if menu_item(ui, "Hide handled items", live).on_hover_text(
-                            "Hide handled items without stopping reply watches. Pending drafts stay; requests return when something changes."
-                        ).clicked() {
-                            pick = Some(HeaderPick::Action(DraftAction::ClearHandled));
-                        }
-                        if menu_item(ui, "Turn off auto-send", auto_send)
-                            .on_hover_text("Turns off the ruling, automatic factual answers, dwarves' automatic asks and fact-finders; running fact-finders stop.")
-                            .on_disabled_hover_text("Auto-send is off")
-                            .clicked()
-                        {
-                            pick = Some(HeaderPick::Action(DraftAction::TurnOffAutoReply));
-                        }
-                        if deliberate_click(
-                            &menu_item(ui, "Clear this tab…", can_clear)
-                                .on_hover_text("Delete every item on this tab after confirmation"),
-                        ) {
-                            pick = Some(HeaderPick::Clear);
-                        }
+                        let live = selected != Tab::History;
+                        pick = envoy_menu(ui, live, can_clear, auto_send);
                     });
             });
             clicked
         })
         .inner;
     (clicked.map(|i| Tab::ALL[i]), pick)
+}
+
+/// The ⋯ menu's rows; Pick up and Clear need a deliberate pointer click.
+fn envoy_menu(ui: &mut Ui, live: bool, can_clear: bool, auto_send: bool) -> Option<HeaderPick> {
+    let mut pick = None;
+    if deliberate_click(
+        &menu_item(ui, "Pick up open threads", true).on_hover_text(
+            "Add existing Slack thread subscriptions that the Envoy is not tracking",
+        ),
+    ) {
+        pick = Some(HeaderPick::Action(DraftAction::Adopt));
+    }
+    for (label, open) in [("Expand all", true), ("Collapse all", false)] {
+        if menu_item(ui, label, true).clicked() {
+            pick = Some(HeaderPick::Expand(open));
+        }
+    }
+    if menu_item(ui, "Hide handled items", live)
+        .on_hover_text(
+            "Hide handled items without stopping reply watches. Pending drafts stay; requests return when something changes.",
+        )
+        .clicked()
+    {
+        pick = Some(HeaderPick::Action(DraftAction::ClearHandled));
+    }
+    if menu_item(ui, "Turn off auto-send", auto_send)
+        .on_hover_text("Turns off the ruling, automatic factual answers, dwarves' automatic asks and fact-finders; running fact-finders stop.")
+        .on_disabled_hover_text("Auto-send is off")
+        .clicked()
+    {
+        pick = Some(HeaderPick::Action(DraftAction::TurnOffAutoReply));
+    }
+    if deliberate_click(
+        &menu_item(ui, "Clear this tab…", can_clear)
+            .on_hover_text("Delete every item on this tab after confirmation"),
+    ) {
+        pick = Some(HeaderPick::Clear);
+    }
+    pick
 }
 
 fn menu_item(ui: &mut Ui, label: &str, enabled: bool) -> egui::Response {
@@ -1161,7 +1184,9 @@ fn auto_send_record(ui: &mut Ui, record: &auto_reply::Record) {
             ui.monospace(format!("{:?}: {}", source.kind, source.reference));
         }
         if !record.thread_link.is_empty() {
-            ui.hyperlink_to("Open Slack thread", &record.thread_link);
+            let link = &record.thread_link;
+            let kind = approval::link_kind(Some(link));
+            ui.hyperlink_to(approval::thread_link_text(kind), link);
         }
         if let Some(time) = local_time(record.updated_ms) {
             ui.weak(time);
@@ -1210,11 +1235,16 @@ fn card_header(ui: &mut Ui, card: &Card, inbox: &Inbox) {
             });
         });
     });
-    if let Some(conversation) = draft.destination() {
+    let place = draft
+        .destination()
+        .map(|c| approval::place(card.channel_kind, c));
+    if place.is_some() || !card.channel_kind.is_empty() {
         ui.horizontal_wrapped(|ui| {
             let (badge, color) = approval::source_badge(card.channel_kind, ui.visuals().dark_mode);
             widgets::state_pill(ui, color, badge);
-            ui.weak(approval::place(card.channel_kind, conversation));
+            if let Some(place) = place {
+                ui.weak(place);
+            }
         });
     }
 }
@@ -1234,9 +1264,21 @@ fn field(ui: &mut Ui, label: &str, value: impl FnOnce(&mut Ui)) {
     });
 }
 
-fn context(ui: &mut Ui, card: &Card) {
+fn recipient_fields(ui: &mut Ui, draft: &Draft, inbox: &Inbox) {
+    for (label, value) in approval::recipient_lines(draft, inbox) {
+        field(ui, &label, |ui| {
+            ui.add(egui::Label::new(value).wrap());
+        });
+    }
+}
+
+fn context(ui: &mut Ui, card: &Card, inbox: &Inbox) {
     let (draft, anchor) = (card.draft, card.anchor);
     widgets::section_label(ui, "What this is about");
+    if draft.kind == DraftKind::TaskProposal {
+        // Outside the task box: From and Subject don't go to the King.
+        recipient_fields(ui, draft, inbox);
+    }
     let link = draft.request.as_ref();
     if let Some(link) = link.filter(|l| !l.agent) {
         field(ui, "Asked by", |ui| {
@@ -1269,13 +1311,13 @@ fn context(ui: &mut Ui, card: &Card) {
                 .on_hover_text(&event.text);
             web_link(
                 ui,
-                approval::message_link_text(card.channel_kind),
+                approval::link_text(card.channel_kind),
                 event.permalink.as_deref().or(draft.slack_link.as_deref()),
             );
         }),
         (DraftKind::Reply, None) => field(ui, "Thread", |ui| {
             ui.weak("Original message is no longer in the inbox.");
-            slack_link(ui, draft.slack_link.as_deref());
+            source_link(ui, card.channel_kind, draft.slack_link.as_deref());
         }),
         _ => {}
     }
@@ -1296,7 +1338,7 @@ fn context(ui: &mut Ui, card: &Card) {
         .is_some_and(crate::notify::agent::is_web_url)
     {
         field(ui, "Source", |ui| {
-            slack_link(ui, draft.slack_link.as_deref())
+            source_link(ui, card.channel_kind, draft.slack_link.as_deref())
         });
     }
     if let Some(reason) = draft
@@ -1428,10 +1470,8 @@ fn message_box(ui: &mut Ui, card: &Card, inbox: &Inbox, text: &mut String, editi
                     });
                 }
             });
-            for (label, value) in approval::recipient_lines(draft, inbox) {
-                field(ui, &label, |ui| {
-                    ui.add(egui::Label::new(value).wrap());
-                });
+            if draft.kind != DraftKind::TaskProposal {
+                recipient_fields(ui, draft, inbox);
             }
             ui.add_space(4.0);
             if let Some(proposal) = &draft.ledger {
@@ -1839,7 +1879,8 @@ fn revision_history(ui: &mut Ui, draft: &Draft) {
                     ui.strong(format!("Version {}", i + 1));
                     if let Some(proposal) = &previous.ledger {
                         ledger_details(ui, proposal);
-                        slack_link(ui, previous.slack_link.as_deref());
+                        let link = previous.slack_link.as_deref();
+                        source_link(ui, approval::link_kind(link), link);
                     } else {
                         ui.label(&previous.text);
                     }
@@ -1961,7 +2002,7 @@ fn recent_messages(
                     .take(200)
                     .collect();
                 ui.label(first_line);
-                slack_link(ui, event.permalink.as_deref());
+                source_link(ui, &event.channel_kind, event.permalink.as_deref());
                 if let Some(error) = errors.get(&event.id()) {
                     ui.colored_label(ui.visuals().error_fg_color, error);
                 }
@@ -2038,9 +2079,11 @@ fn deliberate_click(response: &egui::Response) -> bool {
 }
 
 fn destination(ui: &mut Ui, draft: &Draft, inbox: &Inbox) {
+    // Decided cards redraw every frame; only a reply looks up its event.
+    let kind = approval::channel_kind(draft, None);
     if draft.kind == DraftKind::LedgerProposal {
         ui.strong("Ledger proposal");
-        slack_link(ui, draft.slack_link.as_deref());
+        source_link(ui, kind, draft.slack_link.as_deref());
         return;
     }
     if let Some(conversation) = &draft.conversation {
@@ -2051,7 +2094,7 @@ fn destination(ui: &mut Ui, draft: &Draft, inbox: &Inbox) {
                 .as_ref()
                 .map_or_else(|| "New message".into(), |ts| format!("Thread {ts}")),
         );
-        slack_link(ui, draft.slack_link.as_deref());
+        source_link(ui, kind, draft.slack_link.as_deref());
         return;
     }
 
@@ -2068,21 +2111,22 @@ fn destination(ui: &mut Ui, draft: &Draft, inbox: &Inbox) {
                 "{} ({}): {}",
                 event.user_name, event.user, event.text
             ));
-            slack_link(
+            source_link(
                 ui,
+                &event.channel_kind,
                 event.permalink.as_deref().or(draft.slack_link.as_deref()),
             );
         } else {
             ui.weak("Original message is no longer in the inbox.");
             ui.label(format!("In reply to {}", target.ts));
-            slack_link(ui, draft.slack_link.as_deref());
+            source_link(ui, kind, draft.slack_link.as_deref());
         }
     } else {
         ui.strong("Task for the King");
         if let Some(repo) = &draft.repo {
             ui.label(format!("Repository: {repo}"));
         }
-        slack_link(ui, draft.slack_link.as_deref());
+        source_link(ui, kind, draft.slack_link.as_deref());
     }
 }
 
@@ -2095,10 +2139,8 @@ fn local_time(ms: i64) -> Option<String> {
     )
 }
 
-fn slack_link(ui: &mut Ui, link: Option<&str>) {
-    if let Some(response) = web_link(ui, "Open Slack message", link) {
-        response.on_hover_text("Open this thread in Slack");
-    }
+fn source_link(ui: &mut Ui, channel_kind: &str, link: Option<&str>) {
+    web_link(ui, approval::link_text(channel_kind), link);
 }
 
 /// A hyperlink to `link`, drawn only for a web URL.
@@ -2145,7 +2187,7 @@ mod tests {
             h.visible("New content:\nAvery owns reviews.\nContact Avery in the release channel.")
         );
         assert!(h.visible("Confirmed by Avery."));
-        assert!(h.visible("Open Slack message"));
+        assert!(h.visible("Open in Slack"));
         assert!(!h.has_send_button());
         assert!(
             !h.visible("Edit"),
@@ -3176,7 +3218,7 @@ mod tests {
         let output = h.frame(vec![]).0;
         let y = |label| text_center(&output, label).unwrap().y;
         assert!(y("event addresses someone else") < y("asks what an alert means"));
-        assert!(h.visible("Open Slack message"));
+        assert!(h.visible("Open in Slack"));
         h.click("Refused (1)");
         assert!(!h.visible("asks what an alert means"));
         assert!(h.visible("event addresses someone else"));
@@ -3694,7 +3736,7 @@ mod tests {
         assert!(kickoff.context.contains("Private second line"));
         assert_eq!(kickoff.link, "https://example.slack.com/archives/C123/p2");
         assert!(!h.visible("Private second line"));
-        assert!(h.visible("Open Slack message"));
+        assert!(h.visible("Open in Slack"));
         assert!(!h.has_send_button());
         assert!(!h.visible("Give to the King"));
     }
@@ -3748,6 +3790,56 @@ mod tests {
             inbox.insert(thread_event(conversation, ts, thread));
         }
         inbox
+    }
+
+    #[test]
+    fn an_email_task_card_names_its_mail_outside_the_kings_box() {
+        let event = InboundEvent {
+            channel_kind: "gmail".into(),
+            conversation: "gmail_18c0ffee".into(),
+            ts: "1790000000.000001".into(),
+            thread_ts: None,
+            user: "avery@example.org".into(),
+            user_name: "Avery Lane".into(),
+            text: "The Q4 export fails on row 12.".into(),
+            kind: crate::envoy::channel::EventKind::Email,
+            permalink: Some(crate::envoy::gmail::link("18c0ffee", "owner@example.com")),
+            email: Some(Box::new(crate::envoy::channel::EmailMeta {
+                from: "avery@example.org".into(),
+                subject: "Q4 export fails".into(),
+                ..Default::default()
+            })),
+        };
+        let mut inbox = Inbox::default();
+        inbox.insert(event.clone());
+        let mut task = Draft::proposal(
+            "Fix the Q4 export".into(),
+            None,
+            "Asked in a card answer".into(),
+            event.permalink.clone().unwrap(),
+            0,
+        );
+        task.id = "envoy-draft-1".into();
+        task.event = Some(event.id());
+        let mut h = Harness::card(task, inbox, 700.0);
+        let (output, _) = h.frame(vec![]);
+        let texts = crate::ui::test_util::texts(&output);
+        let at = |text: &str| texts.iter().position(|t| t == text);
+        for text in [
+            "Task for the King: Q4 export fails",
+            "Email",
+            "Avery Lane <avery@example.org>",
+            "Open in Gmail",
+        ] {
+            assert!(at(text).is_some(), "{text} missing from {texts:?}");
+        }
+        let caption = texts
+            .iter()
+            .position(|t| t.eq_ignore_ascii_case("Task for the King"));
+        assert!(
+            caption.is_some() && at("Avery Lane <avery@example.org>") < caption,
+            "From is drawn above the King's box: {texts:?}"
+        );
     }
 
     #[test]
