@@ -76,6 +76,9 @@ pub enum Prop {
     Bubble(u8),
     Snore,
     Pebble,
+    Graveyard,
+    Gravestone(super::graveyard::art::StoneArt),
+    GraveMound,
 }
 
 impl Prop {
@@ -121,6 +124,9 @@ impl Prop {
             Self::Bubble(_) => [16, 16],
             Self::Snore => [7, 7],
             Self::Pebble => [5, 5],
+            Self::Graveyard => [96, 30],
+            Self::Gravestone(_) => [12, 24],
+            Self::GraveMound => [12, 5],
         }
     }
 
@@ -526,6 +532,9 @@ fn draw(c: &mut Canvas, prop: Prop, frame: u8) {
         | Prop::RestDoor
         | Prop::RestFloor => super::resting::draw(c, prop, frame),
         Prop::Nature(d) => super::nature::draw(c, d),
+        Prop::Graveyard | Prop::Gravestone(_) | Prop::GraveMound => {
+            super::graveyard::art::draw(c, prop)
+        }
         Prop::Peaks => {
             // Matching edge heights make the distant range repeat without a seam.
             c.paint(
@@ -1305,7 +1314,26 @@ mod tests {
             Prop::Masonry,
             Prop::Snore,
             Prop::Pebble,
+            Prop::Graveyard,
+            Prop::GraveMound,
         ];
+        for form in [
+            super::super::graveyard::Form::Slab,
+            super::super::graveyard::Form::Cross,
+            super::super::graveyard::Form::Rune,
+        ] {
+            for decorated in [false, true] {
+                props.push(Prop::Gravestone(super::super::graveyard::art::StoneArt {
+                    form,
+                    variation: 2,
+                    cracked: decorated,
+                    quill: decorated,
+                    lantern: decorated,
+                    lit: decorated,
+                    more: false,
+                }));
+            }
+        }
         props.extend((0..3).flat_map(|health| (0..4).map(move |seed| Prop::Rubble(health, seed))));
         props.extend(Deco::ALL.map(Prop::Nature));
         props.extend((0..3).map(Prop::Treasure));

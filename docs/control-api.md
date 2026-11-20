@@ -914,3 +914,23 @@ CLI equivalents: `stronghold fallen --json [--include-settled]`, `stronghold fal
 `stronghold fallen raise --ids <comma-separated-ids> --execute --plan-digest <digest>`,
 and `stronghold fallen dismiss --ids <ids>`. Testing must set scratch
 `STRONGHOLD_DATA_DIR`, `STRONGHOLD_GRAVEYARD_DIR`, and `STRONGHOLD_AGENTS_DIR` in the same command.
+
+### `mcp_status` (read)
+
+Params: `{}`. Returns the same safe inventory as the `mcp_status` MCP tool:
+`{loading, errors, servers: [{name, presence, differs, endpoints}]}`. Endpoint fields are
+`source`, `transport`, `status`, `reason`, `tools_count`, `last_checked_ms` and
+`resource_metadata_hint`. Connection details, stderr and credential values never cross
+the socket. The first read schedules background config import (`loading: true`), without
+starting any server. Later reads return the latest snapshot; open Settings → MCP servers
+or use its Refresh/Test buttons for a fresh probe. See [MCP status](mcp.md#mcp_status) for
+probe timing and supported config scope. This method needs the running app.
+
+### `mcp_needs_login` (action)
+
+Params: `{ "name": "example", "url": "https://mcp.example.com/mcp" }`.
+The header helper sends this best-effort signal after a definitive login failure.
+The app validates the name and canonical URL against its imported, enabled HTTP
+server definitions, then records one notification per login-failure episode.
+Returns `{ "accepted": true|false }`. A successful login resets the episode.
+Keychain availability errors do not send this signal.

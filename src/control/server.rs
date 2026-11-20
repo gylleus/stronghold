@@ -57,9 +57,11 @@ pub const READ_METHODS: &[&str] = &[
     "graveyard_list",
     "graveyard_get",
     "fallen_dwarves",
+    "mcp_status",
 ];
 /// Action methods, in the order `ping` lists them.
 pub const ACTION_METHODS: &[&str] = &[
+    "mcp_needs_login",
     "envoy_inbox",
     "envoy_event",
     "envoy_draft",

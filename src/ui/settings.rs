@@ -11,6 +11,7 @@ pub mod inspector;
 pub mod keyboard;
 pub mod king;
 pub mod lorekeeper;
+pub mod mcp_servers;
 pub mod notifications;
 pub mod voice;
 pub mod whip;
@@ -37,6 +38,7 @@ pub enum Section {
     #[default]
     King,
     Envoy,
+    McpServers,
     Lorekeeper,
     Inspector,
     Whip,
@@ -49,9 +51,10 @@ pub enum Section {
 }
 
 impl Section {
-    pub const ALL: [Section; 11] = [
+    pub const ALL: [Section; 12] = [
         Section::King,
         Section::Envoy,
+        Section::McpServers,
         Section::Lorekeeper,
         Section::Inspector,
         Section::Whip,
@@ -67,6 +70,7 @@ impl Section {
         match self {
             Section::King => "King",
             Section::Envoy => "Envoy",
+            Section::McpServers => "MCP servers",
             Section::Lorekeeper => "Lorekeeper",
             Section::Inspector => "Inspector",
             Section::Whip => "Whip",
@@ -128,6 +132,9 @@ pub struct PaneOutput {
 /// Window state: the applied settings, a draft per section and the file they live in.
 pub struct SettingsPane {
     pub open: bool,
+    pub mcp_servers: crate::mcp_servers::Runtime,
+    pub mcp_auth: crate::mcp_auth::ui::Runtime,
+    mcp_visible: bool,
     pub section: Section,
     /// Settings as loaded or last saved.
     applied: Settings,
@@ -177,6 +184,9 @@ impl SettingsPane {
         };
         Self {
             open: false,
+            mcp_servers: crate::mcp_servers::Runtime::default(),
+            mcp_auth: crate::mcp_auth::ui::Runtime::default(),
+            mcp_visible: false,
             section: Section::default(),
             whip_draft: applied.whip.clone(),
             king_draft: king::KingDraft::new(&applied.king),
@@ -271,6 +281,7 @@ impl SettingsPane {
 
     /// Opens the window on `section` with fresh drafts of the applied settings.
     pub fn open_section(&mut self, section: Section) {
+        self.mcp_visible = false;
         self.whip_draft = self.applied.whip.clone();
         self.king_draft = king::KingDraft::new(&self.applied.king);
         self.dwarves_draft = king::KingDraft::new(&self.applied.dwarves.as_king());
@@ -347,6 +358,7 @@ impl SettingsPane {
     pub fn show(&mut self, ctx: &egui::Context, cx: &PaneContext<'_>) -> PaneOutput {
         let mut out = PaneOutput::default();
         if !self.open {
+            self.mcp_visible = false;
             return out;
         }
         let mut open = true;
@@ -372,6 +384,11 @@ impl SettingsPane {
                     });
                 });
             });
+        let mcp_visible = open && self.section == Section::McpServers;
+        if mcp_visible && !self.mcp_visible {
+            self.mcp_servers.refresh();
+        }
+        self.mcp_visible = mcp_visible;
         self.open = open;
         out
     }
@@ -382,6 +399,21 @@ impl SettingsPane {
         match self.section {
             Section::King => king::section(self, ui, &cx.king, out),
             Section::Envoy => envoy::section(self, ui, out),
+            Section::McpServers => {
+                let actions = mcp_servers::section_with_actions(
+                    ui,
+                    &self.mcp_servers.snapshot,
+                    self.mcp_servers.busy(),
+                    cx.now_ms,
+                    |ui, server| self.mcp_auth.row(ui, server),
+                );
+                if actions.refresh {
+                    self.mcp_servers.refresh();
+                }
+                if let Some(name) = actions.test {
+                    self.mcp_servers.test(&name);
+                }
+            }
             Section::Lorekeeper => lorekeeper::section(self, ui),
             Section::Inspector => inspector::section(self, ui),
             Section::Whip => {
