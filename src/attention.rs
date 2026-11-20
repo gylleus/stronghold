@@ -143,9 +143,7 @@ impl AttentionQueue {
             )));
         }
         let path = self
-            .path
-            .as_ref()
-            .map(|p| p.with_file_name(restores::FILE))
+            .sibling(restores::FILE)
             .ok_or_else(|| io::Error::other("No report store"))?;
         let pending: HashSet<&str> = self
             .reports
@@ -272,10 +270,13 @@ impl AttentionQueue {
         self.ordered.extend(self.entries.iter().cloned());
     }
 
+    /// `file` in the queue's data dir.
+    fn sibling(&self, file: &str) -> Option<PathBuf> {
+        self.path.as_ref().map(|p| p.with_file_name(file))
+    }
+
     fn reports_path(&self) -> Option<PathBuf> {
-        self.path
-            .as_ref()
-            .map(|p| p.with_file_name(crate::agent_reports::FILE))
+        self.sibling(crate::agent_reports::FILE)
     }
 
     pub fn snooze_todo(&mut self, id: &str, now: i64) -> io::Result<()> {
@@ -407,10 +408,7 @@ impl AttentionQueue {
         let mut closed = HashSet::new();
         let mut changed = false;
         for report in reports.iter_mut().filter(|r| !r.acknowledged) {
-            let mut reporter = Reporter::of(snapshot, &report.node_id);
-            if polled.is_none() {
-                reporter.live = None;
-            }
+            let reporter = Reporter::of(snapshot, &report.node_id);
             let age = now - report.at_ms;
             let due = match (self.restores.archive_reason(report, reporter, now), polled) {
                 (Some(ArchiveReason::RunFailure), _) => {

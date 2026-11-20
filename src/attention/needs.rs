@@ -210,23 +210,28 @@ pub struct Reporter {
 }
 
 impl Reporter {
-    /// The node `id` as `snapshot` shows it. With no agent live, the snapshot predates a
-    /// successful poll or Orca is unreachable, so liveness is unknown.
+    /// With no agent live, the clan predates a successful poll or Orca is unreachable, so
+    /// liveness is unknown.
+    pub fn new(any_live: bool, live: bool, envoy: bool) -> Self {
+        Self {
+            live: any_live.then_some(live),
+            envoy,
+        }
+    }
+
+    /// The node `id` as `snapshot` shows it.
     pub fn of(snapshot: &ClanSnapshot, id: &str) -> Self {
         let node = snapshot.node(&NodeId(id.to_owned()));
-        Self {
-            live: snapshot
-                .agent_nodes()
-                .any(|n| n.live)
-                .then(|| node.is_some_and(|n| n.live)),
-            envoy: node.is_some_and(|n| n.kind == NodeKind::Envoy),
-        }
+        Self::new(
+            snapshot.agent_nodes().any(|n| n.live),
+            node.is_some_and(|n| n.live),
+            node.is_some_and(|n| n.kind == NodeKind::Envoy),
+        )
     }
 }
 
-/// Envoy items until acknowledged, asks until answered; other reports while their node is
-/// live; run failures and the Envoy's own reports under 3 days; never a done report or a
-/// snoozed todo.
+/// Envoy items until acknowledged, asks until answered; run failures, and other reports
+/// while their node is live, until archived; never a done report or a snoozed todo.
 pub fn report_needs_karl(report: &Report, reporter: Reporter, now_ms: i64) -> bool {
     if report.acknowledged {
         return false;
@@ -234,14 +239,10 @@ pub fn report_needs_karl(report: &Report, reporter: Reporter, now_ms: i64) -> bo
     if let Some(item) = &report.envoy {
         return item.kind != EnvoyItemKind::Ask || item.answer.is_none();
     }
-    let age = now_ms - report.at_ms;
     report.needs_input()
         && !(report.is_todo() && report.snoozed(now_ms))
-        && if is_run_failure(report) {
-            age < RUN_FAILURE_MAX_AGE_MS
-        } else {
-            reporter.live == Some(true) && !(reporter.envoy && age >= ENVOY_REPORT_MAX_AGE_MS)
-        }
+        && (is_run_failure(report) || reporter.live == Some(true))
+        && archive_reason(report, reporter, now_ms).is_none()
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]

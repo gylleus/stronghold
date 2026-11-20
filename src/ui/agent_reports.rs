@@ -154,10 +154,6 @@ impl Panel {
         self.open = true;
     }
 
-    pub fn toggle(&mut self) {
-        self.open = !self.open;
-    }
-
     /// Opens the window scrolled to one card: an Envoy item key or a report id.
     pub fn open_envoy_item(&mut self, key: &str) {
         self.open = true;
@@ -184,7 +180,7 @@ impl Panel {
             asks,
         };
         let t = tokens::of_ctx(ctx);
-        let (listed, archived) = split(
+        let groups = split(
             sorted(entries, asks, self.sort),
             restores,
             snapshot,
@@ -194,11 +190,7 @@ impl Panel {
             .iter()
             .any(|e| crate::wrap_up::old_done(e, clock.now));
         // Folds holding the focused card open, so every report is drawn when focused.
-        let focus_listed = self.focus.as_deref().is_some_and(|key| {
-            entries
-                .iter()
-                .any(|e| e.report.as_ref().is_some_and(|r| item_key(r) == key))
-        });
+        let focus_listed = holds_key(self.focus.as_deref(), entries);
         let scroll = Cell::new(self.scroll_to_item);
         let focus = self.focus.as_deref().map(|key| Focus {
             key,
@@ -223,7 +215,12 @@ impl Panel {
             .default_height(640.0)
             .min_width(420.0)
             .show(ctx, |ui| {
-                pick = header(ui, &mut self.sort, listed.len(), any_old);
+                pick = header(
+                    ui,
+                    &mut self.sort,
+                    groups.listed.len() + groups.fyi.len(),
+                    any_old,
+                );
                 egui::ScrollArea::vertical()
                     .auto_shrink([false, false])
                     .show(ui, |ui| {
@@ -237,22 +234,22 @@ impl Panel {
                                         kit::text(ui, error, ty::UI, t.p.text);
                                     });
                                 }
-                                if listed.is_empty() {
+                                if groups.listed.is_empty() && groups.fyi.is_empty() {
                                     kit::text(ui, "No pending reports.", ty::UI, t.p.text_tertiary);
                                 } else {
                                     response = rows_inner(
                                         ui,
-                                        &listed,
+                                        &groups.listed,
+                                        &groups.fyi,
                                         snapshot,
                                         clock,
-                                        Some(restores),
                                         review.as_mut(),
                                         focus,
                                     );
                                 }
                                 archived_section(
                                     ui,
-                                    &archived,
+                                    &groups.archived,
                                     snapshot,
                                     clock,
                                     focus,
@@ -280,26 +277,31 @@ impl Panel {
     }
 }
 
-/// Report entries the list shows, and those that left it by themselves with why.
-fn split(
-    entries: Vec<Entry>,
-    restores: &Restores,
-    snapshot: &ClanSnapshot,
-    now: i64,
-) -> (Vec<Entry>, Vec<(Entry, ArchiveReason)>) {
-    let mut listed = Vec::new();
-    let mut archived = Vec::new();
+/// The window's report entries by where they draw.
+#[derive(Default)]
+struct Groups {
+    listed: Vec<Entry>,
+    /// Done reports the user hasn't restored.
+    fyi: Vec<Entry>,
+    /// Reports that left the list by themselves, with why.
+    archived: Vec<(Entry, ArchiveReason)>,
+}
+
+fn split(entries: Vec<Entry>, restores: &Restores, snapshot: &ClanSnapshot, now: i64) -> Groups {
+    let mut groups = Groups::default();
     for entry in entries {
-        let reason = entry
-            .report
-            .as_ref()
-            .and_then(|r| restores.archive_reason(r, Reporter::of(snapshot, &entry.node_id), now));
+        let Some(report) = &entry.report else {
+            continue;
+        };
+        let reason = restores.archive_reason(report, Reporter::of(snapshot, &entry.node_id), now);
+        let fyi = crate::wrap_up::is_done(&entry) && !restores.is_restored(&report.id);
         match reason {
-            Some(reason) => archived.push((entry, reason)),
-            None => listed.push(entry),
+            Some(reason) => groups.archived.push((entry, reason)),
+            None if fyi => groups.fyi.push(entry),
+            None => groups.listed.push(entry),
         }
     }
-    (listed, archived)
+    groups
 }
 
 /// Title and count on the left; sort, the overflow menu and close on the right.
@@ -444,8 +446,11 @@ pub(crate) fn kind_look(kind: NeedsKind) -> (char, Tone) {
     }
 }
 
-/// A card's avatar glyph and tone.
+/// A report's avatar glyph and tone.
 fn look(report: &Report) -> (char, Tone) {
+    if report.envoy.is_none() && report.kind == "done" {
+        return (icons::CHECK_CIRCLE, Tone::Success);
+    }
     kind_look(
         match (report.envoy.as_ref().map(|i| i.kind), report.kind.as_str()) {
             (Some(EnvoyItemKind::Stuck), _) => NeedsKind::Stuck,
@@ -483,13 +488,16 @@ pub fn rows_with_envoy(
     bulk: bool,
     review: Option<&mut EnvoyReview<'_>>,
 ) -> Response {
-    let none = Restores::default();
+    let (fyi, listed): (Vec<_>, Vec<_>) = entries
+        .iter()
+        .cloned()
+        .partition(|e| bulk && crate::wrap_up::is_done(e));
     rows_inner(
         ui,
-        entries,
+        &listed,
+        &fyi,
         snapshot,
         Clock { now, asks },
-        bulk.then_some(&none),
         review,
         None,
     )
@@ -602,23 +610,18 @@ fn fold_header(
     } else {
         icons::CARET_RIGHT
     };
-    let mut trailing_left = f32::INFINITY;
-    let drawn = ui
-        .horizontal(|ui| {
-            ui.spacing_mut().item_spacing.x = space::SM;
-            kit::icon_text(ui, caret, 12.0, t.p.text_tertiary);
-            kit::section_header(ui, title, Some(&count.to_string()), |ui| {
-                trailing(ui);
-                trailing_left = ui.min_rect().left();
-            });
-        })
-        .response;
-    let mut toggle = drawn.rect;
-    toggle.max.x = toggle.max.x.min(trailing_left - space::SM);
-    // Registered after the labels, so it takes their clicks; it stops short of the trailing
-    // buttons.
-    if ui
-        .interact(toggle, id.with("toggle"), Sense::click())
+    // Claimed first, so the trailing buttons drawn over it keep their own clicks.
+    let (rect, toggle) = ui.allocate_exact_size(vec2(ui.available_width(), 24.0), Sense::click());
+    let mut header = ui.new_child(
+        egui::UiBuilder::new()
+            .max_rect(rect)
+            .layout(Layout::left_to_right(Align::Center)),
+    );
+    header.style_mut().interaction.selectable_labels = false;
+    header.spacing_mut().item_spacing.x = space::SM;
+    kit::icon_text(&mut header, caret, 12.0, t.p.text_tertiary);
+    kit::section_header(&mut header, title, Some(&count.to_string()), trailing);
+    if toggle
         .on_hover_cursor(egui::CursorIcon::PointingHand)
         .clicked()
     {
@@ -628,22 +631,22 @@ fn fold_header(
     state.is_open()
 }
 
-/// Whether the focused card is one of `entries`.
-fn holds_focus(focus: Option<Focus<'_>>, entries: &[&Entry]) -> bool {
-    focus.is_some_and(|f| {
+/// Whether the card with `key` is one of `entries`.
+fn holds_key<'a>(key: Option<&str>, entries: impl IntoIterator<Item = &'a Entry>) -> bool {
+    key.is_some_and(|key| {
         entries
-            .iter()
-            .any(|e| e.report.as_ref().is_some_and(|r| item_key(r) == f.key))
+            .into_iter()
+            .any(|e| e.report.as_ref().is_some_and(|r| item_key(r) == key))
     })
 }
 
-/// `fyi` folds done reports the user hasn't restored under FYI, with "Wrap up all".
+/// `fyi` folds under FYI, with "Wrap up all".
 fn rows_inner(
     ui: &mut Ui,
     entries: &[Entry],
+    fyi: &[Entry],
     snapshot: &ClanSnapshot,
     clock: Clock<'_>,
-    fyi: Option<&Restores>,
     mut review: Option<&mut EnvoyReview<'_>>,
     focus: Option<Focus<'_>>,
 ) -> Response {
@@ -665,7 +668,7 @@ fn rows_inner(
             }
             if !snoozed.is_empty() {
                 let id = ui.make_persistent_id("snoozed_todos");
-                let reveal = holds_focus(focus, &snoozed);
+                let reveal = holds_key(focus.map(|f| f.key), snoozed.iter().copied());
                 if fold_header(ui, id, "Snoozed", snoozed.len(), reveal, |_| {}) {
                     for entry in snoozed {
                         todo_card(ui, entry, snapshot, clock, &mut response, focus);
@@ -674,17 +677,10 @@ fn rows_inner(
             }
             ui.add_space(space::LG);
         }
-        let (done, current): (Vec<_>, Vec<_>) = entries
+        let current: Vec<_> = entries
             .iter()
             .filter(|e| e.report.as_ref().is_none_or(|r| !r.is_todo()))
-            .partition(|e| {
-                fyi.is_some_and(|restores| {
-                    crate::wrap_up::is_done(e)
-                        && e.report
-                            .as_ref()
-                            .is_some_and(|r| !restores.is_restored(&r.id))
-                })
-            });
+            .collect();
         if !current.is_empty() {
             kit::section_header(ui, "Reports", Some(&current.len().to_string()), |_| {});
         }
@@ -699,22 +695,22 @@ fn rows_inner(
                 focus,
             );
         }
-        if !done.is_empty() {
+        if !fyi.is_empty() {
             ui.add_space(space::XS);
             let id = ui.make_persistent_id("fyi");
-            let wrap: Vec<_> = done.iter().map(|e| NodeId(e.node_id.clone())).collect();
-            let open = fold_header(ui, id, "FYI", done.len(), holds_focus(focus, &done), |ui| {
-                if kit::button(Kind::Ghost, &format!("Wrap up all ({})", wrap.len()))
+            let reveal = holds_key(focus.map(|f| f.key), fyi);
+            let open = fold_header(ui, id, "FYI", fyi.len(), reveal, |ui| {
+                if kit::button(Kind::Ghost, &format!("Wrap up all ({})", fyi.len()))
                     .small()
                     .show(ui)
                     .on_hover_text("Wrap up every done report in FYI")
                     .clicked()
                 {
-                    response.wrap = wrap.clone();
+                    response.wrap = fyi.iter().map(|e| NodeId(e.node_id.clone())).collect();
                 }
             });
             if open {
-                for entry in done {
+                for entry in fyi {
                     row(
                         ui,
                         entry,
@@ -749,15 +745,8 @@ fn archived_section(
     ui.add_space(space::LG);
     // A fixed id: the count changes as rows are restored or dismissed.
     let id = ui.make_persistent_id("archived");
-    let entries: Vec<_> = archived.iter().map(|(e, _)| e).collect();
-    if fold_header(
-        ui,
-        id,
-        "Archived",
-        archived.len(),
-        holds_focus(focus, &entries),
-        |_| {},
-    ) {
+    let reveal = holds_key(focus.map(|f| f.key), archived.iter().map(|(e, _)| e));
+    if fold_header(ui, id, "Archived", archived.len(), reveal, |_| {}) {
         for (entry, reason) in archived {
             archived_row(ui, entry, *reason, snapshot, clock, focus, response);
         }
@@ -777,14 +766,10 @@ fn archived_row(
         return;
     };
     let id = NodeId(entry.node_id.clone());
-    let lead = lead(entry, &id, snapshot).clone();
+    let lead = lead(entry, &id, snapshot);
     let title = preview_line(&report.summary).unwrap_or_default();
     let subtitle = meta(&[&entry.label, reason.label(), &clock.age(report)]);
-    let glyph = if report.kind == "done" {
-        icons::CHECK_CIRCLE
-    } else {
-        look(report).0
-    };
+    let (glyph, _) = look(report);
     ui.push_id(&report.id, |ui| {
         let row = kit::row(
             ui,
@@ -826,17 +811,10 @@ fn archived_row(
                 }
             },
         );
-        if row.clicked() && snapshot.node(&lead).is_some() {
-            response.select = Some(lead);
+        if row.clicked() && snapshot.node(lead).is_some() {
+            response.select = Some(lead.clone());
         }
-        if let Some(scroll) = focus_of(focus, report)
-            && scroll.get()
-            && !ui.is_sizing_pass()
-            && ui.is_visible()
-        {
-            row.scroll_to_me(Some(Align::Center));
-            scroll.set(false);
-        }
+        scroll_once(ui, &row, focus_of(focus, report));
     });
 }
 
@@ -855,15 +833,20 @@ fn card<R>(ui: &mut Ui, focus: Option<&Cell<bool>>, body: impl FnOnce(&mut Ui) -
         ui.spacing_mut().item_spacing.y = space::MD + 2.0;
         body(ui)
     });
-    if let Some(scroll) = focus
+    scroll_once(ui, &shown.response, focus);
+    shown.inner
+}
+
+/// Scrolls to `response` once, in a pass that draws it.
+fn scroll_once(ui: &Ui, response: &egui::Response, scroll: Option<&Cell<bool>>) {
+    if let Some(scroll) = scroll
         && scroll.get()
         && !ui.is_sizing_pass()
         && ui.is_visible()
     {
-        shown.response.scroll_to_me(Some(Align::Center));
+        response.scroll_to_me(Some(Align::Center));
         scroll.set(false);
     }
-    shown.inner
 }
 
 /// Avatar, title and meta line; returns the title's response (clickable when `link`).
@@ -1164,13 +1147,7 @@ struct Target<'a> {
     closed: bool,
 }
 
-impl Target<'_> {
-    /// "closed" or "parked" for the meta line.
-    fn presence(&self) -> &'static str {
-        presence(self.closed, self.node)
-    }
-}
-
+/// "closed" or "parked" for a meta line.
 fn presence(closed: bool, node: Option<&Node>) -> &'static str {
     if closed {
         "closed"
@@ -1196,7 +1173,7 @@ fn report_card(
         let meta = meta(&[
             &repo(target.node, snapshot),
             &clock.age(report),
-            target.presence(),
+            presence(target.closed, target.node),
         ]);
         let head = card_head(
             ui,
@@ -1266,7 +1243,8 @@ fn done_row(
             ui.add_space(space::XS);
             ui.vertical(|ui| {
                 ui.add_space(space::MD + 1.0);
-                kit::icon_text(ui, icons::CHECK_CIRCLE, 18.0, t.tone(Tone::Success));
+                let (glyph, tone) = look(target.report);
+                kit::icon_text(ui, glyph, 18.0, t.tone(tone));
             });
             ui.vertical(|ui| {
                 ui.set_width((ui.available_width() - DONE_ACTIONS_W).max(80.0));
@@ -1348,7 +1326,7 @@ fn done_meta(ui: &mut Ui, target: &Target, repo: &str, clock: Clock<'_>, respons
                 repo
             },
             &clock.age(target.report),
-            target.presence(),
+            presence(target.closed, target.node),
         ]);
         kit::text_line(ui, &format!(" · {rest}"), ty::SMALL, t.p.text_tertiary);
         if let Some(url) = &target.report.url {
@@ -2152,8 +2130,8 @@ mod tests {
         let snapshot = clan(&["live"]);
         let mut panel = open_panel();
         let mut panel_for_click = open_panel();
-        let mut frame = |queue: &crate::attention::AttentionQueue, clicks: &[&str]| {
-            after_clicks(clicks, |ui| {
+        let mut frame = |queue: &crate::attention::AttentionQueue| {
+            after_clicks(&[], |ui| {
                 panel.show(
                     ui.ctx(),
                     queue.ordered_entries(),
@@ -2164,7 +2142,7 @@ mod tests {
                 );
             })
         };
-        let output = frame(&queue, &[]);
+        let output = frame(&queue);
         assert_eq!(header_count(&output), "1");
         let response = click_labels(&["ARCHIVED", "Restore"], |ui| {
             panel_for_click.show(
@@ -2178,12 +2156,12 @@ mod tests {
         });
         let id = response.restore_archived.unwrap();
         queue.restore_archived(&id, now).unwrap();
-        let output = frame(&queue, &[]);
+        let output = frame(&queue);
         assert_eq!(header_count(&output), "2");
         assert!(text_center(&output, "ARCHIVED").is_none());
         assert!(text_center(&output, "blocked from closed").is_some());
         let reloaded = crate::attention::AttentionQueue::load(path);
-        let output = frame(&reloaded, &[]);
+        let output = frame(&reloaded);
         assert_eq!(header_count(&output), "2", "the restore survives a reload");
     }
 
@@ -2608,12 +2586,8 @@ mod tests {
     }
 
     #[test]
-    fn panel_opens_toggles_and_focuses_an_item() {
+    fn panel_opens_and_focuses_an_item() {
         let mut panel = Panel::default();
-        panel.toggle();
-        assert!(panel.open);
-        panel.toggle();
-        assert!(!panel.open);
         panel.open();
         assert!(panel.open && panel.focus.is_none());
         panel.close();

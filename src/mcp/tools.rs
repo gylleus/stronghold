@@ -898,20 +898,7 @@ fn attention_output(
                 }
                 continue;
             }
-            lines.push(format!(
-                "- {} {} `{}` · {} · {}{}{}",
-                report.kind,
-                e.label,
-                e.node_id,
-                timing(e, report, now),
-                report.summary,
-                report
-                    .url
-                    .as_ref()
-                    .map(|u| format!(" · {u}"))
-                    .unwrap_or_default(),
-                if e.parked { " · parked" } else { "" }
-            ));
+            lines.push(report_line(e, report, None, now));
         }
     }
     let archived = &sections.archived;
@@ -924,17 +911,10 @@ fn attention_output(
             .iter()
             .filter_map(|e| Some((e, e.report.as_ref()?)))
         {
-            lines.push(format!(
-                "- {} {} `{}` · {} · {} · {}",
-                report.kind,
-                e.label,
-                e.node_id,
-                report
-                    .archive_reason
-                    .map_or("archived", crate::attention::needs::ArchiveReason::label),
-                timing(e, report, now),
-                report.summary,
-            ));
+            let reason = report
+                .archive_reason
+                .unwrap_or(crate::attention::needs::ArchiveReason::Other);
+            lines.push(report_line(e, report, Some(reason.label()), now));
         }
     } else if !archived.is_empty() {
         lines.push(format!(
@@ -984,6 +964,30 @@ fn attention_output(
         structured["archived"] = json!(archived);
     }
     Ok(ToolOutput::ok(lines.join("\n"), structured))
+}
+
+/// A plain report's line; `reason` says why it is archived.
+fn report_line(
+    e: &AttentionEntryView,
+    report: &ReportView,
+    reason: Option<&str>,
+    now: i64,
+) -> String {
+    format!(
+        "- {} {} `{}` · {}{} · {}{}{}",
+        report.kind,
+        e.label,
+        e.node_id,
+        reason.map(|r| format!("{r} · ")).unwrap_or_default(),
+        timing(e, report, now),
+        report.summary,
+        report
+            .url
+            .as_ref()
+            .map(|u| format!(" · {u}"))
+            .unwrap_or_default(),
+        if e.parked { " · parked" } else { "" }
+    )
 }
 
 /// Live review evidence embedded in a status report.

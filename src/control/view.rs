@@ -665,11 +665,11 @@ impl StatusView {
             }
             position += 1;
             let agent = self.agents.iter().find(|a| a.id == entry.node_id);
-            // Agrees with `Reporter::of` on the snapshot this view was built from.
-            let reporter = crate::attention::needs::Reporter {
-                live: (self.clan.live > 0).then(|| agent.is_some_and(|a| a.live)),
-                envoy: agent.is_some_and(|a| a.kind == kind_name(NodeKind::Envoy)),
-            };
+            let reporter = crate::attention::needs::Reporter::new(
+                self.clan.live > 0,
+                agent.is_some_and(|a| a.live),
+                agent.is_some_and(|a| a.kind == kind_name(NodeKind::Envoy)),
+            );
             let report = entry.report.as_ref().map(|r| {
                 let meta = queue.meta(r);
                 ReportView {
