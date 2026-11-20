@@ -147,14 +147,16 @@ impl AppLorekeeper {
         })
     }
 
-    fn tick(&mut self, settings: &Settings, ctx: &egui::Context) {
+    /// Returns the drain notice, found before a scheduled run can replace the ended drain.
+    fn tick(&mut self, settings: &Settings, ctx: &egui::Context) -> Option<(String, String)> {
         self.session.poll();
         if self.last_tick.elapsed() < Duration::from_secs(2) {
-            return;
+            return None;
         }
         self.last_tick = Instant::now();
         self.reload();
         self.reports.poll();
+        let notice = self.drain_notice();
         self.last = Run::load_last(&self.log);
         if self.started.elapsed() >= Duration::from_secs(120) {
             // The previous session is gone, so its drain moves on to the next batch.
@@ -167,6 +169,7 @@ impl AppLorekeeper {
                 self.session.error = Some(e.to_string());
             }
         }
+        notice
     }
 
     /// The one notice for a drain that ended once its last session is gone, so a stopped
@@ -178,7 +181,13 @@ impl AppLorekeeper {
         if self.session.busy() || self.noticed == Some(drain.started_ms) {
             return None;
         }
+        // Another Stronghold on this data dir may have announced it already.
+        let saved: Option<i64> =
+            crate::lorekeeper::read_json(&self.root.join(NOTICED)).unwrap_or_default();
         self.noticed = Some(drain.started_ms);
+        if saved == self.noticed {
+            return None;
+        }
         if let Err(e) = crate::lorekeeper::write_json(&self.root.join(NOTICED), &self.noticed) {
             log::warn!("Cannot save the drain notice receipt: {e:#}");
         }
@@ -198,7 +207,11 @@ impl AppLorekeeper {
         if drain.settings.mode == crate::lorekeeper::Mode::DryRun {
             message.push_str(" (dry run)");
         }
-        message.push_str(&format!(" · {} sessions, {}", drain.sessions, ended.reason));
+        let plural = if drain.sessions == 1 { "" } else { "s" };
+        message.push_str(&format!(
+            " · {} session{plural}, {}",
+            drain.sessions, ended.reason
+        ));
         if total.flagged > 0 {
             message.push_str(&format!(" · {} flagged for you", total.flagged));
         }
@@ -260,8 +273,7 @@ impl StrongholdApp {
         if std::mem::take(&mut self.whip_window.stop_lorekeeper_drain) {
             self.lorekeeper.stop_drain();
         }
-        self.lorekeeper.tick(self.whip_window.lorekeeper(), ctx);
-        if let Some((message, target)) = self.lorekeeper.drain_notice() {
+        if let Some((message, target)) = self.lorekeeper.tick(self.whip_window.lorekeeper(), ctx) {
             self.raise(
                 crate::notify::Incoming::new(
                     crate::notify::Source::Lorekeeper,
@@ -521,6 +533,9 @@ mod tests {
         assert_eq!(target, format!("{TARGET}2"));
         assert_eq!(app.drain_notice(), None);
         assert_eq!(AppLorekeeper::new(dir.path()).drain_notice(), None);
+        let mut other = AppLorekeeper::new(dir.path());
+        other.noticed = None;
+        assert_eq!(other.drain_notice(), None, "another instance announced it");
         let empty = Drain {
             started_ms: 7,
             ended: drain.ended.clone(),
@@ -529,6 +544,22 @@ mod tests {
         crate::lorekeeper::write_json(&path, &empty).unwrap();
         app.reload();
         assert_eq!(app.drain_notice(), None, "a drain that found nothing due");
+        let one = Drain {
+            started_ms: 8,
+            sessions: 1,
+            runs: vec!["1".into()],
+            ..empty
+        };
+        crate::lorekeeper::write_json(&path, &one).unwrap();
+        // The tick that first reads the ended drain returns its notice, ahead of any run.
+        app.last_tick = Instant::now() - Duration::from_secs(3);
+        let (message, _) = app
+            .tick(&Settings::default(), &egui::Context::default())
+            .unwrap();
+        assert!(
+            message.contains(" · 1 session, stopped by you"),
+            "{message}"
+        );
     }
 
     #[test]
