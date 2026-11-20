@@ -511,7 +511,7 @@ fn attention(shooter: &Shooter, dark: bool) {
     let asks = EnvoyAsks::default();
     shooter.still("attention", dark, [480, 740], 0.6, |ui| {
         egui::CentralPanel::default().show(ui, |ui| {
-            ui::agent_reports::rows(ui, &entries, &asks, &snapshot);
+            ui::agent_reports::rows_at(ui, &entries, &asks, &snapshot, now_ms(), true);
         });
     });
     let mut panel = ui::agent_reports::Panel::default();
@@ -528,6 +528,25 @@ fn attention(shooter: &Shooter, dark: bool) {
     capture.click("Reports (3)", &mut draw);
     capture.idle(0.6, &mut draw);
     shooter.save(&mut capture, "attention-window", dark);
+
+    // A done row's hover actions and its `···` menu.
+    let done: Vec<Entry> = entries
+        .iter()
+        .filter(|e| e.report.as_ref().is_some_and(|r| r.kind == "done"))
+        .cloned()
+        .collect();
+    let ctx = context(dark);
+    let mut capture = shooter.capture(&ctx, [480, 300]);
+    let mut draw = |ui: &mut egui::Ui| {
+        egui::CentralPanel::default().show(ui, |ui| {
+            ui::agent_reports::rows_at(ui, &done, &asks, &snapshot, now_ms(), true);
+        });
+    };
+    capture.idle(0.3, &mut draw);
+    capture.hover("Thora Gatewright", &mut draw);
+    capture.click(&ui::icons::DOTS.to_string(), &mut draw);
+    capture.idle(0.4, &mut draw);
+    shooter.save(&mut capture, "attention-done-menu", dark);
 }
 
 /// A dwarf's pane: one at a choice prompt (prompt card), one with plain agent output.
@@ -1046,8 +1065,8 @@ fn file_viewer(shooter: &Shooter, dark: bool) {
     shooter.save(&mut capture, "file-viewer", dark);
 }
 
-/// The Clan sidebar pane as the app lays it out: reports, repos with runs and loose
-/// dwarves, the graveyard link, the whip log and the filters.
+/// The Clan sidebar pane as the app lays it out: what needs Karl, repos with runs and loose
+/// dwarves (one selected), the graveyard link and the whip log.
 fn sidebar(shooter: &Shooter, dark: bool) {
     let snapshot = clan();
     let entries = reports();
@@ -1057,23 +1076,47 @@ fn sidebar(shooter: &Shooter, dark: bool) {
     let mut whip_log = ui::whip_log::WhipLog::default();
     let whip_status = Default::default();
     let now = now_ms();
-    shooter.still("sidebar", dark, [360, 900], 1.0, |ui| {
+    let none = BTreeSet::new();
+    let needs = stronghold::attention::needs::collect(
+        &stronghold::attention::needs::NeedsInputs {
+            drafts: &[],
+            hidden_drafts: &none,
+            requests: &[],
+            dismissed_requests: &none,
+            reports: &entries,
+            asks: &asks,
+            snapshot: &snapshot,
+            gates: Vec::new(),
+        },
+        now,
+    );
+    let selected = NodeId::terminal("flaky");
+    let mut draw = |ui: &mut egui::Ui| {
         egui::CentralPanel::default().show(ui, |ui| {
-            ui.strong("Reports & attention");
-            egui::ScrollArea::vertical()
-                .id_salt("agent_reports")
-                .max_height(260.0)
-                .show(ui, |ui| {
-                    ui::agent_reports::rows(ui, &entries, &asks, &snapshot);
-                });
             egui::Frame::side_top_panel(ui.style()).show(ui, |ui| {
-                ui::sidebar::sidebar_cached(ui, &snapshot, &mut cache, &mut filter, |ui| {
-                    let _ = ui.link("Graveyard (10)");
-                    whip_log.section(ui, &whip_status, &snapshot, now);
-                });
+                ui::sidebar::sidebar_selected(
+                    ui,
+                    &snapshot,
+                    &mut cache,
+                    &mut filter,
+                    Some(&selected),
+                    Some(&needs),
+                    |ui| {
+                        let _ = ui.link("Graveyard (10)");
+                        whip_log.section(ui, &whip_status, &snapshot, now);
+                    },
+                );
             });
         });
-    });
+    };
+    let ctx = context(dark);
+    let mut capture = shooter.capture(&ctx, [360, 900]);
+    capture.idle(1.0, &mut draw);
+    shooter.save(&mut capture, "sidebar", dark);
+    // The filters, behind the Repos header's funnel.
+    capture.click(&ui::icons::FUNNEL.to_string(), &mut draw);
+    capture.idle(0.4, &mut draw);
+    shooter.save(&mut capture, "sidebar-filters", dark);
 }
 
 // ---- The graveyard -------------------------------------------------------------------------
