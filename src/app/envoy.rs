@@ -1305,9 +1305,6 @@ impl AppEnvoy {
         thread: &[&InboundEvent],
         dwarves: &[Dwarf],
     ) -> Verdict {
-        if let Some(email) = &event.email {
-            return addressee::email(email, &self.inbox.gmail.own());
-        }
         let root = event.thread_ts.as_deref().unwrap_or(&event.ts);
         let key = format!("{}:{root}", event.conversation);
         let users_thread = self.inbox.user_threads.contains(&key)
@@ -1323,6 +1320,9 @@ impl AppEnvoy {
                 .drafts()
                 .iter()
                 .any(|d| d.posted_in(&event.conversation, root));
+        if let Some(email) = &event.email {
+            return addressee::email(email, &self.inbox.gmail.own(), users_thread);
+        }
         addressee::classify(
             event,
             thread,

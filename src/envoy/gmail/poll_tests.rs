@@ -505,7 +505,7 @@ fn mixed_inbox_is_classified_and_typed() {
         println!(
             "SHOW     {}{}",
             e.summary(),
-            crate::envoy::addressee::email(meta, &own).annotation()
+            crate::envoy::addressee::email(meta, &own, false).annotation()
         );
     }
     for f in &rig.inbox.gmail.filtered {

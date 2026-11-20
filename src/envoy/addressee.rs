@@ -182,21 +182,20 @@ pub fn classify(
     }
 }
 
-/// Who mail is for: the user in To, only in Cc, or neither (a list or Bcc). `own` holds the
-/// user's addresses, lowercased like the event's.
-pub fn email(meta: &EmailMeta, own: &[String]) -> Verdict {
+/// Who mail is for: the user in To or in their own thread, only in Cc, or neither (a list or
+/// Bcc). `own` holds the user's addresses, lowercased like the event's.
+pub fn email(meta: &EmailMeta, own: &[String], users_thread: bool) -> Verdict {
     let mine = |list: &[String]| list.iter().any(|a| own.contains(a));
     let (addressee, why) = if mine(&meta.to) {
-        (Addressee::User, "in To")
+        (Addressee::User, "in To".into())
+    } else if users_thread {
+        (Addressee::User, crate::user::fill("in {user}'s thread"))
     } else if mine(&meta.cc) {
-        (Addressee::Unclear, "only in Cc")
+        (Addressee::Unclear, "only in Cc".into())
     } else {
-        (Addressee::Other, "not in To or Cc")
+        (Addressee::Other, "not in To or Cc".into())
     };
-    Verdict {
-        addressee,
-        why: why.into(),
-    }
+    Verdict { addressee, why }
 }
 
 fn list(mentions: &[String]) -> String {
@@ -354,11 +353,18 @@ mod tests {
             cc: cc.iter().map(|a| (*a).to_owned()).collect(),
             ..EmailMeta::default()
         };
-        let v = email(&meta(&["sam@example.org", "k@example.com"], &[]), &own);
+        let v = email(
+            &meta(&["sam@example.org", "k@example.com"], &[]),
+            &own,
+            false,
+        );
         assert_eq!(v.annotation(), " — addressee: Karl (in To)");
-        let v = email(&meta(&["sam@example.org"], &["karl@example.com"]), &own);
+        let cc = meta(&["sam@example.org"], &["karl@example.com"]);
+        let v = email(&cc, &own, false);
         assert_eq!(v.annotation(), " — addressee: unclear (only in Cc)");
-        let v = email(&meta(&["list@example.org"], &[]), &own);
+        let v = email(&cc, &own, true);
+        assert_eq!(v.annotation(), " — addressee: Karl (in Karl's thread)");
+        let v = email(&meta(&["list@example.org"], &[]), &own, false);
         assert_eq!(v.annotation(), " — addressee: not Karl (not in To or Cc)");
     }
 

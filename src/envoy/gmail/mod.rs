@@ -4,10 +4,10 @@
 use serde::{Deserialize, Serialize};
 
 #[cfg(test)]
-pub(crate) mod fixtures;
-pub mod noise;
-pub mod parse;
-pub mod poll;
+mod fixtures;
+mod noise;
+mod parse;
+mod poll;
 
 pub use poll::GmailSource;
 
@@ -112,6 +112,9 @@ pub fn config(settings: &crate::envoy::settings::EnvoySettings) -> Option<GmailC
     let _ = settings;
     None
 }
+
+/// Drafts, spam and trash are never ingested or read.
+const JUNK: [&str; 3] = ["DRAFT", "SPAM", "TRASH"];
 
 /// Gmail message and thread ids are short lowercase hex.
 pub fn is_id(id: &str) -> bool {

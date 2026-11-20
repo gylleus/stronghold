@@ -24,19 +24,26 @@ fn filtered(reason: &str) -> Verdict {
 
 #[test]
 fn home_domain_comes_from_the_users_address() {
-    assert_eq!(config().home_domains, ["example.com"]);
+    assert_eq!(config().home_domains, ["@example.com"]);
 }
 
 #[test]
 fn spam_trash_drafts_and_the_users_own_mail_are_skipped() {
-    for labels in [["SPAM"], ["TRASH"], ["DRAFT"], ["SENT"]] {
+    for labels in [["SPAM"], ["TRASH"], ["DRAFT"]] {
         assert_eq!(
             verdict(from("Avery <avery@example.org>").labels(&labels)),
             Verdict::Skip
         );
     }
-    assert_eq!(verdict(from("Karl <KARL@example.com>")), Verdict::Skip);
-    assert_eq!(verdict(from("karl.alias@example.com")), Verdict::Skip);
+    let sent = from("Avery <avery@example.org>").labels(&["SENT"]);
+    assert_eq!(verdict(sent), Verdict::Own);
+    assert_eq!(verdict(from("Karl <KARL@example.com>")), Verdict::Own);
+    assert_eq!(verdict(from("karl.alias@example.com")), Verdict::Own);
+    assert_eq!(
+        verdict(from(KARL).labels(&["DRAFT"])),
+        Verdict::Skip,
+        "a draft is no reply"
+    );
     assert_eq!(
         verdict(from("vip@example.org").labels(&["SPAM"])),
         Verdict::Skip,

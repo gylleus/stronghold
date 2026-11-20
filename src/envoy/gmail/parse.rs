@@ -7,6 +7,8 @@ use base64::engine::{DecodePaddingMode, GeneralPurpose, GeneralPurposeConfig};
 use serde_json::Value;
 
 use crate::envoy::channel::Attachment;
+use crate::envoy::slack::flatten::CUT;
+use crate::prompt::prose;
 
 /// Characters of body text kept.
 pub const MAX_TEXT: usize = 20_000;
@@ -89,7 +91,7 @@ pub fn message(v: &Value) -> Result<ParsedMessage, String> {
         from,
         to: get("To").map(mailboxes).unwrap_or_default(),
         cc: get("Cc").map(mailboxes).unwrap_or_default(),
-        subject: get("Subject").map(one_line).unwrap_or_default(),
+        subject: get("Subject").map(prose).unwrap_or_default(),
         list_id: get("List-Id").is_some(),
         list_unsubscribe: get("List-Unsubscribe").is_some(),
         precedence: get("Precedence").map(|p| p.trim().to_ascii_lowercase()),
@@ -106,10 +108,6 @@ fn header<'a>(part: &'a Value, name: &str) -> Option<&'a str> {
             .is_some_and(|n| n.eq_ignore_ascii_case(name))
     })?["value"]
         .as_str()
-}
-
-fn one_line(s: &str) -> String {
-    s.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
 /// An address-list header. Commas inside quotes or angle brackets don't split.
@@ -141,7 +139,7 @@ pub fn mailboxes(header: &str) -> Vec<Mailbox> {
             };
             let address = address.trim().to_ascii_lowercase();
             address.contains('@').then(|| Mailbox {
-                name: one_line(name.trim().trim_matches('"')).replace("\\\"", "\""),
+                name: prose(name.trim().trim_matches('"')).replace("\\\"", "\""),
                 address,
             })
         })
@@ -162,7 +160,7 @@ fn walk<'a>(part: &'a Value, body: &mut Body<'a>) {
         .unwrap_or_default()
         .to_ascii_lowercase();
     body.calendar |= mime == "text/calendar";
-    let name = part["filename"].as_str().map(one_line).unwrap_or_default();
+    let name = part["filename"].as_str().map(prose).unwrap_or_default();
     if !name.is_empty() {
         body.calendar |= name.to_ascii_lowercase().ends_with(".ics");
         body.attachments.push(Attachment {
@@ -192,10 +190,7 @@ fn decode(part: &Value) -> String {
 
 /// Body text the Envoy reads: invisible characters and quoted history gone, capped.
 fn clean(text: &str) -> String {
-    let text: String = text
-        .chars()
-        .filter(|c| !invisible(*c) && *c != '\r')
-        .collect();
+    let text: String = text.chars().filter(|c| !invisible(*c)).collect();
     let lines: Vec<&str> = text.lines().collect();
     let mut kept: Vec<&str> = Vec::new();
     for (i, line) in lines.iter().enumerate() {
@@ -214,18 +209,23 @@ fn clean(text: &str) -> String {
         }
         kept.push(line.trim_end());
     }
-    let text = kept.join("\n").trim().to_owned();
-    if text.chars().count() > MAX_TEXT {
-        text.chars().take(MAX_TEXT).collect::<String>() + "…"
-    } else {
-        text
+    let mut text = kept.join("\n").trim().to_owned();
+    if let Some((at, _)) = text.char_indices().nth(MAX_TEXT) {
+        text.truncate(at);
+        text.push_str(CUT);
     }
+    text
 }
 
+/// Control and format characters that hide or reorder text; newlines and tabs stay.
 fn invisible(c: char) -> bool {
-    matches!(c,
-        '\u{200B}'..='\u{200F}' | '\u{202A}'..='\u{202E}' | '\u{2060}'..='\u{2064}'
-        | '\u{FEFF}' | '\u{00AD}' | '\u{034F}' | '\u{180E}')
+    (c.is_control() && !matches!(c, '\n' | '\t'))
+        || matches!(c,
+            '\u{ad}' | '\u{34f}' | '\u{600}'..='\u{605}' | '\u{61c}' | '\u{6dd}' | '\u{70f}'
+            | '\u{8e2}' | '\u{180e}' | '\u{200b}'..='\u{200f}' | '\u{202a}'..='\u{202e}'
+            | '\u{2060}'..='\u{206f}' | '\u{feff}' | '\u{fff9}'..='\u{fffb}' | '\u{110bd}'
+            | '\u{110cd}' | '\u{13430}'..='\u{1343f}' | '\u{1bca0}'..='\u{1bca3}'
+            | '\u{1d173}'..='\u{1d17a}' | '\u{e0000}'..='\u{e007f}')
 }
 
 /// Readable text of an HTML body, without hidden elements, scripts, styles or quoted history.
@@ -280,10 +280,7 @@ pub fn html_text(html: &str) -> String {
             out.push(' ');
         }
     }
-    out.lines()
-        .map(|l| l.split_whitespace().collect::<Vec<_>>().join(" "))
-        .collect::<Vec<_>>()
-        .join("\n")
+    out.lines().map(prose).collect::<Vec<_>>().join("\n")
 }
 
 fn push_text(out: &mut String, text: &str) {

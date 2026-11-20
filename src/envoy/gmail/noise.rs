@@ -5,11 +5,11 @@ use super::parse::{Mailbox, ParsedMessage};
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct NoiseConfig {
-    /// Addresses or `@domain`s always shown.
+    /// Addresses or `@domain`s always shown, lowercased.
     pub allow: Vec<String>,
     /// Addresses or `@domain`s always filtered, unless allowed or a colleague.
     pub mute: Vec<String>,
-    /// Domains whose people are colleagues.
+    /// `@domain`s whose people are colleagues.
     pub home_domains: Vec<String>,
     /// The user's addresses; mail from them is never an event.
     pub own: Vec<String>,
@@ -18,16 +18,22 @@ pub struct NoiseConfig {
 impl NoiseConfig {
     /// The domains of `own` are home.
     pub fn new(own: &[String], allow: Vec<String>, mute: Vec<String>) -> Self {
-        let own: Vec<String> = own.iter().map(|a| a.to_ascii_lowercase()).collect();
+        let clean = |list: &[String]| -> Vec<String> {
+            list.iter()
+                .map(|a| a.trim().to_ascii_lowercase())
+                .filter(|a| !a.is_empty())
+                .collect()
+        };
+        let own = clean(own);
         let mut home_domains: Vec<String> = own
             .iter()
-            .filter_map(|a| Some(a.rsplit_once('@')?.1.to_owned()))
+            .filter_map(|a| Some(format!("@{}", a.rsplit_once('@')?.1)))
             .collect();
         home_domains.sort();
         home_domains.dedup();
         Self {
-            allow,
-            mute,
+            allow: clean(&allow),
+            mute: clean(&mute),
             home_domains,
             own,
         }
@@ -37,6 +43,8 @@ impl NoiseConfig {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Verdict {
     Skip,
+    /// The user's own mail: never an event, but it marks the thread as theirs.
+    Own,
     Filter(String),
     Show,
 }
@@ -49,18 +57,20 @@ const CATEGORIES: [(&str, &str); 4] = [
 ];
 
 pub fn classify(m: &ParsedMessage, config: &NoiseConfig) -> Verdict {
-    if ["SPAM", "TRASH", "DRAFT"].iter().any(|l| m.has_label(l)) || is_own(m, config) {
+    if super::JUNK.iter().any(|l| m.has_label(l)) {
         return Verdict::Skip;
+    }
+    if m.has_label("SENT") || config.own.contains(&m.from.address) {
+        return Verdict::Own;
     }
     if listed(&m.from, &config.allow) {
         return Verdict::Show;
     }
     let local = local_part(&m.from.address);
-    let colleague = config.home_domains.iter().any(|d| {
-        m.from
-            .address
-            .ends_with(&format!("@{}", d.to_ascii_lowercase()))
-    });
+    let colleague = config
+        .home_domains
+        .iter()
+        .any(|d| m.from.address.ends_with(d.as_str()));
     if colleague && !no_reply(local) && !m.list_id {
         return Verdict::Show;
     }
@@ -92,18 +102,12 @@ pub fn classify(m: &ParsedMessage, config: &NoiseConfig) -> Verdict {
     Verdict::Filter(reason)
 }
 
-/// Sent by the user: Gmail labels it SENT, or it comes from one of their addresses.
-pub fn is_own(m: &ParsedMessage, config: &NoiseConfig) -> bool {
-    m.has_label("SENT") || config.own.contains(&m.from.address)
-}
-
 fn listed(from: &Mailbox, list: &[String]) -> bool {
     list.iter().any(|entry| {
-        let entry = entry.trim().to_ascii_lowercase();
         if entry.starts_with('@') {
-            from.address.ends_with(&entry)
+            from.address.ends_with(entry.as_str())
         } else {
-            !entry.is_empty() && from.address == entry
+            from.address == *entry
         }
     })
 }

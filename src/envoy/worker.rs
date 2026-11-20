@@ -182,16 +182,16 @@ impl Worker {
             let mut published_at_ms: Option<i64> = None;
             let mut last_error: Option<String> = None;
             loop {
+                if gmail.health() != gmail_health {
+                    gmail_health = gmail.health();
+                    let _ = results.send(Update::Gmail(gmail_health));
+                    wake();
+                }
                 match commands.recv_timeout(Duration::from_secs(2)) {
                     Ok(Work::Configure(settings)) => {
                         active = settings.is_some();
                         published = None;
                         gmail.configure(settings.as_ref().and_then(gmail::config));
-                        if gmail.health() != gmail_health {
-                            gmail_health = gmail.health();
-                            let _ = results.send(Update::Gmail(gmail_health));
-                            wake();
-                        }
                         if let Some(settings) = settings {
                             slack.configure(settings);
                             match slack.resolve_user_id() {
@@ -327,18 +327,14 @@ impl Worker {
                         note,
                         reply,
                     }) => {
-                        let read = if gmail::thread_of(&conversation).is_some() {
-                            gmail.read_thread(&slack.inbox, &conversation)
-                        } else {
-                            slack.read_thread(&conversation, &ts)
-                        };
-                        let (root, live) = match read {
-                            Ok((root, mut thread)) => {
-                                slack.add_later_dm_messages(&conversation, &root, &mut thread);
-                                (root, Ok(thread))
-                            }
-                            Err(error) => (ts.clone(), Err(error)),
-                        };
+                        let (root, live) =
+                            match read_thread(&mut slack, &mut gmail, &conversation, &ts) {
+                                Ok((root, mut thread)) => {
+                                    slack.add_later_dm_messages(&conversation, &root, &mut thread);
+                                    (root, Ok(thread))
+                                }
+                                Err(error) => (ts.clone(), Err(error)),
+                            };
                         reply.send(Ok(thread_reply(
                             json!({"key": format!("{conversation}:{root}"), "note": note}),
                             live,
@@ -350,11 +346,7 @@ impl Worker {
                             .split_once(':')
                             .ok_or_else(|| format!("Bad thread {thread}"))
                             .and_then(|(conversation, ts)| {
-                                if gmail::thread_of(conversation).is_some() {
-                                    gmail.read_thread(&slack.inbox, conversation)
-                                } else {
-                                    slack.read_thread(conversation, ts)
-                                }
+                                read_thread(&mut slack, &mut gmail, conversation, ts)
                             });
                         let _ = results.send(Update::AskThread(ThreadRead {
                             item,
@@ -375,11 +367,6 @@ impl Worker {
                 if active {
                     let now_ms = crate::control::server::now_ms();
                     gmail.poll(&mut slack.inbox, &inbox_path, now_ms);
-                    if gmail.health() != gmail_health {
-                        gmail_health = gmail.health();
-                        let _ = results.send(Update::Gmail(gmail_health));
-                        wake();
-                    }
                     let update = match slack.poll(now_ms) {
                         Ok(mut batch) => {
                             batch.events.extend(gmail.take_events());
@@ -490,6 +477,20 @@ fn poll_error_update(
         error,
         polled_at_ms: now_ms,
     })
+}
+
+/// The root ts and messages of the thread `ts` is in, from whichever source holds it.
+fn read_thread<I: SlackIo, G: GmailIo>(
+    slack: &mut SlackChannel<I>,
+    gmail: &mut GmailSource<G>,
+    conversation: &str,
+    ts: &str,
+) -> Result<(String, Vec<InboundEvent>), String> {
+    if gmail::thread_of(conversation).is_some() {
+        gmail.read_thread(&slack.inbox, conversation)
+    } else {
+        slack.read_thread(conversation, ts)
+    }
 }
 
 /// `head` with the thread a tool returns: the live read trimmed, or what the inbox kept when the

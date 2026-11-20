@@ -9,7 +9,7 @@ use serde_json::Value;
 use super::noise::{self, NoiseConfig, Verdict};
 use super::parse::{self, ParsedMessage};
 use super::{
-    FilteredMail, GmailConfig, GmailError, GmailHealth, GmailIo, conversation, is_id, link,
+    FilteredMail, GmailConfig, GmailError, GmailHealth, GmailIo, JUNK, conversation, is_id, link,
     thread_of, ts,
 };
 use crate::envoy::channel::{EmailMeta, EventKind, InboundEvent};
@@ -93,12 +93,12 @@ impl<G: GmailIo> GmailSource<G> {
     /// Polls when due. Failures become health and notices, never an error, so they can't stop
     /// another source.
     pub fn poll(&mut self, inbox: &mut Inbox, path: &Path, now_ms: i64) {
-        let Some(config) = self.config.clone() else {
-            return;
-        };
         if now_ms < self.next_poll_ms {
             return;
         }
+        let Some(config) = self.config.clone() else {
+            return;
+        };
         let old = inbox.clone();
         let queued = self.unsent.len();
         let mut counts = Counts::default();
@@ -239,42 +239,27 @@ impl<G: GmailIo> GmailSource<G> {
     /// Queues the message ids added since the cursor; an expired cursor resyncs.
     fn history(&mut self, inbox: &mut Inbox, now_ms: i64) -> Result<(), GmailError> {
         let start = inbox.gmail.history_id.unwrap_or_default().to_string();
+        let query = [
+            ("startHistoryId", start.as_str()),
+            ("historyTypes", "messageAdded"),
+            ("maxResults", "500"),
+        ];
         let mut ids = Vec::new();
-        let mut page: Option<String> = None;
-        loop {
-            let mut query = vec![
-                ("startHistoryId", start.as_str()),
-                ("historyTypes", "messageAdded"),
-                ("maxResults", "500"),
-            ];
-            if let Some(token) = &page {
-                query.push(("pageToken", token));
-            }
-            let v = match self.io.get("users/me/history", &query) {
-                Err(GmailError::NotFound) => return self.resync(inbox, now_ms),
-                result => result?,
-            };
+        let last = self.pages("users/me/history", &query, |v| {
             let added = v["history"]
                 .as_array()
                 .into_iter()
                 .flatten()
                 .flat_map(|h| h["messagesAdded"].as_array().into_iter().flatten())
                 .map(|added| &added["message"])
-                .filter(|m| {
-                    !m["labelIds"].as_array().is_some_and(|labels| {
-                        labels
-                            .iter()
-                            .any(|l| matches!(l.as_str(), Some("SPAM" | "TRASH" | "DRAFT")))
-                    })
-                })
-                .filter_map(|m| m["id"].as_str().filter(|id| is_id(id)));
-            ids.extend(added.map(str::to_owned));
-            match next_page(&v) {
-                Some(token) => page = Some(token),
-                None => {
-                    queue(inbox, ids, history_id(&v)?, now_ms);
-                    return Ok(());
-                }
+                .filter(|m| !junk(m));
+            ids.extend(added.filter_map(message_id));
+        });
+        match last {
+            Err(GmailError::NotFound) => self.resync(inbox, now_ms),
+            last => {
+                queue(inbox, ids, history_id(&last?)?, now_ms);
+                Ok(())
             }
         }
     }
@@ -287,26 +272,14 @@ impl<G: GmailIo> GmailSource<G> {
         let since = inbox.gmail.synced_ms.unwrap_or(now_ms) / 1000 - RESYNC_OVERLAP_SECS;
         let q = format!("{{in:inbox in:sent}} after:{since}");
         let mut ids = Vec::new();
-        let mut page: Option<String> = None;
-        loop {
-            let mut query = vec![("q", q.as_str()), ("maxResults", "500")];
-            if let Some(token) = &page {
-                query.push(("pageToken", token));
-            }
-            let v = self.io.get("users/me/messages", &query)?;
-            ids.extend(
-                v["messages"]
-                    .as_array()
-                    .into_iter()
-                    .flatten()
-                    .filter_map(|m| m["id"].as_str().filter(|id| is_id(id)))
-                    .map(str::to_owned),
-            );
-            match next_page(&v) {
-                Some(token) => page = Some(token),
-                None => break,
-            }
-        }
+        self.pages(
+            "users/me/messages",
+            &[("q", q.as_str()), ("maxResults", "500")],
+            |v| {
+                let listed = v["messages"].as_array().into_iter().flatten();
+                ids.extend(listed.filter_map(message_id));
+            },
+        )?;
         log::info!(
             "envoy: gmail cursor expired; resynced {} message id(s)",
             ids.len()
@@ -317,6 +290,36 @@ impl<G: GmailIo> GmailSource<G> {
         Ok(())
     }
 
+    /// Reads every page of `path`, handing each to `each`; the last page.
+    fn pages(
+        &mut self,
+        path: &str,
+        query: &[(&str, &str)],
+        mut each: impl FnMut(&Value),
+    ) -> Result<Value, GmailError> {
+        let mut token: Option<String> = None;
+        loop {
+            let mut query = query.to_vec();
+            if let Some(token) = &token {
+                query.push(("pageToken", token));
+            }
+            let v = self.io.get(path, &query)?;
+            each(&v);
+            token = v["nextPageToken"]
+                .as_str()
+                .filter(|t| !t.is_empty())
+                .map(str::to_owned);
+            if token.is_none() {
+                return Ok(v);
+            }
+        }
+    }
+
+    fn fetch(&mut self, id: &str) -> Result<Value, GmailError> {
+        self.io
+            .get(&format!("users/me/messages/{id}"), &[("format", "full")])
+    }
+
     fn ingest(
         &mut self,
         inbox: &mut Inbox,
@@ -324,10 +327,7 @@ impl<G: GmailIo> GmailSource<G> {
         noise: &NoiseConfig,
         counts: &mut Counts,
     ) -> Result<(), GmailError> {
-        let v = self
-            .io
-            .get(&format!("users/me/messages/{id}"), &[("format", "full")])?;
-        let m = match parse::message(&v) {
+        let m = match parse::message(&self.fetch(id)?) {
             Ok(m) => m,
             Err(e) => {
                 log::warn!("envoy: gmail message {id} dropped: {e}");
@@ -344,7 +344,7 @@ impl<G: GmailIo> GmailSource<G> {
             return Ok(());
         }
         match noise::classify(&m, noise) {
-            Verdict::Skip if noise::is_own(&m, noise) => {
+            Verdict::Own => {
                 // The user's own mail only marks the thread as theirs.
                 let root = self.root(&m)?;
                 inbox
@@ -400,11 +400,9 @@ impl<G: GmailIo> GmailSource<G> {
             .as_array()
             .into_iter()
             .flatten()
-            .filter(|m| !unsent_or_junk(m))
+            .filter(|m| !junk(m))
             .filter_map(|m| m["internalDate"].as_str()?.parse::<i64>().ok())
-            .chain([m.internal_ms])
-            .min()
-            .unwrap_or(m.internal_ms);
+            .fold(m.internal_ms, i64::min);
         let root = ts(first);
         self.roots.insert(m.thread_id.clone(), root.clone());
         Ok(root)
@@ -429,7 +427,7 @@ impl<G: GmailIo> GmailSource<G> {
             .as_array()
             .into_iter()
             .flatten()
-            .filter(|m| !unsent_or_junk(m))
+            .filter(|m| !junk(m))
             .filter_map(|m| parse::message(m).ok())
             .collect();
         messages.sort_by_key(|m| m.internal_ms);
@@ -462,8 +460,7 @@ impl<G: GmailIo> GmailSource<G> {
             .position(|f| f.message_id == id)
             .ok_or("Not in the filtered list")?;
         let m = self
-            .io
-            .get(&format!("users/me/messages/{id}"), &[("format", "full")])
+            .fetch(id)
             .and_then(|v| parse::message(&v).map_err(GmailError::Other))
             .map_err(|e| describe(&e))?;
         let root = self.root(&m).map_err(|e| describe(&e))?;
@@ -485,23 +482,24 @@ impl<G: GmailIo> GmailSource<G> {
     }
 }
 
-/// Drafts, spam and trash: never part of a thread the Envoy reads.
-fn unsent_or_junk(message: &Value) -> bool {
+/// A message labelled as a draft, spam or trash, in a listing.
+fn junk(message: &Value) -> bool {
     message["labelIds"].as_array().is_some_and(|labels| {
         labels
             .iter()
-            .any(|l| matches!(l.as_str(), Some("DRAFT" | "SPAM" | "TRASH")))
+            .any(|l| JUNK.contains(&l.as_str().unwrap_or("")))
     })
 }
 
-fn next_page(v: &Value) -> Option<String> {
-    v["nextPageToken"]
+fn message_id(message: &Value) -> Option<String> {
+    message["id"]
         .as_str()
-        .filter(|t| !t.is_empty())
+        .filter(|id| is_id(id))
         .map(str::to_owned)
 }
 
-/// Adds `ids` to the pending queue once each and moves the cursor.
+/// Adds `ids` to the pending queue once each and moves the cursor. An unmoved cursor means no
+/// mail arrived, so the last read time stays and the inbox needn't be saved.
 fn queue(inbox: &mut Inbox, ids: Vec<String>, history_id: u64, now_ms: i64) {
     let state = &mut inbox.gmail;
     for id in ids {
@@ -509,8 +507,10 @@ fn queue(inbox: &mut Inbox, ids: Vec<String>, history_id: u64, now_ms: i64) {
             state.pending.push(id);
         }
     }
-    state.history_id = Some(history_id);
-    state.synced_ms = Some(now_ms);
+    if state.history_id != Some(history_id) {
+        state.history_id = Some(history_id);
+        state.synced_ms = Some(now_ms);
+    }
 }
 
 fn history_id(v: &Value) -> Result<u64, GmailError> {
@@ -521,7 +521,7 @@ fn history_id(v: &Value) -> Result<u64, GmailError> {
         .ok_or_else(|| GmailError::Other("response without historyId".into()))
 }
 
-pub(crate) fn event(m: &ParsedMessage, root: &str, address: &str) -> InboundEvent {
+fn event(m: &ParsedMessage, root: &str, address: &str) -> InboundEvent {
     let ts = ts(m.internal_ms);
     let addresses = |list: &[parse::Mailbox]| list.iter().map(|b| b.address.clone()).collect();
     InboundEvent {
@@ -560,13 +560,11 @@ fn health(e: &GmailError) -> GmailHealth {
 }
 
 /// A notice for `e`: statuses and ids only.
-pub(crate) fn describe(e: &GmailError) -> String {
+fn describe(e: &GmailError) -> String {
     match e {
-        GmailError::NeedsLogin => "Gmail: login needed".into(),
-        GmailError::Unavailable => "Gmail: Keychain unavailable".into(),
-        GmailError::RateLimited => "Gmail: rate limited".into(),
         GmailError::NotFound => "Gmail: not found".into(),
         GmailError::Other(detail) => format!("Gmail: error ({detail})"),
+        e => health(e).label().unwrap_or_default().into(),
     }
 }
 

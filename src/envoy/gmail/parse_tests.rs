@@ -85,7 +85,7 @@ fn html_drops_hidden_elements_scripts_styles_and_invisible_characters() {
         <div aria-hidden="true"><div>nested hidden</div></div>
         <script>alert('x')</script>
         <p>Can you review&nbsp;api#694 &amp; merge?</p>
-        <p>Thanks,<br>Avery&#x200B;&#8203;</p>
+        <p>Thanks,<br>Avery&#x200B;&#8203;&#xE0041;&#x2066;</p>
         <img src="x" hidden><p>after an image</p>
         <!-- a comment -->
         <div class="gmail_quote">On Mon wrote: old text</div>
@@ -145,8 +145,11 @@ fn quoted_history_is_trimmed() {
 #[test]
 fn text_is_capped() {
     let m = parse(avery().plain(&"x".repeat(MAX_TEXT + 50)));
-    assert_eq!(m.text.chars().count(), MAX_TEXT + 1);
-    assert!(m.text.ends_with('…'));
+    assert_eq!(m.text.chars().count(), MAX_TEXT + CUT.chars().count());
+    assert!(
+        m.text.ends_with(CUT),
+        "a cut text may have lost an agent's signature"
+    );
 }
 
 #[test]
