@@ -6,8 +6,9 @@ your browser. A successful login triggers an authenticated tool-list probe. **Lo
 out** revokes the refresh token (or access token) when supported, then removes Stronghold's local login.
 A revocation failure is shown even when local logout succeeds.
 
-Only public dynamic client registration with PKCE S256 is supported. Metadata and
-OAuth requests do not follow redirects. HTTPS is required except for literal
+Logins use public dynamic client registration with PKCE S256, except Gmail, an Envoy
+source, which uses a pre-registered client (see *Static clients (Google)*). Metadata
+and OAuth requests do not follow redirects. HTTPS is required except for literal
 `127.0.0.1` HTTP resources, whose endpoints may also use loopback HTTP.
 
 ## Header helper
@@ -69,6 +70,56 @@ A screen lock or storage failure after server-side refresh rotation can still lo
 the new refresh token; the warning is real and a later login may be required. The
 helper never deletes credentials. Definitive refusal records a flag to prevent
 repeated refresh attempts; flag persistence is best effort; explicit Log out owns deletion.
+
+## Static clients (Google)
+
+Google has no dynamic client registration. Gmail therefore logs in with a client the
+user registers once: a Desktop app OAuth client in a Google Cloud project, with the
+Gmail API enabled and an Internal consent screen. Settings → Envoy → Gmail takes
+its client id and secret in password fields. They are stored in the login's single
+Keychain item next to the tokens and are never shown again. **Connect** with empty
+fields reuses the stored client.
+
+- **Endpoints.** The endpoints are fixed: authorization
+  `https://accounts.google.com/o/oauth2/v2/auth`, token
+  `https://oauth2.googleapis.com/token` and revocation
+  `https://oauth2.googleapis.com/revoke`. The identity is `gmail` at
+  `https://gmail.googleapis.com/`.
+- **Login request.** It uses PKCE S256 and the loopback redirect
+  `http://127.0.0.1:<port>` at the root path. It sends `access_type=offline` and
+  `prompt=consent`, and no `resource`. The scope is exactly
+  `https://www.googleapis.com/auth/gmail.readonly`.
+- **Login checks.** A login is refused unless the token response carries a refresh
+  token and grants exactly that scope.
+- **Token requests.** Refresh sends the client secret and no `resource`. Revocation
+  sends the token alone.
+- **Metadata.** It marks the login `static_client`, pins the provider's endpoints and
+  carries a fresh `login_id` per login.
+- **Header helper.** The helper never serves a static login: `stronghold mcp-headers`
+  exits 1 ("Login not served to the header helper"), and an MCP row pointed at it
+  shows "Keychain unavailable". The token is used only in-process, by the read-only
+  Gmail client. The same local user can still read the Keychain item with `security`.
+- **Memory cache.** The app keeps one in-memory cache per static login.
+  - The metadata file is re-read on every request, so a logout or reconnect ends the
+    cached login at once. A changed `login_id` means a reconnect.
+  - A locked screen refuses Keychain reads from new `security` processes. The cache
+    therefore refreshes from memory without the write-check while the Keychain is
+    unreadable. With the Keychain readable, the write-check gates every refresh.
+  - Every save runs under the per-login lock and only over the refresh token the
+    cache expects to replace. A different stored token wins, and an unreadable
+    Keychain leaves the save pending, retried at most once a minute. A missing item
+    is never recreated, and nothing is deleted except by Disconnect.
+  - This orders refreshes within one process only. Two processes refreshing from
+    stale memory while the Keychain is unreadable are not protected against.
+- **Token size.** The 4096-byte command bound applies unchanged. With Google-shaped
+  fixtures, about 1.5 KB remains for the access token. That figure depends on the
+  fixture and does not guarantee room for every real Google token.
+  - An oversized token from the first login fails with "OAuth credential exceeds
+    Keychain command capacity".
+  - An oversized refreshed token is served, but it may survive only in memory until
+    the app exits.
+- **Disconnect during a refresh.** A refresh can hold the lock for up to about 7 s.
+  Disconnect may then time out after a successful revoke; retry it.
 
 ## First real login (Karl)
 

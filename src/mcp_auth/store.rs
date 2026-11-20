@@ -106,7 +106,7 @@ impl TokenStore for KeychainStore {
         self.remove(&format!("{account}|write-check"), deadline)
     }
 }
-fn command(service: &str, account: &str, bytes: &[u8], exists: bool) -> Result<String> {
+pub(super) fn command(service: &str, account: &str, bytes: &[u8], exists: bool) -> Result<String> {
     if !account
         .bytes()
         .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'|' | b'_' | b'-'))
@@ -261,6 +261,34 @@ mod tests {
             command(service, "a", &[b'x'; 2048], true),
             Err(Error::Capacity)
         );
+    }
+    #[test]
+    fn google_sized_credentials_fit_and_headroom_is_pinned() {
+        let mut value = Credentials {
+            client_id: format!("{}.apps.googleusercontent.com", "1".repeat(45)),
+            access_token: format!("ya29.{}", "a".repeat(251)),
+            refresh_token: Some(format!("1//{}", "r".repeat(100))),
+            client_secret: Some(format!("GOCSPX-{}", "s".repeat(28))),
+            expires_at: 1_800_000_000,
+            lifetime: Some(3599),
+            issuer: "https://accounts.google.com".into(),
+            url_hash: "0123456789abcdef".into(),
+        };
+        let line = |v: &Credentials| {
+            command(
+                "Stronghold MCP",
+                "gmail|0123456789abcdef",
+                &serde_json::to_vec(v).unwrap(),
+                false,
+            )
+        };
+        assert!(line(&value).unwrap().len() < 2048);
+        while line(&value).is_ok() {
+            value.access_token.push('a');
+        }
+        let largest = value.access_token.len() - 1;
+        assert!(largest >= 1400, "{largest}");
+        assert_eq!(line(&value), Err(Error::Capacity));
     }
     #[test]
     #[should_panic(expected = "tests must never use production Keychain")]

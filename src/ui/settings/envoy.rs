@@ -152,6 +152,7 @@ pub(super) fn section(pane: &mut SettingsPane, ui: &mut egui::Ui, out: &mut supe
     ui.separator();
     ui.strong("Sources");
     source_rows(ui, &mut draft.settings);
+    super::gmail::section(ui, &mut pane.mcp_auth, &mut pane.gmail);
     ui.separator();
     ui.strong("Asks");
     egui::Grid::new("envoy_ask_settings")
