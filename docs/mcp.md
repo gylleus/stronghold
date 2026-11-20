@@ -115,20 +115,20 @@ are `[]`. Reports remain available until acknowledged, replaced or cleared by th
 lifecycle, but do not move dwarves into the Audience room or override PR review placement.
 Reads work before the first Orca poll and from saved files while the app is down. A newer
 MCP process also separates an older window's combined entries into these sections.
+The King reads this tool when the user asks for status; it does not relay results unasked.
 
 Archived reports leave `reports`: a closed dwarf's, and run failures, the Envoy's own
 reports and done reports 3+ days old. `archived_count` counts them (text: `Archived
 reports: n (Reports → Archived)`), and `include_archived: true` lists them as `archived`,
 each with `archive_reason` (`closed`, `run_failure`, `envoy_report` or `done`). The user
 restores them in Reports → Archived. When the saved-data read's Orca poll fails, no dwarf
-reads as closed, and only the age rules apply; that read also can't tell the Envoy's session
-or a reporter's plain terminal, so those reports may differ until the app runs. A parked dwarf's report stays in `reports`
-with `parked: true`.
+reads as closed, and only the age rules apply. That read also doesn't recognise the Envoy's
+session or a plain terminal, so their reports may be archived differently than in the app.
+A parked dwarf's report stays in `reports` with `parked: true`.
 
 Retention: after 30 days the app acknowledges archived run failures (counted from
 archiving) and closed dwarves' reports (counted from the report); never a live dwarf's done
 report.
-The King reads this tool when the user asks for status; it does not relay results unasked.
 
 The Automations button in the top bar (also in the command palette) shows schedules, targets,
 next run, and five recent runs per automation. Reads run in the background once a minute;

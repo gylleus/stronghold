@@ -631,7 +631,7 @@ fn fold_header(
 
 /// The focused card's key until it is scrolled to; a fold opens for it once, then the user
 /// can close it.
-fn pending<'a>(focus: Option<Focus<'a>>) -> Option<&'a str> {
+fn unscrolled<'a>(focus: Option<Focus<'a>>) -> Option<&'a str> {
     focus.filter(|f| f.scroll.get()).map(|f| f.key)
 }
 
@@ -672,7 +672,7 @@ fn rows_inner(
             }
             if !snoozed.is_empty() {
                 let id = ui.make_persistent_id("snoozed_todos");
-                let reveal = holds_key(pending(focus), snoozed.iter().copied());
+                let reveal = holds_key(unscrolled(focus), snoozed.iter().copied());
                 if fold_header(ui, id, "Snoozed", snoozed.len(), reveal, |_| {}) {
                     for entry in snoozed {
                         todo_card(ui, entry, snapshot, clock, &mut response, focus);
@@ -702,7 +702,7 @@ fn rows_inner(
         if !fyi.is_empty() {
             ui.add_space(space::XS);
             let id = ui.make_persistent_id("fyi");
-            let reveal = holds_key(pending(focus), fyi);
+            let reveal = holds_key(unscrolled(focus), fyi);
             let open = fold_header(ui, id, "FYI", fyi.len(), reveal, |ui| {
                 if kit::button(Kind::Ghost, &format!("Wrap up all ({})", fyi.len()))
                     .small()
@@ -749,7 +749,7 @@ fn archived_section(
     ui.add_space(space::LG);
     // A fixed id: the count changes as rows are restored or dismissed.
     let id = ui.make_persistent_id("archived");
-    let reveal = holds_key(pending(focus), archived.iter().map(|(e, _)| e));
+    let reveal = holds_key(unscrolled(focus), archived.iter().map(|(e, _)| e));
     if fold_header(ui, id, "Archived", archived.len(), reveal, |_| {}) {
         for (entry, reason) in archived {
             archived_row(ui, entry, *reason, snapshot, clock, focus, response);

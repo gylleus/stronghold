@@ -409,7 +409,8 @@ impl AttentionQueue {
         let mut changed = false;
         for report in reports.iter_mut().filter(|r| !r.acknowledged) {
             let reporter = Reporter::of(snapshot, &report.node_id);
-            // The list itself: a listed plain terminal joins the snapshot only later.
+            // Check the terminal list too: a listed plain terminal joins the snapshot's nodes
+            // only later.
             let listed = report
                 .origin
                 .terminal_handle
