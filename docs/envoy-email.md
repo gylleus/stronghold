@@ -1,7 +1,9 @@
 # Envoy email (Gmail): design
 
-Status: **approved by Karl 2026-11-20, with one change: the Envoy reads email but never writes
-it** (epic `myr-zobu`). Coordinator: Sir Postmark.
+Status: **built and merged into local main on 2026-11-20** (epic `myr-zobu`; slices S1–S4 at
+b06dfd1c, 6533fbcc, aaa606a6 and 2ffdf9f5). Karl approved the design with one change: the Envoy
+reads email but never writes it. The live check waits on Karl's first Gmail Connect. Coordinator:
+Sir Postmark.
 
 Goal: the Envoy treats Karl's Gmail as a second source next to Slack. It can
 
@@ -117,8 +119,8 @@ pure functions tested on fixtures, and every filtered message records its reason
 - Neither `answer` nor `find_facts` leads to a draft for an email event.
 - `ignore` covers leftover automated mail. `fyi` and `note` record things worth knowing.
 
-Event lines read `Envoy event: email from <name> in gmail_<thread>: <subject> — <snippet>
-— read-only source — id …`, with the addressee and the thread note, as for Slack.
+Event lines read `Envoy event: email from <name> in gmail_<thread>: <subject> — <snippet> — id
+… — addressee: …`, as for Slack, followed by ` — read-only source` and then any ` — note: …`.
 
 ## 3. Tasks from emails
 

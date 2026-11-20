@@ -67,6 +67,8 @@ const VIEWS: &[(&str, View)] = &[
     ("file-viewer", file_viewer),
     ("sidebar", sidebar),
     ("shell", shell),
+    ("top-bar", top_bar),
+    ("status-bar", status_bar),
     ("whip-log", whip_log),
     ("reviews", reviews),
     ("chronicle", chronicle),
@@ -1139,14 +1141,141 @@ fn sidebar(shooter: &Shooter, dark: bool) {
 
 /// The whole window: the one-row top bar, the dock in its default arrangement drawn with the
 /// real tab style, and the status bar. Clan, Hold and King are the real panes on the clan above.
-fn shell(shooter: &Shooter, dark: bool) {
+/// Three dwarves waiting on Karl, for the needs-you pill.
+fn shell_needs() -> stronghold::attention::needs::NeedsSummary {
     use stronghold::attention::needs::{Group, NeedsItem, NeedsKind, NeedsSummary, NeedsTarget};
+    let need = |key: &str, kind, title: &str, who: &str| NeedsItem {
+        key: key.into(),
+        group: Group::Dwarf,
+        kind,
+        title: title.into(),
+        subtitle: who.into(),
+        since_ms: Some(now_ms() - 4 * MINUTE),
+        urgent: false,
+        target: NeedsTarget::Node(NodeId::terminal(key)),
+    };
+    NeedsSummary {
+        items: vec![
+            need(
+                "w-tax",
+                NeedsKind::Question,
+                "Tax rounding: line or order?",
+                "Dvalin Copperkey",
+            ),
+            need(
+                "w-ci",
+                NeedsKind::Blocked,
+                "Needs the CI logs bucket",
+                "Nori Testmarrow",
+            ),
+            need(
+                "w-docs",
+                NeedsKind::Todo,
+                "Log in to the docs host",
+                "Orrin Pageforge",
+            ),
+        ],
+        urgent: 0,
+    }
+}
+
+/// Both quota meters (Codex warning), two unread notifications, history to go back to.
+fn shell_bar() -> ui::top_bar::TopBar {
+    use stronghold::ui::top_bar::{Bell, Meter, TopBar};
+    let meter = |name: &str, percent, severity| Meter {
+        name: name.into(),
+        percent,
+        severity,
+        hover: format!("{name}: {percent}% used"),
+    };
+    TopBar {
+        can_back: true,
+        meters: vec![
+            meter("Claude", 18.0, stronghold::quota::Severity::Normal),
+            meter("Codex", 85.0, stronghold::quota::Severity::Warn),
+        ],
+        bell: Bell {
+            unread: 2,
+            tone: Some(ui::tokens::Tone::Warning),
+            ..Bell::default()
+        },
+        ..TopBar::default()
+    }
+}
+
+/// A warning-toned update and health, as the shell shows them.
+fn shell_status() -> ui::status_bar::StatusBar {
     use stronghold::ui::{
-        dock::{Pane, TabChrome},
         status_bar::{StatusBar, WhipMode},
         tokens::Tone,
-        top_bar::{Bell, Meter, TopBar},
     };
+    StatusBar {
+        working: 6,
+        idle: 4,
+        updated: Some(("Updated 5s ago".into(), Tone::Neutral)),
+        worktrees: Some("55 worktrees · 101 GB".into()),
+        whip: WhipMode::DryRun,
+        health: Some((2, Tone::Warning)),
+        update: Some("1 merge not installed".into()),
+        ..StatusBar::default()
+    }
+}
+
+/// The status bar alone at the widths it folds through, with reviews and closes too, and at
+/// 390 with its `···` menu open.
+fn status_bar(shooter: &Shooter, dark: bool) {
+    let status = ui::status_bar::StatusBar {
+        review: Some((2, 1)),
+        closed: Some((3, false)),
+        ..shell_status()
+    };
+    let mut draw = |ui: &mut egui::Ui| {
+        backdrop(ui);
+        ui::status_bar::panel().show(ui, |ui| {
+            ui::status_bar::status_bar(ui, &status, &mut |ui, menu| {
+                ui.label(format!("{menu:?}…"));
+            });
+        });
+    };
+    for width in [390, 640, 900, 1440] {
+        let ctx = context(dark);
+        let height = if width == 390 { 260 } else { 60 };
+        let mut capture = shooter.capture(&ctx, [width, height]);
+        capture.idle(0.3, &mut draw);
+        shooter.save(&mut capture, &format!("status-bar-{width}"), dark);
+        if width == 390 {
+            capture.click(&ui::icons::DOTS.to_string(), &mut draw);
+            capture.idle(0.3, &mut draw);
+            shooter.save(&mut capture, "status-bar-390-menu", dark);
+        }
+    }
+}
+
+/// The top bar alone at the widths it folds through, and at 390 with its `···` menu open.
+fn top_bar(shooter: &Shooter, dark: bool) {
+    let needs = shell_needs();
+    let bar = shell_bar();
+    let mut draw = |ui: &mut egui::Ui| {
+        backdrop(ui);
+        ui::top_bar::panel().show(ui, |ui| ui::top_bar::top_bar(ui, &bar, &needs));
+    };
+    for width in [390, 640, 900, 1440] {
+        let ctx = context(dark);
+        let height = if width == 390 { 400 } else { 120 };
+        let mut capture = shooter.capture(&ctx, [width, height]);
+        capture.idle(0.3, &mut draw);
+        shooter.save(&mut capture, &format!("top-bar-{width}"), dark);
+        if width == 390 {
+            capture.click(&ui::icons::DOTS.to_string(), &mut draw);
+            capture.idle(0.3, &mut draw);
+            shooter.save(&mut capture, "top-bar-390-menu", dark);
+        }
+    }
+}
+
+fn shell(shooter: &Shooter, dark: bool) {
+    use stronghold::attention::needs::NeedsSummary;
+    use stronghold::ui::dock::{Pane, TabChrome};
 
     struct Viewer<'a> {
         farm: &'a mut FarmView,
@@ -1158,6 +1287,7 @@ fn shell(shooter: &Shooter, dark: bool) {
         transcript: &'a Transcript,
         chat: &'a mut ChatPanelState,
         chrome: TabChrome,
+        tab_rects: Vec<(Pane, egui::Rect)>,
     }
 
     impl egui_dock::TabViewer for Viewer<'_> {
@@ -1217,6 +1347,7 @@ fn shell(shooter: &Shooter, dark: bool) {
         fn on_tab_button(&mut self, tab: &mut Pane, response: &egui::Response) {
             let closeable = self.is_closeable(tab);
             self.chrome.on_tab(*tab, response, closeable);
+            self.tab_rects.push((*tab, response.rect));
         }
         fn is_closeable(&self, tab: &Pane) -> bool {
             matches!(tab, Pane::Conversation | Pane::Reviews | Pane::Chronicle)
@@ -1234,75 +1365,22 @@ fn shell(shooter: &Shooter, dark: bool) {
     let mut clan_view = ClanView::new();
     clan_view.sync(&snapshot);
     let transcript = king_transcript();
-    let mut chat = ChatPanelState::default();
+    // Docked: the King's tab strip carries its state, New chat and menu, as the app does.
+    let mut chat = ChatPanelState {
+        docked: true,
+        ..ChatPanelState::default()
+    };
     let mut filter = Default::default();
     let mut cache = Default::default();
     let mut dock = ui::dock::default_dock();
-    let need = |key: &str, kind, title: &str, who: &str| NeedsItem {
-        key: key.into(),
-        group: Group::Dwarf,
-        kind,
-        title: title.into(),
-        subtitle: who.into(),
-        since_ms: Some(now_ms() - 4 * MINUTE),
-        urgent: false,
-        target: NeedsTarget::Node(NodeId::terminal(key)),
-    };
-    let needs = NeedsSummary {
-        items: vec![
-            need(
-                "w-tax",
-                NeedsKind::Question,
-                "Tax rounding: line or order?",
-                "Dvalin Copperkey",
-            ),
-            need(
-                "w-ci",
-                NeedsKind::Blocked,
-                "Needs the CI logs bucket",
-                "Nori Testmarrow",
-            ),
-            need(
-                "w-docs",
-                NeedsKind::Todo,
-                "Log in to the docs host",
-                "Orrin Pageforge",
-            ),
-        ],
-        urgent: 0,
-    };
-    let meter = |name: &str, percent, severity| Meter {
-        name: name.into(),
-        percent,
-        severity,
-        hover: String::new(),
-    };
-    let bar = TopBar {
-        can_back: true,
-        meters: vec![
-            meter("Claude", 18.0, stronghold::quota::Severity::Normal),
-            meter("Codex", 85.0, stronghold::quota::Severity::Warn),
-        ],
-        bell: Bell {
-            unread: 2,
-            tone: Some(Tone::Warning),
-            ..Bell::default()
-        },
-        ..TopBar::default()
-    };
-    let status = StatusBar {
-        working: 6,
-        idle: 4,
-        updated: Some(("Updated 5s ago".into(), Tone::Neutral)),
-        worktrees: Some("55 worktrees · 101 GB".into()),
-        whip: WhipMode::DryRun,
-        health: Some((2, Tone::Warning)),
-        update: Some("1 merge not installed".into()),
-        ..StatusBar::default()
-    };
+    let needs = shell_needs();
+    let bar = shell_bar();
+    let status = shell_status();
     shooter.still("shell", dark, [1728, 1080], 1.2, |ui| {
         ui::top_bar::panel().show(ui, |ui| ui::top_bar::top_bar(ui, &bar, &needs));
-        ui::status_bar::panel().show(ui, |ui| ui::status_bar::status_bar(ui, &status));
+        ui::status_bar::panel().show(ui, |ui| {
+            ui::status_bar::status_bar(ui, &status, &mut |_, _| {});
+        });
         let style = ui::dock::style(ui);
         let mut viewer = Viewer {
             farm: &mut farm,
@@ -1314,9 +1392,33 @@ fn shell(shooter: &Shooter, dark: bool) {
             transcript: &transcript,
             chat: &mut chat,
             chrome: TabChrome::default(),
+            tab_rects: Vec::new(),
         };
         ui::dock::area(&mut dock, style.clone()).show_inside(ui, &mut viewer);
-        std::mem::take(&mut viewer.chrome).show(ui, &dock, &style);
+        let chrome = std::mem::take(&mut viewer.chrome).show(ui, &dock, &style);
+        let king = dock
+            .iter_leaves()
+            .find(|(_, leaf)| leaf.tabs.contains(&Pane::Conversation))
+            .map(|(_, leaf)| leaf.tabs.clone())
+            .unwrap_or_default();
+        for (pane, button) in &chrome.menus {
+            if *pane == Pane::Conversation {
+                let Some(tabs_right) = viewer
+                    .tab_rects
+                    .iter()
+                    .filter(|(tab, _)| king.contains(tab))
+                    .map(|(_, rect)| rect.right())
+                    .reduce(f32::max)
+                else {
+                    continue;
+                };
+                let area = egui::Rect::from_min_max(
+                    egui::pos2(tabs_right + 12.0, button.rect.top()),
+                    egui::pos2(button.rect.left() - 4.0, button.rect.bottom()),
+                );
+                ui::chat::king_strip(ui, area, &SessionState::Ready, false, Some("claude-demo"));
+            }
+        }
     });
 }
 

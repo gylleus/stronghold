@@ -76,6 +76,19 @@ impl Source {
         }
     }
 
+    /// Gmail when a token is a `gmail_<id>` or the text names a Gmail web address, else Slack;
+    /// a lookalike errs towards Gmail.
+    pub fn of_reference(text: &str) -> Self {
+        let text = text.to_ascii_lowercase();
+        let gmail = ["mail.google.com", "://gmail.com", "://www.gmail.com"]
+            .iter()
+            .any(|host| text.contains(host))
+            || text
+                .split(|c: char| !(c.is_ascii_alphanumeric() || c == '_'))
+                .any(|token| super::gmail::thread_of(token).is_some());
+        if gmail { Self::Gmail } else { Self::Slack }
+    }
+
     /// The refusal the Envoy gets for a write to this source.
     pub fn refusal(self) -> String {
         let name = match self {
@@ -727,6 +740,34 @@ mod tests {
         assert_eq!(Source::of_conversation("gmail_18c0ffee"), Source::Gmail);
         for slack in ["C123", "D123", "G123", "", "gmail", "gmailx_1", "Cgmail_1"] {
             assert_eq!(Source::of_conversation(slack), Source::Slack, "{slack}");
+        }
+    }
+
+    #[test]
+    fn source_of_reference_finds_mail_anywhere_and_errs_towards_gmail() {
+        for gmail in [
+            "gmail_18c0ffee",
+            "gmail_18c0ffee:1790000000.000001",
+            "https://mail.google.com/mail/?authuser=a%40example.com#all/18c0ffee",
+            "<https://MAIL.google.com/mail/#all/18c0ffee>",
+            "mail.google.com/mail/#all/18c0ffee",
+            "Thread (gmail_18c0ffee) asked for it",
+            "https://mail.google.com.example.com/x",
+            "http://example.com/?next=mail.google.com",
+            "https://www.gmail.com/mail/u/0/#inbox/18c0ffee",
+        ] {
+            assert_eq!(Source::of_reference(gmail), Source::Gmail, "{gmail}");
+        }
+        for slack in [
+            "https://example.slack.com/archives/C123/p1790000000000001",
+            "request envoy-request-7",
+            "C123:1790000000.000001",
+            "the gmail_client module",
+            "avery@gmail.com",
+            "gmail_",
+            "",
+        ] {
+            assert_eq!(Source::of_reference(slack), Source::Slack, "{slack}");
         }
     }
 
