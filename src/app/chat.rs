@@ -194,28 +194,3 @@ impl StrongholdApp {
         self.farm.pulse(crate::ui::farm::Pulse::StatusReport);
     }
 }
-
-impl StrongholdApp {
-    /// The top bar's King and Status report buttons, run through the command palette's
-    /// actions so they behave as picking "Open King chat" or "Status report" there.
-    pub(super) fn king_quick_actions(&mut self, ui: &mut egui::Ui) {
-        use crate::ui::commands::{self, ActionId};
-        use crate::ui::king::{KingQuickAction, quick_actions};
-        self.envoy_quick_actions(ui);
-        let cx = self.palette_context();
-        let status_disabled = commands::disabled_reason(ActionId::StatusReport, &cx);
-        let action = match quick_actions(
-            ui,
-            status_disabled,
-            &self
-                .whip_window
-                .bindings()
-                .label(crate::ui::keys::KeyCommand::ToggleChat),
-        ) {
-            Some(KingQuickAction::OpenChat) => ActionId::OpenChat,
-            Some(KingQuickAction::StatusReport) => ActionId::StatusReport,
-            None => return,
-        };
-        self.run_palette_action(ui.ctx(), action);
-    }
-}

@@ -2,10 +2,7 @@
 //! going back or forward moves through the record, and a new selection after going back drops
 //! the forward entries.
 
-use eframe::egui::{self, RichText, Ui};
-
 use crate::model::NodeId;
-use crate::ui::icons;
 
 /// How many selections the history keeps; the oldest go first.
 pub const MAX_HISTORY: usize = 50;
@@ -87,51 +84,11 @@ impl SelectionHistory {
     }
 }
 
-/// What the back/forward buttons asked for.
+/// A step back or forward through the history.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum HistoryStep {
     Back,
     Forward,
-}
-
-/// The back and forward buttons, each disabled when there is nowhere to go.
-pub fn history_buttons(
-    ui: &mut Ui,
-    can_back: bool,
-    can_forward: bool,
-    bindings: &crate::ui::keys::bindings::Bindings,
-) -> Option<HistoryStep> {
-    let family = icons::family(ui.ctx());
-    let mut button = |icon: char, enabled: bool, hover: &str| {
-        let text = RichText::new(icon.to_string()).family(family.clone());
-        ui.add_enabled(enabled, egui::Button::new(text))
-            .on_hover_text(hover)
-            .on_disabled_hover_text(hover)
-            .clicked()
-    };
-    let back = button(
-        icons::ARROW_LEFT,
-        can_back,
-        &format!(
-            "Back to the previous selection — {}",
-            bindings.label(crate::ui::keys::KeyCommand::HistoryBack)
-        ),
-    );
-    let forward = button(
-        icons::ARROW_RIGHT,
-        can_forward,
-        &format!(
-            "Forward — {}",
-            bindings.label(crate::ui::keys::KeyCommand::HistoryForward)
-        ),
-    );
-    if back {
-        Some(HistoryStep::Back)
-    } else if forward {
-        Some(HistoryStep::Forward)
-    } else {
-        None
-    }
 }
 
 #[cfg(test)]

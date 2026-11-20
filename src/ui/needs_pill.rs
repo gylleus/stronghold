@@ -2,12 +2,12 @@
 
 use eframe::egui::{
     self, Color32, Id, Key, Layout, Modifiers, Rect, RichText, Sense, Stroke, StrokeKind, Ui,
-    WidgetText,
 };
 
 use crate::attention::needs::{Group, NeedsItem, NeedsKind, NeedsSummary, NeedsTarget};
 use crate::notify::Severity;
-use crate::ui::{icons, notifications::severity_color, widgets};
+use crate::ui::tokens::{self, Tone};
+use crate::ui::{kit, notifications::severity_color, widgets};
 
 const PULSE_SECONDS: f64 = 0.8;
 const POPOVER_WIDTH: f32 = 420.0;
@@ -119,73 +119,24 @@ pub fn label(n: usize, urgent: usize) -> String {
 
 /// Fill, text and border: muted at zero, solid warning while items wait, danger when urgent.
 fn colors(ui: &Ui, n: usize, urgent: usize) -> (Color32, Color32, Color32) {
-    let visuals = ui.visuals();
+    let t = tokens::of(ui);
     if n == 0 {
-        return (
-            visuals.widgets.inactive.weak_bg_fill,
-            visuals.weak_text_color(),
-            visuals.widgets.inactive.bg_stroke.color,
-        );
+        return (t.p.hover, t.p.text_tertiary, t.p.border);
     }
-    let severity = if urgent > 0 {
-        Severity::Urgent
+    let tone = if urgent > 0 {
+        Tone::Danger
     } else {
-        Severity::Warn
+        Tone::Warning
     };
-    let fill = severity_color(severity, visuals.dark_mode);
-    let text = if urgent > 0 {
-        Color32::WHITE
-    } else {
-        fill.lerp_to_gamma(Color32::BLACK, 0.85)
-    };
-    (fill, text, fill.lerp_to_gamma(Color32::BLACK, 0.18))
+    (
+        t.tone(tone),
+        t.on_tone(tone),
+        tokens::mix(t.tone(tone), Color32::BLACK, 0.18),
+    )
 }
 
 fn paint_pill(ui: &mut Ui, n: usize, urgent: usize) -> egui::Response {
-    let (fill, text, border) = colors(ui, n, urgent);
-    let style = egui::TextStyle::Button;
-    let content = if n == 0 {
-        WidgetText::from(icons::with_icon(
-            ui,
-            icons::CHECK,
-            &label(n, urgent),
-            style.clone(),
-            Some(text),
-        ))
-    } else {
-        WidgetText::from(RichText::new(label(n, urgent)).strong().color(text))
-    };
-    let galley = content.into_galley(ui, Some(egui::TextWrapMode::Extend), f32::INFINITY, style);
-    let dot = if n == 0 { 0.0 } else { 14.0 };
-    let size = egui::vec2(
-        galley.size().x + dot + 22.0,
-        ui.spacing().interact_size.y.max(galley.size().y + 6.0),
-    );
-    let (rect, _) = ui.allocate_exact_size(size, Sense::hover());
-    let response = ui.interact(rect, pill_id(), Sense::click());
-    if ui.is_rect_visible(rect) {
-        let painter = ui.painter();
-        let fill = if response.hovered() {
-            fill.gamma_multiply(0.9)
-        } else {
-            fill
-        };
-        painter.rect(
-            rect,
-            rect.height() / 2.0,
-            fill,
-            Stroke::new(1.0, border),
-            StrokeKind::Inside,
-        );
-        if n > 0 {
-            painter.circle_filled(egui::pos2(rect.left() + 15.0, rect.center().y), 4.0, text);
-        }
-        let at = egui::pos2(
-            rect.left() + 11.0 + dot,
-            rect.center().y - galley.size().y / 2.0,
-        );
-        painter.galley(at, galley, text);
-    }
+    let response = kit::needs_pill(ui, n, urgent);
     widgets::focus_ring(ui, &response);
     response
 }

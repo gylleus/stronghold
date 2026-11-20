@@ -18,13 +18,6 @@ pub fn primary_button(ui: &Ui, enabled: bool, text: &str) -> egui::Button<'stati
     }
 }
 
-/// The top bar's title: the King's avatar and the app name.
-pub fn app_title(ui: &mut Ui) {
-    let size = ui.text_style_height(&egui::TextStyle::Heading) + 4.0;
-    ui.add(crate::ui::art::king_avatar(ui.ctx(), size));
-    ui.heading(crate::APP_NAME);
-}
-
 /// Draws the accent ring and its soft glow around a text box while it has focus.
 pub fn focus_ring(ui: &Ui, response: &Response) {
     if response.has_focus() {
