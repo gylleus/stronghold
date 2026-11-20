@@ -242,6 +242,7 @@ fn capture_inbox(directory: &str, collapse_all: bool, held: bool) {
             );
         }
         if collapse_all {
+            capture.click(&stronghold::ui::icons::DOTS.to_string(), &mut draw);
             capture.click("Collapse all", &mut draw);
         }
         capture.save(&format!("{directory}/{}x{}.png", size[0], size[1]));
@@ -354,9 +355,6 @@ fn main() -> eframe::Result {
                     draft_id:"envoy-draft-fixture".into(),event_id:"C123:1.000001".into(),conversation:"C123".into(),thread_root:"1.000001".into(),asker:"U123".into(),asker_name:"Avery (U123)".into(),asker_is_bot:false,
                     question:"How does the cache choose its key?".into(),text:"The cache hashes the normalized query together with the index version. Entries expire after 15 minutes.".into(),sources:vec![Source{kind:SourceKind::Code,reference:"src/cache.rs:42".into()}],thread_link:"https://example.slack.com/archives/C123/p1".into(),status:Status::Sent,created_ms:stronghold::control::server::now_ms(),updated_ms:stronghold::control::server::now_ms(),notified:true,reason:None,findings:vec![],rule:Default::default(),requester:None,karl_asked:None
                 }],true);
-            }
-            if outbox {
-                panel.open(&[]);
             }
             if args.iter().any(|a| a == "--highlight") {
                 panel.open_draft(&drafts[0].id);

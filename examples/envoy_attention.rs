@@ -1,5 +1,6 @@
 //! Headless captures of the Envoy approval cards from fixtures; no window or app services:
 //! `cargo run --example envoy_attention -- OUT_DIR [--open-history] [--side-by-side]`.
+//! The `tab-*` scenes fill all three tabs: drafts, requests, automatic sends and triage.
 //! `--side-by-side` adds an `attention_card` beside the pane; a debug build paints id clashes.
 
 #[path = "support/headless.rs"]
@@ -9,6 +10,8 @@ use eframe::egui;
 use stronghold::envoy::channel::{EventKind, InboundEvent};
 use stronghold::envoy::drafts::{Draft, DraftStatus, ReplyTo, RequestLink};
 use stronghold::envoy::inbox::Inbox;
+use stronghold::envoy::requests::Request;
+use stronghold::envoy::{auto_reply, triage};
 use stronghold::ui::envoy::DraftsPanel;
 
 const CHANNEL: &str = "C0ACME001";
@@ -90,7 +93,7 @@ fn inbox() -> Inbox {
     inbox
 }
 
-/// The pending drafts for `scene`, or the decided ones for "outbox".
+/// The pending drafts for `scene`, or the decided ones for "decided".
 fn drafts(scene: &str, now: i64) -> Vec<Draft> {
     let link = RequestLink {
         id: "envoy-request-7".into(),
@@ -184,6 +187,184 @@ fn drafts(scene: &str, now: i64) -> Vec<Draft> {
     drafts
 }
 
+/// One capture: the fixtures the pane gets and the label clicked before the shot.
+#[derive(Default)]
+struct Scene {
+    drafts: Vec<Draft>,
+    requests: Vec<Request>,
+    sends: Vec<auto_reply::Record>,
+    triage: Vec<triage::Record>,
+    click: Option<&'static str>,
+}
+
+fn scene(name: &str, now: i64) -> Scene {
+    match name {
+        "tab-needs-you" | "tab-needs-you-empty" | "tab-waiting" | "tab-history" => tabs(name, now),
+        "decided" => Scene {
+            drafts: drafts("decided", now),
+            click: Some("History"),
+            ..Scene::default()
+        },
+        "history" => Scene {
+            drafts: drafts("inbox", now),
+            click: Some("In this thread · 4 other messages"),
+            ..Scene::default()
+        },
+        other => Scene {
+            drafts: drafts(other, now),
+            ..Scene::default()
+        },
+    }
+}
+
+/// Something for every tab; `tab-needs-you-empty` leaves out what needs the user.
+fn tabs(name: &str, now: i64) -> Scene {
+    const HOUR: i64 = 3_600_000;
+    let pending = drafts("inbox", now);
+    let at = |mut draft: Draft, id: &str, ago: i64| {
+        draft.id = id.into();
+        draft.created_ms = now - ago - HOUR;
+        draft.updated_ms = now - ago;
+        draft
+    };
+    let mut failed = at(pending[1].clone(), "envoy-draft-3", HOUR / 2);
+    failed.status = DraftStatus::Failed;
+    failed.text = "The staging preview is up; the link is in the thread above.".into();
+    failed.error = Some("Slack refused the post: not_in_channel.".into());
+    let mut revising = at(pending[0].clone(), "envoy-draft-4", HOUR / 4);
+    revising.feedback = Some("Mention that Jo is off from tomorrow.".into());
+    let mut scheduled = at(pending[1].clone(), "envoy-draft-5", 120_000);
+    scheduled.text = "The fixture build passed its checks.".into();
+    scheduled.automatic = true;
+    scheduled.auto_at_ms = Some(now + 90_000);
+    let mut sent = at(pending[1].clone(), "envoy-draft-6", 2 * HOUR);
+    sent.status = DraftStatus::Sent;
+    let mut declined = at(pending[0].clone(), "envoy-draft-7", 26 * HOUR);
+    declined.status = DraftStatus::Rejected;
+    let mut recorded = at(pending[1].clone(), "envoy-draft-8", 74 * HOUR);
+    recorded.status = DraftStatus::DryRunSent;
+    let mut requests: Vec<_> = (0..3)
+        .map(|i| request(&format!("envoy-request-{}", i + 1), now - (i + 1) * HOUR))
+        .collect();
+    let mut settled = request("envoy-request-4", now - 27 * HOUR);
+    settled.settled = true;
+    requests.push(settled);
+    let needs_you = name != "tab-needs-you-empty";
+    let mut drafts = vec![revising, scheduled, sent, declined, recorded];
+    if needs_you {
+        drafts.splice(0..0, pending.into_iter().chain([failed]));
+        requests.push(binding(now - HOUR / 3));
+    }
+    Scene {
+        drafts,
+        requests,
+        sends: vec![
+            send(auto_reply::Status::Reserved, now - 60_000),
+            send(auto_reply::Status::Sent, now - 28 * HOUR),
+        ],
+        triage: vec![triage_record(now - 3 * HOUR)],
+        click: match name {
+            "tab-waiting" => Some("Waiting"),
+            "tab-history" => Some("History"),
+            _ => None,
+        },
+    }
+}
+
+/// A sent request watching its thread for replies to the build dwarf.
+fn request(id: &str, created_ms: i64) -> Request {
+    use stronghold::envoy::requests::{Requester, Status, Thread, Turn};
+    Request {
+        id: id.into(),
+        to: "Avery · release review".into(),
+        requester: Some(
+            Requester::from_origin(stronghold::review::mark::Origin {
+                terminal_handle: Some("Build dwarf".into()),
+                ..Default::default()
+            })
+            .unwrap(),
+        ),
+        binding_approved: true,
+        binding_sequence: 0,
+        binding_proposal: None,
+        turns: vec![Turn {
+            id: 1,
+            ask: "Please review the fixture release.".into(),
+            karl_asked: None,
+            why: "Unblock the release".into(),
+            urgency: "normal".into(),
+            expect_reply: true,
+            created_ms,
+            status: Status::Sent,
+            draft_id: None,
+            forwarded: false,
+            dry_run: false,
+            error: None,
+        }],
+        thread: Some(Thread {
+            conversation: CHANNEL.into(),
+            ts: ROOT.into(),
+        }),
+        status: Status::Sent,
+        settled: false,
+        adopted_ms: None,
+        reply_after_us: None,
+        orphan_kept: false,
+        close_requested: false,
+        deliveries: Vec::new(),
+    }
+}
+
+/// An adopted thread the Envoy proposes routing to the build dwarf.
+fn binding(created_ms: i64) -> Request {
+    use stronghold::envoy::requests::{BindingPreview, BindingProposal, Thread};
+    let mut request = request("envoy-request-5", created_ms);
+    let requester = request.requester.take().unwrap();
+    request.to = "Release coordination".into();
+    request.binding_approved = false;
+    request.binding_sequence = 1;
+    request.turns.clear();
+    request.adopted_ms = Some(created_ms);
+    request.thread = Some(Thread {
+        conversation: CHANNEL.into(),
+        ts: "1790000100.000001".into(),
+    });
+    request.binding_proposal = Some(BindingProposal {
+        id: 1,
+        requester,
+        reason: "The build dwarf owns the release review.".into(),
+        preview: BindingPreview {
+            thread: request.thread.clone().unwrap(),
+            first_line: "The fixture build is ready. Can someone review it?".into(),
+            slack_link: format!("https://example.slack.com/archives/{CHANNEL}/p1790000100000001"),
+        },
+    });
+    request
+}
+
+fn send(status: auto_reply::Status, at_ms: i64) -> auto_reply::Record {
+    serde_json::from_value(serde_json::json!({
+        "draft_id": format!("auto-{at_ms}"), "event_id": format!("{CHANNEL}:{ROOT}"),
+        "conversation": CHANNEL, "thread_root": ROOT, "asker": "U123", "asker_name": "Avery",
+        "asker_is_bot": false, "question": "Which branch has the fixture build?",
+        "text": "The fixture build is on release/fixtures.", "sources": [],
+        "thread_link": format!("https://example.slack.com/archives/{CHANNEL}/p1790000000000001"),
+        "status": status, "created_ms": at_ms, "updated_ms": at_ms, "notified": true,
+        "reason": null,
+    }))
+    .unwrap()
+}
+
+fn triage_record(at_ms: i64) -> triage::Record {
+    serde_json::from_value(serde_json::json!({
+        "at_ms": at_ms, "event": format!("{CHANNEL}:1790000070.000001"), "conversation": CHANNEL,
+        "thread_ts": ROOT, "kind": "mention", "user": "U234", "permalink": null,
+        "app_addressee": {"value": "none", "why": "not addressed to the user"},
+        "relevance": "none", "verdict": "fyi", "reason": "Sam answers the DE market names.",
+    }))
+    .unwrap()
+}
+
 fn main() {
     let mut args = std::env::args().skip(1);
     let out = args.next().expect("OUT_DIR");
@@ -193,38 +374,49 @@ fn main() {
     let gpu = headless::Gpu::new();
     let now = stronghold::control::server::now_ms();
     let inbox = inbox();
-    let mut scenes = vec!["inbox", "agent", "ledger", "task", "outbox"];
+    let mut scenes = vec![
+        "inbox",
+        "agent",
+        "ledger",
+        "task",
+        "decided",
+        "tab-needs-you",
+        "tab-needs-you-empty",
+        "tab-waiting",
+        "tab-history",
+    ];
     if flag("--open-history") {
         scenes.push("history");
     }
     if flag("--side-by-side") {
         side_by_side(&gpu, &out, &inbox, &drafts("inbox", now));
     }
-    for scene in scenes {
-        let drafts = drafts(if scene == "history" { "inbox" } else { scene }, now);
-        for (theme, name) in [(egui::Theme::Dark, "dark"), (egui::Theme::Light, "light")] {
+    for name in scenes {
+        let scene = scene(name, now);
+        for (theme, theme_name) in [(egui::Theme::Dark, "dark"), (egui::Theme::Light, "light")] {
             for size in [[1200, 1300], [740, 1500], [390, 2000]] {
                 let ctx = egui::Context::default();
                 stronghold::ui::theme::install(&ctx);
                 ctx.set_theme(theme);
                 let mut panel = DraftsPanel::default();
+                panel.set_requests(&scene.requests);
+                panel.set_auto_replies(&scene.sends, true);
+                panel.set_triage(&scene.triage);
                 let mut capture = headless::Capture::new(&gpu, &ctx, size);
                 let mut draw = |ui: &mut egui::Ui| {
                     egui::Frame::central_panel(ui.style()).show(ui, |ui| {
                         ui.set_min_size(ui.available_size());
                         egui::ScrollArea::vertical().show(ui, |ui| {
-                            panel.show(ui, &drafts, &inbox, false, None);
+                            panel.show(ui, &scene.drafts, &inbox, false, None);
                         });
                     });
                 };
                 warm_up(&mut capture, size, &mut draw);
-                match scene {
-                    "outbox" => capture.click("Outbox", &mut draw),
-                    "history" => capture.click("In this thread · 4 other messages", &mut draw),
-                    _ => {}
+                if let Some(label) = scene.click {
+                    capture.click(label, &mut draw);
                 }
                 capture.idle(0.3, &mut draw);
-                capture.save(&format!("{out}/{scene}-{name}-{}.png", size[0]));
+                capture.save(&format!("{out}/{name}-{theme_name}-{}.png", size[0]));
             }
         }
     }

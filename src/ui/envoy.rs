@@ -4,12 +4,14 @@ use std::collections::{BTreeSet, HashMap, HashSet};
 
 use eframe::egui::{self, PointerButton, Ui};
 
+use crate::attention::needs;
+use crate::envoy::auto_reply;
 use crate::envoy::channel::InboundEvent;
 use crate::envoy::drafts::{Draft, DraftKind, DraftStatus};
 use crate::envoy::inbox::Inbox;
 use crate::envoy::message::Attribution;
-use crate::envoy::requests::attention::needs_attention as request_needs_attention;
-use crate::ui::widgets;
+use crate::envoy::requests::Request;
+use crate::ui::{icons, kit, widgets};
 
 mod approval;
 mod timestamps;
@@ -72,10 +74,34 @@ impl PanelItems {
     }
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, Hash, PartialEq, Eq)]
 enum Tab {
-    Inbox,
-    Outbox,
+    #[default]
+    NeedsYou,
+    Waiting,
+    History,
+}
+
+impl Tab {
+    const ALL: [Tab; 3] = [Tab::NeedsYou, Tab::Waiting, Tab::History];
+
+    fn label(self) -> &'static str {
+        match self {
+            Tab::NeedsYou => "Needs you",
+            Tab::Waiting => "Waiting",
+            Tab::History => "History",
+        }
+    }
+}
+
+/// What every card on the shown tab reads, gathered once per frame.
+struct View<'a> {
+    drafts: &'a [Draft],
+    inbox: &'a Inbox,
+    items: &'a PanelItems,
+    dry_run: bool,
+    ready: bool,
+    expand_all: Option<bool>,
 }
 
 #[derive(Default)]
@@ -88,12 +114,12 @@ pub struct DraftsPanel {
     feedback: HashMap<String, String>,
     errors: HashMap<String, String>,
     last_action_at: Option<f64>,
-    tab: Option<Tab>,
+    tab: Tab,
     dismissed_failures: BTreeSet<String>,
     dismissed_requests: BTreeSet<String>,
     recorded_task: Option<String>,
-    requests: Vec<crate::envoy::requests::Request>,
-    auto_replies: Vec<crate::envoy::auto_reply::Record>,
+    requests: Vec<Request>,
+    auto_replies: Vec<auto_reply::Record>,
     auto_reply_enabled: bool,
     triage: Vec<crate::envoy::triage::Record>,
     triage_filter: crate::envoy::triage::Filter,
@@ -101,6 +127,9 @@ pub struct DraftsPanel {
     highlighted_draft: Option<String>,
     scroll_to_draft: bool,
     missing_draft: bool,
+    /// A draft paused this frame; it may move tabs, and the pane follows it.
+    follow_draft: Option<String>,
+    scroll_top: bool,
 }
 
 impl DraftsPanel {
@@ -178,113 +207,50 @@ impl DraftsPanel {
                     });
             });
     }
-    fn auto_replies_section(&self, ui: &mut Ui) -> Option<DraftAction> {
-        let mut action = None;
-        if self.auto_replies.is_empty() && !self.auto_reply_enabled {
-            return None;
+    fn draft_tab(&self, draft: &Draft) -> Tab {
+        if needs::draft_needs_karl(draft)
+            || needs::failed_send_needs_karl(draft, self.dismissed_failures.contains(&draft.id))
+            || (draft.status == DraftStatus::DryRunSent
+                && self.recorded_task.as_deref() == Some(&draft.id))
+        {
+            Tab::NeedsYou
+        } else if draft.status == DraftStatus::Pending {
+            Tab::Waiting
+        } else {
+            Tab::History
         }
-        egui::CollapsingHeader::new("Automatic sends")
-            .id_salt("auto-replies")
-            .default_open(true)
-            .show(ui, |ui| {
-                if self.auto_reply_enabled
-                    && ui
-                        .button("Turn off auto-send")
-                        .on_hover_text("Turns off the ruling, automatic factual answers, dwarves' automatic asks and fact-finders; running fact-finders stop.")
-                        .clicked()
-                {
-                    action = Some(DraftAction::TurnOffAutoReply);
-                }
-                if !self.auto_reply_enabled {
-                    ui.weak("The ruling and automatic factual answers are off.");
-                }
-                egui::ScrollArea::vertical()
-                    .id_salt("auto-reply-records")
-                    .max_height(340.0)
-                    .show(ui, |ui| {
-                        let mut records: Vec<_> = self.auto_replies.iter().collect();
-                        records.sort_by_key(|r| std::cmp::Reverse(r.updated_ms));
-                        if records.is_empty() {
-                            ui.weak("No automatic sends yet.");
-                        }
-                        for record in records {
-                            ui.group(|ui| {
-                                ui.strong(format!(
-                                    "To {} · {}",
-                                    record.asker_name, record.conversation
-                                ));
-                                use crate::envoy::auto_reply::Status;
-                                let status = match record.status {
-                                    Status::Sent => "Sent",
-                                    Status::DryRun => "Would have sent · dry run",
-                                    Status::Reserved => {
-                                        "Scheduled or awaiting delivery confirmation"
-                                    }
-                                    Status::Failed => {
-                                        "Failed · delivery unconfirmed · will not retry"
-                                    }
-                                    Status::Cancelled => "Cancelled · not sent automatically",
-                                    Status::Refused => {
-                                        "Refused · secret-shaped value · no text retained"
-                                    }
-                                };
-                                ui.label(format!("{status} · {}", record.rule.label()));
-                                if let Some(requester) = &record.requester {
-                                    ui.label(format!("Asked by {requester}"));
-                                }
-                                instruction(ui, record.karl_asked.as_deref());
-                                if !record.question.is_empty() {
-                                    ui.label(format!("Asked: {}", record.question));
-                                }
-                                ui.label(&record.text);
-                                if let Some(reason) = &record.reason {
-                                    ui.weak(reason);
-                                }
-                                for source in &record.sources {
-                                    ui.monospace(format!(
-                                        "{:?}: {}",
-                                        source.kind, source.reference
-                                    ));
-                                }
-                                if !record.thread_link.is_empty() {
-                                    ui.hyperlink_to("Open Slack thread", &record.thread_link);
-                                }
-                                if let Some(time) = local_time(record.updated_ms) {
-                                    ui.weak(time);
-                                }
-                            });
-                        }
-                    });
-            });
-        action
     }
 
-    fn items(&self, drafts: &[Draft], inbox: &Inbox) -> PanelItems {
-        let inbox_tab = self.tab == Some(Tab::Inbox);
+    /// A request whose only reason is an unsent turn with a draft leaves Needs you to that draft.
+    fn request_tab(&self, request: &Request, draft_ids: &HashSet<&str>) -> Tab {
+        let live = request_inbox(request, &self.dismissed_requests);
+        if (!self.dismissed_requests.contains(&request.id)
+            && needs::request_needs_karl(request, draft_ids))
+            || (live && self.errors.contains_key(&request.id))
+        {
+            Tab::NeedsYou
+        } else if live {
+            Tab::Waiting
+        } else {
+            Tab::History
+        }
+    }
+
+    fn items(&self, tab: Tab, drafts: &[Draft], inbox: &Inbox) -> PanelItems {
+        let draft_ids = drafts.iter().map(|d| d.id.as_str()).collect();
         PanelItems {
             requests: self
                 .requests
                 .iter()
-                .filter(|r| request_inbox(r, &self.dismissed_requests) == inbox_tab)
+                .filter(|r| self.request_tab(r, &draft_ids) == tab)
                 .map(|r| r.id.clone())
                 .collect(),
             drafts: drafts
                 .iter()
-                .filter(|d| {
-                    if inbox_tab {
-                        self.highlighted_draft.as_deref() == Some(&d.id)
-                            || d.status == DraftStatus::Pending
-                            || (d.status == DraftStatus::Failed
-                                && !self.dismissed_failures.contains(&d.id))
-                            || (d.status == DraftStatus::DryRunSent
-                                && self.recorded_task.as_deref() == Some(&d.id))
-                    } else {
-                        d.status != DraftStatus::Pending
-                    }
-                })
+                .filter(|d| self.draft_tab(d) == tab)
                 .map(|d| d.id.clone())
                 .collect(),
-            events: if inbox_tab {
+            events: if tab == Tab::Waiting {
                 inbox.open_events().map(|e| e.id()).collect()
             } else {
                 Vec::new()
@@ -292,8 +258,26 @@ impl DraftsPanel {
         }
     }
 
+    fn count(&self, tab: Tab, drafts: &[Draft], inbox: &Inbox) -> usize {
+        self.items(tab, drafts, inbox).len()
+            + self
+                .auto_replies
+                .iter()
+                .filter(|r| record_tab(r, drafts) == Some(tab))
+                .count()
+    }
+
+    /// The shown tab's requests, cloned so their cards can borrow the panel.
+    fn tab_requests(&self, items: &PanelItems) -> Vec<Request> {
+        self.requests
+            .iter()
+            .filter(|r| items.requests.contains(&r.id))
+            .cloned()
+            .collect()
+    }
+
     fn clear_items(&self, drafts: &[Draft], inbox: &Inbox) -> PanelItems {
-        let mut items = self.items(drafts, inbox);
+        let mut items = self.items(self.tab, drafts, inbox);
         items.drafts.retain(|id| {
             !drafts.iter().any(|d| {
                 d.id == *id
@@ -305,10 +289,7 @@ impl DraftsPanel {
     }
 
     pub fn confirm_clear(&mut self, drafts: &[Draft], inbox: &Inbox) {
-        if self.tab.is_none() {
-            self.open(drafts);
-        }
-        self.clear_confirmation = Some((self.tab.unwrap(), self.clear_items(drafts, inbox)));
+        self.clear_confirmation = Some((self.tab, self.clear_items(drafts, inbox)));
     }
 
     pub fn set_dismissed_requests(&mut self, requests: BTreeSet<String>) {
@@ -340,29 +321,22 @@ impl DraftsPanel {
         self.feedback.insert(id.into(), text.into());
     }
 
-    pub fn open(&mut self, drafts: &[Draft]) {
+    pub fn open(&mut self) {
+        self.tab = Tab::NeedsYou;
         self.highlighted_draft = None;
         self.missing_draft = false;
-        self.tab = Some(
-            if self
-                .requests
-                .iter()
-                .any(|r| request_inbox(r, &self.dismissed_requests))
-                || drafts.iter().any(|d| {
-                    d.status == DraftStatus::Pending
-                        || (d.status == DraftStatus::Failed
-                            && !self.dismissed_failures.contains(&d.id))
-                })
-            {
-                Tab::Inbox
-            } else {
-                Tab::Outbox
-            },
-        );
     }
 
+    fn switch_tab(&mut self, tab: Tab) {
+        self.tab = tab;
+        self.scroll_top = true;
+        self.highlighted_draft = None;
+        self.scroll_to_draft = false;
+        self.missing_draft = false;
+    }
+
+    /// Expands and scrolls to the draft; `show` switches to the tab that holds it.
     pub fn open_draft(&mut self, id: &str) {
-        self.tab = Some(Tab::Inbox);
         self.expansion.insert(
             format!("draft:{id}"),
             ItemExpansion {
@@ -399,6 +373,13 @@ impl DraftsPanel {
         dry_run: bool,
         error: Option<&str>,
     ) -> Option<DraftAction> {
+        if let Some(id) = self.follow_draft.take()
+            && drafts
+                .iter()
+                .any(|d| d.id == id && self.draft_tab(d) != self.tab)
+        {
+            self.open_draft(&id);
+        }
         if self
             .highlighted_draft
             .as_ref()
@@ -408,6 +389,14 @@ impl DraftsPanel {
             self.scroll_to_draft = false;
             self.missing_draft = true;
         }
+        if self.scroll_to_draft
+            && let Some(draft) = drafts
+                .iter()
+                .find(|d| self.highlighted_draft.as_ref() == Some(&d.id))
+        {
+            self.tab = self.draft_tab(draft);
+        }
+        let shown = self.tab;
         self.edits.retain(|id, _| {
             drafts
                 .iter()
@@ -424,25 +413,6 @@ impl DraftsPanel {
         let mut action = None;
         let now = ui.input(|i| i.time);
         let ready = self.cooldown_ready(ui);
-        if self.tab.is_none() {
-            self.open(drafts);
-        }
-        ui.heading("Envoy");
-        if let Some(next) = self.auto_replies_section(ui) {
-            action = Some(next);
-        }
-        self.triage_section(ui, inbox);
-        if self.missing_draft {
-            ui.label("This draft is no longer available.");
-        }
-        if let Some(error) = self.errors.get("adopt") {
-            ui.colored_label(ui.visuals().error_fg_color, error);
-        }
-        if deliberate_click(&ui.button("Pick up open threads").on_hover_text(
-            "Add existing Slack thread subscriptions that the Envoy is not tracking",
-        )) {
-            action = Some(DraftAction::Adopt);
-        }
         if dry_run {
             ui.label(DRY_RUN_BANNER);
         } else {
@@ -451,35 +421,33 @@ impl DraftsPanel {
         if let Some(error) = error {
             ui.colored_label(ui.visuals().error_fg_color, error);
         }
-        ui.horizontal(|ui| {
-            let inbox = ui.selectable_value(&mut self.tab, Some(Tab::Inbox), "Inbox");
-            let outbox = ui.selectable_value(&mut self.tab, Some(Tab::Outbox), "Outbox");
-            if inbox.clicked() || outbox.clicked() {
-                self.missing_draft = false;
-                self.highlighted_draft = None;
-                self.scroll_to_draft = false;
-            }
-        });
-        let mut expand_all = None;
-        if self.tab == Some(Tab::Inbox) {
-            ui.horizontal(|ui| {
-                if ui.button("Expand all").clicked() {
-                    expand_all = Some(true);
-                }
-                if ui.button("Collapse all").clicked() {
-                    expand_all = Some(false);
-                }
-            });
-            if ui.button("Hide handled items").on_hover_text(
-                "Hide handled items without stopping reply watches. Pending drafts stay; requests return when something changes."
-            ).clicked() {
-                action = Some(DraftAction::ClearHandled);
-            }
-            if let Some(error) = self.errors.get("cleanup") {
+        for key in ["adopt", "cleanup"] {
+            if let Some(error) = self.errors.get(key) {
                 ui.colored_label(ui.visuals().error_fg_color, error);
             }
         }
-        let items = self.items(drafts, inbox);
+        if self.missing_draft {
+            ui.label("This draft is no longer available.");
+        }
+        let counts = Tab::ALL.map(|tab| self.count(tab, drafts, inbox));
+        let can_clear = self.clear_items(drafts, inbox).len() > 0;
+        let (tab, pick) = tab_row(ui, self.tab, counts, can_clear, self.auto_reply_enabled);
+        if let Some(tab) = tab {
+            self.switch_tab(tab);
+        }
+        let mut expand_all = None;
+        if pick.is_some() {
+            self.last_action_at = Some(now);
+        }
+        match pick {
+            Some(HeaderPick::Adopt) => action = Some(DraftAction::Adopt),
+            Some(HeaderPick::Expand(open)) => expand_all = Some(open),
+            Some(HeaderPick::HideHandled) => action = Some(DraftAction::ClearHandled),
+            Some(HeaderPick::TurnOffAutoSend) => action = Some(DraftAction::TurnOffAutoReply),
+            Some(HeaderPick::Clear) => self.confirm_clear(drafts, inbox),
+            None => {}
+        }
+        let items = self.items(self.tab, drafts, inbox);
         if let Some(open) = expand_all {
             for (kind, ids) in [
                 ("request", &items.requests),
@@ -497,21 +465,27 @@ impl DraftsPanel {
         if self
             .clear_confirmation
             .as_ref()
-            .is_some_and(|(tab, _)| Some(*tab) != self.tab)
+            .is_some_and(|(tab, _)| *tab != self.tab)
         {
             self.clear_confirmation = None;
         }
-        ui.horizontal(|ui| {
-            if let Some((_, confirmed)) = &self.clear_confirmation {
-                ui.label(format!("Delete {} items?", confirmed.len()));
+        if let Some((_, confirmed)) = &self.clear_confirmation {
+            let count = confirmed.len();
+            ui.horizontal(|ui| {
+                ui.label(format!(
+                    "Delete {count} item{}?",
+                    if count == 1 { "" } else { "s" }
+                ));
                 if deliberate_click(
                     &ui.add_enabled(ready, egui::Button::new("Yes, clear"))
                         .on_hover_text(
                             "Permanently delete these items and cancel their unsent drafts",
                         ),
                 ) {
-                    action = Some(DraftAction::DeleteItems(confirmed.clone()));
-                    self.clear_confirmation = None;
+                    action = self
+                        .clear_confirmation
+                        .take()
+                        .map(|(_, items)| DraftAction::DeleteItems(items));
                 }
                 if ui
                     .button("Cancel")
@@ -520,168 +494,283 @@ impl DraftsPanel {
                 {
                     self.clear_confirmation = None;
                 }
-            } else if deliberate_click(
-                &ui.add_enabled(
-                    self.clear_items(drafts, inbox).len() > 0,
-                    egui::Button::new(if self.tab == Some(Tab::Inbox) {
-                        "Clear inbox"
-                    } else {
-                        "Clear history"
-                    }),
-                )
-                .on_hover_text("Delete every item on this tab after confirmation"),
-            ) {
-                self.confirm_clear(drafts, inbox);
-                self.last_action_at = Some(now);
-            }
-        });
-        if self.tab == Some(Tab::Outbox)
-            && let Some(error) = self.errors.get("cleanup")
-        {
-            ui.colored_label(ui.visuals().error_fg_color, error);
+            });
         }
         ui.separator();
-        egui::ScrollArea::vertical()
-            .id_salt(("envoy", self.tab == Some(Tab::Inbox)))
-            .show(ui, |ui| {
-                if self.tab == Some(Tab::Inbox) {
-                    let mut cards = 0;
-                    let mut visible_drafts: Vec<_> = drafts
-                        .iter()
-                        .filter(|d| items.drafts.contains(&d.id))
-                        .collect();
-                    visible_drafts.sort_by_key(|d| {
-                        !matches!(d.status, DraftStatus::Pending | DraftStatus::Failed)
-                    });
-                    for draft in visible_drafts {
-                        cards += 1;
-                        let highlighted = self.highlighted_draft.as_deref() == Some(&draft.id);
-                        ui.push_id(&draft.id, |ui| {
-                            let mut frame = egui::Frame::group(ui.style());
-                            if highlighted {
-                                frame = frame
-                                    .stroke(egui::Stroke::new(
-                                        2.0,
-                                        ui.visuals().selection.stroke.color,
-                                    ))
-                                    .fill(ui.visuals().selection.bg_fill.gamma_multiply(0.25));
-                            }
-                            let card = frame.show(ui, |ui| {
-                                if !item_header(
-                                    ui,
-                                    &mut self.expansion,
-                                    format!("draft:{}", draft.id),
-                                    &draft_summary(draft, inbox),
-                                    (Some(draft.created_ms), Some(draft.updated_ms)),
-                                    matches!(
-                                        draft.status,
-                                        DraftStatus::Pending | DraftStatus::Failed
-                                    ),
-                                    expand_all,
-                                ) {
-                                    return;
-                                }
-                                if highlighted {
-                                    ui.strong("Selected draft");
-                                }
-                                if draft.status == DraftStatus::Pending {
-                                    if let Some(next) =
-                                        self.pending_card(ui, draft, inbox, dry_run, ready)
-                                    {
-                                        action = Some(next);
-                                    }
-                                } else {
-                                    decided_card(ui, draft, inbox, false);
-                                    if let Some(error) = self.errors.get(&draft.id) {
-                                        ui.colored_label(ui.visuals().error_fg_color, error);
-                                    }
-                                    ui.horizontal_wrapped(|ui| {
-                                        if ui
-                                            .button("Hide")
-                                            .on_hover_text("Hide this item from the inbox")
-                                            .clicked()
-                                        {
-                                            action =
-                                                Some(DraftAction::DismissDraft(draft.id.clone()));
-                                        }
-                                        ui.add_space(12.0);
-                                        if delete_button(ui, ready, "Permanently delete this draft")
-                                        {
-                                            action =
-                                                Some(DraftAction::DeleteDraft(draft.id.clone()));
-                                        }
-                                    });
-                                }
-                            });
-                            if highlighted && self.scroll_to_draft {
-                                card.response.scroll_to_me(Some(egui::Align::Center));
-                                self.scroll_to_draft = false;
-                            }
-                        });
-                        ui.add_space(8.0);
-                    }
-                    if cards == 0 {
-                        ui.weak("No decisions waiting for you.");
-                    }
-                    if let Some(next) =
-                        self.request_cards(ui, drafts, &items, dry_run, ready, expand_all)
-                    {
-                        action = Some(next);
-                    }
-                    if let Some(next) = recent_messages(
-                        ui,
-                        inbox,
-                        &self.errors,
-                        ready,
-                        &mut self.expansion,
-                        expand_all,
-                    ) {
-                        action = Some(next);
-                    }
-                } else {
-                    if let Some(next) =
-                        self.request_cards(ui, drafts, &items, dry_run, ready, expand_all)
-                    {
-                        action = Some(next);
-                    }
-                    let mut history: Vec<_> = drafts
-                        .iter()
-                        .rev()
-                        .filter(|d| items.drafts.contains(&d.id))
-                        .collect();
-                    history.sort_by_key(|d| std::cmp::Reverse(d.updated_ms));
-                    egui::CollapsingHeader::new(format!("Decisions ({})", history.len()))
-                        .id_salt("envoy_outbox_decisions")
-                        .default_open(true)
-                        .show(ui, |ui| {
-                            if history.is_empty() {
-                                ui.weak("No decisions yet.");
-                            }
-                            for draft in history {
-                                ui.push_id(&draft.id, |ui| {
-                                    decided_card(ui, draft, inbox, true);
-                                    if let Some(error) = self.errors.get(&draft.id) {
-                                        ui.colored_label(ui.visuals().error_fg_color, error);
-                                    }
-                                    if delete_button(
-                                        ui,
-                                        ready
-                                            && !(draft.kind == DraftKind::LedgerProposal
-                                                && draft.status == DraftStatus::Approved),
-                                        "Permanently delete this decision from history",
-                                    ) {
-                                        action = Some(DraftAction::DeleteDraft(draft.id.clone()));
-                                    }
-                                    ui.separator();
-                                });
-                            }
-                        });
-                }
-            });
-        if action.is_some() {
+        let view = View {
+            drafts,
+            inbox,
+            items: &items,
+            dry_run,
+            ready,
+            expand_all,
+        };
+        let mut area = egui::ScrollArea::vertical().id_salt("envoy");
+        if std::mem::take(&mut self.scroll_top) {
+            area = area.vertical_scroll_offset(0.0);
+        }
+        let body = area
+            .show(ui, |ui| match self.tab {
+                Tab::NeedsYou => self.needs_you(ui, &view, counts),
+                Tab::Waiting => self.waiting(ui, &view),
+                Tab::History => self.history(ui, &view),
+            })
+            .inner;
+        action = body.or(action);
+        if let Some(DraftAction::Pause(id)) = &action {
+            self.follow_draft = Some(id.clone());
+        }
+        if action.is_some() || self.tab != shown {
             self.last_action_at = Some(now);
         }
         action
+    }
+
+    fn needs_you(&mut self, ui: &mut Ui, view: &View, counts: [usize; 3]) -> Option<DraftAction> {
+        let mut action = None;
+        let mut drafts: Vec<_> = view
+            .drafts
+            .iter()
+            .filter(|d| view.items.drafts.contains(&d.id))
+            .collect();
+        drafts.sort_by_key(|d| !matches!(d.status, DraftStatus::Pending | DraftStatus::Failed));
+        for draft in drafts {
+            action = self.live_draft_card(ui, view, draft).or(action);
+        }
+        for request in self.tab_requests(view.items) {
+            action = self.request_card(ui, view, &request).or(action);
+        }
+        if counts[0] == 0 {
+            ui.strong("Nothing needs you.");
+        }
+        self.hidden_line(ui, counts[1], counts[2]);
+        action
+    }
+
+    /// "Hidden: N waiting · M handled", each nonzero part a link to its tab.
+    fn hidden_line(&mut self, ui: &mut Ui, waiting: usize, handled: usize) {
+        let parts: Vec<_> = [
+            (Tab::Waiting, waiting, "waiting"),
+            (Tab::History, handled, "handled"),
+        ]
+        .into_iter()
+        .filter(|(_, n, _)| *n > 0)
+        .collect();
+        if parts.is_empty() {
+            return;
+        }
+        ui.horizontal_wrapped(|ui| {
+            ui.weak("Hidden:");
+            for (i, (tab, n, word)) in parts.into_iter().enumerate() {
+                if i > 0 {
+                    ui.weak("·");
+                }
+                if ui.link(format!("{n} {word}")).clicked() {
+                    self.switch_tab(tab);
+                }
+            }
+        });
+    }
+
+    fn waiting(&mut self, ui: &mut Ui, view: &View) -> Option<DraftAction> {
+        let mut action = None;
+        let drafts: Vec<_> = view
+            .drafts
+            .iter()
+            .filter(|d| view.items.drafts.contains(&d.id))
+            .collect();
+        if !drafts.is_empty() {
+            widgets::section_label(ui, "Drafts");
+        }
+        for draft in drafts {
+            action = self.live_draft_card(ui, view, draft).or(action);
+        }
+        let mut sends: Vec<_> = self
+            .auto_replies
+            .iter()
+            .filter(|r| record_tab(r, view.drafts) == Some(Tab::Waiting))
+            .collect();
+        sends.sort_by_key(|r| std::cmp::Reverse(r.updated_ms));
+        if !sends.is_empty() {
+            widgets::section_label(ui, "Automatic sends");
+        }
+        for record in &sends {
+            auto_send_record(ui, record);
+        }
+        let empty = view.items.len() + sends.len() == 0;
+        let requests = self.tab_requests(view.items);
+        if !requests.is_empty() {
+            widgets::section_label(ui, "Requests");
+            ui.weak("Sent requests stay here so the Envoy can route replies to their dwarf.");
+        }
+        for request in &requests {
+            action = self.request_card(ui, view, request).or(action);
+        }
+        if !view.items.events.is_empty() {
+            action = recent_messages(
+                ui,
+                view.inbox,
+                &self.errors,
+                view.ready,
+                &mut self.expansion,
+                view.expand_all,
+            )
+            .or(action);
+        }
+        if empty {
+            ui.weak("Nothing is waiting.");
+        }
+        action
+    }
+
+    /// Finished drafts, requests and automatic sends, newest first under a heading per day.
+    fn history(&mut self, ui: &mut Ui, view: &View) -> Option<DraftAction> {
+        enum Finished<'a> {
+            Draft(&'a Draft),
+            Request(&'a Request),
+            Send(&'a auto_reply::Record),
+        }
+        let requests = self.tab_requests(view.items);
+        let sends: Vec<_> = self
+            .auto_replies
+            .iter()
+            .filter(|r| record_tab(r, view.drafts) == Some(Tab::History))
+            .cloned()
+            .collect();
+        let mut entries: Vec<(Option<i64>, Finished)> = view
+            .drafts
+            .iter()
+            .rev()
+            .filter(|d| view.items.drafts.contains(&d.id))
+            .map(|d| (Some(d.updated_ms), Finished::Draft(d)))
+            .chain(requests.iter().map(|r| {
+                let (created, updated) = request_times(r, view.drafts);
+                (updated.or(created), Finished::Request(r))
+            }))
+            .chain(
+                sends
+                    .iter()
+                    .map(|r| (Some(r.updated_ms), Finished::Send(r))),
+            )
+            .collect();
+        entries.sort_by_key(|(at, _)| std::cmp::Reverse(*at));
+        if entries.is_empty() {
+            ui.weak("No history yet.");
+        }
+        let mut action = None;
+        let mut shown_day = None;
+        for (at, entry) in entries {
+            let day = timestamps::day(at);
+            if shown_day.as_ref() != Some(&day) {
+                widgets::section_label(ui, &day);
+                shown_day = Some(day);
+            }
+            action = match entry {
+                Finished::Draft(draft) => self.history_draft(ui, view, draft),
+                Finished::Request(request) => self.request_card(ui, view, request),
+                Finished::Send(record) => {
+                    auto_send_record(ui, record);
+                    None
+                }
+            }
+            .or(action);
+        }
+        self.triage_section(ui, view.inbox);
+        action
+    }
+
+    /// A collapsible draft card on Needs you or Waiting.
+    fn live_draft_card(&mut self, ui: &mut Ui, view: &View, draft: &Draft) -> Option<DraftAction> {
+        let mut action = None;
+        let highlighted = self.highlighted_draft.as_deref() == Some(&draft.id);
+        let attention = self.tab == Tab::NeedsYou;
+        ui.push_id(&draft.id, |ui| {
+            let frame = if highlighted {
+                selected_frame(ui)
+            } else {
+                egui::Frame::group(ui.style())
+            };
+            let card = frame.show(ui, |ui| {
+                if !item_header(
+                    ui,
+                    &mut self.expansion,
+                    format!("draft:{}", draft.id),
+                    &draft_summary(draft, view.inbox),
+                    (Some(draft.created_ms), Some(draft.updated_ms)),
+                    attention,
+                    view.expand_all,
+                ) {
+                    return;
+                }
+                if highlighted {
+                    ui.strong("Selected draft");
+                }
+                if draft.status == DraftStatus::Pending {
+                    action = self.pending_card(ui, draft, view.inbox, view.dry_run, view.ready);
+                    return;
+                }
+                decided_card(ui, draft, view.inbox, false);
+                if let Some(error) = self.errors.get(&draft.id) {
+                    ui.colored_label(ui.visuals().error_fg_color, error);
+                }
+                ui.horizontal_wrapped(|ui| {
+                    if ui
+                        .button("Hide")
+                        .on_hover_text("Move this item to History")
+                        .clicked()
+                    {
+                        action = Some(DraftAction::DismissDraft(draft.id.clone()));
+                    }
+                    ui.add_space(12.0);
+                    if delete_button(ui, view.ready, "Permanently delete this draft") {
+                        action = Some(DraftAction::DeleteDraft(draft.id.clone()));
+                    }
+                });
+            });
+            self.scroll_to_highlight(&card.response, highlighted);
+        });
+        ui.add_space(8.0);
+        action
+    }
+
+    fn history_draft(&mut self, ui: &mut Ui, view: &View, draft: &Draft) -> Option<DraftAction> {
+        let mut action = None;
+        let highlighted = self.highlighted_draft.as_deref() == Some(&draft.id);
+        ui.push_id(&draft.id, |ui| {
+            let frame = if highlighted {
+                selected_frame(ui)
+            } else {
+                egui::Frame::NONE
+            };
+            let card = frame.show(ui, |ui| {
+                if highlighted {
+                    ui.strong("Selected draft");
+                }
+                decided_card(ui, draft, view.inbox, true);
+                if let Some(error) = self.errors.get(&draft.id) {
+                    ui.colored_label(ui.visuals().error_fg_color, error);
+                }
+                if delete_button(
+                    ui,
+                    view.ready
+                        && !(draft.kind == DraftKind::LedgerProposal
+                            && draft.status == DraftStatus::Approved),
+                    "Permanently delete this decision from history",
+                ) {
+                    action = Some(DraftAction::DeleteDraft(draft.id.clone()));
+                }
+            });
+            self.scroll_to_highlight(&card.response, highlighted);
+            ui.separator();
+        });
+        action
+    }
+
+    fn scroll_to_highlight(&mut self, card: &egui::Response, highlighted: bool) {
+        if highlighted && self.scroll_to_draft {
+            card.scroll_to_me(Some(egui::Align::Center));
+            self.scroll_to_draft = false;
+        }
     }
 
     pub(crate) fn note_interaction(&mut self, ctx: &egui::Context) {
@@ -722,122 +811,98 @@ impl DraftsPanel {
         action
     }
 
-    fn request_cards(
-        &mut self,
-        ui: &mut Ui,
-        drafts: &[Draft],
-        items: &PanelItems,
-        dry_run: bool,
-        ready: bool,
-        expand_all: Option<bool>,
-    ) -> Option<DraftAction> {
+    fn request_card(&mut self, ui: &mut Ui, view: &View, request: &Request) -> Option<DraftAction> {
         let mut action = None;
-        let inbox_tab = self.tab == Some(Tab::Inbox);
-        let mut requests: Vec<_> = self
-            .requests
-            .iter()
-            .filter(|r| items.requests.contains(&r.id))
-            .collect();
-        requests.sort_by_key(|r| !(request_needs_attention(r) || self.errors.contains_key(&r.id)));
-        let mut quiet_heading = false;
-        for request in requests {
-            let needs_attention =
-                request_needs_attention(request) || self.errors.contains_key(&request.id);
-            if inbox_tab && !needs_attention && !quiet_heading {
-                ui.strong("In progress · nothing to do");
-                ui.weak("Sent requests stay here so the Envoy can route replies to their dwarf.");
-                quiet_heading = true;
-            }
-            ui.push_id(&request.id, |ui| {
-                egui::Frame::group(ui.style()).show(ui, |ui| {
-                    if inbox_tab
-                        && !item_header(
-                            ui,
-                            &mut self.expansion,
-                            format!("request:{}", request.id),
-                            &request_summary(request),
-                            request_times(request, drafts),
-                            needs_attention,
-                            expand_all,
-                        )
-                    {
-                        return;
-                    }
-                    ui.label(request_state(request));
-                    let title = format!(
-                        "{} · {} · {}",
-                        request.id,
-                        request_status_label(request.status),
-                        request.to
-                    );
-                    if inbox_tab {
-                        ui.strong(title);
+        let live = self.tab != Tab::History;
+        let attention = self.tab == Tab::NeedsYou;
+        ui.push_id(&request.id, |ui| {
+            egui::Frame::group(ui.style()).show(ui, |ui| {
+                if live
+                    && !item_header(
+                        ui,
+                        &mut self.expansion,
+                        format!("request:{}", request.id),
+                        &request_summary(request),
+                        request_times(request, view.drafts),
+                        attention,
+                        view.expand_all,
+                    )
+                {
+                    return;
+                }
+                ui.label(request_state(request));
+                let title = format!(
+                    "{} · {} · {}",
+                    request.id,
+                    request_status_label(request.status),
+                    request.to
+                );
+                if live {
+                    ui.strong(title);
+                } else {
+                    let (created, updated) = request_times(request, view.drafts);
+                    header(ui, title, created, updated);
+                }
+                ui.label(format!(
+                    "Asked by {}",
+                    request
+                        .bound_requester()
+                        .map_or("unknown", |r| r.label.as_str())
+                ));
+                if let Some(error) = self.errors.get(&request.id) {
+                    ui.colored_label(ui.visuals().error_fg_color, error);
+                }
+                if request.close_requested {
+                    ui.weak(if view.dry_run {
+                        "Dry run: marked done; Slack subscription kept"
                     } else {
-                        let (created, updated) = request_times(request, drafts);
-                        header(ui, title, created, updated);
+                        "Stopping reply watch…"
+                    });
+                }
+                for turn in &request.turns {
+                    instruction(ui, turn.karl_asked.as_deref());
+                    if let Some(draft) = view
+                        .drafts
+                        .iter()
+                        .find(|d| Some(&d.id) == turn.draft_id.as_ref())
+                    {
+                        approval(ui, draft);
                     }
-                    ui.label(format!(
-                        "Asked by {}",
-                        request
-                            .bound_requester()
-                            .map_or("unknown", |r| r.label.as_str())
-                    ));
-                    if let Some(error) = self.errors.get(&request.id) {
+                    ui.label(format!("Why: {}", turn.why));
+                    ui.label(&turn.ask);
+                    if let Some(error) = &turn.error {
                         ui.colored_label(ui.visuals().error_fg_color, error);
                     }
-                    if request.close_requested {
-                        ui.weak(if dry_run {
-                            "Dry run: marked done; Slack subscription kept"
-                        } else {
-                            "Stopping reply watch…"
-                        });
+                }
+                for reply in &request.deliveries {
+                    if reply.inbox {
+                        ui.strong("Reply for a finished or unknown dwarf");
                     }
-                    for turn in &request.turns {
-                        instruction(ui, turn.karl_asked.as_deref());
-                        if let Some(draft) = drafts
-                            .iter()
-                            .find(|d| Some(&d.id) == turn.draft_id.as_ref())
-                        {
-                            approval(ui, draft);
-                        }
-                        ui.label(format!("Why: {}", turn.why));
-                        ui.label(&turn.ask);
-                        if let Some(error) = &turn.error {
-                            ui.colored_label(ui.visuals().error_fg_color, error);
-                        }
+                    ui.label(&reply.text);
+                    if reply.dry_run {
+                        ui.weak("Dry run: reply recorded without terminal delivery");
                     }
-                    for reply in &request.deliveries {
-                        if reply.inbox {
-                            ui.strong("Reply for a finished or unknown dwarf");
-                        }
-                        ui.label(&reply.text);
-                        if reply.dry_run {
-                            ui.weak("Dry run: reply recorded without terminal delivery");
-                        }
+                }
+                if live {
+                    if let Some(proposal) = &request.binding_proposal {
+                        let thread = &proposal.preview.thread;
+                        ui.strong(format!(
+                            "Route replies from {} / {} to {}?",
+                            thread.conversation, thread.ts, proposal.requester.label
+                        ));
+                        ui.label(&proposal.preview.first_line);
+                        ui.weak(format!("Terminal: {}", proposal.requester.handle()));
+                        slack_link(ui, Some(&proposal.preview.slack_link));
+                        ui.label(format!("Envoy reason: {}", proposal.reason));
                     }
-                    if inbox_tab {
-                        if let Some(proposal) = &request.binding_proposal {
-                            let thread = &proposal.preview.thread;
-                            ui.strong(format!(
-                                "Route replies from {} / {} to {}?",
-                                thread.conversation, thread.ts, proposal.requester.label
-                            ));
-                            ui.label(&proposal.preview.first_line);
-                            ui.weak(format!("Terminal: {}", proposal.requester.handle()));
-                            slack_link(ui, Some(&proposal.preview.slack_link));
-                            ui.label(format!("Envoy reason: {}", proposal.reason));
-                        }
-                        if request.bound_requester().is_none() && !request.orphan_kept {
-                            ui.strong("No dwarf owns this thread");
-                        }
+                    if request.bound_requester().is_none() && !request.orphan_kept {
+                        ui.strong("No dwarf owns this thread");
                     }
-                    if let Some(next) = request_actions(ui, request, inbox_tab, ready) {
-                        action = Some(next);
-                    }
-                });
+                }
+                action = request_actions(ui, request, live, view.ready);
             });
-            ui.add_space(8.0);
-        }
+        });
+        ui.add_space(8.0);
         action
     }
 
@@ -988,6 +1053,157 @@ impl DraftsPanel {
             });
         action
     }
+}
+
+enum HeaderPick {
+    Adopt,
+    Expand(bool),
+    HideHandled,
+    TurnOffAutoSend,
+    Clear,
+}
+
+/// The tabs, with Needs you and Waiting counts, and the ⋯ menu of pane-wide actions.
+fn tab_row(
+    ui: &mut Ui,
+    selected: Tab,
+    counts: [usize; 3],
+    can_clear: bool,
+    auto_send: bool,
+) -> (Option<Tab>, Option<HeaderPick>) {
+    let counts = counts.map(|n| n.to_string());
+    let tabs: Vec<_> = Tab::ALL
+        .iter()
+        .zip(&counts)
+        .map(|(tab, n)| {
+            let shown = *tab != Tab::History && n != "0";
+            (tab.label(), shown.then_some(n.as_str()))
+        })
+        .collect();
+    let live = selected != Tab::History;
+    let mut pick = None;
+    let clicked = ui
+        .horizontal(|ui| {
+            let clicked = kit::tabs(ui, &tabs, selected as usize);
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                let more = kit::icon_button(icons::DOTS)
+                    .show(ui)
+                    .on_hover_text("Envoy actions");
+                egui::Popup::menu(&more)
+                    .align(egui::RectAlign::BOTTOM_END)
+                    .frame(kit::popover_frame(ui.ctx()))
+                    .width(240.0)
+                    .show(|ui| {
+                        if deliberate_click(&menu_item(ui, "Pick up open threads", true).on_hover_text(
+                            "Add existing Slack thread subscriptions that the Envoy is not tracking",
+                        )) {
+                            pick = Some(HeaderPick::Adopt);
+                        }
+                        for (label, open) in [("Expand all", true), ("Collapse all", false)] {
+                            if menu_item(ui, label, live).clicked() {
+                                pick = Some(HeaderPick::Expand(open));
+                            }
+                        }
+                        if menu_item(ui, "Hide handled items", live).on_hover_text(
+                            "Hide handled items without stopping reply watches. Pending drafts stay; requests return when something changes."
+                        ).clicked() {
+                            pick = Some(HeaderPick::HideHandled);
+                        }
+                        if menu_item(ui, "Turn off auto-send", auto_send)
+                            .on_hover_text("Turns off the ruling, automatic factual answers, dwarves' automatic asks and fact-finders; running fact-finders stop.")
+                            .on_disabled_hover_text("Auto-send is off")
+                            .clicked()
+                        {
+                            pick = Some(HeaderPick::TurnOffAutoSend);
+                        }
+                        if deliberate_click(
+                            &menu_item(ui, "Clear this tab…", can_clear)
+                                .on_hover_text("Delete every item on this tab after confirmation"),
+                        ) {
+                            pick = Some(HeaderPick::Clear);
+                        }
+                    });
+            });
+            clicked
+        })
+        .inner;
+    (clicked.map(|i| Tab::ALL[i]), pick)
+}
+
+/// One ⋯ menu entry.
+fn menu_item(ui: &mut Ui, label: &str, enabled: bool) -> egui::Response {
+    ui.add_enabled_ui(enabled, |ui| {
+        kit::row(
+            ui,
+            kit::Row {
+                title: label,
+                subtitle: None,
+                selected: false,
+                hovered: false,
+                height: crate::ui::tokens::height::MD,
+            },
+            |_| {},
+            |_| {},
+        )
+    })
+    .inner
+}
+
+/// A reserved send shows as its draft while the draft exists.
+fn record_tab(record: &auto_reply::Record, drafts: &[Draft]) -> Option<Tab> {
+    if record.status != auto_reply::Status::Reserved {
+        Some(Tab::History)
+    } else if drafts.iter().any(|d| d.id == record.draft_id) {
+        None
+    } else {
+        Some(Tab::Waiting)
+    }
+}
+
+fn auto_send_record(ui: &mut Ui, record: &auto_reply::Record) {
+    ui.group(|ui| {
+        ui.strong(format!(
+            "To {} · {}",
+            record.asker_name, record.conversation
+        ));
+        use auto_reply::Status;
+        let status = match record.status {
+            Status::Sent => "Sent",
+            Status::DryRun => "Would have sent · dry run",
+            Status::Reserved => "Scheduled or awaiting delivery confirmation",
+            Status::Failed => "Failed · delivery unconfirmed · will not retry",
+            Status::Cancelled => "Cancelled · not sent automatically",
+            Status::Refused => "Refused · secret-shaped value · no text retained",
+        };
+        ui.label(format!("{status} · {}", record.rule.label()));
+        if let Some(requester) = &record.requester {
+            ui.label(format!("Asked by {requester}"));
+        }
+        instruction(ui, record.karl_asked.as_deref());
+        if !record.question.is_empty() {
+            ui.label(format!("Asked: {}", record.question));
+        }
+        ui.label(&record.text);
+        if let Some(reason) = &record.reason {
+            ui.weak(reason);
+        }
+        for source in &record.sources {
+            ui.monospace(format!("{:?}: {}", source.kind, source.reference));
+        }
+        if !record.thread_link.is_empty() {
+            ui.hyperlink_to("Open Slack thread", &record.thread_link);
+        }
+        if let Some(time) = local_time(record.updated_ms) {
+            ui.weak(time);
+        }
+    });
+}
+
+/// The card frame of the draft `open_draft` picked.
+fn selected_frame(ui: &Ui) -> egui::Frame {
+    egui::Frame::group(ui.style())
+        .stroke(egui::Stroke::new(2.0, ui.visuals().selection.stroke.color))
+        .fill(ui.visuals().selection.bg_fill.gamma_multiply(0.25))
 }
 
 /// Widest an approval card draws, so message lines stay readable.
@@ -1459,7 +1675,7 @@ fn request_state(request: &crate::envoy::requests::Request) -> String {
     if request.status == Status::Drafted
         || request.turns.iter().any(|t| t.status == Status::Drafted)
     {
-        return "Draft ready · review the draft above".into();
+        return "Draft ready · see its draft card".into();
     }
     if request.bound_requester().is_none() && !request.orphan_kept {
         return "Needs you · choose Keep watching or Stop watching".into();
@@ -1528,7 +1744,16 @@ fn draft_summary(draft: &Draft, inbox: &Inbox) -> String {
             DraftKind::LedgerProposal => "Ledger",
             _ => "Slack",
         });
-    format!("{who} · {destination} · {}", status_label(draft.status))
+    format!("{who} · {destination} · {}", draft_state(draft))
+}
+
+fn draft_state(draft: &Draft) -> &'static str {
+    match draft.status {
+        DraftStatus::Pending if draft.feedback.is_some() => "Revising",
+        DraftStatus::Pending if draft.auto_at_ms.is_some() => "Sending automatically",
+        DraftStatus::Pending if !draft.awaits_user() => "Checking auto-send",
+        status => status_label(status),
+    }
 }
 
 fn request_actions(
@@ -1744,9 +1969,6 @@ fn recent_messages(
         .open(expand_all)
         .default_open(false)
         .show(ui, |ui| {
-            if inbox.open_events().next().is_none() {
-                ui.weak("No incoming messages yet.");
-            }
             for event in inbox.open_events().rev() {
                 let summary = format!("{} · {} · Received", event.user_name, event.conversation);
                 if !item_header(
@@ -1834,7 +2056,7 @@ fn request_status_label(status: crate::envoy::requests::Status) -> &'static str 
     use crate::envoy::requests::Status;
     match status {
         Status::Queued => "Waiting for the Envoy",
-        Status::Drafted => "Draft ready for you",
+        Status::Drafted => "Draft ready",
         Status::Approved => "Sending",
         Status::Sent => "Sent",
         Status::Answered => "Answered",
@@ -1934,6 +2156,7 @@ fn status_label(status: DraftStatus) -> &'static str {
 mod tests {
     use super::*;
     use crate::envoy::drafts::{ReplyTo, RequestLink};
+    use crate::envoy::requests::attention::needs_attention as request_needs_attention;
     use crate::ui::test_util::{click_label, text_center};
 
     #[test]
@@ -1970,8 +2193,10 @@ mod tests {
             })
         );
         h.drafts[0].feedback = Some("Check the owner".into());
+        h.click("Waiting");
         assert!(h.click("Approve Ledger entry").is_none());
         h.drafts[0].feedback = None;
+        h.click("Needs you");
         h.drafts[0].ledger_edit_applied = true;
         assert!(h.click("Approve Ledger entry").is_none());
         h.drafts[0].ledger_edit_applied = false;
@@ -1985,7 +2210,7 @@ mod tests {
             })
         );
         h.drafts[0].status = DraftStatus::Approved;
-        h.click("Outbox");
+        h.click("History");
         assert!(h.visible("Sending · ledger-fixture"));
         assert!(h.panel.clear_items(&h.drafts, &h.inbox).drafts.is_empty());
         assert!(h.click("Delete").is_none());
@@ -2022,7 +2247,7 @@ mod tests {
     }
 
     #[test]
-    fn quiet_requests_start_collapsed_below_drafts_and_remember_individual_choices() {
+    fn quiet_requests_wait_collapsed_and_remember_individual_choices() {
         let mut h = Harness::new(vec![reply()]);
         let requests: Vec<_> = (0..10)
             .map(|i| watching_request(&format!("request-{i}")))
@@ -2030,20 +2255,18 @@ mod tests {
         h.panel.set_requests(&requests);
         assert!(h.visible("Send"));
         assert!(!h.visible("Stop watching"));
-        let output = h.frame(vec![]).0;
+        assert!(h.visible("10 waiting"));
+        h.click("Waiting");
         assert!(
-            text_center(&output, "Send").unwrap().y
-                < text_center(&output, "In progress · nothing to do")
-                    .unwrap()
-                    .y
+            h.visible("Sent requests stay here so the Envoy can route replies to their dwarf.")
         );
         assert_eq!(h.panel.expansion.values().filter(|s| !s.open).count(), 10);
         let header = format!("▸ {}", request_summary(&requests[0]));
         assert!(h.click(&header).is_none());
         assert!(h.visible("Stop watching"));
-        h.click("Outbox");
-        h.click("Inbox");
-        h.panel.open(&h.drafts);
+        h.click("History");
+        h.panel.open();
+        h.click("Waiting");
         assert!(h.visible("Stop watching"));
         assert_eq!(h.panel.expansion.values().filter(|s| !s.open).count(), 9);
         assert_eq!(
@@ -2068,16 +2291,19 @@ mod tests {
             .unwrap();
         h.inbox.insert(event);
         h.panel.set_edit("envoy-draft-1", "Edited reply");
-        h.click("Expand all");
+        h.click("Waiting");
+        h.menu("Expand all");
         assert!(h.visible("Incoming fixture"));
         assert!(h.visible("Stop watching"));
-        h.click("Collapse all");
-        assert!(!h.has_send_button());
+        h.menu("Collapse all");
         assert!(!h.visible("Stop watching"));
         h.click("Recent messages");
         assert!(!h.visible("Incoming fixture"));
+        h.click("Needs you");
+        h.menu("Collapse all");
+        assert!(!h.has_send_button());
         assert!(h.panel.expansion.values().all(|s| !s.open));
-        h.click("Expand all");
+        h.menu("Expand all");
         assert_eq!(
             h.click("Send"),
             Some(DraftAction::Approve {
@@ -2086,7 +2312,7 @@ mod tests {
                 text: "Edited reply".into()
             })
         );
-        h.click("Collapse all");
+        h.menu("Collapse all");
         h.panel.open_draft("envoy-draft-1");
         assert!(h.visible("Selected draft"));
         assert!(h.visible("Send"));
@@ -2097,9 +2323,11 @@ mod tests {
         let mut h = Harness::new(vec![]);
         let mut request = watching_request("request-1");
         h.panel.set_requests(&[request.clone()]);
+        h.click("Waiting");
         assert!(!h.visible("Stop watching"));
         request.requester = None;
         h.panel.set_requests(&[request]);
+        h.click("Needs you");
         assert!(h.visible("No dwarf owns this thread"));
         assert!(h.visible("Keep watching"));
     }
@@ -2158,11 +2386,12 @@ mod tests {
             absolute(h.drafts[0].created_ms),
             absolute(h.drafts[0].updated_ms)
         )));
-        h.click("Collapse all");
+        h.menu("Collapse all");
         assert!(h.visible(label));
         h.drafts[0].status = DraftStatus::Failed;
         assert!(h.visible(label));
-        h.click("Outbox");
+        h.drafts[0].status = DraftStatus::Sent;
+        h.click("History");
         assert!(h.visible(label));
     }
 
@@ -2214,7 +2443,7 @@ mod tests {
         event.ts = format!("{}.000000", (now - 300_000) / 1000);
         let mut h = Harness::new(vec![]);
         h.inbox.insert(event);
-        h.click("Inbox");
+        h.click("Waiting");
         h.click("Recent messages");
         assert!(h.visible("5 min ago"));
     }
@@ -2272,7 +2501,7 @@ mod tests {
         use crate::envoy::requests::Status;
         for (status, label) in [
             (Status::Queued, "Waiting for the Envoy"),
-            (Status::Drafted, "Draft ready for you"),
+            (Status::Drafted, "Draft ready"),
             (Status::Approved, "Sending"),
             (Status::Sent, "Sent"),
             (Status::Answered, "Answered"),
@@ -2307,6 +2536,9 @@ mod tests {
             draft.status = status;
             let id = draft.id.clone();
             let mut h = Harness::new(vec![draft]);
+            if !matches!(status, DraftStatus::Pending | DraftStatus::Failed) {
+                h.click("History");
+            }
             assert_eq!(h.click("Delete"), Some(DraftAction::DeleteDraft(id)));
         }
     }
@@ -2354,26 +2586,34 @@ mod tests {
         h.panel.set_cleanup(&BTreeSet::from(["hidden".into()]));
         let event: crate::envoy::channel::InboundEvent = serde_json::from_value(serde_json::json!({"channel_kind":"slack","conversation":"C1","ts":"10.000001","user":"U1","user_name":"Avery","text":"Review?","kind":"agent_comms"})).unwrap();
         h.inbox.insert(event.clone());
-        assert!(h.click("Clear inbox").is_none());
-        assert!(h.visible("Delete 2 items?"));
+        assert!(h.menu("Clear this tab…").is_none());
+        assert!(h.visible("Delete 1 item?"));
         assert!(h.click("Cancel").is_none());
         assert!(!h.visible("Yes, clear"));
-        h.click("Clear inbox");
+        h.menu("Clear this tab…");
         let mut later = reply();
         later.id = "later".into();
         h.drafts.push(later);
-        h.frame(vec![]);
         assert_eq!(
             h.click("Yes, clear"),
             Some(DraftAction::DeleteItems(PanelItems {
                 requests: vec![],
                 drafts: vec!["envoy-draft-1".into()],
+                events: vec![]
+            }))
+        );
+        h.click("Waiting");
+        h.menu("Clear this tab…");
+        assert_eq!(
+            h.click("Yes, clear"),
+            Some(DraftAction::DeleteItems(PanelItems {
+                requests: vec![],
+                drafts: vec![],
                 events: vec![event.id()]
             }))
         );
-        h.click("Outbox");
-        h.click("Clear history");
-        h.frame(vec![]);
+        h.click("History");
+        h.menu("Clear this tab…");
         assert_eq!(
             h.click("Yes, clear"),
             Some(DraftAction::DeleteItems(PanelItems {
@@ -2557,6 +2797,295 @@ mod tests {
         );
     }
 
+    fn binding_request(id: &str) -> crate::envoy::requests::Request {
+        use crate::envoy::requests::{BindingPreview, BindingProposal, Thread};
+        let mut request = watching_request(id);
+        request.binding_proposal = Some(BindingProposal {
+            id: 1,
+            requester: request.requester.clone().unwrap(),
+            reason: "Review belongs here".into(),
+            preview: BindingPreview {
+                thread: Thread {
+                    conversation: "C123".into(),
+                    ts: "1.000001".into(),
+                },
+                first_line: "Root context".into(),
+                slack_link: String::new(),
+            },
+        });
+        request
+    }
+
+    #[test]
+    fn each_item_lands_in_exactly_one_tab() {
+        use crate::envoy::auto_reply::{Record, Status};
+        let draft = |id: &str, change: fn(&mut Draft)| {
+            let mut draft = reply();
+            draft.id = id.into();
+            change(&mut draft);
+            draft
+        };
+        let mut h = Harness::new(vec![
+            draft("pending", |_| {}),
+            draft("revising", |d| d.feedback = Some("Shorter".into())),
+            draft("scheduled", |d| {
+                d.automatic = true;
+                d.auto_at_ms = Some(i64::MAX);
+            }),
+            draft("failed", |d| d.status = DraftStatus::Failed),
+            draft("hidden-failed", |d| d.status = DraftStatus::Failed),
+            draft("decided", |d| d.status = DraftStatus::Sent),
+        ]);
+        h.panel
+            .set_cleanup(&BTreeSet::from(["hidden-failed".into()]));
+        h.panel
+            .set_requests(&[watching_request("watching"), binding_request("binding")]);
+        let event: InboundEvent = serde_json::from_value(serde_json::json!({
+            "channel_kind":"slack", "conversation":"C123", "ts":"10.000001",
+            "user":"U1", "user_name":"Avery", "text":"Incoming fixture", "kind":"agent_comms"
+        }))
+        .unwrap();
+        h.inbox.insert(event.clone());
+        let record = |draft_id: &str, status| Record {
+            draft_id: draft_id.into(),
+            status,
+            ..Default::default()
+        };
+        let records = [
+            record("scheduled", Status::Reserved),
+            record("delivering", Status::Reserved),
+            record("done", Status::Sent),
+        ];
+        h.panel.set_auto_replies(&records, true);
+        let mut seen: HashMap<String, Vec<Tab>> = HashMap::new();
+        for tab in Tab::ALL {
+            let items = h.panel.items(tab, &h.drafts, &h.inbox);
+            for id in items
+                .requests
+                .iter()
+                .chain(&items.drafts)
+                .chain(&items.events)
+            {
+                seen.entry(id.clone()).or_default().push(tab);
+            }
+        }
+        let event_id = event.id();
+        let expected = [
+            ("pending", Tab::NeedsYou),
+            ("failed", Tab::NeedsYou),
+            ("binding", Tab::NeedsYou),
+            ("revising", Tab::Waiting),
+            ("scheduled", Tab::Waiting),
+            ("watching", Tab::Waiting),
+            (event_id.as_str(), Tab::Waiting),
+            ("hidden-failed", Tab::History),
+            ("decided", Tab::History),
+        ];
+        for (id, tab) in expected {
+            assert_eq!(seen.get(id), Some(&vec![tab]), "{id}");
+        }
+        assert_eq!(seen.len(), expected.len());
+        let record_tabs: Vec<_> = records.iter().map(|r| record_tab(r, &h.drafts)).collect();
+        assert_eq!(record_tabs, [None, Some(Tab::Waiting), Some(Tab::History)]);
+        assert_eq!(h.panel.count(Tab::NeedsYou, &h.drafts, &h.inbox), 3);
+        assert_eq!(h.panel.count(Tab::Waiting, &h.drafts, &h.inbox), 5);
+        assert_eq!(h.panel.count(Tab::History, &h.drafts, &h.inbox), 3);
+        let pill = needs::collect(
+            &needs::NeedsInputs {
+                drafts: &h.drafts,
+                hidden_drafts: &BTreeSet::from(["hidden-failed".into()]),
+                requests: &h.panel.requests,
+                dismissed_requests: &BTreeSet::new(),
+                reports: &[],
+                asks: &Default::default(),
+                snapshot: &Default::default(),
+                gates: Vec::new(),
+            },
+            0,
+        );
+        assert_eq!(pill.items.len(), 3, "the pill counts what Needs you lists");
+        for (tab, shown, hidden) in [
+            ("Needs you", "Failed to send · failed", "Sent · decided"),
+            ("History", "Sent · decided", "Failed to send · failed"),
+            (
+                "History",
+                "Failed to send · hidden-failed",
+                "Recent messages",
+            ),
+            (
+                "Waiting",
+                "Recent messages",
+                "Failed to send · hidden-failed",
+            ),
+        ] {
+            h.click(tab);
+            assert!(h.visible(shown), "{tab} shows {shown}");
+            assert!(!h.visible(hidden), "{tab} hides {hidden}");
+        }
+    }
+
+    #[test]
+    fn the_pane_opens_on_needs_you_even_when_empty() {
+        let mut decided = reply();
+        decided.status = DraftStatus::Sent;
+        let mut h = Harness::new(vec![decided]);
+        h.panel.set_requests(&[watching_request("request-1")]);
+        assert!(h.visible("Nothing needs you."));
+        assert!(h.visible("Hidden:"));
+        assert_eq!(h.panel.tab, Tab::NeedsYou);
+        h.click("1 waiting");
+        assert_eq!(h.panel.tab, Tab::Waiting);
+        h.panel.open();
+        assert_eq!(h.panel.tab, Tab::NeedsYou);
+        h.click("1 handled");
+        assert_eq!(h.panel.tab, Tab::History);
+        h.panel.set_requests(&[]);
+        h.panel.open();
+        assert!(h.visible("1 handled"));
+        assert!(!h.visible("0 waiting"));
+    }
+
+    #[test]
+    fn open_draft_switches_to_the_tab_holding_the_draft() {
+        let mut revising = reply();
+        revising.feedback = Some("Shorter".into());
+        let mut sent = reply();
+        sent.status = DraftStatus::Sent;
+        for (draft, tab) in [
+            (reply(), Tab::NeedsYou),
+            (revising, Tab::Waiting),
+            (sent, Tab::History),
+        ] {
+            let mut h = Harness::new(vec![draft]);
+            h.panel.open();
+            h.panel.open_draft("envoy-draft-1");
+            assert!(h.visible("Selected draft"), "{tab:?}");
+            assert_eq!(h.panel.tab, tab);
+            assert!(!h.panel.scroll_to_draft);
+        }
+    }
+
+    #[test]
+    fn a_draft_paused_on_waiting_is_followed_to_needs_you() {
+        let mut draft = reply();
+        draft.automatic = true;
+        draft.auto_at_ms = Some(i64::MAX);
+        let mut h = Harness::new(vec![draft]);
+        h.click("Waiting");
+        h.menu("Expand all");
+        assert_eq!(
+            h.click("Edit"),
+            Some(DraftAction::Pause("envoy-draft-1".into()))
+        );
+        h.drafts[0].automatic = false;
+        h.drafts[0].auto_at_ms = None;
+        h.frame(vec![]);
+        assert_eq!(h.panel.tab, Tab::NeedsYou);
+        assert!(h.panel.editing.contains("envoy-draft-1"));
+        assert!(h.visible("Selected draft"));
+    }
+
+    #[test]
+    fn keyboard_activation_of_pick_up_and_clear_menu_rows_does_nothing() {
+        let key = |key, pressed| egui::Event::Key {
+            key,
+            physical_key: None,
+            pressed,
+            repeat: false,
+            modifiers: egui::Modifiers::NONE,
+        };
+        for label in ["Pick up open threads", "Clear this tab…"] {
+            let mut h = Harness::new(vec![reply()]);
+            h.click(&icons::DOTS.to_string());
+            let mut reached = false;
+            for _ in 0..20 {
+                let output = h
+                    .frame(vec![key(egui::Key::Tab, true), key(egui::Key::Tab, false)])
+                    .0;
+                let focused = h
+                    .ctx
+                    .memory(|m| m.focused())
+                    .and_then(|id| h.ctx.read_response(id));
+                // The popup itself takes focus too; a row is one row high.
+                if focused
+                    .zip(text_center(&output, label))
+                    .is_some_and(|(row, at)| {
+                        row.rect.contains(at) && row.rect.height() <= crate::ui::tokens::height::MD
+                    })
+                {
+                    reached = true;
+                    break;
+                }
+            }
+            assert!(reached, "Tab reaches {label}");
+            for pressed in [egui::Key::Enter, egui::Key::Space] {
+                let action = h.frame(vec![key(pressed, true), key(pressed, false)]).1;
+                assert_eq!(action, None, "{label} by {pressed:?}");
+                assert!(
+                    h.panel.clear_confirmation.is_none(),
+                    "{label} by {pressed:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn menu_actions_emit_the_same_draft_actions() {
+        let mut h = Harness::new(vec![reply()]);
+        h.panel.set_auto_replies(&[], true);
+        assert_eq!(h.menu("Pick up open threads"), Some(DraftAction::Adopt));
+        assert_eq!(
+            h.menu("Hide handled items"),
+            Some(DraftAction::ClearHandled)
+        );
+        assert_eq!(
+            h.menu("Turn off auto-send"),
+            Some(DraftAction::TurnOffAutoReply)
+        );
+        h.menu("Collapse all");
+        assert!(!h.has_send_button());
+        h.menu("Expand all");
+        let t = h.time;
+        let at = text_center(&h.frame_at(t + 0.1, vec![]).0, "Send").unwrap();
+        h.frame_at(
+            t + 0.2,
+            vec![egui::Event::PointerMoved(at), press(at, true)],
+        );
+        assert!(
+            h.frame_at(t + 0.3, vec![press(at, false)]).1.is_none(),
+            "a menu pick arms the cooldown"
+        );
+        h.panel.set_auto_replies(&[], false);
+        assert!(h.menu("Turn off auto-send").is_none());
+        h.frame(vec![egui::Event::Key {
+            key: egui::Key::Escape,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: egui::Modifiers::NONE,
+        }]);
+        assert!(h.menu("Clear this tab…").is_none());
+        assert!(h.visible("Delete 1 item?"));
+        let t = h.time;
+        let at = text_center(&h.frame_at(t + 0.1, vec![]).0, "Yes, clear").unwrap();
+        h.frame_at(
+            t + 0.2,
+            vec![egui::Event::PointerMoved(at), press(at, true)],
+        );
+        assert!(
+            h.frame_at(t + 0.3, vec![press(at, false)]).1.is_none(),
+            "Yes, clear waits out the cooldown"
+        );
+        assert_eq!(
+            h.click("Yes, clear"),
+            Some(DraftAction::DeleteItems(PanelItems {
+                requests: vec![],
+                drafts: vec!["envoy-draft-1".into()],
+                events: vec![]
+            }))
+        );
+    }
+
     struct Harness {
         ctx: egui::Context,
         panel: DraftsPanel,
@@ -2590,8 +3119,10 @@ mod tests {
             }
         }
 
+        /// Frames 0.35 s apart: the frame `click` finds its target in is past a 600 ms cooldown
+        /// the previous click armed, so the target is enabled when pressed.
         fn frame(&mut self, events: Vec<egui::Event>) -> (egui::FullOutput, Option<DraftAction>) {
-            self.frame_at(self.time + 0.2, events)
+            self.frame_at(self.time + 0.35, events)
         }
 
         fn frame_at(
@@ -2627,6 +3158,12 @@ mod tests {
                 .unwrap_or_else(|| panic!("missing {label}"));
             self.frame(vec![egui::Event::PointerMoved(at), press(at, true)]);
             self.frame(vec![press(at, false)]).1
+        }
+
+        /// Picks `item` from the ⋯ menu.
+        fn menu(&mut self, item: &str) -> Option<DraftAction> {
+            self.click(&icons::DOTS.to_string());
+            self.click(item)
         }
 
         fn visible(&mut self, label: &str) -> bool {
@@ -2678,6 +3215,7 @@ mod tests {
             !h.visible("asks what an alert means"),
             "collapsed by default"
         );
+        h.click("History");
         h.click("Triage");
         let output = h.frame(vec![]).0;
         let y = |label| text_center(&output, label).unwrap().y;
@@ -2706,6 +3244,8 @@ mod tests {
                 ..Default::default()
             });
             let mut h = Harness::new(vec![draft]);
+            h.click("Waiting");
+            h.menu("Expand all");
             let opened = h.click(open);
             assert_eq!(opened.is_some(), open == "Edit", "{open}");
             h.click(target);
@@ -2756,6 +3296,7 @@ mod tests {
         let original = h.drafts[0].text.clone();
         h.drafts[0].feedback = Some("Ask them for a link".into());
         h.drafts[0].revision = 1;
+        h.click("Waiting");
         assert!(h.visible("Waiting for the Envoy to revise"));
         assert_eq!(h.click("Send"), None);
         let question = h.drafts[0].question.clone();
@@ -2775,6 +3316,7 @@ mod tests {
         h.drafts[0].question = None;
         h.drafts[0].text = "Could you send a link?".into();
         h.drafts[0].revision = 2;
+        h.click("Needs you");
         assert!(h.visible("Could you send a link?"));
         assert!(!h.visible("Should we ask for a link?"));
         assert!(!h.visible(&original));
@@ -2792,22 +3334,6 @@ mod tests {
     }
 
     #[test]
-    fn opening_selects_inbox_for_decisions_and_outbox_otherwise() {
-        let mut h = Harness::new(vec![reply()]);
-        assert!(h.visible("Send"));
-        h.click("Outbox");
-        assert!(!h.has_send_button());
-        h.panel.open(&h.drafts);
-        assert!(h.visible("Send"));
-        h.drafts[0].status = DraftStatus::Sent;
-        h.panel.open(&h.drafts);
-        assert!(h.visible("Decisions (1)"));
-        assert!(!h.has_send_button());
-        let mut empty = Harness::new(vec![]);
-        assert!(empty.visible("Decisions (0)"));
-    }
-
-    #[test]
     fn draft_link_scrolls_to_highlight_and_decided_or_missing_targets_are_safe() {
         let drafts: Vec<_> = (0..8)
             .map(|i| {
@@ -2817,7 +3343,7 @@ mod tests {
             })
             .collect();
         let mut h = Harness::new(drafts);
-        h.panel.open(&[]);
+        h.panel.open();
         h.panel.open_draft("envoy-draft-7");
         let mut visible_highlight = false;
         for _ in 0..10 {
@@ -2831,7 +3357,7 @@ mod tests {
                 }
             }
         }
-        assert!(h.panel.tab == Some(Tab::Inbox));
+        assert_eq!(h.panel.tab, Tab::NeedsYou);
         assert!(
             visible_highlight,
             "the selected card must scroll into the visible clip"
@@ -2849,12 +3375,12 @@ mod tests {
         assert!(h.visible("This draft is no longer available."));
         assert!(h.panel.highlighted_draft.is_none());
         assert!(!h.panel.scroll_to_draft);
-        h.click("Outbox");
+        h.click("Needs you");
         assert!(!h.visible("This draft is no longer available."));
     }
 
     #[test]
-    fn instruction_and_approval_trail_render_on_request_and_outbox_cards() {
+    fn instruction_and_approval_trail_render_on_request_and_history_cards() {
         use crate::envoy::{
             drafts::RequestLink,
             requests::{ReachOut, Requester, Requests},
@@ -2909,8 +3435,10 @@ mod tests {
             "Approved by {} in Stronghold at {time}",
             crate::user::name()
         );
+        h.click("Waiting");
+        h.menu("Expand all");
         assert!(h.visible(&trail));
-        h.click("Outbox");
+        h.click("History");
         assert!(h.visible(&trail));
         assert!(h.visible(&claim));
     }
@@ -2939,6 +3467,8 @@ mod tests {
         draft.automatic = true;
         draft.auto_at_ms = Some(crate::control::server::now_ms() + 120_000);
         let mut h = Harness::new(vec![draft]);
+        h.click("Waiting");
+        h.menu("Expand all");
         assert!(h.visible("Asked by") && h.visible("Build dwarf"));
         assert!(h.visible("C123 · reply in thread"));
         assert!(h.visible("Review abc012def at 12:34"));
@@ -2962,7 +3492,7 @@ mod tests {
     }
 
     #[test]
-    fn adopted_orphan_opens_inbox_and_offers_keep_and_close() {
+    fn adopted_orphan_needs_you_and_offers_keep_and_close() {
         use crate::envoy::requests::{Requests, Thread};
         let dir = tempfile::tempdir().unwrap();
         let mut requests = Requests::load(dir.path().join("requests.json")).unwrap();
@@ -2996,7 +3526,7 @@ mod tests {
             .unwrap();
         h.panel.set_requests(requests.all());
         assert!(!h.visible("Asked by unknown"));
-        h.click("Outbox");
+        h.click("History");
         assert!(h.visible("Asked by unknown"));
     }
 
@@ -3053,6 +3583,7 @@ mod tests {
             });
             assert!(h.frame(events.into()).1.is_none());
         }
+        h.click("Needs you");
         let at = text_center(&h.frame(vec![]).0, "Yes, route here").unwrap();
         let button = |pressed| egui::Event::PointerButton {
             pos: at,
@@ -3091,7 +3622,7 @@ mod tests {
     }
 
     #[test]
-    fn failed_delivery_stays_in_inbox_until_dismissed_and_remains_in_outbox() {
+    fn failed_delivery_needs_you_until_hidden_then_history() {
         let mut h = Harness::new(vec![reply()]);
         assert!(matches!(h.click("Send"), Some(DraftAction::Approve { .. })));
         h.drafts[0].status = DraftStatus::Failed;
@@ -3099,7 +3630,7 @@ mod tests {
         h.panel.result(&h.drafts[0].id, Ok(()));
         assert!(h.visible("Network unavailable"));
         assert!(!h.has_send_button());
-        h.panel.open(&h.drafts);
+        h.panel.open();
         assert!(h.visible("Network unavailable"));
         assert_eq!(
             h.click("Hide"),
@@ -3108,11 +3639,10 @@ mod tests {
         h.panel
             .set_cleanup(&BTreeSet::from([h.drafts[0].id.clone()]));
         assert!(!h.visible("Network unavailable"));
-        assert!(h.visible("No decisions waiting for you."));
-        h.panel.open(&h.drafts);
-        assert!(h.visible("Decisions (1)"));
+        assert!(h.visible("Nothing needs you."));
+        h.click("1 handled");
         assert!(h.visible("Network unavailable"));
-        h.click("Inbox");
+        h.click("Needs you");
         assert!(!h.visible("Network unavailable"));
     }
 
@@ -3141,42 +3671,35 @@ mod tests {
         );
         h.panel.set_cleanup(&BTreeSet::from(["task-1".into()]));
         assert!(!h.visible("Task recorded in dry run; not sent to the King."));
-        h.click("Outbox");
+        h.click("History");
         assert!(h.visible("Task recorded in dry run; not sent to the King."));
     }
 
     #[test]
-    fn outbox_keeps_expansion_when_items_arrive_and_orders_by_decision_time() {
+    fn history_lists_newest_first_under_a_heading_per_day() {
         let mut older = reply();
         older.status = DraftStatus::Rejected;
         older.updated_ms = 10;
         let mut h = Harness::new(vec![older.clone()]);
+        h.click("History");
         assert!(h.visible("Visible reply"));
-        h.click("Decisions (1)");
-        assert!(!h.visible("Visible reply"));
         let mut newer = older.clone();
         newer.id = "second".into();
         newer.text = "New decision".into();
         newer.updated_ms = 20;
         h.drafts.push(newer);
-        assert!(h.visible("Decisions (2)"));
-        assert!(!h.visible("New decision"));
-        h.click("Decisions (2)");
-        assert!(h.visible("New decision"));
         let mut latest = older;
         latest.id = "third".into();
         latest.text = "Latest decision".into();
-        latest.updated_ms = 30;
+        latest.updated_ms = crate::control::server::now_ms();
         h.drafts.insert(0, latest);
         let output = h.frame(vec![]).0;
-        assert!(
-            text_center(&output, "Latest decision").unwrap().y
-                < text_center(&output, "New decision").unwrap().y
-        );
-        assert!(
-            text_center(&output, "New decision").unwrap().y
-                < text_center(&output, "Visible reply").unwrap().y
-        );
+        let y = |label: &str| text_center(&output, label).unwrap().y;
+        let older_day = timestamps::day(Some(10)).to_uppercase();
+        assert!(y("TODAY") < y("Latest decision"));
+        assert!(y("Latest decision") < y(&older_day));
+        assert!(y(&older_day) < y("New decision"));
+        assert!(y("New decision") < y("Visible reply"));
     }
 
     #[test]
@@ -3200,10 +3723,10 @@ mod tests {
                 email: None,
             });
         }
-        h.click("Inbox");
+        h.click("Waiting");
         assert!(h.visible("Recent messages"));
         assert!(!h.visible("Latest message"));
-        assert!(h.click("Expand all").is_none());
+        assert!(h.menu("Expand all").is_none());
         let output = h.frame(vec![]).0;
         assert!(
             text_center(&output, "Latest message").unwrap().y
@@ -3221,7 +3744,7 @@ mod tests {
     }
 
     #[test]
-    fn inbox_cleanup_buttons_return_persistable_actions() {
+    fn menu_cleanup_actions_are_persistable() {
         let mut h = Harness::new(vec![]);
         let event: crate::envoy::channel::InboundEvent =
             serde_json::from_value(serde_json::json!({
@@ -3230,12 +3753,12 @@ mod tests {
             }))
             .unwrap();
         h.inbox.insert(event.clone());
-        h.click("Inbox");
+        h.click("Waiting");
         assert_eq!(
-            h.click("Hide handled items"),
+            h.menu("Hide handled items"),
             Some(DraftAction::ClearHandled)
         );
-        h.click("Expand all");
+        h.menu("Expand all");
         assert!(h.visible("Queued event"));
         assert_eq!(h.click("Hide"), Some(DraftAction::DismissEvent(event.id())));
         h.inbox.resolve([event.id()]);
@@ -3532,8 +4055,11 @@ mod tests {
         let mut automatic = reply();
         automatic.automatic = true;
         automatic.auto_at_ms = Some(crate::control::server::now_ms() + 120_000);
+        let mut h = Harness::new(vec![automatic]);
+        h.click("Waiting");
+        h.menu("Expand all");
         assert!(
-            Harness::new(vec![automatic]).visible(&footers[0]),
+            h.visible(&footers[0]),
             "Send ends automatic approval, so the box shows the approved footer"
         );
     }
