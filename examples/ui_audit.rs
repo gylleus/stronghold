@@ -1330,12 +1330,15 @@ fn shell(shooter: &Shooter, dark: bool) {
             .unwrap_or_default();
         for (pane, button) in &chrome.menus {
             if *pane == Pane::Conversation {
-                let tabs_right = viewer
+                let Some(tabs_right) = viewer
                     .tab_rects
                     .iter()
                     .filter(|(tab, _)| king.contains(tab))
                     .map(|(_, rect)| rect.right())
-                    .fold(f32::NEG_INFINITY, f32::max);
+                    .reduce(f32::max)
+                else {
+                    continue;
+                };
                 let area = egui::Rect::from_min_max(
                     egui::pos2(tabs_right + 12.0, button.rect.top()),
                     egui::pos2(button.rect.left() - 4.0, button.rect.bottom()),

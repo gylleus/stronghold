@@ -1906,6 +1906,15 @@ mod tests {
             crate::ui::test_util::texts(&output).is_empty(),
             "nothing when it doesn't fit"
         );
+        let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
+            strip(70.0)(ui);
+        });
+        output.textures_delta.clear();
+        let narrow = crate::ui::test_util::texts(&output);
+        assert!(
+            narrow.iter().any(|t| t == "ready") && !narrow.contains(&plus),
+            "the + goes first: {narrow:?}"
+        );
 
         let menu = |docked: bool| {
             move |ui: &mut Ui| king_menu(ui, &SessionState::Ready, false, false, docked)

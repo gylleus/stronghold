@@ -1,13 +1,13 @@
 //! The King pane's header; rarely used actions sit in its overflow menu. In a dock, the tab
 //! strip carries the state, New chat and the menu instead.
 
-use eframe::egui::{self, Align, Layout, Rect, Sense, Ui, UiBuilder, pos2, vec2};
+use eframe::egui::{self, Align, Layout, Rect, Response, Sense, Ui, UiBuilder, pos2, vec2};
 
 use super::{ChatAction, ChatView, can_compact};
 use crate::chat::SessionState;
 use crate::ui::icons;
 use crate::ui::kit::{self, Face, Kind};
-use crate::ui::tokens::{self, Tone, Weight, space, ty};
+use crate::ui::tokens::{self, Tone, Weight, height, space, ty};
 
 const HEIGHT: f32 = 52.0;
 
@@ -120,34 +120,39 @@ pub fn king_strip(
     running: bool,
     model: Option<&str>,
 ) -> Option<ChatAction> {
-    let draw = |ui: &mut Ui| {
+    // Short of room, the + goes first (New chat is in the menu too), then the pill.
+    let draw = |ui: &mut Ui, plus: bool| {
         ui.spacing_mut().item_spacing.x = space::SM;
         let (text, tone) = state_look(state, running);
         kit::pill(ui, tone, true, &text).on_hover_text(state_hover(state, model));
-        ui.add(kit::icon_button(icons::PLUS).small())
+        plus && ui
+            .add(kit::icon_button(icons::PLUS).small())
             .on_hover_text("New chat")
             .clicked()
     };
     let ltr = Layout::left_to_right(Align::Center);
-    let mut probe = ui.new_child(
-        UiBuilder::new()
-            .max_rect(area)
-            .layout(ltr)
-            .sizing_pass()
-            .invisible(),
-    );
-    draw(&mut probe);
-    let width = probe.min_rect().width();
-    if width > area.width() {
-        return None;
-    }
+    let width = |ui: &mut Ui, plus: bool| {
+        let mut probe = ui.new_child(
+            UiBuilder::new()
+                .max_rect(area)
+                .layout(ltr)
+                .sizing_pass()
+                .invisible(),
+        );
+        draw(&mut probe, plus);
+        probe.min_rect().width()
+    };
+    let (plus, width) = [true, false]
+        .into_iter()
+        .map(|plus| (plus, width(ui, plus)))
+        .find(|(_, width)| *width <= area.width())?;
     let placed = Rect::from_min_max(pos2(area.right() - width, area.top()), area.max);
     let mut strip = ui.new_child(UiBuilder::new().max_rect(placed).layout(ltr));
-    draw(&mut strip).then_some(ChatAction::NewChat)
+    draw(&mut strip, plus).then_some(ChatAction::NewChat)
 }
 
-/// The King's actions as `···` menu items, and the one picked. `docked`: the strip has no New
-/// chat button or Auto switch of the header's, so the menu carries them.
+/// The King's actions as `···` menu items, and the one picked. `docked`: there is no header
+/// row, so the menu also carries New chat and Auto, styled as the dock's pane menu.
 pub fn king_menu(
     ui: &mut Ui,
     state: &SessionState,
@@ -164,18 +169,15 @@ pub fn king_menu(
     {
         pick = Some(ChatAction::NewChat);
     }
-    if ui
-        .add_enabled(
-            can_compact(state, running),
-            egui::Button::new("Compact conversation"),
-        )
+    let compact = can_compact(state, running);
+    if menu_item(ui, docked, icons::SCROLL, "Compact conversation", compact)
         .on_hover_text("Send /compact: the King summarizes the conversation so far")
         .on_disabled_hover_text("Wait for the King to finish this turn")
         .clicked()
     {
         pick = Some(ChatAction::Compact);
     }
-    if running && ui.button("Stop this turn").clicked() {
+    if running && menu_item(ui, docked, icons::STOP, "Stop this turn", true).clicked() {
         pick = Some(ChatAction::Interrupt);
     }
     if docked {
@@ -184,12 +186,38 @@ pub fn king_menu(
             pos2(item.rect.right() - space::SM - 16.0, item.rect.center().y),
             vec2(32.0, 18.0),
         );
-        let toggle = ui.put(switch, |ui: &mut Ui| kit::toggle(ui, auto_mode));
-        if item.clicked() || toggle.clicked() {
+        // A child, so the switch doesn't move the menu's cursor.
+        let mut child = ui.new_child(UiBuilder::new().max_rect(switch));
+        if kit::toggle(&mut child, auto_mode).clicked() || item.clicked() {
             pick = Some(ChatAction::SetAutoMode(!auto_mode));
         }
     }
     pick
+}
+
+/// A menu item: a plain button among the dock's pane-menu items, else a kit row with its icon.
+fn menu_item(ui: &mut Ui, docked: bool, glyph: char, label: &str, enabled: bool) -> Response {
+    if docked {
+        return ui.add_enabled(enabled, egui::Button::new(label));
+    }
+    let t = tokens::of(ui);
+    ui.add_enabled_ui(enabled, |ui| {
+        kit::row(
+            ui,
+            kit::Row {
+                title: label,
+                subtitle: None,
+                selected: false,
+                hovered: false,
+                height: height::MD,
+            },
+            |ui| {
+                kit::icon_text(ui, glyph, 16.0, t.p.text_secondary);
+            },
+            |_| {},
+        )
+    })
+    .inner
 }
 
 /// The session state's label and tone.
