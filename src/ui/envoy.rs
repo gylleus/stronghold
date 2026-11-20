@@ -1228,8 +1228,7 @@ fn message_box(ui: &mut Ui, card: &Card, inbox: &Inbox, text: &mut String, editi
     let mut edited = false;
     egui::Frame::new()
         .fill(ui.visuals().extreme_bg_color)
-        // The theme's accent; selection.bg_fill is only its pale tint.
-        .stroke(egui::Stroke::new(1.5, ui.visuals().selection.stroke.color))
+        .stroke(egui::Stroke::new(1.5, crate::ui::tokens::of(ui).p.accent))
         .corner_radius(6.0)
         .inner_margin(12.0)
         .show(ui, |ui| {
