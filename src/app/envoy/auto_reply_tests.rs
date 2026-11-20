@@ -1855,3 +1855,170 @@ fn a_task_approval_prefix_inside_slack_never_grants_authority() {
     assert!(!draft.verified_decision());
     assert!(draft.auto_reply.unwrap().hold.is_some());
 }
+
+fn slack_write(settings: &EnvoySettings, write: bool) -> EnvoySettings {
+    let mut settings = settings.clone();
+    settings.sources.slack.write = write;
+    settings
+}
+
+fn approve(r: &mut Rig, id: &str) -> Result<bool, String> {
+    let d = r.core.drafts().iter().find(|d| d.id == id).unwrap().clone();
+    r.core
+        .panel_action(
+            crate::ui::envoy::DraftAction::Approve {
+                id: d.id,
+                revision: d.revision,
+                text: d.text,
+            },
+            false,
+            |_| false,
+        )
+        .1
+}
+
+#[test]
+fn slack_write_off_refuses_every_automatic_reply_path() {
+    use crate::envoy::settings::{ApprovalMode, Policy, Source};
+    let mut verified = 0;
+    for ruling in [true, false] {
+        for facts in [true, false] {
+            for wildcard in [true, false] {
+                for grant in [false, true] {
+                    let case = (ruling, facts, wildcard, grant);
+                    let rig = || {
+                        let mut r = Rig::with(ruling);
+                        r.core.settings.auto_reply_facts = facts;
+                        if wildcard {
+                            r.core.settings.policies = vec![Policy {
+                                destination: "*".into(),
+                                mode: ApprovalMode::Auto { veto_secs: 0 },
+                            }];
+                        }
+                        let mut args = r.args();
+                        if grant {
+                            r.deliver_answer("text", true);
+                            args["text"] =
+                                json!(format!("{} chose read-only.", crate::user::name()));
+                        }
+                        (r, args)
+                    };
+                    // Write turned off while the reply verifies: auto_send holds it.
+                    let (mut r, args) = rig();
+                    let reply = r.request(args.clone()).unwrap();
+                    let verifying = reply.auto_reply.as_ref().unwrap().verifying;
+                    if verifying {
+                        verified += 1;
+                        r.core.settings.sources.slack.write = false;
+                        r.settle(|c| !c.drafts()[0].auto_reply.as_ref().unwrap().verifying);
+                        r.core.auto_approve(i64::MAX).unwrap();
+                        let d = &r.core.drafts()[0];
+                        assert_eq!(d.status, DraftStatus::Pending, "{case:?}");
+                        assert!(d.auto_at_ms.is_none() && !d.automatic, "{case:?}");
+                        assert_eq!(d.hold.as_deref(), Some(Source::Slack.held()), "{case:?}");
+                    }
+                    assert!(r.fake.sent.lock().unwrap().is_empty(), "{case:?}");
+                    // Write off before the draft: refused, and the event's one shot is kept.
+                    let (mut r, args) = rig();
+                    let on = r.core.settings.clone();
+                    r.core.configure(slack_write(&on, false)).unwrap();
+                    assert_eq!(
+                        r.request(args.clone()),
+                        Err(Source::Slack.refusal()),
+                        "{case:?}"
+                    );
+                    assert!(r.core.drafts().is_empty(), "{case:?}");
+                    r.core.configure(on).unwrap();
+                    let again = r.request(args).unwrap();
+                    assert_eq!(again.auto_reply.unwrap().verifying, verifying, "{case:?}");
+                    assert!(r.fake.sent.lock().unwrap().is_empty(), "{case:?}");
+                }
+            }
+        }
+    }
+    assert!(verified >= 8, "most rules verify with write on: {verified}");
+}
+
+#[test]
+fn slack_write_off_holds_scheduled_and_queued_replies_until_write_returns() {
+    use crate::envoy::settings::Source;
+    for ruling in [true, false] {
+        // The due-time re-check refuses a send scheduled before write went off.
+        let mut r = Rig::with(ruling);
+        let d = r.scheduled();
+        r.core.settings.sources.slack.write = false;
+        r.core.auto_approve(d.auto_at_ms.unwrap()).unwrap();
+        r.core.settings.sources.slack.write = true;
+        assert_eq!(r.core.drafts()[0].status, DraftStatus::Pending);
+        assert!(r.core.drafts()[0].auto_at_ms.is_none());
+
+        // Turning write off holds a scheduled draft; approval waits until write is back.
+        let mut r = Rig::with(ruling);
+        let d = r.scheduled();
+        let on = r.core.settings.clone();
+        r.core.configure(slack_write(&on, false)).unwrap();
+        let held = r.core.drafts()[0].clone();
+        assert_eq!(held.status, DraftStatus::Pending);
+        assert!(held.auto_at_ms.is_none() && !held.automatic);
+        assert_eq!(held.hold.as_deref(), Some(Source::Slack.held()));
+        assert_eq!(r.core.auto_replies()[0].status, Status::Cancelled);
+        assert_eq!(
+            approve(&mut r, &d.id),
+            Err(Source::Slack.approval_refused().into())
+        );
+        assert_eq!(
+            r.core.envoy_approve(&d.id, None, false, |_| false),
+            Err(Source::Slack.approval_refused().into())
+        );
+        assert_eq!(r.core.drafts()[0], held, "a refused click changes nothing");
+        r.core.configure(on).unwrap();
+        approve(&mut r, &d.id).unwrap();
+        r.settle(|c| c.drafts()[0].status == DraftStatus::Sent);
+        assert_eq!(r.fake.sent.lock().unwrap().len(), 1);
+
+        // Sends already queued, automatic or approved by hand, are cancelled back to pending.
+        for manual in [false, true] {
+            let mut r = Rig::with(ruling);
+            let id = if manual {
+                let mut args = r.args();
+                args["auto_reply"] = json!(false);
+                r.request(args).unwrap().id
+            } else {
+                r.scheduled().id
+            };
+            let (entered, release) = r.fake.pause("auth.test");
+            r.core
+                .worker()
+                .unwrap()
+                .submit(Work::VerifyAutoReply {
+                    id: "barrier".into(),
+                    revision: 0,
+                    event: r.event.clone(),
+                })
+                .unwrap();
+            entered.recv_timeout(Duration::from_secs(5)).unwrap();
+            if manual {
+                approve(&mut r, &id).unwrap();
+            } else {
+                let due = r.core.drafts()[0].auto_at_ms.unwrap();
+                r.core.auto_approve(due).unwrap();
+            }
+            assert_eq!(r.core.drafts()[0].status, DraftStatus::Approved);
+            let on = r.core.settings.clone();
+            r.core.configure(slack_write(&on, false)).unwrap();
+            if manual {
+                // Write is back before the worker answers; the manual send still needs a click.
+                r.core.configure(on).unwrap();
+            }
+            release.send(()).unwrap();
+            r.settle(|c| c.drafts()[0].status == DraftStatus::Pending);
+            let held = &r.core.drafts()[0];
+            assert_eq!(held.hold.as_deref(), Some(Source::Slack.held()), "{manual}");
+            assert!(
+                held.approved_at.is_none() && held.approved_by.is_none(),
+                "{manual}"
+            );
+            assert!(r.fake.sent.lock().unwrap().is_empty(), "{manual}");
+        }
+    }
+}

@@ -1123,6 +1123,9 @@ impl DraftQueue {
             }
             if acknowledged && d.status == DraftStatus::Approved {
                 d.status = DraftStatus::Pending;
+                // A cancelled manual send needs a new approval.
+                d.approved_at = None;
+                d.approved_by = None;
             }
             if d.status == DraftStatus::Pending {
                 d.invalidate_auto_reply(reason);

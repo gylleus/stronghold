@@ -60,6 +60,13 @@ impl AppEnvoy {
         }
     }
 
+    /// Refuses a route to a read-only source.
+    pub(super) fn check_route(&self, args: &Value) -> Result<(), String> {
+        args["conversation"]
+            .as_str()
+            .map_or(Ok(()), |c| self.settings.check_write(c))
+    }
+
     pub(super) fn route(
         &mut self,
         args: &Value,
@@ -67,6 +74,7 @@ impl AppEnvoy {
     ) -> Result<Value, String> {
         let conversation = destination.conversation.as_str();
         self.reconcile_requests()?;
+        self.settings.check_write(conversation)?;
         crate::envoy::requests::refuse_user(conversation, &self.settings.user_id)?;
         crate::envoy::slack::validate_conversation(conversation)?;
         let request = self.requests_mut()?.get(required(args, "id")?)?.clone();

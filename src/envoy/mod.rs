@@ -10,6 +10,7 @@ pub mod context;
 pub mod control;
 pub mod drafts;
 pub mod facts;
+pub mod gmail_client;
 pub mod inbox;
 pub mod ledger;
 pub mod matching;

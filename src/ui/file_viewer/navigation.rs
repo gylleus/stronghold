@@ -51,6 +51,7 @@ impl Reader {
     }
 
     pub(super) fn suspend(&mut self) {
+        self.browser_on_load = false;
         self.save_place();
         self.document = None;
         self.texture = None;

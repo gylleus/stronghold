@@ -4,6 +4,7 @@ mod document;
 #[cfg(test)]
 mod folder_tests;
 mod folders;
+mod html;
 mod images;
 mod navigation;
 #[cfg(test)]
@@ -54,6 +55,7 @@ struct Reader {
     sidebar: Option<Box<Reader>>,
     sidebar_focused: bool,
     new_tab: Option<Location>,
+    browser_on_load: bool,
     history: Vec<Location>,
     history_index: usize,
 }
@@ -68,7 +70,9 @@ impl Reader {
             }
             self.history_index = self.history.len() - 1;
         }
+        let browser_on_load = location.line.is_none() && html::is_document(&location.path);
         self.load(ctx, location);
+        self.browser_on_load = browser_on_load;
     }
 
     fn history_step(&mut self, ctx: &egui::Context, forward: bool) {
@@ -84,6 +88,7 @@ impl Reader {
     }
 
     fn load(&mut self, ctx: &egui::Context, location: Location) {
+        self.browser_on_load = false;
         self.save_place();
         self.place = self
             .saved
@@ -158,6 +163,7 @@ impl Reader {
 
     pub fn show(&mut self, ui: &mut Ui) {
         self.tick(ui.ctx());
+        self.dispatch_html_open(ui.ctx());
         ui.horizontal(|ui| {
             let input = ui.add(
                 egui::TextEdit::singleline(&mut self.input)
@@ -216,7 +222,13 @@ impl Reader {
                 if ui.button("Reveal in Finder").clicked() {
                     self.system_action(&location.path, true);
                 }
-                if ui.button("Open in default app").clicked() {
+                if self.document.as_ref().is_some_and(|d| d.html) {
+                    if ui.button("Open in browser").clicked() {
+                        self.open_html_browser(ui.ctx());
+                    }
+                    ui.selectable_value(&mut self.place.source, false, "Overview");
+                    ui.selectable_value(&mut self.place.source, true, "Source");
+                } else if ui.button("Open in default app").clicked() {
                     self.system_action(&location.path, false);
                 }
                 if self.document.as_ref().is_some_and(|d| d.markdown.is_some()) {
@@ -279,6 +291,19 @@ impl Reader {
             }
             return;
         };
+        if document.html {
+            if !self.place.source {
+                ui.add_space(16.0);
+                ui.heading("HTML document");
+                ui.label("HTML opens in your default web browser for full layout and styling.");
+                ui.label("Use Open in browser to open it again, or Source to inspect it here.");
+                return;
+            }
+            if let Some(error) = &document.source_error {
+                ui.colored_label(ui.visuals().error_fg_color, error);
+                return;
+            }
+        }
         if let Some(directory) = &document.directory {
             if let Some(open) = directory.show(ui, &mut self.place.folder, self.revision, false) {
                 if open.new_tab {
@@ -352,7 +377,14 @@ impl Reader {
                                 .monospace()
                                 .weak(),
                         );
-                        super::file_links::text_with_wrap(ui, text, true, false);
+                        if document.html {
+                            ui.add(
+                                egui::Label::new(RichText::new(text).monospace())
+                                    .wrap_mode(egui::TextWrapMode::Extend),
+                            );
+                        } else {
+                            super::file_links::text_with_wrap(ui, text, true, false);
+                        }
                     });
                 }
             });
