@@ -449,7 +449,7 @@ pub const ACTIONS: &[Action] = &[
         "open_reports",
         "Open Reports",
         "reports to-dos todo for karl questions blockers closed sessions",
-        None,
+        Some("⌘⇧R"),
     ),
 ];
 
@@ -531,6 +531,7 @@ pub fn shortcut(id: ActionId, cx: &ActionContext) -> Option<String> {
         Dispatch::OpenChat => Some(KeyCommand::ToggleChat),
         Dispatch::ReviewQueue => Some(KeyCommand::ToggleReviews),
         Dispatch::OpenSettings => Some(KeyCommand::OpenSettings),
+        Dispatch::OpenReports => Some(KeyCommand::OpenReports),
         _ => None,
     };
     if let Some(command) = command {
@@ -796,6 +797,7 @@ mod tests {
                 Dispatch::OpenChat => command == KeyCommand::ToggleChat,
                 Dispatch::ReviewQueue => command == KeyCommand::ToggleReviews,
                 Dispatch::OpenSettings => command == KeyCommand::OpenSettings,
+                Dispatch::OpenReports => command == KeyCommand::OpenReports,
                 _ => false,
             });
             let action = action.unwrap_or_else(|| panic!("no palette action for {command:?}"));

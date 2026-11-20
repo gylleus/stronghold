@@ -1,12 +1,12 @@
 //! The Settings window: the sections grouped in a nav on the left, the chosen section's cards
 //! of settings on the right and a save bar under them. It owns the settings file: every save
 //! writes the whole file with the edited section replaced. Opened from the top bar's gear, the
-//! palette's "Settings…" and ⌘,; the "Whip…" button and "Whip settings…" open it on the Whip
-//! section.
+//! palette's "Settings…" and ⌘,; the top bar's whip button and "Whip settings…" open it on the
+//! Whip section.
 
 pub mod art;
 pub mod envoy;
-mod form;
+pub(crate) mod form;
 pub mod general;
 pub mod gmail;
 pub mod inspector;
@@ -372,12 +372,12 @@ impl SettingsPane {
         self.open = true;
     }
 
-    /// Opens the window on the Whip section (the old whip window's entry points).
+    /// Opens the window on the Whip section.
     pub fn open_window(&mut self) {
         self.open_section(Section::Whip);
     }
 
-    /// Opens the window on the section it showed last (gear button, ⌘,, "Settings…").
+    /// Opens the window on the section it showed last (the gear, ⌘,, "Settings…").
     pub fn open_settings(&mut self) {
         self.open_section(self.section);
     }
@@ -406,29 +406,6 @@ impl SettingsPane {
         }
     }
 
-    /// Top-bar gear that opens the window.
-    pub fn gear_button(&mut self, ui: &mut egui::Ui) {
-        if ui
-            .button("⚙")
-            .on_hover_text(format!(
-                "Settings: King model, whip, voice, keyboard, paths ({})",
-                self.bindings
-                    .label(crate::ui::keys::KeyCommand::OpenSettings)
-            ))
-            .clicked()
-        {
-            self.open_settings();
-        }
-    }
-
-    /// Top-bar "Whip…" button plus mode badge; opens the window on the Whip section.
-    pub fn button(&mut self, ui: &mut egui::Ui) {
-        if ui.button("Whip…").clicked() {
-            self.open_window();
-        }
-        whip::mode_badge(ui, &self.applied.whip);
-    }
-
     /// Draws the window if open.
     pub fn show(&mut self, ctx: &egui::Context, cx: &PaneContext<'_>) -> PaneOutput {
         let mut out = PaneOutput::default();
@@ -441,9 +418,7 @@ impl SettingsPane {
         let size = egui::vec2(880.0, 840.0)
             .min(screen.size() - egui::vec2(48.0, 48.0))
             .max(MIN_SIZE);
-        let frame = egui::Frame::window(&ctx.global_style())
-            .fill(t.p.panel)
-            .inner_margin(0);
+        let frame = kit::window_frame(ctx);
         let mut open = true;
         let mut footer = FooterAction::default();
         // egui keeps a window's size by id; a new id starts at this default size.

@@ -761,27 +761,10 @@ fn repo_hover(group: &RepoView) -> String {
     )
 }
 
-/// How a node state reads in the sidebar's dots.
-pub(crate) fn state_tone(state: NodeState) -> Tone {
-    match state {
-        NodeState::Working => Tone::Info,
-        NodeState::NeedsInput => Tone::Warning,
-        NodeState::Stalled | NodeState::Failed => Tone::Danger,
-        NodeState::Done => Tone::Success,
-        NodeState::Idle => Tone::Neutral,
-    }
-}
-
 /// A state dot in a fixed 10 pt slot; working dots get the soft halo.
 fn state_dot(ui: &mut Ui, state: Option<NodeState>) {
-    let tone = state.map_or(Tone::Neutral, state_tone);
-    if state == Some(NodeState::Working) {
-        kit::live_dot(ui, tone);
-    } else {
-        ui.add_space(1.0);
-        kit::dot(ui, tone);
-        ui.add_space(1.0);
-    }
+    let tone = state.map_or(Tone::Neutral, kit::state_tone);
+    kit::state_dot(ui, tone, state == Some(NodeState::Working));
 }
 
 /// A repo's loose terminals; clicking one selects it and pans onto it.

@@ -965,7 +965,7 @@ fn pane_header(
     response: &mut TerminalPanelResponse,
 ) {
     let Header { node, handle, .. } = *header;
-    let tone = state_tone(node.state);
+    let tone = kit::state_tone(node.state);
     let narrow = ui.available_width() < ACTIONS_INLINE_MIN_WIDTH;
     // Right to left, so a cluster reads pill, Open in Orca, ···, ×.
     let cluster = |ui: &mut egui::Ui, height: f32| {
@@ -1313,17 +1313,6 @@ fn status_row(ui: &mut egui::Ui, lead: Lead, text: &str) -> egui::Response {
         .inner
     })
     .inner
-}
-
-/// The tone a node state shows in: avatar, pill.
-fn state_tone(state: NodeState) -> Tone {
-    match state {
-        NodeState::Working => Tone::Info,
-        NodeState::Idle => Tone::Neutral,
-        NodeState::NeedsInput => Tone::Warning,
-        NodeState::Stalled | NodeState::Failed => Tone::Danger,
-        NodeState::Done => Tone::Success,
-    }
 }
 
 /// Up to two initials: the first letter or digit of the label's first two words.
@@ -1683,7 +1672,12 @@ fn attributes(
 
             key(ui, "state");
             ui.horizontal(|ui| {
-                kit::pill(ui, state_tone(node.state), true, state_label(node.state));
+                kit::pill(
+                    ui,
+                    kit::state_tone(node.state),
+                    true,
+                    state_label(node.state),
+                );
             });
             ui.end_row();
 
@@ -3448,7 +3442,7 @@ mod tests {
             (NodeState::Failed, Tone::Danger),
             (NodeState::Done, Tone::Success),
         ] {
-            assert_eq!(state_tone(state), tone, "{state:?}");
+            assert_eq!(kit::state_tone(state), tone, "{state:?}");
         }
         for (label, letters) in [
             ("Dvalin Copperkey", "DC"),

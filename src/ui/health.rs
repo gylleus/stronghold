@@ -1,20 +1,19 @@
 //! The health menu the status bar opens: the list of checks, each with what was found and a
 //! one-line fix.
 
-use eframe::egui::{self, Color32, RichText, Ui};
+use eframe::egui::Ui;
 
 use crate::health::{HealthReport, Level};
+use crate::ui::kit;
+use crate::ui::tokens::{self, Tone, space, ty};
 
-/// Green of a passing check (as the review queue's passing CI).
-const OK_GREEN: Color32 = Color32::from_rgb(0x2d, 0xa4, 0x4e);
-
-/// The color of a level.
-pub fn level_color(level: Level, ui: &Ui) -> Color32 {
+/// The tone of a level.
+pub fn level_tone(level: Level) -> Tone {
     match level {
-        Level::Ok => OK_GREEN,
-        Level::Off => ui.visuals().weak_text_color(),
-        Level::Warn => ui.visuals().warn_fg_color,
-        Level::Error => ui.visuals().error_fg_color,
+        Level::Ok => Tone::Success,
+        Level::Off => Tone::Neutral,
+        Level::Warn => Tone::Warning,
+        Level::Error => Tone::Danger,
     }
 }
 
@@ -28,30 +27,33 @@ pub enum HealthAction {
 
 /// The checks, then "Check now" and "Open log"; returns what was clicked.
 pub fn menu(ui: &mut Ui, report: &HealthReport, now_ms: i64) -> Option<HealthAction> {
+    let t = tokens::of(ui);
     let mut action = None;
     ui.set_min_width(360.0);
-    ui.strong("Health");
-    ui.add_space(4.0);
-    egui::Grid::new("health_checks")
-        .num_columns(2)
-        .spacing([8.0, 6.0])
-        .show(ui, |ui| {
-            for check in &report.checks {
-                ui.label(RichText::new("●").color(level_color(check.level, ui)));
-                ui.vertical(|ui| {
-                    ui.horizontal(|ui| {
-                        ui.strong(&check.name);
-                        ui.label(RichText::new(&check.detail).weak());
-                    });
-                    if let Some(fix) = &check.fix {
-                        ui.label(RichText::new(format!("Fix: {fix}")).small());
-                    }
+    ui.spacing_mut().item_spacing.y = space::SM;
+    kit::caption(ui, "Health");
+    for check in &report.checks {
+        ui.vertical(|ui| {
+            ui.spacing_mut().item_spacing.y = space::XXS;
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = space::SM;
+                kit::dot(ui, level_tone(check.level));
+                kit::text_line(ui, &check.name, ty::LABEL, t.p.text);
+                kit::text_line(ui, &check.detail, ty::UI, t.p.text_secondary);
+            });
+            if let Some(fix) = &check.fix {
+                ui.horizontal(|ui| {
+                    // Under the name, past the dot.
+                    ui.spacing_mut().item_spacing.x = 0.0;
+                    ui.add_space(kit::DOT + space::SM);
+                    kit::text(ui, &format!("Fix: {fix}"), ty::SMALL, t.p.text_tertiary);
                 });
-                ui.end_row();
             }
         });
-    ui.separator();
+    }
+    kit::hairline(ui);
     ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing.x = space::SM;
         let checked = report.checked_at_ms.map_or_else(
             || "checking…".to_owned(),
             |at| {
@@ -61,11 +63,19 @@ pub fn menu(ui: &mut Ui, report: &HealthReport, now_ms: i64) -> Option<HealthAct
                 )
             },
         );
-        ui.label(RichText::new(checked).small().weak());
-        if ui.button("Check now").clicked() {
+        kit::text_line(ui, &checked, ty::SMALL, t.p.text_tertiary);
+        if kit::button(kit::Kind::Ghost, "Check now")
+            .small()
+            .show(ui)
+            .clicked()
+        {
             action = Some(HealthAction::CheckNow);
         }
-        if ui.button("Open log").clicked() {
+        if kit::button(kit::Kind::Ghost, "Open log")
+            .small()
+            .show(ui)
+            .clicked()
+        {
             action = Some(HealthAction::OpenLog);
         }
     });

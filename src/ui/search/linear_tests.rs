@@ -97,7 +97,7 @@ fn typing_an_issue_key_draws_the_issue_and_enter_opens_it() {
             },
         );
         if frame == 3 {
-            for label in ["Linear issues", "DEMO-7", "Repair wooden bridges"] {
+            for label in ["LINEAR ISSUES", "DEMO-7", "Repair wooden bridges"] {
                 assert!(
                     crate::ui::test_util::text_center(&output, label).is_some(),
                     "{label} drawn"

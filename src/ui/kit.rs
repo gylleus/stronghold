@@ -138,6 +138,7 @@ pub struct Button<'a> {
     kbd: Option<&'a str>,
     force: Force,
     min_width: f32,
+    held: bool,
 }
 
 pub fn button<'a>(kind: Kind, label: &'a str) -> Button<'a> {
@@ -150,6 +151,7 @@ pub fn button<'a>(kind: Kind, label: &'a str) -> Button<'a> {
         kbd: None,
         force: Force::None,
         min_width: 0.0,
+        held: false,
     }
 }
 
@@ -184,6 +186,11 @@ impl<'a> Button<'a> {
     }
     pub fn min_width(mut self, w: f32) -> Self {
         self.min_width = w;
+        self
+    }
+    /// Held on (a toggle that is on, an armed action): drawn pressed, a danger one filled.
+    pub fn held(mut self, on: bool) -> Self {
+        self.held = on;
         self
     }
 
@@ -236,7 +243,7 @@ impl<'a> Button<'a> {
             Force::None => response.hovered(),
             _ => false,
         };
-        let pressed = response.is_pointer_button_down_on();
+        let pressed = response.is_pointer_button_down_on() || self.held;
         let hover = ui.ctx().animate_bool_with_time(response.id, hovered, 0.10);
         let (fill, stroke) = match self.kind {
             Kind::Primary => (
@@ -330,7 +337,7 @@ impl<'a> Button<'a> {
         }
         if let Some(k) = kbd {
             x += space::MD;
-            let kr = Rect::from_min_size(pos2(x, cy - 9.0), vec2(k.size().x + 8.0, 18.0));
+            let kr = chip_rect(x, cy, &k);
             if self.kind == Kind::Primary {
                 // On the accent fill: a translucent chip in the label colour.
                 painter.rect_filled(kr, radius::XS, p.on_accent.gamma_multiply(0.16));
@@ -509,6 +516,17 @@ pub fn badge_on(ui: &Ui, anchor: Rect, tone: Tone, n: Option<&str>) {
     }
 }
 
+/// A shortcut chip's size around its text.
+fn chip_size(g: &egui::Galley) -> Vec2 {
+    vec2(g.size().x + 8.0, 18.0)
+}
+
+/// A shortcut chip starting at `left`, centred on `cy`.
+fn chip_rect(left: f32, cy: f32, g: &egui::Galley) -> Rect {
+    let size = chip_size(g);
+    Rect::from_min_size(pos2(left, cy - size.y / 2.0), size)
+}
+
 fn kbd_box(painter: &egui::Painter, t: &tokens::Tokens, rect: Rect, g: Arc<egui::Galley>) {
     painter.rect(
         rect,
@@ -565,9 +583,7 @@ fn paint_avatar(ui: &Ui, rect: Rect, face: Face, tone: Tone) {
 
 pub fn dot(ui: &mut Ui, tone: Tone) -> Response {
     let t = tokens::of(ui);
-    let (rect, response) = ui.allocate_exact_size(vec2(8.0, 8.0), Sense::hover());
-    ui.painter().circle_filled(rect.center(), 3.5, t.tone(tone));
-    response
+    tint_dot(ui, t.tone(tone))
 }
 
 /// A working dwarf's dot gets a soft halo.
@@ -747,6 +763,16 @@ pub fn row(
 
 /// Underline tabs. Returns the clicked index.
 pub fn tabs(ui: &mut Ui, items: &[(&str, Option<&str>)], selected: usize) -> Option<usize> {
+    tabs_except(ui, items, selected, &[])
+}
+
+/// [`tabs`] with the items at `disabled` greyed out and not clickable.
+pub fn tabs_except(
+    ui: &mut Ui,
+    items: &[(&str, Option<&str>)],
+    selected: usize,
+    disabled: &[usize],
+) -> Option<usize> {
     let t = tokens::of(ui);
     let mut clicked = None;
     // Drawn straight into the caller's left-to-right ui, so the underline lands on its bottom.
@@ -754,11 +780,17 @@ pub fn tabs(ui: &mut Ui, items: &[(&str, Option<&str>)], selected: usize) -> Opt
         ui.spacing_mut().item_spacing.x = space::XL + 2.0;
         for (i, (label, count)) in items.iter().enumerate() {
             let on = i == selected;
-            let color = if on { t.p.text } else { t.p.text_tertiary };
+            let off = disabled.contains(&i);
+            let color = match (on, off) {
+                (_, true) => t.p.text_disabled,
+                (true, false) => t.p.text,
+                (false, false) => t.p.text_tertiary,
+            };
             let g = galley(ui, label, ty::LABEL, color);
             let cg = count.map(|c| galley(ui, c, ty::SMALL, t.p.text_tertiary));
             let w = g.size().x + cg.as_ref().map_or(0.0, |c| c.size().x + 6.0);
-            let (rect, response) = ui.allocate_exact_size(vec2(w, height::TAB_BAR), Sense::click());
+            let sense = if off { Sense::hover() } else { Sense::click() };
+            let (rect, response) = ui.allocate_exact_size(vec2(w, height::TAB_BAR), sense);
             let y = rect.center().y - g.size().y / 2.0;
             let gw = g.size().x;
             ui.painter().galley(pos2(rect.left(), y), g, color);
@@ -857,10 +889,13 @@ pub fn toggle(ui: &mut Ui, on: bool) -> Response {
     response
 }
 
+/// A box and its label; a click on either toggles (the caller flips `on` on `clicked()`).
 pub fn checkbox(ui: &mut Ui, on: bool, label: &str) -> Response {
     let t = tokens::of(ui);
     ui.horizontal(|ui| {
         ui.spacing_mut().item_spacing.x = space::MD;
+        // A selectable label would take the clicks meant for the box.
+        ui.style_mut().interaction.selectable_labels = false;
         let (rect, response) = ui.allocate_exact_size(vec2(16.0, 16.0), Sense::click());
         let painter = ui.painter();
         if on {
@@ -881,8 +916,8 @@ pub fn checkbox(ui: &mut Ui, on: bool, label: &str) -> Response {
                 StrokeKind::Inside,
             );
         }
-        text_line(ui, label, ty::UI, t.p.text);
-        response
+        let label = text_line(ui, label, ty::UI, t.p.text);
+        ui.interact(response.rect.union(label.rect), response.id, Sense::click())
     })
     .inner
 }
@@ -915,8 +950,13 @@ pub struct Input<'a> {
     id: Option<egui::Id>,
     mono: bool,
     password: bool,
+    align: egui::Align,
+    suffix: Option<&'a str>,
+    icon: Option<char>,
+    kbd: Option<&'a str>,
     bare: bool,
     body: bool,
+    char_limit: usize,
 }
 
 /// A single-line text input, [`height::LG`] tall.
@@ -929,8 +969,13 @@ pub fn field<'a>(text: &'a mut String, placeholder: &'a str) -> Input<'a> {
         id: None,
         mono: false,
         password: false,
+        align: egui::Align::LEFT,
+        suffix: None,
+        icon: None,
+        kbd: None,
         bare: false,
         body: false,
+        char_limit: usize::MAX,
     }
 }
 
@@ -946,7 +991,7 @@ pub fn text_area<'a>(
     }
 }
 
-impl Input<'_> {
+impl<'a> Input<'a> {
     /// Defaults to the available width.
     pub fn width(mut self, width: f32) -> Self {
         self.width = Some(width);
@@ -971,6 +1016,30 @@ impl Input<'_> {
         self
     }
 
+    /// The text's horizontal alignment, e.g. right for numbers.
+    pub fn align(mut self, align: egui::Align) -> Self {
+        self.align = align;
+        self
+    }
+
+    /// A glyph drawn inside on the left, e.g. a search field's magnifier.
+    pub fn icon(mut self, glyph: char) -> Self {
+        self.icon = Some(glyph);
+        self
+    }
+
+    /// A shortcut chip inside on the right ("⌘L"); the text stays clear of it.
+    pub fn kbd(mut self, kbd: &'a str) -> Self {
+        self.kbd = Some(kbd);
+        self
+    }
+
+    /// A unit drawn inside on the right ("s" in "900 s"); the text stays clear of it.
+    pub fn suffix(mut self, suffix: &'a str) -> Self {
+        self.suffix = Some(suffix);
+        self
+    }
+
     /// No frame, padding or glow, for an input whose container draws them.
     pub fn bare(mut self) -> Self {
         self.bare = true;
@@ -980,6 +1049,12 @@ impl Input<'_> {
     /// The reading font, [`ty::BODY`].
     pub fn body(mut self) -> Self {
         self.body = true;
+        self
+    }
+
+    /// Typing stops at `chars` characters.
+    pub fn char_limit(mut self, chars: usize) -> Self {
+        self.char_limit = chars;
         self
     }
 
@@ -1017,14 +1092,35 @@ impl Input<'_> {
                 Some(line * *rows.end() as f32 + 2.0 * pad.y),
             ),
         };
+        let suffix = self
+            .suffix
+            .map(|s| galley(ui, s, ty::UI, t.p.text_tertiary));
+        let chip = self
+            .kbd
+            .map(|k| galley(ui, k, ty::MONO_SMALL, t.p.text_tertiary));
+        let chip_w = chip.as_ref().map_or(0.0, |g| chip_size(g).x + space::SM);
+        let suffix_w = suffix.as_ref().map_or(0.0, |g| g.size().x + space::XS) + chip_w;
+        let icon_w = if self.icon.is_some() {
+            FIELD_ICON + space::SM
+        } else {
+            0.0
+        };
+        let margin = Margin {
+            left: (pad.x + icon_w) as i8,
+            right: (pad.x + suffix_w) as i8,
+            top: pad_y as i8,
+            bottom: pad_y as i8,
+        };
         let edit = edit
             .id(id)
             // The padding is the edit's own, so a click anywhere in the frame focuses it.
-            .frame(egui::Frame::NONE.inner_margin(Margin::symmetric(pad.x as i8, pad_y as i8)))
+            .frame(egui::Frame::NONE.inner_margin(margin))
+            .horizontal_align(self.align)
             .font(font.clone())
             .text_color(t.p.text)
             .hint_text(egui::RichText::new(self.placeholder).font(font))
             .password(self.password)
+            .char_limit(self.char_limit)
             // A disabled Ui doesn't stop a focused edit from taking keystrokes.
             .interactive(ui.is_enabled())
             .desired_width(width);
@@ -1053,6 +1149,25 @@ impl Input<'_> {
                 ui.painter().set(slot, shape);
             }
         }
+        if let Some(glyph) = self.icon {
+            let center = pos2(
+                response.rect.left() + FIELD_PAD.x + FIELD_ICON / 2.0,
+                response.rect.top() + height::LG / 2.0,
+            );
+            paint_icon(ui.painter(), center, glyph, FIELD_ICON, t.p.text_tertiary);
+        }
+        let mut right = response.rect.right() - FIELD_PAD.x;
+        // A text area's chip and unit sit on its first line.
+        let cy = response.rect.top() + height::LG / 2.0;
+        if let Some(g) = chip {
+            let chip = chip_rect(right - chip_size(&g).x, cy, &g);
+            kbd_box(ui.painter(), &t, chip, g);
+            right = chip.left() - space::SM;
+        }
+        if let Some(g) = suffix {
+            let at = pos2(right - g.size().x, cy - g.size().y / 2.0);
+            ui.painter().galley(at, g, t.p.text_tertiary);
+        }
         response
     }
 }
@@ -1065,6 +1180,8 @@ impl egui::Widget for Input<'_> {
 
 /// Text inset inside a field's frame.
 const FIELD_PAD: Vec2 = vec2(10.0, 7.0);
+/// A field's leading icon.
+const FIELD_ICON: f32 = 16.0;
 
 /// A field's frame: sunken (raised in light mode), its border turning accent with a soft glow
 /// while focused.
@@ -1131,43 +1248,96 @@ pub fn select<T: PartialEq + Clone>(
     value: &mut T,
     options: &[(T, &str)],
 ) -> bool {
-    let label = options
+    select_groups(ui, id_salt, width, value, &[("", options)], "")
+}
+
+/// The tallest a [`select`]'s list grows before it scrolls.
+pub const SELECT_MAX_HEIGHT: f32 = 420.0;
+
+/// [`select`] with its options in groups, each under a heading unless the heading is empty, a
+/// hairline between groups; empty groups are left out. `placeholder` shows, dimmed, while
+/// `value` is none of the options.
+pub fn select_groups<T: PartialEq + Clone, L: AsRef<str>>(
+    ui: &mut Ui,
+    id_salt: impl egui::AsIdSalt,
+    width: f32,
+    value: &mut T,
+    groups: &[(&str, &[(T, L)])],
+    placeholder: &str,
+) -> bool {
+    let label = groups
         .iter()
+        .flat_map(|(_, options)| options.iter())
         .find(|(option, _)| option == value)
-        .map_or("", |(_, label)| *label);
+        .map(|(_, label)| label.as_ref());
     let (rect, response) = ui.allocate_exact_size(vec2(width, height::MD), Sense::click());
-    paint_select(ui, rect, label);
+    paint_select(ui, rect, label.unwrap_or(placeholder), label.is_none());
     let mut changed = false;
     // Keyed by the caller's salt, so the open state survives layout changes around it.
     egui::Popup::menu(&response)
         .id(ui.make_persistent_id(id_salt))
         .frame(popover_frame(ui.ctx()))
         .width(width)
+        // Headings and the scrollbar take clicks too; an option closes the list itself.
+        .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
         .show(|ui| {
-            for (option, label) in options {
-                let on = option == value;
-                let spec = Row {
-                    title: label,
-                    subtitle: None,
-                    selected: on,
-                    hovered: false,
-                    height: height::ROW,
-                };
-                // The menu closes on any click.
-                if row(ui, spec, |_| {}, |_| {}).clicked() && !on {
-                    *value = option.clone();
-                    changed = true;
-                }
-            }
+            egui::ScrollArea::vertical()
+                .max_height(SELECT_MAX_HEIGHT)
+                .show(ui, |ui| {
+                    let t = tokens::of(ui);
+                    let groups = groups.iter().filter(|(_, options)| !options.is_empty());
+                    for (i, (heading, options)) in groups.enumerate() {
+                        if i > 0 {
+                            ui.add_space(space::XS);
+                            hairline(ui);
+                            ui.add_space(space::XS);
+                        }
+                        if !heading.is_empty() {
+                            ui.horizontal(|ui| {
+                                ui.add_space(space::MD);
+                                text_line(ui, heading, ty::SMALL, t.p.text_tertiary);
+                            });
+                        }
+                        for (option, label) in *options {
+                            let on = option == value;
+                            let spec = Row {
+                                title: label.as_ref(),
+                                subtitle: None,
+                                selected: on,
+                                hovered: false,
+                                height: height::ROW,
+                            };
+                            if row(ui, spec, |_| {}, |_| {}).clicked() {
+                                ui.close();
+                                if !on {
+                                    *value = option.clone();
+                                    changed = true;
+                                }
+                            }
+                        }
+                    }
+                });
         });
     changed
 }
 
-fn paint_select(ui: &Ui, rect: Rect, label: &str) {
+fn paint_select(ui: &Ui, rect: Rect, label: &str, placeholder: bool) {
     let t = tokens::of(ui);
     let painter = ui.painter();
     painter.rect(rect, radius::MD, t.p.raised, t.border(), StrokeKind::Inside);
-    let g = galley(ui, label, ty::UI, t.p.text);
+    let color = if placeholder {
+        t.p.text_tertiary
+    } else {
+        t.p.text
+    };
+    // Truncated short of the caret.
+    let g = ui.painter().layout_job({
+        let mut j = job(ui.ctx(), label, ty::UI, color, rect.width() - 34.0);
+        j.wrap.max_rows = 1;
+        j.wrap.break_anywhere = true;
+        j.wrap.overflow_character = Some('…');
+        j
+    });
     painter.galley(
         pos2(rect.left() + 10.0, rect.center().y - g.size().y / 2.0),
         g,
@@ -1185,7 +1355,7 @@ fn paint_select(ui: &Ui, rect: Rect, label: &str) {
 /// Mockups and the component sheet: a dropdown drawn with `value`. Panes use [`select`].
 pub fn select_display(ui: &mut Ui, width: f32, value: &str) -> Response {
     let (rect, response) = ui.allocate_exact_size(vec2(width, height::MD), Sense::click());
-    paint_select(ui, rect, value);
+    paint_select(ui, rect, value, false);
     response
 }
 
@@ -1291,26 +1461,259 @@ pub fn slider_display(ui: &mut Ui, width: f32, k: f32, value: &str) -> Response 
 // Layout
 
 /// Lays `f` out left to right, flush with `rect`'s right edge. A right-to-left layout would
-/// reverse the items, so a sizing pass measures them first.
-pub fn align_right(ui: &mut Ui, rect: Rect, mut f: impl FnMut(&mut Ui)) {
-    let ltr = egui::Layout::left_to_right(egui::Align::Center);
-    let mut probe = ui.new_child(
+/// reverse the items, so `f`'s width is remembered from the last pass, and a new or wider one
+/// redoes the pass before it shows (as egui's `Grid` sizes its columns). `f` runs once, so its
+/// widgets keep their ids and focus.
+pub fn align_right<R>(ui: &mut Ui, rect: Rect, f: impl FnOnce(&mut Ui) -> R) -> R {
+    let id = ui.next_auto_id().with("align_right");
+    let known: Option<f32> = ui.data(|d| d.get_temp(id));
+    let left = known.map_or(rect.left(), |w| rect.right() - w);
+    // The whole width as room, so `f` measures at its natural width.
+    let room = Rect::from_min_size(pos2(left, rect.top()), rect.size());
+    let mut placed = ui.new_child(
         egui::UiBuilder::new()
-            .max_rect(rect)
-            .layout(ltr)
-            .sizing_pass()
-            .invisible(),
+            .max_rect(room)
+            .layout(egui::Layout::left_to_right(egui::Align::Center)),
     );
-    f(&mut probe);
-    let w = probe.min_rect().width();
-    let placed = Rect::from_min_max(pos2(rect.right() - w, rect.top()), rect.max);
-    f(&mut ui.new_child(egui::UiBuilder::new().max_rect(placed).layout(ltr)));
+    let out = f(&mut placed);
+    let w = placed.min_rect().width();
+    if known.is_some_and(|k| (k - w).abs() <= 0.5) {
+        return out;
+    }
+    ui.data_mut(|d| d.insert_temp(id, w));
+    if known.is_none_or(|k| w > k) {
+        ui.ctx().request_discard("align_right measured");
+    } else {
+        ui.ctx().request_repaint();
+    }
+    out
+}
+
+// ---------------------------------------------------------------------------------------------
+// Menus and hover-revealed actions
+
+/// An entry in a `···` menu (on [`popover_frame`]): an optional icon, the label, an optional
+/// shortcut on the right; `danger` draws it in the danger tone. Greyed in a disabled Ui.
+pub fn menu_item(
+    ui: &mut Ui,
+    glyph: Option<char>,
+    label: &str,
+    shortcut: Option<&str>,
+    danger: bool,
+) -> Response {
+    let t = tokens::of(ui);
+    let width = ui.available_width().max(160.0);
+    let (rect, response) = ui.allocate_exact_size(vec2(width, height::MD), Sense::click());
+    let enabled = ui.is_enabled();
+    let fg = match (enabled, danger) {
+        (false, _) => t.p.text_disabled,
+        (true, true) => t.tone_text(Tone::Danger),
+        (true, false) => t.p.text,
+    };
+    let painter = ui.painter();
+    if enabled && response.hovered() {
+        let fill = if danger {
+            t.tone_bg(Tone::Danger)
+        } else {
+            t.p.hover
+        };
+        painter.rect_filled(rect, radius::SM, fill);
+    }
+    let cy = rect.center().y;
+    let mut x = rect.left() + space::MD;
+    if let Some(glyph) = glyph {
+        let icon = if danger || !enabled {
+            fg
+        } else {
+            t.p.text_tertiary
+        };
+        paint_icon(painter, pos2(x + 8.0, cy), glyph, 16.0, icon);
+        x += 16.0 + space::MD;
+    }
+    let g = galley(ui, label, ty::UI, fg);
+    painter.galley(pos2(x, cy - g.size().y / 2.0), g, fg);
+    if let Some(shortcut) = shortcut {
+        let k = galley(ui, shortcut, ty::MONO_SMALL, t.p.text_tertiary);
+        let kr = chip_rect(rect.right() - space::MD - chip_size(&k).x, cy, &k);
+        kbd_box(painter, &t, kr, k);
+    }
+    response
+}
+
+/// Trailing row actions shown only while the row is hovered, its menu is open, or one of them
+/// has focus. Hidden actions stay laid out and clickable by keyboard, so rows don't jump.
+pub struct Reveal {
+    memo: egui::Id,
+    pub shown: bool,
+}
+
+impl Reveal {
+    /// `row` is the whole row's rect, `id` the row's, `menu` its `···` popup if any.
+    pub fn new(ui: &Ui, row: Rect, id: egui::Id, menu: Option<egui::Id>) -> Self {
+        let memo = id.with("reveal_focus");
+        let shown = ui.rect_contains_pointer(row)
+            || menu.is_some_and(|menu| egui::Popup::is_id_open(ui.ctx(), menu))
+            || ui.ctx().data(|d| d.get_temp(memo)).unwrap_or(false);
+        Self { memo, shown }
+    }
+
+    /// Hides what `ui` paints while not shown; its widgets stay interactive.
+    pub fn apply(&self, ui: &mut Ui) {
+        if !self.shown {
+            ui.set_opacity(0.0);
+        }
+    }
+
+    /// Keeps the actions shown from the next frame while one of them has focus.
+    pub fn note_focus(&self, ui: &Ui, focused: bool) {
+        if ui.ctx().data(|d| d.get_temp(self.memo)).unwrap_or(false) != focused {
+            ui.ctx().data_mut(|d| d.insert_temp(self.memo, focused));
+            ui.ctx().request_repaint();
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------------------------
+// Windows and dialogs
+
+/// A window or modal without egui's title bar: the panel surface with the theme's window
+/// border, radius and shadow, and no margin; [`dialog_header`], [`dialog_body`] and
+/// [`action_bar`] pad themselves. Zero the window's vertical item spacing so they meet.
+pub fn window_frame(ctx: &egui::Context) -> egui::Frame {
+    let t = tokens::of_ctx(ctx);
+    egui::Frame::window(&ctx.global_style())
+        .fill(t.p.panel)
+        .inner_margin(0)
+}
+
+/// A dialog's header: the title, an optional subtitle under it and a close button on the right,
+/// over a hairline. Spans the available width, so set the dialog's width first. Returns whether
+/// close was clicked.
+pub fn dialog_header(ui: &mut Ui, title: &str, subtitle: Option<&str>) -> bool {
+    let t = tokens::of(ui);
+    let mut close = false;
+    egui::Frame::new()
+        .inner_margin(Margin {
+            left: space::XL as i8,
+            right: space::MD as i8,
+            top: space::LG as i8,
+            bottom: space::LG as i8,
+        })
+        .show(ui, |ui| {
+            ui.horizontal(|ui| {
+                // The close button's height, so the title centres on it.
+                ui.set_min_height(height::MD);
+                match subtitle {
+                    None => {
+                        text_line(ui, title, ty::TITLE, t.p.text);
+                    }
+                    Some(subtitle) => {
+                        ui.vertical(|ui| {
+                            ui.spacing_mut().item_spacing.y = space::XXS;
+                            text_line(ui, title, ty::TITLE, t.p.text);
+                            text_line(ui, subtitle, ty::SMALL, t.p.text_tertiary);
+                        });
+                    }
+                }
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    close = icon_button(icons::X)
+                        .show(ui)
+                        .on_hover_text("Close")
+                        .clicked();
+                });
+            });
+        });
+    hairline(ui);
+    close
+}
+
+/// A dialog's body between [`dialog_header`] and [`action_bar`]: padded, full width.
+pub fn dialog_body<R>(ui: &mut Ui, body: impl FnOnce(&mut Ui) -> R) -> R {
+    egui::Frame::new()
+        .inner_margin(Margin::same(space::XL as i8))
+        .show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            body(ui)
+        })
+        .inner
+}
+
+/// A dialog's footer: a hairline, then `left` (status, hints) and `right` (the actions), both
+/// laid out left to right, `right` flush with the right edge. Widgets are made in reading
+/// order, so Tab moves through them as they read.
+pub fn action_bar<R>(
+    ui: &mut Ui,
+    left: impl FnOnce(&mut Ui),
+    right: impl FnOnce(&mut Ui) -> R,
+) -> R {
+    hairline(ui);
+    egui::Frame::new()
+        .inner_margin(Margin::symmetric(space::XL as i8, space::LG as i8))
+        .show(ui, |ui| {
+            ui.horizontal(|ui| {
+                // `align_right` places the actions without growing this row.
+                ui.set_min_height(height::LG);
+                ui.spacing_mut().item_spacing.x = space::SM;
+                left(ui);
+                let rest = ui.available_rect_before_wrap();
+                align_right(ui, rest, right)
+            })
+            .inner
+        })
+        .inner
+}
+
+/// A [`dot`]'s width and height.
+pub const DOT: f32 = 8.0;
+
+/// A [`dot`] in any colour, e.g. a tracker's own state colour.
+pub fn tint_dot(ui: &mut Ui, color: Color32) -> Response {
+    let (rect, response) = ui.allocate_exact_size(Vec2::splat(DOT), Sense::hover());
+    ui.painter().circle_filled(rect.center(), 3.5, color);
+    response
+}
+
+/// A state dot in [`live_dot`]'s 10 pt slot, so titles beside it line up; `live` adds the halo.
+pub fn state_dot(ui: &mut Ui, tone: Tone, live: bool) -> Response {
+    if live {
+        return live_dot(ui, tone);
+    }
+    ui.add_space(1.0);
+    let response = dot(ui, tone);
+    ui.add_space(1.0);
+    response
+}
+
+/// The tone a node state shows in: dots, avatars, pills.
+pub fn state_tone(state: crate::model::NodeState) -> Tone {
+    use crate::model::NodeState;
+    match state {
+        NodeState::Working => Tone::Info,
+        NodeState::Idle => Tone::Neutral,
+        NodeState::NeedsInput => Tone::Warning,
+        NodeState::Stalled | NodeState::Failed => Tone::Danger,
+        NodeState::Done => Tone::Success,
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::ui::test_util::shapes;
+
+    /// The left and right screen x of the text `label`.
+    fn text_span(output: &egui::FullOutput, label: &str) -> (f32, f32) {
+        shapes(output)
+            .into_iter()
+            .find_map(|shape| match shape {
+                egui::Shape::Text(t) if t.galley.text() == label => Some((
+                    t.pos.x + t.galley.rect.left(),
+                    t.pos.x + t.galley.rect.right(),
+                )),
+                _ => None,
+            })
+            .unwrap_or_else(|| panic!("{label} drawn"))
+    }
 
     /// One frame of `draw` on a context with the theme installed.
     fn frame(dark: bool, draw: impl FnMut(&mut Ui)) -> egui::FullOutput {
@@ -1454,7 +1857,7 @@ mod tests {
             align_right(ui, area, |ui| {
                 let first = text_line(ui, "first", ty::UI, Color32::WHITE).rect;
                 let second = text_line(ui, "second", ty::UI, Color32::WHITE).rect;
-                // The sizing pass runs first; the last call is the placed one.
+                // A redone pass places it again; the last call is the placed one.
                 placed = Some((first, second));
             });
         });
@@ -1659,6 +2062,239 @@ mod tests {
         });
         assert_eq!(model, Model::Sonnet);
         assert!(changed);
+    }
+
+    /// `align_right` draws its contents once, so a field in it keeps its id and focus.
+    #[test]
+    fn a_field_in_align_right_keeps_focus_and_takes_typing() {
+        let id = egui::Id::new("aligned");
+        let area = Rect::from_min_size(pos2(0.0, 0.0), vec2(400.0, 40.0));
+        let mut h = Harness::new();
+        let mut text = String::new();
+        let mut last = None;
+        let mut draw = |ui: &mut Ui| {
+            align_right(ui, area, |ui| {
+                field(&mut text, "").width(120.0).id(id).show(ui);
+            });
+        };
+        h.frame(vec![], &mut draw);
+        h.focus(id);
+        for events in [vec![], vec![egui::Event::Text("abc".into())], vec![]] {
+            last = Some(h.frame(events, &mut draw));
+        }
+        assert_eq!(text, "abc");
+        assert!(h.ctx.memory(|m| m.has_focus(id)));
+        let texts = crate::ui::test_util::texts(&last.unwrap());
+        assert!(
+            !texts.iter().any(|t| t.contains("widget ID")),
+            "no id clash: {texts:?}"
+        );
+    }
+
+    #[test]
+    fn a_field_stops_typing_at_its_char_limit() {
+        let id = egui::Id::new("limited");
+        let mut h = Harness::new();
+        let mut text = String::new();
+        let mut draw = |ui: &mut Ui| {
+            field(&mut text, "").id(id).char_limit(3).show(ui);
+        };
+        h.frame(vec![], &mut draw);
+        h.focus(id);
+        for events in [vec![], vec![egui::Event::Text("abcdef".into())], vec![]] {
+            h.frame(events, &mut draw);
+        }
+        assert_eq!(text, "abc");
+    }
+
+    #[test]
+    fn select_groups_draw_their_headings_and_scroll_long_lists() {
+        let many: Vec<(usize, String)> = (0..40).map(|i| (i, format!("Option {i}"))).collect();
+        let many: Vec<(usize, &str)> = many.iter().map(|(i, l)| (*i, l.as_str())).collect();
+        let few = [(100, "First")];
+        let mut value = 100;
+        let output = crate::ui::test_util::after_clicks(&["First"], |ui| {
+            select_groups(
+                ui,
+                "grouped",
+                200.0,
+                &mut value,
+                &[("", &few), ("Many more", &many)],
+                "",
+            );
+        });
+        let texts = crate::ui::test_util::texts(&output);
+        assert!(texts.iter().any(|t| t == "Many more"), "{texts:?}");
+        let popup = shapes(&output)
+            .into_iter()
+            .filter_map(|shape| match shape {
+                egui::Shape::Text(t) if t.galley.text().starts_with("Option ") => Some(t.pos.y),
+                _ => None,
+            })
+            .fold(f32::NEG_INFINITY, f32::max);
+        assert!(popup < SELECT_MAX_HEIGHT + 200.0, "drawn to {popup}");
+    }
+
+    #[test]
+    fn a_suffixed_field_keeps_its_text_clear_of_the_unit() {
+        let mut h = Harness::new();
+        let mut text = "900".to_owned();
+        let output = h.frame(vec![], |ui| {
+            field(&mut text, "")
+                .width(96.0)
+                .align(egui::Align::RIGHT)
+                .suffix("s")
+                .show(ui);
+        });
+        let x = |label: &str| text_span(&output, label);
+        let (digits, unit) = (x("900"), x("s"));
+        assert!(
+            digits.1 <= unit.0,
+            "digits {digits:?} end before the unit {unit:?}"
+        );
+        assert!(
+            unit.0 - digits.1 < 12.0,
+            "right-aligned against it: {digits:?} {unit:?}"
+        );
+    }
+
+    #[test]
+    fn a_checkbox_toggles_from_its_label() {
+        let mut on = false;
+        crate::ui::test_util::click_label("Loose terminals", |ui| {
+            if checkbox(ui, on, "Loose terminals").clicked() {
+                on = !on;
+            }
+        });
+        assert!(on);
+    }
+
+    #[test]
+    fn a_danger_menu_item_takes_the_danger_tone_and_clicks() {
+        let mut clicked = false;
+        let mut danger = Color32::PLACEHOLDER;
+        let output = crate::ui::test_util::after_clicks(&["Dismiss"], |ui| {
+            danger = tokens::of(ui).tone_text(Tone::Danger);
+            clicked |= menu_item(ui, Some(icons::TRASH), "Dismiss", Some("⌫"), true).clicked();
+        });
+        assert!(clicked);
+        let label = shapes(&output)
+            .into_iter()
+            .find_map(|shape| match shape {
+                egui::Shape::Text(t) if t.galley.text() == "Dismiss" => Some(t.clone()),
+                _ => None,
+            })
+            .expect("drawn");
+        let color = label.galley.job.sections[0].format.color;
+        assert_eq!(color, danger);
+    }
+
+    #[test]
+    fn reveal_shows_while_the_pointer_is_on_the_row() {
+        let row = Rect::from_min_size(pos2(0.0, 0.0), vec2(300.0, 30.0));
+        let mut h = Harness::new();
+        let shown = |h: &mut Harness, at: Pos2| {
+            let mut shown = false;
+            h.frame(vec![egui::Event::PointerMoved(at)], |ui| {
+                shown = Reveal::new(ui, row, egui::Id::new("row"), None).shown;
+            });
+            shown
+        };
+        assert!(!shown(&mut h, pos2(150.0, 200.0)));
+        assert!(shown(&mut h, pos2(150.0, 15.0)));
+    }
+
+    #[test]
+    fn a_dialog_header_reports_its_close_button() {
+        let mut closed = false;
+        let output = crate::ui::test_util::after_clicks(&[], |ui| {
+            ui.set_width(400.0);
+            closed |= dialog_header(ui, "New dwarf", Some("api-server"));
+        });
+        let texts = crate::ui::test_util::texts(&output);
+        assert!(texts.iter().any(|t| t == "New dwarf") && texts.iter().any(|t| t == "api-server"));
+        assert!(!closed);
+        let ctx = egui::Context::default();
+        let frame = window_frame(&ctx);
+        assert_eq!(frame.inner_margin, Margin::ZERO);
+    }
+
+    #[test]
+    fn an_icon_field_keeps_its_text_clear_of_the_icon() {
+        let mut h = Harness::new();
+        let mut text = "check".to_owned();
+        let mut rect = Rect::NOTHING;
+        let output = h.frame(vec![], |ui| {
+            rect = field(&mut text, "Search")
+                .icon(icons::SEARCH)
+                .width(300.0)
+                .show(ui)
+                .rect;
+        });
+        let left = shapes(&output)
+            .into_iter()
+            .find_map(|shape| match shape {
+                egui::Shape::Text(t) if t.galley.text() == "check" => Some(t.pos.x),
+                _ => None,
+            })
+            .expect("drawn");
+        assert!(
+            left >= rect.left() + FIELD_PAD.x + FIELD_ICON,
+            "{left} {rect:?}"
+        );
+    }
+
+    #[test]
+    fn a_select_shows_its_placeholder_until_picked() {
+        let mut value: Option<Model> = None;
+        let options = [(Some(Model::Opus), "Opus")];
+        let output = crate::ui::test_util::after_clicks(&[], |ui| {
+            select_groups(
+                ui,
+                "pick",
+                160.0,
+                &mut value,
+                &[("", &options), ("Empty", &[])],
+                "pick a model",
+            );
+        });
+        let texts = crate::ui::test_util::texts(&output);
+        assert!(texts.iter().any(|t| t == "pick a model"), "{texts:?}");
+    }
+
+    #[test]
+    fn a_disabled_tab_doesnt_switch() {
+        let mut picked = None;
+        crate::ui::test_util::click_labels(&["Screen"], |ui| {
+            ui.horizontal(|ui| {
+                picked = picked.or(tabs_except(
+                    ui,
+                    &[("Chat", None), ("Screen", None)],
+                    0,
+                    &[1],
+                ));
+            });
+        });
+        assert_eq!(picked, None);
+    }
+
+    #[test]
+    fn a_held_button_draws_pressed() {
+        for dark in [true, false] {
+            let (_, held, t) = button_shape(dark, button(Kind::Secondary, "Armed").held(true));
+            assert_eq!(held.fill, t.p.active);
+        }
+    }
+
+    #[test]
+    fn a_field_kbd_chip_keeps_the_text_clear() {
+        let mut h = Harness::new();
+        let mut text = "reply text".to_owned();
+        let output = h.frame(vec![], |ui| {
+            field(&mut text, "").kbd("⌘L").width(240.0).show(ui);
+        });
+        let span = |label: &str| text_span(&output, label);
+        assert!(span("reply text").1 < span("⌘L").0);
     }
 
     #[test]

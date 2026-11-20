@@ -8,7 +8,6 @@ use eframe::egui::{
 };
 
 use crate::spawn::Agent;
-use crate::ui::icons;
 use crate::ui::kit;
 use crate::ui::tokens::{self, Tone, Weight, height, space, ty};
 
@@ -209,24 +208,12 @@ pub fn note(ui: &mut Ui, text: &str) {
     hint(ui, text);
 }
 
-/// Small, dim wrapping text.
-pub fn hint(ui: &mut Ui, text: &str) -> Response {
-    let t = tokens::of(ui);
-    kit::text(ui, text, ty::SMALL, t.p.text_tertiary)
-}
+pub use crate::ui::widgets::hint;
 
-/// A warning or error in a tinted box.
+/// A warning or error in a tinted box, spaced from what's above.
 pub fn callout(ui: &mut Ui, tone: Tone, text: &str) {
-    let t = tokens::of(ui);
     ui.add_space(space::SM);
-    let glyph = match tone {
-        Tone::Danger => icons::WARNING_CIRCLE,
-        Tone::Warning => icons::WARNING,
-        _ => icons::INFO,
-    };
-    kit::callout(ui, tone, glyph, |ui| {
-        kit::text(ui, text, ty::UI, t.p.text);
-    });
+    crate::ui::widgets::callout_text(ui, tone, text);
 }
 
 /// The quiet live-status line under a section's header: a dot, a lead in medium weight, the
@@ -292,15 +279,20 @@ pub fn unit_field<N: egui::emath::Numeric>(
     range: std::ops::RangeInclusive<N>,
     unit: &str,
 ) -> bool {
-    let t = tokens::of(ui);
     let id = ui.next_auto_id().with("unit_field");
-    let shown = number(*value);
     let editing = ui.memory(|m| m.has_focus(id));
     let mut text = editing
         .then(|| ui.data(|d| d.get_temp::<String>(id)))
         .flatten()
-        .unwrap_or_else(|| shown.clone());
-    let response = kit::field(&mut text, "").width(FIELD_WIDTH).id(id).show(ui);
+        .unwrap_or_else(|| number(*value));
+    let mut field = kit::field(&mut text, "")
+        .width(FIELD_WIDTH)
+        .id(id)
+        .align(Align::RIGHT);
+    if !unit.is_empty() {
+        field = field.suffix(unit);
+    }
+    let response = field.show(ui);
     let before = *value;
     if response.changed()
         && let Ok(x) = text.trim().parse::<f64>()
@@ -313,14 +305,6 @@ pub fn unit_field<N: egui::emath::Numeric>(
         ui.data_mut(|d| d.insert_temp(id, text));
     } else {
         ui.data_mut(|d| d.remove::<String>(id));
-    }
-    if !unit.is_empty() {
-        let g = kit::galley(ui, unit, ty::UI, t.p.text_tertiary);
-        let at = pos2(
-            response.rect.right() - space::MD - 2.0 - g.size().x,
-            response.rect.center().y - g.size().y / 2.0,
-        );
-        ui.painter().galley(at, g, t.p.text_tertiary);
     }
     *value != before
 }

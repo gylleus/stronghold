@@ -71,68 +71,6 @@ fn drawn(pane: &mut SettingsPane, cx: &PaneContext<'_>, labels: &[&str]) -> Vec<
         .collect()
 }
 
-/// Scrolls the window down until `label` is drawn inside its clip rect, then clicks it;
-/// returns what `draw` returned on the click. `click_label` would click text the scroll area
-/// clips away.
-fn click_in_view<T>(label: &str, mut draw: impl FnMut(&mut egui::Ui) -> T) -> T {
-    let ctx = egui::Context::default();
-    let mut time = 0.0;
-    let mut frame = |events: Vec<egui::Event>, out: &mut Option<T>| {
-        time += 1.0 / 60.0;
-        let input = egui::RawInput {
-            screen_rect: Some(egui::Rect::from_min_size(
-                egui::Pos2::ZERO,
-                egui::vec2(1200.0, 900.0),
-            )),
-            time: Some(time),
-            events,
-            ..Default::default()
-        };
-        let mut output = ctx.run_ui(input, |ui| *out = Some(draw(ui)));
-        output.textures_delta.clear();
-        output
-    };
-    let visible = |output: &egui::FullOutput| {
-        output
-            .shapes
-            .iter()
-            .find_map(|clipped| match &clipped.shape {
-                egui::Shape::Text(t) if t.galley.text() == label => {
-                    let at = t.pos + t.galley.rect.center().to_vec2();
-                    clipped.clip_rect.contains(at).then_some(at)
-                }
-                _ => None,
-            })
-    };
-    let mut out = None;
-    (0..24)
-        .find_map(|i| {
-            let events = if i >= 2 {
-                crate::ui::test_util::scroll_down()
-            } else {
-                vec![]
-            };
-            visible(&frame(events, &mut out))
-        })
-        .unwrap_or_else(|| panic!("{label:?} never scrolled into view"));
-    // Wheel scrolling animates; click where the label settles.
-    let at = (0..60)
-        .map(|_| frame(vec![], &mut out))
-        .last()
-        .and_then(|output| visible(&output))
-        .expect("still in view");
-    let button = |pressed| egui::Event::PointerButton {
-        pos: at,
-        button: egui::PointerButton::Primary,
-        pressed,
-        modifiers: egui::Modifiers::NONE,
-    };
-    frame(vec![egui::Event::PointerMoved(at)], &mut out);
-    frame(vec![button(true)], &mut out);
-    frame(vec![button(false)], &mut out);
-    out.expect("frames ran")
-}
-
 #[test]
 fn each_section_renders_headless() {
     let status = WhipStatus::default();
@@ -265,22 +203,16 @@ fn king_section_shows_the_env_override() {
 }
 
 #[test]
-fn old_whip_entry_points_open_the_whip_section() {
+fn whip_and_settings_entry_points_pick_their_section() {
     let mut pane = SettingsPane::load(None);
     assert!(!pane.open);
     pane.open_window();
     assert!(pane.open);
     assert_eq!(pane.section, Section::Whip);
 
-    // The top bar's "Whip…" button.
-    let mut pane = SettingsPane::load(None);
-    click_label("Whip…", |ui| pane.button(ui));
-    assert!(pane.open);
-    assert_eq!(pane.section, Section::Whip);
-
     // The gear opens the last section shown (King at first).
     let mut pane = SettingsPane::load(None);
-    click_label("⚙", |ui| pane.gear_button(ui));
+    pane.open_settings();
     assert!(pane.open);
     assert_eq!(pane.section, Section::King);
     pane.open = false;
@@ -655,7 +587,7 @@ fn notification_test_buttons_report_the_draft() {
     let mut pane = SettingsPane::load(None);
     pane.open_section(Section::Notifications);
     pane.notify_draft.volume_percent = 40;
-    let out = click_in_view("Test urgent", |ui| {
+    let out = crate::ui::test_util::click_label_in_view("Test urgent", |ui| {
         pane.show(ui.ctx(), &cx(&status, &info, KingStatus::default()))
     });
     let (severity, settings) = out.test_notification.expect("test notification");
