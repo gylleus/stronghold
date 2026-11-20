@@ -2653,6 +2653,19 @@ fn slack_write_off_refuses_dwarf_routes_and_holds_scheduled_asks() {
             Err(Source::Gmail.refusal()),
             "Gmail never writes"
         );
+        // An ask that comes due after write went off is refused at its due-time re-check.
+        core.settings.sources.slack.write = false;
+        core.auto_approve(scheduled.auto_at_ms.unwrap()).unwrap();
+        drain(&mut core, |c| c.drafts()[0].auto_at_ms.is_none());
+        assert_eq!(core.drafts()[0].status, DraftStatus::Pending, "{variant}");
+        if variant == 0 {
+            assert_eq!(
+                core.drafts()[0].hold.as_deref(),
+                Some(Source::Slack.held()),
+                "the ruling's hold names the cause"
+            );
+        }
+        core.settings.sources.slack.write = true;
         let mut off = on.clone();
         off.sources.slack.write = false;
         core.configure(off).unwrap();

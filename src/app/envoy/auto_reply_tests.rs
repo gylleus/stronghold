@@ -2008,9 +2008,10 @@ fn slack_write_off_holds_scheduled_and_queued_replies_until_write_returns() {
             r.core.configure(off).unwrap();
             release.send(()).unwrap();
             r.settle(|c| c.drafts()[0].status == DraftStatus::Pending);
-            assert_eq!(
-                r.core.drafts()[0].hold.as_deref(),
-                Some(Source::Slack.held()),
+            let held = &r.core.drafts()[0];
+            assert_eq!(held.hold.as_deref(), Some(Source::Slack.held()), "{manual}");
+            assert!(
+                held.approved_at.is_none() && held.approved_by.is_none(),
                 "{manual}"
             );
             assert!(r.fake.sent.lock().unwrap().is_empty(), "{manual}");

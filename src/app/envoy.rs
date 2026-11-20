@@ -1055,9 +1055,17 @@ impl AppEnvoy {
                     {
                         self.error = Some(error);
                     }
+                    // Only turning write off cancels a manual send, even if write is back by now.
                     let reason = self
-                        .read_only_by_id(&id)
-                        .map_or("automatic send cancelled", |s| s.held());
+                        .drafts()
+                        .iter()
+                        .find(|d| d.id == id)
+                        .and_then(|d| {
+                            let to = d.destination()?;
+                            (!d.automatic || self.settings.read_only(to).is_some())
+                                .then(|| crate::envoy::settings::Source::of_conversation(to).held())
+                        })
+                        .unwrap_or("automatic send cancelled");
                     if let Err(error) = self
                         .queue()
                         .and_then(|q| q.cancel_auto_reply(&id, reason, true))
