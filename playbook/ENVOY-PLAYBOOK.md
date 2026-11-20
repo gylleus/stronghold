@@ -721,7 +721,9 @@ or `… — addressee: … — no dwarf match`. A mention says `addressee: {user
 <@USERID>; app-checked)`: checked against the full message, even when the preview omits the tag.
 At most three candidates, best first; the agent id is what `envoy_relay` takes as `to`. `kind` is
 `mention`, `dm`, `agent_comms`, `thread_reply` or
-`pin`. A thread with a note ends its line with ` — note: <text>`. Chatter ingested more than
+`pin`. A thread with a note ends its line with ` — note: <text>`. An event from a source you
+can't write to carries ` — read-only source` before any note: the app refuses drafts there, so
+where you would answer, ask {user} instead. Chatter ingested more than
 30 minutes before a restart, or saved by an older version without an ingest timestamp, folds
 into one `Envoy backlog: N …` line and stays open in `envoy_inbox`. Slack message age alone never
 causes folding, nor does time spent queued

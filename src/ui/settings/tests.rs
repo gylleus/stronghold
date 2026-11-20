@@ -109,7 +109,11 @@ fn each_section_renders_headless() {
                 "Poll interval (seconds)",
                 "Channels (IDs, one per line)",
                 "Save Envoy settings",
-                "Policies, fact-finder settings, owned channels, ask expiry and recheck, and dry run ON apply when saved. Other changes apply on the next Start.",
+                "Policies, fact-finder settings, owned channels, ask expiry and recheck, Slack write, and dry run ON apply when saved. Other changes apply on the next Start.",
+                "Sources",
+                "Envoy can write to Slack",
+                "Read only",
+                "Enabled",
                 "Expire idle asks after",
                 "Daily recheck (local hour)",
             ],
@@ -854,4 +858,29 @@ fn lorekeeper_run_now_uses_saved_preferences_with_schedule_off_and_shows_status(
         ),
         ["Lorekeeper is already tending the Ledger."]
     );
+}
+
+#[test]
+fn interface_colours_default_to_forge_save_and_apply_live() {
+    use crate::ui::tokens::Direction;
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("settings.json");
+    std::fs::write(&path, r#"{"whip":{"dry_run":false}}"#).unwrap();
+    let mut pane = SettingsPane::load(Some(path.clone()));
+    assert_eq!(
+        pane.interface_palette(),
+        Direction::Forge,
+        "a file without the key loads Forge"
+    );
+
+    pane.open_section(Section::General);
+    let status = WhipStatus::default();
+    let info = general();
+    click_label("Graphite", |ui| {
+        pane.show(ui.ctx(), &cx(&status, &info, KingStatus::default()))
+    });
+    assert_eq!(pane.interface_palette(), Direction::Graphite);
+    let reloaded = SettingsPane::load(Some(path));
+    assert_eq!(reloaded.interface_palette(), Direction::Graphite);
+    assert!(!reloaded.whip().dry_run, "other sections kept");
 }
