@@ -51,7 +51,7 @@ fn sidebar(ui: &mut Ui, t: &Tokens, rect: Rect) {
     });
     s.add_space(space::MD);
     let w = s.available_width();
-    kit::field(&mut s, w, "", "Search settings", false);
+    kit::field_display(&mut s, w, "", "Search settings", false);
     s.add_space(space::MD);
     let groups: [(&str, &[(char, &str)]); 2] = [
         (
@@ -290,7 +290,7 @@ fn setting(
 /// A numeric field with its unit inside, right-aligned digits.
 fn unit_field(ui: &mut Ui, t: &Tokens, value: &str, unit: &str, focused: bool) {
     let w = 96.0;
-    let r = kit::field(ui, w, "", "", focused).rect;
+    let r = kit::field_display(ui, w, "", "", focused).rect;
     let vg = kit::galley(ui, value, ty::UI.weight(Weight::Medium), t.p.text);
     let ug = kit::galley(ui, unit, ty::UI, t.p.text_tertiary);
     let right = r.right() - 10.0;
