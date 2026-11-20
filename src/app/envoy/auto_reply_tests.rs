@@ -1924,7 +1924,7 @@ fn slack_write_off_refuses_every_automatic_reply_path() {
                     r.core.configure(slack_write(&on, false)).unwrap();
                     assert_eq!(
                         r.request(args.clone()),
-                        Err(Source::Slack.read_only()),
+                        Err(Source::Slack.refusal()),
                         "{case:?}"
                     );
                     assert!(r.core.drafts().is_empty(), "{case:?}");

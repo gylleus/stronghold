@@ -2618,8 +2618,6 @@ fn deleting_a_request_cancels_its_scheduled_asks_record() {
 #[test]
 fn slack_write_off_refuses_dwarf_routes_and_holds_scheduled_asks() {
     use crate::envoy::settings::{AGENT_COMMS, Source};
-    use crate::envoy::slack::threads::ResolvedDestination;
-    let ask = "#12 merged at 09:00 UTC; can you rerun the e2e suite?";
     // The ruling, the dwarf-ask path, and a "*" auto policy.
     for variant in 0..3 {
         let dir = tempfile::tempdir().unwrap();
@@ -2636,9 +2634,9 @@ fn slack_write_off_refuses_dwarf_routes_and_holds_scheduled_asks() {
             }];
         }
         core.configure(on.clone()).unwrap();
-        let first = reach_out(
+        let first = submit(
             &mut core,
-            json!({"to":"Avery agent","ask":ask,"why":"Fixture"}),
+            "#12 merged at 09:00 UTC; can you rerun the e2e suite?",
         );
         let scheduled = route_internal(&mut core, &first, AGENT_COMMS);
         assert!(
@@ -2660,21 +2658,12 @@ fn slack_write_off_refuses_dwarf_routes_and_holds_scheduled_asks() {
         core.auto_approve(i64::MAX).unwrap();
 
         // A new ask is still accepted, but routing it anywhere is refused.
-        let second = reach_out(
-            &mut core,
-            json!({"to":"Avery agent","ask":"Is the e2e suite green on main?","why":"Fixture"}),
-        );
+        let second = submit(&mut core, "Is the e2e suite green on main?");
         for conversation in [AGENT_COMMS, "gmail_18c0ffee"] {
             let args = json!({"id":second,"conversation":conversation,"destination_kind":"agent","rationale":"Routine","content_kind":"factual"});
-            let destination = ResolvedDestination {
-                conversation: conversation.into(),
-                person: false,
-                internal: Ok(()),
-                thread: None,
-            };
             assert_eq!(
-                core.route(&args, &destination),
-                Err(Source::of_conversation(conversation).read_only()),
+                route_command(&mut core, &command("envoy", "envoy_route", args)),
+                Err(Source::of_conversation(conversation).refusal()),
                 "{variant}"
             );
         }

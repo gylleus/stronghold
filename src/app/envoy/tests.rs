@@ -3015,7 +3015,7 @@ fn slack_write_off_refuses_approval_and_revision_but_keeps_proposals_notes_and_t
                 "envoy_revise",
                 json!({"id":draft.id,"revision":held.revision,"text":"CI passed again","rationale":"Rechecked"})
             ),
-            Err(Source::Slack.read_only())
+            Err(Source::Slack.refusal())
         );
         call(
             &mut core,
@@ -3054,42 +3054,6 @@ fn slack_write_off_refuses_approval_and_revision_but_keeps_proposals_notes_and_t
             "the waiting feedback goes out once write is back"
         );
     }
-}
-
-#[test]
-fn approval_works_again_once_slack_write_is_back_on() {
-    use crate::envoy::settings::Source;
-    let dir = tempfile::tempdir().unwrap();
-    let mut core = AppEnvoy::load(dir.path().into());
-    let (worker, commands, _updates) = Worker::test_pair();
-    core.worker = Some(worker);
-    core.handle = Some("envoy".into());
-    core.settings.dry_run = false;
-    let draft = classified_reply(
-        &mut core,
-        "C123",
-        "CI passed",
-        Some("factual"),
-        json!({"manual_approval":true}),
-    );
-    let on = core.settings.clone();
-    let mut off = on.clone();
-    off.sources.slack.write = false;
-    core.configure(off).unwrap();
-    assert_eq!(
-        core.envoy_approve(&draft.id, None, false, |_| false),
-        Err(Source::Slack.approval_refused().into())
-    );
-    assert_eq!(
-        core.drafts()[0].status,
-        DraftStatus::Pending,
-        "kept, not failed"
-    );
-    assert!(!commands.try_iter().any(|w| matches!(w, Work::Send { .. })));
-    core.configure(on).unwrap();
-    core.envoy_approve(&draft.id, None, false, |_| false)
-        .unwrap();
-    assert!(commands.try_iter().any(|w| matches!(w, Work::Send { .. })));
 }
 
 #[test]

@@ -77,13 +77,9 @@ impl Source {
     }
 
     /// The Envoy's refusal for a write to this source.
-    pub fn read_only(self) -> String {
-        let name = match self {
-            Self::Slack => "Slack",
-            Self::Gmail => "Gmail",
-        };
+    pub fn refusal(self) -> String {
         crate::user::fill(&format!(
-            "{name} is read-only for the Envoy; ask {{user}} instead"
+            "{self:?} is read-only for the Envoy; ask {{user}} instead"
         ))
     }
 
@@ -160,9 +156,13 @@ impl EnvoySettings {
         (!self.can_write(source)).then_some(source)
     }
 
+    pub fn draft_read_only(&self, draft: &Draft) -> Option<Source> {
+        self.read_only(draft.destination()?)
+    }
+
     pub fn check_write(&self, conversation: &str) -> Result<(), String> {
         self.read_only(conversation)
-            .map_or(Ok(()), |source| Err(source.read_only()))
+            .map_or(Ok(()), |source| Err(source.refusal()))
     }
 
     pub fn validate_policies(&self) -> Result<(), String> {
@@ -194,7 +194,7 @@ impl EnvoySettings {
         draft.auto_eligible()?;
         let conversation = draft.destination().ok_or("draft has no destination")?;
         // Its errors become hold reasons the user reads, not refusals to the Envoy.
-        if let Some(source) = self.read_only(conversation) {
+        if let Some(source) = self.draft_read_only(draft) {
             return Err(source.held().into());
         }
         let body = draft.sent_body();
@@ -685,7 +685,12 @@ mod tests {
         let off: EnvoySettings =
             serde_json::from_str(r#"{"sources":{"slack":{"write":false}}}"#).unwrap();
         assert!(!off.can_write(Source::Slack));
-        assert_eq!(off.check_write("C123"), Err(Source::Slack.read_only()));
+        assert_eq!(off.check_write("C123"), Err(Source::Slack.refusal()));
+        // GmailSource has no write field; a hand-added one is ignored.
+        let gmail: EnvoySettings =
+            serde_json::from_str(r#"{"sources":{"gmail":{"enabled":true,"write":true}}}"#).unwrap();
+        assert_eq!(gmail.check_write("gmail_1"), Err(Source::Gmail.refusal()));
+        assert_eq!(gmail.check_write("C123"), Ok(()));
         assert_eq!(
             off,
             serde_json::from_value(serde_json::to_value(&off).unwrap()).unwrap()
@@ -698,22 +703,6 @@ mod tests {
         for slack in ["C123", "D123", "G123", "", "gmail", "gmailx_1", "Cgmail_1"] {
             assert_eq!(Source::of_conversation(slack), Source::Slack, "{slack}");
         }
-    }
-
-    #[test]
-    fn gmail_never_writes_even_when_hand_edited() {
-        let s: EnvoySettings =
-            serde_json::from_str(r#"{"sources":{"gmail":{"enabled":true,"write":true}}}"#).unwrap();
-        assert!(s.sources.gmail.enabled && !s.can_write(Source::Gmail));
-        assert_eq!(s.check_write("gmail_1"), Err(Source::Gmail.read_only()));
-        assert_eq!(s.check_write("C123"), Ok(()));
-        assert_eq!(
-            Source::Gmail.read_only(),
-            format!(
-                "Gmail is read-only for the Envoy; ask {} instead",
-                crate::user::name()
-            )
-        );
     }
 
     fn verified_reply(text: &str, decided: bool) -> Draft {

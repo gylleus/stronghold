@@ -343,7 +343,7 @@ impl AppEnvoy {
 
     pub fn stop(&mut self) {
         let ruling = Some(crate::envoy::settings::Rule::Ruling);
-        if let Err(error) = self.cancel_automatic("Envoy stopped", |d| {
+        if let Err(error) = self.cancel_automatic("Envoy stopped", false, |d| {
             automatic_reply(d) || (d.kind == DraftKind::Outgoing && d.rule == ruling)
         }) {
             self.error = Some(error);
@@ -766,19 +766,10 @@ impl AppEnvoy {
         let slack = crate::envoy::settings::Source::Slack;
         if self.settings.can_write(slack) && !settings.can_write(slack) {
             self.settings.sources.slack.write = false;
-            let to_slack = |d: &Draft| {
-                d.destination()
-                    .is_some_and(|c| crate::envoy::settings::Source::of_conversation(c) == slack)
-            };
-            // Approved manual sends still queued are cancelled too: the switch is the later word.
-            if let Some(worker) = &self.worker {
-                for draft in self.drafts() {
-                    if draft.status == DraftStatus::Approved && to_slack(draft) {
-                        worker.cancel_send(&draft.id);
-                    }
-                }
-            }
-            self.cancel_automatic(slack.held(), to_slack)?;
+            // Queued manual sends too: the switch is the user's later word.
+            self.cancel_automatic(slack.held(), true, |d| {
+                settings.draft_read_only(d).is_some()
+            })?;
         }
         if self.settings.fact_finders && !settings.fact_finders {
             self.settings.fact_finders = false;
@@ -788,12 +779,12 @@ impl AppEnvoy {
         let ruling = Some(crate::envoy::settings::Rule::Ruling);
         if !settings.ruling {
             self.settings.ruling = false;
-            self.cancel_automatic("the ruling is off", |d| d.rule == ruling)?;
+            self.cancel_automatic("the ruling is off", false, |d| d.rule == ruling)?;
         }
         if !settings.auto_reply_facts {
             self.settings.auto_reply_facts = false;
             // Ruling replies don't need auto_reply_facts.
-            self.cancel_automatic("automatic factual replies are off", |d| {
+            self.cancel_automatic("automatic factual replies are off", false, |d| {
                 automatic_reply(d)
                     && !(settings.ruling
                         && (d.rule == ruling || d.auto_reply.as_ref().is_some_and(|r| r.verifying)))
@@ -897,7 +888,7 @@ impl AppEnvoy {
             "envoy_propose_ledger" | "envoy_revise_ledger" => self.ledger_request(method, args),
             "envoy_revise" => {
                 if let Some(source) = self.read_only_draft(required(args, "id")?) {
-                    return Err(source.read_only());
+                    return Err(source.refusal());
                 }
                 self.hold_auto_reply(required(args, "id")?, "draft was revised")?;
                 let revision = args["revision"]
@@ -947,7 +938,7 @@ impl AppEnvoy {
         if draft.kind == DraftKind::LedgerProposal {
             return Err("Use the Ledger approval action with its displayed revision".into());
         }
-        if let Some(source) = self.read_only_draft(id) {
+        if let Some(source) = self.settings.draft_read_only(&draft) {
             return Err(source.approval_refused().into());
         }
         if let Some(link) = &draft.request {
@@ -1438,7 +1429,7 @@ impl AppEnvoy {
     /// The source of draft `id`'s destination when the Envoy can't write there.
     fn read_only_draft(&self, id: &str) -> Option<crate::envoy::settings::Source> {
         let draft = self.drafts().iter().find(|d| d.id == id)?;
-        self.settings.read_only(draft.destination()?)
+        self.settings.draft_read_only(draft)
     }
 
     fn envoy_edit(&mut self, id: &str, text: &str) -> Result<(), String> {
@@ -1578,15 +1569,15 @@ impl AppEnvoy {
                         if self.dispatch_blocked {
                             return Err(DISPATCH_PAUSED.into());
                         }
-                        // Before the edit, so a refused click leaves the draft as it was.
-                        if let Some(source) = self.read_only_draft(&id) {
-                            return Err(source.approval_refused().into());
-                        }
                         let draft = self
                             .drafts()
                             .iter()
                             .find(|d| d.id == id)
                             .expect("validated draft");
+                        // Before the edit, so a refused click leaves the draft as it was.
+                        if let Some(source) = self.settings.draft_read_only(draft) {
+                            return Err(source.approval_refused().into());
+                        }
                         if draft.request.as_ref().is_some_and(|r| r.agent) && draft.text != text {
                             return Err("Agent requests must keep their original text".into());
                         }

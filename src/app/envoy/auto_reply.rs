@@ -324,6 +324,7 @@ impl AppEnvoy {
     pub(super) fn cancel_automatic(
         &mut self,
         reason: &str,
+        manual: bool,
         stale: impl Fn(&Draft) -> bool,
     ) -> Result<(), String> {
         let drafts: Vec<_> = self
@@ -337,7 +338,7 @@ impl AppEnvoy {
         // Signal every queued send before a failed persistence write can stop cancellation.
         if let Some(worker) = &self.worker {
             for draft in &drafts {
-                if draft.status == DraftStatus::Approved && draft.automatic {
+                if draft.status == DraftStatus::Approved && (draft.automatic || manual) {
                     worker.cancel_send(&draft.id);
                 }
             }
