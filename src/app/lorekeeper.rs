@@ -18,7 +18,6 @@ pub struct AppLorekeeper {
     pub session: Session,
     pub reports: Watch,
     pub drain: Option<Drain>,
-    pub progress: Option<String>,
     root: PathBuf,
     schedule: Schedule,
     last: Option<Run>,
@@ -36,7 +35,6 @@ impl AppLorekeeper {
             session: Session::new(data),
             reports: Watch::new(root.clone()),
             drain: None,
-            progress: None,
             root,
             schedule: Schedule::default(),
             last: Run::load_last(&log),
@@ -51,19 +49,19 @@ impl AppLorekeeper {
 
     /// A session runs or starts, or a drain waits to start its next one.
     pub fn busy(&self) -> bool {
-        self.session.busy() || self.drain.as_ref().is_some_and(Drain::active)
+        self.session.busy() || self.draining()
+    }
+
+    fn draining(&self) -> bool {
+        self.drain.as_ref().is_some_and(Drain::active)
     }
 
     fn reload(&mut self) {
         self.session.reload();
         match drain::load(&self.root) {
-            Ok(drain) => {
-                self.progress = drain.as_ref().map(Drain::progress);
-                self.drain = drain;
-            }
+            Ok(drain) => self.drain = drain,
             Err(e) => {
                 self.drain = None;
-                self.progress = None;
                 self.session.error = Some(format!("Cannot read the drain: {e:#}"));
             }
         }
@@ -156,7 +154,7 @@ impl AppLorekeeper {
         self.last = Run::load_last(&self.log);
         if self.started.elapsed() >= Duration::from_secs(120) {
             // The previous session is gone, so its drain moves on to the next batch.
-            let result = if !self.session.busy() && self.drain.as_ref().is_some_and(Drain::active) {
+            let result = if !self.session.busy() && self.draining() {
                 self.session.start(repaint_once(ctx), drain::resume)
             } else {
                 self.run(settings, false, ctx).map(|_| ())
@@ -242,9 +240,8 @@ impl StrongholdApp {
             );
         }
         self.whip_window.lorekeeper_busy = self.lorekeeper.busy();
-        self.whip_window.lorekeeper_draining =
-            self.lorekeeper.drain.as_ref().is_some_and(Drain::active);
-        self.whip_window.lorekeeper_drain = self.lorekeeper.progress.clone();
+        self.whip_window.lorekeeper_draining = self.lorekeeper.draining();
+        self.whip_window.lorekeeper_drain = self.lorekeeper.drain.as_ref().map(Drain::progress);
         self.whip_window.lorekeeper_last = self.lorekeeper.last_result();
         self.whip_window.lorekeeper_error = self.lorekeeper.session.error.clone();
     }
@@ -381,21 +378,21 @@ mod tests {
             ..Settings::default()
         };
         let mut drain = Drain {
-            started_ms: 0,
             settings: settings.clone(),
-            snapshot: None,
             sessions: 1,
-            handed: Default::default(),
-            current: Vec::new(),
-            run_id: None,
-            cores: Vec::new(),
-            ended: None,
+            ..Drain::default()
         };
         let path = dir.path().join("lorekeeper").join(drain::FILE);
         crate::lorekeeper::write_json(&path, &drain).unwrap();
         let mut app = AppLorekeeper::new(dir.path());
         assert!(app.busy());
-        assert!(app.progress.as_ref().unwrap().starts_with("Drain running"));
+        assert!(
+            app.drain
+                .as_ref()
+                .unwrap()
+                .progress()
+                .starts_with("Drain running")
+        );
         let error = app
             .run_with(&settings, true, 10, |_, _| panic!("overlap"))
             .unwrap_err();
@@ -406,7 +403,13 @@ mod tests {
         );
         app.stop_drain();
         assert!(!app.busy());
-        assert!(app.progress.as_ref().unwrap().contains("stopped by you"));
+        assert!(
+            app.drain
+                .as_ref()
+                .unwrap()
+                .progress()
+                .contains("stopped by you")
+        );
         drain.ended = app.drain.as_ref().unwrap().ended.clone();
         assert_eq!(app.drain, Some(drain));
     }

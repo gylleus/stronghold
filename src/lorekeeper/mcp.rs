@@ -54,9 +54,8 @@ struct IndexArgs {
 fn index(root: &std::path::Path, run_id: &str, args: &Value) -> anyhow::Result<String> {
     let args: IndexArgs = serde_json::from_value(args.clone())?;
     let ledger = crate::ledger::default_dir().context("Ledger directory is unavailable")?;
-    let tz = jiff::tz::TimeZone::system();
-    let today = jiff::Timestamp::now().to_zoned(tz.clone()).date();
-    let rows = super::index::load(root, &ledger, today, &tz)?;
+    let usage = super::usage::Usage::load(root)?;
+    let (today, rows) = super::index::load(root, &ledger, &usage)?;
     let batch = super::drain::load(root)?
         .filter(|d| d.run_id.as_deref() == Some(run_id))
         .map(|d| d.current)

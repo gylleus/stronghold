@@ -52,15 +52,10 @@ pub struct Entry {
     pub kind: String,
     pub volatile: bool,
     pub last_verified: Option<Date>,
-    /// File birth time; entries carry no creation date.
+    /// File birth time; entries carry no creation date, see [`Usage::created`].
     pub created_ms: i64,
     pub mtime_ms: i64,
     pub size: u64,
-}
-
-fn ms(time: std::io::Result<std::time::SystemTime>) -> Option<i64> {
-    let since = time.ok()?.duration_since(std::time::UNIX_EPOCH).ok()?;
-    Some(since.as_millis() as i64)
 }
 
 /// Every entry below `ledger`, sorted by path.
@@ -91,7 +86,9 @@ pub fn entries(ledger: &Path) -> Vec<Entry> {
                     .replace('-', "_"),
                 volatile: field("volatile").is_some_and(|v| v.eq_ignore_ascii_case("true")),
                 last_verified: field("last_verified").and_then(|d| d.get(..10)?.parse().ok()),
-                created_ms: ms(meta.created()).unwrap_or(mtime_ms),
+                created_ms: meta
+                    .created()
+                    .map_or(mtime_ms, crate::codex::rollouts::system_time_ms),
                 mtime_ms,
                 size: meta.len(),
                 path: rel,
@@ -186,14 +183,24 @@ pub fn rows(
     entries
         .iter()
         .zip(used)
-        .map(|(e, used)| row(e, used, reviews.get(&e.path), today, tz))
+        .map(|(e, used)| {
+            let created = usage.created.get(&e.path).copied().unwrap_or(e.created_ms);
+            row(e, created, used, reviews.get(&e.path), today, tz)
+        })
         .collect()
 }
 
-fn row(e: &Entry, used: EntryUse, review: Option<&Review>, today: Date, tz: &TimeZone) -> Row {
+fn row(
+    e: &Entry,
+    created_ms: i64,
+    used: EntryUse,
+    review: Option<&Review>,
+    today: Date,
+    tz: &TimeZone,
+) -> Row {
     let core = e.kind == "core";
     let long_lived = matches!(e.kind.as_str(), "decision" | "how_to");
-    let created = date(e.created_ms, tz);
+    let created = date(created_ms, tz);
     let last_open = date(used.last_open_ms, tz);
     let last_top3 = date(used.last_top3_ms, tz);
     let reviewed = review.and_then(|r| date(r.at_ms, tz));
@@ -249,39 +256,12 @@ fn row(e: &Entry, used: EntryUse, review: Option<&Review>, today: Date, tz: &Tim
     }
 }
 
-/// Rows for the current Ledger, usage and review record under `root`.
-pub fn load(root: &Path, ledger: &Path, today: Date, tz: &TimeZone) -> anyhow::Result<Vec<Row>> {
-    let usage = Usage::load(root)?;
+/// Today and the rows for the current Ledger, `usage` and the review record under `root`.
+pub fn load(root: &Path, ledger: &Path, usage: &Usage) -> anyhow::Result<(Date, Vec<Row>)> {
+    let tz = TimeZone::system();
+    let today = jiff::Timestamp::now().to_zoned(tz.clone()).date();
     let reviews = super::reviews::load(root)?;
-    let mut entries = entries(ledger);
-    first_seen(root, &mut entries)?;
-    Ok(rows(&entries, &usage, &reviews, today, tz))
-}
-
-/// basic-memory replaces a file on every edit, resetting its birth time, so an entry's creation
-/// is the birth time first seen for its path, kept in `created.json`.
-fn first_seen(root: &Path, entries: &mut [Entry]) -> anyhow::Result<()> {
-    std::fs::create_dir_all(root)?;
-    let lock = std::fs::OpenOptions::new()
-        .create(true)
-        .truncate(false)
-        .write(true)
-        .open(root.join("created.lock"))?;
-    lock.lock()?;
-    let path = root.join("created.json");
-    let mut seen: BTreeMap<String, i64> = match std::fs::read(&path) {
-        Ok(bytes) => serde_json::from_slice(&bytes)?,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => BTreeMap::new(),
-        Err(e) => return Err(e.into()),
-    };
-    let before = seen.len();
-    for e in entries.iter_mut() {
-        e.created_ms = *seen.entry(e.path.clone()).or_insert(e.created_ms);
-    }
-    if seen.len() != before {
-        super::write_json(&path, &seen)?;
-    }
-    Ok(())
+    Ok((today, rows(&entries(ledger), usage, &reviews, today, &tz)))
 }
 
 /// Due paths not yet `handed` out: by tier, then folder, then title, so related entries share
@@ -302,40 +282,35 @@ fn day(date: Option<Date>) -> Value {
 
 impl Row {
     fn compact(&self) -> Value {
-        json!([
-            self.path,
-            self.kind,
-            self.core,
-            self.volatile,
-            self.idle_days,
-            self.used.opens,
-            self.used.top3_hits,
-            self.verify_due,
-            self.forget_due,
-        ])
+        let detail = self.detail();
+        COLUMNS
+            .iter()
+            .map(|c| detail[DETAIL_COLUMNS.iter().position(|d| d == c).unwrap()].clone())
+            .collect()
     }
 
-    fn detail(&self) -> Value {
-        json!([
-            self.path,
-            self.title,
-            self.kind,
-            self.core,
-            self.volatile,
+    /// Values in [`DETAIL_COLUMNS`] order.
+    fn detail(&self) -> [Value; 18] {
+        [
+            json!(self.path),
+            json!(self.title),
+            json!(self.kind),
+            json!(self.core),
+            json!(self.volatile),
             day(self.created),
             day(self.last_verified),
             day(self.last_reviewed),
-            self.review_action,
-            self.size,
-            self.used.opens,
-            self.used.open_sessions,
+            json!(self.review_action),
+            json!(self.size),
+            json!(self.used.opens),
+            json!(self.used.open_sessions),
             day(self.last_open),
-            self.used.top3_hits,
+            json!(self.used.top3_hits),
             day(self.last_top3),
-            self.idle_days,
-            self.verify_due,
-            self.forget_due,
-        ])
+            json!(self.idle_days),
+            json!(self.verify_due),
+            json!(self.forget_due),
+        ]
     }
 }
 
@@ -351,7 +326,13 @@ pub fn payload(
     let shown: Vec<Value> = rows
         .iter()
         .filter(|r| folder.is_none_or(|f| r.folder == f) && (!due_only || r.tier.is_some()))
-        .map(|r| if detail { r.detail() } else { r.compact() })
+        .map(|r| {
+            if detail {
+                json!(r.detail())
+            } else {
+                r.compact()
+            }
+        })
         .collect();
     let by_path: HashMap<&str, &Row> = rows.iter().map(|r| (r.path.as_str(), r)).collect();
     json!({
@@ -361,7 +342,7 @@ pub fn payload(
         "work_list_columns": DETAIL_COLUMNS,
         "work_list": batch
             .iter()
-            .filter_map(|p| by_path.get(p.as_str()).map(|r| r.detail()))
+            .filter_map(|p| by_path.get(p.as_str()).map(|r| json!(r.detail())))
             .collect::<Vec<_>>(),
     })
 }
@@ -415,7 +396,8 @@ mod tests {
     }
 
     fn check(e: &Entry, used: EntryUse, r: Option<Review>) -> (bool, bool, Option<u8>) {
-        let row = row(e, used, r.as_ref(), TODAY.parse().unwrap(), &TimeZone::UTC);
+        let today = TODAY.parse().unwrap();
+        let row = row(e, e.created_ms, used, r.as_ref(), today, &TimeZone::UTC);
         (row.verify_due, row.forget_due, row.tier)
     }
 
@@ -531,6 +513,18 @@ mod tests {
             check(&edited, EntryUse::default(), kept("2026-10-15")),
             (true, true, Some(1))
         );
+    }
+
+    #[test]
+    fn idle_days_count_from_the_first_seen_creation_time() {
+        let entries = [entry("repo/a.md", "finding", true, Some(TODAY), TODAY)];
+        let usage = Usage {
+            created: BTreeMap::from([("repo/a.md".to_owned(), noon("2026-10-01"))]),
+            ..Usage::default()
+        };
+        let today = TODAY.parse().unwrap();
+        let rows = rows(&entries, &usage, &Reviews::new(), today, &TimeZone::UTC);
+        assert_eq!((rows[0].idle_days, rows[0].forget_due), (50, true));
     }
 
     #[test]
@@ -675,16 +669,5 @@ mod tests {
         let resolver = Resolver::new(&both, &ids);
         assert_eq!(resolver.resolve("uuid-1"), [0, 1]);
         assert_eq!(resolver.resolve("other/long- title"), [1]);
-
-        let root = dir.path().join("data");
-        let mut first = both.to_vec();
-        first_seen(&root, &mut first).unwrap();
-        let mut edited = both.to_vec();
-        edited[0].created_ms += 86_400_000;
-        first_seen(&root, &mut edited).unwrap();
-        assert_eq!(
-            edited[0].created_ms, first[0].created_ms,
-            "kept across rewrites"
-        );
     }
 }

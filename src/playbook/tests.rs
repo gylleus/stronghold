@@ -398,7 +398,9 @@ fn lorekeeper_launch_states_mode_batch_session_date_and_finish_contract() {
             assert!(prompt.contains("approval trivial"), "{prompt}");
         }
     }
-    let prompt = lorekeeper_launch_prompt(true, &batch, 2, &["core/topic.md".to_owned()]);
+    let proposed = ["core/topic.md".to_owned()];
+    assert!(!lorekeeper_launch_prompt(false, &batch, 2, &proposed).contains("proposed"));
+    let prompt = lorekeeper_launch_prompt(true, &batch, 2, &proposed);
     assert!(
         prompt.contains(
             "\n- repo/B. b.md\n\nCore entries proposed earlier in this drain, fold into \

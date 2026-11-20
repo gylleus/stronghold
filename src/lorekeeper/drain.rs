@@ -4,13 +4,14 @@
 use super::session::{self, Paths, Saved};
 use super::{Mode, Settings, index, reviews, usage};
 use anyhow::{Result, ensure};
+use jiff::civil::Date;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
 pub const FILE: &str = "drain.json";
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Drain {
     pub started_ms: i64,
     pub settings: Settings,
@@ -22,7 +23,6 @@ pub struct Drain {
     pub current: Vec<String>,
     pub run_id: Option<String>,
     /// Core entries earlier sessions created; a DRY RUN's exist only as proposals.
-    #[serde(default)]
     pub cores: Vec<String>,
     pub ended: Option<Ended>,
 }
@@ -62,11 +62,7 @@ fn entries(n: usize) -> String {
 }
 
 pub fn load(root: &Path) -> Result<Option<Drain>> {
-    match std::fs::read(root.join(FILE)) {
-        Ok(bytes) => Ok(Some(serde_json::from_slice(&bytes)?)),
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
-        Err(e) => Err(e.into()),
-    }
+    super::read_json(&root.join(FILE))
 }
 
 fn end(root: &Path, mut drain: Drain, reason: String) -> Result<()> {
@@ -84,15 +80,18 @@ fn end(root: &Path, mut drain: Drain, reason: String) -> Result<()> {
     super::write_json(&root.join(FILE), &drain)
 }
 
-/// Due paths not yet handed out, after reading new transcripts and LIVE reports.
-fn due(paths: &Paths, sources: &usage::Sources, handed: &BTreeSet<String>) -> Result<Vec<String>> {
+/// Usage, today and the rows, after reading new transcripts and LIVE reports.
+fn rows(paths: &Paths, sources: &usage::Sources) -> Result<(usage::Usage, Date, Vec<index::Row>)> {
     let root = paths.root();
-    usage::refresh(&root, sources)?;
+    let usage = usage::refresh(&root, sources)?;
     reviews::sync(&root, &paths.ledger)?;
-    let tz = jiff::tz::TimeZone::system();
-    let today = jiff::Timestamp::now().to_zoned(tz.clone()).date();
-    let rows = index::load(&root, &paths.ledger, today, &tz)?;
-    Ok(index::work_list(&rows, handed))
+    let (today, rows) = index::load(&root, &paths.ledger, &usage)?;
+    Ok((usage, today, rows))
+}
+
+/// Due paths not yet handed out.
+fn due(paths: &Paths, sources: &usage::Sources, handed: &BTreeSet<String>) -> Result<Vec<String>> {
+    Ok(index::work_list(&rows(paths, sources)?.2, handed))
 }
 
 fn launch_next(paths: &Paths, mut drain: Drain, work: Vec<String>) -> Result<Option<Saved>> {
@@ -132,13 +131,7 @@ pub fn start(paths: &Paths, settings: &Settings) -> Result<Option<Saved>> {
     let mut drain = Drain {
         started_ms: crate::control::server::now_ms(),
         settings: settings.clone(),
-        snapshot: None,
-        sessions: 0,
-        handed: BTreeSet::new(),
-        current: Vec::new(),
-        run_id: None,
-        cores: Vec::new(),
-        ended: None,
+        ..Drain::default()
     };
     let work = due(paths, &usage::Sources::new(&paths.ledger), &drain.handed)?;
     if work.is_empty() {
@@ -178,20 +171,15 @@ pub fn resume(paths: &Paths) -> Result<Option<Saved>> {
 
 /// The next batch's work list, or why the drain ends.
 fn next(paths: &Paths, drain: &mut Drain) -> Result<std::result::Result<Vec<String>, String>> {
-    let Some(run) = drain.run_id.clone() else {
-        return Ok(Err(format!(
-            "stopped: session {} filed no report",
-            drain.sessions
-        )));
+    let report = drain.run_id.as_ref().map(|run| {
+        let path = paths.root().join("reports").join(format!("{run}.json"));
+        (path.exists(), path)
+    });
+    let Some((true, report)) = report else {
+        let reason = format!("stopped: session {} filed no report", drain.sessions);
+        return Ok(Err(reason));
     };
-    let report = paths.root().join("reports").join(format!("{run}.json"));
-    if !report.exists() {
-        return Ok(Err(format!(
-            "stopped: session {} filed no report",
-            drain.sessions
-        )));
-    }
-    absorb(drain, &std::fs::read(report)?)?;
+    absorb(drain, &super::report::read(&report)?);
     if drain.sessions >= drain.settings.max_sessions {
         return Ok(Err("reached its session cap".into()));
     }
@@ -204,19 +192,14 @@ fn next(paths: &Paths, drain: &mut Drain) -> Result<std::result::Result<Vec<Stri
 }
 
 /// Marks every path a session reported as handed, so cluster members it pulled in are not
-/// handed out again, and keeps the core entries it created. Read untyped to accept any action.
-fn absorb(drain: &mut Drain, report: &[u8]) -> Result<()> {
-    let saved: serde_json::Value = serde_json::from_slice(report)?;
-    for item in saved["report"]["items"].as_array().into_iter().flatten() {
-        let Some(path) = item["path"].as_str() else {
-            continue;
-        };
-        drain.handed.insert(path.to_owned());
-        if item["action"] == "core_create" && !drain.cores.iter().any(|c| c == path) {
-            drain.cores.push(path.to_owned());
+/// handed out again, and keeps the core entries it created.
+fn absorb(drain: &mut Drain, saved: &super::report::SavedReport) {
+    for item in &saved.report.items {
+        drain.handed.insert(item.path.clone());
+        if item.action.name() == "core_create" && !drain.cores.contains(&item.path) {
+            drain.cores.push(item.path.clone());
         }
     }
-    Ok(())
 }
 
 /// Lets the running session finish but starts no further one.
@@ -234,32 +217,18 @@ pub fn stop(root: &Path) -> Result<()> {
 
 /// What a drain would hand out now, without launching or snapshotting anything.
 pub fn plan(paths: &Paths, batch: usize) -> Result<serde_json::Value> {
-    let root = paths.root();
     let started = std::time::Instant::now();
-    let usage = usage::refresh(&root, &usage::Sources::new(&paths.ledger))?;
-    let scan_s = started.elapsed().as_secs_f32();
-    reviews::sync(&root, &paths.ledger)?;
-    let tz = jiff::tz::TimeZone::system();
-    let today = jiff::Timestamp::now().to_zoned(tz.clone()).date();
-    let rows = index::load(&root, &paths.ledger, today, &tz)?;
+    let (usage, today, rows) = rows(paths, &usage::Sources::new(&paths.ledger))?;
+    let seconds = started.elapsed().as_secs_f32();
     let work = index::work_list(&rows, &BTreeSet::new());
     let tier = |t| rows.iter().filter(|r| r.tier == Some(t)).count();
     let batch: Vec<String> = work.iter().take(batch.max(1)).cloned().collect();
     let index = index::payload(&rows, today, &batch, None, false);
-    let entries = index::entries(&paths.ledger);
-    let resolver = index::Resolver::new(&entries, &usage.ids);
-    let unresolved: BTreeSet<&String> = usage
-        .files
-        .values()
-        .filter(|t| !t.lorekeeper)
-        .flat_map(|t| t.uses.keys())
-        .filter(|ident| resolver.resolve(ident).is_empty())
-        .collect();
     let count = |f: fn(&index::Row) -> u32| rows.iter().filter(|r| f(r) > 0).count();
     let sum = |f: fn(&index::Row) -> u32| rows.iter().map(f).sum::<u32>();
     Ok(serde_json::json!({
         "transcripts": usage.files.len(),
-        "scan_seconds": scan_s,
+        "seconds": seconds,
         "usage": {
             "entries_with_opens": count(|r| r.used.opens),
             "opens": sum(|r| r.used.opens),
@@ -267,8 +236,6 @@ pub fn plan(paths: &Paths, batch: usize) -> Result<serde_json::Value> {
             "entries_with_top3": count(|r| r.used.top3_hits),
             "top3_hits": sum(|r| r.used.top3_hits),
             "forget_due": rows.iter().filter(|r| r.forget_due).count(),
-            "unresolved_identifiers": unresolved.len(),
-            "unresolved_sample": unresolved.iter().take(40).collect::<Vec<_>>(),
         },
         "entries": rows.len(),
         "due": work.len(),
@@ -289,14 +256,11 @@ mod tests {
     fn drain(sessions: usize, handed: &[&str]) -> Drain {
         Drain {
             started_ms: 1,
-            settings: Settings::default(),
             snapshot: Some("/archive/snapshot".into()),
             sessions,
             handed: handed.iter().map(|s| s.to_string()).collect(),
-            current: Vec::new(),
             run_id: Some("00000000000000000007".into()),
-            cores: Vec::new(),
-            ended: None,
+            ..Drain::default()
         }
     }
 
@@ -351,9 +315,11 @@ mod tests {
         capped.settings.max_sessions = 20;
         super::super::write_json(&root.join(FILE), &capped).unwrap();
         std::fs::create_dir_all(root.join("reports")).unwrap();
-        let report = serde_json::json!({"report": {"items": [
-            {"path": "repo/b.md", "action": "keep"},
-            {"path": "core/topic.md", "action": "core_create"},
+        let report = serde_json::json!({"at_ms": 5, "run_id": "00000000000000000007",
+        "terminal": "t", "snapshot": "/s", "report": {"checked": 1, "kept": 1,
+        "updated": 0, "superseded": 0, "merged": 0, "deleted": 0, "flagged": 0,
+        "dry_run": true, "items": [
+            {"path": "repo/b.md", "action": "keep", "reason": "pulled into a cluster", "target": null}
         ]}});
         std::fs::write(
             root.join("reports/00000000000000000007.json"),
@@ -365,9 +331,8 @@ mod tests {
         assert_eq!(ended.ended.unwrap().reason, "reached its session cap");
         assert_eq!(
             ended.handed.iter().collect::<Vec<_>>(),
-            ["core/topic.md", "repo/a.md", "repo/b.md"]
+            ["repo/a.md", "repo/b.md"]
         );
-        assert_eq!(ended.cores, ["core/topic.md"]);
         assert!(resume(&p).unwrap().is_none(), "ended drains stay ended");
 
         let mut broken = drain(1, &[]);

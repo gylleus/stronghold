@@ -11,7 +11,7 @@ pub const FILE: &str = "reviews.json";
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Review {
     pub at_ms: i64,
-    /// The report item's action name, whatever actions reports gain.
+    /// The report item's action name.
     pub action: String,
     /// The file's mtime when the review was recorded; a later edit makes the entry due again.
     pub mtime_ms: i64,
@@ -21,19 +21,13 @@ pub struct Review {
 pub type Reviews = BTreeMap<String, Review>;
 
 pub fn load(root: &Path) -> Result<Reviews> {
-    match std::fs::read(root.join(FILE)) {
-        Ok(bytes) => Ok(serde_json::from_slice(&bytes)?),
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Reviews::new()),
-        Err(e) => Err(e.into()),
-    }
+    super::read_json(&root.join(FILE))
 }
 
 fn mtime_ms(path: &Path) -> i64 {
     std::fs::metadata(path)
         .and_then(|m| m.modified())
-        .ok()
-        .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
-        .map_or(0, |d| d.as_millis() as i64)
+        .map_or(0, crate::codex::rollouts::system_time_ms)
 }
 
 /// Records a LIVE report's items. A report already recorded keeps its mtimes, so applying it
@@ -53,15 +47,11 @@ fn record(reviews: &mut Reviews, ledger: &Path, saved: &SavedReport) {
         {
             continue;
         }
-        let action = serde_json::to_value(item.action)
-            .ok()
-            .and_then(|v| v.as_str().map(str::to_owned))
-            .unwrap_or_default();
         reviews.insert(
             item.path.clone(),
             Review {
                 at_ms: saved.at_ms,
-                action,
+                action: item.action.name().to_owned(),
                 mtime_ms: mtime_ms(&ledger.join(&item.path)),
             },
         );
@@ -69,12 +59,7 @@ fn record(reviews: &mut Reviews, ledger: &Path, saved: &SavedReport) {
 }
 
 fn update(root: &Path, change: impl FnOnce(&mut Reviews)) -> Result<()> {
-    std::fs::create_dir_all(root)?;
-    let lock = std::fs::OpenOptions::new()
-        .create(true)
-        .truncate(false)
-        .write(true)
-        .open(root.join("reviews.lock"))?;
+    let lock = super::lock_file(root, "reviews.lock")?;
     lock.lock()?;
     let mut reviews = load(root)?;
     let before = reviews.clone();

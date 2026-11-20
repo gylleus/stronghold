@@ -5,7 +5,7 @@ use crate::spawn::exec::{OrcaBackend, SpawnBackend, run_plan_observed};
 use crate::spawn::{Agent, Catalog, SpawnPlan, SpawnRequest, shell_quote};
 use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Serialize};
-use std::fs::{File, OpenOptions};
+use std::fs::File;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc;
 use std::time::Duration;
@@ -94,13 +94,7 @@ pub fn load(root: &Path) -> Result<Option<Saved>> {
 
 /// Serializes drain steps and launches across processes.
 pub(super) fn lock(root: &Path) -> Result<File> {
-    std::fs::create_dir_all(root)?;
-    Ok(OpenOptions::new()
-        .create(true)
-        .truncate(false)
-        .read(true)
-        .write(true)
-        .open(root.join("launch.lock"))?)
+    super::lock_file(root, "launch.lock")
 }
 
 pub fn authenticate(root: &Path, run: Option<&str>, terminal: Option<&str>) -> Result<Saved> {
@@ -334,7 +328,6 @@ pub(super) fn new_run_id() -> Result<String> {
 /// Launches the drain's latest session. The caller holds [`lock`] and saved the drain.
 pub(super) fn launch(paths: &Paths, drain: &super::drain::Drain) -> Result<Saved> {
     let settings = &drain.settings;
-    validate(settings)?;
     let root = paths.root();
     let old = load(&root)?;
     let mut backend = OrcaBackend::default();
@@ -392,7 +385,7 @@ pub(super) fn launch(paths: &Paths, drain: &super::drain::Drain) -> Result<Saved
             dry_run,
             &drain.current,
             drain.sessions,
-            if dry_run { &drain.cores } else { &[] },
+            &drain.cores,
         ),
         &tools,
     )?;

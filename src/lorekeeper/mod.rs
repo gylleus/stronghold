@@ -83,6 +83,28 @@ pub(crate) fn write_json(path: &Path, value: &impl Serialize) -> anyhow::Result<
     Ok(())
 }
 
+/// `path` parsed, or the default when it does not exist.
+pub(crate) fn read_json<T: serde::de::DeserializeOwned + Default>(
+    path: &Path,
+) -> anyhow::Result<T> {
+    match std::fs::read(path) {
+        Ok(bytes) => Ok(serde_json::from_slice(&bytes)?),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(T::default()),
+        Err(e) => Err(e.into()),
+    }
+}
+
+/// The lock file `<root>/<name>`, unlocked; callers choose `lock` or `try_lock`.
+pub(crate) fn lock_file(root: &Path, name: &str) -> anyhow::Result<std::fs::File> {
+    std::fs::create_dir_all(root)?;
+    Ok(std::fs::OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .read(true)
+        .write(true)
+        .open(root.join(name))?)
+}
+
 pub(crate) fn home() -> anyhow::Result<PathBuf> {
     directories::BaseDirs::new()
         .map(|d| d.home_dir().to_owned())

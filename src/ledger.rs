@@ -123,7 +123,7 @@ pub(crate) fn frontmatter(text: &str, key: &str) -> Option<String> {
             continue;
         };
         let first = first.trim();
-        let block = ["|", ">", "|-", ">-", "|+", ">+"].contains(&first);
+        let block = first.len() <= 2 && first.starts_with(['|', '>']);
         let mut value = if block {
             String::new()
         } else {

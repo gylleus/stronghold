@@ -211,7 +211,8 @@ pub fn lorekeeper_system_prompt(playbook: &Playbook) -> Result<String> {
     )))
 }
 
-/// `proposed` lists core entries earlier DRY RUN sessions of the drain drafted.
+/// `proposed` lists core entries earlier sessions of the drain created; only a DRY RUN needs
+/// them, since they are not in its Ledger.
 pub fn lorekeeper_launch_prompt(
     dry_run: bool,
     batch: &[String],
@@ -226,7 +227,7 @@ pub fn lorekeeper_launch_prompt(
     let today = jiff::Zoned::now().date();
     let list = |paths: &[String]| -> String { paths.iter().map(|p| format!("\n- {p}")).collect() };
     let paths = list(batch);
-    let cores = if proposed.is_empty() {
+    let cores = if !dry_run || proposed.is_empty() {
         String::new()
     } else {
         format!(

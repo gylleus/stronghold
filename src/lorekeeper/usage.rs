@@ -6,7 +6,7 @@ use anyhow::Result;
 use memchr::memmem;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeMap, HashMap};
 use std::io::{BufRead, BufReader, Seek, SeekFrom};
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
@@ -76,9 +76,6 @@ pub struct Transcript {
     /// Claude search calls whose results have not been read yet: tool id → time.
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub pending: BTreeMap<String, i64>,
-    /// Tool ids already counted; Claude can write a record twice.
-    #[serde(skip_serializing_if = "BTreeSet::is_empty")]
-    pub seen: BTreeSet<String>,
     /// Lowercased identifier (title, path, id) → its use.
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub uses: BTreeMap<String, Use>,
@@ -90,6 +87,9 @@ pub struct Usage {
     pub files: BTreeMap<String, Transcript>,
     /// Lowercased external_id → title, learned from search results.
     pub ids: BTreeMap<String, String>,
+    /// Ledger rel path → its file's birth time when first seen. basic-memory replaces a file
+    /// on every edit, so the current birth time is the last edit, not the creation.
+    pub created: BTreeMap<String, i64>,
 }
 
 /// One entry's use by sessions other than its filers and the Lorekeeper.
@@ -111,25 +111,35 @@ enum Kind {
 
 impl Usage {
     pub fn load(root: &Path) -> Result<Self> {
-        match std::fs::read(root.join(FILE)) {
-            Ok(bytes) => Ok(serde_json::from_slice(&bytes)?),
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Self::default()),
-            Err(e) => Err(e.into()),
-        }
+        super::read_json(&root.join(FILE))
     }
 
-    /// Reads what every transcript appended since the last scan; true if anything changed.
+    /// Reads what every transcript appended since the last scan and notes new Ledger entries;
+    /// true if anything changed.
     pub fn scan(&mut self, sources: &Sources) -> bool {
         let ledger = format!("{}/", sources.ledger.display());
+        let mut entries = Vec::new();
+        crate::ledger::collect(&sources.ledger, &mut entries);
+        let mut changed = false;
+        for (path, mtime_ms) in entries {
+            if let Ok(rel) = path.strip_prefix(&sources.ledger)
+                && !self.created.contains_key(&*rel.to_string_lossy())
+            {
+                let born = std::fs::metadata(&path).and_then(|m| m.created());
+                let born = born.map_or(mtime_ms, crate::codex::rollouts::system_time_ms);
+                self.created
+                    .insert(rel.to_string_lossy().into_owned(), born);
+                changed = true;
+            }
+        }
         let needles = Needles {
             tool_use: memmem::Finder::new(b"\"tool_use\""),
-            tool_result: memmem::Finder::new(b"\"tool_use_id\""),
+            tool_result: memmem::Finder::new(RESULT_ID),
             prefix: memmem::Finder::new(CLAUDE_PREFIX.as_bytes()),
             ledger: memmem::Finder::new(ledger.as_bytes()).into_owned(),
             codex_call: memmem::Finder::new(b"\"McpToolCall\""),
             codex_server: memmem::Finder::new(b"\"ledger\""),
         };
-        let mut changed = false;
         for (kind, dir) in [
             (Kind::Claude, &sources.claude),
             (Kind::Codex, &sources.codex),
@@ -184,12 +194,7 @@ impl Usage {
 
 /// Rescans under `<root>/usage.lock`, saving only when something changed.
 pub fn refresh(root: &Path, sources: &Sources) -> Result<Usage> {
-    std::fs::create_dir_all(root)?;
-    let lock = std::fs::OpenOptions::new()
-        .create(true)
-        .truncate(false)
-        .write(true)
-        .open(root.join("usage.lock"))?;
+    let lock = super::lock_file(root, "usage.lock")?;
     lock.lock()?;
     let mut usage = Usage::load(root).unwrap_or_else(|e| {
         log::warn!("Rebuilding Ledger usage from transcripts: {e:#}");
@@ -270,8 +275,8 @@ struct Needles {
     codex_server: memmem::Finder<'static>,
 }
 
-/// Most unanswered Claude searches kept; bounds the per-line result checks.
-const MAX_PENDING: usize = 16;
+/// The key before each tool result's id in Claude's compact JSON.
+const RESULT_ID: &[u8] = b"\"tool_use_id\":\"";
 
 struct Scan<'a> {
     transcript: &'a mut Transcript,
@@ -319,13 +324,13 @@ impl Scan<'_> {
         let n = self.needles;
         let call = n.tool_use.find(line).is_some()
             && (n.prefix.find(line).is_some() || n.ledger.find(line).is_some());
-        let result = !self.transcript.pending.is_empty()
-            && n.tool_result.find(line).is_some()
-            && self
-                .transcript
-                .pending
-                .keys()
-                .any(|id| memmem::find(line, id.as_bytes()).is_some());
+        let pending = &self.transcript.pending;
+        let result = !pending.is_empty()
+            && n.tool_result.find_iter(line).any(|at| {
+                let id = &line[at + RESULT_ID.len()..];
+                let id = &id[..memchr::memchr(b'"', id).unwrap_or(id.len())];
+                std::str::from_utf8(id).is_ok_and(|id| pending.contains_key(id))
+            });
         if !(call || result) {
             return;
         }
@@ -347,11 +352,10 @@ impl Scan<'_> {
             .into_iter()
             .flatten();
         for block in blocks {
-            let id = block["id"].as_str().unwrap_or_default();
             match (record["type"].as_str(), block["type"].as_str()) {
                 (Some("assistant"), Some("tool_use")) => {
                     let path = block["input"]["file_path"].as_str().unwrap_or_default();
-                    if path.starts_with(self.ledger) && self.transcript.seen.insert(id.into()) {
+                    if path.starts_with(self.ledger) {
                         match block["name"].as_str() {
                             Some("Read") => self.open(path, at),
                             Some("Write" | "Edit" | "MultiEdit") => self.wrote(path),
@@ -388,16 +392,13 @@ impl Scan<'_> {
         let Ok(record) = serde_json::from_slice::<Value>(line) else {
             return;
         };
-        let at = timestamp(&record);
         for call in calls_in_record(&record) {
+            let at = call.at_ms.unwrap_or(0);
             self.call(&call.id, &call.tool, &call.input, call.result.as_ref(), at);
         }
     }
 
     fn call(&mut self, id: &str, tool: &str, input: &Value, result: Option<&Value>, at: i64) {
-        if !self.transcript.seen.insert(id.into()) {
-            return;
-        }
         let text = |key: &str| input[key].as_str().filter(|s| !s.is_empty());
         if OPENS.contains(&tool) {
             if let Some(ident) = ["identifier", "url", "path", "id"]
@@ -410,14 +411,7 @@ impl Scan<'_> {
             match result {
                 Some(result) => self.hits(&result["content"], at),
                 None => {
-                    let pending = &mut self.transcript.pending;
-                    if pending.len() >= MAX_PENDING
-                        && let Some(oldest) = pending.iter().min_by_key(|(_, at)| **at)
-                    {
-                        let oldest = oldest.0.clone();
-                        pending.remove(&oldest);
-                    }
-                    pending.insert(id.into(), at);
+                    self.transcript.pending.insert(id.into(), at);
                 }
             }
         } else if WRITES.contains(&tool) {
@@ -621,7 +615,7 @@ mod tests {
     }
 
     #[test]
-    fn claude_opens_hits_and_writes_survive_split_results_and_duplicate_records() {
+    fn claude_opens_and_hits_survive_split_results_and_skip_request_blobs() {
         let f = Fixture::new();
         let search = tool_use(
             "toolu_s",
@@ -654,8 +648,7 @@ mod tests {
             "claude/project/session-a.jsonl",
             &[
                 result(WORK, "toolu_s", json!(wrapped)),
-                assistant(WORK, json!([read.clone(), file])),
-                assistant(WORK, json!([read])),
+                assistant(WORK, json!([read, file])),
                 tool_use_line_for_other_server(),
             ],
         );
@@ -799,6 +792,24 @@ mod tests {
             usage.files[&partial.to_string_lossy().into_owned()].offset,
             0
         );
+    }
+
+    #[test]
+    fn an_entry_keeps_its_first_seen_birth_time_when_rewritten() {
+        let f = Fixture::new();
+        let entry = f.sources.ledger.join("repo/a.md");
+        std::fs::create_dir_all(entry.parent().unwrap()).unwrap();
+        std::fs::write(&entry, "first").unwrap();
+        let mut usage = Usage::default();
+        assert!(usage.scan(&f.sources));
+        let born = usage.created["repo/a.md"];
+        assert!(born > 0);
+        std::thread::sleep(std::time::Duration::from_millis(5));
+        let replacement = f.dir.path().join("replacement.md");
+        std::fs::write(&replacement, "edited").unwrap();
+        std::fs::rename(&replacement, &entry).unwrap();
+        assert!(!usage.scan(&f.sources), "nothing new");
+        assert_eq!(usage.created["repo/a.md"], born);
     }
 
     #[test]
