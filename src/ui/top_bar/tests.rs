@@ -219,3 +219,118 @@ fn meters_follow_each_providers_most_constrained_window() {
     assert!(!meters[0].hover.contains("Awaiting refresh"));
     assert!(meters.iter().all(|m| m.hover.contains("timed out")));
 }
+
+fn urgent_needs() -> NeedsSummary {
+    let mut summary = needs();
+    let first = summary.items[0].clone();
+    for (i, key) in ["report:w-ci", "draft:d1"].into_iter().enumerate() {
+        summary.items.push(NeedsItem {
+            key: key.into(),
+            urgent: i == 0,
+            ..first.clone()
+        });
+    }
+    summary.urgent = 1;
+    summary
+}
+
+/// One frame of the bar `width` wide on a themed context: every enabled widget's rect (the
+/// sizing passes are disabled), the pill's rect and the texts drawn.
+fn placed(width: f32, needs: &NeedsSummary) -> (Vec<Rect>, Rect, Vec<String>) {
+    let ctx = egui::Context::default();
+    crate::ui::theme::install(&ctx);
+    let bar = fixture();
+    let screen = Rect::from_min_size(pos2(0.0, 0.0), vec2(width, 200.0));
+    // The Uis the bar is drawn into; they hold its rows rather than sit beside them.
+    let mut holders = Vec::new();
+    let mut output = ctx.run_ui(
+        egui::RawInput {
+            screen_rect: Some(screen),
+            ..Default::default()
+        },
+        |ui| {
+            let rect = Rect::from_min_size(pos2(0.0, 0.0), vec2(width, height::TOP_BAR));
+            let mut bar_ui = ui.new_child(UiBuilder::new().max_rect(rect));
+            holders = vec![ui.unique_id(), bar_ui.unique_id()];
+            top_bar(&mut bar_ui, &bar, needs);
+        },
+    );
+    output.textures_delta.clear();
+    let rects = ctx.viewport(|v| {
+        let widgets = &v.prev_pass.widgets;
+        widgets
+            .layer_ids()
+            .flat_map(|layer| widgets.get_layer(layer))
+            .filter(|w| w.enabled && w.rect.is_positive() && !holders.contains(&w.id))
+            .map(|w| w.rect)
+            .collect()
+    });
+    let pill = needs_pill::anchor(&ctx).expect("the pill is drawn");
+    (rects, pill, crate::ui::test_util::texts(&output))
+}
+
+#[test]
+fn no_widgets_overlap_and_the_pill_shows_at_any_width() {
+    for width in [390.0, 640.0, 900.0, 1440.0] {
+        for needs in [needs(), urgent_needs()] {
+            let (rects, pill, _) = placed(width, &needs);
+            for (i, a) in rects.iter().enumerate() {
+                for b in &rects[i + 1..] {
+                    let overlap = a.intersect(*b);
+                    let nested = a.contains_rect(*b) || b.contains_rect(*a);
+                    assert!(
+                        nested || overlap.width() <= 0.0 || overlap.height() <= 0.0,
+                        "{width}: {a:?} overlaps {b:?}"
+                    );
+                }
+            }
+            let bar = Rect::from_min_size(pos2(0.0, 0.0), vec2(width, height::TOP_BAR));
+            assert!(
+                bar.shrink2(vec2(space::XL, 0.0)).contains_rect(pill),
+                "{width}: the pill {pill:?} is cut"
+            );
+        }
+    }
+}
+
+#[test]
+fn the_bar_folds_in_order_as_it_narrows() {
+    let has = |texts: &[String], s: &str| texts.iter().any(|t| t == s);
+    let (_, _, wide) = placed(1440.0, &needs());
+    for shown in [
+        SEARCH_PLACEHOLDER,
+        "Claude",
+        crate::APP_NAME,
+        "Hold",
+        "King",
+    ] {
+        assert!(has(&wide, shown), "1440 shows {shown}");
+    }
+    let (_, _, narrow) = placed(390.0, &needs());
+    for kept in ["1 needs you", "King"] {
+        assert!(has(&narrow, kept), "390 keeps {kept}");
+    }
+    let kept = [icons::BELL_SIMPLE, icons::DOTS, icons::CROWN];
+    for glyph in kept {
+        assert!(has(&narrow, &glyph.to_string()), "390 keeps {glyph:?}");
+    }
+    for folded in [SEARCH_PLACEHOLDER, "Claude", crate::APP_NAME, "Hold"] {
+        assert!(!has(&narrow, folded), "390 folds {folded}");
+    }
+    let gear = icons::GEAR.to_string();
+    assert!(!has(&narrow, &gear), "Settings moves into the menu");
+}
+
+#[test]
+fn folded_controls_run_from_the_overflow_menu() {
+    let bar = fixture();
+    let dots = icons::DOTS.to_string();
+    for (label, action) in [
+        ("Settings", TopBarAction::Settings),
+        ("Broadcast to coordinators", TopBarAction::Broadcast),
+        ("Whip settings", TopBarAction::Whip),
+    ] {
+        let clicked = crate::ui::test_util::click_labels(&[&dots, label], draw(390.0, &bar));
+        assert_eq!(clicked, Some(action), "{label}");
+    }
+}
