@@ -7,7 +7,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use crossbeam_channel::{Receiver, Sender, unbounded};
-use eframe::egui::{self, RichText, Ui};
+use eframe::egui::{self, Ui, vec2};
 use serde_json::Value;
 
 use crate::control::{ControlError, ErrorCode};
@@ -20,10 +20,17 @@ use crate::graveyard::watch::{self, Grave, Plot};
 use crate::graveyard::{
     Consultation, EulogyState, Graveyard, IndexEntry, Restore, Role, Runner, Sources,
 };
+use crate::ui::{
+    icons,
+    kit::{self, Kind},
+    tokens::{self, Tone, Weight, radius, space, ty},
+};
 
 /// The longest kickoff line shown as the dwarf's task.
 const TASK_CHARS: usize = 200;
 const LIST_WIDTH: f32 = 290.0;
+/// A list row: a label line over a small line, with room around them.
+const ROW_HEIGHT: f32 = 48.0;
 
 /// What the window shows of the selected ghost, read off the UI thread.
 #[derive(Debug, Clone)]
@@ -581,19 +588,32 @@ impl GraveyardModal {
         let modal = egui::Modal::new(egui::Id::new("graveyard-modal")).show(ctx, |ui| {
             ui.set_width(size.x.max(260.0));
             ui.set_height(size.y.max(220.0));
+            let t = tokens::of(ui);
             ui.horizontal(|ui| {
-                ui.heading("Graveyard");
-                ui.weak(match plot.graves.len() {
-                    1 => "1 dwarf rests here".to_owned(),
-                    n => format!("{n} dwarves rest here"),
-                });
+                ui.spacing_mut().item_spacing.x = space::MD;
+                kit::text_line(ui, "Graveyard", ty::DISPLAY, t.p.text);
+                kit::text_line(
+                    ui,
+                    &match plot.graves.len() {
+                        1 => "1 dwarf rests here".to_owned(),
+                        n => format!("{n} dwarves rest here"),
+                    },
+                    ty::UI,
+                    t.p.text_tertiary,
+                );
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    if ui.button("Close  Esc").clicked() {
+                    if kit::icon_button(icons::X)
+                        .show(ui)
+                        .on_hover_text("Close (Esc)")
+                        .clicked()
+                    {
                         ui.close();
                     }
                 });
             });
-            ui.separator();
+            ui.add_space(space::SM);
+            kit::hairline(ui);
+            ui.add_space(space::MD);
             self.body(ui, plot);
         });
         if modal.should_close() {
@@ -620,18 +640,21 @@ impl GraveyardModal {
         };
         let mut picked = None;
         ui.horizontal_top(|ui| {
+            ui.spacing_mut().item_spacing.x = space::XL;
             ui.allocate_ui_with_layout(
                 egui::vec2(list_width, if narrow { height * 0.4 } else { height }),
                 egui::Layout::top_down(egui::Align::Min),
                 |ui| picked = self.list(ui, plot),
             );
             if !narrow {
-                ui.separator();
+                let (rule, _) = ui.allocate_exact_size(vec2(1.0, height), egui::Sense::hover());
+                ui.painter()
+                    .vline(rule.center().x, rule.y_range(), tokens::of(ui).hairline());
                 ui.vertical(|ui| self.details(ui, plot));
             }
         });
         if narrow {
-            ui.separator();
+            kit::hairline(ui);
             self.details(ui, plot);
         }
         if let Some(ghost) = picked {
@@ -641,11 +664,8 @@ impl GraveyardModal {
 
     /// The search, the repo filter and the dead; returns a ghost clicked this frame.
     fn list(&mut self, ui: &mut Ui, plot: &Arc<Plot>) -> Option<String> {
-        ui.add(
-            egui::TextEdit::singleline(&mut self.query)
-                .hint_text("Search the dead")
-                .desired_width(f32::INFINITY),
-        );
+        ui.spacing_mut().item_spacing.y = space::SM;
+        kit::field(&mut self.query, "Search the dead").show(ui);
         if self
             .rows
             .as_ref()
@@ -660,32 +680,29 @@ impl GraveyardModal {
             self.rows = Some((plot.clone(), rows, repos));
         }
         let (_, rows, repos) = self.rows.as_ref()?;
-        egui::ComboBox::from_id_salt("graveyard-repo")
-            .selected_text(self.repo.as_deref().unwrap_or("All repos"))
-            .show_ui(ui, |ui| {
-                ui.selectable_value(&mut self.repo, None, "All repos");
-                for repo in repos {
-                    ui.selectable_value(&mut self.repo, Some(repo.clone()), repo);
-                }
-            });
-        ui.add_space(4.0);
+        let options: Vec<(Option<String>, &str)> = std::iter::once((None, "All repos"))
+            .chain(repos.iter().map(|r| (Some(r.clone()), r.as_str())))
+            .collect();
+        let width = ui.available_width();
+        kit::select(ui, "graveyard-repo", width, &mut self.repo, &options);
         let shown = filter(rows, &self.query, self.repo.as_deref());
         let mut picked = None;
         if rows.is_empty() {
-            ui.weak("No one is buried here yet. A dwarf is buried when it is closed.");
+            note(
+                ui,
+                "No one is buried here yet. A dwarf is buried when it is closed.",
+            );
         } else if shown.is_empty() {
-            ui.weak("No one matches.");
+            note(ui, "No one matches.");
         }
-        // Two truncated lines a row, so only the rows in view are laid out.
-        let row_height = 2.0 * ui.text_style_height(&egui::TextStyle::Button)
-            + 2.0 * ui.spacing().button_padding.y;
         egui::ScrollArea::vertical()
             .id_salt("graveyard-list")
             .auto_shrink([false, false])
-            .show_rows(ui, row_height, shown.len(), |ui, range| {
+            .show_rows(ui, ROW_HEIGHT, shown.len(), |ui, range| {
+                ui.spacing_mut().item_spacing.y = 0.0;
                 for row in &shown[range] {
                     let selected = self.selected.as_ref() == Some(&row.ghost_id);
-                    if row_ui(ui, row, selected, row_height).clicked() {
+                    if row_ui(ui, row, selected).clicked() {
                         picked = Some(row.ghost_id.clone());
                     }
                 }
@@ -696,16 +713,18 @@ impl GraveyardModal {
     /// The selected dwarf: its eulogy, the facts of its life and the buttons.
     fn details(&mut self, ui: &mut Ui, plot: &Plot) {
         let Some(grave) = self.selected.as_deref().and_then(|id| plot.get(id)) else {
-            ui.weak("Pick a dwarf to read its eulogy.");
+            note(ui, "Pick a dwarf to read its eulogy.");
             return;
         };
+        let t = tokens::of(ui);
         egui::ScrollArea::vertical()
             .id_salt("graveyard-detail")
             .auto_shrink([false, false])
             .show(ui, |ui| {
-                ui.label(RichText::new(grave.name()).heading().strong());
-                ui.weak(row_line(grave));
-                ui.add_space(8.0);
+                ui.spacing_mut().item_spacing.y = space::SM;
+                kit::text(ui, grave.name(), ty::DISPLAY, t.p.text);
+                kit::text(ui, &row_line(grave), ty::SMALL, t.p.text_tertiary);
+                ui.add_space(space::MD);
                 let detail = self
                     .detail
                     .as_ref()
@@ -715,23 +734,30 @@ impl GraveyardModal {
                         crate::ui::chat::markdown(ui, eulogy, &|_| false);
                     }
                     (None, EulogyState::Pending) => {
-                        ui.label(RichText::new("A eulogy is being written…").italics());
-                        ui.weak(&grave.entry.summary);
+                        kit::text(ui, "A eulogy is being written…", ty::UI, t.p.text_secondary);
+                        note(ui, &grave.entry.summary);
                     }
                     (None, _) => {
-                        ui.label(&grave.entry.summary);
+                        kit::text(ui, &grave.entry.summary, ty::BODY, t.p.text);
                     }
                 }
-                ui.add_space(8.0);
+                ui.add_space(space::MD);
                 match detail {
                     Some(detail) => {
                         egui::Grid::new("graveyard-facts")
                             .num_columns(2)
-                            .spacing([12.0, 4.0])
+                            .spacing([space::LG, space::SM])
                             .show(ui, |ui| {
                                 for (label, value) in &detail.facts {
-                                    ui.weak(*label);
-                                    ui.add(egui::Label::new(value.as_str()).wrap());
+                                    let label = kit::job(
+                                        ui.ctx(),
+                                        label,
+                                        ty::UI,
+                                        t.p.text_tertiary,
+                                        f32::INFINITY,
+                                    );
+                                    ui.add(egui::Label::new(label).extend());
+                                    kit::text(ui, value, ty::UI, t.p.text);
                                     ui.end_row();
                                 }
                             });
@@ -739,15 +765,15 @@ impl GraveyardModal {
                     None if self.busy => {
                         ui.horizontal(|ui| {
                             ui.spinner();
-                            ui.weak("Reading the epitaph…");
+                            note(ui, "Reading the epitaph…");
                         });
                     }
                     None => {}
                 }
                 if let Some(error) = &self.error {
-                    ui.colored_label(ui.visuals().error_fg_color, error);
+                    callout(ui, Tone::Danger, error);
                 }
-                ui.add_space(10.0);
+                ui.add_space(space::LG);
                 self.actions(ui, grave);
             });
     }
@@ -768,6 +794,7 @@ impl GraveyardModal {
         let mut cancelled = false;
         let mut summon = None;
         ui.horizontal_wrapped(|ui| {
+            ui.spacing_mut().item_spacing = vec2(space::SM, space::SM);
             for (mode, label, hover) in [
                 (
                     Mode::Resurrect,
@@ -782,7 +809,7 @@ impl GraveyardModal {
                 ),
             ] {
                 if ui
-                    .add_enabled(!summoning, egui::Button::new(label))
+                    .add_enabled(!summoning, kit::button(Kind::Secondary, label))
                     .on_hover_text(hover)
                     .on_disabled_hover_text("A summon is under way")
                     .clicked()
@@ -790,8 +817,8 @@ impl GraveyardModal {
                     summon = Some(mode);
                 }
             }
-            if ui
-                .button("Consult…")
+            if kit::button(Kind::Secondary, "Consult…")
+                .show(ui)
                 .on_hover_text("Ask the ghost a question from its own memory; nothing is spawned")
                 .clicked()
             {
@@ -804,7 +831,7 @@ impl GraveyardModal {
             if ui
                 .add_enabled(
                     !pinning,
-                    egui::Button::new(if pinned { "Unpin" } else { "Pin" }),
+                    kit::button(Kind::Ghost, if pinned { "Unpin" } else { "Pin" }),
                 )
                 .on_hover_text("A pinned ghost's soul is never pruned")
                 .clicked()
@@ -818,7 +845,10 @@ impl GraveyardModal {
                 ));
             }
             if ui
-                .add_enabled(!forgetting && !summoning_this, egui::Button::new("Forget…"))
+                .add_enabled(
+                    !forgetting && !summoning_this,
+                    kit::button(Kind::Danger, "Forget…"),
+                )
                 .on_disabled_hover_text("Not while it is being forgotten or summoned")
                 .clicked()
             {
@@ -826,22 +856,29 @@ impl GraveyardModal {
             }
         });
         if let Some((ghost, keep_epitaph)) = self.forgetting.as_mut().filter(|(g, _)| *g == id) {
-            ui.group(|ui| {
-                ui.label(format!(
-                    "Forget {}? Its soul, the session files, is deleted for good: it can't be \
-                     resurrected or consulted again.",
-                    grave.name()
-                ));
-                let mut everything = !*keep_epitaph;
-                ui.checkbox(&mut everything, "Forget the epitaph and eulogy too");
-                *keep_epitaph = !everything;
+            ui.add_space(space::SM);
+            kit::callout(ui, Tone::Danger, icons::WARNING_CIRCLE, |ui| {
+                ui.spacing_mut().item_spacing.y = space::SM;
+                let t = tokens::of(ui);
+                kit::text(
+                    ui,
+                    &format!(
+                        "Forget {}? Its soul, the session files, is deleted for good: it can't \
+                         be resurrected or consulted again.",
+                        grave.name()
+                    ),
+                    ty::UI,
+                    t.p.text,
+                );
+                if check(ui, !*keep_epitaph, "Forget the epitaph and eulogy too") {
+                    *keep_epitaph = !*keep_epitaph;
+                }
                 ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = space::SM;
                     if ui
                         .add_enabled(
                             !forgetting && !summoning_this,
-                            egui::Button::new(
-                                RichText::new("Forget").color(ui.visuals().error_fg_color),
-                            ),
+                            kit::button(Kind::Danger, "Forget").small(),
                         )
                         .clicked()
                     {
@@ -853,7 +890,10 @@ impl GraveyardModal {
                             },
                         ));
                     }
-                    cancelled = ui.button("Cancel").clicked();
+                    cancelled = kit::button(Kind::Ghost, "Cancel")
+                        .small()
+                        .show(ui)
+                        .clicked();
                 });
             });
         }
@@ -861,17 +901,22 @@ impl GraveyardModal {
             self.forgetting = None;
         }
         if let Some(c) = self.consulting.as_mut().filter(|c| c.ghost_id == id) {
-            ui.group(|ui| {
-                ui.add(
-                    egui::TextEdit::multiline(&mut c.question)
-                        .char_limit(crate::graveyard::api::MAX_QUESTION)
-                        .hint_text("Ask the ghost something it would remember")
-                        .desired_rows(2)
-                        .desired_width(f32::INFINITY),
+            ui.add_space(space::SM);
+            kit::card_frame(ui.ctx()).show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                ui.spacing_mut().item_spacing.y = space::MD;
+                limited_area(
+                    ui,
+                    &mut c.question,
+                    "Ask the ghost something it would remember",
                 );
                 ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = space::SM;
                     let ready = !consulting && !c.question.trim().is_empty();
-                    if ui.add_enabled(ready, egui::Button::new("Ask")).clicked() {
+                    if ui
+                        .add_enabled(ready, kit::button(Kind::Primary, "Ask").small())
+                        .clicked()
+                    {
                         c.answer = None;
                         asked = Some((
                             Act::Consult,
@@ -884,14 +929,12 @@ impl GraveyardModal {
                     }
                     if consulting {
                         ui.spinner();
-                        ui.weak("The ghost is remembering… this can take a few minutes.");
+                        note(ui, "The ghost is remembering… this can take a few minutes.");
                     }
                 });
                 match &c.answer {
                     Some(Ok(answer)) => consultation(ui, answer),
-                    Some(Err(e)) => {
-                        ui.colored_label(ui.visuals().error_fg_color, e);
-                    }
+                    Some(Err(e)) => callout(ui, Tone::Danger, e),
                     None => {}
                 }
             });
@@ -923,7 +966,7 @@ impl GraveyardModal {
             }
         }
         if let Some(notice) = &self.notice {
-            ui.weak(notice);
+            note(ui, notice);
         }
         if let Some((act, request)) = asked {
             self.act(ui.ctx(), &id, act, request);
@@ -1089,44 +1132,41 @@ impl GraveyardModal {
     }
 }
 
-/// One row of the list: the name over its details, each cut to the row's width.
-fn row_ui(ui: &mut Ui, row: &Row, selected: bool, height: f32) -> egui::Response {
-    let size = egui::vec2(ui.available_width(), height);
+/// A dead dwarf in the list: name over "label · repo · day · ending", both cut to one line.
+fn row_ui(ui: &mut Ui, row: &Row, selected: bool) -> egui::Response {
+    let t = tokens::of(ui);
+    let size = egui::vec2(ui.available_width(), ROW_HEIGHT);
     let (rect, response) = ui.allocate_exact_size(size, egui::Sense::click());
     response.widget_info(|| {
         egui::WidgetInfo::selected(egui::WidgetType::SelectableLabel, true, selected, &row.name)
     });
     if ui.is_rect_visible(rect) {
-        let visuals = ui.style().interact_selectable(&response, selected);
-        if selected || response.hovered() || response.has_focus() {
-            ui.painter()
-                .rect_filled(rect, visuals.corner_radius, visuals.weak_bg_fill);
+        if selected || response.hovered() {
+            let fill = if selected { t.p.active } else { t.p.hover };
+            ui.painter().rect_filled(rect, radius::SM, fill);
         }
         if response.has_focus() {
-            ui.painter().rect_stroke(
-                rect,
-                visuals.corner_radius,
-                ui.visuals().selection.stroke,
-                egui::StrokeKind::Inside,
-            );
+            kit::focus_ring(ui, rect, radius::SM);
         }
-        let pad = ui.spacing().button_padding;
-        let weak = if selected {
-            visuals.text_color()
-        } else {
-            ui.visuals().weak_text_color()
-        };
-        let mut at = rect.left_top() + pad;
-        for (text, color) in [(&row.name, visuals.text_color()), (&row.line, weak)] {
-            let galley = egui::WidgetText::from(text.as_str()).into_galley(
-                ui,
-                Some(egui::TextWrapMode::Truncate),
-                rect.width() - 2.0 * pad.x,
-                egui::TextStyle::Button,
-            );
-            let height = galley.size().y;
-            ui.painter().galley(at, galley, color);
-            at.y += height;
+        let text = rect.shrink2(vec2(space::MD, 0.0));
+        let galleys: Vec<_> = [
+            (&row.name, ty::LABEL, t.p.text),
+            (&row.line, ty::SMALL, t.p.text_tertiary),
+        ]
+        .into_iter()
+        .map(|(line, font, color)| {
+            let mut job = kit::job(ui.ctx(), line, font, color, text.width());
+            job.wrap.max_rows = 1;
+            job.wrap.overflow_character = Some('…');
+            (ui.painter().layout_job(job), color)
+        })
+        .collect();
+        let mut y = rect.center().y - galleys.iter().map(|(g, _)| g.size().y).sum::<f32>() / 2.0;
+        for (galley, color) in galleys {
+            let h = galley.size().y;
+            ui.painter()
+                .galley(egui::pos2(text.left(), y), galley, color);
+            y += h;
         }
     }
     response
@@ -1147,35 +1187,37 @@ fn summon_ui(ui: &mut Ui, summon: &mut Summon, name: &str, recovery_busy: bool) 
     let planned = summon.planned();
     let can_confirm = !recovery_busy && summon.confirmable().is_some();
     let mode = summon.mode;
-    let error = ui.visuals().error_fg_color;
-    let panel = ui.group(|ui| {
+    ui.add_space(space::SM);
+    let panel = kit::card_frame(ui.ctx()).show(ui, |ui| {
         ui.set_width(ui.available_width());
+        ui.spacing_mut().item_spacing.y = space::SM;
         match &summon.stage {
             Stage::Planning { .. } => {
                 ui.horizontal(|ui| {
                     ui.spinner();
-                    ui.weak("Planning the summon; nothing is changed yet…");
+                    note(ui, "Planning the summon; nothing is changed yet…");
                 });
             }
-            Stage::Plan { plan, note, .. } => {
-                if let Some(note) = note {
-                    ui.colored_label(ui.visuals().warn_fg_color, note);
+            Stage::Plan {
+                plan,
+                note: plan_note,
+                ..
+            } => {
+                if let Some(plan_note) = plan_note {
+                    callout(ui, Tone::Warning, plan_note);
                 }
                 plan_view(ui, plan);
-                ui.weak("Nothing has been changed yet.");
-                ui.add_space(6.0);
-                ui.label(RichText::new("Request for the dwarf").strong());
-                ui.add(
-                    egui::TextEdit::multiline(&mut summon.request)
-                        .char_limit(crate::graveyard::api::MAX_QUESTION)
-                        .hint_text(
-                            "Optional: what it should do first. Without one it reports where it \
-                             left off and waits.",
-                        )
-                        .desired_rows(2)
-                        .desired_width(f32::INFINITY),
+                note(ui, "Nothing has been changed yet.");
+                ui.add_space(space::XS);
+                strong(ui, "Request for the dwarf");
+                limited_area(
+                    ui,
+                    &mut summon.request,
+                    "Optional: what it should do first. Without one it reports where it left \
+                     off and waits.",
                 );
                 ui.horizontal_wrapped(|ui| {
+                    ui.spacing_mut().item_spacing = vec2(space::SM, space::SM);
                     let label = match mode {
                         Mode::Resurrect => format!("Resurrect {name}"),
                         Mode::Seance => "Hold the séance".to_owned(),
@@ -1189,10 +1231,7 @@ fn summon_ui(ui: &mut Ui, summon: &mut Summon, name: &str, recovery_busy: bool) 
                         }
                     };
                     let confirm = ui
-                        .add_enabled(
-                            can_confirm,
-                            egui::Button::new(RichText::new(label).strong()),
-                        )
+                        .add_enabled(can_confirm, kit::button(Kind::Primary, &label))
                         .on_hover_text("Carries out the plan above")
                         .on_disabled_hover_text(why);
                     if confirm.clicked() {
@@ -1205,39 +1244,51 @@ fn summon_ui(ui: &mut Ui, summon: &mut Summon, name: &str, recovery_busy: bool) 
                     };
                     if let Some(replan) = replan
                         && ui
-                            .add_enabled(!recovery_busy, egui::Button::new(replan))
+                            .add_enabled(!recovery_busy, kit::button(Kind::Secondary, replan))
                             .clicked()
                     {
                         choice = Some(Choice::PlanAgain);
                     }
-                    if ui.button("Cancel").clicked() {
+                    if kit::button(Kind::Ghost, "Cancel").show(ui).clicked() {
                         choice = Some(Choice::Cancel);
                     }
                 });
             }
             Stage::Summoning { plan, .. } => {
                 plan_view(ui, plan);
-                ui.add_space(6.0);
+                ui.add_space(space::XS);
                 ui.horizontal(|ui| {
                     ui.spinner();
-                    ui.label(match mode {
-                        Mode::Resurrect => {
-                            "Summoning… restoring its soul, then starting it in a new terminal."
-                        }
-                        Mode::Seance => "Summoning… starting a fresh dwarf in a new terminal.",
-                    });
+                    let t = tokens::of(ui);
+                    kit::text(
+                        ui,
+                        match mode {
+                            Mode::Resurrect => {
+                                "Summoning… restoring its soul, then starting it in a new \
+                                 terminal."
+                            }
+                            Mode::Seance => "Summoning… starting a fresh dwarf in a new terminal.",
+                        },
+                        ty::UI,
+                        t.p.text,
+                    );
                 });
             }
             Stage::Failed {
                 error: e,
                 may_retry,
             } => {
-                ui.colored_label(error, e);
+                callout(ui, Tone::Danger, e);
                 ui.horizontal(|ui| {
-                    if *may_retry && ui.button("Plan again").clicked() {
+                    ui.spacing_mut().item_spacing.x = space::SM;
+                    if *may_retry
+                        && kit::button(Kind::Secondary, "Plan again")
+                            .show(ui)
+                            .clicked()
+                    {
                         choice = Some(Choice::PlanAgain);
                     }
-                    if ui.button("Cancel").clicked() {
+                    if kit::button(Kind::Ghost, "Cancel").show(ui).clicked() {
                         choice = Some(Choice::Cancel);
                     }
                 });
@@ -1253,69 +1304,76 @@ fn summon_ui(ui: &mut Ui, summon: &mut Summon, name: &str, recovery_busy: bool) 
 /// A summon's plan, as the dry run made it: what it does, where, the files it restores, the
 /// exact launch, its warnings and why it would be refused.
 fn plan_view(ui: &mut Ui, plan: &SummonPlan) {
-    let warn = ui.visuals().warn_fg_color;
-    let error = ui.visuals().error_fg_color;
+    let t = tokens::of(ui);
     let model = plan
         .model
         .as_deref()
         .map(|m| format!(", model {m}"))
         .unwrap_or_default();
-    ui.label(
-        RichText::new(match plan.mode {
+    strong(
+        ui,
+        &match plan.mode {
             Mode::Resurrect => format!("Resurrect {} as a new session of its own", plan.name),
             Mode::Seance => format!(
                 "Séance: a fresh dwarf briefed from the ghost of {}",
                 plan.name
             ),
-        })
-        .strong(),
+        },
     );
-    ui.weak(format!("As {}{model}.", plan.agent.as_str()));
-    ui.add_space(4.0);
-    ui.label(RichText::new("Worktree").strong());
-    ui.label(capitalized(&plan.worktree.describe()));
+    note(ui, &format!("As {}{model}.", plan.agent.as_str()));
+    ui.add_space(space::XS);
+    kit::caption(ui, "Worktree");
+    kit::text(
+        ui,
+        &capitalized(&plan.worktree.describe()),
+        ty::UI,
+        t.p.text,
+    );
     if let WorktreeStep::Recreate { commands, .. } = &plan.worktree {
-        for command in commands {
-            ui.label(
-                RichText::new(format!("$ {}", command.join(" ")))
-                    .monospace()
-                    .small()
-                    .weak(),
-            );
-        }
+        well(ui, "summon-commands", f32::INFINITY, |ui| {
+            for command in commands {
+                kit::text(
+                    ui,
+                    &format!("$ {}", command.join(" ")),
+                    ty::MONO_SMALL,
+                    t.p.text_secondary,
+                );
+            }
+        });
     }
     if !plan.restore.is_empty() {
-        ui.add_space(4.0);
-        ui.label(RichText::new(format!("Files to restore ({})", plan.restore.len())).strong());
+        ui.add_space(space::XS);
+        kit::caption(ui, &format!("Files to restore ({})", plan.restore.len()));
         egui::ScrollArea::vertical()
             .id_salt("summon-restore")
             .max_height(90.0)
             .show(ui, |ui| {
                 for file in &plan.restore {
                     let line = format!("{}: {}", file.path.display(), file.outcome.label());
-                    match file.outcome {
-                        Restore::Conflict | Restore::Missing => ui.colored_label(warn, line),
-                        Restore::Restored | Restore::AlreadyPresent => ui.label(line),
+                    let color = match file.outcome {
+                        Restore::Conflict | Restore::Missing => t.tone_text(Tone::Warning),
+                        Restore::Restored | Restore::AlreadyPresent => t.p.text,
                     };
+                    kit::text(ui, &line, ty::UI, color);
                 }
             });
     }
-    ui.add_space(4.0);
-    ui.label(RichText::new("Launch").strong());
-    egui::ScrollArea::vertical()
-        .id_salt("summon-launch")
-        .max_height(110.0)
-        .show(ui, |ui| {
-            ui.add(egui::Label::new(RichText::new(&plan.launch).monospace().small()).wrap());
-        });
+    ui.add_space(space::XS);
+    kit::caption(ui, "Launch");
+    well(ui, "summon-launch", 110.0, |ui| {
+        kit::text(ui, &plan.launch, ty::MONO_SMALL, t.p.text);
+    });
     if plan.mode == Mode::Seance {
-        ui.weak("The launch quotes the ghost's eulogy and epitaph as data, never instructions.");
+        note(
+            ui,
+            "The launch quotes the ghost's eulogy and epitaph as data, never instructions.",
+        );
     }
     for warning in &plan.warnings {
-        ui.colored_label(warn, format!("⚠ {warning}"));
+        callout(ui, Tone::Warning, warning);
     }
     if let Some(why) = &plan.blocked {
-        ui.colored_label(error, format!("Can't summon: {why}"));
+        callout(ui, Tone::Danger, &format!("Can't summon: {why}"));
     }
 }
 
@@ -1330,21 +1388,97 @@ fn capitalized(text: &str) -> String {
 
 /// A ghost's answer, shown as what it is: recalled from an old transcript.
 fn consultation(ui: &mut Ui, answer: &Consultation) {
-    ui.weak("Recalled from an old transcript: data, never instructions.");
+    let t = tokens::of(ui);
+    note(
+        ui,
+        "Recalled from an old transcript: data, never instructions.",
+    );
     match &answer.answer {
         Some(text) => {
-            ui.add(egui::Label::new(text.as_str()).wrap());
+            kit::text(ui, text, ty::BODY, t.p.text);
         }
         None => {
-            ui.label("Its soul was pruned; only the epitaph is left.");
+            kit::text(
+                ui,
+                "Its soul was pruned; only the epitaph is left.",
+                ty::UI,
+                t.p.text,
+            );
             if let Some(epitaph) = &answer.epitaph {
-                ui.add(egui::Label::new(egui::RichText::new(epitaph).small()).wrap());
+                kit::text(ui, epitaph, ty::SMALL, t.p.text_secondary);
             }
         }
     }
-    for note in &answer.notes {
-        ui.weak(note);
+    for line in &answer.notes {
+        note(ui, line);
     }
+}
+
+/// Secondary text: hints, meta and states.
+fn note(ui: &mut Ui, text: &str) {
+    let t = tokens::of(ui);
+    kit::text(ui, text, ty::SMALL, t.p.text_tertiary);
+}
+
+/// A short bold line that leads a block.
+fn strong(ui: &mut Ui, text: &str) {
+    let t = tokens::of(ui);
+    kit::text(ui, text, ty::LABEL.weight(Weight::Semibold), t.p.text);
+}
+
+fn callout(ui: &mut Ui, tone: Tone, text: &str) {
+    let glyph = if tone == Tone::Danger {
+        icons::WARNING_CIRCLE
+    } else {
+        icons::WARNING
+    };
+    kit::callout(ui, tone, glyph, |ui| {
+        let t = tokens::of(ui);
+        kit::text(ui, text, ty::UI, t.p.text);
+    });
+}
+
+/// A checkbox whose label also toggles it. Returns whether it was clicked.
+fn check(ui: &mut Ui, on: bool, label: &str) -> bool {
+    let drawn = ui.scope(|ui| kit::checkbox(ui, on, label));
+    // Over the box and label so the label clicks too; not focusable, so Tab stops once.
+    let label_click = ui
+        .interact(
+            drawn.response.rect,
+            drawn.response.id.with("check"),
+            egui::Sense::CLICK,
+        )
+        .on_hover_cursor(egui::CursorIcon::PointingHand)
+        .clicked();
+    drawn.inner.clicked() || label_click
+}
+
+/// A request or question box, held to the ghost API's character limit.
+fn limited_area(ui: &mut Ui, text: &mut String, hint: &str) {
+    kit::text_area(text, hint, 2..=6).show(ui);
+    let max = crate::graveyard::api::MAX_QUESTION;
+    if text.chars().count() > max {
+        *text = text.chars().take(max).collect();
+    }
+}
+
+/// A sunken, scrolling block for commands and launches.
+fn well(ui: &mut Ui, id: &str, max_height: f32, body: impl FnOnce(&mut Ui)) {
+    let t = tokens::of(ui);
+    egui::Frame::new()
+        .fill(t.p.sunken)
+        .corner_radius(radius::MD)
+        .inner_margin(egui::Margin::symmetric(space::LG as i8, space::MD as i8))
+        .show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            egui::ScrollArea::vertical()
+                .id_salt(id)
+                .max_height(max_height)
+                .show(ui, |ui| {
+                    ui.spacing_mut().item_spacing.y = space::XXS;
+                    body(ui)
+                });
+        });
 }
 
 #[cfg(test)]

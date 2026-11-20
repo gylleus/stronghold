@@ -66,6 +66,7 @@ const VIEWS: &[(&str, View)] = &[
     ("graveyard", graveyard),
     ("file-viewer", file_viewer),
     ("sidebar", sidebar),
+    ("treasury", treasury),
 ];
 
 fn main() {
@@ -1263,4 +1264,62 @@ impl Env for DemoEnv {
     fn now_ms(&self) -> i64 {
         now_ms()
     }
+}
+
+// ---- The treasury -------------------------------------------------------------------------
+
+/// The token-spend dashboard over 28 synthetic days of two providers.
+fn treasury(shooter: &Shooter, dark: bool) {
+    let spend = Arc::new(spend_sample());
+    let mut dashboard = ui::token_spend::Dashboard::default();
+    shooter.still("treasury", dark, [660, 1100], 0.6, |ui| {
+        egui::CentralPanel::default().show(ui, |ui| {
+            egui::ScrollArea::vertical().show(ui, |ui| dashboard.show(ui, &spend));
+        });
+    });
+}
+
+fn spend_sample() -> stronghold::spend::Snapshot {
+    use stronghold::spend::{Day, ModelUsage, Snapshot};
+    let mut spend = Snapshot::default();
+    let today = stronghold::spend::today()
+        .parse::<jiff::civil::Date>()
+        .unwrap();
+    for ago in 0..28_i64 {
+        let date = today
+            .checked_sub(jiff::Span::new().days(ago))
+            .unwrap()
+            .to_string();
+        let mut day = Day::default();
+        for (provider, model, name, factor) in [
+            ("Claude", "claude-opus-4-6", "Stonecarver", 1),
+            ("Codex", "gpt-6.1-sol", "Ironkeeper", 2),
+        ] {
+            let output = (40_000 + ((ago * 71_731 + factor * 29_417) % 220_000)) as u64;
+            let tokens = stronghold::claude::TokenCounts {
+                output,
+                input: output * 2,
+                cache_read: output * 47,
+                cache_creation: output / 2,
+            };
+            day.tokens.input += tokens.input;
+            day.tokens.output += tokens.output;
+            day.tokens.cache_read += tokens.cache_read;
+            day.tokens.cache_creation += tokens.cache_creation;
+            day.providers.insert(provider.into(), tokens);
+            day.models.insert(format!("{provider} / {model}"), tokens);
+            let id = format!("{provider}:demo-session");
+            day.agents.insert(id.clone(), tokens);
+            day.agent_models.entry(id.clone()).or_default().insert(
+                format!("{provider} / {model}"),
+                ModelUsage {
+                    tokens,
+                    cache_write_1h: 0,
+                },
+            );
+            spend.names.insert(id, name.into());
+        }
+        spend.days.insert(date, day);
+    }
+    spend.with_estimates()
 }
