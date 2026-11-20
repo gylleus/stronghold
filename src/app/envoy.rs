@@ -83,6 +83,7 @@ pub struct AppEnvoy {
     event_deletion_pending: bool,
     bridge: BridgeStatus,
     bridge_seen: bool,
+    gmail: crate::envoy::gmail::GmailHealth,
     error_notified: Option<String>,
     acknowledged: HashSet<String>,
     relays: RelayLimiter,
@@ -142,10 +143,11 @@ impl EnvoyIdentity for AppEnvoy {
 
 impl AppEnvoy {
     pub fn start(ctx: &egui::Context) -> Self {
-        Self::at(
+        Self::at_with(
             crate::claude::hook::data_dir(),
             ctx,
             crate::envoy::slack::SlackCli,
+            crate::envoy::gmail::Offline,
             crate::envoy::slack::bridge_dir(),
         )
     }
@@ -156,14 +158,25 @@ impl AppEnvoy {
         io: impl crate::envoy::slack::SlackIo + 'static,
         bridge: PathBuf,
     ) -> Self {
+        Self::at_with(dir, ctx, io, crate::envoy::gmail::Offline, bridge)
+    }
+
+    pub fn at_with(
+        dir: PathBuf,
+        ctx: &egui::Context,
+        io: impl crate::envoy::slack::SlackIo + 'static,
+        gmail: impl crate::envoy::gmail::GmailIo + 'static,
+        bridge: PathBuf,
+    ) -> Self {
         let mut core = Self::load(dir.clone());
         core.ledger_wake = Some(ctx.clone());
         let wake = ctx.clone();
         if core.error.is_none() {
-            core.worker = Some(Worker::spawn(
+            core.worker = Some(Worker::spawn_with(
                 dir.join(crate::envoy::inbox::INBOX_FILE),
                 core.inbox.clone(),
                 io,
+                gmail,
                 bridge,
                 move || wake.request_repaint(),
             ));
@@ -243,6 +256,7 @@ impl AppEnvoy {
             event_deletion_pending: false,
             bridge: BridgeStatus::Missing,
             bridge_seen: false,
+            gmail: Default::default(),
             error_notified: None,
             acknowledged: HashSet::new(),
             relays: relays.unwrap_or_default(),
@@ -726,6 +740,7 @@ impl AppEnvoy {
 
     pub fn apply_status(&self, status: &mut EnvoyStatus) {
         status.bridge = self.bridge;
+        status.gmail = self.gmail;
         status.pending_drafts = self.pending_count();
         status.dry_run = self.settings.dry_run;
         let now = now_ms();
@@ -750,6 +765,13 @@ impl AppEnvoy {
     }
     pub fn inbox(&self) -> &Inbox {
         &self.inbox
+    }
+    /// Mail the noise filter kept from the Envoy, oldest first.
+    pub fn filtered_mail(&self) -> &[crate::envoy::gmail::FilteredMail] {
+        &self.inbox.gmail.filtered
+    }
+    pub fn show_filtered(&self, id: &str) -> Result<(), String> {
+        self.worker()?.submit(Work::ShowFiltered(id.to_owned()))
     }
     pub fn settings(&self) -> &EnvoySettings {
         &self.settings
@@ -1230,6 +1252,13 @@ impl AppEnvoy {
                 Update::UserId(id) => {
                     self.user_id = Some(id);
                 }
+                Update::Gmail(health) => self.gmail = health,
+                Update::GmailError(error) => notifications.push(Incoming::new(
+                    Source::Envoy,
+                    Severity::Warn,
+                    "Envoy Gmail show failed",
+                    &error,
+                )),
                 Update::PollError {
                     error,
                     polled_at_ms,
@@ -1276,6 +1305,9 @@ impl AppEnvoy {
         thread: &[&InboundEvent],
         dwarves: &[Dwarf],
     ) -> Verdict {
+        if let Some(email) = &event.email {
+            return addressee::email(email, &self.inbox.gmail.own());
+        }
         let root = event.thread_ts.as_deref().unwrap_or(&event.ts);
         let key = format!("{}:{root}", event.conversation);
         let users_thread = self.inbox.user_threads.contains(&key)

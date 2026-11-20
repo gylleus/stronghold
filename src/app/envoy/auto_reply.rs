@@ -378,6 +378,7 @@ impl AppEnvoy {
             text: String::new(),
             kind: crate::envoy::channel::EventKind::ThreadReply,
             permalink: None,
+            email: None,
         };
         if self
             .worker()

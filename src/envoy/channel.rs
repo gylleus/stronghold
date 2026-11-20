@@ -13,6 +13,7 @@ pub enum EventKind {
     ThreadReply,
     /// A message newly pinned in a conversation the user can see.
     Pin,
+    Email,
 }
 
 impl EventKind {
@@ -23,6 +24,7 @@ impl EventKind {
             Self::AgentComms => "agent_comms",
             Self::ThreadReply => "thread_reply",
             Self::Pin => "pin",
+            Self::Email => "email",
         }
     }
 }
@@ -38,6 +40,30 @@ pub struct InboundEvent {
     pub text: String,
     pub kind: EventKind,
     pub permalink: Option<String>,
+    /// Boxed: Slack events, the bulk of the inbox, stay small.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub email: Option<Box<EmailMeta>>,
+}
+
+/// Mail headers an email event carries; addresses only, lowercased.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct EmailMeta {
+    /// The Gmail message id.
+    pub message_id: String,
+    pub from: String,
+    pub to: Vec<String>,
+    pub cc: Vec<String>,
+    pub subject: String,
+    pub labels: Vec<String>,
+    pub attachments: Vec<Attachment>,
+}
+
+/// An attachment's metadata; its contents are never fetched.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Attachment {
+    pub name: String,
+    pub size: u64,
+    pub mime: String,
 }
 
 impl InboundEvent {
@@ -52,15 +78,27 @@ impl InboundEvent {
                 .take(max)
                 .collect()
         }
+        let text = match &self.email {
+            Some(email) => format!("{} — {}", line(&email.subject, 120), line(&self.text, 120)),
+            None => line(&self.text, 120),
+        };
         format!(
-            "Envoy event: {} from {} in {}: {} — id {}",
+            "Envoy event: {} from {} in {}: {text} — id {}",
             self.kind.name(),
             line(&self.user_name, 80),
             line(&self.conversation, 80),
-            line(&self.text, 120),
             self.id()
         )
     }
+}
+
+/// A Slack conversation id or a Gmail thread's `gmail_<id>`.
+pub fn valid_conversation(conversation: &str) -> Result<(), String> {
+    if super::gmail::thread_of(conversation).is_some() {
+        return Ok(());
+    }
+    super::slack::validate_conversation(conversation)
+        .map_err(|_| "Expected a Slack conversation ID or gmail_<thread ID>".into())
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

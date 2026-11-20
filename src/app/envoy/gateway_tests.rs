@@ -126,6 +126,7 @@ fn fixture(dir: &std::path::Path) -> Fake {
             permalink: Some(format!(
                 "https://example.slack.com/archives/C123/p{second}000002"
             )),
+            email: None,
         },
     }
 }

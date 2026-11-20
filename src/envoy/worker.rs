@@ -1,7 +1,9 @@
-//! Slack subprocesses are serialized here; the UI only sends work and drains results.
+//! Source I/O (Slack subprocesses, Gmail reads) is serialized here; the UI only sends work and
+//! drains results.
 
 use super::BridgeStatus;
 use super::channel::{Channel, InboundEvent, OutboundMessage, SendReceipt};
+use super::gmail::{self, GmailHealth, GmailIo, GmailSource};
 use super::inbox::Inbox;
 use super::settings::EnvoySettings;
 use super::slack::{SlackChannel, SlackIo};
@@ -64,6 +66,8 @@ pub enum Work {
         item: String,
         thread: String,
     },
+    /// Types a filtered Gmail message to the Envoy after all.
+    ShowFiltered(String),
 }
 
 /// A read of an open ask's thread, for the app's check whether the user replied.
@@ -127,6 +131,9 @@ pub enum Update {
     AskThread(ThreadRead),
     /// The user's member id as `auth.test` reports it, resolved on each configure.
     UserId(String),
+    /// Gmail's health whenever it changes.
+    Gmail(GmailHealth),
+    GmailError(String),
     /// Failed polls still prove that the worker is alive.
     PollError {
         error: String,
@@ -149,13 +156,27 @@ impl Worker {
         bridge: PathBuf,
         wake: impl Fn() + Send + 'static,
     ) -> Self {
+        Self::spawn_with(path, inbox, io, gmail::Offline, bridge, wake)
+    }
+
+    pub fn spawn_with(
+        path: PathBuf,
+        inbox: Inbox,
+        io: impl SlackIo + 'static,
+        gmail: impl GmailIo + 'static,
+        bridge: PathBuf,
+        wake: impl Fn() + Send + 'static,
+    ) -> Self {
         let (tx, commands) = unbounded();
         let (results, rx) = unbounded();
         let cancelled =
             std::sync::Arc::new(std::sync::Mutex::new(std::collections::HashSet::new()));
         let worker_cancelled = cancelled.clone();
         std::thread::spawn(move || {
+            let inbox_path = path.clone();
             let mut slack = SlackChannel::new(io, inbox, path, bridge, EnvoySettings::default());
+            let mut gmail = GmailSource::new(gmail);
+            let mut gmail_health = GmailHealth::Off;
             let mut active = false;
             let mut published: Option<(Inbox, BridgeStatus, Vec<String>)> = None;
             let mut published_at_ms: Option<i64> = None;
@@ -165,6 +186,12 @@ impl Worker {
                     Ok(Work::Configure(settings)) => {
                         active = settings.is_some();
                         published = None;
+                        gmail.configure(settings.as_ref().and_then(gmail::config));
+                        if gmail.health() != gmail_health {
+                            gmail_health = gmail.health();
+                            let _ = results.send(Update::Gmail(gmail_health));
+                            wake();
+                        }
                         if let Some(settings) = settings {
                             slack.configure(settings);
                             match slack.resolve_user_id() {
@@ -281,7 +308,13 @@ impl Worker {
                         fact_finders,
                         reply,
                     }) => {
-                        let live = slack.thread(&event);
+                        let live = if gmail::thread_of(&event.conversation).is_some() {
+                            gmail
+                                .read_thread(&slack.inbox, &event.conversation)
+                                .map(|(_, thread)| thread)
+                        } else {
+                            slack.thread(&event)
+                        };
                         reply.send(Ok(thread_reply(
                             json!({"event": event, "note": note, "fact_finders": fact_finders}),
                             live,
@@ -294,7 +327,12 @@ impl Worker {
                         note,
                         reply,
                     }) => {
-                        let (root, live) = match slack.read_thread(&conversation, &ts) {
+                        let read = if gmail::thread_of(&conversation).is_some() {
+                            gmail.read_thread(&slack.inbox, &conversation)
+                        } else {
+                            slack.read_thread(&conversation, &ts)
+                        };
+                        let (root, live) = match read {
                             Ok((root, mut thread)) => {
                                 slack.add_later_dm_messages(&conversation, &root, &mut thread);
                                 (root, Ok(thread))
@@ -311,7 +349,13 @@ impl Worker {
                         let result = thread
                             .split_once(':')
                             .ok_or_else(|| format!("Bad thread {thread}"))
-                            .and_then(|(conversation, ts)| slack.read_thread(conversation, ts));
+                            .and_then(|(conversation, ts)| {
+                                if gmail::thread_of(conversation).is_some() {
+                                    gmail.read_thread(&slack.inbox, conversation)
+                                } else {
+                                    slack.read_thread(conversation, ts)
+                                }
+                            });
                         let _ = results.send(Update::AskThread(ThreadRead {
                             item,
                             thread,
@@ -319,13 +363,27 @@ impl Worker {
                         }));
                         wake();
                     }
+                    Ok(Work::ShowFiltered(id)) => {
+                        if let Err(error) = gmail.show(&mut slack.inbox, &inbox_path, &id) {
+                            let _ = results.send(Update::GmailError(error));
+                            wake();
+                        }
+                    }
                     Err(crossbeam_channel::RecvTimeoutError::Disconnected) => break,
                     Err(crossbeam_channel::RecvTimeoutError::Timeout) => {}
                 }
                 if active {
                     let now_ms = crate::control::server::now_ms();
+                    gmail.poll(&mut slack.inbox, &inbox_path, now_ms);
+                    if gmail.health() != gmail_health {
+                        gmail_health = gmail.health();
+                        let _ = results.send(Update::Gmail(gmail_health));
+                        wake();
+                    }
                     let update = match slack.poll(now_ms) {
-                        Ok(batch) => {
+                        Ok(mut batch) => {
+                            batch.events.extend(gmail.take_events());
+                            batch.notices.extend_from_slice(gmail.notices());
                             let bridge = slack.health();
                             let unchanged =
                                 published.as_ref().is_some_and(|(inbox, status, notices)| {

@@ -1,5 +1,5 @@
-//! The Envoy: the user's long-running listener dwarf for the outside world (Slack now, other
-//! protocols later). The app ingests channel events, keeps the drafts the user approves and sends
+//! The Envoy: the user's long-running listener dwarf for the outside world (Slack, and Gmail
+//! read-only). The app ingests channel events, keeps the drafts the user approves and sends
 //! only on their approval; the Envoy session reads, triages and drafts.
 
 pub mod addressee;
@@ -10,6 +10,7 @@ pub mod context;
 pub mod control;
 pub mod drafts;
 pub mod facts;
+pub mod gmail;
 pub mod inbox;
 pub mod ledger;
 pub mod matching;
@@ -121,6 +122,7 @@ pub struct EnvoyStatus {
     /// No Slack poll result for longer than [`POLL_STALE_MS`]: ingestion is wedged.
     pub poll_stale: bool,
     pub fact_finders: usize,
+    pub gmail: gmail::GmailHealth,
 }
 
 /// Pending events older than this with nothing typed since are stuck.
@@ -157,13 +159,17 @@ impl EnvoyStatus {
         }
     }
 
-    /// The health label, with running fact-finders when there are any.
+    /// The health label, with running fact-finders and a Gmail problem when there are any.
     pub fn label(&self) -> String {
-        match self.fact_finders {
+        let mut label = match self.fact_finders {
             0 => self.health().label().into(),
             1 => format!("{} · 1 fact-finder running", self.health().label()),
             n => format!("{} · {n} fact-finders running", self.health().label()),
+        };
+        if let Some(gmail) = self.gmail.label() {
+            label = format!("{label} · {gmail}");
         }
+        label
     }
 }
 
@@ -194,6 +200,7 @@ mod tests {
             stuck_events: 0,
             poll_stale: false,
             fact_finders: 0,
+            gmail: gmail::GmailHealth::Off,
         }
     }
 
@@ -239,6 +246,32 @@ mod tests {
             EnvoyHealth::Stopped,
             "a stopped Envoy is just stopped"
         );
+    }
+}
+
+#[cfg(test)]
+mod gmail_label_tests {
+    use super::*;
+
+    #[test]
+    fn a_gmail_problem_trails_the_health_label() {
+        let mut status = EnvoyStatus {
+            session: SessionState::Running,
+            bridge: BridgeStatus::Ok,
+            pending_drafts: 0,
+            dry_run: true,
+            stuck_events: 0,
+            poll_stale: false,
+            fact_finders: 1,
+            gmail: gmail::GmailHealth::Ok,
+        };
+        assert_eq!(status.label(), "listening · 1 fact-finder running");
+        status.gmail = gmail::GmailHealth::NeedsLogin;
+        assert_eq!(
+            status.label(),
+            "listening · 1 fact-finder running · Gmail: login needed"
+        );
+        assert_eq!(status.health(), EnvoyHealth::Listening, "Slack is fine");
     }
 }
 

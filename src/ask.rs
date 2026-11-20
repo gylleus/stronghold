@@ -99,7 +99,7 @@ impl AskRequest {
         let thread = p.str("thread")?.map(str::trim);
         if let Some(thread) = thread {
             let valid = thread.split_once(':').is_some_and(|(conversation, ts)| {
-                crate::envoy::slack::validate_conversation(conversation).is_ok()
+                crate::envoy::channel::valid_conversation(conversation).is_ok()
                     && crate::envoy::slack::validate_ts(ts).is_ok()
             });
             if !valid {

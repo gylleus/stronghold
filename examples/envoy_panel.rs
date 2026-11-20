@@ -86,6 +86,7 @@ fn fixtures(outbox: bool) -> (Vec<Draft>, Inbox) {
         text: "The fixture build is ready. Can someone review it?".into(),
         kind: EventKind::AgentComms,
         permalink: Some(link.into()),
+        email: None,
     });
     let reply = Draft::reply(
         ReplyTo {

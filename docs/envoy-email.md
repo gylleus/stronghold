@@ -72,17 +72,16 @@ can build in parallel:
 
 ```rust
 pub trait GmailIo: Send {
-    fn profile(&mut self) -> Result<Profile, GmailError>;             // address, historyId
-    fn history(&mut self, start: u64, page: Option<&str>) -> Result<HistoryPage, GmailError>;
-    fn recent_inbox(&mut self, after_unix: i64) -> Result<Vec<String>, GmailError>; // 404 fallback
-    fn message(&mut self, id: &str) -> Result<RawMessage, GmailError>; // format=full JSON
-    fn thread(&mut self, id: &str) -> Result<Vec<RawMessage>, GmailError>;
+    /// GET `path` (under `users/me/`) with `query`.
+    fn get(&mut self, path: &str, query: &[(&str, &str)]) -> Result<serde_json::Value, GmailError>;
 }
 ```
 
 `GmailError` separates `NeedsLogin`, `Unavailable` (Keychain locked or unreadable),
-`HistoryExpired` (404, resync through `recent_inbox`), `RateLimited` and `Other`. Tests use a
-fake `GmailIo` fed from JSON fixtures. No test touches a real mailbox.
+`NotFound` (a 404: on `history` the cursor expired and the poller resyncs; on a message, the mail
+is gone), `RateLimited` and `Other`. The poller borrows the worker's one `Inbox`, so Gmail's
+cursor and events save in the same write as Slack's. Gmail has no send and does not implement
+`Channel`. Tests use a fake `GmailIo` fed from JSON fixtures. No test touches a real mailbox.
 
 ## 2. Triage: keeping newsletters and noise away from the Envoy
 
@@ -163,8 +162,8 @@ The app enforces write, not the playbook:
 - Event lines from a read-only source carry `— read-only source`, so the Envoy knows before
   it triages.
 
-Adding a source later (for example Outlook or Teams) is one `Channel` implementation plus a
-row in this table.
+Adding a source later (for example Outlook or Teams) is one poller over the shared inbox, a
+`Channel` implementation only if it can write, plus a row in this table.
 
 ## 5. Auth path
 

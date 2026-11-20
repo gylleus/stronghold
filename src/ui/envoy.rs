@@ -2794,6 +2794,7 @@ mod tests {
                 text: text.into(),
                 kind: EventKind::Mention,
                 permalink: Some("https://example.slack.com/archives/C123/p2".into()),
+                email: None,
             });
         }
         h.click("Inbox");

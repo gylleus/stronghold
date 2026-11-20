@@ -179,7 +179,12 @@ impl AppEnvoy {
                 _ => {
                     let meta = store.asks.meta(report);
                     let since = report.at_ms.max(meta.restored_ms.unwrap_or(i64::MIN));
-                    if replied(since, self.user_id(), &thread, self.drafts()) {
+                    let user = if crate::envoy::gmail::thread_of(conversation).is_some() {
+                        &self.inbox.gmail.address
+                    } else {
+                        self.user_id()
+                    };
+                    if replied(since, user, &thread, self.drafts()) {
                         expired.push(read.item);
                     }
                 }
