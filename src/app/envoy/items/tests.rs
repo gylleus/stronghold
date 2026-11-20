@@ -344,7 +344,11 @@ fn compact_row_has_no_approval_and_stuck_buttons_return_only_current_fixes() {
             false,
         );
     });
-    assert!(crate::ui::test_util::text_center(&output, "Send").is_none());
+    assert!(
+        !crate::ui::test_util::texts(&output)
+            .iter()
+            .any(|t| t == "Send" || t.starts_with("Send to "))
+    );
     output.textures_delta.clear();
     for fix in [
         crate::envoy::EnvoyFix::DeliverNow,

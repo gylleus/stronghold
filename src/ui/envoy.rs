@@ -1,12 +1,16 @@
 //! The user's review surface; draft actions are returned to the app for persistence and delivery.
 
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeSet, HashMap, HashSet};
 
 use eframe::egui::{self, PointerButton, Ui};
 
-use crate::envoy::drafts::{Draft, DraftKind, DraftStatus, attribution};
+use crate::envoy::channel::InboundEvent;
+use crate::envoy::drafts::{Draft, DraftKind, DraftStatus};
 use crate::envoy::inbox::Inbox;
+use crate::envoy::message::Attribution;
+use crate::ui::widgets;
 
+mod approval;
 mod timestamps;
 
 use timestamps::{header, request_times, slack_ms};
@@ -77,6 +81,8 @@ enum Tab {
 pub struct DraftsPanel {
     expansion: HashMap<String, ItemExpansion>,
     edits: HashMap<String, String>,
+    /// Drafts whose message box shows the editor.
+    editing: HashSet<String>,
     revisions: HashMap<String, u64>,
     feedback: HashMap<String, String>,
     errors: HashMap<String, String>,
@@ -406,6 +412,7 @@ impl DraftsPanel {
                 .iter()
                 .any(|d| d.id == *id && d.status == DraftStatus::Pending)
         });
+        self.editing.retain(|id| self.edits.contains_key(id));
         self.errors.retain(|id, _| {
             drafts.iter().any(|d| d.id == *id)
                 || self.requests.iter().any(|r| r.id == *id)
@@ -841,212 +848,531 @@ impl DraftsPanel {
         dry_run: bool,
         ready: bool,
     ) -> Option<DraftAction> {
-        destination(ui, draft, inbox);
-        ui.label(format!("Why: {}", draft.rationale));
-        if let Some(reason) = draft
-            .auto_reply
-            .as_ref()
-            .and_then(|r| r.hold.as_deref())
-            .or(draft.hold.as_deref())
-        {
-            ui.label(format!("Held from auto-send: {reason}"));
-        }
-        if draft.auto_reply.as_ref().is_some_and(|r| r.verifying) {
-            ui.label("Checking automatic reply eligibility…");
-        }
-        if let Some(link) = &draft.request {
-            ui.strong(format!("Asked by {}", link.requester));
-            instruction(ui, link.karl_asked.as_deref());
-            ui.label(format!("Why: {}", link.why));
-        }
-        if let Some(at) = draft.auto_at_ms {
-            let remaining = (at - crate::control::server::now_ms()).max(0);
-            ui.label(format!(
-                "Sending automatically in {}s",
-                (remaining + 999) / 1000
-            ));
-            ui.ctx()
-                .request_repaint_after(std::time::Duration::from_millis(100));
-        }
         if self
             .revisions
             .insert(draft.id.clone(), draft.revision)
             .is_some_and(|r| r != draft.revision)
         {
             self.edits.remove(&draft.id);
+            self.editing.remove(&draft.id);
         }
-        let text = self
-            .edits
-            .entry(draft.id.clone())
-            .or_insert_with(|| draft.text.clone());
-        let edit = |ui: &mut Ui, text: &mut String| {
-            ui.add_enabled(
-                draft.feedback.is_none() && !draft.request.as_ref().is_some_and(|r| r.agent),
-                egui::TextEdit::multiline(text)
-                    .desired_width(f32::INFINITY)
-                    .desired_rows(4),
-            )
-            .changed()
+        let anchor = approval::anchor(draft, inbox);
+        let card = Card {
+            draft,
+            anchor,
+            channel_kind: approval::channel_kind(draft, anchor),
+            agent: draft.request.as_ref().is_some_and(|r| r.agent),
+            automatic: draft.automatic_pending(),
+            dry_run,
         };
-        let edited = if let Some(proposal) = &draft.ledger {
-            ledger_details(ui, proposal);
-            ui.label(crate::envoy::ledger::provenance(draft, None));
-            false
-        } else if let Some(link) = &draft.request {
-            ui.columns(2, |columns| {
-                columns[0].strong("Original ask");
-                columns[0].label(&link.original_ask);
-                columns[1].strong("Draft");
-                edit(&mut columns[1], text)
-            })
-        } else {
-            edit(ui, text)
-        };
-        if !matches!(
-            draft.kind,
-            DraftKind::TaskProposal | DraftKind::LedgerProposal
-        ) && !text.trim_end().ends_with(&attribution())
-        {
-            ui.label(
-                draft
-                    .automatic_attribution()
-                    .map_or_else(attribution, |a| a.footer()),
-            );
-        }
-        if draft.kind == DraftKind::TaskProposal {
-            ui.label(if dry_run {
-                "Dry run: this records the task without sending it to the King."
-            } else {
-                "The King will start the dwarf for this task."
-            });
-        }
-        if let Some(error) = &draft.error {
-            ui.colored_label(ui.visuals().error_fg_color, error);
-        }
-        if let Some(error) = self.errors.get(&draft.id) {
-            ui.colored_label(ui.visuals().error_fg_color, error);
-        }
-        let mut action = if edited
-            && (draft.auto_at_ms.is_some()
-                || draft.auto_reply.as_ref().is_some_and(|r| r.verifying))
-        {
-            Some(DraftAction::Pause(draft.id.clone()))
-        } else {
-            None
-        };
-        ui.horizontal_wrapped(|ui| {
-            let approve = match draft.kind {
-                DraftKind::TaskProposal => "Give to the King",
-                DraftKind::LedgerProposal => "Approve Ledger entry",
-                _ => "Send",
-            };
-            // Keyboard activation must never authorize an outbound message.
-            let response = ui
-                .add_enabled(
-                    ready && draft.feedback.is_none() && !draft.ledger_edit_applied,
-                    egui::Button::new(approve),
-                )
-                .on_hover_text(if draft.kind == DraftKind::TaskProposal {
-                    "Ask the King to start a dwarf for this task"
-                } else if draft.kind == DraftKind::LedgerProposal {
-                    "Write the displayed entry to the Ledger (record only in dry run)"
-                } else {
-                    "Send this message to the displayed Slack destination"
-                });
-            if deliberate_click(&response) {
-                if draft.kind == DraftKind::TaskProposal && dry_run {
-                    self.recorded_task = Some(draft.id.clone());
-                }
-                action = Some(if draft.kind == DraftKind::LedgerProposal {
-                    DraftAction::ApproveLedger {
-                        id: draft.id.clone(),
-                        revision: draft.revision,
-                    }
-                } else {
-                    DraftAction::Approve {
-                        id: draft.id.clone(),
-                        revision: draft.revision,
-                        text: text.clone(),
-                    }
-                });
+        let can_edit =
+            draft.kind != DraftKind::LedgerProposal && draft.feedback.is_none() && !card.agent;
+        let editing = can_edit && self.editing.contains(&draft.id);
+        ui.scope(|ui| {
+            ui.set_max_width(ui.available_width().min(CARD_WIDTH));
+            card_header(ui, &card, inbox);
+            context(ui, &card);
+            history(ui, &card, inbox);
+            let text = self
+                .edits
+                .entry(draft.id.clone())
+                .or_insert_with(|| draft.text.clone());
+            let edited = message_box(ui, &card, inbox, text, editing);
+            let mut action =
+                (edited && card.automatic).then(|| DraftAction::Pause(draft.id.clone()));
+            if let Some(error) = &draft.error {
+                ui.colored_label(ui.visuals().error_fg_color, error);
             }
-            let response = ui
-                .add_enabled(
-                    ready,
-                    egui::Button::new(if draft.kind == DraftKind::LedgerProposal {
-                        "Reject"
-                    } else if draft.kind == DraftKind::TaskProposal {
-                        "Don't"
+            if let Some(error) = self.errors.get(&draft.id) {
+                ui.colored_label(ui.visuals().error_fg_color, error);
+            }
+            match action_row(ui, &card, ready, can_edit, editing) {
+                Some(Pressed::Approve) => {
+                    if draft.kind == DraftKind::TaskProposal && dry_run {
+                        self.recorded_task = Some(draft.id.clone());
+                    }
+                    action = Some(if draft.kind == DraftKind::LedgerProposal {
+                        DraftAction::ApproveLedger {
+                            id: draft.id.clone(),
+                            revision: draft.revision,
+                        }
                     } else {
-                        "Don't send"
-                    }),
-                )
-                .on_hover_text(if draft.kind == DraftKind::LedgerProposal {
-                    "Reject this proposal without writing to the Ledger"
-                } else if draft.kind == DraftKind::TaskProposal {
-                    "Keep this task from being sent to the King"
-                } else {
-                    "Do not send this message; cancel any scheduled send"
-                });
-            if deliberate_click(&response) {
-                action = Some(DraftAction::Reject {
-                    id: draft.id.clone(),
-                    revision: draft.revision,
-                });
+                        DraftAction::Approve {
+                            id: draft.id.clone(),
+                            revision: draft.revision,
+                            text: text.clone(),
+                        }
+                    });
+                }
+                Some(Pressed::Edit) if editing => {
+                    self.editing.remove(&draft.id);
+                }
+                Some(Pressed::Edit) => {
+                    self.editing.insert(draft.id.clone());
+                    if draft.kind != DraftKind::TaskProposal {
+                        // Edit the text that posts, without envelope lines Send would strip.
+                        *text = crate::envoy::message::body(text).to_owned();
+                    }
+                    // An automatic send must not fire mid-edit.
+                    if card.automatic {
+                        action = Some(DraftAction::Pause(draft.id.clone()));
+                    }
+                }
+                Some(Pressed::Reject) => {
+                    action = Some(DraftAction::Reject {
+                        id: draft.id.clone(),
+                        revision: draft.revision,
+                    });
+                }
+                Some(Pressed::Delete) => {
+                    action = Some(DraftAction::DeleteDraft(draft.id.clone()));
+                }
+                None => {}
             }
-            ui.add_space(12.0);
-            if delete_button(
-                ui,
-                ready,
-                if draft.kind == DraftKind::TaskProposal {
-                    "Permanently delete this task proposal"
-                } else {
-                    "Permanently delete this draft and cancel any scheduled send"
-                },
-            ) {
-                action = Some(DraftAction::DeleteDraft(draft.id.clone()));
+            if let Some(next) = self.feedback_section(ui, draft, ready, card.automatic) {
+                action = Some(next);
             }
-        });
-        if let Some(question) = &draft.question {
-            ui.strong("The Envoy asks");
-            ui.label(question);
-        }
+            action
+        })
+        .inner
+    }
+
+    fn feedback_section(
+        &mut self,
+        ui: &mut Ui,
+        draft: &Draft,
+        ready: bool,
+        automatic: bool,
+    ) -> Option<DraftAction> {
         if let Some(feedback) = &draft.feedback {
             ui.strong("Waiting for the Envoy to revise");
             ui.label(format!("Your instruction: {feedback}"));
             ui.small("Saved; delivered when the Envoy is running and ready.");
-        } else {
-            let feedback = self.feedback.entry(draft.id.clone()).or_default();
-            let response = ui.add(
-                egui::TextEdit::multiline(feedback)
-                    .id_salt(("feedback", &draft.id))
-                    .hint_text("Give an instruction or answer the Envoy’s question…")
-                    .desired_width(f32::INFINITY)
-                    .desired_rows(2),
-            );
-            if response.changed()
-                && (draft.auto_at_ms.is_some()
-                    || draft.auto_reply.as_ref().is_some_and(|r| r.verifying))
-            {
-                action = Some(DraftAction::Pause(draft.id.clone()));
-            }
-            if ui
-                .add_enabled(
-                    ready && !feedback.trim().is_empty(),
-                    egui::Button::new("Send feedback"),
-                )
-                .clicked()
-            {
-                action = Some(DraftAction::Feedback {
-                    id: draft.id.clone(),
-                    revision: draft.revision,
-                    text: feedback.clone(),
-                });
-            }
+            return None;
         }
-        revision_history(ui, draft);
+        if let Some(question) = &draft.question {
+            ui.strong("The Envoy asks");
+            ui.label(question);
+        }
+        let feedback = self.feedback.entry(draft.id.clone()).or_default();
+        let mut action = None;
+        // Salted with the revision so a revision that asks a question opens it.
+        egui::CollapsingHeader::new("Ask the Envoy to change it…")
+            .id_salt(("feedback", &draft.id, draft.revision))
+            .default_open(draft.question.is_some() || !feedback.is_empty())
+            .show(ui, |ui| {
+                let response = ui.add(
+                    egui::TextEdit::multiline(feedback)
+                        .id_salt(("feedback", &draft.id))
+                        .hint_text("Give an instruction or answer the Envoy’s question…")
+                        .desired_width(f32::INFINITY)
+                        .desired_rows(2),
+                );
+                if response.changed() && automatic {
+                    action = Some(DraftAction::Pause(draft.id.clone()));
+                }
+                if ui
+                    .add_enabled(
+                        ready && !feedback.trim().is_empty(),
+                        egui::Button::new("Send feedback"),
+                    )
+                    .clicked()
+                {
+                    action = Some(DraftAction::Feedback {
+                        id: draft.id.clone(),
+                        revision: draft.revision,
+                        text: feedback.clone(),
+                    });
+                }
+            });
         action
     }
+}
+
+/// Widest an approval card draws, so message lines stay readable.
+const CARD_WIDTH: f32 = 680.0;
+const FIELD_LABEL_WIDTH: f32 = 84.0;
+const SHOWN_THREAD_MESSAGES: usize = 10;
+
+/// What one pending card is about, worked out once per frame.
+struct Card<'a> {
+    draft: &'a Draft,
+    /// The message it answers, when still in the inbox.
+    anchor: Option<&'a InboundEvent>,
+    channel_kind: &'a str,
+    agent: bool,
+    automatic: bool,
+    dry_run: bool,
+}
+
+enum Pressed {
+    Approve,
+    Edit,
+    Reject,
+    Delete,
+}
+
+fn card_header(ui: &mut Ui, card: &Card, inbox: &Inbox) {
+    let draft = card.draft;
+    ui.horizontal(|ui| {
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            timestamps::age(ui, Some(draft.created_ms), Some(draft.updated_ms));
+            ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                let title = approval::draft_title(draft, inbox);
+                ui.add(egui::Label::new(egui::RichText::new(title).strong()).truncate());
+            });
+        });
+    });
+    if let Some(conversation) = draft.destination() {
+        ui.horizontal_wrapped(|ui| {
+            let (badge, color) = approval::source_badge(card.channel_kind, ui.visuals().dark_mode);
+            widgets::state_pill(ui, color, badge);
+            ui.weak(approval::place(card.channel_kind, conversation));
+        });
+    }
+}
+
+/// A weak fixed-width label beside a value that wraps.
+fn field(ui: &mut Ui, label: &str, value: impl FnOnce(&mut Ui)) {
+    ui.horizontal_top(|ui| {
+        ui.allocate_ui_with_layout(
+            egui::vec2(FIELD_LABEL_WIDTH, ui.spacing().interact_size.y),
+            egui::Layout::left_to_right(egui::Align::Min),
+            |ui| {
+                ui.set_min_width(FIELD_LABEL_WIDTH);
+                ui.weak(label);
+            },
+        );
+        ui.vertical(value);
+    });
+}
+
+fn context(ui: &mut Ui, card: &Card) {
+    let (draft, anchor) = (card.draft, card.anchor);
+    widgets::section_label(ui, "What this is about");
+    let link = draft.request.as_ref();
+    if let Some(link) = link.filter(|l| !l.agent) {
+        field(ui, "Asked by", |ui| {
+            ui.strong(&link.requester);
+        });
+    }
+    let mut why: Vec<_> = [link.map(|l| l.why.as_str()), Some(draft.rationale.as_str())]
+        .into_iter()
+        .flatten()
+        .map(str::trim)
+        .filter(|r| !r.is_empty())
+        .collect();
+    why.dedup();
+    if !why.is_empty() {
+        field(ui, "Why", |ui| {
+            ui.add(egui::Label::new(why.join("\n")).wrap());
+        });
+    }
+    match (draft.kind, anchor) {
+        (DraftKind::Reply | DraftKind::Outgoing, Some(event)) => field(ui, "Thread", |ui| {
+            let first_line: String = event
+                .text
+                .lines()
+                .next()
+                .unwrap_or_default()
+                .chars()
+                .take(200)
+                .collect();
+            ui.add(egui::Label::new(format!("{}: {first_line}", event.user_name)).truncate())
+                .on_hover_text(&event.text);
+            web_link(
+                ui,
+                approval::message_link_text(card.channel_kind),
+                event.permalink.as_deref().or(draft.slack_link.as_deref()),
+            );
+        }),
+        (DraftKind::Reply, None) => field(ui, "Thread", |ui| {
+            ui.weak("Original message is no longer in the inbox.");
+            slack_link(ui, draft.slack_link.as_deref());
+        }),
+        _ => {}
+    }
+    if let Some(quote) = link.and_then(|l| l.karl_asked.as_deref()) {
+        field(ui, "Instruction", |ui| instruction(ui, Some(quote)));
+    }
+    if let Some(repo) = &draft.repo {
+        field(ui, "Repository", |ui| {
+            ui.label(repo);
+        });
+    }
+    if matches!(
+        draft.kind,
+        DraftKind::TaskProposal | DraftKind::LedgerProposal
+    ) && draft
+        .slack_link
+        .as_deref()
+        .is_some_and(crate::notify::agent::is_web_url)
+    {
+        field(ui, "Source", |ui| {
+            slack_link(ui, draft.slack_link.as_deref())
+        });
+    }
+    if let Some(reason) = draft
+        .auto_reply
+        .as_ref()
+        .and_then(|r| r.hold.as_deref())
+        .or(draft.hold.as_deref())
+    {
+        ui.label(format!("Held from auto-send: {reason}"));
+    }
+    if draft.auto_reply.as_ref().is_some_and(|r| r.verifying) {
+        ui.label("Checking automatic reply eligibility…");
+    }
+    if let Some(at) = draft.auto_at_ms {
+        let remaining = (at - crate::control::server::now_ms()).max(0);
+        let signature = draft
+            .automatic_attribution()
+            .unwrap_or(Attribution::Automatic)
+            .named_footer(draft.signer());
+        ui.label(format!(
+            "Sending automatically in {}s · signed {}",
+            (remaining + 999) / 1000,
+            plain_footer(&signature)
+        ));
+        ui.ctx()
+            .request_repaint_after(std::time::Duration::from_millis(100));
+    }
+}
+
+/// Inbox messages of the draft's thread, else the anchor's, oldest first, without the anchor.
+fn thread_events(draft: &Draft, inbox: &Inbox, anchor: Option<&InboundEvent>) -> Vec<InboundEvent> {
+    let root = draft
+        .thread_ts
+        .as_deref()
+        .or(anchor.map(|e| e.thread_ts.as_deref().unwrap_or(&e.ts)));
+    let (Some(conversation), Some(root)) = (draft.destination(), root) else {
+        return Vec::new();
+    };
+    let mut events = inbox.thread_at(conversation, root);
+    events.retain(|e| anchor.is_none_or(|a| a.conversation != e.conversation || a.ts != e.ts));
+    events
+}
+
+fn history(ui: &mut Ui, card: &Card, inbox: &Inbox) {
+    let (draft, anchor) = (card.draft, card.anchor);
+    let events = thread_events(draft, inbox, anchor);
+    if !events.is_empty() {
+        let n = events.len();
+        let s = if n == 1 { "" } else { "s" };
+        egui::CollapsingHeader::new(format!("In this thread · {n} other message{s}"))
+            .id_salt(("thread", &draft.id))
+            .default_open(false)
+            .show(ui, |ui| {
+                ui.horizontal_wrapped(|ui| {
+                    ui.weak("Only messages the Envoy received; yours aren't listed.");
+                    let link = [events.first(), anchor]
+                        .into_iter()
+                        .flatten()
+                        .find_map(|e| e.permalink.as_deref())
+                        .or(draft.slack_link.as_deref());
+                    web_link(ui, approval::thread_link_text(card.channel_kind), link);
+                });
+                let hidden = events.len().saturating_sub(SHOWN_THREAD_MESSAGES);
+                if hidden > 0 {
+                    ui.weak(format!("{hidden} earlier not shown"));
+                }
+                for event in &events[hidden..] {
+                    ui.horizontal_wrapped(|ui| {
+                        ui.strong(&event.user_name);
+                        if let Some(time) = slack_ms(&event.ts).and_then(local_time) {
+                            ui.label(egui::RichText::new(time).small().weak());
+                        }
+                    });
+                    ui.add(egui::Label::new(&event.text).wrap());
+                    ui.add_space(4.0);
+                }
+            });
+    }
+    if let Some(link) = draft.request.as_ref().filter(|r| !r.agent) {
+        egui::CollapsingHeader::new(format!("{}'s original ask", link.requester))
+            .id_salt(("ask", &draft.id))
+            .default_open(false)
+            .show(ui, |ui| {
+                ui.add(egui::Label::new(&link.original_ask).wrap());
+            });
+    }
+    revision_history(ui, draft);
+}
+
+/// A posted footer as the reader sees it: no mrkdwn italics, entities decoded.
+fn plain_footer(footer: &str) -> String {
+    footer
+        .trim_matches('_')
+        .replace("&lt;", "<")
+        .replace("&gt;", ">")
+        .replace("&amp;", "&")
+}
+
+/// The accent-framed draft as approving it delivers it; returns whether the editor changed it.
+fn message_box(ui: &mut Ui, card: &Card, inbox: &Inbox, text: &mut String, editing: bool) -> bool {
+    let draft = card.draft;
+    let caption = match draft.kind {
+        DraftKind::TaskProposal => "Task for the King",
+        DraftKind::LedgerProposal => "Entry to be saved",
+        _ => "Message to be sent",
+    };
+    let mode = match draft.kind {
+        // The footer says what happens to a task, dry run included.
+        DraftKind::TaskProposal => None,
+        _ if card.agent && card.dry_run => Some("Agent request · verbatim · dry run".to_owned()),
+        _ if card.agent => Some("Agent request · verbatim".into()),
+        _ if card.dry_run => Some("Dry run · record only".into()),
+        DraftKind::LedgerProposal => Some("Saves to the Ledger".into()),
+        _ => approval::send_mode(card.channel_kind),
+    };
+    let mut edited = false;
+    egui::Frame::new()
+        .fill(ui.visuals().extreme_bg_color)
+        // The theme's accent; selection.bg_fill is only its pale tint.
+        .stroke(egui::Stroke::new(1.5, ui.visuals().selection.stroke.color))
+        .corner_radius(6.0)
+        .inner_margin(12.0)
+        .show(ui, |ui| {
+            ui.set_min_width(ui.available_width());
+            ui.horizontal(|ui| {
+                widgets::section_label(ui, caption);
+                if let Some(mode) = mode {
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        ui.label(egui::RichText::new(mode).small().weak());
+                    });
+                }
+            });
+            for (label, value) in approval::recipient_lines(draft, inbox) {
+                field(ui, &label, |ui| {
+                    ui.add(egui::Label::new(value).wrap());
+                });
+            }
+            ui.add_space(4.0);
+            if let Some(proposal) = &draft.ledger {
+                ledger_details(ui, proposal);
+                footer(ui, crate::envoy::ledger::provenance(draft, None));
+                return;
+            }
+            if editing {
+                // Text boxes default to extreme_bg_color, this box's own fill.
+                let response = ui.add(
+                    egui::TextEdit::multiline(text)
+                        .id_salt(("body", &draft.id))
+                        .background_color(ui.visuals().window_fill)
+                        .desired_width(f32::INFINITY)
+                        .desired_rows(4),
+                );
+                widgets::focus_ring(ui, &response);
+                edited = response.changed();
+            } else {
+                let body = match draft.kind {
+                    DraftKind::TaskProposal => text.as_str(),
+                    _ if card.agent => draft.sent_body(),
+                    _ => crate::envoy::message::body(text),
+                };
+                ui.add(egui::Label::new(body).selectable(true).wrap());
+            }
+            ui.add_space(4.0);
+            footer(
+                ui,
+                match (draft.kind, card.dry_run) {
+                    (DraftKind::TaskProposal, true) => {
+                        "Dry run: this records the task without sending it to the King.".into()
+                    }
+                    (DraftKind::TaskProposal, false) => {
+                        "The King will start the dwarf for this task.".into()
+                    }
+                    // Send edits first, clearing automatic approval, so the Approved footer posts.
+                    _ => plain_footer(&Attribution::Approved.named_footer(draft.signer())),
+                },
+            );
+        });
+    edited
+}
+
+fn footer(ui: &mut Ui, text: String) {
+    ui.add(egui::Label::new(egui::RichText::new(text).small().italics().weak()).wrap());
+}
+
+fn action_row(
+    ui: &mut Ui,
+    card: &Card,
+    ready: bool,
+    can_edit: bool,
+    editing: bool,
+) -> Option<Pressed> {
+    let draft = card.draft;
+    let approve = match (draft.kind, approval::send_to(draft, card.anchor)) {
+        (DraftKind::TaskProposal, _) => "Give to the King".to_owned(),
+        (DraftKind::LedgerProposal, _) => "Approve Ledger entry".into(),
+        (_, Some(name)) => format!("Send to {name}"),
+        (_, None) => "Send".into(),
+    };
+    let mut pressed = None;
+    ui.horizontal_wrapped(|ui| {
+        let enabled = ready && draft.feedback.is_none() && !draft.ledger_edit_applied;
+        // Keyboard activation must never authorize an outbound message.
+        let response = ui
+            .add_enabled(enabled, widgets::primary_button(ui, enabled, &approve))
+            .on_hover_text(match draft.kind {
+                DraftKind::TaskProposal => "Ask the King to start a dwarf for this task",
+                DraftKind::LedgerProposal => {
+                    "Write the displayed entry to the Ledger (record only in dry run)"
+                }
+                _ => "Send this message to the displayed destination",
+            });
+        if deliberate_click(&response) {
+            pressed = Some(Pressed::Approve);
+        }
+        if draft.kind != DraftKind::LedgerProposal {
+            let response = ui
+                .add_enabled(
+                    can_edit,
+                    egui::Button::new(if editing { "Done" } else { "Edit" }),
+                )
+                .on_hover_text(if card.automatic {
+                    "Editing cancels the automatic send"
+                } else if editing {
+                    "Show the message as it will be sent"
+                } else {
+                    "Change the message before sending"
+                })
+                .on_disabled_hover_text(if card.agent {
+                    "Agent requests are sent verbatim"
+                } else {
+                    "Waiting for the Envoy to revise"
+                });
+            if response.clicked() {
+                pressed = Some(Pressed::Edit);
+            }
+        }
+        let response = ui
+            .add_enabled(
+                ready,
+                egui::Button::new(match draft.kind {
+                    DraftKind::LedgerProposal => "Reject",
+                    DraftKind::TaskProposal => "Don't",
+                    _ => "Don't send",
+                }),
+            )
+            .on_hover_text(match draft.kind {
+                DraftKind::LedgerProposal => "Reject this proposal without writing to the Ledger",
+                DraftKind::TaskProposal => "Keep this task from being sent to the King",
+                _ => "Do not send this message; cancel any scheduled send",
+            });
+        if deliberate_click(&response) {
+            pressed = Some(Pressed::Reject);
+        }
+        let hint = if draft.kind == DraftKind::TaskProposal {
+            "Permanently delete this task proposal"
+        } else {
+            "Permanently delete this draft and cancel any scheduled send"
+        };
+        if delete_at_right(ui, ready, hint) {
+            pressed = Some(Pressed::Delete);
+        }
+    });
+    pressed
 }
 
 #[derive(Default)]
@@ -1491,11 +1817,31 @@ fn recent_messages(
     action
 }
 
+const DELETE: &str = "Delete";
+
 fn delete_button(ui: &mut Ui, ready: bool, hint: &str) -> bool {
     deliberate_click(
-        &ui.add_enabled(ready, egui::Button::new("Delete"))
+        &ui.add_enabled(ready, egui::Button::new(DELETE))
             .on_hover_text(hint),
     )
+}
+
+/// `delete_button` at the right end of a wrapping row while it fits there, else on the next row.
+fn delete_at_right(ui: &mut Ui, ready: bool, hint: &str) -> bool {
+    let font = egui::TextStyle::Button.resolve(ui.style());
+    let width = ui.fonts_mut(|f| {
+        f.layout_no_wrap(DELETE.into(), font, egui::Color32::PLACEHOLDER)
+            .size()
+            .x
+    }) + 2.0 * ui.spacing().button_padding.x;
+    if ui.available_size_before_wrap().x >= width {
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            delete_button(ui, ready, hint)
+        })
+        .inner
+    } else {
+        delete_button(ui, ready, hint)
+    }
 }
 
 fn request_status_label(status: crate::envoy::requests::Status) -> &'static str {
@@ -1543,7 +1889,7 @@ fn destination(ui: &mut Ui, draft: &Draft, inbox: &Inbox) {
                 .as_ref()
                 .map_or_else(|| "Channel message".into(), |ts| format!("Thread {ts}")),
         );
-        if let Some(event) = inbox.get(&format!("{}:{}", target.conversation, target.ts)) {
+        if let Some(event) = approval::anchor(draft, inbox) {
             ui.label(format!(
                 "{} ({}): {}",
                 event.user_name, event.user, event.text
@@ -1576,10 +1922,15 @@ fn local_time(ms: i64) -> Option<String> {
 }
 
 fn slack_link(ui: &mut Ui, link: Option<&str>) {
-    if let Some(link) = link.filter(|s| crate::notify::agent::is_web_url(s)) {
-        ui.hyperlink_to("Open Slack message", link)
-            .on_hover_text("Open this thread in Slack");
+    if let Some(response) = web_link(ui, "Open Slack message", link) {
+        response.on_hover_text("Open this thread in Slack");
     }
+}
+
+/// A hyperlink to `link`, drawn only for a web URL.
+fn web_link(ui: &mut Ui, text: &str, link: Option<&str>) -> Option<egui::Response> {
+    let link = link.filter(|s| crate::notify::agent::is_web_url(s))?;
+    Some(ui.hyperlink_to(text, link))
 }
 
 fn status_label(status: DraftStatus) -> &'static str {
@@ -1596,7 +1947,7 @@ fn status_label(status: DraftStatus) -> &'static str {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::envoy::drafts::ReplyTo;
+    use crate::envoy::drafts::{ReplyTo, RequestLink};
     use crate::ui::test_util::{click_label, text_center};
 
     #[test]
@@ -1610,7 +1961,7 @@ mod tests {
         draft.id = "ledger-fixture".into();
         draft.revision = 4;
         let mut h = Harness::new(vec![draft]);
-        assert!(h.visible("Ledger proposal"));
+        assert!(h.visible("Ledger entry"));
         assert!(h.visible("Folder: stronghold · Title: Release ownership"));
         assert!(h.visible("Edit existing entry: stronghold/release-ownership.md"));
         assert!(!h.visible("Folder: stronghold · Type: finding"));
@@ -1618,9 +1969,13 @@ mod tests {
         assert!(
             h.visible("New content:\nAvery owns reviews.\nContact Avery in the release channel.")
         );
-        assert!(h.visible("Why: Confirmed by Avery."));
+        assert!(h.visible("Confirmed by Avery."));
         assert!(h.visible("Open Slack message"));
-        assert!(!h.visible("Send"));
+        assert!(!h.has_send_button());
+        assert!(
+            !h.visible("Edit"),
+            "Ledger proposals change only through feedback"
+        );
         assert_eq!(
             h.click("Approve Ledger entry"),
             Some(DraftAction::ApproveLedger {
@@ -1731,7 +2086,7 @@ mod tests {
         assert!(h.visible("Incoming fixture"));
         assert!(h.visible("Stop watching"));
         h.click("Collapse all");
-        assert!(!h.visible("Send"));
+        assert!(!h.has_send_button());
         assert!(!h.visible("Stop watching"));
         h.click("Recent messages");
         assert!(!h.visible("Incoming fixture"));
@@ -2222,6 +2577,9 @@ mod tests {
         drafts: Vec<Draft>,
         inbox: Inbox,
         time: f64,
+        size: egui::Vec2,
+        /// Draws `drafts[0]` alone through `attention_card` instead of the whole pane.
+        card: bool,
     }
 
     impl Harness {
@@ -2232,23 +2590,46 @@ mod tests {
                 drafts,
                 inbox: Inbox::default(),
                 time: 0.0,
+                size: egui::vec2(1000.0, 1000.0),
+                card: false,
+            }
+        }
+
+        fn card(draft: Draft, inbox: Inbox, width: f32) -> Self {
+            Self {
+                inbox,
+                size: egui::vec2(width, 1400.0),
+                card: true,
+                ..Self::new(vec![draft])
             }
         }
 
         fn frame(&mut self, events: Vec<egui::Event>) -> (egui::FullOutput, Option<DraftAction>) {
-            self.time += 0.2;
+            self.frame_at(self.time + 0.2, events)
+        }
+
+        fn frame_at(
+            &mut self,
+            time: f64,
+            events: Vec<egui::Event>,
+        ) -> (egui::FullOutput, Option<DraftAction>) {
+            self.time = time;
             let mut action = None;
             let mut output = self.ctx.run_ui(
                 egui::RawInput {
-                    screen_rect: Some(egui::Rect::from_min_size(
-                        egui::Pos2::ZERO,
-                        egui::vec2(1000.0, 1000.0),
-                    )),
-                    time: Some(self.time),
+                    screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, self.size)),
+                    time: Some(time),
                     events,
                     ..Default::default()
                 },
-                |ui| action = self.panel.show(ui, &self.drafts, &self.inbox, true, None),
+                |ui| {
+                    action = if self.card {
+                        self.panel
+                            .attention_card(ui, &self.drafts[0], &self.inbox, true)
+                    } else {
+                        self.panel.show(ui, &self.drafts, &self.inbox, true, None)
+                    }
+                },
             );
             output.textures_delta.clear();
             (output, action)
@@ -2258,19 +2639,24 @@ mod tests {
             self.frame(vec![]);
             let at = text_center(&self.frame(vec![]).0, label)
                 .unwrap_or_else(|| panic!("missing {label}"));
-            let button = |pressed| egui::Event::PointerButton {
-                pos: at,
-                button: PointerButton::Primary,
-                pressed,
-                modifiers: egui::Modifiers::NONE,
-            };
-            self.frame(vec![egui::Event::PointerMoved(at), button(true)]);
-            self.frame(vec![button(false)]).1
+            self.frame(vec![egui::Event::PointerMoved(at), press(at, true)]);
+            self.frame(vec![press(at, false)]).1
         }
 
         fn visible(&mut self, label: &str) -> bool {
             text_center(&self.frame(vec![]).0, label).is_some()
         }
+
+        fn has_send_button(&mut self) -> bool {
+            has_send_button(&self.frame(vec![]).0)
+        }
+    }
+
+    /// Whether a pending card's Send button is drawn, whatever recipient it names.
+    fn has_send_button(output: &egui::FullOutput) -> bool {
+        crate::ui::test_util::texts(output)
+            .iter()
+            .any(|t| t == "Send" || t.starts_with("Send to "))
     }
 
     #[test]
@@ -2319,10 +2705,14 @@ mod tests {
     }
 
     #[test]
-    fn typing_while_auto_reply_verifies_cancels_authority() {
-        for target in [
-            "Visible reply",
-            "Give an instruction or answer the Envoy’s question…",
+    fn editing_while_auto_reply_verifies_cancels_authority() {
+        let pause = Some(DraftAction::Pause("envoy-draft-1".into()));
+        for (open, target) in [
+            ("Edit", "Visible reply"),
+            (
+                "Ask the Envoy to change it…",
+                "Give an instruction or answer the Envoy’s question…",
+            ),
         ] {
             let mut draft = reply();
             draft.auto_reply = Some(crate::envoy::auto_reply::Request {
@@ -2330,10 +2720,29 @@ mod tests {
                 ..Default::default()
             });
             let mut h = Harness::new(vec![draft]);
+            let opened = h.click(open);
+            assert_eq!(opened.is_some(), open == "Edit", "{open}");
             h.click(target);
             let action = h.frame(vec![egui::Event::Text(" edited".into())]).1;
-            assert_eq!(action, Some(DraftAction::Pause(h.drafts[0].id.clone())));
+            assert_eq!(action, pause, "{target}");
         }
+        let mut automatic = reply();
+        automatic.automatic = true;
+        let mut h = Harness::new(vec![automatic]);
+        assert_eq!(h.click("Edit"), pause, "automatic but not yet scheduled");
+        let mut verified = reply();
+        verified.auto_reply = Some(crate::envoy::auto_reply::Request {
+            verified: Some(crate::envoy::auto_reply::Verified {
+                revision: 0,
+                thread: None,
+            }),
+            ..Default::default()
+        });
+        let mut h = Harness::new(vec![verified]);
+        assert_eq!(h.click("Edit"), pause, "verified but not yet scheduled");
+        let mut manual = Harness::new(vec![reply()]);
+        assert_eq!(manual.click("Edit"), None);
+        assert!(manual.visible("Done"));
     }
 
     #[test]
@@ -2401,13 +2810,13 @@ mod tests {
         let mut h = Harness::new(vec![reply()]);
         assert!(h.visible("Send"));
         h.click("Outbox");
-        assert!(!h.visible("Send"));
+        assert!(!h.has_send_button());
         h.panel.open(&h.drafts);
         assert!(h.visible("Send"));
         h.drafts[0].status = DraftStatus::Sent;
         h.panel.open(&h.drafts);
         assert!(h.visible("Decisions (1)"));
-        assert!(!h.visible("Send"));
+        assert!(!h.has_send_button());
         let mut empty = Harness::new(vec![]);
         assert!(empty.visible("Decisions (0)"));
     }
@@ -2448,7 +2857,7 @@ mod tests {
         let mut h = Harness::new(vec![decided]);
         h.panel.open_draft("envoy-draft-1");
         assert!(h.visible("Selected draft"));
-        assert!(!h.visible("Send"));
+        assert!(!h.has_send_button());
         assert!(!h.visible("Give to the King"));
         h.panel.open_draft("envoy-draft-missing");
         assert!(h.visible("This draft is no longer available."));
@@ -2544,11 +2953,19 @@ mod tests {
         draft.automatic = true;
         draft.auto_at_ms = Some(crate::control::server::now_ms() + 120_000);
         let mut h = Harness::new(vec![draft]);
-        assert!(h.visible("Asked by Build dwarf"));
-        assert!(h.visible("Thread 1.000001"));
-        assert!(h.visible("Original ask"));
+        assert!(h.visible("Asked by") && h.visible("Build dwarf"));
+        assert!(h.visible("C123 · reply in thread"));
         assert!(h.visible("Review abc012def at 12:34"));
-        assert!(h.visible("Why: Unblock review"));
+        assert!(
+            !h.visible("Build dwarf's original ask"),
+            "the box already shows it"
+        );
+        assert!(h.visible("Unblock review\nAvery owns review"));
+        assert!(h.visible(&format!(
+            "— Build dwarf, {}'s AI agent · approved by {}",
+            crate::user::name(),
+            crate::user::name()
+        )));
         assert_eq!(
             h.click("Don't send"),
             Some(DraftAction::Reject {
@@ -2695,7 +3112,7 @@ mod tests {
         h.drafts[0].error = Some("Network unavailable".into());
         h.panel.result(&h.drafts[0].id, Ok(()));
         assert!(h.visible("Network unavailable"));
-        assert!(!h.visible("Send"));
+        assert!(!h.has_send_button());
         h.panel.open(&h.drafts);
         assert!(h.visible("Network unavailable"));
         assert_eq!(
@@ -2812,7 +3229,7 @@ mod tests {
         assert_eq!(kickoff.link, "https://example.slack.com/archives/C123/p2");
         assert!(!h.visible("Private second line"));
         assert!(h.visible("Open Slack message"));
-        assert!(!h.visible("Send"));
+        assert!(!h.has_send_button());
         assert!(!h.visible("Give to the King"));
     }
 
@@ -2836,5 +3253,363 @@ mod tests {
         assert_eq!(h.click("Hide"), Some(DraftAction::DismissEvent(event.id())));
         h.inbox.resolve([event.id()]);
         assert!(!h.visible("Queued event"));
+    }
+
+    fn thread_event(conversation: &str, ts: &str, thread_ts: Option<&str>) -> InboundEvent {
+        InboundEvent {
+            channel_kind: "slack".into(),
+            conversation: conversation.into(),
+            ts: ts.into(),
+            thread_ts: thread_ts.map(Into::into),
+            user: "U123".into(),
+            user_name: "Jo".into(),
+            text: format!("Message {ts}"),
+            kind: crate::envoy::channel::EventKind::Mention,
+            permalink: None,
+        }
+    }
+
+    fn thread_inbox() -> Inbox {
+        let mut inbox = Inbox::default();
+        for (conversation, ts, thread) in [
+            ("C1", "1.000001", None),
+            ("C1", "3.000001", Some("1.000001")),
+            ("C1", "2.000001", Some("1.000001")),
+            ("C1", "4.000001", Some("9.000001")),
+            ("C2", "2.500001", Some("1.000001")),
+        ] {
+            inbox.insert(thread_event(conversation, ts, thread));
+        }
+        inbox
+    }
+
+    #[test]
+    fn thread_history_is_the_drafts_thread_without_the_message_it_answers() {
+        let inbox = thread_inbox();
+        let ts = |draft: &Draft| -> Vec<String> {
+            thread_events(draft, &inbox, approval::anchor(draft, &inbox))
+                .into_iter()
+                .map(|e| e.ts)
+                .collect()
+        };
+        let reply = |thread_ts: Option<&str>| {
+            Draft::reply(
+                ReplyTo {
+                    conversation: "C1".into(),
+                    ts: "2.000001".into(),
+                },
+                thread_ts.map(Into::into),
+                "Sure".into(),
+                "Asked".into(),
+                0,
+            )
+        };
+        assert_eq!(ts(&reply(Some("1.000001"))), ["1.000001", "3.000001"]);
+        assert_eq!(
+            ts(&reply(None)),
+            ["1.000001", "3.000001"],
+            "a top-level reply shows the answered message's thread"
+        );
+        assert_eq!(
+            ts(&reply(Some("9.000001"))),
+            ["4.000001"],
+            "the thread the draft posts in wins"
+        );
+        let link = request_link("Tarn", "Ask", false);
+        let outgoing = |thread_ts: Option<&str>| {
+            Draft::outgoing(
+                "C1".into(),
+                thread_ts.map(Into::into),
+                "Hello".into(),
+                "Why".into(),
+                link.clone(),
+                0,
+            )
+        };
+        assert_eq!(
+            ts(&outgoing(Some("1.000001"))),
+            ["2.000001", "3.000001"],
+            "the root it answers is shown as Thread, not repeated"
+        );
+        assert!(
+            ts(&outgoing(None)).is_empty(),
+            "a new message has no thread"
+        );
+    }
+
+    /// The screen rectangle of the text `label` in a frame's shapes.
+    fn text_rect(output: &egui::FullOutput, label: &str) -> Option<egui::Rect> {
+        fn walk(shape: &egui::Shape, label: &str) -> Option<egui::Rect> {
+            match shape {
+                egui::Shape::Text(t) if t.galley.text() == label => {
+                    Some(t.galley.rect.translate(t.pos.to_vec2()))
+                }
+                egui::Shape::Vec(shapes) => shapes.iter().find_map(|s| walk(s, label)),
+                _ => None,
+            }
+        }
+        output.shapes.iter().find_map(|c| walk(&c.shape, label))
+    }
+
+    fn press(at: egui::Pos2, pressed: bool) -> egui::Event {
+        egui::Event::PointerButton {
+            pos: at,
+            button: PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        }
+    }
+
+    const LONG_BODY: &str = "Hi Robin! The family tags on Acme Outfitters are stored as a \
+        product metafield, not as tags, which is why the tag filter did nothing. I'll switch \
+        the block to filter on that metafield and exclude sale items, and send you a preview \
+        link once it is live on the staging theme.";
+
+    fn request_link(requester: &str, original_ask: &str, agent: bool) -> RequestLink {
+        RequestLink {
+            id: "request-1".into(),
+            turn_id: 1,
+            original_ask: original_ask.into(),
+            requester: requester.into(),
+            why: "Recs go live after Black Friday".into(),
+            agent,
+            karl_asked: None,
+        }
+    }
+
+    /// A dwarf's request the Envoy reworded, posting in thread C1/1.000001.
+    fn gateway_draft() -> Draft {
+        let link = request_link(
+            "Tarn",
+            "Could you confirm which field the store uses?",
+            false,
+        );
+        let mut draft = Draft::outgoing(
+            "C1".into(),
+            Some("1.000001".into()),
+            LONG_BODY.into(),
+            "Robin owns the catalogue".into(),
+            link,
+            0,
+        );
+        draft.id = "draft-1".into();
+        draft
+    }
+
+    #[test]
+    fn card_is_one_column_with_send_edit_dont_send_in_order() {
+        let mut card = Harness::card(gateway_draft(), thread_inbox(), 740.0);
+        card.click("Tarn's original ask");
+        let output = card.frame(vec![]).0;
+        let rect =
+            |label: &str| text_rect(&output, label).unwrap_or_else(|| panic!("missing {label}"));
+        let asked = rect("Asked by");
+        let history = rect("In this thread · 2 other messages");
+        let ask = rect("Could you confirm which field the store uses?");
+        let caption = rect("MESSAGE TO BE SENT");
+        let body = rect(LONG_BODY);
+        let age = rect(&timestamps::display_text(Some(0), Some(0)).0);
+        let (send, edit, dont) = (rect("Send"), rect("Edit"), rect("Don't send"));
+        assert!(
+            (body.left() - asked.left()).abs() < 30.0,
+            "the message starts under the context, not in a side column: {body:?} vs {asked:?}"
+        );
+        assert!(
+            body.width() >= 0.8 * (age.right() - asked.left()),
+            "the message spans the card: {body:?}, column right {}",
+            age.right()
+        );
+        assert!((ask.left() - asked.left()).abs() < 30.0);
+        for (upper, lower) in [
+            (asked, history),
+            (history, ask),
+            (ask, caption),
+            (caption, body),
+            (body, send),
+        ] {
+            assert!(upper.bottom() <= lower.top(), "{upper:?} above {lower:?}");
+        }
+        assert!((send.center().y - edit.center().y).abs() < 2.0);
+        assert!((send.center().y - dont.center().y).abs() < 2.0);
+        assert!(send.right() < edit.left() && edit.right() < dont.left());
+    }
+
+    #[test]
+    fn edit_toggles_editability_and_send_carries_the_edit() {
+        let mut h = Harness::new(vec![reply()]);
+        h.click("Visible reply");
+        h.frame(vec![egui::Event::Text(" edited".into())]);
+        assert!(
+            h.visible("Visible reply"),
+            "the read-only body ignores typing"
+        );
+        assert!(!h.visible("Done"));
+        assert_eq!(h.click("Edit"), None);
+        assert!(h.visible("Done"));
+        h.click("Visible reply");
+        h.frame(vec![egui::Event::Text(" edited".into())]);
+        h.click("Done");
+        assert!(h.visible("Edit"));
+        let Some(DraftAction::Approve { text, .. }) = h.click("Send") else {
+            panic!("Send approves");
+        };
+        assert!(text != "Visible reply" && text.contains("edited"), "{text}");
+        assert!(h.visible(&text), "the read-only body shows the edit");
+    }
+
+    #[test]
+    fn agent_requests_cannot_be_edited_and_sign_with_the_dwarf() {
+        let link = request_link("Build dwarf", "Review abc012def", true);
+        let mut draft = Draft::outgoing(
+            crate::envoy::settings::AGENT_COMMS.into(),
+            None,
+            link.verbatim(),
+            "Review".into(),
+            link.clone(),
+            0,
+        );
+        draft.id = "draft-1".into();
+        let mut h = Harness::new(vec![draft]);
+        assert!(h.visible("Agent request · verbatim · dry run"));
+        assert!(h.visible("Review abc012def"));
+        assert!(h.visible(&format!(
+            "— Build dwarf, {}'s AI agent · approved by {}",
+            crate::user::name(),
+            crate::user::name()
+        )));
+        assert_eq!(h.click("Edit"), None);
+        assert!(!h.visible("Done"), "Edit is disabled");
+        assert_eq!(
+            h.click("Send to #agent-comms"),
+            Some(DraftAction::Approve {
+                id: "draft-1".into(),
+                revision: 0,
+                text: link.verbatim()
+            })
+        );
+    }
+
+    #[test]
+    fn send_needs_a_deliberate_click_on_the_card() {
+        let mut card = Harness::card(gateway_draft(), thread_inbox(), 520.0);
+        for step in 0..12 {
+            let key = [egui::Key::Tab, egui::Key::Enter, egui::Key::Space][step % 3];
+            let events = [true, false]
+                .map(|pressed| egui::Event::Key {
+                    key,
+                    physical_key: None,
+                    pressed,
+                    repeat: false,
+                    modifiers: egui::Modifiers::NONE,
+                })
+                .to_vec();
+            assert!(
+                !matches!(card.frame(events).1, Some(DraftAction::Approve { .. })),
+                "keyboard step {step}"
+            );
+        }
+        let at = text_center(&card.frame_at(10.0, vec![]).0, "Send").unwrap();
+        card.frame_at(10.05, vec![egui::Event::PointerMoved(at), press(at, true)]);
+        assert!(matches!(
+            card.frame_at(10.06, vec![press(at, false)]).1,
+            Some(DraftAction::Approve { .. })
+        ));
+        // Clear the cooldown so only deliberate_click can refuse the second click.
+        card.panel.last_action_at = None;
+        card.frame_at(10.1, vec![press(at, true)]);
+        assert_eq!(
+            card.frame_at(10.11, vec![press(at, false)]).1,
+            None,
+            "the second click of a double click"
+        );
+    }
+
+    #[test]
+    fn box_footer_matches_what_send_posts() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut queue =
+            crate::envoy::drafts::DraftQueue::load(dir.path().join("drafts.json")).unwrap();
+        let mut footers = Vec::new();
+        for draft in [reply(), gateway_draft()] {
+            let shown = queue.create(draft).unwrap();
+            // Send's path: the app edits in the displayed text, then approves.
+            queue.edit(&shown.id, &shown.text, 1).unwrap();
+            let sent = queue.begin_approval(&shown.id, None, false, 2).unwrap();
+            let posted = sent.outbound().unwrap().text;
+            let footer = plain_footer(posted.lines().last().unwrap());
+            assert!(footer.contains("approved by"), "{footer}");
+            assert!(Harness::new(vec![shown]).visible(&footer), "{footer}");
+            footers.push(footer);
+        }
+        let mut automatic = reply();
+        automatic.automatic = true;
+        automatic.auto_at_ms = Some(crate::control::server::now_ms() + 120_000);
+        assert!(
+            Harness::new(vec![automatic]).visible(&footers[0]),
+            "Send ends automatic approval, so the box shows the approved footer"
+        );
+    }
+
+    #[test]
+    fn a_question_on_a_new_revision_is_visible_and_opens_feedback() {
+        let mut h = Harness::new(vec![reply()]);
+        let hint = "Give an instruction or answer the Envoy’s question…";
+        assert!(!h.visible(hint), "feedback starts collapsed");
+        h.drafts[0].revision = 1;
+        h.drafts[0].question = Some("Should I add the link?".into());
+        assert!(h.visible("Should I add the link?"));
+        assert!(h.visible(hint));
+    }
+
+    #[test]
+    fn the_same_draft_renders_in_the_pane_and_a_panel_without_id_clashes() {
+        let (draft, inbox) = (gateway_draft(), thread_inbox());
+        let drafts = vec![draft.clone()];
+        let mut panel = DraftsPanel::default();
+        let ctx = egui::Context::default();
+        let mut output = None;
+        for (i, open) in ["", "Edit", "In this thread · 2 other messages"]
+            .into_iter()
+            .enumerate()
+        {
+            let (mut down, mut up) = (vec![], vec![]);
+            if let Some(at) = output
+                .as_ref()
+                .and_then(|o: &egui::FullOutput| text_center(o, open))
+            {
+                down = vec![egui::Event::PointerMoved(at), press(at, true)];
+                up = vec![press(at, false)];
+            }
+            for (t, events) in [(0.0, down), (0.02, up), (0.4, vec![])] {
+                let mut frame = ctx.run_ui(
+                    egui::RawInput {
+                        screen_rect: Some(egui::Rect::from_min_size(
+                            egui::Pos2::ZERO,
+                            egui::vec2(1100.0, 1400.0),
+                        )),
+                        time: Some(i as f64 + t),
+                        events,
+                        ..Default::default()
+                    },
+                    |ui| {
+                        ui.columns(2, |columns| {
+                            panel.show(&mut columns[0], &drafts, &inbox, true, None);
+                            panel.attention_card(&mut columns[1], &draft, &inbox, true);
+                        });
+                    },
+                );
+                frame.textures_delta.clear();
+                output = Some(frame);
+            }
+        }
+        let texts = crate::ui::test_util::texts(output.as_ref().unwrap());
+        assert!(
+            texts.iter().filter(|t| *t == "Done").count() == 2,
+            "{texts:?}"
+        );
+        assert!(
+            !texts.iter().any(|t| t.contains(" use of ")),
+            "egui reported an id clash: {texts:?}"
+        );
     }
 }
