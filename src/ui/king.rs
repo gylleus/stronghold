@@ -1,6 +1,6 @@
 //! The King's details column (clan summary: state counts, runs, nodes needing input or
-//! stalled, whip status, plan quotas; and the broadcast composer) and the top bar's King
-//! quick actions. His chat has the conversation column to itself.
+//! stalled, whip status, plan quotas; and the broadcast composer) and the Envoy's start/stop
+//! control. His chat has the conversation column to itself.
 
 use std::collections::BTreeMap;
 
@@ -11,9 +11,10 @@ use crate::model::{ClanSnapshot, NodeId, NodeKind, NodeState};
 use crate::playbook::fetches::PlaybookStatus;
 use crate::quota::Quotas;
 use crate::ui::broadcast::BroadcastComposer;
-use crate::ui::clan_view::{ALL_STATES, kind_label, king_color, state_color, state_label};
-use crate::ui::icons;
+use crate::ui::clan_view::{ALL_STATES, kind_label, state_color, state_label};
 use crate::ui::sidebar::run_rows;
+use crate::ui::tokens::Tone;
+use crate::ui::{icons, kit};
 use crate::whip::WhipStatus;
 
 /// One node in a summary list.
@@ -200,60 +201,6 @@ pub fn king_details(
     response
 }
 
-/// A top-bar quick action on the King.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum KingQuickAction {
-    /// Select the King and put the cursor in his chat.
-    OpenChat,
-    /// Ask him for a status report.
-    StatusReport,
-}
-
-/// The top bar's King and Status report buttons. `status_disabled` is why a status report
-/// cannot be asked for now (the chat is busy or not ready), if so.
-pub fn quick_actions(
-    ui: &mut Ui,
-    status_disabled: Option<&str>,
-    chat_shortcut: &str,
-) -> Option<KingQuickAction> {
-    let mut action = None;
-    let dark = ui.visuals().dark_mode;
-    let avatar = crate::ui::art::king_avatar(
-        ui.ctx(),
-        ui.text_style_height(&egui::TextStyle::Button) + 2.0,
-    );
-    let king = egui::Button::image_and_text(
-        avatar,
-        RichText::new("King")
-            .strong()
-            .color(ui.visuals().extreme_bg_color),
-    )
-    .fill(king_color(dark));
-    if ui
-        .add(king)
-        .on_hover_text(format!(
-            "Open the King's chat and put the cursor in it. Toggle shortcut: {chat_shortcut}"
-        ))
-        .clicked()
-    {
-        action = Some(KingQuickAction::OpenChat);
-    }
-    let status = ui
-        .add_enabled(
-            status_disabled.is_none(),
-            egui::Button::new("Status report"),
-        )
-        .on_hover_text(format!(
-            "Ask the King \"{}\"",
-            crate::chat::STATUS_REPORT_PROMPT
-        ))
-        .on_disabled_hover_text(status_disabled.unwrap_or_default());
-    if status.clicked() {
-        action = Some(KingQuickAction::StatusReport);
-    }
-    action
-}
-
 /// The King's avatar with a dot in the clan state's colour.
 fn king_badge(ui: &mut Ui, clan: NodeState, dark: bool) {
     let rect = ui.add(crate::ui::art::king_avatar(ui.ctx(), 28.0)).rect;
@@ -425,42 +372,26 @@ mod tests {
             output.textures_delta.clear();
         }
     }
-
-    #[test]
-    fn quick_actions_open_the_chat_and_ask_for_a_report() {
-        let clicked =
-            |label| crate::ui::test_util::click_label(label, |ui| quick_actions(ui, None, "⌘J"));
-        assert_eq!(clicked("King"), Some(KingQuickAction::OpenChat));
-        assert_eq!(
-            clicked("Status report"),
-            Some(KingQuickAction::StatusReport)
-        );
-    }
-
-    #[test]
-    fn status_report_is_disabled_while_the_chat_is_busy() {
-        let action = crate::ui::test_util::click_label("Status report", |ui| {
-            quick_actions(ui, Some("The King's chat is busy or not ready"), "⌘J")
-        });
-        assert_eq!(action, None);
-    }
 }
 
 /// `true` starts the Envoy; `false` opens its existing close confirmation.
 pub fn envoy_control(ui: &mut Ui, status: crate::envoy::EnvoyStatus) -> Option<bool> {
     use crate::envoy::SessionState;
     let stopped = status.session == SessionState::Stopped;
+    let label = if stopped { "Start Envoy" } else { "Stop Envoy" };
     let clicked = ui
         .add_enabled(
             status.session != SessionState::Starting,
-            egui::Button::new(if stopped { "Start Envoy" } else { "Stop Envoy" }),
+            kit::button(kit::Kind::Secondary, label).small(),
         )
         .clicked();
-    ui.weak(format!(
-        "{} · {}",
-        status.label(),
-        if status.dry_run { "dry run" } else { "live" }
-    ));
+    let tone = match status.session {
+        SessionState::Stopped => Tone::Neutral,
+        SessionState::Starting => Tone::Info,
+        SessionState::Running => Tone::Success,
+    };
+    let mode = if status.dry_run { "dry run" } else { "live" };
+    kit::pill(ui, tone, true, &format!("{} · {mode}", status.label()));
     clicked.then_some(stopped)
 }
 

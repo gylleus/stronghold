@@ -35,7 +35,10 @@ impl Harness {
             |ui| {
                 self.panel.handle_escape(ui.ctx());
                 assert!(crate::ui::keys::take_commands(ui.ctx()).is_empty());
-                egui::Panel::top("top_bar").show(ui, |ui| self.panel.top_bar(ui, &[]));
+                egui::Panel::top("status_bar").show(ui, |ui| {
+                    let item = ui.button(self.panel.summary(&[]));
+                    egui::Popup::menu(&item).show(|ui| self.panel.menu(ui, &[]));
+                });
                 self.panel.show(ui);
                 egui::CentralPanel::default().show(ui, |ui| {
                     if ui.button("Keep working").clicked() {

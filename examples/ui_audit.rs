@@ -66,6 +66,7 @@ const VIEWS: &[(&str, View)] = &[
     ("graveyard", graveyard),
     ("file-viewer", file_viewer),
     ("sidebar", sidebar),
+    ("shell", shell),
 ];
 
 fn main() {
@@ -1132,6 +1133,188 @@ fn sidebar(shooter: &Shooter, dark: bool) {
     capture.click(&ui::icons::FUNNEL.to_string(), &mut draw);
     capture.idle(0.4, &mut draw);
     shooter.save(&mut capture, "sidebar-filters", dark);
+}
+
+// ---- The shell -----------------------------------------------------------------------------
+
+/// The whole window: the one-row top bar, the dock in its default arrangement drawn with the
+/// real tab style, and the status bar. Clan, Hold and King are the real panes on the clan above.
+fn shell(shooter: &Shooter, dark: bool) {
+    use stronghold::attention::needs::{Group, NeedsItem, NeedsKind, NeedsSummary, NeedsTarget};
+    use stronghold::ui::{
+        dock::{Pane, TabChrome},
+        status_bar::{StatusBar, WhipMode},
+        tokens::Tone,
+        top_bar::{Bell, Meter, TopBar},
+    };
+
+    struct Viewer<'a> {
+        farm: &'a mut FarmView,
+        clan: &'a mut ClanView,
+        snapshot: &'a ClanSnapshot,
+        needs: &'a NeedsSummary,
+        filter: &'a mut ui::sidebar::ClanFilter,
+        cache: &'a mut ui::sidebar::SidebarCache,
+        transcript: &'a Transcript,
+        chat: &'a mut ChatPanelState,
+        chrome: TabChrome,
+    }
+
+    impl egui_dock::TabViewer for Viewer<'_> {
+        type Tab = Pane;
+        fn id(&mut self, tab: &mut Pane) -> egui::Id {
+            egui::Id::new(("pane", *tab))
+        }
+        fn title(&mut self, tab: &mut Pane) -> egui::WidgetText {
+            match tab {
+                Pane::Sidebar => "Clan",
+                Pane::Farm => "Hold",
+                Pane::Conversation => "King",
+                Pane::Details => "Details",
+                Pane::Reviews => "Reviews",
+                Pane::Chronicle => "Chronicle",
+                Pane::Envoy => "Envoy",
+                _ => "Other",
+            }
+            .into()
+        }
+        fn ui(&mut self, ui: &mut egui::Ui, tab: &mut Pane) {
+            match tab {
+                Pane::Farm => {
+                    self.farm.show(ui, self.snapshot, self.clan);
+                }
+                Pane::Sidebar => {
+                    ui::sidebar::sidebar_selected(
+                        ui,
+                        self.snapshot,
+                        self.cache,
+                        self.filter,
+                        None,
+                        Some(self.needs),
+                        |_| {},
+                    );
+                }
+                Pane::Conversation => {
+                    chat_ui(
+                        ui,
+                        self.chat,
+                        ChatView {
+                            transcript: self.transcript,
+                            state: &SessionState::Ready,
+                            is_node: &|id: &NodeId| id.as_str() == "term:w-tax",
+                            auto_mode: false,
+                        },
+                    );
+                }
+                _ => {
+                    ui.weak("Select a node to see its details.");
+                }
+            }
+        }
+        fn on_tab_button(&mut self, tab: &mut Pane, response: &egui::Response) {
+            let closeable = self.is_closeable(tab);
+            self.chrome.on_tab(*tab, response, closeable);
+        }
+        fn is_closeable(&self, tab: &Pane) -> bool {
+            matches!(tab, Pane::Conversation | Pane::Reviews | Pane::Chronicle)
+        }
+        fn scroll_bars(&self, _: &Pane) -> [bool; 2] {
+            [false, false]
+        }
+    }
+
+    let snapshot = clan();
+    let entries = reports();
+    let mut farm = FarmView::new();
+    farm.set_reduce_motion(false);
+    farm.set_attention(&entries);
+    let mut clan_view = ClanView::new();
+    clan_view.sync(&snapshot);
+    let transcript = king_transcript();
+    let mut chat = ChatPanelState::default();
+    let mut filter = Default::default();
+    let mut cache = Default::default();
+    let mut dock = ui::dock::default_dock();
+    let need = |key: &str, kind, title: &str, who: &str| NeedsItem {
+        key: key.into(),
+        group: Group::Dwarf,
+        kind,
+        title: title.into(),
+        subtitle: who.into(),
+        since_ms: Some(now_ms() - 4 * MINUTE),
+        urgent: false,
+        target: NeedsTarget::Node(NodeId::terminal(key)),
+    };
+    let needs = NeedsSummary {
+        items: vec![
+            need(
+                "w-tax",
+                NeedsKind::Question,
+                "Tax rounding: line or order?",
+                "Dvalin Copperkey",
+            ),
+            need(
+                "w-ci",
+                NeedsKind::Blocked,
+                "Needs the CI logs bucket",
+                "Nori Testmarrow",
+            ),
+            need(
+                "w-docs",
+                NeedsKind::Todo,
+                "Log in to the docs host",
+                "Orrin Pageforge",
+            ),
+        ],
+        urgent: 0,
+    };
+    let meter = |name: &str, percent, severity| Meter {
+        name: name.into(),
+        percent,
+        severity,
+        hover: String::new(),
+    };
+    let bar = TopBar {
+        can_back: true,
+        meters: vec![
+            meter("Claude", 18.0, stronghold::quota::Severity::Normal),
+            meter("Codex", 85.0, stronghold::quota::Severity::Warn),
+        ],
+        bell: Bell {
+            unread: 2,
+            tone: Some(Tone::Warning),
+            ..Bell::default()
+        },
+        ..TopBar::default()
+    };
+    let status = StatusBar {
+        working: 6,
+        idle: 4,
+        updated: Some(("Updated 5s ago".into(), Tone::Neutral)),
+        worktrees: Some("55 worktrees · 101 GB".into()),
+        whip: WhipMode::DryRun,
+        health: Some((2, Tone::Warning)),
+        update: Some("1 merge not installed".into()),
+        ..StatusBar::default()
+    };
+    shooter.still("shell", dark, [1728, 1080], 1.2, |ui| {
+        ui::top_bar::panel().show(ui, |ui| ui::top_bar::top_bar(ui, &bar, &needs));
+        ui::status_bar::panel().show(ui, |ui| ui::status_bar::status_bar(ui, &status));
+        let style = ui::dock::style(ui);
+        let mut viewer = Viewer {
+            farm: &mut farm,
+            clan: &mut clan_view,
+            snapshot: &snapshot,
+            needs: &needs,
+            filter: &mut filter,
+            cache: &mut cache,
+            transcript: &transcript,
+            chat: &mut chat,
+            chrome: TabChrome::default(),
+        };
+        ui::dock::area(&mut dock, style.clone()).show_inside(ui, &mut viewer);
+        std::mem::take(&mut viewer.chrome).show(ui, &dock, &style);
+    });
 }
 
 // ---- The graveyard -------------------------------------------------------------------------

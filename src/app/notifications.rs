@@ -624,15 +624,6 @@ impl StrongholdApp {
         Some(panel.response.rect.bottom())
     }
 
-    /// The top bar's bell: opens the notifications panel, or collapses it when it is in front.
-    pub(super) fn notifications_bell(&mut self, ui: &mut egui::Ui) {
-        let quiet = self.whip_window.notifications().quiet;
-        let open = self.panes.is_visible(Pane::Notifications);
-        if crate::ui::notifications::bell_button(ui, self.notifications.entries(), quiet, open) {
-            self.toggle_notifications();
-        }
-    }
-
     /// Opens the notifications panel, or collapses it when it is in front.
     pub(super) fn toggle_notifications(&mut self) {
         if self.panes.is_visible(Pane::Notifications) {
