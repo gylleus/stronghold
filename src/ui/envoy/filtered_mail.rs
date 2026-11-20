@@ -68,7 +68,7 @@ fn row(ui: &mut Ui, mail: &FilteredMail, account: &str, ready: bool) -> Option<D
     ui.horizontal_wrapped(|ui| {
         let link = crate::envoy::gmail::link(&mail.thread_id, account);
         web_link(ui, approval::link_text("gmail"), Some(&link));
-        // Both act on mail: a stray double or keyboard press must not.
+        // Both have effects (typed mail, a settings change): ignore double and keyboard presses.
         if deliberate_click(
             &ui.add_enabled(ready, egui::Button::new("Show to Envoy"))
                 .on_hover_text("Type this message to the Envoy, like unfiltered mail"),
@@ -123,7 +123,7 @@ mod tests {
                 "Promotions tab",
             ),
         ];
-        // Fetched after a newer message: arrival time orders the list, not position.
+        // The newest message sits first, so position alone would list it last.
         inbox.gmail.filtered[1].at_ms += 60_000;
         inbox.gmail.filtered.swap(0, 1);
         inbox

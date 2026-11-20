@@ -296,10 +296,10 @@ delete mail.
 
 - **Events.** Mail the noise filter lets through arrives as `email` events in `gmail_<thread>`
   conversations, with `EmailMeta` (from, to, cc, subject, labels, attachment names). Each line
-  carries ` — read-only source` before any note, and drafts, routes and automatic sends to a `gmail_` conversation
-  are refused. The addressee comes from the headers rather than mentions: `in To` or the user's
-  own thread is for the user, `only in Cc` is unclear, and `not in To or Cc` (a list or Bcc) is
-  not.
+  carries ` — read-only source` before any note, and drafts, routes and automatic sends to a
+  `gmail_` conversation are refused. The addressee comes from the headers rather than mentions:
+  `in To` or the user's own thread is for the user, `only in Cc` is unclear, and `not in To or
+  Cc` (a list or Bcc) is not.
 - **Filtered email.** Mail the filter kept (category tabs, lists, bulk, automatic or no-reply
   senders, calendar notices, muted senders) is only listed, with no body: the collapsed
   **Filtered email** section at the end of the Inbox tab shows sender, subject, reason, time and
@@ -319,9 +319,8 @@ delete mail.
   - `envoy_relay` (link, summary or why), `envoy_link_reply` and an `envoy_decline` reason, with
     "Email reaches dwarves only through a task proposal <user> approves".
 
-  It cannot stop the Envoy paraphrasing mail in free text; the playbook rule covers that: no
-  email content to dwarves except through a task proposal the user approved. Fact-finders on
-  email events are not refused yet.
+  It cannot stop the Envoy paraphrasing mail in free text; the playbook's _Email_ rule covers
+  that. `envoy_find_facts` does not refuse email events.
 
 ## Development verification
 

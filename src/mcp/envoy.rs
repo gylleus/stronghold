@@ -44,7 +44,7 @@ pub fn definitions() -> Vec<Value> {
         ),
         (
             "envoy_decline",
-            "Decline an unsent request turn with a reason, which is typed to the dwarf; a reason that names email is refused.",
+            "Decline an unsent request turn with a reason, which is typed to the dwarf; a reason with an email reference (event id, gmail_ conversation, Gmail link) is refused.",
             json!({"id":string,"turn_id":{"type":"integer","minimum":1},"reason":string}),
             vec!["id", "reason"],
         ),
