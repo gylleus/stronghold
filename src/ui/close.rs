@@ -7,13 +7,15 @@
 
 use std::collections::{BTreeSet, HashMap};
 
-use eframe::egui::{self, RichText};
+use eframe::egui;
 
 use crate::actions::{ActionId, ActionResult};
 use crate::close::{self, CloseOptions, ClosePlan, CloseStep};
 use crate::model::{ClanSnapshot, NodeId};
 use crate::orca::Terminal;
 use crate::ui::clan_view::kind_label;
+use crate::ui::tokens::{self, Tone, space, ty};
+use crate::ui::{icons, kit, widgets};
 
 /// How many finished closes the log keeps.
 const MAX_LOG: usize = 20;
@@ -256,28 +258,40 @@ impl CloseDialog {
             CloseRequest::Nodes(ids) if ids.len() == 1 => "Close session",
             _ => "Close sessions",
         };
-        let modal = egui::Modal::new(egui::Id::new("close_sessions")).show(ctx, |ui| {
-            ui.set_width(460.0);
-            ui.heading(title);
-            match (run, &plan, &tab_plan) {
-                (Some(run), _, _) => {
-                    run_view(ui, run);
-                    dismiss = ui.button("Close").clicked();
-                }
-                (None, Some(plan), Some(tab_plan)) => {
-                    let labels = step_labels(plan, snapshot);
-                    match confirm_view(ui, dialog, plan, tab_plan, &labels, &companions) {
-                        Some(Choice::Kill) => confirmed = Some((plan.clone(), labels)),
-                        Some(Choice::KillTab) => {
-                            confirmed = Some((tab_plan.clone(), step_labels(tab_plan, snapshot)));
-                        }
-                        Some(Choice::Cancel) => dismiss = true,
-                        None => {}
+        let modal = egui::Modal::new(egui::Id::new("close_sessions"))
+            .frame(kit::window_frame(ctx))
+            .show(ctx, |ui| {
+                ui.set_width(DIALOG_WIDTH);
+                ui.spacing_mut().item_spacing.y = 0.0;
+                dismiss |= kit::dialog_header(ui, title, None);
+                match (run, &plan, &tab_plan) {
+                    (Some(run), _, _) => {
+                        kit::dialog_body(ui, |ui| run_view(ui, run));
+                        dismiss |= kit::action_bar(
+                            ui,
+                            |_| {},
+                            |ui| {
+                                kit::button(kit::Kind::Secondary, "Close")
+                                    .show(ui)
+                                    .clicked()
+                            },
+                        );
                     }
+                    (None, Some(plan), Some(tab_plan)) => {
+                        let labels = step_labels(plan, snapshot);
+                        match confirm_view(ui, dialog, plan, tab_plan, &labels, &companions) {
+                            Some(Choice::Kill) => confirmed = Some((plan.clone(), labels)),
+                            Some(Choice::KillTab) => {
+                                confirmed =
+                                    Some((tab_plan.clone(), step_labels(tab_plan, snapshot)));
+                            }
+                            Some(Choice::Cancel) => dismiss = true,
+                            None => {}
+                        }
+                    }
+                    _ => {}
                 }
-                _ => {}
-            }
-        });
+            });
         if modal.should_close() || dismiss {
             confirmed = None;
             self.dialog = None;
@@ -296,15 +310,16 @@ impl CloseDialog {
         for entry in self.log.iter().rev() {
             let age = crate::ui::clan_view::format_age(now_ms - entry.at_ms);
             let text = format!("{} ({age} ago)", entry.summary);
-            let text = if entry.ok {
-                RichText::new(text)
+            let glyph = if entry.ok {
+                icons::CHECK
             } else {
-                RichText::new(text).color(ui.visuals().error_fg_color)
+                icons::WARNING_CIRCLE
             };
-            ui.label(text).on_hover_text(entry.details.join("\n"));
+            kit::menu_item(ui, Some(glyph), &text, None, !entry.ok)
+                .on_hover_text(entry.details.join("\n"));
         }
-        ui.separator();
-        if ui.button("Clear").clicked() {
+        kit::hairline(ui);
+        if kit::menu_item(ui, Some(icons::TRASH), "Clear", None, false).clicked() {
             self.log.clear();
             ui.close();
         }
@@ -416,156 +431,187 @@ fn confirm_view(
     labels: &[String],
     companions: &[String],
 ) -> Option<Choice> {
-    let error = ui.visuals().error_fg_color;
-    let warn = ui.visuals().warn_fg_color;
-    if !plan.targets.is_empty() {
-        ui.label(RichText::new(format!("Targets ({})", plan.targets.len())).strong());
-        egui::ScrollArea::vertical()
-            .id_salt("close_targets")
-            .max_height(140.0)
-            .show(ui, |ui| {
-                for target in &plan.targets {
-                    ui.label(format!("• {} ({})", target.label, kind_label(target.kind)));
-                }
-            });
-    }
-    if !plan.steps.is_empty() {
-        ui.add_space(4.0);
-        ui.label(RichText::new("Steps").strong());
-        egui::ScrollArea::vertical()
-            .id_salt("close_steps")
-            .max_height(160.0)
-            .show(ui, |ui| {
-                for (i, (step, label)) in plan.steps.iter().zip(labels).enumerate() {
-                    ui.label(format!("{}. {label}", i + 1));
-                    ui.label(RichText::new(step.command()).monospace().small().weak());
-                }
-            });
-        if plan
-            .steps
-            .iter()
-            .any(|s| matches!(s, CloseStep::WorkerStop { .. }))
-        {
-            ui.colored_label(
-                warn,
-                "Active dispatch: it will be stopped before closing the terminal.",
-            );
-            ui.weak(
-                "worker-stop fences the dispatch first and closes a supervised worker's pane \
-                 itself; the close after it then reports \"already closed\".",
-            );
-        }
-    }
-    for warning in plan.warnings.iter().chain(
-        tab_plan
-            .warnings
-            .iter()
-            .filter(|warning| !plan.warnings.contains(warning)),
-    ) {
-        ui.colored_label(warn, format!("⚠ {warning}"));
-    }
-    if let Some(reason) = &plan.refused {
-        ui.colored_label(error, format!("Can't close: {reason}"));
-    }
-    if dialog.request == CloseRequest::Shown {
-        ui.add_space(6.0);
-        ui.checkbox(&mut dialog.include_coordinators, "Include coordinators");
-    }
     let dismiss_only = !plan.steps.is_empty()
         && plan
             .steps
             .iter()
             .all(|s| matches!(s, CloseStep::AcknowledgeReport { .. }));
-    ui.add_space(6.0);
-    if !dismiss_only {
-        egui::Frame::group(ui.style()).show(ui, |ui| {
-            ui.label(RichText::new("Close whole tab").strong());
-            if companions.is_empty() {
-                ui.weak("Nothing else is in the tab; only the session above closes.");
-            } else {
-                ui.label(format!("Also closes {}:", companions.len()));
-                for name in companions {
-                    ui.label(format!("• {name}"));
-                }
-            }
-        });
-        ui.add_space(6.0);
-    }
-    let mut choice = None;
-    ui.horizontal(|ui| {
-        let red = egui::Color32::from_rgb(190, 40, 40);
-        let text = if dismiss_only {
-            format!("Dismiss {} closed", plan.targets.len())
-        } else {
-            match plan.targets.len() {
-                1 => "Kill session".to_string(),
-                n => format!("Close {n} agents"),
-            }
-        };
-        let kill =
-            egui::Button::new(RichText::new(text).strong().color(egui::Color32::WHITE)).fill(red);
-        let kill = ui.add_enabled(plan.can_run(), kill);
-        if dismiss_only && plan.can_run() && dialog.focus_confirmation {
-            kill.request_focus();
-            dialog.focus_confirmation = false;
+    kit::dialog_body(ui, |ui| {
+        let t = tokens::of(ui);
+        if !plan.targets.is_empty() {
+            let count = plan.targets.len().to_string();
+            kit::section_header(ui, "Targets", Some(&count), |_| {});
+            egui::ScrollArea::vertical()
+                .id_salt("close_targets")
+                .max_height(140.0)
+                .show(ui, |ui| {
+                    for target in &plan.targets {
+                        let text = format!("{} · {}", target.label, kind_label(target.kind));
+                        kit::text_line(ui, &text, ty::UI, t.p.text);
+                    }
+                });
         }
-        if kill.clicked() {
-            choice = Some(Choice::Kill);
+        if !plan.steps.is_empty() {
+            ui.add_space(space::LG);
+            kit::section_header(ui, "Steps", None, |_| {});
+            egui::ScrollArea::vertical()
+                .id_salt("close_steps")
+                .max_height(160.0)
+                .show(ui, |ui| {
+                    ui.spacing_mut().item_spacing.y = space::XXS;
+                    for (i, (step, label)) in plan.steps.iter().zip(labels).enumerate() {
+                        kit::text_line(ui, &format!("{}. {label}", i + 1), ty::UI, t.p.text);
+                        kit::text_line(ui, &step.command(), ty::MONO_SMALL, t.p.text_tertiary);
+                        ui.add_space(space::XS);
+                    }
+                });
+            if plan
+                .steps
+                .iter()
+                .any(|s| matches!(s, CloseStep::WorkerStop { .. }))
+            {
+                ui.add_space(space::SM);
+                widgets::callout_text(
+                    ui,
+                    Tone::Warning,
+                    "Active dispatch: it will be stopped before closing the terminal.",
+                );
+                kit::text(
+                    ui,
+                    "worker-stop fences the dispatch first and closes a supervised worker's pane \
+                     itself; the close after it then reports \"already closed\".",
+                    ty::SMALL,
+                    t.p.text_tertiary,
+                );
+            }
+        }
+        for warning in plan.warnings.iter().chain(
+            tab_plan
+                .warnings
+                .iter()
+                .filter(|warning| !plan.warnings.contains(warning)),
+        ) {
+            ui.add_space(space::SM);
+            widgets::callout_text(ui, Tone::Warning, warning);
+        }
+        if let Some(reason) = &plan.refused {
+            ui.add_space(space::SM);
+            widgets::callout_text(ui, Tone::Danger, &format!("Can't close: {reason}"));
+        }
+        if dialog.request == CloseRequest::Shown {
+            ui.add_space(space::MD);
+            if kit::checkbox(ui, dialog.include_coordinators, "Include coordinators").clicked() {
+                dialog.include_coordinators = !dialog.include_coordinators;
+            }
         }
         if !dismiss_only {
-            let tab = egui::Button::new(
-                RichText::new("Close whole tab")
-                    .strong()
-                    .color(egui::Color32::WHITE),
-            )
-            .fill(red);
-            let tab = ui
-                .add_enabled(tab_plan.can_run(), tab)
-                .on_hover_text("Closes every pane in the selected dwarf's Orca tab");
-            if tab_plan.can_run() && dialog.focus_confirmation {
-                tab.request_focus();
-                dialog.focus_confirmation = false;
-            }
-            if tab.clicked() {
-                choice = Some(Choice::KillTab);
-            }
-        }
-        let cancel = ui.button("Cancel");
-        if !tab_plan.can_run() && dialog.focus_confirmation {
-            cancel.request_focus();
-            dialog.focus_confirmation = false;
-        }
-        if cancel.clicked() {
-            choice = Some(Choice::Cancel);
+            ui.add_space(space::LG);
+            kit::card_frame(ui.ctx()).show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                ui.spacing_mut().item_spacing.y = space::XS;
+                kit::text_line(ui, "Close whole tab", ty::LABEL, t.p.text);
+                if companions.is_empty() {
+                    kit::text(
+                        ui,
+                        "Nothing else is in the tab; only the session above closes.",
+                        ty::SMALL,
+                        t.p.text_tertiary,
+                    );
+                } else {
+                    let also = format!("Also closes {}:", companions.len());
+                    kit::text(ui, &also, ty::SMALL, t.p.text_secondary);
+                    for name in companions {
+                        kit::text_line(ui, &format!("• {name}"), ty::SMALL, t.p.text_secondary);
+                    }
+                }
+            });
         }
     });
-    choice
+    // Made in reading order, so Tab from the default reaches Cancel next.
+    kit::action_bar(
+        ui,
+        |_| {},
+        |ui| {
+            let mut choice = None;
+            let text = if dismiss_only {
+                format!("Dismiss {} closed", plan.targets.len())
+            } else {
+                match plan.targets.len() {
+                    1 => "Kill session".to_string(),
+                    n => format!("Close {n} agents"),
+                }
+            };
+            let kill = ui.add_enabled(
+                plan.can_run(),
+                kit::button(kit::Kind::Danger, &text).held(true),
+            );
+            if dismiss_only && plan.can_run() && dialog.focus_confirmation {
+                kill.request_focus();
+                dialog.focus_confirmation = false;
+            }
+            if kill.clicked() {
+                choice = Some(Choice::Kill);
+            }
+            if !dismiss_only {
+                let tab = ui
+                    .add_enabled(
+                        tab_plan.can_run(),
+                        kit::button(kit::Kind::Danger, "Close whole tab").held(true),
+                    )
+                    .on_hover_text("Closes every pane in the selected dwarf's Orca tab");
+                if tab_plan.can_run() && dialog.focus_confirmation {
+                    tab.request_focus();
+                    dialog.focus_confirmation = false;
+                }
+                if tab.clicked() {
+                    choice = Some(Choice::KillTab);
+                }
+            }
+            let cancel = kit::button(kit::Kind::Ghost, "Cancel").show(ui);
+            if !tab_plan.can_run() && dialog.focus_confirmation {
+                cancel.request_focus();
+                dialog.focus_confirmation = false;
+            }
+            if cancel.clicked() {
+                choice = Some(Choice::Cancel);
+            }
+            choice
+        },
+    )
 }
+
+const DIALOG_WIDTH: f32 = 480.0;
 
 /// Progress of a confirmed close. A successful run hides the dialog on its own; a failed one
 /// stays open until dismissed.
 fn run_view(ui: &mut egui::Ui, run: &CloseRun) {
-    let error = ui.visuals().error_fg_color;
+    let t = tokens::of(ui);
     for (label, status) in run.labels.iter().zip(&run.statuses) {
-        ui.horizontal_wrapped(|ui| match status {
-            StepStatus::Pending => {
-                ui.spinner();
-                ui.label(label);
-            }
-            StepStatus::Ok(note) => {
-                ui.label(format!("✓ {label}"));
-                if let Some(note) = note {
-                    ui.weak(note);
+        ui.horizontal_wrapped(|ui| {
+            ui.spacing_mut().item_spacing.x = space::SM;
+            match status {
+                StepStatus::Pending => {
+                    ui.spinner();
+                    kit::text_line(ui, label, ty::UI, t.p.text);
                 }
-            }
-            StepStatus::Failed(err) => {
-                ui.colored_label(error, format!("✗ {label}: {err}"));
+                StepStatus::Ok(note) => {
+                    kit::icon_text(ui, icons::CHECK, 14.0, t.tone(Tone::Success));
+                    kit::text_line(ui, label, ty::UI, t.p.text);
+                    if let Some(note) = note {
+                        kit::text_line(ui, note, ty::SMALL, t.p.text_tertiary);
+                    }
+                }
+                StepStatus::Failed(err) => {
+                    kit::icon_text(ui, icons::WARNING_CIRCLE, 14.0, t.tone(Tone::Danger));
+                    let text = format!("{label}: {err}");
+                    kit::text(ui, &text, ty::UI, t.tone_text(Tone::Danger));
+                }
             }
         });
     }
     if run.finished() {
-        ui.add_space(6.0);
-        ui.label(RichText::new(run.summary()).strong());
+        ui.add_space(space::MD);
+        kit::text_line(ui, &run.summary(), ty::LABEL, t.p.text);
     }
 }
 

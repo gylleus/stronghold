@@ -207,15 +207,25 @@ pub(super) fn model_picker(ui: &mut egui::Ui, id: &str, draft: &mut KingDraft) {
                 .find(|listed| **listed == m.as_str())
                 .map_or(Pick::Custom, |listed| Pick::Listed(listed)),
         };
-        let mut options = vec![(Pick::Default, CLI_DEFAULT)];
-        options.extend(
-            MODEL_ALIASES
-                .iter()
-                .chain(MODEL_IDS)
-                .map(|m| (Pick::Listed(m), *m)),
-        );
-        options.push((Pick::Custom, CUSTOM));
-        if kit::select(ui, format!("{id}_model"), PICKER_WIDTH, &mut pick, &options) {
+        let aliases: Vec<_> = MODEL_ALIASES
+            .iter()
+            .map(|m| (Pick::Listed(m), *m))
+            .collect();
+        let ids: Vec<_> = MODEL_IDS.iter().map(|m| (Pick::Listed(m), *m)).collect();
+        let groups: [(&str, &[(Pick, &str)]); 4] = [
+            ("", &[(Pick::Default, CLI_DEFAULT)]),
+            ("Aliases (latest of each family)", &aliases),
+            ("Model ids", &ids),
+            ("", &[(Pick::Custom, CUSTOM)]),
+        ];
+        if kit::select_groups(
+            ui,
+            format!("{id}_model"),
+            PICKER_WIDTH,
+            &mut pick,
+            &groups,
+            "",
+        ) {
             match pick {
                 Pick::Default => draft.pick(None),
                 Pick::Listed(m) => draft.pick(Some(m)),

@@ -849,6 +849,10 @@ impl StrongholdApp {
             self.open_settings();
             return;
         }
+        if command == KeyCommand::OpenReports {
+            self.reports_panel.open();
+            return;
+        }
         if command == KeyCommand::HistoryBack {
             self.history_step(ui::history::HistoryStep::Back);
             return;
@@ -942,6 +946,7 @@ impl StrongholdApp {
             | KeyCommand::ToggleReviews
             | KeyCommand::ToggleChat
             | KeyCommand::OpenSettings
+            | KeyCommand::OpenReports
             | KeyCommand::HistoryBack
             | KeyCommand::HistoryForward => None,
             KeyCommand::CloseSession => {

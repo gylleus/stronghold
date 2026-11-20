@@ -13,7 +13,10 @@ use eframe::egui::{self, Event, Key};
 
 use crate::model::{ClanSnapshot, EdgeKind, NodeId, NodeKind};
 use crate::model::{NO_REPO, RepoIndex};
+use crate::ui::kit;
 use crate::ui::sidebar::run_rows;
+use crate::ui::tokens::{self, height, space, ty};
+use crate::ui::widgets::hint;
 
 /// A keyboard command.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -46,6 +49,8 @@ pub enum KeyCommand {
     Whip,
     /// Open the Settings window (⌘,).
     OpenSettings,
+    /// Open the Reports window (⌘⇧R).
+    OpenReports,
     /// Select the previous node in the selection history (⌘⌫, mouse back).
     HistoryBack,
     /// Select the next node in the selection history (⌘⇧⌫, mouse forward).
@@ -56,7 +61,7 @@ pub enum KeyCommand {
 
 impl KeyCommand {
     /// Every command, for checks that each one is reachable from the command palette.
-    pub const ALL: [KeyCommand; 32] = [
+    pub const ALL: [KeyCommand; 33] = [
         KeyCommand::NextNode,
         KeyCommand::PrevNode,
         KeyCommand::NextRun,
@@ -77,6 +82,7 @@ impl KeyCommand {
         KeyCommand::ShowFiles,
         KeyCommand::Whip,
         KeyCommand::OpenSettings,
+        KeyCommand::OpenReports,
         KeyCommand::HistoryBack,
         KeyCommand::HistoryForward,
         KeyCommand::QueueSlot(0),
@@ -541,38 +547,89 @@ pub fn help_window(
     bindings: &bindings::Bindings,
     talk_hotkey: &str,
 ) {
+    if !*open {
+        return;
+    }
+    let mut close = false;
     egui::Window::new("Keyboard shortcuts")
-        .open(open)
+        .title_bar(false)
+        .frame(kit::window_frame(ctx))
         .collapsible(false)
         .resizable(true)
-        .default_height(500.0)
+        .default_width(440.0)
+        .default_height(560.0)
         .anchor(egui::Align2::RIGHT_BOTTOM, egui::vec2(-16.0, -48.0))
         .show(ctx, |ui| {
-            ui.weak("Change shortcuts in Settings → Keyboard. Cmd shortcuts work in inputs; other keys require leaving the input first. Close-session shortcuts never run in inputs.");
-            egui::ScrollArea::vertical().show(ui, |ui| {
-                egui::Grid::new("shortcuts")
-                    .num_columns(2)
-                    .spacing([16.0, 4.0])
-                    .show(ui, |ui| {
-                        for definition in bindings::DEFINITIONS {
-                            ui.monospace(bindings.label(definition.command));
-                            ui.label(definition.title);
-                            ui.end_row();
-                        }
-                        for (keys, what) in SHORTCUTS {
-                            ui.monospace(*keys);
-                            ui.label(*what);
-                            ui.end_row();
-                        }
-                        ui.monospace(format!("hold {talk_hotkey}"));
-                        ui.label("Talk to the King (Voice settings)");
-                        ui.end_row();
+            ui.spacing_mut().item_spacing.y = 0.0;
+            close = kit::dialog_header(
+                ui,
+                "Keyboard shortcuts",
+                Some("Change shortcuts in Settings → Keyboard."),
+            );
+            egui::ScrollArea::vertical()
+                .auto_shrink([false, true])
+                .show(ui, |ui| {
+                    kit::dialog_body(ui, |ui| {
+                        ui.spacing_mut().item_spacing.y = space::XS;
+                        hint(
+                            ui,
+                            "Cmd shortcuts work in inputs; other keys require leaving the \
+                                 input first. Close-session shortcuts never run in inputs.",
+                        );
+                        ui.add_space(space::MD);
+                        kit::card_frame(ui.ctx())
+                            .inner_margin(egui::Margin::symmetric(space::LG as i8, space::SM as i8))
+                            .show(ui, |ui| {
+                                ui.set_width(ui.available_width());
+                                for definition in bindings::DEFINITIONS {
+                                    let keys = bindings.label(definition.command);
+                                    shortcut_row(ui, definition.title, &keys);
+                                }
+                                for (keys, what) in SHORTCUTS {
+                                    shortcut_row(ui, what, keys);
+                                }
+                                shortcut_row(
+                                    ui,
+                                    "Talk to the King (Voice settings)",
+                                    &format!("hold {talk_hotkey}"),
+                                );
+                            });
+                        ui.add_space(space::MD);
+                        hint(
+                            ui,
+                            "Close shortcut, then Enter: close the whole Orca tab; Esc \
+                                 cancels. Text inputs keep ⌘⌫ for editing. Plain ⌫ / ⌦ / x \
+                                 require hold focus.",
+                        );
+                        hint(
+                            ui,
+                            "Selection history: ⌘⌫ goes back and ⌘⇧⌫ goes forward. Text \
+                                 inputs keep both for editing.",
+                        );
+                        hint(
+                            ui,
+                            "Dwarf cycling: ⌘[ / ⌘] work in text inputs; j/k require leaving \
+                                 the input (Esc). Order: top to bottom, left to right; includes \
+                                 parked dwarves and subagents.",
+                        );
                     });
-            });
-            ui.weak("Close shortcut, then Enter: close the whole Orca tab; Esc cancels. Text inputs keep ⌘⌫ for editing. Plain ⌫ / ⌦ / x require hold focus.");
-            ui.weak("Selection history: ⌘⌫ goes back and ⌘⇧⌫ goes forward. Text inputs keep both for editing.");
-            ui.weak("Dwarf cycling: ⌘[ / ⌘] work in text inputs; j/k require leaving the input (Esc). Order: top to bottom, left to right; includes parked dwarves and subagents.");
+                });
         });
+    if close {
+        *open = false;
+    }
+}
+
+/// What a shortcut does on the left, its keys in a chip on the right.
+fn shortcut_row(ui: &mut egui::Ui, what: &str, keys: &str) {
+    let t = tokens::of(ui);
+    ui.horizontal(|ui| {
+        ui.set_min_height(height::MD);
+        kit::text_line(ui, what, ty::UI, t.p.text);
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            kit::kbd(ui, keys);
+        });
+    });
 }
 
 #[cfg(test)]

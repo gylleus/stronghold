@@ -8,7 +8,7 @@ use crate::model::{Node, NodeId};
 use crate::ui::chat::TranscriptView;
 use crate::ui::clan_view::format_ago;
 use crate::ui::kit;
-use crate::ui::sidebar::state_tone;
+use crate::ui::kit::state_tone;
 use crate::ui::tokens::{self, Weight, space, ty};
 
 /// Header rows (label, value) describing `info` as of `now_ms`.

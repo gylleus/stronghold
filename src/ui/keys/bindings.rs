@@ -64,6 +64,7 @@ definitions![
     ("show_files", "Switch to Files", ShowFiles, "Cmd+Shift+F"),
     ("whip", "Whip selected dwarves", Whip, "w"),
     ("settings", "Open Settings", OpenSettings, "Cmd+Comma"),
+    ("reports", "Open Reports", OpenReports, "Cmd+Shift+R"),
     (
         "audience_1",
         "Audience slot 1: jump, or add/remove selected",

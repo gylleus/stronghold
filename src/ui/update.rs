@@ -2,6 +2,10 @@
 use crate::update::{self, Event, Snapshot, Worker};
 use eframe::egui;
 
+use crate::ui::kit;
+use crate::ui::tokens::{self, Tone, space, ty};
+use crate::ui::widgets::{self, hint};
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Action {
     Restart,
@@ -28,43 +32,56 @@ pub fn details(
     error: Option<&str>,
     action: &mut Option<Action>,
 ) {
-    ui.label(format!("Window build: {}", update::Build::current().commit));
+    let t = tokens::of(ui);
+    ui.spacing_mut().item_spacing.y = space::XS;
+    let line = |ui: &mut egui::Ui, text: &str| {
+        kit::text(ui, text, ty::UI, t.p.text);
+    };
+    line(
+        ui,
+        &format!("Window build: {}", update::Build::current().commit),
+    );
     if let Some(commit) = &state.installed_commit {
-        ui.label(format!("Installed: {commit}"));
+        line(ui, &format!("Installed: {commit}"));
     }
-    ui.weak(state.installed_binary.display().to_string());
+    hint(ui, &state.installed_binary.display().to_string());
     if let Some(mtime) = state
         .installed_mtime
         .and_then(|t| jiff::Timestamp::from_second(t as i64).ok())
     {
-        ui.weak(format!("Installed binary changed: {mtime}"));
+        hint(ui, &format!("Installed binary changed: {mtime}"));
     }
     if state.restart_ready
         && ui
-            .add_enabled(!installing, egui::Button::new("Restart"))
+            .add_enabled(
+                !installing,
+                kit::button(kit::Kind::Primary, "Restart").small(),
+            )
             .clicked()
     {
         *action = Some(Action::Restart);
         ui.close();
     }
     if state.commits_behind > 0 {
-        ui.separator();
-        ui.label("Not installed from main:");
+        ui.add_space(space::XS);
+        kit::hairline(ui);
+        ui.add_space(space::XS);
+        kit::caption(ui, "Not installed from main");
         egui::ScrollArea::vertical()
             .id_salt("update_merges")
             .max_height(180.0)
             .show(ui, |ui| {
                 for subject in &state.merges {
-                    ui.label(subject);
+                    kit::text(ui, subject, ty::SMALL, t.p.text_secondary);
                 }
                 if state.merges.is_empty() {
-                    ui.label(format!("{} commits", state.commits_behind));
+                    line(ui, &format!("{} commits", state.commits_behind));
                 }
             });
         if ui
             .add_enabled(
                 !installing && state.main_checkout.is_some(),
-                egui::Button::new("Install & restart"),
+                kit::button(kit::Kind::Primary, "Install & restart").small(),
             )
             .clicked()
         {
@@ -74,14 +91,14 @@ pub fn details(
     if installing {
         ui.horizontal(|ui| {
             ui.spinner();
-            ui.label("Building and installing; this may take a few minutes.");
+            hint(ui, "Building and installing; this may take a few minutes.");
         });
     }
     if let Some(error) = error {
-        ui.colored_label(ui.visuals().error_fg_color, error);
+        widgets::callout_text(ui, Tone::Danger, error);
     }
     if let Some(error) = &state.error {
-        ui.weak(error);
+        hint(ui, error);
     }
     if !log.is_empty() {
         egui::ScrollArea::vertical()
@@ -89,7 +106,7 @@ pub fn details(
             .max_height(180.0)
             .stick_to_bottom(true)
             .show(ui, |ui| {
-                ui.monospace(log);
+                kit::code_block(ui, None, log);
             });
     }
 }
