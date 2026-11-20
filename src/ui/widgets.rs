@@ -1,5 +1,5 @@
 //! Small decorations shared by the panes: the app title, the primary button, the input focus
-//! ring, state pills, section labels, fold headers and text callouts. Colours and type come from
+//! ring, state pills, section labels, fold headers, hints and text callouts. Colours and type come from
 //! [`super::tokens`].
 
 use eframe::egui::{self, Color32, Response, RichText, Ui};
@@ -73,6 +73,12 @@ pub fn fold(ui: &Ui, title: &str) -> egui::CollapsingHeader {
             t.p.text_tertiary,
         );
     })
+}
+
+/// Small, dim wrapping text.
+pub fn hint(ui: &mut Ui, text: &str) -> Response {
+    let t = tokens::of(ui);
+    kit::text(ui, text, ty::SMALL, t.p.text_tertiary)
 }
 
 /// A callout holding one line of text, its icon picked by tone; returns the text's response.

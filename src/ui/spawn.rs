@@ -3,7 +3,11 @@
 
 use std::sync::mpsc::{Receiver, TryRecvError};
 
-use eframe::egui::{self, Color32, RichText};
+use eframe::egui;
+
+use crate::ui::settings::form;
+use crate::ui::tokens::{self, Tone, height, space, ty};
+use crate::ui::{icons, kit};
 
 use crate::clan::ClanData;
 use crate::orca::spawn::WorkerPlacement;
@@ -324,6 +328,14 @@ impl SpawnJobView {
     }
 }
 
+const DIALOG_WIDTH: f32 = 640.0;
+const FIELD_WIDTH: f32 = 300.0;
+const PICKER_WIDTH: f32 = 300.0;
+/// The prompt box's id, shared by the ↑/↓ recall check and the box itself.
+fn prompt_id() -> egui::Id {
+    egui::Id::new("spawn_prompt")
+}
+
 /// The dialog's state.
 #[derive(Debug, Default)]
 pub struct SpawnDialog {
@@ -429,8 +441,7 @@ impl SpawnDialog {
     }
 
     fn prompt_field(&mut self, ui: &mut egui::Ui) -> bool {
-        let id = ui.make_persistent_id("spawn_prompt");
-        let focused = ui.memory(|m| m.has_focus(id));
+        let focused = ui.memory(|m| m.has_focus(prompt_id()));
         let browsing = self.history_index.is_some();
         let up = focused
             && (self.form.prompt.is_empty() || browsing)
@@ -438,14 +449,32 @@ impl SpawnDialog {
         let down = focused
             && browsing
             && ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::ArrowDown));
-        ui.horizontal(|ui| {
-            ui.label("Initial prompt");
-            let clicked = ui.add_enabled(!self.prompts.is_empty(), egui::Button::new("↑ Recent prompt"))
-                .on_hover_text("Last 10 launches, newest first. ↑ in an empty prompt recalls; ↓ returns to your draft.").clicked();
-            if up || clicked { self.recall_prompt(true); }
-            if down { self.recall_prompt(false); }
-            if let Some(i) = self.history_index { ui.weak(format!("{} / {}", i + 1, self.prompts.len())); }
+        let count = self
+            .history_index
+            .map(|i| format!("{} / {}", i + 1, self.prompts.len()));
+        let mut clicked = false;
+        ui.add_space(space::XXL);
+        kit::section_header(ui, "Initial prompt", count.as_deref(), |ui| {
+            clicked = ui
+                .add_enabled(
+                    !self.prompts.is_empty(),
+                    kit::button(kit::Kind::Ghost, "Recent prompt")
+                        .icon(icons::ARROW_UP)
+                        .small(),
+                )
+                .on_hover_text(
+                    "Last 10 launches, newest first. ↑ in an empty prompt recalls; ↓ returns to \
+                     your draft.",
+                )
+                .clicked();
         });
+        ui.add_space(space::XS);
+        if up || clicked {
+            self.recall_prompt(true);
+        }
+        if down {
+            self.recall_prompt(false);
+        }
         let before = self.form.prompt.clone();
         let submit = prompt_field(ui, &mut self.form.prompt);
         if self.form.prompt != before {
@@ -566,24 +595,30 @@ impl SpawnDialog {
         }
         self.form.dwarves = dwarves.clone();
         self.poll_catalog(ctx);
-        let mut open = true;
+        let mut close = false;
         let mut launch = None;
         let form_height = (ctx.content_rect().height() * 0.55).max(240.0);
         egui::Window::new("New dwarf")
-            .open(&mut open)
+            .title_bar(false)
+            .frame(kit::window_frame(ctx))
             .collapsible(false)
             .resizable(false)
-            .default_width(620.0)
-            .default_height(form_height + 90.0)
-            .show(ctx, |ui| launch = self.contents(ui, clan, form_height));
-        if !open {
+            .default_width(DIALOG_WIDTH)
+            .default_height(form_height + 160.0)
+            .show(ctx, |ui| {
+                ui.set_width(DIALOG_WIDTH);
+                ui.spacing_mut().item_spacing.y = 0.0;
+                close = kit::dialog_header(ui, "New dwarf", None);
+                launch = self.contents(ui, clan, form_height);
+            });
+        if close {
             self.open = false;
         }
         launch
     }
 
-    /// The form and planned commands scroll within `form_height`; the launch row, progress and
-    /// result stay visible below them.
+    /// The form and planned commands scroll within `form_height`; progress, the result and
+    /// the action bar stay visible below them.
     fn contents(
         &mut self,
         ui: &mut egui::Ui,
@@ -593,16 +628,23 @@ impl SpawnDialog {
         let catalog = match &self.catalog {
             CatalogState::Ready(c) => c.clone(),
             CatalogState::Failed(e) => {
-                ui.colored_label(ui.visuals().error_fg_color, format!("Orca: {e}"));
-                if ui.button("Retry").clicked() {
+                let mut retry = false;
+                kit::dialog_body(ui, |ui| {
+                    form::callout(ui, Tone::Danger, &format!("Orca: {e}"));
+                    ui.add_space(space::SM);
+                    retry = form::action("Retry").show(ui).clicked();
+                });
+                if retry {
                     self.catalog = CatalogState::Unloaded;
                 }
                 return None;
             }
             _ => {
-                ui.horizontal(|ui| {
-                    ui.spinner();
-                    ui.label("Loading Orca's repos and worktrees…");
+                kit::dialog_body(ui, |ui| {
+                    ui.horizontal(|ui| {
+                        ui.spinner();
+                        form::hint(ui, "Loading Orca's repos and worktrees…");
+                    });
                 });
                 return None;
             }
@@ -614,49 +656,62 @@ impl SpawnDialog {
             .max_height(form_height.min((ui.available_height() - 60.0).max(120.0)))
             .auto_shrink([false, true])
             .show(ui, |ui| {
-                ui.add_enabled_ui(!running, |ui| {
-                    self.quota_line(ui);
-                    if self.kickoff.is_some() {
-                        ui.weak("Review the kickoff and replace FILL IN before launching. Pick a worktree if the source has no known repo.");
-                    }
-                    self.form_fields(ui, &catalog, clan);
-                    self.refresh_kickoff();
-                    launch = self.prompt_field(ui);
+                kit::dialog_body(ui, |ui| {
+                    ui.add_enabled_ui(!running, |ui| {
+                        self.quota_line(ui);
+                        if self.kickoff.is_some() {
+                            form::note(
+                                ui,
+                                "Review the kickoff and replace FILL IN before launching. Pick a \
+                                 worktree if the source has no known repo.",
+                            );
+                            ui.add_space(space::LG);
+                        }
+                        self.form_fields(ui, &catalog, clan);
+                        self.refresh_kickoff();
+                        launch = self.prompt_field(ui);
+                    });
+                    plan = if self.form.prompt.trim().is_empty() {
+                        Err("write a prompt".into())
+                    } else {
+                        self.form.plan(&catalog, clan)
+                    };
+                    planned_commands(ui, &plan);
                 });
-                plan = if self.form.prompt.trim().is_empty() {
-                    Err("write a prompt".into())
-                } else {
-                    self.form.plan(&catalog, clan)
-                };
-                ui.add_space(4.0);
-                planned_commands(ui, &plan);
             });
-        ui.separator();
-        ui.horizontal(|ui| {
-            let ready = plan.is_ok() && !running;
-            let button = ui
-                .add_enabled(
-                    ready,
-                    crate::ui::widgets::primary_button(ui, ready, "Launch"),
-                )
-                .on_hover_text("⌘↩ in the prompt also launches");
-            launch |= button.clicked();
-            launch &= ready;
-            if let Err(e) = &plan
-                && !running
-            {
-                ui.label(RichText::new(e).weak());
-            }
-        });
         if let Some(job) = &self.job {
-            job_view(ui, job);
+            kit::hairline(ui);
+            kit::dialog_body(ui, |ui| job_view(ui, job));
         }
+        let ready = plan.is_ok() && !running;
+        let hint = match &plan {
+            Err(e) if !running => Some(e.clone()),
+            _ => None,
+        };
+        launch |= kit::action_bar(
+            ui,
+            |ui| {
+                if let Some(hint) = &hint {
+                    let t = tokens::of(ui);
+                    let width = (ui.available_width() - 180.0).max(80.0);
+                    ui.allocate_ui(egui::vec2(width, height::MD), |ui| {
+                        kit::text_line(ui, hint, ty::SMALL, t.p.text_tertiary);
+                    });
+                }
+            },
+            |ui| {
+                ui.add_enabled(ready, kit::button(kit::Kind::Primary, "Launch").kbd("⌘↩"))
+                    .on_hover_text("⌘↩ in the prompt also launches")
+                    .clicked()
+            },
+        );
+        launch &= ready;
         if launch { plan.ok() } else { None }
     }
 
     fn quota_line(&mut self, ui: &mut egui::Ui) {
         let now = crate::control::server::now_ms();
-        ui.label(self.form.quotas.summary(now));
+        form::hint(ui, &self.form.quotas.summary(now));
         let warn = self
             .form
             .quotas
@@ -664,142 +719,122 @@ impl SpawnDialog {
             .is_some_and(|w| w.used_percent >= crate::quota::WARN_PERCENT)
             || self.form.spawn_settings.quota_active(&self.form.quotas);
         if warn {
-            ui.horizontal_wrapped(|ui| {
-                ui.colored_label(ui.visuals().warn_fg_color, "Claude weekly quota is high.");
-                if ui.button("Use Codex").clicked() {
-                    self.form.agent = Some(Agent::Codex);
-                    self.form.model.clear();
-                    self.form.effort = None;
-                }
+            ui.add_space(space::SM);
+            let mut use_codex = false;
+            kit::callout(ui, Tone::Warning, icons::WARNING, |ui| {
+                ui.horizontal(|ui| {
+                    let t = tokens::of(ui);
+                    kit::text_line(ui, "Claude weekly quota is high.", ty::UI, t.p.text);
+                    use_codex = form::action("Use Codex").show(ui).clicked();
+                });
             });
+            if use_codex {
+                self.form.agent = Some(Agent::Codex);
+                self.form.model.clear();
+                self.form.effort = None;
+            }
         }
         if let Some(note) = self.form.defaults().quota_note {
-            ui.weak(note);
+            form::note(ui, &note);
         }
-        ui.separator();
+        ui.add_space(space::LG);
     }
 
     fn form_fields(&mut self, ui: &mut egui::Ui, catalog: &Catalog, clan: &SpawnClan) {
         let form = &mut self.form;
-        ui.horizontal(|ui| {
-            ui.label("Mode");
-            for mode in ModeName::ALL {
-                ui.radio_value(&mut form.mode, mode, mode.label());
+        form::card(ui, "spawn_where", |ui| {
+            form::row(ui, "Mode", None, |ui| {
+                let items = ModeName::ALL.map(|m| (m, m.label()));
+                form::segmented(ui, &mut form.mode, &items);
+            });
+            if form.mode != ModeName::Worker {
+                form::toggle_row(
+                    ui,
+                    "Coordinator",
+                    Some("Plans and delegates work."),
+                    &mut form.coordinator,
+                );
+            }
+            match form.mode {
+                ModeName::Worktree => {
+                    form::row(ui, "Worktree", None, |ui| {
+                        worktree_picker(ui, catalog, form)
+                    });
+                }
+                ModeName::NewWorktree => new_worktree_fields(ui, catalog, form),
+                ModeName::Worker => {
+                    form::row(ui, "Run", None, |ui| run_picker(ui, clan, form));
+                    form::row(ui, "Worker in", None, |ui| {
+                        let items = WorkerPlace::ALL.map(|p| (p, p.label()));
+                        form::segmented(ui, &mut form.place, &items);
+                    });
+                    match form.place {
+                        WorkerPlace::NewWorktree => {
+                            form::row(ui, "Repo", None, |ui| repo_picker(ui, catalog, form));
+                            form::row(ui, "Name", None, |ui| {
+                                kit::field(&mut form.name, "new worktree name")
+                                    .width(FIELD_WIDTH)
+                                    .show(ui);
+                            });
+                            suffix_toggle(ui, form);
+                        }
+                        WorkerPlace::Worktree => {
+                            form::row(ui, "Worktree", None, |ui| {
+                                worktree_picker(ui, catalog, form)
+                            });
+                        }
+                        WorkerPlace::Terminal => {
+                            form::row(ui, "Terminal", None, |ui| terminal_picker(ui, clan, form));
+                        }
+                    }
+                    form::row(ui, "Task title", None, |ui| {
+                        kit::field(&mut form.title, "defaults to the prompt's first line")
+                            .width(FIELD_WIDTH)
+                            .show(ui);
+                    });
+                }
             }
         });
-        if form.mode != ModeName::Worker {
-            ui.checkbox(
-                &mut form.coordinator,
-                "Coordinator (plans and delegates work)",
-            );
-        }
-        egui::Grid::new("spawn_form")
-            .num_columns(2)
-            .spacing([8.0, 6.0])
-            .show(ui, |ui| {
-                match form.mode {
-                    ModeName::Worktree => {
-                        ui.label("Worktree");
-                        worktree_picker(ui, catalog, form);
-                        ui.end_row();
-                    }
-                    ModeName::NewWorktree => {
-                        new_worktree_fields(ui, catalog, form);
-                    }
-                    ModeName::Worker => {
-                        ui.label("Run");
-                        run_picker(ui, clan, form);
-                        ui.end_row();
-                        ui.label("Worker in");
-                        ui.horizontal(|ui| {
-                            for place in WorkerPlace::ALL {
-                                ui.radio_value(&mut form.place, place, place.label());
-                            }
-                        });
-                        ui.end_row();
-                        match form.place {
-                            WorkerPlace::NewWorktree => {
-                                ui.label("Repo");
-                                repo_picker(ui, catalog, form);
-                                ui.end_row();
-                                ui.label("Name");
-                                ui.add(
-                                    egui::TextEdit::singleline(&mut form.name)
-                                        .hint_text("new worktree name"),
-                                );
-                                ui.end_row();
-                                ui.label("");
-                                suffix_checkbox(ui, form);
-                                ui.end_row();
-                            }
-                            WorkerPlace::Worktree => {
-                                ui.label("Worktree");
-                                worktree_picker(ui, catalog, form);
-                                ui.end_row();
-                            }
-                            WorkerPlace::Terminal => {
-                                ui.label("Terminal");
-                                terminal_picker(ui, clan, form);
-                                ui.end_row();
-                            }
-                        }
-                        ui.label("Task title");
-                        ui.add(
-                            egui::TextEdit::singleline(&mut form.title)
-                                .hint_text("defaults to the prompt's first line"),
-                        );
-                        ui.end_row();
-                    }
-                }
-                ui.label("Label");
-                ui.add(
-                    egui::TextEdit::singleline(&mut form.label)
-                        .hint_text("optional dwarf label")
-                        .desired_width(480.0),
-                );
-                ui.end_row();
-                ui.label("Source link");
-                ui.add(
-                    egui::TextEdit::singleline(&mut form.link)
-                        .hint_text("optional source URL")
-                        .desired_width(480.0),
-                );
-                ui.end_row();
-                ui.label("Linear issue");
-                ui.add(
-                    egui::TextEdit::singleline(&mut form.linear_issue)
-                        .hint_text("optional: VROOM-123 or Linear URL"),
-                );
-                ui.end_row();
-                ui.label("Agent");
-                let previous_agent = form.agent;
-                ui.horizontal(|ui| {
-                    let default = form.spawn_settings.defaults(
-                        &form.quotas,
-                        &form.dwarves,
-                        None,
-                        Some(form.model.trim().to_owned()).filter(|m| !m.is_empty()),
-                        None,
-                        form.coordinator && form.mode != ModeName::Worker,
-                    );
-                    ui.radio_value(
-                        &mut form.agent,
-                        None,
-                        format!("Default ({})", default.agent.label()),
-                    );
-                    for agent in Agent::ALL {
-                        ui.radio_value(&mut form.agent, Some(agent), agent.label());
-                    }
+        form::group(ui, "Dwarf");
+        form::card(ui, "spawn_dwarf", |ui| {
+            for (title, value, hint) in [
+                ("Label", &mut form.label, "optional dwarf label"),
+                ("Source link", &mut form.link, "optional source URL"),
+                (
+                    "Linear issue",
+                    &mut form.linear_issue,
+                    "optional: VROOM-123 or Linear URL",
+                ),
+            ] {
+                form::row(ui, title, None, |ui| {
+                    kit::field(value, hint).width(FIELD_WIDTH).show(ui);
                 });
-                ui.end_row();
-                if previous_agent != form.agent {
-                    form.model.clear();
-                    form.effort = None;
-                }
-                ui.label("Model");
-                let model_locked =
-                    form.mode == ModeName::Worker && form.place == WorkerPlace::Terminal;
-                let agent = form.defaults().agent;
+            }
+            let previous_agent = form.agent;
+            let default = form.spawn_settings.defaults(
+                &form.quotas,
+                &form.dwarves,
+                None,
+                Some(form.model.trim().to_owned()).filter(|m| !m.is_empty()),
+                None,
+                form.coordinator && form.mode != ModeName::Worker,
+            );
+            let default_label = format!("Default ({})", default.agent.label());
+            form::row(ui, "Agent", None, |ui| {
+                let items = [
+                    (None, default_label.as_str()),
+                    (Some(Agent::Claude), Agent::Claude.label()),
+                    (Some(Agent::Codex), Agent::Codex.label()),
+                ];
+                form::segmented(ui, &mut form.agent, &items);
+            });
+            if previous_agent != form.agent {
+                form.model.clear();
+                form.effort = None;
+            }
+            let model_locked = form.mode == ModeName::Worker && form.place == WorkerPlace::Terminal;
+            let agent = form.defaults().agent;
+            form::row(ui, "Model", None, |ui| {
                 ui.add_enabled_ui(!model_locked, |ui| {
                     let mut model = (!form.model.trim().is_empty()).then(|| form.model.clone());
                     let before = (model.clone(), form.effort.clone());
@@ -819,56 +854,56 @@ impl SpawnDialog {
                     }
                     form.model = model.unwrap_or_default();
                 });
-
-                ui.end_row();
             });
+        });
     }
 }
 
 fn planned_commands(ui: &mut egui::Ui, plan: &Result<SpawnPlan, String>) {
-    egui::CollapsingHeader::new("Planned commands")
-        .default_open(true)
-        .show(ui, |ui| match plan {
-            Ok(plan) => {
-                for (i, line) in plan.display_lines().iter().enumerate() {
-                    ui.label(
-                        RichText::new(format!("{}. {line}", i + 1))
-                            .monospace()
-                            .small(),
-                    );
-                }
-            }
-            Err(e) => {
-                ui.label(RichText::new(e).italics().weak());
-            }
-        });
+    form::group(ui, "Planned commands");
+    match plan {
+        Ok(plan) => {
+            let lines: Vec<String> = plan
+                .display_lines()
+                .iter()
+                .enumerate()
+                .map(|(i, line)| format!("{}. {line}", i + 1))
+                .collect();
+            kit::code_block(ui, None, &lines.join("\n"));
+        }
+        Err(e) => {
+            form::hint(ui, e);
+        }
+    }
 }
 
 fn new_worktree_fields(ui: &mut egui::Ui, catalog: &Catalog, form: &mut SpawnForm) {
-    ui.label("Repo");
-    repo_picker(ui, catalog, form);
-    ui.end_row();
-    ui.label("Name");
-    ui.add(egui::TextEdit::singleline(&mut form.name).hint_text("e.g. fix-checkout-flake"));
-    ui.end_row();
-    ui.label("");
-    suffix_checkbox(ui, form);
-    ui.end_row();
+    form::row(ui, "Repo", None, |ui| repo_picker(ui, catalog, form));
+    form::row(ui, "Name", None, |ui| {
+        kit::field(&mut form.name, "e.g. fix-checkout-flake")
+            .width(FIELD_WIDTH)
+            .show(ui);
+    });
+    suffix_toggle(ui, form);
     let base = form
         .repo_id
         .as_deref()
         .and_then(|id| catalog.repo(id))
         .and_then(|r| r.worktree_base_ref.clone())
         .unwrap_or_else(|| "repo default".into());
-    ui.label("Base ref");
-    ui.add(egui::TextEdit::singleline(&mut form.base_branch).hint_text(base));
-    ui.end_row();
+    form::row(ui, "Base ref", None, |ui| {
+        kit::field(&mut form.base_branch, &base)
+            .width(FIELD_WIDTH)
+            .show(ui);
+    });
 }
 
-fn suffix_checkbox(ui: &mut egui::Ui, form: &mut SpawnForm) {
-    ui.checkbox(
-        &mut form.allow_suffix,
+fn suffix_toggle(ui: &mut egui::Ui, form: &mut SpawnForm) {
+    form::toggle_row(
+        ui,
         "Allow a suffixed name (name-2) if taken",
+        None,
+        &mut form.allow_suffix,
     )
     .on_hover_text(
         "Off: a name whose worktree or branch exists is refused, so the same work isn't \
@@ -877,198 +912,180 @@ fn suffix_checkbox(ui: &mut egui::Ui, form: &mut SpawnForm) {
 }
 
 fn repo_picker(ui: &mut egui::Ui, catalog: &Catalog, form: &mut SpawnForm) {
-    let selected = form
-        .repo_id
-        .as_deref()
-        .and_then(|id| catalog.repo(id))
-        .map_or("pick a repo", |r| r.name());
-    egui::ComboBox::from_id_salt("spawn_repo")
-        .selected_text(selected)
-        .width(300.0)
-        .show_ui(ui, |ui| {
-            for group in catalog.groups() {
-                let id = group.repo.id.clone();
-                if ui
-                    .selectable_label(form.repo_id.as_ref() == Some(&id), group.repo.name())
-                    .on_hover_text(&group.repo.path)
-                    .clicked()
-                {
-                    form.repo_id = Some(id);
-                }
-            }
-        });
+    let groups = catalog.groups();
+    let options: Vec<(Option<String>, &str)> = groups
+        .iter()
+        .map(|g| (Some(g.repo.id.clone()), g.repo.name()))
+        .collect();
+    kit::select_groups(
+        ui,
+        "spawn_repo",
+        PICKER_WIDTH,
+        &mut form.repo_id,
+        &[("", &options)],
+        "pick a repo",
+    );
 }
 
 /// Worktrees grouped by repo, the picked repo's group first.
 fn worktree_picker(ui: &mut egui::Ui, catalog: &Catalog, form: &mut SpawnForm) {
-    let selected = form
-        .worktree_id
-        .as_deref()
-        .and_then(|id| catalog.worktree(id))
-        .map_or_else(
-            || "pick a worktree".to_string(),
-            |w| {
-                let repo = w
-                    .repo()
-                    .and_then(|r| catalog.repo(r))
-                    .map_or("?", |r| r.name());
-                format!("{repo} / {}", w.name())
-            },
-        );
     let mut groups = catalog.groups();
     if let Some(repo) = &form.repo_id {
         groups.sort_by_key(|g| &g.repo.id != repo);
     }
-    egui::ComboBox::from_id_salt("spawn_worktree")
-        .selected_text(selected)
-        .width(360.0)
-        .height(420.0)
-        .show_ui(ui, |ui| {
-            for group in groups.iter().filter(|g| !g.worktrees.is_empty()) {
-                ui.label(RichText::new(group.repo.name()).strong());
-                for wt in &group.worktrees {
+    let labels: Vec<Vec<(Option<String>, String)>> = groups
+        .iter()
+        .map(|g| {
+            g.worktrees
+                .iter()
+                .map(|wt| {
                     let text = match wt.branch_name() {
                         Some(branch) if branch != wt.name() => {
-                            format!("   {} · {branch}", wt.name())
+                            format!("{} · {branch}", wt.name())
                         }
-                        _ => format!("   {}", wt.name()),
+                        _ => wt.name().to_owned(),
                     };
-                    if ui
-                        .selectable_label(form.worktree_id.as_ref() == Some(&wt.id), text)
-                        .on_hover_text(&wt.path)
-                        .clicked()
-                    {
-                        form.worktree_id = Some(wt.id.clone());
-                        form.repo_id = Some(group.repo.id.clone());
-                    }
-                }
-            }
-        });
+                    (Some(wt.id.clone()), text)
+                })
+                .collect()
+        })
+        .collect();
+    let sections: Vec<_> = groups
+        .iter()
+        .zip(&labels)
+        .map(|(g, list)| (g.repo.name(), list.as_slice()))
+        .collect();
+    let before = form.worktree_id.clone();
+    kit::select_groups(
+        ui,
+        "spawn_worktree",
+        PICKER_WIDTH,
+        &mut form.worktree_id,
+        &sections,
+        "pick a worktree",
+    );
+    if form.worktree_id != before
+        && let Some(group) = groups.iter().find(|g| {
+            g.worktrees
+                .iter()
+                .any(|wt| Some(&wt.id) == form.worktree_id.as_ref())
+        })
+    {
+        form.repo_id = Some(group.repo.id.clone());
+    }
 }
 
 fn run_picker(ui: &mut egui::Ui, clan: &SpawnClan, form: &mut SpawnForm) {
-    let selected = form
-        .run_id
-        .as_deref()
-        .and_then(|id| clan.runs.iter().find(|r| r.id == id))
-        .map_or("pick a run", |r| r.label.as_str());
-    egui::ComboBox::from_id_salt("spawn_run")
-        .selected_text(selected)
-        .width(420.0)
-        .show_ui(ui, |ui| {
-            if clan.runs.is_empty() {
-                ui.label(RichText::new("no runs").weak());
-            }
-            for run in &clan.runs {
-                if ui
-                    .selectable_label(form.run_id.as_ref() == Some(&run.id), &run.label)
-                    .clicked()
-                {
-                    form.run_id = Some(run.id.clone());
-                }
-            }
-        });
+    let options: Vec<(Option<String>, &str)> = clan
+        .runs
+        .iter()
+        .map(|r| (Some(r.id.clone()), r.label.as_str()))
+        .collect();
+    let placeholder = if clan.runs.is_empty() {
+        "no runs"
+    } else {
+        "pick a run"
+    };
+    kit::select_groups(
+        ui,
+        "spawn_run",
+        PICKER_WIDTH,
+        &mut form.run_id,
+        &[("", &options)],
+        placeholder,
+    );
 }
 
 fn terminal_picker(ui: &mut egui::Ui, clan: &SpawnClan, form: &mut SpawnForm) {
-    let selected = form
-        .terminal
-        .as_deref()
-        .and_then(|h| clan.terminals.iter().find(|t| t.handle == h))
-        .map_or("pick an agent terminal", |t| t.label.as_str());
-    egui::ComboBox::from_id_salt("spawn_terminal")
-        .selected_text(selected)
-        .width(420.0)
-        .show_ui(ui, |ui| {
-            for t in &clan.terminals {
-                if ui
-                    .selectable_label(form.terminal.as_ref() == Some(&t.handle), &t.label)
-                    .on_hover_text(&t.handle)
-                    .clicked()
-                {
-                    form.terminal = Some(t.handle.clone());
-                }
-            }
-        });
+    let options: Vec<(Option<String>, &str)> = clan
+        .terminals
+        .iter()
+        .map(|t| (Some(t.handle.clone()), t.label.as_str()))
+        .collect();
+    kit::select_groups(
+        ui,
+        "spawn_terminal",
+        PICKER_WIDTH,
+        &mut form.terminal,
+        &[("", &options)],
+        "pick an agent terminal",
+    );
 }
 
 /// The prompt box; true when ⌘↩ was pressed in it.
 fn prompt_field(ui: &mut egui::Ui, prompt: &mut String) -> bool {
-    let id = ui.make_persistent_id("spawn_prompt");
-    let focused = ui.memory(|m| m.has_focus(id));
+    let focused = ui.memory(|m| m.has_focus(prompt_id()));
     let submit =
         focused && ui.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, egui::Key::Enter));
-    let response = ui.add(
-        egui::TextEdit::multiline(prompt)
-            .id(id)
-            .desired_rows(6)
-            .desired_width(f32::INFINITY)
-            .hint_text("What should the dwarf do? (⌘↩ to launch)"),
-    );
-    crate::ui::widgets::focus_ring(ui, &response);
+    kit::text_area(prompt, "What should the dwarf do? (⌘↩ to launch)", 6..=14)
+        .id(prompt_id())
+        .show(ui);
     submit
 }
 
 fn job_view(ui: &mut egui::Ui, job: &SpawnJobView) {
-    ui.separator();
-    let dark = ui.visuals().dark_mode;
-    let green = if dark {
-        Color32::from_rgb(120, 200, 120)
-    } else {
-        Color32::from_rgb(30, 130, 50)
-    };
-    let amber = Color32::from_rgb(215, 160, 40);
-    let error = ui.visuals().error_fg_color;
+    let t = tokens::of(ui);
     for (step, status) in job.plan.steps.iter().zip(&job.statuses) {
         ui.horizontal_wrapped(|ui| {
-            match status {
+            ui.spacing_mut().item_spacing.x = space::SM;
+            let mut mark = |glyph, tone| {
+                kit::icon_text(ui, glyph, 14.0, t.tone(tone));
+                tone
+            };
+            let tone = match status {
                 StepStatus::Pending => {
-                    ui.label(RichText::new("○").weak());
+                    kit::dot(ui, Tone::Neutral);
+                    Tone::Neutral
                 }
                 StepStatus::Running => {
                     ui.spinner();
+                    Tone::Info
                 }
-                StepStatus::Done(_) => {
-                    ui.label(RichText::new("✔").color(green));
-                }
-                StepStatus::Warned(_) => {
-                    ui.label(RichText::new("⚠").color(amber));
-                }
-                StepStatus::Skipped(_) => {
-                    ui.label(RichText::new("–").weak());
-                }
-                StepStatus::Failed(_) => {
-                    ui.label(RichText::new("✖").color(error));
-                }
-            }
-            ui.label(step.title());
+                StepStatus::Done(_) => mark(icons::CHECK, Tone::Success),
+                StepStatus::Warned(_) => mark(icons::WARNING, Tone::Warning),
+                StepStatus::Skipped(_) => mark(icons::DOTS, Tone::Neutral),
+                StepStatus::Failed(_) => mark(icons::WARNING_CIRCLE, Tone::Danger),
+            };
+            kit::text_line(ui, step.title(), ty::UI, t.p.text);
             let note = match status {
                 StepStatus::Done(Some(n)) | StepStatus::Skipped(n) => Some(n),
                 StepStatus::Warned(n) | StepStatus::Failed(n) => Some(n),
                 _ => None,
             };
             if let Some(note) = note {
-                let text = RichText::new(note).small();
-                ui.label(match status {
-                    StepStatus::Failed(_) => text.color(error),
-                    StepStatus::Warned(_) => text.color(amber),
-                    _ => text.weak(),
-                });
+                let color = match status {
+                    StepStatus::Failed(_) | StepStatus::Warned(_) => t.tone_text(tone),
+                    _ => t.p.text_tertiary,
+                };
+                kit::text_line(ui, note, ty::SMALL, color);
             }
         });
     }
     match &job.result {
         None => {}
         Some(Ok(outcome)) => {
-            let text = match (&outcome.context.handle, outcome.verified) {
-                (Some(h), true) => format!("Started in {h}; it will be selected when it appears."),
-                (Some(h), false) => format!("Launched in {h}, but the start is unconfirmed."),
-                (None, _) => "Launched.".to_string(),
+            let (tone, text) = match (&outcome.context.handle, outcome.verified) {
+                (Some(h), true) => (
+                    Tone::Success,
+                    format!("Started in {h}; it will be selected when it appears."),
+                ),
+                (Some(h), false) => (
+                    Tone::Warning,
+                    format!("Launched in {h}, but the start is unconfirmed."),
+                ),
+                (None, verified) => (
+                    if verified {
+                        Tone::Success
+                    } else {
+                        Tone::Warning
+                    },
+                    "Launched.".to_string(),
+                ),
             };
-            ui.label(RichText::new(text).color(if outcome.verified { green } else { amber }));
+            form::callout(ui, tone, &text);
         }
         Some(Err(failure)) => {
-            ui.colored_label(error, failure.to_string());
+            form::callout(ui, Tone::Danger, &failure.to_string());
         }
     }
 }
@@ -1295,7 +1312,7 @@ mod tests {
         );
         let ctx = egui::Context::default();
         let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
-            ui.memory_mut(|m| m.request_focus(ui.make_persistent_id("spawn_prompt")));
+            ui.memory_mut(|m| m.request_focus(prompt_id()));
             dialog.prompt_field(ui);
         });
         output.textures_delta.clear();
@@ -1491,7 +1508,7 @@ mod tests {
         let (launched, texts) = draw(&mut dialog, 3);
         assert!(launched.is_none());
         assert!(texts.iter().any(|t| t == "New dwarf"), "{texts:?}");
-        assert!(texts.iter().any(|t| t == "Planned commands"));
+        assert!(texts.iter().any(|t| t == "PLANNED COMMANDS"), "the caption");
         assert!(
             texts.iter().any(|t| t.contains("orca terminal create")
                 && t.contains(

@@ -1,6 +1,6 @@
 //! The Whip section: its status and "Whip all stalled now", then the whip's settings.
 
-use eframe::egui::{self, Color32, RichText};
+use eframe::egui;
 
 use super::{SettingsPane, form};
 use crate::ui::clan_view::format_age;
@@ -12,26 +12,6 @@ const SEC: i64 = 1_000;
 pub(super) const HOUR: i64 = 60 * 60 * SEC;
 /// Longest abandon window the form offers: 30 days.
 pub(super) const MAX_ABANDON_HOURS: i64 = 30 * 24;
-
-/// The DRY RUN / LIVE / OFF badge next to the top bar's "Whip…" button.
-pub fn mode_badge(ui: &mut egui::Ui, whip: &WhipSettings) {
-    let (text, color) = if !whip.enabled {
-        ("OFF", ui.visuals().weak_text_color())
-    } else if whip.dry_run {
-        ("DRY RUN", Color32::from_rgb(0xd0, 0x9a, 0x2a))
-    } else {
-        ("LIVE", Color32::from_rgb(0xd0, 0x40, 0x40))
-    };
-    ui.label(RichText::new(text).strong().small().color(color))
-        .on_hover_text(match text {
-            "LIVE" => "The whip sends nudges and notifications",
-            "DRY RUN" => {
-                "The whip only logs the nudges it would send; event forwarding to coordinators \
-                 stays live"
-            }
-            _ => "The whip is disabled",
-        });
-}
 
 /// Draws the section; returns whether "Whip all stalled now" was clicked.
 pub(super) fn section(
