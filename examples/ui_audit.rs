@@ -615,6 +615,21 @@ fn terminal(shooter: &Shooter, dark: bool) {
             "api-server",
         );
         n.last_output_ms = None;
+        n.status_summary = Some(stronghold::status_summary::Summary {
+            text: if prompting {
+                "Waiting for your answer on the sample color. Next: update the tax module."
+            } else {
+                "Rounding per order is in; running the tax tests. Next: open the PR."
+            }
+            .into(),
+            updated_at_ms: 100 - 2 * MINUTE,
+            source: "auto".into(),
+        });
+        // The output capture also shows the mission line above the status.
+        n.mission = (!prompting).then(|| Mission {
+            text: "Rounds tax per order instead of per line in the checkout API.".into(),
+            updated_at_ms: 100 - 40 * MINUTE,
+        });
         let mut view = TranscriptView::new("fixture.jsonl".into());
         view.loaded = true;
         view.transcript.items = items;
