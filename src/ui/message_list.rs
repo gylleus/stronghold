@@ -11,10 +11,14 @@ use std::hash::Hash;
 
 use eframe::egui::{self, Align, Layout, Rect, Ui, UiBuilder, Vec2};
 
+use crate::ui::kit;
+
 /// Space between two rows.
-pub const ROW_GAP: f32 = 10.0;
+pub const ROW_GAP: f32 = crate::ui::tokens::space::LG;
 /// Space below the last row.
-const BOTTOM_PAD: f32 = 12.0;
+const BOTTOM_PAD: f32 = crate::ui::tokens::space::LG;
+/// Room on the right for the floating scrollbar.
+const GUTTER: f32 = crate::ui::tokens::space::MD;
 /// Rows off-screen whose height is measured per frame, so the scrollbar converges.
 const MEASURE_PER_FRAME: usize = 24;
 /// How long a new row takes to fade in.
@@ -114,7 +118,7 @@ impl MessageList {
         self.heights.resize(len, None);
         self.appear.resize(len, fade_from);
 
-        let width = ui.available_width();
+        let width = ui.available_width() - GUTTER;
         let view_height = ui.available_height();
         let tops = self.tops(width, estimate);
         let total = tops.last().copied().unwrap_or(0.0);
@@ -290,26 +294,31 @@ pub const JUMP_LABEL: &str = "Jump to latest";
 
 /// The floating "Jump to latest" button at the bottom of `rect`; true when clicked.
 fn jump_button(ui: &mut Ui, rect: Rect, unseen: usize) -> bool {
+    let t = crate::ui::tokens::of(ui);
     let text = if unseen > 0 {
-        format!("↓ {JUMP_LABEL} · {unseen} new")
+        format!("{JUMP_LABEL} · {unseen} new")
     } else {
-        format!("↓ {JUMP_LABEL}")
+        JUMP_LABEL.to_owned()
     };
-    let font = egui::TextStyle::Button.resolve(ui.style());
-    let text_width = ui.ctx().fonts_mut(|f| {
-        f.layout_no_wrap(text.clone(), font, egui::Color32::WHITE)
-            .size()
-            .x
-    });
-    let size = Vec2::new(text_width + 28.0, 28.0);
-    let at = Rect::from_center_size(
-        egui::pos2(rect.center().x, rect.max.y - size.y / 2.0 - 10.0),
-        size,
+    let strip = Rect::from_min_max(
+        egui::pos2(rect.min.x, rect.max.y - 60.0),
+        egui::pos2(rect.max.x, rect.max.y - 10.0),
     );
-    let button = crate::ui::widgets::primary_button(ui, true, &text).corner_radius(14.0);
-    let response = ui
-        .put(at, button)
+    // Bottom-centred; the shadow slot is filled once the button's size is known.
+    let mut child = ui.new_child(
+        UiBuilder::new()
+            .max_rect(strip)
+            .layout(Layout::bottom_up(Align::Center)),
+    );
+    let shadow = child.painter().add(egui::Shape::Noop);
+    let response = child
+        .add(kit::button(kit::Kind::Secondary, &text).icon(crate::ui::icons::CARET_DOWN))
         .on_hover_text("Scroll to the newest message and follow new ones (End)");
+    child.painter().set(
+        shadow,
+        t.popover_shadow()
+            .as_shape(response.rect, crate::ui::tokens::radius::MD),
+    );
     let end = ui.input(|i| i.key_pressed(egui::Key::End)) && ui.rect_contains_pointer(rect);
     response.clicked() || end
 }

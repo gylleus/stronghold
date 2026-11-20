@@ -337,8 +337,9 @@ impl eframe::App for Pane {
                 let view = ui::chat::ChatView {
                     transcript,
                     state: &SessionState::Ready,
-                    is_node: &|_| false,
+                    node_name: &|_| None,
                     auto_mode: false,
+                    speak_replies: false,
                 };
                 ui::chat::chat_ui(ui, &mut self.chat, view);
             }

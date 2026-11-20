@@ -1,11 +1,14 @@
 //! Conservative extraction: code spans, complete code blocks and standalone bang lines.
 //! Prose without clear command boundaries is left alone.
 
-use eframe::egui::{self, RichText, Ui};
+use eframe::egui::{self, Margin, Ui};
 use pulldown_cmark::{Event, Parser, Tag, TagEnd};
 
 use super::ChatAction;
 use crate::agent_input::bang_command;
+use crate::ui::icons;
+use crate::ui::kit::{self, Kind};
+use crate::ui::tokens::{self, Tone, radius, space, ty};
 
 pub(super) fn commands(text: &str) -> Vec<String> {
     let mut commands = Vec::new();
@@ -76,16 +79,22 @@ pub(super) fn commands(text: &str) -> Vec<String> {
 pub(super) fn show(ui: &mut Ui, text: &str, actions: &mut Vec<ChatAction>) {
     for (index, command) in commands(text).into_iter().enumerate() {
         ui.push_id(("shell_suggestion", index), |ui| {
-            let accent = crate::ui::tokens::of(ui).p.accent;
+            let t = tokens::of(ui);
+            ui.add_space(space::SM);
             egui::Frame::new()
-                .fill(accent.gamma_multiply(0.25))
-                .stroke(egui::Stroke::new(1.0, accent))
-                .corner_radius(5.0)
-                .inner_margin(8)
+                .fill(t.tone_bg(Tone::Accent))
+                .corner_radius(radius::MD)
+                .inner_margin(Margin::symmetric(12, 10))
                 .show(ui, |ui| {
-                    ui.label(RichText::new(format!("! {command}")).monospace().strong());
+                    ui.set_width(ui.available_width());
+                    ui.spacing_mut().item_spacing.y = space::SM;
+                    kit::text(ui, &format!("! {command}"), ty::MONO, t.p.text);
                     if ui
-                        .button("Review command…")
+                        .add(
+                            kit::button(Kind::Secondary, "Review command…")
+                                .icon(icons::TERMINAL_WINDOW)
+                                .small(),
+                        )
                         .on_hover_text("Review this agent suggestion before running it")
                         .clicked()
                     {
@@ -145,6 +154,12 @@ mod tests {
         });
         output.textures_delta.clear();
         assert!(crate::ui::test_util::text_center(&output, "! pwd").is_some());
-        assert!(output.shapes.iter().any(|s| matches!(&s.shape, egui::Shape::Rect(r) if r.stroke.width == 1.0 && r.fill != egui::Color32::TRANSPARENT)));
+        let tint = tokens::Tokens::new(tokens::Direction::Forge, true).tone_bg(Tone::Accent);
+        assert!(
+            crate::ui::test_util::shapes(&output)
+                .into_iter()
+                .any(|s| matches!(s, egui::Shape::Rect(r) if r.fill == tint)),
+            "the card is tinted"
+        );
     }
 }

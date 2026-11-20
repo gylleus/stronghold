@@ -7,7 +7,7 @@ use crate::chat::settings::{KingSettings, resolve_model_from_env};
 use crate::chat::{ChatConfig, ChatSession, STATUS_REPORT_PROMPT};
 use crate::model::{ClanSnapshot, NodeId};
 use crate::traffic::{AgentMessage, MessageKind, Traffic};
-use crate::ui::chat::{ChatAction, ChatPanelState, ChatView, chat_ui};
+use crate::ui::chat::{ChatAction, ChatPanelState, ChatView, chat_ui, node_names};
 
 /// The user writing (or speaking) to the King in the chat.
 pub(super) fn user_to_king() -> AgentMessage {
@@ -17,6 +17,19 @@ pub(super) fn user_to_king() -> AgentMessage {
 pub(super) struct AppChat {
     session: ChatSession,
     panel: ChatPanelState,
+    /// What the pane asked of the rest of the app; `poll_chat` runs it on the next frame.
+    requests: Vec<Request>,
+    /// The voice setting, for the pane's footer.
+    speak_replies: bool,
+    /// For the palette, which loads its quick commands in the background.
+    ctx: egui::Context,
+}
+
+/// Pane actions only the app can carry out.
+enum Request {
+    Dictate,
+    OpenPalette,
+    ToggleSpeakReplies,
 }
 
 impl AppChat {
@@ -25,6 +38,9 @@ impl AppChat {
         Self {
             session: ChatSession::spawn(ChatConfig::from_env(king), Some(repaint_once(ctx))),
             panel: ChatPanelState::default(),
+            requests: Vec::new(),
+            speak_replies: false,
+            ctx: ctx.clone(),
         }
     }
 
@@ -36,12 +52,13 @@ impl AppChat {
         snapshot: Option<&ClanSnapshot>,
         traffic: &Traffic,
     ) -> Option<NodeId> {
-        let is_node = |id: &NodeId| snapshot.is_some_and(|s| s.node(id).is_some());
+        let node_name = node_names(snapshot);
         let view = ChatView {
             transcript: &self.session.transcript,
             state: &self.session.state,
-            is_node: &is_node,
+            node_name: &node_name,
             auto_mode: self.session.auto_mode(),
+            speak_replies: self.speak_replies,
         };
         let mut select = None;
         for action in chat_ui(ui, &mut self.panel, view) {
@@ -71,7 +88,13 @@ impl AppChat {
                 ChatAction::Retry => self.session.retry(),
                 ChatAction::SelectNode(id) => select = Some(id),
                 ChatAction::SetAutoMode(on) => self.session.set_auto_mode(on),
+                ChatAction::Dictate => self.requests.push(Request::Dictate),
+                ChatAction::OpenPalette => self.requests.push(Request::OpenPalette),
+                ChatAction::ToggleSpeakReplies => self.requests.push(Request::ToggleSpeakReplies),
             }
+        }
+        if !self.requests.is_empty() {
+            ui.ctx().request_repaint();
         }
         select
     }
@@ -136,6 +159,22 @@ impl StrongholdApp {
         self.chat.session.poll();
         for message in self.chat.session.take_ledger_calls() {
             self.traffic.push(message);
+        }
+        self.chat.speak_replies = self.speak_replies();
+        for request in std::mem::take(&mut self.chat.requests) {
+            match request {
+                Request::Dictate => {
+                    // Focused, so the text lands at the cursor.
+                    self.chat.panel.focus_input = true;
+                    self.start_dictation();
+                }
+                Request::OpenPalette => {
+                    let ctx = self.chat.ctx.clone();
+                    self.search.open();
+                    self.load_quick_commands(&ctx);
+                }
+                Request::ToggleSpeakReplies => self.toggle_speak_replies(),
+            }
         }
     }
 

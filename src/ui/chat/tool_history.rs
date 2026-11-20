@@ -1,9 +1,11 @@
-use super::*;
+use serde_json::Value;
+
+use super::tools::bare_name;
+use crate::chat::transcript::ToolCall;
 
 /// Human-facing tool messages remain conversation content after the live card disappears.
 pub(super) fn text(call: &ToolCall) -> Option<String> {
-    let name = call.name.rsplit(['.', ':']).next().unwrap_or(&call.name);
-    let name = name.rsplit("__").next().unwrap_or(name);
+    let name = bare_name(&call.name);
     let input = call.input.as_ref()?;
     let mut out = String::new();
     match name {
