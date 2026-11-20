@@ -14,6 +14,10 @@ impl StrongholdApp {
 
     /// Draws the Settings window and applies what was saved in it.
     pub(super) fn settings_window(&mut self, ctx: &egui::Context, now_ms: i64) {
+        self.whip_window.mcp_servers.tick();
+        if self.whip_window.mcp_servers.busy() {
+            ctx.request_repaint_after(std::time::Duration::from_millis(100));
+        }
         if !self.whip_window.open {
             return;
         }

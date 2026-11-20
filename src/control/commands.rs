@@ -79,6 +79,7 @@ impl FilterChange {
 /// labels, resolved by the app against its current snapshot.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ControlCommand {
+    McpStatus,
     /// Apply the user-approved decision through the run coordinator.
     ResolveGate {
         from: Option<String>,
@@ -224,6 +225,7 @@ impl ControlCommand {
             })
         };
         let result = match method {
+            "mcp_status" => Ok(Self::McpStatus),
             "run_inspector" => Ok(Self::RunInspector),
             "run_lorekeeper" => p
                 .bool("dry_run")
