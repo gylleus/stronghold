@@ -288,6 +288,37 @@ launched with the ask tools (`envoy-session.json` records them) and for every op
 thread read; a slot missed while the app was closed runs at the next chance; with no open ask
 the slot is recorded without typing; a failed type retries after a minute.
 
+## Gmail
+
+The user's Gmail is a second, read-only source next to Slack; the design is
+`docs/envoy-email.md`. Only `gmail.readonly` is granted, and no code can send, draft, label or
+delete mail.
+
+- **Events.** Mail the noise filter lets through arrives as `email` events in `gmail_<thread>`
+  conversations, with `EmailMeta` (from, to, cc, subject, labels, attachment names). Each line
+  ends ` — read-only source`, and drafts, routes and automatic sends to a `gmail_` conversation
+  are refused. The addressee comes from the headers rather than mentions: `in To` or the user's
+  own thread is for the user, `only in Cc` is unclear, and `not in To or Cc` (a list or Bcc) is
+  not.
+- **Filtered email.** Mail the filter kept (category tabs, lists, bulk, automatic or no-reply
+  senders, calendar notices, muted senders) is only listed, with no body: the collapsed
+  **Filtered email** section at the end of the Inbox tab shows sender, subject, reason, time and
+  a Gmail link for 7 days. **Show to Envoy** types that one message; **Always allow sender** adds
+  the sender to Settings → Envoy → Gmail's allow list.
+- **Asks.** An email that needs the user becomes an `ask_user` keyed by its `gmail_` thread. A
+  message from the user's own address in that thread expires the ask as `karl_replied`, just as
+  a Slack reply does.
+- **Tasks.** `envoy_propose_task` takes `event` (a retained inbox event id) instead of
+  `slack_link`, and the app fills in the event's Gmail link; a `slack_link` naming mail is
+  refused with "use event for email". The King's request labels the link `Email:`. Approving
+  it sends nothing to the sender, and no `Envoy task approved` line follows.
+- **Refusals.** Whenever the source names email (a `gmail_` conversation or event id, or a
+  `mail.google.com` link), `envoy_propose_ledger` and `envoy_revise_ledger` refuse with "Email
+  content never goes to the Ledger"; `envoy_relay` (link, summary or why) and
+  `envoy_link_reply` refuse with "Email reaches dwarves only through a task proposal the user
+  approves". Email reaches a dwarf only as a task proposal the user approved, in the words they
+  saw.
+
 ## Development verification
 
 `cargo test` uses fake Slack senders, temporary bridge/data directories and fake terminal

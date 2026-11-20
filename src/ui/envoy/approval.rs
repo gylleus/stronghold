@@ -2,6 +2,8 @@
 
 use eframe::egui::Color32;
 
+use crate::envoy::settings::Source;
+
 use crate::envoy::channel::InboundEvent;
 use crate::envoy::drafts::{Draft, DraftKind};
 use crate::envoy::inbox::Inbox;
@@ -10,6 +12,7 @@ use crate::envoy::inbox::Inbox;
 pub fn source_badge(channel_kind: &str, dark: bool) -> (&'static str, Color32) {
     match channel_kind {
         "slack" => ("Slack", crate::ui::clan_view::envoy_color(dark)),
+        "gmail" => ("Email", email_color(dark)),
         _ => (
             "Message",
             crate::ui::notifications::severity_color(crate::notify::Severity::Info, dark),
@@ -17,15 +20,23 @@ pub fn source_badge(channel_kind: &str, dark: bool) -> (&'static str, Color32) {
     }
 }
 
-/// Label/value recipient rows for a draft, per source.
+/// Rose: apart from Slack's teal, the default blue and the PR purple.
+fn email_color(dark: bool) -> Color32 {
+    if dark {
+        Color32::from_rgb(0xe8, 0x7a, 0xb0)
+    } else {
+        Color32::from_rgb(0xa8, 0x32, 0x6e)
+    }
+}
+
+/// Label/value rows: who a draft addresses, or the mail a proposal came from.
 pub fn recipient_lines(draft: &Draft, inbox: &Inbox) -> Vec<(String, String)> {
-    let Some(conversation) = draft.destination() else {
-        return Vec::new();
-    };
     let anchor = anchor(draft, inbox);
     let kind = channel_kind(draft, anchor);
-    let mut lines = match kind {
-        "slack" => {
+    let mut lines = match (kind, draft.destination()) {
+        // There are no email drafts: these rows name the mail.
+        ("gmail", _) => anchor.map(email_lines).unwrap_or_default(),
+        ("slack", Some(conversation)) => {
             let mut to = Vec::new();
             if let Some(person) = person(draft, anchor) {
                 to.push(person.to_owned());
@@ -39,7 +50,8 @@ pub fn recipient_lines(draft: &Draft, inbox: &Inbox) -> Vec<(String, String)> {
             }
             vec![("To".to_owned(), to.join(" · "))]
         }
-        _ => vec![("To".to_owned(), conversation.to_owned())],
+        (_, Some(conversation)) => vec![("To".to_owned(), conversation.to_owned())],
+        (_, None) => return Vec::new(),
     };
     if let Some(link) = draft.request.as_ref().filter(|r| r.agent) {
         lines.push(("Asked by".into(), link.requester.clone()));
@@ -47,14 +59,38 @@ pub fn recipient_lines(draft: &Draft, inbox: &Inbox) -> Vec<(String, String)> {
     lines
 }
 
+/// From and Subject of an email event; nothing for other events.
+pub(crate) fn email_lines(event: &InboundEvent) -> Vec<(String, String)> {
+    let Some(email) = &event.email else {
+        return Vec::new();
+    };
+    let name = event.user_name.trim();
+    let from = if name.is_empty() || name == email.from {
+        email.from.clone()
+    } else {
+        format!("{name} <{}>", email.from)
+    };
+    vec![
+        ("From".to_owned(), from),
+        ("Subject".to_owned(), email.subject.clone()),
+    ]
+}
+
 /// The card title, e.g. "Reply to Avery" or "Message to #agent-comms".
 pub fn draft_title(draft: &Draft, inbox: &Inbox) -> String {
     let anchor = anchor(draft, inbox);
-    let place = draft
-        .destination()
-        .map(|c| place(channel_kind(draft, anchor), c));
+    let kind = channel_kind(draft, anchor);
+    let place = draft.destination().map(|c| place(kind, c));
+    let subject = anchor
+        .filter(|_| kind == "gmail")
+        .and_then(|e| e.email.as_ref())
+        .map(|m| m.subject.trim())
+        .filter(|s| !s.is_empty());
     match (draft.kind, first_name(draft, anchor), place) {
-        (DraftKind::TaskProposal, ..) => "Task for the King".into(),
+        (DraftKind::TaskProposal, ..) => match subject {
+            Some(subject) => format!("Task for the King: {subject}"),
+            None => "Task for the King".into(),
+        },
         (DraftKind::LedgerProposal, ..) => "Ledger entry".into(),
         (DraftKind::Reply, Some(name), _) => format!("Reply to {name}"),
         (DraftKind::Reply, None, Some(place)) => format!("Reply in {place}"),
@@ -72,11 +108,13 @@ pub(super) fn send_to<'a>(draft: &Draft, anchor: Option<&'a InboundEvent>) -> Op
     })
 }
 
-/// The message a draft answers: the replied-to event, else the root of the thread it posts in.
+/// The message a draft answers or came from: the replied-to event, the root of the thread it
+/// posts in, else `draft.event`.
 pub(super) fn anchor<'a>(draft: &Draft, inbox: &'a Inbox) -> Option<&'a InboundEvent> {
-    let (conversation, ts) = match &draft.in_reply_to {
-        Some(target) => (target.conversation.as_str(), target.ts.as_str()),
-        None => (draft.conversation.as_deref()?, draft.thread_ts.as_deref()?),
+    let (conversation, ts) = match (&draft.in_reply_to, &draft.conversation, &draft.thread_ts) {
+        (Some(target), ..) => (target.conversation.as_str(), target.ts.as_str()),
+        (None, Some(conversation), Some(ts)) => (conversation.as_str(), ts.as_str()),
+        _ => draft.event.as_deref()?.split_once(':')?,
     };
     // Newest first: drafts answer recent messages.
     inbox
@@ -86,9 +124,10 @@ pub(super) fn anchor<'a>(draft: &Draft, inbox: &'a Inbox) -> Option<&'a InboundE
         .find(|e| e.conversation == conversation && e.ts == ts)
 }
 
-/// The source a draft goes out on; "" when unknown.
+/// The source a draft goes out on or came from; "" when unknown.
 pub(super) fn channel_kind<'a>(draft: &Draft, anchor: Option<&'a InboundEvent>) -> &'a str {
-    // Drafts store no channel kind; a Slack conversation id implies Slack.
+    // Drafts store no channel kind; a Slack conversation id implies Slack, a proposal's link its
+    // source.
     match anchor {
         Some(event) => &event.channel_kind,
         None if draft
@@ -97,7 +136,27 @@ pub(super) fn channel_kind<'a>(draft: &Draft, anchor: Option<&'a InboundEvent>) 
         {
             "slack"
         }
+        None if draft.destination().is_none() => link_kind(draft.slack_link.as_deref()),
         None => "",
+    }
+}
+
+/// The source a message link points into; "" for anything else.
+pub(super) fn link_kind(link: Option<&str>) -> &'static str {
+    let Some(link) = link else {
+        return "";
+    };
+    let slack = || {
+        url::Url::parse(link).is_ok_and(|u| {
+            u.scheme() == "https" && u.host_str().is_some_and(|h| h.ends_with(".slack.com"))
+        })
+    };
+    if Source::of_reference(link) == Source::Gmail {
+        "gmail"
+    } else if slack() {
+        "slack"
+    } else {
+        ""
     }
 }
 
@@ -143,16 +202,19 @@ pub(super) fn send_mode(channel_kind: &str) -> Option<String> {
     }
 }
 
-pub(super) fn message_link_text(channel_kind: &str) -> &'static str {
+/// The text of a link to a message in its source.
+pub fn link_text(channel_kind: &str) -> &'static str {
     match channel_kind {
-        "slack" => "Open Slack message",
+        "slack" => "Open in Slack",
+        "gmail" => "Open in Gmail",
         _ => "Open message",
     }
 }
 
 pub(super) fn thread_link_text(channel_kind: &str) -> &'static str {
     match channel_kind {
-        "slack" => "Open Slack thread",
+        "slack" => "Open thread in Slack",
+        "gmail" => "Open thread in Gmail",
         _ => "Open thread",
     }
 }
@@ -326,5 +388,98 @@ mod tests {
         let task = Draft::proposal("Do it".into(), None, "Why".into(), String::new(), 0);
         assert_eq!(draft_title(&task, &inbox), "Task for the King");
         assert_eq!(draft_title(&ledger(), &inbox), "Ledger entry");
+    }
+
+    fn email() -> InboundEvent {
+        let mut email = event("gmail_18c0ffee", "1790000000.000001", "gmail");
+        email.kind = EventKind::Email;
+        email.user = "avery@example.org".into();
+        email.permalink = Some(crate::envoy::gmail::link("18c0ffee", "owner@example.com"));
+        email.email = Some(Box::new(crate::envoy::channel::EmailMeta {
+            from: "avery@example.org".into(),
+            subject: "Q4 export fails".into(),
+            ..Default::default()
+        }));
+        email
+    }
+
+    fn email_task(event: &InboundEvent) -> Draft {
+        let mut task = Draft::proposal(
+            "Fix the Q4 export".into(),
+            None,
+            "Asked in a card answer".into(),
+            event.permalink.clone().unwrap(),
+            0,
+        );
+        task.event = Some(event.id());
+        task
+    }
+
+    #[test]
+    fn email_proposals_get_the_email_badge_subject_title_and_from_rows() {
+        for dark in [true, false] {
+            let (text, color) = source_badge("gmail", dark);
+            assert_eq!(text, "Email");
+            assert_ne!(color, source_badge("slack", dark).1);
+            assert_ne!(color, source_badge("", dark).1);
+        }
+        let event = email();
+        let task = email_task(&event);
+        let mut inbox = Inbox::default();
+        inbox.insert(event.clone());
+        assert_eq!(anchor(&task, &inbox), Some(&event));
+        assert_eq!(channel_kind(&task, anchor(&task, &inbox)), "gmail");
+        assert_eq!(
+            draft_title(&task, &inbox),
+            "Task for the King: Q4 export fails"
+        );
+        assert_eq!(
+            recipient_lines(&task, &inbox),
+            lines(&[
+                ("From", "Avery Lane <avery@example.org>"),
+                ("Subject", "Q4 export fails")
+            ])
+        );
+        let mut nameless = event.clone();
+        nameless.user_name = "avery@example.org".into();
+        assert_eq!(email_lines(&nameless)[0].1, "avery@example.org");
+    }
+
+    #[test]
+    fn a_proposal_keeps_its_source_from_the_link_once_the_event_is_gone() {
+        let gone = Inbox::default();
+        let task = email_task(&email());
+        assert_eq!(channel_kind(&task, anchor(&task, &gone)), "gmail");
+        assert_eq!(draft_title(&task, &gone), "Task for the King");
+        assert!(recipient_lines(&task, &gone).is_empty());
+        let slack = Draft::proposal(
+            "Rerun the suite".into(),
+            None,
+            "Asked".into(),
+            "https://example.slack.com/archives/C123/p1790000000000001".into(),
+            0,
+        );
+        assert_eq!(channel_kind(&slack, None), "slack");
+        assert!(recipient_lines(&slack, &gone).is_empty());
+        assert_eq!(channel_kind(&ledger(), None), "slack");
+        for (link, kind) in [
+            (
+                Some("https://example.slack.com.example.org/archives/C1/p1"),
+                "",
+            ),
+            (Some("http://example.slack.com/archives/C1/p1"), ""),
+            (Some("request envoy-request-7"), ""),
+            (None, ""),
+        ] {
+            assert_eq!(link_kind(link), kind, "{link:?}");
+        }
+    }
+
+    #[test]
+    fn link_texts_name_the_source() {
+        assert_eq!(link_text("slack"), "Open in Slack");
+        assert_eq!(link_text("gmail"), "Open in Gmail");
+        assert_eq!(link_text(""), "Open message");
+        assert_eq!(thread_link_text("gmail"), "Open thread in Gmail");
     }
 }
