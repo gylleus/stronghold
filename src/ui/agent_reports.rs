@@ -4,10 +4,14 @@ use std::cell::Cell;
 
 use crate::{
     agent_reports::{EnvoyAsks, EnvoyItemKind, ExpiredAsk, ExpiryReason, Report},
-    attention::{Entry, needs::NeedsKind},
+    attention::{
+        Entry,
+        needs::{ArchiveReason, NeedsKind, Reporter},
+        restores::Restores,
+    },
     model::{ClanSnapshot, NO_REPO, Node, NodeId, node_repo},
     ui::{
-        clan_view::{format_age, format_ago},
+        clan_view::{format_age, format_ago, preview_line},
         icons,
         kit::{self, Face, Kind},
         tokens::{self, Tone, Weight, height, radius, space, ty},
@@ -48,6 +52,8 @@ pub struct Response {
     pub envoy_fix: Option<crate::envoy::EnvoyFix>,
     pub restore_expired: Option<(String, String)>,
     pub dismiss_expired: Option<(String, String)>,
+    pub restore_archived: Option<String>,
+    pub dismiss_archived: Option<String>,
 }
 
 impl Response {
@@ -135,7 +141,6 @@ pub struct Panel {
 enum HeaderPick {
     Close,
     AcknowledgeOld,
-    DismissClosed,
 }
 
 impl Panel {
@@ -145,10 +150,6 @@ impl Panel {
 
     pub fn open(&mut self) {
         self.open = true;
-    }
-
-    pub fn toggle(&mut self) {
-        self.open = !self.open;
     }
 
     /// Opens the window scrolled to one card: an Envoy item key or a report id.
@@ -163,6 +164,7 @@ impl Panel {
         ctx: &egui::Context,
         entries: &[Entry],
         asks: &EnvoyAsks,
+        restores: &Restores,
         snapshot: &ClanSnapshot,
         mut review: Option<EnvoyReview<'_>>,
     ) -> Response {
@@ -176,20 +178,17 @@ impl Panel {
             asks,
         };
         let t = tokens::of_ctx(ctx);
-        let reports = sorted(entries, asks, self.sort);
-        let others: Vec<&Entry> = reports
-            .iter()
-            .filter(|e| e.report.as_ref().is_some_and(|r| !r.is_todo()))
-            .collect();
-        let closed = closed_reports(&others, snapshot);
-        let any_old = others
+        let groups = split(
+            sorted(entries, asks, self.sort),
+            restores,
+            snapshot,
+            clock.now,
+        );
+        let any_old = entries
             .iter()
             .any(|e| crate::wrap_up::old_done(e, clock.now));
-        let listed = self.focus.as_deref().is_some_and(|key| {
-            reports
-                .iter()
-                .any(|e| e.report.as_ref().is_some_and(|r| item_key(r) == key))
-        });
+        // Every fold opens on its focused card, so all entries can be drawn.
+        let focus_drawn = holds_key(self.focus.as_deref(), entries);
         let scroll = Cell::new(self.scroll_to_item);
         let focus = self.focus.as_deref().map(|key| Focus {
             key,
@@ -214,7 +213,12 @@ impl Panel {
             .default_height(640.0)
             .min_width(420.0)
             .show(ctx, |ui| {
-                pick = header(ui, &mut self.sort, reports.len(), closed.len(), any_old);
+                pick = header(
+                    ui,
+                    &mut self.sort,
+                    groups.listed.len() + groups.fyi.len(),
+                    any_old,
+                );
                 egui::ScrollArea::vertical()
                     .auto_shrink([false, false])
                     .show(ui, |ui| {
@@ -228,19 +232,27 @@ impl Panel {
                                         kit::text(ui, error, ty::UI, t.p.text);
                                     });
                                 }
-                                if reports.is_empty() {
+                                if groups.listed.is_empty() && groups.fyi.is_empty() {
                                     kit::text(ui, "No pending reports.", ty::UI, t.p.text_tertiary);
                                 } else {
                                     response = rows_inner(
                                         ui,
-                                        &reports,
+                                        &groups.listed,
+                                        &groups.fyi,
                                         snapshot,
                                         clock,
-                                        true,
                                         review.as_mut(),
                                         focus,
                                     );
                                 }
+                                archived_section(
+                                    ui,
+                                    &groups.archived,
+                                    snapshot,
+                                    clock,
+                                    focus,
+                                    &mut response,
+                                );
                                 let ready =
                                     review.as_ref().is_none_or(|r| r.panel.cooldown_ready(ui));
                                 expired_section(ui, &asks.expired, clock.now, ready, &mut response);
@@ -253,40 +265,44 @@ impl Panel {
                 self.focus = None;
             }
             Some(HeaderPick::AcknowledgeOld) => response.acknowledge_old = true,
-            Some(HeaderPick::DismissClosed) => response.acknowledge = closed,
             None => {}
         }
         // A window's first pass only measures it, so the flag outlives that pass.
         if shown.is_some() {
-            self.scroll_to_item = scroll.get() && listed;
+            self.scroll_to_item = scroll.get() && focus_drawn;
         }
         response
     }
 }
 
-/// Reports from closed agents, for "Dismiss all closed".
-fn closed_reports(entries: &[&Entry], snapshot: &ClanSnapshot) -> Vec<NodeId> {
-    entries
-        .iter()
-        .filter(|e| {
-            e.report.as_ref().is_some_and(|r| r.envoy.is_none())
-                && e.failure_run().is_none()
-                && snapshot
-                    .node(&NodeId(e.node_id.clone()))
-                    .is_none_or(|n| !n.live)
-        })
-        .map(|e| NodeId(e.node_id.clone()))
-        .collect()
+/// The window's report entries by where they draw.
+#[derive(Default)]
+struct Groups {
+    listed: Vec<Entry>,
+    /// Done reports the user hasn't restored.
+    fyi: Vec<Entry>,
+    archived: Vec<(Entry, ArchiveReason)>,
+}
+
+fn split(entries: Vec<Entry>, restores: &Restores, snapshot: &ClanSnapshot, now: i64) -> Groups {
+    let mut groups = Groups::default();
+    for entry in entries {
+        let Some(report) = &entry.report else {
+            continue;
+        };
+        let reason = restores.archive_reason(report, Reporter::of(snapshot, &entry.node_id), now);
+        let fyi = crate::wrap_up::is_done(&entry) && !restores.is_restored(&report.id);
+        match reason {
+            Some(reason) => groups.archived.push((entry, reason)),
+            None if fyi => groups.fyi.push(entry),
+            None => groups.listed.push(entry),
+        }
+    }
+    groups
 }
 
 /// Title and count on the left; sort, the overflow menu and close on the right.
-fn header(
-    ui: &mut Ui,
-    sort: &mut Sort,
-    count: usize,
-    closed: usize,
-    any_old: bool,
-) -> Option<HeaderPick> {
+fn header(ui: &mut Ui, sort: &mut Sort, count: usize, any_old: bool) -> Option<HeaderPick> {
     let t = tokens::of(ui);
     let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), 56.0), Sense::hover());
     let inner = rect.shrink2(vec2(space::XL, 0.0));
@@ -327,14 +343,6 @@ fn header(
             .clicked()
         {
             pick = Some(HeaderPick::AcknowledgeOld);
-        }
-        if menu_item(ui, &format!("Dismiss all closed ({closed})"), closed > 0)
-            .on_hover_text(
-                "Acknowledge all reports from closed agents, including questions and blockers",
-            )
-            .clicked()
-        {
-            pick = Some(HeaderPick::DismissClosed);
         }
     });
     pick
@@ -435,8 +443,11 @@ pub(crate) fn kind_look(kind: NeedsKind) -> (char, Tone) {
     }
 }
 
-/// A card's avatar glyph and tone.
+/// A report's avatar glyph and tone.
 fn look(report: &Report) -> (char, Tone) {
+    if report.envoy.is_none() && report.kind == "done" {
+        return (icons::CHECK_CIRCLE, Tone::Success);
+    }
     kind_look(
         match (report.envoy.as_ref().map(|i| i.kind), report.kind.as_str()) {
             (Some(EnvoyItemKind::Stuck), _) => NeedsKind::Stuck,
@@ -474,12 +485,16 @@ pub fn rows_with_envoy(
     bulk: bool,
     review: Option<&mut EnvoyReview<'_>>,
 ) -> Response {
+    let (fyi, listed): (Vec<_>, Vec<_>) = entries
+        .iter()
+        .cloned()
+        .partition(|e| bulk && crate::wrap_up::is_done(e));
     rows_inner(
         ui,
-        entries,
+        &listed,
+        &fyi,
         snapshot,
         Clock { now, asks },
-        bulk,
         review,
         None,
     )
@@ -502,7 +517,7 @@ fn expired_section(
     ui.add_space(space::LG);
     // A fixed id: the count changes as rows are restored or dismissed.
     let id = ui.make_persistent_id("envoy_expired");
-    if fold_header(ui, id, "Expired", expired.len()) {
+    if fold_header(ui, id, "Expired", expired.len(), false, |_| {}) {
         for entry in expired.iter().rev() {
             expired_row(ui, entry, now, ready, response);
         }
@@ -572,26 +587,39 @@ fn expiry_reason(entry: &ExpiredAsk) -> String {
     }
 }
 
-/// A collapsible section header (caret, caption, count), closed by default. Returns whether
-/// it is open.
-fn fold_header(ui: &mut Ui, id: egui::Id, title: &str, count: usize) -> bool {
+/// A collapsible section header (caret, caption, count, `trailing` controls), closed by
+/// default and opened by `reveal`. Returns whether it is open.
+fn fold_header(
+    ui: &mut Ui,
+    id: egui::Id,
+    title: &str,
+    count: usize,
+    reveal: bool,
+    trailing: impl FnOnce(&mut Ui),
+) -> bool {
     let t = tokens::of(ui);
     let mut state = CollapsingState::load_with_default_open(ui.ctx(), id, false);
+    if reveal {
+        state.set_open(true);
+    }
     let caret = if state.is_open() {
         icons::CARET_DOWN
     } else {
         icons::CARET_RIGHT
     };
-    let drawn = ui
-        .horizontal(|ui| {
-            ui.spacing_mut().item_spacing.x = space::SM;
-            kit::icon_text(ui, caret, 12.0, t.p.text_tertiary);
-            kit::section_header(ui, title, Some(&count.to_string()), |_| {});
-        })
-        .response;
-    // Registered after the labels, so it takes the click over them.
-    if ui
-        .interact(drawn.rect, id.with("toggle"), Sense::click())
+    // Claimed first, so the trailing buttons drawn over it keep their own clicks.
+    let (rect, toggle) =
+        ui.allocate_exact_size(vec2(ui.available_width(), height::SM), Sense::click());
+    let mut header = ui.new_child(
+        egui::UiBuilder::new()
+            .max_rect(rect)
+            .layout(Layout::left_to_right(Align::Center)),
+    );
+    header.style_mut().interaction.selectable_labels = false;
+    header.spacing_mut().item_spacing.x = space::SM;
+    kit::icon_text(&mut header, caret, 12.0, t.p.text_tertiary);
+    kit::section_header(&mut header, title, Some(&count.to_string()), trailing);
+    if toggle
         .on_hover_cursor(egui::CursorIcon::PointingHand)
         .clicked()
     {
@@ -601,12 +629,28 @@ fn fold_header(ui: &mut Ui, id: egui::Id, title: &str, count: usize) -> bool {
     state.is_open()
 }
 
+/// The focused card's key until it is scrolled to; a fold opens for it once, then the user
+/// can close it.
+fn unscrolled<'a>(focus: Option<Focus<'a>>) -> Option<&'a str> {
+    focus.filter(|f| f.scroll.get()).map(|f| f.key)
+}
+
+/// Whether the card with `key` is one of `entries`.
+fn holds_key<'a>(key: Option<&str>, entries: impl IntoIterator<Item = &'a Entry>) -> bool {
+    key.is_some_and(|key| {
+        entries
+            .into_iter()
+            .any(|e| e.report.as_ref().is_some_and(|r| item_key(r) == key))
+    })
+}
+
+/// `fyi` folds under FYI, with "Wrap up all".
 fn rows_inner(
     ui: &mut Ui,
     entries: &[Entry],
+    fyi: &[Entry],
     snapshot: &ClanSnapshot,
     clock: Clock<'_>,
-    bulk: bool,
     mut review: Option<&mut EnvoyReview<'_>>,
     focus: Option<Focus<'_>>,
 ) -> Response {
@@ -628,7 +672,8 @@ fn rows_inner(
             }
             if !snoozed.is_empty() {
                 let id = ui.make_persistent_id("snoozed_todos");
-                if fold_header(ui, id, "Snoozed", snoozed.len()) {
+                let reveal = holds_key(unscrolled(focus), snoozed.iter().copied());
+                if fold_header(ui, id, "Snoozed", snoozed.len(), reveal, |_| {}) {
                     for entry in snoozed {
                         todo_card(ui, entry, snapshot, clock, &mut response, focus);
                     }
@@ -636,34 +681,13 @@ fn rows_inner(
             }
             ui.add_space(space::LG);
         }
-        let entries: Vec<_> = entries
+        let current: Vec<_> = entries
             .iter()
             .filter(|e| e.report.as_ref().is_none_or(|r| !r.is_todo()))
             .collect();
-        if !entries.is_empty() {
-            let done: Vec<_> = entries
-                .iter()
-                .filter(|e| crate::wrap_up::is_done(e))
-                .map(|e| NodeId(e.node_id.clone()))
-                .collect();
-            kit::section_header(ui, "Reports", Some(&entries.len().to_string()), |ui| {
-                if bulk
-                    && ui
-                        .add_enabled(
-                            !done.is_empty(),
-                            kit::button(Kind::Ghost, &format!("Wrap up all ({})", done.len()))
-                                .small(),
-                        )
-                        .on_hover_text("Wrap up every done report")
-                        .clicked()
-                {
-                    response.wrap = done;
-                }
-            });
+        if !current.is_empty() {
+            kit::section_header(ui, "Reports", Some(&current.len().to_string()), |_| {});
         }
-        let (waiting, current): (Vec<_>, Vec<_>) = entries
-            .iter()
-            .partition(|e| bulk && crate::wrap_up::old_done(e, now));
         for entry in current {
             row(
                 ui,
@@ -675,11 +699,22 @@ fn rows_inner(
                 focus,
             );
         }
-        if !waiting.is_empty() {
+        if !fyi.is_empty() {
             ui.add_space(space::XS);
-            let id = ui.make_persistent_id("waiting_to_wrap");
-            if fold_header(ui, id, "Waiting to wrap", waiting.len()) {
-                for entry in waiting {
+            let id = ui.make_persistent_id("fyi");
+            let reveal = holds_key(unscrolled(focus), fyi);
+            let open = fold_header(ui, id, "FYI", fyi.len(), reveal, |ui| {
+                if kit::button(Kind::Ghost, &format!("Wrap up all ({})", fyi.len()))
+                    .small()
+                    .show(ui)
+                    .on_hover_text("Wrap up every done report in FYI")
+                    .clicked()
+                {
+                    response.wrap = fyi.iter().map(|e| NodeId(e.node_id.clone())).collect();
+                }
+            });
+            if open {
+                for entry in fyi {
                     row(
                         ui,
                         entry,
@@ -699,6 +734,94 @@ fn rows_inner(
     response
 }
 
+/// The Archived fold: reason, Restore, Dismiss, Wrap up.
+fn archived_section(
+    ui: &mut Ui,
+    archived: &[(Entry, ArchiveReason)],
+    snapshot: &ClanSnapshot,
+    clock: Clock<'_>,
+    focus: Option<Focus<'_>>,
+    response: &mut Response,
+) {
+    if archived.is_empty() {
+        return;
+    }
+    ui.add_space(space::LG);
+    // A fixed id: the count changes as rows are restored or dismissed.
+    let id = ui.make_persistent_id("archived");
+    let reveal = holds_key(unscrolled(focus), archived.iter().map(|(e, _)| e));
+    if fold_header(ui, id, "Archived", archived.len(), reveal, |_| {}) {
+        for (entry, reason) in archived {
+            archived_row(ui, entry, *reason, snapshot, clock, focus, response);
+        }
+    }
+}
+
+fn archived_row(
+    ui: &mut Ui,
+    entry: &Entry,
+    reason: ArchiveReason,
+    snapshot: &ClanSnapshot,
+    clock: Clock<'_>,
+    focus: Option<Focus<'_>>,
+    response: &mut Response,
+) {
+    let Some(report) = &entry.report else {
+        return;
+    };
+    let id = NodeId(entry.node_id.clone());
+    let lead = lead(entry, &id, snapshot);
+    let title = preview_line(&report.summary).unwrap_or_default();
+    let subtitle = meta(&[&entry.label, reason.label(), &clock.age(report)]);
+    let (glyph, _) = look(report);
+    ui.push_id(&report.id, |ui| {
+        let row = kit::row(
+            ui,
+            kit::Row {
+                title: &title,
+                subtitle: Some(&subtitle),
+                selected: false,
+                hovered: false,
+                height: 42.0,
+            },
+            |ui| {
+                kit::avatar(ui, Face::Icon(glyph), Tone::Neutral, 24.0);
+            },
+            |ui| {
+                if kit::button(Kind::Ghost, "Dismiss")
+                    .small()
+                    .show(ui)
+                    .on_hover_text("Acknowledge report")
+                    .clicked()
+                {
+                    response.dismiss_archived = Some(report.id.clone());
+                }
+                if kit::button(Kind::Ghost, "Restore")
+                    .small()
+                    .show(ui)
+                    .on_hover_text("Show this report in the list again")
+                    .clicked()
+                {
+                    response.restore_archived = Some(report.id.clone());
+                }
+                // A live dwarf's old done report: wrapping up needs no Restore first.
+                if reason == ArchiveReason::Done
+                    && kit::button(Kind::Ghost, "Wrap up")
+                        .small()
+                        .show(ui)
+                        .clicked()
+                {
+                    response.wrap = vec![id.clone()];
+                }
+            },
+        );
+        if row.clicked() && snapshot.node(lead).is_some() {
+            response.select = Some(lead.clone());
+        }
+        scroll_once(ui, &row, focus_of(focus, report));
+    });
+}
+
 // ---------------------------------------------------------------------------------------------
 // Cards and rows
 
@@ -714,15 +837,20 @@ fn card<R>(ui: &mut Ui, focus: Option<&Cell<bool>>, body: impl FnOnce(&mut Ui) -
         ui.spacing_mut().item_spacing.y = space::MD + 2.0;
         body(ui)
     });
-    if let Some(scroll) = focus
+    scroll_once(ui, &shown.response, focus);
+    shown.inner
+}
+
+/// Scrolls to `response` once, in a pass that draws it.
+fn scroll_once(ui: &Ui, response: &egui::Response, scroll: Option<&Cell<bool>>) {
+    if let Some(scroll) = scroll
         && scroll.get()
         && !ui.is_sizing_pass()
         && ui.is_visible()
     {
-        shown.response.scroll_to_me(Some(Align::Center));
+        response.scroll_to_me(Some(Align::Center));
         scroll.set(false);
     }
-    shown.inner
 }
 
 /// Avatar, title and meta line; returns the title's response (clickable when `link`).
@@ -834,7 +962,7 @@ fn todo_card(
                 tone,
                 glyph,
                 &entry.label,
-                &meta(&[&repo(node, snapshot), &clock.age(report)]),
+                &meta(&[&repo(node, snapshot), &clock.age(report), presence(false, node)]),
                 node.is_some(),
             );
             if head.clicked() {
@@ -983,11 +1111,7 @@ fn row(
         return;
     }
     let id = NodeId(entry.node_id.clone());
-    let lead = entry
-        .failure_run()
-        .and_then(|run| snapshot.run(run))
-        .and_then(|r| r.coordinator.as_ref())
-        .unwrap_or(&id);
+    let lead = lead(entry, &id, snapshot);
     let node = snapshot.node(lead);
     let target = Target {
         entry,
@@ -1006,6 +1130,15 @@ fn row(
     });
 }
 
+/// What clicking a report selects: a failed run's coordinator, else the reporter `id`.
+fn lead<'a>(entry: &Entry, id: &'a NodeId, snapshot: &'a ClanSnapshot) -> &'a NodeId {
+    entry
+        .failure_run()
+        .and_then(|run| snapshot.run(run))
+        .and_then(|r| r.coordinator.as_ref())
+        .unwrap_or(id)
+}
+
 /// A plain report and the node its actions go to.
 struct Target<'a> {
     entry: &'a Entry,
@@ -1016,6 +1149,17 @@ struct Target<'a> {
     lead: &'a NodeId,
     node: Option<&'a Node>,
     closed: bool,
+}
+
+/// "closed" or "parked" for a meta line.
+fn presence(closed: bool, node: Option<&Node>) -> &'static str {
+    if closed {
+        "closed"
+    } else if node.is_some_and(Node::is_parked) {
+        "parked"
+    } else {
+        ""
+    }
 }
 
 /// A question or blocker.
@@ -1033,7 +1177,7 @@ fn report_card(
         let meta = meta(&[
             &repo(target.node, snapshot),
             &clock.age(report),
-            if target.closed { "closed" } else { "" },
+            presence(target.closed, target.node),
         ]);
         let head = card_head(
             ui,
@@ -1103,7 +1247,8 @@ fn done_row(
             ui.add_space(space::XS);
             ui.vertical(|ui| {
                 ui.add_space(space::MD + 1.0);
-                kit::icon_text(ui, icons::CHECK_CIRCLE, 18.0, t.tone(Tone::Success));
+                let (glyph, tone) = look(target.report);
+                kit::icon_text(ui, glyph, 18.0, t.tone(tone));
             });
             ui.vertical(|ui| {
                 ui.set_width((ui.available_width() - DONE_ACTIONS_W).max(80.0));
@@ -1185,7 +1330,7 @@ fn done_meta(ui: &mut Ui, target: &Target, repo: &str, clock: Clock<'_>, respons
                 repo
             },
             &clock.age(target.report),
-            if target.closed { "closed" } else { "" },
+            presence(target.closed, target.node),
         ]);
         kit::text_line(ui, &format!(" · {rest}"), ty::SMALL, t.p.text_tertiary);
         if let Some(url) = &target.report.url {
@@ -1777,7 +1922,7 @@ mod tests {
     }
 
     #[test]
-    fn reports_window_opens_readable_closed_reports_with_links_and_dismissal() {
+    fn the_window_shows_readable_reports_with_links_and_dismissal() {
         use crate::control::server::now_ms;
         for kind in ["done", "question", "blocked"] {
             let report = crate::agent_reports::Report::new(
@@ -1793,22 +1938,28 @@ mod tests {
                 queued_at_ms: report.at_ms,
                 report: Some(report),
             }];
+            // No agent is live, so liveness is unknown and nothing archives as closed.
             let snapshot = ClanSnapshot::default();
-            let mut panel = Panel::default();
-            panel.open();
-            click_label("Please read this report", |ui| {
-                panel.show(ui.ctx(), &entries, &EnvoyAsks::default(), &snapshot, None)
-            });
-            let opened = click_label("https://example.com/report", |ui| {
-                panel.show(ui.ctx(), &entries, &EnvoyAsks::default(), &snapshot, None)
+            let mut panel = open_panel();
+            // Done reports fold under FYI.
+            let fyi: &[&str] = if kind == "done" { &["FYI"] } else { &[] };
+            let opened = click_labels(&[fyi, &["https://example.com/report"]].concat(), |ui| {
+                panel.show(
+                    ui.ctx(),
+                    &entries,
+                    &EnvoyAsks::default(),
+                    &Restores::default(),
+                    &snapshot,
+                    None,
+                )
             });
             assert_eq!(opened.open.as_deref(), Some("https://example.com/report"));
             assert_eq!(opened.open_node, Some(NodeId::terminal("gone")));
             // A done row shows its actions on hover; the card's `···` is the only one in rows.
             let (start, dismiss): (&[&str], &[&str]) = if kind == "done" {
                 (
-                    &["Please read this report", &more(), "Start dwarf"],
-                    &["Please read this report", &more(), "Dismiss"],
+                    &["FYI", "Please read this report", &more(), "Start dwarf"],
+                    &["FYI", "Please read this report", &more(), "Dismiss"],
                 )
             } else {
                 (&[&more(), "Start dwarf"], &["Dismiss"])
@@ -1833,55 +1984,229 @@ mod tests {
         }
     }
 
-    #[test]
-    fn reports_window_offers_individual_and_bulk_closed_report_dismissal() {
-        let entries: Vec<_> = ["closed-a", "closed-b", "live"]
-            .into_iter()
-            .map(|handle| {
+    /// A clan where only `live` handles have a live terminal.
+    fn clan(live: &[&str]) -> ClanSnapshot {
+        ClanSnapshot::build(
+            &crate::clan::ClanData {
+                terminals: live
+                    .iter()
+                    .map(|handle| crate::orca::Terminal {
+                        handle: (*handle).into(),
+                        connected: true,
+                        ..Default::default()
+                    })
+                    .collect(),
+                ..Default::default()
+            },
+            10,
+        )
+    }
+
+    fn reports(specs: &[(&str, &str, i64)]) -> Vec<Entry> {
+        specs
+            .iter()
+            .map(|(handle, kind, at_ms)| {
+                let mut args =
+                    serde_json::json!({"kind": kind, "summary": format!("{kind} from {handle}")});
+                if *kind == "todo" {
+                    args["action"] = "gcloud auth login".into();
+                }
                 let report = crate::agent_reports::Report::new(
-                    &serde_json::json!({"kind":"done", "summary":"Finished"}),
+                    &args,
                     crate::review::mark::Origin {
-                        terminal_handle: Some(handle.into()),
+                        terminal_handle: Some((*handle).into()),
                         ..Default::default()
                     },
-                    crate::control::server::now_ms(),
+                    *at_ms,
                 )
                 .unwrap();
                 Entry {
                     node_id: report.node_id.clone(),
-                    handle: handle.into(),
-                    label: report.label.clone(),
+                    handle: (*handle).into(),
+                    label: format!("Dwarf {handle}"),
                     slot: 0,
-                    queued_at_ms: 1,
+                    queued_at_ms: *at_ms,
                     report: Some(report),
                 }
             })
-            .collect();
-        let snapshot = ClanSnapshot::build(
-            &crate::clan::ClanData {
-                terminals: vec![crate::orca::Terminal {
-                    handle: "live".into(),
-                    connected: true,
-                    ..Default::default()
-                }],
-                ..Default::default()
-            },
-            10,
-        );
+            .collect()
+    }
+
+    #[test]
+    fn closed_dwarves_and_old_done_reports_archive_with_restore_dismiss_and_wrap_up() {
         let now = crate::control::server::now_ms();
-        let single = click_labels(&["Finished", &more(), "Dismiss"], |ui| {
-            rows_at(ui, &entries, &EnvoyAsks::default(), &snapshot, now, true)
-        });
-        assert_eq!(single.acknowledge, vec![NodeId::terminal("closed-a")]);
+        let entries = reports(&[
+            ("live", "question", now - HOUR),
+            ("closed", "question", now - 2 * DAY_MS),
+            ("recent", "done", now - HOUR),
+            ("old", "done", now - 5 * DAY_MS),
+        ]);
+        let snapshot = clan(&["live", "recent", "old"]);
+        let id = |i: usize| entries[i].report.as_ref().unwrap().id.clone();
         let mut panel = open_panel();
-        // The header's `···` is drawn first.
-        let bulk = click_labels(&[&more(), "Dismiss all closed (2)"], |ui| {
-            panel.show(ui.ctx(), &entries, &EnvoyAsks::default(), &snapshot, None)
+        let mut show = |ui: &mut Ui| {
+            panel.show(
+                ui.ctx(),
+                &entries,
+                &EnvoyAsks::default(),
+                &Restores::default(),
+                &snapshot,
+                None,
+            )
+        };
+        let output = after_clicks(&["FYI", "ARCHIVED"], |ui| {
+            show(ui);
         });
-        assert_eq!(
-            bulk.acknowledge,
-            vec![NodeId::terminal("closed-a"), NodeId::terminal("closed-b")]
+        let drawn = texts(&output);
+        for text in [
+            "Dwarf closed · dwarf closed · age 2d",
+            "Dwarf old · done · age 5d",
+            "Wrap up all (1)",
+        ] {
+            assert!(drawn.iter().any(|t| t == text), "{text:?} is not drawn");
+        }
+        let y = |text| text_center(&output, text).unwrap().y;
+        assert!(y("question from live") < y("FYI"));
+        assert!(y("done from recent") < y("ARCHIVED"));
+        assert!(y("ARCHIVED") < y("question from closed"));
+        assert!(
+            !drawn
+                .iter()
+                .any(|t| t.starts_with("Wrap up all (") && t != "Wrap up all (1)"),
+            "Wrap up all counts FYI only"
         );
+
+        let restored = click_labels(&["ARCHIVED", "Restore"], &mut show);
+        assert_eq!(restored.restore_archived, Some(id(1)));
+        let dismissed = click_labels(&["ARCHIVED", "Dismiss"], &mut show);
+        assert_eq!(dismissed.dismiss_archived, Some(id(1)));
+        assert!(dismissed.acknowledge.is_empty(), "never by node");
+        let wrapped = click_labels(&["ARCHIVED", "Wrap up"], &mut show);
+        assert_eq!(
+            wrapped.wrap,
+            [NodeId::terminal("old")],
+            "a Done row wraps up"
+        );
+        let all = click_labels(&["Wrap up all (1)"], &mut show);
+        assert_eq!(all.wrap, [NodeId::terminal("recent")]);
+        // No bulk dismissal: closed sessions archive themselves.
+        let menu = after_clicks(&[&more()], |ui| {
+            show(ui);
+        });
+        assert!(text_center(&menu, "Acknowledge older than 24 h").is_some());
+        assert!(!texts(&menu).iter().any(|t| t.starts_with("Dismiss all")));
+    }
+
+    /// The header's count badge: the digits drawn level with the "Reports" title.
+    fn header_count(output: &egui::FullOutput) -> String {
+        let title = text_center(output, "Reports").unwrap();
+        crate::ui::test_util::shapes(output)
+            .into_iter()
+            .find_map(|shape| match shape {
+                egui::Shape::Text(t)
+                    if t.galley.text().chars().all(|c| c.is_ascii_digit())
+                        && (t.pos.y + t.galley.size().y / 2.0 - title.y).abs() < 4.0
+                        && t.pos.x > title.x =>
+                {
+                    Some(t.galley.text().to_owned())
+                }
+                _ => None,
+            })
+            .unwrap()
+    }
+
+    #[test]
+    fn archived_reports_leave_the_header_count_and_a_restore_survives_a_frame() {
+        let now = crate::control::server::now_ms();
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join(crate::attention::FILE);
+        let mut store =
+            crate::agent_reports::Store::open(&path.with_file_name(crate::agent_reports::FILE))
+                .unwrap();
+        for entry in reports(&[
+            ("live", "question", now - HOUR),
+            ("closed", "blocked", now - DAY_MS),
+        ]) {
+            store.accept(entry.report.unwrap()).unwrap();
+        }
+        drop(store);
+        let mut queue = crate::attention::AttentionQueue::load(path.clone());
+        let snapshot = clan(&["live"]);
+        let mut panel = open_panel();
+        let mut panel_for_click = open_panel();
+        let mut frame = |queue: &crate::attention::AttentionQueue| {
+            after_clicks(&[], |ui| {
+                panel.show(
+                    ui.ctx(),
+                    queue.ordered_entries(),
+                    queue.asks(),
+                    queue.restores(),
+                    &snapshot,
+                    None,
+                );
+            })
+        };
+        let output = frame(&queue);
+        assert_eq!(header_count(&output), "1");
+        let response = click_labels(&["ARCHIVED", "Restore"], |ui| {
+            panel_for_click.show(
+                ui.ctx(),
+                queue.ordered_entries(),
+                queue.asks(),
+                queue.restores(),
+                &snapshot,
+                None,
+            )
+        });
+        let id = response.restore_archived.unwrap();
+        queue.restore_archived(&id, now).unwrap();
+        let output = frame(&queue);
+        assert_eq!(header_count(&output), "2");
+        assert!(text_center(&output, "ARCHIVED").is_none());
+        assert!(text_center(&output, "blocked from closed").is_some());
+        let reloaded = crate::attention::AttentionQueue::load(path);
+        let output = frame(&reloaded);
+        assert_eq!(header_count(&output), "2", "the restore survives a reload");
+    }
+
+    #[test]
+    fn parked_dwarves_read_parked_on_cards_and_todos() {
+        let now = crate::control::server::now_ms();
+        let mut entries = reports(&[("napping", "question", now - HOUR)]);
+        entries.append(&mut reports(&[("dozing", "todo", now - HOUR)]));
+        let mut snapshot = clan(&["napping", "dozing"]);
+        for node in &mut snapshot.nodes {
+            node.parked_at_ms = Some(now - DAY_MS);
+        }
+        let output = after_clicks(&[], |ui| {
+            rows_at(ui, &entries, &EnvoyAsks::default(), &snapshot, now, true);
+        });
+        let parked = texts(&output)
+            .into_iter()
+            .filter(|t| t.ends_with("· parked"))
+            .count();
+        assert_eq!(parked, 2, "{:?}", texts(&output));
+    }
+
+    #[test]
+    fn focusing_an_archived_report_opens_its_fold() {
+        let now = crate::control::server::now_ms();
+        let entries = reports(&[("closed", "question", now - HOUR)]);
+        let snapshot = clan(&["live"]);
+        let mut panel = Panel::default();
+        panel.open_envoy_item(&entries[0].report.as_ref().unwrap().id);
+        let output = after_clicks(&[], |ui| {
+            panel.show(
+                ui.ctx(),
+                &entries,
+                &EnvoyAsks::default(),
+                &Restores::default(),
+                &snapshot,
+                None,
+            );
+        });
+        assert!(text_center(&output, "question from closed").is_some());
+        assert!(!panel.scroll_to_item, "the scroll landed");
     }
 
     fn report_entry(params: serde_json::Value, at_ms: i64) -> Entry {
@@ -1980,7 +2305,7 @@ mod tests {
 
     #[test]
     fn sort_orders_reports_by_priority_or_last_activity() {
-        // The window draws at the real time: a done report over a day old waits to wrap.
+        // The window draws at the real time.
         let now = crate::control::server::now_ms();
         let mut ask = envoy_entry();
         let report = ask.report.as_mut().unwrap();
@@ -2024,16 +2349,30 @@ mod tests {
             ["Old question", "Recent done", "Busy ask?"]
         );
 
-        let entries = &[entries[0].clone(), entries[2].clone()];
+        // Done reports fold under FYI, so the sort is checked on two questions.
+        let entries = &[
+            entries[0].clone(),
+            report_entry(
+                serde_json::json!({"kind":"question", "summary":"New question"}),
+                now - HOUR,
+            ),
+        ];
         let snapshot = ClanSnapshot::default();
         let mut panel = open_panel();
         for (label, sort, first, second) in [
-            ("Oldest", Sort::Oldest, "Old question", "Recent done"),
-            ("Newest", Sort::Newest, "Recent done", "Old question"),
-            ("Priority", Sort::Priority, "Old question", "Recent done"),
+            ("Oldest", Sort::Oldest, "Old question", "New question"),
+            ("Newest", Sort::Newest, "New question", "Old question"),
+            ("Priority", Sort::Priority, "Old question", "New question"),
         ] {
             let output = after_clicks(&[label], |ui| {
-                panel.show(ui.ctx(), entries, &asks, &snapshot, None);
+                panel.show(
+                    ui.ctx(),
+                    entries,
+                    &asks,
+                    &Restores::default(),
+                    &snapshot,
+                    None,
+                );
             });
             assert_eq!(panel.sort, sort);
             let y = |text| text_center(&output, text).unwrap().y;
@@ -2069,8 +2408,9 @@ mod tests {
         let target = (idle.report.id.clone(), idle.revision().to_owned());
         let mut asks = EnvoyAsks::default();
         asks.expired.push(idle);
-        let mut show =
-            |ui: &mut Ui, asks: &EnvoyAsks| panel.show(ui.ctx(), &[], asks, &snapshot, None);
+        let mut show = |ui: &mut Ui, asks: &EnvoyAsks| {
+            panel.show(ui.ctx(), &[], asks, &Restores::default(), &snapshot, None)
+        };
         let restored = click_labels(&["EXPIRED", "Restore"], |ui| show(ui, &asks));
         assert_eq!(restored.restore_expired, Some(target.clone()));
         assert!(restored.dismiss_expired.is_none());
@@ -2127,13 +2467,13 @@ mod tests {
         let mut panel = open_panel();
         let snapshot = ClanSnapshot::default();
         let output = after_clicks(&["EXPIRED"], |ui| {
-            panel.show(ui.ctx(), &[], &asks, &snapshot, None);
+            panel.show(ui.ctx(), &[], &asks, &Restores::default(), &snapshot, None);
         });
         let y = |text| text_center(&output, text).unwrap().y;
         assert!(y("Newer?") < y("Older?"));
         // The first Dismiss is the newer row's; drop it as the store would.
         let output = after_clicks(&["EXPIRED", "Dismiss"], |ui| {
-            let response = panel.show(ui.ctx(), &[], &asks, &snapshot, None);
+            let response = panel.show(ui.ctx(), &[], &asks, &Restores::default(), &snapshot, None);
             if let Some((id, revision)) = response.dismiss_expired {
                 asks.expired
                     .retain(|e| e.report.id != id || e.revision() != revision);
@@ -2169,8 +2509,14 @@ mod tests {
                         inbox: &inbox,
                         dry_run: true,
                     });
-                    let response =
-                        panel.show(ui.ctx(), &[], &asks, &ClanSnapshot::default(), review);
+                    let response = panel.show(
+                        ui.ctx(),
+                        &[],
+                        &asks,
+                        &Restores::default(),
+                        &ClanSnapshot::default(),
+                        review,
+                    );
                     clicked += usize::from(
                         response.dismiss_expired.is_some() || response.restore_expired.is_some(),
                     );
@@ -2206,31 +2552,34 @@ mod tests {
         let mut queue =
             crate::attention::AttentionQueue::load(dir.path().join(crate::attention::FILE));
         let snapshot = ClanSnapshot::default();
-        let reports = |queue: &crate::attention::AttentionQueue| {
-            queue
-                .ordered_entries()
-                .iter()
-                .filter(|e| e.report.is_some())
-                .count()
-        };
-        assert_eq!(reports(&queue), 0);
-        let mut panel = Panel::default();
-        panel.open();
+        let mut panel = open_panel();
         let output = after_clicks(&["EXPIRED"], |ui| {
             panel.show(
                 ui.ctx(),
                 queue.ordered_entries(),
                 queue.asks(),
+                &Restores::default(),
                 &snapshot,
                 None,
             );
         });
         assert!(text_center(&output, "No pending reports.").is_some());
         assert!(text_center(&output, "Ship it?").is_some());
+        assert_eq!(header_count(&output), "0");
 
         queue.restore_expired(&id, &revision, 3).unwrap();
         assert!(queue.expired().is_empty());
-        assert_eq!(reports(&queue), 1);
+        let output = after_clicks(&[], |ui| {
+            panel.show(
+                ui.ctx(),
+                queue.ordered_entries(),
+                queue.asks(),
+                &Restores::default(),
+                &snapshot,
+                None,
+            );
+        });
+        assert_eq!(header_count(&output), "1");
         assert_eq!(queue.ordered_entries()[0].report.as_ref().unwrap().id, id);
 
         expire();
@@ -2241,12 +2590,8 @@ mod tests {
     }
 
     #[test]
-    fn panel_opens_toggles_and_focuses_an_item() {
+    fn panel_opens_and_focuses_an_item() {
         let mut panel = Panel::default();
-        panel.toggle();
-        assert!(panel.open);
-        panel.toggle();
-        assert!(!panel.open);
         panel.open();
         assert!(panel.open && panel.focus.is_none());
         panel.close();
@@ -2263,6 +2608,7 @@ mod tests {
                 ui.ctx(),
                 &[],
                 &EnvoyAsks::default(),
+                &Restores::default(),
                 &ClanSnapshot::default(),
                 None,
             )
@@ -2287,7 +2633,8 @@ mod tests {
             serde_json::json!({"kind":"done", "summary":"Shipped"}),
             NOW,
         )];
-        let draw = |ui: &mut Ui| rows_at(ui, &entries, &EnvoyAsks::default(), &snapshot, NOW, true);
+        let draw =
+            |ui: &mut Ui| rows_at(ui, &entries, &EnvoyAsks::default(), &snapshot, NOW, false);
         let output = after_clicks(&[], |ui| {
             draw(ui);
         });
@@ -2351,7 +2698,7 @@ mod tests {
                         &EnvoyAsks::default(),
                         &ClanSnapshot::default(),
                         NOW,
-                        true,
+                        false,
                     );
                 },
             );
@@ -2386,7 +2733,7 @@ mod tests {
                 .filter(|t| t.contains("widget ID"))
                 .collect::<Vec<_>>()
         };
-        let cards = after_clicks(&["D1"], |ui| {
+        let cards = after_clicks(&["FYI", "D1"], |ui| {
             rows_at(
                 ui,
                 &entries,
@@ -2399,15 +2746,21 @@ mod tests {
         assert!(text_center(&cards, "Wrap up").is_some());
         assert_eq!(clashes(&cards), Vec::<String>::new());
         let mut panel = open_panel();
-        let window = after_clicks(&[], |ui| {
+        // The window draws at the real time, so every plain report but the live question
+        // archives.
+        let snapshot = clan(&["Q", "D2"]);
+        let window = after_clicks(&["ARCHIVED"], |ui| {
             panel.show(
                 ui.ctx(),
-                &entries[2..],
+                &entries,
                 &EnvoyAsks::default(),
-                &ClanSnapshot::default(),
+                &Restores::default(),
+                &snapshot,
                 None,
             );
         });
+        assert!(text_center(&window, "D2").is_some());
+        assert!(text_center(&window, "D1").is_some());
         assert_eq!(clashes(&window), Vec::<String>::new());
     }
 }

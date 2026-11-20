@@ -14,6 +14,22 @@ const MINUTE: i64 = 60_000;
 const HOUR: i64 = 60 * MINUTE;
 const DAY: i64 = 24 * HOUR;
 const NOW: i64 = 30 * DAY;
+const LIVE: Reporter = Reporter {
+    live: Some(true),
+    envoy: false,
+};
+const CLOSED: Reporter = Reporter {
+    live: Some(false),
+    envoy: false,
+};
+const UNKNOWN: Reporter = Reporter {
+    live: None,
+    envoy: false,
+};
+const ENVOY: Reporter = Reporter {
+    live: Some(true),
+    envoy: true,
+};
 
 #[derive(Default)]
 struct World {
@@ -216,8 +232,8 @@ fn envoy_asks_count_once_until_answered_whether_or_not_the_envoy_is_live() {
 
     let report = w.entries[0].report.as_mut().unwrap();
     report.node_id = "role:envoy".into();
-    assert!(report_needs_karl(report, false, NOW));
-    assert!(!report_archivable(report, false, NOW));
+    assert!(report_needs_karl(report, Reporter::default(), NOW));
+    assert_eq!(archive_reason(report, CLOSED, NOW), None);
     assert_eq!(w.keys(), vec![key]);
 
     let report = w.entries[0].report.as_mut().unwrap();
@@ -225,9 +241,10 @@ fn envoy_asks_count_once_until_answered_whether_or_not_the_envoy_is_live() {
         answer: "yes".into(),
         text: String::new(),
     });
-    assert!(!report_needs_karl(report, false, NOW));
-    assert!(
-        !report_archivable(report, false, NOW),
+    assert!(!report_needs_karl(report, Reporter::default(), NOW));
+    assert_eq!(
+        archive_reason(report, CLOSED, NOW),
+        None,
         "the answer still awaits delivery"
     );
     assert!(w.keys().is_empty());
@@ -404,7 +421,10 @@ fn dwarf_reports_need_a_live_node_and_run_failures_age_out() {
         ])
     );
     let closed = &w.entries[1].report.as_ref().unwrap();
-    assert!(report_archivable(closed, false, NOW));
+    assert_eq!(
+        archive_reason(closed, CLOSED, NOW),
+        Some(ArchiveReason::Closed)
+    );
     let summary = w.summary();
     let failure = summary.items.iter().find(|i| i.key == failures[0]).unwrap();
     assert_eq!(failure.target, NeedsTarget::Node(NodeId::king()));
@@ -434,5 +454,153 @@ fn envoy_items_come_first_then_urgent_then_oldest() {
             old_dwarf,
             "gate:run-1:g1".to_owned(),
         ]
+    );
+}
+
+fn run_failure(at_ms: i64) -> Report {
+    let mut report = plain("blocked", "ignored", at_ms);
+    report.node_id = "run-failures:run-1".into();
+    report
+}
+
+#[test]
+fn archive_reasons_hold_at_their_thresholds() {
+    let reason = archive_reason;
+    let done = |age| plain("done", "a", NOW - age);
+    assert_eq!(
+        reason(&done(HOUR), CLOSED, NOW),
+        Some(ArchiveReason::Closed),
+        "a closed dwarf's done report archives at once"
+    );
+    assert_eq!(
+        reason(&plain("question", "a", NOW - MINUTE), CLOSED, NOW),
+        Some(ArchiveReason::Closed)
+    );
+    assert_eq!(reason(&done(3 * DAY - 1), LIVE, NOW), None);
+    assert_eq!(reason(&done(3 * DAY), LIVE, NOW), Some(ArchiveReason::Done));
+    assert_eq!(reason(&run_failure(NOW - (3 * DAY - 1)), CLOSED, NOW), None);
+    assert_eq!(
+        reason(&run_failure(NOW - 3 * DAY), UNKNOWN, NOW),
+        Some(ArchiveReason::RunFailure)
+    );
+    let envoy = plain("blocked", "envoy", NOW - (3 * DAY - 1));
+    assert_eq!(reason(&envoy, ENVOY, NOW), None);
+    assert!(report_needs_karl(&envoy, ENVOY, NOW));
+    let envoy = plain("blocked", "envoy", NOW - 3 * DAY);
+    assert_eq!(reason(&envoy, ENVOY, NOW), Some(ArchiveReason::EnvoyReport));
+    assert!(!report_needs_karl(&envoy, ENVOY, NOW));
+    assert_eq!(
+        reason(&plain("question", "a", NOW - 9 * DAY), LIVE, NOW),
+        None,
+        "a live dwarf's question waits however old"
+    );
+    let mut snoozed = plain("todo", "a", NOW - 9 * DAY);
+    snoozed.snoozed_until_ms = Some(NOW + HOUR);
+    assert_eq!(reason(&snoozed, LIVE, NOW), None);
+    assert_eq!(reason(&snoozed, CLOSED, NOW), Some(ArchiveReason::Closed));
+    assert_eq!(
+        reason(&plain("question", "a", NOW - 9 * DAY), UNKNOWN, NOW),
+        None,
+        "unknown liveness never reads as closed"
+    );
+    assert_eq!(
+        reason(&done(3 * DAY), UNKNOWN, NOW),
+        Some(ArchiveReason::Done)
+    );
+    for mut item in [ask(NOW - 9 * DAY), stuck(NOW - 9 * DAY)] {
+        assert_eq!(reason(&item, CLOSED, NOW), None);
+        item.acknowledged = true;
+        assert_eq!(reason(&item, CLOSED, NOW), None);
+    }
+    let mut acknowledged = done(9 * DAY);
+    acknowledged.acknowledged = true;
+    assert_eq!(reason(&acknowledged, CLOSED, NOW), None);
+}
+
+#[test]
+fn no_report_is_both_needed_and_archived() {
+    let ages = [0, 3 * DAY - 1, 3 * DAY, 40 * DAY];
+    let reporters = [
+        LIVE,
+        CLOSED,
+        UNKNOWN,
+        ENVOY,
+        Reporter {
+            live: Some(false),
+            envoy: true,
+        },
+    ];
+    for kind in ["done", "question", "blocked", "todo"] {
+        for age in ages {
+            for reporter in reporters {
+                let mut reports = vec![plain(kind, "a", NOW - age), run_failure(NOW - age)];
+                reports[1].kind = kind.into();
+                let mut snoozed = plain(kind, "a", NOW - age);
+                snoozed.snoozed_until_ms = Some(NOW + HOUR);
+                reports.push(snoozed);
+                for report in &reports {
+                    assert!(
+                        !(report_needs_karl(report, reporter, NOW)
+                            && archive_reason(report, reporter, NOW).is_some()),
+                        "{kind} {age} {reporter:?} {}",
+                        report.node_id
+                    );
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn parked_dwarves_leave_the_needs_summary_but_stay_listed() {
+    let mut w = World::default();
+    w.node("parked", NodeKind::Terminal, true);
+    w.node("awake", NodeKind::Terminal, true);
+    let node = w.snapshot.nodes.iter_mut().find(|n| n.label == "parked");
+    node.unwrap().parked_at_ms = Some(NOW - DAY);
+    let parked = w.report(plain("question", "parked", NOW - HOUR));
+    let awake = w.report(plain("question", "awake", NOW - HOUR));
+    assert_eq!(w.keys(), vec![awake]);
+    let report = w.entries[0].report.as_ref().unwrap();
+    assert_eq!(format!("report:{}", report.id), parked);
+    let reporter = Reporter::of(&w.snapshot, &report.node_id);
+    assert_eq!(reporter, LIVE, "parking keeps the terminal live");
+    assert_eq!(archive_reason(report, reporter, NOW), None);
+}
+
+#[test]
+fn the_envoys_own_reports_stop_needing_the_user_after_three_days() {
+    let mut w = World::default();
+    w.node("envoy", NodeKind::Envoy, true);
+    let fresh = w.report(plain("blocked", "envoy", NOW - (3 * DAY - MINUTE)));
+    assert_eq!(w.keys(), vec![fresh]);
+    w.entries[0].report.as_mut().unwrap().at_ms = NOW - 3 * DAY;
+    assert!(w.keys().is_empty());
+    let report = w.entries[0].report.as_ref().unwrap();
+    assert_eq!(
+        archive_reason(report, Reporter::of(&w.snapshot, &report.node_id), NOW),
+        Some(ArchiveReason::EnvoyReport)
+    );
+}
+
+#[test]
+fn liveness_is_unknown_until_some_agent_is_live() {
+    let mut w = World::default();
+    w.node("gone", NodeKind::Terminal, false);
+    assert_eq!(Reporter::of(&w.snapshot, "term:gone"), UNKNOWN);
+    assert_eq!(Reporter::of(&ClanSnapshot::default(), "term:x"), UNKNOWN);
+    w.node("here", NodeKind::Terminal, true);
+    assert_eq!(Reporter::of(&w.snapshot, "term:gone"), CLOSED);
+    assert_eq!(Reporter::of(&w.snapshot, "term:missing"), CLOSED);
+    assert_eq!(Reporter::of(&w.snapshot, "term:here"), LIVE);
+}
+
+#[test]
+fn an_unknown_archive_reason_reads_as_other() {
+    let reason: ArchiveReason = serde_json::from_value(json!("from_a_newer_build")).unwrap();
+    assert_eq!(reason, ArchiveReason::Other);
+    assert_eq!(
+        serde_json::to_value(ArchiveReason::EnvoyReport).unwrap(),
+        json!("envoy_report")
     );
 }

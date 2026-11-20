@@ -1703,6 +1703,7 @@ impl eframe::App for StrongholdApp {
             ui.ctx(),
             self.attention.ordered_entries(),
             self.attention.asks(),
+            self.attention.restores(),
             self.snapshot.as_ref().unwrap_or(&ClanSnapshot::default()),
             Some(crate::ui::agent_reports::EnvoyReview {
                 panel: &mut self.envoy_panel,

@@ -48,7 +48,7 @@ Every tool returns a compact, chat-ready text block. Most also return `structure
 | Tool | Arguments | Control method | Hints |
 |---|---|---|---|
 | `clan_status` | – | `status`, `agents` ×4, `quotas` | read-only |
-| `attention_queue` | `sort` (`priority` \| `newest` \| `oldest`), `include_expired` (default false) | `attention_queue` (saved queue when the app is down) | read-only |
+| `attention_queue` | `sort` (`priority` \| `newest` \| `oldest`), `include_expired`, `include_archived` (both default false) | `attention_queue` (saved queue when the app is down) | read-only |
 | `list_agents` | `state`, `kind` (string or list), `run`, `repo`, `needs_input`, `live`, `parked`, `include_history` (default false), `text`, `limit` (default 50, max 500) | `agents` | read-only |
 | `get_agent` | `id`, `lines` (default 40) | `agent` | read-only |
 | `send_to_agent` | `id`, `text`, `submit` (default true) | `send` | destructive |
@@ -108,6 +108,7 @@ within each group. Reports include `kind`, `summary`, `url`, `agent_label`, `age
 orders reports by last activity instead. `expired_count` counts expired Envoy asks (text:
 `Expired Envoy asks: n (Reports → Expired)`); `include_expired: true` lists them as `expired`
 (see [Envoy ask lifecycle](envoy-gateway.md#envoy-ask-lifecycle)).
+
 Their legacy `slot: 0` is not an Audience assignment. A dwarf with both a report and a
 manual slot appears in both sections; the report never replaces its slot. Empty sections
 are `[]`. Reports remain available until acknowledged, replaced or cleared by their
@@ -115,6 +116,19 @@ lifecycle, but do not move dwarves into the Audience room or override PR review 
 Reads work before the first Orca poll and from saved files while the app is down. A newer
 MCP process also separates an older window's combined entries into these sections.
 The King reads this tool when the user asks for status; it does not relay results unasked.
+
+Archived reports leave `reports`: a closed dwarf's, and run failures, the Envoy's own
+reports and done reports 3+ days old. `archived_count` counts them (text: `Archived
+reports: n (Reports → Archived)`), and `include_archived: true` lists them as `archived`,
+each with `archive_reason` (`closed`, `run_failure`, `envoy_report` or `done`). The user
+restores them in Reports → Archived. When the saved-data read's Orca poll fails, no dwarf
+reads as closed, and only the age rules apply. That read also doesn't recognise the Envoy's
+session or a plain terminal, so their reports may be archived differently than in the app.
+A parked dwarf's report stays in `reports` with `parked: true`.
+
+Retention: after 30 days the app acknowledges archived run failures (counted from
+archiving) and closed dwarves' reports (counted from the report); never a live dwarf's done
+report.
 
 The Automations button in the top bar (also in the command palette) shows schedules, targets,
 next run, and five recent runs per automation. Reads run in the background once a minute;
@@ -179,10 +193,12 @@ or unknown work is shown before any close. Merged worktree paths queue in
 remove them, after another safety check. Wrap-up uses `git worktree remove` to keep branches;
 Orca's ordinary removal also attempts branch deletion. Park uses the usual parking path.
 
-The sidebar also offers **Wrap up all done (n)** and **Acknowledge older than 24 h** (done
-reports only). Older done cards fold under **Waiting to wrap**; questions and blockers stay
-above them. A green ↗ badge in the hold means **Ready to wrap**: idle with a done report and
-fresh evidence of a clean worktree that is merged, or pushed with no open PR.
+In the Reports window, done reports under 3 days fold under **FYI**, whose header offers
+**Wrap up all (n)**; the window's ··· menu offers **Acknowledge older than 24 h** (done
+reports only). Archived reports wait under **Archived** with Restore and Dismiss; an old
+done report from a live dwarf also offers Wrap up. A green ↗ badge in the hold means **Ready
+to wrap**: idle with a done report and fresh evidence of a clean worktree that is merged, or
+pushed with no open PR.
 
 Credential, permission and setup steps use `report_to_karl` with `kind: todo` and `action`,
 including passkeys in another app. The report supplies the notification; wait for Done without

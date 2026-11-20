@@ -526,11 +526,12 @@ fn attention(shooter: &Shooter, dark: bool) {
     });
     let mut panel = ui::agent_reports::Panel::default();
     panel.open();
+    let restores = Default::default();
     let ctx = context(dark);
     let mut capture = shooter.capture(&ctx, [640, 720]);
     let mut draw = |ui: &mut egui::Ui| {
         egui::CentralPanel::default().show(ui, |_| {});
-        panel.show(ui.ctx(), &entries, &asks, &snapshot, None);
+        panel.show(ui.ctx(), &entries, &asks, &restores, &snapshot, None);
     };
     capture.idle(0.9, &mut draw);
     shooter.save(&mut capture, "attention-window", dark);

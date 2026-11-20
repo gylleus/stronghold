@@ -2,6 +2,8 @@
 
 use std::collections::{BTreeSet, HashSet};
 
+use serde::{Deserialize, Serialize};
+
 use crate::{
     agent_reports::{EnvoyAsks, EnvoyItemKind, Report},
     attention::Entry,
@@ -9,14 +11,19 @@ use crate::{
         drafts::{Draft, DraftKind, DraftStatus},
         requests::{Request, Status, attention as request_attention},
     },
-    model::{ClanSnapshot, NodeId, NodeKind},
+    model::{ClanSnapshot, Node, NodeId, NodeKind},
     notify::Severity,
     orca::gates::Gate,
     ui::clan_view::{format_age, preview_line},
+    wrap_up::DAY_MS,
 };
 
 /// A run-failure summary stops needing the user after this long.
-pub const RUN_FAILURE_MAX_AGE_MS: i64 = 3 * 24 * 3_600_000;
+pub const RUN_FAILURE_MAX_AGE_MS: i64 = 3 * DAY_MS;
+/// The Envoy's own report stops needing the user after this long.
+pub const ENVOY_REPORT_MAX_AGE_MS: i64 = 3 * DAY_MS;
+/// A done report this old is archived.
+pub const DONE_MAX_AGE_MS: i64 = 3 * DAY_MS;
 /// An Envoy ask this close to its deadline is urgent.
 const URGENT_DEADLINE_MS: i64 = 3_600_000;
 
@@ -193,9 +200,39 @@ pub fn is_run_failure(report: &Report) -> bool {
     report.node_id.starts_with(super::failures::NODE_PREFIX)
 }
 
-/// Envoy items until acknowledged, asks until answered; other reports while their node is live, or run
-/// failures under 3 days; never a done report or a snoozed todo.
-pub fn report_needs_karl(report: &Report, node_live: bool, now_ms: i64) -> bool {
+/// What a report's node tells the rules.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Reporter {
+    /// `None` when the poll proves nothing about liveness.
+    pub live: Option<bool>,
+    /// The node is the Envoy's session.
+    pub envoy: bool,
+}
+
+impl Reporter {
+    /// With no agent live, the clan predates a successful poll or Orca is unreachable, so
+    /// liveness is unknown.
+    pub fn new(any_live: bool, live: bool, envoy: bool) -> Self {
+        Self {
+            live: any_live.then_some(live),
+            envoy,
+        }
+    }
+
+    /// The node `id` as `snapshot` shows it.
+    pub fn of(snapshot: &ClanSnapshot, id: &str) -> Self {
+        let node = snapshot.node(&NodeId(id.to_owned()));
+        Self::new(
+            snapshot.agent_nodes().any(|n| n.live),
+            node.is_some_and(|n| n.live),
+            node.is_some_and(|n| n.kind == NodeKind::Envoy),
+        )
+    }
+}
+
+/// Envoy items until acknowledged, asks until answered; run failures, and other reports
+/// while their node is live, until archived; never a done report or a snoozed todo.
+pub fn report_needs_karl(report: &Report, reporter: Reporter, now_ms: i64) -> bool {
     if report.acknowledged {
         return false;
     }
@@ -204,17 +241,51 @@ pub fn report_needs_karl(report: &Report, node_live: bool, now_ms: i64) -> bool 
     }
     report.needs_input()
         && !(report.is_todo() && report.snoozed(now_ms))
-        && if is_run_failure(report) {
-            now_ms - report.at_ms < RUN_FAILURE_MAX_AGE_MS
-        } else {
-            node_live
-        }
+        && (is_run_failure(report) || reporter.live == Some(true))
+        && archive_reason(report, reporter, now_ms).is_none()
 }
 
-/// Plain reports that no longer need the user; never Envoy items, whose answered asks wait
-/// unacknowledged for delivery.
-pub fn report_archivable(report: &Report, node_live: bool, now_ms: i64) -> bool {
-    report.envoy.is_none() && !report_needs_karl(report, node_live, now_ms)
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ArchiveReason {
+    Closed,
+    RunFailure,
+    EnvoyReport,
+    Done,
+    /// Sent by a newer build; keeps the report readable here.
+    #[serde(other)]
+    Other,
+}
+
+impl ArchiveReason {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Closed => "dwarf closed",
+            Self::RunFailure => "run failure",
+            Self::EnvoyReport => "old Envoy report",
+            Self::Done => "done",
+            Self::Other => "archived",
+        }
+    }
+}
+
+/// Why a plain report is archived, if it is; unknown liveness applies only the age rules.
+/// Never an Envoy item, whose answered ask waits unacknowledged for delivery.
+pub fn archive_reason(report: &Report, reporter: Reporter, now_ms: i64) -> Option<ArchiveReason> {
+    if report.acknowledged || report.envoy.is_some() {
+        return None;
+    }
+    let age = now_ms - report.at_ms;
+    if is_run_failure(report) {
+        return (age >= RUN_FAILURE_MAX_AGE_MS).then_some(ArchiveReason::RunFailure);
+    }
+    if reporter.live == Some(false) {
+        return Some(ArchiveReason::Closed);
+    }
+    if reporter.envoy && age >= ENVOY_REPORT_MAX_AGE_MS {
+        return Some(ArchiveReason::EnvoyReport);
+    }
+    (report.kind == "done" && age >= DONE_MAX_AGE_MS).then_some(ArchiveReason::Done)
 }
 
 /// The row title for a draft, from its own text; no channel fields.
@@ -298,7 +369,9 @@ fn request_item(request: &Request) -> NeedsItem {
 
 fn report_item(report: &Report, inputs: &NeedsInputs, now_ms: i64) -> Option<NeedsItem> {
     if let Some(item) = &report.envoy {
-        if item.kind == EnvoyItemKind::Draft || !report_needs_karl(report, false, now_ms) {
+        if item.kind == EnvoyItemKind::Draft
+            || !report_needs_karl(report, Reporter::default(), now_ms)
+        {
             return None;
         }
         let deadline = inputs.asks.meta(report).deadline_ms;
@@ -328,8 +401,11 @@ fn report_item(report: &Report, inputs: &NeedsInputs, now_ms: i64) -> Option<Nee
         });
     }
     let id = NodeId(report.node_id.clone());
-    let node = inputs.snapshot.node(&id);
-    if !report_needs_karl(report, node.is_some_and(|n| n.live), now_ms) {
+    // A parked dwarf is out of the live clan by the user's choice; its reports stay listed.
+    let reporter = Reporter::of(inputs.snapshot, &report.node_id);
+    if inputs.snapshot.node(&id).is_some_and(Node::is_parked)
+        || !report_needs_karl(report, reporter, now_ms)
+    {
         return None;
     }
     let kind = match report.kind.as_str() {
@@ -337,11 +413,14 @@ fn report_item(report: &Report, inputs: &NeedsInputs, now_ms: i64) -> Option<Nee
         "blocked" => NeedsKind::Blocked,
         _ => NeedsKind::Question,
     };
-    let envoy = node.is_some_and(|n| n.kind == NodeKind::Envoy);
     let run = report.node_id.strip_prefix(super::failures::NODE_PREFIX);
     Some(NeedsItem {
         key: format!("report:{}", report.id),
-        group: if envoy { Group::Envoy } else { Group::Dwarf },
+        group: if reporter.envoy {
+            Group::Envoy
+        } else {
+            Group::Dwarf
+        },
         kind,
         title: title(&report.summary),
         subtitle: match run {

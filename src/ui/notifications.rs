@@ -1,6 +1,6 @@
-//! Notifications in the window: pop-ups (toasts) at the top right, the notifications panel
-//! (the history, newest first, with a strip showing the unread count while collapsed) and the
-//! top bar's bell that opens it. They report what the user clicked; the app acts on it.
+//! Notifications in the window: pop-ups (toasts) at the top right and the notifications panel
+//! (the history, newest first, with a strip showing the unread count while collapsed). They
+//! report what the user clicked; the app acts on it.
 
 use std::collections::HashSet;
 
@@ -242,33 +242,6 @@ fn toast_ui(ui: &mut Ui, toast: &Toast) -> Option<NoticeAction> {
         });
     });
     action
-}
-
-/// The top bar's bell: the unread count in the loudest unread severity's color. Clicking it
-/// opens or collapses the notifications panel.
-pub fn bell_button(ui: &mut Ui, entries: &[Entry], quiet: bool, open: bool) -> bool {
-    let (unread, loudest) = unread_summary(entries);
-    let color = loudest.map(|s| severity_color(s, ui.visuals().dark_mode));
-    let count = if unread == 0 {
-        String::new()
-    } else {
-        unread.to_string()
-    };
-    let label = icons::with_icon(
-        ui,
-        bell_icon(quiet, unread),
-        &count,
-        TextStyle::Button,
-        color,
-    );
-    let hover = match (unread, open) {
-        (0, true) => "Notifications: hide the panel".to_owned(),
-        (0, false) => "Notifications: show the panel".to_owned(),
-        (n, _) => format!("{n} unread notifications"),
-    };
-    ui.add(egui::Button::new(label).selected(open))
-        .on_hover_text(hover)
-        .clicked()
 }
 
 fn bell_icon(quiet: bool, unread: usize) -> char {
@@ -558,8 +531,8 @@ fn entry_row(ui: &mut Ui, entry: &Entry, expanded: bool, now_ms: i64, dark: bool
     });
     let rect = shown.response.rect;
     let header = shown.inner;
+    let accent = crate::ui::tokens::of(ui).p.accent;
     let visuals = ui.visuals();
-    let accent = visuals.selection.bg_fill;
     let (fill, stroke) = if expanded {
         (
             accent.gamma_multiply(if dark { 0.22 } else { 0.12 }),
