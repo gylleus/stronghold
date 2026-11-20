@@ -1,6 +1,6 @@
 # Stronghold design pass: proposal
 
-Status: **approved by Karl on 2026-11-20; Phase 2 under way.** Bead `myr-u70g`, run
+Status: **shipped on 2026-11-20** (main `dd2db785`); before/after in [`final/`](final/README.md). Approved by Karl the same day. Bead `myr-u70g`, run
 `run_45aaf5c48e1e`. Coordinator: Master Burnish. Audit: Rurik Glassmere (`audit/`).
 
 **Karl's decisions (2026-11-20):**
