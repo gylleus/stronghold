@@ -2,6 +2,8 @@
 
 use crate::mcp::tools::ToolOutput;
 use crate::review::mark::Origin;
+use anyhow::Context;
+use serde::Deserialize;
 use serde_json::{Value, json};
 
 pub fn definitions() -> Vec<Value> {
@@ -55,7 +57,36 @@ pub fn definitions() -> Vec<Value> {
             },"required":["op","repo"]},
             "annotations":{"readOnlyHint":true,"destructiveHint":false,"idempotentHint":true}
         }),
+        json!({
+            "name":"lorekeeper_index", "description":"Every Ledger entry as one row; column names are in columns. opens excludes the entry's filers and the Lorekeeper; top3_hits counts sessions that saw it among a search's first 3 results. work_list is your batch in full detail. folder returns that folder's rows in full detail; due_only keeps due rows. Dates are YYYY-MM-DD; null means none.",
+            "inputSchema":{"type":"object","additionalProperties":false,"properties":{
+                "folder":{"type":"string","maxLength":200}, "due_only":{"type":"boolean"}
+            }},
+            "annotations":{"readOnlyHint":true,"destructiveHint":false,"idempotentHint":true}
+        }),
     ]
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct IndexArgs {
+    folder: Option<String>,
+    #[serde(default)]
+    due_only: bool,
+}
+
+fn index(root: &std::path::Path, run_id: &str, args: &Value) -> anyhow::Result<String> {
+    let args: IndexArgs = serde_json::from_value(args.clone())?;
+    let ledger = crate::ledger::default_dir().context("Ledger directory is unavailable")?;
+    let usage = super::usage::Usage::load(root)?;
+    let (today, rows) = super::index::load(root, &ledger, &usage)?;
+    let batch = super::drain::load(root)?
+        .filter(|d| d.run_id.as_deref() == Some(run_id))
+        .map(|d| d.current)
+        .unwrap_or_default();
+    let payload =
+        super::index::payload(&rows, today, &batch, args.folder.as_deref(), args.due_only);
+    Ok(payload.to_string())
 }
 
 /// Every fixed read but `gh_file`, whose owner and secret-path checks this server lacks.
@@ -104,7 +135,7 @@ fn archive(saved: &super::session::Saved, args: &Value) -> anyhow::Result<(Strin
 pub fn call(origin: &Origin, name: &str, args: &Value) -> Option<ToolOutput> {
     if !matches!(
         name,
-        "lorekeeper_report" | "lorekeeper_lookup" | "lorekeeper_archive"
+        "lorekeeper_report" | "lorekeeper_lookup" | "lorekeeper_index" | "lorekeeper_archive"
     ) {
         return None;
     }
@@ -126,6 +157,12 @@ pub fn call(origin: &Origin, name: &str, args: &Value) -> Option<ToolOutput> {
                     origin.terminal_handle.as_deref().unwrap(),
                     report,
                 )?;
+                // A failure here is healed by the next drain step's sync from the reports.
+                if let Some(ledger) = crate::ledger::default_dir()
+                    && let Err(e) = super::reviews::apply(&root, &ledger, &saved)
+                {
+                    log::warn!("Cannot record Lorekeeper reviews: {e:#}");
+                }
                 let counts = saved.report.counts();
                 Ok((
                     format!(
@@ -134,6 +171,7 @@ pub fn call(origin: &Origin, name: &str, args: &Value) -> Option<ToolOutput> {
                     Some(json!({"run_id": saved.run_id, "counts": counts})),
                 ))
             }
+            "lorekeeper_index" => Ok((index(&root, &saved.run_id, args)?, None)),
             "lorekeeper_archive" => archive(&saved, args),
             _ => Ok((lookup(args)?, None)),
         }

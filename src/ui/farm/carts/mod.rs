@@ -290,7 +290,7 @@ mod tests {
         layout_tests::snapshot,
     };
     #[test]
-    fn working_while_waiting_for_karl_keeps_a_surface_stream() {
+    fn surface_stream_ends_when_a_dwarf_returns_to_its_tunnel() {
         let mut scene = crate::ui::farm::layout_tests::scene(&snapshot());
         let id = scene.dwarves[0].id.clone();
         scene.dwarves[0].spot = Spot::Landing(0);

@@ -652,7 +652,13 @@ impl ClanSnapshot {
                 let node = &mut self.nodes[i];
                 // Todos wait for a human task, not an answer at the CLI prompt. Preserve
                 // the real prompt state so Karl can still use native shell mode.
-                if report.needs_input() && !report.is_todo() && node.live {
+                // A report remains readable until acknowledged, but resumed work is
+                // no longer blocked by that report. Explicit asks already set NeedsInput.
+                if report.needs_input()
+                    && !report.is_todo()
+                    && node.live
+                    && node.state != NodeState::Working
+                {
                     node.state = NodeState::NeedsInput;
                 }
                 node.preview = Some(report.summary_at(self.built_at_ms));

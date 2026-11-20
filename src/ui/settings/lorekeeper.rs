@@ -26,7 +26,7 @@ impl Draft {
 }
 
 pub(super) fn section(pane: &mut SettingsPane, ui: &mut egui::Ui) {
-    ui.label("The Lorekeeper verifies Ledger entries against code and pull requests.");
+    ui.label("The Lorekeeper tends Ledger entries in drains: one session per batch of due entries, until nothing is due or Max sessions is reached.");
     egui::Grid::new("lorekeeper_settings")
         .num_columns(2)
         .show(ui, |ui| {
@@ -76,6 +76,21 @@ pub(super) fn section(pane: &mut SettingsPane, ui: &mut egui::Ui) {
                 }
             });
             ui.end_row();
+            let draft = &mut pane.lorekeeper_draft.settings;
+            ui.label("Batch");
+            ui.add(
+                egui::DragValue::new(&mut draft.batch)
+                    .range(1..=200)
+                    .suffix(" entries per session"),
+            );
+            ui.end_row();
+            ui.label("Max sessions");
+            ui.add(
+                egui::DragValue::new(&mut draft.max_sessions)
+                    .range(1..=100)
+                    .suffix(" per drain"),
+            );
+            ui.end_row();
         });
     ui.weak("Dry run reports proposed changes. Live can update or delete entries; a snapshot is kept before every run. Scheduling runs while Stronghold is open.");
     pane.lorekeeper_draft.settings.model = pane
@@ -108,6 +123,12 @@ pub(super) fn section(pane: &mut SettingsPane, ui: &mut egui::Ui) {
     if pane.lorekeeper_busy {
         ui.label("Lorekeeper is already tending the Ledger.");
     }
+    if let Some(progress) = &pane.lorekeeper_drain {
+        ui.label(progress);
+    }
+    if pane.lorekeeper_draining && ui.button("Stop drain").clicked() {
+        pane.stop_lorekeeper_drain = true;
+    }
     if let Some(last) = &pane.lorekeeper_last {
         let time = jiff::Timestamp::from_millisecond(last.at_ms)
             .map(|t| {
@@ -131,5 +152,5 @@ pub(super) fn section(pane: &mut SettingsPane, ui: &mut egui::Ui) {
     {
         pane.run_lorekeeper = true;
     }
-    ui.weak("Run now uses the saved model and mode, even with the schedule off. It keeps the next scheduled run due at the same time.");
+    ui.weak("Run now uses the saved settings, even with the schedule off. It keeps the next scheduled run due at the same time. Stop drain lets the current session finish and starts no more.");
 }
