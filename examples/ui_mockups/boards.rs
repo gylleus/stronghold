@@ -1,9 +1,9 @@
 //! Before/after boards: the current UI (from the audit captures) next to both directions.
 
 use super::capture::Gpu;
-use super::kit;
-use super::tokens::{self, Direction, Tokens, Weight, radius, space, ty};
 use eframe::egui::{self, Align2, CornerRadius, Rect, Stroke, StrokeKind, pos2, vec2};
+use stronghold::ui::kit;
+use stronghold::ui::tokens::{Direction, Tokens, Weight, radius, space, ty};
 
 struct Board {
     name: &'static str,
@@ -87,8 +87,7 @@ pub fn render(gpu: &Gpu, audit: &str, out: &str) {
                 continue;
             }
             let t = Tokens::new(Direction::Graphite, dark);
-            let ctx = egui::Context::default();
-            tokens::install(&ctx, &t);
+            let ctx = super::context(t);
             let Some(before) = load(&ctx, &before_path) else {
                 eprintln!("skip {}: no {before_path}", board.name);
                 continue;

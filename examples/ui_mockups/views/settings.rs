@@ -1,10 +1,11 @@
 //! The Settings window: grouped section nav on the left, a form of grouped cards on the right.
 
-use super::super::kit::{self, Kind, Row, icon};
-use super::super::tokens::{Tokens, Tone, Weight, radius, space, ty};
 use super::State;
 use super::common;
 use eframe::egui::{self, Align, CornerRadius, Layout, Margin, Rect, Stroke, StrokeKind, Ui, vec2};
+use stronghold::ui::icons;
+use stronghold::ui::kit::{self, Kind, Row};
+use stronghold::ui::tokens::{Tokens, Tone, Weight, radius, space, ty};
 
 pub fn draw(ui: &mut Ui, t: &Tokens, _: &mut State) {
     let screen = super::screen(ui, t.p.canvas);
@@ -50,29 +51,29 @@ fn sidebar(ui: &mut Ui, t: &Tokens, rect: Rect) {
     });
     s.add_space(space::MD);
     let w = s.available_width();
-    kit::field(&mut s, t, w, "", "Search settings", false);
+    kit::field(&mut s, w, "", "Search settings", false);
     s.add_space(space::MD);
     let groups: [(&str, &[(char, &str)]); 2] = [
         (
             "Clan",
             &[
-                (icon::CROWN, "King"),
-                (icon::ENVELOPE, "Envoy"),
-                (icon::PLUG, "MCP servers"),
-                (icon::SCROLL, "Lorekeeper"),
-                (icon::SHIELD, "Inspector"),
-                (icon::LIGHTNING, "Whip"),
+                (icons::CROWN, "King"),
+                (icons::ENVELOPE_SIMPLE, "Envoy"),
+                (icons::PLUG, "MCP servers"),
+                (icons::SCROLL, "Lorekeeper"),
+                (icons::SHIELD, "Inspector"),
+                (icons::LIGHTNING, "Whip"),
             ],
         ),
         (
             "App",
             &[
-                (icon::BELL, "Notifications"),
-                (icon::SPEAKER, "Voice"),
-                (icon::KEYBOARD, "Keyboard"),
-                (icon::PALETTE, "Art"),
-                (icon::TREE, "Worktrees"),
-                (icon::GEAR, "General"),
+                (icons::BELL_SIMPLE, "Notifications"),
+                (icons::SPEAKER_HIGH, "Voice"),
+                (icons::KEYBOARD, "Keyboard"),
+                (icons::PALETTE, "Art"),
+                (icons::TREE_STRUCTURE, "Worktrees"),
+                (icons::GEAR, "General"),
             ],
         ),
     ];
@@ -80,14 +81,13 @@ fn sidebar(ui: &mut Ui, t: &Tokens, rect: Rect) {
         s.add_space(space::SM);
         s.horizontal(|ui| {
             ui.add_space(8.0);
-            kit::caption(ui, group, t);
+            kit::caption(ui, group);
         });
         s.add_space(2.0);
         for (glyph, name) in items {
             let on = *name == "Whip";
             kit::row(
                 &mut s,
-                t,
                 Row {
                     title: name,
                     subtitle: None,
@@ -109,7 +109,7 @@ fn sidebar(ui: &mut Ui, t: &Tokens, rect: Rect) {
                 },
                 |ui| {
                     if *name == "MCP servers" {
-                        kit::dot(ui, t, Tone::Warning);
+                        kit::dot(ui, Tone::Warning);
                     }
                 },
             );
@@ -130,9 +130,9 @@ fn form(ui: &mut Ui, t: &Tokens, rect: Rect) {
     c.horizontal(|ui| {
         kit::text_line(ui, "Whip", ty::DISPLAY, t.p.text);
         ui.add_space(space::XS);
-        kit::pill(ui, t, Tone::Warning, true, "Dry run");
+        kit::pill(ui, Tone::Warning, true, "Dry run");
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-            kit::icon_button(icon::X).show(ui, t);
+            kit::icon_button(icons::X).show(ui);
         });
     });
     kit::text(
@@ -144,7 +144,7 @@ fn form(ui: &mut Ui, t: &Tokens, rect: Rect) {
     c.add_space(space::MD);
     c.horizontal(|ui| {
         ui.spacing_mut().item_spacing.x = space::SM;
-        kit::live_dot(ui, t, Tone::Info);
+        kit::live_dot(ui, Tone::Info);
         kit::text_line(
             ui,
             "Waiting for the first tick",
@@ -159,16 +159,16 @@ fn form(ui: &mut Ui, t: &Tokens, rect: Rect) {
         );
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
             kit::button(Kind::Secondary, "Whip all stalled now")
-                .icon(icon::LIGHTNING)
+                .icon(icons::LIGHTNING)
                 .small()
-                .show(ui, t);
+                .show(ui);
         });
     });
     c.add_space(space::LG);
     let cu = &mut c;
-    group(cu, t, |ui| {
+    group(cu, |ui| {
         setting(ui, t, "Enabled", None, true, |ui| {
-            kit::toggle(ui, t, true);
+            kit::toggle(ui, true);
         });
         setting(
             ui,
@@ -177,13 +177,13 @@ fn form(ui: &mut Ui, t: &Tokens, rect: Rect) {
             Some("Log nudges, send none."),
             false,
             |ui| {
-                kit::toggle(ui, t, true);
+                kit::toggle(ui, true);
             },
         );
     });
     cu.add_space(space::LG);
-    kit::section_header(cu, t, "Timing", None, |_| {});
-    group(cu, t, |ui| {
+    kit::section_header(cu, "Timing", None, |_| {});
+    group(cu, |ui| {
         for (i, (label, help, v, unit)) in [
             (
                 "Stall threshold",
@@ -205,8 +205,8 @@ fn form(ui: &mut Ui, t: &Tokens, rect: Rect) {
         }
     });
     cu.add_space(space::LG);
-    kit::section_header(cu, t, "Escalation", None, |_| {});
-    group(cu, t, |ui| {
+    kit::section_header(cu, "Escalation", None, |_| {});
+    group(cu, |ui| {
         setting(ui, t, "Clear ticks before recovery", None, true, |ui| {
             unit_field(ui, t, "3", "", false)
         });
@@ -220,7 +220,7 @@ fn form(ui: &mut Ui, t: &Tokens, rect: Rect) {
             Some("On escalation and long needs-input waits."),
             false,
             |ui| {
-                kit::toggle(ui, t, true);
+                kit::toggle(ui, true);
             },
         );
     });
@@ -232,15 +232,15 @@ fn form(ui: &mut Ui, t: &Tokens, rect: Rect) {
         Layout::right_to_left(Align::Center),
     );
     f.spacing_mut().item_spacing.x = space::SM;
-    kit::button(Kind::Primary, "Save").kbd("⌘S").show(&mut f, t);
-    kit::button(Kind::Ghost, "Revert").show(&mut f, t);
+    kit::button(Kind::Primary, "Save").kbd("⌘S").show(&mut f);
+    kit::button(Kind::Ghost, "Revert").show(&mut f);
     let mut fl = common::area(
         ui,
         foot.shrink2(vec2(28.0, 0.0)),
         Layout::left_to_right(Align::Center),
     );
     fl.spacing_mut().item_spacing.x = space::SM;
-    kit::dot(&mut fl, t, Tone::Warning);
+    kit::dot(&mut fl, Tone::Warning);
     kit::text_line(
         &mut fl,
         "Unsaved changes  ·  ~/.stronghold/settings.json",
@@ -250,8 +250,8 @@ fn form(ui: &mut Ui, t: &Tokens, rect: Rect) {
 }
 
 /// A card of settings rows separated by inset hairlines.
-fn group(ui: &mut Ui, t: &Tokens, body: impl FnOnce(&mut Ui)) {
-    kit::card_frame(t)
+fn group(ui: &mut Ui, body: impl FnOnce(&mut Ui)) {
+    kit::card_frame(ui.ctx())
         .inner_margin(Margin::symmetric(16, 2))
         .show(ui, |ui| {
             ui.set_width(ui.available_width());
@@ -277,7 +277,7 @@ fn setting(
     if let Some(h) = help {
         kit::text_line(&mut l, h, ty::SMALL, t.p.text_tertiary);
     }
-    common::align_right(ui, rect, |ui| {
+    kit::align_right(ui, rect, |ui| {
         ui.spacing_mut().item_spacing.x = space::SM;
         control(ui)
     });
@@ -290,7 +290,7 @@ fn setting(
 /// A numeric field with its unit inside, right-aligned digits.
 fn unit_field(ui: &mut Ui, t: &Tokens, value: &str, unit: &str, focused: bool) {
     let w = 96.0;
-    let r = kit::field(ui, t, w, "", "", focused).rect;
+    let r = kit::field(ui, w, "", "", focused).rect;
     let vg = kit::galley(ui, value, ty::UI.weight(Weight::Medium), t.p.text);
     let ug = kit::galley(ui, unit, ty::UI, t.p.text_tertiary);
     let right = r.right() - 10.0;
