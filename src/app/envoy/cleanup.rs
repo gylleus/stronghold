@@ -238,7 +238,7 @@ impl AppEnvoy {
         self.save_cleanup(cleanup)
     }
 
-    pub(super) fn dismissed_requests(&self) -> BTreeSet<String> {
+    pub(in crate::app) fn dismissed_requests(&self) -> BTreeSet<String> {
         self.requests()
             .iter()
             .filter(|r| {

@@ -108,13 +108,6 @@ pub struct KingResponse {
     pub whip_stalled: bool,
 }
 
-/// The draft count stays visible even when the Envoy session is stopped.
-pub fn envoy_drafts_button(ui: &mut Ui, pending: usize) -> bool {
-    ui.button(format!("Envoy inbox ({pending})"))
-        .on_hover_text("Review messages, requests, and drafts from the Envoy")
-        .clicked()
-}
-
 /// Draws the King's details: his header with the clan counts, then the clan summary and the
 /// broadcast composer as collapsible sections. `make_sender` is called once, when the user
 /// confirms a broadcast.
@@ -381,16 +374,6 @@ mod tests {
     }
 }
 
-#[cfg(test)]
-mod envoy_draft_tests {
-    #[test]
-    fn drafts_button_shows_pending_count_and_opens_on_click() {
-        assert!(crate::ui::test_util::click_label("Envoy inbox (3)", |ui| {
-            super::envoy_drafts_button(ui, 3)
-        }));
-    }
-}
-
 /// `true` starts the Envoy; `false` opens its existing close confirmation.
 pub fn envoy_control(ui: &mut Ui, status: crate::envoy::EnvoyStatus) -> Option<bool> {
     use crate::envoy::SessionState;
@@ -427,6 +410,7 @@ mod envoy_tests {
             stuck_events: 0,
             poll_stale: false,
             fact_finders: 0,
+            gmail: crate::envoy::gmail::GmailHealth::Off,
         };
         assert_eq!(
             crate::ui::test_util::click_label("Start Envoy", |ui| envoy_control(ui, status)),

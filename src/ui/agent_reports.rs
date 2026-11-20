@@ -620,6 +620,27 @@ fn row(
     });
 }
 
+/// One Envoy item's card, with its answer and fix buttons, outside the Reports window.
+pub fn envoy_item_card(
+    ui: &mut Ui,
+    entry: &Entry,
+    snapshot: &ClanSnapshot,
+    asks: &EnvoyAsks,
+    now: i64,
+) -> Response {
+    let mut response = Response::default();
+    envoy_row(
+        ui,
+        entry,
+        snapshot,
+        Clock { now, asks },
+        &mut response,
+        None,
+        None,
+    );
+    response
+}
+
 fn envoy_row(
     ui: &mut Ui,
     entry: &Entry,

@@ -14,14 +14,14 @@ use crate::ui::{
     keys::KeyCommand,
     status_bar::{StatusBar, StatusClick, WhipMode},
     tokens::Tone,
-    top_bar::{Bell, Hints, NeedsSlot, TopBar, TopBarAction},
+    top_bar::{Bell, Hints, TopBar, TopBarAction},
 };
 
 impl StrongholdApp {
     /// The one-row top bar; each control runs the same code as its palette action or shortcut.
     pub(super) fn top_bar(&mut self, ui: &mut egui::Ui, now_ms: i64) {
         let bar = self.top_bar_model(now_ms);
-        let Some(action) = ui::top_bar::top_bar(ui, &bar) else {
+        let Some(action) = ui::top_bar::top_bar(ui, &bar, &self.needs.summary) else {
             return;
         };
         let ctx = ui.ctx().clone();
@@ -44,8 +44,10 @@ impl StrongholdApp {
                 self.load_quick_commands(&ctx);
                 return;
             }
-            TopBarAction::Needs => {
-                self.panes.activate(Pane::Sidebar);
+            TopBarAction::Needs(target) => {
+                // Whatever the pick opens or uncovers waits out the send cooldown.
+                self.envoy_panel.note_interaction(&ctx);
+                self.open_needs(target);
                 return;
             }
         };
@@ -66,7 +68,6 @@ impl StrongholdApp {
             can_back: self.history.can_back(self.selected.as_ref()),
             can_forward: self.history.can_forward(),
             files: self.files.focused,
-            needs: self.needs_slot(now_ms),
             meters: ui::top_bar::meters(&self.quotas, now_ms),
             bell: Bell {
                 unread: unread.len(),
@@ -104,21 +105,6 @@ impl StrongholdApp {
                     key(KeyCommand::ToggleChat)
                 ),
             },
-        }
-    }
-
-    /// Reports, to-dos and Envoy drafts waiting on Karl, for the needs-you slot.
-    fn needs_slot(&self, now_ms: i64) -> NeedsSlot {
-        let waiting = self
-            .attention
-            .ordered_entries()
-            .iter()
-            .filter_map(|e| e.report.as_ref())
-            .filter(|r| !r.is_todo() || !r.snoozed(now_ms))
-            .count();
-        NeedsSlot {
-            n: waiting + self.envoy_core.pending_count(),
-            urgent: 0,
         }
     }
 

@@ -1,4 +1,6 @@
 use super::*;
+use crate::attention::needs::{Group, NeedsItem, NeedsKind};
+use crate::model::NodeId;
 use crate::orca::{ProviderRateLimit, RateWindow};
 use crate::quota::ProviderQuota;
 use crate::ui::test_util::{click_label, text_center};
@@ -7,7 +9,6 @@ fn fixture() -> TopBar {
     TopBar {
         can_back: true,
         can_forward: true,
-        needs: NeedsSlot { n: 3, urgent: 0 },
         meters: vec![
             Meter {
                 name: "Claude".into(),
@@ -31,11 +32,37 @@ fn fixture() -> TopBar {
     }
 }
 
+fn target() -> NeedsTarget {
+    NeedsTarget::Node(NodeId::terminal("w-tax"))
+}
+
+/// One dwarf question waiting.
+fn needs() -> NeedsSummary {
+    NeedsSummary {
+        items: vec![NeedsItem {
+            key: "report:w-tax".into(),
+            group: Group::Dwarf,
+            kind: NeedsKind::Question,
+            title: "Tax rounding: line or order?".into(),
+            subtitle: "Dvalin Copperkey".into(),
+            since_ms: Some(0),
+            urgent: false,
+            target: target(),
+        }],
+        urgent: 0,
+    }
+}
+
 /// The bar drawn `width` wide at the top of the screen.
 fn draw(width: f32, bar: &TopBar) -> impl FnMut(&mut Ui) -> Option<TopBarAction> {
+    let needs = needs();
     move |ui| {
         let rect = Rect::from_min_size(pos2(0.0, 0.0), vec2(width, height::TOP_BAR));
-        top_bar(&mut ui.new_child(UiBuilder::new().max_rect(rect)), bar)
+        top_bar(
+            &mut ui.new_child(UiBuilder::new().max_rect(rect)),
+            bar,
+            &needs,
+        )
     }
 }
 
@@ -57,7 +84,7 @@ fn each_control_reports_its_action() {
         (icons::ARROW_RIGHT.to_string(), TopBarAction::Forward),
         ("Files".into(), TopBarAction::Files),
         (SEARCH_PLACEHOLDER.into(), TopBarAction::Search),
-        ("3 need you".into(), TopBarAction::Needs),
+        ("1 needs you".into(), TopBarAction::Needs(target())),
         (icons::MEGAPHONE.to_string(), TopBarAction::Broadcast),
         (icons::LIGHTNING.to_string(), TopBarAction::Whip),
         (icons::BELL_SIMPLE.to_string(), TopBarAction::Notifications),
@@ -105,7 +132,7 @@ fn the_right_cluster_keeps_its_reading_order() {
             .x
     };
     let order = [
-        "3 need you".to_owned(),
+        "1 needs you".to_owned(),
         "Claude".into(),
         "Codex".into(),
         icons::MEGAPHONE.to_string(),
@@ -118,7 +145,7 @@ fn the_right_cluster_keeps_its_reading_order() {
         assert!(x(&pair[0]) < x(&pair[1]), "{} before {}", pair[0], pair[1]);
     }
     assert!(
-        x(SEARCH_PLACEHOLDER) < x("3 need you"),
+        x(SEARCH_PLACEHOLDER) < x("1 needs you"),
         "search sits between the clusters"
     );
     let unread = text_center(&output, "2").expect("the bell's count");

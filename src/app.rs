@@ -22,6 +22,7 @@ mod inspector;
 mod lifecycle;
 mod linear;
 mod lorekeeper;
+mod needs;
 mod notifications;
 mod palette;
 mod pane_windows;
@@ -211,6 +212,7 @@ pub struct StrongholdApp {
     envoy_session: crate::envoy::session::Session,
     pub envoy_core: envoy::AppEnvoy,
     envoy_panel: ui::envoy::DraftsPanel,
+    needs: needs::AppNeeds,
     graveyard_panel: ui::graveyard::GraveyardModal,
     recovery_panel: ui::recovery::RecoveryPanel,
     ledger_panel: ui::ledger::LedgerModal,
@@ -359,6 +361,7 @@ impl StrongholdApp {
             review_open_requested: false,
             envoy_core: envoy::AppEnvoy::start(ctx),
             envoy_panel: ui::envoy::DraftsPanel::default(),
+            needs: needs::AppNeeds::default(),
             ledger_panel: ui::ledger::LedgerModal::default(),
             graveyard_panel: ui::graveyard::GraveyardModal::new(
                 crate::graveyard::default_root(),
@@ -589,7 +592,7 @@ impl StrongholdApp {
             .selected_node()
             .is_some_and(|node| node.kind == NodeKind::Envoy)
         {
-            self.envoy_drafts_button(ui);
+            self.envoy_pane_button(ui);
         }
         if self.king_selected() {
             self.king_details(ui, now_ms);
@@ -801,6 +804,7 @@ impl StrongholdApp {
             return;
         }
         self.worktrees.handle_escape(ctx);
+        self.needs.panel.handle_escape(ctx);
         for command in ui::keys::take_view_commands(ctx, self.whip_window.bindings()) {
             self.run_key_command(ctx, command);
         }
@@ -1505,6 +1509,7 @@ impl eframe::App for StrongholdApp {
             self.notify_gates();
             self.spawn_select_pending();
         }
+        self.refresh_needs(now_ms());
         self.poll_notifications(ctx);
         for message in self.claude.terminal_sends() {
             self.traffic.push(message);
@@ -1708,6 +1713,7 @@ impl eframe::App for StrongholdApp {
             }),
         );
         self.report_actions(ui.ctx(), report_response);
+        self.needs_panel(ui.ctx());
         let terminals = self
             .data
             .as_ref()

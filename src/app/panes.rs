@@ -1,7 +1,6 @@
 //! Shared pane drawing and the main window's dock viewer.
 
 use eframe::egui;
-use egui_dock::tab_viewer::OnCloseResponse;
 use egui_dock::{DockArea, NodePath, TabViewer};
 
 use super::StrongholdApp;
@@ -82,6 +81,10 @@ impl TabViewer for Panes<'_> {
             *self.pop_request = Some(*tab);
             ui.close();
         }
+        if self.is_closeable(tab) && ui.button("Close").clicked() {
+            self.chrome.request_close(*tab);
+            ui.close();
+        }
     }
 
     fn is_closeable(&self, tab: &Pane) -> bool {
@@ -96,15 +99,6 @@ impl TabViewer for Panes<'_> {
                     | Pane::Chronicle
                     | Pane::Files
             )
-    }
-
-    /// Closing the conversation hides it as ⌘J does; it returns with the next selection.
-    /// Closing the notifications collapses their panel to its strip.
-    fn on_close(&mut self, tab: &mut Pane) -> OnCloseResponse {
-        if *tab == Pane::Conversation {
-            self.app.hide_conversation();
-        }
-        OnCloseResponse::Close
     }
 
     fn allowed_in_windows(&self, tab: &mut Pane) -> bool {
@@ -231,7 +225,7 @@ impl StrongholdApp {
             .style(style.clone())
             .show_leaf_collapse_buttons(false)
             .show_leaf_close_all_buttons(false)
-            .show_close_buttons(true)
+            .show_close_buttons(false)
             .show_add_buttons(true)
             .show_add_popup(true)
             .show_inside(
@@ -248,6 +242,16 @@ impl StrongholdApp {
                 },
             );
         chrome.paint(ui, dock.dock(), &style);
+        if let Some(pane) = chrome.take_close()
+            && let Some(path) = dock.dock().find_tab(&pane)
+        {
+            // Closing the conversation hides it as ⌘J does; it returns with the next selection.
+            // Closing the notifications collapses their panel to its strip, below.
+            if pane == Pane::Conversation {
+                self.hide_conversation();
+            }
+            dock.dock_mut().remove_tab(path);
+        }
         let drop_position = ui.input(|input| {
             input
                 .pointer

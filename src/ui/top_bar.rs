@@ -7,17 +7,11 @@ use eframe::egui::{
     self, Align, Layout, Rect, Response, Sense, Stroke, StrokeKind, Ui, UiBuilder, pos2, vec2,
 };
 
+use crate::attention::needs::{NeedsSummary, NeedsTarget};
 use crate::quota::{Quotas, Severity};
-use crate::ui::icons;
 use crate::ui::kit::{self, Face, Kind};
 use crate::ui::tokens::{self, Tone, Weight, height, radius, space, ty};
-
-/// What the needs-you slot counts.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-pub struct NeedsSlot {
-    pub n: usize,
-    pub urgent: usize,
-}
+use crate::ui::{icons, needs_pill};
 
 /// One provider's most constrained plan window, as a compact meter.
 #[derive(Debug, Clone, PartialEq)]
@@ -58,7 +52,6 @@ pub struct TopBar {
     pub can_forward: bool,
     /// The Files view fills the window instead of the panes.
     pub files: bool,
-    pub needs: NeedsSlot,
     pub meters: Vec<Meter>,
     pub bell: Bell,
     /// The King's chat is shown.
@@ -67,14 +60,15 @@ pub struct TopBar {
 }
 
 /// What was clicked.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum TopBarAction {
     Back,
     Forward,
     Hold,
     Files,
     Search,
-    Needs,
+    /// An item picked from the needs-you pill or its popover.
+    Needs(NeedsTarget),
     Broadcast,
     Whip,
     Notifications,
@@ -89,8 +83,8 @@ const SEARCH_MIN_WIDTH: f32 = 160.0;
 const NEEDS_ROOM: f32 = 170.0;
 const SEARCH_PLACEHOLDER: &str = "Search dwarves, files and commands";
 
-/// Draws the bar over the whole of `ui`'s rect.
-pub fn top_bar(ui: &mut Ui, bar: &TopBar) -> Option<TopBarAction> {
+/// Draws the bar over the whole of `ui`'s rect, with the needs-you pill for `needs`.
+pub fn top_bar(ui: &mut Ui, bar: &TopBar, needs: &NeedsSummary) -> Option<TopBarAction> {
     let t = tokens::of(ui);
     let rect = ui.max_rect();
     ui.painter().rect_filled(rect, 0, t.p.panel);
@@ -102,7 +96,7 @@ pub fn top_bar(ui: &mut Ui, bar: &TopBar) -> Option<TopBarAction> {
     let mut left = cluster(ui, inner, Layout::left_to_right(Align::Center));
     leading(&mut left, bar, &mut action);
     let mut right = cluster(ui, inner, Layout::right_to_left(Align::Center));
-    trailing(&mut right, bar, left.min_rect().right(), &mut action);
+    trailing(&mut right, bar, needs, left.min_rect().right(), &mut action);
 
     let gap = Rect::from_x_y_ranges(
         left.min_rect().right() + space::LG..=right.min_rect().left() - space::LG,
@@ -171,7 +165,13 @@ fn leading(ui: &mut Ui, bar: &TopBar, action: &mut Option<TopBarAction>) {
 /// The needs-you slot, quota meters, icon buttons and the King toggle. Laid out right to left
 /// in one pass, so items are added in reverse reading order and each is drawn once a frame.
 /// The meters give way when the bar is too narrow for them beside the search field.
-fn trailing(ui: &mut Ui, bar: &TopBar, left_end: f32, action: &mut Option<TopBarAction>) {
+fn trailing(
+    ui: &mut Ui,
+    bar: &TopBar,
+    needs: &NeedsSummary,
+    left_end: f32,
+    action: &mut Option<TopBarAction>,
+) {
     let mut set = |clicked: bool, a: TopBarAction| {
         if clicked {
             *action = Some(a);
@@ -211,14 +211,10 @@ fn trailing(ui: &mut Ui, bar: &TopBar, left_end: f32, action: &mut Option<TopBar
         }
     }
     ui.add_space(space::LG);
-    set(needs_slot(ui, &bar.needs), TopBarAction::Needs);
-}
-
-/// The needs-you slot: a real allocation in the right cluster, never moving.
-fn needs_slot(ui: &mut Ui, needs: &NeedsSlot) -> bool {
-    kit::needs_pill(ui, needs.n, needs.urgent)
-        .on_hover_text("Reports, to-dos and Envoy drafts waiting on you")
-        .clicked()
+    // A real allocation, never moving: the approve panel anchors under it.
+    if let Some(target) = needs_pill::needs_pill(ui, needs) {
+        *action = Some(TopBarAction::Needs(target));
+    }
 }
 
 fn bell(ui: &mut Ui, bell: &Bell) -> Response {
@@ -315,14 +311,18 @@ fn search(ui: &mut Ui, gap: Rect, hint: &str) -> bool {
     let center = ui.max_rect().center().x;
     let left = (center - w / 2.0).clamp(gap.left(), gap.right() - w);
     let rect = Rect::from_min_size(pos2(left, gap.center().y - 15.0), vec2(w, 30.0));
-    let hovered = ui.rect_contains_pointer(rect);
-    ui.painter().rect(
+    let response = ui
+        .interact(rect, ui.id().with("search_field"), Sense::click())
+        .on_hover_cursor(egui::CursorIcon::PointingHand)
+        .on_hover_text(hint);
+    let painter = ui.painter();
+    painter.rect(
         rect,
         radius::MD,
         if t.dark { t.p.raised } else { t.p.sunken },
         Stroke::new(
             1.0,
-            if hovered {
+            if response.hovered() {
                 t.p.border
             } else {
                 t.p.border_subtle
@@ -330,26 +330,30 @@ fn search(ui: &mut Ui, gap: Rect, hint: &str) -> bool {
         ),
         StrokeKind::Inside,
     );
-    let mut field = ui.new_child(
-        UiBuilder::new()
-            .max_rect(rect.shrink2(vec2(10.0, 0.0)))
-            .layout(Layout::left_to_right(Align::Center)),
-    );
-    field.spacing_mut().item_spacing.x = space::MD;
-    kit::icon_text(&mut field, icons::SEARCH, 15.0, t.p.text_tertiary);
+    let icon = pos2(rect.left() + 18.0, rect.center().y);
+    kit::paint_icon(painter, icon, icons::SEARCH, 15.0, t.p.text_tertiary);
     let mut kbd = ui.new_child(
         UiBuilder::new()
             .max_rect(rect.shrink2(vec2(6.0, 0.0)))
             .layout(Layout::right_to_left(Align::Center)),
     );
-    let kbd_w = kit::kbd(&mut kbd, "⌘K").rect.width();
-    field.set_max_width(field.available_width() - kbd_w - space::MD);
-    kit::text_line(&mut field, SEARCH_PLACEHOLDER, ty::UI, t.p.text_tertiary);
-    // Over the placeholder, whose label would otherwise take the click.
-    ui.interact(rect, ui.id().with("search_field"), Sense::click())
-        .on_hover_cursor(egui::CursorIcon::PointingHand)
-        .on_hover_text(hint)
-        .clicked()
+    let kbd_left = kit::kbd(&mut kbd, "⌘K").rect.left();
+    let text_left = icon.x + 7.5 + space::MD;
+    let mut job = kit::job(
+        ui.ctx(),
+        SEARCH_PLACEHOLDER,
+        ty::UI,
+        t.p.text_tertiary,
+        kbd_left - space::MD - text_left,
+    );
+    job.wrap.max_rows = 1;
+    let placeholder = ui.painter().layout_job(job);
+    ui.painter().galley(
+        pos2(text_left, rect.center().y - placeholder.size().y / 2.0),
+        placeholder,
+        t.p.text_tertiary,
+    );
+    response.clicked()
 }
 
 /// One meter per provider that reported a window, Claude and Codex first.

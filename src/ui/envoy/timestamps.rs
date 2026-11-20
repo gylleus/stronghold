@@ -47,12 +47,17 @@ pub(super) fn header(
     created: Option<i64>,
     updated: Option<i64>,
 ) {
-    let (label, tooltip) = display_text(created, updated);
     ui.horizontal_wrapped(|ui| {
         ui.strong(title.into());
-        ui.label(egui::RichText::new(label).small().weak())
-            .on_hover_text(tooltip);
+        age(ui, created, updated);
     });
+}
+
+/// How long ago something was created and updated, absolute times on hover.
+pub(super) fn age(ui: &mut Ui, created: Option<i64>, updated: Option<i64>) {
+    let (label, tooltip) = display_text(created, updated);
+    ui.label(egui::RichText::new(label).small().weak())
+        .on_hover_text(tooltip);
     ui.ctx()
         .request_repaint_after(std::time::Duration::from_secs(60));
 }

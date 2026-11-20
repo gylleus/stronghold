@@ -47,6 +47,8 @@ pub struct Inbox {
     pub pins_seen: Option<BTreeSet<String>>,
     /// Head branches of PRs events named (`repo#N` → branch; empty when there is no such PR).
     pub pr_heads: BTreeMap<String, String>,
+    /// Boxed so `Inbox` stays small; it moves by value.
+    pub gmail: Box<super::gmail::GmailState>,
 }
 
 pub fn timestamp_us(ts: &str) -> Option<i64> {
@@ -229,7 +231,19 @@ mod tests {
             text: "Hello".into(),
             kind: EventKind::AgentComms,
             permalink: None,
+            email: None,
         }
+    }
+
+    #[test]
+    fn inbox_files_without_mail_fields_still_load() {
+        let old = r#"{"events":[{"channel_kind":"slack","conversation":"C1","ts":"1.000001",
+            "thread_ts":null,"user":"U1","user_name":"a","text":"hi","kind":"dm","permalink":null}],
+            "first_enabled_ms":5}"#;
+        let inbox: Inbox = serde_json::from_str(old).unwrap();
+        assert_eq!(inbox.events()[0].email, None);
+        assert_eq!(inbox.gmail, Default::default());
+        assert!(!serde_json::to_string(&inbox).unwrap().contains("\"email\""));
     }
 
     #[test]
