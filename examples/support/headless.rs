@@ -123,6 +123,11 @@ impl<'a> Capture<'a> {
         self.frame_finding(input, draw, None);
     }
 
+    /// Draws one frame and returns where the text `label` is drawn, if it is.
+    pub fn find(&mut self, label: &str, draw: impl FnMut(&mut egui::Ui)) -> Option<egui::Pos2> {
+        self.frame_finding(self.next(vec![]), draw, Some(label))
+    }
+
     /// Draws one frame; returns where `find` is drawn.
     fn frame_finding(
         &mut self,
