@@ -11,7 +11,7 @@ use crate::risen::RisenAgent;
 use crate::ui::clan_view::{kind_label, state_label};
 use crate::ui::{
     icons, kit,
-    tokens::{self, Tone, space, ty},
+    tokens::{self, Tone, height, space, ty},
 };
 
 pub use crate::model::{NO_REPO, node_repo, repo_of};
@@ -586,7 +586,6 @@ fn needs_row(ui: &mut Ui, item: &NeedsItem, now: i64, response: &mut SidebarResp
     };
     let clicked = ui
         .push_id(&item.key, |ui| {
-            plain_labels(ui);
             kit::row(
                 ui,
                 kit::Row {
@@ -673,54 +672,49 @@ fn repo_row(ui: &mut Ui, group: &RepoView, open: bool, response: &mut SidebarRes
     let count = group.states.values().sum::<usize>().max(group.loose.len());
     let mut toggle = false;
     let mut add = false;
-    let row = ui
-        .scope(|ui| {
-            plain_labels(ui);
-            kit::row(
+    let row = kit::row(
+        ui,
+        kit::Row {
+            title: &group.repo,
+            subtitle: None,
+            selected: false,
+            hovered: false,
+            height: h,
+        },
+        |ui| {
+            ui.spacing_mut().item_spacing.x = space::SM;
+            let caret = kit::icon_text(
                 ui,
-                kit::Row {
-                    title: &group.repo,
-                    subtitle: None,
-                    selected: false,
-                    hovered: false,
-                    height: h,
+                if open {
+                    icons::CARET_DOWN
+                } else {
+                    icons::CARET_RIGHT
                 },
-                |ui| {
-                    ui.spacing_mut().item_spacing.x = space::SM;
-                    let caret = kit::icon_text(
-                        ui,
-                        if open {
-                            icons::CARET_DOWN
-                        } else {
-                            icons::CARET_RIGHT
-                        },
-                        12.0,
-                        t.p.text_tertiary,
-                    );
-                    // Registered over the row, so it takes the click.
-                    toggle = ui
-                        .interact(
-                            caret.rect.expand(4.0),
-                            egui::Id::new(("repo_caret", &group.repo)),
-                            Sense::click(),
-                        )
-                        .on_hover_text(if open { "Collapse" } else { "Expand" })
-                        .clicked();
-                    kit::icon_text(ui, icons::FOLDER, 16.0, t.p.text_secondary);
-                },
-                |ui| {
-                    kit::text_line(ui, &count.to_string(), ty::SMALL, t.p.text_tertiary);
-                    if hovered && can_add {
-                        add = kit::icon_button(icons::PLUS)
-                            .small()
-                            .show(ui)
-                            .on_hover_text(format!("New dwarf in {}…", group.repo))
-                            .clicked();
-                    }
-                },
-            )
-        })
-        .inner;
+                12.0,
+                t.p.text_tertiary,
+            );
+            // Registered over the row, so it takes the click.
+            toggle = ui
+                .interact(
+                    caret.rect.expand(4.0),
+                    egui::Id::new(("repo_caret", &group.repo)),
+                    Sense::click(),
+                )
+                .on_hover_text(if open { "Collapse" } else { "Expand" })
+                .clicked();
+            kit::icon_text(ui, icons::FOLDER, 16.0, t.p.text_secondary);
+        },
+        |ui| {
+            kit::text_line(ui, &count.to_string(), ty::SMALL, t.p.text_tertiary);
+            if hovered && can_add {
+                add = kit::icon_button(icons::PLUS)
+                    .small()
+                    .show(ui)
+                    .on_hover_text(format!("New dwarf in {}…", group.repo))
+                    .clicked();
+            }
+        },
+    );
     if row
         .on_hover_cursor(egui::CursorIcon::PointingHand)
         .on_hover_text(repo_hover(group))
@@ -759,11 +753,6 @@ fn repo_hover(group: &RepoView) -> String {
     )
 }
 
-/// Labels inside a clickable row must not take its clicks for text selection.
-fn plain_labels(ui: &mut Ui) {
-    ui.style_mut().interaction.selectable_labels = false;
-}
-
 /// How a node state reads in the sidebar's dots.
 fn state_tone(state: NodeState) -> Tone {
     match state {
@@ -796,33 +785,28 @@ fn loose_section(
 ) {
     let t = tokens::of(ui);
     for row in loose {
-        let clicked = ui
-            .scope(|ui| {
-                plain_labels(ui);
-                kit::row(
-                    ui,
-                    kit::Row {
-                        title: &row.label,
-                        subtitle: row.risen.as_deref(),
-                        selected: selected == Some(&row.id),
-                        hovered: false,
-                        height: if row.risen.is_some() { 42.0 } else { 30.0 },
-                    },
-                    |ui| {
-                        state_dot(ui, Some(row.state));
-                        if row.risen.is_some() {
-                            crate::ui::icons::headstone(ui);
-                        }
-                    },
-                    |ui| {
-                        kit::text_line(ui, state_label(row.state), ty::SMALL, t.p.text_tertiary);
-                    },
-                )
-            })
-            .inner
-            .on_hover_cursor(egui::CursorIcon::PointingHand)
-            .on_hover_text("Select this terminal")
-            .clicked();
+        let clicked = kit::row(
+            ui,
+            kit::Row {
+                title: &row.label,
+                subtitle: row.risen.as_deref(),
+                selected: selected == Some(&row.id),
+                hovered: false,
+                height: if row.risen.is_some() { 42.0 } else { 30.0 },
+            },
+            |ui| {
+                state_dot(ui, Some(row.state));
+                if row.risen.is_some() {
+                    crate::ui::icons::headstone(ui);
+                }
+            },
+            |ui| {
+                kit::text_line(ui, state_label(row.state), ty::SMALL, t.p.text_tertiary);
+            },
+        )
+        .on_hover_cursor(egui::CursorIcon::PointingHand)
+        .on_hover_text("Select this terminal")
+        .clicked();
         if clicked {
             response.select = Some(row.id.clone());
             response.focus_node = Some(row.id.clone());
@@ -849,31 +833,26 @@ fn runs_section(
             .and_then(|r| r.coordinator.clone())
             .or_else(|| snapshot.attendant(&row.id).cloned());
         let state = row.coordinator_state.map_or("not live", state_label);
-        let clicked = ui
-            .scope(|ui| {
-                plain_labels(ui);
-                kit::row(
-                    ui,
-                    kit::Row {
-                        title,
-                        subtitle: Some(summary),
-                        selected: selected.is_some() && selected == lead.as_ref(),
-                        hovered: false,
-                        height: 42.0,
-                    },
-                    |ui| state_dot(ui, row.coordinator_state),
-                    |ui| {
-                        kit::text_line(ui, state, ty::SMALL, t.p.text_tertiary);
-                    },
-                )
-            })
-            .inner
-            .on_hover_cursor(egui::CursorIcon::PointingHand)
-            .on_hover_text(format!(
-                "{title}\n\nrun {} · coordinator {state}\nClick to focus this run",
-                row.id
-            ))
-            .clicked();
+        let clicked = kit::row(
+            ui,
+            kit::Row {
+                title,
+                subtitle: Some(summary),
+                selected: selected.is_some() && selected == lead.as_ref(),
+                hovered: false,
+                height: 42.0,
+            },
+            |ui| state_dot(ui, row.coordinator_state),
+            |ui| {
+                kit::text_line(ui, state, ty::SMALL, t.p.text_tertiary);
+            },
+        )
+        .on_hover_cursor(egui::CursorIcon::PointingHand)
+        .on_hover_text(format!(
+            "{title}\n\nrun {} · coordinator {state}\nClick to focus this run",
+            row.id
+        ))
+        .clicked();
         if let Some(failures) = snapshot.run_failures.get(&row.id).filter(|f| !f.is_empty()) {
             failures_line(ui, &row.id, failures);
         }
@@ -979,9 +958,14 @@ fn filters_section(
 ) -> bool {
     let t = tokens::of(ui);
     ui.spacing_mut().item_spacing.y = space::SM;
-    // Right-to-left so the text box gets exactly the width the button leaves: a guessed width
-    // that overflows makes the resizable panel grow a little every frame.
-    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+    // The field takes exactly the width the clear button leaves: a guessed width that
+    // overflows makes the resizable panel grow a little every frame.
+    ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing.x = space::XS;
+        let width = ui.available_width() - height::SM - space::XS;
+        kit::field(&mut filter.text, "Search label, branch, objective, repo")
+            .width(width)
+            .show(ui);
         if ui
             .add_enabled(!filter.text.is_empty(), kit::icon_button(icons::X).small())
             .on_hover_text("Clear search")
@@ -989,11 +973,6 @@ fn filters_section(
         {
             filter.text.clear();
         }
-        ui.add(
-            egui::TextEdit::singleline(&mut filter.text)
-                .hint_text("Search label, branch, objective, repo")
-                .desired_width(ui.available_width()),
-        );
     });
     if check(ui, filter.show_loose, "Loose terminals") {
         filter.show_loose = !filter.show_loose;

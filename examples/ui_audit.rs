@@ -528,6 +528,25 @@ fn attention(shooter: &Shooter, dark: bool) {
     capture.click("Reports (3)", &mut draw);
     capture.idle(0.6, &mut draw);
     shooter.save(&mut capture, "attention-window", dark);
+
+    // A done row's hover actions and its `···` menu.
+    let done: Vec<Entry> = entries
+        .iter()
+        .filter(|e| e.report.as_ref().is_some_and(|r| r.kind == "done"))
+        .cloned()
+        .collect();
+    let ctx = context(dark);
+    let mut capture = shooter.capture(&ctx, [480, 300]);
+    let mut draw = |ui: &mut egui::Ui| {
+        egui::CentralPanel::default().show(ui, |ui| {
+            ui::agent_reports::rows_at(ui, &done, &asks, &snapshot, now_ms(), true);
+        });
+    };
+    capture.idle(0.3, &mut draw);
+    capture.hover("Thora Gatewright", &mut draw);
+    capture.click(&ui::icons::DOTS.to_string(), &mut draw);
+    capture.idle(0.4, &mut draw);
+    shooter.save(&mut capture, "attention-done-menu", dark);
 }
 
 /// A dwarf's pane: one at a choice prompt (prompt card), one with plain agent output.
@@ -953,7 +972,7 @@ fn sidebar(shooter: &Shooter, dark: bool) {
         now,
     );
     let selected = NodeId::terminal("flaky");
-    shooter.still("sidebar", dark, [360, 900], 1.0, |ui| {
+    let mut draw = |ui: &mut egui::Ui| {
         egui::CentralPanel::default().show(ui, |ui| {
             egui::Frame::side_top_panel(ui.style()).show(ui, |ui| {
                 ui::sidebar::sidebar_selected(
@@ -970,7 +989,15 @@ fn sidebar(shooter: &Shooter, dark: bool) {
                 );
             });
         });
-    });
+    };
+    let ctx = context(dark);
+    let mut capture = shooter.capture(&ctx, [360, 900]);
+    capture.idle(1.0, &mut draw);
+    shooter.save(&mut capture, "sidebar", dark);
+    // The filters, behind the Repos header's funnel.
+    capture.click(&ui::icons::FUNNEL.to_string(), &mut draw);
+    capture.idle(0.4, &mut draw);
+    shooter.save(&mut capture, "sidebar-filters", dark);
 }
 
 // ---- The graveyard -------------------------------------------------------------------------

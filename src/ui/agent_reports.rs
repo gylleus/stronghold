@@ -192,8 +192,15 @@ impl Panel {
             .iter()
             .any(|e| crate::wrap_up::old_done(e, clock.now));
         let mut close = false;
+        // Top right, below the top bar, so it doesn't cover the top bar's controls.
+        let screen = ctx.content_rect();
         let shown = egui::Window::new("Reports")
             .title_bar(false)
+            .pivot(egui::Align2::RIGHT_TOP)
+            .default_pos(pos2(
+                screen.right() - space::XL,
+                screen.top() + height::TOP_BAR + space::XL,
+            ))
             .frame(
                 egui::Frame::window(&ctx.global_style())
                     .fill(t.p.panel)
@@ -434,11 +441,6 @@ pub fn rows_with_envoy(
         review,
         None,
     )
-}
-
-/// Labels inside a clickable row must not take its clicks for text selection.
-fn plain_labels(ui: &mut Ui) {
-    ui.style_mut().interaction.selectable_labels = false;
 }
 
 /// The avatar glyph and tone of a report.
@@ -1202,11 +1204,12 @@ fn done_row(
         });
 }
 
-/// "dwarf · link · age" (the repo when there's no link): the dwarf selects, the link opens.
+/// "dwarf · age · link" on one line (the repo when there's no link): the dwarf selects, the
+/// link opens and is cut short last.
 fn done_meta(ui: &mut Ui, target: &Target, repo: &str, clock: Clock<'_>, response: &mut Response) {
     let t = tokens::of(ui);
     let small = |ui: &Ui, s: &str, color| kit::job(ui.ctx(), s, ty::SMALL, color, f32::INFINITY);
-    ui.horizontal_wrapped(|ui| {
+    ui.horizontal(|ui| {
         ui.spacing_mut().item_spacing.x = 0.0;
         let dwarf = small(ui, &target.entry.label, t.p.text_tertiary);
         if target.node.is_some() {
@@ -1220,14 +1223,6 @@ fn done_meta(ui: &mut Ui, target: &Target, repo: &str, clock: Clock<'_>, respons
         } else {
             ui.label(dwarf);
         }
-        if let Some(url) = &target.report.url {
-            ui.label(small(ui, " · ", t.p.text_tertiary));
-            let link = small(ui, &link_label(url), t.p.accent_text);
-            if ui.add(egui::Link::new(link)).on_hover_text(url).clicked() {
-                response.open = Some(url.clone());
-                response.open_node = Some(target.id.clone());
-            }
-        }
         let rest = meta(&[
             if target.report.url.is_some() {
                 ""
@@ -1238,6 +1233,25 @@ fn done_meta(ui: &mut Ui, target: &Target, repo: &str, clock: Clock<'_>, respons
             if target.closed { "closed" } else { "" },
         ]);
         ui.label(small(ui, &format!(" · {rest}"), t.p.text_tertiary));
+        if let Some(url) = &target.report.url {
+            ui.label(small(ui, " · ", t.p.text_tertiary));
+            let link = kit::job(
+                ui.ctx(),
+                &link_label(url),
+                ty::SMALL,
+                t.p.accent_text,
+                ui.available_width(),
+            );
+            if ui
+                .add(egui::Label::new(link).truncate().sense(Sense::click()))
+                .on_hover_cursor(egui::CursorIcon::PointingHand)
+                .on_hover_text(url)
+                .clicked()
+            {
+                response.open = Some(url.clone());
+                response.open_node = Some(target.id.clone());
+            }
+        }
     });
 }
 
