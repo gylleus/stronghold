@@ -80,6 +80,10 @@ impl FilterChange {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ControlCommand {
     McpStatus,
+    McpNeedsLogin {
+        name: String,
+        url: String,
+    },
     /// Apply the user-approved decision through the run coordinator.
     ResolveGate {
         from: Option<String>,
@@ -226,6 +230,15 @@ impl ControlCommand {
         };
         let result = match method {
             "mcp_status" => Ok(Self::McpStatus),
+            "mcp_needs_login" => (|| {
+                let identity =
+                    crate::mcp_auth::Identity::new(p.required_str("name")?, p.required_str("url")?)
+                        .map_err(|_| ControlError::invalid_params("invalid MCP identity"))?;
+                Ok(Self::McpNeedsLogin {
+                    name: identity.name,
+                    url: identity.url.to_string(),
+                })
+            })(),
             "run_inspector" => Ok(Self::RunInspector),
             "run_lorekeeper" => p
                 .bool("dry_run")

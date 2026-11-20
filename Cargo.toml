@@ -31,6 +31,8 @@ global-hotkey = "0.8"
 sherpa-rs = { version = "0.6.8", features = ["static"] }
 cpal = "0.18"
 sha2 = "0.10"
+base64 = "0.22"
+getrandom = "0.3"
 flate2 = "1"
 url = "2"
 percent-encoding = "2"

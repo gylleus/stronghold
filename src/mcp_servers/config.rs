@@ -32,6 +32,7 @@ pub(super) struct Connection {
     pub headers: BTreeMap<String, String>,
     pub enabled: bool,
     pub invalid: Option<String>,
+    pub auth_error: Option<super::AuthUnavailable>,
     pub secrets: Vec<String>,
 }
 impl Connection {
@@ -79,10 +80,9 @@ impl Inventory {
                 .iter()
                 .any(|other| other.name == entry.name && c.identity_differs(&other.connection));
             row.endpoints.push(EndpointView {
-                canonical_url: (c.transport == Transport::Http)
+                canonical_url: (c.transport == Transport::Http && c.invalid.is_none())
                     .then(|| sanitize::oauth_identity(&c.url))
                     .flatten(),
-                login: None,
                 source: entry.source,
                 transport: c.transport,
                 status: if !c.enabled {
@@ -148,10 +148,11 @@ pub(super) fn read(paths: &ConfigPaths) -> Inventory {
         match parsed {
             Some(servers) => {
                 for (name, value) in servers {
+                    let connection = parse(value, source, &name);
                     inventory.entries.push(Entry {
                         name,
                         source,
-                        connection: parse(value, source),
+                        connection,
                     });
                 }
             }
@@ -212,7 +213,7 @@ fn expand(raw: &str, invalid: &mut Option<String>) -> String {
     out
 }
 
-fn parse(v: Value, source: Source) -> Connection {
+fn parse(v: Value, source: Source, name: &str) -> Connection {
     let mut invalid = None;
     let valid_strings = |key: &str| {
         v.get(key).is_none_or(|value| {
@@ -301,8 +302,23 @@ fn parse(v: Value, source: Source) -> Connection {
             Err(_) => invalid = Some("configured environment variable unavailable".into()),
         }
     }
+    let mut owned_helper = false;
     if v.get("headersHelper").is_some() || v.get("http_headers_helper").is_some() {
-        invalid = Some("header helper is not probed".into());
+        let (key, foreign_key) = match source {
+            Source::Claude => ("headersHelper", "http_headers_helper"),
+            Source::Codex => ("http_headers_helper", "headersHelper"),
+        };
+        owned_helper = v.get(foreign_key).is_none()
+            && v[key].as_str().is_some_and(|command| {
+                [true, false].into_iter().any(|explicit_url| {
+                    (explicit_url || source == Source::Claude)
+                        && crate::mcp_auth::header_helper_command(name, &url, explicit_url)
+                            .is_ok_and(|expected| command == expected)
+                })
+            });
+        if !owned_helper {
+            invalid = Some("header helper is not probed".into());
+        }
     }
     if v["environment_id"].as_str().is_some_and(|s| s != "local") {
         invalid = Some("remote environment is not supported".into());
@@ -391,6 +407,7 @@ fn parse(v: Value, source: Source) -> Connection {
         headers,
         enabled: v["enabled"] != false,
         invalid,
+        auth_error: owned_helper.then_some(super::AuthUnavailable::NeedsLogin),
         secrets,
     }
 }

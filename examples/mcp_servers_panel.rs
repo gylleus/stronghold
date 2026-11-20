@@ -42,7 +42,6 @@ fn sample() -> Snapshot {
             .map(|(name, transport, status, count, reason)| {
                 let mut endpoints = vec![EndpointView {
                     canonical_url: None,
-                    login: None,
                     source: Source::Claude,
                     transport,
                     status: status.clone(),

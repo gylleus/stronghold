@@ -4035,6 +4035,7 @@ name = "stronghold"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "base64 0.22.1",
  "block2 0.6.2",
  "bytemuck",
  "cpal",
@@ -4044,6 +4045,7 @@ dependencies = [
  "egui_dock",
  "env_logger",
  "flate2",
+ "getrandom 0.3.4",
  "glam",
  "global-hotkey",
  "image",
