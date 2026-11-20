@@ -139,7 +139,7 @@ impl Section {
                 "Type a shortcut, such as Cmd+], Option+Down or F6. Separate alternatives with ;. \
                  Leave a field empty to disable it."
             }
-            Section::Art => "How the hold's pixel art is drawn. Changes apply at once.",
+            Section::Art => "How the hold's pixel art is drawn.",
             Section::Worktrees => "Scheduled cleanup of merged worktrees.",
             Section::General => "Interface colours, your name, spawning, paths and the build.",
         }
@@ -201,6 +201,8 @@ pub struct SettingsPane {
     /// Settings as loaded or last saved.
     applied: Settings,
     path: Option<PathBuf>,
+    /// `path` for the save bar, home as `~`.
+    path_label: String,
     /// Result of the last load or save: `(is_error, text)`.
     message: Option<(bool, String)>,
     whip_draft: WhipSettings,
@@ -230,6 +232,8 @@ pub struct SettingsPane {
     pub inspector_busy: bool,
     /// The General section's name field.
     user_draft: String,
+    /// The nav's search: sections whose name contains it.
+    nav_query: String,
     palette_editor: art::PaletteEditor,
     /// "Whip all stalled now" was clicked; see [`SettingsPane::take_whip_stalled`].
     whip_stalled: bool,
@@ -283,9 +287,13 @@ impl SettingsPane {
             inspector_status: String::new(),
             inspector_busy: false,
             user_draft: applied.user.name.clone().unwrap_or_default(),
+            nav_query: String::new(),
             palette_editor: art::PaletteEditor::load(
                 path.as_ref().map(|p| p.with_file_name("palettes.json")),
             ),
+            path_label: path
+                .as_deref()
+                .map_or_else(|| "no settings file".to_owned(), home_relative),
             applied,
             path,
             message,
@@ -356,17 +364,10 @@ impl SettingsPane {
     /// Opens the window on `section` with fresh drafts of the applied settings.
     pub fn open_section(&mut self, section: Section) {
         self.mcp_visible = false;
-        self.whip_draft = self.applied.whip.clone();
-        self.king_draft = king::KingDraft::new(&self.applied.king);
-        self.dwarves_draft = king::KingDraft::new(&self.applied.dwarves.as_king());
-        self.dwarves_codex_draft = self.applied.dwarves.codex.clone();
-        self.dwarves_agent_draft = self.applied.spawn.default_agent;
-        self.voice_draft = self.applied.voice.clone();
-        self.keyboard_draft = self.applied.keyboard.clone();
-        self.notify_draft = self.applied.notifications.clone();
-        self.envoy_draft = envoy::EnvoyDraft::new(&self.applied.envoy);
-        self.lorekeeper_draft = lorekeeper::Draft::new(&self.applied.lorekeeper);
-        self.inspector_draft = inspector::Draft::new(&self.applied.inspector);
+        // The name draft is left as typed.
+        for s in Section::ALL.into_iter().filter(|s| *s != Section::General) {
+            self.revert(s);
+        }
         self.section = section;
         self.open = true;
     }
@@ -440,14 +441,12 @@ impl SettingsPane {
         let size = egui::vec2(880.0, 840.0)
             .min(screen.size() - egui::vec2(48.0, 48.0))
             .max(MIN_SIZE);
-        let frame = egui::Frame::new()
+        let frame = egui::Frame::window(&ctx.global_style())
             .fill(t.p.panel)
-            .stroke(t.border())
-            .corner_radius(tokens::radius::XL)
-            .shadow(t.popover_shadow());
+            .inner_margin(0);
         let mut open = true;
         let mut footer = FooterAction::default();
-        // Its own id: windows remember their size, and the old one was too small for this layout.
+        // egui keeps a window's size by id; a new id starts at this default size.
         egui::Window::new("Settings")
             .id(egui::Id::new("settings_window"))
             .title_bar(false)
@@ -483,7 +482,7 @@ impl SettingsPane {
                     .exact_size(FOOTER_HEIGHT)
                     .resizable(false)
                     .show_separator_line(false)
-                    .frame(egui::Frame::new().inner_margin(egui::Margin::symmetric(28, 0)))
+                    .frame(egui::Frame::new().inner_margin(egui::Margin::symmetric(GUTTER, 0)))
                     .show(ui, |ui| footer = self.footer(ui))
                     .response
                     .rect;
@@ -491,7 +490,7 @@ impl SettingsPane {
                     .hline(foot.x_range(), foot.top() + 0.5, t.hairline());
                 egui::CentralPanel::default()
                     .frame(egui::Frame::new().inner_margin(egui::Margin {
-                        left: 28,
+                        left: GUTTER,
                         right: 0,
                         top: 22,
                         bottom: 0,
@@ -500,7 +499,7 @@ impl SettingsPane {
                         ui.spacing_mut().item_spacing.y = 0.0;
                         egui::Frame::new()
                             .inner_margin(egui::Margin {
-                                right: 28,
+                                right: GUTTER,
                                 ..Default::default()
                             })
                             .show(ui, |ui| {
@@ -514,30 +513,28 @@ impl SettingsPane {
                             .show(ui, |ui| {
                                 egui::Frame::new()
                                     .inner_margin(egui::Margin {
-                                        right: 28,
+                                        right: GUTTER,
                                         top: space::XL as i8,
                                         bottom: space::XXXL as i8,
                                         ..Default::default()
                                     })
                                     .show(ui, |ui| {
                                         ui.set_width(ui.available_width());
-                                        ui.spacing_mut().item_spacing.y = 0.0;
                                         self.section_ui(ui, cx, &mut out);
                                     });
                             });
                     });
             });
         let save_key = egui::KeyboardShortcut::new(egui::Modifiers::COMMAND, egui::Key::S);
-        let dirty = self.dirty();
-        if dirty && ctx.input_mut(|i| i.consume_shortcut(&save_key)) {
+        if footer.dirty && ctx.input_mut(|i| i.consume_shortcut(&save_key)) {
             footer.save = true;
         }
-        // After the section drew, as each section's own Save row did.
-        if footer.save && dirty {
+        // After the section drew, so this frame's edits are saved.
+        if footer.save {
             self.save_section(&mut out);
         }
-        if footer.revert && dirty {
-            self.revert_section();
+        if footer.revert {
+            self.revert(self.section);
         }
         let mcp_visible = open && self.section == Section::McpServers;
         if mcp_visible && !self.mcp_visible {
@@ -550,21 +547,29 @@ impl SettingsPane {
 
     fn nav(&mut self, ui: &mut egui::Ui, cx: &PaneContext<'_>) {
         let t = tokens::of(ui);
-        // kit::row's title is a label; selectable, it would take the row's clicks.
-        ui.style_mut().interaction.selectable_labels = false;
         ui.spacing_mut().item_spacing.y = 1.0;
         ui.horizontal(|ui| {
             ui.add_space(space::MD);
             kit::text_line(ui, "Settings", ty::TITLE, t.p.text);
         });
+        ui.add_space(space::MD);
+        kit::field(&mut self.nav_query, "Search settings").show(ui);
+        let query = self.nav_query.trim().to_lowercase();
         for (caption, clan) in [("Clan", true), ("App", false)] {
+            let sections: Vec<Section> = Section::ALL
+                .into_iter()
+                .filter(|s| s.clan() == clan && s.title().to_lowercase().contains(&query))
+                .collect();
+            if sections.is_empty() {
+                continue;
+            }
             ui.add_space(space::XL);
             ui.horizontal(|ui| {
                 ui.add_space(space::MD);
                 kit::caption(ui, caption);
             });
             ui.add_space(space::XS);
-            for section in Section::ALL.into_iter().filter(|s| s.clan() == clan) {
+            for section in sections {
                 let on = self.section == section;
                 let attention = self.needs_attention(section, cx);
                 let row = kit::row(
@@ -676,9 +681,10 @@ impl SettingsPane {
         let t = tokens::of(ui);
         let mut action = FooterAction::default();
         let rect = ui.available_rect_before_wrap();
-        let dirty = self.dirty();
+        let saves = self.saves();
         let mut buttons_w = 0.0;
-        if let Some(label) = self.save_label() {
+        if let Saves::Draft { label, dirty } = saves {
+            action.dirty = dirty;
             let mut right = ui.new_child(
                 egui::UiBuilder::new()
                     .max_rect(rect)
@@ -695,17 +701,12 @@ impl SettingsPane {
         }
         let (tone, status) = match &self.message {
             Some((true, error)) => (Some(Tone::Danger), error.as_str()),
-            _ if dirty => (Some(Tone::Warning), "Unsaved changes"),
+            _ if action.dirty => (Some(Tone::Warning), "Unsaved changes"),
             Some((false, text)) => (Some(Tone::Success), text.as_str()),
-            None if matches!(self.section, Section::Art | Section::Worktrees) => {
-                (None, "Changes apply at once")
-            }
+            None if saves == Saves::AtOnce => (None, "Changes apply at once"),
             None => (None, ""),
         };
-        let path = match &self.path {
-            Some(p) => home_relative(p),
-            None => "no settings file".to_owned(),
-        };
+        let path = &self.path_label;
         let left = egui::Rect::from_min_max(
             rect.min,
             egui::pos2(rect.right() - buttons_w, rect.bottom()),
@@ -730,7 +731,7 @@ impl SettingsPane {
             job.append(status, 0.0, format(t.p.text_secondary));
             job.append("  ·  ", 0.0, format(t.p.text_tertiary));
         }
-        job.append(&path, 0.0, format(t.p.text_tertiary));
+        job.append(path, 0.0, format(t.p.text_tertiary));
         job.wrap.max_width = left.available_width();
         job.wrap.max_rows = 2;
         left.add(egui::Label::new(job).wrap()).on_hover_text(status);
@@ -779,36 +780,41 @@ impl SettingsPane {
         }
     }
 
-    /// The footer's Save label for the section's draft; `None` where changes apply at once.
-    fn save_label(&self) -> Option<&'static str> {
-        Some(match self.section {
-            Section::King if !self.king_dirty() && self.dwarves_dirty() => "Save for new dwarves",
-            Section::King => "Save and restart the King",
-            Section::Envoy => "Save Envoy settings",
-            Section::Lorekeeper => "Save for future runs",
-            Section::Inspector => "Save for future passes",
-            Section::Whip | Section::Notifications | Section::Voice => "Save",
-            Section::Keyboard => "Save keybindings",
-            Section::General => "Save name",
-            Section::McpServers | Section::Art | Section::Worktrees => return None,
-        })
-    }
-
-    /// The section's draft differs from the applied settings.
-    fn dirty(&self) -> bool {
+    /// How the section saves: a draft behind the footer's Save (its label and whether it differs
+    /// from the applied settings), at once, or not at all.
+    fn saves(&self) -> Saves {
         let a = &self.applied;
-        match self.section {
-            Section::King => self.king_dirty() || self.dwarves_dirty(),
-            Section::Envoy => self.envoy_draft.value() != a.envoy,
-            Section::Lorekeeper => self.lorekeeper_draft.value() != a.lorekeeper,
-            Section::Inspector => self.inspector_draft.value() != a.inspector,
-            Section::Whip => self.whip_draft != a.whip,
-            Section::Notifications => self.notify_draft != a.notifications,
-            Section::Voice => self.voice_draft != a.voice,
-            Section::Keyboard => self.keyboard_draft != a.keyboard,
-            Section::General => self.user_draft.trim() != a.user.name.as_deref().unwrap_or(""),
-            Section::McpServers | Section::Art | Section::Worktrees => false,
-        }
+        let (label, dirty) = match self.section {
+            Section::King => {
+                let (king, dwarves) = (self.king_dirty(), self.dwarves_dirty());
+                let label = if !king && dwarves {
+                    "Save for new dwarves"
+                } else {
+                    "Save and restart the King"
+                };
+                (label, king || dwarves)
+            }
+            Section::Envoy => ("Save Envoy settings", self.envoy_draft.value() != a.envoy),
+            Section::Lorekeeper => (
+                "Save for future runs",
+                self.lorekeeper_draft.value() != a.lorekeeper,
+            ),
+            Section::Inspector => (
+                "Save for future passes",
+                self.inspector_draft.value() != a.inspector,
+            ),
+            Section::Whip => ("Save", self.whip_draft != a.whip),
+            Section::Notifications => ("Save", self.notify_draft != a.notifications),
+            Section::Voice => ("Save", self.voice_draft != a.voice),
+            Section::Keyboard => ("Save keybindings", self.keyboard_draft != a.keyboard),
+            Section::General => (
+                "Save name",
+                self.user_draft.trim() != a.user.name.as_deref().unwrap_or(""),
+            ),
+            Section::Art | Section::Worktrees => return Saves::AtOnce,
+            Section::McpServers => return Saves::Nothing,
+        };
+        Saves::Draft { label, dirty }
     }
 
     fn king_dirty(&self) -> bool {
@@ -862,10 +868,10 @@ impl SettingsPane {
         }
     }
 
-    /// The footer's Revert: the section's draft back to the applied settings.
-    fn revert_section(&mut self) {
+    /// `section`'s draft back to the applied settings.
+    fn revert(&mut self, section: Section) {
         let a = &self.applied;
-        match self.section {
+        match section {
             Section::King => {
                 self.king_draft = king::KingDraft::new(&a.king);
                 self.dwarves_draft = king::KingDraft::new(&a.dwarves.as_king());
@@ -990,20 +996,33 @@ impl SettingsPane {
 }
 
 const NAV_WIDTH: f32 = 216.0;
+/// The content's side padding.
+const GUTTER: i8 = 28;
 const FOOTER_HEIGHT: f32 = 60.0;
 const MIN_SIZE: egui::Vec2 = egui::vec2(640.0, 420.0);
 
-/// What the save bar's buttons asked for this frame.
+/// What the save bar's buttons asked for this frame, and whether the draft differed.
 #[derive(Default)]
 struct FooterAction {
     save: bool,
     revert: bool,
+    dirty: bool,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Saves {
+    Draft { label: &'static str, dirty: bool },
+    AtOnce,
+    Nothing,
 }
 
 /// `path` with the home directory shown as `~`.
-fn home_relative(path: &std::path::Path) -> String {
-    let home = directories::BaseDirs::new().map(|d| d.home_dir().to_owned());
-    match home.and_then(|h| path.strip_prefix(h).ok().map(Path::to_owned)) {
+fn home_relative(path: &Path) -> String {
+    let dirs = directories::BaseDirs::new();
+    match dirs
+        .as_ref()
+        .and_then(|d| path.strip_prefix(d.home_dir()).ok())
+    {
         Some(rest) => format!("~/{}", rest.display()),
         None => path.display().to_string(),
     }

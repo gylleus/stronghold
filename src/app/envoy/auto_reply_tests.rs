@@ -127,6 +127,7 @@ impl Rig {
                 EventKind::Mention
             },
             permalink: Some("https://example.slack.com/archives/C123/p1799999999000001".into()),
+            email: None,
         };
         core.inbox.insert(event.clone());
         core.inbox

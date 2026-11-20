@@ -7,8 +7,8 @@ use eframe::egui;
 
 use super::{PaneOutput, SettingsPane, form};
 use crate::notify::{NotifySettings, Severity, Sound};
-use crate::ui::icons;
 use crate::ui::tokens::{Tone, space};
+use crate::ui::{icons, kit};
 
 /// What the section shows besides the settings.
 #[derive(Debug, Clone, Copy, Default)]
@@ -22,6 +22,8 @@ pub struct NotifyStatus<'a> {
 }
 
 const CUSTOM: &str = "Custom file…";
+const SELECT_WIDTH: f32 = 220.0;
+const SLIDER_WIDTH: f32 = 140.0;
 
 pub(super) fn section(
     pane: &mut SettingsPane,
@@ -68,12 +70,7 @@ pub(super) fn section(
                 ui.spacing_mut().item_spacing.x = space::SM;
                 sound_picker(ui, severity, sound, status.system_sounds);
                 if ui
-                    .add_enabled(
-                        !sound.is_none(),
-                        crate::ui::kit::button(crate::ui::kit::Kind::Secondary, "Test")
-                            .icon(icons::PLAY)
-                            .small(),
-                    )
+                    .add_enabled(!sound.is_none(), form::action("Test").icon(icons::PLAY))
                     .clicked()
                 {
                     out.test_sound = Some((sound.clone(), volume));
@@ -81,7 +78,9 @@ pub(super) fn section(
             });
         }
         form::row(ui, "Volume", None, |ui| {
-            ui.add(egui::Slider::new(&mut d.volume_percent, 0..=100).suffix(" %"))
+            kit::slider(ui, &mut d.volume_percent, 0..=100, SLIDER_WIDTH, |v| {
+                format!("{v} %")
+            })
         });
         form::toggle_row(
             ui,
@@ -100,7 +99,8 @@ pub(super) fn section(
             |ui| {
                 ui.spacing_mut().item_spacing.x = space::SM;
                 for severity in Severity::ALL {
-                    if form::action(ui, None, &format!("Test {}", severity.name())).clicked() {
+                    let label = format!("Test {}", severity.name());
+                    if form::action(&label).show(ui).clicked() {
                         out.test_notification = Some((severity, d.clone()));
                     }
                 }
@@ -126,34 +126,46 @@ fn severity_picker(ui: &mut egui::Ui, value: &mut Severity) -> bool {
     form::segmented(ui, value, &items)
 }
 
-fn sound_label(sound: &Sound) -> String {
-    match sound {
-        Sound::None => "None".into(),
-        Sound::System(name) => name.clone(),
-        Sound::File(_) => CUSTOM.into(),
-    }
+/// A sound choice in the picker; a custom file is one choice whatever its path.
+#[derive(Clone, PartialEq)]
+enum Pick {
+    None,
+    System(String),
+    File,
 }
 
 fn sound_picker(ui: &mut egui::Ui, severity: Severity, sound: &mut Sound, system: &[String]) {
     ui.vertical(|ui| {
-        egui::ComboBox::from_id_salt(("notify_sound", severity.name()))
-            .selected_text(sound_label(sound))
-            .show_ui(ui, |ui| {
-                ui.selectable_value(sound, Sound::None, "None");
-                for name in system {
-                    ui.selectable_value(sound, Sound::System(name.clone()), name);
-                }
-                let is_file = matches!(sound, Sound::File(_));
-                if ui.selectable_label(is_file, CUSTOM).clicked() && !is_file {
-                    *sound = Sound::File(PathBuf::new());
-                }
-            });
+        let mut pick = match sound {
+            Sound::None => Pick::None,
+            Sound::System(name) => Pick::System(name.clone()),
+            Sound::File(_) => Pick::File,
+        };
+        let mut options = vec![(Pick::None, "None")];
+        options.extend(system.iter().map(|n| (Pick::System(n.clone()), n.as_str())));
+        // A saved sound the system list lacks stays shown.
+        if let Sound::System(name) = &*sound
+            && !system.contains(name)
+        {
+            options.push((pick.clone(), name.as_str()));
+        }
+        options.push((Pick::File, CUSTOM));
+        let id = ("notify_sound", severity.name());
+        if kit::select(ui, id, SELECT_WIDTH, &mut pick, &options) {
+            *sound = match pick {
+                Pick::None => Sound::None,
+                Pick::System(name) => Sound::System(name),
+                Pick::File => Sound::File(PathBuf::new()),
+            };
+        }
         if let Sound::File(path) = sound {
             let mut text = path.display().to_string();
-            let edit = egui::TextEdit::singleline(&mut text)
-                .hint_text("/path/to/sound.aiff (aiff, wav, mp3, m4a)")
-                .desired_width(220.0);
-            if ui.add(edit).changed() {
+            let hint = "/path/to/sound.aiff (aiff, wav, mp3, m4a)";
+            if kit::field(&mut text, hint)
+                .width(SELECT_WIDTH)
+                .show(ui)
+                .changed()
+            {
                 *path = PathBuf::from(text.trim());
             }
         }

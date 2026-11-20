@@ -7,6 +7,7 @@ use eframe::egui::{
     pos2, vec2,
 };
 
+use crate::spawn::Agent;
 use crate::ui::icons;
 use crate::ui::kit;
 use crate::ui::tokens::{self, Tone, Weight, height, space, ty};
@@ -64,32 +65,40 @@ fn remembered(ui: &Ui, id: Id) -> Option<Vec2> {
     ui.data(|d| d.get_temp(id))
 }
 
-/// Keeps `size` for the next pass; a new or changed size redoes this pass before it shows, as
-/// egui's `Grid` does for its columns. Controls draw once, so their state and ids stay simple.
+/// Keeps `size` for the next pass. A new, wider or taller control redoes this pass before it
+/// shows, as egui's `Grid` does for its columns; a narrower one lands on the next frame, so a
+/// number dragged through shorter values doesn't redo every frame. Controls draw once, so
+/// their state and ids stay simple.
 fn remember(ui: &Ui, id: Id, size: Vec2, known: Option<Vec2>) {
-    if known.is_none_or(|k| (k - size).length() > 0.5) {
-        ui.data_mut(|d| d.insert_temp(id, size));
+    if known.is_some_and(|k| (k - size).length() <= 0.5) {
+        return;
+    }
+    ui.data_mut(|d| d.insert_temp(id, size));
+    if known.is_none_or(|k| size.x > k.x + 0.5 || size.y > k.y + 0.5) {
         ui.ctx().request_discard("settings control measured");
+    } else {
+        ui.ctx().request_repaint();
     }
 }
 
-/// Lays `trailing` out left to right, ending at `right`, centred on `center_y` (or from `top`
-/// when given). Without a remembered size it gets the room from `left`.
+/// Lays `trailing` out left to right, centred on the line `y` and ending at `right`. It may
+/// use the room from `left`, so it measures at its natural width; a changed size settles on
+/// the redone pass. Items fill the remembered height to centre, so a control that gets shorter
+/// keeps its row's height.
 fn place_trailing<R>(
     ui: &mut Ui,
     id: Id,
     known: Option<Vec2>,
     left: f32,
     right: f32,
-    y: (f32, Option<f32>),
+    y: f32,
     trailing: impl FnOnce(&mut Ui) -> R,
 ) -> R {
     let size = known.unwrap_or(vec2(right - left, height::LG));
-    let (center_y, top) = y;
-    let min = pos2(right - size.x, top.unwrap_or(center_y - size.y / 2.0));
+    let min = pos2(right - size.x, y - size.y / 2.0);
     let mut child = ui.new_child(
         UiBuilder::new()
-            .max_rect(Rect::from_min_size(min, size))
+            .max_rect(Rect::from_min_size(min, vec2(right - left, size.y)))
             .layout(Layout::left_to_right(Align::Center)),
     );
     let inner = trailing(&mut child);
@@ -142,14 +151,18 @@ fn row_sensing<R>(
             t.p.text_tertiary,
         );
     }
-    let top = tall.then_some(rect.top() + space::LG - 2.0);
+    let line = if tall {
+        rect.top() + space::LG - 2.0 + control_size.y / 2.0
+    } else {
+        rect.center().y
+    };
     let inner = place_trailing(
         ui,
         id,
         known,
         rect.left() + MIN_TEXT_WIDTH,
         rect.right(),
-        (rect.center().y, top),
+        line,
         control,
     );
     InnerResponse { inner, response }
@@ -192,9 +205,14 @@ pub fn group(ui: &mut Ui, caption: &str) {
 
 /// Explanatory text under a card.
 pub fn note(ui: &mut Ui, text: &str) {
-    let t = tokens::of(ui);
     ui.add_space(space::SM);
-    kit::text(ui, text, ty::SMALL, t.p.text_tertiary);
+    hint(ui, text);
+}
+
+/// Small, dim wrapping text.
+pub fn hint(ui: &mut Ui, text: &str) -> Response {
+    let t = tokens::of(ui);
+    kit::text(ui, text, ty::SMALL, t.p.text_tertiary)
 }
 
 /// A warning or error in a tinted box.
@@ -254,49 +272,103 @@ pub fn status_line(
         known,
         rect.center().x,
         rect.right(),
-        (rect.center().y, None),
+        rect.center().y,
         trailing,
     );
 }
 
-/// A read-only value in a row's control slot, at its natural width.
+/// A read-only value in a row's control slot.
 pub fn value(ui: &mut Ui, text: &str) -> Response {
     let t = tokens::of(ui);
-    let job = kit::job(ui.ctx(), text, ty::UI, t.p.text_secondary, f32::INFINITY);
-    ui.add(egui::Label::new(job).extend())
+    kit::text_line(ui, text, ty::UI, t.p.text_secondary)
 }
 
-/// A number in a fixed-width box with its unit as `suffix`.
+/// A number in a fixed-width field with `unit` inside on the right. Typing edits a copy of the
+/// text; each valid number, clamped to `range`, applies as it is typed. Returns whether the
+/// value changed.
 pub fn unit_field<N: egui::emath::Numeric>(
     ui: &mut Ui,
     value: &mut N,
     range: std::ops::RangeInclusive<N>,
-    suffix: &str,
-) -> Response {
-    ui.add_sized(
-        [FIELD_WIDTH, height::LG],
-        egui::DragValue::new(value).range(range).suffix(suffix),
-    )
+    unit: &str,
+) -> bool {
+    let t = tokens::of(ui);
+    let id = ui.next_auto_id().with("unit_field");
+    let shown = number(*value);
+    let editing = ui.memory(|m| m.has_focus(id));
+    let mut text = editing
+        .then(|| ui.data(|d| d.get_temp::<String>(id)))
+        .flatten()
+        .unwrap_or_else(|| shown.clone());
+    let response = kit::field(&mut text, "").width(FIELD_WIDTH).id(id).show(ui);
+    let before = *value;
+    if response.changed()
+        && let Ok(x) = text.trim().parse::<f64>()
+    {
+        let (lo, hi) = (range.start().to_f64(), range.end().to_f64());
+        let x = x.clamp(lo, hi);
+        *value = N::from_f64(if N::INTEGRAL { x.round() } else { x });
+    }
+    if response.has_focus() {
+        ui.data_mut(|d| d.insert_temp(id, text));
+    } else {
+        ui.data_mut(|d| d.remove::<String>(id));
+    }
+    if !unit.is_empty() {
+        let g = kit::galley(ui, unit, ty::UI, t.p.text_tertiary);
+        let at = pos2(
+            response.rect.right() - space::MD - 2.0 - g.size().x,
+            response.rect.center().y - g.size().y / 2.0,
+        );
+        ui.painter().galley(at, g, t.p.text_tertiary);
+    }
+    *value != before
+}
+
+fn number<N: egui::emath::Numeric>(value: N) -> String {
+    if N::INTEGRAL {
+        format!("{}", value.to_f64() as i64)
+    } else {
+        format!("{}", value.to_f64())
+    }
 }
 
 /// `kit::segmented` over `items`, setting `value` to the clicked one; returns whether it changed.
-pub fn segmented<T: PartialEq + Copy>(ui: &mut Ui, value: &mut T, items: &[(T, &str)]) -> bool {
+pub fn segmented<T: PartialEq + Clone>(ui: &mut Ui, value: &mut T, items: &[(T, &str)]) -> bool {
     let labels: Vec<&str> = items.iter().map(|(_, label)| *label).collect();
     let selected = items.iter().position(|(v, _)| v == value).unwrap_or(0);
     match kit::segmented(ui, &labels, selected) {
         Some(i) if items[i].0 != *value => {
-            *value = items[i].0;
+            *value = items[i].0.clone();
             true
         }
         _ => false,
     }
 }
 
-/// A small secondary button with an icon.
-pub fn action(ui: &mut Ui, glyph: Option<char>, label: &str) -> Response {
-    let mut button = kit::button(kit::Kind::Secondary, label).small();
-    if let Some(g) = glyph {
-        button = button.icon(g);
+/// A small secondary button, the sections' row and status-line actions.
+pub fn action(label: &str) -> kit::Button<'_> {
+    kit::button(kit::Kind::Secondary, label).small()
+}
+
+/// Claude | Codex over an agent id (`claude`, `codex`); returns whether the user switched.
+pub fn agent_picker(ui: &mut Ui, agent: &mut String) -> bool {
+    let mut picked = Agent::parse(agent).unwrap_or(Agent::Claude);
+    let items = Agent::ALL.map(|a| (a, a.label()));
+    let changed = segmented(ui, &mut picked, &items);
+    if changed {
+        *agent = picked.as_str().into();
     }
-    button.show(ui)
+    changed
+}
+
+/// "Last run: <local time>", or never.
+pub fn last_run(at_ms: Option<i64>) -> String {
+    match at_ms {
+        Some(at) => format!(
+            "Last run: {}",
+            crate::ui::graveyard::local_time(at, "%Y-%m-%d %H:%M")
+        ),
+        None => "Last run: never".to_owned(),
+    }
 }

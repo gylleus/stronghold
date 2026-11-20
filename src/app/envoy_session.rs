@@ -19,6 +19,13 @@ impl StrongholdApp {
         self.overlays_changed = true;
     }
 
+    /// Always shows mail from `sender` (an address or `@domain`) to the Envoy.
+    pub fn allow_gmail_sender(&mut self, sender: &str) {
+        if let Some(saved) = self.whip_window.allow_gmail_sender(sender) {
+            self.apply_envoy_settings(&saved);
+        }
+    }
+
     pub(super) fn envoy_status(&self) -> EnvoyStatus {
         let mut status = self.envoy_session.status();
         if self.envoy_core.envoy_handle().is_some() {

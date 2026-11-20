@@ -4,8 +4,7 @@ use eframe::egui;
 
 use super::{SettingsPane, form, king};
 use crate::envoy::settings::EnvoySettings;
-use crate::ui::kit;
-use crate::ui::tokens::{self, Tone, space, ty};
+use crate::ui::tokens::{Tone, space};
 
 pub(super) struct EnvoyDraft {
     settings: EnvoySettings,
@@ -89,12 +88,9 @@ fn fact_finder_rows(ui: &mut egui::Ui, draft: &mut EnvoyDraft) {
 }
 
 pub(super) fn section(pane: &mut SettingsPane, ui: &mut egui::Ui) {
-    let t = tokens::of(ui);
-    kit::text(
+    form::hint(
         ui,
         "Policies, fact-finder settings, owned channels, ask expiry and recheck, Slack write, and dry run ON apply when saved. Other changes apply on the next Start.",
-        ty::SMALL,
-        t.p.text_tertiary,
     );
     ui.add_space(space::LG);
     let draft = &mut pane.envoy_draft;
@@ -172,7 +168,11 @@ pub(super) fn section(pane: &mut SettingsPane, ui: &mut egui::Ui) {
     form::card(ui, "envoy_facts", |ui| fact_finder_rows(ui, draft));
     form::group(ui, "Sources");
     form::card(ui, "envoy_sources", |ui| {
-        source_rows(ui, &mut draft.settings);
+        source_rows(
+            ui,
+            &mut draft.settings,
+            super::gmail::connected(&pane.mcp_auth),
+        );
         form::block(ui, |ui| {
             super::gmail::section(ui, &mut pane.mcp_auth, &mut pane.gmail)
         });
@@ -289,6 +289,23 @@ pub(super) fn section(pane: &mut SettingsPane, ui: &mut egui::Ui) {
 }
 
 impl SettingsPane {
+    /// Adds `sender` (an address or `@domain`) to Gmail's allow list and saves it, keeping the
+    /// pane's unsaved edits. `None` when there is nothing to add.
+    pub fn allow_gmail_sender(&mut self, sender: &str) -> Option<EnvoySettings> {
+        let sender = sender.trim().to_ascii_lowercase();
+        if sender.is_empty() || self.applied.envoy.sources.gmail.allow.contains(&sender) {
+            return None;
+        }
+        let mut next = self.applied.clone();
+        next.envoy.sources.gmail.allow.push(sender.clone());
+        self.commit(next);
+        let draft = &mut self.envoy_draft.settings.sources.gmail.allow;
+        if !draft.contains(&sender) {
+            draft.push(sender);
+        }
+        Some(self.applied.envoy.clone())
+    }
+
     pub(super) fn save_envoy(&mut self) -> Option<EnvoySettings> {
         let settings = self.envoy_draft.value();
         if let Err(e) = settings.validate_policies() {
@@ -309,17 +326,19 @@ impl SettingsPane {
     }
 }
 
-/// What the Envoy may write to, per source.
-pub fn source_rows(ui: &mut egui::Ui, settings: &mut EnvoySettings) {
+/// What the Envoy may write to, per source. Gmail can be turned on once it is connected, and off
+/// at any time.
+pub fn source_rows(ui: &mut egui::Ui, settings: &mut EnvoySettings, gmail_connected: bool) {
     form::row(ui, "Slack", None, |ui| {
         ui.checkbox(&mut settings.sources.slack.write, "Envoy can write to Slack")
             .on_hover_text(crate::user::fill("Turning this off holds pending Slack drafts and refuses new drafts, routes and approvals until it's back on. The Envoy still reads, triages and asks {user}."));
     });
     form::row(ui, "Gmail", None, |ui| {
         ui.weak("Read only");
+        let enabled = &mut settings.sources.gmail.enabled;
         ui.add_enabled(
-            false,
-            egui::Checkbox::new(&mut settings.sources.gmail.enabled, "Enabled"),
+            gmail_connected || *enabled,
+            egui::Checkbox::new(enabled, "Enabled"),
         )
         .on_disabled_hover_text("Connect Gmail first");
     });
@@ -393,6 +412,31 @@ mod tests {
         assert!(!loaded.envoy().auto_agent_facts);
         assert!(!loaded.envoy().ruling);
         assert!(!loaded.envoy().sources.slack.write);
+    }
+
+    #[test]
+    fn an_allowed_sender_survives_the_panes_next_save_and_keeps_its_edits() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("settings.json");
+        let mut pane = SettingsPane::load(Some(path.clone()));
+        pane.envoy_draft.settings.ruling = false;
+        assert!(pane.allow_gmail_sender("  Avery@Example.org ").is_some());
+        assert_eq!(pane.allow_gmail_sender("avery@example.org"), None, "once");
+        assert_eq!(pane.allow_gmail_sender("  "), None);
+        assert!(!pane.envoy_draft.settings.ruling, "an unsaved edit stays");
+        assert_eq!(
+            crate::whip::Settings::load_from(&path)
+                .settings
+                .envoy
+                .sources
+                .gmail
+                .allow,
+            ["avery@example.org"],
+            "saved at once"
+        );
+        let saved = pane.save_envoy().unwrap();
+        assert_eq!(saved.sources.gmail.allow, ["avery@example.org"]);
+        assert!(!saved.ruling);
     }
 
     #[test]

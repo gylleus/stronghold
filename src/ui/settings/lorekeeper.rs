@@ -2,13 +2,14 @@
 
 use super::{
     SettingsPane, form,
-    king::{KingDraft, maintenance_model_picker},
-    worktrees::local_time,
+    king::{KingDraft, maintenance_model, maintenance_model_picker},
 };
 use crate::lorekeeper::{Interval, Mode, Settings};
-use crate::ui::kit;
-use crate::ui::tokens::{self, Tone, space, ty};
+use crate::ui::tokens::{Tone, space};
 use eframe::egui;
+
+/// The model a Claude Lorekeeper runs when none is picked.
+const CLAUDE_MODEL: &str = "sonnet";
 
 pub(super) struct Draft {
     pub settings: Settings,
@@ -28,69 +29,41 @@ impl Draft {
 
     /// The settings a save writes: the model and effort come from the model picker's draft.
     pub fn value(&self) -> Settings {
-        let model = self.model.settings.model.clone();
-        let model = model.filter(|m| !m.trim().is_empty()).unwrap_or_else(|| {
-            if self.settings.agent == "claude" {
-                "sonnet".into()
-            } else {
-                String::new()
-            }
-        });
         Settings {
-            model,
+            model: maintenance_model(&self.model, &self.settings.agent, CLAUDE_MODEL),
             effort: self.model.settings.effort.clone(),
             ..self.settings.clone()
         }
     }
 }
 
-/// The agents a maintenance run can use, as `(settings value, label)`.
-pub(super) const AGENTS: [(&str, &str); 2] = [("claude", "Claude"), ("codex", "Codex")];
-
-/// A segmented agent choice over `agent`; returns whether it changed.
-pub(super) fn agent_picker(ui: &mut egui::Ui, agent: &mut String) -> bool {
-    let mut picked = AGENTS
-        .iter()
-        .position(|(value, _)| value == agent)
-        .unwrap_or(0);
-    let items = [(0, AGENTS[0].1), (1, AGENTS[1].1)];
-    let changed = form::segmented(ui, &mut picked, &items);
-    if changed {
-        *agent = AGENTS[picked].0.into();
-    }
-    changed
-}
+const BUSY: &str = "Lorekeeper is already tending the Ledger.";
 
 pub(super) fn section(pane: &mut SettingsPane, ui: &mut egui::Ui) {
-    let t = tokens::of(ui);
-    let lead = match &pane.lorekeeper_last {
-        Some(last) => format!("Last run: {}", local_time(last.at_ms)),
-        None => "Last run: never".to_owned(),
-    };
+    let lead = form::last_run(pane.lorekeeper_last.as_ref().map(|l| l.at_ms));
     let (busy, draining) = (pane.lorekeeper_busy, pane.lorekeeper_draining);
     let (mut run, mut stop) = (false, false);
     form::status_line(ui, busy.then_some(Tone::Info), &lead, "", |ui| {
         ui.spacing_mut().item_spacing.x = space::SM;
         if draining {
-            stop = form::action(ui, None, "Stop drain").clicked();
+            stop = form::action("Stop drain").show(ui).clicked();
         }
         run = ui
-            .add_enabled(!busy, kit::button(kit::Kind::Secondary, "Run now").small())
-            .on_disabled_hover_text("Lorekeeper is already tending the Ledger.")
+            .add_enabled(!busy, form::action("Run now"))
+            .on_disabled_hover_text(BUSY)
             .clicked();
     });
     pane.run_lorekeeper |= run;
     pane.stop_lorekeeper_drain |= stop;
     for line in [
-        pane.lorekeeper_busy
-            .then_some("Lorekeeper is already tending the Ledger."),
+        busy.then_some(BUSY),
         pane.lorekeeper_drain.as_deref(),
         pane.lorekeeper_last.as_ref().map(|l| l.summary.as_str()),
     ]
     .into_iter()
     .flatten()
     {
-        kit::text(ui, line, ty::SMALL, t.p.text_tertiary);
+        form::hint(ui, line);
     }
     if let Some(error) = &pane.lorekeeper_error {
         form::callout(ui, Tone::Danger, error);
@@ -104,11 +77,11 @@ pub(super) fn section(pane: &mut SettingsPane, ui: &mut egui::Ui) {
     let draft = &mut pane.lorekeeper_draft;
     form::card(ui, "lorekeeper_settings", |ui| {
         form::row(ui, "Agent", None, |ui| {
-            if agent_picker(ui, &mut draft.settings.agent) {
+            if form::agent_picker(ui, &mut draft.settings.agent) {
                 draft.model.settings.effort = None;
                 draft
                     .model
-                    .pick((draft.settings.agent == "claude").then_some("sonnet"));
+                    .pick((draft.settings.agent == "claude").then_some(CLAUDE_MODEL));
             }
         });
         form::row(ui, "Model", None, |ui| {

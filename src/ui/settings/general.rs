@@ -48,49 +48,48 @@ pub const DOCS: &[(&str, &str)] = &[
 
 /// Draws the section. Everything but the name saves at once; the name waits for Save.
 pub(super) fn section(pane: &mut SettingsPane, ui: &mut egui::Ui, info: &GeneralInfo) {
-    let mut next = pane.applied.clone();
+    let a = &pane.applied;
+    let mut palette = a.interface_palette;
+    let mut show = !a.hide_plain_terminals;
+    let mut spawn = a.spawn.clone();
     form::card(ui, "general_look", |ui| {
         form::row(ui, "Interface colours", None, |ui| {
             let items = Direction::ALL.map(|d| (d, d.name()));
-            form::segmented(ui, &mut next.interface_palette, &items);
+            form::segmented(ui, &mut palette, &items);
         })
         .response
         .on_hover_text(
             "Forge: warm stone with the King's gold. Graphite: cool greys with indigo. \
              Art → Palette recolours the hold's pixel art instead.",
         );
-        let mut show = !next.hide_plain_terminals;
-        if form::toggle_row(ui, "Show plain terminals", None, &mut show)
-            .on_hover_text(
-                "Show known shell processes as small lanterns in the hold. They are not dwarves.",
-            )
-            .changed()
-        {
-            next.hide_plain_terminals = !show;
-        }
+        form::toggle_row(ui, "Show plain terminals", None, &mut show).on_hover_text(
+            "Show known shell processes as small lanterns in the hold. They are not dwarves.",
+        );
     });
     form::group(ui, "You");
     form::card(ui, "general_you", |ui| {
         let draft = &mut pane.user_draft;
+        let account = crate::user::name();
         form::row(ui, "Your name", None, |ui| {
-            ui.add(
-                egui::TextEdit::singleline(draft)
-                    .hint_text(crate::user::name())
-                    .desired_width(160.0),
-            )
-            .on_hover_text(
-                "What the King, the Envoy, the playbook and agents call you. Empty: the first \
+            kit::field(draft, &account)
+                .width(160.0)
+                .show(ui)
+                .on_hover_text(
+                    "What the King, the Envoy, the playbook and agents call you. Empty: the first \
                  word of your macOS account's full name. Sessions already running keep the \
                  name they started with.",
-            );
+                );
         });
     });
     form::group(ui, "Spawning");
-    form::card(ui, "general_spawn", |ui| {
-        spawn_preferences(ui, &mut next.spawn)
-    });
-    spawn_notes(ui, &next.spawn);
-    if next != pane.applied {
+    form::card(ui, "general_spawn", |ui| spawn_preferences(ui, &mut spawn));
+    spawn_notes(ui, &spawn);
+    let a = &pane.applied;
+    if palette != a.interface_palette || show == a.hide_plain_terminals || spawn != a.spawn {
+        let mut next = a.clone();
+        next.interface_palette = palette;
+        next.hide_plain_terminals = !show;
+        next.spawn = spawn;
         pane.commit(next);
     }
     form::group(ui, "About");
@@ -114,35 +113,20 @@ pub(super) fn section(pane: &mut SettingsPane, ui: &mut egui::Ui, info: &General
 
 /// Paths, the control socket, the build and the playbook.
 fn about(ui: &mut egui::Ui, info: &GeneralInfo, settings_path: Option<&Path>) {
-    let t = tokens::of(ui);
-    path_row(ui, "Data dir", |ui| {
-        path_label(ui, &info.data_dir);
-    });
+    path_row(ui, "Data dir", |ui| path_label(ui, &info.data_dir));
     path_row(ui, "Control socket", |ui| {
         path_label(ui, &info.socket_path);
         if info.socket_listening {
             kit::pill(ui, Tone::Success, true, "Listening");
         } else {
             kit::pill(ui, Tone::Danger, true, "Not listening");
-            kit::text(
-                ui,
-                "Another Stronghold may hold it; see the log.",
-                ty::SMALL,
-                t.p.text_tertiary,
-            );
+            form::hint(ui, "Another Stronghold may hold it; see the log.");
         }
     });
     path_row(ui, "Settings file", |ui| match settings_path {
-        Some(p) => {
-            path_label(ui, p);
-        }
+        Some(p) => path_label(ui, p),
         None => {
-            kit::text(
-                ui,
-                "none (no config directory)",
-                ty::SMALL,
-                t.p.text_tertiary,
-            );
+            form::hint(ui, "none (no config directory)");
         }
     });
     form::row(ui, "Version", None, |ui| {
@@ -154,16 +138,14 @@ fn about(ui: &mut egui::Ui, info: &GeneralInfo, settings_path: Option<&Path>) {
     });
     path_row(ui, "Playbook", |ui| {
         match &info.playbook_dir {
-            Ok(dir) => {
-                path_label(ui, dir);
-            }
+            Ok(dir) => path_label(ui, dir),
             Err(e) => {
                 kit::pill(ui, Tone::Danger, true, "Not found");
-                kit::text(ui, e, ty::SMALL, t.p.text_tertiary);
+                form::hint(ui, e);
             }
         }
         if let Some(version) = &info.playbook_version {
-            kit::text(ui, version, ty::SMALL, t.p.text_tertiary);
+            form::hint(ui, version);
         }
     });
 }
@@ -218,7 +200,7 @@ fn spawn_notes(ui: &mut egui::Ui, settings: &crate::spawn::SpawnSettings) {
 }
 
 /// A path in monospace that can be selected and copied.
-fn path_label(ui: &mut egui::Ui, path: &Path) -> egui::Response {
+fn path_label(ui: &mut egui::Ui, path: &Path) {
     let t = tokens::of(ui);
     ui.add(
         egui::Label::new(
@@ -228,5 +210,5 @@ fn path_label(ui: &mut egui::Ui, path: &Path) -> egui::Response {
         )
         .selectable(true)
         .wrap(),
-    )
+    );
 }

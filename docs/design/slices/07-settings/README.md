@@ -7,7 +7,8 @@ on `src/ui/tokens.rs` and `src/ui/kit.rs`. Same actions, data, save semantics an
 
 Every image is the real pane code, headless, on the same fixtures before and after:
 `cargo run --example ui_audit -- <dir> --only settings` (the harness now captures every section,
-1000×900 pt at 2×). Before = `main` at 20bca36f.
+1000×900 pt at 2×). Before = `main` at 20bca36f; after = this branch with `main` at ddf09035
+(interactive kit inputs) merged.
 
 | Section | Dark | Light |
 |---|---|---|
@@ -33,7 +34,7 @@ Graphite, after: [Whip dark](settings-whip-graphite-dark.png) ·
   icon button in the header; 880×840 by default (clamped to the screen), centred, resizable,
   min 640×420, so Whip no longer clips. It has its own window id, so a size remembered from the
   old 680×460 window doesn't override the new default.
-- **Nav:** "Settings", then **Clan** (King, Envoy, MCP servers, Lorekeeper, Inspector, Whip)
+- **Nav:** "Settings", a search field that filters the sections by name, then **Clan** (King, Envoy, MCP servers, Lorekeeper, Inspector, Whip)
   and **App** (Notifications, Voice, Keyboard, Art, Worktrees, General) captions; `kit::row`s
   with Phosphor icons, the selected one in the active fill with an accent icon. A warning dot
   marks MCP servers (an endpoint failed or needs OAuth in the last snapshot), Notifications (last
@@ -49,7 +50,10 @@ Graphite, after: [Whip dark](settings-whip-graphite-dark.png) ·
   explanatory text as small notes under the cards; warnings and errors as callouts. Toggles
   replace checkboxes, segmented controls replace selectable labels and radios for small enums
   (palette, default agent, maintenance agent and mode, Lorekeeper schedule, severity thresholds,
-  pixel size, outline), numeric fields have a fixed width with the unit inside ("900 s").
+  pixel size, outline); `kit::select` for longer lists (models, effort, hotkey, sounds,
+  palette, cleanup interval); `kit::slider` for volume and speed; `kit::field` for names,
+  shortcuts, the palette import and custom paths; numeric fields are a fixed-width
+  `kit::field` with the unit inside ("900 s"), each valid number applying as it is typed.
 - **Footer save bar:** a dot and "Unsaved changes" (or the last save message, errors first) and
   the settings path on the left; Revert (ghost) and Save (primary, ⌘S) on the right, enabled
   while the section's draft differs. ⌘S saves while the window is open. Save keeps each
@@ -72,25 +76,34 @@ Graphite, after: [Whip dark](settings-whip-graphite-dark.png) ·
 
 ## Shared helpers: `src/ui/settings/form.rs`
 
-`card`, `row`, `toggle_row`, `block`, `group`, `note`, `callout`, `status_line`, `value`,
-`unit_field`, `segmented`, `action`. A card gives its rows an explicit id, so text focus and
-combo state survive a callout appearing above it.
+`card`, `row`, `toggle_row`, `block`, `group`, `note`, `hint`, `callout`, `status_line`, `value`,
+`unit_field`, `segmented`, `action`, `agent_picker`, `last_run`. A card gives its rows an
+explicit id, so text focus and select state survive a callout appearing above it.
 
-Rows draw each control **once**, placed from its size remembered from the last pass; a new or
-changed size asks egui to redo the pass before it shows (`request_discard`, as egui's `Grid`
-does). `kit::align_right` measures by running its closure twice, once in an invisible sizing
-pass. That doesn't fit a row, which needs the control's size before it wraps the help text,
-and the two copies of the control share egui's stable id: salted widgets (combo boxes,
-`TextEdit::id_salt`) clash, a disabled copy gives up text focus, its disabled-hover tooltips can
-show, and controls that keep state in `ui.data` (the Codex model picker) measure differently.
+Rows draw each control **once**, placed from its size remembered from the last pass. A new,
+wider or taller control asks egui to redo the pass before it shows (`request_discard`, as
+egui's `Grid` does); a narrower one lands on the next frame, so dragging a number doesn't redo
+every frame. `kit::align_right` measures by running its closure twice, once in an invisible
+sizing pass. That doesn't fit a row, which needs the control's size before it wraps the help
+text, and the two copies share egui's stable id: salted widgets clash, a disabled copy gives
+up text focus, its disabled-hover tooltips can show, and controls that keep state in
+`ui.data` (the Codex model picker) measure differently.
 
 ## Deliberate differences from the mockup
 
-- **No search field in the nav yet.** It needs an editable `kit::field` (`myr-u70g.11`).
-- **Stock `ComboBox`, `Slider`, `DragValue` and `TextEdit`** (themed by slice 1) stand in for
-  `kit::select`, `kit::slider` and `kit::field` until `myr-u70g.11` makes those interactive. Numeric
-  fields have the mockup's fixed width but centred digits.
+- **Unit fields** keep the digits left-aligned (`kit::field` has no text alignment); the unit
+  sits inside on the right as in the mockup.
+- **Voice picker** stays an egui `ComboBox`, with its "Other languages" heading: it lists every
+  Kokoro voice, and `kit::select`'s popover doesn't scroll.
+- **Model picker** (`king::model_picker`, also the spawn dialog's through
+  `spawn_model_picker`) is a `kit::select` without the old "Aliases" and "Model ids" headings,
+  which the select has no slot for; aliases come first, then the full ids. The Codex picker
+  (`src/ui/codex_model.rs`, not this slice's file) is still a `ComboBox`.
+- **Envoy** keeps Orrin Beaconhall's stock controls (combo boxes, drag values, text edits,
+  checkboxes) inside the new rows and cards.
+- **A row that grew taller stays tall** until Stronghold restarts (e.g. after "Custom…" in a
+  model picker is switched back): rows centre their control in the remembered height, so a
+  shorter control can't be measured. Cosmetic.
 - **The window is 840 tall** (not the mockup's 864) so it fits a 13" screen; Whip's last note
-  scrolls.
-- **Long sections** (Envoy, Keyboard, Notifications) scroll inside the window; the header and
-  the save bar stay put.
+  scrolls. Long sections (Envoy, Keyboard, Notifications) scroll inside the window; the header
+  and the save bar stay put.

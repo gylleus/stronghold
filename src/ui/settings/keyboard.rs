@@ -35,13 +35,11 @@ pub(super) fn section(pane: &mut SettingsPane, ui: &mut egui::Ui) {
             form::row(ui, definition.title, None, |ui| {
                 ui.spacing_mut().item_spacing.x = space::SM;
                 let mut text = draft.text(definition).to_owned();
-                if ui
-                    .add(
-                        egui::TextEdit::singleline(&mut text)
-                            .id_salt(definition.id)
-                            .desired_width(240.0)
-                            .hint_text("Unbound"),
-                    )
+                let id = ui.make_persistent_id(definition.id);
+                if kit::field(&mut text, "Unbound")
+                    .width(240.0)
+                    .id(id)
+                    .show(ui)
                     .changed()
                 {
                     draft.overrides.insert(definition.id.into(), text);

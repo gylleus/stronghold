@@ -1100,3 +1100,17 @@ fn keyboard_fields_take_typing() {
         "the typed text landed"
     );
 }
+
+#[test]
+fn nav_search_filters_sections_by_name() {
+    let status = WhipStatus::default();
+    let info = general();
+    let mut pane = SettingsPane::load(None);
+    pane.open_section(Section::Whip);
+    pane.nav_query = "VOI".into();
+    let c = cx(&status, &info, KingStatus::default());
+    assert_eq!(
+        drawn(&mut pane, &c, &["Voice", "Keyboard", "CLAN"]),
+        ["Voice"]
+    );
+}

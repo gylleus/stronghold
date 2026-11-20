@@ -13,6 +13,8 @@ use crate::voice::models::{PARAKEET_SIZE_LABEL, kokoro};
 use crate::voice::settings::{TALK_HOTKEYS, VoiceSettings, hotkey_label};
 use crate::voice::tts::Voice;
 
+const SLIDER_WIDTH: f32 = 140.0;
+
 /// Said by the "Test voice" button.
 pub const TEST_SENTENCE: &str = "Hi {user}. This is how I will sound when I answer you.";
 
@@ -104,12 +106,7 @@ pub fn voice_section(
             ui.spacing_mut().item_spacing.x = space::SM;
             voice_picker(ui, &mut draft.voice, status.voices);
             if ui
-                .add_enabled(
-                    installed,
-                    kit::button(kit::Kind::Secondary, "Test voice")
-                        .icon(icons::PLAY)
-                        .small(),
-                )
+                .add_enabled(installed, form::action("Test voice").icon(icons::PLAY))
                 .on_hover_text(format!(
                     "Says \"{}\" with the settings above",
                     crate::user::fill(TEST_SENTENCE)
@@ -121,10 +118,14 @@ pub fn voice_section(
             }
         });
         form::row(ui, "Speed", None, |ui| {
-            ui.add(egui::Slider::new(&mut draft.speed_percent, 50..=200).suffix("%"))
+            kit::slider(ui, &mut draft.speed_percent, 50..=200, SLIDER_WIDTH, |v| {
+                format!("{v}%")
+            })
         });
         form::row(ui, "Volume", None, |ui| {
-            ui.add(egui::Slider::new(&mut draft.volume_percent, 0..=100).suffix("%"))
+            kit::slider(ui, &mut draft.volume_percent, 0..=100, SLIDER_WIDTH, |v| {
+                format!("{v}%")
+            })
         });
     });
 
@@ -149,20 +150,28 @@ pub fn voice_section(
             )
         });
     });
+    for (model, state) in [
+        ("Speech recognition", &status.speech_model),
+        ("King's voice", &status.voice_model),
+    ] {
+        if let ModelStatus::Failed(err) = state {
+            form::callout(ui, Tone::Danger, &format!("{model}: failed: {err}"));
+        }
+    }
     form::note(ui, "Downloaded only when you ask. Both run on this Mac.");
 }
 
 fn hotkey_picker(ui: &mut egui::Ui, hotkey: &mut String) {
-    egui::ComboBox::from_id_salt("voice_talk_hotkey")
-        .selected_text(hotkey_label(hotkey))
-        .width(140.0)
-        .show_ui(ui, |ui| {
-            for (value, label) in TALK_HOTKEYS {
-                if ui.selectable_label(hotkey == value, *label).clicked() {
-                    *hotkey = (*value).to_owned();
-                }
-            }
-        });
+    let current = hotkey_label(hotkey);
+    let mut options: Vec<(String, &str)> = TALK_HOTKEYS
+        .iter()
+        .map(|(value, label)| ((*value).to_owned(), *label))
+        .collect();
+    // One set in the file stays shown.
+    if !options.iter().any(|(value, _)| value == hotkey) {
+        options.push((hotkey.clone(), &current));
+    }
+    kit::select(ui, "voice_talk_hotkey", 140.0, hotkey, &options);
 }
 
 /// English voices first, then the rest, each list in model order.
@@ -173,6 +182,7 @@ pub fn ordered_voices(voices: &[Voice]) -> Vec<&Voice> {
     english
 }
 
+/// A combo box: the list is long, and `kit::select` doesn't scroll.
 fn voice_picker(ui: &mut egui::Ui, name: &mut String, voices: &[Voice]) {
     let selected = voices
         .iter()
@@ -215,7 +225,7 @@ fn model_row(
         }
         ModelStatus::Missing => {
             form::value(ui, "Not downloaded");
-            if form::action(ui, None, download_label).clicked() {
+            if form::action(download_label).show(ui).clicked() {
                 out.download = Some(model);
             }
         }
@@ -239,8 +249,8 @@ fn model_row(
             form::value(ui, "Unpacking…");
         }
         ModelStatus::Failed(err) => {
-            kit::pill(ui, Tone::Danger, true, &format!("Failed: {err}"));
-            if form::action(ui, None, "Retry").clicked() {
+            kit::pill(ui, Tone::Danger, true, "Failed").on_hover_text(err);
+            if form::action("Retry").show(ui).clicked() {
                 out.download = Some(model);
             }
         }

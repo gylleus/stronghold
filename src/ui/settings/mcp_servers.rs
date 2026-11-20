@@ -4,7 +4,7 @@
 use crate::mcp_servers::{EndpointView, Snapshot, Status};
 use crate::ui::kit;
 use crate::ui::tokens::{self, Tone, Weight, space, ty};
-use eframe::egui;
+use eframe::egui::{self, collapsing_header::CollapsingState};
 
 use super::form;
 
@@ -36,21 +36,14 @@ pub fn section_with_actions(
         (None, format!("{n} server{}", if n == 1 { "" } else { "s" }))
     };
     form::status_line(ui, dot, &lead, "", |ui| {
-        out.refresh = ui
-            .add_enabled(!busy, kit::button(kit::Kind::Secondary, "Refresh").small())
-            .clicked();
+        out.refresh = ui.add_enabled(!busy, form::action("Refresh")).clicked();
     });
     for error in &snapshot.errors {
         form::callout(ui, Tone::Danger, error);
     }
     if snapshot.servers.is_empty() && !snapshot.loading {
         ui.add_space(space::LG);
-        kit::text(
-            ui,
-            "No user-configured MCP servers found.",
-            ty::UI,
-            t.p.text_tertiary,
-        );
+        form::hint(ui, "No user-configured MCP servers found.");
     }
     for server in &snapshot.servers {
         ui.add_space(space::LG);
@@ -69,10 +62,7 @@ pub fn section_with_actions(
                         kit::pill(ui, Tone::Warning, false, "Differs");
                     }
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        if ui
-                            .add_enabled(!busy, kit::button(kit::Kind::Secondary, "Test").small())
-                            .clicked()
-                        {
+                        if ui.add_enabled(!busy, form::action("Test")).clicked() {
                             out.test = Some(server.name.clone());
                         }
                     });
@@ -125,8 +115,8 @@ fn endpoint_line(ui: &mut egui::Ui, endpoint: &EndpointView, now_ms: i64) {
 fn details(ui: &mut egui::Ui, name: &str, endpoints: &[EndpointView]) {
     let t = tokens::of(ui);
     let id = ui.make_persistent_id(("mcp_details", name));
-    let mut open = ui.data(|d| d.get_temp::<bool>(id).unwrap_or(false));
-    let glyph = if open {
+    let mut state = CollapsingState::load_with_default_open(ui.ctx(), id, false);
+    let glyph = if state.is_open() {
         crate::ui::icons::CARET_DOWN
     } else {
         crate::ui::icons::CARET_RIGHT
@@ -137,9 +127,10 @@ fn details(ui: &mut egui::Ui, name: &str, endpoints: &[EndpointView]) {
         .show(ui)
         .clicked()
     {
-        open = !open;
-        ui.data_mut(|d| d.insert_temp(id, open));
+        state.toggle(ui);
     }
+    let open = state.is_open();
+    state.store(ui.ctx());
     if !open {
         return;
     }

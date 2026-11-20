@@ -99,7 +99,7 @@ pub(super) fn section(
 fn secs_row(ui: &mut egui::Ui, label: &str, help: Option<&str>, ms: &mut i64) {
     form::row(ui, label, help, |ui| {
         let mut secs = *ms / SEC;
-        if form::unit_field(ui, &mut secs, 1..=24 * 60 * 60, " s").changed() {
+        if form::unit_field(ui, &mut secs, 1..=24 * 60 * 60, "s") {
             *ms = secs * SEC;
         }
     });
@@ -110,7 +110,7 @@ fn secs_row(ui: &mut egui::Ui, label: &str, help: Option<&str>, ms: &mut i64) {
 fn hours_row(ui: &mut egui::Ui, label: &str, ms: &mut i64) -> egui::Response {
     form::row(ui, label, None, |ui| {
         let mut hours = (*ms + HOUR - 1) / HOUR;
-        if form::unit_field(ui, &mut hours, 1..=MAX_ABANDON_HOURS, " h").changed() {
+        if form::unit_field(ui, &mut hours, 1..=MAX_ABANDON_HOURS, "h") {
             *ms = hours * HOUR;
         }
     })
@@ -148,7 +148,9 @@ fn status_view(ui: &mut egui::Ui, status: &WhipStatus, now_ms: i64) -> bool {
     );
     let mut clicked = false;
     form::status_line(ui, Some(Tone::Info), &lead, &rest, |ui| {
-        clicked = form::action(ui, Some(icons::LIGHTNING), "Whip all stalled now")
+        clicked = form::action("Whip all stalled now")
+            .icon(icons::LIGHTNING)
+            .show(ui)
             .on_hover_text(
                 "Run a whip pass now instead of waiting for the next tick. Threshold, cooldown \
                  and dry-run apply as usual.",
