@@ -66,6 +66,9 @@ const VIEWS: &[(&str, View)] = &[
     ("graveyard", graveyard),
     ("file-viewer", file_viewer),
     ("sidebar", sidebar),
+    ("treasury", treasury),
+    ("worktrees", worktrees),
+    ("worktree-card", worktree_card),
     ("shell", shell),
     ("top-bar", top_bar),
     ("status-bar", status_bar),
@@ -1551,6 +1554,331 @@ impl Env for DemoEnv {
     fn now_ms(&self) -> i64 {
         now_ms()
     }
+}
+
+// ---- The treasury -------------------------------------------------------------------------
+
+/// The token-spend window over 28 synthetic days of two providers; also empty, with an
+/// unpriced model, and while history is still being counted after an error.
+fn treasury(shooter: &Shooter, dark: bool) {
+    let scanning = stronghold::spend::Snapshot {
+        scanning: true,
+        error: Some("Codex history: permission denied reading ~/.codex/sessions".into()),
+        ..spend_sample(false)
+    };
+    // The breakdown (providers, models, dwarves) is below the fold: scrolled from "TODAY".
+    for (name, spend, scroll) in [
+        ("treasury", spend_sample(false), None),
+        (
+            "treasury-empty",
+            stronghold::spend::Snapshot::default(),
+            None,
+        ),
+        ("treasury-unpriced", spend_sample(true), None),
+        ("treasury-scanning", scanning, None),
+        ("treasury-breakdown", spend_sample(false), Some("TODAY")),
+    ] {
+        let spend = Arc::new(spend);
+        let mut dashboard = ui::token_spend::Dashboard::default();
+        let ctx = context(dark);
+        let mut capture = shooter.capture(&ctx, [660, 1100]);
+        let mut draw = |ui: &mut egui::Ui| {
+            backdrop(ui);
+            dashboard.window(ui.ctx(), &mut true, &spend);
+        };
+        capture.idle(0.6, &mut draw);
+        if let Some(label) = scroll {
+            scroll_down(&mut capture, label, [660, 1100], &mut draw);
+        }
+        shooter.save(&mut capture, name, dark);
+    }
+}
+
+/// Rests the pointer on the text `label` and wheels the scroll area under it to its end.
+fn scroll_down(
+    capture: &mut headless::Capture,
+    label: &str,
+    size: [u32; 2],
+    draw: &mut impl FnMut(&mut egui::Ui),
+) {
+    let at = capture
+        .find(label, &mut *draw)
+        .unwrap_or_else(|| panic!("no {label} to scroll from"));
+    capture.frame(
+        headless::input(
+            size,
+            30.0,
+            vec![
+                egui::Event::PointerMoved(at),
+                egui::Event::MouseWheel {
+                    unit: egui::MouseWheelUnit::Point,
+                    delta: egui::vec2(0.0, -5000.0),
+                    modifiers: egui::Modifiers::NONE,
+                    phase: egui::TouchPhase::Move,
+                },
+            ],
+        ),
+        &mut *draw,
+    );
+    capture.idle(0.6, draw);
+}
+
+fn spend_sample(unpriced: bool) -> stronghold::spend::Snapshot {
+    use stronghold::spend::{Day, ModelUsage, Snapshot};
+    let mut spend = Snapshot::default();
+    let today = stronghold::spend::today()
+        .parse::<jiff::civil::Date>()
+        .unwrap();
+    for ago in 0..28_i64 {
+        let date = today
+            .checked_sub(jiff::Span::new().days(ago))
+            .unwrap()
+            .to_string();
+        let mut day = Day::default();
+        for (provider, model, name, factor) in [
+            ("Claude", "claude-opus-4-6", "Stonecarver", 1),
+            (
+                "Codex",
+                if unpriced { "unknown" } else { "gpt-6.1-sol" },
+                "Ironkeeper",
+                2,
+            ),
+        ] {
+            let output = (40_000 + ((ago * 71_731 + factor * 29_417) % 220_000)) as u64;
+            let tokens = stronghold::claude::TokenCounts {
+                output,
+                input: output * 2,
+                cache_read: output * 47,
+                cache_creation: output / 2,
+            };
+            day.tokens.input += tokens.input;
+            day.tokens.output += tokens.output;
+            day.tokens.cache_read += tokens.cache_read;
+            day.tokens.cache_creation += tokens.cache_creation;
+            day.providers.insert(provider.into(), tokens);
+            day.models.insert(format!("{provider} / {model}"), tokens);
+            let id = format!("{provider}:demo-session");
+            day.agents.insert(id.clone(), tokens);
+            day.agent_models.entry(id.clone()).or_default().insert(
+                format!("{provider} / {model}"),
+                ModelUsage {
+                    tokens,
+                    cache_write_1h: 0,
+                },
+            );
+            spend.names.insert(id, name.into());
+        }
+        spend.days.insert(date, day);
+    }
+    spend.with_estimates()
+}
+
+// ---- Worktrees -----------------------------------------------------------------------------
+
+/// The worktree cleanup side panel at its review stage (wide, narrow, with Keep open), and the
+/// top bar's census popup.
+fn worktrees(shooter: &Shooter, dark: bool) {
+    use stronghold::ui::worktrees::WorktreePanel;
+    let listed = worktree_list();
+    let menu = format!("{} worktrees", listed.len() - 1);
+    for (name, size, click, scroll) in [
+        ("worktrees", [1000, 680], None, false),
+        ("worktrees-census", [1000, 680], Some(menu.as_str()), false),
+        ("worktrees-keep", [1000, 680], Some("KEEP"), true),
+        // At 430 pt or less the panel sits at its 260 pt minimum.
+        ("worktrees-narrow", [430, 680], None, false),
+    ] {
+        let ctx = context(dark);
+        let mut panel = WorktreePanel::new(&ctx);
+        panel.show_plan(cleanup_plan());
+        let mut capture = shooter.capture(&ctx, size);
+        let mut draw = |ui: &mut egui::Ui| {
+            // Stands in for the status bar, which opens the same menu.
+            egui::Panel::top("audit_top_bar").show(ui, |ui| {
+                ui.menu_button(panel.summary(&listed), |ui| panel.menu(ui, &listed));
+            });
+            panel.show(ui);
+            egui::CentralPanel::default().show(ui, |_| {});
+        };
+        capture.idle(0.5, &mut draw);
+        if let Some(label) = click {
+            capture.click(label, &mut draw);
+            capture.idle(0.4, &mut draw);
+        }
+        if scroll {
+            scroll_down(&mut capture, "CLEAR", size, &mut draw);
+        }
+        shooter.save(&mut capture, name, dark);
+    }
+}
+
+/// Orca's worktree list: the main checkout and three linked worktrees in two repos.
+fn worktree_list() -> Vec<stronghold::orca::spawn::Worktree> {
+    let card = |repo: &str, name: &str, main: bool| {
+        serde_json::from_value::<stronghold::orca::spawn::Worktree>(json!({
+            "id": format!("{repo}::/tmp/ui-audit/{repo}/{name}"),
+            "repoId": repo,
+            "path": format!("/tmp/ui-audit/orca/workspaces/{repo}/{name}"),
+            "branch": format!("refs/heads/karl/{name}"),
+            "isMainWorktree": main,
+        }))
+        .expect("worktree fixture")
+    };
+    vec![
+        card("stronghold", "main", true),
+        card("stronghold", "farm-view", false),
+        card("stronghold", "graph-trackpad-pan", false),
+        card("web", "recs-pool-dedupe", false),
+    ]
+}
+
+fn plan_entry(
+    repo: &str,
+    name: &str,
+    bytes: Option<u64>,
+    remove: bool,
+    reason: &str,
+) -> stronghold::worktrees::PlanEntry {
+    use stronghold::worktrees::{BuildDir, PlanEntry, Verdict};
+    PlanEntry {
+        unlisted: false,
+        wrap_up: Default::default(),
+        id: format!("{repo}::{name}"),
+        name: name.into(),
+        repo: repo.into(),
+        path: format!("~/orca/workspaces/{repo}/{name}"),
+        branch: Some(format!("karl/{name}")),
+        bytes,
+        build: bytes
+            .filter(|_| !remove)
+            .map(|b| {
+                vec![
+                    BuildDir {
+                        path: "target".into(),
+                        bytes: b * 3 / 5,
+                    },
+                    BuildDir {
+                        path: ".venv".into(),
+                        bytes: b / 5,
+                    },
+                ]
+            })
+            .unwrap_or_default(),
+        verdict: Verdict {
+            remove,
+            reasons: vec![reason.into()],
+            ..Verdict::default()
+        },
+    }
+}
+
+/// Six worktrees to clear, three kept and one folder git doesn't know.
+fn cleanup_plan() -> stronghold::worktrees::Plan {
+    const GB: u64 = 1024 * 1024 * 1024;
+    stronghold::worktrees::Plan {
+        entries: vec![
+            plan_entry(
+                "stronghold",
+                "farm-view",
+                Some(12 * GB),
+                true,
+                "everything is in origin/main",
+            ),
+            plan_entry(
+                "stronghold",
+                "graph-trackpad-pan",
+                Some(6 * GB),
+                true,
+                "merged into main",
+            ),
+            plan_entry(
+                "web",
+                "recs-pool-dedupe",
+                Some(5 * GB),
+                true,
+                "PR #135 merged; HEAD is on origin/karl/recs-pool-dedupe",
+            ),
+            plan_entry(
+                "shop",
+                "docs-recs-custom-css",
+                Some(GB / 3),
+                true,
+                "PR #8291 closed; HEAD is on origin/karl/docs-recs-custom-css",
+            ),
+            plan_entry(
+                "web",
+                "rperf",
+                Some(4 * GB),
+                true,
+                "HEAD is in merged PR #150's head",
+            ),
+            plan_entry(
+                "web",
+                "serving-field",
+                Some(GB * 12 / 5),
+                true,
+                "PR #137 closed; HEAD is on origin/karl/live-static-baseline",
+            ),
+            plan_entry(
+                "web",
+                "demo-check-store",
+                Some(3 * GB),
+                false,
+                "untracked files need a decision: demo-check/ (139 MB)",
+            ),
+            plan_entry(
+                "shop",
+                "live-cart",
+                None,
+                false,
+                "live terminal: live-cart; PR #8118 is open",
+            ),
+            plan_entry(
+                "api",
+                "median-per-pricelist",
+                Some(2 * GB),
+                false,
+                "1 uncommitted change (?? MEDIAN-PRICELIST-REPORT.md)",
+            ),
+        ],
+        orphans: vec!["~/orca/workspaces/platform/upload-flow-fix".into()],
+        evaluated_at_ms: 0,
+    }
+}
+
+/// Orca's worktree card in a dwarf's details (full) and in its hover card (compact), plus a
+/// card with only Orca's defaults.
+fn worktree_card(shooter: &Shooter, dark: bool) {
+    let mut card = stronghold::orca::spawn::parse_worktree_list(include_bytes!(
+        "../tests/fixtures/orca/worktree_cards.json"
+    ))
+    .unwrap()
+    .worktrees
+    .remove(0);
+    card.linked_pr = Some(json!({
+        "number": 42,
+        "state": "open",
+        "url": "https://github.com/acme/api/pull/42"
+    }));
+    card.linear_issue_details = stronghold::orca::cards::parse_linear_issue(include_bytes!(
+        "../tests/fixtures/orca/linear_issue.json"
+    ))
+    .unwrap();
+    let mut bare = card.clone();
+    bare.comment = None;
+    bare.workspace_status = Some("in-progress".into());
+    bare.linked_pr = None;
+    bare.linked_linear_issue = None;
+    bare.linear_issue_details = None;
+    shooter.still("worktree-card", dark, [760, 300], 0.3, |ui| {
+        egui::CentralPanel::default().show(ui, |ui| {
+            ui.columns(3, |columns| {
+                ui::worktree_card::show(&mut columns[0], &card, false);
+                ui::worktree_card::show(&mut columns[1], &card, true);
+                ui::worktree_card::show(&mut columns[2], &bare, false);
+            });
+        });
+    });
 }
 
 // ---- Panels: whip log, Review Bench, Chronicle ----------------------------------------------

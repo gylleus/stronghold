@@ -761,13 +761,8 @@ impl FarmView {
     ) -> FarmResponse {
         self.pr_cheers.tick(ui.input(|i| i.time));
         self.three_d.controls(ui);
-        egui::Window::new("Token spend")
-            .open(&mut self.gold_open)
-            .default_width(620.0)
-            .default_height(740.0)
-            .resizable(true)
-            .vscroll(true)
-            .show(ui.ctx(), |ui| self.gold_dashboard.show(ui, &self.spend));
+        self.gold_dashboard
+            .window(ui.ctx(), &mut self.gold_open, &self.spend);
         if self.three_d.enabled {
             self.three_d.rooms.resting_collapsed = self.rooms.resting_collapsed;
             let hidden = clan.hidden().clone();

@@ -1,13 +1,15 @@
 //! Orca's worktree card beside a dwarf's session details.
 
-use eframe::egui::{self, RichText, Ui};
+use eframe::egui::{RichText, Ui};
 
+use super::kit;
+use super::tokens::{self, Tone, space, ty};
 use crate::orca::spawn::Worktree;
 
 /// Orca's board column for a worktree nobody has moved, so not worth showing.
 const DEFAULT_STATUS: &str = "in-progress";
 
-/// The details pane gets a teal "From Orca" frame; the tooltip only the lines that say
+/// The details pane gets a card captioned "From Orca"; the tooltip only the lines that say
 /// something, and nothing for a bare card.
 pub fn show(ui: &mut Ui, card: &Worktree, compact: bool) {
     if compact {
@@ -16,35 +18,30 @@ pub fn show(ui: &mut Ui, card: &Worktree, compact: bool) {
         }
         return;
     }
-    let teal = super::widgets::orca_color(ui.visuals().dark_mode);
-    egui::Frame::group(ui.style())
-        .fill(teal.gamma_multiply(0.10))
-        .stroke(egui::Stroke::new(1.0, teal.gamma_multiply(0.6)))
-        .inner_margin(egui::Margin::symmetric(8, 6))
-        .show(ui, |ui| {
-            ui.set_width(ui.available_width());
-            ui.label(RichText::new("FROM ORCA").small().strong().color(teal));
-            if comment(card).is_none() {
-                ui.label(RichText::new("No checkpoint comment yet").italics().weak());
-            }
-            lines(ui, card, false);
-        });
+    kit::card_frame(ui.ctx()).show(ui, |ui| {
+        ui.set_width(ui.available_width());
+        ui.spacing_mut().item_spacing.y = space::SM;
+        kit::caption(ui, "From Orca");
+        if comment(card).is_none() {
+            super::worktrees::note(ui, "No checkpoint comment yet");
+        }
+        lines(ui, card, false);
+    });
 }
 
 fn lines(ui: &mut Ui, card: &Worktree, compact: bool) {
-    let teal = super::widgets::orca_color(ui.visuals().dark_mode);
+    let t = tokens::of(ui);
     if let Some(comment) = comment(card) {
         let text = if compact {
             super::clan_view::preview_line(comment).unwrap_or_default()
         } else {
             comment.to_owned()
         };
-        let color = ui.visuals().strong_text_color();
-        ui.add(egui::Label::new(RichText::new(text).strong().color(color)).wrap());
+        kit::text(ui, &text, ty::LABEL, t.p.text);
     }
     if let Some(status) = board_status(card) {
         ui.horizontal(|ui| {
-            super::widgets::state_pill(ui, teal, &format!("Board: {status}"));
+            kit::pill(ui, Tone::Info, false, &format!("Board: {status}"));
         });
     }
     if let Some(number) = card.linked_pr_number() {
@@ -88,10 +85,12 @@ fn is_blank(card: &Worktree) -> bool {
 }
 
 fn link(ui: &mut Ui, label: &str, url: Option<&str>) {
-    if let Some(url) = url.filter(|u| u.starts_with("https://") || u.starts_with("http://")) {
-        ui.hyperlink_to(label, url);
+    let t = tokens::of(ui);
+    if let Some(url) = url.filter(|u| crate::notify::agent::is_web_url(u)) {
+        let text = RichText::new(label).font(ty::UI.resolve(ui.ctx()));
+        ui.hyperlink_to(text, url);
     } else {
-        ui.label(label);
+        kit::text(ui, label, ty::UI, t.p.text_secondary);
     }
 }
 
