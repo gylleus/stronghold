@@ -252,8 +252,19 @@ impl Report {
     }
 }
 
+/// The saved report format. A file without one is 1, or 2 when it has the v2 counts.
+pub const VERSION: u32 = 2;
+/// The first format whose Lorekeeper could fold and archive; earlier reviews hold nothing back.
+pub const FIRST_REVIEWED: u32 = 2;
+
+fn first_version() -> u32 {
+    1
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SavedReport {
+    #[serde(default = "first_version")]
+    pub version: u32,
     pub at_ms: i64,
     pub run_id: String,
     pub terminal: String,
@@ -268,7 +279,11 @@ pub fn read(path: &Path) -> Result<SavedReport> {
         .take(MAX_BYTES as u64 + 1)
         .read_to_end(&mut bytes)?;
     ensure!(bytes.len() <= MAX_BYTES, "Report is too large");
-    let saved: SavedReport = serde_json::from_slice(&bytes)?;
+    let mut value: serde_json::Value = serde_json::from_slice(&bytes)?;
+    if value.get("version").is_none() && value["report"].get("archived").is_some() {
+        value["version"] = FIRST_REVIEWED.into();
+    }
+    let saved: SavedReport = serde_json::from_value(value)?;
     saved.report.check()?;
     Ok(saved)
 }
@@ -302,6 +317,7 @@ pub fn persist(
         return Ok(old);
     }
     let saved = SavedReport {
+        version: VERSION,
         at_ms: crate::control::server::now_ms(),
         run_id: session.run_id.clone(),
         terminal: terminal.into(),
@@ -773,6 +789,12 @@ mod tests {
         let saved = session(&dir.path().join("snapshot"));
         let reports = dir.path().join("reports");
         let first = persist(&reports, &saved, "terminal", report()).unwrap();
+        assert_eq!(
+            read(&reports.join(format!("{}.json", saved.run_id)))
+                .unwrap()
+                .version,
+            VERSION
+        );
         assert_eq!(
             persist(&reports, &saved, "terminal", report())
                 .unwrap()

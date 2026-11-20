@@ -55,6 +55,7 @@ pub mod terminal;
 pub(crate) mod test_util;
 pub mod theme;
 pub mod token_spend;
+pub mod tokens;
 pub mod whip_log;
 pub mod whip_now;
 pub mod widgets;
