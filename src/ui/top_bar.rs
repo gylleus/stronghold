@@ -4,7 +4,7 @@
 use std::sync::Arc;
 
 use eframe::egui::{
-    self, Align, Layout, Rect, Response, Sense, Stroke, StrokeKind, Ui, UiBuilder, pos2, vec2,
+    self, Align, Layout, Rect, Response, Sense, Stroke, StrokeKind, Ui, UiBuilder, Vec2, pos2, vec2,
 };
 
 use crate::attention::needs::{NeedsSummary, NeedsTarget};
@@ -76,8 +76,6 @@ pub enum TopBarAction {
 const SEARCH_WIDTH: f32 = 360.0;
 /// Narrower than this, the search field becomes an icon button.
 const SEARCH_MIN_WIDTH: f32 = 160.0;
-/// The needs-you pill's width before it was first drawn, for whether the meters fit.
-const NEEDS_ROOM: f32 = 170.0;
 const SEARCH_PLACEHOLDER: &str = "Search dwarves, files and commands";
 const SEARCH_HINT: &str = "Search dwarves, files and commands (⌘K or /)";
 
@@ -90,6 +88,65 @@ pub fn panel() -> egui::Panel {
         .frame(egui::Frame::NONE)
 }
 
+/// How far the bar folds to fit its width; each step keeps the earlier ones. The needs pill,
+/// Notifications and the King toggle never fold.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum Fold {
+    /// Everything; the search field shrinks to fit.
+    Full,
+    /// The search field may become an icon button; it stays a field wherever the gap allows.
+    SearchIcon,
+    /// The quota meters become one icon with a tooltip.
+    QuotaIcon,
+    /// The app name drops; the crown stays.
+    NoTitle,
+    /// Hold/Files show icons only.
+    ViewIcons,
+    /// Broadcast, Whip and Settings move into a `···` menu, which the following join in turn.
+    Overflow,
+    HistoryInMenu,
+    QuotaInMenu,
+    ViewsInMenu,
+    /// The King toggle shows only his crown.
+    KingIcon,
+    SearchInMenu,
+}
+
+impl Fold {
+    const ALL: [Fold; 11] = [
+        Fold::Full,
+        Fold::SearchIcon,
+        Fold::QuotaIcon,
+        Fold::NoTitle,
+        Fold::ViewIcons,
+        Fold::Overflow,
+        Fold::HistoryInMenu,
+        Fold::QuotaInMenu,
+        Fold::ViewsInMenu,
+        Fold::KingIcon,
+        Fold::SearchInMenu,
+    ];
+
+    /// Room the search needs between the clusters.
+    fn search_width(self) -> f32 {
+        if self < Fold::SearchIcon {
+            SEARCH_MIN_WIDTH
+        } else if self < Fold::SearchInMenu {
+            height::MD
+        } else {
+            0.0
+        }
+    }
+}
+
+/// The needs pill, or (in a sizing pass) a stand-in of the same size: the real one keeps
+/// state and must be drawn once a frame.
+#[derive(Clone, Copy)]
+enum Pill<'a> {
+    Real(&'a NeedsSummary),
+    Measure(&'a NeedsSummary),
+}
+
 /// Draws the bar over the whole of `ui`'s rect, with the needs-you pill for `needs`.
 pub fn top_bar(ui: &mut Ui, bar: &TopBar, needs: &NeedsSummary) -> Option<TopBarAction> {
     let t = tokens::of(ui);
@@ -98,21 +155,51 @@ pub fn top_bar(ui: &mut Ui, bar: &TopBar, needs: &NeedsSummary) -> Option<TopBar
     ui.painter()
         .hline(rect.x_range(), rect.bottom() - 0.5, t.hairline());
     let inner = rect.shrink2(vec2(space::XL, 0.0));
+    let fold = Fold::ALL
+        .into_iter()
+        .find(|&fold| fits(ui, bar, needs, inner, fold))
+        .unwrap_or(Fold::SearchInMenu);
     let mut action = None;
 
     let mut left = cluster(ui, inner, Layout::left_to_right(Align::Center));
-    leading(&mut left, bar, &mut action);
+    leading(&mut left, bar, fold, &mut action);
     let mut right = cluster(ui, inner, Layout::right_to_left(Align::Center));
-    trailing(&mut right, bar, needs, left.min_rect().right(), &mut action);
+    trailing(&mut right, bar, fold, Pill::Real(needs), &mut action);
 
-    let gap = Rect::from_x_y_ranges(
-        left.min_rect().right() + space::LG..=right.min_rect().left() - space::LG,
-        inner.y_range(),
-    );
-    if search(ui, gap) {
-        action = Some(TopBarAction::Search);
+    if fold < Fold::SearchInMenu {
+        let gap = Rect::from_x_y_ranges(
+            left.min_rect().right() + space::LG..=right.min_rect().left() - space::LG,
+            inner.y_range(),
+        );
+        if search(ui, gap, gap.width() < SEARCH_MIN_WIDTH) {
+            action = Some(TopBarAction::Search);
+        }
     }
     action
+}
+
+/// Whether both clusters at `fold`, measured in an invisible sizing pass, leave the search
+/// its room.
+fn fits(ui: &mut Ui, bar: &TopBar, needs: &NeedsSummary, inner: Rect, fold: Fold) -> bool {
+    let mut measure = |layout: Layout, draw: &mut dyn FnMut(&mut Ui)| {
+        let mut probe = ui.new_child(
+            UiBuilder::new()
+                .max_rect(inner)
+                .layout(layout)
+                .sizing_pass()
+                .invisible(),
+        );
+        probe.spacing_mut().item_spacing.x = space::XS;
+        draw(&mut probe);
+        probe.min_rect().width()
+    };
+    let left = measure(Layout::left_to_right(Align::Center), &mut |ui| {
+        leading(ui, bar, fold, &mut None)
+    });
+    let right = measure(Layout::right_to_left(Align::Center), &mut |ui| {
+        trailing(ui, bar, fold, Pill::Measure(needs), &mut None)
+    });
+    left + right + fold.search_width() + 2.0 * space::LG <= inner.width()
 }
 
 /// A row of the bar's items over `rect`, as both bars lay them out.
@@ -122,112 +209,195 @@ pub(crate) fn cluster(ui: &mut Ui, rect: Rect, layout: Layout) -> Ui {
     child
 }
 
-/// The app's name, back and forward, and the Hold/Files switch.
-fn leading(ui: &mut Ui, bar: &TopBar, action: &mut Option<TopBarAction>) {
+/// The crown and app name, back and forward, and the Hold/Files switch.
+fn leading(ui: &mut Ui, bar: &TopBar, fold: Fold, action: &mut Option<TopBarAction>) {
     let t = tokens::of(ui);
     ui.spacing_mut().item_spacing.x = space::SM;
     kit::avatar(ui, Face::Icon(icons::CROWN), Tone::Warning, 26.0);
-    kit::text_line(
-        ui,
-        crate::APP_NAME,
-        ty::LABEL.weight(Weight::Semibold),
-        t.p.text,
-    );
-    ui.add_space(space::MD);
+    if fold < Fold::NoTitle {
+        kit::text_line(
+            ui,
+            crate::APP_NAME,
+            ty::LABEL.weight(Weight::Semibold),
+            t.p.text,
+        );
+    }
     ui.spacing_mut().item_spacing.x = space::XXS;
-    for (glyph, enabled, hint, clicked) in [
-        (
-            icons::ARROW_LEFT,
-            bar.can_back,
-            &bar.hints.back,
-            TopBarAction::Back,
-        ),
-        (
-            icons::ARROW_RIGHT,
-            bar.can_forward,
-            &bar.hints.forward,
-            TopBarAction::Forward,
-        ),
-    ] {
-        if ui
-            .add_enabled(enabled, kit::icon_button(glyph).small())
-            .on_hover_text(hint)
-            .on_disabled_hover_text(hint)
-            .clicked()
-        {
-            *action = Some(clicked);
+    if fold < Fold::HistoryInMenu {
+        ui.add_space(space::MD);
+        for (glyph, enabled, hint, clicked) in [
+            (
+                icons::ARROW_LEFT,
+                bar.can_back,
+                &bar.hints.back,
+                TopBarAction::Back,
+            ),
+            (
+                icons::ARROW_RIGHT,
+                bar.can_forward,
+                &bar.hints.forward,
+                TopBarAction::Forward,
+            ),
+        ] {
+            if ui
+                .add_enabled(enabled, kit::icon_button(glyph).small())
+                .on_hover_text(hint)
+                .on_disabled_hover_text(hint)
+                .clicked()
+            {
+                *action = Some(clicked);
+            }
         }
     }
-    ui.add_space(space::MD);
-    let views = ui.scope(|ui| kit::segmented(ui, &["Hold", "Files"], usize::from(bar.files)));
-    // `segmented` returns no response; a hover-only one over it carries the hint.
-    ui.interact(views.response.rect, ui.id().with("views"), Sense::hover())
-        .on_hover_text(&bar.hints.views);
-    match views.inner {
-        Some(0) if bar.files => *action = Some(TopBarAction::Hold),
-        Some(1) if !bar.files => *action = Some(TopBarAction::Files),
-        _ => {}
+    if fold < Fold::ViewsInMenu {
+        ui.add_space(space::MD);
+        let hold = icons::HARD_HAT.to_string();
+        let files = icons::FILE_TEXT.to_string();
+        let items = if fold < Fold::ViewIcons {
+            ["Hold", "Files"]
+        } else {
+            [hold.as_str(), files.as_str()]
+        };
+        let views = ui.scope(|ui| kit::segmented(ui, &items, usize::from(bar.files)));
+        // `segmented` returns no response; a hover-only one over it carries the hint.
+        ui.interact(views.response.rect, ui.id().with("views"), Sense::hover())
+            .on_hover_text(&bar.hints.views);
+        match views.inner {
+            Some(0) if bar.files => *action = Some(TopBarAction::Hold),
+            Some(1) if !bar.files => *action = Some(TopBarAction::Files),
+            _ => {}
+        }
     }
 }
 
 /// The needs-you slot, quota meters, icon buttons and the King toggle. Laid out right to left
 /// in one pass, so items are added in reverse reading order and each is drawn once a frame.
-/// The meters give way when the bar is too narrow for them beside the search field.
-fn trailing(
-    ui: &mut Ui,
-    bar: &TopBar,
-    needs: &NeedsSummary,
-    left_end: f32,
-    action: &mut Option<TopBarAction>,
-) {
+fn trailing(ui: &mut Ui, bar: &TopBar, fold: Fold, pill: Pill, action: &mut Option<TopBarAction>) {
     let mut set = |clicked: bool, a: TopBarAction| {
         if clicked {
             *action = Some(a);
         }
     };
-    let king = kit::button(Kind::Secondary, "King")
+    let king = if fold < Fold::KingIcon {
+        kit::button(Kind::Secondary, "King")
+    } else {
+        kit::button(Kind::Secondary, "")
+    };
+    let king = king
         .icon(icons::CROWN)
         .small()
         .show(ui)
         .on_hover_text(&bar.hints.king);
     set(king.clicked(), TopBarAction::King);
     ui.add_space(space::XS);
-    let gear = kit::icon_button(icons::GEAR)
-        .show(ui)
-        .on_hover_text(&bar.hints.settings);
-    set(gear.clicked(), TopBarAction::Settings);
-    let bell = bell(ui, &bar.bell);
-    set(bell.clicked(), TopBarAction::Notifications);
-    let whip = kit::icon_button(icons::LIGHTNING)
-        .show(ui)
-        .on_hover_text(&bar.hints.whip);
-    set(whip.clicked(), TopBarAction::Whip);
-    let broadcast = kit::icon_button(icons::MEGAPHONE)
-        .show(ui)
-        .on_hover_text("Broadcast to coordinators");
-    set(broadcast.clicked(), TopBarAction::Broadcast);
-    let meters: Vec<_> = bar
-        .meters
-        .iter()
-        .map(|m| (m, MeterText::new(ui, m)))
-        .collect();
-    let meters_w: f32 = meters
-        .iter()
-        .map(|(_, text)| text.width() + space::MD + space::XS)
-        .sum();
-    let pill = needs_pill::anchor(ui.ctx()).map_or(NEEDS_ROOM, |r| r.width());
-    let room = ui.min_rect().left() - left_end - space::LG - pill - SEARCH_MIN_WIDTH;
-    if meters_w <= room {
-        for (m, text) in meters.into_iter().rev() {
-            ui.add_space(space::MD);
-            meter(ui, m, text);
+    if fold < Fold::Overflow {
+        let gear = kit::icon_button(icons::GEAR)
+            .show(ui)
+            .on_hover_text(&bar.hints.settings);
+        set(gear.clicked(), TopBarAction::Settings);
+    } else {
+        let more = kit::icon_button(icons::DOTS).show(ui).on_hover_text("More");
+        if !ui.is_sizing_pass()
+            && let Some(picked) = egui::Popup::menu(&more)
+                .show(|ui| overflow(ui, bar, fold))
+                .and_then(|menu| menu.inner)
+        {
+            set(true, picked);
         }
     }
-    ui.add_space(space::LG);
-    // A real allocation, never moving: the approve panel anchors under it.
-    if let Some(target) = needs_pill::needs_pill(ui, needs) {
-        *action = Some(TopBarAction::Needs(target));
+    let bell = bell(ui, &bar.bell);
+    set(bell.clicked(), TopBarAction::Notifications);
+    if fold < Fold::Overflow {
+        let whip = kit::icon_button(icons::LIGHTNING)
+            .show(ui)
+            .on_hover_text(&bar.hints.whip);
+        set(whip.clicked(), TopBarAction::Whip);
+        let broadcast = kit::icon_button(icons::MEGAPHONE)
+            .show(ui)
+            .on_hover_text("Broadcast to coordinators");
+        set(broadcast.clicked(), TopBarAction::Broadcast);
     }
+    if fold < Fold::QuotaIcon {
+        for m in bar.meters.iter().rev() {
+            ui.add_space(space::MD);
+            meter(ui, m, MeterText::new(ui, m));
+        }
+    } else if fold < Fold::QuotaInMenu && !bar.meters.is_empty() {
+        ui.add_space(space::XS);
+        quota_icon(ui, &bar.meters);
+    }
+    ui.add_space(space::LG);
+    match pill {
+        // A real allocation, never moving: the approve panel anchors under it.
+        Pill::Real(needs) => {
+            if let Some(target) = needs_pill::needs_pill(ui, needs) {
+                *action = Some(TopBarAction::Needs(target));
+            }
+        }
+        Pill::Measure(needs) => {
+            kit::needs_pill(ui, needs.items.len(), needs.urgent);
+        }
+    }
+}
+
+/// What folded into the `···` menu, most used first.
+fn overflow(ui: &mut Ui, bar: &TopBar, fold: Fold) -> Option<TopBarAction> {
+    let mut picked = None;
+    let mut item = |ui: &mut Ui, enabled: bool, label: &str, action: TopBarAction| {
+        if ui.add_enabled(enabled, egui::Button::new(label)).clicked() {
+            picked = Some(action);
+        }
+    };
+    if fold >= Fold::SearchInMenu {
+        item(ui, true, "Search…", TopBarAction::Search);
+    }
+    if fold >= Fold::ViewsInMenu {
+        item(ui, bar.files, "Show Hold", TopBarAction::Hold);
+        item(ui, !bar.files, "Show Files", TopBarAction::Files);
+    }
+    if fold >= Fold::HistoryInMenu {
+        item(ui, bar.can_back, "Back", TopBarAction::Back);
+        item(ui, bar.can_forward, "Forward", TopBarAction::Forward);
+    }
+    item(
+        ui,
+        true,
+        "Broadcast to coordinators",
+        TopBarAction::Broadcast,
+    );
+    item(ui, true, "Whip settings", TopBarAction::Whip);
+    item(ui, true, "Settings", TopBarAction::Settings);
+    if fold >= Fold::QuotaInMenu && !bar.meters.is_empty() {
+        ui.separator();
+        for m in &bar.meters {
+            ui.label(format!("{} {}", m.name, format_percent(m.percent)))
+                .on_hover_text(&m.hover);
+        }
+    }
+    picked
+}
+
+/// The meters folded into one icon: a dot in the worst tone, every meter in the tooltip.
+fn quota_icon(ui: &mut Ui, meters: &[Meter]) {
+    let t = tokens::of(ui);
+    let (rect, response) = ui.allocate_exact_size(Vec2::splat(height::MD), Sense::hover());
+    kit::paint_icon(
+        ui.painter(),
+        rect.center(),
+        icons::HOURGLASS_HIGH,
+        16.0,
+        t.p.text_secondary,
+    );
+    match meters.iter().map(|m| m.severity).max() {
+        Some(Severity::Warn) => kit::badge_on(ui, rect, Tone::Warning, None),
+        Some(Severity::Critical) => kit::badge_on(ui, rect, Tone::Danger, None),
+        _ => {}
+    }
+    let summary: Vec<_> = meters
+        .iter()
+        .map(|m| format!("{} {}\n{}", m.name, format_percent(m.percent), m.hover))
+        .collect();
+    response.on_hover_text(summary.join("\n\n"));
 }
 
 fn bell(ui: &mut Ui, bell: &Bell) -> Response {
@@ -310,17 +480,20 @@ fn meter(ui: &mut Ui, m: &Meter, text: MeterText) -> Response {
     response.on_hover_text(&m.hover)
 }
 
-/// The field that opens the command palette, centred on the bar when the gap allows; an icon
-/// button when the gap is too narrow. True when clicked.
-fn search(ui: &mut Ui, gap: Rect) -> bool {
-    let w = SEARCH_WIDTH.min(gap.width());
-    if w < SEARCH_MIN_WIDTH {
-        if gap.width() < height::MD {
-            return false;
-        }
-        let rect = Rect::from_center_size(
-            pos2(gap.right() - height::MD / 2.0, gap.center().y),
-            vec2(height::MD, height::MD),
+/// The field that opens the command palette, centred on the bar when the gap allows, or its
+/// icon button. True when clicked.
+fn search(ui: &mut Ui, gap: Rect, icon: bool) -> bool {
+    let w = if icon {
+        height::MD
+    } else {
+        SEARCH_WIDTH.min(gap.width())
+    };
+    let center = ui.max_rect().center().x;
+    let left = (center - w / 2.0).clamp(gap.left(), (gap.right() - w).max(gap.left()));
+    if icon {
+        let rect = Rect::from_min_size(
+            pos2(left, gap.center().y - height::MD / 2.0),
+            Vec2::splat(height::MD),
         );
         return ui
             .put(rect, kit::icon_button(icons::SEARCH))
@@ -328,8 +501,6 @@ fn search(ui: &mut Ui, gap: Rect) -> bool {
             .clicked();
     }
     let t = tokens::of(ui);
-    let center = ui.max_rect().center().x;
-    let left = (center - w / 2.0).clamp(gap.left(), gap.right() - w);
     let rect = Rect::from_min_size(pos2(left, gap.center().y - 15.0), vec2(w, 30.0));
     let response = ui
         .interact(rect, ui.id().with("search_field"), Sense::click())
