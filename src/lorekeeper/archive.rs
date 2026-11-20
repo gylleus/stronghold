@@ -583,18 +583,11 @@ mod tests {
         )
         .unwrap();
         let slot = d.root.join(out[0].archived_to.as_ref().unwrap());
-        std::fs::set_permissions(
-            &manifest(&d.root),
-            std::os::unix::fs::PermissionsExt::from_mode(0o444),
-        )
-        .unwrap();
+        let mode = std::os::unix::fs::PermissionsExt::from_mode;
+        std::fs::set_permissions(manifest(&d.root), mode(0o444)).unwrap();
         assert!(restore(&d.ledger, &d.root, "repo/a.md", NOW).is_err());
         assert!(slot.exists() && !d.ledger.join("repo/a.md").exists());
-        std::fs::set_permissions(
-            &manifest(&d.root),
-            std::os::unix::fs::PermissionsExt::from_mode(0o644),
-        )
-        .unwrap();
+        std::fs::set_permissions(manifest(&d.root), mode(0o644)).unwrap();
         restore(&d.ledger, &d.root, "repo/a.md", NOW).unwrap();
     }
 
