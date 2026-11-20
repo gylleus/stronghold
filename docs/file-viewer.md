@@ -1,6 +1,6 @@
 # Files in Stronghold
 
-Click a path in a report, status summary, chat message, agent detail, notification,
+Click a file or folder path in a report, status summary, chat message, agent detail, notification,
 terminal screen, or scrollback to read it inside Stronghold. The **Files** button also
 accepts a pasted path. The reader fills the main window below the toolbar; **Back to
 Hold** restores the existing dock arrangement. **Pop out** uses Stronghold's existing
@@ -15,6 +15,13 @@ This full-width reading view avoids adding another narrow column to the Hold. It
 reuses the chat CommonMark renderer and the native pane-window lifecycle rather than
 introducing a browser or a second Markdown implementation.
 
+- Folders: a read-only explorer, sorted with folders first and then by name. Click a
+  file to preview it or a folder to browse it. **Back**, **Forward**, and **Up** navigate
+  within Files; Up also returns from a file preview to its containing folder. Filter
+  names and use **Show hidden files** to include dotfiles. Reload refreshes the listing.
+  Listings are non-recursive and capped at 5,000 entries, with a message when truncated;
+  filtering then covers only the loaded subset. Links are labeled and followed only
+  when clicked. Missing or inaccessible targets show an error; special files stay inert.
 - Markdown (`.md`, `.markdown`, `.mdx`, case insensitive): headings, lists, blockquotes,
   tables, emphasis, links, and monospaced code blocks. Images appear as labeled links;
   local image links open the image preview when clicked. Images are not fetched automatically.
@@ -24,7 +31,7 @@ introducing a browser or a second Markdown implementation.
   SVG remains plain source text.
 - Other UTF-8 text, including HTML and source code: monospaced, numbered lines. A
   `:line` or `:line:column` suffix opens source view at the line (columns are ignored).
-- The last twelve files are saved between launches. **Reload** rereads the current
+- The last twelve files or folders are saved between launches. **Reload** rereads the current
   file. **Reveal in Finder** and **Open in default app** require an explicit click.
 - Relative Markdown links resolve beside the open document; agent Markdown links use
   the sending dwarf's worktree when available. HTTP(S) links open the default browser
@@ -60,6 +67,8 @@ cargo run --example file_viewer -- docs/assets/tests/file-viewer
 The example uses `examples/support/headless.rs`: an offscreen wgpu target with no
 window or browser. It renders the real reader with fixtures under `tests/fixtures/files`.
 
+- [Folder explorer, desktop](assets/tests/file-viewer/folder-desktop.png)
+- [Folder explorer, narrow window](assets/tests/file-viewer/folder-narrow.png)
 - [Rendered report, desktop](assets/tests/file-viewer/report-desktop.png)
 - [Rendered report, narrow window](assets/tests/file-viewer/report-narrow.png)
 - [Image preview, desktop](assets/tests/file-viewer/image-desktop.png)
