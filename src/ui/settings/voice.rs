@@ -2,10 +2,13 @@
 //! (voice, speed, volume, a test button) and the two speech models. Edits go to the draft;
 //! the pane shows Save / Revert once it differs from the saved settings.
 
-use eframe::egui::{self, RichText};
+use eframe::egui;
 
-use super::PaneOutput;
+use super::{PaneOutput, form};
 use crate::ui::dictation::SHORTCUT as DICTATION_SHORTCUT;
+use crate::ui::icons;
+use crate::ui::kit;
+use crate::ui::tokens::{Tone, space};
 use crate::voice::models::{PARAKEET_SIZE_LABEL, kokoro};
 use crate::voice::settings::{TALK_HOTKEYS, VoiceSettings, hotkey_label};
 use crate::voice::tts::Voice;
@@ -62,94 +65,91 @@ pub fn voice_section(
     status: &VoiceStatus<'_>,
     out: &mut PaneOutput,
 ) {
-    ui.label(RichText::new("Talk to the King").strong());
-    egui::Grid::new("voice_talk")
-        .num_columns(2)
-        .spacing([12.0, 8.0])
-        .show(ui, |ui| {
-            ui.label("Hold to talk");
-            hotkey_picker(ui, &mut draft.talk_hotkey);
-            ui.end_row();
-
-            ui.label("Speak replies");
-            ui.checkbox(&mut draft.speak_replies, "Speak all of the King's replies")
-                .on_hover_text("Replies to voice messages are always spoken");
-            ui.end_row();
-
-            ui.label("Dictation");
-            ui.label(format!(
-                "Hold {DICTATION_SHORTCUT} in Stronghold to dictate into the focused field"
-            ));
-            ui.end_row();
+    kit::section_header(ui, "Talk to the King", None, |_| {});
+    ui.add_space(space::XS);
+    form::card(ui, "voice_talk", |ui| {
+        form::row(ui, "Hold to talk", None, |ui| {
+            hotkey_picker(ui, &mut draft.talk_hotkey)
         });
-    ui.weak(format!(
-        "Hold {} anywhere, even with Stronghold in the background, and release to send. His \
-         reply to a voice message is spoken; press the hotkey, Esc or any key in Stronghold to \
-         stop him.",
-        draft.talk_hotkey_label()
-    ));
+        form::toggle_row(
+            ui,
+            "Speak replies",
+            Some("Speak all of the King's replies"),
+            &mut draft.speak_replies,
+        )
+        .on_hover_text("Replies to voice messages are always spoken");
+        let dictation =
+            format!("Hold {DICTATION_SHORTCUT} in Stronghold to dictate into the focused field");
+        form::row(ui, "Dictation", Some(&dictation), |ui| {
+            kit::kbd(ui, DICTATION_SHORTCUT)
+        });
+    });
+    form::note(
+        ui,
+        &format!(
+            "Hold {} anywhere, even with Stronghold in the background, and release to send. His \
+             reply to a voice message is spoken; press the hotkey, Esc or any key in Stronghold to \
+             stop him.",
+            draft.talk_hotkey_label()
+        ),
+    );
     if let Some(err) = status.hotkey_error {
-        ui.colored_label(ui.visuals().error_fg_color, err);
+        form::callout(ui, Tone::Danger, err);
     }
 
-    ui.separator();
-    ui.label(RichText::new("The King's voice").strong());
-    egui::Grid::new("voice_voice")
-        .num_columns(2)
-        .spacing([12.0, 8.0])
-        .show(ui, |ui| {
-            ui.label("Voice");
-            voice_picker(ui, &mut draft.voice, status.voices);
-            ui.end_row();
-
-            ui.label("Speed");
-            ui.add(egui::Slider::new(&mut draft.speed_percent, 50..=200).suffix("%"));
-            ui.end_row();
-
-            ui.label("Volume");
-            ui.add(egui::Slider::new(&mut draft.volume_percent, 0..=100).suffix("%"));
-            ui.end_row();
-        });
+    form::group(ui, "The King's voice");
     let installed = matches!(status.voice_model, ModelStatus::Installed(_));
-    if ui
-        .add_enabled(installed, egui::Button::new("▶ Test voice"))
-        .on_hover_text(format!(
-            "Says \"{}\" with the settings above",
-            crate::user::fill(TEST_SENTENCE)
-        ))
-        .on_disabled_hover_text("Download the King's voice first")
-        .clicked()
-    {
-        out.test_voice = Some(draft.clone());
-    }
+    form::card(ui, "voice_voice", |ui| {
+        form::row(ui, "Voice", None, |ui| {
+            ui.spacing_mut().item_spacing.x = space::SM;
+            voice_picker(ui, &mut draft.voice, status.voices);
+            if ui
+                .add_enabled(
+                    installed,
+                    kit::button(kit::Kind::Secondary, "Test voice")
+                        .icon(icons::PLAY)
+                        .small(),
+                )
+                .on_hover_text(format!(
+                    "Says \"{}\" with the settings above",
+                    crate::user::fill(TEST_SENTENCE)
+                ))
+                .on_disabled_hover_text("Download the King's voice first")
+                .clicked()
+            {
+                out.test_voice = Some(draft.clone());
+            }
+        });
+        form::row(ui, "Speed", None, |ui| {
+            ui.add(egui::Slider::new(&mut draft.speed_percent, 50..=200).suffix("%"))
+        });
+        form::row(ui, "Volume", None, |ui| {
+            ui.add(egui::Slider::new(&mut draft.volume_percent, 0..=100).suffix("%"))
+        });
+    });
 
-    ui.separator();
-    ui.label(RichText::new("Speech models").strong());
-    ui.weak("Downloaded only when you ask. Both run on this Mac.");
-    egui::Grid::new("voice_models")
-        .num_columns(2)
-        .spacing([12.0, 8.0])
-        .show(ui, |ui| {
-            ui.label("Speech recognition (Parakeet)");
+    form::group(ui, "Speech models");
+    form::card(ui, "voice_models", |ui| {
+        form::row(ui, "Speech recognition (Parakeet)", None, |ui| {
             model_row(
                 ui,
                 &status.speech_model,
                 &speech_download_label(),
                 VoiceModel::Speech,
                 out,
-            );
-            ui.end_row();
-
-            ui.label("King's voice (Kokoro)");
+            )
+        });
+        form::row(ui, "King's voice (Kokoro)", None, |ui| {
             model_row(
                 ui,
                 &status.voice_model,
                 &voice_download_label(),
                 VoiceModel::Voice,
                 out,
-            );
-            ui.end_row();
+            )
         });
+    });
+    form::note(ui, "Downloaded only when you ask. Both run on this Mac.");
 }
 
 fn hotkey_picker(ui: &mut egui::Ui, hotkey: &mut String) {
@@ -207,14 +207,15 @@ fn model_row(
     model: VoiceModel,
     out: &mut PaneOutput,
 ) {
-    ui.horizontal(|ui| match status {
+    ui.spacing_mut().item_spacing.x = space::SM;
+    match status {
         ModelStatus::Installed(detail) => {
-            ui.label(RichText::new("✔").color(egui::Color32::from_rgb(0x4c, 0xaf, 0x50)));
-            ui.label(detail);
+            kit::dot(ui, Tone::Success);
+            form::value(ui, detail);
         }
         ModelStatus::Missing => {
-            ui.weak("Not downloaded");
-            if ui.button(download_label).clicked() {
+            form::value(ui, "Not downloaded");
+            if form::action(ui, None, download_label).clicked() {
                 out.download = Some(model);
             }
         }
@@ -229,19 +230,19 @@ fn model_row(
                     );
                 }
                 None => {
-                    ui.label("Downloading…");
+                    form::value(ui, "Downloading…");
                 }
             }
         }
         ModelStatus::Unpacking => {
             ui.spinner();
-            ui.label("Unpacking…");
+            form::value(ui, "Unpacking…");
         }
         ModelStatus::Failed(err) => {
-            ui.colored_label(ui.visuals().error_fg_color, format!("Failed: {err}"));
-            if ui.button("Retry").clicked() {
+            kit::pill(ui, Tone::Danger, true, &format!("Failed: {err}"));
+            if form::action(ui, None, "Retry").clicked() {
                 out.download = Some(model);
             }
         }
-    });
+    }
 }

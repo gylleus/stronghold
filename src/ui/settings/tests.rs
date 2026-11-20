@@ -71,6 +71,68 @@ fn drawn(pane: &mut SettingsPane, cx: &PaneContext<'_>, labels: &[&str]) -> Vec<
         .collect()
 }
 
+/// Scrolls the window down until `label` is drawn inside its clip rect, then clicks it;
+/// returns what `draw` returned on the click. `click_label` would click text the scroll area
+/// clips away.
+fn click_in_view<T>(label: &str, mut draw: impl FnMut(&mut egui::Ui) -> T) -> T {
+    let ctx = egui::Context::default();
+    let mut time = 0.0;
+    let mut frame = |events: Vec<egui::Event>, out: &mut Option<T>| {
+        time += 1.0 / 60.0;
+        let input = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(1200.0, 900.0),
+            )),
+            time: Some(time),
+            events,
+            ..Default::default()
+        };
+        let mut output = ctx.run_ui(input, |ui| *out = Some(draw(ui)));
+        output.textures_delta.clear();
+        output
+    };
+    let visible = |output: &egui::FullOutput| {
+        output
+            .shapes
+            .iter()
+            .find_map(|clipped| match &clipped.shape {
+                egui::Shape::Text(t) if t.galley.text() == label => {
+                    let at = t.pos + t.galley.rect.center().to_vec2();
+                    clipped.clip_rect.contains(at).then_some(at)
+                }
+                _ => None,
+            })
+    };
+    let mut out = None;
+    (0..24)
+        .find_map(|i| {
+            let events = if i >= 2 {
+                crate::ui::test_util::scroll_down()
+            } else {
+                vec![]
+            };
+            visible(&frame(events, &mut out))
+        })
+        .unwrap_or_else(|| panic!("{label:?} never scrolled into view"));
+    // Wheel scrolling animates; click where the label settles.
+    let at = (0..60)
+        .map(|_| frame(vec![], &mut out))
+        .last()
+        .and_then(|output| visible(&output))
+        .expect("still in view");
+    let button = |pressed| egui::Event::PointerButton {
+        pos: at,
+        button: egui::PointerButton::Primary,
+        pressed,
+        modifiers: egui::Modifiers::NONE,
+    };
+    frame(vec![egui::Event::PointerMoved(at)], &mut out);
+    frame(vec![button(true)], &mut out);
+    frame(vec![button(false)], &mut out);
+    out.expect("frames ran")
+}
+
 #[test]
 fn each_section_renders_headless() {
     let status = WhipStatus::default();
@@ -110,7 +172,7 @@ fn each_section_renders_headless() {
                 "Channels (IDs, one per line)",
                 "Save Envoy settings",
                 "Policies, fact-finder settings, owned channels, ask expiry and recheck, Slack write, and dry run ON apply when saved. Other changes apply on the next Start.",
-                "Sources",
+                "SOURCES",
                 "Envoy can write to Slack",
                 "Read only",
                 "Enabled",
@@ -121,7 +183,8 @@ fn each_section_renders_headless() {
         (
             Section::Whip,
             &[
-                "Dry run (log nudges, send none)",
+                "Dry run",
+                "Log nudges, send none.",
                 "Stall threshold",
                 "Whip all stalled now",
             ],
@@ -129,7 +192,7 @@ fn each_section_renders_headless() {
         (
             Section::Notifications,
             &[
-                "Quiet mode (do not disturb)",
+                "Quiet mode",
                 "macOS notifications",
                 "Pop-ups in the Stronghold window",
                 "Play sounds from",
@@ -142,10 +205,10 @@ fn each_section_renders_headless() {
         (
             Section::Voice,
             &[
-                "Talk to the King",
+                "TALK TO THE KING",
                 "⌘⇧E",
                 "Speak all of the King's replies",
-                "▶ Test voice",
+                "Test voice",
                 "Speech recognition (Parakeet)",
             ],
         ),
@@ -159,7 +222,7 @@ fn each_section_renders_headless() {
                 general::FOCUS_NEW_LABEL,
                 "/data/stronghold",
                 "/data/stronghold/control.sock",
-                "● listening",
+                "Listening",
                 "0.1.0 (abc1234)",
                 "/pb",
                 "1b0b685 (clean) · hash 3f9a1c2",
@@ -534,12 +597,12 @@ fn missing_models_offer_downloads_without_starting_them() {
     assert_eq!(out.voice, None);
 
     // Test voice needs the model.
-    let out = click_label("▶ Test voice", |ui| pane.show(ui.ctx(), &c));
+    let out = click_label("Test voice", |ui| pane.show(ui.ctx(), &c));
     assert_eq!(out.test_voice, None, "disabled without the voice model");
     c.voice.voice_model = ModelStatus::Installed("Loaded".into());
     c.voice.speech_model = ModelStatus::Missing;
     pane.voice_draft.speed_percent = 130;
-    let out = click_label("▶ Test voice", |ui| pane.show(ui.ctx(), &c));
+    let out = click_label("Test voice", |ui| pane.show(ui.ctx(), &c));
     assert_eq!(out.test_voice.unwrap().speed_percent, 130);
     let speech_label = voice::speech_download_label();
     let out = click_label(&speech_label, |ui| pane.show(ui.ctx(), &c));
@@ -592,7 +655,7 @@ fn notification_test_buttons_report_the_draft() {
     let mut pane = SettingsPane::load(None);
     pane.open_section(Section::Notifications);
     pane.notify_draft.volume_percent = 40;
-    let out = click_label("Test urgent", |ui| {
+    let out = click_in_view("Test urgent", |ui| {
         pane.show(ui.ctx(), &cx(&status, &info, KingStatus::default()))
     });
     let (severity, settings) = out.test_notification.expect("test notification");
@@ -600,7 +663,7 @@ fn notification_test_buttons_report_the_draft() {
     assert_eq!(settings.volume_percent, 40, "the unsaved draft");
     assert_eq!(pane.notifications().volume_percent, 70, "nothing saved");
 
-    let out = click_label("▶ Test", |ui| {
+    let out = click_label("Test", |ui| {
         pane.show(ui.ctx(), &cx(&status, &info, KingStatus::default()))
     });
     assert_eq!(
@@ -883,4 +946,157 @@ fn interface_colours_default_to_forge_save_and_apply_live() {
     let reloaded = SettingsPane::load(Some(path));
     assert_eq!(reloaded.interface_palette(), Direction::Graphite);
     assert!(!reloaded.whip().dry_run, "other sections kept");
+}
+
+#[test]
+fn nav_rows_select_their_section() {
+    let status = WhipStatus::default();
+    let info = general();
+    let mut pane = SettingsPane::load(None);
+    pane.open_section(Section::King);
+    click_label("Notifications", |ui| {
+        pane.show(ui.ctx(), &cx(&status, &info, KingStatus::default()))
+    });
+    assert_eq!(pane.section, Section::Notifications);
+}
+
+#[test]
+fn footer_saves_reverts_and_stays_off_while_clean() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("settings.json");
+    let mut pane = SettingsPane::load(Some(path.clone()));
+    pane.open_section(Section::Whip);
+    let status = WhipStatus::default();
+    let info = general();
+    let c = cx(&status, &info, KingStatus::default());
+    let out = click_label("Save", |ui| pane.show(ui.ctx(), &c));
+    assert_eq!(out.whip, None, "nothing to save");
+    assert!(!path.exists());
+
+    pane.whip_draft.threshold_ms = 120 * SEC;
+    click_label("Revert", |ui| pane.show(ui.ctx(), &c));
+    assert_eq!(pane.whip_draft, *pane.whip());
+
+    pane.whip_draft.threshold_ms = 120 * SEC;
+    let out = click_label("Save", |ui| pane.show(ui.ctx(), &c));
+    assert_eq!(out.whip.unwrap().threshold_ms, 120 * SEC);
+    assert_eq!(
+        Settings::load_from(&path).settings.whip.threshold_ms,
+        120 * SEC
+    );
+}
+
+#[test]
+fn command_s_saves_the_section() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("settings.json");
+    let mut pane = SettingsPane::load(Some(path.clone()));
+    pane.open_section(Section::Notifications);
+    pane.notify_draft.volume_percent = 35;
+    let status = WhipStatus::default();
+    let info = general();
+    let c = cx(&status, &info, KingStatus::default());
+    let ctx = egui::Context::default();
+    let mut saved = None;
+    for i in 0..4 {
+        let events = if i == 3 {
+            vec![egui::Event::Key {
+                key: egui::Key::S,
+                physical_key: None,
+                pressed: true,
+                repeat: false,
+                modifiers: egui::Modifiers::COMMAND,
+            }]
+        } else {
+            vec![]
+        };
+        let input = egui::RawInput {
+            events,
+            ..Default::default()
+        };
+        let mut output = ctx.run_ui(input, |ui| {
+            let out = pane.show(ui.ctx(), &c);
+            saved = saved.take().or(out.notifications);
+        });
+        output.textures_delta.clear();
+    }
+    assert_eq!(saved.unwrap().volume_percent, 35);
+    assert_eq!(
+        Settings::load_from(&path)
+            .settings
+            .notifications
+            .volume_percent,
+        35
+    );
+}
+
+/// One Save covers the King and the dwarves; a refused King keeps its error on screen.
+#[test]
+fn king_save_stops_at_a_refused_king() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("settings.json");
+    let mut pane = SettingsPane::load(Some(path.clone()));
+    pane.open_section(Section::King);
+    pane.king_draft.pick_custom("claude opus");
+    pane.dwarves_draft.pick(Some("sonnet"));
+    let status = WhipStatus::default();
+    let info = general();
+    let c = cx(&status, &info, KingStatus::default());
+    let out = click_label("Save and restart the King", |ui| pane.show(ui.ctx(), &c));
+    assert_eq!((out.king, out.dwarves), (None, None));
+    assert!(pane.message.as_ref().unwrap().0, "the error stays");
+    assert!(!path.exists());
+
+    pane.king_draft.pick(Some("opus"));
+    let out = click_label("Save and restart the King", |ui| pane.show(ui.ctx(), &c));
+    assert_eq!(out.king.unwrap().model.as_deref(), Some("opus"));
+    assert_eq!(out.dwarves.unwrap().model.as_deref(), Some("sonnet"));
+}
+
+/// A field in a row keeps focus while typing.
+#[test]
+fn keyboard_fields_take_typing() {
+    let mut pane = SettingsPane::load(None);
+    pane.open_section(Section::Keyboard);
+    let status = WhipStatus::default();
+    let info = general();
+    let c = cx(&status, &info, KingStatus::default());
+    let ctx = egui::Context::default();
+    let first = &crate::ui::keys::bindings::DEFINITIONS[0];
+    let text = pane.keyboard_draft.text(first).to_owned();
+    let mut at = None;
+    let run = |events: Vec<egui::Event>, pane: &mut SettingsPane| {
+        let input = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(1200.0, 900.0),
+            )),
+            events,
+            ..Default::default()
+        };
+        let mut output = ctx.run_ui(input, |ui| {
+            pane.show(ui.ctx(), &c);
+        });
+        output.textures_delta.clear();
+        output
+    };
+    for _ in 0..3 {
+        at = text_center(&run(vec![], &mut pane), &text).or(at);
+    }
+    let at = at.expect("the first binding is drawn");
+    let press = |pressed| egui::Event::PointerButton {
+        pos: at,
+        button: egui::PointerButton::Primary,
+        pressed,
+        modifiers: egui::Modifiers::NONE,
+    };
+    run(vec![egui::Event::PointerMoved(at), press(true)], &mut pane);
+    run(vec![press(false)], &mut pane);
+    run(vec![egui::Event::Text("x".into())], &mut pane);
+    run(vec![], &mut pane);
+    assert_ne!(
+        pane.keyboard_draft.text(first),
+        text,
+        "the typed text landed"
+    );
 }

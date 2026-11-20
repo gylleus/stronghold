@@ -1,9 +1,11 @@
-//! The Whip section: the whip's settings form, its status and "Whip all stalled now".
+//! The Whip section: its status and "Whip all stalled now", then the whip's settings.
 
 use eframe::egui::{self, Color32, RichText};
 
-use super::{SettingsPane, save_row};
+use super::{SettingsPane, form};
 use crate::ui::clan_view::format_age;
+use crate::ui::icons;
+use crate::ui::tokens::{Tone, space};
 use crate::whip::{WhipSettings, WhipStatus};
 
 const SEC: i64 = 1_000;
@@ -31,81 +33,88 @@ pub fn mode_badge(ui: &mut egui::Ui, whip: &WhipSettings) {
         });
 }
 
-/// The settings form; returns the new settings when the user saved them.
-pub(super) fn form(pane: &mut SettingsPane, ui: &mut egui::Ui) -> Option<WhipSettings> {
+/// Draws the section; returns whether "Whip all stalled now" was clicked.
+pub(super) fn section(
+    pane: &mut SettingsPane,
+    ui: &mut egui::Ui,
+    status: &WhipStatus,
+    now_ms: i64,
+) -> bool {
+    let whip_now = status_view(ui, status, now_ms);
+    ui.add_space(space::LG);
     let d = &mut pane.whip_draft;
-    ui.checkbox(&mut d.enabled, "Enabled");
-    ui.checkbox(&mut d.dry_run, "Dry run (log nudges, send none)")
+    form::card(ui, "whip_mode", |ui| {
+        form::toggle_row(ui, "Enabled", None, &mut d.enabled);
+        form::toggle_row(
+            ui,
+            "Dry run",
+            Some("Log nudges, send none."),
+            &mut d.dry_run,
+        )
         .on_hover_text("Event forwarding to coordinators stays live in dry run");
+    });
     if d.enabled && !d.dry_run {
-        ui.colored_label(
-            ui.visuals().warn_fg_color,
+        form::callout(
+            ui,
+            Tone::Warning,
             "Live: nudges are sent to agents on the bus and typed into idle terminals.",
         );
     }
-    egui::Grid::new("whip_settings")
-        .num_columns(2)
-        .show(ui, |ui| {
-            secs_row(ui, "Stall threshold", &mut d.threshold_ms);
-            secs_row(ui, "Nudge cooldown", &mut d.cooldown_ms);
-            secs_row(ui, "Maximum repeat cooldown", &mut d.max_cooldown_ms);
-            ui.label("Clear ticks before recovery");
-            ui.add(egui::DragValue::new(&mut d.recovery_ticks).range(0..=60));
-            ui.end_row();
-            ui.label("Nudges before escalating");
-            ui.add(egui::DragValue::new(&mut d.max_nudges).range(0..=20));
-            ui.end_row();
-            secs_row(ui, "Tick every", &mut d.tick_ms);
-            hours_row(ui, "Leave runs alone after", &mut d.abandon_after_ms).on_hover_text(
-                "A Run with no activity (bus messages, task changes, worker progress) \
-                 for this long is abandoned and never nudged",
-            );
+    form::group(ui, "Timing");
+    form::card(ui, "whip_timing", |ui| {
+        secs_row(
+            ui,
+            "Stall threshold",
+            Some("Silence before a dwarf counts as stalled."),
+            &mut d.threshold_ms,
+        );
+        secs_row(ui, "Nudge cooldown", None, &mut d.cooldown_ms);
+        secs_row(ui, "Maximum repeat cooldown", None, &mut d.max_cooldown_ms);
+        secs_row(ui, "Tick every", None, &mut d.tick_ms);
+        hours_row(ui, "Leave runs alone after", &mut d.abandon_after_ms).on_hover_text(
+            "A Run with no activity (bus messages, task changes, worker progress) \
+             for this long is abandoned and never nudged",
+        );
+    });
+    form::group(ui, "Escalation");
+    form::card(ui, "whip_escalation", |ui| {
+        form::row(ui, "Clear ticks before recovery", None, |ui| {
+            form::unit_field(ui, &mut d.recovery_ticks, 0..=60, "")
         });
-    ui.checkbox(
-        &mut d.notify,
-        "Notify on escalation and long NeedsInput waits",
-    );
-
-    let changed = pane.whip_draft != pane.applied.whip;
-    let (save, revert) = save_row(ui, pane, changed, "Save");
-    if revert {
-        pane.whip_draft = pane.applied.whip.clone();
-    }
-    if save { pane.save_whip() } else { None }
+        form::row(ui, "Nudges before escalating", None, |ui| {
+            form::unit_field(ui, &mut d.max_nudges, 0..=20, "")
+        });
+        form::toggle_row(
+            ui,
+            "Notify me",
+            Some("On escalation and long needs-input waits."),
+            &mut d.notify,
+        );
+    });
+    form::note(ui, "The action log is in the sidebar's Whip section.");
+    whip_now
 }
 
 /// A duration setting edited in whole seconds.
-fn secs_row(ui: &mut egui::Ui, label: &str, ms: &mut i64) {
-    ui.label(label);
-    let mut secs = *ms / SEC;
-    if ui
-        .add(
-            egui::DragValue::new(&mut secs)
-                .range(1..=24 * 60 * 60)
-                .suffix(" s"),
-        )
-        .changed()
-    {
-        *ms = secs * SEC;
-    }
-    ui.end_row();
+fn secs_row(ui: &mut egui::Ui, label: &str, help: Option<&str>, ms: &mut i64) {
+    form::row(ui, label, help, |ui| {
+        let mut secs = *ms / SEC;
+        if form::unit_field(ui, &mut secs, 1..=24 * 60 * 60, " s").changed() {
+            *ms = secs * SEC;
+        }
+    });
 }
 
 /// A duration setting edited in whole hours. A value that is not a whole number of hours (set
 /// in the file) is kept until the field is edited.
 fn hours_row(ui: &mut egui::Ui, label: &str, ms: &mut i64) -> egui::Response {
-    ui.label(label);
-    let mut hours = (*ms + HOUR - 1) / HOUR;
-    let response = ui.add(
-        egui::DragValue::new(&mut hours)
-            .range(1..=MAX_ABANDON_HOURS)
-            .suffix(" h"),
-    );
-    if response.changed() {
-        *ms = hours * HOUR;
-    }
-    ui.end_row();
-    response
+    form::row(ui, label, None, |ui| {
+        let mut hours = (*ms + HOUR - 1) / HOUR;
+        if form::unit_field(ui, &mut hours, 1..=MAX_ABANDON_HOURS, " h").changed() {
+            *ms = hours * HOUR;
+        }
+    })
+    .response
 }
 
 /// The settings file's own checks plus the form's: the abandon window must be longer than the
@@ -127,23 +136,28 @@ pub(super) fn validate_draft(draft: &WhipSettings) -> Result<(), String> {
     Ok(())
 }
 
-pub(super) fn status_view(ui: &mut egui::Ui, status: &WhipStatus, now_ms: i64) {
-    ui.horizontal(|ui| {
-        match status.last_tick_ms {
-            Some(t) => ui.label(format!("Last tick {} ago", format_age(now_ms - t))),
-            None => ui.label("Waiting for the first tick"),
-        };
-        ui.separator();
-        ui.label(format!("{} stall findings", status.findings));
-        ui.separator();
-        ui.label(format!("{} actions logged", status.actions_logged));
+/// The whip's live status and "Whip all stalled now"; returns whether that was clicked.
+fn status_view(ui: &mut egui::Ui, status: &WhipStatus, now_ms: i64) -> bool {
+    let lead = match status.last_tick_ms {
+        Some(t) => format!("Last tick {} ago", format_age(now_ms - t)),
+        None => "Waiting for the first tick".to_owned(),
+    };
+    let rest = format!(
+        "·  {} stall findings  ·  {} actions logged",
+        status.findings, status.actions_logged
+    );
+    let mut clicked = false;
+    form::status_line(ui, Some(Tone::Info), &lead, &rest, |ui| {
+        clicked = form::action(ui, Some(icons::LIGHTNING), "Whip all stalled now")
+            .on_hover_text(
+                "Run a whip pass now instead of waiting for the next tick. Threshold, cooldown \
+                 and dry-run apply as usual.",
+            )
+            .clicked();
     });
     if !status.escalated.is_empty() {
         let list: Vec<&str> = status.escalated.iter().map(String::as_str).collect();
-        ui.colored_label(
-            ui.visuals().error_fg_color,
-            format!("Escalated: {}", list.join(", ")),
-        );
+        form::callout(ui, Tone::Danger, &format!("Escalated: {}", list.join(", ")));
     }
-    ui.weak("The action log is in the sidebar's Whip section.");
+    clicked
 }

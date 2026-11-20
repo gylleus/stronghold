@@ -2,8 +2,10 @@
 
 use eframe::egui;
 
-use super::{SettingsPane, king, save_row};
+use super::{SettingsPane, form, king};
 use crate::envoy::settings::EnvoySettings;
+use crate::ui::kit;
+use crate::ui::tokens::{self, Tone, space, ty};
 
 pub(super) struct EnvoyDraft {
     settings: EnvoySettings,
@@ -25,7 +27,7 @@ impl EnvoyDraft {
         }
     }
 
-    fn value(&self) -> EnvoySettings {
+    pub(super) fn value(&self) -> EnvoySettings {
         EnvoySettings {
             poll_secs: self
                 .settings
@@ -52,44 +54,52 @@ fn ids(text: &str) -> Vec<String> {
 
 fn fact_finder_rows(ui: &mut egui::Ui, draft: &mut EnvoyDraft) {
     let s = &mut draft.settings;
-    ui.label("Fact-finder model");
-    ui.text_edit_singleline(&mut s.fact_model).on_hover_text(
-        "Model alias for fact-finders; haiku once Claude weekly quota passes the spawn threshold.",
-    );
-    ui.end_row();
-    ui.label("Fact-finder effort");
-    egui::ComboBox::from_id_salt("envoy_fact_effort")
-        .selected_text(&s.fact_effort)
-        .show_ui(ui, |ui| {
-            for effort in crate::chat::settings::EFFORT_LEVELS {
-                ui.selectable_value(&mut s.fact_effort, (*effort).into(), *effort);
-            }
-        });
-    ui.end_row();
-    ui.label("Fact-finder timeout (seconds)");
-    ui.add(egui::DragValue::new(&mut s.fact_timeout_secs).range(30..=3600));
-    ui.end_row();
-    ui.label("Fact-finder max turns");
-    ui.add(egui::DragValue::new(&mut s.fact_max_turns).range(1..=200));
-    ui.end_row();
-    ui.label("Fact-finder budget (cents)")
-        .on_hover_text("Per-run spending cap; 0 turns it off.");
-    ui.add(egui::DragValue::new(&mut s.fact_budget_cents).range(0..=10_000));
-    ui.end_row();
-    ui.label("Owned channels (IDs, one per line)").on_hover_text(crate::user::fill(
+    form::row(ui, "Fact-finder model", None, |ui| {
+        ui.text_edit_singleline(&mut s.fact_model).on_hover_text(
+            "Model alias for fact-finders; haiku once Claude weekly quota passes the spawn threshold.",
+        );
+    });
+    form::row(ui, "Fact-finder effort", None, |ui| {
+        egui::ComboBox::from_id_salt("envoy_fact_effort")
+            .selected_text(&s.fact_effort)
+            .show_ui(ui, |ui| {
+                for effort in crate::chat::settings::EFFORT_LEVELS {
+                    ui.selectable_value(&mut s.fact_effort, (*effort).into(), *effort);
+                }
+            });
+    });
+    form::row(ui, "Fact-finder timeout (seconds)", None, |ui| {
+        ui.add(egui::DragValue::new(&mut s.fact_timeout_secs).range(30..=3600));
+    });
+    form::row(ui, "Fact-finder max turns", None, |ui| {
+        ui.add(egui::DragValue::new(&mut s.fact_max_turns).range(1..=200));
+    });
+    form::row(ui, "Fact-finder budget (cents)", None, |ui| {
+        ui.add(egui::DragValue::new(&mut s.fact_budget_cents).range(0..=10_000));
+    })
+    .response
+    .on_hover_text("Per-run spending cap; 0 turns it off.");
+    form::row(ui, "Owned channels (IDs, one per line)", None, |ui| {
+        ui.add(egui::TextEdit::multiline(&mut draft.owned_channels).desired_rows(2));
+    })
+    .response
+    .on_hover_text(crate::user::fill(
         "Channels that are {user}'s area, such as their alerts: events there count for triage and fact-finders even when nobody tags {user}.",
     ));
-    ui.add(egui::TextEdit::multiline(&mut draft.owned_channels).desired_rows(2));
-    ui.end_row();
 }
 
-pub(super) fn section(pane: &mut SettingsPane, ui: &mut egui::Ui, out: &mut super::PaneOutput) {
-    ui.weak("Policies, fact-finder settings, owned channels, ask expiry and recheck, Slack write, and dry run ON apply when saved. Other changes apply on the next Start.");
+pub(super) fn section(pane: &mut SettingsPane, ui: &mut egui::Ui) {
+    let t = tokens::of(ui);
+    kit::text(
+        ui,
+        "Policies, fact-finder settings, owned channels, ask expiry and recheck, Slack write, and dry run ON apply when saved. Other changes apply on the next Start.",
+        ty::SMALL,
+        t.p.text_tertiary,
+    );
+    ui.add_space(space::LG);
     let draft = &mut pane.envoy_draft;
-    egui::Grid::new("envoy_settings")
-        .num_columns(2)
-        .show(ui, |ui| {
-            ui.label("Agent");
+    form::card(ui, "envoy_agent", |ui| {
+        form::row(ui, "Agent", None, |ui| {
             egui::ComboBox::from_id_salt("envoy_agent")
                 .selected_text(&draft.settings.agent)
                 .show_ui(ui, |ui| {
@@ -106,150 +116,180 @@ pub(super) fn section(pane: &mut SettingsPane, ui: &mut egui::Ui, out: &mut supe
                         }
                     }
                 });
-            ui.end_row();
-            ui.label("Model");
+        });
+        form::row(ui, "Model", None, |ui| {
             ui.push_id("envoy", |ui| {
                 king::model_picker(ui, "envoy", &mut draft.model)
             });
-            ui.end_row();
-            ui.label("Poll interval (seconds)");
+        });
+        form::row(ui, "Poll interval (seconds)", None, |ui| {
             ui.add(
                 egui::DragValue::new(&mut draft.settings.poll_secs)
                     .range(crate::envoy::settings::MIN_POLL_SECS..=86400),
             );
-            ui.end_row();
-            ui.label("Channels (IDs, one per line)");
+        });
+        form::row(ui, "Channels (IDs, one per line)", None, |ui| {
             ui.add(egui::TextEdit::multiline(&mut draft.channels).desired_rows(3));
-            ui.end_row();
-            ui.label(crate::user::fill("{user}'s Slack member id"))
-                .on_hover_text(crate::user::fill(
-                    "Whose mentions and DMs are pings to {user}. Slack's auth.test replaces it at start.",
-                ));
-            ui.text_edit_singleline(&mut draft.settings.user_id);
-            ui.end_row();
-            ui.label("GitHub owner")
-                .on_hover_text("Owner of the repos Slack names as repo#N, used to look up their PR branches; empty turns the lookup off.");
+        });
+        form::row(
+            ui,
+            &crate::user::fill("{user}'s Slack member id"),
+            None,
+            |ui| {
+                ui.text_edit_singleline(&mut draft.settings.user_id);
+            },
+        )
+        .response
+        .on_hover_text(crate::user::fill(
+            "Whose mentions and DMs are pings to {user}. Slack's auth.test replaces it at start.",
+        ));
+        form::row(ui, "GitHub owner", None, |ui| {
             ui.text_edit_singleline(&mut draft.settings.github_owner);
-            ui.end_row();
-            ui.label("Fresh context after quiet (seconds)")
-                .on_hover_text("A batch typed after this much quiet starts from a cleared context; 0 clears before every batch. Bursts share one context.");
+        })
+        .response
+        .on_hover_text("Owner of the repos Slack names as repo#N, used to look up their PR branches; empty turns the lookup off.");
+        form::row(ui, "Fresh context after quiet (seconds)", None, |ui| {
             ui.add(egui::DragValue::new(&mut draft.settings.fresh_after_secs).range(0..=86400));
-            ui.end_row();
-            ui.label("Reset after events")
-                .on_hover_text("Clear the context at the next idle point once this many events went into it; 0 turns the guard off.");
+        })
+        .response
+        .on_hover_text("A batch typed after this much quiet starts from a cleared context; 0 clears before every batch. Bursts share one context.");
+        form::row(ui, "Reset after events", None, |ui| {
             ui.add(egui::DragValue::new(&mut draft.settings.reset_after_events).range(0..=10_000));
-            ui.end_row();
-            ui.label("Reset after tokens")
-                .on_hover_text("Clear the context at the next idle point once the last turn's context passed this many tokens; 0 turns the guard off.");
+        })
+        .response
+        .on_hover_text("Clear the context at the next idle point once this many events went into it; 0 turns the guard off.");
+        form::row(ui, "Reset after tokens", None, |ui| {
             ui.add(
                 egui::DragValue::new(&mut draft.settings.reset_after_tokens)
                     .range(0..=1_000_000)
                     .speed(1_000),
             );
-            ui.end_row();
-            fact_finder_rows(ui, draft);
+        })
+        .response
+        .on_hover_text("Clear the context at the next idle point once the last turn's context passed this many tokens; 0 turns the guard off.");
+    });
+    form::group(ui, "Fact-finders");
+    form::card(ui, "envoy_facts", |ui| fact_finder_rows(ui, draft));
+    form::group(ui, "Sources");
+    form::card(ui, "envoy_sources", |ui| {
+        source_rows(ui, &mut draft.settings);
+        form::block(ui, |ui| {
+            super::gmail::section(ui, &mut pane.mcp_auth, &mut pane.gmail)
         });
-    ui.separator();
-    ui.strong("Sources");
-    source_rows(ui, &mut draft.settings);
-    super::gmail::section(ui, &mut pane.mcp_auth, &mut pane.gmail);
-    ui.separator();
-    ui.strong("Asks");
-    egui::Grid::new("envoy_ask_settings")
-        .num_columns(2)
-        .show(ui, |ui| {
-            ui.label("Expire idle asks after").on_hover_text(
-                "Days without activity before an open Envoy ask moves to Reports → Expired. 0 = never.",
-            );
+    });
+    form::group(ui, "Asks");
+    form::card(ui, "envoy_asks", |ui| {
+        form::row(ui, "Expire idle asks after", None, |ui| {
             ui.add(
                 egui::DragValue::new(&mut draft.settings.ask_idle_days)
                     .range(0..=365)
                     .suffix(" days"),
             );
-            ui.end_row();
-            ui.label("Daily recheck (local hour)")
-                .on_hover_text("Once a day from this hour, when asks are open, the Envoy rereads their threads and closes the answered or moot ones. A recheck missed while Stronghold was closed runs at the next chance.");
-            ui.horizontal(|ui| {
-                ui.checkbox(&mut draft.settings.ask_recheck, "");
-                ui.add_enabled(
-                    draft.settings.ask_recheck,
-                    egui::DragValue::new(&mut draft.settings.ask_recheck_hour)
-                        .range(0..=23)
-                        .suffix(":00"),
-                );
-            });
-            ui.end_row();
-        });
-    ui.separator();
-    ui.strong("Approval policies");
-    approval_rows(ui, &mut draft.settings);
-    ui.weak("Other destinations: exact destination, then dm, then *. Commitments always require approval.");
+        })
+        .response
+        .on_hover_text(
+            "Days without activity before an open Envoy ask moves to Reports → Expired. 0 = never.",
+        );
+        form::row(ui, "Daily recheck (local hour)", None, |ui| {
+            ui.checkbox(&mut draft.settings.ask_recheck, "");
+            ui.add_enabled(
+                draft.settings.ask_recheck,
+                egui::DragValue::new(&mut draft.settings.ask_recheck_hour)
+                    .range(0..=23)
+                    .suffix(":00"),
+            );
+        })
+        .response
+        .on_hover_text("Once a day from this hour, when asks are open, the Envoy rereads their threads and closes the answered or moot ones. A recheck missed while Stronghold was closed runs at the next chance.");
+    });
+    form::group(ui, "Approval policies");
+    form::card(ui, "envoy_approval", |ui| {
+        form::block(ui, |ui| approval_rows(ui, &mut draft.settings));
+    });
+    form::note(
+        ui,
+        "Other destinations: exact destination, then dm, then *. Commitments always require approval.",
+    );
+    ui.add_space(space::SM);
     let mut remove = None;
-    for (i, policy) in draft.settings.policies.iter_mut().enumerate() {
-        ui.push_id(i, |ui| {
-            ui.horizontal(|ui| {
-                ui.add(egui::TextEdit::singleline(&mut policy.destination).desired_width(120.0));
-                let mut auto = matches!(
-                    policy.mode,
-                    crate::envoy::settings::ApprovalMode::Auto { .. }
-                );
-                if ui.checkbox(&mut auto, "Auto").changed() {
-                    policy.mode = if auto {
-                        crate::envoy::settings::ApprovalMode::Auto { veto_secs: 120 }
-                    } else {
-                        crate::envoy::settings::ApprovalMode::Approve
-                    };
-                }
-                if let crate::envoy::settings::ApprovalMode::Auto { veto_secs } = &mut policy.mode {
-                    ui.add(
-                        egui::DragValue::new(veto_secs)
-                            .range(0..=86400)
-                            .suffix("s veto"),
-                    );
-                }
-                if ui.button("Remove").clicked() {
-                    remove = Some(i);
-                }
+    form::card(ui, "envoy_policies", |ui| {
+        for (i, policy) in draft.settings.policies.iter_mut().enumerate() {
+            ui.push_id(i, |ui| {
+                form::block(ui, |ui| {
+                    ui.horizontal(|ui| {
+                        ui.add(
+                            egui::TextEdit::singleline(&mut policy.destination)
+                                .desired_width(120.0),
+                        );
+                        let mut auto = matches!(
+                            policy.mode,
+                            crate::envoy::settings::ApprovalMode::Auto { .. }
+                        );
+                        if ui.checkbox(&mut auto, "Auto").changed() {
+                            policy.mode = if auto {
+                                crate::envoy::settings::ApprovalMode::Auto { veto_secs: 120 }
+                            } else {
+                                crate::envoy::settings::ApprovalMode::Approve
+                            };
+                        }
+                        if let crate::envoy::settings::ApprovalMode::Auto { veto_secs } =
+                            &mut policy.mode
+                        {
+                            ui.add(
+                                egui::DragValue::new(veto_secs)
+                                    .range(0..=86400)
+                                    .suffix("s veto"),
+                            );
+                        }
+                        if ui.button("Remove").clicked() {
+                            remove = Some(i);
+                        }
+                    });
+                });
             });
+        }
+        form::block(ui, |ui| {
+            if ui.button("Add policy").clicked() {
+                draft
+                    .settings
+                    .policies
+                    .push(crate::envoy::settings::Policy {
+                        destination: "*".into(),
+                        mode: Default::default(),
+                    });
+            }
         });
-    }
+    });
     if let Some(i) = remove {
         draft.settings.policies.remove(i);
     }
-    if ui.button("Add policy").clicked() {
-        draft
-            .settings
-            .policies
-            .push(crate::envoy::settings::Policy {
-                destination: "*".into(),
-                mode: Default::default(),
-            });
-    }
-    ui.checkbox(
-        &mut draft.settings.dry_run,
-        "Dry run (record approvals and relays without sending)",
-    );
+    form::group(ui, "Mode");
+    form::card(ui, "envoy_mode", |ui| {
+        form::block(ui, |ui| {
+            ui.checkbox(
+                &mut draft.settings.dry_run,
+                "Dry run (record approvals and relays without sending)",
+            );
+        });
+    });
     if !draft.settings.dry_run {
-        ui.colored_label(
-            ui.visuals().warn_fg_color,
+        form::callout(
+            ui,
+            Tone::Warning,
             "Live mode: approved drafts post to Slack and relays reach agents.",
         );
     }
     if draft.settings.agent == "codex" {
-        ui.weak("Codex Envoy starts are unavailable: its MCP tool restrictions are not supported. Choose Claude.");
-    }
-    let changed = draft.value() != pane.applied.envoy;
-    let (save, revert) = save_row(ui, pane, changed, "Save Envoy settings");
-    if revert {
-        pane.envoy_draft = EnvoyDraft::new(&pane.applied.envoy);
-    }
-    if save {
-        out.envoy = pane.save_envoy();
+        form::callout(
+            ui,
+            Tone::Warning,
+            "Codex Envoy starts are unavailable: its MCP tool restrictions are not supported. Choose Claude.",
+        );
     }
 }
 
 impl SettingsPane {
-    fn save_envoy(&mut self) -> Option<EnvoySettings> {
+    pub(super) fn save_envoy(&mut self) -> Option<EnvoySettings> {
         let settings = self.envoy_draft.value();
         if let Err(e) = settings.validate_policies() {
             self.message = Some((true, e));
@@ -271,24 +311,18 @@ impl SettingsPane {
 
 /// What the Envoy may write to, per source.
 pub fn source_rows(ui: &mut egui::Ui, settings: &mut EnvoySettings) {
-    egui::Grid::new("envoy_sources")
-        .num_columns(2)
-        .show(ui, |ui| {
-            ui.label("Slack");
-            ui.checkbox(&mut settings.sources.slack.write, "Envoy can write to Slack")
-                .on_hover_text(crate::user::fill("Turning this off holds pending Slack drafts and refuses new drafts, routes and approvals until it's back on. The Envoy still reads, triages and asks {user}."));
-            ui.end_row();
-            ui.label("Gmail");
-            ui.horizontal(|ui| {
-                ui.weak("Read only");
-                ui.add_enabled(
-                    false,
-                    egui::Checkbox::new(&mut settings.sources.gmail.enabled, "Enabled"),
-                )
-                .on_disabled_hover_text("Connect Gmail first");
-            });
-            ui.end_row();
-        });
+    form::row(ui, "Slack", None, |ui| {
+        ui.checkbox(&mut settings.sources.slack.write, "Envoy can write to Slack")
+            .on_hover_text(crate::user::fill("Turning this off holds pending Slack drafts and refuses new drafts, routes and approvals until it's back on. The Envoy still reads, triages and asks {user}."));
+    });
+    form::row(ui, "Gmail", None, |ui| {
+        ui.weak("Read only");
+        ui.add_enabled(
+            false,
+            egui::Checkbox::new(&mut settings.sources.gmail.enabled, "Enabled"),
+        )
+        .on_disabled_hover_text("Connect Gmail first");
+    });
 }
 
 /// The ruling and the automatic-send and fact-finder switches.

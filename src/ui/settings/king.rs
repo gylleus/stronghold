@@ -4,10 +4,11 @@
 
 use eframe::egui;
 
-use super::{PaneOutput, SettingsPane, save_row};
+use super::{PaneOutput, SettingsPane, form};
 use crate::chat::config::MODEL_ENV;
 use crate::chat::settings::{EFFORT_LEVELS, KingSettings, MODEL_ALIASES, MODEL_IDS};
 use crate::spawn::Agent;
+use crate::ui::tokens::Tone;
 
 /// Label of the "no `--model`" / "no `--effort`" choice.
 pub const CLI_DEFAULT: &str = "Default (CLI default)";
@@ -72,133 +73,117 @@ pub(super) fn section(
     status: &KingStatus<'_>,
     out: &mut PaneOutput,
 ) {
-    ui.label("The King is the Claude Code session behind the chat.");
-    ui.add_space(4.0);
-    egui::Grid::new("king_settings")
-        .num_columns(2)
-        .spacing([12.0, 8.0])
-        .show(ui, |ui| {
-            ui.label("Model");
-            model_picker(ui, "king", &mut pane.king_draft);
-            ui.end_row();
-
-            ui.label("Effort");
-            effort_picker(ui, "king", &mut pane.king_draft.settings.effort);
-            ui.end_row();
-
-            ui.label("Running");
-            ui.label(status.running_model.unwrap_or("CLI default"))
-                .on_hover_text("As the chat header shows it; the CLI reports the full model id with its next reply");
-            ui.end_row();
+    form::card(ui, "king", |ui| {
+        form::row(
+            ui,
+            "Model",
+            Some("Saving restarts his claude process and resumes the same conversation."),
+            |ui| model_picker(ui, "king", &mut pane.king_draft),
+        );
+        form::row(ui, "Effort", None, |ui| {
+            effort_picker(ui, "king", &mut pane.king_draft.settings.effort)
         });
+        form::row(ui, "Running", None, |ui| {
+            form::value(ui, status.running_model.unwrap_or("CLI default")).on_hover_text(
+                "As the chat header shows it; the CLI reports the full model id with its next \
+                 reply",
+            );
+        });
+    });
     if let Some(env) = status.env_model {
-        ui.colored_label(
-            ui.visuals().warn_fg_color,
-            format!(
+        form::callout(
+            ui,
+            Tone::Warning,
+            &format!(
                 "Overridden by env: {MODEL_ENV}={env}. The King runs {env}; the model above \
                  applies once the variable is unset."
             ),
         );
     }
 
-    let changed = pane.king_draft.settings.normalized() != pane.applied.king;
-    let (save, revert) = save_row(ui, pane, changed, "Save and restart the King");
-    if revert {
-        pane.king_draft = KingDraft::new(&pane.applied.king);
-    }
-    if save {
-        out.king = pane.save_king();
-    }
-    ui.weak("Saving restarts his claude process and resumes the same conversation.");
+    form::group(ui, "Dwarves");
+    dwarves_section(pane, ui);
 
-    ui.separator();
-    dwarves_section(pane, ui, out);
-
-    ui.separator();
-    let mut auto = status.auto_mode;
-    if ui
-        .checkbox(&mut auto, "Auto mode: his actions run without asking")
+    form::group(ui, "Chat");
+    form::card(ui, "king_chat", |ui| {
+        let mut auto = status.auto_mode;
+        if form::toggle_row(
+            ui,
+            "Auto mode",
+            Some("His actions run without asking."),
+            &mut auto,
+        )
         .on_hover_text("The same switch as Auto in the chat header; applies at once")
         .changed()
-    {
-        out.auto_mode = Some(auto);
-    }
-    let mut speak = pane.voice().speak_replies;
-    if ui
-        .checkbox(&mut speak, "Speak replies")
-        .on_hover_text("Read every reply aloud with his voice; applies at once")
-        .changed()
-    {
-        out.voice = Some(pane.set_speak_replies(speak));
-    }
-    ui.weak(format!(
-        "Replies to voice messages (hold {}) are always spoken. Voice, speed and the models \
-         are in the Voice section.",
-        pane.voice().talk_hotkey_label()
-    ));
+        {
+            out.auto_mode = Some(auto);
+        }
+        let mut speak = pane.voice().speak_replies;
+        if form::toggle_row(ui, "Speak replies", None, &mut speak)
+            .on_hover_text("Read every reply aloud with his voice; applies at once")
+            .changed()
+        {
+            out.voice = Some(pane.set_speak_replies(speak));
+        }
+    });
+    form::note(
+        ui,
+        &format!(
+            "Replies to voice messages (hold {}) are always spoken. Voice, speed and the models \
+             are in the Voice section.",
+            pane.voice().talk_hotkey_label()
+        ),
+    );
 }
 
 /// Defaults for new sessions, coordinators and workers, shared with `spawn_session`.
-fn dwarves_section(pane: &mut SettingsPane, ui: &mut egui::Ui, out: &mut PaneOutput) {
-    ui.strong("Dwarves");
-    ui.label(
+fn dwarves_section(pane: &mut SettingsPane, ui: &mut egui::Ui) {
+    form::card(ui, "king_dwarves", |ui| {
+        form::row(ui, "Default agent", None, |ui| {
+            let items = Agent::ALL.map(|a| (a, a.label()));
+            form::segmented(ui, &mut pane.dwarves_agent_draft, &items);
+        });
+        if pane.dwarves_agent_draft == Agent::Claude {
+            form::row(ui, "Model", None, |ui| {
+                model_picker(ui, "dwarves", &mut pane.dwarves_draft)
+            });
+            form::row(ui, "Effort", None, |ui| {
+                effort_picker(ui, "dwarves", &mut pane.dwarves_draft.settings.effort)
+            });
+        } else {
+            form::row(ui, "Model", None, |ui| {
+                let draft = &mut pane.dwarves_codex_draft;
+                crate::ui::codex_model::picker(ui, "dwarves", &mut draft.model, &mut draft.effort);
+            });
+        }
+    });
+    form::note(
+        ui,
         "The default agent for new sessions, workers and coordinators. Explicit spawn choices \
          win. Each agent keeps its own model and effort defaults.",
     );
-    ui.add_space(4.0);
-    egui::Grid::new("dwarves_settings")
-        .num_columns(2)
-        .spacing([12.0, 8.0])
-        .show(ui, |ui| {
-            ui.label("Default agent");
-            ui.horizontal(|ui| {
-                for agent in Agent::ALL {
-                    ui.radio_value(&mut pane.dwarves_agent_draft, agent, agent.label());
-                }
-            });
-            ui.end_row();
-            if pane.dwarves_agent_draft == Agent::Claude {
-                ui.label("Model");
-                model_picker(ui, "dwarves", &mut pane.dwarves_draft);
-                ui.end_row();
-
-                ui.label("Effort");
-                effort_picker(ui, "dwarves", &mut pane.dwarves_draft.settings.effort);
-                ui.end_row();
+    form::note(
+        ui,
+        &format!(
+            "Saved default: {} — {}.",
+            pane.applied.spawn.default_agent.label(),
+            if pane.applied.spawn.default_agent == Agent::Claude {
+                pane.applied.dwarves.describe()
             } else {
-                ui.label("Model");
-                let draft = &mut pane.dwarves_codex_draft;
-                crate::ui::codex_model::picker(ui, "dwarves", &mut draft.model, &mut draft.effort);
-                ui.end_row();
+                pane.applied
+                    .dwarves
+                    .codex
+                    .model
+                    .clone()
+                    .unwrap_or_else(|| "Codex default".into())
             }
-        });
-    let changed = pane.dwarves_draft.settings.normalized() != pane.applied.dwarves.as_king()
-        || pane.dwarves_agent_draft != pane.applied.spawn.default_agent
-        || pane.dwarves_codex_draft.normalized() != pane.applied.dwarves.codex;
-    let (save, revert) = save_row(ui, pane, changed, "Save for new dwarves");
-    if revert {
-        pane.dwarves_draft = KingDraft::new(&pane.applied.dwarves.as_king());
-        pane.dwarves_agent_draft = pane.applied.spawn.default_agent;
-        pane.dwarves_codex_draft = pane.applied.dwarves.codex.clone();
-    }
-    if save {
-        out.dwarves = pane.save_dwarves();
-    }
-    ui.weak(format!(
-        "Saved default: {} — {}.",
-        pane.applied.spawn.default_agent.label(),
-        if pane.applied.spawn.default_agent == Agent::Claude {
-            pane.applied.dwarves.describe()
-        } else {
-            pane.applied
-                .dwarves
-                .codex
-                .model
-                .clone()
-                .unwrap_or_else(|| "Codex default".into())
-        }
-    ));
-    ui.weak("With Claude selected, the quota rule in General can switch workers to Codex and coordinators to Sonnet at medium effort. With Codex selected, both stay on Codex.");
+        ),
+    );
+    form::note(
+        ui,
+        "With Claude selected, the quota rule in General can switch workers to Codex and \
+         coordinators to Sonnet at medium effort. With Codex selected, both stay on Codex.",
+    );
 }
 
 /// `id` keeps the King's and the dwarves' combo boxes apart on one screen.

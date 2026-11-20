@@ -6,7 +6,9 @@ use std::path::{Path, PathBuf};
 
 use eframe::egui;
 
-use crate::ui::tokens::Direction;
+use super::{SettingsPane, form};
+use crate::ui::kit;
+use crate::ui::tokens::{self, Direction, Tone, space, ty};
 
 /// Facts the General section shows; the app gathers them while the window is open.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -36,21 +38,6 @@ impl GeneralInfo {
 
 pub const FOCUS_NEW_LABEL: &str = "Focus new dwarves when they're spawned";
 
-/// The interface palette choice; returns the newly picked one.
-pub fn interface_colours(ui: &mut egui::Ui, current: Direction) -> Option<Direction> {
-    let mut picked = current;
-    ui.horizontal(|ui| {
-        ui.label("Interface colours").on_hover_text(
-            "Forge: warm stone with the King's gold. Graphite: cool greys with indigo. \
-             Art → Palette recolours the hold's pixel art instead.",
-        );
-        for direction in Direction::ALL {
-            ui.selectable_value(&mut picked, direction, direction.name());
-        }
-    });
-    (picked != current).then_some(picked)
-}
-
 /// Docs shipped in the source tree: `(title, path relative to the crate root)`.
 pub const DOCS: &[(&str, &str)] = &[
     ("README", "README.md"),
@@ -59,110 +46,187 @@ pub const DOCS: &[(&str, &str)] = &[
     ("MCP tools", "docs/mcp.md"),
 ];
 
-/// Draws the section; returns changed spawn settings for immediate saving.
-pub(super) fn section(
-    ui: &mut egui::Ui,
-    info: &GeneralInfo,
-    settings_path: Option<&Path>,
-    settings: &crate::spawn::SpawnSettings,
-) -> Option<crate::spawn::SpawnSettings> {
-    let mut next = settings.clone();
-    spawn_preferences(ui, &mut next);
-    ui.separator();
-    egui::Grid::new("general_settings")
-        .num_columns(2)
-        .spacing([12.0, 6.0])
-        .show(ui, |ui| {
-            path_row(ui, "Data dir", &info.data_dir);
-            ui.label("Control socket");
-            ui.vertical(|ui| {
-                path_label(ui, &info.socket_path);
-                if info.socket_listening {
-                    ui.colored_label(egui::Color32::from_rgb(0x4c, 0xaf, 0x50), "● listening");
-                } else {
-                    ui.colored_label(
-                        ui.visuals().error_fg_color,
-                        "● not listening (another Stronghold may hold it; see the log)",
-                    );
-                }
-            });
-            ui.end_row();
-            ui.label("Settings file");
-            match settings_path {
-                Some(p) => path_label(ui, p),
-                None => ui.weak("none (no config directory)"),
-            };
-            ui.end_row();
-            ui.label("Version");
-            match info.commit {
-                Some(commit) => ui.label(format!("{} ({commit})", info.version)),
-                None => ui.label(info.version),
-            };
-            ui.end_row();
-            ui.label("Playbook");
-            ui.vertical(|ui| {
-                match &info.playbook_dir {
-                    Ok(dir) => path_label(ui, dir),
-                    Err(e) => ui.colored_label(ui.visuals().error_fg_color, e),
-                };
-                if let Some(version) = &info.playbook_version {
-                    ui.weak(version);
-                }
-            });
-            ui.end_row();
-        });
-    ui.separator();
-    ui.label("Docs");
-    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
-    ui.horizontal_wrapped(|ui| {
-        for (title, rel) in DOCS {
-            let path = root.join(rel);
-            if path.is_file() {
-                ui.hyperlink_to(*title, format!("file://{}", path.display()));
-            }
+/// Draws the section. Everything but the name saves at once; the name waits for Save.
+pub(super) fn section(pane: &mut SettingsPane, ui: &mut egui::Ui, info: &GeneralInfo) {
+    let mut next = pane.applied.clone();
+    form::card(ui, "general_look", |ui| {
+        form::row(ui, "Interface colours", None, |ui| {
+            let items = Direction::ALL.map(|d| (d, d.name()));
+            form::segmented(ui, &mut next.interface_palette, &items);
+        })
+        .response
+        .on_hover_text(
+            "Forge: warm stone with the King's gold. Graphite: cool greys with indigo. \
+             Art → Palette recolours the hold's pixel art instead.",
+        );
+        let mut show = !next.hide_plain_terminals;
+        if form::toggle_row(ui, "Show plain terminals", None, &mut show)
+            .on_hover_text(
+                "Show known shell processes as small lanterns in the hold. They are not dwarves.",
+            )
+            .changed()
+        {
+            next.hide_plain_terminals = !show;
         }
     });
-    (next != *settings).then_some(next)
+    form::group(ui, "You");
+    form::card(ui, "general_you", |ui| {
+        let draft = &mut pane.user_draft;
+        form::row(ui, "Your name", None, |ui| {
+            ui.add(
+                egui::TextEdit::singleline(draft)
+                    .hint_text(crate::user::name())
+                    .desired_width(160.0),
+            )
+            .on_hover_text(
+                "What the King, the Envoy, the playbook and agents call you. Empty: the first \
+                 word of your macOS account's full name. Sessions already running keep the \
+                 name they started with.",
+            );
+        });
+    });
+    form::group(ui, "Spawning");
+    form::card(ui, "general_spawn", |ui| {
+        spawn_preferences(ui, &mut next.spawn)
+    });
+    spawn_notes(ui, &next.spawn);
+    if next != pane.applied {
+        pane.commit(next);
+    }
+    form::group(ui, "About");
+    form::card(ui, "general_about", |ui| about(ui, info, pane.path()));
+    form::group(ui, "Docs");
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    form::card(ui, "general_docs", |ui| {
+        form::block(ui, |ui| {
+            ui.horizontal_wrapped(|ui| {
+                ui.spacing_mut().item_spacing.x = space::XL;
+                for (title, rel) in DOCS {
+                    let path = root.join(rel);
+                    if path.is_file() {
+                        ui.hyperlink_to(*title, format!("file://{}", path.display()));
+                    }
+                }
+            });
+        });
+    });
+}
+
+/// Paths, the control socket, the build and the playbook.
+fn about(ui: &mut egui::Ui, info: &GeneralInfo, settings_path: Option<&Path>) {
+    let t = tokens::of(ui);
+    path_row(ui, "Data dir", |ui| {
+        path_label(ui, &info.data_dir);
+    });
+    path_row(ui, "Control socket", |ui| {
+        path_label(ui, &info.socket_path);
+        if info.socket_listening {
+            kit::pill(ui, Tone::Success, true, "Listening");
+        } else {
+            kit::pill(ui, Tone::Danger, true, "Not listening");
+            kit::text(
+                ui,
+                "Another Stronghold may hold it; see the log.",
+                ty::SMALL,
+                t.p.text_tertiary,
+            );
+        }
+    });
+    path_row(ui, "Settings file", |ui| match settings_path {
+        Some(p) => {
+            path_label(ui, p);
+        }
+        None => {
+            kit::text(
+                ui,
+                "none (no config directory)",
+                ty::SMALL,
+                t.p.text_tertiary,
+            );
+        }
+    });
+    form::row(ui, "Version", None, |ui| {
+        let version = match info.commit {
+            Some(commit) => format!("{} ({commit})", info.version),
+            None => info.version.to_owned(),
+        };
+        form::value(ui, &version);
+    });
+    path_row(ui, "Playbook", |ui| {
+        match &info.playbook_dir {
+            Ok(dir) => {
+                path_label(ui, dir);
+            }
+            Err(e) => {
+                kit::pill(ui, Tone::Danger, true, "Not found");
+                kit::text(ui, e, ty::SMALL, t.p.text_tertiary);
+            }
+        }
+        if let Some(version) = &info.playbook_version {
+            kit::text(ui, version, ty::SMALL, t.p.text_tertiary);
+        }
+    });
+}
+
+/// A titled row whose value (a path, with its state) sits under the title, full width.
+fn path_row(ui: &mut egui::Ui, title: &str, value: impl FnOnce(&mut egui::Ui)) {
+    let t = tokens::of(ui);
+    form::block(ui, |ui| {
+        ui.spacing_mut().item_spacing.y = space::XS;
+        kit::text_line(ui, title, ty::LABEL, t.p.text);
+        value(ui);
+    });
 }
 
 /// Spawn preferences, also usable in the static screenshot example.
 pub fn spawn_preferences(ui: &mut egui::Ui, settings: &mut crate::spawn::SpawnSettings) {
-    ui.checkbox(&mut settings.focus_new, FOCUS_NEW_LABEL)
-        .on_hover_text(
-            "Select and pan to a new dwarf's node once it appears, keeping the current zoom. \
-             Off: spawns leave the selection and the view alone.",
-        );
-    ui.weak("Default agent, model and effort: King → Dwarves.");
+    form::toggle_row(ui, FOCUS_NEW_LABEL, None, &mut settings.focus_new).on_hover_text(
+        "Select and pan to a new dwarf's node once it appears, keeping the current zoom. \
+         Off: spawns leave the selection and the view alone.",
+    );
     let mut enabled = settings.claude_weekly_threshold.is_some();
-    if ui
-        .checkbox(
-            &mut enabled,
-            "Use cheaper defaults when Claude weekly quota is high",
-        )
-        .changed()
+    if form::toggle_row(
+        ui,
+        "Use cheaper defaults when Claude weekly quota is high",
+        None,
+        &mut enabled,
+    )
+    .changed()
     {
         settings.claude_weekly_threshold = enabled.then_some(80);
     }
     if let Some(threshold) = &mut settings.claude_weekly_threshold {
-        ui.horizontal(|ui| {
-            ui.label("At or above");
-            ui.add(egui::DragValue::new(threshold).range(1..=100).suffix("%"));
-            ui.label("Claude weekly: Codex workers, Sonnet coordinators");
-        });
-        ui.weak("With Claude as the default, coordinators use medium effort. With Codex as the default, workers and coordinators stay on Codex. Explicit choices win.");
+        form::row(
+            ui,
+            "At or above",
+            Some("Claude weekly: Codex workers, Sonnet coordinators"),
+            |ui| form::unit_field(ui, threshold, 1..=100, "%"),
+        );
     }
 }
 
-fn path_row(ui: &mut egui::Ui, label: &str, path: &Path) {
-    ui.label(label);
-    path_label(ui, path);
-    ui.end_row();
+/// What the spawn preferences leave to other settings.
+fn spawn_notes(ui: &mut egui::Ui, settings: &crate::spawn::SpawnSettings) {
+    form::note(ui, "Default agent, model and effort: King → Dwarves.");
+    if settings.claude_weekly_threshold.is_some() {
+        form::note(
+            ui,
+            "With Claude as the default, coordinators use medium effort. With Codex as the \
+             default, workers and coordinators stay on Codex. Explicit choices win.",
+        );
+    }
 }
 
 /// A path in monospace that can be selected and copied.
 fn path_label(ui: &mut egui::Ui, path: &Path) -> egui::Response {
+    let t = tokens::of(ui);
     ui.add(
-        egui::Label::new(egui::RichText::new(path.display().to_string()).monospace())
-            .selectable(true),
+        egui::Label::new(
+            egui::RichText::new(path.display().to_string())
+                .font(ty::MONO_SMALL.resolve(ui.ctx()))
+                .color(t.p.text_secondary),
+        )
+        .selectable(true)
+        .wrap(),
     )
 }
