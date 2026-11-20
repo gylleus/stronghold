@@ -89,10 +89,26 @@ Every prompt state, from `prompt_pane` (760 pt dark unless noted; before in `bef
   the **collapse caret** there: the mockup's fixture has no model, mission or collapse.
 - **PR links in the tab strip**, so the header keeps one pill, one secondary button and `···`.
 
+## Left for the sweep and the kit
+
+- **Kit gaps this slice worked around locally:** `kit::tabs` has no disabled item (one tab per
+  call in a disabled scope); `Button` has no held-on state (the armed Interrupt's fill is painted
+  under it); `Input` has no kbd chip or leading icon (the ⌘L chip is drawn over the empty
+  `text_area`, the lock is a glyph in the placeholder); no `paint_checkbox` (the multi-select
+  chip redraws `kit::checkbox`'s box); no shared node-state → tone map (`terminal.rs` and
+  `sidebar.rs` each have a private `state_tone`); no row helper for "toned icon + text"
+  (`notice`, `status_row`) or the left/right wrapping row (`split_row`).
+- **`widgets::orca_button`** has no callers left outside its own test; delete it.
+- **`chat::markdown`** sizes paragraph rows by `interact_size.y` (28 pt), so short text gets
+  control-height rows; the status line and the card's plan override it locally.
+- **`review::agent_pr_buttons`** estimates button widths in the Button font but draws them
+  Small; the tab strip gives it the whole free width so the estimate can't fold one PR away.
+
 ## Tests
 
 New: state tones and initials; a disabled tab doesn't switch; the blocked composer names its
-reason (in the field, or under a draft); an armed Interrupt is filled; Enter in the free-text
+reason (in the field, or under a draft); an armed Interrupt is filled; hovering an enabled Send
+shows only its own tooltip; a dwarf's PR link stays a link in the tab strip; Enter in the free-text
 field answers (and a replaced prompt gets nothing, the composer draft is untouched); a click on an
 option's description answers, a path link in it doesn't, Chat about this answers. Changed: tests
 that clicked "×"/"⋯" use the kit glyphs; "Review in Orca" is asserted in the `···` menu; the
