@@ -102,6 +102,9 @@ pub enum Change {
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct RoomPlan {
+    /// Debounce a return from the landing; never restore transient waits from disk.
+    #[serde(skip)]
+    pub(super) surface_wait: super::landing::SurfaceWait,
     /// Hide beds and sleepers from the hold, without changing the parked agents themselves.
     pub resting_collapsed: bool,
     /// Earlier full-width and column plans must be refitted with ladder reservations.
