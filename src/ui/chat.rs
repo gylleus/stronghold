@@ -116,12 +116,12 @@ pub struct ChatView<'a> {
 /// Line under the input while auto mode is on.
 pub const AUTO_HINT: &str = "Auto mode: the King's actions run without asking";
 
-/// Color of the auto mode badge and the say-line tint.
+/// The accent, for fills and tints.
 fn accent(ui: &Ui) -> Color32 {
     crate::ui::tokens::of(ui).p.accent
 }
 
-/// Color of the auto mode hint and notices: the accent as text on the panel.
+/// The accent as text on the panel.
 fn accent_text(ui: &Ui) -> Color32 {
     crate::ui::tokens::of(ui).p.accent_text
 }

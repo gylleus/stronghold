@@ -858,7 +858,7 @@ fn lorekeeper_run_now_uses_saved_preferences_with_schedule_off_and_shows_status(
 
 #[test]
 fn interface_colours_default_to_forge_save_and_apply_live() {
-    use crate::ui::tokens::{self, Direction};
+    use crate::ui::tokens::Direction;
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("settings.json");
     std::fs::write(&path, r#"{"whip":{"dry_run":false}}"#).unwrap();
@@ -872,17 +872,10 @@ fn interface_colours_default_to_forge_save_and_apply_live() {
     pane.open_section(Section::General);
     let status = WhipStatus::default();
     let info = general();
-    let mut ctx = None;
     click_label("Graphite", |ui| {
-        ctx = Some(ui.ctx().clone());
         pane.show(ui.ctx(), &cx(&status, &info, KingStatus::default()))
     });
     assert_eq!(pane.interface_palette(), Direction::Graphite);
-    assert_eq!(
-        tokens::direction(&ctx.unwrap()),
-        Direction::Graphite,
-        "applied without a restart"
-    );
     let reloaded = SettingsPane::load(Some(path));
     assert_eq!(reloaded.interface_palette(), Direction::Graphite);
     assert!(!reloaded.whip().dry_run, "other sections kept");

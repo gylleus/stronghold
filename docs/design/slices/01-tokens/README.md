@@ -56,7 +56,9 @@ settings, and only the style is switched (`UI_AUDIT_PALETTE=graphite`).
   tinted pill (12/500), `section_label` is the 11/600 tracked uppercase caption.
 - **Accent reads:** the chat's auto-mode hint, system lines and AUTO badge, the hold's selection
   ring, the dictation level bars and shell-suggestion chips read `tokens::of(ui).p.accent` or
-  `accent_text`. They used `selection.bg_fill`, which was the accent and is now a tint.
+  `accent_text`, and the chat's "Jump to latest" button is a `primary_button`. They used
+  `selection.bg_fill`, which was the accent and is now a tint. Uses that mean *selection*
+  (selected issue, highlighted search result, box-select, user bubble) keep the tint.
 
 ## Token values changed from the prototype
 

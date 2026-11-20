@@ -431,12 +431,18 @@ pub fn mix(a: Color32, b: Color32, t: f32) -> Color32 {
     Color32::from_rgb(l(a.r(), b.r()), l(a.g(), b.g()), l(a.b(), b.b()))
 }
 
-/// The font family of a weight; `theme::fonts` defines one per name.
+/// The font family of a weight. Regular is egui's own Proportional/Monospace, which
+/// `theme::fonts` leads with Inter/JetBrains Mono, so it works on any context.
 pub fn family(weight: Weight, mono: bool) -> FontFamily {
-    FontFamily::Name(family_name(weight, mono).into())
+    match (mono, weight) {
+        (false, Weight::Regular) => FontFamily::Proportional,
+        (true, Weight::Regular) => FontFamily::Monospace,
+        _ => FontFamily::Name(face_name(weight, mono).into()),
+    }
 }
 
-pub(super) fn family_name(weight: Weight, mono: bool) -> &'static str {
+/// The font data name of a weight's face.
+pub(super) fn face_name(weight: Weight, mono: bool) -> &'static str {
     match (mono, weight) {
         (false, Weight::Regular) => "inter-400",
         (false, Weight::Medium) => "inter-500",
@@ -449,6 +455,15 @@ pub(super) fn family_name(weight: Weight, mono: bool) -> &'static str {
 /// Whether `ctx`'s fonts define `family`.
 pub fn has_family(ctx: &egui::Context, family: &FontFamily) -> bool {
     ctx.fonts(|f| f.definitions().families.contains_key(family))
+}
+
+/// `family`, or Proportional on a context without the theme fonts.
+pub fn family_or_proportional(ctx: &egui::Context, family: FontFamily) -> FontFamily {
+    if has_family(ctx, &family) {
+        family
+    } else {
+        FontFamily::Proportional
+    }
 }
 
 fn direction_id() -> egui::Id {
@@ -578,24 +593,7 @@ pub fn style(t: &Tokens) -> egui::Style {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    /// WCAG 2 relative luminance.
-    fn luminance(c: Color32) -> f32 {
-        let channel = |v: u8| {
-            let v = f32::from(v) / 255.0;
-            if v <= 0.040_45 {
-                v / 12.92
-            } else {
-                ((v + 0.055) / 1.055).powf(2.4)
-            }
-        };
-        0.2126 * channel(c.r()) + 0.7152 * channel(c.g()) + 0.0722 * channel(c.b())
-    }
-
-    fn contrast(a: Color32, b: Color32) -> f32 {
-        let (a, b) = (luminance(a), luminance(b));
-        (a.max(b) + 0.05) / (a.min(b) + 0.05)
-    }
+    use crate::ui::dwarf::pixel::contrast;
 
     #[test]
     fn every_palette_meets_wcag_contrast() {

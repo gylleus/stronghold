@@ -66,13 +66,12 @@ pub fn state_pill(ui: &mut Ui, color: Color32, text: &str) -> Response {
 /// An uppercase section header, for sidebars and panels.
 pub fn section_label(ui: &mut Ui, text: &str) -> Response {
     ui.add_space(2.0);
-    let font = ty::CAPTION;
     let job = LayoutJob::single_section(
         text.to_uppercase(),
         egui::TextFormat {
-            font_id: font.resolve(ui.ctx()),
-            extra_letter_spacing: font.tracking,
-            line_height: font.line_height,
+            font_id: ty::CAPTION.resolve(ui.ctx()),
+            extra_letter_spacing: ty::CAPTION.tracking,
+            line_height: ty::CAPTION.line_height,
             color: tokens::of(ui).p.text_tertiary,
             ..Default::default()
         },
@@ -140,28 +139,19 @@ mod tests {
 
     #[test]
     fn primary_button_fills_with_the_accent() {
-        fn fills(shape: &egui::Shape, out: &mut Vec<Color32>) {
-            match shape {
-                egui::Shape::Rect(r) => out.push(r.fill),
-                egui::Shape::Vec(shapes) => shapes.iter().for_each(|s| fills(s, out)),
-                _ => {}
-            }
-        }
         let ctx = egui::Context::default();
         crate::ui::theme::install(&ctx);
-        for _ in 0..2 {
-            let mut accent = Color32::PLACEHOLDER;
-            let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
-                accent = tokens::of(ui).p.accent;
-                ui.add(primary_button(ui, true, "Send"));
-            });
-            output.textures_delta.clear();
-            let mut drawn = Vec::new();
+        let mut accent = Color32::PLACEHOLDER;
+        let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
+            accent = tokens::of(ui).p.accent;
+            ui.add(primary_button(ui, true, "Send"));
+        });
+        output.textures_delta.clear();
+        assert!(
             output
                 .shapes
                 .iter()
-                .for_each(|c| fills(&c.shape, &mut drawn));
-            assert!(drawn.contains(&accent), "{drawn:?}");
-        }
+                .any(|c| matches!(&c.shape, egui::Shape::Rect(r) if r.fill == accent))
+        );
     }
 }

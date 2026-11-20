@@ -3,7 +3,7 @@
 //! Panes read colours through `ui.visuals()` or `tokens::of(ui)`; the palette direction is
 //! chosen in Settings → General and applied with [`set_direction`].
 
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 
 use eframe::egui::{self, FontFamily, epaint};
 
@@ -11,7 +11,7 @@ use super::tokens::{self, Direction, Tokens, Weight};
 
 const INTER: &[u8] = include_bytes!("../../assets/fonts/InterVariable.ttf");
 
-/// Every text family: weight, mono, font file. Inter is variable, so one file serves three.
+/// Every text face: weight, mono, font file. Inter is variable, so one file serves three.
 const FACES: [(Weight, bool, &[u8]); 5] = [
     (Weight::Regular, false, INTER),
     (Weight::Medium, false, INTER),
@@ -38,13 +38,19 @@ const SYMBOL_FONT_FILES: [&str; 2] = [
 
 /// Installs the fonts and both theme styles in the default (Forge) palette.
 pub fn install(ctx: &egui::Context) {
-    set_direction(ctx, Direction::default());
+    ctx.set_fonts(fonts());
+    apply(ctx, Direction::default());
 }
 
-/// Installs the fonts and both theme styles in `direction`'s palette.
+/// Switches both theme styles to `direction`; nothing when it is already installed. Needs
+/// [`install`]'s fonts: the styles name them.
 pub fn set_direction(ctx: &egui::Context, direction: Direction) {
-    // The styles name these families; egui skips definitions it already has.
-    ctx.set_fonts(fonts());
+    if tokens::direction(ctx) != direction {
+        apply(ctx, direction);
+    }
+}
+
+fn apply(ctx: &egui::Context, direction: Direction) {
     tokens::remember(ctx, direction);
     for theme in [egui::Theme::Dark, egui::Theme::Light] {
         let style = tokens::style(&Tokens::new(direction, theme == egui::Theme::Dark));
@@ -58,66 +64,64 @@ pub fn set_direction(ctx: &egui::Context, direction: Direction) {
 /// plus the icon families.
 pub fn fonts() -> egui::FontDefinitions {
     let mut fonts = egui::FontDefinitions::default();
-    let mut symbols = Vec::new();
-    for path in SYMBOL_FONT_FILES {
-        if let Ok(bytes) = std::fs::read(path) {
-            fonts
-                .font_data
-                .insert(path.into(), egui::FontData::from_owned(bytes).into());
-            symbols.push(path.to_owned());
-        }
+    let symbols = symbol_fonts();
+    for (path, bytes) in symbols {
+        fonts
+            .font_data
+            .insert((*path).into(), egui::FontData::from_static(bytes).into());
     }
     let egui_sans = fonts.families[&FontFamily::Proportional].clone();
     let egui_mono = fonts.families[&FontFamily::Monospace].clone();
     for (weight, mono, bytes) in FACES {
-        let name = tokens::family_name(weight, mono);
-        let wght = match weight {
-            Weight::Regular => 400.0,
-            Weight::Medium => 500.0,
-            Weight::Semibold => 600.0,
-        };
-        let coords = if mono {
-            vec![]
-        } else {
-            vec![(*b"wght", wght), (*b"opsz", 14.0)]
-        };
-        let tweak = epaint::text::FontTweak {
-            coords: epaint::text::VariationCoords::new(coords),
-            ..Default::default()
-        };
-        let data = egui::FontData::from_static(bytes).tweak(tweak);
-        fonts.font_data.insert(name.into(), Arc::new(data));
-        let mut chain = vec![name.to_owned()];
-        if mono {
-            chain.extend(symbols.iter().rev().cloned());
-        } else {
-            chain.extend(symbols.iter().cloned());
-        }
-        chain.push(super::icons::REGULAR_FONT.into());
-        chain.extend(if mono { &egui_mono } else { &egui_sans }.iter().cloned());
-        if weight == Weight::Regular {
-            let base = if mono {
-                FontFamily::Monospace
-            } else {
-                FontFamily::Proportional
+        let name = tokens::face_name(weight, mono);
+        let mut data = egui::FontData::from_static(bytes);
+        if !mono {
+            let wght = match weight {
+                Weight::Regular => 400.0,
+                Weight::Medium => 500.0,
+                Weight::Semibold => 600.0,
             };
-            fonts.families.insert(base, chain.clone());
+            data = data.tweak(epaint::text::FontTweak {
+                coords: epaint::text::VariationCoords::new([(*b"wght", wght), (*b"opsz", 14.0)]),
+                ..Default::default()
+            });
         }
-        fonts.families.insert(FontFamily::Name(name.into()), chain);
+        fonts.font_data.insert(name.into(), Arc::new(data));
+        let paths = symbols.iter().map(|(path, _)| (*path).to_owned());
+        let (symbols, egui_chain): (Vec<_>, _) = if mono {
+            (paths.rev().collect(), &egui_mono)
+        } else {
+            (paths.collect(), &egui_sans)
+        };
+        let chain = std::iter::once(name.to_owned())
+            .chain(symbols)
+            .chain([super::icons::REGULAR_FONT.to_owned()])
+            .chain(egui_chain.iter().cloned())
+            .collect();
+        fonts.families.insert(tokens::family(weight, mono), chain);
     }
     super::icons::add_font(&mut fonts);
     fonts
 }
 
+/// The symbol faces this machine has, read once per process; static so egui doesn't copy them.
+fn symbol_fonts() -> &'static [(&'static str, &'static [u8])] {
+    static FONTS: OnceLock<Vec<(&str, &[u8])>> = OnceLock::new();
+    FONTS.get_or_init(|| {
+        SYMBOL_FONT_FILES
+            .into_iter()
+            .filter_map(|path| {
+                let bytes = std::fs::read(path).ok()?;
+                Some((path, &*Box::leak(bytes.into_boxed_slice())))
+            })
+            .collect()
+    })
+}
+
 /// The font family for bold text (Inter 600); proportional on a context without [`fonts`]
 /// (e.g. headless tests).
 pub fn bold_family(ctx: &egui::Context) -> FontFamily {
-    let family = tokens::family(Weight::Semibold, false);
-    if tokens::has_family(ctx, &family) {
-        family
-    } else {
-        FontFamily::Proportional
-    }
+    tokens::family_or_proportional(ctx, tokens::family(Weight::Semibold, false))
 }
 
 #[cfg(test)]
@@ -168,7 +172,8 @@ mod tests {
             assert_eq!(accent(&ctx, theme), graphite.accent_text);
             assert_eq!(ctx.style_of(theme).visuals.panel_fill, graphite.panel);
         }
-        set_direction(&ctx, Direction::Forge);
+        // Installing again resets the palette (an example swaps egui's stock style in and out).
+        install(&ctx);
         let forge = Palette::of(Direction::Forge, true);
         assert_eq!(accent(&ctx, egui::Theme::Dark), forge.accent_text);
     }
@@ -194,6 +199,15 @@ mod tests {
             for mono in [false, true] {
                 assert!(families.contains_key(&tokens::family(weight, mono)));
             }
+        }
+        for (base, face) in [
+            (FontFamily::Proportional, "inter-400"),
+            (FontFamily::Monospace, "mono-400"),
+        ] {
+            assert_eq!(
+                families[&base][0], face,
+                "{base:?} leads with the bundled face"
+            );
         }
         assert_eq!(bold_family(&ctx), tokens::family(Weight::Semibold, false));
         assert!(width(Weight::Regular) < width(Weight::Medium));

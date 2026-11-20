@@ -466,7 +466,6 @@ impl SettingsPane {
                     let mut next = self.applied.clone();
                     next.interface_palette = palette;
                     self.commit(next);
-                    crate::ui::theme::set_direction(ui.ctx(), palette);
                 }
                 let mut show = !self.applied.hide_plain_terminals;
                 if ui.checkbox(&mut show, "Show plain terminals").on_hover_text(

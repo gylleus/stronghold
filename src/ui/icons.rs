@@ -50,20 +50,12 @@ fn regular_icon_family() -> FontFamily {
 /// Proportional alone on a context without [`add_font`]'s fonts (e.g. headless tests), where
 /// icons then show as missing glyphs instead of panicking.
 pub fn family(ctx: &egui::Context) -> FontFamily {
-    installed_or_proportional(ctx, icon_family())
+    super::tokens::family_or_proportional(ctx, icon_family())
 }
 
 /// [`family`] for Phosphor Regular, the weight of the component kit's icons.
 pub fn regular_family(ctx: &egui::Context) -> FontFamily {
-    installed_or_proportional(ctx, regular_icon_family())
-}
-
-fn installed_or_proportional(ctx: &egui::Context, family: FontFamily) -> FontFamily {
-    if super::tokens::has_family(ctx, &family) {
-        family
-    } else {
-        FontFamily::Proportional
-    }
+    super::tokens::family_or_proportional(ctx, regular_icon_family())
 }
 
 /// Adds both icon fonts and their families to `fonts`. Call after the proportional family is
@@ -82,7 +74,7 @@ pub fn add_font(fonts: &mut egui::FontDefinitions) {
             .font_data
             .insert(name.into(), egui::FontData::from_static(bytes).into());
         let mut chain = vec![name.to_owned()];
-        chain.extend(proportional.iter().filter(|f| *f != name).cloned());
+        chain.extend(proportional.iter().cloned());
         fonts.families.insert(family, chain);
     }
 }
