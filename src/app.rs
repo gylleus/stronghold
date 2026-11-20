@@ -230,7 +230,6 @@ pub struct StrongholdApp {
 
 impl StrongholdApp {
     pub fn new(cc: &eframe::CreationContext<'_>) -> Self {
-        ui::theme::install(&cc.egui_ctx);
         let hotkey = Hotkey::register(&cc.egui_ctx)
             .inspect_err(|err| log::warn!("global hotkey unavailable: {err:#}"))
             .ok();
@@ -243,6 +242,7 @@ impl StrongholdApp {
             Some(repaint_once(ctx)),
         );
         let whip_window = ui::settings::SettingsPane::load(whip::Settings::path());
+        ui::theme::set_direction(ctx, whip_window.interface_palette());
         let notifier = Arc::new(Notifier::spawn(Some(repaint_once(ctx))));
         let whip_notifier = notifier.clone();
         let whip = WhipRunner::spawn_with_store(

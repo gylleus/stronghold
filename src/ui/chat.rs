@@ -116,9 +116,14 @@ pub struct ChatView<'a> {
 /// Line under the input while auto mode is on.
 pub const AUTO_HINT: &str = "Auto mode: the King's actions run without asking";
 
-/// Color of the auto mode badge, hint and notices.
+/// Color of the auto mode badge and the say-line tint.
 fn accent(ui: &Ui) -> Color32 {
-    ui.visuals().selection.bg_fill
+    crate::ui::tokens::of(ui).p.accent
+}
+
+/// Color of the auto mode hint and notices: the accent as text on the panel.
+fn accent_text(ui: &Ui) -> Color32 {
+    crate::ui::tokens::of(ui).p.accent_text
 }
 
 /// Id of the input box, for focusing it from a shortcut.
@@ -138,7 +143,7 @@ pub fn chat_ui(ui: &mut Ui, state: &mut ChatPanelState, view: ChatView<'_>) -> V
         .show(ui, |ui| {
             input_box(ui, state, ready, running, &mut actions);
             if view.auto_mode {
-                ui.label(RichText::new(AUTO_HINT).small().color(accent(ui)));
+                ui.label(RichText::new(AUTO_HINT).small().color(accent_text(ui)));
             }
         });
 
@@ -576,7 +581,7 @@ fn auto_badge(ui: &mut Ui) {
                 RichText::new("AUTO")
                     .small()
                     .strong()
-                    .color(ui.visuals().selection.stroke.color),
+                    .color(crate::ui::tokens::of(ui).p.on_accent),
             )
         })
         .response
@@ -701,7 +706,7 @@ fn item_ui(
                 RichText::new(format!("⚙ {text}"))
                     .small()
                     .italics()
-                    .color(accent(ui)),
+                    .color(accent_text(ui)),
             );
         }
         ChatItem::Error(text) => {

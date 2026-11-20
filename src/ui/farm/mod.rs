@@ -2152,7 +2152,7 @@ fn paint_dwarves(
     let origin = king_center(scene);
     let max_r = farthest(scene, origin);
     let step = (now_s * STEP_FPS) as usize;
-    let accent = ui.visuals().selection.bg_fill;
+    let accent = crate::ui::tokens::of(ui).p.accent;
     let palette = Palette::new(daylight::daylight());
     let hover = ui.visuals().widgets.hovered.fg_stroke.color;
     let unclipped = painter;

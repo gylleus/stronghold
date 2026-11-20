@@ -157,6 +157,14 @@ impl Shooter {
 fn context(dark: bool) -> egui::Context {
     let ctx = egui::Context::default();
     ui::theme::install(&ctx);
+    // UI_AUDIT_PALETTE=graphite captures the other interface palette.
+    let palette = std::env::var("UI_AUDIT_PALETTE").unwrap_or_default();
+    if let Some(direction) = ui::tokens::Direction::ALL
+        .into_iter()
+        .find(|d| d.slug() == palette)
+    {
+        ui::theme::set_direction(&ctx, direction);
+    }
     ctx.set_theme(if dark {
         egui::Theme::Dark
     } else {

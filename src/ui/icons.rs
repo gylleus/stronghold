@@ -1,5 +1,5 @@
-//! Icons from Phosphor's bold weight (MIT, see `assets/LICENSES.md`), bundled as a font: one
-//! glyph per node kind and state, drawn as text so they stay crisp at every size.
+//! Icons from Phosphor's bold and regular weights (MIT, see `assets/LICENSES.md`), bundled as
+//! fonts: one glyph per node kind and state, drawn as text so they stay crisp at every size.
 
 use eframe::egui::text::LayoutJob;
 use eframe::egui::{self, Color32, FontFamily, FontId, TextFormat, TextStyle, Ui};
@@ -9,6 +9,10 @@ use crate::model::{NodeKind, NodeState};
 const FONT: &[u8] = include_bytes!("../../assets/fonts/Phosphor-Bold.ttf");
 const FONT_NAME: &str = "phosphor-bold";
 const FAMILY_NAME: &str = "icons";
+const REGULAR: &[u8] = include_bytes!("../../assets/fonts/Phosphor-Regular.ttf");
+/// The regular face's font name; the text families fall back to it.
+pub const REGULAR_FONT: &str = "phosphor-regular";
+const REGULAR_FAMILY_NAME: &str = "icons-regular";
 
 pub const ENVELOPE: char = '\u{e214}';
 pub const CROWN: char = '\u{e614}';
@@ -38,32 +42,49 @@ fn icon_family() -> FontFamily {
     FontFamily::Name(FAMILY_NAME.into())
 }
 
-/// The font family icons are drawn in: Phosphor, then the proportional fonts. Proportional
-/// alone on a context without [`add_font`]'s fonts (e.g. headless tests), where icons then
-/// show as missing glyphs instead of panicking.
+fn regular_icon_family() -> FontFamily {
+    FontFamily::Name(REGULAR_FAMILY_NAME.into())
+}
+
+/// The font family icons are drawn in: Phosphor Bold, then the proportional fonts.
+/// Proportional alone on a context without [`add_font`]'s fonts (e.g. headless tests), where
+/// icons then show as missing glyphs instead of panicking.
 pub fn family(ctx: &egui::Context) -> FontFamily {
-    let family = icon_family();
-    if ctx.fonts(|f| f.definitions().families.contains_key(&family)) {
+    installed_or_proportional(ctx, icon_family())
+}
+
+/// [`family`] for Phosphor Regular, the weight of the component kit's icons.
+pub fn regular_family(ctx: &egui::Context) -> FontFamily {
+    installed_or_proportional(ctx, regular_icon_family())
+}
+
+fn installed_or_proportional(ctx: &egui::Context, family: FontFamily) -> FontFamily {
+    if super::tokens::has_family(ctx, &family) {
         family
     } else {
         FontFamily::Proportional
     }
 }
 
-/// Adds the icon font and its family to `fonts`. Call after the proportional family is final.
+/// Adds both icon fonts and their families to `fonts`. Call after the proportional family is
+/// final.
 pub fn add_font(fonts: &mut egui::FontDefinitions) {
-    fonts
-        .font_data
-        .insert(FONT_NAME.into(), egui::FontData::from_static(FONT).into());
-    let mut chain = vec![FONT_NAME.to_owned()];
-    chain.extend(
+    let proportional = fonts
+        .families
+        .get(&FontFamily::Proportional)
+        .cloned()
+        .unwrap_or_default();
+    for (name, bytes, family) in [
+        (FONT_NAME, FONT, icon_family()),
+        (REGULAR_FONT, REGULAR, regular_icon_family()),
+    ] {
         fonts
-            .families
-            .get(&FontFamily::Proportional)
-            .cloned()
-            .unwrap_or_default(),
-    );
-    fonts.families.insert(icon_family(), chain);
+            .font_data
+            .insert(name.into(), egui::FontData::from_static(bytes).into());
+        let mut chain = vec![name.to_owned()];
+        chain.extend(proportional.iter().filter(|f| *f != name).cloned());
+        fonts.families.insert(family, chain);
+    }
 }
 
 pub fn kind_icon(kind: NodeKind) -> char {
@@ -165,7 +186,7 @@ mod tests {
         ctx
     }
 
-    /// Every icon the app uses is in the bundled font, so none falls back to a tofu box.
+    /// Every icon the app uses is in both bundled weights, so none falls back to a tofu box.
     #[test]
     fn icons_are_in_the_font() {
         let ctx = context();
@@ -176,13 +197,20 @@ mod tests {
             .chain([ARROW_LEFT, ARROW_RIGHT]);
         ctx.fonts_mut(|f| {
             for icon in icons {
-                assert!(
-                    f.has_glyph(&FontId::new(14.0, icon_family()), icon),
-                    "U+{:04X}",
-                    icon as u32
-                );
+                for family in [icon_family(), regular_icon_family()] {
+                    assert!(
+                        f.has_glyph(&FontId::new(14.0, family.clone()), icon),
+                        "{family:?} U+{:04X}",
+                        icon as u32
+                    );
+                }
             }
         });
+        assert_eq!(regular_family(&ctx), regular_icon_family());
+        let bare = egui::Context::default();
+        bare.run_ui(egui::RawInput::default(), |_| {})
+            .drop_without_applying_deltas();
+        assert_eq!(regular_family(&bare), FontFamily::Proportional);
     }
 
     #[test]

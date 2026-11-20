@@ -1,9 +1,12 @@
-//! The General section: whether a spawn focuses the new dwarf, where Stronghold keeps its files, the
-//! control socket, the build and the playbook, with links to the docs.
+//! The General section: the interface colours, whether a spawn focuses the new dwarf, where
+//! Stronghold keeps its files, the control socket, the build and the playbook, with links to the
+//! docs.
 
 use std::path::{Path, PathBuf};
 
 use eframe::egui;
+
+use crate::ui::tokens::Direction;
 
 /// Facts the General section shows; the app gathers them while the window is open.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -32,6 +35,21 @@ impl GeneralInfo {
 }
 
 pub const FOCUS_NEW_LABEL: &str = "Focus new dwarves when they're spawned";
+
+/// The interface palette choice; returns the newly picked one.
+pub fn interface_colours(ui: &mut egui::Ui, current: Direction) -> Option<Direction> {
+    let mut picked = current;
+    ui.horizontal(|ui| {
+        ui.label("Interface colours").on_hover_text(
+            "Forge: warm stone with the King's gold. Graphite: cool greys with indigo. \
+             Art → Palette recolours the hold's pixel art instead.",
+        );
+        for direction in Direction::ALL {
+            ui.selectable_value(&mut picked, direction, direction.name());
+        }
+    });
+    (picked != current).then_some(picked)
+}
 
 /// Docs shipped in the source tree: `(title, path relative to the crate root)`.
 pub const DOCS: &[(&str, &str)] = &[

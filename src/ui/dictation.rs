@@ -282,7 +282,7 @@ pub fn level_meter(ui: &mut egui::Ui, level: f32) {
             egui::vec2(w - 2.0, h),
         );
         let color = if i < lit {
-            ui.visuals().selection.bg_fill
+            crate::ui::tokens::of(ui).p.accent
         } else {
             ui.visuals().widgets.inactive.bg_fill
         };

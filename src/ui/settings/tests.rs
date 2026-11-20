@@ -855,3 +855,35 @@ fn lorekeeper_run_now_uses_saved_preferences_with_schedule_off_and_shows_status(
         ["Lorekeeper is already tending the Ledger."]
     );
 }
+
+#[test]
+fn interface_colours_default_to_forge_save_and_apply_live() {
+    use crate::ui::tokens::{self, Direction};
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("settings.json");
+    std::fs::write(&path, r#"{"whip":{"dry_run":false}}"#).unwrap();
+    let mut pane = SettingsPane::load(Some(path.clone()));
+    assert_eq!(
+        pane.interface_palette(),
+        Direction::Forge,
+        "a file without the key loads Forge"
+    );
+
+    pane.open_section(Section::General);
+    let status = WhipStatus::default();
+    let info = general();
+    let mut ctx = None;
+    click_label("Graphite", |ui| {
+        ctx = Some(ui.ctx().clone());
+        pane.show(ui.ctx(), &cx(&status, &info, KingStatus::default()))
+    });
+    assert_eq!(pane.interface_palette(), Direction::Graphite);
+    assert_eq!(
+        tokens::direction(&ctx.unwrap()),
+        Direction::Graphite,
+        "applied without a restart"
+    );
+    let reloaded = SettingsPane::load(Some(path));
+    assert_eq!(reloaded.interface_palette(), Direction::Graphite);
+    assert!(!reloaded.whip().dry_run, "other sections kept");
+}
