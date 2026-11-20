@@ -753,6 +753,11 @@ impl AppEnvoy {
         self.drafts.as_ref().map_or(0, DraftQueue::pending_count)
     }
 
+    /// Drafts the user hid from the pane.
+    pub(in crate::app) fn hidden_drafts(&self) -> &std::collections::BTreeSet<String> {
+        &self.cleanup.drafts
+    }
+
     /// Whose mentions and DMs are for the user: resolved from Slack, else the settings' id.
     pub fn user_id(&self) -> &str {
         self.user_id.as_deref().unwrap_or(&self.settings.user_id)
@@ -1746,8 +1751,12 @@ impl AppEnvoy {
 }
 
 impl StrongholdApp {
-    pub(super) fn envoy_drafts_button(&mut self, ui: &mut egui::Ui) {
-        if crate::ui::king::envoy_drafts_button(ui, self.envoy_core.pending_count()) {
+    pub(super) fn envoy_pane_button(&mut self, ui: &mut egui::Ui) {
+        if ui
+            .button("Open Envoy pane")
+            .on_hover_text("Review messages, requests, and drafts from the Envoy")
+            .clicked()
+        {
             self.envoy_core.open_request = true;
         }
     }

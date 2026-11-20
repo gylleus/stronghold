@@ -1,6 +1,7 @@
 //! Outstanding agent reports followed by the user's saved priority slots.
 
 mod failures;
+pub mod needs;
 
 use std::{fs, io, path::PathBuf};
 
@@ -26,7 +27,7 @@ pub struct Entry {
 impl Entry {
     /// Synthetic run reports have no agent session to close or wrap up.
     pub fn failure_run(&self) -> Option<&str> {
-        self.node_id.strip_prefix("run-failures:")
+        self.node_id.strip_prefix(failures::NODE_PREFIX)
     }
 
     /// Only a saved keybind slot grants a place in the Audience room.

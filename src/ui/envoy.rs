@@ -8,6 +8,7 @@ use crate::envoy::channel::InboundEvent;
 use crate::envoy::drafts::{Draft, DraftKind, DraftStatus};
 use crate::envoy::inbox::Inbox;
 use crate::envoy::message::Attribution;
+use crate::envoy::requests::attention::needs_attention as request_needs_attention;
 use crate::ui::widgets;
 
 mod approval;
@@ -1435,20 +1436,6 @@ fn item_header(
         });
     });
     state.open
-}
-
-fn request_needs_attention(request: &crate::envoy::requests::Request) -> bool {
-    use crate::envoy::requests::Status;
-    !request.settled
-        && !request.close_requested
-        && (request.binding_proposal.is_some()
-            || (request.bound_requester().is_none() && !request.orphan_kept)
-            || request.deliveries.iter().any(|d| d.inbox)
-            || matches!(request.status, Status::Drafted | Status::Failed)
-            || request
-                .turns
-                .iter()
-                .any(|t| matches!(t.status, Status::Drafted | Status::Failed)))
 }
 
 fn request_state(request: &crate::envoy::requests::Request) -> String {
