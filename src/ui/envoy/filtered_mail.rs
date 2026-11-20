@@ -32,7 +32,9 @@ impl DraftsPanel {
                 if let Some(error) = self.errors.get("filtered") {
                     ui.colored_label(ui.visuals().error_fg_color, error);
                 }
-                for mail in filtered.iter().rev().take(SHOWN) {
+                let mut newest: Vec<_> = filtered.iter().collect();
+                newest.sort_by_key(|m| std::cmp::Reverse(m.at_ms));
+                for mail in newest.into_iter().take(SHOWN) {
                     ui.push_id(&mail.message_id, |ui| {
                         if let Some(next) = row(ui, mail, &inbox.gmail.address, ready) {
                             action = Some(next);
@@ -66,14 +68,13 @@ fn row(ui: &mut Ui, mail: &FilteredMail, account: &str, ready: bool) -> Option<D
     ui.horizontal_wrapped(|ui| {
         let link = crate::envoy::gmail::link(&mail.thread_id, account);
         web_link(ui, approval::link_text("gmail"), Some(&link));
-        if ui
-            .add_enabled(ready, egui::Button::new("Show to Envoy"))
-            .on_hover_text("Type this message to the Envoy, like unfiltered mail")
-            .clicked()
-        {
+        // Both act on mail: a stray double or keyboard press must not.
+        if deliberate_click(
+            &ui.add_enabled(ready, egui::Button::new("Show to Envoy"))
+                .on_hover_text("Type this message to the Envoy, like unfiltered mail"),
+        ) {
             action = Some(DraftAction::ShowFiltered(mail.message_id.clone()));
         }
-        // A settings change, so a stray double or keyboard press must not add the sender.
         if deliberate_click(
             &ui.add_enabled(ready, egui::Button::new("Always allow sender"))
                 .on_hover_text(format!("Always show mail from {} to the Envoy", mail.from)),
@@ -122,6 +123,9 @@ mod tests {
                 "Promotions tab",
             ),
         ];
+        // Fetched after a newer message: arrival time orders the list, not position.
+        inbox.gmail.filtered[1].at_ms += 60_000;
+        inbox.gmail.filtered.swap(0, 1);
         inbox
     }
 

@@ -296,7 +296,7 @@ delete mail.
 
 - **Events.** Mail the noise filter lets through arrives as `email` events in `gmail_<thread>`
   conversations, with `EmailMeta` (from, to, cc, subject, labels, attachment names). Each line
-  ends ` — read-only source`, and drafts, routes and automatic sends to a `gmail_` conversation
+  carries ` — read-only source` before any note, and drafts, routes and automatic sends to a `gmail_` conversation
   are refused. The addressee comes from the headers rather than mentions: `in To` or the user's
   own thread is for the user, `only in Cc` is unclear, and `not in To or Cc` (a list or Bcc) is
   not.
@@ -312,12 +312,16 @@ delete mail.
   `slack_link`, and the app fills in the event's Gmail link; a `slack_link` naming mail is
   refused with "use event for email". The King's request labels the link `Email:`. Approving
   it sends nothing to the sender, and no `Envoy task approved` line follows.
-- **Refusals.** Whenever the source names email (a `gmail_` conversation or event id, or a
-  `mail.google.com` link), `envoy_propose_ledger` and `envoy_revise_ledger` refuse with "Email
-  content never goes to the Ledger"; `envoy_relay` (link, summary or why) and
-  `envoy_link_reply` refuse with "Email reaches dwarves only through a task proposal the user
-  approves". Email reaches a dwarf only as a task proposal the user approved, in the words they
-  saw.
+- **Refusals.** The app refuses structured email references (an email event id, a `gmail_`
+  conversation, a Gmail link) wherever they would carry mail on:
+  - `envoy_propose_ledger` and `envoy_revise_ledger` (link, rationale or fields), with "Email
+    content never goes to the Ledger";
+  - `envoy_relay` (link, summary or why), `envoy_link_reply` and an `envoy_decline` reason, with
+    "Email reaches dwarves only through a task proposal <user> approves".
+
+  It cannot stop the Envoy paraphrasing mail in free text; the playbook rule covers that: no
+  email content to dwarves except through a task proposal the user approved. Fact-finders on
+  email events are not refused yet.
 
 ## Development verification
 

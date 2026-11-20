@@ -1,7 +1,5 @@
 //! Headless captures of the Envoy's email UI from synthetic fixtures; no window, no mailbox:
-//! `cargo run --example envoy_email -- OUT_DIR`. Scenes: `task` (a task proposal from an email),
-//! `floating` (the same card as the needs-you panel draws it) and `filtered` (the Filtered email
-//! list, opened).
+//! `cargo run --example envoy_email -- OUT_DIR`.
 
 #[path = "support/headless.rs"]
 mod headless;

@@ -313,3 +313,31 @@ fn slack_sources_pass_task_ledger_relay_and_link_reply() {
         Some("C123")
     );
 }
+
+#[test]
+fn decline_reasons_cannot_carry_email_to_the_dwarf() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut core = core(&dir);
+    let request = reach_out(&mut core, "Is the Q4 export fixed?");
+    for reference in email_refs() {
+        let reason = format!("Avery answered this by email: {reference}");
+        assert_eq!(
+            call(
+                &mut core,
+                "envoy",
+                "envoy_decline",
+                json!({"id":request,"reason":reason})
+            ),
+            Err(email_refusal())
+        );
+    }
+    assert!(core.requests()[0].deliveries.is_empty());
+    call(
+        &mut core,
+        "envoy",
+        "envoy_decline",
+        json!({"id":request,"reason":"Avery's team owns the export"}),
+    )
+    .unwrap();
+    assert_eq!(core.requests()[0].deliveries.len(), 1);
+}

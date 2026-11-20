@@ -130,7 +130,10 @@ impl Proposal {
     }
 
     pub fn validate(&self, rationale: &str, link: &str) -> Result<(), String> {
-        if super::settings::Source::of_reference(link) == super::settings::Source::Gmail {
+        let fields = serde_json::to_string(self).unwrap_or_default();
+        if [link, rationale, &fields].into_iter().any(|text| {
+            super::settings::Source::of_reference(text) == super::settings::Source::Gmail
+        }) {
             return Err(EMAIL_REFUSED.into());
         }
         scan_fields(&json!(self))?;

@@ -3,7 +3,7 @@
 use super::*;
 use crate::envoy::drafts::RequestLink;
 use crate::envoy::requests::{ReachOut, Request, Requester, Requests, Status, Thread};
-use crate::envoy::settings::Rule;
+use crate::envoy::settings::{Rule, Source};
 use crate::envoy::slack::threads::Watch;
 
 const RULE_CHANGED: &str = "the rule that allowed this send changed";
@@ -187,6 +187,10 @@ impl AppEnvoy {
                 self.reconcile_requests()?;
                 let id = required(args, "id")?;
                 let reason = required(args, "reason")?;
+                // The reason is typed to the dwarf.
+                if Source::of_reference(reason) == Source::Gmail {
+                    return Err(crate::envoy::relay::email_refusal());
+                }
                 let turn = self
                     .requests_mut()?
                     .get(id)?
@@ -364,7 +368,6 @@ impl AppEnvoy {
             .get(event_id)
             .cloned()
             .ok_or("Unknown retained event")?;
-        use crate::envoy::settings::Source;
         if Source::of_conversation(&event.conversation) == Source::Gmail {
             return Err(crate::envoy::relay::email_refusal());
         }

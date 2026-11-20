@@ -76,11 +76,13 @@ impl Source {
         }
     }
 
-    /// Gmail when the text names a `gmail_<id>` or contains `mail.google.com`; everything else is
-    /// Slack. Refusals check free text with it, so a lookalike errs towards Gmail.
+    /// Gmail when a token is a `gmail_<id>` or the text names a Gmail web address, else Slack;
+    /// a lookalike errs towards Gmail.
     pub fn of_reference(text: &str) -> Self {
         let text = text.to_ascii_lowercase();
-        let gmail = text.contains("mail.google.com")
+        let gmail = ["mail.google.com", "://gmail.com", "://www.gmail.com"]
+            .iter()
+            .any(|host| text.contains(host))
             || text
                 .split(|c: char| !(c.is_ascii_alphanumeric() || c == '_'))
                 .any(|token| super::gmail::thread_of(token).is_some());
@@ -752,6 +754,7 @@ mod tests {
             "Thread (gmail_18c0ffee) asked for it",
             "https://mail.google.com.example.com/x",
             "http://example.com/?next=mail.google.com",
+            "https://www.gmail.com/mail/u/0/#inbox/18c0ffee",
         ] {
             assert_eq!(Source::of_reference(gmail), Source::Gmail, "{gmail}");
         }
@@ -760,6 +763,7 @@ mod tests {
             "request envoy-request-7",
             "C123:1790000000.000001",
             "the gmail_client module",
+            "avery@gmail.com",
             "gmail_",
             "",
         ] {

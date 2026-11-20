@@ -44,19 +44,19 @@ pub fn definitions() -> Vec<Value> {
         ),
         (
             "envoy_decline",
-            "Decline an unsent request turn with a reason.",
+            "Decline an unsent request turn with a reason, which is typed to the dwarf; a reason that names email is refused.",
             json!({"id":string,"turn_id":{"type":"integer","minimum":1},"reason":string}),
             vec!["id", "reason"],
         ),
         (
             "envoy_link_reply",
-            "Link a retained reply; assigning an unknown thread requires reason and proposes a recipient for {user} to accept in the Inbox.",
+            "Link a retained reply; assigning an unknown thread requires reason and proposes a recipient for {user} to accept in the Inbox. Refused for email events.",
             json!({"request_id":string,"event_id":string,"requester":string,"reason":string}),
             vec!["request_id"],
         ),
         (
             "envoy_inbox",
-            "Read open inbound events from Slack and email (default 20), with the notes of their threads; since is an event ts. Includes relay records with queued/delivered/expired status, completion time and expiry reason. New events and relay outcomes are typed into your terminal, so you rarely need this.",
+            "Read open inbound events from Slack and Gmail (default 20), with the notes of their threads; since is an event ts. Includes relay records with queued/delivered/expired status, completion time and expiry reason. New events and relay outcomes are typed into your terminal, so you rarely need this.",
             json!({"since":string,"limit":{"type":"integer","minimum":1,"maximum":2000}}),
             vec![],
         ),
@@ -92,7 +92,7 @@ pub fn definitions() -> Vec<Value> {
         ),
         (
             "envoy_propose_task",
-            "Queue a task for {user} to approve, only after {user} asked for it in a card answer. Pass slack_link for Slack or event (a retained inbox event id) for email, where the app adds the Gmail link. Don't rely on the dwarf reading mail: the summary carries what the task needs. Approval hands it to the King and queues an app-owned Envoy task approved line. On that line, acknowledge once per draft id using the thread decision grant; report the approved proposal or a checked start as a fact, never promise future work. An email task gets no such line, and nothing goes to the sender.",
+            "Queue a task for {user} to approve, only after {user} asked for it in a card answer. Pass exactly one of slack_link or event (a retained inbox event id; required for email, and the app adds its link). Don't rely on the dwarf reading mail: the summary carries what the task needs. Approval hands it to the King and queues an app-owned Envoy task approved line. On that line, acknowledge once per draft id using the thread decision grant; report the approved proposal or a checked start as a fact, never promise future work. An email task gets no such line, and nothing goes to the sender.",
             json!({"summary":string,"repo":string,"why":string,"slack_link":string,"event":string}),
             vec!["summary", "why"],
         ),

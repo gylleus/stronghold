@@ -49,9 +49,9 @@ pub enum DraftAction {
     DeleteRequest(String),
     DeleteDraft(String),
     DeleteItems(PanelItems),
-    /// Types one filtered email, by Gmail message id, to the Envoy.
+    /// Gmail message id.
     ShowFiltered(String),
-    /// Adds a sender to Gmail's allow list.
+    /// An address or `@domain`.
     AllowSender(String),
     Pause(String),
     Adopt,
@@ -253,7 +253,9 @@ impl DraftsPanel {
                                     ));
                                 }
                                 if !record.thread_link.is_empty() {
-                                    ui.hyperlink_to(approval::thread_link_text("slack"), &record.thread_link);
+                                    let link = &record.thread_link;
+                                    let kind = approval::link_kind(Some(link));
+                                    ui.hyperlink_to(approval::thread_link_text(kind), link);
                                 }
                                 if let Some(time) = local_time(record.updated_ms) {
                                     ui.weak(time);
@@ -1074,7 +1076,7 @@ fn context(ui: &mut Ui, card: &Card, inbox: &Inbox) {
     let (draft, anchor) = (card.draft, card.anchor);
     widgets::section_label(ui, "What this is about");
     if draft.kind == DraftKind::TaskProposal {
-        // Outside the task box: the King gets only the boxed text.
+        // Outside the task box: From and Subject don't go to the King.
         recipient_fields(ui, draft, inbox);
     }
     let link = draft.request.as_ref();
@@ -3295,6 +3297,56 @@ mod tests {
             inbox.insert(thread_event(conversation, ts, thread));
         }
         inbox
+    }
+
+    #[test]
+    fn an_email_task_card_names_its_mail_outside_the_kings_box() {
+        let event = InboundEvent {
+            channel_kind: "gmail".into(),
+            conversation: "gmail_18c0ffee".into(),
+            ts: "1790000000.000001".into(),
+            thread_ts: None,
+            user: "avery@example.org".into(),
+            user_name: "Avery Lane".into(),
+            text: "The Q4 export fails on row 12.".into(),
+            kind: crate::envoy::channel::EventKind::Email,
+            permalink: Some(crate::envoy::gmail::link("18c0ffee", "owner@example.com")),
+            email: Some(Box::new(crate::envoy::channel::EmailMeta {
+                from: "avery@example.org".into(),
+                subject: "Q4 export fails".into(),
+                ..Default::default()
+            })),
+        };
+        let mut inbox = Inbox::default();
+        inbox.insert(event.clone());
+        let mut task = Draft::proposal(
+            "Fix the Q4 export".into(),
+            None,
+            "Asked in a card answer".into(),
+            event.permalink.clone().unwrap(),
+            0,
+        );
+        task.id = "envoy-draft-1".into();
+        task.event = Some(event.id());
+        let mut h = Harness::card(task, inbox, 700.0);
+        let (output, _) = h.frame(vec![]);
+        let texts = crate::ui::test_util::texts(&output);
+        let at = |text: &str| texts.iter().position(|t| t == text);
+        for text in [
+            "Task for the King: Q4 export fails",
+            "Email",
+            "Avery Lane <avery@example.org>",
+            "Open in Gmail",
+        ] {
+            assert!(at(text).is_some(), "{text} missing from {texts:?}");
+        }
+        let caption = texts
+            .iter()
+            .position(|t| t.eq_ignore_ascii_case("Task for the King"));
+        assert!(
+            caption.is_some() && at("Avery Lane <avery@example.org>") < caption,
+            "From is drawn above the King's box: {texts:?}"
+        );
     }
 
     #[test]
