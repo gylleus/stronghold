@@ -300,6 +300,7 @@ pub fn show_chat(ui: &mut eframe::egui::Ui, node: &Node, now: i64, collapsed: &m
         return;
     }
     let t = tokens::of(ui);
+    ui.add_space(space::XS);
     Frame::new()
         .fill(t.p.hover)
         .corner_radius(radius::MD)

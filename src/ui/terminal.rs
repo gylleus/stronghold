@@ -535,9 +535,6 @@ pub fn focus_text_input_shortcut(
     true
 }
 
-/// Below this width the conversation's Orca actions sit under its title.
-const ACTIONS_INLINE_MIN_WIDTH: f32 = 420.0;
-
 /// Text of the switch to the agent's conversation.
 pub const CHAT_TAB: &str = "Chat";
 /// Text of the switch to the terminal's live screen.
@@ -574,32 +571,17 @@ pub fn terminal_panel(
         review_rows,
     } = input;
     let has_chat = conversation.is_some();
-    pane_header(
-        ui,
-        Header {
-            node,
-            handle,
-            model: conversation
-                .as_ref()
-                .and_then(|view| view.transcript.model.as_deref()),
-            has_chat,
-        },
-        state,
-        &mut response,
-    );
-    if node.mission.is_some() || node.status_summary.is_some() {
-        ui.add_space(space::XS);
-        crate::status_summary::show_chat(ui, node, now_ms, &mut state.summary_collapsed);
-    }
-    tab_strip(
-        ui,
+    let header = Header {
         node,
         handle,
+        model: conversation
+            .as_ref()
+            .and_then(|view| view.transcript.model.as_deref()),
         has_chat,
-        state,
-        review_rows,
-        &mut response,
-    );
+    };
+    pane_header(ui, &header, state, &mut response);
+    crate::status_summary::show_chat(ui, node, now_ms, &mut state.summary_collapsed);
+    tab_strip(ui, &header, state, review_rows, &mut response);
     ui.add_space(space::XS);
 
     let agent = AgentKind::from_identity(node.agent.as_ref());
@@ -688,10 +670,9 @@ pub fn terminal_panel(
                     "Reading the prompt…",
                 );
             } else if !raw_keys && prompt.is_some() {
-                let mut open_screen = false;
                 split_row(
                     ui,
-                    &mut open_screen,
+                    &mut *state,
                     |ui, _| {
                         notice(
                             ui,
@@ -700,17 +681,17 @@ pub fn terminal_panel(
                             "The agent is waiting at a prompt. Reading the prompt…",
                         );
                     },
-                    |ui, open_screen| {
-                        *open_screen |= kit::button(Kind::Ghost, "Open Screen")
+                    |ui, state| {
+                        if kit::button(Kind::Ghost, "Open Screen")
                             .small()
                             .show(ui)
-                            .clicked();
+                            .clicked()
+                        {
+                            state.show_screen = true;
+                            state.show_scrollback = false;
+                        }
                     },
                 );
-                if open_screen {
-                    state.show_screen = true;
-                    state.show_scrollback = false;
-                }
             } else if !raw_keys && needs_input {
                 notice(
                     ui,
@@ -922,11 +903,7 @@ fn command_review(
     let mut cancel = false;
     let t = tokens::of(ui);
     let modal = egui::Modal::new(egui::Id::new(("shell_command_review", handle)))
-        .frame(
-            kit::popover_frame(ui.ctx())
-                .corner_radius(radius::XL)
-                .inner_margin(space::XL as i8),
-        )
+        .frame(egui::Frame::window(ui.style()))
         .show(ui.ctx(), |ui| {
             ui.set_max_width(560.0);
             ui.spacing_mut().item_spacing.y = space::MD;
@@ -963,7 +940,10 @@ fn command_review(
 
 /// Height of the pane header's identity row.
 const HEADER_HEIGHT: f32 = 40.0;
+/// Below this width the header's Orca actions get their own row.
+const ACTIONS_INLINE_MIN_WIDTH: f32 = 420.0;
 
+#[derive(Clone, Copy)]
 struct Header<'a> {
     node: &'a Node,
     handle: Option<&'a str>,
@@ -976,37 +956,39 @@ struct Header<'a> {
 /// their own row, so the name keeps its room.
 fn pane_header(
     ui: &mut egui::Ui,
-    header: Header<'_>,
+    header: &Header<'_>,
     state: &mut InputPanelState,
     response: &mut TerminalPanelResponse,
 ) {
-    let Header { node, handle, .. } = header;
+    let Header { node, handle, .. } = *header;
+    let tone = state_tone(node.state);
     let narrow = ui.available_width() < ACTIONS_INLINE_MIN_WIDTH;
-    let (rect, _) = ui.allocate_exact_size(
-        egui::vec2(ui.available_width(), HEADER_HEIGHT),
-        egui::Sense::hover(),
-    );
-    // Right to left, so the cluster reads pill, Open in Orca, ···, ×.
-    let mut trailing = ui.new_child(
-        egui::UiBuilder::new()
-            .max_rect(rect)
-            .layout(egui::Layout::right_to_left(egui::Align::Center)),
-    );
-    trailing.spacing_mut().item_spacing.x = space::SM;
+    // Right to left, so a cluster reads pill, Open in Orca, ···, ×.
+    let cluster = |ui: &mut egui::Ui, height: f32| {
+        let (rect, _) = ui.allocate_exact_size(
+            egui::vec2(ui.available_width(), height),
+            egui::Sense::hover(),
+        );
+        let mut child = ui.new_child(
+            egui::UiBuilder::new()
+                .max_rect(rect)
+                .layout(egui::Layout::right_to_left(egui::Align::Center)),
+        );
+        child.spacing_mut().item_spacing.x = space::SM;
+        child
+    };
+    let mut trailing = cluster(ui, HEADER_HEIGHT);
+    let rect = trailing.max_rect();
+    let mut below =
+        (narrow && (has_orca_actions(node) || handle.is_some())).then(|| cluster(ui, height::MD));
     response.close |= kit::icon_button(icons::X)
         .show(&mut trailing)
         .on_hover_text("Close (clears selection)")
         .clicked();
-    if !narrow {
-        overflow_menu(&mut trailing, &header, state, response);
-        open_in_orca(&mut trailing, node, handle, response);
-    }
-    kit::pill(
-        &mut trailing,
-        state_tone(node.state),
-        true,
-        state_label(node.state),
-    );
+    let actions = below.as_mut().unwrap_or(&mut trailing);
+    overflow_menu(actions, header, state, response);
+    open_in_orca(actions, node, handle, response);
+    kit::pill(&mut trailing, tone, true, state_label(node.state));
     let identity_right = (trailing.min_rect().left() - space::LG).max(rect.left());
     let mut identity = ui.new_child(
         egui::UiBuilder::new()
@@ -1017,7 +999,6 @@ fn pane_header(
             .layout(egui::Layout::left_to_right(egui::Align::Center)),
     );
     identity.spacing_mut().item_spacing.x = space::MD + 2.0;
-    let tone = state_tone(node.state);
     let letters = initials(&node.label);
     let face = if letters.is_empty() {
         Face::Icon(icons::kind_icon(node.kind))
@@ -1025,21 +1006,7 @@ fn pane_header(
         Face::Initials(&letters)
     };
     kit::avatar(&mut identity, face, tone, 32.0);
-    title_block(&mut identity, &header);
-    if narrow && (has_orca_actions(node) || handle.is_some()) {
-        let (row, _) = ui.allocate_exact_size(
-            egui::vec2(ui.available_width(), height::MD),
-            egui::Sense::hover(),
-        );
-        let mut actions = ui.new_child(
-            egui::UiBuilder::new()
-                .max_rect(row)
-                .layout(egui::Layout::right_to_left(egui::Align::Center)),
-        );
-        actions.spacing_mut().item_spacing.x = space::SM;
-        overflow_menu(&mut actions, &header, state, response);
-        open_in_orca(&mut actions, node, handle, response);
-    }
+    title_block(&mut identity, header);
     ui.add_space(space::XS);
     kit::hairline(ui);
 }
@@ -1059,15 +1026,18 @@ fn title_block(ui: &mut egui::Ui, header: &Header<'_>) {
         .worktree_path
         .as_deref()
         .and_then(crate::model::repo_of);
-    let fixed: Vec<_> = [repo.as_deref(), header.model]
+    let model = header.model.filter(|m| !m.trim().is_empty());
+    let fixed: Vec<_> = [repo.as_deref(), model]
         .into_iter()
         .flatten()
         .map(|s| kit::galley(ui, s, ty::SMALL, t.p.text_tertiary))
         .collect();
     let sep = kit::galley(ui, "  ·  ", ty::SMALL, t.p.text_tertiary);
-    let parts = fixed.len() + usize::from(node.branch.is_some());
-    let taken = fixed.iter().map(|g| g.size().x).sum::<f32>()
-        + sep.size().x * parts.saturating_sub(1) as f32;
+    let row_width = |galleys: &[std::sync::Arc<egui::Galley>], parts: usize| {
+        galleys.iter().map(|g| g.size().x).sum::<f32>()
+            + sep.size().x * parts.saturating_sub(1) as f32
+    };
+    let taken = row_width(&fixed, fixed.len() + usize::from(node.branch.is_some()));
     let branch = node.branch.as_deref().map(|b| {
         truncated(
             b,
@@ -1077,12 +1047,11 @@ fn title_block(ui: &mut egui::Ui, header: &Header<'_>) {
         )
     });
     // Reading order: repo, branch, model.
-    let mut subtitle = fixed.clone();
+    let mut subtitle = fixed;
     if let Some(branch) = branch {
         subtitle.insert(usize::from(repo.is_some()), branch);
     }
-    let sub_w = subtitle.iter().map(|g| g.size().x).sum::<f32>()
-        + sep.size().x * subtitle.len().saturating_sub(1) as f32;
+    let sub_w = row_width(&subtitle, subtitle.len());
     let sub_h = subtitle.first().map_or(0.0, |g| g.size().y);
     let size = egui::vec2(title.size().x.max(sub_w).min(width), title.size().y + sub_h);
     let (rect, response) = ui.allocate_exact_size(size, egui::Sense::hover());
@@ -1188,13 +1157,17 @@ fn overflow_menu(
 /// the strip's right end.
 fn tab_strip(
     ui: &mut egui::Ui,
-    node: &Node,
-    handle: Option<&str>,
-    has_chat: bool,
+    header: &Header<'_>,
     state: &mut InputPanelState,
     review_rows: &[crate::review::view::ReviewRow],
     response: &mut TerminalPanelResponse,
 ) {
+    let Header {
+        node,
+        handle,
+        has_chat,
+        ..
+    } = *header;
     let t = tokens::of(ui);
     let (rect, _) = ui.allocate_exact_size(
         egui::vec2(ui.available_width(), height::TAB_BAR),
@@ -1259,7 +1232,8 @@ fn split_row<T>(
             f(&mut probe, shared);
             probe.min_rect().width()
         };
-        let fits = width(&mut left) + space::LG + width(&mut right) <= ui.available_width();
+        let right_w = width(&mut right);
+        let fits = width(&mut left) + space::LG + right_w <= ui.available_width();
         if !fits {
             ui.horizontal_wrapped(|ui| left(ui, shared));
         }
@@ -1273,7 +1247,11 @@ fn split_row<T>(
                 shared,
             );
         }
-        kit::align_right(ui, row, |ui| right(ui, shared));
+        let flush = egui::Rect::from_min_max(egui::pos2(row.right() - right_w, row.top()), row.max);
+        right(
+            &mut ui.new_child(egui::UiBuilder::new().max_rect(flush).layout(ltr)),
+            shared,
+        );
     });
 }
 
@@ -1281,7 +1259,7 @@ fn split_row<T>(
 fn notice(ui: &mut egui::Ui, glyph: char, tone: Tone, text: &str) -> egui::Response {
     let t = tokens::of(ui);
     ui.scope(|ui| {
-        ui.spacing_mut().interact_size.y = 18.0;
+        ui.spacing_mut().interact_size.y = ty::UI.line_height.unwrap_or_default();
         ui.spacing_mut().item_spacing.x = space::SM;
         ui.horizontal_top(|ui| {
             kit::icon_text(ui, glyph, 16.0, t.tone(tone));
@@ -1407,19 +1385,12 @@ fn keys_menu(ui: &mut egui::Ui, handle: &str, enabled: bool, requests: &mut Vec<
     });
 }
 
+#[derive(Default)]
 struct InputPolicy<'a> {
     blocked: Option<&'a str>,
     composer_blocked: Option<&'a str>,
     raw_keys: bool,
     prompt_live: bool,
-}
-
-/// What the key row's buttons asked for this frame.
-#[derive(Default)]
-struct KeyRow {
-    send: bool,
-    interrupt: bool,
-    requests: Vec<ActionRequest>,
 }
 
 /// The composer and terminal actions; raw keys require the Screen view.
@@ -1459,12 +1430,12 @@ fn input_area(
     }
 
     let armed = state.interrupt.is_armed(handle, now_ms);
-    let mut row = KeyRow::default();
+    let mut interrupt_clicked = false;
     split_row(
         ui,
-        &mut row,
-        |ui, row| {
-            row.send |= ui
+        requests,
+        |ui, requests| {
+            send_text |= ui
                 .add_enabled(can_send, kit::button(Kind::Primary, "Send").small())
                 .on_hover_text("Send the text followed by Enter")
                 .on_disabled_hover_text(if composer_enabled {
@@ -1480,7 +1451,7 @@ fn input_area(
                     .on_disabled_hover_text(disabled_text)
                     .clicked()
                 {
-                    row.requests.push(ActionRequest::send(handle, kind, input));
+                    requests.push(ActionRequest::send(handle, kind, input));
                 }
             };
             if policy.raw_keys {
@@ -1502,18 +1473,11 @@ fn input_area(
                 );
             }
             if policy.raw_keys {
-                raw_key_button(
-                    ui,
-                    handle,
-                    "Shift-Tab",
-                    Key::ShiftTab,
-                    enabled,
-                    &mut row.requests,
-                );
-                keys_menu(ui, handle, enabled, &mut row.requests);
+                raw_key_button(ui, handle, "Shift-Tab", Key::ShiftTab, enabled, requests);
+                keys_menu(ui, handle, enabled, requests);
             }
         },
-        |ui, row| {
+        |ui, _| {
             let (label, hover) = if armed {
                 ("Confirm interrupt", "Click again to send Ctrl-C")
             } else {
@@ -1537,7 +1501,7 @@ fn input_area(
                     ),
                 );
             }
-            row.interrupt |= interrupt.clicked();
+            interrupt_clicked |= interrupt.clicked();
         },
     );
     if armed {
@@ -1574,9 +1538,7 @@ fn input_area(
             }
         });
     }
-    requests.append(&mut row.requests);
-    send_text |= row.send;
-    if row.interrupt && state.interrupt.click(handle, now_ms) {
+    if interrupt_clicked && state.interrupt.click(handle, now_ms) {
         requests.push(ActionRequest::send(
             handle,
             InputKind::Interrupt,
@@ -1605,9 +1567,11 @@ fn input_area(
         if !status.active && status.outcome.complete() {
             status_row(ui, Lead::Icon(icons::CHECK_CIRCLE, Tone::Success), "Sent.");
         } else if status.outcome.complete() {
+            // Not a spinner: this can last until the next screen read, and a spinner repaints
+            // every frame.
             status_row(
                 ui,
-                Lead::Spinner,
+                Lead::Icon(icons::HOURGLASS_HIGH, Tone::Info),
                 &prompt_card::outcome_text(&status.outcome),
             );
         } else {
@@ -1637,18 +1601,13 @@ fn composer_field(ui: &mut egui::Ui, id: egui::Id, draft: &mut String, blocked: 
         ));
     // Only over the placeholder: typed text would run under it.
     if empty && blocked.is_none() && !response.has_focus() {
-        let t = tokens::of(ui);
-        let chip = kit::galley(ui, &focus_hint, ty::MONO_SMALL, t.p.text_tertiary);
-        let size = egui::vec2(chip.size().x + 10.0, 18.0);
-        let at = egui::pos2(
-            response.rect.right() - space::MD - size.x,
-            response.rect.center().y - size.y / 2.0,
-        );
         // A child Ui: drawing over the field must not move the parent's cursor.
-        kit::kbd(
-            &mut ui.new_child(egui::UiBuilder::new().max_rect(egui::Rect::from_min_size(at, size))),
-            &focus_hint,
+        let mut chip = ui.new_child(
+            egui::UiBuilder::new()
+                .max_rect(response.rect.shrink2(egui::vec2(space::MD, 0.0)))
+                .layout(egui::Layout::right_to_left(egui::Align::Center)),
         );
+        kit::kbd(&mut chip, &focus_hint);
     }
 }
 
@@ -1809,33 +1768,35 @@ fn screen_view(
     let font_size = screen_font(ui, ui.available_width())
         .size
         .max(STYLED_MIN_FONT_SIZE);
+    sunken_frame(ui).show(ui, |ui| {
+        if raw {
+            egui::ScrollArea::both()
+                .id_salt((id_salt, &screen.handle, "raw"))
+                .auto_shrink(false)
+                .stick_to_bottom(true)
+                .show(ui, |ui| {
+                    for line in &screen.lines {
+                        ui.add(
+                            egui::Label::new(egui::RichText::new(line).monospace().size(font_size))
+                                .wrap_mode(egui::TextWrapMode::Extend)
+                                .selectable(true),
+                        );
+                    }
+                });
+        } else {
+            styled_view(ui, id_salt, &screen.lines, agent, font_size);
+        }
+    });
+}
+
+/// Terminal text sits in a sunken, hairline box: the Screen view and the card's verbatim rows.
+fn sunken_frame(ui: &egui::Ui) -> egui::Frame {
     let t = tokens::of(ui);
     egui::Frame::new()
         .fill(t.p.sunken)
         .stroke(t.hairline())
         .corner_radius(radius::MD)
-        .inner_margin(egui::Margin::symmetric(8, 6))
-        .show(ui, |ui| {
-            if raw {
-                egui::ScrollArea::both()
-                    .id_salt((id_salt, &screen.handle, "raw"))
-                    .auto_shrink(false)
-                    .stick_to_bottom(true)
-                    .show(ui, |ui| {
-                        for line in &screen.lines {
-                            ui.add(
-                                egui::Label::new(
-                                    egui::RichText::new(line).monospace().size(font_size),
-                                )
-                                .wrap_mode(egui::TextWrapMode::Extend)
-                                .selectable(true),
-                            );
-                        }
-                    });
-            } else {
-                styled_view(ui, id_salt, &screen.lines, agent, font_size);
-            }
-        });
+        .inner_margin(egui::Margin::symmetric(10, 8))
 }
 
 /// Monospace font sized so [`TARGET_COLUMNS`] fit in `width`, clamped to a readable range.
@@ -3446,20 +3407,7 @@ mod tests {
         // A dead worker with a transcript has no live screen.
         let node = node(NodeKind::Worker, false, Some("t1"));
         let mut state = InputPanelState::default();
-        let mut view = loaded_view(1);
-        crate::ui::test_util::click_label(SCREEN_TAB, |ui| {
-            let input = PanelInput {
-                review_rows: &[],
-                state: &mut state,
-                terminal: None,
-                sampled_prompt: None,
-                sampled_pending: None,
-                prompt_transcript: None,
-                conversation: Some(&mut view),
-                is_node: &|_| false,
-            };
-            terminal_panel(ui, &node, None, input, 0)
-        });
+        agent_pane(&node, &mut state, &mut loaded_view(1), Some(SCREEN_TAB));
         assert!(!state.show_screen);
     }
 
@@ -3475,10 +3423,9 @@ mod tests {
                     "t1",
                     &mut state,
                     InputPolicy {
-                        blocked: None,
                         composer_blocked: Some(reason),
-                        raw_keys: false,
                         prompt_live: true,
+                        ..Default::default()
                     },
                     0,
                     &mut vec![],
@@ -3505,19 +3452,7 @@ mod tests {
             let mut tint = egui::Color32::PLACEHOLDER;
             let output = frame(|ui| {
                 tint = tokens::of(ui).tone_bg(Tone::Danger);
-                input_area(
-                    ui,
-                    "t1",
-                    &mut state,
-                    InputPolicy {
-                        blocked: None,
-                        composer_blocked: None,
-                        raw_keys: false,
-                        prompt_live: false,
-                    },
-                    0,
-                    &mut vec![],
-                );
+                input_area(ui, "t1", &mut state, InputPolicy::default(), 0, &mut vec![]);
             });
             let label = if armed {
                 "Confirm interrupt"

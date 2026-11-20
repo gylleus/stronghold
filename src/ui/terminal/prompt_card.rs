@@ -254,10 +254,6 @@ fn view_only_notice(ui: &mut egui::Ui, prompt: &PendingPrompt) {
     }
 }
 
-fn can_cancel(prompt: &PendingPrompt) -> bool {
-    prompt.supported() && prompt.input_mode == InputMode::Menu && prompt.can_cancel
-}
-
 /// Whether the terminal can be driven to `option`: by its digit, or by the cursor.
 fn reachable(prompt: &PendingPrompt, option: &PromptOption) -> bool {
     option.key.is_some() || (prompt.choose_with_cursor && option.id <= 9)
@@ -276,7 +272,11 @@ fn subject(ui: &mut egui::Ui, prompt: &PendingPrompt) {
         crate::ui::file_links::label(ui, text, true);
     }
     if let Some(plan) = &prompt.plan {
-        crate::ui::chat::markdown_with_base(ui, plan, &|_| false, None);
+        ui.scope(|ui| {
+            // Markdown wraps rows at the control height; here a row is one line of text.
+            ui.spacing_mut().interact_size.y = ty::UI.line_height.unwrap_or_default();
+            crate::ui::chat::markdown_with_base(ui, plan, &|_| false, None);
+        });
     }
     if let Some(path) = &prompt.plan_path {
         kit::text(ui, path, ty::SMALL, t.p.text_tertiary);
@@ -291,19 +291,13 @@ fn subject(ui: &mut egui::Ui, prompt: &PendingPrompt) {
 
 /// Verbatim terminal rows in a sunken box, paths clickable.
 fn well(ui: &mut egui::Ui, rows: &[String]) {
-    let t = tokens::of(ui);
-    egui::Frame::new()
-        .fill(t.p.sunken)
-        .stroke(t.hairline())
-        .corner_radius(radius::MD)
-        .inner_margin(egui::Margin::symmetric(10, 8))
-        .show(ui, |ui| {
-            ui.set_width(ui.available_width());
-            ui.spacing_mut().item_spacing.y = 0.0;
-            for row in rows {
-                crate::ui::file_links::text(ui, row, true);
-            }
-        });
+    sunken_frame(ui).show(ui, |ui| {
+        ui.set_width(ui.available_width());
+        ui.spacing_mut().item_spacing.y = 0.0;
+        for row in rows {
+            crate::ui::file_links::text(ui, row, true);
+        }
+    });
 }
 
 /// The answer rows. A click on a row answers at once (or toggles a multi-select row); "Chat
@@ -374,63 +368,73 @@ enum Chip {
     Check(bool),
 }
 
-/// A full-width option row: the chip, then `add`'s content. Its labels are unselectable, so
-/// a click anywhere but a path link lands on the row.
-fn option_frame(
+/// An answer row: chip, title, description and preview. Its labels are unselectable, so a click
+/// anywhere but a path link answers or toggles it.
+fn option_row(
     ui: &mut egui::Ui,
     option: &PromptOption,
     chip: Chip,
-    add: impl FnOnce(&mut egui::Ui),
+    enabled: bool,
 ) -> egui::Response {
     let t = tokens::of(ui);
-    let bg = ui.painter().add(egui::Shape::Noop);
-    let row = ui
-        .scope_builder(egui::UiBuilder::new().sense(egui::Sense::click()), |ui| {
-            ui.style_mut().interaction.selectable_labels = false;
-            egui::Frame::new()
-                .inner_margin(egui::Margin {
-                    left: CHIP_COLUMN as i8,
-                    right: 12,
-                    top: 8,
-                    bottom: 8,
-                })
-                .show(ui, |ui| {
-                    ui.set_width(ui.available_width());
-                    ui.spacing_mut().item_spacing.y = 0.0;
-                    add(ui);
-                });
-        })
-        .response;
-    let checked = matches!(chip, Chip::Check(true));
-    let hovered = ui.is_enabled() && row.contains_pointer();
-    let (fill, stroke) = if checked {
-        (t.tone_bg(Tone::Accent), mix(t.p.border, t.p.accent, 0.7))
-    } else if hovered {
-        (t.p.hover, t.p.border_strong)
-    } else {
-        (t.p.raised, t.p.border)
-    };
-    let rect = row.rect;
-    ui.painter().set(
-        bg,
-        egui::epaint::RectShape::new(
-            rect,
-            radius::MD,
-            fill,
-            egui::Stroke::new(1.0, stroke),
-            egui::StrokeKind::Inside,
-        ),
-    );
-    paint_chip(
-        ui,
-        egui::pos2(rect.left() + CHIP_COLUMN / 2.0, rect.center().y),
-        chip,
-        option,
-    );
-    if row.has_focus() {
-        kit::focus_ring(ui, rect, radius::MD);
-    }
-    row
+    ui.add_enabled_ui(enabled, |ui| {
+        let bg = ui.painter().add(egui::Shape::Noop);
+        let row = ui
+            .scope_builder(egui::UiBuilder::new().sense(egui::Sense::click()), |ui| {
+                ui.style_mut().interaction.selectable_labels = false;
+                egui::Frame::new()
+                    .inner_margin(egui::Margin {
+                        left: CHIP_COLUMN as i8,
+                        right: 12,
+                        top: 8,
+                        bottom: 8,
+                    })
+                    .show(ui, |ui| {
+                        ui.set_width(ui.available_width());
+                        ui.spacing_mut().item_spacing.y = 0.0;
+                        kit::text(ui, &option.label, ty::LABEL, t.p.text);
+                        if !option.description.is_empty() {
+                            linked_text(ui, &option.description, ty::SMALL, t.p.text_secondary);
+                        }
+                        if let Some(preview) = &option.preview {
+                            ui.add_space(space::XS);
+                            linked_text(ui, preview, ty::MONO_SMALL, t.p.text_secondary);
+                        }
+                    });
+            })
+            .response;
+        let checked = matches!(chip, Chip::Check(true));
+        let hovered = ui.is_enabled() && row.contains_pointer();
+        let (fill, stroke) = if checked {
+            (t.tone_bg(Tone::Accent), mix(t.p.border, t.p.accent, 0.7))
+        } else if hovered {
+            (t.p.hover, t.p.border_strong)
+        } else {
+            (t.p.raised, t.p.border)
+        };
+        let rect = row.rect;
+        ui.painter().set(
+            bg,
+            egui::epaint::RectShape::new(
+                rect,
+                radius::MD,
+                fill,
+                egui::Stroke::new(1.0, stroke),
+                egui::StrokeKind::Inside,
+            ),
+        );
+        paint_chip(
+            ui,
+            egui::pos2(rect.left() + CHIP_COLUMN / 2.0, rect.center().y),
+            chip,
+            option,
+        );
+        if row.has_focus() {
+            kit::focus_ring(ui, rect, radius::MD);
+        }
+        row
+    })
+    .inner
 }
 
 /// Width of the chip column on the left of every option.
@@ -473,29 +477,6 @@ fn paint_chip(ui: &egui::Ui, center: egui::Pos2, chip: Chip, option: &PromptOpti
             }
         }
     }
-}
-
-/// An answer row: title, description and preview; a click answers or toggles it.
-fn option_row(
-    ui: &mut egui::Ui,
-    option: &PromptOption,
-    chip: Chip,
-    enabled: bool,
-) -> egui::Response {
-    let t = tokens::of(ui);
-    ui.add_enabled_ui(enabled, |ui| {
-        option_frame(ui, option, chip, |ui| {
-            kit::text(ui, &option.label, ty::LABEL, t.p.text);
-            if !option.description.is_empty() {
-                linked_text(ui, &option.description, ty::SMALL, t.p.text_secondary);
-            }
-            if let Some(preview) = &option.preview {
-                ui.add_space(space::XS);
-                linked_text(ui, preview, ty::MONO_SMALL, t.p.text_secondary);
-            }
-        })
-    })
-    .inner
 }
 
 /// Wrapped, unselectable text whose file paths still open on click.
@@ -632,10 +613,14 @@ fn actions(
             .get(&(handle.to_owned(), prompt.fingerprint.0.clone(), o.id))
             .map_or("", String::as_str)
     };
-    let free = listed(OptionRole::FreeText)
-        .find(|o| !text_of(o).trim().is_empty())
-        .or_else(|| listed(OptionRole::FreeText).next())
-        .map(|o| (o, text_of(o)));
+    let free_texts: Vec<_> = listed(OptionRole::FreeText)
+        .map(|o| (o, text_of(o)))
+        .collect();
+    let free = free_texts
+        .iter()
+        .find(|(_, text)| !text.trim().is_empty())
+        .or(free_texts.first())
+        .copied();
     let chat = listed(OptionRole::Chat).next();
     let mut clicked = Clicked::default();
     split_row(
@@ -709,7 +694,8 @@ fn actions(
             }
         },
         |ui, clicked| {
-            if can_cancel(prompt)
+            if answerable
+                && prompt.can_cancel
                 && ui
                     .add_enabled(enabled, kit::button(kit::Kind::Ghost, "Cancel").small())
                     .clicked()
@@ -1599,10 +1585,9 @@ mod tests {
                     "t1",
                     &mut *state,
                     InputPolicy {
-                        blocked: None,
                         composer_blocked: Some("Answer the prompt above."),
-                        raw_keys: false,
                         prompt_live: true,
+                        ..Default::default()
                     },
                     10,
                     &mut requests,
