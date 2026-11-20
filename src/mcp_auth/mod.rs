@@ -2,6 +2,9 @@
 mod discovery;
 mod helper;
 mod oauth;
+mod static_client;
+#[cfg(test)]
+pub(crate) mod static_tests;
 pub mod store;
 #[cfg(test)]
 mod tests;
@@ -11,6 +14,7 @@ use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
 pub use helper::{Headers, Service, Status, header_helper_command, run_cli};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
+pub use static_client::{ClientSecret, GMAIL_SCOPE, StaticProvider, TokenCache};
 use std::{
     fmt,
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
@@ -48,6 +52,10 @@ pub enum Error {
     Timeout,
     #[error("Secure randomness unavailable")]
     Random,
+    #[error("Paste a valid client id and secret")]
+    NoClient,
+    #[error("Login not served to the header helper")]
+    NotServed,
 }
 
 #[derive(Clone, PartialEq, Eq)]
@@ -156,6 +164,11 @@ struct Metadata {
     scopes: Vec<String>,
     #[serde(default)]
     needs_login: bool,
+    #[serde(default)]
+    static_client: bool,
+    // A reconnect writes a new id, so a cache can tell its login is stale.
+    #[serde(default)]
+    login_id: Option<String>,
 }
 impl fmt::Debug for Metadata {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {

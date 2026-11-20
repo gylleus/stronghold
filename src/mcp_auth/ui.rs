@@ -1,5 +1,5 @@
 //! Background login state; rendering never waits on Keychain or network operations.
-use super::{Error, Identity, Result, Service, helper::Status};
+use super::{ClientSecret, Error, Identity, Result, Service, StaticProvider, helper::Status};
 use crate::mcp_servers::{AuthHeaders, AuthUnavailable, ServerView, Snapshot};
 use crossbeam_channel::{Receiver, Sender};
 use eframe::egui;
@@ -40,6 +40,11 @@ pub enum RowState {
     Error(Error),
     LoggedOut(Option<Error>),
 }
+enum Job {
+    Login,
+    Logout,
+    LoginStatic(Box<(StaticProvider, Option<ClientSecret>)>),
+}
 enum Update {
     Status(Identity, u64, Status, bool),
     Progress(Identity, String),
@@ -57,6 +62,8 @@ pub struct Runtime {
     rx: Receiver<Update>,
     next_check: Instant,
     pending_status: HashSet<String>,
+    // Logins outside the MCP snapshot, with their next status read; `tick` keeps their states.
+    tracked: BTreeMap<String, Instant>,
 }
 impl Default for Runtime {
     fn default() -> Self {
@@ -72,6 +79,7 @@ impl Default for Runtime {
             rx,
             next_check: Instant::now(),
             pending_status: HashSet::new(),
+            tracked: BTreeMap::new(),
         }
     }
 }
@@ -86,7 +94,8 @@ impl Runtime {
         visible: bool,
     ) -> (Vec<String>, Vec<String>) {
         let identities = identities(snapshot);
-        let keys: HashSet<_> = identities.iter().map(|i| i.file_key.clone()).collect();
+        let mut keys: HashSet<_> = identities.iter().map(|i| i.file_key.clone()).collect();
+        keys.extend(self.tracked.keys().cloned());
         self.states.retain(|k, _| keys.contains(k));
         let mut probes = Vec::new();
         let mut notices = Vec::new();
@@ -121,11 +130,20 @@ impl Runtime {
                     if keys.contains(&identity.file_key) {
                         match result {
                             Ok(warning) => {
-                                self.pending_status.insert(identity.file_key.clone());
+                                let tracked = self.tracked.get_mut(&identity.file_key);
+                                let mcp = tracked.is_none();
+                                match tracked {
+                                    Some(next_read) => *next_read = Instant::now(),
+                                    None => {
+                                        self.pending_status.insert(identity.file_key.clone());
+                                    }
+                                }
                                 self.states.remove(&identity.file_key);
                                 if login {
                                     self.owned.insert(identity.file_key.clone());
-                                    probes.push(identity.name);
+                                    if mcp {
+                                        probes.push(identity.name);
+                                    }
                                 } else {
                                     self.owned.remove(&identity.file_key);
                                     self.states
@@ -163,32 +181,73 @@ impl Runtime {
                 continue;
             }
             self.pending_status.remove(&identity.file_key);
-            let generation = self
-                .generations
-                .get(&identity.file_key)
-                .copied()
-                .unwrap_or(0);
-            let service = self.service.clone();
-            let tx = self.tx.clone();
-            let ctx = ctx.clone();
-            std::thread::spawn(move || {
-                let owned = service
-                    .as_ref()
-                    .and_then(|s| s.as_ref().ok())
-                    .is_some_and(|s| s.owns(&identity) != Ok(false));
-                let status = match service {
-                    Some(Ok(s)) => s.status(&identity),
-                    Some(Err(e)) => Status::Error(e),
-                    None => Status::NeedsLogin,
-                };
-                let _ = tx.send(Update::Status(identity, generation, status, owned));
-                ctx.request_repaint();
-            });
+            self.read_status(identity, ctx);
         }
         if !self.active.is_empty() {
             ctx.request_repaint_after(Duration::from_millis(100));
         }
         (probes, notices)
+    }
+    /// Reads a login outside the MCP snapshot at most every 30 s while its owner draws it.
+    pub fn watch(&mut self, identity: &Identity, ctx: &egui::Context) {
+        let key = &identity.file_key;
+        let due = self.tracked.get(key).is_none_or(|t| Instant::now() >= *t);
+        if !due || self.active.contains(key) || !self.checking.insert(key.clone()) {
+            return;
+        }
+        self.tracked
+            .insert(key.clone(), Instant::now() + Duration::from_secs(30));
+        self.read_status(identity.clone(), ctx);
+    }
+    /// The drawn state of `identity` and whether a login is stored for it.
+    pub fn state(&self, identity: &Identity) -> (RowState, bool) {
+        let state = self.states.get(&identity.file_key).cloned();
+        (
+            state.unwrap_or_else(|| RowState::Working("Checking Keychain…".into())),
+            self.owned.contains(&identity.file_key),
+        )
+    }
+    pub fn service(&self) -> Option<Service> {
+        self.service.as_ref()?.as_ref().ok().cloned()
+    }
+    pub fn login_static(
+        &mut self,
+        provider: StaticProvider,
+        client: Option<ClientSecret>,
+        ctx: egui::Context,
+    ) {
+        let identity = provider.identity.clone();
+        self.start(
+            identity,
+            Job::LoginStatic(Box::new((provider, client))),
+            ctx,
+        );
+    }
+    pub fn logout(&mut self, identity: Identity, ctx: egui::Context) {
+        self.start(identity, Job::Logout, ctx);
+    }
+    fn read_status(&self, identity: Identity, ctx: &egui::Context) {
+        let generation = self
+            .generations
+            .get(&identity.file_key)
+            .copied()
+            .unwrap_or(0);
+        let service = self.service.clone();
+        let tx = self.tx.clone();
+        let ctx = ctx.clone();
+        std::thread::spawn(move || {
+            let owned = service
+                .as_ref()
+                .and_then(|s| s.as_ref().ok())
+                .is_some_and(|s| s.owns(&identity) != Ok(false));
+            let status = match service {
+                Some(Ok(s)) => s.status(&identity),
+                Some(Err(e)) => Status::Error(e),
+                None => Status::NeedsLogin,
+            };
+            let _ = tx.send(Update::Status(identity, generation, status, owned));
+            ctx.request_repaint();
+        });
     }
     pub fn row(&mut self, ui: &mut egui::Ui, server: &ServerView) {
         let mut seen = HashSet::new();
@@ -217,11 +276,13 @@ impl Runtime {
                 self.owned.contains(&identity.file_key),
                 endpoint.source.title(),
             ) {
-                self.start(identity, login, ui.ctx().clone());
+                let job = if login { Job::Login } else { Job::Logout };
+                self.start(identity, job, ui.ctx().clone());
             }
         }
     }
-    fn start(&mut self, identity: Identity, login: bool, ctx: egui::Context) {
+    fn start(&mut self, identity: Identity, job: Job, ctx: egui::Context) {
+        let login = !matches!(job, Job::Logout);
         if !self.active.insert(identity.file_key.clone()) {
             return;
         }
@@ -243,33 +304,23 @@ impl Runtime {
             ),
         );
         std::thread::spawn(move || {
-            let result = match service {
-                Some(Ok(service)) if login => service
-                    .login(
-                        &identity,
-                        |url| {
-                            let status = std::process::Command::new("/usr/bin/open")
-                                .arg(url.as_str())
-                                .stdin(std::process::Stdio::null())
-                                .stdout(std::process::Stdio::null())
-                                .stderr(std::process::Stdio::null())
-                                .status()
-                                .map_err(|_| Error::Browser)?;
-                            if status.success() {
-                                Ok(())
-                            } else {
-                                Err(Error::Browser)
-                            }
-                        },
-                        |text| {
-                            let _ = tx.send(Update::Progress(identity.clone(), text.into()));
-                            ctx.request_repaint();
-                        },
-                    )
+            let progress = |text: &str| {
+                let _ = tx.send(Update::Progress(identity.clone(), text.into()));
+                ctx.request_repaint();
+            };
+            let result = match (service, job) {
+                (Some(Ok(service)), Job::Login) => service
+                    .login(&identity, open_browser, progress)
                     .map(|_| None),
-                Some(Ok(service)) => service.logout(&identity),
-                Some(Err(e)) => Err(e),
-                None => Err(Error::Storage),
+                (Some(Ok(service)), Job::LoginStatic(job)) => {
+                    let (provider, client) = *job;
+                    service
+                        .login_static(&provider, client, open_browser, progress)
+                        .map(|_| None)
+                }
+                (Some(Ok(service)), Job::Logout) => service.logout(&identity),
+                (Some(Err(e)), _) => Err(e),
+                (None, _) => Err(Error::Storage),
             };
             let _ = tx.send(Update::Done(identity, result, login));
             ctx.request_repaint();
@@ -288,6 +339,20 @@ impl Runtime {
                 ctx.request_repaint();
             }
         });
+    }
+}
+fn open_browser(url: &url::Url) -> Result<()> {
+    let status = std::process::Command::new("/usr/bin/open")
+        .arg(url.as_str())
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .status()
+        .map_err(|_| Error::Browser)?;
+    if status.success() {
+        Ok(())
+    } else {
+        Err(Error::Browser)
     }
 }
 fn identities(snapshot: &Snapshot) -> Vec<Identity> {
@@ -412,6 +477,8 @@ mod tests {
             revocation_endpoint: None,
             scopes: vec![],
             needs_login: false,
+            static_client: false,
+            login_id: None,
         };
         std::fs::write(
             root.path().join(format!("{}.json", identity.file_key)),
@@ -504,6 +571,8 @@ mod tests {
                 revocation_endpoint: None,
                 scopes: vec![],
                 needs_login: false,
+                static_client: false,
+                login_id: None,
             };
             std::fs::write(
                 root.path().join(format!("{}.json", identity.file_key)),
@@ -549,6 +618,59 @@ mod tests {
             std::thread::sleep(Duration::from_millis(2));
         }
         assert_eq!(calls_while_blocked, 2);
+        assert_eq!(reads.total.load(Ordering::SeqCst), 2);
+    }
+    #[test]
+    fn tracked_identity_reads_on_its_own_timer() {
+        let root = tempfile::tempdir().unwrap();
+        let identity = Identity::new("gmail", "https://gmail.googleapis.com/").unwrap();
+        let metadata = super::super::Metadata {
+            url: identity.url.to_string(),
+            issuer: "https://accounts.google.com".into(),
+            token_endpoint: "https://oauth2.googleapis.com/token".into(),
+            revocation_endpoint: None,
+            scopes: vec![],
+            needs_login: false,
+            static_client: true,
+            login_id: Some("one".into()),
+        };
+        std::fs::write(
+            root.path().join(format!("{}.json", identity.file_key)),
+            serde_json::to_vec(&metadata).unwrap(),
+        )
+        .unwrap();
+        let reads = Arc::new(Reads::default());
+        let mut runtime = Runtime::default();
+        runtime.configure(Ok(Service::new(reads.clone(), root.path().to_owned())));
+        let (ctx, snapshot) = (egui::Context::default(), Snapshot::default());
+        let settle = |runtime: &mut Runtime| {
+            let deadline = Instant::now() + Duration::from_secs(2);
+            while !runtime.checking.is_empty() {
+                runtime.tick(&snapshot, &ctx, false);
+                assert!(Instant::now() < deadline);
+                std::thread::sleep(Duration::from_millis(2));
+            }
+        };
+        for _ in 0..3 {
+            for _ in 0..20 {
+                runtime.watch(&identity, &ctx);
+                runtime.tick(&snapshot, &ctx, false);
+            }
+            settle(&mut runtime);
+        }
+        assert_eq!(reads.total.load(Ordering::SeqCst), 1);
+        assert!(matches!(
+            runtime.state(&identity),
+            (RowState::Status(Status::NeedsLogin), true)
+        ));
+        runtime
+            .tx
+            .send(Update::Done(identity.clone(), Ok(None), true))
+            .unwrap();
+        let (probes, _) = runtime.tick(&snapshot, &ctx, false);
+        assert!(probes.is_empty());
+        runtime.watch(&identity, &ctx);
+        settle(&mut runtime);
         assert_eq!(reads.total.load(Ordering::SeqCst), 2);
     }
 }

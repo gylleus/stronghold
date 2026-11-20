@@ -7,6 +7,7 @@
 pub mod art;
 pub mod envoy;
 pub mod general;
+pub mod gmail;
 pub mod inspector;
 pub mod keyboard;
 pub mod king;

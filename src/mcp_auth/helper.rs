@@ -1,6 +1,7 @@
 //! Header-helper orchestration: exit 2 is a definitive login need; the helper never deletes.
 use super::{
-    Credentials, Error, Identity, Metadata, Result, now, oauth, remaining,
+    ClientSecret, Credentials, Error, Identity, Metadata, Result, StaticProvider, now, oauth,
+    remaining,
     store::{KeychainStore, TokenStore},
 };
 use std::{
@@ -29,7 +30,7 @@ impl std::fmt::Debug for Headers {
     }
 }
 impl Headers {
-    fn new(value: &Credentials, warning: Option<Error>) -> Self {
+    pub(super) fn new(value: &Credentials, warning: Option<Error>) -> Self {
         Self {
             authorization: format!("Bearer {}", value.access_token),
             warning,
@@ -69,7 +70,7 @@ impl Service {
     fn path(&self, identity: &Identity, suffix: &str) -> PathBuf {
         self.root.join(format!("{}.{}", identity.file_key, suffix))
     }
-    fn metadata(&self, identity: &Identity) -> Result<Option<Metadata>> {
+    pub(super) fn metadata(&self, identity: &Identity) -> Result<Option<Metadata>> {
         let bytes = read_private(&self.path(identity, "json"))?;
         let Some(bytes) = bytes else {
             return Ok(None);
@@ -85,11 +86,15 @@ impl Service {
         }
         Ok(Some(m))
     }
-    fn write_metadata(&self, identity: &Identity, metadata: &Metadata) -> Result<()> {
+    pub(super) fn write_metadata(&self, identity: &Identity, metadata: &Metadata) -> Result<()> {
         let bytes = serde_json::to_vec(metadata).map_err(|_| Error::Storage)?;
         atomic_write(&self.root, &self.path(identity, "json"), &bytes)
     }
-    fn load(&self, identity: &Identity, deadline: Instant) -> Result<(Metadata, Credentials)> {
+    pub(super) fn load(
+        &self,
+        identity: &Identity,
+        deadline: Instant,
+    ) -> Result<(Metadata, Credentials)> {
         let metadata = self.metadata(identity)?.ok_or(Error::NeedsLogin)?;
         if metadata.needs_login {
             return Err(Error::NeedsLogin);
@@ -128,10 +133,16 @@ impl Service {
         budget: Duration,
     ) -> Result<Headers> {
         let deadline = Instant::now() + budget;
-        let initial = self.load(
+        // Mail-reading tokens stay in-process; every loaded pair is checked, since a static
+        // login can replace a DCR one between loads.
+        let dcr = |loaded: Result<(Metadata, Credentials)>| match loaded {
+            Ok((m, _)) if m.static_client => Err(Error::NotServed),
+            loaded => loaded,
+        };
+        let initial = dcr(self.load(
             identity,
             deadline.min(Instant::now() + Duration::from_secs(1)),
-        );
+        ));
         match &initial {
             Ok((_, value)) if value.valid(now()) && !value.refresh_due(now()) => {
                 return Ok(Headers::new(value, None));
@@ -155,10 +166,10 @@ impl Service {
                     .ok_or(Error::Timeout)?,
             )?,
         };
-        let (mut metadata, old) = self.load(
+        let (mut metadata, old) = dcr(self.load(
             identity,
             deadline.min(Instant::now() + Duration::from_secs(1)),
-        )?;
+        ))?;
         let serve_or = |error| {
             if old.valid(now()) {
                 Ok(Headers::new(&old, Some(error)))
@@ -226,6 +237,44 @@ impl Service {
         remove_file(&self.path(identity, "episode"))?;
         Ok(())
     }
+    /// Logs in a pre-registered client; `None` reuses the client stored with the previous login.
+    pub fn login_static(
+        &self,
+        provider: &StaticProvider,
+        client: Option<ClientSecret>,
+        opener: impl FnOnce(&url::Url) -> Result<()>,
+        progress: impl Fn(&str),
+    ) -> Result<()> {
+        let identity = &provider.identity;
+        let client = {
+            let deadline = Instant::now() + Duration::from_secs(3);
+            let _lock = self.lock(identity, deadline)?;
+            self.store.writable(&identity.account, deadline)?;
+            match client {
+                Some(client) => client,
+                None => self.stored_client(identity, deadline)?,
+            }
+        };
+        let (metadata, credentials) = oauth::login_static(provider, &client, opener, progress)?;
+        // Consent is already given: wait out a refresh holding the lock, then save on its own budget.
+        let _lock = self.lock(identity, Instant::now() + Duration::from_secs(15))?;
+        let deadline = Instant::now() + Duration::from_secs(5);
+        self.store.save(&identity.account, &credentials, deadline)?;
+        self.write_metadata(identity, &metadata)?;
+        remove_file(&self.path(identity, "episode"))?;
+        Ok(())
+    }
+    fn stored_client(&self, identity: &Identity, deadline: Instant) -> Result<ClientSecret> {
+        let stored = match self.store.load(&identity.account, deadline) {
+            Ok(stored) => stored,
+            Err(Error::NeedsLogin) => None,
+            Err(error) => return Err(error),
+        };
+        stored
+            .filter(|c| c.url_hash == identity.hash)
+            .and_then(|c| ClientSecret::new(&c.client_id, c.client_secret.as_deref()?).ok())
+            .ok_or(Error::NoClient)
+    }
     /// A revocation failure is returned as a warning after local logout succeeds.
     pub fn logout(&self, identity: &Identity) -> Result<Option<Error>> {
         let deadline = Instant::now() + Duration::from_secs(8);
@@ -284,7 +333,7 @@ impl Service {
             Err(Error::Storage)
         }
     }
-    fn lock(&self, identity: &Identity, deadline: Instant) -> Result<Lock> {
+    pub(super) fn lock(&self, identity: &Identity, deadline: Instant) -> Result<Lock> {
         loop {
             if let Some(lock) = self.try_lock(identity)? {
                 return Ok(lock);
@@ -294,7 +343,7 @@ impl Service {
         }
     }
 }
-struct Lock(File);
+pub(super) struct Lock(File);
 impl Drop for Lock {
     fn drop(&mut self) {
         // SAFETY: the descriptor remains owned by this guard until after unlocking.

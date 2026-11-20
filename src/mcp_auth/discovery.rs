@@ -164,6 +164,8 @@ pub(super) fn discover(identity: &Identity) -> Result<Discovery> {
             revocation_endpoint: revoke.map(|u| u.to_string()),
             scopes: scopes.unwrap_or(resource.scopes_supported),
             needs_login: false,
+            static_client: false,
+            login_id: None,
         },
     })
 }
