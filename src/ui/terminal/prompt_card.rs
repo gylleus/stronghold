@@ -207,7 +207,7 @@ fn subject(ui: &mut egui::Ui, prompt: &PendingPrompt) {
         ui.strong("Review your answers");
     }
     if let Some(question) = &prompt.question {
-        ui.add(egui::Label::new(egui::RichText::new(question).strong()).wrap());
+        crate::ui::file_links::label(ui, egui::RichText::new(question).strong(), true);
     }
     if let Some(plan) = &prompt.plan {
         crate::ui::chat::markdown_with_base(ui, plan, &|_| false, None);
@@ -324,7 +324,7 @@ fn options(
                 }
             }
             if !option.description.is_empty() {
-                ui.add(egui::Label::new(&option.description).wrap());
+                crate::ui::file_links::text(ui, &option.description, false);
             }
             if let Some(preview) = &option.preview {
                 monospace(ui, preview);
@@ -384,7 +384,7 @@ fn text_option(
 }
 
 fn monospace(ui: &mut egui::Ui, text: &str) {
-    ui.add(egui::Label::new(egui::RichText::new(text).monospace()).wrap());
+    crate::ui::file_links::text(ui, text, true);
 }
 
 #[cfg(test)]

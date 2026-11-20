@@ -53,10 +53,21 @@ pub fn trim_url(url: &str) -> &str {
 
 /// Pushes inline code, cutting out any urls in it as code-styled links.
 fn push_code(spans: &mut Vec<Span>, code: &str) {
+    if crate::file_paths::explicit(code)
+        && !code.contains(['\n', '\r'])
+        && crate::file_paths::Location::resolve(code, None).is_some()
+    {
+        spans.push(Span::Link {
+            text: code.into(),
+            url: code.into(),
+            code: true,
+        });
+        return;
+    }
     let mut start = 0;
     let mut i = 0;
     while i < code.len() {
-        if let Some(len) = url_len(code, i) {
+        if let Some(len) = crate::file_paths::path_len(code, i).or_else(|| url_len(code, i)) {
             if start < i {
                 spans.push(Span::Code(code[start..i].to_owned()));
             }
@@ -103,7 +114,7 @@ pub(super) fn push_plain(
     let mut i = 0;
     let bytes = text.as_bytes();
     while i < text.len() {
-        if let Some(len) = url_len(text, i) {
+        if let Some(len) = crate::file_paths::path_len(text, i).or_else(|| url_len(text, i)) {
             if start < i {
                 spans.push(wrap(&text[start..i]));
             }
@@ -338,6 +349,26 @@ fn inlines<'a>(nodes: &[impl AsRef<Element<'a>>], is_node: &dyn Fn(&NodeId) -> b
                         }),
                 );
             }
+            Event::Start(Tag::Image { dest_url, .. }) => {
+                let alt = literal(&node.children);
+                let text = format!(
+                    "Image: {}",
+                    if alt.is_empty() {
+                        dest_url.as_ref()
+                    } else {
+                        &alt
+                    }
+                );
+                if crate::links::resolve(dest_url, None).is_some() {
+                    spans.push(Span::Link {
+                        text,
+                        url: dest_url.to_string(),
+                        code: false,
+                    });
+                } else {
+                    spans.push(Span::Plain(text));
+                }
+            }
             Event::Start(Tag::Link { dest_url, .. })
                 if crate::links::resolve(dest_url, None).is_some() =>
             {
@@ -420,6 +451,22 @@ fn link_span(span: Span, url: &str) -> Span {
     }
 }
 
+/// Parsed once by the file reader, then painted without reparsing on every frame.
+#[derive(Debug)]
+pub struct PreparedMarkdown(Vec<Block>);
+
+impl PreparedMarkdown {
+    pub fn new(text: &str, base: &std::path::Path) -> Self {
+        let mut content = blocks(&document(text), &|_| false);
+        resolve_block_links(&mut content, base);
+        Self(content)
+    }
+
+    pub fn show(&self, ui: &mut Ui) {
+        render_blocks(ui, &self.0, &mut None);
+    }
+}
+
 pub fn markdown(ui: &mut Ui, text: &str, is_node: &dyn Fn(&NodeId) -> bool) -> Option<NodeId> {
     markdown_with_base(ui, text, is_node, None)
 }
@@ -445,11 +492,10 @@ fn resolve_block_links(blocks: &mut [Block], base: &std::path::Path) {
         for span in content {
             match span {
                 Span::Link { url, .. } => {
-                    if let Some(crate::links::Target::Local(path)) =
-                        crate::links::resolve(url, Some(base))
-                        && let Ok(file_url) = url::Url::from_file_path(path)
+                    if let Some(location) = crate::file_paths::Location::resolve(url, Some(base))
+                        && let Some(file_url) = location.url()
                     {
-                        *url = file_url.into();
+                        *url = file_url;
                     }
                 }
                 Span::Styled { span, .. } => spans(std::slice::from_mut(span.as_mut()), base),
@@ -696,25 +742,14 @@ pub(super) fn link_ui(ui: &mut Ui, text: RichText, url: &str) {
             ui.add(egui::Hyperlink::from_label_and_url(text, url))
                 .on_hover_text(url);
         }
-        Some(crate::links::Target::Local(path)) => {
-            let response = ui.link(text).on_hover_text(format!(
-                "Open {} with the default application",
-                path.display()
-            ));
-            let error_id = response.id.with("open_error");
-            if response.clicked() {
-                let error = crate::links::open_local(&path)
-                    .err()
-                    .map(|e| format!("Could not open {}: {e}", path.display()));
-                ui.data_mut(|data| {
-                    data.remove::<String>(error_id);
-                    if let Some(error) = error {
-                        data.insert_temp(error_id, error);
-                    }
-                });
-            }
-            if let Some(error) = ui.data(|data| data.get_temp::<String>(error_id)) {
-                ui.colored_label(ui.visuals().error_fg_color, error);
+        Some(crate::links::Target::Local(_)) => {
+            if ui
+                .link(text)
+                .on_hover_text(format!("Open in Files: {url}"))
+                .clicked()
+                && let Some(location) = crate::file_paths::Location::resolve(url, None)
+            {
+                crate::ui::file_viewer::request_open(ui.ctx(), location);
             }
         }
         None => {
@@ -747,27 +782,18 @@ mod tests {
     }
 
     #[test]
-    fn clicking_a_missing_local_link_shows_an_error_without_opening_a_browser() {
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("missing.html");
-        let message = format!(
-            "Open the [mockup]({}) directly in a browser—no setup.",
-            path.display()
-        );
-        let ctx = crate::ui::test_util::click_label("mockup", |ui| {
+    fn clicking_a_missing_local_link_requests_the_viewer_without_opening_a_browser() {
+        let path = std::path::PathBuf::from("/missing/report.html");
+        let message = format!("Open the [report]({}).", path.display());
+        let target = crate::ui::test_util::click_label("report", |ui| {
             markdown(ui, &message, &|_| false);
             assert!(ui.ctx().output(|o| o.commands.is_empty()));
-            ui.ctx().clone()
+            crate::ui::file_viewer::take_request(ui.ctx())
         });
-        let output = ctx.run_ui(egui::RawInput::default(), |ui| {
-            markdown(ui, &message, &|_| false);
-        });
-        let error = format!(
-            "Could not open {}: {}",
-            path.display(),
-            std::fs::metadata(&path).unwrap_err()
+        assert_eq!(
+            target,
+            Some(crate::file_paths::Location { path, line: None })
         );
-        assert!(crate::ui::test_util::text_center(&output, &error).is_some());
     }
 
     #[test]
@@ -786,7 +812,7 @@ mod tests {
             panic!("{items:?}")
         };
         assert!(
-            matches!(&spans[0], Span::Styled { span, .. } if matches!(span.as_ref(), Span::Link {url, ..} if url == "file:///worktree/src/main.rs"))
+            matches!(&spans[0], Span::Styled { span, .. } if matches!(span.as_ref(), Span::Link {url, ..} if url == "file:///worktree/src/main.rs#L42"))
         );
         let Block::Table(_, rows) = &blocks[1] else {
             panic!("{blocks:?}")

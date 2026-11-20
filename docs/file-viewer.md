@@ -1,0 +1,57 @@
+# Files in Stronghold
+
+Click a path in a report, status summary, chat message, agent detail, notification,
+terminal screen, or scrollback to read it inside Stronghold. The **Files** button also
+accepts a pasted path. The reader fills the main window below the toolbar; **Back to
+Hold** restores the existing dock arrangement. **Pop out** uses Stronghold's existing
+native pane windows, including their Dock back button and saved geometry.
+
+This full-width reading view avoids adding another narrow column to the Hold. It
+reuses the chat CommonMark renderer and the native pane-window lifecycle rather than
+introducing a browser or a second Markdown implementation.
+
+- Markdown (`.md`, `.markdown`, `.mdx`, case insensitive): headings, lists, blockquotes,
+  tables, emphasis, links, and monospaced code blocks. Images appear as labeled links;
+  they are not fetched automatically.
+- Other UTF-8 text, including HTML and source code: monospaced, numbered lines. A
+  `:line` or `:line:column` suffix opens source view at the line (columns are ignored).
+- The last twelve files are saved between launches. **Reload** rereads the current
+  file. **Reveal in Finder** and **Open in default app** require an explicit click.
+- Relative Markdown links resolve beside the open document; agent Markdown links use
+  the sending dwarf's worktree when available. HTTP(S) links open the default browser
+  only when clicked. No file content runs shell commands or renders HTML/scripts.
+- Reads and parsing happen off the UI thread. The reader accepts regular UTF-8 files
+  up to 512 KiB and 10,000 lines, with Markdown nesting capped at 64. Missing, binary,
+  oversized, and special files show a message. Source rows are virtualized, Markdown
+  is parsed once per load, and stale reads cannot replace a newer navigation.
+
+Paths with spaces should be quoted, backticked, percent encoded in a `file://` URL,
+or used as an angle-bracket Markdown destination: `[report](</tmp/My report.md>)`.
+Bare whitespace ends an unquoted path. Trailing prose punctuation is excluded while
+balanced filename brackets are preserved. Local `file://localhost/…` URLs work;
+remote file hosts and executable URL schemes stay inert.
+
+Detection follows the installed Orca helpers in
+`Orca.app/Contents/Resources/app.asar.unpacked/out/shared/`:
+`terminal-markdown-file-links.js`, `terminal-file-uri-link.js`, and
+`explicit-file-link-target.js`. Stronghold opens local targets in Files rather than
+launching an external application immediately.
+
+## Verification
+
+```sh
+cargo fmt --check
+cargo clippy --all-targets
+cargo test
+cargo run --example file_viewer -- docs/assets/tests/file-viewer
+```
+
+The example uses `examples/support/headless.rs`: an offscreen wgpu target with no
+window or browser. It renders the real reader with fixtures under `tests/fixtures/files`.
+
+- [Rendered report, desktop](assets/tests/file-viewer/report-desktop.png)
+- [Rendered report, narrow window](assets/tests/file-viewer/report-narrow.png)
+- [Source and line link](assets/tests/file-viewer/source.png)
+- [Missing file](assets/tests/file-viewer/missing.png)
+
+Install from the main checkout with `just install`, then reopen Stronghold.

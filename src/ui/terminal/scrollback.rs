@@ -129,9 +129,7 @@ impl Scrollback {
             .auto_shrink([false, false])
             .show_rows(ui, row_height, read.tail.len(), |ui, rows| {
                 for row in rows {
-                    ui.add(
-                        egui::Label::new(egui::RichText::new(&read.tail[row]).monospace()).extend(),
-                    );
+                    crate::ui::file_links::text_with_wrap(ui, &read.tail[row], true, false);
                 }
             });
     }
