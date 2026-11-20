@@ -90,7 +90,7 @@ impl NeedsPanel {
         let item = items[self.index];
         self.key = Some(item.key.clone());
         let shown = (item.key.clone(), revision(item, review.drafts, entries));
-        // A popover over the panel can close under a click meant for it.
+        // Closing a popover over the panel uncovers buttons under the pointer.
         if self.shown_key.as_ref() != Some(&shown) || egui::Popup::is_any_open(ctx) {
             review.panel.note_interaction(ctx);
             self.shown_key = Some(shown);

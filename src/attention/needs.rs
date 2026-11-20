@@ -193,7 +193,7 @@ pub fn is_run_failure(report: &Report) -> bool {
     report.node_id.starts_with(super::failures::NODE_PREFIX)
 }
 
-/// Envoy items until their ask is answered; other reports while their node is live, or run
+/// Envoy items until acknowledged, asks until answered; other reports while their node is live, or run
 /// failures under 3 days; never a done report or a snoozed todo.
 pub fn report_needs_karl(report: &Report, node_live: bool, now_ms: i64) -> bool {
     if report.acknowledged {

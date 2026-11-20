@@ -314,9 +314,12 @@ fn requests_count_for_decisions_and_otherwise_through_their_drafts() {
     let mut lost = request("lost");
     lost.turns = vec![turn(Status::Failed, None)];
     lost.status = Status::Failed;
+    let mut orphaned = request("orphaned");
+    orphaned.turns = vec![turn(Status::Drafted, Some("gone"))];
+    orphaned.status = Status::Drafted;
     let mut dismissed = request("dismissed");
     dismissed.requester = None;
-    w.requests = vec![owned, drafted, unowned, lost, dismissed];
+    w.requests = vec![owned, drafted, unowned, lost, orphaned, dismissed];
     w.dismissed.insert("dismissed".into());
     let mut d1 = draft("d1", NOW - HOUR);
     d1.request = Some(RequestLink {
@@ -333,7 +336,12 @@ fn requests_count_for_decisions_and_otherwise_through_their_drafts() {
     let keys: BTreeSet<_> = summary.items.iter().map(|i| i.key.as_str()).collect();
     assert_eq!(
         keys,
-        BTreeSet::from(["draft:d1", "request:unowned", "request:lost"])
+        BTreeSet::from([
+            "draft:d1",
+            "request:unowned",
+            "request:lost",
+            "request:orphaned"
+        ])
     );
     let draft = summary.find(&NeedsTarget::EnvoyDraft("d1".into())).unwrap();
     assert_eq!(draft.subtitle, "Reply · asked by Build dwarf");
@@ -351,6 +359,10 @@ fn requests_count_for_decisions_and_otherwise_through_their_drafts() {
     assert_eq!(
         subtitle("request:lost").as_deref(),
         Some("review the failed send")
+    );
+    assert_eq!(
+        subtitle("request:orphaned").as_deref(),
+        Some("review its draft")
     );
 
     // Scheduled for auto-send: neither the draft nor its request needs the user.
