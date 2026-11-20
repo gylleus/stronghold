@@ -69,6 +69,41 @@ and King pane contents belong to other slices and appear as they are on `main` t
   A new test, `the_pill_allocation_is_pinned`, pins the allocation at 26 pt high and the
   label width plus 34 pt. That is 2 pt lower than the old 28 pt pill.
 
+## Narrow widths (bead myr-u70g.14)
+
+At narrow widths the bar used to overlap itself: at 390 px the pill covered the title and
+Hold/Files ran into the icon buttons. Now `top_bar` measures both clusters in an invisible
+sizing pass and folds one step at a time until they leave the search its room:
+
+1. The search field shrinks, then becomes an icon button that still opens ⌘K. It is a field
+   again at any step where its gap is at least 160 pt.
+2. The quota meters become one hourglass icon. It shows a dot in the worst tone, and its
+   tooltip lists every meter.
+3. "Stronghold" drops; the crown stays.
+4. Hold / Files show icons only.
+5. Broadcast, Whip and Settings move into a `···` menu.
+6. Back / Forward, the quota lines, Hold / Files, the King's label and the search join that
+   menu in turn, in that order.
+
+The needs-you pill, Notifications and the King toggle never fold. The pill stays a real
+allocation at the row end, so `needs_pill::anchor` stays valid; the sizing pass measures a
+stand-in `kit::needs_pill`, because the real one keeps state.
+
+`top_bar::tests::no_widgets_overlap_and_the_pill_shows_at_any_width` checks 390, 640, 900 and
+1440 pt, with a waiting pill and with an urgent one. At each width no two enabled widget
+rects overlap, apart from containers holding their children, and the pill lies fully inside
+the bar. Forcing the bar never to fold turns that test red.
+
+| Width | Dark | Light |
+|---|---|---|
+| 390 | [dark](narrow/top-bar-390-dark.png) | [light](narrow/top-bar-390-light.png) |
+| 390, `···` open | [dark](narrow/top-bar-390-menu-dark.png) | [light](narrow/top-bar-390-menu-light.png) |
+| 640 | [dark](narrow/top-bar-640-dark.png) | [light](narrow/top-bar-640-light.png) |
+| 900 | [dark](narrow/top-bar-900-dark.png) | [light](narrow/top-bar-900-light.png) |
+| 1440 | [dark](narrow/top-bar-1440-dark.png) | [light](narrow/top-bar-1440-light.png) |
+
+Regenerate with `cargo run --example ui_audit -- docs/design/slices/03-shell/narrow --only top-bar`.
+
 ## Every control that left the top bar
 
 | Today | New home |

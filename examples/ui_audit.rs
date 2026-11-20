@@ -67,6 +67,7 @@ const VIEWS: &[(&str, View)] = &[
     ("file-viewer", file_viewer),
     ("sidebar", sidebar),
     ("shell", shell),
+    ("top-bar", top_bar),
 ];
 
 fn main() {
@@ -1139,13 +1140,96 @@ fn sidebar(shooter: &Shooter, dark: bool) {
 
 /// The whole window: the one-row top bar, the dock in its default arrangement drawn with the
 /// real tab style, and the status bar. Clan, Hold and King are the real panes on the clan above.
-fn shell(shooter: &Shooter, dark: bool) {
+/// Three dwarves waiting on Karl, for the needs-you pill.
+fn shell_needs() -> stronghold::attention::needs::NeedsSummary {
     use stronghold::attention::needs::{Group, NeedsItem, NeedsKind, NeedsSummary, NeedsTarget};
+    let need = |key: &str, kind, title: &str, who: &str| NeedsItem {
+        key: key.into(),
+        group: Group::Dwarf,
+        kind,
+        title: title.into(),
+        subtitle: who.into(),
+        since_ms: Some(now_ms() - 4 * MINUTE),
+        urgent: false,
+        target: NeedsTarget::Node(NodeId::terminal(key)),
+    };
+    NeedsSummary {
+        items: vec![
+            need(
+                "w-tax",
+                NeedsKind::Question,
+                "Tax rounding: line or order?",
+                "Dvalin Copperkey",
+            ),
+            need(
+                "w-ci",
+                NeedsKind::Blocked,
+                "Needs the CI logs bucket",
+                "Nori Testmarrow",
+            ),
+            need(
+                "w-docs",
+                NeedsKind::Todo,
+                "Log in to the docs host",
+                "Orrin Pageforge",
+            ),
+        ],
+        urgent: 0,
+    }
+}
+
+/// Both quota meters (Codex warning), two unread notifications, history to go back to.
+fn shell_bar() -> ui::top_bar::TopBar {
+    use stronghold::ui::top_bar::{Bell, Meter, TopBar};
+    let meter = |name: &str, percent, severity| Meter {
+        name: name.into(),
+        percent,
+        severity,
+        hover: format!("{name}: {percent}% used"),
+    };
+    TopBar {
+        can_back: true,
+        meters: vec![
+            meter("Claude", 18.0, stronghold::quota::Severity::Normal),
+            meter("Codex", 85.0, stronghold::quota::Severity::Warn),
+        ],
+        bell: Bell {
+            unread: 2,
+            tone: Some(ui::tokens::Tone::Warning),
+            ..Bell::default()
+        },
+        ..TopBar::default()
+    }
+}
+
+/// The top bar alone at the widths it folds through, and at 390 with its `···` menu open.
+fn top_bar(shooter: &Shooter, dark: bool) {
+    let needs = shell_needs();
+    let bar = shell_bar();
+    let mut draw = |ui: &mut egui::Ui| {
+        backdrop(ui);
+        ui::top_bar::panel().show(ui, |ui| ui::top_bar::top_bar(ui, &bar, &needs));
+    };
+    for width in [390, 640, 900, 1440] {
+        let ctx = context(dark);
+        let height = if width == 390 { 400 } else { 120 };
+        let mut capture = shooter.capture(&ctx, [width, height]);
+        capture.idle(0.3, &mut draw);
+        shooter.save(&mut capture, &format!("top-bar-{width}"), dark);
+        if width == 390 {
+            capture.click(&ui::icons::DOTS.to_string(), &mut draw);
+            capture.idle(0.3, &mut draw);
+            shooter.save(&mut capture, "top-bar-390-menu", dark);
+        }
+    }
+}
+
+fn shell(shooter: &Shooter, dark: bool) {
+    use stronghold::attention::needs::NeedsSummary;
     use stronghold::ui::{
         dock::{Pane, TabChrome},
         status_bar::{StatusBar, WhipMode},
         tokens::Tone,
-        top_bar::{Bell, Meter, TopBar},
     };
 
     struct Viewer<'a> {
@@ -1235,58 +1319,8 @@ fn shell(shooter: &Shooter, dark: bool) {
     let mut filter = Default::default();
     let mut cache = Default::default();
     let mut dock = ui::dock::default_dock();
-    let need = |key: &str, kind, title: &str, who: &str| NeedsItem {
-        key: key.into(),
-        group: Group::Dwarf,
-        kind,
-        title: title.into(),
-        subtitle: who.into(),
-        since_ms: Some(now_ms() - 4 * MINUTE),
-        urgent: false,
-        target: NeedsTarget::Node(NodeId::terminal(key)),
-    };
-    let needs = NeedsSummary {
-        items: vec![
-            need(
-                "w-tax",
-                NeedsKind::Question,
-                "Tax rounding: line or order?",
-                "Dvalin Copperkey",
-            ),
-            need(
-                "w-ci",
-                NeedsKind::Blocked,
-                "Needs the CI logs bucket",
-                "Nori Testmarrow",
-            ),
-            need(
-                "w-docs",
-                NeedsKind::Todo,
-                "Log in to the docs host",
-                "Orrin Pageforge",
-            ),
-        ],
-        urgent: 0,
-    };
-    let meter = |name: &str, percent, severity| Meter {
-        name: name.into(),
-        percent,
-        severity,
-        hover: String::new(),
-    };
-    let bar = TopBar {
-        can_back: true,
-        meters: vec![
-            meter("Claude", 18.0, stronghold::quota::Severity::Normal),
-            meter("Codex", 85.0, stronghold::quota::Severity::Warn),
-        ],
-        bell: Bell {
-            unread: 2,
-            tone: Some(Tone::Warning),
-            ..Bell::default()
-        },
-        ..TopBar::default()
-    };
+    let needs = shell_needs();
+    let bar = shell_bar();
     let status = StatusBar {
         working: 6,
         idle: 4,
