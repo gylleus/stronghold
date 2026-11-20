@@ -163,6 +163,12 @@ impl Runtime {
                     {
                         match provider(&entry.name, &entry.connection.url) {
                             Ok(headers) => {
+                                if headers
+                                    .keys()
+                                    .any(|key| key.eq_ignore_ascii_case("Authorization"))
+                                {
+                                    entry.connection.auth_error = None;
+                                }
                                 entry.connection.secrets.extend(headers.values().cloned());
                                 for key in headers.keys() {
                                     entry

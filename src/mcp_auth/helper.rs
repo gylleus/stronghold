@@ -100,8 +100,7 @@ impl Service {
             .ok_or(Error::NeedsLogin)?;
         if value.url_hash != identity.hash
             || value.issuer != metadata.issuer
-            || value.client_id.is_empty()
-            || !super::valid_token(&value.access_token)
+            || !value.valid_secrets()
         {
             return Err(Error::NeedsLogin);
         }
@@ -202,11 +201,8 @@ impl Service {
             }
             Err(Error::Refused) => {
                 metadata.needs_login = true;
-                Err(if self.write_metadata(identity, &metadata).is_ok() {
-                    Error::NeedsLogin
-                } else {
-                    Error::NeedsLoginPersistence
-                })
+                let _ = self.write_metadata(identity, &metadata);
+                Err(Error::NeedsLogin)
             }
             Err(error) => serve_or(error),
         }
@@ -361,6 +357,26 @@ fn remove_file(path: &Path) -> Result<()> {
     }
 }
 
+/// Exact command used for managed CLI definitions; the URL argument is required by Codex.
+pub fn header_helper_command(name: &str, url: &str, explicit_url: bool) -> Result<String> {
+    let identity = Identity::new(name, url)?;
+    let home = directories::BaseDirs::new().ok_or(Error::Storage)?;
+    let executable = home.home_dir().join(".cargo/bin/stronghold");
+    let executable = executable.to_str().ok_or(Error::Storage)?;
+    let mut command = format!(
+        "{} mcp-headers {}",
+        crate::spawn::shell_quote(executable),
+        crate::spawn::shell_quote(name)
+    );
+    if explicit_url {
+        command.push_str(&format!(
+            " --url {}",
+            crate::spawn::shell_quote(identity.url.as_str())
+        ));
+    }
+    Ok(command)
+}
+
 pub fn run_cli(args: &[String]) -> Option<i32> {
     if args.first().map(String::as_str) != Some("mcp-headers") {
         return None;
@@ -410,11 +426,7 @@ pub(crate) fn output(result: Result<Headers>) -> (i32, String, Option<Error>) {
             )
         }
         Err(e) => (
-            if matches!(e, Error::NeedsLogin | Error::NeedsLoginPersistence) {
-                2
-            } else {
-                1
-            },
+            if e == Error::NeedsLogin { 2 } else { 1 },
             String::new(),
             Some(e),
         ),

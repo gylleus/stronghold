@@ -538,3 +538,63 @@ fn unsupported_rows_have_no_login_identity_but_owned_auth_failures_keep_it() {
     assert!(view.canonical_url.is_some());
     assert_eq!(view.status, Status::OAuthRequired);
 }
+
+#[test]
+fn only_exact_owned_header_helpers_keep_login_identity() {
+    let url = "https://example.com/mcp";
+    let claude = crate::mcp_auth::header_helper_command("owned", url, false).unwrap();
+    let codex = crate::mcp_auth::header_helper_command("owned", url, true).unwrap();
+    for (source, key, valid) in [
+        (Source::Claude, "headersHelper", &claude),
+        (Source::Codex, "http_headers_helper", &codex),
+    ] {
+        for (command, accepted) in [
+            (valid.clone(), true),
+            (
+                crate::mcp_auth::header_helper_command("other", url, true).unwrap(),
+                false,
+            ),
+            (
+                crate::mcp_auth::header_helper_command("owned", "https://other.example/mcp", true)
+                    .unwrap(),
+                false,
+            ),
+            (format!("{valid}; echo surprise"), false),
+            (format!("{valid} --extra"), false),
+            ("/tmp/stronghold mcp-headers owned".into(), false),
+            ("stronghold mcp-headers owned".into(), false),
+        ] {
+            let definition = json!({"type":"http", "url":url, key:command});
+            let (c, d) = if source == Source::Claude {
+                (json!({"mcpServers":{"owned":definition}}), String::new())
+            } else {
+                (
+                    json!({}),
+                    toml::to_string(&json!({"mcp_servers":{"owned":definition}})).unwrap(),
+                )
+            };
+            let (_root, paths) = fixtures(c, &d);
+            let inventory = config::read(&paths);
+            let connection = &inventory.entries[0].connection;
+            assert_eq!(connection.invalid.is_none(), accepted);
+            assert_eq!(
+                inventory.views()[0].endpoints[0].canonical_url.is_some(),
+                accepted
+            );
+            if accepted {
+                assert!(matches!(
+                    connection.auth_error,
+                    Some(AuthUnavailable::NeedsLogin)
+                ));
+            }
+        }
+    }
+    let (_root, paths) = fixtures(
+        json!({}),
+        &toml::to_string(
+            &json!({"mcp_servers":{"owned":{"url":url,"http_headers_helper":claude}}}),
+        )
+        .unwrap(),
+    );
+    assert!(config::read(&paths).entries[0].connection.invalid.is_some());
+}

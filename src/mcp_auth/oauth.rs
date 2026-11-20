@@ -35,17 +35,13 @@ fn token(
     if !response.token_type.eq_ignore_ascii_case("Bearer")
         || !valid_token(&response.access_token)
         || response.expires_in == Some(0)
-        || response
-            .refresh_token
-            .as_ref()
-            .is_some_and(|s| s.is_empty())
     {
         return Err(Error::Response);
     }
     let expires_at = now()
         .checked_add(response.expires_in.unwrap_or(30))
         .ok_or(Error::Response)?;
-    Ok(Credentials {
+    let credentials = Credentials {
         client_id,
         client_secret,
         access_token: response.access_token,
@@ -54,7 +50,11 @@ fn token(
         lifetime: response.expires_in,
         issuer: metadata.issuer.clone(),
         url_hash: identity.hash.clone(),
-    })
+    };
+    if !credentials.valid_secrets() {
+        return Err(Error::Response);
+    }
+    Ok(credentials)
 }
 fn exchange(endpoint: &str, params: Vec<(&str, String)>, timeout: Duration) -> Result<Token> {
     let mut response = discovery::agent(timeout)
@@ -160,11 +160,18 @@ pub(super) fn login(
         return Err(Error::Network);
     }
     let registered: Registration = discovery::json(&mut response)?;
-    if registered.client_id.is_empty()
+    if !valid_token(&registered.client_id)
         || registered
-            .token_endpoint_auth_method
-            .as_deref()
-            .is_some_and(|m| m != "none")
+            .client_secret
+            .as_ref()
+            .is_some_and(|s| !valid_token(s))
+    {
+        return Err(Error::Response);
+    }
+    if registered
+        .token_endpoint_auth_method
+        .as_deref()
+        .is_some_and(|m| m != "none")
         || registered
             .redirect_uris
             .as_ref()
@@ -277,13 +284,14 @@ fn callback_request(
             return None;
         }
         bytes.push(byte[0]);
-        if bytes.ends_with(b"\r\n\r\n") {
+        if bytes.ends_with(b"\r\n") {
             break;
         }
     }
-    if !bytes.ends_with(b"\r\n\r\n") {
+    if !bytes.ends_with(b"\r\n") {
         return None;
     }
+    drain_headers(stream, deadline);
     let request = std::str::from_utf8(&bytes).ok()?.lines().next()?;
     let mut words = request.split_whitespace();
     if words.next()? != "GET" {
@@ -316,4 +324,28 @@ fn callback_request(
         return Some(Err(Error::Callback));
     }
     params.remove("code").filter(|c| !c.is_empty()).map(Ok)
+}
+
+// Loopback cookies can be large; header contents do not authenticate the callback.
+fn drain_headers(stream: &mut TcpStream, deadline: Instant) {
+    let mut buffer = [0; 4096];
+    let mut matched = 2;
+    while Instant::now() < deadline {
+        let Ok(count) = stream.read(&mut buffer) else {
+            break;
+        };
+        if count == 0 {
+            break;
+        }
+        for &byte in &buffer[..count] {
+            matched = if byte == b"\r\n\r\n"[matched] {
+                matched + 1
+            } else {
+                usize::from(byte == b'\r')
+            };
+            if matched == 4 {
+                return;
+            }
+        }
+    }
 }

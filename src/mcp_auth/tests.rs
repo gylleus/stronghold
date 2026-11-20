@@ -28,6 +28,7 @@ struct FakeState {
     mismatch: bool,
     omit_refresh: bool,
     requests: Vec<String>,
+    invalid_secret: Option<(&'static str, String)>,
 }
 struct Fake {
     url: String,
@@ -176,7 +177,11 @@ fn fake_request(mut stream: TcpStream, base: &str, state: &Mutex<FakeState>) {
             );
             state.redirect = value["redirect_uris"][0].as_str().unwrap().into();
             assert!(state.redirect.starts_with("http://127.0.0.1:"));
-            serde_json::json!({"client_id":"fake-client","token_endpoint_auth_method":"none","redirect_uris":[state.redirect]})
+            let mut value = serde_json::json!({"client_id":"fake-client","token_endpoint_auth_method":"none","redirect_uris":[state.redirect]});
+            if let Some((field @ ("client_id" | "client_secret"), bad)) = &state.invalid_secret {
+                value[*field] = bad.clone().into();
+            }
+            value
         }
         ("GET", "/authorize") => {
             let query: HashMap<_, _> = url.query_pairs().into_owned().collect();
@@ -218,6 +223,11 @@ fn fake_request(mut stream: TcpStream, base: &str, state: &Mutex<FakeState>) {
                 serde_json::json!({"error":"invalid_grant", "error_description":"DO-NOT-PRINT-server-secret"})
             } else {
                 let mut v = serde_json::json!({"access_token":format!("access-{}",state.refreshes),"refresh_token":format!("refresh-{}",state.refreshes),"token_type":"bearer"});
+                if let Some((field @ ("access_token" | "refresh_token"), bad)) =
+                    &state.invalid_secret
+                {
+                    v[*field] = bad.clone().into();
+                }
                 if state.omit_refresh {
                     v.as_object_mut().unwrap().remove("refresh_token");
                 }
@@ -300,8 +310,8 @@ fn login_helper_probe_refresh_revoke_and_redaction() {
     assert_eq!(helper::output(Ok(headers)).0, 0);
     let claude = root.path().join("fake-config.json");
     let codex = root.path().join("fake-config.toml");
-    std::fs::write(&claude, serde_json::json!({"mcpServers":{"fake":{"type":"http","url":identity.url.as_str(),"headers":{"authorization":"stale-static"}}}}).to_string()).unwrap();
-    std::fs::write(&codex, "").unwrap();
+    std::fs::write(&claude, serde_json::json!({"mcpServers":{"fake":{"type":"http","url":identity.url.as_str(),"headers":{"authorization":"stale-static"},"headersHelper":header_helper_command("fake", identity.url.as_str(), false).unwrap()}}}).to_string()).unwrap();
+    std::fs::write(&codex, toml::to_string(&serde_json::json!({"mcp_servers":{"fake":{"url":identity.url.as_str(), "http_headers_helper":header_helper_command("fake", identity.url.as_str(), true).unwrap()}}})).unwrap()).unwrap();
     let mut runtime =
         crate::mcp_servers::Runtime::new(crate::mcp_servers::ConfigPaths { claude, codex });
     runtime.set_auth_headers(ui::provider(service.clone()));
@@ -315,6 +325,13 @@ fn login_helper_probe_refresh_revoke_and_redaction() {
     assert_eq!(
         runtime.snapshot.servers[0].endpoints[0].tools_count,
         Some(1)
+    );
+    assert_eq!(runtime.snapshot.servers[0].endpoints.len(), 2);
+    assert!(
+        runtime.snapshot.servers[0]
+            .endpoints
+            .iter()
+            .all(|e| e.tools_count == Some(1))
     );
     let status = runtime.status().to_string();
     for secret in ["access-0", "refresh-0", "stale-static"] {
@@ -799,4 +816,60 @@ fn explicit_logout_cleans_malformed_record_and_waits_for_refresh_lock() {
             .is_none()
     );
     assert_eq!(fake.state.lock().unwrap().revokes, 0);
+}
+
+#[test]
+fn callback_accepts_large_browser_headers_without_growing_the_request_line() {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr = listener.local_addr().unwrap();
+    let worker = thread::spawn(move || {
+        oauth::callback(
+            listener,
+            "expected",
+            "https://issuer.example/",
+            Duration::from_secs(2),
+        )
+    });
+    let mut stream = TcpStream::connect(addr).unwrap();
+    stream
+        .set_read_timeout(Some(Duration::from_secs(2)))
+        .unwrap();
+    let request = format!(
+        "GET /callback?state=expected&code=accepted HTTP/1.1\r\nHost: localhost\r\nCookie: {}\r\n\r\n",
+        "x".repeat(32 * 1024)
+    );
+    stream.write_all(request.as_bytes()).unwrap();
+    let mut response = String::new();
+    stream.read_to_string(&mut response).unwrap();
+    assert!(response.starts_with("HTTP/1.1 200"));
+    assert_eq!(worker.join().unwrap().unwrap(), "accepted");
+}
+
+#[test]
+fn invalid_oauth_secrets_are_rejected_before_saving() {
+    for field in [
+        "access_token",
+        "refresh_token",
+        "client_id",
+        "client_secret",
+    ] {
+        for bad in ["", "bad\nvalue", "non-ascii-é", "bad\"quote"] {
+            let fake = Fake::new();
+            fake.state.lock().unwrap().invalid_secret = Some((field, bad.into()));
+            let root = tempfile::tempdir().unwrap();
+            let store = Arc::new(MemoryStore::default());
+            let service = Service::new(store.clone(), root.path().join("auth"));
+            assert_eq!(
+                service.login(&fake.identity(), Fake::opener, |_| {}),
+                Err(Error::Response),
+                "field {field}"
+            );
+            assert!(
+                store
+                    .load(&fake.identity().account, Instant::now())
+                    .unwrap()
+                    .is_none()
+            );
+        }
+    }
 }

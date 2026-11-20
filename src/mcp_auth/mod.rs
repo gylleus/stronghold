@@ -8,7 +8,7 @@ mod tests;
 pub mod ui;
 
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
-pub use helper::{Headers, Service, Status, run_cli};
+pub use helper::{Headers, Service, Status, header_helper_command, run_cli};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::{
@@ -22,8 +22,6 @@ pub type Result<T> = std::result::Result<T, Error>;
 pub enum Error {
     #[error("Needs login")]
     NeedsLogin,
-    #[error("Needs login; could not record OAuth refusal")]
-    NeedsLoginPersistence,
     #[error("Keychain unavailable")]
     Unavailable,
     #[error("OAuth credential exceeds Keychain command capacity")]
@@ -132,6 +130,12 @@ impl fmt::Debug for Credentials {
     }
 }
 impl Credentials {
+    fn valid_secrets(&self) -> bool {
+        valid_token(&self.access_token)
+            && valid_token(&self.client_id)
+            && self.refresh_token.as_ref().is_none_or(|s| valid_token(s))
+            && self.client_secret.as_ref().is_none_or(|s| valid_token(s))
+    }
     fn valid(&self, now: u64) -> bool {
         self.expires_at > now && valid_token(&self.access_token)
     }

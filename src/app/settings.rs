@@ -33,10 +33,13 @@ impl StrongholdApp {
     /// Draws the Settings window and applies what was saved in it.
     pub(super) fn settings_window(&mut self, ctx: &egui::Context, now_ms: i64) {
         self.whip_window.mcp_servers.tick();
-        let (probes, notices) = self
-            .whip_window
-            .mcp_auth
-            .tick(&self.whip_window.mcp_servers.snapshot, ctx);
+        let mcp_visible = self.whip_window.open
+            && self.whip_window.section == crate::ui::settings::Section::McpServers;
+        let (probes, notices) = self.whip_window.mcp_auth.tick(
+            &self.whip_window.mcp_servers.snapshot,
+            ctx,
+            mcp_visible,
+        );
         for name in probes {
             self.whip_window.mcp_servers.test(&name);
         }

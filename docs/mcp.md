@@ -996,7 +996,7 @@ headers, stderr and credentials are absent from tool output. The panel shows san
 details only. Configured static headers and named environment credentials are used
 privately; Claude/Codex OAuth stores are not read and their header-helper commands are not executed.
 Stronghold-owned logins supply Authorization (replacing it case-insensitively); expired or
-refused logins show Needs login, and unavailable Keychain access shows Keychain unavailable. Helpers,
+refused logins show Needs login, and unavailable Keychain access shows Keychain unavailable. Foreign helpers,
 legacy SSE and remote executor definitions are shown with explicit unsupported reasons.
 `OAuth required` means the endpoint returned 401 or the owned Stronghold login needs
 renewal; it does not inspect CLI login state.
