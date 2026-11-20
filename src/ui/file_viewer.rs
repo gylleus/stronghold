@@ -1,5 +1,8 @@
 //! Read-only native file reader. Disk I/O and Markdown parsing run outside the UI thread.
 
+#[cfg(test)]
+mod folder_tests;
+mod folders;
 mod images;
 
 use super::chat::PreparedMarkdown;
@@ -31,15 +34,25 @@ pub struct Document {
     markdown: Option<PreparedMarkdown>,
     lines: Vec<std::ops::Range<usize>>,
     image: Option<egui::ColorImage>,
+    directory: Option<folders::Directory>,
 }
 
 impl Document {
     pub fn read(path: &Path) -> Result<Self, String> {
         let metadata =
-            std::fs::metadata(path).map_err(|e| format!("Could not read this file: {e}"))?;
+            std::fs::metadata(path).map_err(|e| format!("Could not read this path: {e}"))?;
+        if metadata.is_dir() {
+            return Ok(Self {
+                text: String::new(),
+                markdown: None,
+                lines: Vec::new(),
+                image: None,
+                directory: Some(folders::Directory::read(path)?),
+            });
+        }
         if !metadata.is_file() {
             return Err(
-                "This is not a regular file. Use Reveal in Finder to browse folders.".into(),
+                "This is not a regular file or folder. Special files cannot be displayed.".into(),
             );
         }
         // O_NONBLOCK also prevents a file replaced by a FIFO between metadata and open from hanging.
@@ -86,6 +99,7 @@ impl Document {
                 markdown: None,
                 lines: Vec::new(),
                 image: Some(images::decode(&bytes, format)?),
+                directory: None,
             });
         }
         let text = String::from_utf8(bytes)
@@ -135,6 +149,7 @@ impl Document {
             markdown,
             lines,
             image: None,
+            directory: None,
         }
     }
 }
@@ -161,6 +176,10 @@ pub struct FileViewer {
     revision: u64,
     texture: Option<egui::TextureHandle>,
     image_actual_size: bool,
+    folder_filter: String,
+    show_hidden: bool,
+    history: Vec<Location>,
+    history_index: usize,
 }
 
 impl FileViewer {
@@ -177,6 +196,31 @@ impl FileViewer {
     }
 
     pub fn open(&mut self, ctx: &egui::Context, location: Location) {
+        if self.history.get(self.history_index) != Some(&location) {
+            self.history.truncate(self.history_index + 1);
+            self.history.push(location.clone());
+            if self.history.len() > 100 {
+                self.history.remove(0);
+            }
+            self.history_index = self.history.len() - 1;
+        }
+        self.load(ctx, location);
+    }
+
+    fn history_step(&mut self, ctx: &egui::Context, forward: bool) {
+        let index = if forward {
+            self.history_index.checked_add(1)
+        } else {
+            self.history_index.checked_sub(1)
+        };
+        if let Some(index) = index.filter(|i| *i < self.history.len()) {
+            self.history_index = index;
+            self.load(ctx, self.history[index].clone());
+        }
+    }
+
+    fn load(&mut self, ctx: &egui::Context, location: Location) {
+        self.folder_filter.clear();
         self.input = location.path.display().to_string();
         self.recent.retain(|entry| entry.path != location.path);
         self.recent.insert(0, location.clone());
@@ -245,7 +289,7 @@ impl FileViewer {
             }
             let mut selected = None;
             egui::ComboBox::from_id_salt("recent_files")
-                .selected_text("Recent files")
+                .selected_text("Recent files & folders")
                 .show_ui(ui, |ui| {
                     for location in &self.recent {
                         if ui
@@ -266,7 +310,7 @@ impl FileViewer {
         ui.horizontal(|ui| {
             let input = ui.add(
                 egui::TextEdit::singleline(&mut self.input)
-                    .hint_text("/path/to/report.md or ~/Documents/…")
+                    .hint_text("/path/to/file or folder, ~/Documents/…")
                     .desired_width((ui.available_width() - 70.0).max(80.0)),
             );
             if ui.button("Open").clicked()
@@ -281,6 +325,36 @@ impl FileViewer {
         });
         if let Some(location) = self.current.clone() {
             ui.horizontal_wrapped(|ui| {
+                if ui
+                    .add_enabled(self.history_index > 0, egui::Button::new("Back"))
+                    .clicked()
+                {
+                    self.history_step(ui.ctx(), false);
+                }
+                if ui
+                    .add_enabled(
+                        self.history_index + 1 < self.history.len(),
+                        egui::Button::new("Forward"),
+                    )
+                    .clicked()
+                {
+                    self.history_step(ui.ctx(), true);
+                }
+                let parent = location.path.parent();
+                if ui
+                    .add_enabled(parent.is_some(), egui::Button::new("Up"))
+                    .on_hover_text("Open parent folder")
+                    .clicked()
+                    && let Some(parent) = parent
+                {
+                    self.open(
+                        ui.ctx(),
+                        Location {
+                            path: parent.to_path_buf(),
+                            line: None,
+                        },
+                    );
+                }
                 if ui.button("Reload").clicked() {
                     self.reload(ui.ctx());
                 }
@@ -310,15 +384,26 @@ impl FileViewer {
         }
         if self.pending.is_some() {
             ui.spinner();
-            ui.label("Reading file…");
+            ui.label("Reading…");
         }
         let Some(document) = &self.document else {
             if self.current.is_none() {
                 ui.add_space(24.0);
-                ui.label("Open a report, image, plan, or source file by clicking its path in any agent message.");
+                ui.label("Open a folder, report, image, or source file by clicking its path in any agent message.");
             }
             return;
         };
+        if let Some(directory) = &document.directory {
+            if let Some(location) = directory.show(
+                ui,
+                &mut self.folder_filter,
+                &mut self.show_hidden,
+                self.revision,
+            ) {
+                self.open(ui.ctx(), location);
+            }
+            return;
+        }
         if let Some(image) = &document.image {
             let texture_limit = ui.input(|input| input.max_texture_side);
             if image.width().max(image.height()) > texture_limit {
@@ -543,7 +628,7 @@ mod tests {
     fn bounded_reader_rejects_missing_large_binary_and_special_files() {
         let dir = tempfile::tempdir().unwrap();
         assert!(Document::read(&dir.path().join("missing")).is_err());
-        assert!(Document::read(dir.path()).unwrap_err().contains("regular"));
+        assert!(Document::read(dir.path()).unwrap().directory.is_some());
         let file = dir.path().join("large.md");
         std::fs::File::create(&file)
             .unwrap()
@@ -557,7 +642,7 @@ mod tests {
         std::fs::write(&file, "x\n".repeat(MAX_LINES + 1)).unwrap();
         assert!(Document::read(&file).unwrap_err().contains("10,000"));
     }
-    fn wait_for_read(viewer: &mut FileViewer) {
+    pub(super) fn wait_for_read(viewer: &mut FileViewer) {
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(3);
         while viewer.pending.is_some() && std::time::Instant::now() < deadline {
             viewer.poll();

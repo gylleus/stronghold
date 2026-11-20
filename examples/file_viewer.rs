@@ -16,6 +16,8 @@ fn main() {
     let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
     let gpu = headless::Gpu::new();
     for (name, size, file, dark) in [
+        ("folder-desktop", [1280, 920], "tests/fixtures/files", true),
+        ("folder-narrow", [540, 800], "tests/fixtures/files", false),
         (
             "report-desktop",
             [1280, 920],
