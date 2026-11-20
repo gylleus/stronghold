@@ -4,14 +4,14 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use eframe::egui::{self, Rect, Sense, Ui, collapsing_header::CollapsingState, vec2};
 
-use crate::attention::needs::{NeedsItem, NeedsKind, NeedsSummary, NeedsTarget};
+use crate::attention::needs::{NeedsItem, NeedsSummary, NeedsTarget};
 use crate::model::{ClanSnapshot, Node, NodeId, NodeKind, NodeState, RepoIndex, TaskCounts};
 use crate::park::RESTING_AREA;
 use crate::risen::RisenAgent;
 use crate::ui::clan_view::{kind_label, state_label};
 use crate::ui::{
     icons, kit,
-    tokens::{self, Tone, height, space, ty},
+    tokens::{self, Tone, space, ty},
 };
 
 pub use crate::model::{NO_REPO, node_repo, repo_of};
@@ -375,10 +375,14 @@ struct RepoView {
 }
 
 impl RepoView {
-    fn new(group: RepoGroup) -> Self {
+    fn new(group: RepoGroup, snapshot: &ClanSnapshot) -> Self {
         Self {
             repo: group.repo,
-            runs: group.runs.into_iter().map(RunView::new).collect(),
+            runs: group
+                .runs
+                .into_iter()
+                .map(|row| RunView::new(row, snapshot))
+                .collect(),
             loose: group.loose,
             states: group.states,
         }
@@ -391,10 +395,12 @@ struct RunView {
     row: RunRow,
     title: String,
     summary: String,
+    /// What clicking the run selects: its coordinator, else its attendant.
+    lead: Option<NodeId>,
 }
 
 impl RunView {
-    fn new(row: RunRow) -> Self {
+    fn new(row: RunRow, snapshot: &ClanSnapshot) -> Self {
         let tasks = row
             .tasks
             .as_ref()
@@ -406,6 +412,10 @@ impl RunView {
         Self {
             title: row.objective.clone().unwrap_or_else(|| row.id.clone()),
             summary: format!("{tasks} · {workers}"),
+            lead: snapshot
+                .run(&row.id)
+                .and_then(|r| r.coordinator.clone())
+                .or_else(|| snapshot.attendant(&row.id).cloned()),
             row,
         }
     }
@@ -421,7 +431,7 @@ impl SidebarCache {
         self.derived.get_or_insert_with(|| Derived {
             groups: repo_groups(snapshot)
                 .into_iter()
-                .map(RepoView::new)
+                .map(|group| RepoView::new(group, snapshot))
                 .collect(),
             repos: repo_counts(snapshot),
             states: state_counts(snapshot),
@@ -454,23 +464,20 @@ pub fn sidebar_with(
     filter: &mut ClanFilter,
     extra: impl FnOnce(&mut Ui),
 ) -> SidebarResponse {
-    sidebar_cached(ui, snapshot, &mut SidebarCache::default(), filter, extra)
+    sidebar_selected(
+        ui,
+        snapshot,
+        &mut SidebarCache::default(),
+        filter,
+        None,
+        None,
+        extra,
+    )
 }
 
-/// Like [`sidebar_with`], reusing what `cache` derived from `snapshot` in earlier frames; call
-/// [`SidebarCache::snapshot_changed`] when the snapshot changes.
-pub fn sidebar_cached(
-    ui: &mut Ui,
-    snapshot: &ClanSnapshot,
-    cache: &mut SidebarCache,
-    filter: &mut ClanFilter,
-    extra: impl FnOnce(&mut Ui),
-) -> SidebarResponse {
-    sidebar_selected(ui, snapshot, cache, filter, None, None, extra)
-}
-
-/// Like [`sidebar_cached`], with "Needs you" on top when `needs` is given, and the row of the
-/// `selected` node tinted.
+/// Like [`sidebar_with`], reusing what `cache` derived from `snapshot` in earlier frames (call
+/// [`SidebarCache::snapshot_changed`] when it changes), with "Needs you" on top when `needs` is
+/// given and the row of the `selected` node tinted.
 pub fn sidebar_selected(
     ui: &mut Ui,
     snapshot: &ClanSnapshot,
@@ -485,45 +492,49 @@ pub fn sidebar_selected(
     egui::ScrollArea::vertical()
         .auto_shrink([false, false])
         .show(ui, |ui| {
-            ui.spacing_mut().item_spacing.y = 1.0;
-            if let Some(needs) = needs {
-                needs_section(ui, needs, crate::control::server::now_ms(), &mut response);
-                ui.add_space(space::XL);
-            }
-            let filters_id = ui.make_persistent_id("sidebar_filters");
-            let mut filters_open = ui
-                .ctx()
-                .data_mut(|d| *d.get_persisted_mut_or(filters_id, false));
-            let runs = snapshot.runs.len();
-            let count = format!(
-                "{} · {runs} run{}",
-                cache.derived(snapshot).groups.len(),
-                if runs == 1 { "" } else { "s" }
-            );
-            kit::section_header(ui, "Repos", Some(&count), |ui| {
-                let button = kit::icon_button(icons::FUNNEL)
-                    .small()
-                    .show(ui)
-                    .on_hover_text(if filters_open {
-                        "Hide filters"
-                    } else {
-                        "Filters"
-                    });
-                if filter.is_active() {
-                    kit::badge_on(ui, button.rect, Tone::Accent, None);
+            ui.scope(|ui| {
+                ui.spacing_mut().item_spacing.y = 1.0;
+                if let Some(needs) = needs {
+                    needs_section(ui, needs, crate::control::server::now_ms(), &mut response);
+                    ui.add_space(space::XL);
                 }
-                if button.clicked() {
-                    filters_open = !filters_open;
-                    ui.ctx()
-                        .data_mut(|d| d.insert_persisted(filters_id, filters_open));
+                let filters_id = ui.make_persistent_id("sidebar_filters");
+                let mut filters_open = ui
+                    .ctx()
+                    .data_mut(|d| *d.get_persisted_mut_or(filters_id, false));
+                let runs = snapshot.runs.len();
+                let count = format!(
+                    "{} · {runs} run{}",
+                    cache.derived(snapshot).groups.len(),
+                    if runs == 1 { "" } else { "s" }
+                );
+                kit::section_header(ui, "Repos", Some(&count), |ui| {
+                    let button = kit::icon_button(icons::FUNNEL)
+                        .small()
+                        .show(ui)
+                        .on_hover_text(if filters_open {
+                            "Hide filters"
+                        } else {
+                            "Filters"
+                        });
+                    if filter.is_active() {
+                        kit::badge_on(ui, button.rect, Tone::Accent, None);
+                    }
+                    if button.clicked() {
+                        filters_open = !filters_open;
+                        ui.ctx()
+                            .data_mut(|d| d.insert_persisted(filters_id, filters_open));
+                    }
+                });
+                if filters_open {
+                    response.close_shown = ui
+                        .scope(|ui| filters_section(ui, snapshot, cache, filter))
+                        .inner;
+                    ui.add_space(space::LG);
                 }
+                let groups = &cache.derived(snapshot).groups;
+                repos_section(ui, snapshot, groups, selected, &mut response);
             });
-            if filters_open {
-                response.close_shown = filters_section(ui, snapshot, cache, filter);
-                ui.add_space(space::LG);
-            }
-            let groups = &cache.derived(snapshot).groups;
-            repos_section(ui, snapshot, groups, selected, &mut response);
             ui.add_space(space::XL);
             extra(ui);
         });
@@ -611,16 +622,7 @@ fn needs_row(ui: &mut Ui, item: &NeedsItem, now: i64, response: &mut SidebarResp
 
 /// A needs item's avatar: its kind's glyph, Danger when urgent.
 fn needs_look(item: &NeedsItem) -> (char, Tone) {
-    let (glyph, tone) = match item.kind {
-        NeedsKind::Todo => (icons::KEY, Tone::Accent),
-        NeedsKind::Question | NeedsKind::Ask => (icons::QUESTION, Tone::Warning),
-        NeedsKind::Blocked | NeedsKind::Stuck | NeedsKind::FailedSend => {
-            (icons::WARNING_CIRCLE, Tone::Danger)
-        }
-        NeedsKind::Draft => (icons::ENVELOPE_SIMPLE, Tone::Warning),
-        NeedsKind::Request => (icons::CHAT, Tone::Info),
-        NeedsKind::Gate => (icons::SHIELD, Tone::Warning),
-    };
+    let (glyph, tone) = crate::ui::agent_reports::kind_look(item.kind);
     (glyph, if item.urgent { Tone::Danger } else { tone })
 }
 
@@ -644,7 +646,7 @@ fn repos_section(
     for group in groups {
         let id = ui.make_persistent_id(("repo_group", &group.repo));
         let mut state = CollapsingState::load_with_default_open(ui.ctx(), id, true);
-        if repo_row(ui, group, state.is_open(), response) {
+        if repo_row(ui, group, id, state.is_open(), response) {
             state.toggle(ui);
         }
         state.store(ui.ctx());
@@ -661,13 +663,19 @@ fn repos_section(
     }
 }
 
-/// A repo's row: caret, folder, name and how many dwarves it holds; a "+" on hover. Returns
-/// whether the caret was clicked.
-fn repo_row(ui: &mut Ui, group: &RepoView, open: bool, response: &mut SidebarResponse) -> bool {
+/// A repo's row: caret, folder, name and how many dwarves it holds; a "+" on hover or focus.
+/// Returns whether the caret was clicked.
+fn repo_row(
+    ui: &mut Ui,
+    group: &RepoView,
+    id: egui::Id,
+    open: bool,
+    response: &mut SidebarResponse,
+) -> bool {
     let t = tokens::of(ui);
     let h = 30.0;
     let ahead = Rect::from_min_size(ui.cursor().min, vec2(ui.available_width(), h));
-    let hovered = ui.rect_contains_pointer(ahead);
+    let reveal = crate::ui::agent_reports::Reveal::new(ui, ahead, id, None);
     let can_add = group.repo != NO_REPO && group.repo != RESTING_AREA;
     let count = group.states.values().sum::<usize>().max(group.loose.len());
     let mut toggle = false;
@@ -695,23 +703,23 @@ fn repo_row(ui: &mut Ui, group: &RepoView, open: bool, response: &mut SidebarRes
             );
             // Registered over the row, so it takes the click.
             toggle = ui
-                .interact(
-                    caret.rect.expand(4.0),
-                    egui::Id::new(("repo_caret", &group.repo)),
-                    Sense::click(),
-                )
+                .interact(caret.rect.expand(4.0), id.with("caret"), Sense::click())
                 .on_hover_text(if open { "Collapse" } else { "Expand" })
                 .clicked();
             kit::icon_text(ui, icons::FOLDER, 16.0, t.p.text_secondary);
         },
         |ui| {
             kit::text_line(ui, &count.to_string(), ty::SMALL, t.p.text_tertiary);
-            if hovered && can_add {
-                add = kit::icon_button(icons::PLUS)
-                    .small()
-                    .show(ui)
-                    .on_hover_text(format!("New dwarf in {}…", group.repo))
-                    .clicked();
+            if can_add {
+                ui.scope(|ui| {
+                    reveal.apply(ui);
+                    let plus = kit::icon_button(icons::PLUS)
+                        .small()
+                        .show(ui)
+                        .on_hover_text(format!("New dwarf in {}…", group.repo));
+                    add = plus.clicked();
+                    reveal.note_focus(ui, plus.has_focus());
+                });
             }
         },
     );
@@ -766,14 +774,14 @@ fn state_tone(state: NodeState) -> Tone {
 
 /// A state dot in a fixed 10 pt slot; working dots get the soft halo.
 fn state_dot(ui: &mut Ui, state: Option<NodeState>) {
-    let t = tokens::of(ui);
-    let (rect, _) = ui.allocate_exact_size(vec2(10.0, 10.0), Sense::hover());
-    let color = t.tone(state.map_or(Tone::Neutral, state_tone));
+    let tone = state.map_or(Tone::Neutral, state_tone);
     if state == Some(NodeState::Working) {
-        ui.painter()
-            .circle_filled(rect.center(), 5.0, color.gamma_multiply(0.22));
+        kit::live_dot(ui, tone);
+    } else {
+        ui.add_space(1.0);
+        kit::dot(ui, tone);
+        ui.add_space(1.0);
     }
-    ui.painter().circle_filled(rect.center(), 3.5, color);
 }
 
 /// A repo's loose terminals; clicking one selects it and pans onto it.
@@ -826,12 +834,9 @@ fn runs_section(
         row,
         title,
         summary,
+        lead,
     } in runs
     {
-        let lead = snapshot
-            .run(&row.id)
-            .and_then(|r| r.coordinator.clone())
-            .or_else(|| snapshot.attendant(&row.id).cloned());
         let state = row.coordinator_state.map_or("not live", state_label);
         let clicked = kit::row(
             ui,
@@ -858,7 +863,7 @@ fn runs_section(
         }
         if clicked {
             response.focus_run = Some(row.id.clone());
-            response.select = lead;
+            response.select = lead.clone();
         }
     }
 }
@@ -928,11 +933,17 @@ fn failures_line(ui: &mut Ui, run: &str, failures: &[crate::whip::rules::failure
 
 /// A checkbox whose label also toggles it. Returns whether it was clicked.
 fn check(ui: &mut Ui, on: bool, label: &str) -> bool {
-    let drawn = ui.scope(|ui| kit::checkbox(ui, on, label)).response;
-    // Registered over the box and label, so it takes the click.
-    ui.interact(drawn.rect, drawn.id.with("check"), Sense::click())
+    let drawn = ui.scope(|ui| kit::checkbox(ui, on, label));
+    // Over the box and label so the label clicks too; not focusable, so Tab stops once.
+    let label_click = ui
+        .interact(
+            drawn.response.rect,
+            drawn.response.id.with("check"),
+            Sense::CLICK,
+        )
         .on_hover_cursor(egui::CursorIcon::PointingHand)
-        .clicked()
+        .clicked();
+    drawn.inner.clicked() || label_click
 }
 
 /// A filter chip: bordered when picked.
@@ -958,21 +969,22 @@ fn filters_section(
 ) -> bool {
     let t = tokens::of(ui);
     ui.spacing_mut().item_spacing.y = space::SM;
-    // The field takes exactly the width the clear button leaves: a guessed width that
-    // overflows makes the resizable panel grow a little every frame.
+    // Right-to-left so the field gets exactly the width the button leaves: a guessed width
+    // that overflows makes the resizable panel grow a little every frame.
     ui.horizontal(|ui| {
-        ui.spacing_mut().item_spacing.x = space::XS;
-        let width = ui.available_width() - height::SM - space::XS;
-        kit::field(&mut filter.text, "Search label, branch, objective, repo")
-            .width(width)
-            .show(ui);
-        if ui
-            .add_enabled(!filter.text.is_empty(), kit::icon_button(icons::X).small())
-            .on_hover_text("Clear search")
-            .clicked()
-        {
-            filter.text.clear();
-        }
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            ui.spacing_mut().item_spacing.x = space::XS;
+            if ui
+                .add_enabled(!filter.text.is_empty(), kit::icon_button(icons::X).small())
+                .on_hover_text("Clear search")
+                .clicked()
+            {
+                filter.text.clear();
+            }
+            kit::field(&mut filter.text, "Search label, branch, objective, repo")
+                .width(ui.available_width())
+                .show(ui);
+        });
     });
     if check(ui, filter.show_loose, "Loose terminals") {
         filter.show_loose = !filter.show_loose;

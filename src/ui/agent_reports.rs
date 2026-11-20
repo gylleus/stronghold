@@ -1,8 +1,10 @@
 //! The Reports window: report cards, Envoy items and expired asks.
 
+use std::cell::Cell;
+
 use crate::{
     agent_reports::{EnvoyAsks, EnvoyItemKind, ExpiredAsk, ExpiryReason, Report},
-    attention::Entry,
+    attention::{Entry, needs::NeedsKind},
     model::{ClanSnapshot, NO_REPO, Node, NodeId, node_repo},
     ui::{
         clan_view::{format_age, format_ago},
@@ -11,7 +13,9 @@ use crate::{
         tokens::{self, Tone, Weight, height, radius, space, ty},
     },
 };
-use eframe::egui::{self, Align, Layout, Margin, Rect, Sense, Ui, pos2, vec2};
+use eframe::egui::{
+    self, Align, Layout, Margin, Rect, Sense, Ui, collapsing_header::CollapsingState, pos2, vec2,
+};
 
 const AVATAR: f32 = 30.0;
 /// Room kept free at a done row's right edge for its hover actions.
@@ -105,6 +109,20 @@ impl Clock<'_> {
     }
 }
 
+/// The card the window was opened at; `scroll` clears once a drawn pass scrolled to it.
+#[derive(Clone, Copy)]
+struct Focus<'a> {
+    key: &'a str,
+    scroll: &'a Cell<bool>,
+}
+
+/// `report`'s scroll flag when it is the focused card.
+fn focus_of<'a>(focus: Option<Focus<'a>>, report: &Report) -> Option<&'a Cell<bool>> {
+    focus
+        .filter(|f| f.key == item_key(report))
+        .map(|f| f.scroll)
+}
+
 #[derive(Default)]
 pub struct Panel {
     open: bool,
@@ -112,6 +130,12 @@ pub struct Panel {
     scroll_to_item: bool,
     sort: Sort,
     pub error: Option<String>,
+}
+
+enum HeaderPick {
+    Close,
+    AcknowledgeOld,
+    DismissClosed,
 }
 
 impl Panel {
@@ -149,7 +173,7 @@ impl Panel {
             .on_hover_text("Steps waiting for Karl; snoozed items are excluded from the count")
             .clicked()
         {
-            self.open = !self.open;
+            self.toggle();
         }
         let count = entries
             .iter()
@@ -160,7 +184,7 @@ impl Panel {
             .on_hover_text("Read dwarf reports, questions and blockers, including closed sessions")
             .clicked()
         {
-            self.open = !self.open;
+            self.toggle();
         }
     }
 
@@ -191,7 +215,17 @@ impl Panel {
         let any_old = others
             .iter()
             .any(|e| crate::wrap_up::old_done(e, clock.now));
-        let mut close = false;
+        let listed = self.focus.as_deref().is_some_and(|key| {
+            reports
+                .iter()
+                .any(|e| e.report.as_ref().is_some_and(|r| item_key(r) == key))
+        });
+        let scroll = Cell::new(self.scroll_to_item);
+        let focus = self.focus.as_deref().map(|key| Focus {
+            key,
+            scroll: &scroll,
+        });
+        let mut pick = None;
         // Top right, below the top bar, so it doesn't cover the top bar's controls.
         let screen = ctx.content_rect();
         let shown = egui::Window::new("Reports")
@@ -208,24 +242,14 @@ impl Panel {
             )
             .default_width(520.0)
             .default_height(640.0)
-            .min_width(380.0)
+            .min_width(420.0)
             .show(ctx, |ui| {
-                let header = Header {
-                    count: reports.len(),
-                    closed: closed.len(),
-                    any_old,
-                };
-                match header.show(ui, &mut self.sort) {
-                    Some(HeaderPick::Close) => close = true,
-                    Some(HeaderPick::AcknowledgeOld) => response.acknowledge_old = true,
-                    Some(HeaderPick::DismissClosed) => response.acknowledge = closed.clone(),
-                    None => {}
-                }
+                pick = header(ui, &mut self.sort, reports.len(), closed.len(), any_old);
                 egui::ScrollArea::vertical()
                     .auto_shrink([false, false])
                     .show(ui, |ui| {
                         egui::Frame::new()
-                            .inner_margin(Margin::symmetric(space::XL as i8, space::XL as i8))
+                            .inner_margin(Margin::same(space::XL as i8))
                             .show(ui, |ui| {
                                 ui.set_width(ui.available_width());
                                 ui.spacing_mut().item_spacing.y = space::MD;
@@ -237,16 +261,15 @@ impl Panel {
                                 if reports.is_empty() {
                                     kit::text(ui, "No pending reports.", ty::UI, t.p.text_tertiary);
                                 } else {
-                                    let rows = rows_inner(
+                                    response = rows_inner(
                                         ui,
                                         &reports,
                                         snapshot,
                                         clock,
                                         true,
                                         review.as_mut(),
-                                        self.focus.as_deref().map(|key| (key, self.scroll_to_item)),
+                                        focus,
                                     );
-                                    merge(&mut response, rows);
                                 }
                                 let ready =
                                     review.as_ref().is_none_or(|r| r.panel.cooldown_ready(ui));
@@ -254,33 +277,21 @@ impl Panel {
                             });
                     });
             });
-        if close {
-            self.open = false;
-            self.focus = None;
+        match pick {
+            Some(HeaderPick::Close) => {
+                self.open = false;
+                self.focus = None;
+            }
+            Some(HeaderPick::AcknowledgeOld) => response.acknowledge_old = true,
+            Some(HeaderPick::DismissClosed) => response.acknowledge = closed,
+            None => {}
         }
-        // A window's first pass only measures it; stop once a pass has drawn the card.
-        let scrolled = ctx.data_mut(|d| d.remove_temp::<bool>(scrolled_id()).is_some());
-        let listed = self.focus.as_deref().is_some_and(|key| {
-            entries
-                .iter()
-                .any(|e| e.report.as_ref().is_some_and(|r| item_key(r) == key))
-        });
-        if shown.is_some() && (scrolled || !listed) {
-            self.scroll_to_item = false;
+        // A window's first pass only measures it, so the flag outlives that pass.
+        if shown.is_some() {
+            self.scroll_to_item = scroll.get() && listed;
         }
         response
     }
-}
-
-/// Folds the body's response into the header's: the header only sets bulk fields.
-fn merge(into: &mut Response, from: Response) {
-    let acknowledge = std::mem::take(&mut into.acknowledge);
-    let acknowledge_old = into.acknowledge_old;
-    *into = from;
-    if into.acknowledge.is_empty() {
-        into.acknowledge = acknowledge;
-    }
-    into.acknowledge_old |= acknowledge_old;
 }
 
 /// Reports from closed agents, for "Dismiss all closed".
@@ -288,8 +299,7 @@ fn closed_reports(entries: &[&Entry], snapshot: &ClanSnapshot) -> Vec<NodeId> {
     entries
         .iter()
         .filter(|e| {
-            e.report.is_some()
-                && e.report.as_ref().is_none_or(|r| r.envoy.is_none())
+            e.report.as_ref().is_some_and(|r| r.envoy.is_none())
                 && e.failure_run().is_none()
                 && snapshot
                     .node(&NodeId(e.node_id.clone()))
@@ -299,109 +309,96 @@ fn closed_reports(entries: &[&Entry], snapshot: &ClanSnapshot) -> Vec<NodeId> {
         .collect()
 }
 
-struct Header {
+/// Title and count on the left; sort, the overflow menu and close on the right.
+fn header(
+    ui: &mut Ui,
+    sort: &mut Sort,
     count: usize,
     closed: usize,
     any_old: bool,
-}
-
-enum HeaderPick {
-    Close,
-    AcknowledgeOld,
-    DismissClosed,
-}
-
-impl Header {
-    /// Title and count on the left; sort, the overflow menu and close on the right.
-    fn show(&self, ui: &mut Ui, sort: &mut Sort) -> Option<HeaderPick> {
-        let t = tokens::of(ui);
-        let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), 56.0), Sense::hover());
-        let inner = rect.shrink2(vec2(space::XL, 0.0));
-        let mut left = ui.new_child(
-            egui::UiBuilder::new()
-                .max_rect(inner)
-                .layout(Layout::left_to_right(Align::Center)),
-        );
-        left.spacing_mut().item_spacing.x = space::MD;
-        kit::text_line(&mut left, "Reports", ty::TITLE, t.p.text);
-        kit::count_badge(&mut left, Tone::Neutral, &self.count.to_string());
-        let mut right = ui.new_child(
-            egui::UiBuilder::new()
-                .max_rect(inner)
-                .layout(Layout::right_to_left(Align::Center)),
-        );
-        right.spacing_mut().item_spacing.x = space::SM;
-        let mut pick = None;
-        if kit::icon_button(icons::X)
-            .show(&mut right)
-            .on_hover_text("Close")
+) -> Option<HeaderPick> {
+    let t = tokens::of(ui);
+    let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), 56.0), Sense::hover());
+    let inner = rect.shrink2(vec2(space::XL, 0.0));
+    let mut left = ui.new_child(
+        egui::UiBuilder::new()
+            .max_rect(inner)
+            .layout(Layout::left_to_right(Align::Center)),
+    );
+    left.spacing_mut().item_spacing.x = space::MD;
+    kit::text_line(&mut left, "Reports", ty::TITLE, t.p.text);
+    kit::count_badge(&mut left, Tone::Neutral, &count.to_string());
+    let mut right = ui.new_child(
+        egui::UiBuilder::new()
+            .max_rect(inner)
+            .layout(Layout::right_to_left(Align::Center)),
+    );
+    right.spacing_mut().item_spacing.x = space::SM;
+    let mut pick = None;
+    if kit::icon_button(icons::X)
+        .show(&mut right)
+        .on_hover_text("Close")
+        .clicked()
+    {
+        pick = Some(HeaderPick::Close);
+    }
+    let more = kit::icon_button(icons::DOTS)
+        .show(&mut right)
+        .on_hover_text("More actions");
+    let selected = SORTS.iter().position(|(s, _)| s == sort).unwrap_or(0);
+    if let Some(i) = kit::segmented(&mut right, &SORTS.map(|(_, label)| label), selected) {
+        *sort = SORTS[i].0;
+    }
+    ui.painter()
+        .hline(rect.x_range(), rect.bottom() - 0.5, t.hairline());
+    overflow(ui, &more, None, |ui| {
+        if menu_item(ui, "Acknowledge older than 24 h", any_old)
+            .on_hover_text("Acknowledge done reports only; questions and blockers stay")
             .clicked()
         {
-            pick = Some(HeaderPick::Close);
+            pick = Some(HeaderPick::AcknowledgeOld);
         }
-        let more = kit::icon_button(icons::DOTS)
-            .show(&mut right)
-            .on_hover_text("More actions");
-        let selected = SORTS.iter().position(|(s, _)| s == sort).unwrap_or(0);
-        let labels = SORTS.map(|(_, label)| label);
-        if let Some(i) = kit::segmented(&mut right, &labels, selected) {
-            *sort = SORTS[i].0;
-        }
-        ui.painter()
-            .hline(rect.x_range(), rect.bottom() - 0.5, t.hairline());
-        overflow(ui, &more, |ui| {
-            if menu_item(ui, "Acknowledge older than 24 h", self.any_old)
-                .on_hover_text("Acknowledge done reports only; questions and blockers stay")
-                .clicked()
-            {
-                pick = Some(HeaderPick::AcknowledgeOld);
-            }
-            if menu_item(
-                ui,
-                &format!("Dismiss all closed ({})", self.closed),
-                self.closed > 0,
-            )
+        if menu_item(ui, &format!("Dismiss all closed ({closed})"), closed > 0)
             .on_hover_text(
                 "Acknowledge all reports from closed agents, including questions and blockers",
             )
             .clicked()
-            {
-                pick = Some(HeaderPick::DismissClosed);
-            }
-        });
-        pick
-    }
+        {
+            pick = Some(HeaderPick::DismissClosed);
+        }
+    });
+    pick
 }
 
-/// A `···` menu under `button`, right-aligned to it.
-fn overflow(ui: &Ui, button: &egui::Response, items: impl FnOnce(&mut Ui)) {
-    egui::Popup::menu(button)
+/// A `···` menu under `button`, right-aligned to it; `id` when the caller checks it's open.
+fn overflow(ui: &Ui, button: &egui::Response, id: Option<egui::Id>, items: impl FnOnce(&mut Ui)) {
+    let mut popup = egui::Popup::menu(button)
         .align(egui::RectAlign::BOTTOM_END)
         .frame(kit::popover_frame(ui.ctx()))
-        .width(220.0)
-        .show(items);
+        .width(220.0);
+    if let Some(id) = id {
+        popup = popup.id(id);
+    }
+    popup.show(items);
 }
 
-/// One left-aligned menu entry.
+/// One menu entry.
 fn menu_item(ui: &mut Ui, label: &str, enabled: bool) -> egui::Response {
-    let t = tokens::of(ui);
-    let sense = if enabled {
-        Sense::click()
-    } else {
-        Sense::hover()
-    };
-    let (rect, response) = ui.allocate_exact_size(vec2(ui.available_width(), height::MD), sense);
-    if enabled && response.hovered() {
-        ui.painter().rect_filled(rect, radius::SM, t.p.hover);
-    }
-    let color = if enabled { t.p.text } else { t.p.text_disabled };
-    let g = kit::galley(ui, label, ty::UI, color);
-    ui.painter().galley(
-        pos2(rect.left() + space::MD, rect.center().y - g.size().y / 2.0),
-        g,
-        color,
-    );
-    response
+    ui.add_enabled_ui(enabled, |ui| {
+        kit::row(
+            ui,
+            kit::Row {
+                title: label,
+                subtitle: None,
+                selected: false,
+                hovered: false,
+                height: height::MD,
+            },
+            |_| {},
+            |_| {},
+        )
+    })
+    .inner
 }
 
 /// A `···` icon button; returns its response for [`overflow`].
@@ -410,6 +407,81 @@ fn more_button(ui: &mut Ui) -> egui::Response {
         .small()
         .show(ui)
         .on_hover_text("More actions")
+}
+
+fn start_dwarf_item(ui: &mut Ui, entry: &Entry, snapshot: &ClanSnapshot, response: &mut Response) {
+    if menu_item(ui, "Start dwarf", true).clicked() {
+        response.start_dwarf = Some(crate::spawn::kickoff::Kickoff::report(entry, snapshot));
+    }
+}
+
+fn acknowledge_label(closed: bool) -> &'static str {
+    if closed { "Dismiss" } else { "Acknowledge" }
+}
+
+/// Hover actions that show while the pointer is over their row, their menu is open, or one of
+/// them has keyboard focus. Callers lay them out every frame so Tab can reach them.
+pub(crate) struct Reveal {
+    memo: egui::Id,
+    pub shown: bool,
+}
+
+impl Reveal {
+    pub(crate) fn new(ui: &Ui, row: Rect, id: egui::Id, menu: Option<egui::Id>) -> Self {
+        let memo = id.with("reveal_focus");
+        let shown = ui.rect_contains_pointer(row)
+            || menu.is_some_and(|menu| egui::Popup::is_id_open(ui.ctx(), menu))
+            || ui.ctx().data(|d| d.get_temp(memo)).unwrap_or(false);
+        Self { memo, shown }
+    }
+
+    /// Hides what `ui` paints while not shown; its widgets stay interactive.
+    pub(crate) fn apply(&self, ui: &mut Ui) {
+        if !self.shown {
+            ui.set_opacity(0.0);
+        }
+    }
+
+    /// Shows the actions from the next frame while one of them has focus.
+    pub(crate) fn note_focus(&self, ui: &Ui, focused: bool) {
+        if ui.ctx().data(|d| d.get_temp(self.memo)).unwrap_or(false) != focused {
+            ui.ctx().data_mut(|d| d.insert_temp(self.memo, focused));
+            ui.ctx().request_repaint();
+        }
+    }
+}
+
+/// A needs kind's avatar glyph and tone; the sidebar's "Needs you" rows use it too.
+pub(crate) fn kind_look(kind: NeedsKind) -> (char, Tone) {
+    match kind {
+        NeedsKind::Todo => (icons::KEY, Tone::Accent),
+        NeedsKind::Question | NeedsKind::Ask => (icons::QUESTION, Tone::Warning),
+        NeedsKind::Blocked | NeedsKind::Stuck | NeedsKind::FailedSend => {
+            (icons::WARNING_CIRCLE, Tone::Danger)
+        }
+        NeedsKind::Draft => (icons::ENVELOPE_SIMPLE, Tone::Warning),
+        NeedsKind::Request => (icons::CHAT, Tone::Info),
+        NeedsKind::Gate => (icons::SHIELD, Tone::Warning),
+    }
+}
+
+/// A card's avatar glyph and tone.
+fn look(report: &Report) -> (char, Tone) {
+    kind_look(
+        match (report.envoy.as_ref().map(|i| i.kind), report.kind.as_str()) {
+            (Some(EnvoyItemKind::Stuck), _) => NeedsKind::Stuck,
+            (Some(EnvoyItemKind::Draft), _) => NeedsKind::Draft,
+            (Some(EnvoyItemKind::Ask), _) => NeedsKind::Ask,
+            (None, "todo") => NeedsKind::Todo,
+            (None, "blocked") => NeedsKind::Blocked,
+            _ => NeedsKind::Question,
+        },
+    )
+}
+
+/// The key the Reports window focuses a card by.
+fn item_key(report: &Report) -> &str {
+    report.envoy.as_ref().map_or(&report.id, |item| &item.key)
 }
 
 pub fn rows_at(
@@ -443,24 +515,6 @@ pub fn rows_with_envoy(
     )
 }
 
-/// The avatar glyph and tone of a report.
-fn look(report: &Report) -> (char, Tone) {
-    match (report.envoy.as_ref().map(|i| i.kind), report.kind.as_str()) {
-        (Some(EnvoyItemKind::Stuck), _) => (icons::WARNING_CIRCLE, Tone::Danger),
-        (Some(EnvoyItemKind::Draft), _) => (icons::ENVELOPE_SIMPLE, Tone::Warning),
-        (Some(EnvoyItemKind::Ask), _) => (icons::QUESTION, Tone::Warning),
-        (None, "todo") => (icons::KEY, Tone::Accent),
-        (None, "blocked") => (icons::WARNING_CIRCLE, Tone::Danger),
-        (None, "done") => (icons::CHECK_CIRCLE, Tone::Success),
-        _ => (icons::QUESTION, Tone::Warning),
-    }
-}
-
-/// The key the Reports window focuses a card by.
-fn item_key(report: &Report) -> &str {
-    report.envoy.as_ref().map_or(&report.id, |item| &item.key)
-}
-
 // ---------------------------------------------------------------------------------------------
 // The Reports window's sections
 
@@ -489,7 +543,7 @@ fn expired_row(ui: &mut Ui, entry: &ExpiredAsk, now: i64, ready: bool, response:
     let t = tokens::of(ui);
     let target = || (entry.report.id.clone(), entry.revision().to_owned());
     ui.push_id((&entry.report.id, entry.revision()), |ui| {
-        card(ui, false, false, |ui| {
+        card(ui, None, |ui| {
             card_head(
                 ui,
                 Tone::Neutral,
@@ -552,19 +606,17 @@ fn expiry_reason(entry: &ExpiredAsk) -> String {
 /// it is open.
 fn fold_header(ui: &mut Ui, id: egui::Id, title: &str, count: usize) -> bool {
     let t = tokens::of(ui);
-    let mut open = ui.ctx().data_mut(|d| *d.get_persisted_mut_or(id, false));
+    let mut state = CollapsingState::load_with_default_open(ui.ctx(), id, false);
+    let caret = if state.is_open() {
+        icons::CARET_DOWN
+    } else {
+        icons::CARET_RIGHT
+    };
     let drawn = ui
         .horizontal(|ui| {
-            ui.set_height(24.0);
             ui.spacing_mut().item_spacing.x = space::SM;
-            let caret = if open {
-                icons::CARET_DOWN
-            } else {
-                icons::CARET_RIGHT
-            };
             kit::icon_text(ui, caret, 12.0, t.p.text_tertiary);
-            kit::caption(ui, title);
-            kit::text_line(ui, &count.to_string(), ty::CAPTION, t.p.text_disabled);
+            kit::section_header(ui, title, Some(&count.to_string()), |_| {});
         })
         .response;
     // Registered after the labels, so it takes the click over them.
@@ -573,10 +625,10 @@ fn fold_header(ui: &mut Ui, id: egui::Id, title: &str, count: usize) -> bool {
         .on_hover_cursor(egui::CursorIcon::PointingHand)
         .clicked()
     {
-        open = !open;
-        ui.ctx().data_mut(|d| d.insert_persisted(id, open));
+        state.toggle(ui);
     }
-    open
+    state.store(ui.ctx());
+    state.is_open()
 }
 
 fn rows_inner(
@@ -586,88 +638,91 @@ fn rows_inner(
     clock: Clock<'_>,
     bulk: bool,
     mut review: Option<&mut EnvoyReview<'_>>,
-    focus: Option<(&str, bool)>,
+    focus: Option<Focus<'_>>,
 ) -> Response {
     let mut response = Response::default();
     let now = clock.now;
-    ui.spacing_mut().item_spacing.y = space::MD;
-    let todos: Vec<_> = entries
-        .iter()
-        .filter(|e| e.report.as_ref().is_some_and(|r| r.is_todo()))
-        .collect();
-    if !todos.is_empty() {
-        let (snoozed, active): (Vec<_>, Vec<_>) = todos
+    ui.scope(|ui| {
+        ui.spacing_mut().item_spacing.y = space::MD;
+        let todos: Vec<_> = entries
             .iter()
-            .partition(|e| e.report.as_ref().unwrap().snoozed(now));
-        kit::section_header(ui, "For you to do", Some(&active.len().to_string()), |_| {});
-        for entry in active {
-            todo_card(ui, entry, snapshot, clock, &mut response, focus);
+            .filter(|e| e.report.as_ref().is_some_and(|r| r.is_todo()))
+            .collect();
+        if !todos.is_empty() {
+            let (snoozed, active): (Vec<_>, Vec<_>) = todos
+                .iter()
+                .partition(|e| e.report.as_ref().unwrap().snoozed(now));
+            kit::section_header(ui, "For you to do", Some(&active.len().to_string()), |_| {});
+            for entry in active {
+                todo_card(ui, entry, snapshot, clock, &mut response, focus);
+            }
+            if !snoozed.is_empty() {
+                let id = ui.make_persistent_id("snoozed_todos");
+                if fold_header(ui, id, "Snoozed", snoozed.len()) {
+                    for entry in snoozed {
+                        todo_card(ui, entry, snapshot, clock, &mut response, focus);
+                    }
+                }
+            }
+            ui.add_space(space::LG);
         }
-        if !snoozed.is_empty() {
-            let id = ui.make_persistent_id("snoozed_todos");
-            if fold_header(ui, id, "Snoozed", snoozed.len()) {
-                for entry in snoozed {
-                    todo_card(ui, entry, snapshot, clock, &mut response, focus);
+        let entries: Vec<_> = entries
+            .iter()
+            .filter(|e| e.report.as_ref().is_none_or(|r| !r.is_todo()))
+            .collect();
+        if !entries.is_empty() {
+            let done: Vec<_> = entries
+                .iter()
+                .filter(|e| crate::wrap_up::is_done(e))
+                .map(|e| NodeId(e.node_id.clone()))
+                .collect();
+            kit::section_header(ui, "Reports", Some(&entries.len().to_string()), |ui| {
+                if bulk
+                    && ui
+                        .add_enabled(
+                            !done.is_empty(),
+                            kit::button(Kind::Ghost, &format!("Wrap up all ({})", done.len()))
+                                .small(),
+                        )
+                        .on_hover_text("Wrap up every done report")
+                        .clicked()
+                {
+                    response.wrap = done;
+                }
+            });
+        }
+        let (waiting, current): (Vec<_>, Vec<_>) = entries
+            .iter()
+            .partition(|e| bulk && crate::wrap_up::old_done(e, now));
+        for entry in current {
+            row(
+                ui,
+                entry,
+                snapshot,
+                clock,
+                &mut response,
+                review.as_deref_mut(),
+                focus,
+            );
+        }
+        if !waiting.is_empty() {
+            ui.add_space(space::XS);
+            let id = ui.make_persistent_id("waiting_to_wrap");
+            if fold_header(ui, id, "Waiting to wrap", waiting.len()) {
+                for entry in waiting {
+                    row(
+                        ui,
+                        entry,
+                        snapshot,
+                        clock,
+                        &mut response,
+                        review.as_deref_mut(),
+                        focus,
+                    );
                 }
             }
         }
-        ui.add_space(space::LG);
-    }
-    let entries: Vec<_> = entries
-        .iter()
-        .filter(|e| e.report.as_ref().is_none_or(|r| !r.is_todo()))
-        .collect();
-    if !entries.is_empty() {
-        let done: Vec<_> = entries
-            .iter()
-            .filter(|e| bulk && crate::wrap_up::is_done(e))
-            .map(|e| NodeId(e.node_id.clone()))
-            .collect();
-        kit::section_header(ui, "Reports", Some(&entries.len().to_string()), |ui| {
-            if bulk
-                && ui
-                    .add_enabled(
-                        !done.is_empty(),
-                        kit::button(Kind::Ghost, &format!("Wrap up all ({})", done.len())).small(),
-                    )
-                    .on_hover_text("Wrap up every done report")
-                    .clicked()
-            {
-                response.wrap = done.clone();
-            }
-        });
-    }
-    let (waiting, current): (Vec<_>, Vec<_>) = entries
-        .iter()
-        .partition(|e| bulk && crate::wrap_up::old_done(e, now));
-    for entry in current {
-        row(
-            ui,
-            entry,
-            snapshot,
-            clock,
-            &mut response,
-            review.as_deref_mut(),
-            focus,
-        );
-    }
-    if !waiting.is_empty() {
-        ui.add_space(space::XS);
-        let id = ui.make_persistent_id("waiting_to_wrap");
-        if fold_header(ui, id, "Waiting to wrap", waiting.len()) {
-            for entry in waiting {
-                row(
-                    ui,
-                    entry,
-                    snapshot,
-                    clock,
-                    &mut response,
-                    review.as_deref_mut(),
-                    focus,
-                );
-            }
-        }
-    }
+    });
     if let Some(review) = review {
         response.record_interaction(review.panel, ui.ctx());
     }
@@ -677,16 +732,11 @@ fn rows_inner(
 // ---------------------------------------------------------------------------------------------
 // Cards and rows
 
-/// Set once a visible pass scrolled the focused card into view.
-fn scrolled_id() -> egui::Id {
-    egui::Id::new("reports_scrolled_to_focus")
-}
-
-/// A card, outlined in the accent when it is the focused item.
-fn card<R>(ui: &mut Ui, focused: bool, scroll: bool, body: impl FnOnce(&mut Ui) -> R) -> R {
+/// A card; the focused one is outlined in the accent and scrolled to once drawn.
+fn card<R>(ui: &mut Ui, focus: Option<&Cell<bool>>, body: impl FnOnce(&mut Ui) -> R) -> R {
     let t = tokens::of(ui);
     let mut frame = kit::card_frame(ui.ctx());
-    if focused {
+    if focus.is_some() {
         frame = frame.stroke(egui::Stroke::new(1.5, t.p.accent));
     }
     let shown = frame.show(ui, |ui| {
@@ -694,9 +744,13 @@ fn card<R>(ui: &mut Ui, focused: bool, scroll: bool, body: impl FnOnce(&mut Ui) 
         ui.spacing_mut().item_spacing.y = space::MD + 2.0;
         body(ui)
     });
-    if focused && scroll && !ui.is_sizing_pass() && ui.is_visible() {
+    if let Some(scroll) = focus
+        && scroll.get()
+        && !ui.is_sizing_pass()
+        && ui.is_visible()
+    {
         shown.response.scroll_to_me(Some(Align::Center));
-        ui.ctx().data_mut(|d| d.insert_temp(scrolled_id(), true));
+        scroll.set(false);
     }
     shown.inner
 }
@@ -716,18 +770,12 @@ fn card_head(
         kit::avatar(ui, Face::Icon(glyph), tone, AVATAR);
         ui.vertical(|ui| {
             ui.spacing_mut().item_spacing.y = 1.0;
-            let job = kit::job(
-                ui.ctx(),
-                title,
-                ty::LABEL.weight(Weight::Semibold),
-                t.p.text,
-                ui.available_width(),
-            );
-            let sense = if link { Sense::click() } else { Sense::hover() };
-            let title = ui.add(egui::Label::new(job).wrap().sense(sense));
+            let title = kit::text(ui, title, ty::LABEL.weight(Weight::Semibold), t.p.text);
             kit::text(ui, meta, ty::SMALL, t.p.text_tertiary);
             if link {
-                title.on_hover_cursor(egui::CursorIcon::PointingHand)
+                title
+                    .interact(Sense::click())
+                    .on_hover_cursor(egui::CursorIcon::PointingHand)
             } else {
                 title
             }
@@ -750,7 +798,33 @@ fn indented<R>(ui: &mut Ui, body: impl FnOnce(&mut Ui) -> R) -> R {
     .inner
 }
 
-/// "dwarf · repo · age"; the dwarf is left out where it is the card's title.
+/// A report's summary as Markdown; a clicked dwarf link selects that dwarf.
+fn summary(
+    ui: &mut Ui,
+    report: &Report,
+    node: Option<&Node>,
+    snapshot: &ClanSnapshot,
+    response: &mut Response,
+) {
+    response.select = crate::ui::chat::markdown_with_base(
+        ui,
+        &report.summary,
+        &|id| snapshot.node(id).is_some(),
+        node.and_then(|n| n.worktree_path.as_deref())
+            .map(std::path::Path::new),
+    )
+    .or(response.select.take());
+}
+
+/// A report's link; opening it records the node it came from.
+fn url_link(ui: &mut Ui, url: &str, from: Option<&NodeId>, response: &mut Response) {
+    if ui.link(url).clicked() {
+        response.open = Some(url.to_owned());
+        response.open_node = from.cloned();
+    }
+}
+
+/// Joins a meta line's non-empty parts.
 fn meta(parts: &[&str]) -> String {
     parts
         .iter()
@@ -760,17 +834,12 @@ fn meta(parts: &[&str]) -> String {
         .join(" · ")
 }
 
+/// The node's repo, or empty. `node_repo` names a gone node without one "closed", which the
+/// meta line already says.
 fn repo(node: Option<&Node>, snapshot: &ClanSnapshot) -> String {
     node.map(|n| node_repo(n, snapshot))
-        .filter(|r| r != NO_REPO)
+        .filter(|r| r != NO_REPO && r != "closed")
         .unwrap_or_default()
-}
-
-fn is_focused(focus: Option<(&str, bool)>, report: &Report) -> (bool, bool) {
-    match focus {
-        Some((key, scroll)) if key == item_key(report) => (true, scroll),
-        _ => (false, false),
-    }
 }
 
 fn todo_card(
@@ -779,7 +848,7 @@ fn todo_card(
     snapshot: &ClanSnapshot,
     clock: Clock<'_>,
     response: &mut Response,
-    focus: Option<(&str, bool)>,
+    focus: Option<Focus<'_>>,
 ) {
     let t = tokens::of(ui);
     let now = clock.now;
@@ -787,36 +856,24 @@ fn todo_card(
     let id = NodeId(entry.node_id.clone());
     let node = snapshot.node(&id);
     let live = node.is_some_and(|n| n.live) && !entry.handle.is_empty();
-    let (focused, scroll) = is_focused(focus, report);
     ui.push_id(&report.id, |ui| {
-        card(ui, focused, scroll, |ui| {
+        card(ui, focus_of(focus, report), |ui| {
             let (glyph, tone) = look(report);
-            let repo = repo(node, snapshot);
             let head = card_head(
                 ui,
                 tone,
                 glyph,
                 &entry.label,
-                &meta(&[&repo, &clock.age(report)]),
+                &meta(&[&repo(node, snapshot), &clock.age(report)]),
                 node.is_some(),
             );
             if head.clicked() {
                 response.select = Some(id.clone());
             }
-            response.select = crate::ui::chat::markdown_with_base(
-                ui,
-                &report.summary,
-                &|id| snapshot.node(id).is_some(),
-                node.and_then(|n| n.worktree_path.as_deref())
-                    .map(std::path::Path::new),
-            )
-            .or(response.select.take());
+            summary(ui, report, node, snapshot, response);
             if let Some(action) = &report.action {
                 if crate::notify::agent::is_web_url(action) {
-                    if ui.link(action).clicked() {
-                        response.open = Some(action.clone());
-                        response.open_node = Some(id.clone());
-                    }
+                    url_link(ui, action, Some(&id), response);
                 } else if command_well(ui, action, report.command().is_some()) {
                     ui.ctx().copy_text(action.clone());
                 }
@@ -857,7 +914,7 @@ fn todo_card(
                 let more = ui
                     .with_layout(Layout::right_to_left(Align::Center), more_button)
                     .inner;
-                overflow(ui, &more, |ui| {
+                overflow(ui, &more, None, |ui| {
                     if let Some(action) = &report.action {
                         let copy = if report.command().is_some() {
                             "Copy command"
@@ -868,10 +925,7 @@ fn todo_card(
                             ui.ctx().copy_text(action.clone());
                         }
                     }
-                    if menu_item(ui, "Start dwarf", true).clicked() {
-                        response.start_dwarf =
-                            Some(crate::spawn::kickoff::Kickoff::report(entry, snapshot));
-                    }
+                    start_dwarf_item(ui, entry, snapshot, response);
                     if !live && menu_item(ui, "Dismiss", true).clicked() {
                         response.acknowledge.push(id.clone());
                     }
@@ -896,11 +950,8 @@ fn todo_card(
                     t.p.text_tertiary,
                 );
             }
-            if let Some(url) = &report.url
-                && ui.link(url).clicked()
-            {
-                response.open = Some(url.clone());
-                response.open_node = Some(id.clone());
+            if let Some(url) = &report.url {
+                url_link(ui, url, Some(&id), response);
             }
         });
     });
@@ -951,37 +1002,36 @@ fn row(
     clock: Clock<'_>,
     response: &mut Response,
     review: Option<&mut EnvoyReview<'_>>,
-    item_focus: Option<(&str, bool)>,
+    focus: Option<Focus<'_>>,
 ) {
     let Some(report) = &entry.report else {
         slot_row(ui, entry, snapshot, clock.now, response);
         return;
     };
     if report.envoy.is_some() {
-        envoy_row(ui, entry, snapshot, clock, response, review, item_focus);
+        envoy_row(ui, entry, snapshot, clock, response, review, focus);
         return;
     }
     let id = NodeId(entry.node_id.clone());
-    let focus = entry
+    let lead = entry
         .failure_run()
         .and_then(|run| snapshot.run(run))
         .and_then(|r| r.coordinator.as_ref())
         .unwrap_or(&id);
-    let node = snapshot.node(focus);
-    let closed = entry.failure_run().is_none() && node.is_none_or(|n| !n.live);
+    let node = snapshot.node(lead);
     let target = Target {
         entry,
         report,
         id: &id,
-        focus,
+        lead,
         node,
-        closed,
+        closed: entry.failure_run().is_none() && node.is_none_or(|n| !n.live),
     };
     ui.push_id((&entry.node_id, true), |ui| {
         if report.kind == "done" {
             done_row(ui, &target, snapshot, clock, response);
         } else {
-            report_card(ui, &target, snapshot, clock, response, item_focus);
+            report_card(ui, &target, snapshot, clock, response, focus);
         }
     });
 }
@@ -993,31 +1043,9 @@ struct Target<'a> {
     /// The reporting node: acknowledge, wrap up, park.
     id: &'a NodeId,
     /// What clicking selects: a failed run's coordinator, else the reporter.
-    focus: &'a NodeId,
+    lead: &'a NodeId,
     node: Option<&'a Node>,
     closed: bool,
-}
-
-impl Target<'_> {
-    fn meta(&self, snapshot: &ClanSnapshot, clock: Clock<'_>) -> String {
-        meta(&[
-            &repo(self.node, snapshot),
-            &clock.age(self.report),
-            if self.closed { "closed" } else { "" },
-        ])
-    }
-
-    fn summary(&self, ui: &mut Ui, snapshot: &ClanSnapshot, response: &mut Response) {
-        response.select = crate::ui::chat::markdown_with_base(
-            ui,
-            &self.report.summary,
-            &|id| snapshot.node(id).is_some(),
-            self.node
-                .and_then(|n| n.worktree_path.as_deref())
-                .map(std::path::Path::new),
-        )
-        .or(response.select.take());
-    }
 }
 
 /// A question or blocker.
@@ -1027,30 +1055,31 @@ fn report_card(
     snapshot: &ClanSnapshot,
     clock: Clock<'_>,
     response: &mut Response,
-    focus: Option<(&str, bool)>,
+    focus: Option<Focus<'_>>,
 ) {
     let report = target.report;
     let (glyph, tone) = look(report);
-    let (focused, scroll) = is_focused(focus, report);
-    card(ui, focused, scroll, |ui| {
+    card(ui, focus_of(focus, report), |ui| {
+        let meta = meta(&[
+            &repo(target.node, snapshot),
+            &clock.age(report),
+            if target.closed { "closed" } else { "" },
+        ]);
         let head = card_head(
             ui,
             tone,
             glyph,
             &target.entry.label,
-            &target.meta(snapshot, clock),
+            &meta,
             target.node.is_some(),
         );
         if head.clicked() {
-            response.select = Some(target.focus.clone());
+            response.select = Some(target.lead.clone());
         }
         indented(ui, |ui| {
-            target.summary(ui, snapshot, response);
-            if let Some(url) = &report.url
-                && ui.link(url).clicked()
-            {
-                response.open = Some(url.clone());
-                response.open_node = Some(target.id.clone());
+            summary(ui, report, target.node, snapshot, response);
+            if let Some(url) = &report.url {
+                url_link(ui, url, Some(target.id), response);
             }
             ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing.x = space::SM;
@@ -1066,33 +1095,21 @@ fn report_card(
                     )
                     .clicked()
                 {
-                    response.select = Some(target.focus.clone());
+                    response.select = Some(target.lead.clone());
                 }
-                if kit::button(
-                    Kind::Ghost,
-                    if target.closed {
-                        "Dismiss"
-                    } else {
-                        "Acknowledge"
-                    },
-                )
-                .small()
-                .show(ui)
-                .on_hover_text("Acknowledge report")
-                .clicked()
+                if kit::button(Kind::Ghost, acknowledge_label(target.closed))
+                    .small()
+                    .show(ui)
+                    .on_hover_text("Acknowledge report")
+                    .clicked()
                 {
                     response.acknowledge.push(target.id.clone());
                 }
                 let more = ui
                     .with_layout(Layout::right_to_left(Align::Center), more_button)
                     .inner;
-                overflow(ui, &more, |ui| {
-                    if menu_item(ui, "Start dwarf", true).clicked() {
-                        response.start_dwarf = Some(crate::spawn::kickoff::Kickoff::report(
-                            target.entry,
-                            snapshot,
-                        ));
-                    }
+                overflow(ui, &more, None, |ui| {
+                    start_dwarf_item(ui, target.entry, snapshot, response);
                 });
             });
         });
@@ -1110,8 +1127,6 @@ fn done_row(
     let t = tokens::of(ui);
     let full = ui.available_rect_before_wrap();
     let background = ui.painter().add(egui::Shape::Noop);
-    let menu = ui.id().with("done-menu");
-    let focus_memo = ui.id().with("done-focus");
     let drawn = ui
         .horizontal_top(|ui| {
             ui.spacing_mut().item_spacing.x = space::MD + 2.0;
@@ -1124,26 +1139,21 @@ fn done_row(
                 ui.set_width((ui.available_width() - DONE_ACTIONS_W).max(80.0));
                 ui.spacing_mut().item_spacing.y = space::XXS;
                 ui.add_space(space::MD);
-                target.summary(ui, snapshot, response);
+                summary(ui, target.report, target.node, snapshot, response);
                 done_meta(ui, target, &repo(target.node, snapshot), clock, response);
                 ui.add_space(space::MD);
             });
         })
         .response;
     let rect = Rect::from_min_max(full.min, pos2(full.right(), drawn.rect.bottom()));
-    let shown = ui.rect_contains_pointer(rect)
-        || egui::Popup::is_id_open(ui.ctx(), menu)
-        || ui
-            .ctx()
-            .data(|d| d.get_temp::<bool>(focus_memo))
-            .unwrap_or(false);
-    if shown {
+    let menu = ui.id().with("done_menu");
+    let reveal = Reveal::new(ui, rect, ui.id(), Some(menu));
+    if reveal.shown {
         ui.painter().set(
             background,
             egui::epaint::RectShape::filled(rect, radius::MD, t.p.hover),
         );
     }
-    // Always laid out, so Tab reaches them; painted only while the row is in play.
     let actions = Rect::from_min_max(
         pos2(rect.right() - DONE_ACTIONS_W, rect.top()),
         pos2(
@@ -1156,9 +1166,7 @@ fn done_row(
             .max_rect(actions)
             .layout(Layout::right_to_left(Align::Center)),
     );
-    if !shown {
-        right.set_opacity(0.0);
-    }
+    reveal.apply(&mut right);
     right.spacing_mut().item_spacing.x = space::SM;
     let more = more_button(&mut right);
     let wrap = kit::button(Kind::Secondary, "Wrap up")
@@ -1167,61 +1175,38 @@ fn done_row(
     if wrap.clicked() {
         response.wrap = vec![target.id.clone()];
     }
-    let focused = wrap.has_focus() || more.has_focus();
-    ui.ctx().data_mut(|d| d.insert_temp(focus_memo, focused));
-    if focused && !shown {
-        ui.ctx().request_repaint();
-    }
-    egui::Popup::menu(&more)
-        .id(menu)
-        .align(egui::RectAlign::BOTTOM_END)
-        .frame(kit::popover_frame(ui.ctx()))
-        .width(220.0)
-        .show(|ui| {
-            let acknowledge = if target.closed {
-                "Dismiss"
-            } else {
-                "Acknowledge"
-            };
-            if menu_item(ui, acknowledge, true)
-                .on_hover_text("Acknowledge report")
-                .clicked()
-            {
-                response.acknowledge.push(target.id.clone());
-            }
-            let parkable = target
-                .node
-                .is_some_and(|n| crate::park::refusal(n).is_none());
-            if menu_item(ui, "Park", parkable).clicked() {
-                response.park = Some(target.id.clone());
-            }
-            if menu_item(ui, "Start dwarf", true).clicked() {
-                response.start_dwarf = Some(crate::spawn::kickoff::Kickoff::report(
-                    target.entry,
-                    snapshot,
-                ));
-            }
-        });
+    reveal.note_focus(ui, wrap.has_focus() || more.has_focus());
+    overflow(ui, &more, Some(menu), |ui| {
+        if menu_item(ui, acknowledge_label(target.closed), true)
+            .on_hover_text("Acknowledge report")
+            .clicked()
+        {
+            response.acknowledge.push(target.id.clone());
+        }
+        let parkable = target
+            .node
+            .is_some_and(|n| crate::park::refusal(n).is_none());
+        if menu_item(ui, "Park", parkable).clicked() {
+            response.park = Some(target.id.clone());
+        }
+        start_dwarf_item(ui, target.entry, snapshot, response);
+    });
 }
 
 /// "dwarf · age · link" on one line (the repo when there's no link): the dwarf selects, the
 /// link opens and is cut short last.
 fn done_meta(ui: &mut Ui, target: &Target, repo: &str, clock: Clock<'_>, response: &mut Response) {
     let t = tokens::of(ui);
-    let small = |ui: &Ui, s: &str, color| kit::job(ui.ctx(), s, ty::SMALL, color, f32::INFINITY);
     ui.horizontal(|ui| {
         ui.spacing_mut().item_spacing.x = 0.0;
-        let dwarf = small(ui, &target.entry.label, t.p.text_tertiary);
-        if target.node.is_some() {
-            if ui
-                .add(egui::Label::new(dwarf).sense(Sense::click()))
+        let dwarf = kit::text_line(ui, &target.entry.label, ty::SMALL, t.p.text_tertiary);
+        if target.node.is_some()
+            && dwarf
+                .interact(Sense::click())
                 .on_hover_cursor(egui::CursorIcon::PointingHand)
                 .clicked()
-            {
-                response.select = Some(target.focus.clone());
-            }
-        } else {
-            ui.label(dwarf);
+        {
+            response.select = Some(target.lead.clone());
         }
         let rest = meta(&[
             if target.report.url.is_some() {
@@ -1232,18 +1217,11 @@ fn done_meta(ui: &mut Ui, target: &Target, repo: &str, clock: Clock<'_>, respons
             &clock.age(target.report),
             if target.closed { "closed" } else { "" },
         ]);
-        ui.label(small(ui, &format!(" · {rest}"), t.p.text_tertiary));
+        kit::text_line(ui, &format!(" · {rest}"), ty::SMALL, t.p.text_tertiary);
         if let Some(url) = &target.report.url {
-            ui.label(small(ui, " · ", t.p.text_tertiary));
-            let link = kit::job(
-                ui.ctx(),
-                &link_label(url),
-                ty::SMALL,
-                t.p.accent_text,
-                ui.available_width(),
-            );
-            if ui
-                .add(egui::Label::new(link).truncate().sense(Sense::click()))
+            kit::text_line(ui, " · ", ty::SMALL, t.p.text_tertiary);
+            if kit::text_line(ui, &link_label(url), ty::SMALL, t.p.accent_text)
+                .interact(Sense::click())
                 .on_hover_cursor(egui::CursorIcon::PointingHand)
                 .on_hover_text(url)
                 .clicked()
@@ -1268,42 +1246,28 @@ fn slot_row(
     now: i64,
     response: &mut Response,
 ) {
-    let t = tokens::of(ui);
     let id = NodeId(entry.node_id.clone());
-    let node = snapshot.node(&id);
-    ui.push_id((&entry.node_id, false), |ui| {
-        ui.horizontal(|ui| {
-            ui.spacing_mut().item_spacing.x = space::MD + 2.0;
-            ui.add_space(space::XS);
-            kit::avatar(
-                ui,
-                Face::Initials(&entry.slot.to_string()),
-                Tone::Neutral,
-                24.0,
-            );
-            ui.vertical(|ui| {
-                ui.spacing_mut().item_spacing.y = 0.0;
-                let job = kit::job(ui.ctx(), &entry.label, ty::LABEL, t.p.text, f32::INFINITY);
-                let sense = if node.is_some() {
-                    Sense::click()
-                } else {
-                    Sense::hover()
-                };
-                if ui
-                    .add(egui::Label::new(job).truncate().sense(sense))
-                    .clicked()
-                {
-                    response.select = Some(id.clone());
-                }
-                kit::text_line(
-                    ui,
-                    &format!("queued {}", format_ago(now, entry.queued_at_ms)),
-                    ty::SMALL,
-                    t.p.text_tertiary,
-                );
-            });
-        });
+    let queued = format!("queued {}", format_ago(now, entry.queued_at_ms));
+    let slot = entry.slot.to_string();
+    let row = ui.push_id((&entry.node_id, false), |ui| {
+        kit::row(
+            ui,
+            kit::Row {
+                title: &entry.label,
+                subtitle: Some(&queued),
+                selected: false,
+                hovered: false,
+                height: 42.0,
+            },
+            |ui| {
+                kit::avatar(ui, Face::Initials(&slot), Tone::Neutral, 24.0);
+            },
+            |_| {},
+        )
     });
+    if row.inner.clicked() && snapshot.node(&id).is_some() {
+        response.select = Some(id);
+    }
 }
 
 /// One Envoy item's card, with its answer and fix buttons, outside the Reports window.
@@ -1334,7 +1298,7 @@ fn envoy_row(
     clock: Clock<'_>,
     response: &mut Response,
     mut review: Option<&mut EnvoyReview<'_>>,
-    focus: Option<(&str, bool)>,
+    focus: Option<Focus<'_>>,
 ) {
     let t = tokens::of(ui);
     let report = entry.report.as_ref().expect("report");
@@ -1343,9 +1307,8 @@ fn envoy_row(
         .nodes
         .iter()
         .find(|n| n.kind == crate::model::NodeKind::Envoy && n.live);
-    let (focused, scroll) = is_focused(focus, report);
     ui.push_id(&report.id, |ui| {
-        card(ui, focused, scroll, |ui| {
+        card(ui, focus_of(focus, report), |ui| {
             let (glyph, tone) = look(report);
             let head = card_head(
                 ui,
@@ -1366,11 +1329,8 @@ fn envoy_row(
                 if let Some(thread) = &item.thread {
                     kit::text(ui, thread, ty::SMALL, t.p.text_tertiary);
                 }
-                if let Some(url) = &report.url
-                    && ui.link(url).clicked()
-                {
-                    response.open = Some(url.clone());
-                    response.open_node = node.map(|n| n.id.clone());
+                if let Some(url) = &report.url {
+                    url_link(ui, url, node.map(|n| &n.id), response);
                 }
                 if item.superseded_answer {
                     kit::text(
@@ -1539,6 +1499,7 @@ fn envoy_row(
         });
     });
 }
+
 #[cfg(test)]
 mod tests {
     use super::*;

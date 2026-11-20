@@ -1,4 +1,5 @@
 use super::*;
+use crate::attention::needs::NeedsKind;
 use crate::model::RunSummary;
 
 fn node(id: &str, kind: NodeKind, run: Option<&str>) -> Node {
@@ -595,7 +596,6 @@ fn with_needs(
 
 #[test]
 fn needs_you_rows_open_their_target_and_all_reports_opens_the_window() {
-    use crate::attention::needs::NeedsKind;
     let s = snapshot();
     let mut filter = ClanFilter::default();
     let needs = NeedsSummary {
@@ -627,7 +627,6 @@ fn needs_you_rows_open_their_target_and_all_reports_opens_the_window() {
 
 #[test]
 fn needs_you_folds_long_lists() {
-    use crate::attention::needs::NeedsKind;
     let s = snapshot();
     let mut filter = ClanFilter::default();
     let needs = NeedsSummary {
@@ -648,7 +647,6 @@ fn needs_you_folds_long_lists() {
 /// egui draws ID clashes into debug builds; the sidebar must not have any.
 #[test]
 fn the_sidebar_has_no_id_clashes() {
-    use crate::attention::needs::NeedsKind;
     let mut s = snapshot();
     s.nodes[5].label = "karl's shell".into();
     let mut filter = ClanFilter::default();
