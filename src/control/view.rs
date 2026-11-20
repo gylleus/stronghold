@@ -68,6 +68,9 @@ pub struct StatusView {
 pub struct AttentionQueueView {
     pub slots: Vec<AttentionEntryView>,
     pub reports: Vec<AttentionEntryView>,
+    /// Reports that left the list by themselves; restorable from the Reports window.
+    #[serde(default)]
+    pub archived: Vec<AttentionEntryView>,
     /// Envoy asks that closed without an answer, oldest first.
     #[serde(default)]
     pub expired: Vec<ExpiredAskView>,
@@ -119,6 +122,8 @@ pub struct AttentionEntryView {
     pub run_id: Option<String>,
     pub task_id: Option<String>,
     pub queued_at_ms: i64,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub parked: bool,
     #[serde(flatten)]
     pub report: Option<ReportView>,
 }
@@ -147,6 +152,8 @@ pub struct ReportView {
     pub last_activity_ms: i64,
     #[serde(default)]
     pub deadline_ms: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub archive_reason: Option<crate::attention::needs::ArchiveReason>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
@@ -650,59 +657,69 @@ impl StatusView {
     pub fn set_attention_queue(&mut self, queue: &crate::attention::AttentionQueue) {
         let mut slot = 0;
         let mut position = 0;
-        let (reports, slots) = queue
-            .ordered_entries()
-            .iter()
-            .map(|entry| {
-                if entry.slot != slot {
-                    slot = entry.slot;
-                    position = 0;
+        let mut queue_view = AttentionQueueView::default();
+        for entry in queue.ordered_entries() {
+            if entry.slot != slot {
+                slot = entry.slot;
+                position = 0;
+            }
+            position += 1;
+            let agent = self.agents.iter().find(|a| a.id == entry.node_id);
+            // Agrees with `Reporter::of` on the snapshot this view was built from.
+            let reporter = crate::attention::needs::Reporter {
+                live: (self.clan.live > 0).then(|| agent.is_some_and(|a| a.live)),
+                envoy: agent.is_some_and(|a| a.kind == kind_name(NodeKind::Envoy)),
+            };
+            let report = entry.report.as_ref().map(|r| {
+                let meta = queue.meta(r);
+                ReportView {
+                    item_id: Some(r.id.clone()),
+                    envoy: r.envoy.clone(),
+                    kind: r.kind.clone(),
+                    action: r.action.clone(),
+                    action_type: r.action_type.clone(),
+                    snoozed_until_ms: r.snoozed_until_ms,
+                    summary: r.summary_at(self.published_at_ms),
+                    url: r.url.clone(),
+                    agent_label: r.label.clone(),
+                    age_ms: (self.published_at_ms - r.at_ms).max(0),
+                    created_ms: meta.created_ms,
+                    last_activity_ms: meta.last_activity_ms,
+                    deadline_ms: meta.deadline_ms,
+                    archive_reason: queue.restores().archive_reason(
+                        r,
+                        reporter,
+                        self.published_at_ms,
+                    ),
                 }
-                position += 1;
-                let agent = self.agents.iter().find(|a| a.id == entry.node_id);
-                AttentionEntryView {
-                    slot,
-                    position_in_slot: position,
-                    node_id: entry.node_id.clone(),
-                    handle: entry.handle.clone(),
-                    label: agent.map_or_else(|| entry.label.clone(), |a| a.label.clone()),
-                    state: agent.map(|a| a.state.clone()),
-                    run_id: agent.and_then(|a| a.run_id.clone()),
-                    task_id: agent.and_then(|a| a.task_id.clone()),
-                    queued_at_ms: entry.queued_at_ms,
-                    report: entry.report.as_ref().map(|r| {
-                        let meta = queue.meta(r);
-                        ReportView {
-                            item_id: Some(r.id.clone()),
-                            envoy: r.envoy.clone(),
-                            kind: r.kind.clone(),
-                            action: r.action.clone(),
-                            action_type: r.action_type.clone(),
-                            snoozed_until_ms: r.snoozed_until_ms,
-                            summary: r.summary_at(self.published_at_ms),
-                            url: r.url.clone(),
-                            agent_label: r.label.clone(),
-                            age_ms: (self.published_at_ms - r.at_ms).max(0),
-                            created_ms: meta.created_ms,
-                            last_activity_ms: meta.last_activity_ms,
-                            deadline_ms: meta.deadline_ms,
-                        }
-                    }),
-                }
-            })
-            .partition(|entry| entry.report.is_some());
-        let expired = queue
+            });
+            let view = AttentionEntryView {
+                slot,
+                position_in_slot: position,
+                node_id: entry.node_id.clone(),
+                handle: entry.handle.clone(),
+                label: agent.map_or_else(|| entry.label.clone(), |a| a.label.clone()),
+                state: agent.map(|a| a.state.clone()),
+                run_id: agent.and_then(|a| a.run_id.clone()),
+                task_id: agent.and_then(|a| a.task_id.clone()),
+                queued_at_ms: entry.queued_at_ms,
+                parked: agent.is_some_and(|a| a.parked),
+                report,
+            };
+            match &view.report {
+                None => queue_view.slots.push(view),
+                Some(r) if r.archive_reason.is_some() => queue_view.archived.push(view),
+                Some(_) => queue_view.reports.push(view),
+            }
+        }
+        queue_view.expired = queue
             .expired()
             .iter()
             // Only the app's sweep prunes; a saved-data read may be older.
             .filter(|e| e.kept(self.published_at_ms))
             .map(ExpiredAskView::from)
             .collect();
-        self.attention_queue = AttentionQueueView {
-            slots,
-            reports,
-            expired,
-        };
+        self.attention_queue = queue_view;
     }
 
     /// An agent by node id (`term:…`), terminal handle, or case-insensitive label.

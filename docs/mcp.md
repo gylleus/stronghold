@@ -48,7 +48,7 @@ Every tool returns a compact, chat-ready text block. Most also return `structure
 | Tool | Arguments | Control method | Hints |
 |---|---|---|---|
 | `clan_status` | – | `status`, `agents` ×4, `quotas` | read-only |
-| `attention_queue` | `sort` (`priority` \| `newest` \| `oldest`), `include_expired` (default false) | `attention_queue` (saved queue when the app is down) | read-only |
+| `attention_queue` | `sort` (`priority` \| `newest` \| `oldest`), `include_expired`, `include_archived` (both default false) | `attention_queue` (saved queue when the app is down) | read-only |
 | `list_agents` | `state`, `kind` (string or list), `run`, `repo`, `needs_input`, `live`, `parked`, `include_history` (default false), `text`, `limit` (default 50, max 500) | `agents` | read-only |
 | `get_agent` | `id`, `lines` (default 40) | `agent` | read-only |
 | `send_to_agent` | `id`, `text`, `submit` (default true) | `send` | destructive |
@@ -108,6 +108,18 @@ within each group. Reports include `kind`, `summary`, `url`, `agent_label`, `age
 orders reports by last activity instead. `expired_count` counts expired Envoy asks (text:
 `Expired Envoy asks: n (Reports → Expired)`); `include_expired: true` lists them as `expired`
 (see [Envoy ask lifecycle](envoy-gateway.md#envoy-ask-lifecycle)).
+
+Reports leave `reports` by themselves when archived. That covers a closed dwarf's report,
+and a run failure, the Envoy's own report or a done report 3 or more days old.
+`archived_count` counts them (text: `Archived reports: n (Reports → Archived)`), and
+`include_archived: true` lists them as `archived`, each with `archive_reason` (`closed`,
+`run_failure`, `envoy_report` or `done`). The user restores them in Reports → Archived.
+
+Retention: the app acknowledges closed dwarves' and run failures' archived reports after
+30 days. It counts from archiving, or from the report for a closed dwarf. It never
+acknowledges a live dwarf's done report. When the saved-data read's Orca poll fails, no
+dwarf reads as closed, and only the age rules apply. A report from a parked dwarf stays
+listed with `parked: true`.
 Their legacy `slot: 0` is not an Audience assignment. A dwarf with both a report and a
 manual slot appears in both sections; the report never replaces its slot. Empty sections
 are `[]`. Reports remain available until acknowledged, replaced or cleared by their
@@ -179,9 +191,10 @@ or unknown work is shown before any close. Merged worktree paths queue in
 remove them, after another safety check. Wrap-up uses `git worktree remove` to keep branches;
 Orca's ordinary removal also attempts branch deletion. Park uses the usual parking path.
 
-The sidebar also offers **Wrap up all done (n)** and **Acknowledge older than 24 h** (done
-reports only). Older done cards fold under **Waiting to wrap**; questions and blockers stay
-above them. A green ↗ badge in the hold means **Ready to wrap**: idle with a done report and
+The Reports window's FYI header offers **Wrap up all (n)**, and its ··· menu **Acknowledge
+older than 24 h** (done reports only). Done reports fold under **FYI**; questions and blockers stay above them.
+Archived reports wait under **Archived** with Restore and Dismiss, and an old done report
+from a live dwarf also offers Wrap up. A green ↗ badge in the hold means **Ready to wrap**: idle with a done report and
 fresh evidence of a clean worktree that is merged, or pushed with no open PR.
 
 Credential, permission and setup steps use `report_to_karl` with `kind: todo` and `action`,
