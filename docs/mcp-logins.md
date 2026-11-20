@@ -6,9 +6,9 @@ your browser. A successful login triggers an authenticated tool-list probe. **Lo
 out** revokes the refresh token (or access token) when supported, then removes Stronghold's local login.
 A revocation failure is shown even when local logout succeeds.
 
-MCP servers log in only through public dynamic client registration with PKCE S256.
-The one exception is Gmail, which uses a pre-registered client (see *Static clients
-(Google)*). Metadata and OAuth requests do not follow redirects. HTTPS is required except for literal
+Logins use public dynamic client registration with PKCE S256, except Gmail, an Envoy
+source, which uses a pre-registered client (see *Static clients (Google)*). Metadata
+and OAuth requests do not follow redirects. HTTPS is required except for literal
 `127.0.0.1` HTTP resources, whose endpoints may also use loopback HTTP.
 
 ## Header helper
@@ -96,8 +96,8 @@ fields reuses the stored client.
 - **Metadata.** It marks the login `static_client`, pins the provider's endpoints and
   carries a fresh `login_id` per login.
 - **Header helper.** The helper never serves a static login: `stronghold mcp-headers`
-  exits 1 ("Login not served to the header helper"), and the MCP panel shows it as
-  unavailable. The token is used only in-process, by the read-only Gmail client.
+  exits 1 ("Login not served to the header helper"), and an MCP row pointed at it
+  shows "Keychain unavailable". The token is used only in-process, by the read-only Gmail client.
   The same local user can still read the Keychain item with `security`.
 - **Memory cache.** The app keeps one in-memory cache per static login.
   - The metadata file is re-read on every request, so a logout or reconnect ends the

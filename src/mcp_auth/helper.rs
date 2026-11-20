@@ -133,8 +133,17 @@ impl Service {
         budget: Duration,
     ) -> Result<Headers> {
         let deadline = Instant::now() + budget;
-        // Mail-reading tokens stay in-process; every loaded pair is checked, since a static
-        // login can replace a DCR one between loads.
+        // Static-client tokens stay in-process. The raw metadata is checked first, so a flagged
+        // static login isn't reported as needing login; every loaded pair is checked too, since
+        // a static login can replace a DCR one between loads.
+        if self
+            .metadata(identity)
+            .ok()
+            .flatten()
+            .is_some_and(|m| m.static_client)
+        {
+            return Err(Error::NotServed);
+        }
         let dcr = |loaded: Result<(Metadata, Credentials)>| match loaded {
             Ok((m, _)) if m.static_client => Err(Error::NotServed),
             loaded => loaded,

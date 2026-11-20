@@ -26,7 +26,8 @@ struct Token {
     token_type: String,
     refresh_token: Option<String>,
     expires_in: Option<u64>,
-    scope: Option<String>,
+    // Lenient, so a DCR server's non-string `scope` parses as it did before.
+    scope: Option<serde_json::Value>,
 }
 fn token(
     identity: &Identity,
@@ -277,7 +278,8 @@ pub(super) fn login_static(
     // A broader or partial grant is refused, not stored.
     let granted: Vec<_> = response
         .scope
-        .as_deref()
+        .as_ref()
+        .and_then(|s| s.as_str())
         .unwrap_or_default()
         .split_whitespace()
         .collect();
@@ -308,7 +310,7 @@ fn loopback_in_tests(_endpoint: &str) {
     #[cfg(test)]
     assert!(
         _endpoint.starts_with("http://127.0.0.1:"),
-        "tests must never reach Google"
+        "tests must stay on loopback"
     );
 }
 // The one-shot callback listener and its redirect, `suffix` being the path after the port.
@@ -329,7 +331,6 @@ impl Pkce {
             verifier: random()?,
         })
     }
-    /// Adds the authorization parameters every PKCE S256 login sends.
     fn request(&self, url: &mut Url, client_id: &str, redirect: &str) {
         let challenge = URL_SAFE_NO_PAD.encode(Sha256::digest(self.verifier.as_bytes()));
         url.query_pairs_mut().extend_pairs([
@@ -460,6 +461,26 @@ fn drain_headers(stream: &mut TcpStream, deadline: Instant) {
             if matched == 4 {
                 return;
             }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn token_scope_of_any_json_shape_still_parses() {
+        for scope in [
+            serde_json::json!("read"),
+            serde_json::json!(["read"]),
+            serde_json::json!(1),
+        ] {
+            let token: Token = serde_json::from_value(serde_json::json!({
+                "access_token": "fake-access", "token_type": "Bearer", "scope": scope
+            }))
+            .unwrap();
+            assert_eq!(token.access_token, "fake-access");
         }
     }
 }

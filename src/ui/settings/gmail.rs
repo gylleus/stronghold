@@ -10,10 +10,9 @@ use std::{fmt, sync::LazyLock};
 
 static GMAIL: LazyLock<StaticProvider> = LazyLock::new(StaticProvider::gmail);
 
-pub const HINT: &str = "Needs a Desktop app OAuth client from a Google Cloud project with the \
+const HINT: &str = "Needs a Desktop app OAuth client from a Google Cloud project with the \
 Gmail API enabled and an Internal consent screen. Access is read-only.";
 
-/// What the block shows: the login state, whether a login is stored, and the account address.
 pub struct View {
     pub state: RowState,
     pub stored: bool,
@@ -40,12 +39,11 @@ impl fmt::Debug for Form {
 
 #[derive(Debug)]
 pub enum Action {
-    /// `None` reuses the client stored with the previous login.
     Connect(Option<ClientSecret>),
     Disconnect,
 }
 
-pub fn status_line(view: &View) -> String {
+fn status_line(view: &View) -> String {
     match &view.state {
         RowState::Status(Status::LoggedIn { .. }) => match &view.address {
             Some(address) => format!("Connected as {address}"),
@@ -53,13 +51,13 @@ pub fn status_line(view: &View) -> String {
         },
         RowState::Status(Status::NeedsLogin) if view.stored => Error::NeedsLogin.to_string(),
         RowState::Status(Status::NeedsLogin) | RowState::LoggedOut(None) => "Not connected".into(),
-        RowState::LoggedOut(Some(e)) => format!("Not connected · {e}"),
+        RowState::LoggedOut(Some(e)) => format!("Disconnected · {e}"),
         RowState::Status(Status::Error(e)) | RowState::Error(e) => e.to_string(),
         RowState::Working(text) => text.clone(),
     }
 }
 
-/// Shared by the app and the headless harness; returns what the user asked for.
+/// Draws the login block and returns the user's action.
 pub fn block(ui: &mut egui::Ui, view: &View, form: &mut Form) -> Option<Action> {
     let busy = matches!(view.state, RowState::Working(_));
     let connected = matches!(view.state, RowState::Status(Status::LoggedIn { .. }));
@@ -230,7 +228,7 @@ mod tests {
             ),
             (
                 view(RowState::LoggedOut(Some(Error::Network)), false, None),
-                "Not connected · OAuth request failed",
+                "Disconnected · OAuth request failed",
             ),
             (
                 view(RowState::Error(Error::NoClient), false, None),

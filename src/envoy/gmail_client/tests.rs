@@ -141,13 +141,9 @@ fn client_maps_status_codes() {
         );
     }
     assert_eq!(c.fake.state.lock().unwrap().refreshes, 0);
-    let closed = std::net::TcpListener::bind("127.0.0.1:0")
-        .unwrap()
-        .local_addr()
-        .unwrap()
-        .port();
-    let base = format!("http://127.0.0.1:{closed}/gmail/v1/");
-    let mut offline = GmailClient::with_base(&c.service, &c.provider, &base);
+    // Port 1 has no listener on a dev machine; a freed ephemeral port could be reused.
+    let mut offline =
+        GmailClient::with_base(&c.service, &c.provider, "http://127.0.0.1:1/gmail/v1/");
     assert_eq!(
         offline.get("users/me/profile", &[]),
         Err(ClientError::Network)

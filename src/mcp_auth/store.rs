@@ -106,7 +106,7 @@ impl TokenStore for KeychainStore {
         self.remove(&format!("{account}|write-check"), deadline)
     }
 }
-fn command(service: &str, account: &str, bytes: &[u8], exists: bool) -> Result<String> {
+pub(super) fn command(service: &str, account: &str, bytes: &[u8], exists: bool) -> Result<String> {
     if !account
         .bytes()
         .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'|' | b'_' | b'-'))

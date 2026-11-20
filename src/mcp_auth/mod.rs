@@ -15,7 +15,7 @@ pub(crate) use discovery::agent as http_agent;
 pub use helper::{Headers, Service, Status, header_helper_command, run_cli};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
-pub use static_client::{ClientSecret, GMAIL_SCOPE, StaticProvider, TokenCache};
+pub use static_client::{ClientSecret, StaticProvider, TokenCache};
 use std::{
     fmt,
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},

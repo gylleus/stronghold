@@ -1,5 +1,6 @@
 //! Google-shaped fake (authorize, token, revoke, Gmail API) and static-client login tests.
-use super::store::{MemoryStore, TokenStore};
+use super::static_client::GMAIL_SCOPE;
+use super::store::{self, MemoryStore, TokenStore};
 use super::*;
 use std::{
     collections::{HashMap, VecDeque},
@@ -342,6 +343,8 @@ fn static_code_exchange_stores_client_and_tokens_in_one_item() {
         query["code_challenge"]
     );
     let saved = c.store.get(c.account()).unwrap();
+    let bytes = serde_json::to_vec(&saved).unwrap();
+    assert!(store::command("Stronghold MCP", c.account(), &bytes, false).is_ok());
     assert_eq!(saved.client_id, "fake-id.apps.example.com");
     assert_eq!(saved.client_secret.as_deref(), Some("fake-secret"));
     assert_eq!(saved.access_token, "access-0");
@@ -687,6 +690,11 @@ fn header_helper_refuses_static_logins() {
         .unwrap();
     assert_eq!(c.service.headers(identity).unwrap_err(), Error::NotServed);
     drop(lock);
+    // A flagged static login is still not served, rather than reported as needing login.
+    let mut flagged = c.metadata();
+    flagged.needs_login = true;
+    c.service.write_metadata(identity, &flagged).unwrap();
+    assert_eq!(helper::output(c.service.headers(identity)).0, 1);
     assert_eq!(c.fake.state.lock().unwrap().refreshes, 0);
 }
 
@@ -778,7 +786,7 @@ fn gmail_provider_is_https_and_fixed() {
 }
 
 #[test]
-#[should_panic(expected = "tests must never reach Google")]
+#[should_panic(expected = "tests must stay on loopback")]
 fn tests_cannot_log_in_to_google() {
     let root = tempfile::tempdir().unwrap();
     let service = Service::new(Arc::new(TestStore::default()), root.path().into());

@@ -134,6 +134,7 @@ impl Runtime {
                                 self.states.remove(&identity.file_key);
                                 if login {
                                     self.owned.insert(identity.file_key.clone());
+                                    // Tracked logins are not MCP servers: nothing to probe.
                                     if identities.iter().any(|i| i.file_key == identity.file_key) {
                                         probes.push(identity.name);
                                     }

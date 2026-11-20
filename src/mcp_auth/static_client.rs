@@ -79,14 +79,13 @@ impl fmt::Debug for ClientSecret {
     }
 }
 
-/// In-memory credentials of one static login; they outlive a locked Keychain and every client.
-/// One process only: two processes refreshing from memory while the Keychain is unreadable are not
-/// ordered beyond the file lock.
+/// In-memory credentials of one static login, kept across a locked Keychain. Per process only:
+/// two processes refreshing from memory while the Keychain is unreadable can race.
 pub struct TokenCache {
     service: Service,
     provider: StaticProvider,
     cached: Option<Cached>,
-    pub(super) expired: Option<String>,
+    expired: Option<String>,
     pub(super) next_retry: Instant,
 }
 struct Cached {
@@ -107,6 +106,7 @@ type Registry = Mutex<HashMap<(PathBuf, String), Arc<Mutex<TokenCache>>>>;
 impl TokenCache {
     /// One cache per login per process, so a rotated refresh token has one owner.
     pub fn shared(service: &Service, provider: &StaticProvider) -> Arc<Mutex<TokenCache>> {
+        // Keyed by the root as configured; the app always passes the one production root.
         static REGISTRY: OnceLock<Registry> = OnceLock::new();
         let mut caches = REGISTRY
             .get_or_init(Default::default)
@@ -138,6 +138,7 @@ impl TokenCache {
     }
     pub fn headers(&mut self) -> Result<Headers> {
         self.current_login()?;
+        // A pending save sends the call through `renew` at most once a minute to retry it.
         if let Some(c) = &self.cached
             && fresh(&c.value, self.expired.as_deref())
             && (c.unsaved.is_none() || Instant::now() < self.next_retry)
@@ -146,8 +147,8 @@ impl TokenCache {
         }
         self.renew()
     }
-    // The metadata file stays readable while locked, so a logout or reconnect ends the cached
-    // login here; a different login_id is a reconnect.
+    // The metadata file stays readable while the Keychain is locked, so a logout or reconnect
+    // ends the cached login here; a different login_id is a reconnect.
     fn current_login(&mut self) -> Result<String> {
         let Some(id) = self.current()? else {
             self.cached = None;
@@ -184,7 +185,7 @@ impl TokenCache {
         };
         // Login and logout change the item and its metadata under this lock.
         let login_id = self.current_login()?;
-        let (cached, memory) = match (self.load(&login_id), self.cached.take()) {
+        let (cached, unreadable) = match (self.load(&login_id), self.cached.take()) {
             // The memory copy is newer while the item still holds the token it replaced.
             (Ok((metadata, value)), Some(mut c))
                 if c.unsaved.is_some() && value.refresh_token == c.unsaved =>
@@ -206,7 +207,7 @@ impl TokenCache {
             (Err(error), None) => return Err(error),
         };
         if fresh(&cached.value, self.expired.as_deref()) {
-            if !memory && cached.unsaved.is_some() {
+            if !unreadable && cached.unsaved.is_some() {
                 let value = cached.value.clone();
                 return self.settle(cached, value);
             }
@@ -218,8 +219,9 @@ impl TokenCache {
             self.cached = Some(cached);
             return self.fallback(Error::NeedsLogin);
         }
-        // A locked Keychain also fails the write-check; memory holds the result instead.
-        if !memory
+        // Refresh only if the result can be saved; an unreadable Keychain would fail this too, so
+        // memory keeps the result instead.
+        if !unreadable
             && let Err(error) = self
                 .service
                 .store
@@ -247,7 +249,8 @@ impl TokenCache {
             }
         }
     }
-    // Saves `value` only over what the Keychain holds, under the caller's lock, and serves it.
+    // Compare-and-save under the caller's lock: writes `value` only over the expected refresh
+    // token, and serves it either way.
     fn settle(&mut self, mut cached: Cached, value: Credentials) -> Result<Headers> {
         let headers = Headers::new(&value, None);
         let expected = cached

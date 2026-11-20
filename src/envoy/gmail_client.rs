@@ -60,7 +60,7 @@ impl GmailClient {
         Self::build(&service, &StaticProvider::gmail(), BASE)
     }
     #[cfg(test)]
-    pub(crate) fn with_base(service: &Service, provider: &StaticProvider, base: &str) -> Self {
+    fn with_base(service: &Service, provider: &StaticProvider, base: &str) -> Self {
         assert!(base.starts_with("http://127.0.0.1:") && base.ends_with('/'));
         Self::build(service, provider, base)
     }
@@ -149,7 +149,7 @@ impl GmailClient {
     }
     fn url(&self, path: &str, query: &[(&str, &str)]) -> Option<Url> {
         let rest = path.strip_prefix("users/me/")?;
-        // No '%' or '\\': URL parsing turns %2e%2e into .. and a backslash into a slash.
+        // No '%' or '\': URL parsing turns %2e%2e into .. and a backslash into a slash.
         let allowed = |b: u8| b.is_ascii_alphanumeric() || matches!(b, b'/' | b'_' | b'.' | b'-');
         if !path.bytes().all(allowed)
             || rest
@@ -162,6 +162,7 @@ impl GmailClient {
             return None;
         }
         let mut url = self.base.join(path).ok()?;
+        // Checked again after the join: the bearer token must not leave the base's users/me/.
         let under = format!("{}users/me/", self.base.path());
         if url.scheme() != self.base.scheme()
             || url.host() != self.base.host()
