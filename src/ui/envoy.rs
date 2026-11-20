@@ -3266,6 +3266,7 @@ mod tests {
             text: format!("Message {ts}"),
             kind: crate::envoy::channel::EventKind::Mention,
             permalink: None,
+            email: None,
         }
     }
 

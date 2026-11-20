@@ -40,6 +40,7 @@ fn event(ts: &str, thread_ts: Option<&str>, user_name: &str, text: &str) -> Inbo
             "https://example.slack.com/archives/{CHANNEL}/p{}",
             ts.replace('.', "")
         )),
+        email: None,
     }
 }
 

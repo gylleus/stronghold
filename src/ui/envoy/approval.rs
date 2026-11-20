@@ -174,6 +174,7 @@ mod tests {
             text: "Hello".into(),
             kind: EventKind::Mention,
             permalink: None,
+            email: None,
         }
     }
 
