@@ -142,7 +142,7 @@ pub struct Gmail {
 }
 
 /// Draws the Gmail login and starts its jobs on the shared MCP login runtime.
-pub fn section(ui: &mut egui::Ui, auth: &mut Runtime, gmail: &mut Gmail) {
+pub(super) fn section(ui: &mut egui::Ui, auth: &mut Runtime, gmail: &mut Gmail) {
     auth.watch(&GMAIL.identity, ui.ctx());
     let (state, stored) = auth.state(&GMAIL.identity);
     if let Some(lookup) = &gmail.lookup
