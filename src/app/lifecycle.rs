@@ -450,8 +450,7 @@ mod tests {
             ..Default::default()
         };
         let mut persisted =
-            crate::lorekeeper::report::persist(&reports, dir.path(), &saved, "lorekeeper", report)
-                .unwrap();
+            crate::lorekeeper::report::persist(&reports, &saved, "lorekeeper", report).unwrap();
         for (handle, terminal, expected) in [
             (None, None, false),
             (Some(""), Some(""), false),

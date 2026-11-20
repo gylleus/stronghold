@@ -72,6 +72,19 @@ pub struct Item {
     pub draft: Option<String>,
 }
 
+impl Item {
+    pub fn new(path: &str, action: Action, reason: &str) -> Self {
+        Self {
+            path: path.into(),
+            action,
+            reason: reason.into(),
+            target: None,
+            category: None,
+            draft: None,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Report {
@@ -102,7 +115,8 @@ pub(crate) fn relative_path(path: &str) -> bool {
 }
 
 pub fn core_entry(ledger: &Path, path: &str) -> bool {
-    std::fs::read_to_string(ledger.join(path))
+    crate::ledger::search::note_path(ledger, Path::new(path))
+        .and_then(|file| Ok(std::fs::read_to_string(file)?))
         .is_ok_and(|text| crate::ledger::frontmatter(&text, "type").as_deref() == Some("core"))
 }
 
@@ -131,7 +145,11 @@ impl Report {
         let counts = self.counts_by_action();
         // core_create items are outputs, not checked entries.
         ensure!(
-            counts[..8].iter().map(|n| u64::from(*n)).sum::<u64>() == u64::from(self.checked),
+            counts[..Action::CoreCreate.slot()]
+                .iter()
+                .map(|n| u64::from(*n))
+                .sum::<u64>()
+                == u64::from(self.checked),
             "Counts must sum to checked"
         );
         let mut actual = [0_u32; 9];
@@ -188,12 +206,13 @@ impl Report {
                     "Draft must contain 1..{MAX_DRAFT_CHARS} characters"
                 );
             }
-            let core = item.action == Action::CoreCreate
-                || item.action == Action::Update && self.dry_run && is_core(&item.path);
-            ensure!(
-                !self.dry_run || !core || item.draft.is_some(),
-                "Dry-run core_create items and updates of core entries need the full draft"
-            );
+            if self.dry_run && item.draft.is_none() {
+                ensure!(
+                    item.action != Action::CoreCreate
+                        && !(item.action == Action::Update && is_core(&item.path)),
+                    "Dry-run core_create items and updates of core entries need the full draft"
+                );
+            }
         }
         Ok(())
     }
@@ -238,12 +257,12 @@ pub fn read(path: &Path) -> Result<SavedReport> {
 
 pub fn persist(
     dir: &Path,
-    ledger: &Path,
     session: &super::session::Saved,
     terminal: &str,
     report: Report,
 ) -> Result<SavedReport> {
-    report.validate(|path| core_entry(ledger, path))?;
+    // A dry run leaves the Ledger as the run's snapshot holds it.
+    report.validate(|path| core_entry(&session.snapshot, path))?;
     ensure!(
         report.dry_run == (session.mode == super::Mode::DryRun),
         "Report mode does not match this run"
@@ -386,14 +405,7 @@ mod tests {
     use super::*;
 
     fn item(path: &str, action: Action) -> Item {
-        Item {
-            path: path.into(),
-            action,
-            reason: "Checked".into(),
-            target: None,
-            category: None,
-            draft: None,
-        }
+        Item::new(path, action, "Checked")
     }
 
     fn report() -> Report {
@@ -584,21 +596,21 @@ mod tests {
     }
 
     #[test]
-    fn persist_reads_core_type_from_the_ledger_and_refuses_an_unloadable_size() {
+    fn persist_reads_core_type_from_the_snapshot_and_refuses_an_unloadable_size() {
         let dir = tempfile::tempdir().unwrap();
-        let ledger = dir.path().join("ledger");
-        std::fs::create_dir_all(ledger.join("repo")).unwrap();
-        std::fs::write(ledger.join("repo/keep.md"), "---\ntype: core\n---\n").unwrap();
+        let snapshot = dir.path().join("snapshot");
+        std::fs::create_dir_all(snapshot.join("repo")).unwrap();
+        std::fs::write(snapshot.join("repo/keep.md"), "---\ntype: core\n---\n").unwrap();
         let mut update = folding();
         update.dry_run = true;
         update.items[0].action = Action::Update;
         (update.kept, update.updated) = (0, 1);
         let reports = dir.path().join("reports");
-        let saved = session(&dir.path().join("snapshot"));
-        let error = persist(&reports, &ledger, &saved, "terminal", update.clone()).unwrap_err();
+        let saved = session(&snapshot);
+        let error = persist(&reports, &saved, "terminal", update.clone()).unwrap_err();
         assert!(error.to_string().contains("full draft"), "{error}");
         update.items[0].draft = Some("# Core".into());
-        persist(&reports, &ledger, &saved, "terminal", update).unwrap();
+        persist(&reports, &saved, "terminal", update).unwrap();
         let mut huge = Report {
             cores_created: 300,
             dry_run: true,
@@ -616,7 +628,7 @@ mod tests {
             run_id: "00000000000000000002".into(),
             ..saved
         };
-        let error = persist(&reports, &ledger, &later, "terminal", huge).unwrap_err();
+        let error = persist(&reports, &later, "terminal", huge).unwrap_err();
         assert!(error.to_string().contains("too large"), "{error}");
         assert!(!reports.join("00000000000000000002.json").exists());
     }
@@ -627,7 +639,7 @@ mod tests {
             let dir = tempfile::tempdir().unwrap();
             let reports = dir.path().join("reports");
             let mut saved = session(&dir.path().join("snapshot"));
-            let first = persist(&reports, dir.path(), &saved, "terminal", report()).unwrap();
+            let first = persist(&reports, &saved, "terminal", report()).unwrap();
             let bad_path = reports.join("00000000000000000002.json");
             if bad == "not json" {
                 std::fs::write(&bad_path, bad).unwrap();
@@ -640,7 +652,7 @@ mod tests {
                 super::super::write_json(&bad_path, &invalid).unwrap();
             }
             saved.run_id = "00000000000000000003".into();
-            persist(&reports, dir.path(), &saved, "terminal", report()).unwrap();
+            persist(&reports, &saved, "terminal", report()).unwrap();
             let mut watch = Watch::new(dir.path().into());
             assert_eq!(watch.poll().len(), 2, "{bad}");
             assert!(
@@ -651,7 +663,7 @@ mod tests {
                     .contains("00000000000000000002.json")
             );
             saved.run_id = "00000000000000000004".into();
-            persist(&reports, dir.path(), &saved, "terminal", report()).unwrap();
+            persist(&reports, &saved, "terminal", report()).unwrap();
             let later = watch.poll();
             assert_eq!(later.len(), 1, "{bad}");
             assert_eq!(later[0].run_id, saved.run_id);
@@ -667,27 +679,13 @@ mod tests {
     fn corrupt_receipts_recover_from_in_memory_history() {
         let dir = tempfile::tempdir().unwrap();
         let saved = session(&dir.path().join("snapshot"));
-        persist(
-            &dir.path().join("reports"),
-            dir.path(),
-            &saved,
-            "terminal",
-            report(),
-        )
-        .unwrap();
+        persist(&dir.path().join("reports"), &saved, "terminal", report()).unwrap();
         let mut watch = Watch::new(dir.path().into());
         assert_eq!(watch.poll().len(), 1);
         std::fs::write(dir.path().join("report-receipts.json"), "not json").unwrap();
         let mut later = saved.clone();
         later.run_id = "00000000000000000002".into();
-        persist(
-            &dir.path().join("reports"),
-            dir.path(),
-            &later,
-            "terminal",
-            report(),
-        )
-        .unwrap();
+        persist(&dir.path().join("reports"), &later, "terminal", report()).unwrap();
         let notices = watch.poll();
         assert!(watch.error.is_some());
         assert_eq!(notices.len(), 1);
@@ -701,14 +699,7 @@ mod tests {
     fn corrupt_receipts_at_startup_do_not_block_delivery() {
         let dir = tempfile::tempdir().unwrap();
         let saved = session(&dir.path().join("snapshot"));
-        persist(
-            &dir.path().join("reports"),
-            dir.path(),
-            &saved,
-            "terminal",
-            report(),
-        )
-        .unwrap();
+        persist(&dir.path().join("reports"), &saved, "terminal", report()).unwrap();
         std::fs::write(dir.path().join("report-receipts.json"), "not json").unwrap();
         let mut watch = Watch::new(dir.path().into());
         assert_eq!(watch.poll().len(), 1);
@@ -725,7 +716,7 @@ mod tests {
             let reports = dir.path().join("reports");
             let saved = session(&dir.path().join("snapshot"));
             if write_failure {
-                persist(&reports, dir.path(), &saved, "terminal", report()).unwrap();
+                persist(&reports, &saved, "terminal", report()).unwrap();
                 std::fs::create_dir(dir.path().join("report-receipts.tmp")).unwrap();
             } else {
                 std::fs::write(&reports, "not a directory").unwrap();
@@ -737,7 +728,7 @@ mod tests {
                 std::fs::remove_dir(dir.path().join("report-receipts.tmp")).unwrap();
             } else {
                 std::fs::remove_file(&reports).unwrap();
-                persist(&reports, dir.path(), &saved, "terminal", report()).unwrap();
+                persist(&reports, &saved, "terminal", report()).unwrap();
             }
             assert_eq!(watch.poll().len(), usize::from(!write_failure));
             assert!(watch.error.is_none());
@@ -751,19 +742,19 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let saved = session(&dir.path().join("snapshot"));
         let reports = dir.path().join("reports");
-        let first = persist(&reports, dir.path(), &saved, "terminal", report()).unwrap();
+        let first = persist(&reports, &saved, "terminal", report()).unwrap();
         assert_eq!(
-            persist(&reports, dir.path(), &saved, "terminal", report())
+            persist(&reports, &saved, "terminal", report())
                 .unwrap()
                 .at_ms,
             first.at_ms
         );
         let mut changed = report();
         changed.items[0].reason = "Different".into();
-        assert!(persist(&reports, dir.path(), &saved, "terminal", changed).is_err());
+        assert!(persist(&reports, &saved, "terminal", changed).is_err());
         let mut live = report();
         live.dry_run = false;
-        assert!(persist(&reports, dir.path(), &saved, "terminal", live).is_err());
+        assert!(persist(&reports, &saved, "terminal", live).is_err());
         let mut watch = Watch::new(dir.path().into());
         assert_eq!(watch.poll().len(), 1);
         assert_eq!(watch.latest.as_ref().unwrap().snapshot, saved.snapshot);

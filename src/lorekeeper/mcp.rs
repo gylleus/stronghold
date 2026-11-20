@@ -2,14 +2,19 @@
 
 use crate::mcp::tools::ToolOutput;
 use crate::review::mark::Origin;
-use anyhow::Context;
 use serde_json::{Value, json};
 
 pub fn definitions() -> Vec<Value> {
     let count = json!({"type":"integer","minimum":0,"maximum":400});
     let path = json!({"type":"string","maxLength":1024});
-    let category = |values: &[&str]| json!({"type":"string","enum":values});
-    let categories = ["unused", "closed", "transient", "superseded", "too_narrow"];
+    let categories = |folded: bool| {
+        let names: Vec<_> = super::archive::Category::ALL
+            .into_iter()
+            .filter(|c| folded || *c != super::archive::Category::Folded)
+            .map(super::archive::Category::name)
+            .collect();
+        json!({"type":"string","enum":names})
+    };
     vec![
         json!({
             "name":"lorekeeper_report", "description":"File this run's Ledger report, then call finish_session with approval trivial. File one item for every checked entry, keeps included; unverifiable counts as kept. checked = kept + updated + superseded + merged + deleted + flagged + folded + archived; core_create items are outputs, not checked entries. Every count must match its items. fold needs target (the core entry); archive needs category. In a dry run, core_create items and updates of core entries carry draft: the full proposed markdown. Dry-run counts describe proposed actions.",
@@ -22,7 +27,7 @@ pub fn definitions() -> Vec<Value> {
                     "action":{"type":"string","enum":["keep","update","supersede","merge","delete","flag","unverifiable","fold","archive","core_create"]},
                     "reason":{"type":"string","minLength":1,"maxLength":4000},
                     "target":path,
-                    "category":category(&categories),
+                    "category":categories(false),
                     "draft":{"type":"string","minLength":1,"maxLength":12000}
                 },"required":["path","action","reason"]}}
             },"required":["checked","kept","updated","superseded","merged","deleted","flagged","folded","archived","cores_created","dry_run","items"]},
@@ -33,7 +38,7 @@ pub fn definitions() -> Vec<Value> {
             "inputSchema":{"type":"object","additionalProperties":false,"properties":{
                 "items":{"type":"array","minItems":1,"maxItems":super::archive::MAX_ITEMS,"items":{"type":"object","additionalProperties":false,"properties":{
                     "path":path,
-                    "category":category(&[&categories[..], &["folded"]].concat()),
+                    "category":categories(true),
                     "reason":{"type":"string","minLength":1,"maxLength":4000},
                     "folded_into":path
                 },"required":["path","category","reason"]}}
@@ -115,11 +120,8 @@ pub fn call(origin: &Origin, name: &str, args: &Value) -> Option<ToolOutput> {
         match name {
             "lorekeeper_report" => {
                 let report = serde_json::from_value(args.clone())?;
-                let ledger =
-                    crate::ledger::default_dir().context("Ledger directory is unavailable")?;
                 let saved = super::report::persist(
                     &root.join("reports"),
-                    &ledger,
                     &saved,
                     origin.terminal_handle.as_deref().unwrap(),
                     report,

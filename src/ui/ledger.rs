@@ -725,7 +725,7 @@ mod tests {
 #[cfg(test)]
 mod lorekeeper_tests {
     use super::*;
-    use crate::ui::test_util::{after_clicks, click_label};
+    use crate::ui::test_util::{after_clicks, click_label, texts};
 
     #[test]
     fn linear_button_requests_the_pane_and_closes_the_modal() {
@@ -744,30 +744,10 @@ mod lorekeeper_tests {
         assert!(!pane.is_open());
     }
 
-    fn texts(output: &egui::FullOutput) -> Vec<String> {
-        fn walk(shape: &egui::Shape, out: &mut Vec<String>) {
-            match shape {
-                egui::Shape::Text(t) => out.push(t.galley.text().to_owned()),
-                egui::Shape::Vec(shapes) => shapes.iter().for_each(|s| walk(s, out)),
-                _ => {}
-            }
-        }
-        let mut out = Vec::new();
-        output.shapes.iter().for_each(|c| walk(&c.shape, &mut out));
-        out
-    }
-
     #[test]
     fn report_details_show_archive_categories_fold_targets_and_the_live_manifest() {
         use crate::lorekeeper::report::{Action, Item, Report, SavedReport};
-        let item = |path: &str, action| Item {
-            path: path.into(),
-            action,
-            reason: "Checked".into(),
-            target: None,
-            category: None,
-            draft: None,
-        };
+        let item = |path, action| Item::new(path, action, "Checked");
         let report = Report {
             checked: 2,
             folded: 1,

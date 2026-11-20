@@ -355,7 +355,6 @@ mod tests {
         };
         let report = crate::lorekeeper::report::persist(
             &root.join("reports"),
-            dir.path(),
             &saved,
             "term_lorekeeper",
             crate::lorekeeper::report::Report {

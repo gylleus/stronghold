@@ -3,8 +3,9 @@
 use super::report::relative_path;
 use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Serialize};
-use std::collections::BTreeMap;
+use std::collections::HashSet;
 use std::fs::{File, OpenOptions};
+use std::io::Write;
 use std::path::{Path, PathBuf};
 
 pub const MAX_ITEMS: usize = 100;
@@ -24,6 +25,15 @@ pub enum Category {
 }
 
 impl Category {
+    pub const ALL: [Self; 6] = [
+        Self::Unused,
+        Self::Closed,
+        Self::Transient,
+        Self::Superseded,
+        Self::TooNarrow,
+        Self::Folded,
+    ];
+
     pub fn name(self) -> &'static str {
         match self {
             Self::Unused => "unused",
@@ -86,6 +96,21 @@ fn entry_path(path: &str) -> bool {
     relative_path(path) && Path::new(path).extension().is_some_and(|e| e == "md")
 }
 
+fn check_entry_path(path: &str) -> Result<()> {
+    ensure!(
+        entry_path(path),
+        "Path must be a relative .md path inside the Ledger"
+    );
+    Ok(())
+}
+
+fn month(now_ms: i64) -> Result<String> {
+    Ok(jiff::Timestamp::from_millisecond(now_ms)?
+        .to_zoned(jiff::tz::TimeZone::system())
+        .strftime("%Y-%m")
+        .to_string())
+}
+
 fn roots(ledger: &Path, root: &Path) -> Result<(PathBuf, PathBuf)> {
     let ledger = ledger
         .canonicalize()
@@ -110,32 +135,43 @@ fn lock(root: &Path) -> Result<File> {
     Ok(file)
 }
 
-fn append(root: &Path, line: &Line) -> Result<()> {
-    crate::inspector::report::append(&manifest(root), line)
+fn open_manifest(root: &Path) -> Result<File> {
+    Ok(OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(manifest(root))?)
 }
 
-/// Manifest lines still describing their file: the last line per `archived_to`, minus restores
-/// and paths that leave the root. Unreadable lines are skipped, which keeps their files.
+/// Appends `line`, or moves `moved` back to `from` so the manifest still describes every copy.
+fn record(manifest: &mut File, line: &Line, moved: &Path, from: &Path) -> Result<()> {
+    let Err(e) = writeln!(manifest, "{}", serde_json::to_string(line)?) else {
+        return Ok(());
+    };
+    Err(match std::fs::rename(moved, from) {
+        Ok(()) => e.into(),
+        Err(back) => {
+            anyhow::Error::from(e).context(format!("and it stays at {}: {back}", moved.display()))
+        }
+    })
+}
+
+/// Manifest lines still describing their file, newest first: the last line per `archived_to`,
+/// minus restores and paths that leave the root. Unreadable lines are skipped, which keeps their
+/// files.
 fn current(root: &Path) -> Result<Vec<Line>> {
     let text = match std::fs::read_to_string(manifest(root)) {
         Ok(text) => text,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
         Err(e) => return Err(e.into()),
     };
-    let mut latest = BTreeMap::new();
-    for (index, line) in text
+    let mut seen = HashSet::new();
+    Ok(text
         .lines()
+        .rev()
         .filter_map(|l| serde_json::from_str::<Line>(l).ok())
-        .enumerate()
-    {
-        latest.insert(line.archived_to.clone(), (index, line));
-    }
-    let mut lines: Vec<_> = latest
-        .into_values()
-        .filter(|(_, l)| l.category != RESTORED && relative_path(&l.archived_to))
-        .collect();
-    lines.sort_by_key(|(index, _)| *index);
-    Ok(lines.into_iter().map(|(_, l)| l).collect())
+        .filter(|l| seen.insert(l.archived_to.clone()))
+        .filter(|l| l.category != RESTORED && relative_path(&l.archived_to))
+        .collect())
 }
 
 /// Moves each item to `<root>/<YYYY-MM>/<path>` and records it; one result per item.
@@ -152,35 +188,35 @@ pub fn archive(
     );
     let (ledger, root) = roots(ledger, root)?;
     let _lock = lock(&root)?;
-    let month = jiff::Timestamp::from_millisecond(now_ms)?
-        .to_zoned(jiff::tz::TimeZone::system())
-        .strftime("%Y-%m")
-        .to_string();
-    Ok(items
+    let mut manifest = open_manifest(&root)?;
+    let month = month(now_ms)?;
+    let outcomes = items
         .into_iter()
         .map(|item| {
-            let result = archive_one(&ledger, &root, run_id, &month, &item, now_ms);
+            let result = archive_one(&ledger, &root, &mut manifest, run_id, &month, &item, now_ms);
             Outcome {
                 archived_to: result.as_ref().ok().cloned(),
                 error: result.err().map(|e| format!("{e:#}")),
                 path: item.path,
             }
         })
-        .collect())
+        .collect();
+    if let Err(e) = manifest.sync_data() {
+        log::warn!("Cannot sync the Ledger archive manifest: {e}");
+    }
+    Ok(outcomes)
 }
 
 fn archive_one(
     ledger: &Path,
     root: &Path,
+    manifest: &mut File,
     run_id: &str,
     month: &str,
     item: &Item,
     now_ms: i64,
 ) -> Result<String> {
-    ensure!(
-        entry_path(&item.path),
-        "Path must be a relative .md path inside the Ledger"
-    );
+    check_entry_path(&item.path)?;
     ensure!(
         !item.reason.trim().is_empty() && item.reason.chars().count() <= 4000,
         "Reason must contain 1..4000 characters"
@@ -200,10 +236,9 @@ fn archive_one(
         .with_context(|| format!("No Ledger entry at {}", item.path))?
         .file_type();
     ensure!(kind.is_file(), "Only regular files can be archived");
-    let source = ledger.join(&item.path).canonicalize()?;
-    ensure!(source.starts_with(ledger), "Path leaves the Ledger");
-    let text = std::fs::read_to_string(&source).unwrap_or_default();
     let path = Path::new(&item.path);
+    let source = crate::ledger::search::note_path(ledger, path)?;
+    let text = std::fs::read_to_string(&source).unwrap_or_default();
     let stem = path.file_stem().unwrap().to_string_lossy();
     let title = crate::ledger::frontmatter(&text, "title").unwrap_or_else(|| stem.to_string());
     let folder = Path::new(month).join(path.parent().unwrap());
@@ -228,13 +263,7 @@ fn archive_one(
         folded_into: item.folded_into.clone(),
         archived_to: archived_to.clone(),
     };
-    if let Err(e) = append(root, &line) {
-        // A copy without its line could be neither restored nor purged.
-        return Err(match std::fs::rename(&target, &source) {
-            Ok(()) => e,
-            Err(back) => e.context(format!("and it stays at {}: {back}", target.display())),
-        });
-    }
+    record(manifest, &line, &target, &source)?;
     Ok(archived_to)
 }
 
@@ -279,10 +308,7 @@ pub fn purge(root: &Path, now_ms: i64) -> Result<usize> {
 
 /// Moves the newest archived copy of `path` back into the Ledger.
 pub fn restore(ledger: &Path, root: &Path, path: &str, now_ms: i64) -> Result<PathBuf> {
-    ensure!(
-        entry_path(path),
-        "Path must be a relative .md path inside the Ledger"
-    );
+    check_entry_path(path)?;
     let (ledger, root) = roots(ledger, root)?;
     let _lock = lock(&root)?;
     let target = ledger.join(path);
@@ -292,7 +318,6 @@ pub fn restore(ledger: &Path, root: &Path, path: &str, now_ms: i64) -> Result<Pa
     );
     let line = current(&root)?
         .into_iter()
-        .rev()
         .find(|l| l.path == path && root.join(&l.archived_to).is_file())
         .with_context(|| format!("No archived copy of {path}"))?;
     let source = root.join(&line.archived_to).canonicalize()?;
@@ -300,6 +325,7 @@ pub fn restore(ledger: &Path, root: &Path, path: &str, now_ms: i64) -> Result<Pa
         source.starts_with(&root),
         "Archived copy leaves the archive"
     );
+    let mut manifest = open_manifest(&root)?;
     std::fs::create_dir_all(target.parent().unwrap())?;
     ensure!(
         target
@@ -318,13 +344,8 @@ pub fn restore(ledger: &Path, root: &Path, path: &str, now_ms: i64) -> Result<Pa
         folded_into: None,
         ..line
     };
-    if let Err(e) = append(&root, &restored) {
-        // Without its line the manifest would still offer this slot as an archived copy.
-        return Err(match std::fs::rename(&target, &source) {
-            Ok(()) => e,
-            Err(back) => e.context(format!("and it stays at {}: {back}", target.display())),
-        });
-    }
+    record(&mut manifest, &restored, &target, &source)?;
+    manifest.sync_data()?;
     Ok(target)
 }
 
@@ -334,15 +355,10 @@ pub fn run_cli(args: &[String]) -> Option<Result<()>> {
             anyhow::bail!(USAGE)
         };
         ensure!(verb == "restore", USAGE);
-        let agents = crate::paths::agents_dir().context("Agents directory is unavailable")?;
-        let ledger = crate::ledger::default_dir().context("Ledger directory is unavailable")?;
-        ensure!(
-            ledger == agents.join("ledger") || agents != super::home()?.join("Documents/agents"),
-            "An overridden Ledger requires its own STRONGHOLD_AGENTS_DIR for the archive"
-        );
+        let paths = super::session::Paths::from_env()?;
         let restored = restore(
-            &ledger,
-            &root(&agents),
+            &paths.ledger,
+            &root(&paths.agents),
             path,
             crate::control::server::now_ms(),
         )?;
@@ -390,6 +406,12 @@ mod tests {
         }
     }
 
+    /// Archives one item and returns where it went.
+    fn put(d: &Dirs, path: &str, category: Category, now_ms: i64) -> Outcome {
+        let mut out = archive(&d.ledger, &d.root, "7", vec![item(path, category)], now_ms).unwrap();
+        out.remove(0)
+    }
+
     fn lines(root: &Path) -> Vec<Line> {
         std::fs::read_to_string(manifest(root))
             .unwrap_or_default()
@@ -398,45 +420,32 @@ mod tests {
             .collect()
     }
 
-    fn month(now_ms: i64) -> String {
-        jiff::Timestamp::from_millisecond(now_ms)
-            .unwrap()
-            .to_zoned(jiff::tz::TimeZone::system())
-            .strftime("%Y-%m")
-            .to_string()
+    fn push(root: &Path, line: &Line) {
+        std::fs::create_dir_all(root).unwrap();
+        writeln!(
+            open_manifest(root).unwrap(),
+            "{}",
+            serde_json::to_string(line).unwrap()
+        )
+        .unwrap();
     }
 
     #[test]
     fn archives_into_the_month_folder_with_a_manifest_line_and_suffix_on_clash() {
         let d = dirs();
-        write(
-            &d.ledger,
-            "repo/a.md",
-            "---\ntitle: 'A fact'\ntype: finding\n---\nBody",
-        );
-        let out = archive(
-            &d.ledger,
-            &d.root,
-            "7",
-            vec![item("repo/a.md", Category::Folded)],
-            NOW,
-        )
-        .unwrap();
-        let first = format!("{}/repo/a.md", month(NOW));
+        let body = "---\ntitle: 'A fact'\ntype: finding\n---\nBody";
+        write(&d.ledger, "repo/a.md", body);
+        let first = format!("{}/repo/a.md", month(NOW).unwrap());
         assert_eq!(
-            out,
-            [Outcome {
+            put(&d, "repo/a.md", Category::Folded, NOW),
+            Outcome {
                 path: "repo/a.md".into(),
                 archived_to: Some(first.clone()),
                 error: None
-            }]
+            }
         );
         assert!(!d.ledger.join("repo/a.md").exists());
-        assert!(
-            std::fs::read_to_string(d.root.join(&first))
-                .unwrap()
-                .ends_with("Body")
-        );
+        assert_eq!(std::fs::read_to_string(d.root.join(&first)).unwrap(), body);
         assert_eq!(
             lines(&d.root),
             [Line {
@@ -451,16 +460,9 @@ mod tests {
             }]
         );
         write(&d.ledger, "repo/a.md", "No frontmatter");
-        let out = archive(
-            &d.ledger,
-            &d.root,
-            "8",
-            vec![item("repo/a.md", Category::Unused)],
-            NOW,
-        )
-        .unwrap();
-        let second = format!("{}/repo/a-1.md", month(NOW));
-        assert_eq!(out[0].archived_to.as_deref(), Some(second.as_str()));
+        let second = format!("{}/repo/a-1.md", month(NOW).unwrap());
+        let out = put(&d, "repo/a.md", Category::Unused, NOW);
+        assert_eq!(out.archived_to.as_deref(), Some(second.as_str()));
         let manifest = lines(&d.root);
         assert_eq!(manifest[1].title, "a");
         assert_eq!(manifest[1].folded_into, None);
@@ -472,49 +474,50 @@ mod tests {
         let d = dirs();
         write(&d.ledger, "repo/good.md", "good");
         write(&d.ledger, "repo/notes.txt", "text");
+        write(&d.ledger, "repo/loose.md", "---\ntype: finding\n---\n");
         let outside = d._temp.path().join("outside");
         write(&outside, "secret.md", "secret");
         std::os::unix::fs::symlink(outside.join("secret.md"), d.ledger.join("repo/link.md"))
             .unwrap();
         std::os::unix::fs::symlink(&outside, d.ledger.join("escape")).unwrap();
         std::fs::create_dir(d.ledger.join("repo/folder.md")).unwrap();
-        let mut folded = item("repo/good.md", Category::Folded);
-        folded.folded_into = None;
-        let mut blank = item("repo/good.md", Category::Closed);
-        blank.reason = " ".into();
-        let bad_targets = [
+        let folding_into = |target: Option<&str>, category| Item {
+            folded_into: target.map(Into::into),
+            ..item("repo/good.md", category)
+        };
+        let paths = [
+            "../outside/secret.md",
+            "/etc/hosts.md",
+            "repo/notes.txt",
+            "repo/link.md",
+            "escape/secret.md",
+            "repo/folder.md",
+            "repo/missing.md",
+        ];
+        let targets = [
             "../core.md",
             "repo/good.md",
             "repo/notes.txt",
             "repo/missing.md",
-        ]
-        .map(|target| Item {
-            folded_into: Some(target.into()),
-            ..item("repo/good.md", Category::Folded)
-        });
-        write(&d.ledger, "repo/loose.md", "---\ntype: finding\n---\n");
-        let loose_target = Item {
-            folded_into: Some("repo/loose.md".into()),
-            ..item("repo/good.md", Category::Folded)
-        };
-        let unfolded_target = Item {
-            folded_into: Some("repo/core.md".into()),
-            ..item("repo/good.md", Category::Superseded)
-        };
-        let mut refused = vec![
-            item("../outside/secret.md", Category::Unused),
-            item("/etc/hosts.md", Category::Unused),
-            item("repo/notes.txt", Category::Unused),
-            item("repo/link.md", Category::Unused),
-            item("escape/secret.md", Category::Unused),
-            item("repo/folder.md", Category::Unused),
-            item("repo/missing.md", Category::Unused),
-            folded,
-            blank,
-            loose_target,
-            unfolded_target,
+            "repo/loose.md",
         ];
-        refused.extend(bad_targets);
+        let refused: Vec<Item> = paths
+            .iter()
+            .map(|p| item(p, Category::Unused))
+            .chain(
+                targets
+                    .iter()
+                    .map(|t| folding_into(Some(t), Category::Folded)),
+            )
+            .chain([
+                folding_into(None, Category::Folded),
+                folding_into(Some("repo/core.md"), Category::Superseded),
+                Item {
+                    reason: " ".into(),
+                    ..item("repo/good.md", Category::Closed)
+                },
+            ])
+            .collect();
         let mut items = refused.clone();
         items.push(item("repo/good.md", Category::Transient));
         let out = archive(&d.ledger, &d.root, "7", items, NOW).unwrap();
@@ -532,59 +535,29 @@ mod tests {
         let too_many = vec![item("repo/good.md", Category::Unused); MAX_ITEMS + 1];
         assert!(archive(&d.ledger, &d.root, "7", too_many, NOW).is_err());
         assert!(archive(&d.ledger, &d.root, "7", vec![], NOW).is_err());
-        assert!(
-            archive(
-                &d.ledger,
-                &d.ledger.join("archive"),
-                "7",
-                refused[..1].to_vec(),
-                NOW
-            )
-            .is_err()
-        );
-        assert!(
-            serde_json::from_value::<Request>(serde_json::json!({
-                "items": [{"path": "repo/a.md", "category": "folded_away", "reason": "x"}]
-            }))
-            .is_err()
-        );
+        let inside = d.ledger.join("archive");
+        assert!(archive(&d.ledger, &inside, "7", refused[..1].to_vec(), NOW).is_err());
+        let unknown = serde_json::json!({
+            "items": [{"path": "repo/a.md", "category": "folded_away", "reason": "x"}]
+        });
+        assert!(serde_json::from_value::<Request>(unknown).is_err());
     }
 
     #[test]
-    fn a_failed_manifest_write_moves_the_entry_back() {
+    fn an_unwritable_manifest_moves_nothing() {
         let d = dirs();
         write(&d.ledger, "repo/a.md", "a");
-        std::fs::create_dir_all(manifest(&d.root)).unwrap();
-        let out = archive(
-            &d.ledger,
-            &d.root,
-            "7",
-            vec![item("repo/a.md", Category::Unused)],
-            NOW,
-        )
-        .unwrap();
-        assert!(out[0].error.is_some());
-        assert_eq!(
-            std::fs::read_to_string(d.ledger.join("repo/a.md")).unwrap(),
-            "a"
+        let slot = d.root.join(
+            put(&d, "repo/a.md", Category::Unused, NOW)
+                .archived_to
+                .unwrap(),
         );
-    }
-
-    #[test]
-    fn a_failed_manifest_write_leaves_the_restored_copy_in_the_archive() {
-        let d = dirs();
-        write(&d.ledger, "repo/a.md", "a");
-        let out = archive(
-            &d.ledger,
-            &d.root,
-            "7",
-            vec![item("repo/a.md", Category::Unused)],
-            NOW,
-        )
-        .unwrap();
-        let slot = d.root.join(out[0].archived_to.as_ref().unwrap());
+        write(&d.ledger, "repo/b.md", "b");
         let mode = std::os::unix::fs::PermissionsExt::from_mode;
         std::fs::set_permissions(manifest(&d.root), mode(0o444)).unwrap();
+        let items = vec![item("repo/b.md", Category::Unused)];
+        assert!(archive(&d.ledger, &d.root, "7", items, NOW).is_err());
+        assert!(d.ledger.join("repo/b.md").exists());
         assert!(restore(&d.ledger, &d.root, "repo/a.md", NOW).is_err());
         assert!(slot.exists() && !d.ledger.join("repo/a.md").exists());
         std::fs::set_permissions(manifest(&d.root), mode(0o644)).unwrap();
@@ -597,14 +570,7 @@ mod tests {
         let outside = d._temp.path().join("outside");
         std::fs::create_dir_all(outside.join("escape")).unwrap();
         write(&d.ledger, "escape/a.md", "a");
-        archive(
-            &d.ledger,
-            &d.root,
-            "7",
-            vec![item("escape/a.md", Category::Unused)],
-            NOW,
-        )
-        .unwrap();
+        put(&d, "escape/a.md", Category::Unused, NOW);
         std::fs::remove_dir(d.ledger.join("escape")).unwrap();
         std::os::unix::fs::symlink(outside.join("escape"), d.ledger.join("escape")).unwrap();
         let error = restore(&d.ledger, &d.root, "escape/a.md", NOW).unwrap_err();
@@ -615,18 +581,19 @@ mod tests {
     #[test]
     fn purge_deletes_only_copies_older_than_90_days_and_keeps_the_manifest() {
         let d = dirs();
-        let ages = [("old", 120), ("edge", 91), ("new", 89)];
-        for (name, days) in ages {
+        for (name, days) in [("old", 120), ("edge", 91), ("new", 89)] {
             write(&d.ledger, &format!("repo/{name}.md"), name);
-            let item = item(&format!("repo/{name}.md"), Category::Closed);
-            archive(&d.ledger, &d.root, "1", vec![item], NOW - days * DAY).unwrap();
+            put(
+                &d,
+                &format!("repo/{name}.md"),
+                Category::Closed,
+                NOW - days * DAY,
+            );
         }
         let before = lines(&d.root);
         assert_eq!(purge(&d.root, NOW).unwrap(), 2);
-        assert!(
-            !d.root.join(month(NOW - 120 * DAY)).exists(),
-            "empty folders go too"
-        );
+        let old_month = month(NOW - 120 * DAY).unwrap();
+        assert!(!d.root.join(old_month).exists(), "empty folders go too");
         assert!(!d.root.join(&before[1].archived_to).exists());
         assert!(d.root.join(&before[2].archived_to).exists());
         assert_eq!(lines(&d.root), before);
@@ -635,15 +602,12 @@ mod tests {
         let outside = d._temp.path().join("outside");
         write(&outside, "kept.md", "kept");
         std::os::unix::fs::symlink(&outside, d.root.join("2000-01")).unwrap();
-        append(
-            &d.root,
-            &Line {
-                at_ms: 0,
-                archived_to: "2000-01/kept.md".into(),
-                ..before[0].clone()
-            },
-        )
-        .unwrap();
+        let escaping = Line {
+            at_ms: 0,
+            archived_to: "2000-01/kept.md".into(),
+            ..before[0].clone()
+        };
+        push(&d.root, &escaping);
         assert_eq!(purge(&d.root, NOW).unwrap(), 0);
         assert!(outside.join("kept.md").exists());
     }
@@ -651,32 +615,15 @@ mod tests {
     #[test]
     fn restore_round_trips_the_newest_copy_and_refuses_an_existing_entry() {
         let d = dirs();
+        let read = |d: &Dirs| std::fs::read_to_string(d.ledger.join("repo/a.md")).unwrap();
         write(&d.ledger, "repo/a.md", "first");
-        archive(
-            &d.ledger,
-            &d.root,
-            "1",
-            vec![item("repo/a.md", Category::Unused)],
-            NOW - DAY,
-        )
-        .unwrap();
+        put(&d, "repo/a.md", Category::Unused, NOW - DAY);
         write(&d.ledger, "repo/a.md", "second");
-        assert!(
-            restore(&d.ledger, &d.root, "repo/a.md", NOW)
-                .unwrap_err()
-                .to_string()
-                .contains("already has")
-        );
-        archive(
-            &d.ledger,
-            &d.root,
-            "2",
-            vec![item("repo/a.md", Category::Closed)],
-            NOW,
-        )
-        .unwrap();
-        let restored = restore(&d.ledger, &d.root, "repo/a.md", NOW + 1).unwrap();
-        assert_eq!(std::fs::read_to_string(restored).unwrap(), "second");
+        let error = restore(&d.ledger, &d.root, "repo/a.md", NOW).unwrap_err();
+        assert!(error.to_string().contains("already has"), "{error}");
+        put(&d, "repo/a.md", Category::Closed, NOW);
+        restore(&d.ledger, &d.root, "repo/a.md", NOW + 1).unwrap();
+        assert_eq!(read(&d), "second");
         let manifest = lines(&d.root);
         let last = manifest.last().unwrap();
         assert_eq!(
@@ -686,17 +633,10 @@ mod tests {
         assert_eq!(last.archived_to, manifest[1].archived_to);
         std::fs::remove_file(d.ledger.join("repo/a.md")).unwrap();
         restore(&d.ledger, &d.root, "repo/a.md", NOW + 2).unwrap();
-        assert_eq!(
-            std::fs::read_to_string(d.ledger.join("repo/a.md")).unwrap(),
-            "first"
-        );
+        assert_eq!(read(&d), "first");
         std::fs::remove_file(d.ledger.join("repo/a.md")).unwrap();
-        assert!(
-            restore(&d.ledger, &d.root, "repo/a.md", NOW + 3)
-                .unwrap_err()
-                .to_string()
-                .contains("No archived copy")
-        );
+        let error = restore(&d.ledger, &d.root, "repo/a.md", NOW + 3).unwrap_err();
+        assert!(error.to_string().contains("No archived copy"), "{error}");
         assert!(restore(&d.ledger, &d.root, "../a.md", NOW).is_err());
     }
 
@@ -726,13 +666,9 @@ mod tests {
             ..old.clone()
         };
         for line in [&old, &restored, &reused] {
-            append(&d.root, line).unwrap();
+            push(&d.root, line);
         }
-        std::fs::write(
-            manifest(&d.root),
-            std::fs::read_to_string(manifest(&d.root)).unwrap() + "not json\n",
-        )
-        .unwrap();
+        writeln!(open_manifest(&d.root).unwrap(), "not json").unwrap();
         assert_eq!(purge(&d.root, NOW).unwrap(), 0);
         assert!(restore(&d.ledger, &d.root, "repo/a.md", NOW).is_err());
         restore(&d.ledger, &d.root, "repo/a-1.md", NOW).unwrap();

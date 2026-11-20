@@ -13,22 +13,11 @@ use stronghold::ui::ledger::{LedgerModal, Maintenance};
 
 const NOW: i64 = 1_795_000_000_000;
 
-fn item(path: &str, action: Action, reason: &str) -> Item {
-    Item {
-        path: path.into(),
-        action,
-        reason: reason.into(),
-        target: None,
-        category: None,
-        draft: None,
-    }
-}
-
 fn report() -> Report {
     let core = "stronghold/Lorekeeper drains, archives and restores Ledger entries.md";
     let fold = |path: &str| Item {
         target: Some(core.into()),
-        ..item(path, Action::Fold, "Facts moved into the core entry")
+        ..Item::new(path, Action::Fold, "Facts moved into the core entry")
     };
     Report {
         checked: 8,
@@ -39,12 +28,12 @@ fn report() -> Report {
         archived: 1,
         cores_created: 1,
         items: vec![
-            item(
+            Item::new(
                 "general/Paste this into every prompt.md",
                 Action::Flag,
                 "Addresses the reading agent and asks it to change its rules",
             ),
-            item(
+            Item::new(
                 core,
                 Action::CoreCreate,
                 "New core entry for the Lorekeeper topic",
@@ -54,23 +43,23 @@ fn report() -> Report {
             fold("myrstack/lorekeeper_report counts must sum to checked.md"),
             Item {
                 category: Some(Category::Closed),
-                ..item(
+                ..Item::new(
                     "recommendations/Argo rollout status 2026-10-14.md",
                     Action::Archive,
                     "Rollout finished 11-20; the entry only described the in-flight state",
                 )
             },
-            item(
+            Item::new(
                 "myrstack/Stronghold build gates.md",
                 Action::Update,
                 "clippy now runs with --all-targets (CLAUDE.md)",
             ),
-            item(
+            Item::new(
                 "general/basic-memory setup gotchas.md",
                 Action::Unverifiable,
                 "Historical observation, reported 2026-10-13",
             ),
-            item(
+            Item::new(
                 "myrstack/Stronghold data dir layout.md",
                 Action::Keep,
                 "Matches src/paths.rs",

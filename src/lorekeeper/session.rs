@@ -269,12 +269,13 @@ pub fn codex_launch(
     executable: &Path,
 ) -> crate::spawn::restricted_codex::Launch {
     use crate::spawn::restricted_codex::{Launch, ledger, stronghold};
-    let mut ledger_tools = READ_TOOLS.to_vec();
-    let mut tools = vec!["lorekeeper_report", "lorekeeper_lookup", "finish_session"];
-    if saved.mode == Mode::Live {
-        ledger_tools.extend(WRITE_TOOLS);
-        tools.push("lorekeeper_archive");
-    }
+    let allowed = allowed_tools(saved.mode);
+    let server_tools = |prefix: &str| -> Vec<&str> {
+        allowed
+            .iter()
+            .filter_map(|t| t.strip_prefix(prefix))
+            .collect()
+    };
     Launch {
         data: paths.data.clone(),
         model: model.into(),
@@ -289,8 +290,8 @@ pub fn codex_launch(
                 "STRONGHOLD_LEDGER_DIR": paths.ledger,
                 "STRONGHOLD_LEDGER_MCP_URL": paths.endpoint,
                 (RUN_ENV): saved.run_id,
-            }), &tools),
-            "ledger": ledger(&paths.endpoint, &ledger_tools),
+            }), &server_tools("mcp__stronghold__")),
+            "ledger": ledger(&paths.endpoint, &server_tools("mcp__ledger__")),
         }),
     }
 }
@@ -571,15 +572,14 @@ mod tests {
                 Path::new("/bin/stronghold"),
             );
             assert_eq!(launch.servers.as_object().unwrap().len(), 2);
-            let mut tools =
-                serde_json::json!(["lorekeeper_report", "lorekeeper_lookup", "finish_session"]);
+            let mut tools = vec!["lorekeeper_report", "lorekeeper_lookup", "finish_session"];
             if mode == Mode::Live {
-                tools
-                    .as_array_mut()
-                    .unwrap()
-                    .push("lorekeeper_archive".into());
+                tools.push("lorekeeper_archive");
             }
-            assert_eq!(launch.servers["stronghold"]["enabled_tools"], tools);
+            assert_eq!(
+                launch.servers["stronghold"]["enabled_tools"],
+                serde_json::json!(tools)
+            );
             let tools = launch.servers["ledger"]["enabled_tools"]
                 .as_array()
                 .unwrap();
