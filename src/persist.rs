@@ -185,8 +185,12 @@ mod tests {
         let mut storage = MemoryStorage::default();
         let mut state = PersistedState::default();
         assert!(!state.summary_collapsed);
-        for (toggle, collapsed) in [("▾", true), ("▸", false)] {
-            click_label(toggle, |ui| {
+        let caret = |c: char| c.to_string();
+        for (toggle, collapsed) in [
+            (caret(crate::ui::icons::CARET_DOWN), true),
+            (caret(crate::ui::icons::CARET_RIGHT), false),
+        ] {
+            click_label(&toggle, |ui| {
                 crate::status_summary::show_chat(ui, &node, 120_001, &mut state.summary_collapsed);
             });
             assert_eq!(state.summary_collapsed, collapsed);

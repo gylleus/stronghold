@@ -1,10 +1,13 @@
 use super::*;
 use crate::prompt::{
-    Answer, AnswerOutcome, Answerability, InputMode, Kind, OptionRole, PendingPrompt, PromptTarget,
-    Refusal, TranscriptRef,
+    Answer, AnswerOutcome, Answerability, InputMode, Kind, OptionRole, PendingPrompt, PromptOption,
+    PromptTarget, Refusal, TranscriptRef,
 };
+use crate::ui::tokens::{Weight, mix};
 
 pub(super) struct Card<'a> {
+    /// The dwarf's name, for "<name> is asking".
+    pub name: &'a str,
     pub prompt: &'a PendingPrompt,
     pub terminal: Option<&'a Terminal>,
     pub transcript: Option<&'a TranscriptRef>,
@@ -88,6 +91,7 @@ fn waiting_for_read(
 
 pub(super) fn show(ui: &mut egui::Ui, card: Card<'_>) {
     let Card {
+        name,
         prompt,
         terminal,
         transcript,
@@ -114,54 +118,58 @@ pub(super) fn show(ui: &mut egui::Ui, card: Card<'_>) {
     let view_only = !prompt.supported();
     let prompt_key = (!view_only).then_some(&prompt.fingerprint.0);
     ui.push_id(("prompt_card_controls", handle, prompt_key), |ui| {
-        egui::Frame::group(ui.style()).show(ui, |ui| {
+        card_frame(ui).show(ui, |ui| {
             ui.set_width(ui.available_width());
+            ui.spacing_mut().item_spacing.y = space::MD;
             let top = ui.cursor().top();
+            head(ui, name, prompt);
             view_only_notice(ui, prompt);
             egui::ScrollArea::vertical()
                 .id_salt(("prompt_card", handle, prompt_key))
                 .stick_to_bottom(view_only)
                 .max_height((max_height - (ui.cursor().top() - top)).max(60.0))
                 .show(ui, |ui| {
+                    ui.spacing_mut().item_spacing.y = space::SM;
                     subject(ui, prompt);
                     if view_only {
                         return;
                     }
                     if prompt.input_mode != InputMode::Menu {
-                        ui.weak(
+                        notice(
+                            ui,
+                            icons::INFO,
+                            Tone::Neutral,
                             "A text editor is already open in the terminal. Continue in Screen.",
                         );
                     } else {
                         answer = options(ui, prompt, handle, state, enabled);
                     }
                 });
-            ui.horizontal_wrapped(|ui| {
-                if can_cancel(prompt)
-                    && ui
-                        .add_enabled(enabled, egui::Button::new("Cancel"))
-                        .clicked()
-                {
-                    answer = Some(Answer::Cancel);
-                }
-                if ui.button("Open Screen").clicked() {
-                    state.show_screen = true;
-                    state.show_scrollback = false;
-                }
-            });
             let stuck = waiting
                 && state.answers.get(handle).is_some_and(|status| {
                     status.outcome.complete() && now_ms - status.at_ms >= 3_000
                 });
             if stuck {
-                ui.weak("The same prompt is still showing. Check Screen before trying again.");
+                notice(
+                    ui,
+                    icons::WARNING,
+                    Tone::Warning,
+                    "The same prompt is still showing. Check Screen before trying again.",
+                );
             }
             if waiting {
                 ui.ctx()
                     .request_repaint_after(std::time::Duration::from_millis(500));
             }
             if target.is_none() && prompt.supported() {
-                ui.weak("Waiting for Stronghold to reconnect to this dwarf before answering.");
+                notice(
+                    ui,
+                    icons::PLUG,
+                    Tone::Neutral,
+                    "Waiting for Stronghold to reconnect to this dwarf before answering.",
+                );
             }
+            answer = actions(ui, prompt, handle, state, enabled).or(answer.take());
         });
     });
     if let (Some(answer), Some(target)) = (answer, target) {
@@ -177,19 +185,74 @@ pub(super) fn show(ui: &mut egui::Ui, card: Card<'_>) {
     }
 }
 
-fn view_only_notice(ui: &mut egui::Ui, prompt: &PendingPrompt) {
-    if let Answerability::ViewOnly(reason) = &prompt.answerability {
-        ui.label(match prompt.kind {
-                Kind::Auth | Kind::Password => "This dwarf needs you to sign in. Continue on the Screen tab.",
-                Kind::Error => "This dwarf hit an error. Check the Screen tab to continue.",
-                _ => "This dwarf is waiting for an answer. Stronghold can't confirm what it's asking, so answer it on the Screen tab.",
-            }).on_hover_text(reason);
-        if prompt.agent == Some(crate::orca::AgentIdentity::Claude)
-            && !matches!(prompt.kind, Kind::Auth | Kind::Password | Kind::Error)
-            && crate::detect::detect_prompt(&prompt.rows, prompt.agent.as_ref()).is_some()
+/// A card with a warning-tinted border, lifted off the conversation.
+fn card_frame(ui: &egui::Ui) -> egui::Frame {
+    let t = tokens::of(ui);
+    let border = mix(t.p.border, t.p.warning, if t.dark { 0.35 } else { 0.45 });
+    kit::card_frame(ui.ctx())
+        .stroke(egui::Stroke::new(1.0, border))
+        .shadow(t.popover_shadow())
+}
+
+fn head(ui: &mut egui::Ui, name: &str, prompt: &PendingPrompt) {
+    let t = tokens::of(ui);
+    ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing.x = space::MD;
+        kit::icon_text(ui, icons::QUESTION, 17.0, t.tone(Tone::Warning));
+        kit::text_line(
+            ui,
+            &format!("{name} is asking"),
+            ty::LABEL,
+            t.tone_text(Tone::Warning),
+        );
+        if let (Some(current), Some(total)) = (prompt.progress.current, prompt.progress.total)
+            && total > 1
         {
-            ui.small("If the prompt hook isn't active, run stronghold install-hook and restart this session.");
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                kit::text_line(
+                    ui,
+                    &format!("Question {current} of {total}"),
+                    ty::SMALL,
+                    t.p.text_tertiary,
+                );
+            });
         }
+    });
+}
+
+fn view_only_notice(ui: &mut egui::Ui, prompt: &PendingPrompt) {
+    let Answerability::ViewOnly(reason) = &prompt.answerability else {
+        return;
+    };
+    let (glyph, tone, text) = match prompt.kind {
+        Kind::Auth | Kind::Password => (
+            icons::KEY,
+            Tone::Warning,
+            "This dwarf needs you to sign in. Continue on the Screen tab.",
+        ),
+        Kind::Error => (
+            icons::WARNING_CIRCLE,
+            Tone::Danger,
+            "This dwarf hit an error. Check the Screen tab to continue.",
+        ),
+        _ => (
+            icons::INFO,
+            Tone::Neutral,
+            "This dwarf is waiting for an answer. Stronghold can't confirm what it's asking, so answer it on the Screen tab.",
+        ),
+    };
+    notice(ui, glyph, tone, text).on_hover_text(reason);
+    if prompt.agent == Some(crate::orca::AgentIdentity::Claude)
+        && !matches!(prompt.kind, Kind::Auth | Kind::Password | Kind::Error)
+        && crate::detect::detect_prompt(&prompt.rows, prompt.agent.as_ref()).is_some()
+    {
+        let t = tokens::of(ui);
+        kit::text(
+            ui,
+            "If the prompt hook isn't active, run stronghold install-hook and restart this session.",
+            ty::SMALL,
+            t.p.text_tertiary,
+        );
     }
 }
 
@@ -197,41 +260,56 @@ fn can_cancel(prompt: &PendingPrompt) -> bool {
     prompt.supported() && prompt.input_mode == InputMode::Menu && prompt.can_cancel
 }
 
+/// Whether the terminal can be driven to `option`: by its digit, or by the cursor.
+fn reachable(prompt: &PendingPrompt, option: &PromptOption) -> bool {
+    option.key.is_some() || (prompt.choose_with_cursor && option.id <= 9)
+}
+
 fn subject(ui: &mut egui::Ui, prompt: &PendingPrompt) {
-    if let (Some(current), Some(total)) = (prompt.progress.current, prompt.progress.total)
-        && total > 1
-    {
-        ui.weak(format!("Question {current} of {total}"));
-    }
+    let t = tokens::of(ui);
+    let strong = ty::BODY.weight(Weight::Semibold);
     if prompt.progress.review {
-        ui.strong("Review your answers");
+        kit::text(ui, "Review your answers", strong, t.p.text);
     }
     if let Some(question) = &prompt.question {
-        crate::ui::file_links::label(ui, egui::RichText::new(question).strong(), true);
+        let text = egui::RichText::new(question)
+            .font(strong.resolve(ui.ctx()))
+            .color(t.p.text);
+        crate::ui::file_links::label(ui, text, true);
     }
     if let Some(plan) = &prompt.plan {
         crate::ui::chat::markdown_with_base(ui, plan, &|_| false, None);
     }
     if let Some(path) = &prompt.plan_path {
-        ui.weak(path);
+        kit::text(ui, path, ty::SMALL, t.p.text_tertiary);
     }
-    if let Some(permission) = &prompt.permission {
-        for row in &permission.rows {
-            monospace(ui, row);
-        }
+    if let Some(permission) = prompt.permission.as_ref().filter(|p| !p.rows.is_empty()) {
+        well(ui, &permission.rows);
     }
     if !prompt.rows.is_empty() {
-        egui::Frame::new()
-            .inner_margin(8.0)
-            .fill(ui.visuals().faint_bg_color)
-            .show(ui, |ui| {
-                for row in &prompt.rows {
-                    monospace(ui, row);
-                }
-            });
+        well(ui, &prompt.rows);
     }
 }
 
+/// Verbatim terminal rows in a sunken box, paths clickable.
+fn well(ui: &mut egui::Ui, rows: &[String]) {
+    let t = tokens::of(ui);
+    egui::Frame::new()
+        .fill(t.p.sunken)
+        .stroke(t.hairline())
+        .corner_radius(radius::MD)
+        .inner_margin(egui::Margin::symmetric(10, 8))
+        .show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.spacing_mut().item_spacing.y = 0.0;
+            for row in rows {
+                crate::ui::file_links::text(ui, row, true);
+            }
+        });
+}
+
+/// The answer rows. A click on a row answers at once (or toggles a multi-select row); "Chat
+/// about this" and the submit actions live in the action row.
 fn options(
     ui: &mut egui::Ui,
     prompt: &PendingPrompt,
@@ -240,151 +318,418 @@ fn options(
     enabled: bool,
 ) -> Option<Answer> {
     if prompt.kind == Kind::Queued {
-        return ui
-            .add_enabled(enabled, egui::Button::new("Open queued question"))
-            .clicked()
-            .then_some(Answer::OpenQueued);
+        return None;
     }
+    let multi = prompt.kind == Kind::MultiSelect;
     let mut answer = None;
-    for option in &prompt.options {
+    for option in prompt.options.iter().filter(|o| o.role != OptionRole::Chat) {
         ui.push_id(option.id, |ui| {
-            let enabled =
-                enabled && (option.key.is_some() || (prompt.choose_with_cursor && option.id <= 9));
+            let enabled = enabled && reachable(prompt, option);
             let text_key = (handle.to_owned(), prompt.fingerprint.0.clone(), option.id);
-            match option.role {
-                OptionRole::FreeText => {
-                    ui.label(&option.label);
-                    let text = state.prompt_text.entry(text_key).or_default();
-                    answer = text_option(ui, prompt, option.id, text, enabled, "Send answer")
-                        .or(answer.take());
+            if option.role == OptionRole::FreeText {
+                let text = state.prompt_text.entry(text_key).or_default();
+                if free_text_row(ui, option, text, enabled) && !text.trim().is_empty() {
+                    answer = Some(text_answer(prompt, option.id, text));
                 }
-                OptionRole::Answer if prompt.kind == Kind::MultiSelect => {
-                    let mut checked = option.selected;
-                    let changed = ui
-                        .scope(|ui| {
-                            let widgets = &mut ui.visuals_mut().widgets;
-                            for visuals in [
-                                &mut widgets.inactive,
-                                &mut widgets.hovered,
-                                &mut widgets.active,
-                                &mut widgets.noninteractive,
-                            ] {
-                                visuals.corner_radius = egui::CornerRadius::same(2);
-                            }
-                            ui.add_enabled(
-                                enabled,
-                                egui::Checkbox::new(&mut checked, &option.label),
-                            )
-                            .changed()
-                        })
-                        .inner;
-                    if changed {
-                        let options = prompt
+                return;
+            }
+            let chip = if multi {
+                Chip::Check(option.selected)
+            } else {
+                Chip::Number
+            };
+            if option_row(ui, option, chip, enabled).clicked() {
+                answer = Some(if multi {
+                    Answer::SetSelection {
+                        options: prompt
                             .options
                             .iter()
                             .filter(|o| o.role == OptionRole::Answer)
-                            .filter(|o| {
-                                if o.id == option.id {
-                                    checked
-                                } else {
-                                    o.selected
-                                }
-                            })
+                            .filter(|o| (o.id == option.id) != o.selected)
                             .map(|o| o.id)
-                            .collect();
-                        answer = Some(Answer::SetSelection {
-                            options,
-                            advance: false,
-                        });
+                            .collect(),
+                        advance: false,
                     }
-                }
-                _ => {
-                    if ui
-                        .add_enabled(enabled, egui::Button::new(&option.label).wrap())
-                        .clicked()
-                    {
-                        answer = Some(if option.role == OptionRole::Chat {
-                            Answer::ChatAboutThis
-                        } else {
-                            Answer::Choose(option.id)
-                        });
-                    }
-                    if prompt.agent == Some(crate::orca::AgentIdentity::Codex)
-                        && prompt.kind == Kind::Question
-                        && prompt.progress.current.is_some()
-                        && option.role == OptionRole::Answer
-                    {
-                        ui.collapsing("Add a note", |ui| {
-                            let text = state.prompt_text.entry(text_key).or_default();
-                            answer =
-                                text_option(ui, prompt, option.id, text, enabled, "Send with note")
-                                    .or(answer.take());
-                        });
-                    }
-                }
+                } else {
+                    Answer::Choose(option.id)
+                });
             }
-            if !option.description.is_empty() {
-                crate::ui::file_links::text(ui, &option.description, false);
+            if prompt.agent == Some(crate::orca::AgentIdentity::Codex)
+                && prompt.kind == Kind::Question
+                && prompt.progress.current.is_some()
+                && option.role == OptionRole::Answer
+            {
+                let text = state.prompt_text.entry(text_key).or_default();
+                answer = note(ui, prompt, option.id, text, enabled).or(answer.take());
             }
-            if let Some(preview) = &option.preview {
-                monospace(ui, preview);
-            }
-            ui.add_space(4.0);
-        });
-    }
-    if prompt.kind == Kind::MultiSelect
-        && ui
-            .add_enabled(enabled, egui::Button::new("Submit selections"))
-            .clicked()
-    {
-        answer = Some(Answer::SetSelection {
-            options: prompt
-                .options
-                .iter()
-                .filter(|o| o.selected && o.role == OptionRole::Answer)
-                .map(|o| o.id)
-                .collect(),
-            advance: true,
         });
     }
     answer
 }
 
-fn text_option(
+/// What leads an option row.
+#[derive(Clone, Copy)]
+enum Chip {
+    /// The option's number.
+    Number,
+    /// A multi-select checkbox, checked or not.
+    Check(bool),
+}
+
+/// A full-width option row: the chip, then `add`'s content. Clickable rows draw their labels
+/// unselectable, so a click anywhere but a path link lands on the row.
+fn option_frame(
+    ui: &mut egui::Ui,
+    option: &PromptOption,
+    chip: Chip,
+    sense: egui::Sense,
+    focused: bool,
+    add: impl FnOnce(&mut egui::Ui),
+) -> egui::Response {
+    let t = tokens::of(ui);
+    let bg = ui.painter().add(egui::Shape::Noop);
+    let row = ui
+        .scope_builder(egui::UiBuilder::new().sense(sense), |ui| {
+            ui.style_mut().interaction.selectable_labels = false;
+            egui::Frame::new()
+                .inner_margin(egui::Margin {
+                    left: 44,
+                    right: 12,
+                    top: 8,
+                    bottom: 8,
+                })
+                .show(ui, |ui| {
+                    ui.set_width(ui.available_width());
+                    ui.spacing_mut().item_spacing.y = 0.0;
+                    add(ui);
+                });
+        })
+        .response;
+    let checked = matches!(chip, Chip::Check(true));
+    let hovered = ui.is_enabled() && sense.senses_click() && row.contains_pointer();
+    let (fill, stroke) = if checked {
+        (t.tone_bg(Tone::Accent), mix(t.p.border, t.p.accent, 0.7))
+    } else if hovered {
+        (t.p.hover, t.p.border_strong)
+    } else {
+        (t.p.raised, t.p.border)
+    };
+    let rect = row.rect;
+    ui.painter().set(
+        bg,
+        egui::epaint::RectShape::new(
+            rect,
+            radius::MD,
+            fill,
+            egui::Stroke::new(1.0, stroke),
+            egui::StrokeKind::Inside,
+        ),
+    );
+    let center = egui::pos2(rect.left() + 22.0, rect.center().y);
+    let painter = ui.painter();
+    match chip {
+        Chip::Number => {
+            let r = egui::Rect::from_center_size(center, egui::Vec2::splat(20.0));
+            painter.rect(
+                r,
+                radius::SM,
+                t.p.raised,
+                egui::Stroke::new(1.0, t.p.border_strong),
+                egui::StrokeKind::Inside,
+            );
+            let n = kit::galley(
+                ui,
+                &option.id.to_string(),
+                ty::SMALL.weight(Weight::Semibold),
+                t.p.text_secondary,
+            );
+            painter.galley(r.center() - n.size() / 2.0, n, t.p.text);
+        }
+        Chip::Check(on) => {
+            let r = egui::Rect::from_center_size(center, egui::Vec2::splat(16.0));
+            if on {
+                painter.rect_filled(r, radius::XS, t.p.accent);
+                kit::paint_icon(painter, r.center(), icons::CHECK, 12.0, t.p.on_accent);
+            } else {
+                painter.rect(
+                    r,
+                    radius::XS,
+                    t.p.raised,
+                    egui::Stroke::new(1.0, t.p.border_strong),
+                    egui::StrokeKind::Inside,
+                );
+            }
+        }
+    }
+    if focused || row.has_focus() {
+        kit::focus_ring(ui, rect, radius::MD);
+    }
+    row
+}
+
+/// An answer row: title, description and preview; a click answers or toggles it.
+fn option_row(
+    ui: &mut egui::Ui,
+    option: &PromptOption,
+    chip: Chip,
+    enabled: bool,
+) -> egui::Response {
+    let t = tokens::of(ui);
+    ui.add_enabled_ui(enabled, |ui| {
+        option_frame(ui, option, chip, egui::Sense::click(), false, |ui| {
+            kit::text(ui, &option.label, ty::LABEL, t.p.text);
+            if !option.description.is_empty() {
+                linked_text(ui, &option.description, ty::SMALL, t.p.text_secondary);
+            }
+            if let Some(preview) = &option.preview {
+                ui.add_space(space::XS);
+                linked_text(ui, preview, ty::MONO_SMALL, t.p.text_secondary);
+            }
+        })
+    })
+    .inner
+}
+
+/// Wrapped, unselectable text whose file paths still open on click.
+fn linked_text(ui: &mut egui::Ui, text: &str, font: tokens::Font, color: egui::Color32) {
+    let job = kit::job(ui.ctx(), text, font, color, ui.available_width());
+    let galley = ui.painter().layout_job(job);
+    let response = ui.add(egui::Label::new(galley.clone()).selectable(false));
+    crate::ui::file_links::overlay(ui, &galley, response.rect.min, response.id);
+}
+
+/// The free-text row: title, an inline field and the description. Returns whether Enter was
+/// pressed in the field.
+fn free_text_row(
+    ui: &mut egui::Ui,
+    option: &PromptOption,
+    text: &mut String,
+    enabled: bool,
+) -> bool {
+    let t = tokens::of(ui);
+    let id = ui.make_persistent_id("answer");
+    let focused = ui.memory(|m| m.has_focus(id));
+    let mut submitted = false;
+    option_frame(
+        ui,
+        option,
+        Chip::Number,
+        egui::Sense::hover(),
+        focused,
+        |ui| {
+            kit::text(ui, &option.label, ty::LABEL, t.p.text);
+            let hint = egui::RichText::new("Your answer").color(t.p.text_tertiary);
+            let field = ui.add_enabled(
+                enabled,
+                egui::TextEdit::singleline(text)
+                    .id(id)
+                    .hint_text(hint)
+                    .font(ty::UI.resolve(ui.ctx()))
+                    .frame(egui::Frame::NONE)
+                    .margin(egui::Margin::ZERO)
+                    .desired_width(f32::INFINITY),
+            );
+            submitted = field.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+            if !option.description.is_empty() {
+                ui.add_space(space::XS);
+                linked_text(ui, &option.description, ty::SMALL, t.p.text_tertiary);
+            }
+        },
+    );
+    submitted
+}
+
+/// Codex's per-option note: a toggle, then a field and "Send with note".
+fn note(
     ui: &mut egui::Ui,
     prompt: &PendingPrompt,
     option: u32,
     text: &mut String,
     enabled: bool,
-    label: &str,
 ) -> Option<Answer> {
-    ui.add_enabled(
-        enabled,
-        egui::TextEdit::singleline(text)
-            .hint_text("Your answer")
-            .desired_width(f32::INFINITY),
-    );
-    if !ui
-        .add_enabled(enabled && !text.trim().is_empty(), egui::Button::new(label))
-        .clicked()
-    {
-        return None;
+    let open_id = ui.make_persistent_id("note_open");
+    let mut open = ui.data(|d| d.get_temp::<bool>(open_id)).unwrap_or(false);
+    let mut answer = None;
+    ui.horizontal(|ui| {
+        ui.add_space(36.0);
+        let toggle = kit::button(kit::Kind::Ghost, "Add a note")
+            .icon(if open {
+                icons::CARET_DOWN
+            } else {
+                icons::CARET_RIGHT
+            })
+            .small();
+        if toggle.show(ui).clicked() {
+            open = !open;
+            ui.data_mut(|d| d.insert_temp(open_id, open));
+        }
+    });
+    if open {
+        ui.horizontal(|ui| {
+            ui.add_space(44.0);
+            ui.add_enabled_ui(enabled, |ui| {
+                ui.vertical(|ui| {
+                    ui.add(
+                        egui::TextEdit::singleline(text)
+                            .hint_text("Your answer")
+                            .desired_width(f32::INFINITY),
+                    );
+                    let send = kit::button(kit::Kind::Secondary, "Send with note").small();
+                    if ui.add_enabled(!text.trim().is_empty(), send).clicked() {
+                        answer = Some(text_answer(prompt, option, text));
+                    }
+                });
+            });
+        });
     }
-    Some(if prompt.agent == Some(crate::orca::AgentIdentity::Codex) {
+    answer
+}
+
+/// Codex takes free text as a note on the option; Claude as the option's text.
+fn text_answer(prompt: &PendingPrompt, option: u32, text: &str) -> Answer {
+    if prompt.agent == Some(crate::orca::AgentIdentity::Codex) {
         Answer::WithNote {
             option,
-            text: text.clone(),
+            text: text.to_owned(),
         }
     } else {
         Answer::Text {
             option,
-            text: text.clone(),
+            text: text.to_owned(),
         }
-    })
+    }
 }
 
-fn monospace(ui: &mut egui::Ui, text: &str) {
-    crate::ui::file_links::text(ui, text, true);
+/// What the action row's buttons asked for.
+#[derive(Default)]
+struct Clicked {
+    answer: Option<Answer>,
+    open_screen: bool,
+}
+
+/// The card's actions, bottom-left: one primary (submit, queued, free-text send, or Open
+/// Screen when there is nothing to answer here), then Chat about this; Cancel and Open Screen
+/// on the right.
+fn actions(
+    ui: &mut egui::Ui,
+    prompt: &PendingPrompt,
+    handle: &str,
+    state: &mut InputPanelState,
+    enabled: bool,
+) -> Option<Answer> {
+    let answerable = prompt.supported() && prompt.input_mode == InputMode::Menu;
+    let multi = answerable && prompt.kind == Kind::MultiSelect;
+    let queued = answerable && prompt.kind == Kind::Queued;
+    let listed = |role| {
+        prompt
+            .options
+            .iter()
+            .filter(move |o| answerable && !queued && o.role == role)
+    };
+    // The free-text option to send: the first with text, else the first.
+    let text_of = |o: &PromptOption| {
+        state
+            .prompt_text
+            .get(&(handle.to_owned(), prompt.fingerprint.0.clone(), o.id))
+            .map_or("", String::as_str)
+    };
+    let free = listed(OptionRole::FreeText)
+        .find(|o| !text_of(o).trim().is_empty())
+        .or_else(|| listed(OptionRole::FreeText).next())
+        .map(|o| (o, text_of(o)));
+    let chat = listed(OptionRole::Chat).next();
+    let mut clicked = Clicked::default();
+    split_row(
+        ui,
+        &mut clicked,
+        |ui, clicked| {
+            if multi
+                && ui
+                    .add_enabled(
+                        enabled,
+                        kit::button(kit::Kind::Primary, "Submit selections"),
+                    )
+                    .clicked()
+            {
+                clicked.answer = Some(Answer::SetSelection {
+                    options: prompt
+                        .options
+                        .iter()
+                        .filter(|o| o.selected && o.role == OptionRole::Answer)
+                        .map(|o| o.id)
+                        .collect(),
+                    advance: true,
+                });
+            }
+            if queued
+                && ui
+                    .add_enabled(
+                        enabled,
+                        kit::button(kit::Kind::Primary, "Open queued question"),
+                    )
+                    .clicked()
+            {
+                clicked.answer = Some(Answer::OpenQueued);
+            }
+            if let Some((option, text)) = free {
+                let can = enabled && reachable(prompt, option) && !text.trim().is_empty();
+                let button = if multi {
+                    kit::button(kit::Kind::Secondary, "Send answer")
+                } else {
+                    kit::button(kit::Kind::Primary, "Send answer").kbd("↵")
+                };
+                if ui
+                    .add_enabled(can, button)
+                    .on_disabled_hover_text(if enabled {
+                        "Type an answer first."
+                    } else {
+                        "Answering is paused; see the note above."
+                    })
+                    .clicked()
+                {
+                    clicked.answer = Some(text_answer(prompt, option.id, text));
+                }
+            }
+            if !answerable {
+                clicked.open_screen |= kit::button(kit::Kind::Primary, "Open Screen")
+                    .icon(icons::TERMINAL_WINDOW)
+                    .show(ui)
+                    .clicked();
+            }
+            if let Some(chat) = chat {
+                let mut response = ui.add_enabled(
+                    enabled && reachable(prompt, chat),
+                    kit::button(kit::Kind::Secondary, &chat.label).icon(icons::CHAT),
+                );
+                if !chat.description.is_empty() {
+                    response = response.on_hover_text(&chat.description);
+                }
+                if response.clicked() {
+                    clicked.answer = Some(Answer::ChatAboutThis);
+                }
+            }
+        },
+        |ui, clicked| {
+            if can_cancel(prompt)
+                && ui
+                    .add_enabled(enabled, kit::button(kit::Kind::Ghost, "Cancel").small())
+                    .clicked()
+            {
+                clicked.answer = Some(Answer::Cancel);
+            }
+            if answerable {
+                clicked.open_screen |= kit::button(kit::Kind::Ghost, "Open Screen")
+                    .small()
+                    .show(ui)
+                    .clicked();
+            }
+        },
+    );
+    if clicked.open_screen {
+        state.show_screen = true;
+        state.show_scrollback = false;
+    }
+    clicked.answer
 }
 
 #[cfg(test)]
@@ -465,6 +810,7 @@ mod tests {
                 show(
                     ui,
                     Card {
+                        name: "Dwarf",
                         prompt: &prompt,
                         terminal: Some(&terminal),
                         transcript: None,
@@ -500,6 +846,7 @@ mod tests {
                         show(
                             ui,
                             Card {
+                                name: "Dwarf",
                                 prompt,
                                 terminal: Some(&terminal),
                                 transcript: None,
@@ -581,6 +928,7 @@ mod tests {
                     show(
                         ui,
                         Card {
+                            name: "Dwarf",
                             prompt: &prompt,
                             terminal: Some(&terminal),
                             transcript: None,
@@ -630,6 +978,7 @@ mod tests {
                     show(
                         ui,
                         Card {
+                            name: "Dwarf",
                             prompt,
                             terminal: Some(&terminal),
                             transcript: None,
@@ -714,6 +1063,7 @@ mod tests {
             show(
                 ui,
                 Card {
+                    name: "Dwarf",
                     prompt: &prompt,
                     terminal: Some(&terminal),
                     transcript: Some(&reference),
@@ -761,6 +1111,7 @@ mod tests {
             show(
                 ui,
                 Card {
+                    name: "Dwarf",
                     prompt: &prompt,
                     terminal: Some(&terminal),
                     transcript: None,
@@ -962,6 +1313,7 @@ mod tests {
                 show(
                     ui,
                     Card {
+                        name: "Dwarf",
                         prompt: &prompt,
                         terminal: Some(&terminal),
                         transcript: None,
@@ -1010,6 +1362,7 @@ mod tests {
                     show(
                         ui,
                         Card {
+                            name: "Dwarf",
                             prompt,
                             terminal: Some(&terminal),
                             transcript: None,
@@ -1205,5 +1558,172 @@ mod tests {
         );
         assert!(!state.answers["t1"].active);
         assert!(state.answer_status("t1", 20 + OK_STATUS_MS).is_none());
+    }
+
+    /// One frame of the card and the composer for `prompt`, as the pane draws them.
+    fn card_and_composer(
+        ctx: &egui::Context,
+        state: &mut InputPanelState,
+        prompt: &PendingPrompt,
+        screen: &ScreenUpdate,
+        events: Vec<egui::Event>,
+    ) -> (egui::FullOutput, Vec<ActionRequest>) {
+        let terminal = terminal();
+        let mut requests = vec![];
+        let mut output = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(800.0, 900.0),
+                )),
+                events,
+                ..Default::default()
+            },
+            |ui| {
+                show(
+                    ui,
+                    Card {
+                        name: "Dwarf",
+                        prompt,
+                        terminal: Some(&terminal),
+                        transcript: None,
+                        screen: Some(screen),
+                        state: &mut *state,
+                        blocked: None,
+                        max_height: 700.0,
+                        now_ms: 10,
+                        requests: &mut requests,
+                    },
+                );
+                input_area(
+                    ui,
+                    "t1",
+                    &mut *state,
+                    InputPolicy {
+                        blocked: None,
+                        composer_blocked: Some("Answer the prompt above."),
+                        raw_keys: false,
+                        prompt_live: true,
+                    },
+                    10,
+                    &mut requests,
+                );
+            },
+        );
+        output.textures_delta.clear();
+        (output, requests)
+    }
+
+    fn enter() -> egui::Event {
+        egui::Event::Key {
+            key: egui::Key::Enter,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: egui::Modifiers::NONE,
+        }
+    }
+
+    #[test]
+    fn enter_in_the_answer_field_sends_it_and_never_reaches_the_composer() {
+        for replaced in [false, true] {
+            let (mut prompt, screen) = fixture("claude-second");
+            let ctx = egui::Context::default();
+            let mut state = InputPanelState::default();
+            *state.draft_mut("t1") = "draft".into();
+            for _ in 0..3 {
+                card_and_composer(&ctx, &mut state, &prompt, &screen, vec![]);
+            }
+            let (output, _) = card_and_composer(&ctx, &mut state, &prompt, &screen, vec![]);
+            let at = text_center(&output, "Your answer").unwrap();
+            let press = |pressed| egui::Event::PointerButton {
+                pos: at,
+                button: egui::PointerButton::Primary,
+                pressed,
+                modifiers: egui::Modifiers::NONE,
+            };
+            card_and_composer(
+                &ctx,
+                &mut state,
+                &prompt,
+                &screen,
+                vec![egui::Event::PointerMoved(at), press(true)],
+            );
+            card_and_composer(&ctx, &mut state, &prompt, &screen, vec![press(false)]);
+            let typed = vec![egui::Event::Text("Teal".into())];
+            assert!(
+                card_and_composer(&ctx, &mut state, &prompt, &screen, typed)
+                    .1
+                    .is_empty()
+            );
+            if replaced {
+                prompt.fingerprint.0.push_str("replacement");
+            }
+            let (_, requests) =
+                card_and_composer(&ctx, &mut state, &prompt, &screen, vec![enter()]);
+            let answers: Vec<_> = requests
+                .iter()
+                .map(|r| match &r.action {
+                    Action::AnswerPrompt { answer, .. } => answer.clone(),
+                    other => panic!("only answers: {other:?}"),
+                })
+                .collect();
+            if replaced {
+                assert!(answers.is_empty(), "the replacement prompt got {answers:?}");
+            } else {
+                assert_eq!(
+                    answers,
+                    vec![Answer::Text {
+                        option: 3,
+                        text: "Teal".into()
+                    }]
+                );
+            }
+            assert_eq!(state.draft("t1"), "draft");
+        }
+    }
+
+    #[test]
+    fn a_click_anywhere_on_an_option_row_answers_but_a_path_link_does_not() {
+        let (mut prompt, screen) = fixture("claude-second");
+        prompt.options[1].description = "/tmp/stronghold-prompt-card/plan.md".into();
+        let terminal = terminal();
+        for (label, expected) in [
+            (
+                prompt.options[0].description.clone(),
+                vec![Answer::Choose(prompt.options[0].id)],
+            ),
+            (prompt.options[1].description.clone(), vec![]),
+            ("Chat about this".to_owned(), vec![Answer::ChatAboutThis]),
+        ] {
+            let mut state = InputPanelState::default();
+            let requests = click_label(&label, |ui| {
+                let mut requests = vec![];
+                show(
+                    ui,
+                    Card {
+                        name: "Dwarf",
+                        prompt: &prompt,
+                        terminal: Some(&terminal),
+                        transcript: None,
+                        screen: Some(&screen),
+                        state: &mut state,
+                        blocked: None,
+                        max_height: 700.0,
+                        now_ms: 10,
+                        requests: &mut requests,
+                    },
+                );
+                requests
+            });
+            let answers: Vec<_> = requests
+                .into_iter()
+                .filter_map(|r| match r.action {
+                    Action::AnswerPrompt { answer, .. } => Some(answer),
+                    _ => None,
+                })
+                .collect();
+            assert_eq!(answers, expected, "{label}");
+        }
     }
 }

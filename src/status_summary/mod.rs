@@ -288,38 +288,92 @@ fn show_status(ui: &mut eframe::egui::Ui, node: &Node, now: i64) {
     }
 }
 
-/// Chat keeps the age visible even when the global disclosure is collapsed.
+/// The dwarf pane's status line: mission and status in one quiet box. The age stays visible
+/// even when the summary is collapsed.
 pub fn show_chat(ui: &mut eframe::egui::Ui, node: &Node, now: i64, collapsed: &mut bool) {
-    use eframe::egui::{Label, RichText};
+    use crate::ui::icons;
+    use crate::ui::kit;
+    use crate::ui::tokens::{self, Weight, radius, space, ty};
+    use eframe::egui::{Align, CursorIcon, Frame, Layout, Margin, RichText, Sense, UiBuilder};
 
-    show_mission(ui, node, now, true);
-    let Some(summary) = &node.status_summary else {
+    if node.mission.is_none() && node.status_summary.is_none() {
         return;
-    };
-    ui.horizontal(|ui| {
-        let toggle = if *collapsed { "▸" } else { "▾" };
-        if ui
-            .small_button(toggle)
-            .on_hover_text(if *collapsed {
-                "Expand status summary"
-            } else {
-                "Collapse status summary"
-            })
-            .clicked()
-        {
-            *collapsed = !*collapsed;
-        }
-        ui.label(RichText::new("Status").small().strong());
-        ui.add(Label::new(RichText::new(summary.stamp(now)).small().weak()).truncate());
-    });
-    if !*collapsed {
-        crate::ui::chat::markdown_with_base(
-            ui,
-            &summary.text,
-            &|_| false,
-            node.worktree_path.as_deref().map(std::path::Path::new),
-        );
     }
+    let t = tokens::of(ui);
+    Frame::new()
+        .fill(t.p.hover)
+        .corner_radius(radius::MD)
+        .inner_margin(Margin::symmetric(12, 8))
+        .show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.spacing_mut().item_spacing.y = space::XXS;
+            if let Some(mission) = &node.mission {
+                let text = RichText::new(&mission.text)
+                    .font(ty::LABEL.resolve(ui.ctx()))
+                    .color(t.p.text);
+                crate::ui::file_links::label(ui, text, true);
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = space::XS;
+                    kit::text_line(ui, &mission.stamp(now), ty::SMALL, t.p.text_tertiary);
+                    if kit::button(kit::Kind::Ghost, "↻")
+                        .small()
+                        .show(ui)
+                        .on_hover_text("Rewrite the mission summary")
+                        .clicked()
+                    {
+                        request_mission_rewrite(node);
+                    }
+                });
+                if node.status_summary.is_some() {
+                    ui.add_space(space::SM);
+                }
+            }
+            let Some(summary) = &node.status_summary else {
+                return;
+            };
+            // The whole line toggles the summary; the caret only shows which way.
+            let (glyph, hover) = if *collapsed {
+                (icons::CARET_RIGHT, "Expand status summary")
+            } else {
+                (icons::CARET_DOWN, "Collapse status summary")
+            };
+            let toggle = ui
+                .scope_builder(UiBuilder::new().sense(Sense::click()), |ui| {
+                    ui.style_mut().interaction.selectable_labels = false;
+                    ui.horizontal(|ui| {
+                        ui.spacing_mut().item_spacing.x = space::SM;
+                        kit::icon_text(ui, icons::SPARKLE, 13.0, t.p.accent_text);
+                        kit::text_line(
+                            ui,
+                            "Status",
+                            ty::SMALL.weight(Weight::Semibold),
+                            t.p.text_secondary,
+                        );
+                        ui.spacing_mut().item_spacing.x = space::XS;
+                        kit::text_line(ui, "·", ty::SMALL, t.p.text_tertiary);
+                        kit::text_line(ui, &summary.stamp(now), ty::SMALL, t.p.text_tertiary);
+                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                            kit::icon_text(ui, glyph, 14.0, t.p.text_tertiary);
+                        });
+                    });
+                })
+                .response
+                .on_hover_cursor(CursorIcon::PointingHand)
+                .on_hover_text(hover);
+            if toggle.clicked() {
+                *collapsed = !*collapsed;
+            }
+            if !*collapsed {
+                // Markdown wraps rows at the control height; here a row is one line of text.
+                ui.spacing_mut().interact_size.y = ty::UI.line_height.unwrap_or(18.0);
+                crate::ui::chat::markdown_with_base(
+                    ui,
+                    &summary.text,
+                    &|_| false,
+                    node.worktree_path.as_deref().map(std::path::Path::new),
+                );
+            }
+        });
 }
 
 fn show_mission(ui: &mut eframe::egui::Ui, node: &Node, now: i64, rewrite: bool) {
@@ -335,12 +389,18 @@ fn show_mission(ui: &mut eframe::egui::Ui, node: &Node, now: i64, rewrite: bool)
                 .small_button(RichText::new("↻").weak())
                 .on_hover_text("Rewrite the mission summary")
                 .clicked()
-            && let Some(handle) = &node.terminal_handle
         {
-            let root = crate::claude::hook::data_dir().join("status-summaries");
-            if let Err(e) = mission::update(&root, handle, |c| c.requested = true) {
-                log::warn!("mission rewrite request: {e}");
-            }
+            request_mission_rewrite(node);
         }
     });
+}
+
+fn request_mission_rewrite(node: &Node) {
+    let Some(handle) = &node.terminal_handle else {
+        return;
+    };
+    let root = crate::claude::hook::data_dir().join("status-summaries");
+    if let Err(e) = mission::update(&root, handle, |c| c.requested = true) {
+        log::warn!("mission rewrite request: {e}");
+    }
 }

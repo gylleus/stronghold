@@ -218,38 +218,8 @@ fn main() {
             egui::Theme::Dark
         });
         let size = [width, 900];
-        let inputs: Vec<_> = (0..12)
-            .map(|frame| {
-                let events = if (screen_tab || name == "back-to-chat") && (3..6).contains(&frame) {
-                    let pos = egui::pos2(if screen_tab { 98.0 } else { 33.0 }, 54.0);
-                    vec![if frame == 3 {
-                        egui::Event::PointerMoved(pos)
-                    } else {
-                        egui::Event::PointerButton {
-                            pos,
-                            button: egui::PointerButton::Primary,
-                            pressed: frame == 4,
-                            modifiers: egui::Modifiers::NONE,
-                        }
-                    }]
-                } else if scroll && frame == 7 {
-                    vec![
-                        egui::Event::PointerMoved(egui::pos2(width as f32 / 2.0, 500.0)),
-                        egui::Event::MouseWheel {
-                            unit: egui::MouseWheelUnit::Point,
-                            delta: egui::vec2(0.0, -20000.0),
-                            modifiers: egui::Modifiers::NONE,
-                            phase: egui::TouchPhase::Move,
-                        },
-                    ]
-                } else {
-                    vec![]
-                };
-                headless::input(size, frame as f64 / 10.0, events)
-            })
-            .collect();
         let path = format!("{out}/{name}.png");
-        gpu.capture(&ctx, size, inputs, &path, |ui| {
+        let mut draw = |ui: &mut egui::Ui| {
             egui::CentralPanel::default().show(ui, |ui| {
                 let response = ui::terminal::terminal_panel(
                     ui,
@@ -269,7 +239,32 @@ fn main() {
                 );
                 assert!(response.requests.is_empty(), "capture never sends input");
             });
-        });
+        };
+        let mut capture = headless::Capture::new(&gpu, &ctx, size);
+        let mut time = 0.0;
+        for frame in 0..12 {
+            // The tab is found by its text, so the click follows the header's layout.
+            if frame == 3 && (screen_tab || name == "back-to-chat") {
+                capture.click(if screen_tab { "Screen" } else { "Chat" }, &mut draw);
+                time += 0.4;
+            }
+            let events = if scroll && frame == 7 {
+                vec![
+                    egui::Event::PointerMoved(egui::pos2(width as f32 / 2.0, 500.0)),
+                    egui::Event::MouseWheel {
+                        unit: egui::MouseWheelUnit::Point,
+                        delta: egui::vec2(0.0, -20000.0),
+                        modifiers: egui::Modifiers::NONE,
+                        phase: egui::TouchPhase::Move,
+                    },
+                ]
+            } else {
+                vec![]
+            };
+            capture.frame(headless::input(size, time, events), &mut draw);
+            time += 0.1;
+        }
+        capture.save(&path);
         assert_eq!(state.show_screen, screen_tab, "tab interaction: {name}");
         println!(
             "{name}: {} → {path}",
