@@ -221,7 +221,8 @@ fn ruling(out: &str) {
         let path = format!("{out}/ruling-automatic-sends-{name}.png");
         let mut capture = headless::Capture::new(&gpu, &ctx, SIZE);
         capture.click("History", &mut draw);
-        capture.idle(0.3, &mut draw);
+        // Past the 600 ms cooldown a tab click arms, so buttons draw enabled.
+        capture.idle(0.8, &mut draw);
         capture.save(&path);
         println!("{path}");
     }

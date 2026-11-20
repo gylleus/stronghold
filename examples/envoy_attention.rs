@@ -343,16 +343,18 @@ fn binding(created_ms: i64) -> Request {
 }
 
 fn send(status: auto_reply::Status, at_ms: i64) -> auto_reply::Record {
-    serde_json::from_value(serde_json::json!({
-        "draft_id": format!("auto-{at_ms}"), "event_id": format!("{CHANNEL}:{ROOT}"),
-        "conversation": CHANNEL, "thread_root": ROOT, "asker": "U123", "asker_name": "Avery",
-        "asker_is_bot": false, "question": "Which branch has the fixture build?",
-        "text": "The fixture build is on release/fixtures.", "sources": [],
-        "thread_link": format!("https://example.slack.com/archives/{CHANNEL}/p1790000000000001"),
-        "status": status, "created_ms": at_ms, "updated_ms": at_ms, "notified": true,
-        "reason": null,
-    }))
-    .unwrap()
+    auto_reply::Record {
+        draft_id: format!("auto-{at_ms}"),
+        conversation: CHANNEL.into(),
+        asker_name: "Avery".into(),
+        question: "Which branch has the fixture build?".into(),
+        text: "The fixture build is on release/fixtures.".into(),
+        thread_link: format!("https://example.slack.com/archives/{CHANNEL}/p1790000000000001"),
+        status,
+        created_ms: at_ms,
+        updated_ms: at_ms,
+        ..Default::default()
+    }
 }
 
 fn triage_record(at_ms: i64) -> triage::Record {
@@ -415,7 +417,8 @@ fn main() {
                 if let Some(label) = scene.click {
                     capture.click(label, &mut draw);
                 }
-                capture.idle(0.3, &mut draw);
+                // Past the 600 ms cooldown a tab click arms, so buttons draw enabled.
+                capture.idle(0.8, &mut draw);
                 capture.save(&format!("{out}/{name}-{theme_name}-{}.png", size[0]));
             }
         }

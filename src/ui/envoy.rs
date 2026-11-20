@@ -98,10 +98,34 @@ impl Tab {
 struct View<'a> {
     drafts: &'a [Draft],
     inbox: &'a Inbox,
+    /// The panel's requests and automatic sends, lent for the frame so cards can borrow the panel.
+    requests: &'a [Request],
+    records: &'a [auto_reply::Record],
     items: &'a PanelItems,
+    counts: [usize; 3],
     dry_run: bool,
     ready: bool,
     expand_all: Option<bool>,
+}
+
+impl View<'_> {
+    fn drafts(&self) -> impl DoubleEndedIterator<Item = &Draft> {
+        self.drafts
+            .iter()
+            .filter(|d| self.items.drafts.contains(&d.id))
+    }
+
+    fn requests(&self) -> impl Iterator<Item = &Request> {
+        self.requests
+            .iter()
+            .filter(|r| self.items.requests.contains(&r.id))
+    }
+
+    fn sends(&self, tab: Tab) -> impl Iterator<Item = &auto_reply::Record> {
+        self.records
+            .iter()
+            .filter(move |r| record_tab(r, self.drafts) == Some(tab))
+    }
 }
 
 #[derive(Default)]
@@ -129,7 +153,6 @@ pub struct DraftsPanel {
     missing_draft: bool,
     /// A draft paused this frame; it may move tabs, and the pane follows it.
     follow_draft: Option<String>,
-    scroll_top: bool,
 }
 
 impl DraftsPanel {
@@ -236,60 +259,40 @@ impl DraftsPanel {
         }
     }
 
-    fn items(&self, tab: Tab, drafts: &[Draft], inbox: &Inbox) -> PanelItems {
+    /// Every request, draft and open event, sorted into its tab.
+    fn classify(&self, drafts: &[Draft], inbox: &Inbox) -> [PanelItems; 3] {
         let draft_ids = drafts.iter().map(|d| d.id.as_str()).collect();
-        PanelItems {
-            requests: self
+        let mut tabs = <[PanelItems; 3]>::default();
+        for request in &self.requests {
+            tabs[self.request_tab(request, &draft_ids) as usize]
                 .requests
-                .iter()
-                .filter(|r| self.request_tab(r, &draft_ids) == tab)
-                .map(|r| r.id.clone())
-                .collect(),
-            drafts: drafts
-                .iter()
-                .filter(|d| self.draft_tab(d) == tab)
-                .map(|d| d.id.clone())
-                .collect(),
-            events: if tab == Tab::Waiting {
-                inbox.open_events().map(|e| e.id()).collect()
-            } else {
-                Vec::new()
-            },
+                .push(request.id.clone());
         }
+        for draft in drafts {
+            tabs[self.draft_tab(draft) as usize]
+                .drafts
+                .push(draft.id.clone());
+        }
+        tabs[Tab::Waiting as usize].events = inbox.open_events().map(|e| e.id()).collect();
+        tabs
     }
 
-    fn count(&self, tab: Tab, drafts: &[Draft], inbox: &Inbox) -> usize {
-        self.items(tab, drafts, inbox).len()
-            + self
-                .auto_replies
-                .iter()
-                .filter(|r| record_tab(r, drafts) == Some(tab))
-                .count()
-    }
-
-    /// The shown tab's requests, cloned so their cards can borrow the panel.
-    fn tab_requests(&self, items: &PanelItems) -> Vec<Request> {
-        self.requests
+    /// Each tab's items plus its automatic-send records.
+    fn counts(&self, tabs: &[PanelItems; 3], drafts: &[Draft]) -> [usize; 3] {
+        let mut counts = tabs.each_ref().map(PanelItems::len);
+        for tab in self
+            .auto_replies
             .iter()
-            .filter(|r| items.requests.contains(&r.id))
-            .cloned()
-            .collect()
-    }
-
-    fn clear_items(&self, drafts: &[Draft], inbox: &Inbox) -> PanelItems {
-        let mut items = self.items(self.tab, drafts, inbox);
-        items.drafts.retain(|id| {
-            !drafts.iter().any(|d| {
-                d.id == *id
-                    && d.kind == DraftKind::LedgerProposal
-                    && d.status == DraftStatus::Approved
-            })
-        });
-        items
+            .filter_map(|r| record_tab(r, drafts))
+        {
+            counts[tab as usize] += 1;
+        }
+        counts
     }
 
     pub fn confirm_clear(&mut self, drafts: &[Draft], inbox: &Inbox) {
-        self.clear_confirmation = Some((self.tab, self.clear_items(drafts, inbox)));
+        let items = clearable(&self.classify(drafts, inbox)[self.tab as usize], drafts);
+        self.clear_confirmation = Some((self.tab, items));
     }
 
     pub fn set_dismissed_requests(&mut self, requests: BTreeSet<String>) {
@@ -327,9 +330,10 @@ impl DraftsPanel {
         self.missing_draft = false;
     }
 
-    fn switch_tab(&mut self, tab: Tab) {
+    /// Arms the cooldown: the new tab's buttons appear under the pointer.
+    fn switch_tab(&mut self, tab: Tab, now: f64) {
         self.tab = tab;
-        self.scroll_top = true;
+        self.last_action_at = Some(now);
         self.highlighted_draft = None;
         self.scroll_to_draft = false;
         self.missing_draft = false;
@@ -396,7 +400,6 @@ impl DraftsPanel {
         {
             self.tab = self.draft_tab(draft);
         }
-        let shown = self.tab;
         self.edits.retain(|id, _| {
             drafts
                 .iter()
@@ -429,25 +432,22 @@ impl DraftsPanel {
         if self.missing_draft {
             ui.label("This draft is no longer available.");
         }
-        let counts = Tab::ALL.map(|tab| self.count(tab, drafts, inbox));
-        let can_clear = self.clear_items(drafts, inbox).len() > 0;
+        let tabs = self.classify(drafts, inbox);
+        let counts = self.counts(&tabs, drafts);
+        let can_clear = clearable(&tabs[self.tab as usize], drafts).len() > 0;
         let (tab, pick) = tab_row(ui, self.tab, counts, can_clear, self.auto_reply_enabled);
         if let Some(tab) = tab {
-            self.switch_tab(tab);
+            self.switch_tab(tab, now);
         }
         let mut expand_all = None;
-        if pick.is_some() {
-            self.last_action_at = Some(now);
-        }
+        let picked = pick.is_some();
         match pick {
-            Some(HeaderPick::Adopt) => action = Some(DraftAction::Adopt),
+            Some(HeaderPick::Action(picked)) => action = Some(picked),
             Some(HeaderPick::Expand(open)) => expand_all = Some(open),
-            Some(HeaderPick::HideHandled) => action = Some(DraftAction::ClearHandled),
-            Some(HeaderPick::TurnOffAutoSend) => action = Some(DraftAction::TurnOffAutoReply),
             Some(HeaderPick::Clear) => self.confirm_clear(drafts, inbox),
             None => {}
         }
-        let items = self.items(self.tab, drafts, inbox);
+        let items = &tabs[self.tab as usize];
         if let Some(open) = expand_all {
             for (kind, ids) in [
                 ("request", &items.requests),
@@ -497,65 +497,63 @@ impl DraftsPanel {
             });
         }
         ui.separator();
+        let requests = std::mem::take(&mut self.requests);
+        let records = std::mem::take(&mut self.auto_replies);
         let view = View {
             drafts,
             inbox,
-            items: &items,
+            requests: &requests,
+            records: &records,
+            items,
+            counts,
             dry_run,
             ready,
             expand_all,
         };
-        let mut area = egui::ScrollArea::vertical().id_salt("envoy");
-        if std::mem::take(&mut self.scroll_top) {
-            area = area.vertical_scroll_offset(0.0);
-        }
-        let body = area
+        let body = egui::ScrollArea::vertical()
+            .id_salt(("envoy", self.tab))
             .show(ui, |ui| match self.tab {
-                Tab::NeedsYou => self.needs_you(ui, &view, counts),
+                Tab::NeedsYou => self.needs_you(ui, &view),
                 Tab::Waiting => self.waiting(ui, &view),
                 Tab::History => self.history(ui, &view),
             })
             .inner;
+        self.requests = requests;
+        self.auto_replies = records;
         action = body.or(action);
         if let Some(DraftAction::Pause(id)) = &action {
             self.follow_draft = Some(id.clone());
         }
-        if action.is_some() || self.tab != shown {
+        if action.is_some() || picked {
             self.last_action_at = Some(now);
         }
         action
     }
 
-    fn needs_you(&mut self, ui: &mut Ui, view: &View, counts: [usize; 3]) -> Option<DraftAction> {
+    fn needs_you(&mut self, ui: &mut Ui, view: &View) -> Option<DraftAction> {
         let mut action = None;
-        let mut drafts: Vec<_> = view
-            .drafts
-            .iter()
-            .filter(|d| view.items.drafts.contains(&d.id))
-            .collect();
+        let mut drafts: Vec<_> = view.drafts().collect();
         drafts.sort_by_key(|d| !matches!(d.status, DraftStatus::Pending | DraftStatus::Failed));
         for draft in drafts {
-            action = self.live_draft_card(ui, view, draft).or(action);
+            action = self.draft_card(ui, view, draft).or(action);
         }
-        for request in self.tab_requests(view.items) {
-            action = self.request_card(ui, view, &request).or(action);
+        for request in view.requests() {
+            action = self.request_card(ui, view, request).or(action);
         }
-        if counts[0] == 0 {
+        if view.counts[Tab::NeedsYou as usize] == 0 {
             ui.strong("Nothing needs you.");
         }
-        self.hidden_line(ui, counts[1], counts[2]);
+        self.hidden_line(ui, view.counts);
         action
     }
 
     /// "Hidden: N waiting · M handled", each nonzero part a link to its tab.
-    fn hidden_line(&mut self, ui: &mut Ui, waiting: usize, handled: usize) {
-        let parts: Vec<_> = [
-            (Tab::Waiting, waiting, "waiting"),
-            (Tab::History, handled, "handled"),
-        ]
-        .into_iter()
-        .filter(|(_, n, _)| *n > 0)
-        .collect();
+    fn hidden_line(&mut self, ui: &mut Ui, counts: [usize; 3]) {
+        let parts: Vec<_> = [(Tab::Waiting, "waiting"), (Tab::History, "handled")]
+            .into_iter()
+            .map(|(tab, word)| (tab, counts[tab as usize], word))
+            .filter(|(_, n, _)| *n > 0)
+            .collect();
         if parts.is_empty() {
             return;
         }
@@ -566,7 +564,7 @@ impl DraftsPanel {
                     ui.weak("·");
                 }
                 if ui.link(format!("{n} {word}")).clicked() {
-                    self.switch_tab(tab);
+                    self.switch_tab(tab, ui.input(|i| i.time));
                 }
             }
         });
@@ -574,36 +572,27 @@ impl DraftsPanel {
 
     fn waiting(&mut self, ui: &mut Ui, view: &View) -> Option<DraftAction> {
         let mut action = None;
-        let drafts: Vec<_> = view
-            .drafts
-            .iter()
-            .filter(|d| view.items.drafts.contains(&d.id))
-            .collect();
+        let drafts: Vec<_> = view.drafts().collect();
         if !drafts.is_empty() {
             widgets::section_label(ui, "Drafts");
         }
         for draft in drafts {
-            action = self.live_draft_card(ui, view, draft).or(action);
+            action = self.draft_card(ui, view, draft).or(action);
         }
-        let mut sends: Vec<_> = self
-            .auto_replies
-            .iter()
-            .filter(|r| record_tab(r, view.drafts) == Some(Tab::Waiting))
-            .collect();
+        let mut sends: Vec<_> = view.sends(Tab::Waiting).collect();
         sends.sort_by_key(|r| std::cmp::Reverse(r.updated_ms));
         if !sends.is_empty() {
             widgets::section_label(ui, "Automatic sends");
         }
-        for record in &sends {
+        for record in sends {
             auto_send_record(ui, record);
         }
-        let empty = view.items.len() + sends.len() == 0;
-        let requests = self.tab_requests(view.items);
+        let requests: Vec<_> = view.requests().collect();
         if !requests.is_empty() {
             widgets::section_label(ui, "Requests");
             ui.weak("Sent requests stay here so the Envoy can route replies to their dwarf.");
         }
-        for request in &requests {
+        for request in requests {
             action = self.request_card(ui, view, request).or(action);
         }
         if !view.items.events.is_empty() {
@@ -617,7 +606,7 @@ impl DraftsPanel {
             )
             .or(action);
         }
-        if empty {
+        if view.counts[Tab::Waiting as usize] == 0 {
             ui.weak("Nothing is waiting.");
         }
         action
@@ -630,31 +619,21 @@ impl DraftsPanel {
             Request(&'a Request),
             Send(&'a auto_reply::Record),
         }
-        let requests = self.tab_requests(view.items);
-        let sends: Vec<_> = self
-            .auto_replies
-            .iter()
-            .filter(|r| record_tab(r, view.drafts) == Some(Tab::History))
-            .cloned()
-            .collect();
         let mut entries: Vec<(Option<i64>, Finished)> = view
-            .drafts
-            .iter()
+            .drafts()
             .rev()
-            .filter(|d| view.items.drafts.contains(&d.id))
             .map(|d| (Some(d.updated_ms), Finished::Draft(d)))
-            .chain(requests.iter().map(|r| {
+            .chain(view.requests().map(|r| {
                 let (created, updated) = request_times(r, view.drafts);
                 (updated.or(created), Finished::Request(r))
             }))
             .chain(
-                sends
-                    .iter()
+                view.sends(Tab::History)
                     .map(|r| (Some(r.updated_ms), Finished::Send(r))),
             )
             .collect();
         entries.sort_by_key(|(at, _)| std::cmp::Reverse(*at));
-        if entries.is_empty() {
+        if view.counts[Tab::History as usize] == 0 {
             ui.weak("No history yet.");
         }
         let mut action = None;
@@ -666,7 +645,7 @@ impl DraftsPanel {
                 shown_day = Some(day);
             }
             action = match entry {
-                Finished::Draft(draft) => self.history_draft(ui, view, draft),
+                Finished::Draft(draft) => self.draft_card(ui, view, draft),
                 Finished::Request(request) => self.request_card(ui, view, request),
                 Finished::Send(record) => {
                     auto_send_record(ui, record);
@@ -679,27 +658,32 @@ impl DraftsPanel {
         action
     }
 
-    /// A collapsible draft card on Needs you or Waiting.
-    fn live_draft_card(&mut self, ui: &mut Ui, view: &View, draft: &Draft) -> Option<DraftAction> {
+    /// Collapsible on Needs you and Waiting; on History, a decision with its times.
+    fn draft_card(&mut self, ui: &mut Ui, view: &View, draft: &Draft) -> Option<DraftAction> {
         let mut action = None;
-        let highlighted = self.highlighted_draft.as_deref() == Some(&draft.id);
+        let live = self.tab != Tab::History;
         let attention = self.tab == Tab::NeedsYou;
+        let highlighted = self.highlighted_draft.as_deref() == Some(&draft.id);
         ui.push_id(&draft.id, |ui| {
             let frame = if highlighted {
                 selected_frame(ui)
-            } else {
+            } else if live {
                 egui::Frame::group(ui.style())
+            } else {
+                egui::Frame::NONE
             };
             let card = frame.show(ui, |ui| {
-                if !item_header(
-                    ui,
-                    &mut self.expansion,
-                    format!("draft:{}", draft.id),
-                    &draft_summary(draft, view.inbox),
-                    (Some(draft.created_ms), Some(draft.updated_ms)),
-                    attention,
-                    view.expand_all,
-                ) {
+                if live
+                    && !item_header(
+                        ui,
+                        &mut self.expansion,
+                        format!("draft:{}", draft.id),
+                        &draft_summary(draft, view.inbox),
+                        (Some(draft.created_ms), Some(draft.updated_ms)),
+                        attention,
+                        view.expand_all,
+                    )
+                {
                     return;
                 }
                 if highlighted {
@@ -709,60 +693,37 @@ impl DraftsPanel {
                     action = self.pending_card(ui, draft, view.inbox, view.dry_run, view.ready);
                     return;
                 }
-                decided_card(ui, draft, view.inbox, false);
+                decided_card(ui, draft, view.inbox, !live);
                 if let Some(error) = self.errors.get(&draft.id) {
                     ui.colored_label(ui.visuals().error_fg_color, error);
                 }
                 ui.horizontal_wrapped(|ui| {
-                    if ui
-                        .button("Hide")
-                        .on_hover_text("Move this item to History")
-                        .clicked()
+                    if live
+                        && ui
+                            .button("Hide")
+                            .on_hover_text("Move this item to History")
+                            .clicked()
                     {
                         action = Some(DraftAction::DismissDraft(draft.id.clone()));
                     }
-                    ui.add_space(12.0);
-                    if delete_button(ui, view.ready, "Permanently delete this draft") {
+                    if live {
+                        ui.add_space(12.0);
+                    }
+                    let writing = draft.kind == DraftKind::LedgerProposal
+                        && draft.status == DraftStatus::Approved;
+                    if delete_button(ui, view.ready && !writing, "Permanently delete this draft") {
                         action = Some(DraftAction::DeleteDraft(draft.id.clone()));
                     }
                 });
             });
             self.scroll_to_highlight(&card.response, highlighted);
+            if !live {
+                ui.separator();
+            }
         });
-        ui.add_space(8.0);
-        action
-    }
-
-    fn history_draft(&mut self, ui: &mut Ui, view: &View, draft: &Draft) -> Option<DraftAction> {
-        let mut action = None;
-        let highlighted = self.highlighted_draft.as_deref() == Some(&draft.id);
-        ui.push_id(&draft.id, |ui| {
-            let frame = if highlighted {
-                selected_frame(ui)
-            } else {
-                egui::Frame::NONE
-            };
-            let card = frame.show(ui, |ui| {
-                if highlighted {
-                    ui.strong("Selected draft");
-                }
-                decided_card(ui, draft, view.inbox, true);
-                if let Some(error) = self.errors.get(&draft.id) {
-                    ui.colored_label(ui.visuals().error_fg_color, error);
-                }
-                if delete_button(
-                    ui,
-                    view.ready
-                        && !(draft.kind == DraftKind::LedgerProposal
-                            && draft.status == DraftStatus::Approved),
-                    "Permanently delete this decision from history",
-                ) {
-                    action = Some(DraftAction::DeleteDraft(draft.id.clone()));
-                }
-            });
-            self.scroll_to_highlight(&card.response, highlighted);
-            ui.separator();
-        });
+        if live {
+            ui.add_space(8.0);
+        }
         action
     }
 
@@ -1056,10 +1017,8 @@ impl DraftsPanel {
 }
 
 enum HeaderPick {
-    Adopt,
+    Action(DraftAction),
     Expand(bool),
-    HideHandled,
-    TurnOffAutoSend,
     Clear,
 }
 
@@ -1071,13 +1030,14 @@ fn tab_row(
     can_clear: bool,
     auto_send: bool,
 ) -> (Option<Tab>, Option<HeaderPick>) {
-    let counts = counts.map(|n| n.to_string());
+    let texts = counts.map(|n| n.to_string());
     let tabs: Vec<_> = Tab::ALL
         .iter()
-        .zip(&counts)
-        .map(|(tab, n)| {
-            let shown = *tab != Tab::History && n != "0";
-            (tab.label(), shown.then_some(n.as_str()))
+        .zip(counts)
+        .zip(&texts)
+        .map(|((tab, n), text)| {
+            let shown = *tab != Tab::History && n > 0;
+            (tab.label(), shown.then_some(text.as_str()))
         })
         .collect();
     let live = selected != Tab::History;
@@ -1097,7 +1057,7 @@ fn tab_row(
                         if deliberate_click(&menu_item(ui, "Pick up open threads", true).on_hover_text(
                             "Add existing Slack thread subscriptions that the Envoy is not tracking",
                         )) {
-                            pick = Some(HeaderPick::Adopt);
+                            pick = Some(HeaderPick::Action(DraftAction::Adopt));
                         }
                         for (label, open) in [("Expand all", true), ("Collapse all", false)] {
                             if menu_item(ui, label, live).clicked() {
@@ -1107,14 +1067,14 @@ fn tab_row(
                         if menu_item(ui, "Hide handled items", live).on_hover_text(
                             "Hide handled items without stopping reply watches. Pending drafts stay; requests return when something changes."
                         ).clicked() {
-                            pick = Some(HeaderPick::HideHandled);
+                            pick = Some(HeaderPick::Action(DraftAction::ClearHandled));
                         }
                         if menu_item(ui, "Turn off auto-send", auto_send)
                             .on_hover_text("Turns off the ruling, automatic factual answers, dwarves' automatic asks and fact-finders; running fact-finders stop.")
                             .on_disabled_hover_text("Auto-send is off")
                             .clicked()
                         {
-                            pick = Some(HeaderPick::TurnOffAutoSend);
+                            pick = Some(HeaderPick::Action(DraftAction::TurnOffAutoReply));
                         }
                         if deliberate_click(
                             &menu_item(ui, "Clear this tab…", can_clear)
@@ -1130,7 +1090,6 @@ fn tab_row(
     (clicked.map(|i| Tab::ALL[i]), pick)
 }
 
-/// One ⋯ menu entry.
 fn menu_item(ui: &mut Ui, label: &str, enabled: bool) -> egui::Response {
     ui.add_enabled_ui(enabled, |ui| {
         kit::row(
@@ -1147,6 +1106,17 @@ fn menu_item(ui: &mut Ui, label: &str, enabled: bool) -> egui::Response {
         )
     })
     .inner
+}
+
+/// `items` without approved Ledger entries, which are still being written.
+fn clearable(items: &PanelItems, drafts: &[Draft]) -> PanelItems {
+    let mut items = items.clone();
+    items.drafts.retain(|id| {
+        !drafts.iter().any(|d| {
+            d.id == *id && d.kind == DraftKind::LedgerProposal && d.status == DraftStatus::Approved
+        })
+    });
+    items
 }
 
 /// A reserved send shows as its draft while the draft exists.
@@ -1759,12 +1729,12 @@ fn draft_state(draft: &Draft) -> &'static str {
 fn request_actions(
     ui: &mut Ui,
     request: &crate::envoy::requests::Request,
-    inbox_tab: bool,
+    live: bool,
     ready: bool,
 ) -> Option<DraftAction> {
     let mut action = None;
     ui.horizontal_wrapped(|ui| {
-        if inbox_tab {
+        if live {
             if let Some(proposal) = &request.binding_proposal {
                 ui.push_id(proposal.id, |ui| {
                     for (label, accept) in [("Yes, route here", true), ("No", false)] {
@@ -2212,7 +2182,12 @@ mod tests {
         h.drafts[0].status = DraftStatus::Approved;
         h.click("History");
         assert!(h.visible("Sending · ledger-fixture"));
-        assert!(h.panel.clear_items(&h.drafts, &h.inbox).drafts.is_empty());
+        let tabs = h.panel.classify(&h.drafts, &h.inbox);
+        assert!(
+            clearable(&tabs[Tab::History as usize], &h.drafts)
+                .drafts
+                .is_empty()
+        );
         assert!(h.click("Delete").is_none());
     }
 
@@ -2858,8 +2833,8 @@ mod tests {
         ];
         h.panel.set_auto_replies(&records, true);
         let mut seen: HashMap<String, Vec<Tab>> = HashMap::new();
-        for tab in Tab::ALL {
-            let items = h.panel.items(tab, &h.drafts, &h.inbox);
+        let tabs = h.panel.classify(&h.drafts, &h.inbox);
+        for (tab, items) in Tab::ALL.into_iter().zip(&tabs) {
             for id in items
                 .requests
                 .iter()
@@ -2887,9 +2862,7 @@ mod tests {
         assert_eq!(seen.len(), expected.len());
         let record_tabs: Vec<_> = records.iter().map(|r| record_tab(r, &h.drafts)).collect();
         assert_eq!(record_tabs, [None, Some(Tab::Waiting), Some(Tab::History)]);
-        assert_eq!(h.panel.count(Tab::NeedsYou, &h.drafts, &h.inbox), 3);
-        assert_eq!(h.panel.count(Tab::Waiting, &h.drafts, &h.inbox), 5);
-        assert_eq!(h.panel.count(Tab::History, &h.drafts, &h.inbox), 3);
+        assert_eq!(h.panel.counts(&tabs, &h.drafts), [3, 5, 3]);
         let pill = needs::collect(
             &needs::NeedsInputs {
                 drafts: &h.drafts,
@@ -2987,13 +2960,6 @@ mod tests {
 
     #[test]
     fn keyboard_activation_of_pick_up_and_clear_menu_rows_does_nothing() {
-        let key = |key, pressed| egui::Event::Key {
-            key,
-            physical_key: None,
-            pressed,
-            repeat: false,
-            modifiers: egui::Modifiers::NONE,
-        };
         for label in ["Pick up open threads", "Clear this tab…"] {
             let mut h = Harness::new(vec![reply()]);
             h.click(&icons::DOTS.to_string());
@@ -3045,35 +3011,17 @@ mod tests {
         h.menu("Collapse all");
         assert!(!h.has_send_button());
         h.menu("Expand all");
-        let t = h.time;
-        let at = text_center(&h.frame_at(t + 0.1, vec![]).0, "Send").unwrap();
-        h.frame_at(
-            t + 0.2,
-            vec![egui::Event::PointerMoved(at), press(at, true)],
-        );
         assert!(
-            h.frame_at(t + 0.3, vec![press(at, false)]).1.is_none(),
+            h.quick_click("Send").is_none(),
             "a menu pick arms the cooldown"
         );
         h.panel.set_auto_replies(&[], false);
         assert!(h.menu("Turn off auto-send").is_none());
-        h.frame(vec![egui::Event::Key {
-            key: egui::Key::Escape,
-            physical_key: None,
-            pressed: true,
-            repeat: false,
-            modifiers: egui::Modifiers::NONE,
-        }]);
+        h.frame(vec![key(egui::Key::Escape, true)]);
         assert!(h.menu("Clear this tab…").is_none());
         assert!(h.visible("Delete 1 item?"));
-        let t = h.time;
-        let at = text_center(&h.frame_at(t + 0.1, vec![]).0, "Yes, clear").unwrap();
-        h.frame_at(
-            t + 0.2,
-            vec![egui::Event::PointerMoved(at), press(at, true)],
-        );
         assert!(
-            h.frame_at(t + 0.3, vec![press(at, false)]).1.is_none(),
+            h.quick_click("Yes, clear").is_none(),
             "Yes, clear waits out the cooldown"
         );
         assert_eq!(
@@ -3158,6 +3106,18 @@ mod tests {
                 .unwrap_or_else(|| panic!("missing {label}"));
             self.frame(vec![egui::Event::PointerMoved(at), press(at, true)]);
             self.frame(vec![press(at, false)]).1
+        }
+
+        /// Clicks `label` 0.3 s after the last frame, inside a cooldown that frame armed.
+        fn quick_click(&mut self, label: &str) -> Option<DraftAction> {
+            let t = self.time;
+            let at = text_center(&self.frame_at(t + 0.1, vec![]).0, label)
+                .unwrap_or_else(|| panic!("missing {label}"));
+            self.frame_at(
+                t + 0.2,
+                vec![egui::Event::PointerMoved(at), press(at, true)],
+            );
+            self.frame_at(t + 0.3, vec![press(at, false)]).1
         }
 
         /// Picks `item` from the ⋯ menu.
@@ -3860,6 +3820,16 @@ mod tests {
             }
         }
         output.shapes.iter().find_map(|c| walk(&c.shape, label))
+    }
+
+    fn key(key: egui::Key, pressed: bool) -> egui::Event {
+        egui::Event::Key {
+            key,
+            physical_key: None,
+            pressed,
+            repeat: false,
+            modifiers: egui::Modifiers::NONE,
+        }
     }
 
     fn press(at: egui::Pos2, pressed: bool) -> egui::Event {
