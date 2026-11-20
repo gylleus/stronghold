@@ -298,6 +298,54 @@ pub fn codex_launch(
     }
 }
 
+fn terminals(backend: &mut OrcaBackend) -> Result<Vec<crate::orca::Terminal>> {
+    let list: crate::orca::TerminalList = serde_json::from_value(backend.orca(
+        &crate::orca::commands::terminal_list_args(),
+        Duration::from_secs(30),
+    )?)?;
+    ensure!(!list.truncated, "Orca's terminal list is incomplete");
+    Ok(list.terminals)
+}
+
+/// Whether `saved`'s session still shows among `terminals`, including before it registers.
+fn live(saved: &Saved, terminals: &[crate::orca::Terminal]) -> bool {
+    terminals
+        .iter()
+        .any(|t| in_home(t) || Some(&t.handle) == saved.handle.as_ref())
+}
+
+/// Removes an ended session's record, noting a missing report. False when a launch holds the
+/// lock or a newer run replaced the record.
+fn retire(root: &Path, saved: &Saved) -> Result<bool> {
+    let guard = lock(root)?;
+    if guard.try_lock().is_err() || load(root)?.as_ref().map(|s| &s.run_id) != Some(&saved.run_id) {
+        return Ok(false);
+    }
+    let report = root.join("reports").join(format!("{}.json", saved.run_id));
+    if !report.exists() {
+        crate::schedule::Run {
+            at_ms: crate::control::server::now_ms(),
+            summary: "Lorekeeper ended without a report".into(),
+        }
+        .append(&root.join("runs.jsonl"))?;
+    }
+    std::fs::remove_file(root.join("session.json"))?;
+    Ok(true)
+}
+
+/// The app's liveness check for a process without the app: true while the recorded session
+/// still runs; once Orca no longer lists it, its record is retired.
+pub(super) fn settle(paths: &Paths) -> Result<bool> {
+    let root = paths.root();
+    let Some(saved) = load(&root)? else {
+        return Ok(false);
+    };
+    if live(&saved, &terminals(&mut OrcaBackend::default())?) {
+        return Ok(true);
+    }
+    Ok(!retire(&root, &saved)?)
+}
+
 fn in_home(t: &crate::orca::Terminal) -> bool {
     let preview = t.preview.as_deref().unwrap_or_default().to_lowercase();
     t.worktree_path
@@ -335,17 +383,9 @@ pub(super) fn launch(paths: &Paths, drain: &super::drain::Drain) -> Result<Saved
     let root = paths.root();
     let old = load(&root)?;
     let mut backend = OrcaBackend::default();
-    let list: crate::orca::TerminalList = serde_json::from_value(backend.orca(
-        &crate::orca::commands::terminal_list_args(),
-        Duration::from_secs(30),
-    )?)?;
+    let terminals = terminals(&mut backend)?;
     ensure!(
-        !list.truncated,
-        "Cannot start Lorekeeper: terminal list is incomplete"
-    );
-    ensure!(
-        !list
-            .terminals
+        !terminals
             .iter()
             .any(|t| in_home(t) || old.as_ref().and_then(|s| s.handle.as_ref()) == Some(&t.handle)),
         "A Lorekeeper terminal is already live; close it before starting another"
@@ -512,38 +552,14 @@ impl Session {
                 .terminals_polled_at_ms
                 .is_none_or(|at| at <= saved.started_ms)
             || data.errors.iter().any(|e| e.starts_with("terminal list"))
-            || data
-                .terminals
-                .iter()
-                .any(|t| in_home(t) || Some(&t.handle) == saved.handle.as_ref())
+            || live(&saved, &data.terminals)
         {
             return;
         }
-        let result = (|| -> Result<()> {
-            let guard = lock(&self.root)?;
-            if guard.try_lock().is_err() {
-                return Ok(());
-            }
-            if load(&self.root)?.as_ref().map(|s| &s.run_id) == Some(&saved.run_id) {
-                if !self
-                    .root
-                    .join("reports")
-                    .join(format!("{}.json", saved.run_id))
-                    .exists()
-                {
-                    crate::schedule::Run {
-                        at_ms: crate::control::server::now_ms(),
-                        summary: "Lorekeeper ended without a report".into(),
-                    }
-                    .append(&self.root.join("runs.jsonl"))?;
-                }
-                std::fs::remove_file(self.root.join("session.json"))?;
-                self.saved = None;
-            }
-            Ok(())
-        })();
-        if let Err(e) = result {
-            self.error = Some(e.to_string());
+        match retire(&self.root, &saved) {
+            Ok(true) => self.saved = None,
+            Ok(false) => {}
+            Err(e) => self.error = Some(e.to_string()),
         }
     }
 }
@@ -757,6 +773,41 @@ mod tests {
         super::super::write_json(&path, &registered).unwrap();
         session.reload();
         assert_eq!(session.observed_handle(&terminals), Some("registered"));
+    }
+
+    #[test]
+    fn retire_clears_only_its_own_record_and_waits_for_a_launch() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let s = Saved {
+            handle: Some("terminal".into()),
+            ..saved()
+        };
+        let home = crate::orca::Terminal {
+            handle: "other".into(),
+            worktree_path: Some(format!("/repo/{HOME}")),
+            agent_identity: Some(crate::orca::AgentIdentity::Claude),
+            ..Default::default()
+        };
+        assert!(live(&s, &[home]));
+        let registered = crate::orca::Terminal {
+            handle: "terminal".into(),
+            ..Default::default()
+        };
+        assert!(live(&s, &[registered]));
+        assert!(!live(&s, &[]));
+        super::super::write_json(&root.join("session.json"), &s).unwrap();
+        let guard = lock(root).unwrap();
+        guard.lock().unwrap();
+        assert!(!retire(root, &s).unwrap(), "launch in progress");
+        guard.unlock().unwrap();
+        let newer = Saved {
+            run_id: "00000000000000000002".into(),
+            ..s.clone()
+        };
+        assert!(!retire(root, &newer).unwrap(), "another run");
+        assert!(retire(root, &s).unwrap());
+        assert!(load(root).unwrap().is_none());
     }
 
     #[test]
