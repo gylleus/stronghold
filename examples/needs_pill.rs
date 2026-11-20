@@ -306,6 +306,7 @@ fn top_bar(ui: &mut egui::Ui, summary: &NeedsSummary, quick_width: &Cell<f32>) {
                         stuck_events: 0,
                         poll_stale: false,
                         fact_finders: 0,
+                        gmail: stronghold::envoy::gmail::GmailHealth::Off,
                     };
                     ui::king::envoy_control(ui, status);
                     ui::king::quick_actions(ui, None, "⌘J");
