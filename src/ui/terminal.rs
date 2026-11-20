@@ -1055,7 +1055,8 @@ fn title_block(ui: &mut egui::Ui, header: &Header<'_>) {
     let sub_h = subtitle.first().map_or(0.0, |g| g.size().y);
     let size = egui::vec2(title.size().x.max(sub_w).min(width), title.size().y + sub_h);
     let (rect, response) = ui.allocate_exact_size(size, egui::Sense::hover());
-    let painter = ui.painter();
+    // Repo and model don't truncate; on a very narrow pane they stop at the edge.
+    let painter = ui.painter_at(rect);
     let title_h = title.size().y;
     painter.galley(rect.min, title, t.p.text);
     let mut x = rect.left();
@@ -1205,10 +1206,14 @@ fn tab_strip(
             egui::pos2(strip.min_rect().right() + space::LG, rect.top()),
             rect.max,
         );
-        kit::align_right(ui, links, |ui| {
-            response.review = crate::ui::review::agent_pr_buttons(ui, &node.id, review_rows)
-                .or(response.review.take());
-        });
+        // Right to left in the whole space: the links size themselves to the width they get.
+        let mut links = ui.new_child(
+            egui::UiBuilder::new()
+                .max_rect(links)
+                .layout(egui::Layout::right_to_left(egui::Align::Center)),
+        );
+        response.review = crate::ui::review::agent_pr_buttons(&mut links, &node.id, review_rows)
+            .or(response.review.take());
     }
     ui.painter()
         .hline(rect.x_range(), rect.bottom() + 0.5, t.hairline());
@@ -1226,9 +1231,17 @@ fn split_row<T>(
     ui.scope(|ui| {
         ui.spacing_mut().item_spacing.x = space::SM;
         let ltr = egui::Layout::left_to_right(egui::Align::Center);
+        // Its own layer, never under the pointer: the probe's disabled copies must not show
+        // their tooltips over the real buttons.
+        let layer = egui::LayerId::new(egui::Order::Background, ui.id().with("split_row_probe"));
         let mut width = |f: &mut dyn FnMut(&mut egui::Ui, &mut T)| {
-            let mut probe =
-                ui.new_child(egui::UiBuilder::new().layout(ltr).sizing_pass().invisible());
+            let mut probe = ui.new_child(
+                egui::UiBuilder::new()
+                    .layer_id(layer)
+                    .layout(ltr)
+                    .sizing_pass()
+                    .invisible(),
+            );
             f(&mut probe, shared);
             probe.min_rect().width()
         };
@@ -1298,7 +1311,7 @@ fn status_row(ui: &mut egui::Ui, lead: Lead, text: &str) -> egui::Response {
     .inner
 }
 
-/// A node state's tone, as the design README maps it.
+/// The tone a node state shows in: avatar, pill.
 fn state_tone(state: NodeState) -> Tone {
     match state {
         NodeState::Working => Tone::Info,
@@ -3465,5 +3478,106 @@ mod tests {
             });
             assert_eq!(filled, armed);
         }
+    }
+
+    /// The sizing pass's disabled copies must not show their tooltips over the real buttons.
+    #[test]
+    fn hovering_an_enabled_send_shows_only_its_own_tooltip() {
+        let ctx = egui::Context::default();
+        let mut state = InputPanelState::default();
+        *state.draft_mut("t1") = "hi".into();
+        let mut at = None;
+        let mut moved = false;
+        for i in 0..20 {
+            // Move once, then rest: the tooltip waits for a still pointer.
+            let events = match at {
+                Some(pos) if !moved => {
+                    moved = true;
+                    vec![egui::Event::PointerMoved(pos)]
+                }
+                _ => vec![],
+            };
+            let mut output = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(700.0, 400.0),
+                    )),
+                    time: Some(f64::from(i) / 10.0),
+                    events,
+                    ..Default::default()
+                },
+                |ui| {
+                    input_area(ui, "t1", &mut state, InputPolicy::default(), 0, &mut vec![]);
+                },
+            );
+            output.textures_delta.clear();
+            at = at.or_else(|| crate::ui::test_util::text_center(&output, "Send"));
+            if i == 19 {
+                let texts = crate::ui::test_util::texts(&output);
+                assert!(
+                    texts.iter().any(|t| t == "Send the text followed by Enter"),
+                    "{texts:?}"
+                );
+                assert!(
+                    !texts.iter().any(|t| t == "Type something first."),
+                    "{texts:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn a_dwarfs_pr_link_sits_in_the_tab_strip_uncollapsed() {
+        use crate::review::view::{AgentRef, ReviewRow, ReviewSection};
+        let node = node(NodeKind::Worker, true, Some("t1"));
+        let row = ReviewRow {
+            section: ReviewSection::NeedsLook,
+            reason: None,
+            fetched_at_ms: Some(0),
+            ankra_sha: None,
+            marker_sha: None,
+            url: "https://github.com/acme/api/pull/255".into(),
+            repo: "acme/api".into(),
+            number: 255,
+            title: "Round tax per order".into(),
+            summary: None,
+            agent: Some(AgentRef {
+                id: node.id.clone(),
+                label: node.label.clone(),
+                live: true,
+            }),
+            agent_handle: None,
+            source: "tool",
+            marked_ms: 0,
+            review_hold_released: false,
+            state: None,
+            ci: None,
+            head_sha: None,
+            ankra_verdict: None,
+            ankra_on_head: None,
+            marker: None,
+            marker_on_head: None,
+            review_decision: None,
+            error: None,
+            updated_since_review: false,
+        };
+        let mut state = InputPanelState::default();
+        let output = frame(|ui| {
+            let input = PanelInput {
+                review_rows: std::slice::from_ref(&row),
+                state: &mut state,
+                terminal: None,
+                sampled_prompt: None,
+                sampled_pending: None,
+                prompt_transcript: None,
+                conversation: None,
+                is_node: &|_| false,
+            };
+            terminal_panel(ui, &node, None, input, 0);
+        });
+        let texts = crate::ui::test_util::texts(&output);
+        assert!(texts.iter().any(|t| t.starts_with("api#255")), "{texts:?}");
+        assert!(!texts.iter().any(|t| t.contains("PRs")), "{texts:?}");
     }
 }

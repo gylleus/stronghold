@@ -377,10 +377,19 @@ fn option_row(
     enabled: bool,
 ) -> egui::Response {
     let t = tokens::of(ui);
-    ui.add_enabled_ui(enabled, |ui| {
+    // Faded rather than disabled while it can't answer, so path links still open.
+    let sense = if enabled {
+        egui::Sense::click()
+    } else {
+        egui::Sense::hover()
+    };
+    ui.scope(|ui| {
+        if !enabled {
+            ui.multiply_opacity(ui.visuals().disabled_alpha());
+        }
         let bg = ui.painter().add(egui::Shape::Noop);
         let row = ui
-            .scope_builder(egui::UiBuilder::new().sense(egui::Sense::click()), |ui| {
+            .scope_builder(egui::UiBuilder::new().sense(sense), |ui| {
                 ui.style_mut().interaction.selectable_labels = false;
                 egui::Frame::new()
                     .inner_margin(egui::Margin {
@@ -404,7 +413,7 @@ fn option_row(
             })
             .response;
         let checked = matches!(chip, Chip::Check(true));
-        let hovered = ui.is_enabled() && row.contains_pointer();
+        let hovered = enabled && row.contains_pointer();
         let (fill, stroke) = if checked {
             (t.tone_bg(Tone::Accent), mix(t.p.border, t.p.accent, 0.7))
         } else if hovered {
@@ -550,15 +559,16 @@ fn note(
     if open {
         ui.horizontal(|ui| {
             ui.add_space(CHIP_COLUMN);
-            ui.add_enabled_ui(enabled, |ui| {
-                ui.vertical(|ui| {
-                    ui.spacing_mut().item_spacing.y = space::XS;
-                    ui.add(kit::field(text, "Your answer"));
-                    let send = kit::button(kit::Kind::Secondary, "Send with note").small();
-                    if ui.add_enabled(!text.trim().is_empty(), send).clicked() {
-                        answer = Some(text_answer(prompt, option, text));
-                    }
-                });
+            ui.vertical(|ui| {
+                ui.spacing_mut().item_spacing.y = space::XS;
+                ui.add_enabled(enabled, kit::field(text, "Your answer"));
+                let send = kit::button(kit::Kind::Secondary, "Send with note").small();
+                if ui
+                    .add_enabled(enabled && !text.trim().is_empty(), send)
+                    .clicked()
+                {
+                    answer = Some(text_answer(prompt, option, text));
+                }
             });
         });
     }
