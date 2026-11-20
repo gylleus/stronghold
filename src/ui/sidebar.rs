@@ -4,6 +4,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use eframe::egui::{self, Rect, Sense, Ui, collapsing_header::CollapsingState, vec2};
 
+use crate::attention::needs::{NeedsItem, NeedsKind, NeedsSummary, NeedsTarget};
 use crate::model::{ClanSnapshot, Node, NodeId, NodeKind, NodeState, RepoIndex, TaskCounts};
 use crate::park::RESTING_AREA;
 use crate::risen::RisenAgent;
@@ -342,6 +343,10 @@ pub struct SidebarResponse {
     pub close_shown: bool,
     /// A repo header's "+" was clicked: open "New dwarf…" for that repo.
     pub new_session_repo: Option<String>,
+    /// A "Needs you" row was clicked: open what it points to.
+    pub needs: Option<NeedsTarget>,
+    /// "All reports" was clicked: open the Reports window.
+    pub open_reports: bool,
 }
 
 /// What the sidebar shows of one snapshot, derived once per snapshot rather than every frame.
@@ -461,16 +466,18 @@ pub fn sidebar_cached(
     filter: &mut ClanFilter,
     extra: impl FnOnce(&mut Ui),
 ) -> SidebarResponse {
-    sidebar_selected(ui, snapshot, cache, filter, None, extra)
+    sidebar_selected(ui, snapshot, cache, filter, None, None, extra)
 }
 
-/// Like [`sidebar_cached`], tinting the row of the `selected` node.
+/// Like [`sidebar_cached`], with "Needs you" on top when `needs` is given, and the row of the
+/// `selected` node tinted.
 pub fn sidebar_selected(
     ui: &mut Ui,
     snapshot: &ClanSnapshot,
     cache: &mut SidebarCache,
     filter: &mut ClanFilter,
     selected: Option<&NodeId>,
+    needs: Option<&NeedsSummary>,
     extra: impl FnOnce(&mut Ui),
 ) -> SidebarResponse {
     let before = filter.clone();
@@ -479,6 +486,10 @@ pub fn sidebar_selected(
         .auto_shrink([false, false])
         .show(ui, |ui| {
             ui.spacing_mut().item_spacing.y = 1.0;
+            if let Some(needs) = needs {
+                needs_section(ui, needs, crate::control::server::now_ms(), &mut response);
+                ui.add_space(space::XL);
+            }
             let filters_id = ui.make_persistent_id("sidebar_filters");
             let mut filters_open = ui
                 .ctx()
@@ -518,6 +529,100 @@ pub fn sidebar_selected(
         });
     response.filter_changed = *filter != before;
     response
+}
+
+/// "Needs you" rows before "N more".
+const NEEDS_ROWS: usize = 5;
+
+/// What waits on the user, in the needs rule's order (Envoy first).
+fn needs_section(ui: &mut Ui, needs: &NeedsSummary, now: i64, response: &mut SidebarResponse) {
+    let t = tokens::of(ui);
+    let items = &needs.items;
+    kit::section_header(ui, "Needs you", Some(&items.len().to_string()), |ui| {
+        if kit::button(kit::Kind::Ghost, "All reports")
+            .small()
+            .show(ui)
+            .on_hover_text("Open the Reports window")
+            .clicked()
+        {
+            response.open_reports = true;
+        }
+    });
+    if items.is_empty() {
+        kit::text_line(ui, "Nothing needs you", ty::SMALL, t.p.text_tertiary);
+        return;
+    }
+    let id = ui.make_persistent_id("needs_expanded");
+    let expanded = ui.ctx().data(|d| d.get_temp::<bool>(id)).unwrap_or(false);
+    let shown = if expanded {
+        items.len()
+    } else {
+        items.len().min(NEEDS_ROWS)
+    };
+    for item in &items[..shown] {
+        needs_row(ui, item, now, response);
+    }
+    if items.len() > NEEDS_ROWS {
+        let label = if expanded {
+            "Show fewer".to_owned()
+        } else {
+            format!("{} more", items.len() - NEEDS_ROWS)
+        };
+        if kit::button(kit::Kind::Ghost, &label)
+            .small()
+            .show(ui)
+            .clicked()
+        {
+            ui.ctx().data_mut(|d| d.insert_temp(id, !expanded));
+        }
+    }
+}
+
+fn needs_row(ui: &mut Ui, item: &NeedsItem, now: i64, response: &mut SidebarResponse) {
+    let (glyph, tone) = needs_look(item);
+    let subtitle = match item.age(now) {
+        Some(age) => format!("{} · {age}", item.subtitle),
+        None => item.subtitle.clone(),
+    };
+    let clicked = ui
+        .push_id(&item.key, |ui| {
+            plain_labels(ui);
+            kit::row(
+                ui,
+                kit::Row {
+                    title: &item.title,
+                    subtitle: Some(&subtitle),
+                    selected: false,
+                    hovered: false,
+                    height: 42.0,
+                },
+                |ui| {
+                    kit::avatar(ui, kit::Face::Icon(glyph), tone, 24.0);
+                },
+                |_| {},
+            )
+        })
+        .inner
+        .on_hover_cursor(egui::CursorIcon::PointingHand)
+        .clicked();
+    if clicked {
+        response.needs = Some(item.target.clone());
+    }
+}
+
+/// A needs item's avatar: its kind's glyph, Danger when urgent.
+fn needs_look(item: &NeedsItem) -> (char, Tone) {
+    let (glyph, tone) = match item.kind {
+        NeedsKind::Todo => (icons::KEY, Tone::Accent),
+        NeedsKind::Question | NeedsKind::Ask => (icons::QUESTION, Tone::Warning),
+        NeedsKind::Blocked | NeedsKind::Stuck | NeedsKind::FailedSend => {
+            (icons::WARNING_CIRCLE, Tone::Danger)
+        }
+        NeedsKind::Draft => (icons::ENVELOPE_SIMPLE, Tone::Warning),
+        NeedsKind::Request => (icons::CHAT, Tone::Info),
+        NeedsKind::Gate => (icons::SHIELD, Tone::Warning),
+    };
+    (glyph, if item.urgent { Tone::Danger } else { tone })
 }
 
 fn repos_section(
@@ -596,7 +701,7 @@ fn repo_row(ui: &mut Ui, group: &RepoView, open: bool, response: &mut SidebarRes
                     toggle = ui
                         .interact(
                             caret.rect.expand(4.0),
-                            ui.id().with("caret"),
+                            egui::Id::new(("repo_caret", &group.repo)),
                             Sense::click(),
                         )
                         .on_hover_text(if open { "Collapse" } else { "Expand" })

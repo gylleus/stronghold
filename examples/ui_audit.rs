@@ -511,7 +511,7 @@ fn attention(shooter: &Shooter, dark: bool) {
     let asks = EnvoyAsks::default();
     shooter.still("attention", dark, [480, 740], 0.6, |ui| {
         egui::CentralPanel::default().show(ui, |ui| {
-            ui::agent_reports::rows(ui, &entries, &asks, &snapshot);
+            ui::agent_reports::rows_at(ui, &entries, &asks, &snapshot, now_ms(), true);
         });
     });
     let mut panel = ui::agent_reports::Panel::default();
@@ -927,8 +927,8 @@ fn file_viewer(shooter: &Shooter, dark: bool) {
     shooter.save(&mut capture, "file-viewer", dark);
 }
 
-/// The Clan sidebar pane as the app lays it out: reports, repos with runs and loose
-/// dwarves, the graveyard link, the whip log and the filters.
+/// The Clan sidebar pane as the app lays it out: what needs Karl, repos with runs and loose
+/// dwarves (one selected), the graveyard link and the whip log.
 fn sidebar(shooter: &Shooter, dark: bool) {
     let snapshot = clan();
     let entries = reports();
@@ -938,20 +938,36 @@ fn sidebar(shooter: &Shooter, dark: bool) {
     let mut whip_log = ui::whip_log::WhipLog::default();
     let whip_status = Default::default();
     let now = now_ms();
+    let none = BTreeSet::new();
+    let needs = stronghold::attention::needs::collect(
+        &stronghold::attention::needs::NeedsInputs {
+            drafts: &[],
+            hidden_drafts: &none,
+            requests: &[],
+            dismissed_requests: &none,
+            reports: &entries,
+            asks: &asks,
+            snapshot: &snapshot,
+            gates: Vec::new(),
+        },
+        now,
+    );
+    let selected = NodeId::terminal("flaky");
     shooter.still("sidebar", dark, [360, 900], 1.0, |ui| {
         egui::CentralPanel::default().show(ui, |ui| {
-            ui.strong("Reports & attention");
-            egui::ScrollArea::vertical()
-                .id_salt("agent_reports")
-                .max_height(260.0)
-                .show(ui, |ui| {
-                    ui::agent_reports::rows(ui, &entries, &asks, &snapshot);
-                });
             egui::Frame::side_top_panel(ui.style()).show(ui, |ui| {
-                ui::sidebar::sidebar_cached(ui, &snapshot, &mut cache, &mut filter, |ui| {
-                    let _ = ui.link("Graveyard (10)");
-                    whip_log.section(ui, &whip_status, &snapshot, now);
-                });
+                ui::sidebar::sidebar_selected(
+                    ui,
+                    &snapshot,
+                    &mut cache,
+                    &mut filter,
+                    Some(&selected),
+                    Some(&needs),
+                    |ui| {
+                        let _ = ui.link("Graveyard (10)");
+                        whip_log.section(ui, &whip_status, &snapshot, now);
+                    },
+                );
             });
         });
     });

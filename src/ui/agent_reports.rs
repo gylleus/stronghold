@@ -1,11 +1,11 @@
-//! Report cards for the Reports window, and the Clan sidebar's "Needs you" list.
+//! The Reports window: report cards, Envoy items and expired asks.
 
 use crate::{
     agent_reports::{EnvoyAsks, EnvoyItemKind, ExpiredAsk, ExpiryReason, Report},
     attention::Entry,
     model::{ClanSnapshot, NO_REPO, Node, NodeId, node_repo},
     ui::{
-        clan_view::{format_age, format_ago, preview_line},
+        clan_view::{format_age, format_ago},
         icons,
         kit::{self, Face, Kind},
         tokens::{self, Tone, Weight, height, radius, space, ty},
@@ -14,8 +14,6 @@ use crate::{
 use eframe::egui::{self, Align, Layout, Margin, Rect, Sense, Ui, pos2, vec2};
 
 const AVATAR: f32 = 30.0;
-/// Sidebar rows before "N more in Reports"; keeps the section under the sidebar's cap.
-const NEEDS_ROWS: usize = 4;
 /// Room kept free at a done row's right edge for its hover actions.
 const DONE_ACTIONS_W: f32 = 120.0;
 
@@ -24,14 +22,6 @@ pub struct EnvoyReview<'a> {
     pub drafts: &'a [crate::envoy::drafts::Draft],
     pub inbox: &'a crate::envoy::inbox::Inbox,
     pub dry_run: bool,
-}
-
-/// Where the Reports window opens.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum ReportsTarget {
-    All,
-    /// Scrolled to one card: an Envoy item key or a report id.
-    Item(String),
 }
 
 #[derive(Default, PartialEq, Eq)]
@@ -54,7 +44,6 @@ pub struct Response {
     pub envoy_fix: Option<crate::envoy::EnvoyFix>,
     pub restore_expired: Option<(String, String)>,
     pub dismiss_expired: Option<(String, String)>,
-    pub open_reports: Option<ReportsTarget>,
 }
 
 impl Response {
@@ -136,13 +125,6 @@ impl Panel {
 
     pub fn toggle(&mut self) {
         self.open = !self.open;
-    }
-
-    pub fn open_at(&mut self, target: ReportsTarget) {
-        match target {
-            ReportsTarget::All => self.open(),
-            ReportsTarget::Item(key) => self.open_envoy_item(&key),
-        }
     }
 
     /// Opens the window scrolled to one card: an Envoy item key or a report id.
@@ -423,11 +405,6 @@ fn more_button(ui: &mut Ui) -> egui::Response {
         .on_hover_text("More actions")
 }
 
-/// The sidebar's "Needs you" section.
-pub fn rows(ui: &mut Ui, entries: &[Entry], _: &EnvoyAsks, _: &ClanSnapshot) -> Response {
-    needs_section(ui, entries, crate::control::server::now_ms())
-}
-
 pub fn rows_at(
     ui: &mut Ui,
     entries: &[Entry],
@@ -457,106 +434,6 @@ pub fn rows_with_envoy(
         review,
         None,
     )
-}
-
-// ---------------------------------------------------------------------------------------------
-// The sidebar's "Needs you"
-
-/// What the sidebar's "Needs you" lists, in queue order: open questions, blockers, unsnoozed
-/// todos and Envoy items still waiting on an answer or a draft. The one place to swap in the
-/// shared needs rule.
-fn needs_you(entries: &[Entry], now: i64) -> Vec<&Entry> {
-    entries
-        .iter()
-        .filter(|e| {
-            e.report.as_ref().is_some_and(|r| {
-                r.needs_input()
-                    && !(r.is_todo() && r.snoozed(now))
-                    && r.envoy.as_ref().is_none_or(|i| {
-                        i.kind != EnvoyItemKind::Ask || i.answer.is_none() || !i.drafts.is_empty()
-                    })
-            })
-        })
-        .collect()
-}
-
-/// A Needs-you row's title: the summary's first line; Envoy draft items have no summary.
-fn needs_title(report: &Report, now: i64) -> String {
-    preview_line(&report.summary_at(now))
-        .or_else(|| {
-            let draft = report.envoy.as_ref()?.drafts.first()?;
-            preview_line(&format!("{}: {}", draft.destination, draft.first_line))
-        })
-        .unwrap_or_else(|| "Envoy draft awaiting approval".into())
-}
-
-fn needs_section(ui: &mut Ui, entries: &[Entry], now: i64) -> Response {
-    let t = tokens::of(ui);
-    let mut response = Response::default();
-    let items = needs_you(entries, now);
-    kit::section_header(ui, "Needs you", Some(&items.len().to_string()), |ui| {
-        if kit::button(Kind::Ghost, "All reports")
-            .small()
-            .show(ui)
-            .on_hover_text("Open the Reports window")
-            .clicked()
-        {
-            response.open_reports = Some(ReportsTarget::All);
-        }
-    });
-    if items.is_empty() {
-        kit::text_line(ui, "Nothing needs you", ty::SMALL, t.p.text_tertiary);
-    }
-    ui.spacing_mut().item_spacing.y = 0.0;
-    for entry in items.iter().take(NEEDS_ROWS) {
-        let report = entry
-            .report
-            .as_ref()
-            .expect("needs-you entries are reports");
-        needs_row(ui, entry, report, now, &mut response);
-    }
-    if items.len() > NEEDS_ROWS
-        && kit::button(
-            Kind::Ghost,
-            &format!("{} more in Reports", items.len() - NEEDS_ROWS),
-        )
-        .small()
-        .show(ui)
-        .clicked()
-    {
-        response.open_reports = Some(ReportsTarget::All);
-    }
-    response
-}
-
-fn needs_row(ui: &mut Ui, entry: &Entry, report: &Report, now: i64, response: &mut Response) {
-    let (glyph, tone) = look(report);
-    let title = needs_title(report, now);
-    let subtitle = format!("{} · {}", entry.label, format_age(now - report.at_ms));
-    let row = ui.push_id(&report.id, |ui| {
-        plain_labels(ui);
-        kit::row(
-            ui,
-            kit::Row {
-                title: &title,
-                subtitle: Some(&subtitle),
-                selected: false,
-                hovered: false,
-                height: 42.0,
-            },
-            |ui| {
-                kit::avatar(ui, Face::Icon(glyph), tone, 24.0);
-            },
-            |_| {},
-        )
-    });
-    if row
-        .inner
-        .on_hover_cursor(egui::CursorIcon::PointingHand)
-        .clicked()
-    {
-        response.open_reports = Some(ReportsTarget::Item(item_key(report).to_owned()));
-    }
 }
 
 /// Labels inside a clickable row must not take its clicks for text selection.
@@ -2434,105 +2311,6 @@ mod tests {
     }
 
     #[test]
-    fn needs_you_lists_open_reports_in_queue_order() {
-        let now = NOW;
-        let mut snoozed = report_entry(
-            serde_json::json!({"kind":"todo", "summary":"Snoozed", "action":"gcloud auth login"}),
-            now,
-        );
-        snoozed.report.as_mut().unwrap().snoozed_until_ms = Some(now + HOUR);
-        let mut answered = envoy_entry();
-        answered
-            .report
-            .as_mut()
-            .unwrap()
-            .envoy
-            .as_mut()
-            .unwrap()
-            .answer = Some(crate::agent_reports::EnvoyAnswer {
-            answer: "yes".into(),
-            text: String::new(),
-        });
-        let mut slot = report_entry(serde_json::json!({"kind":"done", "summary":"Slot"}), now);
-        slot.report = None;
-        slot.slot = 2;
-        let entries = vec![
-            report_entry(serde_json::json!({"kind":"question", "summary":"Q"}), now),
-            report_entry(serde_json::json!({"kind":"blocked", "summary":"B"}), now),
-            report_entry(serde_json::json!({"kind":"done", "summary":"D"}), now),
-            snoozed,
-            report_entry(
-                serde_json::json!({"kind":"todo", "summary":"T", "action":"gcloud auth login"}),
-                now,
-            ),
-            answered,
-            envoy_entry(),
-            slot,
-        ];
-        let listed: Vec<_> = needs_you(&entries, now)
-            .into_iter()
-            .map(|e| {
-                e.report
-                    .as_ref()
-                    .map_or_else(|| format!("slot {}", e.slot), |r| r.summary.clone())
-            })
-            .collect();
-        assert_eq!(listed, ["Q", "B", "T", "Prepare a reply?"]);
-    }
-
-    #[test]
-    fn needs_you_rows_open_the_reports_window_at_their_card() {
-        let question = report_entry(
-            serde_json::json!({"kind":"question", "summary":"Round per line?"}),
-            1,
-        );
-        let ask = envoy_entry();
-        let entries = vec![question.clone(), ask.clone()];
-        let snapshot = ClanSnapshot::default();
-        let draw = |ui: &mut Ui| rows(ui, &entries, &EnvoyAsks::default(), &snapshot);
-        assert_eq!(
-            click_label("All reports", draw).open_reports,
-            Some(ReportsTarget::All)
-        );
-        assert_eq!(
-            click_label("Round per line?", draw).open_reports,
-            Some(ReportsTarget::Item(question.report.unwrap().id))
-        );
-        let key = ask.report.unwrap().envoy.unwrap().key;
-        assert_eq!(
-            click_label("Prepare a reply?", draw).open_reports,
-            Some(ReportsTarget::Item(key))
-        );
-        let none: Vec<Entry> = Vec::new();
-        let output = after_clicks(&[], |ui| {
-            rows(ui, &none, &EnvoyAsks::default(), &snapshot);
-        });
-        assert!(text_center(&output, "Nothing needs you").is_some());
-    }
-
-    #[test]
-    fn needs_you_caps_its_rows_and_points_to_the_rest() {
-        let entries: Vec<_> = (0..6)
-            .map(|i| {
-                report_entry(
-                    serde_json::json!({"kind":"question", "summary":format!("Q{i}")}),
-                    1,
-                )
-            })
-            .collect();
-        let snapshot = ClanSnapshot::default();
-        let output = after_clicks(&[], |ui| {
-            rows(ui, &entries, &EnvoyAsks::default(), &snapshot);
-        });
-        assert!(text_center(&output, "Q3").is_some());
-        assert!(text_center(&output, "Q4").is_none());
-        let more = click_label("2 more in Reports", |ui| {
-            rows(ui, &entries, &EnvoyAsks::default(), &snapshot)
-        });
-        assert_eq!(more.open_reports, Some(ReportsTarget::All));
-    }
-
-    #[test]
     fn panel_opens_toggles_and_focuses_an_item() {
         let mut panel = Panel::default();
         panel.toggle();
@@ -2542,7 +2320,7 @@ mod tests {
         panel.open();
         assert!(panel.open && panel.focus.is_none());
         panel.close();
-        panel.open_at(ReportsTarget::Item("report-1".into()));
+        panel.open_envoy_item("report-1");
         assert!(panel.open && panel.scroll_to_item);
         assert_eq!(panel.focus.as_deref(), Some("report-1"));
     }
@@ -2590,7 +2368,7 @@ mod tests {
         let id = NodeId::terminal("Shipped");
         assert_eq!(
             click_labels(&["Shipped", "Wrap up"], draw).wrap,
-            [id.clone()]
+            std::slice::from_ref(&id)
         );
         let acknowledged = click_labels(&["Shipped", &more(), "Acknowledge"], draw);
         assert_eq!(acknowledged.acknowledge, [id]);
@@ -2651,5 +2429,55 @@ mod tests {
             text_center(&output, "Wrap up").is_some()
         });
         assert!(revealed);
+    }
+
+    /// egui draws ID clashes into debug builds; the window must not have any.
+    #[test]
+    fn the_reports_window_has_no_id_clashes() {
+        let report = |kind: &str, summary: &str| {
+            let mut args = serde_json::json!({"kind": kind, "summary": summary});
+            if kind == "todo" {
+                args["action"] = "gcloud auth login".into();
+                args["action_type"] = "command".into();
+            }
+            report_entry(args, NOW)
+        };
+        let entries = vec![
+            report("done", "D1"),
+            report("done", "D2"),
+            report("question", "Q"),
+            report("blocked", "B"),
+            report("todo", "T"),
+            envoy_entry(),
+        ];
+        let clashes = |output: &egui::FullOutput| {
+            texts(output)
+                .into_iter()
+                .filter(|t| t.contains("widget ID"))
+                .collect::<Vec<_>>()
+        };
+        let cards = after_clicks(&["D1"], |ui| {
+            rows_at(
+                ui,
+                &entries,
+                &EnvoyAsks::default(),
+                &ClanSnapshot::default(),
+                NOW,
+                true,
+            );
+        });
+        assert!(text_center(&cards, "Wrap up").is_some());
+        assert_eq!(clashes(&cards), Vec::<String>::new());
+        let mut panel = open_panel();
+        let window = after_clicks(&[], |ui| {
+            panel.show(
+                ui.ctx(),
+                &entries[2..],
+                &EnvoyAsks::default(),
+                &ClanSnapshot::default(),
+                None,
+            );
+        });
+        assert_eq!(clashes(&window), Vec::<String>::new());
     }
 }

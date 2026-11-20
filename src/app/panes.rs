@@ -238,18 +238,6 @@ impl StrongholdApp {
         if let Some(error) = &self.reports_panel.error {
             ui.colored_label(ui.visuals().error_fg_color, error);
         }
-        let report_response = egui::ScrollArea::vertical()
-            .id_salt("agent_reports")
-            .max_height(260.0)
-            .show(ui, |ui| {
-                crate::ui::agent_reports::rows(
-                    ui,
-                    self.attention.ordered_entries(),
-                    self.attention.asks(),
-                    snapshot,
-                )
-            })
-            .inner;
         let mut whip_pick = None;
         let filter = &mut self.filter;
         let (whip_log, whip_status) = (&mut self.whip_log, &self.whip_status);
@@ -264,6 +252,7 @@ impl StrongholdApp {
                     cache,
                     filter,
                     self.selected.as_ref(),
+                    Some(&self.needs.summary),
                     |ui| {
                         open_graveyard = ui
                             .link(format!("Graveyard ({dead})"))
@@ -300,10 +289,15 @@ impl StrongholdApp {
         if let Some(repo) = &response.new_session_repo {
             self.open_spawn_dialog(Some(repo));
         }
+        if let Some(target) = response.needs {
+            self.open_needs(target);
+        }
+        if response.open_reports {
+            self.reports_panel.open();
+        }
         if let Some(id) = whip_pick {
             self.select_and_focus(id);
         }
-        self.report_actions(ui.ctx(), report_response);
     }
 
     /// The farm with its hidden-selection notice.

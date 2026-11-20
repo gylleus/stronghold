@@ -72,9 +72,6 @@ impl StrongholdApp {
     ) {
         // Compact rows have no review panel, but their actions can also move draft cards.
         response.record_interaction(&mut self.envoy_panel, ctx);
-        if let Some(target) = response.open_reports {
-            self.reports_panel.open_at(target);
-        }
         if let Some(action) = response.envoy_draft_action {
             self.apply_envoy_panel_action(action);
         }
