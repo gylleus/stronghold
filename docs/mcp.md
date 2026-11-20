@@ -652,7 +652,9 @@ The Lorekeeper's due rules use two records under `lorekeeper/` in the app data d
 
 The Lorekeeper-only tool `lorekeeper_index` serves both records as one columnar row per
 entry, with the session's batch in full detail. `stronghold lorekeeper --plan` prints what a
-drain would hand out, without launching or snapshotting anything.
+drain would hand out, without launching or snapshotting anything. Without the app,
+`stronghold lorekeeper --resume` takes one drain step: it prints the new session's handle,
+`drain ended: <reason>`, or `not ready` while the current session runs, so a script can repeat it.
 
 `run_lorekeeper {dry_run?}` starts a drain using the saved agent, model, mode, batch and
 session cap from Settings → Lorekeeper. Omit `dry_run` to use the saved mode, pass `true` for

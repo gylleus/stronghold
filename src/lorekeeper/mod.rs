@@ -118,6 +118,8 @@ pub fn run_cli(args: &[String]) -> Option<anyhow::Result<()>> {
             .unwrap_or_default();
         let mut mode = None;
         let mut plan = false;
+        let mut resume = false;
+        let mut budget = false;
         let mut rest = args[1..].iter();
         while let Some(arg) = rest.next() {
             match arg.as_str() {
@@ -130,22 +132,31 @@ pub fn run_cli(args: &[String]) -> Option<anyhow::Result<()>> {
                     });
                 }
                 "--budget" => {
+                    budget = true;
                     settings.batch = rest
                         .next()
                         .ok_or_else(|| anyhow::anyhow!("Missing budget"))?
                         .parse()?
                 }
                 "--plan" => plan = true,
+                "--resume" => resume = true,
                 _ => anyhow::bail!(
-                    "usage: stronghold lorekeeper [--dry-run|--live] [--budget 1..200] [--plan]"
+                    "usage: stronghold lorekeeper [--dry-run|--live] [--budget 1..200] [--plan|--resume]"
                 ),
             }
         }
+        anyhow::ensure!(!(plan && resume), "Choose only one of --plan and --resume");
+        anyhow::ensure!(
+            !resume || (mode.is_none() && !budget),
+            "--resume continues the drain with its own settings"
+        );
         if let Some(mode) = mode {
             settings.mode = mode;
         }
         let paths = session::Paths::from_env()?;
-        if plan {
+        if resume {
+            println!("{}", drain::step(&paths)?);
+        } else if plan {
             println!(
                 "{}",
                 serde_json::to_string_pretty(&drain::plan(&paths, settings.batch)?)?

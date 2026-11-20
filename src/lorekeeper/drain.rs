@@ -152,8 +152,8 @@ pub fn start(paths: &Paths, settings: &Settings) -> Result<Option<Saved>> {
 pub fn resume(paths: &Paths) -> Result<Option<Saved>> {
     let root = paths.root();
     let guard = session::lock(&root)?;
-    // Another process is stepping or stopping the drain; the next tick looks again.
-    if guard.try_lock().is_err() {
+    // Another process is stepping the drain, or already launched its next session.
+    if guard.try_lock().is_err() || session::load(&root)?.is_some() {
         return Ok(None);
     }
     let Some(mut drain) = load(&root)?.filter(Drain::active) else {
@@ -201,6 +201,38 @@ fn absorb(drain: &mut Drain, saved: &super::report::SavedReport) {
             drain.cores.push(item.path.clone());
         }
     }
+}
+
+/// One drain step for scripts, safe to repeat: the new session's handle, `drain ended:
+/// <reason>`, or `not ready` while the current session runs.
+pub fn step(paths: &Paths) -> Result<String> {
+    if session::settle(paths)? {
+        return Ok("not ready".into());
+    }
+    match resume(paths) {
+        Ok(launched) => stepped(paths, launched),
+        // A failed step ends the drain; scripts see that rather than a bare error.
+        Err(e) => match load(&paths.root())? {
+            Some(Drain {
+                ended: Some(ended), ..
+            }) => Ok(format!("drain ended: {}", ended.reason)),
+            _ => Err(e),
+        },
+    }
+}
+
+fn stepped(paths: &Paths, launched: Option<Saved>) -> Result<String> {
+    Ok(match (launched, load(&paths.root())?) {
+        (Some(saved), _) => saved.handle.unwrap_or_else(|| "starting".into()),
+        (
+            None,
+            Some(Drain {
+                ended: Some(ended), ..
+            }),
+        ) => format!("drain ended: {}", ended.reason),
+        (None, Some(_)) => "not ready".into(),
+        (None, None) => "drain ended: no drain was started".into(),
+    })
 }
 
 /// Lets the running session finish but starts no further one.
@@ -347,6 +379,38 @@ mod tests {
         assert!(resume(&p).is_err());
         let ended = load(&root).unwrap().unwrap().ended.unwrap();
         assert!(ended.reason.starts_with("stopped: "), "{}", ended.reason);
+    }
+
+    #[test]
+    fn a_scripted_step_reports_the_handle_the_end_or_not_ready() {
+        let dir = tempfile::tempdir().unwrap();
+        let p = paths(dir.path());
+        let root = p.root();
+        let step = || stepped(&p, resume(&p).unwrap()).unwrap();
+        assert_eq!(step(), "drain ended: no drain was started");
+        super::super::write_json(&root.join(FILE), &drain(1, &[])).unwrap();
+        let guard = session::lock(&root).unwrap();
+        guard.lock().unwrap();
+        assert_eq!(step(), "not ready", "another process holds the lock");
+        guard.unlock().unwrap();
+        super::super::write_json(
+            &root.join("session.json"),
+            &serde_json::json!({
+                "run_id": "2", "handle": null, "mode": "dry_run", "snapshot": "/s", "started_ms": 2
+            }),
+        )
+        .unwrap();
+        assert_eq!(step(), "not ready", "the next session was already launched");
+        std::fs::remove_file(root.join("session.json")).unwrap();
+        assert_eq!(step(), "drain ended: stopped: session 1 filed no report");
+        let saved = Saved {
+            run_id: "1".into(),
+            handle: Some("term_lorekeeper".into()),
+            mode: Mode::DryRun,
+            snapshot: "/s".into(),
+            started_ms: 1,
+        };
+        assert_eq!(stepped(&p, Some(saved)).unwrap(), "term_lorekeeper");
     }
 
     #[test]
