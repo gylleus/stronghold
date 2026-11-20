@@ -2,7 +2,7 @@
 
 use crate::orca::{Task, Terminal, Worker};
 
-/// Compact name tags longer than this are cut and end in `…`.
+/// Objective-derived labels longer than this are cut and end in `…`.
 pub const MAX_LABEL_CHARS: usize = 40;
 
 /// Drops leading status glyphs Claude and Codex put in terminal titles (`✳ `, `⠂ `, `· `).

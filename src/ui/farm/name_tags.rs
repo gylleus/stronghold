@@ -4,7 +4,7 @@ use std::sync::Arc;
 use eframe::egui::{self, Align2, Color32, FontId, Pos2, Rect, emath::TSTransform, vec2};
 
 use super::layout::Scene;
-use crate::model::NodeId;
+use crate::model::{NodeId, label::MAX_LABEL_CHARS};
 
 const GAP: f32 = 4.0;
 const WIDTH_STEP: f32 = 4.0;
@@ -37,7 +37,7 @@ impl Tag {
             painter.rect_filled(self.rect, 0.0, fill);
         }
         painter.galley(
-            self.rect.min + vec2(self.padding, 0.0),
+            self.rect.min + vec2(self.padding, 0.0) - self.galley.rect.min.to_vec2(),
             self.galley.clone(),
             self.color,
         );
@@ -98,8 +98,10 @@ pub(super) fn layout(
             .iter()
             .map(|c| {
                 // Match the physical-pixel rounding used when egui positions text rows.
-                (fonts.row_height(&FontId::proportional(c.font_size)) * pixels_per_point).round()
-                    / pixels_per_point
+                let row = (fonts.row_height(&FontId::proportional(c.font_size)) * pixels_per_point)
+                    .round()
+                    / pixels_per_point;
+                row * if c.object { 1.0 } else { 2.0 }
             })
             .collect()
     });
@@ -114,20 +116,7 @@ pub(super) fn layout(
             if width <= 0.0 || !painter.clip_rect().intersects(available) {
                 return None;
             }
-            // The full-name layout is cached independently of zoom. Once it fits, reuse
-            // it at every larger width. Only truncated tags need bucketed-width layouts.
-            let mut job = egui::text::LayoutJob::simple_singleline(
-                caption.name,
-                FontId::proportional(caption.font_size),
-                caption.color,
-            );
-            let full = painter.layout_job(job.clone());
-            let galley = if full.size().x <= available_width {
-                full
-            } else {
-                job.wrap = egui::text::TextWrapping::truncate_at_width(width);
-                painter.layout_job(job)
-            };
+            let galley = text_layout(painter, &caption, available_width, width);
             // Even the ellipsis may not fit when walking dwarves cross paths.
             if galley.size().x > available_width {
                 return None;
@@ -146,6 +135,61 @@ pub(super) fn layout(
             })
         })
         .collect()
+}
+
+/// Keep ordinary names whole. Long task/objective captions retain a bounded fallback.
+fn text_layout(
+    painter: &egui::Painter,
+    caption: &Caption,
+    available_width: f32,
+    bucket_width: f32,
+) -> Arc<egui::Galley> {
+    let font = FontId::proportional(caption.font_size);
+    let mut job =
+        egui::text::LayoutJob::simple_singleline(caption.name.clone(), font.clone(), caption.color);
+    let full = painter.layout_job(job.clone());
+    if full.size().x <= available_width {
+        return full;
+    }
+    if caption.object {
+        job.wrap = egui::text::TextWrapping::truncate_at_width(bucket_width);
+        return painter.layout_job(job);
+    }
+    if caption.name.chars().count() > MAX_LABEL_CHARS || caption.name.contains('…') {
+        job.wrap = egui::text::TextWrapping {
+            max_width: bucket_width,
+            max_rows: 2,
+            break_anywhere: false,
+            overflow_character: Some('…'),
+        };
+        return painter.layout_job(job);
+    }
+
+    // Choose the word boundary with the smallest wider row, using measured glyphs rather
+    // than character counts. Two-word names always split between first and last name.
+    let words: Vec<_> = caption.name.split_whitespace().collect();
+    let mut best = full;
+    for split in 1..words.len() {
+        let text = format!("{}\n{}", words[..split].join(" "), words[split..].join(" "));
+        let mut wrapped =
+            egui::text::LayoutJob::simple(text, font.clone(), caption.color, f32::INFINITY);
+        wrapped.halign = egui::Align::Center;
+        let candidate = painter.layout_job(wrapped);
+        if candidate.size().x < best.size().x {
+            best = candidate;
+        }
+    }
+    // At very small zooms, a whole surname can exceed its slot. Fit the font to the slot
+    // instead of dropping letters or letting the chip cover a neighbouring dwarf.
+    if best.size().x > available_width {
+        let mut fitted = (*best.job).clone();
+        let scale = (bucket_width - 1.0).max(0.5) / best.size().x;
+        for section in &mut fitted.sections {
+            section.format.font_id.size *= scale;
+        }
+        best = painter.layout_job(fitted);
+    }
+    best
 }
 
 #[cfg(test)]
@@ -188,41 +232,86 @@ mod tests {
     }
 
     #[test]
-    fn more_name_fits_at_each_zoom_until_the_full_unicode_name_is_visible() {
+    fn short_names_stay_complete_at_every_zoom_without_overlapping_neighbours() {
         let ctx = egui::Context::default();
-        let name = "Åsa builds the 🛠 Stronghold";
-        let mut previous = 0;
-        for zoom in [1.0, 2.0, 4.0, 8.0] {
-            let tags = frame(
-                &ctx,
-                vec![caption(name, 30.0), caption("Neighbour", 90.0)],
-                zoom,
-                Vec2::ZERO,
-            );
-            let tag = &tags[0];
-            assert_eq!(tag.galley.rows.len(), 1);
-            let visible = tag.galley.rows[0].glyphs.len();
-            assert!(visible >= previous, "zoom {zoom}");
-            if zoom <= 2.0 {
-                assert!(visible > previous);
-                assert!(tag.galley.elided);
+        for name in [
+            "Brokk Freshtally",
+            "Master Nameplate",
+            "Captain Undertow",
+            "Sir Brokk Stonehelm",
+            "Åsa Stenhäll",
+        ] {
+            for zoom in [0.5, 1.0, 2.0, 4.0, 8.0] {
+                let tags = frame(
+                    &ctx,
+                    vec![caption(name, 30.0), caption("Neighbour", 90.0)],
+                    zoom,
+                    Vec2::ZERO,
+                );
+                assert_eq!(tags.len(), 2, "{name} at {zoom}");
+                let tag = &tags[0];
+                assert!(!tag.galley.elided);
+                assert_eq!(tag.galley.text().replace('\n', " "), name);
+                assert!(tag.galley.rows.len() <= 2);
+                if zoom == 8.0 {
+                    assert_eq!(tag.galley.rows.len(), 1);
+                }
+                assert!(tag.rect.left() >= GAP / 2.0);
+                assert!(tag.rect.right() + GAP <= tags[1].rect.left());
             }
-            if zoom >= 4.0 {
-                assert!(!tag.galley.elided, "full name fits at {zoom}");
-            }
-            assert!(tag.rect.left() >= GAP / 2.0);
-            assert!(tag.rect.right() + GAP <= tags[1].rect.left());
-            previous = visible;
         }
     }
 
     #[test]
-    fn glyph_width_decides_truncation_not_character_count() {
+    fn two_and_three_word_names_split_at_the_balanced_word_boundary() {
         let ctx = egui::Context::default();
-        let narrow = frame(&ctx, vec![caption("iiiiiiiiiiii", 30.0)], 1.0, Vec2::ZERO);
-        let wide = frame(&ctx, vec![caption("WWWWWWWWWWWW", 30.0)], 1.0, Vec2::ZERO);
-        assert!(!narrow[0].galley.elided);
-        assert!(wide[0].galley.elided);
+        for (name, expected) in [
+            ("Master Nameplate", "Master\nNameplate"),
+            ("Sir Brokk Stonehelm", "Sir Brokk\nStonehelm"),
+        ] {
+            let tags = frame(&ctx, vec![caption(name, 40.0)], 1.0, Vec2::ZERO);
+            assert_eq!(tags[0].galley.text(), expected);
+            assert_eq!(tags[0].galley.rows.len(), 2);
+            assert_eq!(tags[0].galley.job.sections[0].format.font_id.size, 11.0);
+        }
+    }
+
+    #[test]
+    fn names_that_fit_stay_on_one_line_and_wide_single_words_keep_every_letter() {
+        let ctx = egui::Context::default();
+        for name in ["Sir Flint", "iiiiiiiiiiii", "WWWWWWWWWWWW"] {
+            let tags = frame(&ctx, vec![caption(name, 30.0)], 1.0, Vec2::ZERO);
+            assert_eq!(tags.len(), 1);
+            assert_eq!(tags[0].galley.rows.len(), 1);
+            assert!(!tags[0].galley.elided);
+            assert_eq!(tags[0].galley.text(), name);
+        }
+    }
+
+    #[test]
+    fn long_objectives_wrap_then_ellipsize_only_the_second_row() {
+        let ctx = egui::Context::default();
+        let name =
+            "VROOM-4229: lite precompute computes performance improvements for the full hold";
+        let tags = frame(&ctx, vec![caption(name, 55.0)], 1.0, Vec2::ZERO);
+        let galley = &tags[0].galley;
+        assert_eq!(galley.rows.len(), 2);
+        assert!(galley.elided);
+        assert!(!galley.rows[0].glyphs.iter().any(|g| g.chr == '…'));
+        assert_eq!(galley.rows[1].glyphs.last().unwrap().chr, '…');
+    }
+
+    #[test]
+    fn second_rows_reserve_space_against_vertically_offset_neighbours() {
+        let ctx = egui::Context::default();
+        let first = caption("Master Nameplate", 40.0);
+        let mut second = caption("Captain Undertow", 100.0);
+        second.top.y += 14.0;
+        let tags = frame(&ctx, vec![first, second], 1.0, Vec2::ZERO);
+        assert_eq!(tags.len(), 2);
+        assert_eq!(tags[0].galley.rows.len(), 2);
+        assert!(tags[0].rect.bottom() > tags[1].rect.top());
+        assert!(tags[0].rect.right() + GAP <= tags[1].rect.left());
     }
 
     #[test]
