@@ -1270,18 +1270,75 @@ impl Env for DemoEnv {
 
 // ---- The treasury -------------------------------------------------------------------------
 
-/// The token-spend dashboard over 28 synthetic days of two providers.
+/// The token-spend window over 28 synthetic days of two providers; also empty, with an
+/// unpriced model, and while history is still being counted after an error.
 fn treasury(shooter: &Shooter, dark: bool) {
-    let spend = Arc::new(spend_sample());
-    let mut dashboard = ui::token_spend::Dashboard::default();
-    shooter.still("treasury", dark, [660, 1100], 0.6, |ui| {
-        egui::CentralPanel::default().show(ui, |ui| {
-            egui::ScrollArea::vertical().show(ui, |ui| dashboard.show(ui, &spend));
+    for (name, spend) in [
+        ("treasury", spend_sample(false)),
+        ("treasury-empty", stronghold::spend::Snapshot::default()),
+        ("treasury-unpriced", spend_sample(true)),
+        (
+            "treasury-scanning",
+            stronghold::spend::Snapshot {
+                scanning: true,
+                error: Some("Codex history: permission denied reading ~/.codex/sessions".into()),
+                ..spend_sample(false)
+            },
+        ),
+    ] {
+        let spend = Arc::new(spend);
+        let mut dashboard = ui::token_spend::Dashboard::default();
+        shooter.still(name, dark, [660, 1100], 0.6, |ui| {
+            backdrop(ui);
+            dashboard.window(ui.ctx(), &mut true, &spend);
         });
-    });
+    }
+    // The breakdown below the fold: providers, models and dwarves.
+    let spend = Arc::new(spend_sample(false));
+    let mut dashboard = ui::token_spend::Dashboard::default();
+    let ctx = context(dark);
+    let mut capture = shooter.capture(&ctx, [660, 1100]);
+    let mut draw = |ui: &mut egui::Ui| {
+        backdrop(ui);
+        dashboard.window(ui.ctx(), &mut true, &spend);
+    };
+    capture.idle(0.5, &mut draw);
+    scroll_down(
+        &mut capture,
+        egui::pos2(330.0, 500.0),
+        [660, 1100],
+        &mut draw,
+    );
+    shooter.save(&mut capture, "treasury-breakdown", dark);
 }
 
-fn spend_sample() -> stronghold::spend::Snapshot {
+/// Rests the pointer at `at` and wheels the scroll area under it to its end.
+fn scroll_down(
+    capture: &mut headless::Capture,
+    at: egui::Pos2,
+    size: [u32; 2],
+    draw: &mut impl FnMut(&mut egui::Ui),
+) {
+    capture.frame(
+        headless::input(
+            size,
+            30.0,
+            vec![
+                egui::Event::PointerMoved(at),
+                egui::Event::MouseWheel {
+                    unit: egui::MouseWheelUnit::Point,
+                    delta: egui::vec2(0.0, -5000.0),
+                    modifiers: egui::Modifiers::NONE,
+                    phase: egui::TouchPhase::Move,
+                },
+            ],
+        ),
+        &mut *draw,
+    );
+    capture.idle(0.6, draw);
+}
+
+fn spend_sample(unpriced: bool) -> stronghold::spend::Snapshot {
     use stronghold::spend::{Day, ModelUsage, Snapshot};
     let mut spend = Snapshot::default();
     let today = stronghold::spend::today()
@@ -1295,7 +1352,12 @@ fn spend_sample() -> stronghold::spend::Snapshot {
         let mut day = Day::default();
         for (provider, model, name, factor) in [
             ("Claude", "claude-opus-4-6", "Stonecarver", 1),
-            ("Codex", "gpt-6.1-sol", "Ironkeeper", 2),
+            (
+                "Codex",
+                if unpriced { "unknown" } else { "gpt-6.1-sol" },
+                "Ironkeeper",
+                2,
+            ),
         ] {
             let output = (40_000 + ((ago * 71_731 + factor * 29_417) % 220_000)) as u64;
             let tokens = stronghold::claude::TokenCounts {
@@ -1328,24 +1390,38 @@ fn spend_sample() -> stronghold::spend::Snapshot {
 
 // ---- Worktrees -----------------------------------------------------------------------------
 
-/// The worktree cleanup side panel at its review stage, and the top bar's census popup.
+/// The worktree cleanup side panel at its review stage (wide, narrow, with Keep open), and the
+/// top bar's census popup.
 fn worktrees(shooter: &Shooter, dark: bool) {
     use stronghold::ui::worktrees::WorktreePanel;
     let listed = worktree_list();
-    for (name, census) in [("worktrees", false), ("worktrees-census", true)] {
+    for (name, size, click) in [
+        ("worktrees", [1000, 680], None),
+        (
+            "worktrees-census",
+            [1000, 680],
+            Some(format!("{} worktrees", listed.len() - 1)),
+        ),
+        ("worktrees-keep", [1000, 680], Some("KEEP".to_owned())),
+        // At 430 pt or less the panel sits at its 260 pt minimum.
+        ("worktrees-narrow", [430, 680], None),
+    ] {
         let ctx = context(dark);
         let mut panel = WorktreePanel::new(&ctx);
         panel.show_plan(cleanup_plan());
-        let mut capture = shooter.capture(&ctx, [1000, 680]);
+        let mut capture = shooter.capture(&ctx, size);
         let mut draw = |ui: &mut egui::Ui| {
             egui::Panel::top("audit_top_bar").show(ui, |ui| panel.top_bar(ui, &listed));
             panel.show(ui);
             egui::CentralPanel::default().show(ui, |_| {});
         };
         capture.idle(0.5, &mut draw);
-        if census {
-            capture.click(&format!("{} worktrees", listed.len() - 1), &mut draw);
+        if let Some(label) = click {
+            capture.click(&label, &mut draw);
             capture.idle(0.4, &mut draw);
+        }
+        if name == "worktrees-keep" {
+            scroll_down(&mut capture, egui::pos2(800.0, 400.0), size, &mut draw);
         }
         shooter.save(&mut capture, name, dark);
     }
@@ -1494,7 +1570,11 @@ fn worktree_card(shooter: &Shooter, dark: bool) {
     .unwrap()
     .worktrees
     .remove(0);
-    card.linked_pr = Some(json!({"number": 42, "state": "open"}));
+    card.linked_pr = Some(json!({
+        "number": 42,
+        "state": "open",
+        "url": "https://github.com/acme/api/pull/42"
+    }));
     card.linear_issue_details = stronghold::orca::cards::parse_linear_issue(include_bytes!(
         "../tests/fixtures/orca/linear_issue.json"
     ))

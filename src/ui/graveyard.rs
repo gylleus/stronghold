@@ -28,7 +28,7 @@ use crate::ui::{
 
 /// The longest kickoff line shown as the dwarf's task.
 const TASK_CHARS: usize = 200;
-const LIST_WIDTH: f32 = 290.0;
+const LIST_WIDTH: f32 = 320.0;
 /// A list row: a label line over a small line, with room around them.
 const ROW_HEIGHT: f32 = 48.0;
 
@@ -731,7 +731,13 @@ impl GraveyardModal {
                     .filter(|d| d.ghost_id == grave.entry.ghost_id);
                 match (detail.and_then(|d| d.eulogy.as_deref()), grave.entry.eulogy) {
                     (Some(eulogy), _) => {
-                        crate::ui::chat::markdown(ui, eulogy, &|_| false);
+                        ui.scope(|ui| {
+                            // Markdown wraps rows at the control height; here a row is a line.
+                            ui.spacing_mut().interact_size.y =
+                                ui.text_style_height(&egui::TextStyle::Body);
+                            ty::BODY.line_height.unwrap_or_default();
+                            crate::ui::chat::markdown(ui, eulogy, &|_| false);
+                        });
                     }
                     (None, EulogyState::Pending) => {
                         kit::text(ui, "A eulogy is being written…", ty::UI, t.p.text_secondary);
@@ -749,15 +755,19 @@ impl GraveyardModal {
                             .spacing([space::LG, space::SM])
                             .show(ui, |ui| {
                                 for (label, value) in &detail.facts {
-                                    let label = kit::job(
+                                    let key = kit::job(
                                         ui.ctx(),
                                         label,
                                         ty::UI,
                                         t.p.text_tertiary,
                                         f32::INFINITY,
                                     );
-                                    ui.add(egui::Label::new(label).extend());
-                                    kit::text(ui, value, ty::UI, t.p.text);
+                                    ui.add(egui::Label::new(key).extend());
+                                    if *label == "PRs" {
+                                        links(ui, value);
+                                    } else {
+                                        kit::text(ui, value, ty::UI, t.p.text);
+                                    }
                                     ui.end_row();
                                 }
                             });
@@ -1350,11 +1360,18 @@ fn plan_view(ui: &mut Ui, plan: &SummonPlan) {
             .show(ui, |ui| {
                 for file in &plan.restore {
                     let line = format!("{}: {}", file.path.display(), file.outcome.label());
-                    let color = match file.outcome {
-                        Restore::Conflict | Restore::Missing => t.tone_text(Tone::Warning),
-                        Restore::Restored | Restore::AlreadyPresent => t.p.text,
-                    };
-                    kit::text(ui, &line, ty::UI, color);
+                    match file.outcome {
+                        Restore::Conflict | Restore::Missing => {
+                            ui.horizontal_top(|ui| {
+                                ui.spacing_mut().item_spacing.x = space::SM;
+                                kit::icon_text(ui, icons::WARNING, 14.0, t.tone(Tone::Warning));
+                                kit::text(ui, &line, ty::UI, t.p.text);
+                            });
+                        }
+                        Restore::Restored | Restore::AlreadyPresent => {
+                            kit::text(ui, &line, ty::UI, t.p.text);
+                        }
+                    }
                 }
             });
     }
@@ -1412,6 +1429,22 @@ fn consultation(ui: &mut Ui, answer: &Consultation) {
     for line in &answer.notes {
         note(ui, line);
     }
+}
+
+/// A fact's comma-separated value with its web addresses as links.
+fn links(ui: &mut Ui, value: &str) {
+    let t = tokens::of(ui);
+    ui.horizontal_wrapped(|ui| {
+        ui.spacing_mut().item_spacing.x = space::SM;
+        for part in value.split(", ") {
+            if part.starts_with("https://") || part.starts_with("http://") {
+                let text = egui::RichText::new(part).font(ty::UI.resolve(ui.ctx()));
+                ui.hyperlink_to(text, part);
+            } else {
+                kit::text_line(ui, part, ty::UI, t.p.text);
+            }
+        }
+    });
 }
 
 /// Secondary text: hints, meta and states.
@@ -1642,6 +1675,27 @@ mod tests {
         };
         ask(&mut modal, Act::Pin, again);
         assert!(modal.notice.unwrap().starts_with("Could not pin"));
+    }
+
+    /// The PRs fact links each address; other parts stay text.
+    #[test]
+    fn pr_facts_link_each_address() {
+        let ctx = egui::Context::default();
+        let output = ctx.run_ui(egui::RawInput::default(), |ui| {
+            links(
+                ui,
+                "https://example.com/pull/1, #7, http://example.com/pull/2",
+            );
+        });
+        let texts = crate::ui::test_util::texts(&output);
+        for part in [
+            "https://example.com/pull/1",
+            "#7",
+            "http://example.com/pull/2",
+        ] {
+            assert!(texts.iter().any(|t| t == part), "{part}: {texts:?}");
+        }
+        output.drop_without_applying_deltas();
     }
 
     #[test]

@@ -16,6 +16,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread;
 
 use crossbeam_channel::{Receiver, TryRecvError};
+use eframe::egui::collapsing_header::CollapsingState;
 use eframe::egui::{self, Color32, RichText, Vec2, pos2, vec2};
 
 use crate::orca::OrcaClient;
@@ -23,6 +24,8 @@ use crate::orca::spawn::Worktree;
 use crate::ui::dwarf::cutout::Outline;
 use crate::ui::farm::hammer;
 use crate::ui::farm::rubble::CleanupJob;
+use crate::ui::tokens::{self, Tone, radius, space, ty};
+use crate::ui::{icons, kit};
 use crate::worktrees::{
     self, Census, Outcome, Plan, Removal, SweepMarker, automatic, format_bytes,
 };
@@ -610,7 +613,7 @@ impl WorktreePanel {
                 ui.close();
             }
             if let Some(summary) = &self.last_summary {
-                ui.weak(format!("Last cleanup: {summary}"));
+                note(ui, &format!("Last cleanup: {summary}"));
             }
         })
         .response
@@ -641,38 +644,44 @@ impl WorktreePanel {
                     .sum(),
             )
         };
+        let t = tokens::of(ui);
         egui::Grid::new("worktree_census")
             .num_columns(3)
-            .spacing([16.0, 2.0])
+            .spacing([space::XL, space::XS])
             .show(ui, |ui| {
                 for (repo, count) in &census.per_repo {
-                    ui.label(repo);
-                    ui.label(count.to_string());
-                    ui.weak(size_of(repo).map(format_bytes).unwrap_or_default());
+                    kit::text_line(ui, repo, ty::UI, t.p.text);
+                    kit::text_line(ui, &count.to_string(), ty::UI, t.p.text_secondary);
+                    let size = size_of(repo).map(format_bytes).unwrap_or_default();
+                    kit::text_line(ui, &size, ty::SMALL, t.p.text_tertiary);
                     ui.end_row();
                 }
             });
         if census.per_repo.is_empty() {
-            ui.weak("No linked worktrees");
+            note(ui, "No linked worktrees");
         }
         if self.size_scan.is_some() {
             ui.horizontal(|ui| {
-                ui.spinner();
-                ui.weak("Measuring disk usage…");
+                ui.spacing_mut().item_spacing.x = space::SM;
+                ui.add(egui::Spinner::new().size(12.0).color(t.p.text_tertiary));
+                note(ui, "Measuring disk usage…");
             });
         }
         if !self.sizes.orphans.is_empty() {
             let bytes: u64 = self.sizes.orphans.iter().filter_map(|(_, b)| *b).sum();
-            ui.weak(format!(
-                "+ {} folder{} in ~/orca/workspaces Orca doesn't list ({})",
-                self.sizes.orphans.len(),
-                if self.sizes.orphans.len() == 1 {
-                    ""
-                } else {
-                    "s"
-                },
-                format_bytes(bytes)
-            ))
+            note(
+                ui,
+                &format!(
+                    "+ {} folder{} in ~/orca/workspaces Orca doesn't list ({})",
+                    self.sizes.orphans.len(),
+                    if self.sizes.orphans.len() == 1 {
+                        ""
+                    } else {
+                        "s"
+                    },
+                    format_bytes(bytes)
+                ),
+            )
             .on_hover_text(
                 self.sizes
                     .orphans
@@ -708,16 +717,28 @@ impl WorktreePanel {
         };
         let mut action = None;
         let max_width = (ui.available_width() * 0.6).max(260.0);
+        let t = tokens::of(ui);
         egui::Panel::right("worktree_cleanup")
             .resizable(true)
             .default_size(460.0_f32.min(max_width))
             .size_range(260.0..=max_width)
+            .frame(
+                egui::Frame::new()
+                    .fill(t.p.panel)
+                    .inner_margin(egui::Margin {
+                        left: space::XL as i8,
+                        right: space::XL as i8,
+                        top: space::LG as i8,
+                        bottom: space::MD as i8,
+                    }),
+            )
             .show(ui, |ui| {
+                ui.spacing_mut().item_spacing.y = space::MD;
                 ui.horizontal(|ui| {
-                    ui.heading("Clear worktrees");
+                    kit::text_line(ui, "Clear worktrees", ty::TITLE, t.p.text);
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        if ui
-                            .button("Close")
+                        if kit::icon_button(icons::X)
+                            .show(ui)
                             .on_hover_text("Hide cleanup (Esc)")
                             .clicked()
                         {
@@ -725,9 +746,12 @@ impl WorktreePanel {
                         }
                     });
                 });
-                ui.separator();
+                kit::hairline(ui);
                 if matches!(stage, Stage::Evaluating(_) | Stage::Running { .. }) {
-                    ui.weak("You can close this panel; work continues in the background.");
+                    note(
+                        ui,
+                        "You can close this panel; work continues in the background.",
+                    );
                 }
                 let stage_action = stage_view(ui, stage, &self.souls, ui.available_height());
                 if action.is_none() {
@@ -809,8 +833,8 @@ impl WorktreePanel {
                 frame.foot - vec2(0.0, frame.height + 8.0),
                 egui::Align2::CENTER_BOTTOM,
                 format!("Clearing worktrees {done}/{total}"),
-                egui::FontId::proportional(12.0),
-                ctx.global_style().visuals.weak_text_color(),
+                ty::SMALL.resolve(ctx),
+                tokens::of_ctx(ctx).p.text_tertiary,
             );
         }
         ctx.request_repaint_after(std::time::Duration::from_millis(if reduced {
@@ -835,45 +859,73 @@ fn stage_view(
     souls: &HashMap<String, usize>,
     max_height: f32,
 ) -> Option<Action> {
+    let t = tokens::of(ui);
     match stage {
         Stage::Evaluating(_) => {
             ui.horizontal(|ui| {
-                ui.spinner();
-                ui.label("Checking every worktree: git status, merges, PRs, terminals, processes…");
+                ui.spacing_mut().item_spacing.x = space::SM;
+                ui.add(egui::Spinner::new().size(12.0).color(t.p.text_tertiary));
+                kit::text(
+                    ui,
+                    "Checking every worktree: git status, merges, PRs, terminals, processes…",
+                    ty::UI,
+                    t.p.text_secondary,
+                );
             });
             None
         }
         Stage::Failed(e) => {
-            ui.colored_label(
-                ui.visuals().error_fg_color,
-                format!("Couldn't evaluate: {e}"),
-            );
-            ui.weak("Nothing was removed.");
+            kit::callout(ui, Tone::Danger, icons::WARNING_CIRCLE, |ui| {
+                kit::text(ui, &format!("Couldn't evaluate: {e}"), ty::UI, t.p.text);
+            });
+            note(ui, "Nothing was removed.");
             ui.horizontal(|ui| {
-                if ui.button("Try again").clicked() {
+                ui.spacing_mut().item_spacing.x = space::SM;
+                if kit::button(kit::Kind::Secondary, "Try again")
+                    .show(ui)
+                    .clicked()
+                {
                     return Some(Action::Retry);
                 }
-                ui.button("Close").clicked().then_some(Action::Close)
+                kit::button(kit::Kind::Ghost, "Close")
+                    .show(ui)
+                    .clicked()
+                    .then_some(Action::Close)
             })
             .inner
         }
         Stage::Review { plan, chosen } => review_view(ui, plan, chosen, souls),
         Stage::ArchiveConfirm { plan, id } => {
             let entry = plan.entries.iter().find(|e| &e.id == id)?;
-            ui.label(format!("Archive & remove {}/{}?", entry.repo, entry.name));
-            ui.label("Saves the branch bundle, uncommitted and staged changes, untracked files, and restore instructions before removing the worktree. The local branch is retained.");
+            kit::text(
+                ui,
+                &format!("Archive & remove {}/{}?", entry.repo, entry.name),
+                ty::LABEL.weight(tokens::Weight::Semibold),
+                t.p.text,
+            );
+            kit::text(
+                ui,
+                "Saves the branch bundle, uncommitted and staged changes, untracked files, and \
+                 restore instructions before removing the worktree. The local branch is retained.",
+                ty::UI,
+                t.p.text_secondary,
+            );
             if let Some(root) = worktrees::archive::root() {
-                ui.monospace(
-                    worktrees::archive::destination(entry, &root)
-                        .display()
-                        .to_string(),
+                let destination = worktrees::archive::destination(entry, &root);
+                kit::code_block(ui, None, &destination.display().to_string());
+                note(
+                    ui,
+                    "The timestamp is assigned when archiving starts. Nothing is pushed.",
                 );
-                ui.weak("The timestamp is assigned when archiving starts. Nothing is pushed.");
             }
             ui.horizontal(|ui| {
-                if ui.button("Confirm archive & remove").clicked() {
+                ui.spacing_mut().item_spacing.x = space::SM;
+                if kit::button(kit::Kind::Danger, "Confirm archive & remove")
+                    .show(ui)
+                    .clicked()
+                {
                     Some(Action::ConfirmArchive)
-                } else if ui.button("Cancel").clicked() {
+                } else if kit::button(kit::Kind::Ghost, "Cancel").show(ui).clicked() {
                     Some(Action::Retry)
                 } else {
                     None
@@ -882,24 +934,37 @@ fn stage_view(
             .inner
         }
         Stage::Running { total, done, .. } => {
-            ui.label(format!("Clearing worktrees… {}/{total}", done.len()));
-            ui.add(egui::ProgressBar::new(
-                done.len() as f32 / (*total).max(1) as f32,
-            ));
+            kit::text(
+                ui,
+                &format!("Clearing worktrees… {}/{total}", done.len()),
+                ty::LABEL,
+                t.p.text,
+            );
+            progress_bar(ui, done.len() as f32 / (*total).max(1) as f32);
             removal_list(ui, done, max_height);
             None
         }
         Stage::Finished { removals, error } => {
-            ui.label(RichText::new(worktrees::summary(removals)).strong());
+            kit::text(
+                ui,
+                &worktrees::summary(removals),
+                ty::LABEL.weight(tokens::Weight::Semibold),
+                t.p.text,
+            );
             if let Some(e) = error {
-                ui.colored_label(ui.visuals().error_fg_color, e.as_str());
+                kit::callout(ui, Tone::Danger, icons::WARNING_CIRCLE, |ui| {
+                    kit::text(ui, e, ty::UI, t.p.text);
+                });
             }
             removal_list(ui, removals, max_height);
-            ui.weak(format!(
-                "Logged to {}",
-                worktrees::default_log_path().display()
-            ));
-            ui.button("Check again").clicked().then_some(Action::Retry)
+            note(
+                ui,
+                &format!("Logged to {}", worktrees::default_log_path().display()),
+            );
+            kit::button(kit::Kind::Secondary, "Check again")
+                .show(ui)
+                .clicked()
+                .then_some(Action::Retry)
         }
     }
 }
@@ -910,6 +975,7 @@ fn review_view(
     chosen: &mut BTreeSet<String>,
     souls: &HashMap<String, usize>,
 ) -> Option<Action> {
+    let t = tokens::of(ui);
     let removable: Vec<_> = plan.removable().collect();
     let kept: Vec<_> = plan.kept().collect();
     let freed: u64 = removable
@@ -919,32 +985,44 @@ fn review_view(
         .sum();
     let mut archive_action = None;
     let action = egui::Panel::bottom("worktree_review_actions")
-        .frame(egui::Frame::NONE)
+        .frame(egui::Frame::NONE.inner_margin(egui::Margin {
+            top: space::MD as i8,
+            ..Default::default()
+        }))
+        .show_separator_line(false)
         .show(ui, |ui| {
-            ui.separator();
+            kit::hairline(ui);
             ui.horizontal_wrapped(|ui| {
+                ui.spacing_mut().item_spacing = vec2(space::SM, space::SM);
                 let n = chosen.len();
                 let remove = ui
                     .add_enabled(
                         n > 0,
-                        egui::Button::new(
-                            RichText::new(format!(
+                        kit::button(
+                            kit::Kind::Danger,
+                            &format!(
                                 "Clear {n} worktree{} ({})",
                                 if n == 1 { "" } else { "s" },
                                 format_bytes(freed)
-                            ))
-                            .color(ui.visuals().error_fg_color),
-                        ),
+                            ),
+                        )
+                        .icon(icons::TRASH),
                     )
                     .on_hover_text("Runs `orca worktree rm`, or `git worktree remove` for unlisted entries; no --force")
                     .clicked();
                 if remove {
                     return Some(Action::Remove);
                 }
-                if ui.button("Re-check").clicked() {
+                if kit::button(kit::Kind::Secondary, "Re-check")
+                    .show(ui)
+                    .clicked()
+                {
                     return Some(Action::Retry);
                 }
-                ui.button("Cancel").clicked().then_some(Action::Close)
+                kit::button(kit::Kind::Ghost, "Cancel")
+                    .show(ui)
+                    .clicked()
+                    .then_some(Action::Close)
             })
             .inner
         })
@@ -952,103 +1030,173 @@ fn review_view(
     egui::ScrollArea::vertical()
         .auto_shrink([false, false])
         .show(ui, |ui| {
-            ui.label(format!(
-                "{} linked worktrees: {} can be cleared, {} are kept (holding {}).",
-                plan.entries.len(),
-                removable.len(),
-                kept.len(),
-                format_bytes(plan.kept_bytes())
-            ));
-            ui.weak(
-                "Active or protected worktrees stay. Idle unpushed work is archived before removal; \
-                 pushed unmerged work needs Archive & remove. Notes and agent scratch directories \
-                 are saved first. Every selection is checked again before removal.",
+            ui.spacing_mut().item_spacing.y = space::SM;
+            // Rows are lines of text, not controls.
+            ui.spacing_mut().interact_size.y = ty::LABEL.line_height.unwrap_or_default();
+            kit::text(
+                ui,
+                &format!(
+                    "{} linked worktrees: {} can be cleared, {} are kept (holding {}).",
+                    plan.entries.len(),
+                    removable.len(),
+                    kept.len(),
+                    format_bytes(plan.kept_bytes())
+                ),
+                ty::UI,
+                t.p.text,
             );
-            ui.add_space(4.0);
-            egui::CollapsingHeader::new(format!("Clear ({})", removable.len()))
-                .default_open(true)
-                .show(ui, |ui| {
-                    if removable.is_empty() {
-                        ui.weak("Nothing to remove.");
-                    }
-                    for e in &removable {
-                        let mut on = chosen.contains(&e.id);
-                        ui.horizontal_wrapped(|ui| {
-                            if ui
-                                .checkbox(&mut on, format!("{}/{}", e.repo, e.name))
-                                .on_hover_text(&e.path)
-                                .changed()
-                            {
-                                if on {
-                                    chosen.insert(e.id.clone());
-                                } else {
-                                    chosen.remove(&e.id);
-                                }
-                            }
-                            if e.unlisted {
-                                ui.weak("unlisted");
-                            }
-                            ui.weak(e.bytes.map(format_bytes).unwrap_or_default());
-                            let reasons = ui.weak(e.verdict.reasons.join("; "));
-                            if (!e.verdict.notes.is_empty() || !e.verdict.scratch.is_empty())
-                                && let Some(root) = worktrees::notes_root()
-                            {
-                                reasons.on_hover_text(format!(
-                                    "Notes go to {}:\n{}",
-                                    e.notes_dir(&root).display(),
-                                    e.verdict.notes.iter().chain(&e.verdict.scratch).cloned().collect::<Vec<_>>().join("\n")
-                                ));
-                            }
-                            if let Some(&n) = souls.get(&e.id) {
-                                ui.weak(match n {
-                                    1 => "· 1 soul will be buried".to_owned(),
-                                    n => format!("· {n} souls will be buried"),
-                                })
-                                .on_hover_text(
-                                    "The dwarves that worked here and have closed are buried in \
-                                     the graveyard before the worktree is removed",
-                                );
-                            }
-                        });
-                    }
-                });
-            egui::CollapsingHeader::new(format!("Keep ({})", kept.len()))
-                .default_open(false)
-                .show(ui, |ui| {
-                    for e in &kept {
-                        ui.horizontal_wrapped(|ui| {
-                            ui.label(format!("{}/{}", e.repo, e.name))
-                                .on_hover_text(&e.path);
-                            if e.unlisted {
-                                ui.weak("unlisted");
-                            }
-                            ui.weak(e.size_text());
-                            ui.weak(e.verdict.reasons.join("; "));
+            note(
+                ui,
+                "Active or protected worktrees stay. Idle unpushed work is archived before \
+                 removal; pushed unmerged work needs Archive & remove. Notes and agent scratch \
+                 directories are saved first. Every selection is checked again before removal.",
+            );
+            ui.add_space(space::XS);
+            if fold(ui, "wt-clear", "Clear", removable.len(), true) {
+                if removable.is_empty() {
+                    note(ui, "Nothing to remove.");
+                }
+                for e in &removable {
+                    ui.horizontal(|ui| {
+                        let (toggled, name) = check(ui, chosen.contains(&e.id), &e.repo, &e.name);
+                        name.on_hover_text(&e.path);
+                        if toggled && !chosen.remove(&e.id) {
+                            chosen.insert(e.id.clone());
+                        }
+                        facts(ui, e);
+                    });
+                    detail(ui, CHECK_INDENT, |ui| {
+                        let reasons = note(ui, &e.verdict.reasons.join("; "));
+                        if (!e.verdict.notes.is_empty() || !e.verdict.scratch.is_empty())
+                            && let Some(root) = worktrees::notes_root()
+                        {
+                            reasons.on_hover_text(format!(
+                                "Notes go to {}:\n{}",
+                                e.notes_dir(&root).display(),
+                                e.verdict
+                                    .notes
+                                    .iter()
+                                    .chain(&e.verdict.scratch)
+                                    .cloned()
+                                    .collect::<Vec<_>>()
+                                    .join("\n")
+                            ));
+                        }
+                        if let Some(&n) = souls.get(&e.id) {
+                            note(
+                                ui,
+                                &match n {
+                                    1 => "1 soul will be buried".to_owned(),
+                                    n => format!("{n} souls will be buried"),
+                                },
+                            )
+                            .on_hover_text(
+                                "The dwarves that worked here and have closed are buried in \
+                                 the graveyard before the worktree is removed",
+                            );
+                        }
+                    });
+                }
+            }
+            if fold(ui, "wt-keep", "Keep", kept.len(), false) {
+                for e in &kept {
+                    ui.horizontal(|ui| {
+                        ui.spacing_mut().item_spacing.x = space::SM;
+                        let name = format!("{}/{}", e.repo, e.name);
+                        kit::text_line(ui, &name, ty::LABEL, t.p.text).on_hover_text(&e.path);
+                        if e.unlisted {
+                            kit::pill(ui, Tone::Neutral, false, "unlisted");
+                        }
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                             if e.verdict.archivable {
-                                if ui.button("Archive & remove").clicked() {
+                                if kit::button(kit::Kind::Ghost, "Archive & remove")
+                                    .small()
+                                    .show(ui)
+                                    .clicked()
+                                {
                                     archive_action = Some(Action::Archive(e.id.clone()));
                                 }
                             } else {
-                                ui.weak("Cannot archive")
+                                note(ui, "Cannot archive")
                                     .on_hover_text(e.verdict.archive_blockers.join("; "));
                             }
                         });
-                    }
-                });
-            if !plan.orphans.is_empty() {
-                egui::CollapsingHeader::new(format!(
-                    "Folders without git registration ({}, not touched)",
-                    plan.orphans.len()
-                ))
-                .default_open(false)
-                .show(ui, |ui| {
-                    for p in &plan.orphans {
-                        ui.weak(p);
-                    }
-                });
+                    });
+                    let size = e.size_text();
+                    let reasons = e.verdict.reasons.join("; ");
+                    note(
+                        ui,
+                        &if size.is_empty() {
+                            reasons
+                        } else {
+                            format!("{size} · {reasons}")
+                        },
+                    );
+                }
+            }
+            if !plan.orphans.is_empty()
+                && fold(
+                    ui,
+                    "wt-orphans",
+                    "Unregistered folders",
+                    plan.orphans.len(),
+                    false,
+                )
+            {
+                note(ui, "Folders without git registration; never touched.");
+                for p in &plan.orphans {
+                    kit::text(ui, p, ty::MONO_SMALL, t.p.text_secondary);
+                }
             }
         });
     archive_action.or(action)
+}
+
+/// The checkbox's width plus its gap: where a review row's details line up under its name.
+const CHECK_INDENT: f32 = 16.0 + space::MD;
+
+/// A review row's checkbox and "repo/name", both clickable. Returns whether it was toggled and
+/// the response over the box and name, for its hover.
+fn check(ui: &mut egui::Ui, on: bool, repo: &str, name: &str) -> (bool, egui::Response) {
+    let drawn = ui.scope(|ui| kit::checkbox(ui, on, &format!("{repo}/{name}")));
+    // Over the box and name so the name clicks too; not focusable, so Tab stops once.
+    let label = ui
+        .interact(
+            drawn.response.rect,
+            drawn.response.id.with("check"),
+            egui::Sense::CLICK,
+        )
+        .on_hover_cursor(egui::CursorIcon::PointingHand);
+    (drawn.inner.clicked() || label.clicked(), label)
+}
+
+/// A review row's second block, indented under its name.
+fn detail(ui: &mut egui::Ui, indent: f32, body: impl FnOnce(&mut egui::Ui)) {
+    ui.horizontal(|ui| {
+        ui.add_space(indent);
+        ui.vertical(|ui| {
+            ui.spacing_mut().item_spacing.y = space::XXS;
+            body(ui);
+        });
+    });
+}
+
+/// After a review row's name: "unlisted" and its size, when known.
+fn facts(ui: &mut egui::Ui, e: &worktrees::PlanEntry) {
+    ui.spacing_mut().item_spacing.x = space::SM;
+    if e.unlisted {
+        kit::pill(ui, Tone::Neutral, false, "unlisted");
+    }
+    note(ui, &e.size_text());
+}
+
+/// The share done, as a thin accent bar.
+fn progress_bar(ui: &mut egui::Ui, done: f32) {
+    let t = tokens::of(ui);
+    let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), 6.0), egui::Sense::hover());
+    ui.painter().rect_filled(rect, radius::PILL, t.p.active);
+    let fill = egui::Rect::from_min_size(rect.min, vec2(rect.width() * done.clamp(0.0, 1.0), 6.0));
+    ui.painter().rect_filled(fill, radius::PILL, t.p.accent);
 }
 
 fn removal_list(ui: &mut egui::Ui, removals: &[Removal], max_height: f32) {
@@ -1057,30 +1205,86 @@ fn removal_list(ui: &mut egui::Ui, removals: &[Removal], max_height: f32) {
         .auto_shrink([false, true])
         .stick_to_bottom(true)
         .show(ui, |ui| {
+            ui.spacing_mut().item_spacing.y = space::XS;
             for r in removals {
                 if let Some(path) = &r.archive_path {
-                    ui.weak(format!("Archive: {path}"));
+                    note(ui, &format!("Archive: {path}"));
                 }
                 let name = format!("{}/{}", r.repo, r.name);
                 match &r.outcome {
-                    Outcome::Removed => {
-                        ui.label(format!(
-                            "✓ {name} {}",
-                            r.bytes.map(format_bytes).unwrap_or_default()
-                        ));
-                    }
-                    Outcome::Skipped { reasons } => {
-                        ui.colored_label(
-                            ui.visuals().warn_fg_color,
-                            format!("kept {name}: {}", reasons.join("; ")),
-                        );
-                    }
-                    Outcome::Failed { error } => {
-                        ui.colored_label(ui.visuals().error_fg_color, format!("✗ {name}: {error}"));
-                    }
+                    Outcome::Removed => outcome(
+                        ui,
+                        icons::CHECK_CIRCLE,
+                        Tone::Success,
+                        &format!("{name} {}", r.bytes.map(format_bytes).unwrap_or_default()),
+                    ),
+                    Outcome::Skipped { reasons } => outcome(
+                        ui,
+                        icons::WARNING,
+                        Tone::Warning,
+                        &format!("kept {name}: {}", reasons.join("; ")),
+                    ),
+                    Outcome::Failed { error } => outcome(
+                        ui,
+                        icons::WARNING_CIRCLE,
+                        Tone::Danger,
+                        &format!("{name}: {error}"),
+                    ),
                 }
             }
         });
+}
+
+/// One removal's outcome: a toned icon and secondary text.
+fn outcome(ui: &mut egui::Ui, glyph: char, tone: Tone, text: &str) {
+    let t = tokens::of(ui);
+    ui.horizontal_top(|ui| {
+        ui.spacing_mut().item_spacing.x = space::SM;
+        kit::icon_text(ui, glyph, 14.0, t.tone(tone));
+        kit::text(ui, text, ty::UI, t.p.text_secondary);
+    });
+}
+
+/// Small tertiary text: hints, sizes, reasons.
+fn note(ui: &mut egui::Ui, text: &str) -> egui::Response {
+    let t = tokens::of(ui);
+    kit::text(ui, text, ty::SMALL, t.p.text_tertiary)
+}
+
+/// A section line that folds what follows: caret, caption and count, the whole line
+/// clickable. Returns whether it's open; the state is kept under `id_salt`.
+pub(crate) fn fold(
+    ui: &mut egui::Ui,
+    id_salt: &str,
+    title: &str,
+    count: usize,
+    default_open: bool,
+) -> bool {
+    let t = tokens::of(ui);
+    let id = ui.make_persistent_id(id_salt);
+    let mut state = CollapsingState::load_with_default_open(ui.ctx(), id, default_open);
+    let caret = if state.is_open() {
+        icons::CARET_DOWN
+    } else {
+        icons::CARET_RIGHT
+    };
+    let drawn = ui
+        .horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = space::SM;
+            kit::icon_text(ui, caret, 12.0, t.p.text_tertiary);
+            kit::section_header(ui, title, Some(&count.to_string()), |_| {});
+        })
+        .response;
+    // Registered after the labels, so it takes the click over them.
+    if ui
+        .interact(drawn.rect, id.with("toggle"), egui::Sense::click())
+        .on_hover_cursor(egui::CursorIcon::PointingHand)
+        .clicked()
+    {
+        state.toggle(ui);
+    }
+    state.store(ui.ctx());
+    state.is_open()
 }
 
 /// Stone chips from a single hammer impact.

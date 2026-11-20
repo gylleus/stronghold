@@ -157,3 +157,25 @@ fn cards_and_rows_show_priced_subtotals_and_unpriced_usage() {
     assert!(text_center(&output, "≈ $0.00 + 1 unpriced model").is_some());
     output.drop_without_applying_deltas();
 }
+
+#[test]
+fn providers_are_series_tones_and_the_period_control_round_trips() {
+    assert_eq!(provider_tone("Claude"), Tone::Warning);
+    assert_eq!(provider_tone("Codex"), Tone::Info);
+    assert_eq!(provider_tone("Gemini"), Tone::Neutral);
+    let mut dashboard = Dashboard::default();
+    let spend = snapshot();
+    click_label("All time", |ui| dashboard.show(ui, &spend));
+    assert!(dashboard.period == Period::AllTime);
+    click_label("Today", |ui| dashboard.show(ui, &spend));
+    assert!(dashboard.period == Period::Today);
+    let date = today();
+    click_label(&date[5..], |ui| dashboard.show(ui, &spend));
+    let ctx = egui::Context::default();
+    let output = ctx.run_ui(egui::RawInput::default(), |ui| dashboard.show(ui, &spend));
+    assert!(
+        text_center(&output, &date).is_some(),
+        "a picked day is the third segment"
+    );
+    output.drop_without_applying_deltas();
+}
