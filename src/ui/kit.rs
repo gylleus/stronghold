@@ -915,6 +915,8 @@ pub struct Input<'a> {
     id: Option<egui::Id>,
     mono: bool,
     password: bool,
+    bare: bool,
+    body: bool,
 }
 
 /// A single-line text input, [`height::LG`] tall.
@@ -927,6 +929,8 @@ pub fn field<'a>(text: &'a mut String, placeholder: &'a str) -> Input<'a> {
         id: None,
         mono: false,
         password: false,
+        bare: false,
+        body: false,
     }
 }
 
@@ -967,11 +971,31 @@ impl Input<'_> {
         self
     }
 
+    /// No frame, padding or glow, for an input whose container draws them.
+    pub fn bare(mut self) -> Self {
+        self.bare = true;
+        self
+    }
+
+    /// The reading font, [`ty::BODY`].
+    pub fn body(mut self) -> Self {
+        self.body = true;
+        self
+    }
+
     /// Returns the text edit's response (`changed`, `has_focus`, `lost_focus`), its rect the
     /// whole frame.
     pub fn show(self, ui: &mut Ui) -> Response {
         let t = tokens::of(ui);
-        let font = if self.mono { ty::MONO } else { ty::UI }.resolve(ui.ctx());
+        let font = if self.mono {
+            ty::MONO
+        } else if self.body {
+            ty::BODY
+        } else {
+            ty::UI
+        }
+        .resolve(ui.ctx());
+        let pad = if self.bare { Vec2::ZERO } else { FIELD_PAD };
         let width = self.width.unwrap_or_else(|| ui.available_width());
         let id = self.id.unwrap_or_else(|| {
             let id = ui.next_auto_id();
@@ -989,16 +1013,14 @@ impl Input<'_> {
             ),
             Some(rows) => (
                 egui::TextEdit::multiline(self.text).desired_rows(*rows.start()),
-                FIELD_PAD.y,
-                Some(line * *rows.end() as f32 + 2.0 * FIELD_PAD.y),
+                pad.y,
+                Some(line * *rows.end() as f32 + 2.0 * pad.y),
             ),
         };
         let edit = edit
             .id(id)
             // The padding is the edit's own, so a click anywhere in the frame focuses it.
-            .frame(
-                egui::Frame::NONE.inner_margin(Margin::symmetric(FIELD_PAD.x as i8, pad_y as i8)),
-            )
+            .frame(egui::Frame::NONE.inner_margin(Margin::symmetric(pad.x as i8, pad_y as i8)))
             .font(font.clone())
             .text_color(t.p.text)
             .hint_text(egui::RichText::new(self.placeholder).font(font))
@@ -1025,9 +1047,11 @@ impl Input<'_> {
         });
         let mut response = scope.inner;
         response.rect = scope.response.rect;
-        let shapes = field_frame(&t, response.rect, response.has_focus());
-        for (slot, shape) in frame.into_iter().zip(shapes) {
-            ui.painter().set(slot, shape);
+        if !self.bare {
+            let shapes = field_frame(&t, response.rect, response.has_focus());
+            for (slot, shape) in frame.into_iter().zip(shapes) {
+                ui.painter().set(slot, shape);
+            }
         }
         response
     }
@@ -1580,6 +1604,43 @@ mod tests {
         );
         assert!(two < three && three < four, "{two} {three} {four}");
         assert_eq!(four, ten, "scrolls past the maximum");
+    }
+
+    /// A bare input draws no frame or glow of its own, even focused.
+    #[test]
+    fn a_bare_input_leaves_the_frame_to_its_container() {
+        let id = egui::Id::new("composer");
+        let mut h = Harness::new();
+        h.frame(vec![], |ui| {
+            ui.add(text_area(&mut String::new(), "Ask", 2..=8).id(id));
+        });
+        h.focus(id);
+        let mut rect = Rect::NOTHING;
+        let output = h.frame(vec![], |ui| {
+            rect = ui
+                .add(
+                    text_area(&mut String::new(), "Ask", 2..=8)
+                        .id(id)
+                        .bare()
+                        .body(),
+                )
+                .rect;
+        });
+        assert!(
+            !rects(&output).iter().any(|r| {
+                let visible = r.stroke.width > 0.0 || r.fill != Color32::TRANSPARENT;
+                visible && (r.rect == rect || r.rect == rect.expand(2.0))
+            }),
+            "no frame, no glow"
+        );
+        let hint = crate::ui::test_util::shapes(&output)
+            .into_iter()
+            .find_map(|shape| match shape {
+                egui::Shape::Text(t) if t.galley.text() == "Ask" => Some(t.galley.clone()),
+                _ => None,
+            })
+            .expect("placeholder");
+        assert_eq!(hint.job.sections[0].format.font_id.size, ty::BODY.size);
     }
 
     #[derive(Clone, Copy, Debug, PartialEq)]

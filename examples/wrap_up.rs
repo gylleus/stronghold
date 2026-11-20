@@ -222,7 +222,9 @@ impl eframe::App for Demo {
                 } else {
                     "Done reports · scratch fixture"
                 });
-                self.reports.button(ui, &self.entries);
+                if ui.button("Reports").clicked() {
+                    self.reports.toggle();
+                }
             });
             ui.columns(2, |columns| {
                 if !self.todos {

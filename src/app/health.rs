@@ -1,4 +1,4 @@
-//! The app side of the health doctor: the probe worker, the current report and its badge.
+//! The app side of the health doctor: the probe worker, the current report and its menu.
 
 use eframe::egui;
 
@@ -76,8 +76,9 @@ impl StrongholdApp {
         self.health.facts = Some(facts);
     }
 
-    pub(super) fn health_badge(&mut self, ui: &mut egui::Ui, now_ms: i64) {
-        match crate::ui::health::health_badge(ui, &self.health.report, now_ms) {
+    /// The status bar's health menu.
+    pub(super) fn health_menu(&mut self, ui: &mut egui::Ui, now_ms: i64) {
+        match crate::ui::health::menu(ui, &self.health.report, now_ms) {
             Some(HealthAction::CheckNow) => self.health.worker.check_now(),
             Some(HealthAction::OpenLog) => {
                 std::thread::spawn(crate::logfile::open_in_console);

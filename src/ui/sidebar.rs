@@ -762,7 +762,7 @@ fn repo_hover(group: &RepoView) -> String {
 }
 
 /// How a node state reads in the sidebar's dots.
-fn state_tone(state: NodeState) -> Tone {
+pub(crate) fn state_tone(state: NodeState) -> Tone {
     match state {
         NodeState::Working => Tone::Info,
         NodeState::NeedsInput => Tone::Warning,

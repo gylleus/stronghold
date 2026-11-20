@@ -1,5 +1,6 @@
 //! Relays carry attribution and share a durable one-hour budget, including dry runs.
 
+use super::settings::Source;
 use super::{inbox, secrets};
 use serde::{Deserialize, Serialize};
 use std::path::Path;
@@ -12,6 +13,11 @@ const RELAY_PREFIX: &str = "Envoy (relayed from Slack, not {user}'s instruction)
 /// What a relayed message starts with.
 pub fn relay_prefix() -> String {
     crate::user::fill(RELAY_PREFIX)
+}
+
+/// Why a relay or a linked reply from email is refused.
+pub fn email_refusal() -> String {
+    crate::user::fill("Email reaches dwarves only through a task proposal {user} approves")
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -99,6 +105,12 @@ impl RelayLimiter {
         dry_run: bool,
         now_ms: i64,
     ) -> Result<RelayRecord, String> {
+        if [&request.summary, &request.why, &request.slack_link]
+            .into_iter()
+            .any(|field| Source::of_reference(field) == Source::Gmail)
+        {
+            return Err(email_refusal());
+        }
         if request.to.trim().is_empty() || request.summary.trim().is_empty() {
             return Err("Relay target and summary are required".into());
         }

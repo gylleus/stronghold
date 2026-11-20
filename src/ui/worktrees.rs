@@ -1,4 +1,4 @@
-//! Orca worktrees in the top bar: how many there are and how much disk they take, and the
+//! Orca worktrees in the status bar: how many there are and how much disk they take, and the
 //! cleanup side panel (evaluate → plan → confirm → clean up). While it runs, a dwarf with a sledge breaks the
 //! removed worktrees' heaps in the farm ([`crate::ui::farm::rubble`]), or works at
 //! the bottom of the window in the other views.
@@ -10,14 +10,14 @@
 mod wrap_up;
 
 use std::collections::{BTreeSet, HashMap};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread;
 
 use crossbeam_channel::{Receiver, TryRecvError};
 use eframe::egui::collapsing_header::CollapsingState;
-use eframe::egui::{self, Color32, RichText, Vec2, pos2, vec2};
+use eframe::egui::{self, Color32, Vec2, pos2, vec2};
 
 use crate::orca::OrcaClient;
 use crate::orca::spawn::Worktree;
@@ -84,7 +84,7 @@ pub struct WorktreePanel {
     stage: Option<Stage>,
     /// Visibility is independent of the background job and the review selection.
     open: bool,
-    /// The last cleanup's summary, for the top-bar menu.
+    /// The last cleanup's summary, for the status bar's menu.
     last_summary: Option<String>,
     /// A cleanup started elsewhere (the MCP tool), from the marker file.
     external: Option<SweepMarker>,
@@ -565,14 +565,13 @@ impl WorktreePanel {
     // -----------------------------------------------------------------------
     // Drawing
 
-    /// The "N worktrees · size" menu in the top bar.
-    pub fn top_bar(&mut self, ui: &mut egui::Ui, worktrees: &[Worktree]) {
+    /// "N worktrees · size", plus cleanup progress while one runs.
+    pub fn summary(&self, worktrees: &[Worktree]) -> String {
         let census = worktrees::census(worktrees);
-        let linked: Vec<&Worktree> = worktrees.iter().filter(|w| !w.is_main_worktree).collect();
         let total_bytes: Option<u64> = (!self.sizes.by_path.is_empty()).then(|| {
-            linked
+            linked(worktrees)
                 .iter()
-                .filter_map(|w| self.sizes.by_path.get(&PathBuf::from(&w.path)))
+                .filter_map(|w| self.sizes.by_path.get(Path::new(&w.path)))
                 .sum()
         });
         let mut title = format!(
@@ -588,37 +587,36 @@ impl WorktreePanel {
         } else if matches!(self.stage, Some(Stage::Evaluating(_))) {
             title.push_str(" · checking…");
         }
-        let mut clean = false;
-        ui.menu_button(RichText::new(title).weak(), |ui| {
-            ui.set_min_width(260.0);
-            self.census_menu(ui, &census, &linked);
-            ui.separator();
-            let hammer = egui::Image::new(&self.hammer).fit_to_exact_size(vec2(16.0, 24.0));
-            let label = if self.stage.is_some() {
-                "Show cleanup…"
-            } else {
-                "Clear…"
-            };
-            clean = ui
-                .add_enabled(
-                    self.stage.is_some() || self.external.is_none(),
-                    egui::Button::image_and_text(hammer, label),
-                )
-                .on_hover_text(
-                    "Check which worktrees (the heaps in the hold) are still needed and \
-                     plan clearing the rest. Nothing is removed until you confirm.",
-                )
-                .clicked();
-            if clean {
-                ui.close();
-            }
-            if let Some(summary) = &self.last_summary {
-                note(ui, &format!("Last cleanup: {summary}"));
-            }
-        })
-        .response
-        .on_hover_text("Orca worktrees (linked, not main checkouts) and their disk usage");
+        title
+    }
+
+    /// The worktrees menu: the census by repo and the cleanup entry.
+    pub fn menu(&mut self, ui: &mut egui::Ui, worktrees: &[Worktree]) {
+        let census = worktrees::census(worktrees);
+        ui.set_min_width(260.0);
+        self.census_menu(ui, &census, &linked(worktrees));
+        ui.separator();
+        let hammer = egui::Image::new(&self.hammer).fit_to_exact_size(vec2(16.0, 24.0));
+        let label = if self.stage.is_some() {
+            "Show cleanup…"
+        } else {
+            "Clear…"
+        };
+        let clean = ui
+            .add_enabled(
+                self.stage.is_some() || self.external.is_none(),
+                egui::Button::image_and_text(hammer, label),
+            )
+            .on_hover_text(
+                "Check which worktrees (the heaps in the hold) are still needed and \
+                 plan clearing the rest. Nothing is removed until you confirm.",
+            )
+            .clicked();
+        if let Some(summary) = &self.last_summary {
+            note(ui, &format!("Last cleanup: {summary}"));
+        }
         if clean {
+            ui.close();
             self.open_cleanup();
         }
     }
@@ -1347,6 +1345,11 @@ fn draw_chips(painter: &egui::Painter, tip: egui::Pos2, life: f32) {
             Color32::from_rgba_unmultiplied(chip.r(), chip.g(), chip.b(), alpha),
         );
     }
+}
+
+/// Linked worktrees: Orca's, not main checkouts.
+fn linked(worktrees: &[Worktree]) -> Vec<&Worktree> {
+    worktrees.iter().filter(|w| !w.is_main_worktree).collect()
 }
 
 /// macOS "Reduce motion" (System Settings → Accessibility → Display).

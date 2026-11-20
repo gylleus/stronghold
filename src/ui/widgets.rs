@@ -1,11 +1,12 @@
-//! Small decorations shared by the panes: the app title, the primary and Open in Orca buttons,
-//! the input focus ring, state pills and section labels. Colours and type come from
+//! Small decorations shared by the panes: the app title, the primary button, the input focus
+//! ring, state pills, section labels, fold headers and text callouts. Colours and type come from
 //! [`super::tokens`].
 
 use eframe::egui::{self, Color32, Response, RichText, Ui};
 
+use super::icons;
 use super::kit;
-use super::tokens::{self, radius};
+use super::tokens::{self, Tone, Weight, radius, ty};
 
 /// A primary action button: accent-filled while `enabled`, plain otherwise. Interaction is
 /// still gated by `add_enabled`; this only styles the affordance.
@@ -16,13 +17,6 @@ pub fn primary_button(ui: &Ui, enabled: bool, text: &str) -> egui::Button<'stati
     } else {
         egui::Button::new(text.to_owned())
     }
-}
-
-/// The top bar's title: the King's avatar and the app name.
-pub fn app_title(ui: &mut Ui) {
-    let size = ui.text_style_height(&egui::TextStyle::Heading) + 4.0;
-    ui.add(crate::ui::art::king_avatar(ui.ctx(), size));
-    ui.heading(crate::APP_NAME);
 }
 
 /// Draws the accent ring and its soft glow around a text box while it has focus.
@@ -53,19 +47,47 @@ pub fn orca_color(dark_mode: bool) -> egui::Color32 {
     }
 }
 
-/// The "Open in Orca" button: teal-filled while `enabled`, plain otherwise.
-pub fn orca_button(ui: &Ui, enabled: bool) -> egui::Button<'static> {
-    let text = "Open in Orca";
-    if !enabled {
-        return egui::Button::new(text);
-    }
-    let dark = ui.visuals().dark_mode;
-    let ink = if dark {
-        ui.visuals().extreme_bg_color
-    } else {
-        egui::Color32::WHITE
+/// A collapsing header in the kit's label type, with the kit's caret instead of egui's
+/// triangle; callers chain `id_salt`, `default_open` and `show`.
+pub fn fold(ui: &Ui, title: &str) -> egui::CollapsingHeader {
+    let t = tokens::of(ui);
+    let title = kit::job(
+        ui.ctx(),
+        title,
+        ty::LABEL.weight(Weight::Semibold),
+        t.p.text_secondary,
+        f32::INFINITY,
+    );
+    egui::CollapsingHeader::new(title).icon(|ui, openness, response| {
+        let t = tokens::of(ui);
+        let glyph = if openness > 0.5 {
+            icons::CARET_DOWN
+        } else {
+            icons::CARET_RIGHT
+        };
+        kit::paint_icon(
+            ui.painter(),
+            response.rect.center(),
+            glyph,
+            12.0,
+            t.p.text_tertiary,
+        );
+    })
+}
+
+/// A callout holding one line of text, its icon picked by tone; returns the text's response.
+pub fn callout_text(ui: &mut Ui, tone: Tone, text: &str) -> Option<Response> {
+    let glyph = match tone {
+        Tone::Danger => icons::WARNING_CIRCLE,
+        Tone::Warning => icons::WARNING,
+        _ => icons::INFO,
     };
-    egui::Button::new(RichText::new(text).strong().color(ink)).fill(orca_color(dark))
+    let mut label = None;
+    kit::callout(ui, tone, glyph, |ui| {
+        let t = tokens::of(ui);
+        label = Some(kit::text(ui, text, ty::UI, t.p.text));
+    });
+    label
 }
 
 #[cfg(test)]
@@ -85,7 +107,6 @@ mod tests {
                 let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
                     ui.add(primary_button(ui, true, "Send"));
                     ui.add(primary_button(ui, false, "Send"));
-                    ui.add(orca_button(ui, true));
                     state_pill(ui, Color32::from_rgb(0x5b, 0x9b, 0xd5), "working");
                     section_label(ui, "Repo");
                     let response = ui.text_edit_singleline(&mut String::new());

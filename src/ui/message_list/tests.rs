@@ -142,7 +142,7 @@ fn jump_to_latest_button_resumes_following() {
     h.wheel(600.0);
     h.push(5);
     h.frames(1);
-    let label = format!("↓ {JUMP_LABEL} · 5 new");
+    let label = format!("{JUMP_LABEL} · 5 new");
     let at = crate::ui::test_util::text_center(h.full.as_ref().unwrap(), &label)
         .unwrap_or_else(|| panic!("{label} not drawn"));
     let click = |pressed| Event::PointerButton {
@@ -159,8 +159,7 @@ fn jump_to_latest_button_resumes_following() {
     assert!((out.offset - out.max_offset).abs() < 1.0, "{out:?}");
     assert!(h.top_of(104).is_some());
     assert!(
-        crate::ui::test_util::text_center(h.full.as_ref().unwrap(), &format!("↓ {JUMP_LABEL}"))
-            .is_none(),
+        crate::ui::test_util::text_center(h.full.as_ref().unwrap(), JUMP_LABEL).is_none(),
         "the button hides while following"
     );
 }
