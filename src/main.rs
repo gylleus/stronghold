@@ -35,6 +35,7 @@ fn main() -> eframe::Result {
 
     stronghold::logfile::init();
     stronghold::notify::init();
+    stronghold::login_path::init();
 
     let options = eframe::NativeOptions {
         viewport: eframe::egui::ViewportBuilder::default()

@@ -267,8 +267,10 @@ pub fn haiku_oneshot(binary: &Path, cwd: &Path, budget_usd: &str, system_prompt:
     cmd
 }
 
-/// Removes the caller's Orca identity and Claude Code markers from a child's environment.
+/// Sets the child PATH and removes the caller's Orca identity and Claude Code markers.
+/// First use can wait for shell startup; call off the UI thread.
 pub fn scrub_env(cmd: &mut Command) {
+    cmd.env("PATH", crate::login_path::path());
     for (key, _) in std::env::vars_os() {
         if is_scrubbed_env(&key.to_string_lossy()) {
             cmd.env_remove(key);
@@ -483,5 +485,23 @@ mod tests {
         assert!(is_scrubbed_env("CLAUDECODE"));
         assert!(!is_scrubbed_env("PATH"));
         assert!(!is_scrubbed_env("STRONGHOLD_DATA_DIR"));
+    }
+
+    #[test]
+    fn direct_children_receive_the_cached_path() {
+        let mut direct = Command::new("claude");
+        direct.env("PATH", "/launchd-only");
+        scrub_env(&mut direct);
+        let sandboxed = sandboxed_claude(Path::new("claude"), Path::new("/"));
+        for command in [direct, sandboxed] {
+            assert_eq!(
+                command
+                    .get_envs()
+                    .find(|(key, _)| *key == "PATH")
+                    .unwrap()
+                    .1,
+                Some(crate::login_path::path())
+            );
+        }
     }
 }

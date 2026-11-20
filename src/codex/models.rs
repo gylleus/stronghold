@@ -59,6 +59,7 @@ pub fn catalog() -> Vec<Model> {
                 let updated = models.clone();
                 std::thread::spawn(move || {
                     let mut command = Command::new("codex");
+                    command.env("PATH", crate::login_path::path());
                     command.args(["app-server", "--listen", "stdio://"]);
                     if let Some(found) = discover(&mut command, Duration::from_secs(10)) {
                         *updated.write().unwrap() = found;
