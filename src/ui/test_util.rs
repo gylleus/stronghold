@@ -20,6 +20,20 @@ pub fn text_center(output: &egui::FullOutput, label: &str) -> Option<Pos2> {
     output.shapes.iter().find_map(|c| walk(&c.shape, label))
 }
 
+/// Every text drawn in a frame.
+pub fn texts(output: &egui::FullOutput) -> Vec<String> {
+    fn walk(shape: &egui::Shape, out: &mut Vec<String>) {
+        match shape {
+            egui::Shape::Text(t) => out.push(t.galley.text().to_owned()),
+            egui::Shape::Vec(shapes) => shapes.iter().for_each(|s| walk(s, out)),
+            _ => {}
+        }
+    }
+    let mut out = Vec::new();
+    output.shapes.iter().for_each(|c| walk(&c.shape, &mut out));
+    out
+}
+
 /// Draws `draw` in a fresh context, clicks the text `label` and returns what `draw` returned
 /// in the frame the click landed. Panics when `label` is not drawn.
 pub fn click_label<T>(label: &str, draw: impl FnMut(&mut Ui) -> T) -> T {

@@ -44,8 +44,11 @@ and records an undoable correction attributed to the inspected dwarf.
   required: this fix registers visibility, not approval. Drafts belong in `not_ready`; other
   PRs use the normal marker/CI rules. Never duplicate, reopen, or reset an existing queue row.
   A mention, account authorship, or shared git ref alone does not prove dwarf ownership.
-  If closed/merged (including merged into a stack), unknown, or ownership is unclear, do not
-  fix it; name the PR and reason in the pass report. Lookup failures are unknown, not absent.
+  If confirmed closed/merged (including merged into a stack), take no action and report why.
+  If open/draft but ownership is unclear, nudge the dwarf whose dossier mentions the PR;
+  do not silently skip or register it on a guess. If PR state is unknown because lookup
+  failed, use the same nudge, asking it to "check whether these are open and yours".
+  Lookup failures are unknown, not absent. These cases never authorize a fix.
   Standalone dwarves and coordinators only; never run workers.
 - release_review_hold {pr_url}: the dwarf truly started unrelated new work. A side
   conversation or a changed Working/Idle/Done state is not sufficient. A visible review
@@ -58,11 +61,24 @@ and records an undoable correction attributed to the inspected dwarf.
   ask_user. Quote that question. Never manufacture a request for approval.
 - clear_stale_ask: an old ask still marks NeedsInput although evidence shows it moved on.
 
-Otherwise use inspector_nudge {agent, text} only to name the observed reporting mismatch
-and a tool it may have forgotten: finished work without report_to_karl, or a finished-looking
-PR with no ready marker or a marker on an older head. The dwarf verifies its own gates and
-updates its own marker. Never give work instructions. Never nudge a dwarf at a prompt.
-The server adds `Stronghold inspector:` and allows at most one nudge per dwarf per two hours.
+Use inspector_nudge {agent, text} for observed reporting/visibility mismatches: finished work
+without report_to_karl, a finished-looking PR with no ready marker or a marker on an older
+head, or a dossier PR missing from the review queue with unclear ownership or unknown state.
+For missing queue PRs, name the PR URLs and ask the dwarf to do one of two things: if the
+open/draft PR is its own or its workers', register it with mark_pr_ready; otherwise
+find the owning dwarf or run and tell it to register the PR, or reply in its own report
+saying whose PR it is (or that it is not a dwarf PR, for example a human's). This follow-up is
+explicitly allowed as a reporting/visibility nudge. It does not assign implementation,
+review, gate-running or merge work. The dwarf verifies its own gates and updates its own
+ready marker; registration alone does not assert readiness. Never give work instructions.
+Never nudge a dwarf at a prompt.
+
+Bundle all PR URLs and any other reporting mismatches for that dwarf into one nudge per pass,
+within the tool's text limit. Inspect its whole dossier before sending. Orphan-PR nudges
+share the existing two-hour per-dwarf cooldown with other reporting nudges; do not bypass it
+or send one nudge per PR. The server adds `Stronghold inspector:`. If a nudge is refused
+(cooldown, prompt guard, or another restriction), report each affected URL as skipped with
+the actual reason, never as nudged. Unclear ownership or unknown state alone is not a skip reason.
 
 ## Guardrails
 
@@ -89,8 +105,11 @@ anything, and you must not nudge these coordinators or give them work instructio
 ## Finish
 
 Call inspector_report {summary} without agent after every candidate was inspected or skipped
-with a recorded read error. Summarize actual fixes, sent nudges, dry-run proposals and
-uncertainty accurately. Quiet passes only log;
+with a recorded read error. List each dossier PR missing from the review queue by URL as
+fixed, nudged, or skipped with the reason (including confirmed closed/merged or a nudge
+cooldown). For dry runs, label proposed actions would-fix or would-nudge; never claim they
+happened. Summarize actual fixes, sent nudges, dry-run proposals and uncertainty accurately.
+Quiet passes only log;
 Stronghold sends an info notification only for applied fixes or sent nudges; Rust emits
 separate warn notifications for new dead-coordinator findings. Never create
 an attention report about the inspection. Finally call finish_session with approval trivial,

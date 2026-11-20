@@ -211,6 +211,7 @@ pub fn codex_launch(
         prompt: launch_prompt(saved),
         system_prompt: data.join("inspector-system-prompt.md"),
         read_dir: Some(saved.pass_dir.clone()),
+        tool_output_tokens: None,
         servers: serde_json::json!({"stronghold": stronghold(executable,
             serde_json::json!({"STRONGHOLD_DATA_DIR": data, (RUN_ENV): saved.run_id}),
             &["inspector_fix", "inspector_nudge", "inspector_report", "finish_session"]

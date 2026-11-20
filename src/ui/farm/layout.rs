@@ -771,6 +771,7 @@ pub fn layout(input: &FarmInput, rect: Rect) -> Scene {
 /// Lays the farm out in `rect`, keeping the rooms where `plan` has them and bringing it up
 /// to the clan (see [`super::rooms`]).
 pub fn layout_in(input: &FarmInput, rect: Rect, plan: &mut RoomPlan) -> Scene {
+    plan.surface_wait.sync(input.snapshot, input.now_ms);
     let mut scene = if plan.resting_collapsed {
         // Visibility is local to the hold: the snapshot and API still contain every sleeper.
         let mut hidden = input.hidden.clone();
@@ -961,6 +962,11 @@ fn layout_rooms(input: &FarmInput, rect: Rect, plan: &mut RoomPlan) -> Scene {
         .iter()
         .map(|n| {
             let mut home = home(n.kind, n.state, input.pr_ready.contains(&n.id));
+            if plan.surface_wait.contains(&n.id)
+                && !matches!(home, Home::King | Home::Comms | Home::Trail)
+            {
+                home = Home::Landing;
+            }
             if n.is_parked() && !matches!(home, Home::King | Home::Comms | Home::Trail) {
                 home = Home::Chamber;
             }

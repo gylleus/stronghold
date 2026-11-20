@@ -31,6 +31,9 @@ pub struct Launch {
     pub servers: Value,
     /// None gives the Lorekeeper the same unrestricted reads as Claude's Read tool.
     pub read_dir: Option<PathBuf>,
+    /// Raises Codex's cap on one tool output, in tokens.
+    #[serde(default)]
+    pub tool_output_tokens: Option<u32>,
 }
 
 pub fn stronghold(executable: &Path, env: Value, tools: &[&str]) -> Value {
@@ -135,6 +138,9 @@ impl Launch {
             ]);
         } else {
             args.extend(["--sandbox".into(), "read-only".into()]);
+        }
+        if let Some(tokens) = self.tool_output_tokens {
+            args.extend(["-c".into(), format!("tool_output_token_limit={tokens}")]);
         }
         args.extend(crate::codex::models::args(
             Some(&self.model),
@@ -516,6 +522,7 @@ mod tests {
             prompt: "Maintain".into(),
             system_prompt: "/scratch data/system.md".into(),
             read_dir: None,
+            tool_output_tokens: None,
             servers: json!({"stronghold":stronghold(Path::new("/bin/stronghold"), json!({"STRONGHOLD_DATA_DIR":"/scratch data"}), &["finish_session"])}),
         }
     }
