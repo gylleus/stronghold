@@ -700,6 +700,7 @@ mod tests {
             text: "Follow up".into(),
             kind: EventKind::AgentComms,
             permalink: None,
+            email: None,
         };
         core.inbox.insert(event.clone());
         core.pending.push_back(event);
