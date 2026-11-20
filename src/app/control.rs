@@ -417,6 +417,28 @@ impl StrongholdApp {
             ControlCommand::Review(command) => self.control_review(command),
             ControlCommand::InspectorFix(request) => self.control_inspector_fix(request),
             ControlCommand::RunInspector => self.control_run_inspector(ctx),
+            ControlCommand::McpStatus => Ok(self.whip_window.mcp_servers.status()),
+            ControlCommand::McpNeedsLogin { name, url } => {
+                let identity = crate::mcp_auth::Identity::new(&name, &url)
+                    .map_err(|_| ControlError::invalid_params("invalid MCP identity"))?;
+                let known = self
+                    .whip_window
+                    .mcp_servers
+                    .snapshot
+                    .servers
+                    .iter()
+                    .any(|s| {
+                        s.name == name
+                            && s.endpoints.iter().any(|e| {
+                                e.status != crate::mcp_servers::Status::Disabled
+                                    && e.canonical_url.as_deref() == Some(identity.url.as_str())
+                            })
+                    });
+                if known {
+                    self.whip_window.mcp_auth.needs_login(identity, ctx.clone());
+                }
+                Ok(json!({"accepted": known}))
+            }
             ControlCommand::RunLorekeeper { dry_run } => self.control_run_lorekeeper(ctx, dry_run),
             ControlCommand::InspectorUndo { correction_id } => {
                 self.control_inspector_undo(&correction_id)

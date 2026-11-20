@@ -31,14 +31,16 @@ global-hotkey = "0.8"
 sherpa-rs = { version = "0.6.8", features = ["static"] }
 cpal = "0.18"
 sha2 = "0.10"
+base64 = "0.22"
+getrandom = "0.3"
 flate2 = "1"
 url = "2"
 percent-encoding = "2"
 egui_dock = { version = "0.21", features = ["serde"] }
 ron = "0.12"
-# Decodes the generated hammer PNG; already in the tree through eframe.
-image = { version = "0.25", default-features = false, features = ["png"] }
-ureq = { version = "3", default-features = false, features = ["json"] }
+# Native raster assets and read-only file previews.
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "gif", "webp", "bmp", "tiff", "ico"] }
+ureq = { version = "3", default-features = false, features = ["json", "rustls"] }
 toml = "0.8"
 tempfile = "3"
 libc = "0.2"

@@ -451,6 +451,7 @@ fn tools_list_has_every_tool_with_schemas_and_annotations() {
         "alerts",
         "quotas",
         "health",
+        "mcp_status",
         "lorekeeper_report",
         "lorekeeper_archive",
         "lorekeeper_lookup",
@@ -523,6 +524,7 @@ fn tools_list_has_every_tool_with_schemas_and_annotations() {
         "alerts",
         "quotas",
         "health",
+        "mcp_status",
         "lorekeeper_lookup",
         "gates",
         "get_playbook",
@@ -4049,4 +4051,27 @@ fn bare_shells_are_visible_without_synthesizing_agent_rows() {
             assert_eq!(data["agents"], json!([]));
         }
     }
+}
+
+#[test]
+fn mcp_status_requires_app_and_does_not_fallback_or_leak_connection_fields() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut control = super::backend::SocketControl::new(dir.path().join("missing.sock"));
+    let output = super::tools::call(
+        &mut control,
+        &crate::review::Origin::default(),
+        "mcp_status",
+        &json!({}),
+    )
+    .unwrap();
+    assert!(output.is_error);
+    assert!(output.text.contains("Stronghold isn't running"));
+    assert!(crate::control::server::READ_METHODS.contains(&"mcp_status"));
+    assert!(!crate::control::server::ACTION_METHODS.contains(&"mcp_status"));
+    assert_eq!(
+        crate::control::ControlCommand::parse("mcp_status", &json!({}))
+            .unwrap()
+            .unwrap(),
+        crate::control::ControlCommand::McpStatus
+    );
 }
