@@ -383,8 +383,9 @@ pub struct PanelInput<'a> {
     /// The agent's conversation read from its session transcript, when it has one (Claude
     /// or Codex agents mapped to a session).
     pub conversation: Option<&'a mut TranscriptView>,
-    /// Whether a node id names a node in the current snapshot (only those become links).
-    pub is_node: &'a dyn Fn(&NodeId) -> bool,
+    /// The name of a node in the current snapshot (only those become links), see
+    /// [`crate::ui::chat::node_names`].
+    pub names: &'a dyn Fn(&NodeId) -> Option<String>,
 }
 
 /// The terminal whose screen should be polled for `node`: live terminals only (not dead
@@ -567,7 +568,7 @@ pub fn terminal_panel(
         sampled_pending,
         prompt_transcript,
         mut conversation,
-        is_node,
+        names,
         review_rows,
     } = input;
     let has_chat = conversation.is_some();
@@ -587,12 +588,12 @@ pub fn terminal_panel(
     let agent = AgentKind::from_identity(node.agent.as_ref());
     let Some(handle) = handle else {
         if conversation.is_some() {
-            response.select = crate::ui::chat::transcript_conversation(
+            response.select = crate::ui::chat::transcript_conversation_with_names(
                 ui,
                 ("agent_conversation", &node.id),
                 conversation,
                 false,
-                is_node,
+                names,
                 node.worktree_path.as_deref().map(std::path::Path::new),
             );
         } else {
@@ -783,12 +784,12 @@ pub fn terminal_panel(
         return response;
     }
     let working = node.state == NodeState::Working;
-    response.select = crate::ui::chat::transcript_conversation(
+    response.select = crate::ui::chat::transcript_conversation_with_names(
         ui,
         ("agent_conversation", &node.id),
         conversation.as_deref_mut(),
         working,
-        is_node,
+        names,
         node.worktree_path.as_deref().map(std::path::Path::new),
     );
     if let Some(command) = conversation.and_then(|view| view.suggested_command.take()) {
@@ -1878,6 +1879,49 @@ mod tests {
         }
     }
 
+    /// The Chat tab shows node references by the names the app passes in.
+    #[test]
+    fn chat_tab_names_node_references() {
+        let node = node(NodeKind::Worker, false, None);
+        let mut view = TranscriptView::new("fixture.jsonl".into());
+        view.loaded = true;
+        view.transcript
+            .items
+            .push(crate::chat::ChatItem::Assistant {
+                text: "`term:w-tax` waits".into(),
+                streaming: false,
+            });
+        let names =
+            |id: &NodeId| (id.as_str() == "term:w-tax").then(|| "Dvalin Copperkey".to_owned());
+        let mut state = InputPanelState::default();
+        let ctx = egui::Context::default();
+        let mut texts = Vec::new();
+        for _ in 0..2 {
+            let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
+                terminal_panel(
+                    ui,
+                    &node,
+                    None,
+                    PanelInput {
+                        state: &mut state,
+                        review_rows: &[],
+                        terminal: None,
+                        sampled_prompt: None,
+                        sampled_pending: None,
+                        prompt_transcript: None,
+                        conversation: Some(&mut view),
+                        names: &names,
+                    },
+                    0,
+                );
+            });
+            output.textures_delta.clear();
+            texts = crate::ui::test_util::texts(&output);
+        }
+        assert!(texts.iter().any(|t| t == "Dvalin Copperkey"), "{texts:?}");
+        assert!(!texts.iter().any(|t| t.contains("term:w-tax")), "{texts:?}");
+    }
+
     #[test]
     fn chat_sends_are_checked_even_without_a_screen_and_screen_input_stays_raw() {
         let mut node = node(NodeKind::Worker, true, Some("t1"));
@@ -1918,7 +1962,7 @@ mod tests {
                             sampled_pending: None,
                             prompt_transcript: None,
                             conversation: Some(&mut view),
-                            is_node: &|_| false,
+                            names: &|_| None,
                         },
                         0,
                     )
@@ -2261,7 +2305,7 @@ mod tests {
                             sampled_pending: None,
                             prompt_transcript: None,
                             conversation: None,
-                            is_node: &|_| false,
+                            names: &|_| None,
                         },
                         0,
                     )
@@ -2334,7 +2378,7 @@ mod tests {
                         sampled_pending: None,
                         prompt_transcript: None,
                         conversation: None,
-                        is_node: &|_| false,
+                        names: &|_| None,
                     },
                     0,
                 )
@@ -2548,7 +2592,7 @@ mod tests {
                 sampled_pending: None,
                 prompt_transcript: None,
                 conversation: None,
-                is_node: &|_| false,
+                names: &|_| None,
             };
             terminal_panel(ui, node, None, input, 0)
         })
@@ -2583,7 +2627,7 @@ mod tests {
                         sampled_pending: None,
                         prompt_transcript: None,
                         conversation: Some(&mut view),
-                        is_node: &|_| false,
+                        names: &|_| None,
                     },
                     0,
                 )
@@ -2648,7 +2692,7 @@ mod tests {
                 sampled_pending: None,
                 prompt_transcript: None,
                 conversation: None,
-                is_node: &|_| false,
+                names: &|_| None,
             };
             terminal_panel(ui, &node, None, input, 0)
         });
@@ -2775,7 +2819,7 @@ mod tests {
                     sampled_pending: None,
                     prompt_transcript: None,
                     conversation: Some(&mut *view),
-                    is_node: &|_| false,
+                    names: &|_| None,
                 };
                 terminal_panel(ui, node, Some(&screen), input, 0);
             });
@@ -2900,7 +2944,7 @@ mod tests {
                     sampled_pending: None,
                     prompt_transcript: Some(&trusted),
                     conversation: Some(&mut view),
-                    is_node: &|_| false,
+                    names: &|_| None,
                 },
                 0,
             )
@@ -2979,7 +3023,7 @@ mod tests {
                         sampled_pending: None,
                         prompt_transcript: Some(&trusted),
                         conversation: Some(&mut view),
-                        is_node: &|_| false,
+                        names: &|_| None,
                     },
                     0,
                 );
@@ -3120,7 +3164,7 @@ mod tests {
                 sampled_pending: None,
                 prompt_transcript: None,
                 conversation: None,
-                is_node: &|_| false,
+                names: &|_| None,
             };
             terminal_panel(ui, node, None, input, 0);
         })
@@ -3572,7 +3616,7 @@ mod tests {
                 sampled_pending: None,
                 prompt_transcript: None,
                 conversation: None,
-                is_node: &|_| false,
+                names: &|_| None,
             };
             terminal_panel(ui, &node, None, input, 0);
         });

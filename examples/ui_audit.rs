@@ -67,6 +67,9 @@ const VIEWS: &[(&str, View)] = &[
     ("file-viewer", file_viewer),
     ("sidebar", sidebar),
     ("shell", shell),
+    ("whip-log", whip_log),
+    ("reviews", reviews),
+    ("chronicle", chronicle),
 ];
 
 fn main() {
@@ -629,6 +632,9 @@ fn terminal(shooter: &Shooter, dark: bool) {
         let mut view = TranscriptView::new("fixture.jsonl".into());
         view.loaded = true;
         view.transcript.items = items;
+        view.speaker = Some(n.label.clone());
+        let clan = clan();
+        let names = ui::chat::node_names(Some(&clan));
         let mut input = InputPanelState::default();
         shooter.still(name, dark, [560, 820], 1.2, |ui| {
             egui::CentralPanel::default().show(ui, |ui| {
@@ -644,7 +650,7 @@ fn terminal(shooter: &Shooter, dark: bool) {
                         sampled_pending: None,
                         prompt_transcript: None,
                         conversation: Some(&mut view),
-                        is_node: &|_| false,
+                        names: &names,
                     },
                     100,
                 );
@@ -1444,4 +1450,214 @@ impl Env for DemoEnv {
     fn now_ms(&self) -> i64 {
         now_ms()
     }
+}
+
+// ---- Panels: whip log, Review Bench, Chronicle ----------------------------------------------
+
+/// The sidebar's whip log with a few decisions.
+fn whip_log(shooter: &Shooter, dark: bool) {
+    use stronghold::whip::{WhipLogEntry, WhipLogItem, WhipStatus};
+    let snapshot = clan();
+    let now = now_ms();
+    let mut log = ui::whip_log::WhipLog::default();
+    log.extend(
+        [
+            (
+                "nudge #1 via bus to dispatch:d1",
+                "worker term_w-tax task t1",
+                "Stronghold: no progress for 14 min",
+                true,
+                "dry-run",
+                false,
+                40,
+            ),
+            (
+                "escalate via King to term:flaky",
+                "terminal term_flaky",
+                "Stalled 32 min after two nudges",
+                false,
+                "failed: bus closed",
+                false,
+                12,
+            ),
+            (
+                "nudge #1 via keys to term:guides",
+                "terminal term_guides",
+                "Waiting on input",
+                false,
+                "sent",
+                true,
+                3,
+            ),
+        ]
+        .into_iter()
+        .enumerate()
+        .map(
+            |(i, (action, target, reason, dry_run, outcome, manual, minutes))| WhipLogItem {
+                seq: i as u64 + 1,
+                entry: WhipLogEntry {
+                    at_ms: now - minutes * MINUTE,
+                    action: action.into(),
+                    target: target.into(),
+                    reason: reason.into(),
+                    dry_run,
+                    outcome: outcome.into(),
+                    manual,
+                },
+                handle: None,
+                run_id: None,
+                task_id: None,
+            },
+        ),
+    );
+    let status = WhipStatus {
+        enabled: true,
+        dry_run: true,
+        findings: 3,
+        last_tick_ms: Some(now - MINUTE),
+        ..Default::default()
+    };
+    shooter.still("whip-log", dark, [360, 420], 0.6, |ui| {
+        egui::CentralPanel::default().show(ui, |ui| {
+            log.section(ui, &status, &snapshot, now);
+        });
+    });
+}
+
+/// The Review Bench with a PR in each section.
+fn reviews(shooter: &Shooter, dark: bool) {
+    use stronghold::review::github::{Ci, PrState};
+    use stronghold::review::view::{AgentRef, ReviewRow, ReviewSection};
+    let now = now_ms();
+    let row = |section, number: u64, title: &str, ci, marker, age_h: i64| ReviewRow {
+        section,
+        reason: (section == ReviewSection::NeedsLook).then_some("Stale ready marker"),
+        fetched_at_ms: Some(now),
+        ankra_sha: Some("abcdef123".into()),
+        marker_sha: Some("abcdef123".into()),
+        url: format!("https://github.com/acme/api/pull/{number}"),
+        repo: "acme/api".into(),
+        number,
+        title: title.into(),
+        summary: Some("Green, threads closed; ready for a human look.".into()),
+        agent: Some(AgentRef {
+            id: NodeId::terminal("w-tax"),
+            label: "Dvalin Copperkey".into(),
+            live: true,
+        }),
+        agent_handle: None,
+        source: "tool",
+        marked_ms: now - age_h * 3_600_000,
+        review_hold_released: false,
+        state: Some(PrState::Open),
+        ci: Some(ci),
+        head_sha: Some("92b1c94".into()),
+        ankra_verdict: Some("looks good".into()),
+        ankra_on_head: Some(section != ReviewSection::NeedsLook),
+        marker,
+        marker_on_head: Some(section != ReviewSection::NeedsLook),
+        review_decision: None,
+        error: None,
+        updated_since_review: false,
+    };
+    let rows = [
+        row(
+            ReviewSection::Ready,
+            255,
+            "Round tax per order in checkout",
+            Ci::Passing { total: 9 },
+            Some("ready"),
+            2,
+        ),
+        row(
+            ReviewSection::NeedsLook,
+            256,
+            "Gate the legacy config retirement",
+            Ci::Pending {
+                pending: 1,
+                total: 9,
+            },
+            Some("ready"),
+            30,
+        ),
+        row(
+            ReviewSection::NotReady,
+            257,
+            "Draft: receipts rework",
+            Ci::Failing {
+                failed: 2,
+                total: 9,
+            },
+            None,
+            80,
+        ),
+    ];
+    shooter.still("reviews", dark, [560, 720], 0.6, |ui| {
+        egui::CentralPanel::default().show(ui, |ui| {
+            ui::reviews::reviews(ui, &rows, None, now);
+        });
+    });
+}
+
+/// The Chronicle over a day of clan events.
+fn chronicle(shooter: &Shooter, dark: bool) {
+    use stronghold::history::{Event, Kind, Snapshot};
+    let now = now_ms();
+    let event = |id: &str, kind, minutes: i64, label: &str, repo: &str, summary: &str| Event {
+        id: id.into(),
+        kind,
+        at_ms: now - minutes * MINUTE,
+        observed: false,
+        dwarf: label.to_lowercase(),
+        label: label.into(),
+        repo: Some(repo.into()),
+        summary: summary.into(),
+        url: None,
+        report: None,
+        finish: None,
+        run_id: None,
+    };
+    let history = Snapshot {
+        events: vec![
+            event(
+                "1",
+                Kind::Finish,
+                300,
+                "Thora Gatewright",
+                "demo-app",
+                "Login fix merged: the session cookie was set twice.",
+            ),
+            event(
+                "2",
+                Kind::Report,
+                120,
+                "Dvalin Copperkey",
+                "api-server",
+                "Tax rounding: per line or per order?",
+            ),
+            event(
+                "3",
+                Kind::Merge,
+                60,
+                "Nori Testmarrow",
+                "api-server",
+                "Checkout e2e suite stabilised.",
+            ),
+            event(
+                "4",
+                Kind::FailedRun,
+                20,
+                "Master Tallyhorn",
+                "api-server",
+                "Run failed: two workers timed out.",
+            ),
+        ],
+        incomplete: false,
+    };
+    let mut panel = ui::chronicle::Panel::default();
+    shooter.still("chronicle", dark, [560, 620], 0.6, |ui| {
+        egui::CentralPanel::default().show(ui, |ui| {
+            panel.show(ui, &history);
+        });
+    });
 }

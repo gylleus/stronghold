@@ -472,7 +472,12 @@ impl StrongholdApp {
     fn sync_transcript(&mut self) {
         let path = self.conversation_path();
         if self.transcript.as_ref().map(|t| &t.path) != path.as_ref() {
-            self.transcript = path.clone().map(ui::chat::TranscriptView::new);
+            let speaker = self.selected_node().map(|n| n.label.clone());
+            self.transcript = path.clone().map(|path| {
+                let mut view = ui::chat::TranscriptView::new(path);
+                view.speaker = speaker;
+                view
+            });
             self.claude.watch_transcript(path);
         }
         for chunk in self.claude.history_chunks() {
@@ -564,8 +569,7 @@ impl StrongholdApp {
         let review_rows = self.review_rows(now_ms);
         let prompt_transcript =
             terminal.and_then(|terminal| prompt_reference(self.claude_data.as_ref()?, terminal));
-        let snapshot = self.snapshot.as_ref();
-        let is_node = |id: &NodeId| snapshot.is_some_and(|s| s.node(id).is_some());
+        let names = ui::chat::node_names(self.snapshot.as_ref());
         let input = ui::terminal::PanelInput {
             review_rows: &review_rows,
             state: &mut self.input,
@@ -580,10 +584,11 @@ impl StrongholdApp {
                 .and_then(|h| self.data.as_ref()?.pending_prompts.get(h)?.as_ref()),
             prompt_transcript: prompt_transcript.as_ref(),
             conversation: self.transcript.as_mut(),
-            is_node: &is_node,
+            names: &names,
         };
         let response = ui::terminal::terminal_panel(ui, node, self.screen.as_ref(), input, now_ms);
         let id = node.id.clone();
+        drop(names);
         self.apply_terminal_response(id, response);
     }
 
