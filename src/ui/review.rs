@@ -1,11 +1,16 @@
 //! Review actions and compact PR links shared by dwarf headers and the Reviews pane.
 
-use eframe::egui::{self, Color32, RichText, Ui};
+use eframe::egui::{self, Sense, Ui, vec2};
 
 use crate::model::NodeId;
 use crate::review::github::Ci;
 use crate::review::view::ReviewRow;
 use crate::ui::clan_view::pr_color;
+use crate::ui::kit::{self, Kind};
+use crate::ui::tokens::{self, Weight, height, radius, space, ty};
+
+/// Padding either side of a PR chip's label.
+const CHIP_PAD: f32 = space::MD;
 
 /// What the user did with the queue this frame.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -39,28 +44,27 @@ pub fn agent_pr_buttons(ui: &mut Ui, node: &NodeId, rows: &[ReviewRow]) -> Optio
     ui.push_id(("agent_prs", node), |ui| {
         for (index, row) in rows.iter().enumerate() {
             let label = pr_button_text(row);
-            let font = egui::TextStyle::Button.resolve(ui.style());
-            let width = ui.fonts_mut(|fonts| {
-                fonts
-                    .layout_no_wrap(label.clone(), font, Color32::WHITE)
-                    .size()
-                    .x
-            }) + ui.spacing().button_padding.x * 2.0;
+            let width = chip_label(ui, &label).size().x + 2.0 * CHIP_PAD;
             let remaining = rows.len() - index;
             let reserve = if remaining > 1 { 80.0 } else { 0.0 };
             if width + reserve > ui.available_width() {
-                ui.menu_button(format!("+{remaining} PRs"), |ui| {
-                    egui::ScrollArea::vertical()
-                        .max_height(280.0)
-                        .show(ui, |ui| {
-                            for row in &rows[index..] {
-                                if pr_button(ui, row, &pr_button_text(row)) {
-                                    action = Some(ReviewAction::Open(row.url.clone()));
-                                    ui.close();
+                let more = kit::button(Kind::Ghost, &format!("+{remaining} PRs"))
+                    .small()
+                    .show(ui);
+                egui::Popup::menu(&more)
+                    .frame(kit::popover_frame(ui.ctx()))
+                    .show(|ui| {
+                        egui::ScrollArea::vertical()
+                            .max_height(280.0)
+                            .show(ui, |ui| {
+                                ui.spacing_mut().item_spacing.y = space::XS;
+                                for row in &rows[index..] {
+                                    if pr_button(ui, row, &pr_button_text(row)) {
+                                        action = Some(ReviewAction::Open(row.url.clone()));
+                                    }
                                 }
-                            }
-                        });
-                });
+                            });
+                    });
                 break;
             }
             if pr_button(ui, row, &label) {
@@ -106,6 +110,7 @@ fn pr_button_text(row: &ReviewRow) -> String {
     }
 }
 
+/// A PR link as a chip in the PR colour's tint.
 fn pr_button(ui: &mut Ui, row: &ReviewRow, text: &str) -> bool {
     let mut tooltip = format!(
         "{}\n{}\n{}",
@@ -122,13 +127,40 @@ fn pr_button(ui: &mut Ui, row: &ReviewRow, text: &str) -> bool {
     if let Some(error) = &row.error {
         tooltip.push_str(&format!("\n{error}"));
     }
-    ui.button(
-        RichText::new(text)
-            .small()
-            .color(pr_color(ui.visuals().dark_mode)),
+    let t = tokens::of(ui);
+    let color = pr_color(t.dark);
+    let label = chip_label(ui, text);
+    let size = vec2(label.size().x + 2.0 * CHIP_PAD, height::SM);
+    let (rect, response) = ui.allocate_exact_size(size, Sense::click());
+    let fill = if response.hovered() {
+        tokens::mix(t.tint_bg(color), color, 0.15)
+    } else {
+        t.tint_bg(color)
+    };
+    ui.painter().rect_filled(rect, radius::PILL, fill);
+    if response.has_focus() {
+        kit::focus_ring(ui, rect, radius::PILL);
+    }
+    ui.painter().galley(
+        rect.center() - label.size() / 2.0,
+        label,
+        t.tint_text(color),
+    );
+    response
+        .on_hover_cursor(egui::CursorIcon::PointingHand)
+        .on_hover_text(tooltip)
+        .clicked()
+}
+
+/// A PR chip's label, laid out once for both measuring and drawing.
+fn chip_label(ui: &Ui, text: &str) -> std::sync::Arc<egui::Galley> {
+    let t = tokens::of(ui);
+    kit::galley(
+        ui,
+        text,
+        ty::SMALL.weight(Weight::Medium),
+        t.tint_text(pr_color(t.dark)),
     )
-    .on_hover_text(tooltip)
-    .clicked()
 }
 
 #[cfg(test)]
@@ -136,7 +168,7 @@ mod tests {
     use super::*;
     use crate::review::github::PrState;
     use crate::review::view::AgentRef;
-    use crate::ui::reviews::{review_badge, reviews};
+    use crate::ui::reviews::reviews;
     use crate::ui::test_util::click_label;
 
     fn row() -> ReviewRow {
@@ -354,12 +386,9 @@ mod tests {
             let mut out = ctx.run_ui(egui::RawInput::default(), |ui| {
                 assert_eq!(reviews(ui, &rows, Some("gh auth login"), 0), None);
                 assert_eq!(reviews(ui, &[], None, 0), None);
-                assert!(!review_badge(ui, 0, 0));
-                assert!(!review_badge(ui, 2, 0));
             });
             out.textures_delta.clear();
         }
-        assert!(click_label("Review 2", |ui| review_badge(ui, 2, 0)));
     }
 
     #[test]

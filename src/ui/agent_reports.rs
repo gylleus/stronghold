@@ -158,36 +158,6 @@ impl Panel {
         self.scroll_to_item = true;
     }
 
-    pub fn button(&mut self, ui: &mut Ui, entries: &[Entry]) {
-        let now = crate::control::server::now_ms();
-        let todos = entries
-            .iter()
-            .filter(|e| {
-                e.report
-                    .as_ref()
-                    .is_some_and(|r| r.is_todo() && !r.snoozed(now))
-            })
-            .count();
-        if ui
-            .button(format!("For Karl to do ({todos})"))
-            .on_hover_text("Steps waiting for Karl; snoozed items are excluded from the count")
-            .clicked()
-        {
-            self.toggle();
-        }
-        let count = entries
-            .iter()
-            .filter(|e| e.report.as_ref().is_some_and(|r| !r.is_todo()))
-            .count();
-        if ui
-            .button(format!("Reports ({count})"))
-            .on_hover_text("Read dwarf reports, questions and blockers, including closed sessions")
-            .clicked()
-        {
-            self.toggle();
-        }
-    }
-
     pub fn show(
         &mut self,
         ctx: &egui::Context,
@@ -1807,24 +1777,6 @@ mod tests {
     }
 
     #[test]
-    fn todo_top_bar_count_excludes_snoozed_items_and_reports_count_excludes_todos() {
-        let now = crate::control::server::now_ms();
-        let entries: Vec<_> = [false, true].into_iter().map(|snoozed| {
-            let mut report = crate::agent_reports::Report::new(
-                &serde_json::json!({"kind":"todo", "summary":"Login", "action":"gcloud auth login"}),
-                crate::review::mark::Origin { terminal_handle: Some(format!("worker-{snoozed}")), ..Default::default() }, now
-            ).unwrap();
-            report.snoozed_until_ms = snoozed.then_some(now + 3_600_000);
-            Entry { node_id: report.node_id.clone(), handle: format!("worker-{snoozed}"), label: "Worker".into(), slot: 0, queued_at_ms: now, report: Some(report) }
-        }).collect();
-        let mut panel = Panel::default();
-        click_label("For Karl to do (1)", |ui| panel.button(ui, &entries));
-        assert!(panel.open);
-        click_label("Reports (0)", |ui| panel.button(ui, &entries));
-        assert!(!panel.open);
-    }
-
-    #[test]
     fn reports_button_opens_readable_closed_reports_with_links_and_dismissal() {
         use crate::control::server::now_ms;
         for kind in ["done", "question", "blocked"] {
@@ -1843,8 +1795,7 @@ mod tests {
             }];
             let snapshot = ClanSnapshot::default();
             let mut panel = Panel::default();
-            click_label("Reports (1)", |ui| panel.button(ui, &entries));
-            assert!(panel.open);
+            panel.open();
             click_label("Please read this report", |ui| {
                 panel.show(ui.ctx(), &entries, &EnvoyAsks::default(), &snapshot, None)
             });
@@ -2255,10 +2206,16 @@ mod tests {
         let mut queue =
             crate::attention::AttentionQueue::load(dir.path().join(crate::attention::FILE));
         let snapshot = ClanSnapshot::default();
+        let reports = |queue: &crate::attention::AttentionQueue| {
+            queue
+                .ordered_entries()
+                .iter()
+                .filter(|e| e.report.is_some())
+                .count()
+        };
+        assert_eq!(reports(&queue), 0);
         let mut panel = Panel::default();
-        click_label("Reports (0)", |ui| {
-            panel.button(ui, queue.ordered_entries())
-        });
+        panel.open();
         let output = after_clicks(&["EXPIRED"], |ui| {
             panel.show(
                 ui.ctx(),
@@ -2273,9 +2230,7 @@ mod tests {
 
         queue.restore_expired(&id, &revision, 3).unwrap();
         assert!(queue.expired().is_empty());
-        click_label("Reports (1)", |ui| {
-            panel.button(ui, queue.ordered_entries())
-        });
+        assert_eq!(reports(&queue), 1);
         assert_eq!(queue.ordered_entries()[0].report.as_ref().unwrap().id, id);
 
         expire();

@@ -275,9 +275,13 @@ impl WhipLog {
         snapshot: &ClanSnapshot,
         now_ms: i64,
     ) -> Option<NodeId> {
-        let id = ui.make_persistent_id("whip_log");
-        crate::ui::agent_reports::fold_header(ui, id, "Whip", self.entries.len(), true)
-            .then(|| self.contents(ui, status, snapshot, now_ms))
+        let title = format!("Whip ({})", self.entries.len());
+        egui::CollapsingHeader::new(crate::ui::reviews::fold_title(ui, &title))
+            .id_salt("whip_log")
+            .default_open(true)
+            .icon(crate::ui::reviews::fold_caret)
+            .show(ui, |ui| self.contents(ui, status, snapshot, now_ms))
+            .body_returned
             .flatten()
     }
 
@@ -310,22 +314,22 @@ impl WhipLog {
             t.p.text_tertiary
         };
         kit::text_line(ui, &status_line(status, now_ms), ty::SMALL, status_color);
-        let labels: Vec<String> = LogFilter::ALL
-            .into_iter()
-            .zip(self.counts)
-            .map(|(filter, count)| format!("{} {count}", filter.label()))
-            .collect();
-        let labels: Vec<&str> = labels.iter().map(String::as_str).collect();
-        let selected = LogFilter::ALL
-            .iter()
-            .position(|f| *f == self.filter)
-            .unwrap_or(0);
-        if let Some(i) = kit::segmented(ui, &labels, selected)
-            && LogFilter::ALL[i] != self.filter
-        {
-            self.filter = LogFilter::ALL[i];
-            self.rows = None;
-        }
+        // Chips wrap in a narrow sidebar, where a segmented control would widen it.
+        ui.horizontal_wrapped(|ui| {
+            ui.spacing_mut().item_spacing = vec2(space::XS, space::XS);
+            for (filter, count) in LogFilter::ALL.into_iter().zip(self.counts) {
+                let kind = if self.filter == filter {
+                    kit::Kind::Secondary
+                } else {
+                    kit::Kind::Ghost
+                };
+                let text = format!("{} {count}", filter.label());
+                if kit::button(kind, &text).small().show(ui).clicked() && self.filter != filter {
+                    self.filter = filter;
+                    self.rows = None;
+                }
+            }
+        });
         let estimate = self.row_height;
         let rows = self.rows(snapshot);
         if rows.is_empty() {

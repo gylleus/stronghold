@@ -46,21 +46,6 @@ pub fn orca_color(dark_mode: bool) -> egui::Color32 {
     }
 }
 
-/// The "Open in Orca" button: teal-filled while `enabled`, plain otherwise.
-pub fn orca_button(ui: &Ui, enabled: bool) -> egui::Button<'static> {
-    let text = "Open in Orca";
-    if !enabled {
-        return egui::Button::new(text);
-    }
-    let dark = ui.visuals().dark_mode;
-    let ink = if dark {
-        ui.visuals().extreme_bg_color
-    } else {
-        egui::Color32::WHITE
-    };
-    egui::Button::new(RichText::new(text).strong().color(ink)).fill(orca_color(dark))
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -78,7 +63,6 @@ mod tests {
                 let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
                     ui.add(primary_button(ui, true, "Send"));
                     ui.add(primary_button(ui, false, "Send"));
-                    ui.add(orca_button(ui, true));
                     state_pill(ui, Color32::from_rgb(0x5b, 0x9b, 0xd5), "working");
                     section_label(ui, "Repo");
                     let response = ui.text_edit_singleline(&mut String::new());

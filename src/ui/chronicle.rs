@@ -1,6 +1,9 @@
 //! Day-grouped durable history and the return-to-Stronghold summary.
 use crate::history::{Event, Kind, Snapshot};
-use eframe::egui::{self, Ui};
+use crate::ui::icons;
+use crate::ui::kit;
+use crate::ui::tokens::{self, Tone, Weight, space, ty};
+use eframe::egui::{self, Ui, vec2};
 use std::collections::BTreeSet;
 
 #[derive(Default)]
@@ -12,8 +15,16 @@ pub struct Panel {
 impl Panel {
     pub fn show(&mut self, ui: &mut Ui, history: &Snapshot) -> Option<String> {
         let mut open = None;
-        ui.heading("Clan chronicle");
-        ui.weak("What the clan finished, reported and merged");
+        let t = tokens::of(ui);
+        kit::text_line(ui, "Clan chronicle", ty::TITLE, t.p.text);
+        kit::text(
+            ui,
+            "What the clan finished, reported and merged",
+            ty::SMALL,
+            t.p.text_tertiary,
+        );
+        ui.add_space(space::XS);
+        // ComboBoxes rather than kit::select: the dwarves list can be long, and only these scroll.
         ui.horizontal_wrapped(|ui| {
             let repos: BTreeSet<_> = history
                 .events
@@ -43,12 +54,17 @@ impl Panel {
             );
         });
         if history.incomplete {
-            ui.colored_label(
-                ui.visuals().warn_fg_color,
-                "Some history records could not be read. Intact records are shown.",
-            );
+            kit::callout(ui, Tone::Warning, icons::WARNING, |ui| {
+                kit::text(
+                    ui,
+                    "Some history records could not be read. Intact records are shown.",
+                    ty::UI,
+                    t.p.text,
+                );
+            });
         }
-        ui.separator();
+        ui.add_space(space::XS);
+        kit::hairline(ui);
         egui::ScrollArea::vertical()
             .id_salt("chronicle-entries")
             .show(ui, |ui| {
@@ -70,48 +86,67 @@ impl Panel {
                         .map(|z| z.strftime("%A, %e %B %Y").to_string())
                         .unwrap_or_else(|| "Unknown date".into());
                     if day != previous {
-                        ui.add_space(12.0);
-                        ui.strong(&day);
-                        ui.add_space(6.0);
+                        ui.add_space(space::LG);
+                        kit::caption(ui, &day);
+                        ui.add_space(space::XS);
                         previous = day;
                     }
                     ui.push_id(&event.id, |ui| {
-                        egui::Frame::new().inner_margin(8).show(ui, |ui| {
-                            ui.horizontal_wrapped(|ui| {
-                                ui.weak(
-                                    zoned
-                                        .as_ref()
-                                        .map(|z| z.strftime("%H:%M").to_string())
-                                        .unwrap_or_default(),
-                                );
-                                ui.strong(event.kind.label())
-                                    .on_hover_text(if event.observed {
-                                        "Time first observed by Stronghold"
+                        egui::Frame::new()
+                            .inner_margin(egui::Margin::symmetric(0, space::SM as i8))
+                            .show(ui, |ui| {
+                                ui.spacing_mut().item_spacing = vec2(space::SM, space::XS);
+                                ui.horizontal_wrapped(|ui| {
+                                    kit::text_line(
+                                        ui,
+                                        &zoned
+                                            .as_ref()
+                                            .map(|z| z.strftime("%H:%M").to_string())
+                                            .unwrap_or_default(),
+                                        ty::SMALL,
+                                        t.p.text_tertiary,
+                                    );
+                                    kit::pill(ui, kind_tone(event.kind), false, event.kind.label())
+                                        .on_hover_text(if event.observed {
+                                            "Time first observed by Stronghold"
+                                        } else {
+                                            "Time recorded by the source"
+                                        });
+                                    kit::text_line(ui, &event.label, ty::LABEL, t.p.text);
+                                    kit::text_line(
+                                        ui,
+                                        event.repo.as_deref().unwrap_or("Unknown repo"),
+                                        ty::SMALL,
+                                        t.p.text_tertiary,
+                                    );
+                                });
+                                if ui.link(&event.summary).clicked() {
+                                    if let Some(url) = &event.url {
+                                        open = Some(url.clone());
                                     } else {
-                                        "Time recorded by the source"
-                                    });
-                                ui.label(&event.label);
-                                ui.weak(event.repo.as_deref().unwrap_or("Unknown repo"));
-                            });
-                            if ui.link(&event.summary).clicked() {
-                                if let Some(url) = &event.url {
-                                    open = Some(url.clone());
-                                } else {
+                                        self.detail = Some(event.clone());
+                                    }
+                                }
+                                if event.url.is_some()
+                                    && event.report.is_some()
+                                    && kit::button(kit::Kind::Ghost, "Read report")
+                                        .small()
+                                        .show(ui)
+                                        .clicked()
+                                {
                                     self.detail = Some(event.clone());
                                 }
-                            }
-                            if event.url.is_some()
-                                && event.report.is_some()
-                                && ui.small_button("Read report").clicked()
-                            {
-                                self.detail = Some(event.clone());
-                            }
-                        });
+                            });
                     });
                     shown += 1;
                 }
                 if shown == 0 {
-                    ui.weak("No history matches these filters yet.");
+                    kit::text(
+                        ui,
+                        "No history matches these filters yet.",
+                        ty::UI,
+                        t.p.text_tertiary,
+                    );
                 }
             });
         if let Some(event) = &self.detail {
@@ -121,11 +156,17 @@ impl Panel {
                 .open(&mut visible)
                 .default_width(460.0)
                 .show(ui.ctx(), |ui| {
-                    ui.strong(format!("{} · {}", event.kind.label(), event.label));
+                    ui.spacing_mut().item_spacing.y = space::SM;
+                    kit::text(
+                        ui,
+                        &format!("{} · {}", event.kind.label(), event.label),
+                        ty::LABEL.weight(Weight::Semibold),
+                        t.p.text,
+                    );
                     if let Some(report) = &event.report {
-                        ui.weak(&report.kind);
+                        kit::text_line(ui, &report.kind, ty::SMALL, t.p.text_tertiary);
                     }
-                    ui.label(&event.summary);
+                    kit::text(ui, &event.summary, ty::BODY, t.p.text);
                     if let Some(url) = &event.url
                         && ui.link("Open linked PR or report").clicked()
                     {
@@ -139,6 +180,17 @@ impl Panel {
         open
     }
 }
+/// How an event kind reads at a glance.
+fn kind_tone(kind: Kind) -> Tone {
+    match kind {
+        Kind::Merge | Kind::Finish | Kind::WrappedUp => Tone::Success,
+        Kind::FailedRun => Tone::Danger,
+        Kind::Report => Tone::Info,
+        Kind::Summoned | Kind::Raised => Tone::Accent,
+        Kind::Acknowledged => Tone::Neutral,
+    }
+}
+
 fn filter(
     ui: &mut Ui,
     id: &str,
@@ -220,17 +272,25 @@ impl Summary {
 }
 /// Returns (open Chronicle, dismiss).
 pub fn away_card(ui: &mut Ui, summary: &Summary) -> (bool, bool) {
+    let t = tokens::of(ui);
     let mut open = false;
     let mut dismiss = false;
-    egui::Frame::group(ui.style())
-        .inner_margin(12)
-        .show(ui, |ui| {
-            ui.horizontal_wrapped(|ui| {
-                ui.strong("While you were away");
-                ui.label(summary.text());
-                open = ui.link("View Chronicle").clicked();
-                dismiss = ui.small_button("Dismiss").clicked();
-            });
+    kit::card_frame(ui.ctx()).show(ui, |ui| {
+        ui.horizontal_wrapped(|ui| {
+            ui.spacing_mut().item_spacing.x = space::MD;
+            kit::text_line(
+                ui,
+                "While you were away",
+                ty::LABEL.weight(Weight::Semibold),
+                t.p.text,
+            );
+            kit::text_line(ui, &summary.text(), ty::UI, t.p.text_secondary);
+            open = ui.link("View Chronicle").clicked();
+            dismiss = kit::button(kit::Kind::Ghost, "Dismiss")
+                .small()
+                .show(ui)
+                .clicked();
         });
+    });
     (open, dismiss)
 }

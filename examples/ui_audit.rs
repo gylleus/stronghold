@@ -516,18 +516,14 @@ fn attention(shooter: &Shooter, dark: bool) {
         });
     });
     let mut panel = ui::agent_reports::Panel::default();
+    panel.open();
     let ctx = context(dark);
     let mut capture = shooter.capture(&ctx, [640, 720]);
     let mut draw = |ui: &mut egui::Ui| {
-        egui::Panel::top("top_bar").show(ui, |ui| {
-            ui.horizontal(|ui| panel.button(ui, &entries));
-        });
         egui::CentralPanel::default().show(ui, |_| {});
         panel.show(ui.ctx(), &entries, &asks, &snapshot, None);
     };
-    capture.idle(0.3, &mut draw);
-    capture.click("Reports (3)", &mut draw);
-    capture.idle(0.6, &mut draw);
+    capture.idle(0.9, &mut draw);
     shooter.save(&mut capture, "attention-window", dark);
 
     // A done row's hover actions and its `···` menu.

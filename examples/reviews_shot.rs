@@ -53,7 +53,6 @@ impl eframe::App for Demo {
         egui::Panel::top("badge").show(ui, |ui| {
             ui.horizontal(|ui| {
                 ui.heading("Review Bench");
-                stronghold::ui::reviews::review_badge(ui, 1, 2);
             });
         });
         egui::CentralPanel::default().show(ui, |ui| {
