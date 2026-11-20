@@ -124,10 +124,27 @@ impl Default for SlackSource {
 }
 
 /// No write switch: the Envoy never writes email.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct GmailSource {
     pub enabled: bool,
+    /// Seconds between polls; at least 30.
+    pub poll_secs: u64,
+    /// Senders always shown: addresses or `@domain`s.
+    pub allow: Vec<String>,
+    /// Senders always filtered, unless allowed or a colleague.
+    pub mute: Vec<String>,
+}
+
+impl Default for GmailSource {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            poll_secs: 60,
+            allow: Vec::new(),
+            mute: Vec::new(),
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -690,6 +707,10 @@ mod tests {
             serde_json::from_str(r#"{"sources":{"slack":{"write":false}}}"#).unwrap();
         assert!(!off.can_write(Source::Slack));
         assert_eq!(off.check_write("C123"), Err(Source::Slack.refusal()));
+        let gmail: EnvoySettings =
+            serde_json::from_str(r#"{"sources":{"gmail":{"enabled":true}}}"#).unwrap();
+        assert_eq!(gmail.sources.gmail.poll_secs, 60);
+        assert!(gmail.sources.gmail.allow.is_empty() && gmail.sources.gmail.mute.is_empty());
         // GmailSource has no write field; a hand-added one is ignored.
         let gmail: EnvoySettings =
             serde_json::from_str(r#"{"sources":{"gmail":{"enabled":true,"write":true}}}"#).unwrap();

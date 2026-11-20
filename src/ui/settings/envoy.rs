@@ -361,6 +361,25 @@ mod tests {
     }
 
     #[test]
+    fn a_sender_allowed_outside_the_pane_survives_its_next_save() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("settings.json");
+        let mut pane = SettingsPane::load(Some(path.clone()));
+        let mut settings = pane.envoy().clone();
+        settings
+            .sources
+            .gmail
+            .allow
+            .push("avery@example.org".into());
+        pane.set_envoy(settings);
+        pane.envoy_draft.settings.ruling = false;
+        let saved = pane.save_envoy().unwrap();
+        assert_eq!(saved.sources.gmail.allow, ["avery@example.org"]);
+        let loaded = SettingsPane::load(Some(path));
+        assert_eq!(loaded.envoy().sources.gmail.allow, ["avery@example.org"]);
+    }
+
+    #[test]
     fn the_kill_switch_turns_off_every_automatic_send() {
         let dir = tempfile::tempdir().unwrap();
         let mut pane = SettingsPane::load(Some(dir.path().join("settings.json")));

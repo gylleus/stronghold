@@ -3,13 +3,15 @@
 
 use serde::{Deserialize, Serialize};
 
+use crate::envoy::settings::{EnvoySettings, GmailSource};
+
 #[cfg(test)]
-mod fixtures;
+pub(crate) mod fixtures;
 mod noise;
 mod parse;
 mod poll;
 
-pub use poll::GmailSource;
+pub use poll::GmailPoller;
 
 /// Read-only GETs to the Gmail API.
 pub trait GmailIo: Send {
@@ -61,13 +63,6 @@ impl GmailHealth {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct GmailConfig {
-    pub poll_secs: u64,
-    pub allow: Vec<String>,
-    pub mute: Vec<String>,
-}
-
 /// Gmail's checkpoint, saved in the inbox file with the events it produced.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
@@ -107,10 +102,10 @@ pub struct FilteredMail {
     pub at_ms: i64,
 }
 
-/// Gmail's poll settings; `None` while it is off.
-pub fn config(settings: &crate::envoy::settings::EnvoySettings) -> Option<GmailConfig> {
-    let _ = settings;
-    None
+/// Gmail's settings; `None` while it is off.
+pub fn config(settings: &EnvoySettings) -> Option<GmailSource> {
+    let gmail = &settings.sources.gmail;
+    gmail.enabled.then(|| gmail.clone())
 }
 
 /// Drafts, spam and trash are never ingested or read.

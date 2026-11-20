@@ -601,6 +601,18 @@ impl SettingsPane {
         ui.separator();
     }
 
+    /// Saves Envoy settings changed outside the pane, so the pane's next save keeps them.
+    pub fn set_envoy(
+        &mut self,
+        settings: crate::envoy::settings::EnvoySettings,
+    ) -> crate::envoy::settings::EnvoySettings {
+        let mut next = self.applied.clone();
+        next.envoy = settings;
+        self.commit(next);
+        self.envoy_draft = envoy::EnvoyDraft::new(&self.applied.envoy);
+        self.applied.envoy.clone()
+    }
+
     /// Saves "Focus new dwarves when they're spawned" at once.
     pub fn set_focus_new(&mut self, on: bool) -> SpawnSettings {
         let mut next = self.applied.clone();

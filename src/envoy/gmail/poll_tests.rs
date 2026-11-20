@@ -8,7 +8,7 @@ const HISTORY: &str =
     "users/me/history?startHistoryId=100&historyTypes=messageAdded&maxResults=500";
 
 struct Rig {
-    source: GmailSource<FakeGmail>,
+    source: GmailPoller<FakeGmail>,
     inbox: Inbox,
     dir: tempfile::TempDir,
 }
@@ -24,11 +24,11 @@ impl Rig {
             "users/me/settings/sendAs",
             Ok(json!({"sendAs": [{"sendAsEmail": KARL}, {"sendAsEmail": "k.alias@example.com"}]})),
         );
-        let mut source = GmailSource::new(fake);
-        source.configure(Some(GmailConfig {
-            poll_secs: 60,
-            allow: vec![],
+        let mut source = GmailPoller::new(fake);
+        source.configure(Some(GmailSource {
+            enabled: true,
             mute: vec!["@loud.example.org".into()],
+            ..Default::default()
         }));
         Self {
             source,
@@ -394,10 +394,9 @@ fn another_account_starts_over() {
         "users/me/profile",
         Ok(json!({"emailAddress": "other@example.org", "historyId": "700"})),
     );
-    rig.source.configure(Some(GmailConfig {
-        poll_secs: 60,
-        allow: vec![],
-        mute: vec![],
+    rig.source.configure(Some(GmailSource {
+        enabled: true,
+        ..Default::default()
     }));
     rig.poll(NOW + MINUTE);
     let state = &rig.inbox.gmail;

@@ -9,11 +9,11 @@ use serde_json::Value;
 use super::noise::{self, NoiseConfig, Verdict};
 use super::parse::{self, ParsedMessage};
 use super::{
-    FilteredMail, GmailConfig, GmailError, GmailHealth, GmailIo, JUNK, conversation, is_id, link,
-    thread_of, ts,
+    FilteredMail, GmailError, GmailHealth, GmailIo, JUNK, conversation, is_id, link, thread_of, ts,
 };
 use crate::envoy::channel::{EmailMeta, EventKind, InboundEvent};
 use crate::envoy::inbox::Inbox;
+use crate::envoy::settings::GmailSource;
 
 /// Messages fetched per poll, at most two GETs each; the rest wait in `pending`.
 const FETCH_PER_POLL: usize = 10;
@@ -26,9 +26,9 @@ const RATE_LIMIT_DELAY_MS: i64 = 300_000;
 /// Failed reads of one message, while history reads work, before it is given up.
 const MAX_MESSAGE_FAILURES: u32 = 5;
 
-pub struct GmailSource<G: GmailIo> {
+pub struct GmailPoller<G: GmailIo> {
     io: G,
-    config: Option<GmailConfig>,
+    config: Option<GmailSource>,
     health: GmailHealth,
     /// The last poll's problems, repeated until the next poll so they don't flicker.
     notices: Vec<String>,
@@ -51,7 +51,7 @@ struct Counts {
     skipped: usize,
 }
 
-impl<G: GmailIo> GmailSource<G> {
+impl<G: GmailIo> GmailPoller<G> {
     pub fn new(io: G) -> Self {
         Self {
             io,
@@ -67,7 +67,7 @@ impl<G: GmailIo> GmailSource<G> {
     }
 
     /// `None` turns Gmail off.
-    pub fn configure(&mut self, config: Option<GmailConfig>) {
+    pub fn configure(&mut self, config: Option<GmailSource>) {
         self.next_poll_ms = 0;
         self.profile_checked = false;
         if config.is_none() {
@@ -147,7 +147,7 @@ impl<G: GmailIo> GmailSource<G> {
     fn sync(
         &mut self,
         inbox: &mut Inbox,
-        config: &GmailConfig,
+        config: &GmailSource,
         now_ms: i64,
         counts: &mut Counts,
     ) -> Result<(), GmailError> {
