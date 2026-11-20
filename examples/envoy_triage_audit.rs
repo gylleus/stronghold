@@ -254,6 +254,7 @@ fn main() {
             text: String::new(),
             kind: EventKind::Mention,
             permalink: record.permalink.clone(),
+            email: None,
         });
     }
     let gpu = headless::Gpu::new();

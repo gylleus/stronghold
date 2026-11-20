@@ -76,8 +76,9 @@ impl eframe::App for Demo {
                 ChatView {
                     transcript: &self.transcript,
                     state: &SessionState::Ready,
-                    is_node: &|id: &NodeId| id.as_str() == "term:term_1",
+                    node_name: &|id: &NodeId| (id.as_str() == "term:term_1").then(|| id.0.clone()),
                     auto_mode: self.auto_mode,
+                    speak_replies: false,
                 },
             );
             for action in actions {
@@ -101,7 +102,10 @@ impl eframe::App for Demo {
                     | ChatAction::ReviewCommand(_)
                     | ChatAction::Compact
                     | ChatAction::Retry
-                    | ChatAction::SelectNode(_) => {}
+                    | ChatAction::SelectNode(_)
+                    | ChatAction::Dictate
+                    | ChatAction::OpenPalette
+                    | ChatAction::ToggleSpeakReplies => {}
                 }
             }
         });

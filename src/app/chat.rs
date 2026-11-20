@@ -7,7 +7,7 @@ use crate::chat::settings::{KingSettings, resolve_model_from_env};
 use crate::chat::{ChatConfig, ChatSession, STATUS_REPORT_PROMPT};
 use crate::model::{ClanSnapshot, NodeId};
 use crate::traffic::{AgentMessage, MessageKind, Traffic};
-use crate::ui::chat::{ChatAction, ChatPanelState, ChatView, chat_ui};
+use crate::ui::chat::{ChatAction, ChatPanelState, ChatView, chat_ui, node_names};
 
 /// The user writing (or speaking) to the King in the chat.
 pub(super) fn user_to_king() -> AgentMessage {
@@ -17,6 +17,19 @@ pub(super) fn user_to_king() -> AgentMessage {
 pub(super) struct AppChat {
     session: ChatSession,
     panel: ChatPanelState,
+    /// Carried out on the next poll, which can reach the whole app.
+    requests: Vec<Request>,
+    /// A copy of the app's voice setting, refreshed each poll.
+    speak_replies: bool,
+    /// The poll has no `Ui`; background loads need the context.
+    ctx: egui::Context,
+}
+
+/// Pane actions only the app can carry out.
+enum Request {
+    Dictate,
+    OpenPalette,
+    ToggleSpeakReplies,
 }
 
 impl AppChat {
@@ -25,6 +38,9 @@ impl AppChat {
         Self {
             session: ChatSession::spawn(ChatConfig::from_env(king), Some(repaint_once(ctx))),
             panel: ChatPanelState::default(),
+            requests: Vec::new(),
+            speak_replies: false,
+            ctx: ctx.clone(),
         }
     }
 
@@ -36,12 +52,13 @@ impl AppChat {
         snapshot: Option<&ClanSnapshot>,
         traffic: &Traffic,
     ) -> Option<NodeId> {
-        let is_node = |id: &NodeId| snapshot.is_some_and(|s| s.node(id).is_some());
+        let node_name = node_names(snapshot);
         let view = ChatView {
             transcript: &self.session.transcript,
             state: &self.session.state,
-            is_node: &is_node,
+            node_name: &node_name,
             auto_mode: self.session.auto_mode(),
+            speak_replies: self.speak_replies,
         };
         let mut select = None;
         for action in chat_ui(ui, &mut self.panel, view) {
@@ -71,7 +88,13 @@ impl AppChat {
                 ChatAction::Retry => self.session.retry(),
                 ChatAction::SelectNode(id) => select = Some(id),
                 ChatAction::SetAutoMode(on) => self.session.set_auto_mode(on),
+                ChatAction::Dictate => self.requests.push(Request::Dictate),
+                ChatAction::OpenPalette => self.requests.push(Request::OpenPalette),
+                ChatAction::ToggleSpeakReplies => self.requests.push(Request::ToggleSpeakReplies),
             }
+        }
+        if !self.requests.is_empty() {
+            ui.ctx().request_repaint();
         }
         select
     }
@@ -137,6 +160,24 @@ impl StrongholdApp {
         for message in self.chat.session.take_ledger_calls() {
             self.traffic.push(message);
         }
+        for request in std::mem::take(&mut self.chat.requests) {
+            match request {
+                // A dictation already running keeps its destination.
+                Request::Dictate if self.dictation.machine().is_recording() => {}
+                Request::Dictate => {
+                    // Focused, so the text lands at the cursor.
+                    self.chat.panel.focus_input = true;
+                    self.start_dictation();
+                }
+                Request::OpenPalette => {
+                    let ctx = self.chat.ctx.clone();
+                    self.search.open();
+                    self.load_quick_commands(&ctx);
+                }
+                Request::ToggleSpeakReplies => self.toggle_speak_replies(),
+            }
+        }
+        self.chat.speak_replies = self.speak_replies();
     }
 
     /// Cmd+J: hide the conversation pane when it shows the King's chat, else show his chat
@@ -192,31 +233,5 @@ impl StrongholdApp {
         self.open_chat();
         self.chat.session.send(STATUS_REPORT_PROMPT);
         self.farm.pulse(crate::ui::farm::Pulse::StatusReport);
-    }
-}
-
-impl StrongholdApp {
-    /// The top bar's King and Status report buttons, run through the command palette's
-    /// actions so they behave as picking "Open King chat" or "Status report" there.
-    pub(super) fn king_quick_actions(&mut self, ui: &mut egui::Ui) {
-        use crate::ui::commands::{self, ActionId};
-        use crate::ui::king::{KingQuickAction, quick_actions};
-        self.envoy_quick_actions(ui);
-        self.envoy_drafts_button(ui);
-        let cx = self.palette_context();
-        let status_disabled = commands::disabled_reason(ActionId::StatusReport, &cx);
-        let action = match quick_actions(
-            ui,
-            status_disabled,
-            &self
-                .whip_window
-                .bindings()
-                .label(crate::ui::keys::KeyCommand::ToggleChat),
-        ) {
-            Some(KingQuickAction::OpenChat) => ActionId::OpenChat,
-            Some(KingQuickAction::StatusReport) => ActionId::StatusReport,
-            None => return,
-        };
-        self.run_palette_action(ui.ctx(), action);
     }
 }

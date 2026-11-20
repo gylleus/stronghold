@@ -239,7 +239,9 @@ impl StrongholdApp {
             return false;
         };
         match route {
-            EnvoyNoticeRoute::Draft(id) => self.open_envoy_draft(Some(id)),
+            EnvoyNoticeRoute::Draft(id) => {
+                self.open_needs(crate::attention::needs::NeedsTarget::EnvoyDraft(id))
+            }
             EnvoyNoticeRoute::Inbox => self.open_envoy_draft(None),
             EnvoyNoticeRoute::Stuck => self
                 .reports_panel
@@ -546,13 +548,9 @@ impl StrongholdApp {
         self.notifications.mark_node_read(selected, snapshot);
     }
 
-    /// Dock fallback tracks unresolved reports, independently of notification read state.
+    /// The dock badge shows the needs count, independently of notification read state.
     fn sync_unread_badges(&mut self) {
-        let settings = self.whip_window.notifications();
-        let count = self.notifications.permission_warning.dock_count(
-            settings.native_popups && !settings.quiet,
-            self.attention.ordered_entries(),
-        );
+        let count = self.needs.summary.items.len();
         if count != self.notifications.dock_count {
             self.notifications.dock_count = count;
             #[cfg(target_os = "macos")]
@@ -624,15 +622,6 @@ impl StrongholdApp {
             None => {}
         }
         Some(panel.response.rect.bottom())
-    }
-
-    /// The top bar's bell: opens the notifications panel, or collapses it when it is in front.
-    pub(super) fn notifications_bell(&mut self, ui: &mut egui::Ui) {
-        let quiet = self.whip_window.notifications().quiet;
-        let open = self.panes.is_visible(Pane::Notifications);
-        if crate::ui::notifications::bell_button(ui, self.notifications.entries(), quiet, open) {
-            self.toggle_notifications();
-        }
     }
 
     /// Opens the notifications panel, or collapses it when it is in front.

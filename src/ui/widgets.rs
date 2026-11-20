@@ -1,58 +1,39 @@
-//! Small decorations shared by the panes: the app title, the primary and Open in Orca buttons
-//! and the input focus ring.
+//! Small decorations shared by the panes: the app title, the primary and Open in Orca buttons,
+//! the input focus ring, state pills and section labels. Colours and type come from
+//! [`super::tokens`].
 
-use eframe::egui::{self, Response, RichText, Ui};
+use eframe::egui::{self, Color32, Response, RichText, Ui};
+
+use super::kit;
+use super::tokens::{self, radius};
 
 /// A primary action button: accent-filled while `enabled`, plain otherwise. Interaction is
 /// still gated by `add_enabled`; this only styles the affordance.
 pub fn primary_button(ui: &Ui, enabled: bool, text: &str) -> egui::Button<'static> {
     if enabled {
-        egui::Button::new(RichText::new(text.to_owned()).color(ui.visuals().selection.stroke.color))
-            .fill(ui.visuals().selection.bg_fill)
+        let p = tokens::of(ui).p;
+        egui::Button::new(RichText::new(text.to_owned()).color(p.on_accent)).fill(p.accent)
     } else {
         egui::Button::new(text.to_owned())
     }
 }
 
-/// The top bar's title: the King's avatar and the app name.
-pub fn app_title(ui: &mut Ui) {
-    let size = ui.text_style_height(&egui::TextStyle::Heading) + 4.0;
-    ui.add(crate::ui::art::king_avatar(ui.ctx(), size));
-    ui.heading(crate::APP_NAME);
-}
-
-/// Draws the accent ring around a text box while it has focus.
+/// Draws the accent ring and its soft glow around a text box while it has focus.
 pub fn focus_ring(ui: &Ui, response: &Response) {
     if response.has_focus() {
-        ui.painter().rect_stroke(
-            response.rect.expand(1.0),
-            6.0,
-            egui::Stroke::new(1.5, ui.visuals().selection.bg_fill),
-            egui::StrokeKind::Outside,
-        );
+        kit::focus_ring(ui, response.rect, radius::MD);
     }
 }
 
 /// A small rounded badge tinted with `color`, e.g. a node state.
-pub fn state_pill(ui: &mut Ui, color: egui::Color32, text: &str) -> Response {
-    egui::Frame::new()
-        .fill(color.gamma_multiply(0.16))
-        .corner_radius(10.0)
-        .inner_margin(egui::Margin::symmetric(8, 2))
-        .show(ui, |ui| {
-            ui.label(RichText::new(text).small().strong().color(color));
-        })
-        .response
+pub fn state_pill(ui: &mut Ui, color: Color32, text: &str) -> Response {
+    kit::tint_pill(ui, color, false, text)
 }
 
 /// An uppercase section header, for sidebars and panels.
 pub fn section_label(ui: &mut Ui, text: &str) -> Response {
     ui.add_space(2.0);
-    ui.label(
-        RichText::new(text.to_uppercase())
-            .small()
-            .color(ui.visuals().weak_text_color()),
-    )
+    kit::caption(ui, text)
 }
 
 /// Teal of the "Open in Orca" button: apart from the accent, the King's gold and the state
@@ -78,4 +59,56 @@ pub fn orca_button(ui: &Ui, enabled: bool) -> egui::Button<'static> {
         egui::Color32::WHITE
     };
     egui::Button::new(RichText::new(text).strong().color(ink)).fill(orca_color(dark))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::ui::test_util::texts;
+
+    /// Every widget draws on a bare context (headless pane tests) and on an installed one.
+    #[test]
+    fn widgets_draw_with_and_without_the_theme_fonts() {
+        for installed in [false, true] {
+            let ctx = egui::Context::default();
+            if installed {
+                crate::ui::theme::install(&ctx);
+            }
+            for _ in 0..2 {
+                let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
+                    ui.add(primary_button(ui, true, "Send"));
+                    ui.add(primary_button(ui, false, "Send"));
+                    ui.add(orca_button(ui, true));
+                    state_pill(ui, Color32::from_rgb(0x5b, 0x9b, 0xd5), "working");
+                    section_label(ui, "Repo");
+                    let response = ui.text_edit_singleline(&mut String::new());
+                    response.request_focus();
+                    focus_ring(ui, &response);
+                });
+                output.textures_delta.clear();
+                let drawn = texts(&output);
+                for label in ["working", "REPO"] {
+                    assert!(drawn.iter().any(|t| t == label), "{label}: {drawn:?}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn primary_button_fills_with_the_accent() {
+        let ctx = egui::Context::default();
+        crate::ui::theme::install(&ctx);
+        let mut accent = Color32::PLACEHOLDER;
+        let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
+            accent = tokens::of(ui).p.accent;
+            ui.add(primary_button(ui, true, "Send"));
+        });
+        output.textures_delta.clear();
+        assert!(
+            output
+                .shapes
+                .iter()
+                .any(|c| matches!(&c.shape, egui::Shape::Rect(r) if r.fill == accent))
+        );
+    }
 }

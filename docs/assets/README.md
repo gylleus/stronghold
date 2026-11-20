@@ -318,7 +318,8 @@ Everything else is drawn in code, not loaded from files:
   library (`library.rs`).
 - **Effects**: minecarts (`motion.rs`), sealed scrolls in flight (`mail.rs`), tool-call beams
   (`beams.rs`), state-change pops (`pops.rs`), a dwarf leaving the clan (`death.rs`).
-- **UI accent**: indigo, `ACCENT = #5a51e0` in `src/ui/theme.rs`.
+- **UI accent**: the palette's `accent` token in `src/ui/tokens.rs` (Forge gold by default,
+  Graphite indigo; Settings → General → Interface colours).
 
 ## 2. The Paleccino pipeline
 

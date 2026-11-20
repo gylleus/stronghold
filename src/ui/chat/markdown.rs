@@ -1,9 +1,20 @@
 //! CommonMark blocks and inline styling shared by King and agent conversations.
 
-use super::code_block;
+use eframe::egui::{
+    self, Align, Color32, Layout, Margin, Rect, Response, RichText, Shape, Ui, Vec2, pos2, vec2,
+};
+use pulldown_cmark::{Alignment, CodeBlockKind, Event, Options, Parser, Tag};
+
+use super::tools::{copy_button, mono_text};
 use crate::model::NodeId;
-use eframe::egui::{self, RichText, Ui};
-use pulldown_cmark::{Alignment, Event, Options, Parser, Tag};
+use crate::ui::kit;
+use crate::ui::tokens::{self, Font, Weight, radius, space, ty};
+
+/// The display name of a node id that names a node; `None` for anything else.
+pub type Names<'a> = &'a dyn Fn(&NodeId) -> Option<String>;
+
+/// The marker of an unordered list item.
+const BULLET: &str = "•";
 
 /// Whether `s` is an http(s) url with something after the scheme.
 pub fn is_web_url(s: &str) -> bool {
@@ -88,7 +99,7 @@ fn push_code(spans: &mut Vec<Span>, code: &str) {
     }
 }
 
-fn looks_like_node(s: &str) -> bool {
+pub(super) fn looks_like_node(s: &str) -> bool {
     ["term:", "sub:", "dispatch:"]
         .iter()
         .any(|p| s.starts_with(p) && s.len() > p.len())
@@ -97,12 +108,7 @@ fn looks_like_node(s: &str) -> bool {
 }
 
 /// Pushes `text` as plain (or bold) spans, cutting out node ids and web urls.
-pub(super) fn push_plain(
-    spans: &mut Vec<Span>,
-    text: &str,
-    is_node: &dyn Fn(&NodeId) -> bool,
-    bold: bool,
-) {
+pub(super) fn push_plain(spans: &mut Vec<Span>, text: &str, names: Names, bold: bool) {
     let wrap = |s: &str| {
         if bold {
             Span::Bold(s.to_owned())
@@ -139,11 +145,13 @@ pub(super) fn push_plain(
                 .unwrap_or(text.len() - i);
             let candidate = text[i..i + len].trim_end_matches(['.', ':', '-']);
             let id = NodeId(candidate.to_owned());
-            if looks_like_node(candidate) && is_node(&id) {
+            if looks_like_node(candidate)
+                && let Some(name) = names(&id)
+            {
                 if start < i {
                     spans.push(wrap(&text[start..i]));
                 }
-                spans.push(Span::Node(id));
+                spans.push(Span::Node { id, name });
                 i += candidate.len();
                 start = i;
                 continue;
@@ -166,7 +174,11 @@ pub enum Span {
     Plain(String),
     Bold(String),
     Code(String),
-    Node(NodeId),
+    /// A node of the snapshot, shown by name.
+    Node {
+        id: NodeId,
+        name: String,
+    },
     Link {
         text: String,
         url: String,
@@ -186,7 +198,11 @@ pub enum Block {
     Paragraph(Vec<Span>),
     Quote(Vec<Block>),
     List(Vec<(String, Vec<Block>)>),
-    Code(String),
+    Code {
+        /// The fence's info string, e.g. `rust`.
+        lang: Option<String>,
+        text: String,
+    },
     Table(Vec<Alignment>, Vec<Vec<Vec<Span>>>),
     Rule,
 }
@@ -223,38 +239,41 @@ fn document(text: &str) -> Vec<Element<'_>> {
 
 #[cfg(test)]
 pub fn parse_blocks(text: &str) -> Vec<Block> {
-    blocks(&document(text), &|_| false)
+    blocks(&document(text), &|_| None)
 }
 
-fn blocks(nodes: &[Element<'_>], is_node: &dyn Fn(&NodeId) -> bool) -> Vec<Block> {
+fn blocks(nodes: &[Element<'_>], names: Names) -> Vec<Block> {
     let mut out = Vec::new();
     let mut inline = Vec::new();
     for node in nodes {
         let block = match &node.event {
-            Event::Start(Tag::Paragraph) => {
-                Some(Block::Paragraph(inlines(&node.children, is_node)))
+            Event::Start(Tag::Paragraph) => Some(Block::Paragraph(inlines(&node.children, names))),
+            Event::Start(Tag::Heading { level, .. }) => {
+                Some(Block::Heading(*level as u8, inlines(&node.children, names)))
             }
-            Event::Start(Tag::Heading { level, .. }) => Some(Block::Heading(
-                *level as u8,
-                inlines(&node.children, is_node),
-            )),
-            Event::Start(Tag::BlockQuote(_)) => Some(Block::Quote(blocks(&node.children, is_node))),
+            Event::Start(Tag::BlockQuote(_)) => Some(Block::Quote(blocks(&node.children, names))),
             Event::Start(Tag::List(start)) => Some(Block::List(
                 node.children
                     .iter()
                     .enumerate()
                     .map(|(i, item)| {
                         let marker = start.map_or_else(
-                            || "•".into(),
+                            || BULLET.into(),
                             |n| format!("{}.", n.saturating_add(i as u64)),
                         );
-                        (marker, blocks(&item.children, is_node))
+                        (marker, blocks(&item.children, names))
                     })
                     .collect(),
             )),
-            Event::Start(Tag::CodeBlock(_)) => Some(Block::Code(
-                literal(&node.children).trim_end_matches('\n').into(),
-            )),
+            Event::Start(Tag::CodeBlock(kind)) => Some(Block::Code {
+                lang: match kind {
+                    CodeBlockKind::Fenced(info) => {
+                        info.split_whitespace().next().map(str::to_owned)
+                    }
+                    CodeBlockKind::Indented => None,
+                },
+                text: literal(&node.children).trim_end_matches('\n').into(),
+            }),
             Event::Start(Tag::HtmlBlock) => {
                 Some(Block::Paragraph(vec![Span::Plain(literal(&node.children))]))
             }
@@ -265,7 +284,7 @@ fn blocks(nodes: &[Element<'_>], is_node: &dyn Fn(&NodeId) -> bool) -> Vec<Block
                     .map(|row| {
                         row.children
                             .iter()
-                            .map(|cell| inlines(&cell.children, is_node))
+                            .map(|cell| inlines(&cell.children, names))
                             .collect()
                     })
                     .collect(),
@@ -275,7 +294,7 @@ fn blocks(nodes: &[Element<'_>], is_node: &dyn Fn(&NodeId) -> bool) -> Vec<Block
         };
         if let Some(block) = block {
             if !inline.is_empty() {
-                out.push(Block::Paragraph(inlines(&inline, is_node)));
+                out.push(Block::Paragraph(inlines(&inline, names)));
                 inline.clear();
             }
             out.push(block);
@@ -284,7 +303,7 @@ fn blocks(nodes: &[Element<'_>], is_node: &dyn Fn(&NodeId) -> bool) -> Vec<Block
         }
     }
     if !inline.is_empty() {
-        out.push(Block::Paragraph(inlines(&inline, is_node)));
+        out.push(Block::Paragraph(inlines(&inline, names)));
     }
     out
 }
@@ -304,11 +323,11 @@ fn literal(nodes: &[Element<'_>]) -> String {
 }
 
 #[cfg(test)]
-pub fn parse_spans(text: &str, is_node: &dyn Fn(&NodeId) -> bool) -> Vec<Span> {
-    inlines(&document(text), is_node)
+pub fn parse_spans(text: &str, names: Names) -> Vec<Span> {
+    inlines(&document(text), names)
 }
 
-fn inlines<'a>(nodes: &[impl AsRef<Element<'a>>], is_node: &dyn Fn(&NodeId) -> bool) -> Vec<Span> {
+fn inlines<'a>(nodes: &[impl AsRef<Element<'a>>], names: Names) -> Vec<Span> {
     let mut spans = Vec::new();
     let mut text_run = String::new();
     for node in nodes {
@@ -317,7 +336,7 @@ fn inlines<'a>(nodes: &[impl AsRef<Element<'a>>], is_node: &dyn Fn(&NodeId) -> b
             text_run.push_str(text);
             continue;
         }
-        push_plain(&mut spans, &text_run, is_node, false);
+        push_plain(&mut spans, &text_run, names, false);
         text_run.clear();
         match &node.event {
             Event::Html(text) | Event::InlineHtml(text) => {
@@ -325,8 +344,10 @@ fn inlines<'a>(nodes: &[impl AsRef<Element<'a>>], is_node: &dyn Fn(&NodeId) -> b
             }
             Event::Code(code) => {
                 let id = NodeId(code.to_string());
-                if looks_like_node(code) && is_node(&id) {
-                    spans.push(Span::Node(id));
+                if looks_like_node(code)
+                    && let Some(name) = names(&id)
+                {
+                    spans.push(Span::Node { id, name });
                 } else {
                     push_code(&mut spans, code);
                 }
@@ -336,7 +357,7 @@ fn inlines<'a>(nodes: &[impl AsRef<Element<'a>>], is_node: &dyn Fn(&NodeId) -> b
                 let italic = matches!(node.event, Event::Start(Tag::Emphasis));
                 let strike = matches!(node.event, Event::Start(Tag::Strikethrough));
                 spans.extend(
-                    inlines(&node.children, is_node)
+                    inlines(&node.children, names)
                         .into_iter()
                         .map(|span| match span {
                             Span::Plain(text) if bold => Span::Bold(text),
@@ -372,7 +393,7 @@ fn inlines<'a>(nodes: &[impl AsRef<Element<'a>>], is_node: &dyn Fn(&NodeId) -> b
             Event::Start(Tag::Link { dest_url, .. })
                 if crate::links::resolve(dest_url, None).is_some() =>
             {
-                for span in inlines(&node.children, &|_| false) {
+                for span in inlines(&node.children, &|_| None) {
                     spans.push(link_span(span, dest_url));
                 }
             }
@@ -388,10 +409,10 @@ fn inlines<'a>(nodes: &[impl AsRef<Element<'a>>], is_node: &dyn Fn(&NodeId) -> b
             Event::TaskListMarker(done) => {
                 spans.push(Span::Plain(if *done { "☑ " } else { "☐ " }.into()))
             }
-            _ => spans.extend(inlines(&node.children, is_node)),
+            _ => spans.extend(inlines(&node.children, names)),
         }
     }
-    push_plain(&mut spans, &text_run, is_node, false);
+    push_plain(&mut spans, &text_run, names, false);
     // The parser may split literal markers/entities across events; keep adjacent text as
     // one widget so words, URLs and node ids still wrap and link as a unit.
     let mut merged = Vec::new();
@@ -443,7 +464,7 @@ fn link_span(span: Span, url: &str) -> Span {
             url: url.into(),
             code: true,
         },
-        Span::Node(id) => Span::Link {
+        Span::Node { id, .. } => Span::Link {
             text: id.0,
             url: url.into(),
             code: true,
@@ -457,7 +478,7 @@ pub struct PreparedMarkdown(Vec<Block>);
 
 impl PreparedMarkdown {
     pub fn new(text: &str, base: &std::path::Path) -> Self {
-        let mut content = blocks(&document(text), &|_| false);
+        let mut content = blocks(&document(text), &|_| None);
         resolve_block_links(&mut content, base);
         Self(content)
     }
@@ -478,8 +499,25 @@ pub fn markdown_with_base(
     is_node: &dyn Fn(&NodeId) -> bool,
     base: Option<&std::path::Path>,
 ) -> Option<NodeId> {
+    markdown_with_names(ui, text, &names_from(is_node), base)
+}
+
+/// [`Names`] for callers that only know which ids are nodes: a node shows its id.
+pub(super) fn names_from(
+    is_node: &dyn Fn(&NodeId) -> bool,
+) -> impl Fn(&NodeId) -> Option<String> + '_ {
+    move |id| is_node(id).then(|| id.0.clone())
+}
+
+/// [`markdown_with_base`], node references shown by the name `names` gives them.
+pub fn markdown_with_names(
+    ui: &mut Ui,
+    text: &str,
+    names: Names,
+    base: Option<&std::path::Path>,
+) -> Option<NodeId> {
     let mut clicked = None;
-    let mut blocks = blocks(&document(text), is_node);
+    let mut blocks = blocks(&document(text), names);
     if let Some(base) = base {
         resolve_block_links(&mut blocks, base);
     }
@@ -524,72 +562,181 @@ fn resolve_block_links(blocks: &mut [Block], base: &std::path::Path) {
     }
 }
 
+/// Reading text's line height at `size` points.
+pub(super) fn line_height(size: f32) -> f32 {
+    (size * 1.5).round()
+}
+
+/// Space between blocks, and between list items.
+const BLOCK_GAP: f32 = space::MD;
+pub(super) const ITEM_GAP: f32 = space::XS;
+/// Room each side of an inline code chip.
+const CHIP_PAD: f32 = 3.0;
+
+/// How a run of spans is set: its size and whether it is strong (headings, table headers).
+#[derive(Clone, Copy)]
+struct Text {
+    size: f32,
+    strong: bool,
+}
+
 fn render_blocks(ui: &mut Ui, blocks: &[Block], clicked: &mut Option<NodeId>) {
-    for (index, block) in blocks.iter().enumerate() {
-        if index > 0 {
-            ui.add_space(4.0);
-        }
-        // Equal tables/code/quotes in the same message need distinct widget identities.
-        ui.push_id(index, |ui| match block {
-            Block::Heading(level, spans) => {
-                let size = match level {
-                    1 => 22.0,
-                    2 => 19.0,
-                    3 => 17.0,
-                    _ => 15.0,
-                };
-                spans_ui(ui, spans, Some(size), clicked);
+    let t = tokens::of(ui);
+    let body = egui::TextStyle::Body.resolve(ui.style()).size;
+    ui.scope(|ui| {
+        ui.spacing_mut().item_spacing.y = 0.0;
+        for (index, block) in blocks.iter().enumerate() {
+            if index > 0 {
+                ui.add_space(BLOCK_GAP);
             }
-            Block::Paragraph(spans) => spans_ui(ui, spans, None, clicked),
-            Block::Quote(children) => {
-                let color = ui.visuals().widgets.noninteractive.bg_stroke.color;
-                let frame = egui::Frame::new()
-                    .inner_margin(egui::Margin {
-                        left: 12,
-                        right: 4,
-                        top: 4,
-                        bottom: 4,
-                    })
-                    .show(ui, |ui| render_blocks(ui, children, clicked));
-                let rect = frame.response.rect;
-                ui.painter().line_segment(
-                    [rect.left_top(), rect.left_bottom()],
-                    egui::Stroke::new(3.0, color),
-                );
-            }
-            Block::List(items) => {
-                for (i, (marker, children)) in items.iter().enumerate() {
-                    ui.push_id(i, |ui| {
-                        ui.horizontal_top(|ui| {
-                            ui.add_space(6.0);
-                            ui.label(marker);
-                            ui.vertical(|ui| {
-                                ui.set_max_width(ui.available_width());
-                                render_blocks(ui, children, clicked);
-                            });
-                        });
-                    });
+            // Equal tables/code/quotes in the same message need distinct widget identities.
+            ui.push_id(index, |ui| match block {
+                Block::Heading(level, spans) => {
+                    let size = body
+                        + match level {
+                            1 => 6.0,
+                            2 => 3.0,
+                            3 => 1.0,
+                            _ => 0.0,
+                        };
+                    if index > 0 {
+                        ui.add_space(space::XS);
+                    }
+                    paragraph(ui, spans, Text { size, strong: true }, Align::Min, clicked);
                 }
-            }
-            Block::Code(code) => code_block(ui, code),
-            Block::Table(alignments, rows) => table(ui, alignments, rows, clicked),
-            Block::Rule => {
-                ui.separator();
-            }
+                Block::Paragraph(spans) => paragraph(
+                    ui,
+                    spans,
+                    Text {
+                        size: body,
+                        strong: false,
+                    },
+                    Align::Min,
+                    clicked,
+                ),
+                Block::Quote(children) => {
+                    let frame = egui::Frame::new()
+                        .inner_margin(Margin {
+                            left: 14,
+                            right: 4,
+                            top: 2,
+                            bottom: 2,
+                        })
+                        .show(ui, |ui| {
+                            ui.visuals_mut().widgets.noninteractive.fg_stroke.color =
+                                t.p.text_secondary;
+                            render_blocks(ui, children, clicked)
+                        });
+                    let rect = frame.response.rect;
+                    ui.painter().rect_filled(
+                        Rect::from_min_size(rect.min, vec2(2.0, rect.height())),
+                        1,
+                        t.p.border_strong,
+                    );
+                }
+                Block::List(items) => list(ui, items, body, clicked),
+                Block::Code { lang, text } => {
+                    code_block(ui, lang.as_deref().unwrap_or("Code"), text)
+                }
+                Block::Table(alignments, rows) => table(ui, alignments, rows, body, clicked),
+                Block::Rule => {
+                    ui.add_space(space::XS);
+                    kit::hairline(ui);
+                    ui.add_space(space::XS);
+                }
+            });
+        }
+    });
+}
+
+/// Items under a painted bullet or a right-aligned number.
+fn list(ui: &mut Ui, items: &[(String, Vec<Block>)], body: f32, clicked: &mut Option<NodeId>) {
+    let t = tokens::of(ui);
+    let line = line_height(body);
+    let font = egui::FontId::proportional(body);
+    let widest = items
+        .iter()
+        .map(|(marker, _)| marker)
+        .filter(|marker| *marker != BULLET)
+        .max_by_key(|marker| marker.len());
+    let marker_width = widest.map_or(18.0, |marker| {
+        let width = ui
+            .fonts_mut(|f| f.layout_no_wrap(marker.clone(), font.clone(), Color32::WHITE))
+            .size()
+            .x;
+        (width + space::MD).max(18.0)
+    });
+    for (i, (marker, children)) in items.iter().enumerate() {
+        if i > 0 {
+            ui.add_space(ITEM_GAP);
+        }
+        ui.push_id(i, |ui| {
+            ui.horizontal_top(|ui| {
+                ui.spacing_mut().item_spacing.x = 0.0;
+                let (rect, _) =
+                    ui.allocate_exact_size(vec2(marker_width, line), egui::Sense::hover());
+                if marker == BULLET {
+                    ui.painter().circle_filled(
+                        pos2(rect.left() + 6.0, rect.center().y),
+                        2.5,
+                        t.p.text_tertiary,
+                    );
+                } else {
+                    ui.painter().text(
+                        pos2(rect.right() - space::SM, rect.center().y),
+                        egui::Align2::RIGHT_CENTER,
+                        marker,
+                        font.clone(),
+                        t.p.text_tertiary,
+                    );
+                }
+                ui.vertical(|ui| {
+                    ui.set_max_width(ui.available_width());
+                    render_blocks(ui, children, clicked);
+                });
+            });
         });
     }
+}
+
+/// A code block: `label` and a copy button over mono text.
+pub(super) fn code_block(ui: &mut Ui, label: &str, text: &str) {
+    let t = tokens::of(ui);
+    egui::Frame::new()
+        .fill(t.p.sunken)
+        .stroke(t.hairline())
+        .corner_radius(radius::MD)
+        .inner_margin(Margin {
+            left: 12,
+            right: 4,
+            top: 2,
+            bottom: 10,
+        })
+        .show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.spacing_mut().item_spacing.y = space::XXS;
+            ui.horizontal(|ui| {
+                kit::text_line(ui, label, ty::SMALL, t.p.text_tertiary);
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    copy_button(ui, text);
+                });
+            });
+            mono_text(ui, text, ty::MONO, t.p.text);
+        });
 }
 
 fn table(
     ui: &mut Ui,
     alignments: &[Alignment],
     rows: &[Vec<Vec<Span>>],
+    body: f32,
     clicked: &mut Option<NodeId>,
 ) {
+    let t = tokens::of(ui);
     egui::Frame::new()
-        .stroke(ui.visuals().widgets.noninteractive.bg_stroke)
-        .corner_radius(6.0)
-        .inner_margin(egui::Margin::symmetric(8, 6))
+        .stroke(if t.dark { t.hairline() } else { t.border() })
+        .corner_radius(radius::MD)
+        .inner_margin(Margin::symmetric(10, 6))
         .show(ui, |ui| {
             let columns = alignments.len().max(1);
             let gap = 14.0;
@@ -599,162 +746,205 @@ fn table(
                 .id_salt("table_scroll")
                 .auto_shrink([false, true])
                 .show(ui, |ui| {
+                    ui.spacing_mut().item_spacing.y = space::XS;
                     for (r, row) in rows.iter().enumerate() {
-                        let fill = if r % 2 == 1 {
-                            ui.visuals().faint_bg_color
-                        } else {
-                            egui::Color32::TRANSPARENT
-                        };
-                        egui::Frame::new().fill(fill).show(ui, |ui| {
-                            ui.horizontal_top(|ui| {
-                                ui.spacing_mut().item_spacing.x = gap;
-                                for (c, cell) in row.iter().enumerate() {
-                                    ui.allocate_ui_with_layout(
-                                        egui::vec2(width, ui.spacing().interact_size.y),
-                                        egui::Layout::top_down(egui::Align::Min),
-                                        |ui| {
-                                            ui.set_width(width);
-                                            let align = match alignments.get(c) {
-                                                Some(Alignment::Center) => egui::Align::Center,
-                                                Some(Alignment::Right) => egui::Align::Max,
-                                                _ => egui::Align::Min,
-                                            };
-                                            spans_aligned(
-                                                ui,
-                                                cell,
-                                                (r == 0).then_some(14.0),
-                                                align,
-                                                clicked,
-                                            );
-                                        },
-                                    );
-                                }
-                            });
+                        if r > 0 {
+                            kit::hairline(ui);
+                        }
+                        ui.horizontal_top(|ui| {
+                            ui.spacing_mut().item_spacing.x = gap;
+                            for (c, cell) in row.iter().enumerate() {
+                                ui.allocate_ui_with_layout(
+                                    vec2(width, line_height(body)),
+                                    Layout::top_down(Align::Min),
+                                    |ui| {
+                                        ui.set_width(width);
+                                        let align = match alignments.get(c) {
+                                            Some(Alignment::Center) => Align::Center,
+                                            Some(Alignment::Right) => Align::Max,
+                                            _ => Align::Min,
+                                        };
+                                        let text = Text {
+                                            size: body,
+                                            strong: r == 0,
+                                        };
+                                        paragraph(ui, cell, text, align, clicked);
+                                    },
+                                );
+                            }
                         });
                     }
                 });
         });
 }
 
-fn spans_ui(ui: &mut Ui, spans: &[Span], heading: Option<f32>, clicked: &mut Option<NodeId>) {
-    spans_aligned(ui, spans, heading, egui::Align::Min, clicked);
+/// Spans as one paragraph of the scope's Body text, without markdown.
+pub(super) fn body_paragraph(ui: &mut Ui, spans: &[Span]) {
+    let size = egui::TextStyle::Body.resolve(ui.style()).size;
+    let text = Text {
+        size,
+        strong: false,
+    };
+    paragraph(ui, spans, text, Align::Min, &mut None);
 }
 
-fn spans_aligned(
-    ui: &mut Ui,
-    spans: &[Span],
-    heading: Option<f32>,
-    align: egui::Align,
-    clicked: &mut Option<NodeId>,
-) {
-    let height = ui.spacing().interact_size.y;
+/// Spans flowing as one paragraph, wrapping at the available width.
+fn paragraph(ui: &mut Ui, spans: &[Span], text: Text, align: Align, clicked: &mut Option<NodeId>) {
+    let line = line_height(text.size);
     ui.allocate_ui_with_layout(
-        egui::vec2(ui.available_width(), height),
-        egui::Layout::left_to_right(egui::Align::Center)
+        vec2(ui.available_width(), line),
+        Layout::left_to_right(Align::Center)
             .with_main_wrap(true)
             .with_main_align(align),
         |ui| {
-            ui.spacing_mut().item_spacing.x = 0.0;
+            ui.spacing_mut().item_spacing = Vec2::ZERO;
+            ui.spacing_mut().interact_size.y = line;
             ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Wrap);
             for span in spans {
-                span_ui(ui, span, heading, false, false, false, clicked);
+                span_ui(ui, span, text, Marks::default(), clicked);
             }
         },
     );
 }
 
-fn span_ui(
-    ui: &mut Ui,
-    span: &Span,
-    heading: Option<f32>,
+#[derive(Clone, Copy, Default)]
+struct Marks {
     bold: bool,
     italic: bool,
     strike: bool,
-    clicked: &mut Option<NodeId>,
-) {
+}
+
+fn span_ui(ui: &mut Ui, span: &Span, text: Text, marks: Marks, clicked: &mut Option<NodeId>) {
     if let Span::Styled {
         span,
-        bold: b,
-        italic: i,
-        strike: s,
+        bold,
+        italic,
+        strike,
     } = span
     {
-        return span_ui(
-            ui,
-            span,
-            heading,
-            bold || *b,
-            italic || *i,
-            strike || *s,
-            clicked,
-        );
+        let marks = Marks {
+            bold: marks.bold || *bold,
+            italic: marks.italic || *italic,
+            strike: marks.strike || *strike,
+        };
+        return span_ui(ui, span, text, marks, clicked);
     }
-    let (text, code) = match span {
+    let (s, code) = match span {
         Span::Plain(s) | Span::Bold(s) => (s.as_str(), false),
         Span::Code(s) => (s.as_str(), true),
         Span::Link { text, code, .. } => (text.as_str(), *code),
-        Span::Node(id) => (id.as_str(), true),
+        Span::Node { name, .. } => (name.as_str(), false),
         Span::Styled { .. } => unreachable!(),
     };
-    let leading = text.chars().take_while(|c| *c == ' ').count();
+    let strong = text.strong || marks.bold || matches!(span, Span::Bold(_));
+    let weight = if strong {
+        Weight::Semibold
+    } else if matches!(span, Span::Node { .. } | Span::Link { code: false, .. }) {
+        Weight::Medium
+    } else {
+        Weight::Regular
+    };
+    let font = Font {
+        size: if code { text.size - 1.5 } else { text.size },
+        weight: if code { Weight::Regular } else { weight },
+        mono: code,
+        line_height: None,
+        tracking: 0.0,
+    }
+    .resolve(ui.ctx());
+    let leading = s.chars().take_while(|c| *c == ' ').count();
     if leading > 0 {
-        let font = egui::FontId::proportional(
-            heading.unwrap_or_else(|| egui::TextStyle::Body.resolve(ui.style()).size),
-        );
         let space = ui.fonts_mut(|fonts| fonts.glyph_width(&font, ' '));
         ui.add_space(space * leading as f32);
     }
-    let mut rich = RichText::new(text.trim_start_matches(' '));
-    if let Some(size) = heading {
-        rich = rich.size(size).strong();
-    }
-    if bold || matches!(span, Span::Bold(_)) {
+    let s = s.trim_start_matches(' ');
+    let mut rich = RichText::new(s)
+        .font(font.clone())
+        .line_height(Some(line_height(text.size)));
+    if strong {
         rich = rich.strong();
     }
-    if italic {
+    if marks.italic {
         rich = rich.italics();
     }
-    if strike {
+    if marks.strike {
         rich = rich.strikethrough();
     }
-    if code {
-        rich = rich.code();
+    // Code that fits a line sits on a rounded chip, painted behind it once it is placed; wider
+    // code wraps on a flat background.
+    let t = tokens::of(ui);
+    let chip = code && {
+        // Mono: one glyph's width per character.
+        let width = ui.fonts_mut(|f| f.glyph_width(&font, '0')) * s.chars().count() as f32;
+        width + 2.0 * CHIP_PAD <= ui.max_rect().width()
+    };
+    if code && !chip {
+        rich = rich.background_color(t.p.active);
     }
-    match span {
-        Span::Node(id) => {
-            if ui.link(rich).on_hover_text("Select this node").clicked() {
+    let wrap = ui.style().wrap_mode;
+    let slot = chip.then(|| {
+        ui.add_space(CHIP_PAD);
+        ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Extend);
+        ui.painter().add(Shape::Noop)
+    });
+    let response = match span {
+        Span::Node { id, .. } => {
+            let response = node_link(ui, rich, id);
+            if response.clicked() {
                 *clicked = Some(id.clone());
             }
+            response
         }
-        Span::Link { url, .. } => {
-            link_ui(ui, rich, url);
-        }
-        _ => {
-            ui.add(egui::Label::new(rich).wrap());
-        }
+        Span::Link { url, .. } => link_ui(ui, rich, url),
+        _ => ui.add(egui::Label::new(rich)),
+    };
+    if let Some(slot) = slot {
+        ui.add_space(CHIP_PAD);
+        ui.style_mut().wrap_mode = wrap;
+        let r = response.rect;
+        let mut bg = Rect::from_center_size(
+            r.center(),
+            vec2(
+                r.width() + 2.0 * CHIP_PAD,
+                (font.size + 6.0).min(r.height()),
+            ),
+        );
+        // A chip that wrapped to a new row starts at the column's edge.
+        bg.min.x = bg.min.x.max(ui.max_rect().left());
+        ui.painter().set(
+            slot,
+            egui::epaint::RectShape::filled(bg, radius::XS, t.p.active),
+        );
     }
 }
 
+/// A node reference: its name as a link; the handle shows on hover.
+pub(super) fn node_link(ui: &mut Ui, text: RichText, id: &NodeId) -> Response {
+    // Explicit, so a strong (bold) span keeps the link colour.
+    ui.link(text.color(ui.visuals().hyperlink_color))
+        .on_hover_ui(|ui| {
+            ui.label(format!("{} · Select this node", id.as_str()));
+        })
+}
+
 /// Shared by markdown and literal user messages.
-pub(super) fn link_ui(ui: &mut Ui, text: RichText, url: &str) {
+pub(super) fn link_ui(ui: &mut Ui, text: RichText, url: &str) -> Response {
+    // Explicit, so a strong (bold) span keeps the link colour.
+    let link = text.clone().color(ui.visuals().hyperlink_color);
     match crate::links::resolve(url, None) {
-        Some(crate::links::Target::Web(_)) => {
-            ui.add(egui::Hyperlink::from_label_and_url(text, url))
-                .on_hover_text(url);
-        }
+        Some(crate::links::Target::Web(_)) => ui
+            .add(egui::Hyperlink::from_label_and_url(link, url))
+            .on_hover_text(url),
         Some(crate::links::Target::Local(_)) => {
-            if ui
-                .link(text)
-                .on_hover_text(format!("Open in Files: {url}"))
-                .clicked()
+            let response = ui.link(link).on_hover_text(format!("Open in Files: {url}"));
+            if response.clicked()
                 && let Some(location) = crate::file_paths::Location::resolve(url, None)
             {
                 crate::ui::file_viewer::request_open(ui.ctx(), location);
             }
+            response
         }
-        None => {
-            ui.label(text).on_hover_text(url);
-        }
+        None => ui.label(text).on_hover_text(url),
     }
 }
 
@@ -773,7 +963,7 @@ mod tests {
             "/tmp/my%20mockup.html",
             "</tmp/my mockup.html>",
         ] {
-            let spans = parse_spans(&format!("[mockup]({destination})"), &|_| false);
+            let spans = parse_spans(&format!("[mockup]({destination})"), &|_| None);
             assert!(
                 matches!(&spans[..], [Span::Link { text, .. }] if text == "mockup"),
                 "{destination}: {spans:?}"
@@ -881,15 +1071,30 @@ mod tests {
             Block::Paragraph(vec![Span::Plain("#not-heading".into())])
         );
         assert_eq!(blocks[3], Block::Rule);
-        assert_eq!(blocks[4], Block::Code("> literal\n```".into()));
-        assert_eq!(blocks[5], Block::Code("indented".into()));
+        assert_eq!(
+            blocks[4],
+            Block::Code {
+                lang: Some("rust".into()),
+                text: "> literal\n```".into()
+            }
+        );
+        assert_eq!(
+            blocks[5],
+            Block::Code {
+                lang: None,
+                text: "indented".into()
+            }
+        );
         assert_eq!(
             blocks[6],
             Block::Paragraph(vec![Span::Plain("line\nbreak".into())])
         );
         assert_eq!(
             parse_blocks("```rust\nunclosed"),
-            vec![Block::Code("unclosed".into())]
+            vec![Block::Code {
+                lang: Some("rust".into()),
+                text: "unclosed".into()
+            }]
         );
     }
 
@@ -897,7 +1102,7 @@ mod tests {
     fn emphasis_code_escapes_and_reference_links_survive_parsing() {
         let spans = parse_spans(
             "***both*** __bold__ _italic_ ``a ` b`` \\*literal\\*",
-            &|_| false,
+            &|_| None,
         );
         assert!(
             matches!(&spans[0], Span::Styled { italic: true, span, .. } if matches!(span.as_ref(), Span::Bold(text) if text == "both"))

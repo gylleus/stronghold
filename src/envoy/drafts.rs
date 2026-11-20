@@ -151,6 +151,9 @@ pub struct Draft {
     /// Why a pending draft is waiting for the user.
     #[serde(default)]
     pub hold: Option<String>,
+    /// Inbox event id a task proposal came from.
+    #[serde(default)]
+    pub event: Option<String>,
 }
 
 impl Draft {
@@ -212,6 +215,7 @@ impl Draft {
             rule: None,
             internal_route: false,
             hold: None,
+            event: None,
         }
     }
 
@@ -257,6 +261,7 @@ impl Draft {
             rule: None,
             internal_route: false,
             hold: None,
+            event: None,
         }
     }
 
@@ -349,7 +354,7 @@ impl Draft {
     }
     /// Pending and on its way to an automatic send: scheduled, automatic, or a reply verifying
     /// or verified.
-    fn automatic_pending(&self) -> bool {
+    pub(crate) fn automatic_pending(&self) -> bool {
         self.status == DraftStatus::Pending
             && (self.automatic
                 || self.auto_at_ms.is_some()
@@ -456,6 +461,13 @@ impl Draft {
             }
     }
 
+    /// Whose name signs the post: the requesting dwarf's, else the Envoy's.
+    pub(crate) fn signer(&self) -> &str {
+        self.request
+            .as_ref()
+            .map_or("Envoy", |r| r.requester.as_str())
+    }
+
     pub fn outbound(&self) -> Result<OutboundMessage, String> {
         self.validate()?;
         if self.kind == DraftKind::LedgerProposal {
@@ -469,11 +481,7 @@ impl Draft {
         } else {
             super::message::Attribution::Unapproved
         };
-        let name = self
-            .request
-            .as_ref()
-            .map_or("Envoy", |r| r.requester.as_str());
-        let text = super::message::render(self.sent_body(), attribution, name);
+        let text = super::message::render(self.sent_body(), attribution, self.signer());
         Ok(OutboundMessage {
             conversation: conversation.into(),
             thread_ts: self.thread_ts.clone(),
@@ -482,12 +490,16 @@ impl Draft {
     }
 
     pub fn king_request(&self) -> String {
+        let link = self.slack_link.as_deref().unwrap_or("");
+        let source = match super::settings::Source::of_reference(link) {
+            super::settings::Source::Slack => "Slack",
+            super::settings::Source::Gmail => "Email",
+        };
         format!(
-            "{user} approved this task proposed by the Envoy:\n{}\nRepository: {}\nWhy: {}\nSlack: {}",
+            "{user} approved this task proposed by the Envoy:\n{}\nRepository: {}\nWhy: {}\n{source}: {link}",
             self.text,
             self.repo.as_deref().unwrap_or("unspecified"),
             self.rationale,
-            self.slack_link.as_deref().unwrap_or(""),
             user = crate::user::name()
         )
     }
@@ -1123,6 +1135,9 @@ impl DraftQueue {
             }
             if acknowledged && d.status == DraftStatus::Approved {
                 d.status = DraftStatus::Pending;
+                // A cancelled manual send needs a new approval.
+                d.approved_at = None;
+                d.approved_by = None;
             }
             if d.status == DraftStatus::Pending {
                 d.invalidate_auto_reply(reason);

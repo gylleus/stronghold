@@ -34,12 +34,11 @@ no approval gate.
 
 Today `SlackChannel` owns the `Inbox`, and the worker thread polls only Slack.
 
-- **One worker, one inbox, several channels.** The worker owns the `Inbox`. Each source
-  implements `Channel` (`poll`, `health`, and `send` only if it can write) and polls into that
-  inbox, so inserts and the source's cursor still save in one write. Gmail stores its
-  `historyId` under `inbox.cursors["gmail"]`. Gmail polls every 60 s (setting), not on the
+- **One worker, one inbox, several sources.** Each source polls into the worker's one `Inbox`,
+  so its inserts and its cursor save in one write; only a source that can write implements
+  `Channel`. Gmail's cursor is `inbox.gmail`. Gmail polls every 60 s (setting), not on the
   worker's 2 s tick.
-- **Health per source.** A Gmail outage or a missing login shows as "Gmail: login needed /
+- **Health per source.** A Gmail outage or a missing login shows as "Gmail: needs login /
   error" on the Envoy node and in Settings. It never stops Slack, and the reverse holds too.
 - **`InboundEvent` for mail.**
   - `channel_kind: "gmail"` and `kind: EventKind::Email` (a new variant).
@@ -72,17 +71,16 @@ can build in parallel:
 
 ```rust
 pub trait GmailIo: Send {
-    fn profile(&mut self) -> Result<Profile, GmailError>;             // address, historyId
-    fn history(&mut self, start: u64, page: Option<&str>) -> Result<HistoryPage, GmailError>;
-    fn recent_inbox(&mut self, after_unix: i64) -> Result<Vec<String>, GmailError>; // 404 fallback
-    fn message(&mut self, id: &str) -> Result<RawMessage, GmailError>; // format=full JSON
-    fn thread(&mut self, id: &str) -> Result<Vec<RawMessage>, GmailError>;
+    /// GET `path` (under `users/me/`) with `query`.
+    fn get(&mut self, path: &str, query: &[(&str, &str)]) -> Result<serde_json::Value, GmailError>;
 }
 ```
 
 `GmailError` separates `NeedsLogin`, `Unavailable` (Keychain locked or unreadable),
-`HistoryExpired` (404, resync through `recent_inbox`), `RateLimited` and `Other`. Tests use a
-fake `GmailIo` fed from JSON fixtures. No test touches a real mailbox.
+`NotFound` (a 404: on `history` the cursor expired and the poller resyncs; on a message, the mail
+is gone), `RateLimited` and `Other`. The poller borrows the worker's one `Inbox` and saves it
+itself, so Gmail's cursor and its events land in one write. Gmail has no send and does not
+implement `Channel`. Tests use a fake `GmailIo` fed from JSON fixtures. No test touches a real mailbox.
 
 ## 2. Triage: keeping newsletters and noise away from the Envoy
 
@@ -163,8 +161,8 @@ The app enforces write, not the playbook:
 - Event lines from a read-only source carry `— read-only source`, so the Envoy knows before
   it triages.
 
-Adding a source later (for example Outlook or Teams) is one `Channel` implementation plus a
-row in this table.
+Adding a source later (for example Outlook or Teams) is one poller over the shared inbox, a
+`Channel` implementation only if it can write, plus a row in this table.
 
 ## 5. Auth path
 

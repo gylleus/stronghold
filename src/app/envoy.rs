@@ -83,6 +83,7 @@ pub struct AppEnvoy {
     event_deletion_pending: bool,
     bridge: BridgeStatus,
     bridge_seen: bool,
+    gmail: crate::envoy::gmail::GmailHealth,
     error_notified: Option<String>,
     acknowledged: HashSet<String>,
     relays: RelayLimiter,
@@ -142,10 +143,11 @@ impl EnvoyIdentity for AppEnvoy {
 
 impl AppEnvoy {
     pub fn start(ctx: &egui::Context) -> Self {
-        Self::at(
+        Self::at_with(
             crate::claude::hook::data_dir(),
             ctx,
             crate::envoy::slack::SlackCli,
+            crate::envoy::gmail::Live::default(),
             crate::envoy::slack::bridge_dir(),
         )
     }
@@ -156,14 +158,25 @@ impl AppEnvoy {
         io: impl crate::envoy::slack::SlackIo + 'static,
         bridge: PathBuf,
     ) -> Self {
+        Self::at_with(dir, ctx, io, crate::envoy::gmail::Offline, bridge)
+    }
+
+    pub fn at_with(
+        dir: PathBuf,
+        ctx: &egui::Context,
+        io: impl crate::envoy::slack::SlackIo + 'static,
+        gmail: impl crate::envoy::gmail::GmailIo + 'static,
+        bridge: PathBuf,
+    ) -> Self {
         let mut core = Self::load(dir.clone());
         core.ledger_wake = Some(ctx.clone());
         let wake = ctx.clone();
         if core.error.is_none() {
-            core.worker = Some(Worker::spawn(
+            core.worker = Some(Worker::spawn_with(
                 dir.join(crate::envoy::inbox::INBOX_FILE),
                 core.inbox.clone(),
                 io,
+                gmail,
                 bridge,
                 move || wake.request_repaint(),
             ));
@@ -243,6 +256,7 @@ impl AppEnvoy {
             event_deletion_pending: false,
             bridge: BridgeStatus::Missing,
             bridge_seen: false,
+            gmail: Default::default(),
             error_notified: None,
             acknowledged: HashSet::new(),
             relays: relays.unwrap_or_default(),
@@ -343,7 +357,7 @@ impl AppEnvoy {
 
     pub fn stop(&mut self) {
         let ruling = Some(crate::envoy::settings::Rule::Ruling);
-        if let Err(error) = self.cancel_automatic("Envoy stopped", |d| {
+        if let Err(error) = self.cancel_automatic("Envoy stopped", false, |d| {
             automatic_reply(d) || (d.kind == DraftKind::Outgoing && d.rule == ruling)
         }) {
             self.error = Some(error);
@@ -726,6 +740,7 @@ impl AppEnvoy {
 
     pub fn apply_status(&self, status: &mut EnvoyStatus) {
         status.bridge = self.bridge;
+        status.gmail = self.gmail;
         status.pending_drafts = self.pending_count();
         status.dry_run = self.settings.dry_run;
         let now = now_ms();
@@ -736,6 +751,11 @@ impl AppEnvoy {
 
     pub fn pending_count(&self) -> usize {
         self.drafts.as_ref().map_or(0, DraftQueue::pending_count)
+    }
+
+    /// Drafts the user hid from the pane.
+    pub(in crate::app) fn hidden_drafts(&self) -> &std::collections::BTreeSet<String> {
+        &self.cleanup.drafts
     }
 
     /// Whose mentions and DMs are for the user: resolved from Slack, else the settings' id.
@@ -751,6 +771,13 @@ impl AppEnvoy {
     pub fn inbox(&self) -> &Inbox {
         &self.inbox
     }
+    /// Mail the noise filter kept from the Envoy, oldest first.
+    pub fn filtered_mail(&self) -> &[crate::envoy::gmail::FilteredMail] {
+        &self.inbox.gmail.filtered
+    }
+    pub fn show_filtered(&self, id: &str) -> Result<(), String> {
+        self.worker()?.submit(Work::ShowFiltered(id.to_owned()))
+    }
     pub fn settings(&self) -> &EnvoySettings {
         &self.settings
     }
@@ -763,6 +790,14 @@ impl AppEnvoy {
     }
 
     pub fn configure(&mut self, settings: EnvoySettings) -> Result<(), String> {
+        let slack = crate::envoy::settings::Source::Slack;
+        if self.settings.can_write(slack) && !settings.can_write(slack) {
+            self.settings.sources.slack.write = false;
+            // Queued manual sends too: turning write off overrides an earlier approval.
+            self.cancel_automatic(slack.held(), true, |d| {
+                settings.draft_read_only(d).is_some()
+            })?;
+        }
         if self.settings.fact_finders && !settings.fact_finders {
             self.settings.fact_finders = false;
             self.stop_fact_finders(true);
@@ -771,12 +806,12 @@ impl AppEnvoy {
         let ruling = Some(crate::envoy::settings::Rule::Ruling);
         if !settings.ruling {
             self.settings.ruling = false;
-            self.cancel_automatic("the ruling is off", |d| d.rule == ruling)?;
+            self.cancel_automatic("the ruling is off", false, |d| d.rule == ruling)?;
         }
         if !settings.auto_reply_facts {
             self.settings.auto_reply_facts = false;
             // Ruling replies don't need auto_reply_facts.
-            self.cancel_automatic("automatic factual replies are off", |d| {
+            self.cancel_automatic("automatic factual replies are off", false, |d| {
                 automatic_reply(d)
                     && !(settings.ruling
                         && (d.rule == ruling || d.auto_reply.as_ref().is_some_and(|r| r.verifying)))
@@ -804,6 +839,8 @@ impl AppEnvoy {
         if self.handle.is_some() {
             self.worker()?
                 .submit(Work::Configure(Some(settings.clone())))?;
+        } else if let Some(worker) = &self.worker {
+            let _ = worker.submit(Work::Policy(settings.clone()));
         }
         self.settings = settings;
         Ok(())
@@ -879,6 +916,9 @@ impl AppEnvoy {
             }
             "envoy_propose_ledger" | "envoy_revise_ledger" => self.ledger_request(method, args),
             "envoy_revise" => {
+                if let Some(source) = self.read_only_by_id(required(args, "id")?) {
+                    return Err(source.refusal());
+                }
                 self.hold_auto_reply(required(args, "id")?, "draft was revised")?;
                 let revision = args["revision"]
                     .as_u64()
@@ -897,13 +937,15 @@ impl AppEnvoy {
             }
             "envoy_draft" => self.create_reply(args),
             "envoy_propose_task" => {
+                let (link, event) = self.task_source(args)?;
                 let mut draft = Draft::proposal(
                     required(args, "summary")?.into(),
                     optional(args, "repo")?.map(str::to_owned),
                     required(args, "why")?.into(),
-                    required(args, "slack_link")?.into(),
+                    link,
                     now_ms(),
                 );
+                draft.event = event;
                 draft.question = optional(args, "question")?.map(str::to_owned);
                 let draft = self.queue()?.create(draft)?;
                 Ok(json!({"draft":draft}))
@@ -926,6 +968,9 @@ impl AppEnvoy {
         let draft = self.queue()?.get(id).cloned().ok_or("Unknown draft")?;
         if draft.kind == DraftKind::LedgerProposal {
             return Err("Use the Ledger approval action with its displayed revision".into());
+        }
+        if let Some(source) = self.settings.draft_read_only(&draft) {
+            return Err(source.approval_refused().into());
         }
         if let Some(link) = &draft.request {
             let request = self.requests_mut()?.get(&link.id)?;
@@ -973,11 +1018,7 @@ impl AppEnvoy {
                         Err("King chat refused the request".into())
                     }
                 } else {
-                    let worker = self.worker.as_ref().ok_or("Envoy worker unavailable")?;
-                    worker.submit(Work::Send {
-                        id: id.into(),
-                        message: draft.outbound()?,
-                    })?;
+                    submit_send(&self.settings, self.worker.as_ref(), id, draft)?;
                     if let Some(from) = &self.traffic_handle {
                         self.outgoing.insert(id.into(), from.clone());
                     }
@@ -1045,9 +1086,20 @@ impl AppEnvoy {
                     {
                         self.error = Some(error);
                     }
+                    // Only turning write off cancels a manual send, even if write is back by now.
+                    let reason = self
+                        .drafts()
+                        .iter()
+                        .find(|d| d.id == id)
+                        .and_then(|d| {
+                            let to = d.destination()?;
+                            (!d.automatic || self.settings.read_only(to).is_some())
+                                .then(|| crate::envoy::settings::Source::of_conversation(to).held())
+                        })
+                        .unwrap_or("automatic send cancelled");
                     if let Err(error) = self
                         .queue()
-                        .and_then(|q| q.cancel_auto_reply(&id, "automatic send cancelled", true))
+                        .and_then(|q| q.cancel_auto_reply(&id, reason, true))
                     {
                         self.error = Some(error);
                     }
@@ -1230,6 +1282,13 @@ impl AppEnvoy {
                 Update::UserId(id) => {
                     self.user_id = Some(id);
                 }
+                Update::Gmail(health) => self.gmail = health,
+                Update::GmailError(error) => notifications.push(Incoming::new(
+                    Source::Envoy,
+                    Severity::Warn,
+                    "Envoy mail not shown",
+                    &error,
+                )),
                 Update::PollError {
                     error,
                     polled_at_ms,
@@ -1291,6 +1350,9 @@ impl AppEnvoy {
                 .drafts()
                 .iter()
                 .any(|d| d.posted_in(&event.conversation, root));
+        if let Some(email) = &event.email {
+            return addressee::email(email, &self.inbox.gmail.own(), users_thread);
+        }
         addressee::classify(
             event,
             thread,
@@ -1357,6 +1419,11 @@ impl AppEnvoy {
                         dwarves,
                         &self.inbox.pr_heads,
                     ))
+                    + if self.settings.read_only(&e.conversation).is_some() {
+                        " — read-only source"
+                    } else {
+                        ""
+                    }
                     + &self.note_suffix(e)
             })
             .collect();
@@ -1408,6 +1475,32 @@ impl AppEnvoy {
         Ok(record)
     }
 
+    fn task_source(&self, args: &Value) -> Result<(String, Option<String>), String> {
+        use crate::envoy::settings::Source;
+        let given = |key| optional(args, key).map(|v| v.filter(|s| !s.trim().is_empty()));
+        match (given("slack_link")?, given("event")?) {
+            (Some(link), None) if Source::of_reference(link) == Source::Gmail => {
+                Err("slack_link must be a Slack link; use event for email".into())
+            }
+            (Some(link), None) => Ok((link.into(), None)),
+            (None, Some(id)) => {
+                let event = self.inbox.get(id).ok_or("Unknown retained event")?;
+                let link = event
+                    .permalink
+                    .clone()
+                    .ok_or("Event has no link; pass slack_link")?;
+                Ok((link, Some(event.id())))
+            }
+            _ => Err("Pass exactly one of slack_link or event".into()),
+        }
+    }
+
+    /// The source of draft `id`'s destination when the Envoy can't write there.
+    fn read_only_by_id(&self, id: &str) -> Option<crate::envoy::settings::Source> {
+        let draft = self.drafts().iter().find(|d| d.id == id)?;
+        self.settings.draft_read_only(draft)
+    }
+
     fn envoy_edit(&mut self, id: &str, text: &str) -> Result<(), String> {
         self.hold_auto_reply(id, "draft was edited or sent manually")?;
         self.queue()?.edit(id, text, now_ms())
@@ -1423,6 +1516,11 @@ impl AppEnvoy {
             crate::ui::envoy::DraftAction::TurnOffAutoReply => (
                 "auto-reply".into(),
                 Err("Settings action requires the application".into()),
+            ),
+            crate::ui::envoy::DraftAction::ShowFiltered(_)
+            | crate::ui::envoy::DraftAction::AllowSender(_) => (
+                "filtered".into(),
+                Err("Filtered email actions require the application".into()),
             ),
             crate::ui::envoy::DraftAction::StartDwarf(_) => (
                 String::new(),
@@ -1550,6 +1648,10 @@ impl AppEnvoy {
                             .iter()
                             .find(|d| d.id == id)
                             .expect("validated draft");
+                        // Before the edit, so a refused click leaves the draft as it was.
+                        if let Some(source) = self.settings.draft_read_only(draft) {
+                            return Err(source.approval_refused().into());
+                        }
                         if draft.request.as_ref().is_some_and(|r| r.agent) && draft.text != text {
                             return Err("Agent requests must keep their original text".into());
                         }
@@ -1676,8 +1778,12 @@ impl AppEnvoy {
 }
 
 impl StrongholdApp {
-    pub(super) fn envoy_drafts_button(&mut self, ui: &mut egui::Ui) {
-        if crate::ui::king::envoy_drafts_button(ui, self.envoy_core.pending_count()) {
+    pub(super) fn envoy_pane_button(&mut self, ui: &mut egui::Ui) {
+        if ui
+            .button("Open Envoy pane")
+            .on_hover_text("Review messages, requests, and drafts from the Envoy")
+            .clicked()
+        {
             self.envoy_core.open_request = true;
         }
     }
@@ -1723,6 +1829,15 @@ impl StrongholdApp {
         }
         if let crate::ui::envoy::DraftAction::StartDwarf(kickoff) = action {
             self.spawn.dialog.open_kickoff(kickoff);
+            return;
+        }
+        if let crate::ui::envoy::DraftAction::ShowFiltered(id) = &action {
+            let result = self.envoy_core.show_filtered(id);
+            self.envoy_panel.result("filtered", result);
+            return;
+        }
+        if let crate::ui::envoy::DraftAction::AllowSender(sender) = &action {
+            self.allow_gmail_sender(sender);
             return;
         }
         let pause = matches!(action, crate::ui::envoy::DraftAction::Pause(_));
@@ -1786,6 +1901,11 @@ impl StrongholdApp {
             return Ok(());
         }
         if command.method == "envoy_route" {
+            // Before the Slack lookup, which would refuse a Gmail id for the wrong reason.
+            if let Err(error) = self.envoy_core.check_route(&command.args) {
+                reply.send(Err(ControlError::invalid_params(error)));
+                return Ok(());
+            }
             match self.envoy_core.worker() {
                 Ok(worker) => {
                     let thread = command.args["id"].as_str().and_then(|id| {
@@ -2233,6 +2353,25 @@ impl StrongholdApp {
     }
 }
 
+/// The last write check, so no send path reaches a read-only source.
+fn submit_send(
+    settings: &EnvoySettings,
+    worker: Option<&Worker>,
+    id: &str,
+    draft: &Draft,
+) -> Result<(), String> {
+    let message = draft.outbound()?;
+    if let Some(source) = settings.read_only(&message.conversation) {
+        return Err(source.held().into());
+    }
+    worker
+        .ok_or("Envoy worker unavailable")?
+        .submit(Work::Send {
+            id: id.into(),
+            message,
+        })
+}
+
 /// `deliver` runs only after a durable live approval; false means completion is asynchronous.
 fn apply_approval(
     queue: &mut DraftQueue,
@@ -2454,6 +2593,8 @@ fn optional<'a>(args: &'a Value, key: &str) -> Result<Option<&'a str>, String> {
     }
 }
 
+#[cfg(test)]
+mod email_tests;
 #[cfg(test)]
 mod gateway_tests;
 

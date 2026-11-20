@@ -34,6 +34,20 @@ struct Entry {
     hidden: bool,
 }
 
+#[derive(Clone, Default)]
+pub(super) struct FolderState {
+    pub filter: String,
+    pub show_hidden: bool,
+    pub selected: Option<PathBuf>,
+    pub scroll: f32,
+    pub reveal_selection: bool,
+}
+
+pub(super) struct OpenRequest {
+    pub location: Location,
+    pub new_tab: bool,
+}
+
 #[derive(Debug)]
 pub(super) struct Directory {
     entries: Vec<Entry>,
@@ -96,31 +110,66 @@ impl Directory {
             .collect()
     }
 
+    pub fn key(&self, key: egui::Key, state: &mut FolderState) -> Option<Location> {
+        let visible = self
+            .visible(&state.filter, state.show_hidden)
+            .into_iter()
+            .filter(|e| e.kind != Kind::Special)
+            .collect::<Vec<_>>();
+        if visible.is_empty() {
+            return None;
+        }
+        let at = state
+            .selected
+            .as_ref()
+            .and_then(|path| visible.iter().position(|e| &e.path == path));
+        if key == egui::Key::Enter {
+            return at.map(|i| Location {
+                path: visible[i].path.clone(),
+                line: None,
+            });
+        }
+        let index = match key {
+            egui::Key::ArrowDown => at.map_or(0, |i| (i + 1).min(visible.len() - 1)),
+            egui::Key::ArrowUp => at.map_or(visible.len() - 1, |i| i.saturating_sub(1)),
+            _ => return None,
+        };
+        state.selected = Some(visible[index].path.clone());
+        state.reveal_selection = true;
+        None
+    }
+
     pub fn show(
         &self,
         ui: &mut Ui,
-        filter: &mut String,
-        show_hidden: &mut bool,
+        state: &mut FolderState,
         revision: u64,
-    ) -> Option<Location> {
+        compact: bool,
+    ) -> Option<OpenRequest> {
         ui.horizontal_wrapped(|ui| {
-            ui.heading("Folder contents");
-            ui.weak("Click a name to open");
+            ui.heading(if compact { "Folder" } else { "Folder contents" });
+            if !compact {
+                ui.weak("Click a name to open · ⌘-click for new tab");
+            }
         });
         ui.horizontal_wrapped(|ui| {
             ui.add(
-                egui::TextEdit::singleline(filter)
+                egui::TextEdit::singleline(&mut state.filter)
                     .hint_text("Filter names…")
                     .desired_width(220.0_f32.min(ui.available_width())),
             );
-            ui.checkbox(show_hidden, "Show hidden files");
+            ui.checkbox(&mut state.show_hidden, "Show hidden files");
         });
-        let visible = self.visible(filter, *show_hidden);
-        ui.weak(format!(
-            "{} shown · {} entries loaded",
-            visible.len(),
-            self.entries.len()
-        ));
+        let visible = self.visible(&state.filter, state.show_hidden);
+        ui.weak(if compact {
+            format!("{} of {} items", visible.len(), self.entries.len())
+        } else {
+            format!(
+                "{} shown · {} entries loaded",
+                visible.len(),
+                self.entries.len()
+            )
+        });
         if self.truncated {
             ui.colored_label(ui.visuals().warn_fg_color,
                 "Large folder: only the first 5,000 entries were loaded. Filtering searches this subset. Use Reveal in Finder for the full folder.");
@@ -131,27 +180,56 @@ impl Directory {
             ui.label("No matching files. Clear the filter or show hidden files.");
         }
         let gap = ui.spacing().item_spacing.x;
-        let name_width = (ui.available_width() - 170.0 - 2.0 * gap).max(60.0);
+        let name_width = if compact {
+            ui.available_width()
+        } else {
+            (ui.available_width() - 170.0 - 2.0 * gap).max(60.0)
+        };
         let row_height = ui.spacing().interact_size.y.max(26.0);
         ui.horizontal(|ui| {
             cell(ui, name_width, row_height, |ui| {
                 ui.strong("Name");
             });
-            cell(ui, 90.0, row_height, |ui| {
-                ui.strong("Kind");
-            });
-            cell(ui, 80.0, row_height, |ui| {
-                ui.strong("Size");
-            });
+            if !compact {
+                cell(ui, 90.0, row_height, |ui| {
+                    ui.strong("Kind");
+                });
+                cell(ui, 80.0, row_height, |ui| {
+                    ui.strong("Size");
+                });
+            }
         });
         ui.separator();
         let mut opened = None;
-        egui::ScrollArea::vertical()
-            .id_salt(("folder_entries", revision, filter.as_str(), *show_hidden))
+        if state.reveal_selection {
+            if let Some(index) = visible
+                .iter()
+                .position(|e| Some(&e.path) == state.selected.as_ref())
+            {
+                let y = index as f32 * (row_height + ui.spacing().item_spacing.y);
+                state.scroll = state
+                    .scroll
+                    .min(y)
+                    .max(y + row_height - ui.available_height())
+                    .max(0.0);
+            }
+            state.reveal_selection = false;
+        }
+        let output = egui::ScrollArea::vertical()
+            .vertical_scroll_offset(state.scroll)
+            .id_salt(("folder_entries", revision))
             .auto_shrink([false, false])
             .show_rows(ui, row_height, visible.len(), |ui, rows| {
                 for row in rows {
                     let entry = visible[row];
+                    if state.selected.as_ref() == Some(&entry.path) {
+                        let rect = egui::Rect::from_min_size(
+                            ui.cursor().min,
+                            egui::vec2(ui.available_width(), row_height),
+                        );
+                        ui.painter()
+                            .rect_filled(rect, 3.0, ui.visuals().selection.bg_fill);
+                    }
                     ui.push_id(&entry.path, |ui| {
                         ui.horizontal(|ui| {
                             cell(ui, name_width, row_height, |ui| {
@@ -171,23 +249,40 @@ impl Directory {
                                     )
                                     .on_hover_text(entry.path.display().to_string())
                                     .on_hover_cursor(egui::CursorIcon::PointingHand);
-                                if response.clicked() {
-                                    opened = Some(Location {
-                                        path: entry.path.clone(),
-                                        line: None,
+                                let mut new_tab = response.middle_clicked()
+                                    || (response.clicked() && ui.input(|i| i.modifiers.command));
+                                response.context_menu(|ui| {
+                                    if ui.button("Open in new tab").clicked() {
+                                        new_tab = true;
+                                        ui.close();
+                                    }
+                                });
+                                if (response.clicked() || new_tab) && entry.kind != Kind::Special {
+                                    state.selected = Some(entry.path.clone());
+                                    opened = Some(OpenRequest {
+                                        location: Location {
+                                            path: entry.path.clone(),
+                                            line: None,
+                                        },
+                                        new_tab,
                                     });
                                 }
                             });
-                            cell(ui, 90.0, row_height, |ui| {
-                                ui.weak(entry.kind.label());
-                            });
-                            cell(ui, 80.0, row_height, |ui| {
-                                ui.weak(entry.bytes.map(byte_size).unwrap_or_else(|| "—".into()));
-                            });
+                            if !compact {
+                                cell(ui, 90.0, row_height, |ui| {
+                                    ui.weak(entry.kind.label());
+                                });
+                                cell(ui, 80.0, row_height, |ui| {
+                                    ui.weak(
+                                        entry.bytes.map(byte_size).unwrap_or_else(|| "—".into()),
+                                    );
+                                });
+                            }
                         });
                     });
                 }
             });
+        state.scroll = output.state.offset.y;
         opened
     }
 }
@@ -304,8 +399,8 @@ mod tests {
             truncated: false,
         };
         let clicked = crate::ui::test_util::click_label(&name, |ui| {
-            listing.show(ui, &mut String::new(), &mut false, 0)
+            listing.show(ui, &mut FolderState::default(), 0, false)
         });
-        assert_eq!(clicked.unwrap().path, path);
+        assert_eq!(clicked.unwrap().location.path, path);
     }
 }

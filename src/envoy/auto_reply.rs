@@ -1775,6 +1775,7 @@ mod tests {
             text: "What does this alert mean?\nLink preview:\nOpened by @sam".into(),
             kind: EventKind::Dm,
             permalink: None,
+            email: None,
         };
         let mut draft = Draft::reply(
             crate::envoy::drafts::ReplyTo {
@@ -1826,6 +1827,7 @@ mod tests {
             text: question.into(),
             kind: EventKind::Mention,
             permalink: None,
+            email: None,
         };
         let mut draft = Draft::reply(
             crate::envoy::drafts::ReplyTo {

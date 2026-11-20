@@ -3,6 +3,7 @@
 
 use std::collections::VecDeque;
 
+use crate::envoy::SessionState;
 use crate::model::NodeState;
 use crate::ui::keys::KeyCommand;
 
@@ -55,6 +56,11 @@ pub enum ActionId {
     TypeIntoTerminal,
     KeyboardHelp,
     OpenLog,
+    Refresh,
+    OpenChronicle,
+    ToggleEnvoy,
+    OpenEnvoy,
+    OpenReports,
 }
 
 /// An action's fixed description.
@@ -410,6 +416,41 @@ pub const ACTIONS: &[Action] = &[
         "log file console debug errors warnings diagnostics troubleshoot",
         None,
     ),
+    action(
+        ActionId::Refresh,
+        "refresh",
+        "Refresh clan now",
+        "poll reload orca update fetch",
+        None,
+    ),
+    action(
+        ActionId::OpenChronicle,
+        "open_chronicle",
+        "Open Chronicle",
+        "history timeline events story",
+        None,
+    ),
+    action(
+        ActionId::ToggleEnvoy,
+        "toggle_envoy",
+        "Start or stop the Envoy",
+        "envoy slack session start stop run",
+        None,
+    ),
+    action(
+        ActionId::OpenEnvoy,
+        "open_envoy",
+        "Open Envoy pane",
+        "envoy drafts inbox requests messages slack",
+        None,
+    ),
+    action(
+        ActionId::OpenReports,
+        "open_reports",
+        "Open Reports",
+        "reports to-dos todo for karl questions blockers closed sessions",
+        None,
+    ),
 ];
 
 impl ActionId {
@@ -455,6 +496,7 @@ pub struct ActionContext {
     /// The selection history has an entry to go back or forward to.
     pub can_back: bool,
     pub can_forward: bool,
+    pub envoy: SessionState,
 }
 
 impl Default for ActionContext {
@@ -477,6 +519,7 @@ impl Default for ActionContext {
             speak_replies: false,
             can_back: false,
             can_forward: false,
+            envoy: SessionState::Stopped,
         }
     }
 }
@@ -536,6 +579,8 @@ pub fn title(id: ActionId, cx: &ActionContext) -> String {
         ActionId::ToggleSpeakReplies => {
             format!("Speak replies on/off (now {})", on_off(cx.speak_replies))
         }
+        ActionId::ToggleEnvoy if cx.envoy == SessionState::Stopped => "Start Envoy".into(),
+        ActionId::ToggleEnvoy => "Stop Envoy".into(),
         _ => id.def().title.to_string(),
     }
 }
@@ -556,6 +601,7 @@ pub fn disabled_reason(id: ActionId, cx: &ActionContext) -> Option<&'static str>
         ClearFilters if !cx.filters_active => "No filters are set",
         HistoryBack if !cx.can_back => "No earlier selection",
         HistoryForward if !cx.can_forward => "No later selection",
+        ToggleEnvoy if cx.envoy == SessionState::Starting => "The Envoy is starting",
         WhipSelected | CloseSelected | WhipStalled | NextRepo | PrevRepo | NextRun | PrevRun
         | NextNode | PrevNode | FitFarm | KeyboardHelp
             if !cx.has_data =>
@@ -611,6 +657,14 @@ pub enum Dispatch {
     NewSession,
     /// Open the log file in Console.
     OpenLog,
+    /// Poll Orca now.
+    Refresh,
+    OpenChronicle,
+    /// Start the Envoy's session, or close it.
+    ToggleEnvoy,
+    OpenEnvoy,
+    /// Open the Reports window.
+    OpenReports,
 }
 
 pub fn dispatch(id: ActionId) -> Dispatch {
@@ -662,6 +716,11 @@ pub fn dispatch(id: ActionId) -> Dispatch {
         A::TypeIntoTerminal => Dispatch::Key(KeyCommand::FocusInput),
         A::KeyboardHelp => Dispatch::Key(KeyCommand::ToggleHelp),
         A::OpenLog => Dispatch::OpenLog,
+        A::Refresh => Dispatch::Refresh,
+        A::OpenChronicle => Dispatch::OpenChronicle,
+        A::ToggleEnvoy => Dispatch::ToggleEnvoy,
+        A::OpenEnvoy => Dispatch::OpenEnvoy,
+        A::OpenReports => Dispatch::OpenReports,
     }
 }
 
@@ -834,6 +893,11 @@ mod tests {
             (A::TypeIntoTerminal, Dispatch::Key(KeyCommand::FocusInput)),
             (A::KeyboardHelp, Dispatch::Key(KeyCommand::ToggleHelp)),
             (A::OpenLog, Dispatch::OpenLog),
+            (A::Refresh, Dispatch::Refresh),
+            (A::OpenChronicle, Dispatch::OpenChronicle),
+            (A::ToggleEnvoy, Dispatch::ToggleEnvoy),
+            (A::OpenEnvoy, Dispatch::OpenEnvoy),
+            (A::OpenReports, Dispatch::OpenReports),
         ];
         assert_eq!(cases.len(), ACTIONS.len(), "every action is covered");
         for (id, expected) in cases {
