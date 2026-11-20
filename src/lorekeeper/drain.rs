@@ -12,6 +12,7 @@ use std::path::{Path, PathBuf};
 pub const FILE: &str = "drain.json";
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
 pub struct Drain {
     pub started_ms: i64,
     pub settings: Settings,
@@ -334,6 +335,10 @@ mod tests {
             ["repo/a.md", "repo/b.md"]
         );
         assert!(resume(&p).unwrap().is_none(), "ended drains stay ended");
+        let legacy = serde_json::json!({"started_ms": 1, "settings": {}, "snapshot": null,
+            "sessions": 1, "handed": [], "current": [], "run_id": null, "ended": null});
+        std::fs::write(root.join(FILE), legacy.to_string()).unwrap();
+        assert!(load(&root).unwrap().unwrap().cores.is_empty());
 
         let mut broken = drain(1, &[]);
         broken.run_id = Some("00000000000000000008".into());

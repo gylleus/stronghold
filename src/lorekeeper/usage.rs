@@ -120,18 +120,27 @@ impl Usage {
         let ledger = format!("{}/", sources.ledger.display());
         let mut entries = Vec::new();
         crate::ledger::collect(&sources.ledger, &mut entries);
+        let mut present = std::collections::HashSet::new();
         let mut changed = false;
         for (path, mtime_ms) in entries {
-            if let Ok(rel) = path.strip_prefix(&sources.ledger)
-                && !self.created.contains_key(&*rel.to_string_lossy())
-            {
+            let Ok(rel) = path.strip_prefix(&sources.ledger) else {
+                continue;
+            };
+            let rel = rel.to_string_lossy().into_owned();
+            if !self.created.contains_key(&rel) {
                 let born = std::fs::metadata(&path).and_then(|m| m.created());
                 let born = born.map_or(mtime_ms, crate::codex::rollouts::system_time_ms);
-                self.created
-                    .insert(rel.to_string_lossy().into_owned(), born);
+                self.created.insert(rel.clone(), born);
                 changed = true;
             }
+            present.insert(rel);
         }
+        // A note later filed at a gone entry's path is new; an unreadable Ledger keeps them all.
+        let before = self.created.len();
+        if !present.is_empty() {
+            self.created.retain(|path, _| present.contains(path));
+        }
+        changed |= self.created.len() != before;
         let needles = Needles {
             tool_use: memmem::Finder::new(b"\"tool_use\""),
             tool_result: memmem::Finder::new(RESULT_ID),
@@ -810,6 +819,10 @@ mod tests {
         std::fs::rename(&replacement, &entry).unwrap();
         assert!(!usage.scan(&f.sources), "nothing new");
         assert_eq!(usage.created["repo/a.md"], born);
+        std::fs::write(f.sources.ledger.join("repo/b.md"), "other").unwrap();
+        std::fs::remove_file(&entry).unwrap();
+        assert!(usage.scan(&f.sources));
+        assert_eq!(usage.created.keys().collect::<Vec<_>>(), ["repo/b.md"]);
     }
 
     #[test]
