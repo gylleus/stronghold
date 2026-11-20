@@ -1273,52 +1273,49 @@ impl Env for DemoEnv {
 /// The token-spend window over 28 synthetic days of two providers; also empty, with an
 /// unpriced model, and while history is still being counted after an error.
 fn treasury(shooter: &Shooter, dark: bool) {
-    for (name, spend) in [
-        ("treasury", spend_sample(false)),
-        ("treasury-empty", stronghold::spend::Snapshot::default()),
-        ("treasury-unpriced", spend_sample(true)),
+    let scanning = stronghold::spend::Snapshot {
+        scanning: true,
+        error: Some("Codex history: permission denied reading ~/.codex/sessions".into()),
+        ..spend_sample(false)
+    };
+    // The breakdown (providers, models, dwarves) is below the fold: scrolled from "TODAY".
+    for (name, spend, scroll) in [
+        ("treasury", spend_sample(false), None),
         (
-            "treasury-scanning",
-            stronghold::spend::Snapshot {
-                scanning: true,
-                error: Some("Codex history: permission denied reading ~/.codex/sessions".into()),
-                ..spend_sample(false)
-            },
+            "treasury-empty",
+            stronghold::spend::Snapshot::default(),
+            None,
         ),
+        ("treasury-unpriced", spend_sample(true), None),
+        ("treasury-scanning", scanning, None),
+        ("treasury-breakdown", spend_sample(false), Some("TODAY")),
     ] {
         let spend = Arc::new(spend);
         let mut dashboard = ui::token_spend::Dashboard::default();
-        shooter.still(name, dark, [660, 1100], 0.6, |ui| {
+        let ctx = context(dark);
+        let mut capture = shooter.capture(&ctx, [660, 1100]);
+        let mut draw = |ui: &mut egui::Ui| {
             backdrop(ui);
             dashboard.window(ui.ctx(), &mut true, &spend);
-        });
+        };
+        capture.idle(0.6, &mut draw);
+        if let Some(label) = scroll {
+            scroll_down(&mut capture, label, [660, 1100], &mut draw);
+        }
+        shooter.save(&mut capture, name, dark);
     }
-    // The breakdown below the fold: providers, models and dwarves.
-    let spend = Arc::new(spend_sample(false));
-    let mut dashboard = ui::token_spend::Dashboard::default();
-    let ctx = context(dark);
-    let mut capture = shooter.capture(&ctx, [660, 1100]);
-    let mut draw = |ui: &mut egui::Ui| {
-        backdrop(ui);
-        dashboard.window(ui.ctx(), &mut true, &spend);
-    };
-    capture.idle(0.5, &mut draw);
-    scroll_down(
-        &mut capture,
-        egui::pos2(330.0, 500.0),
-        [660, 1100],
-        &mut draw,
-    );
-    shooter.save(&mut capture, "treasury-breakdown", dark);
 }
 
-/// Rests the pointer at `at` and wheels the scroll area under it to its end.
+/// Rests the pointer on the text `label` and wheels the scroll area under it to its end.
 fn scroll_down(
     capture: &mut headless::Capture,
-    at: egui::Pos2,
+    label: &str,
     size: [u32; 2],
     draw: &mut impl FnMut(&mut egui::Ui),
 ) {
+    let at = capture
+        .find(label, &mut *draw)
+        .unwrap_or_else(|| panic!("no {label} to scroll from"));
     capture.frame(
         headless::input(
             size,
@@ -1395,16 +1392,13 @@ fn spend_sample(unpriced: bool) -> stronghold::spend::Snapshot {
 fn worktrees(shooter: &Shooter, dark: bool) {
     use stronghold::ui::worktrees::WorktreePanel;
     let listed = worktree_list();
-    for (name, size, click) in [
-        ("worktrees", [1000, 680], None),
-        (
-            "worktrees-census",
-            [1000, 680],
-            Some(format!("{} worktrees", listed.len() - 1)),
-        ),
-        ("worktrees-keep", [1000, 680], Some("KEEP".to_owned())),
+    let menu = format!("{} worktrees", listed.len() - 1);
+    for (name, size, click, scroll) in [
+        ("worktrees", [1000, 680], None, false),
+        ("worktrees-census", [1000, 680], Some(menu.as_str()), false),
+        ("worktrees-keep", [1000, 680], Some("KEEP"), true),
         // At 430 pt or less the panel sits at its 260 pt minimum.
-        ("worktrees-narrow", [430, 680], None),
+        ("worktrees-narrow", [430, 680], None, false),
     ] {
         let ctx = context(dark);
         let mut panel = WorktreePanel::new(&ctx);
@@ -1417,11 +1411,11 @@ fn worktrees(shooter: &Shooter, dark: bool) {
         };
         capture.idle(0.5, &mut draw);
         if let Some(label) = click {
-            capture.click(&label, &mut draw);
+            capture.click(label, &mut draw);
             capture.idle(0.4, &mut draw);
         }
-        if name == "worktrees-keep" {
-            scroll_down(&mut capture, egui::pos2(800.0, 400.0), size, &mut draw);
+        if scroll {
+            scroll_down(&mut capture, "CLEAR", size, &mut draw);
         }
         shooter.save(&mut capture, name, dark);
     }

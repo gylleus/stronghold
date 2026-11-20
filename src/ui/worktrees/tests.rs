@@ -391,7 +391,6 @@ fn every_stage_reads_as_text_with_its_actions() {
         ),
     ] {
         let mut h = Harness::new(stage);
-        h.panel.open = true;
         let output = h.frame(vec![]);
         for text in texts {
             assert!(text_center(&output, text).is_some(), "{text}");

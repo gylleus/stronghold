@@ -20,10 +20,11 @@ use crate::graveyard::watch::{self, Grave, Plot};
 use crate::graveyard::{
     Consultation, EulogyState, Graveyard, IndexEntry, Restore, Role, Runner, Sources,
 };
+use crate::ui::worktrees::{callout, check, close_button, note, spinner, strong};
 use crate::ui::{
     icons,
     kit::{self, Kind},
-    tokens::{self, Tone, Weight, radius, space, ty},
+    tokens::{self, Tone, radius, space, ty},
 };
 
 /// The longest kickoff line shown as the dwarf's task.
@@ -601,15 +602,9 @@ impl GraveyardModal {
                     ty::UI,
                     t.p.text_tertiary,
                 );
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    if kit::icon_button(icons::X)
-                        .show(ui)
-                        .on_hover_text("Close (Esc)")
-                        .clicked()
-                    {
-                        ui.close();
-                    }
-                });
+                if close_button(ui, "Close (Esc)") {
+                    ui.close();
+                }
             });
             ui.add_space(space::SM);
             kit::hairline(ui);
@@ -695,11 +690,12 @@ impl GraveyardModal {
         } else if shown.is_empty() {
             note(ui, "No one matches.");
         }
+        // `show_rows` paces rows by the spacing outside it.
+        ui.spacing_mut().item_spacing.y = 0.0;
         egui::ScrollArea::vertical()
             .id_salt("graveyard-list")
             .auto_shrink([false, false])
             .show_rows(ui, ROW_HEIGHT, shown.len(), |ui, range| {
-                ui.spacing_mut().item_spacing.y = 0.0;
                 for row in &shown[range] {
                     let selected = self.selected.as_ref() == Some(&row.ghost_id);
                     if row_ui(ui, row, selected).clicked() {
@@ -735,7 +731,6 @@ impl GraveyardModal {
                             // Markdown wraps rows at the control height; here a row is a line.
                             ui.spacing_mut().interact_size.y =
                                 ui.text_style_height(&egui::TextStyle::Body);
-                            ty::BODY.line_height.unwrap_or_default();
                             crate::ui::chat::markdown(ui, eulogy, &|_| false);
                         });
                     }
@@ -774,7 +769,7 @@ impl GraveyardModal {
                     }
                     None if self.busy => {
                         ui.horizontal(|ui| {
-                            ui.spinner();
+                            spinner(ui);
                             note(ui, "Reading the epitaph…");
                         });
                     }
@@ -880,7 +875,7 @@ impl GraveyardModal {
                     ty::UI,
                     t.p.text,
                 );
-                if check(ui, !*keep_epitaph, "Forget the epitaph and eulogy too") {
+                if check(ui, !*keep_epitaph, "Forget the epitaph and eulogy too").0 {
                     *keep_epitaph = !*keep_epitaph;
                 }
                 ui.horizontal(|ui| {
@@ -938,7 +933,7 @@ impl GraveyardModal {
                         ));
                     }
                     if consulting {
-                        ui.spinner();
+                        spinner(ui);
                         note(ui, "The ghost is remembering… this can take a few minutes.");
                     }
                 });
@@ -1144,40 +1139,19 @@ impl GraveyardModal {
 
 /// A dead dwarf in the list: name over "label · repo · day · ending", both cut to one line.
 fn row_ui(ui: &mut Ui, row: &Row, selected: bool) -> egui::Response {
-    let t = tokens::of(ui);
-    let size = egui::vec2(ui.available_width(), ROW_HEIGHT);
-    let (rect, response) = ui.allocate_exact_size(size, egui::Sense::click());
+    let spec = kit::Row {
+        title: &row.name,
+        subtitle: Some(&row.line),
+        selected,
+        hovered: false,
+        height: ROW_HEIGHT,
+    };
+    let response = kit::row(ui, spec, |_| {}, |_| {});
     response.widget_info(|| {
         egui::WidgetInfo::selected(egui::WidgetType::SelectableLabel, true, selected, &row.name)
     });
-    if ui.is_rect_visible(rect) {
-        if selected || response.hovered() {
-            let fill = if selected { t.p.active } else { t.p.hover };
-            ui.painter().rect_filled(rect, radius::SM, fill);
-        }
-        if response.has_focus() {
-            kit::focus_ring(ui, rect, radius::SM);
-        }
-        let text = rect.shrink2(vec2(space::MD, 0.0));
-        let galleys: Vec<_> = [
-            (&row.name, ty::LABEL, t.p.text),
-            (&row.line, ty::SMALL, t.p.text_tertiary),
-        ]
-        .into_iter()
-        .map(|(line, font, color)| {
-            let mut job = kit::job(ui.ctx(), line, font, color, text.width());
-            job.wrap.max_rows = 1;
-            job.wrap.overflow_character = Some('…');
-            (ui.painter().layout_job(job), color)
-        })
-        .collect();
-        let mut y = rect.center().y - galleys.iter().map(|(g, _)| g.size().y).sum::<f32>() / 2.0;
-        for (galley, color) in galleys {
-            let h = galley.size().y;
-            ui.painter()
-                .galley(egui::pos2(text.left(), y), galley, color);
-            y += h;
-        }
+    if response.has_focus() {
+        kit::focus_ring(ui, response.rect, radius::SM);
     }
     response
 }
@@ -1204,7 +1178,7 @@ fn summon_ui(ui: &mut Ui, summon: &mut Summon, name: &str, recovery_busy: bool) 
         match &summon.stage {
             Stage::Planning { .. } => {
                 ui.horizontal(|ui| {
-                    ui.spinner();
+                    spinner(ui);
                     note(ui, "Planning the summon; nothing is changed yet…");
                 });
             }
@@ -1268,7 +1242,7 @@ fn summon_ui(ui: &mut Ui, summon: &mut Summon, name: &str, recovery_busy: bool) 
                 plan_view(ui, plan);
                 ui.add_space(space::XS);
                 ui.horizontal(|ui| {
-                    ui.spinner();
+                    spinner(ui);
                     let t = tokens::of(ui);
                     kit::text(
                         ui,
@@ -1340,16 +1314,11 @@ fn plan_view(ui: &mut Ui, plan: &SummonPlan) {
         t.p.text,
     );
     if let WorktreeStep::Recreate { commands, .. } = &plan.worktree {
-        well(ui, "summon-commands", f32::INFINITY, |ui| {
-            for command in commands {
-                kit::text(
-                    ui,
-                    &format!("$ {}", command.join(" ")),
-                    ty::MONO_SMALL,
-                    t.p.text_secondary,
-                );
-            }
-        });
+        let lines: Vec<_> = commands
+            .iter()
+            .map(|command| format!("$ {}", command.join(" ")))
+            .collect();
+        kit::code_block(ui, None, &lines.join("\n"));
     }
     if !plan.restore.is_empty() {
         ui.add_space(space::XS);
@@ -1377,9 +1346,10 @@ fn plan_view(ui: &mut Ui, plan: &SummonPlan) {
     }
     ui.add_space(space::XS);
     kit::caption(ui, "Launch");
-    well(ui, "summon-launch", 110.0, |ui| {
-        kit::text(ui, &plan.launch, ty::MONO_SMALL, t.p.text);
-    });
+    egui::ScrollArea::vertical()
+        .id_salt("summon-launch")
+        .max_height(110.0)
+        .show(ui, |ui| kit::code_block(ui, None, &plan.launch));
     if plan.mode == Mode::Seance {
         note(
             ui,
@@ -1437,7 +1407,7 @@ fn links(ui: &mut Ui, value: &str) {
     ui.horizontal_wrapped(|ui| {
         ui.spacing_mut().item_spacing.x = space::SM;
         for part in value.split(", ") {
-            if part.starts_with("https://") || part.starts_with("http://") {
+            if crate::notify::agent::is_web_url(part) {
                 let text = egui::RichText::new(part).font(ty::UI.resolve(ui.ctx()));
                 ui.hyperlink_to(text, part);
             } else {
@@ -1447,71 +1417,14 @@ fn links(ui: &mut Ui, value: &str) {
     });
 }
 
-/// Secondary text: hints, meta and states.
-fn note(ui: &mut Ui, text: &str) {
-    let t = tokens::of(ui);
-    kit::text(ui, text, ty::SMALL, t.p.text_tertiary);
-}
-
-/// A short bold line that leads a block.
-fn strong(ui: &mut Ui, text: &str) {
-    let t = tokens::of(ui);
-    kit::text(ui, text, ty::LABEL.weight(Weight::Semibold), t.p.text);
-}
-
-fn callout(ui: &mut Ui, tone: Tone, text: &str) {
-    let glyph = if tone == Tone::Danger {
-        icons::WARNING_CIRCLE
-    } else {
-        icons::WARNING
-    };
-    kit::callout(ui, tone, glyph, |ui| {
-        let t = tokens::of(ui);
-        kit::text(ui, text, ty::UI, t.p.text);
-    });
-}
-
-/// A checkbox whose label also toggles it. Returns whether it was clicked.
-fn check(ui: &mut Ui, on: bool, label: &str) -> bool {
-    let drawn = ui.scope(|ui| kit::checkbox(ui, on, label));
-    // Over the box and label so the label clicks too; not focusable, so Tab stops once.
-    let label_click = ui
-        .interact(
-            drawn.response.rect,
-            drawn.response.id.with("check"),
-            egui::Sense::CLICK,
-        )
-        .on_hover_cursor(egui::CursorIcon::PointingHand)
-        .clicked();
-    drawn.inner.clicked() || label_click
-}
-
 /// A request or question box, held to the ghost API's character limit.
 fn limited_area(ui: &mut Ui, text: &mut String, hint: &str) {
     kit::text_area(text, hint, 2..=6).show(ui);
     let max = crate::graveyard::api::MAX_QUESTION;
-    if text.chars().count() > max {
+    // Bytes are never fewer than chars, so short text skips the count.
+    if text.len() > max && text.chars().count() > max {
         *text = text.chars().take(max).collect();
     }
-}
-
-/// A sunken, scrolling block for commands and launches.
-fn well(ui: &mut Ui, id: &str, max_height: f32, body: impl FnOnce(&mut Ui)) {
-    let t = tokens::of(ui);
-    egui::Frame::new()
-        .fill(t.p.sunken)
-        .corner_radius(radius::MD)
-        .inner_margin(egui::Margin::symmetric(space::LG as i8, space::MD as i8))
-        .show(ui, |ui| {
-            ui.set_width(ui.available_width());
-            egui::ScrollArea::vertical()
-                .id_salt(id)
-                .max_height(max_height)
-                .show(ui, |ui| {
-                    ui.spacing_mut().item_spacing.y = space::XXS;
-                    body(ui)
-                });
-        });
 }
 
 #[cfg(test)]

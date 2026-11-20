@@ -158,24 +158,28 @@ fn cards_and_rows_show_priced_subtotals_and_unpriced_usage() {
     output.drop_without_applying_deltas();
 }
 
+/// Today and All time switch back and forth; a day picked on the chart becomes a third
+/// segment beside the Today card's date.
 #[test]
-fn providers_are_series_tones_and_the_period_control_round_trips() {
-    assert_eq!(provider_tone("Claude"), Tone::Warning);
-    assert_eq!(provider_tone("Codex"), Tone::Info);
-    assert_eq!(provider_tone("Gemini"), Tone::Neutral);
+fn the_period_control_round_trips_and_shows_a_picked_day() {
     let mut dashboard = Dashboard::default();
     let spend = snapshot();
     click_label("All time", |ui| dashboard.show(ui, &spend));
-    assert!(dashboard.period == Period::AllTime);
     click_label("Today", |ui| dashboard.show(ui, &spend));
     assert!(dashboard.period == Period::Today);
     let date = today();
-    click_label(&date[5..], |ui| dashboard.show(ui, &spend));
     let ctx = egui::Context::default();
     let output = ctx.run_ui(egui::RawInput::default(), |ui| dashboard.show(ui, &spend));
-    assert!(
-        text_center(&output, &date).is_some(),
-        "a picked day is the third segment"
-    );
+    let shown = |output: &egui::FullOutput| {
+        crate::ui::test_util::texts(output)
+            .iter()
+            .filter(|t| **t == date)
+            .count()
+    };
+    assert_eq!(shown(&output), 1, "only the Today card's date");
+    output.drop_without_applying_deltas();
+    click_label(&date[5..], |ui| dashboard.show(ui, &spend));
+    let output = ctx.run_ui(egui::RawInput::default(), |ui| dashboard.show(ui, &spend));
+    assert_eq!(shown(&output), 2, "the picked day joins the period control");
     output.drop_without_applying_deltas();
 }

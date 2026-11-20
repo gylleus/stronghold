@@ -6,6 +6,7 @@ use eframe::egui::{self, Align, Align2, Color32, Layout, Margin, Rect, Sense, Ui
 use jiff::civil::Date;
 
 use super::tokens::{self, Tone, radius, space, ty};
+use super::worktrees::{bar, busy, callout, close_button, fold, note};
 use super::{icons, kit};
 use crate::claude::TokenCounts;
 use crate::spend::pricing::{Costs, Estimate, PRICE_DATE};
@@ -139,30 +140,33 @@ fn total_card(
     let t = tokens::of(ui);
     kit::card_frame(ui.ctx()).show(ui, |ui| {
         ui.set_width(ui.available_width());
-        ui.spacing_mut().item_spacing.y = space::XS;
-        ui.horizontal(|ui| {
-            ui.spacing_mut().item_spacing.x = space::SM;
-            kit::icon_text(ui, icon, 14.0, t.p.accent_text);
-            kit::caption(ui, title);
+        // Not `columns`' justified layout, which stretches wrapped lines.
+        ui.with_layout(Layout::top_down(Align::Min), |ui| {
+            ui.spacing_mut().item_spacing.y = space::XS;
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = space::SM;
+                kit::icon_text(ui, icon, 14.0, t.p.accent_text);
+                kit::caption(ui, title);
+            });
+            kit::text_line(
+                ui,
+                &compact(counts.output),
+                ty::DISPLAY.size(28.0),
+                t.p.accent_text,
+            )
+            .on_hover_text(format!("{} output tokens", counts.output));
+            note(ui, "output tokens");
+            ui.add_space(space::XS);
+            kit::text(
+                ui,
+                &format!("{} all tokens", compact(counts.total())),
+                ty::UI,
+                t.p.text_secondary,
+            )
+            .on_hover_text(exact(counts));
+            estimate_label(ui, cost);
+            note(ui, subtitle);
         });
-        kit::text_line(
-            ui,
-            &compact(counts.output),
-            ty::DISPLAY.size(28.0),
-            t.p.accent_text,
-        )
-        .on_hover_text(format!("{} output tokens", counts.output));
-        kit::text(ui, "output tokens", ty::SMALL, t.p.text_tertiary);
-        ui.add_space(space::XS);
-        kit::text(
-            ui,
-            &format!("{} all tokens", compact(counts.total())),
-            ty::UI,
-            t.p.text_secondary,
-        )
-        .on_hover_text(exact(counts));
-        estimate_label(ui, cost);
-        kit::text(ui, subtitle, ty::SMALL, t.p.text_tertiary);
     });
 }
 
@@ -218,8 +222,8 @@ impl Dashboard {
         egui::Window::new("Token spend")
             .id(egui::Id::new("token_spend_window"))
             .title_bar(false)
-            .collapsible(false)
-            .resizable(true)
+            .default_pos(ctx.content_rect().center())
+            .pivot(Align2::CENTER_CENTER)
             .frame(
                 egui::Frame::window(&ctx.global_style())
                     .fill(t.p.panel)
@@ -247,15 +251,9 @@ impl Dashboard {
                                     t.p.text_tertiary,
                                 );
                             });
-                            ui.with_layout(Layout::right_to_left(Align::Min), |ui| {
-                                if kit::icon_button(icons::X)
-                                    .show(ui)
-                                    .on_hover_text("Close")
-                                    .clicked()
-                                {
-                                    *open = false;
-                                }
-                            });
+                            if close_button(ui, "Close") {
+                                *open = false;
+                            }
                         });
                     });
                 kit::hairline(ui);
@@ -309,21 +307,10 @@ impl Dashboard {
             );
         });
         if spend.scanning {
-            ui.horizontal(|ui| {
-                ui.spacing_mut().item_spacing.x = space::SM;
-                ui.add(egui::Spinner::new().size(12.0).color(t.p.text_tertiary));
-                kit::text(
-                    ui,
-                    "Counting history… totals are still catching up.",
-                    ty::UI,
-                    t.p.text_secondary,
-                );
-            });
+            busy(ui, "Counting history… totals are still catching up.");
         }
         if let Some(error) = &spend.error {
-            kit::callout(ui, Tone::Danger, icons::WARNING_CIRCLE, |ui| {
-                kit::text(ui, error, ty::UI, t.p.text);
-            });
+            callout(ui, Tone::Danger, error);
         }
         ui.add_space(space::SM);
         kit::section_header(ui, "Daily usage", None, |ui| {
@@ -335,11 +322,9 @@ impl Dashboard {
             }
         });
         self.chart(ui, spend, date.parse().expect("local date"));
-        kit::text(
+        note(
             ui,
             "Last 14 days · hover for counts · click a day to explore",
-            ty::SMALL,
-            t.p.text_tertiary,
         );
         ui.add_space(space::SM);
         let mut periods = vec!["Today", "All time"];
@@ -352,7 +337,7 @@ impl Dashboard {
             }
         };
         let picked = ui.scope(|ui| kit::segmented(ui, &periods, selected));
-        if matches!(self.period, Period::Day(_)) {
+        if selected == 2 {
             picked
                 .response
                 .on_hover_text("Selected from the daily chart");
@@ -403,14 +388,9 @@ impl Dashboard {
             );
         }
         if day.providers.is_empty() {
-            kit::text(
-                ui,
-                "No recorded usage for this period.",
-                ty::SMALL,
-                t.p.text_tertiary,
-            );
+            note(ui, "No recorded usage for this period.");
         }
-        if super::worktrees::fold(ui, "spend-models", "Models", day.models.len(), true) {
+        if fold(ui, "spend-models", "Models", day.models.len(), true) {
             ranking(
                 ui,
                 &day.models,
@@ -421,7 +401,7 @@ impl Dashboard {
                 false,
             );
         }
-        if super::worktrees::fold(ui, "spend-dwarves", "Top dwarves", day.agents.len(), true) {
+        if fold(ui, "spend-dwarves", "Top dwarves", day.agents.len(), true) {
             ranking(
                 ui,
                 &day.agents,
@@ -434,13 +414,13 @@ impl Dashboard {
         }
         ui.add_space(space::SM);
         ui.spacing_mut().item_spacing.y = space::XXS;
-        for note in [
+        for line in [
             &format!("Gold = output tokens · ≈ API list estimates · prices {PRICE_DATE}"),
             "Not an invoice. Subscription usage is not billed this way.",
             "All time covers recorded history. Unavailable or deleted source history cannot be \
              recovered.",
         ] {
-            kit::text(ui, note, ty::SMALL, t.p.text_tertiary);
+            note(ui, line);
         }
     }
 
@@ -582,16 +562,7 @@ fn ranked_row(
                 });
             });
         });
-        let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), 3.0), Sense::hover());
-        ui.painter().rect_filled(rect, radius::PILL, t.p.active);
-        ui.painter().rect_filled(
-            Rect::from_min_size(
-                rect.min,
-                vec2(rect.width() * share.clamp(0.0, 1.0) as f32, 3.0),
-            ),
-            radius::PILL,
-            color,
-        );
+        bar(ui, share as f32, 3.0, color);
     });
 }
 
@@ -612,13 +583,13 @@ fn ranking(
             .cmp(&metric.count(a.1))
             .then_with(|| a.0.cmp(b.0))
     });
+    let color = if dwarves {
+        t.p.accent_text
+    } else {
+        t.p.text_tertiary
+    };
     for (id, counts) in rows.into_iter().take(if dwarves { 8 } else { usize::MAX }) {
         let label = names.get(id).map_or(id.as_str(), String::as_str);
-        let color = if dwarves {
-            t.p.accent_text
-        } else {
-            t.p.text_tertiary
-        };
         ranked_row(
             ui,
             label,
@@ -630,11 +601,9 @@ fn ranking(
         );
     }
     if dwarves && entries.len() > 8 {
-        kit::text(
+        note(
             ui,
             &format!("Top 8 of {} · ranked by {}", entries.len(), metric.label()),
-            ty::SMALL,
-            t.p.text_tertiary,
         );
     }
 }

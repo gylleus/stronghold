@@ -23,13 +23,7 @@ pub fn show(ui: &mut Ui, card: &Worktree, compact: bool) {
         ui.spacing_mut().item_spacing.y = space::SM;
         kit::caption(ui, "From Orca");
         if comment(card).is_none() {
-            let t = tokens::of(ui);
-            kit::text(
-                ui,
-                "No checkpoint comment yet",
-                ty::SMALL,
-                t.p.text_tertiary,
-            );
+            super::worktrees::note(ui, "No checkpoint comment yet");
         }
         lines(ui, card, false);
     });
@@ -92,7 +86,7 @@ fn is_blank(card: &Worktree) -> bool {
 
 fn link(ui: &mut Ui, label: &str, url: Option<&str>) {
     let t = tokens::of(ui);
-    if let Some(url) = url.filter(|u| u.starts_with("https://") || u.starts_with("http://")) {
+    if let Some(url) = url.filter(|u| crate::notify::agent::is_web_url(u)) {
         let text = RichText::new(label).font(ty::UI.resolve(ui.ctx()));
         ui.hyperlink_to(text, url);
     } else {

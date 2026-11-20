@@ -24,7 +24,7 @@ use crate::orca::spawn::Worktree;
 use crate::ui::dwarf::cutout::Outline;
 use crate::ui::farm::hammer;
 use crate::ui::farm::rubble::CleanupJob;
-use crate::ui::tokens::{self, Tone, radius, space, ty};
+use crate::ui::tokens::{self, Tone, Weight, radius, space, ty};
 use crate::ui::{icons, kit};
 use crate::worktrees::{
     self, Census, Outcome, Plan, Removal, SweepMarker, automatic, format_bytes,
@@ -650,10 +650,10 @@ impl WorktreePanel {
             .spacing([space::XL, space::XS])
             .show(ui, |ui| {
                 for (repo, count) in &census.per_repo {
-                    kit::text_line(ui, repo, ty::UI, t.p.text);
-                    kit::text_line(ui, &count.to_string(), ty::UI, t.p.text_secondary);
+                    cell(ui, repo, ty::UI, t.p.text);
+                    cell(ui, &count.to_string(), ty::UI, t.p.text_secondary);
                     let size = size_of(repo).map(format_bytes).unwrap_or_default();
-                    kit::text_line(ui, &size, ty::SMALL, t.p.text_tertiary);
+                    cell(ui, &size, ty::SMALL, t.p.text_tertiary);
                     ui.end_row();
                 }
             });
@@ -663,7 +663,7 @@ impl WorktreePanel {
         if self.size_scan.is_some() {
             ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing.x = space::SM;
-                ui.add(egui::Spinner::new().size(12.0).color(t.p.text_tertiary));
+                spinner(ui);
                 note(ui, "Measuring disk usage…");
             });
         }
@@ -736,15 +736,9 @@ impl WorktreePanel {
                 ui.spacing_mut().item_spacing.y = space::MD;
                 ui.horizontal(|ui| {
                     kit::text_line(ui, "Clear worktrees", ty::TITLE, t.p.text);
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        if kit::icon_button(icons::X)
-                            .show(ui)
-                            .on_hover_text("Hide cleanup (Esc)")
-                            .clicked()
-                        {
-                            action = Some(Action::Close);
-                        }
-                    });
+                    if close_button(ui, "Hide cleanup (Esc)") {
+                        action = Some(Action::Close);
+                    }
                 });
                 kit::hairline(ui);
                 if matches!(stage, Stage::Evaluating(_) | Stage::Running { .. }) {
@@ -862,22 +856,14 @@ fn stage_view(
     let t = tokens::of(ui);
     match stage {
         Stage::Evaluating(_) => {
-            ui.horizontal(|ui| {
-                ui.spacing_mut().item_spacing.x = space::SM;
-                ui.add(egui::Spinner::new().size(12.0).color(t.p.text_tertiary));
-                kit::text(
-                    ui,
-                    "Checking every worktree: git status, merges, PRs, terminals, processes…",
-                    ty::UI,
-                    t.p.text_secondary,
-                );
-            });
+            busy(
+                ui,
+                "Checking every worktree: git status, merges, PRs, terminals, processes…",
+            );
             None
         }
         Stage::Failed(e) => {
-            kit::callout(ui, Tone::Danger, icons::WARNING_CIRCLE, |ui| {
-                kit::text(ui, &format!("Couldn't evaluate: {e}"), ty::UI, t.p.text);
-            });
+            callout(ui, Tone::Danger, &format!("Couldn't evaluate: {e}"));
             note(ui, "Nothing was removed.");
             ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing.x = space::SM;
@@ -897,11 +883,9 @@ fn stage_view(
         Stage::Review { plan, chosen } => review_view(ui, plan, chosen, souls),
         Stage::ArchiveConfirm { plan, id } => {
             let entry = plan.entries.iter().find(|e| &e.id == id)?;
-            kit::text(
+            strong(
                 ui,
                 &format!("Archive & remove {}/{}?", entry.repo, entry.name),
-                ty::LABEL.weight(tokens::Weight::Semibold),
-                t.p.text,
             );
             kit::text(
                 ui,
@@ -940,21 +924,19 @@ fn stage_view(
                 ty::LABEL,
                 t.p.text,
             );
-            progress_bar(ui, done.len() as f32 / (*total).max(1) as f32);
+            bar(
+                ui,
+                done.len() as f32 / (*total).max(1) as f32,
+                6.0,
+                t.p.accent,
+            );
             removal_list(ui, done, max_height);
             None
         }
         Stage::Finished { removals, error } => {
-            kit::text(
-                ui,
-                &worktrees::summary(removals),
-                ty::LABEL.weight(tokens::Weight::Semibold),
-                t.p.text,
-            );
+            strong(ui, &worktrees::summary(removals));
             if let Some(e) = error {
-                kit::callout(ui, Tone::Danger, icons::WARNING_CIRCLE, |ui| {
-                    kit::text(ui, e, ty::UI, t.p.text);
-                });
+                callout(ui, Tone::Danger, e);
             }
             removal_list(ui, removals, max_height);
             note(
@@ -1031,8 +1013,6 @@ fn review_view(
         .auto_shrink([false, false])
         .show(ui, |ui| {
             ui.spacing_mut().item_spacing.y = space::SM;
-            // Rows are lines of text, not controls.
-            ui.spacing_mut().interact_size.y = ty::LABEL.line_height.unwrap_or_default();
             kit::text(
                 ui,
                 &format!(
@@ -1057,15 +1037,21 @@ fn review_view(
                     note(ui, "Nothing to remove.");
                 }
                 for e in &removable {
-                    ui.horizontal(|ui| {
-                        let (toggled, name) = check(ui, chosen.contains(&e.id), &e.repo, &e.name);
-                        name.on_hover_text(&e.path);
-                        if toggled && !chosen.remove(&e.id) {
-                            chosen.insert(e.id.clone());
+                    text_row(ui, |ui| {
+                        kit::text_line(ui, &e.size_text(), ty::SMALL, t.p.text_tertiary);
+                        if e.unlisted {
+                            kit::pill(ui, Tone::Neutral, false, "unlisted");
                         }
-                        facts(ui, e);
+                        ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                            let label = format!("{}/{}", e.repo, e.name);
+                            let (toggled, name) = check(ui, chosen.contains(&e.id), &label);
+                            name.on_hover_text(&e.path);
+                            if toggled && !chosen.remove(&e.id) {
+                                chosen.insert(e.id.clone());
+                            }
+                        });
                     });
-                    detail(ui, CHECK_INDENT, |ui| {
+                    detail(ui, |ui| {
                         let reasons = note(ui, &e.verdict.reasons.join("; "));
                         if (!e.verdict.notes.is_empty() || !e.verdict.scratch.is_empty())
                             && let Some(root) = worktrees::notes_root()
@@ -1100,26 +1086,25 @@ fn review_view(
             }
             if fold(ui, "wt-keep", "Keep", kept.len(), false) {
                 for e in &kept {
-                    ui.horizontal(|ui| {
-                        ui.spacing_mut().item_spacing.x = space::SM;
-                        let name = format!("{}/{}", e.repo, e.name);
-                        kit::text_line(ui, &name, ty::LABEL, t.p.text).on_hover_text(&e.path);
+                    text_row(ui, |ui| {
+                        if e.verdict.archivable {
+                            if kit::button(kit::Kind::Ghost, "Archive & remove")
+                                .small()
+                                .show(ui)
+                                .clicked()
+                            {
+                                archive_action = Some(Action::Archive(e.id.clone()));
+                            }
+                        } else {
+                            kit::text_line(ui, "Cannot archive", ty::SMALL, t.p.text_tertiary)
+                                .on_hover_text(e.verdict.archive_blockers.join("; "));
+                        }
                         if e.unlisted {
                             kit::pill(ui, Tone::Neutral, false, "unlisted");
                         }
-                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                            if e.verdict.archivable {
-                                if kit::button(kit::Kind::Ghost, "Archive & remove")
-                                    .small()
-                                    .show(ui)
-                                    .clicked()
-                                {
-                                    archive_action = Some(Action::Archive(e.id.clone()));
-                                }
-                            } else {
-                                note(ui, "Cannot archive")
-                                    .on_hover_text(e.verdict.archive_blockers.join("; "));
-                            }
+                        ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                            let name = format!("{}/{}", e.repo, e.name);
+                            kit::text_line(ui, &name, ty::LABEL, t.p.text).on_hover_text(&e.path);
                         });
                     });
                     let size = e.size_text();
@@ -1155,25 +1140,10 @@ fn review_view(
 /// The checkbox's width plus its gap: where a review row's details line up under its name.
 const CHECK_INDENT: f32 = 16.0 + space::MD;
 
-/// A review row's checkbox and "repo/name", both clickable. Returns whether it was toggled and
-/// the response over the box and name, for its hover.
-fn check(ui: &mut egui::Ui, on: bool, repo: &str, name: &str) -> (bool, egui::Response) {
-    let drawn = ui.scope(|ui| kit::checkbox(ui, on, &format!("{repo}/{name}")));
-    // Over the box and name so the name clicks too; not focusable, so Tab stops once.
-    let label = ui
-        .interact(
-            drawn.response.rect,
-            drawn.response.id.with("check"),
-            egui::Sense::CLICK,
-        )
-        .on_hover_cursor(egui::CursorIcon::PointingHand);
-    (drawn.inner.clicked() || label.clicked(), label)
-}
-
-/// A review row's second block, indented under its name.
-fn detail(ui: &mut egui::Ui, indent: f32, body: impl FnOnce(&mut egui::Ui)) {
+/// A review row's details, indented under its name.
+fn detail(ui: &mut egui::Ui, body: impl FnOnce(&mut egui::Ui)) {
     ui.horizontal(|ui| {
-        ui.add_space(indent);
+        ui.add_space(CHECK_INDENT);
         ui.vertical(|ui| {
             ui.spacing_mut().item_spacing.y = space::XXS;
             body(ui);
@@ -1181,22 +1151,21 @@ fn detail(ui: &mut egui::Ui, indent: f32, body: impl FnOnce(&mut egui::Ui)) {
     });
 }
 
-/// After a review row's name: "unlisted" and its size, when known.
-fn facts(ui: &mut egui::Ui, e: &worktrees::PlanEntry) {
-    ui.spacing_mut().item_spacing.x = space::SM;
-    if e.unlisted {
-        kit::pill(ui, Tone::Neutral, false, "unlisted");
-    }
-    note(ui, &e.size_text());
+/// A review row's first line, a line of text rather than a control-height row. `add` lays
+/// out right to left: trailing parts first, then the name in what is left.
+fn text_row(ui: &mut egui::Ui, add: impl FnOnce(&mut egui::Ui)) {
+    ui.scope(|ui| {
+        ui.spacing_mut().interact_size.y = ty::LABEL.line_height.unwrap_or_default();
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = space::SM;
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), add);
+        });
+    });
 }
 
-/// The share done, as a thin accent bar.
-fn progress_bar(ui: &mut egui::Ui, done: f32) {
-    let t = tokens::of(ui);
-    let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), 6.0), egui::Sense::hover());
-    ui.painter().rect_filled(rect, radius::PILL, t.p.active);
-    let fill = egui::Rect::from_min_size(rect.min, vec2(rect.width() * done.clamp(0.0, 1.0), 6.0));
-    ui.painter().rect_filled(fill, radius::PILL, t.p.accent);
+/// A census grid cell: never truncated, since a grid column learns its width from its cells.
+fn cell(ui: &mut egui::Ui, text: &str, font: tokens::Font, color: Color32) {
+    ui.add(egui::Label::new(kit::job(ui.ctx(), text, font, color, f32::INFINITY)).extend());
 }
 
 fn removal_list(ui: &mut egui::Ui, removals: &[Removal], max_height: f32) {
@@ -1214,30 +1183,30 @@ fn removal_list(ui: &mut egui::Ui, removals: &[Removal], max_height: f32) {
                 match &r.outcome {
                     Outcome::Removed => outcome(
                         ui,
-                        icons::CHECK_CIRCLE,
                         Tone::Success,
                         &format!("{name} {}", r.bytes.map(format_bytes).unwrap_or_default()),
                     ),
                     Outcome::Skipped { reasons } => outcome(
                         ui,
-                        icons::WARNING,
                         Tone::Warning,
                         &format!("kept {name}: {}", reasons.join("; ")),
                     ),
-                    Outcome::Failed { error } => outcome(
-                        ui,
-                        icons::WARNING_CIRCLE,
-                        Tone::Danger,
-                        &format!("{name}: {error}"),
-                    ),
+                    Outcome::Failed { error } => {
+                        outcome(ui, Tone::Danger, &format!("{name}: {error}"))
+                    }
                 }
             }
         });
 }
 
-/// One removal's outcome: a toned icon and secondary text.
-fn outcome(ui: &mut egui::Ui, glyph: char, tone: Tone, text: &str) {
+/// One removal's outcome: an icon in `tone` and secondary text.
+fn outcome(ui: &mut egui::Ui, tone: Tone, text: &str) {
     let t = tokens::of(ui);
+    let glyph = match tone {
+        Tone::Success => icons::CHECK_CIRCLE,
+        Tone::Danger => icons::WARNING_CIRCLE,
+        _ => icons::WARNING,
+    };
     ui.horizontal_top(|ui| {
         ui.spacing_mut().item_spacing.x = space::SM;
         kit::icon_text(ui, glyph, 14.0, t.tone(tone));
@@ -1245,10 +1214,84 @@ fn outcome(ui: &mut egui::Ui, glyph: char, tone: Tone, text: &str) {
     });
 }
 
+// Panel parts the treasury and the Graveyard window use too; kit candidates.
+
 /// Small tertiary text: hints, sizes, reasons.
-fn note(ui: &mut egui::Ui, text: &str) -> egui::Response {
+pub(crate) fn note(ui: &mut egui::Ui, text: &str) -> egui::Response {
     let t = tokens::of(ui);
     kit::text(ui, text, ty::SMALL, t.p.text_tertiary)
+}
+
+/// A short semibold line that leads a block.
+pub(crate) fn strong(ui: &mut egui::Ui, text: &str) {
+    let t = tokens::of(ui);
+    kit::text(ui, text, ty::LABEL.weight(Weight::Semibold), t.p.text);
+}
+
+/// A callout holding one line of text: a warning icon, or the danger one.
+pub(crate) fn callout(ui: &mut egui::Ui, tone: Tone, text: &str) {
+    let glyph = if tone == Tone::Danger {
+        icons::WARNING_CIRCLE
+    } else {
+        icons::WARNING
+    };
+    kit::callout(ui, tone, glyph, |ui| {
+        let t = tokens::of(ui);
+        kit::text(ui, text, ty::UI, t.p.text);
+    });
+}
+
+/// A checkbox whose label clicks too. Returns whether it was toggled and the response over
+/// the box and label, for a hover.
+pub(crate) fn check(ui: &mut egui::Ui, on: bool, label: &str) -> (bool, egui::Response) {
+    let drawn = ui.scope(|ui| kit::checkbox(ui, on, label));
+    // Over the box and label so the label clicks too; not focusable, so Tab stops once.
+    let over = ui
+        .interact(
+            drawn.response.rect,
+            drawn.response.id.with("check"),
+            egui::Sense::CLICK,
+        )
+        .on_hover_cursor(egui::CursorIcon::PointingHand);
+    (drawn.inner.clicked() || over.clicked(), over)
+}
+
+/// A thin pill bar filled to `share` in `color`.
+pub(crate) fn bar(ui: &mut egui::Ui, share: f32, height: f32, color: Color32) {
+    let t = tokens::of(ui);
+    let (rect, _) =
+        ui.allocate_exact_size(vec2(ui.available_width(), height), egui::Sense::hover());
+    ui.painter().rect_filled(rect, radius::PILL, t.p.active);
+    let fill =
+        egui::Rect::from_min_size(rect.min, vec2(rect.width() * share.clamp(0.0, 1.0), height));
+    ui.painter().rect_filled(fill, radius::PILL, color);
+}
+
+/// A small spinner in the tertiary text colour.
+pub(crate) fn spinner(ui: &mut egui::Ui) -> egui::Response {
+    let t = tokens::of(ui);
+    ui.add(egui::Spinner::new().size(12.0).color(t.p.text_tertiary))
+}
+
+/// A spinner and what is being waited for.
+pub(crate) fn busy(ui: &mut egui::Ui, text: &str) {
+    let t = tokens::of(ui);
+    ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing.x = space::SM;
+        spinner(ui);
+        kit::text(ui, text, ty::UI, t.p.text_secondary);
+    });
+}
+
+/// A header's close icon at the right; whether it was clicked.
+pub(crate) fn close_button(ui: &mut egui::Ui, hover: &str) -> bool {
+    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+        kit::icon_button(icons::X)
+            .show(ui)
+            .on_hover_text(hover)
+            .clicked()
+    })
+    .inner
 }
 
 /// A section line that folds what follows: caret, caption and count, the whole line
