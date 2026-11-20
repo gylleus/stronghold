@@ -119,8 +119,8 @@ pure functions tested on fixtures, and every filtered message records its reason
 - Neither `answer` nor `find_facts` leads to a draft for an email event.
 - `ignore` covers leftover automated mail. `fyi` and `note` record things worth knowing.
 
-Event lines read `Envoy event: email from <name> in gmail_<thread>: <subject> — <snippet>
-— read-only source — id …`, with the addressee and the thread note, as for Slack.
+Event lines read `Envoy event: email from <name> in gmail_<thread>: <subject> — <snippet> — id
+… — addressee: …`, as for Slack, followed by ` — read-only source` and then any ` — note: …`.
 
 ## 3. Tasks from emails
 
