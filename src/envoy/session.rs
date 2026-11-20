@@ -1201,7 +1201,7 @@ mod tests {
         );
         assert!(
             !write(&Session::load(path.clone(), &on)),
-            "and recovery kept it"
+            "recovery can't turn write back on"
         );
         saved(&path);
         let mut session = Session::load(path.clone(), &on);
@@ -1210,7 +1210,7 @@ mod tests {
         assert!(!write(&session));
         assert!(
             !write(&Session::load(path.clone(), &on)),
-            "a stale preference"
+            "a persisted write-off beats a stale settings.json"
         );
         session.apply_policies(&on).unwrap();
         assert!(write(&session));

@@ -320,7 +320,8 @@ impl AppEnvoy {
         Ok(self.draft_notice(&json!(draft)))
     }
 
-    /// Holds the pending or queued automatic sends `stale` picks.
+    /// Holds the drafts `stale` picks and cancels their queued sends: automatic ones, or all if
+    /// `manual`.
     pub(super) fn cancel_automatic(
         &mut self,
         reason: &str,

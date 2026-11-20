@@ -1,4 +1,5 @@
-//! Settings → Envoy → Sources rendered offscreen. `--shot <png>`, optionally `--light`, `--narrow`.
+//! Settings → Envoy → Sources rendered offscreen. `--shot <png>` (plus `-write-off` and
+//! `-gmail-hover` shots), optionally `--light`, `--narrow`.
 #[path = "support/headless.rs"]
 mod headless;
 use eframe::egui;
@@ -48,6 +49,6 @@ fn main() {
     assert!(!settings.sources.slack.write, "the Slack box toggles write");
     assert!(
         !settings.sources.gmail.enabled,
-        "Gmail stays off until connected"
+        "the disabled Enabled box ignores the click"
     );
 }

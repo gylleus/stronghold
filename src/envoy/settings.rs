@@ -76,14 +76,18 @@ impl Source {
         }
     }
 
-    /// The Envoy's refusal for a write to this source.
+    /// The refusal the Envoy gets for a write to this source.
     pub fn refusal(self) -> String {
+        let name = match self {
+            Self::Slack => "Slack",
+            Self::Gmail => "Gmail",
+        };
         crate::user::fill(&format!(
-            "{self:?} is read-only for the Envoy; ask {{user}} instead"
+            "{name} is read-only for the Envoy; ask {{user}} instead"
         ))
     }
 
-    /// Why a draft to this source waits; past tense, so it stays true once write is back.
+    /// Why a draft to this source waits, worded to stay true once write is back.
     pub fn held(self) -> &'static str {
         match self {
             Self::Slack => "Slack write was turned off",
@@ -91,7 +95,7 @@ impl Source {
         }
     }
 
-    /// The user's own approval click, refused.
+    /// Why the user's own approval click is refused.
     pub fn approval_refused(self) -> &'static str {
         match self {
             Self::Slack => "Slack write is off; turn it on in Settings → Envoy to send this",
@@ -193,8 +197,8 @@ impl EnvoySettings {
     ) -> Result<(Rule, u64), String> {
         draft.auto_eligible()?;
         let conversation = draft.destination().ok_or("draft has no destination")?;
-        // Its errors become hold reasons the user reads, not refusals to the Envoy.
-        if let Some(source) = self.draft_read_only(draft) {
+        // auto_send's errors become hold reasons the user reads, not refusals to the Envoy.
+        if let Some(source) = self.read_only(conversation) {
             return Err(source.held().into());
         }
         let body = draft.sent_body();

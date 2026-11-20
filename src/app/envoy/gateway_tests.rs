@@ -2644,6 +2644,15 @@ fn slack_write_off_refuses_dwarf_routes_and_holds_scheduled_asks() {
             "{variant}: {:?}",
             scheduled.hold
         );
+        assert_eq!(
+            core.check_route(&json!({"conversation":AGENT_COMMS})),
+            Ok(())
+        );
+        assert_eq!(
+            core.check_route(&json!({"conversation":"gmail_18c0ffee"})),
+            Err(Source::Gmail.refusal()),
+            "Gmail never writes"
+        );
         let mut off = on.clone();
         off.sources.slack.write = false;
         core.configure(off).unwrap();
@@ -2661,6 +2670,11 @@ fn slack_write_off_refuses_dwarf_routes_and_holds_scheduled_asks() {
         let second = submit(&mut core, "Is the e2e suite green on main?");
         for conversation in [AGENT_COMMS, "gmail_18c0ffee"] {
             let args = json!({"id":second,"conversation":conversation,"destination_kind":"agent","rationale":"Routine","content_kind":"factual"});
+            assert_eq!(
+                core.check_route(&args),
+                Err(Source::of_conversation(conversation).refusal()),
+                "{variant}: refused before the Slack lookup"
+            );
             assert_eq!(
                 route_command(&mut core, &command("envoy", "envoy_route", args)),
                 Err(Source::of_conversation(conversation).refusal()),

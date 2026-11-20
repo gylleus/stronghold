@@ -766,7 +766,7 @@ impl AppEnvoy {
         let slack = crate::envoy::settings::Source::Slack;
         if self.settings.can_write(slack) && !settings.can_write(slack) {
             self.settings.sources.slack.write = false;
-            // Queued manual sends too: the switch is the user's later word.
+            // Queued manual sends too: turning write off overrides an earlier approval.
             self.cancel_automatic(slack.held(), true, |d| {
                 settings.draft_read_only(d).is_some()
             })?;
@@ -887,7 +887,7 @@ impl AppEnvoy {
             }
             "envoy_propose_ledger" | "envoy_revise_ledger" => self.ledger_request(method, args),
             "envoy_revise" => {
-                if let Some(source) = self.read_only_draft(required(args, "id")?) {
+                if let Some(source) = self.read_only_by_id(required(args, "id")?) {
                     return Err(source.refusal());
                 }
                 self.hold_auto_reply(required(args, "id")?, "draft was revised")?;
@@ -1056,7 +1056,7 @@ impl AppEnvoy {
                         self.error = Some(error);
                     }
                     let reason = self
-                        .read_only_draft(&id)
+                        .read_only_by_id(&id)
                         .map_or("automatic send cancelled", |s| s.held());
                     if let Err(error) = self
                         .queue()
@@ -1427,7 +1427,7 @@ impl AppEnvoy {
     }
 
     /// The source of draft `id`'s destination when the Envoy can't write there.
-    fn read_only_draft(&self, id: &str) -> Option<crate::envoy::settings::Source> {
+    fn read_only_by_id(&self, id: &str) -> Option<crate::envoy::settings::Source> {
         let draft = self.drafts().iter().find(|d| d.id == id)?;
         self.settings.draft_read_only(draft)
     }
@@ -1814,10 +1814,7 @@ impl StrongholdApp {
             return Ok(());
         }
         if command.method == "envoy_route" {
-            // Before the Slack lookup, which would refuse a Gmail id for the wrong reason.
-            if let Some(conversation) = command.args["conversation"].as_str()
-                && let Err(error) = self.envoy_core.settings().check_write(conversation)
-            {
+            if let Err(error) = self.envoy_core.check_route(&command.args) {
                 reply.send(Err(ControlError::invalid_params(error)));
                 return Ok(());
             }
