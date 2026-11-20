@@ -107,6 +107,13 @@ pub struct LedgerModal {
 }
 
 impl LedgerModal {
+    pub fn close_for_file(&mut self, ctx: &egui::Context) {
+        self.open = false;
+        self.open_requested = false;
+        self.previous_focus = None;
+        ctx.memory_mut(|m| m.surrender_focus(egui::Id::new("ledger-query")));
+    }
+
     pub fn is_open(&self) -> bool {
         self.open || self.open_requested
     }
@@ -189,7 +196,11 @@ impl LedgerModal {
         });
         if let Some(saved) = state.report {
             ui.collapsing("Last report details", |ui| {
-                ui.label(format!("Snapshot: {}", saved.snapshot.display()));
+                crate::ui::file_links::text(
+                    ui,
+                    &format!("Snapshot: {}", saved.snapshot.display()),
+                    false,
+                );
                 let mut items = saved
                     .report
                     .items
@@ -432,7 +443,7 @@ impl LedgerModal {
                         entry.kind.as_deref().unwrap_or("entry"),
                         entry_date(entry.modified_ms)
                     ));
-                    ui.label(&hit.snippet);
+                    crate::ui::file_links::text(ui, &hit.snippet, false);
                     ui.separator();
                 }
             });
@@ -443,6 +454,17 @@ impl LedgerModal {
             ui.separator();
             ui.horizontal_wrapped(|ui| {
                 ui.heading(&entry.title);
+                if ui.button("Read in Files").clicked()
+                    && let Some(root) = crate::ledger::default_dir()
+                {
+                    crate::ui::file_viewer::request_open(
+                        ui.ctx(),
+                        crate::file_paths::Location {
+                            path: root.join(&entry.path),
+                            line: None,
+                        },
+                    );
+                }
                 if ui
                     .add_enabled(!self.busy, egui::Button::new("Open in default editor"))
                     .clicked()
@@ -455,7 +477,13 @@ impl LedgerModal {
                 .auto_shrink([false, false])
                 .show(ui, |ui| {
                     if let Some(markdown) = &self.markdown {
-                        crate::ui::chat::markdown(ui, markdown, &|_| false);
+                        let path = crate::ledger::default_dir().map(|root| root.join(&entry.path));
+                        crate::ui::chat::markdown_with_base(
+                            ui,
+                            markdown,
+                            &|_| false,
+                            path.as_deref().and_then(std::path::Path::parent),
+                        );
                     }
                 });
         }

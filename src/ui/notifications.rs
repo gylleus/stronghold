@@ -221,7 +221,7 @@ fn toast_ui(ui: &mut Ui, toast: &Toast) -> Option<NoticeAction> {
             ui.label(RichText::new(agent).small().weak());
         }
         if !toast.message.is_empty() {
-            ui.add(egui::Label::new(&toast.message).wrap());
+            crate::ui::file_links::text(ui, &toast.message, false);
         }
         ui.horizontal(|ui| {
             if ui.small_button("Show").clicked() {

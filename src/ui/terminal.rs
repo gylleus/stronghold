@@ -1349,7 +1349,7 @@ fn header(
             }
             if let Some(worktree) = &node.worktree_path {
                 ui.weak("worktree");
-                ui.add(egui::Label::new(worktree.as_str()).truncate())
+                crate::ui::file_links::label(ui, worktree.as_str(), true)
                     .on_hover_text(worktree.as_str());
                 ui.end_row();
             }

@@ -61,3 +61,6 @@ pub mod worktrees;
 
 pub mod update;
 pub mod wrap_up;
+
+pub mod file_links;
+pub mod file_viewer;

@@ -25,6 +25,7 @@ pub struct PersistedState {
     pub filter: ClanFilter,
     /// The command palette's recently run actions, newest first.
     pub recent_actions: Vec<String>,
+    pub recent_files: Vec<crate::file_paths::Location>,
     /// The dock's pane arrangement, see [`crate::ui::dock::PaneLayout::encode`]; `None` for
     /// the default.
     pub panes: Option<String>,
@@ -61,6 +62,7 @@ impl Default for PersistedState {
             summary_collapsed: false,
             filter: ClanFilter::default(),
             recent_actions: Vec::new(),
+            recent_files: Vec::new(),
             panes: None,
             pane_windows: Vec::new(),
             notifications_panel: NotificationsDock::default(),
@@ -137,6 +139,10 @@ mod tests {
                 text: "hrw".into(),
             },
             recent_actions: vec!["fit_farm".into(), "open_chat".into()],
+            recent_files: vec![crate::file_paths::Location {
+                path: "/tmp/report.md".into(),
+                line: Some(12),
+            }],
             panes: crate::ui::dock::PaneLayout::default().encode(),
             pane_windows: Vec::new(),
             notifications_panel: NotificationsDock {

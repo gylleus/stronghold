@@ -1079,7 +1079,7 @@ fn code_block(ui: &mut Ui, text: &str) {
         .inner_margin(egui::Margin::same(8))
         .show(ui, |ui| {
             ui.set_width(ui.available_width());
-            ui.add(egui::Label::new(RichText::new(text).monospace().small()).wrap());
+            crate::ui::file_links::text(ui, text, true);
         });
     // Hover reveals a copy button in the corner (contains_pointer, so it survives its own hover).
     if frame.response.contains_pointer() {
@@ -1103,8 +1103,8 @@ mod shell_suggestions;
 mod tool_history;
 #[cfg(test)]
 use markdown::{Block, parse_blocks, parse_spans};
+pub use markdown::{PreparedMarkdown, is_web_url, markdown, markdown_with_base, trim_url};
 use markdown::{Span, link_ui, push_plain};
-pub use markdown::{is_web_url, markdown, markdown_with_base, trim_url};
 
 #[cfg(test)]
 mod tests {

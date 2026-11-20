@@ -278,7 +278,12 @@ pub fn show_pane(ui: &mut eframe::egui::Ui, node: &Node, now: i64) {
 
 fn show_status(ui: &mut eframe::egui::Ui, node: &Node, now: i64) {
     if let Some(s) = &node.status_summary {
-        ui.add(eframe::egui::Label::new(&s.text).wrap());
+        crate::ui::chat::markdown_with_base(
+            ui,
+            &s.text,
+            &|_| false,
+            node.worktree_path.as_deref().map(std::path::Path::new),
+        );
         ui.label(eframe::egui::RichText::new(s.stamp(now)).small().weak());
     }
 }
@@ -308,16 +313,21 @@ pub fn show_chat(ui: &mut eframe::egui::Ui, node: &Node, now: i64, collapsed: &m
         ui.add(Label::new(RichText::new(summary.stamp(now)).small().weak()).truncate());
     });
     if !*collapsed {
-        ui.add(Label::new(&summary.text).wrap());
+        crate::ui::chat::markdown_with_base(
+            ui,
+            &summary.text,
+            &|_| false,
+            node.worktree_path.as_deref().map(std::path::Path::new),
+        );
     }
 }
 
 fn show_mission(ui: &mut eframe::egui::Ui, node: &Node, now: i64, rewrite: bool) {
-    use eframe::egui::{Label, RichText};
+    use eframe::egui::RichText;
     let Some(mission) = &node.mission else {
         return;
     };
-    ui.add(Label::new(RichText::new(&mission.text).strong()).wrap());
+    crate::ui::file_links::label(ui, RichText::new(&mission.text).strong(), true);
     ui.horizontal(|ui| {
         ui.label(RichText::new(mission.stamp(now)).small().weak());
         if rewrite

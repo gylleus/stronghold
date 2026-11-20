@@ -19,6 +19,7 @@ pub enum Pane {
     Details,
     Reviews,
     Chronicle,
+    Files,
     /// The King's chat, the selected agent's screen and input, a subagent's transcript or the
     /// multi-selection.
     Conversation,
@@ -241,6 +242,11 @@ impl PaneLayout {
         self.activate(Pane::Envoy);
     }
 
+    pub fn open_files(&mut self) {
+        self.ensure_details_tab(Pane::Files);
+        self.activate(Pane::Files);
+    }
+
     fn ensure_details_tab(&mut self, pane: Pane) {
         if self.contains(pane) {
             return;
@@ -453,6 +459,18 @@ mod tests {
         place(dock.main_surface(), NodeIndex::root(), rect, &mut out);
         out.sort_by(|a, b| a.1.total_cmp(&b.1));
         out
+    }
+
+    #[test]
+    fn files_can_pop_out_and_return_without_losing_the_hold_layout() {
+        let mut layout = PaneLayout::default();
+        layout.open_files();
+        let before = layout.encode().unwrap();
+        assert!(layout.pop_out(Pane::Files));
+        assert!(layout.is_popped(Pane::Files));
+        assert!(layout.contains(Pane::Farm));
+        layout.dock_back(Pane::Files);
+        assert_eq!(layout.encode().unwrap(), before);
     }
 
     #[test]

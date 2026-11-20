@@ -100,6 +100,10 @@ pub struct Panel {
 }
 
 impl Panel {
+    pub fn close(&mut self) {
+        self.open = false;
+    }
+
     pub fn open_envoy_item(&mut self, key: &str) {
         self.open = true;
         self.focus = Some(key.into());
@@ -270,7 +274,7 @@ fn expired_row(ui: &mut Ui, entry: &ExpiredAsk, now: i64, ready: bool, response:
                     format_age(now - entry.meta.created_ms)
                 ));
             });
-            ui.label(&entry.report.summary);
+            crate::ui::chat::markdown(ui, &entry.report.summary, &|_| false);
             if let Some(note) = &entry.note {
                 ui.weak(format!("Note: {note}"));
             }
@@ -473,7 +477,7 @@ fn todo_row(
                         response.open_node = Some(id.clone());
                     }
                 } else {
-                    ui.add(egui::Label::new(egui::RichText::new(action).monospace()).wrap());
+                    crate::ui::file_links::text(ui, action, true);
                 }
                 ui.horizontal_wrapped(|ui| {
                     if ui.add_enabled(live, egui::Button::new("Done")).on_hover_text("Tell the dwarf Karl did it, then clear this item").clicked() {
@@ -664,9 +668,9 @@ fn envoy_row(
                 }
             });
             ui.weak(clock.age(report));
-            ui.label(report.summary_at(clock.now));
+            crate::ui::chat::markdown(ui, &report.summary_at(clock.now), &|_| false);
             if !item.context.is_empty() {
-                ui.label(&item.context);
+                crate::ui::chat::markdown(ui, &item.context, &|_| false);
             }
             if let Some(thread) = &item.thread {
                 ui.weak(thread);

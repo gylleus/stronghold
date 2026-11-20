@@ -89,6 +89,7 @@ pub struct StrongholdApp {
     snapshot: Option<ClanSnapshot>,
     clan: ClanView,
     farm: ui::farm::FarmView,
+    files: ui::file_viewer::FileViewer,
     /// Node selected in the clan, shared with the side panels.
     selected: Option<NodeId>,
     /// Selection focus applied after the dock panes finish drawing.
@@ -282,6 +283,7 @@ impl StrongholdApp {
             data: None,
             snapshot: None,
             clan: ClanView::new(),
+            files: ui::file_viewer::FileViewer::default(),
             farm: {
                 let mut farm = ui::farm::FarmView::new();
                 farm.three_d.set_render_state(cc.wgpu_render_state.clone());
@@ -1088,6 +1090,14 @@ impl StrongholdApp {
 
     fn top_bar_controls(&mut self, ui: &mut egui::Ui, now_ms: i64) {
         ui::widgets::app_title(ui);
+        if ui.selectable_label(self.files.focused, "Files").clicked() {
+            if self.panes.is_popped(ui::dock::Pane::Files) {
+                self.panes.activate(ui::dock::Pane::Files);
+            } else {
+                self.files.focused = !self.files.focused;
+                self.farm.three_d.release_mouse();
+            }
+        }
         ui.separator();
         let can_back = self.history.can_back(self.selected.as_ref());
         if let Some(step) = ui::history::history_buttons(
@@ -1315,6 +1325,7 @@ impl StrongholdApp {
         self.farm.three_d.camera.sanitize();
         self.farm.three_d.walk = state.hold_3d_walk;
         self.farm.three_d.sanitize_walk();
+        self.files.restore_recent(state.recent_files);
         self.search
             .set_recents(ui::commands::Recents::from_keys(&state.recent_actions));
     }
@@ -1327,6 +1338,7 @@ impl StrongholdApp {
             summary_collapsed: self.input.summary_collapsed,
             filter: self.filter.clone(),
             recent_actions: self.search.recents().keys(),
+            recent_files: self.files.recent().to_vec(),
             panes: self.panes.encode(),
             pane_windows: self.panes.windows().to_vec(),
             notifications_panel: self.panes.notifications,
@@ -1728,7 +1740,7 @@ impl eframe::App for StrongholdApp {
         let now_ms = now_ms();
         self.orca_link_dialog(ui.ctx());
         let modal_open = self.modal_open();
-        if !modal_open && !self.panes.is_popped(ui::dock::Pane::Farm) {
+        if !modal_open && !self.files.focused && !self.panes.is_popped(ui::dock::Pane::Farm) {
             self.prepare_hold_focus(ui.ctx());
         }
         self.ledger_modal(ui.ctx(), now_ms);
@@ -1760,9 +1772,30 @@ impl eframe::App for StrongholdApp {
             .unwrap_or(top_bar.response.rect.bottom());
         self.chronicle.tick(ui.ctx(), now_ms);
         let toast_top = self.away_card(ui).unwrap_or(toast_top);
-        self.panes(ui, now_ms);
+        if let Some(location) =
+            ui::file_viewer::take_request(ui.ctx()).or(self.files.requested.take())
+        {
+            self.files.open(ui.ctx(), location);
+            self.reports_panel.close();
+            self.ledger_panel.close_for_file(ui.ctx());
+            self.files.focused = !self.panes.is_popped(ui::dock::Pane::Files);
+            if !self.files.focused {
+                self.panes.activate(ui::dock::Pane::Files);
+            }
+            self.farm.three_d.release_mouse();
+        }
+        if self.files.focused {
+            egui::CentralPanel::default().show(ui, |ui| self.files.show(ui));
+        } else {
+            self.panes(ui, now_ms);
+        }
+        if std::mem::take(&mut self.files.pop_requested) {
+            self.files.focused = false;
+            self.panes.open_files();
+            self.panes.pop_out(ui::dock::Pane::Files);
+        }
         self.pane_windows(ui.ctx(), now_ms);
-        if !self.panes.is_popped(ui::dock::Pane::Farm) {
+        if !self.files.focused && !self.panes.is_popped(ui::dock::Pane::Farm) {
             self.focus_hold(ui.ctx());
         }
         self.notification_toasts(ui.ctx(), toast_top);

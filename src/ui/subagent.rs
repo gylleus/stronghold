@@ -43,7 +43,7 @@ pub fn subagent_details(ui: &mut Ui, node: &Node, info: &SubagentInfo, now_ms: i
         ui.add(egui::Label::new(RichText::new(&node.label).strong()).wrap());
     });
     if !info.description.is_empty() && info.description != node.label {
-        ui.label(&info.description);
+        crate::ui::file_links::text(ui, &info.description, false);
     }
     egui::Grid::new(("subagent_header", &info.agent_id))
         .num_columns(2)

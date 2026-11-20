@@ -200,14 +200,15 @@ impl StrongholdApp {
     }
 
     /// Shared report/alert link route. Worktree lookup and browser launch stay off the UI thread.
-    pub(super) fn open_agent_link(&self, id: Option<&NodeId>, url: &str) {
+    pub(super) fn open_agent_link(&mut self, id: Option<&NodeId>, url: &str) {
         let node = id.and_then(|id| self.snapshot.as_ref()?.node(id));
         let path = node.and_then(|n| n.worktree_path.clone());
         match crate::links::resolve(url, path.as_deref().map(std::path::Path::new)) {
-            Some(crate::links::Target::Local(path)) => {
-                if let Err(error) = crate::links::open_local(&path) {
-                    log::warn!("Could not open {}: {error}", path.display());
-                }
+            Some(crate::links::Target::Local(_)) => {
+                self.files.requested = crate::file_paths::Location::resolve(
+                    url,
+                    path.as_deref().map(std::path::Path::new),
+                );
                 return;
             }
             Some(crate::links::Target::Web(_)) => {}

@@ -73,3 +73,5 @@ pub mod spend;
 pub mod shells;
 
 pub mod recovery;
+
+pub mod file_paths;

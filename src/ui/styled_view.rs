@@ -133,10 +133,11 @@ fn paint_rows(ui: &mut egui::Ui, layout: &Layout, palette: &Palette, rect: Rect,
         }
         if let Some(body) = &row.body {
             let at = top + Vec2::new(row.body_x, 0.0);
-            ui.put(
+            let response = ui.put(
                 Rect::from_min_size(at, body.size()),
                 egui::Label::new(body.clone()).selectable(true),
             );
+            super::file_links::overlay(ui, body, at, response.id);
         }
     }
 }
