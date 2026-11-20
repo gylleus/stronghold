@@ -211,7 +211,7 @@ Beaconhall), which owns `src/ui/envoy*`, `src/ui/farm/attention.rs`, `src/ui/not
 and `src/app/envoy*`, and adopts the tokens and kit.
 
 1. **Tokens and fonts:** `src/ui/tokens.rs`, `theme.rs` builds the style from it, fonts
-   bundled. `ACCENT` and `widgets.rs` keep compiling as aliases. Every stock widget picks up
+   bundled. `widgets.rs` keeps compiling; `ACCENT` had no users and is gone. Every stock widget picks up
    the new look here.
 2. **Component kit:** `src/ui/kit.rs` with tests; `widgets.rs` becomes thin wrappers.
 3. **Shell:** top bar, status bar, dock tab style (`egui_dock::Style`). Timed with Orrin's

@@ -118,11 +118,14 @@ impl FileViewer {
                 .is_some_and(|at| at.path == location.path)
         }) {
             self.activate(ctx, index);
-            if location.line.is_some() {
+            if location.line.is_some() || super::html::is_document(&location.path) {
+                let source_line = location.line.is_some();
                 let reader = &mut self.tabs[index].reader;
                 reader.open(ctx, location);
-                reader.jump = true;
-                reader.place.source = true;
+                if source_line {
+                    reader.jump = true;
+                    reader.place.source = true;
+                }
             }
             self.remember();
             return;

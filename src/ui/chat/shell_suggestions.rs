@@ -76,9 +76,10 @@ pub(super) fn commands(text: &str) -> Vec<String> {
 pub(super) fn show(ui: &mut Ui, text: &str, actions: &mut Vec<ChatAction>) {
     for (index, command) in commands(text).into_iter().enumerate() {
         ui.push_id(("shell_suggestion", index), |ui| {
+            let accent = crate::ui::tokens::of(ui).p.accent;
             egui::Frame::new()
-                .fill(ui.visuals().selection.bg_fill.gamma_multiply(0.25))
-                .stroke(egui::Stroke::new(1.0, ui.visuals().selection.bg_fill))
+                .fill(accent.gamma_multiply(0.25))
+                .stroke(egui::Stroke::new(1.0, accent))
                 .corner_radius(5.0)
                 .inner_margin(8)
                 .show(ui, |ui| {
