@@ -306,10 +306,7 @@ fn jump_button(ui: &mut Ui, rect: Rect, unseen: usize) -> bool {
         egui::pos2(rect.center().x, rect.max.y - size.y / 2.0 - 10.0),
         size,
     );
-    let visuals = ui.visuals().clone();
-    let button = egui::Button::new(egui::RichText::new(text).color(visuals.selection.stroke.color))
-        .fill(visuals.selection.bg_fill)
-        .corner_radius(14.0);
+    let button = crate::ui::widgets::primary_button(ui, true, &text).corner_radius(14.0);
     let response = ui
         .put(at, button)
         .on_hover_text("Scroll to the newest message and follow new ones (End)");

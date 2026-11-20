@@ -1,208 +1,237 @@
-//! The app's look — fonts, palette, spacing and shape — installed once at startup.
+//! The app's look: bundled fonts and both theme styles, built from [`super::tokens`].
 //!
-//! Panes read everything through `ui.style()` / `ui.visuals()`, so this is the only place
-//! that knows the palette: the accent flows into chat bubbles, badges, links and cards via
-//! `selection.bg_fill`, and both system themes get a tuned style.
+//! Panes read colours through `ui.visuals()` or `tokens::of(ui)`; the palette direction is
+//! chosen in Settings → General and applied with [`set_direction`].
 
-use eframe::egui::{self, Color32, CornerRadius, FontId, Stroke, TextStyle, vec2};
+use std::sync::{Arc, OnceLock};
 
-/// Indigo accent; selection, links, badges and bubbles derive from it.
-pub const ACCENT: Color32 = Color32::from_rgb(0x5a, 0x51, 0xe0);
+use eframe::egui::{self, FontFamily, epaint};
 
-/// macOS faces tried for proportional text, best first. egui's bundled fonts stay behind
-/// them for glyphs they lack, and entirely where none of the files exist (CI, Linux).
-const SYSTEM_FONT_FILES: [&str; 2] = [
-    "/System/Library/Fonts/HelveticaNeue.ttc",
-    "/System/Library/Fonts/SFNS.ttf",
+use super::tokens::{self, Direction, Tokens, Weight};
+
+const INTER: &[u8] = include_bytes!("../../assets/fonts/InterVariable.ttf");
+
+/// Every text face: weight, mono, font file. Inter is variable, so one file serves three.
+const FACES: [(Weight, bool, &[u8]); 5] = [
+    (Weight::Regular, false, INTER),
+    (Weight::Medium, false, INTER),
+    (Weight::Semibold, false, INTER),
+    (
+        Weight::Regular,
+        true,
+        include_bytes!("../../assets/fonts/JetBrainsMono-Regular.ttf"),
+    ),
+    (
+        Weight::Medium,
+        true,
+        include_bytes!("../../assets/fonts/JetBrainsMono-Medium.ttf"),
+    ),
 ];
 
-/// A bold macOS face, a file and its index in it, for [`bold_family`].
-const BOLD_FONT_FILE: (&str, u32) = ("/System/Library/Fonts/HelveticaNeue.ttc", 1);
-const BOLD_FAMILY_NAME: &str = "bold";
-
-/// macOS faces with arrows (`→`, `↓`) and dingbats (`✓`, `✗`) the text faces lack, tried last
-/// for proportional and monospace text.
+/// macOS faces with arrows (`→`, `↓`) and dingbats (`✓`, `✗`) the bundled faces lack, read at
+/// runtime and skipped where missing (CI, Linux). Monospace takes them reversed: Menlo keeps
+/// columns aligned.
 const SYMBOL_FONT_FILES: [&str; 2] = [
-    "/System/Library/Fonts/Menlo.ttc",
     "/System/Library/Fonts/Apple Symbols.ttf",
+    "/System/Library/Fonts/Menlo.ttc",
 ];
 
-/// Installs the fonts, image loaders and both theme styles on `ctx`.
+/// Installs the fonts and both theme styles in the default (Forge) palette.
 pub fn install(ctx: &egui::Context) {
     ctx.set_fonts(fonts());
-    ctx.set_style_of(egui::Theme::Dark, style(egui::Theme::Dark));
-    ctx.set_style_of(egui::Theme::Light, style(egui::Theme::Light));
+    apply(ctx, Direction::default());
 }
 
-/// egui's default fonts with a system face put first for proportional text, a symbol face
-/// last for both text families, plus the icon font.
+/// Switches both theme styles to `direction`; nothing when it is already installed. Needs
+/// [`install`]'s fonts: the styles name them.
+pub fn set_direction(ctx: &egui::Context, direction: Direction) {
+    if tokens::direction(ctx) != direction {
+        apply(ctx, direction);
+    }
+}
+
+fn apply(ctx: &egui::Context, direction: Direction) {
+    tokens::remember(ctx, direction);
+    for theme in [egui::Theme::Dark, egui::Theme::Light] {
+        let style = tokens::style(&Tokens::new(direction, theme == egui::Theme::Dark));
+        ctx.set_style_of(theme, style);
+    }
+    ctx.request_repaint();
+}
+
+/// The text families, each followed by the symbol faces, the regular icons (both before
+/// egui's emoji-icon-font, which shares their private-use codepoints) and egui's own fonts;
+/// plus the icon families.
 pub fn fonts() -> egui::FontDefinitions {
     let mut fonts = egui::FontDefinitions::default();
-    for path in SYSTEM_FONT_FILES {
-        let Ok(bytes) = std::fs::read(path) else {
-            continue;
-        };
+    let symbols = symbol_fonts();
+    for (path, bytes) in symbols {
         fonts
             .font_data
-            .insert("system".into(), egui::FontData::from_owned(bytes).into());
-        fonts
-            .families
-            .entry(egui::FontFamily::Proportional)
-            .or_default()
-            .insert(0, "system".into());
-        break;
+            .insert((*path).into(), egui::FontData::from_static(bytes).into());
     }
-    for path in SYMBOL_FONT_FILES {
-        let Ok(bytes) = std::fs::read(path) else {
-            continue;
-        };
-        fonts
-            .font_data
-            .insert(path.into(), egui::FontData::from_owned(bytes).into());
-        for family in [egui::FontFamily::Proportional, egui::FontFamily::Monospace] {
-            fonts.families.entry(family).or_default().push(path.into());
+    let egui_sans = fonts.families[&FontFamily::Proportional].clone();
+    let egui_mono = fonts.families[&FontFamily::Monospace].clone();
+    for (weight, mono, bytes) in FACES {
+        let name = tokens::face_name(weight, mono);
+        let mut data = egui::FontData::from_static(bytes);
+        if !mono {
+            let wght = match weight {
+                Weight::Regular => 400.0,
+                Weight::Medium => 500.0,
+                Weight::Semibold => 600.0,
+            };
+            data = data.tweak(epaint::text::FontTweak {
+                coords: epaint::text::VariationCoords::new([(*b"wght", wght), (*b"opsz", 14.0)]),
+                ..Default::default()
+            });
         }
+        fonts.font_data.insert(name.into(), Arc::new(data));
+        let paths = symbols.iter().map(|(path, _)| (*path).to_owned());
+        let (symbols, egui_chain): (Vec<_>, _) = if mono {
+            (paths.rev().collect(), &egui_mono)
+        } else {
+            (paths.collect(), &egui_sans)
+        };
+        let chain = std::iter::once(name.to_owned())
+            .chain(symbols)
+            .chain([super::icons::REGULAR_FONT.to_owned()])
+            .chain(egui_chain.iter().cloned())
+            .collect();
+        fonts.families.insert(tokens::family(weight, mono), chain);
     }
-    add_bold_font(&mut fonts);
     super::icons::add_font(&mut fonts);
     fonts
 }
 
-/// Adds the bold family: the bold face, then the proportional fonts (alone where the bold
-/// face is missing).
-fn add_bold_font(fonts: &mut egui::FontDefinitions) {
-    let mut chain = Vec::new();
-    let (path, index) = BOLD_FONT_FILE;
-    if let Ok(bytes) = std::fs::read(path) {
-        let mut data = egui::FontData::from_owned(bytes);
-        data.index = index;
-        fonts.font_data.insert("bold".into(), data.into());
-        chain.push("bold".to_owned());
-    }
-    chain.extend(
-        fonts
-            .families
-            .get(&egui::FontFamily::Proportional)
-            .cloned()
-            .unwrap_or_default(),
-    );
-    fonts
-        .families
-        .insert(egui::FontFamily::Name(BOLD_FAMILY_NAME.into()), chain);
+/// The symbol faces this machine has, read once per process; static so egui doesn't copy them.
+fn symbol_fonts() -> &'static [(&'static str, &'static [u8])] {
+    static FONTS: OnceLock<Vec<(&str, &[u8])>> = OnceLock::new();
+    FONTS.get_or_init(|| {
+        SYMBOL_FONT_FILES
+            .into_iter()
+            .filter_map(|path| {
+                let bytes = std::fs::read(path).ok()?;
+                Some((path, &*Box::leak(bytes.into_boxed_slice())))
+            })
+            .collect()
+    })
 }
 
-/// The font family for bold text; proportional on a context without [`fonts`] (e.g. headless
-/// tests).
-pub fn bold_family(ctx: &egui::Context) -> egui::FontFamily {
-    let family = egui::FontFamily::Name(BOLD_FAMILY_NAME.into());
-    if ctx.fonts(|f| f.definitions().families.contains_key(&family)) {
-        family
-    } else {
-        egui::FontFamily::Proportional
-    }
-}
-
-/// The style for one system theme: shared type, spacing and shape, themed palette.
-pub fn style(theme: egui::Theme) -> egui::Style {
-    let mut style = egui::Style::default();
-    style.visuals = match theme {
-        egui::Theme::Dark => dark(),
-        egui::Theme::Light => light(),
-    };
-    style.spacing.item_spacing = vec2(8.0, 6.0);
-    style.spacing.button_padding = vec2(10.0, 5.0);
-    style.spacing.interact_size.y = 24.0;
-    style.text_styles = [
-        (TextStyle::Heading, FontId::proportional(19.0)),
-        (TextStyle::Body, FontId::proportional(14.5)),
-        (TextStyle::Monospace, FontId::monospace(12.5)),
-        (TextStyle::Button, FontId::proportional(14.0)),
-        (TextStyle::Small, FontId::proportional(11.5)),
-    ]
-    .into();
-    style
-}
-
-fn dark() -> egui::Visuals {
-    let mut v = egui::Visuals::dark();
-    v.panel_fill = Color32::from_rgb(0x17, 0x17, 0x1f);
-    v.window_fill = Color32::from_rgb(0x1b, 0x1b, 0x24);
-    v.extreme_bg_color = Color32::from_rgb(0x0e, 0x0e, 0x15);
-    v.faint_bg_color = Color32::from_rgb(0x1e, 0x1e, 0x29);
-    v.selection.bg_fill = ACCENT;
-    v.selection.stroke = Stroke::new(1.0, Color32::from_rgb(0xea, 0xea, 0xf6));
-    v.hyperlink_color = Color32::from_rgb(0x9d, 0xa7, 0xff);
-    v.widgets.inactive.weak_bg_fill = Color32::from_rgb(0x26, 0x26, 0x33);
-    v.widgets.hovered.weak_bg_fill = Color32::from_rgb(0x30, 0x30, 0x40);
-    shape(&mut v);
-    v
-}
-
-fn light() -> egui::Visuals {
-    let mut v = egui::Visuals::light();
-    v.panel_fill = Color32::from_rgb(0xf7, 0xf7, 0xfa);
-    v.window_fill = Color32::from_rgb(0xfc, 0xfc, 0xfe);
-    v.extreme_bg_color = Color32::from_rgb(0xec, 0xec, 0xf2);
-    v.faint_bg_color = Color32::from_rgb(0xef, 0xef, 0xf4);
-    v.selection.bg_fill = ACCENT;
-    v.selection.stroke = Stroke::new(1.0, Color32::WHITE);
-    v.hyperlink_color = Color32::from_rgb(0x4a, 0x44, 0xb6);
-    v.widgets.inactive.weak_bg_fill = Color32::from_rgb(0xe6, 0xe6, 0xed);
-    v.widgets.hovered.weak_bg_fill = Color32::from_rgb(0xdd, 0xdd, 0xe7);
-    shape(&mut v);
-    v
-}
-
-/// Rounded corners shared by both palettes.
-fn shape(v: &mut egui::Visuals) {
-    for w in [
-        &mut v.widgets.noninteractive,
-        &mut v.widgets.inactive,
-        &mut v.widgets.hovered,
-        &mut v.widgets.active,
-        &mut v.widgets.open,
-    ] {
-        w.corner_radius = CornerRadius::same(8);
-    }
-    v.window_corner_radius = CornerRadius::same(10);
-    v.menu_corner_radius = CornerRadius::same(8);
+/// The font family for bold text (Inter 600); proportional on a context without [`fonts`]
+/// (e.g. headless tests).
+pub fn bold_family(ctx: &egui::Context) -> FontFamily {
+    tokens::family_or_proportional(ctx, tokens::family(Weight::Semibold, false))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::ui::tokens::Palette;
 
-    /// Both styles carry the accent, the type scale and the rounded shape.
+    fn installed() -> egui::Context {
+        let ctx = egui::Context::default();
+        install(&ctx);
+        ctx.run_ui(egui::RawInput::default(), |_| {})
+            .drop_without_applying_deltas();
+        ctx
+    }
+
+    fn accent(ctx: &egui::Context, theme: egui::Theme) -> egui::Color32 {
+        ctx.style_of(theme).visuals.selection.stroke.color
+    }
+
+    /// Both theme styles come from the Forge tokens, at 13 pt Inter for UI text.
     #[test]
-    fn styles_share_type_and_accent() {
-        for theme in [egui::Theme::Dark, egui::Theme::Light] {
-            let style = style(theme);
-            assert_eq!(style.visuals.selection.bg_fill, ACCENT);
+    fn install_styles_both_themes_in_forge() {
+        let ctx = installed();
+        assert_eq!(tokens::direction(&ctx), Direction::Forge);
+        for (theme, dark) in [(egui::Theme::Dark, true), (egui::Theme::Light, false)] {
+            let p = Palette::of(Direction::Forge, dark);
+            let style = ctx.style_of(theme);
+            assert_eq!(style.visuals.panel_fill, p.panel);
+            assert_eq!(accent(&ctx, theme), p.accent_text);
+            // Checkbox boxes and slider rails would vanish on windows and panes.
+            let strong = style.visuals.widgets.inactive.bg_fill;
+            assert_ne!(strong, style.visuals.window_fill);
+            assert_ne!(strong, style.visuals.panel_fill);
             assert_eq!(
-                style.text_styles[&TextStyle::Body],
-                FontId::proportional(14.5)
-            );
-            assert_eq!(
-                style.visuals.widgets.inactive.corner_radius,
-                CornerRadius::same(8)
+                style.text_styles[&egui::TextStyle::Body],
+                egui::FontId::new(13.0, tokens::family(Weight::Regular, false))
             );
         }
     }
 
-    /// Installing on a fresh context styles both themes and keeps fallback fonts, whether
-    /// or not a system face exists on this machine.
     #[test]
-    fn install_applies_to_context() {
-        let ctx = egui::Context::default();
+    fn set_direction_switches_both_styles() {
+        let ctx = installed();
+        set_direction(&ctx, Direction::Graphite);
+        assert_eq!(tokens::direction(&ctx), Direction::Graphite);
+        for (theme, dark) in [(egui::Theme::Dark, true), (egui::Theme::Light, false)] {
+            let graphite = Palette::of(Direction::Graphite, dark);
+            assert_eq!(accent(&ctx, theme), graphite.accent_text);
+            assert_eq!(ctx.style_of(theme).visuals.panel_fill, graphite.panel);
+        }
+        // Installing again resets the palette (an example swaps egui's stock style in and out).
         install(&ctx);
+        let forge = Palette::of(Direction::Forge, true);
+        assert_eq!(accent(&ctx, egui::Theme::Dark), forge.accent_text);
+    }
+
+    /// Every family the styles and icons name exists, and Inter's weights really differ
+    /// (the `wght` coordinates apply to the one variable file).
+    #[test]
+    fn fonts_define_every_family_and_weight() {
+        let ctx = installed();
+        let width = |weight| {
+            ctx.fonts_mut(|f| {
+                f.layout_no_wrap(
+                    "Stronghold design".into(),
+                    egui::FontId::new(13.0, tokens::family(weight, false)),
+                    egui::Color32::WHITE,
+                )
+                .size()
+                .x
+            })
+        };
+        let families = ctx.fonts(|f| f.definitions().families.clone());
+        for weight in [Weight::Regular, Weight::Medium, Weight::Semibold] {
+            for mono in [false, true] {
+                assert!(families.contains_key(&tokens::family(weight, mono)));
+            }
+        }
+        for (base, face) in [
+            (FontFamily::Proportional, "inter-400"),
+            (FontFamily::Monospace, "mono-400"),
+        ] {
+            assert_eq!(
+                families[&base][0], face,
+                "{base:?} leads with the bundled face"
+            );
+        }
+        assert_eq!(bold_family(&ctx), tokens::family(Weight::Semibold, false));
+        assert!(width(Weight::Regular) < width(Weight::Medium));
+        assert!(width(Weight::Medium) < width(Weight::Semibold));
+        // A context that ran without `install` (fonts exist only after a first frame).
+        let bare = egui::Context::default();
+        bare.run_ui(egui::RawInput::default(), |_| {})
+            .drop_without_applying_deltas();
+        assert_eq!(bold_family(&bare), FontFamily::Proportional);
+        assert_eq!(tokens::ty::LABEL.resolve(&ctx), tokens::ty::LABEL.id());
         assert_eq!(
-            ctx.style_of(egui::Theme::Dark).visuals.selection.bg_fill,
-            ACCENT
+            tokens::ty::LABEL.resolve(&bare),
+            egui::FontId::proportional(13.0)
         );
         assert_eq!(
-            ctx.style_of(egui::Theme::Light).visuals.selection.bg_fill,
-            ACCENT
+            tokens::ty::MONO.resolve(&bare),
+            egui::FontId::monospace(12.5)
         );
+    }
+
+    /// The symbol faces stay behind the text faces, whether or not they exist on this machine.
+    #[test]
+    fn symbols_draw_where_the_system_has_them() {
+        let ctx = installed();
         let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
             ui.label("themed");
             // On macOS; elsewhere none of the files exist.

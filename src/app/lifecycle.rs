@@ -234,7 +234,7 @@ impl StrongholdApp {
         if !forced.is_empty() {
             message.push_str(&format!("\nLeft despite: {}", forced.join("; ")));
         }
-        // The report notification covers a clean Lorekeeper finish.
+        // The drain notice covers a clean Lorekeeper finish.
         let reported = lorekeeper_reported(
             self.lorekeeper.session.saved.as_ref(),
             node.terminal_handle.as_deref(),
@@ -446,15 +446,8 @@ mod tests {
         let reports = dir.path().join("lorekeeper/reports");
         std::fs::create_dir_all(&reports).unwrap();
         let report = crate::lorekeeper::report::Report {
-            checked: 0,
-            kept: 0,
-            updated: 0,
-            superseded: 0,
-            merged: 0,
-            deleted: 0,
-            flagged: 0,
             dry_run: true,
-            items: vec![],
+            ..Default::default()
         };
         let mut persisted =
             crate::lorekeeper::report::persist(&reports, &saved, "lorekeeper", report).unwrap();
