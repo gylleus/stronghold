@@ -50,6 +50,10 @@ Today `SlackChannel` owns the `Inbox`, and the worker thread polls only Slack.
     first `:`.
   - `ts`: the message's `internalDate`, written Slack-style (`seconds.micros`). Inbox order,
     dedupe and ask keys keep working.
+  - `thread_ts`: the `ts` of the Gmail thread's first message, or `None` on that message
+    itself, as with a Slack root. Every message in a thread then groups under one root for
+    `Inbox::thread`, ask keys and the approval card's history. The poller reads the thread's
+    first message once and caches it per thread.
   - `user`: the sender address. `user_name`: the display name.
   - `text`: the plain-text body, with quoted history trimmed and capped at 20k characters.
   - `permalink`: the Gmail web link for the thread.
@@ -254,7 +258,15 @@ they appear there. This campaign adds:
 - the recipient line (To/Cc/Subject) and a source badge,
 - the Filtered email list as a "handled, hidden by default" section.
 
-Email UI lands after Orrin's slices, using its components.
+Email UI lands after Orrin's slices, using its components. Orrin's plan (tentative until Karl
+approves its mockups) gives the integration points:
+
+- `src/attention/needs.rs` builds the needs-Karl items from Draft, EnvoyItem, Request and
+  reports, with no Slack fields.
+- `src/ui/envoy/approval.rs` has `source_badge(channel_kind)` and
+  `recipient_lines(draft, inbox)`. S4 adds their `"gmail"` arm (To, Cc and Subject from the
+  draft envelope) with no layout change.
+- The History tab holds a hook where the Filtered email list mounts.
 
 ## 8. Slices (phase 2)
 
