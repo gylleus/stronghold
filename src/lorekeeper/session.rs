@@ -20,7 +20,7 @@ const READ_TOOLS: &[&str] = &[
     "list_directory",
     "build_context",
 ];
-const WRITE_TOOLS: &[&str] = &["edit_note", "write_note", "delete_note", "move_note"];
+const WRITE_TOOLS: &[&str] = &["edit_note", "write_note", "delete_note"];
 
 #[derive(Debug, Clone)]
 pub struct Paths {
@@ -92,7 +92,7 @@ pub fn load(root: &Path) -> Result<Option<Saved>> {
     }
 }
 
-/// Serializes drain steps and launches across the app, the CLI and the MCP server.
+/// Serializes drain steps and launches across processes.
 pub(super) fn lock(root: &Path) -> Result<File> {
     std::fs::create_dir_all(root)?;
     Ok(OpenOptions::new()
@@ -331,15 +331,9 @@ pub(super) fn new_run_id() -> Result<String> {
     ))
 }
 
-/// Launches one drain session. The caller holds [`lock`] and took the drain's snapshot.
-pub(super) fn launch(
-    paths: &Paths,
-    settings: &Settings,
-    run_id: String,
-    batch: &[String],
-    session: usize,
-    snapshot: PathBuf,
-) -> Result<Saved> {
+/// Launches the drain's latest session. The caller holds [`lock`] and saved the drain.
+pub(super) fn launch(paths: &Paths, drain: &super::drain::Drain) -> Result<Saved> {
+    let settings = &drain.settings;
     validate(settings)?;
     let root = paths.root();
     let old = load(&root)?;
@@ -379,18 +373,27 @@ pub(super) fn launch(
     }
     std::fs::write(paths.data.join("lorekeeper-system-prompt.md"), prompt)?;
     let mut saved = Saved {
-        run_id,
+        run_id: drain
+            .run_id
+            .clone()
+            .context("Drain session has no run id")?,
         handle: None,
         mode: settings.mode,
-        snapshot,
+        snapshot: drain.snapshot.clone().unwrap_or_default(),
         started_ms: now,
     };
+    let dry_run = settings.mode == Mode::DryRun;
     let plan = plan(
         &backend.catalog().map_err(anyhow::Error::msg)?,
         paths,
         &saved,
         settings,
-        crate::playbook::lorekeeper_launch_prompt(settings.mode == Mode::DryRun, batch, session),
+        crate::playbook::lorekeeper_launch_prompt(
+            dry_run,
+            &drain.current,
+            drain.sessions,
+            if dry_run { &drain.cores } else { &[] },
+        ),
         &tools,
     )?;
     super::write_json(&root.join("session.json"), &saved)?;

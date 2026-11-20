@@ -26,7 +26,7 @@ impl Draft {
 }
 
 pub(super) fn section(pane: &mut SettingsPane, ui: &mut egui::Ui) {
-    ui.label("The Lorekeeper verifies, folds and forgets Ledger entries. Each run is a drain: sessions one after another, each with a batch of due entries, until nothing is due.");
+    ui.label("The Lorekeeper tends Ledger entries in drains: one session per batch of due entries, until nothing is due or Max sessions is reached.");
     egui::Grid::new("lorekeeper_settings")
         .num_columns(2)
         .show(ui, |ui| {

@@ -34,7 +34,7 @@ pub fn definitions() -> Vec<Value> {
             "annotations":{"readOnlyHint":true,"destructiveHint":false,"idempotentHint":true}
         }),
         json!({
-            "name":"lorekeeper_index", "description":"Every Ledger entry as one columnar row (names in columns): path, type, core, volatile, idle_days, opens (by sessions other than its filers and the Lorekeeper), top3_hits (sessions that saw it among a search's first 3 results), verify_due, forget_due. work_list is this session's batch in full detail (work_list_columns). folder returns that folder's rows in full detail; due_only keeps rows due for this drain. Dates are YYYY-MM-DD; null means none.",
+            "name":"lorekeeper_index", "description":"Every Ledger entry as one row; column names are in columns. opens excludes the entry's filers and the Lorekeeper; top3_hits counts sessions that saw it among a search's first 3 results. work_list is your batch in full detail. folder returns that folder's rows in full detail; due_only keeps due rows. Dates are YYYY-MM-DD; null means none.",
             "inputSchema":{"type":"object","additionalProperties":false,"properties":{
                 "folder":{"type":"string","maxLength":200}, "due_only":{"type":"boolean"}
             }},
@@ -58,7 +58,7 @@ fn index(root: &std::path::Path, run_id: &str, args: &Value) -> anyhow::Result<S
     let today = jiff::Timestamp::now().to_zoned(tz.clone()).date();
     let rows = super::index::load(root, &ledger, today, &tz)?;
     let batch = super::drain::load(root)?
-        .filter(|d| d.active() && d.run_id.as_deref() == Some(run_id))
+        .filter(|d| d.run_id.as_deref() == Some(run_id))
         .map(|d| d.current)
         .unwrap_or_default();
     let payload =

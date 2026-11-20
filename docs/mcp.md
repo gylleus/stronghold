@@ -638,7 +638,7 @@ Every Lorekeeper run is a **drain**. Stronghold takes one Ledger snapshot, then 
 sessions one after another. Each session gets a batch of due entries (Settings → Lorekeeper
 → **Batch**, default 40). The drain continues until nothing is due or it reaches **Max
 sessions** (default 20). A session that ends without a report, or a failed launch, stops the
-drain. The work list puts forget-due entries first, then never-reviewed loose entries, then
+drain. The work list puts forget-due entries first, then never-reviewed non-core entries, then
 other verify-due entries. Within each group, entries are ordered by folder and title. A path
 is handed out once per drain, so a dry-run drain ends. The drain state is kept in
 `lorekeeper/drain.json`, so it survives a restart. **Stop drain** lets the current session
@@ -647,7 +647,7 @@ finish and starts no further one.
 The Lorekeeper's due rules use two records under `lorekeeper/` in the app data directory:
 - `ledger-usage.json`: opens and top-3 search hits per entry. A background thread indexes
   them from Claude transcripts and Codex rollouts every 10 minutes, and again before each
-  session. Use by an entry's filer sessions and by Lorekeeper sessions does not count.
+  session. Sessions that wrote an entry, and Lorekeeper sessions, don't count toward its use.
 - `reviews.json`: each entry's last LIVE review, taken from the reports.
 
 The Lorekeeper-only tool `lorekeeper_index` serves both records as one columnar row per
@@ -663,7 +663,7 @@ running Stronghold app and returns `starting`; this is not a completed maintenan
 Settings → Lorekeeper → **Run now** uses saved preferences, even when scheduling is Off.
 It is disabled with a reason while a drain is in progress. The section shows drain progress
 and the last run's local time and result, including launch failures. The Ledger panel's
-**Tend the Ledger** button uses the same path. Launches still require the snapshot and the
+**Tend the Ledger** button uses the same path. Launches require the drain's snapshot and the
 exclusive launch lock. Inspector already has **Inspect now** in its settings.
 
 A manual run leaves the next scheduled deadline unchanged, including after restarting

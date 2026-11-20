@@ -63,7 +63,7 @@ pub fn scan(dir: &Path) -> Shelf {
     Shelf { count, newest }
 }
 
-/// Every `.md` file below `dir` with its mtime in ms; hidden files, folders and symlinks skipped.
+/// Every `.md` file below `dir` with its mtime in ms; skips hidden names and symlinks.
 pub(crate) fn collect(dir: &Path, out: &mut Vec<(PathBuf, i64)>) {
     let Ok(items) = std::fs::read_dir(dir) else {
         return;
@@ -122,7 +122,13 @@ pub(crate) fn frontmatter(text: &str, key: &str) -> Option<String> {
         let Some(first) = line.strip_prefix(key).and_then(|l| l.strip_prefix(':')) else {
             continue;
         };
-        let mut value = first.trim().to_owned();
+        let first = first.trim();
+        let block = ["|", ">", "|-", ">-", "|+", ">+"].contains(&first);
+        let mut value = if block {
+            String::new()
+        } else {
+            first.to_owned()
+        };
         while let Some(more) = lines.next_if(|l| l.starts_with([' ', '\t'])) {
             value.push(' ');
             value.push_str(more.trim());
@@ -229,6 +235,21 @@ mod tests {
             .unwrap()
             .set_modified(at)
             .unwrap();
+    }
+
+    #[test]
+    fn frontmatter_joins_folded_values_and_removes_quotes() {
+        for (value, expected) in [
+            ("plain value\n  continued", "plain value continued"),
+            ("'it''s: quoted\n  and folded'", "it's: quoted and folded"),
+            ("\"say \\\"hi\\\"\"", "say \"hi\""),
+            (">-\n  block\n  scalar", "block scalar"),
+        ] {
+            let text = format!("---\ntitle: {value}\ntypes: x\ntype: finding\n---\nbody");
+            assert_eq!(frontmatter(&text, "title").as_deref(), Some(expected));
+            assert_eq!(frontmatter(&text, "type").as_deref(), Some("finding"));
+        }
+        assert_eq!(frontmatter("title: no fence", "title"), None);
     }
 
     #[test]

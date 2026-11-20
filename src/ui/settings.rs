@@ -156,7 +156,6 @@ pub struct SettingsPane {
     pub lorekeeper_busy: bool,
     pub lorekeeper_last: Option<crate::schedule::Run>,
     pub lorekeeper_error: Option<String>,
-    /// The current or last drain's progress line.
     pub lorekeeper_drain: Option<String>,
     pub lorekeeper_draining: bool,
     pub stop_lorekeeper_drain: bool,

@@ -363,7 +363,8 @@ fn lorekeeper_launch_states_mode_batch_session_date_and_finish_contract() {
     let batch = ["repo/a.md".to_owned(), "repo/B. b.md".to_owned()];
     for (dry_run, mode) in [(true, "DRY RUN"), (false, "LIVE")] {
         for (n, session) in [(0, 1), (1, 2), (2, 20)] {
-            let prompt = lorekeeper_launch_prompt(dry_run, &batch[..n], session);
+            let prompt = lorekeeper_launch_prompt(dry_run, &batch[..n], session, &[]);
+            assert!(!prompt.contains("proposed earlier"), "{prompt}");
             assert!(prompt.contains(mode), "{prompt}");
             assert!(
                 prompt.contains(&format!("session {session} of the drain")),
@@ -371,7 +372,7 @@ fn lorekeeper_launch_states_mode_batch_session_date_and_finish_contract() {
             );
             assert!(prompt.contains("lorekeeper_index"), "{prompt}");
             assert!(
-                prompt.contains(&format!("Your batch, {n} entries:")),
+                prompt.contains(&format!("budget, {n} entries:")),
                 "{prompt}"
             );
             for path in &batch[..n] {
@@ -397,6 +398,14 @@ fn lorekeeper_launch_states_mode_batch_session_date_and_finish_contract() {
             assert!(prompt.contains("approval trivial"), "{prompt}");
         }
     }
+    let prompt = lorekeeper_launch_prompt(true, &batch, 2, &["core/topic.md".to_owned()]);
+    assert!(
+        prompt.contains(
+            "\n- repo/B. b.md\n\nCore entries proposed earlier in this drain, fold into \
+             these:\n- core/topic.md\n\nToday: "
+        ),
+        "{prompt}"
+    );
 }
 
 #[test]

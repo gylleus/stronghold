@@ -102,15 +102,15 @@ pub fn entries(ledger: &Path) -> Vec<Entry> {
 
 /// Maps the lowercased identifiers agents use to entry indexes: a rel path with or without
 /// `.md`, a file name without it, a title, `folder/title`, or an external_id learned from
-/// search results.
+/// search results. A key two entries share credits both, so neither looks unused.
 pub struct Resolver<'a> {
-    keys: HashMap<String, usize>,
+    keys: HashMap<String, Vec<usize>>,
     ids: &'a BTreeMap<String, String>,
 }
 
 impl<'a> Resolver<'a> {
     pub fn new(entries: &[Entry], ids: &'a BTreeMap<String, String>) -> Self {
-        let mut keys = HashMap::new();
+        let mut keys: HashMap<String, Vec<usize>> = HashMap::new();
         for (i, e) in entries.iter().enumerate() {
             let path = e.path.to_lowercase();
             let title = e.title.to_lowercase();
@@ -122,17 +122,21 @@ impl<'a> Resolver<'a> {
                 title,
                 path.clone(),
             ] {
-                keys.entry(key).or_insert(i);
+                let found = keys.entry(key).or_default();
+                if found.last() != Some(&i) {
+                    found.push(i);
+                }
             }
         }
         Self { keys, ids }
     }
 
-    pub fn resolve(&self, ident: &str) -> Option<usize> {
-        if let Some(i) = self.keys.get(ident) {
-            return Some(*i);
-        }
-        self.keys.get(&self.ids.get(ident)?.to_lowercase()).copied()
+    pub fn resolve(&self, ident: &str) -> Vec<usize> {
+        let found = self.keys.get(ident).or_else(|| {
+            let title = self.ids.get(ident)?;
+            self.keys.get(&title.to_lowercase())
+        });
+        found.cloned().unwrap_or_default()
     }
 }
 
@@ -155,7 +159,7 @@ pub struct Row {
     pub idle_days: i64,
     pub verify_due: bool,
     pub forget_due: bool,
-    /// Work-list priority: 1 forget-due, 2 never-reviewed loose, 3 verify-due.
+    /// Work-list priority: 1 forget-due, 2 never-reviewed non-core, 3 verify-due.
     pub tier: Option<u8>,
 }
 
@@ -213,7 +217,7 @@ fn row(e: &Entry, used: EntryUse, review: Option<&Review>, today: Date, tz: &Tim
         _ => 90,
     };
     let forget_due = !core && !hold && idle_days >= forget_after;
-    // A candidate reviewed after it became forget-due was kept; it waits until due again.
+    // Reviewed after becoming forget-due means kept; it waits until verify-due.
     let kept =
         !changed && reviewed.is_some_and(|d| idle_from.is_none_or(|f| days(f, d) >= forget_after));
     let tier = if forget_due && (!kept || verify_due) {
@@ -249,7 +253,35 @@ fn row(e: &Entry, used: EntryUse, review: Option<&Review>, today: Date, tz: &Tim
 pub fn load(root: &Path, ledger: &Path, today: Date, tz: &TimeZone) -> anyhow::Result<Vec<Row>> {
     let usage = Usage::load(root)?;
     let reviews = super::reviews::load(root)?;
-    Ok(rows(&entries(ledger), &usage, &reviews, today, tz))
+    let mut entries = entries(ledger);
+    first_seen(root, &mut entries)?;
+    Ok(rows(&entries, &usage, &reviews, today, tz))
+}
+
+/// basic-memory replaces a file on every edit, resetting its birth time, so an entry's creation
+/// is the birth time first seen for its path, kept in `created.json`.
+fn first_seen(root: &Path, entries: &mut [Entry]) -> anyhow::Result<()> {
+    std::fs::create_dir_all(root)?;
+    let lock = std::fs::OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .open(root.join("created.lock"))?;
+    lock.lock()?;
+    let path = root.join("created.json");
+    let mut seen: BTreeMap<String, i64> = match std::fs::read(&path) {
+        Ok(bytes) => serde_json::from_slice(&bytes)?,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => BTreeMap::new(),
+        Err(e) => return Err(e.into()),
+    };
+    let before = seen.len();
+    for e in entries.iter_mut() {
+        e.created_ms = *seen.entry(e.path.clone()).or_insert(e.created_ms);
+    }
+    if seen.len() != before {
+        super::write_json(&path, &seen)?;
+    }
+    Ok(())
 }
 
 /// Due paths not yet `handed` out: by tier, then folder, then title, so related entries share
@@ -307,8 +339,7 @@ impl Row {
     }
 }
 
-/// The `lorekeeper_index` result: columnar rows (full detail with a `folder`), and the batch in
-/// full detail.
+/// Columnar rows (full detail with a `folder`) plus the batch in full detail.
 pub fn payload(
     rows: &[Row],
     today: Date,
@@ -634,8 +665,26 @@ mod tests {
             "repo/long: title that 'folds' onto a second line",
             "uuid-1",
         ] {
-            assert_eq!(resolver.resolve(ident), Some(0), "{ident}");
+            assert_eq!(resolver.resolve(ident), [0], "{ident}");
         }
-        assert_eq!(resolver.resolve("other"), None);
+        assert!(resolver.resolve("other").is_empty());
+        let mut twin = got[0].clone();
+        twin.path = "other/Long- title.md".into();
+        twin.folder = "other".into();
+        let both = [got[0].clone(), twin];
+        let resolver = Resolver::new(&both, &ids);
+        assert_eq!(resolver.resolve("uuid-1"), [0, 1]);
+        assert_eq!(resolver.resolve("other/long- title"), [1]);
+
+        let root = dir.path().join("data");
+        let mut first = both.to_vec();
+        first_seen(&root, &mut first).unwrap();
+        let mut edited = both.to_vec();
+        edited[0].created_ms += 86_400_000;
+        first_seen(&root, &mut edited).unwrap();
+        assert_eq!(
+            edited[0].created_ms, first[0].created_ms,
+            "kept across rewrites"
+        );
     }
 }

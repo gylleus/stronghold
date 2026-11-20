@@ -1,6 +1,5 @@
-//! A drain: one Ledger snapshot, then Lorekeeper sessions one after another, each with a batch
-//! from the work list, until nothing is due or the session cap is reached. The state lives on
-//! disk, so a restart resumes it and a DRY RUN drain ends once every due path was handed out.
+//! A drain: one Ledger snapshot, then one Lorekeeper session per batch until nothing is due or
+//! the cap; its state on disk survives restarts.
 
 use super::session::{self, Paths, Saved};
 use super::{Mode, Settings, index, reviews, usage};
@@ -22,6 +21,9 @@ pub struct Drain {
     /// The latest session's batch and run id, saved before it launches.
     pub current: Vec<String>,
     pub run_id: Option<String>,
+    /// Core entries earlier sessions created; a DRY RUN's exist only as proposals.
+    #[serde(default)]
+    pub cores: Vec<String>,
     pub ended: Option<Ended>,
 }
 
@@ -36,23 +38,27 @@ impl Drain {
         self.ended.is_none()
     }
 
-    /// One line for Settings.
+    /// Status line: mode, sessions and entries handed out.
     pub fn progress(&self) -> String {
         let mode = match self.settings.mode {
             Mode::DryRun => "dry run",
             Mode::Live => "live",
         };
         let done = format!(
-            "{} of at most {} sessions, {} entries handed out",
+            "{} of at most {} sessions, {} handed out",
             self.sessions,
             self.settings.max_sessions,
-            self.handed.len()
+            entries(self.handed.len())
         );
         match &self.ended {
             None => format!("Drain running ({mode}): {done}."),
             Some(ended) => format!("Last drain ({mode}) {}: {done}.", ended.reason),
         }
     }
+}
+
+fn entries(n: usize) -> String {
+    format!("{n} {}", if n == 1 { "entry" } else { "entries" })
 }
 
 pub fn load(root: &Path) -> Result<Option<Drain>> {
@@ -68,9 +74,9 @@ fn end(root: &Path, mut drain: Drain, reason: String) -> Result<()> {
     crate::schedule::Run {
         at_ms,
         summary: format!(
-            "Lorekeeper drain {reason} after {} sessions and {} entries",
+            "Lorekeeper drain {reason} after {} sessions and {}",
             drain.sessions,
-            drain.handed.len()
+            entries(drain.handed.len())
         ),
     }
     .append(&root.join("runs.jsonl"))?;
@@ -94,18 +100,9 @@ fn launch_next(paths: &Paths, mut drain: Drain, work: Vec<String>) -> Result<Opt
     drain.sessions += 1;
     drain.current = work.into_iter().take(drain.settings.batch).collect();
     drain.handed.extend(drain.current.iter().cloned());
-    let run_id = session::new_run_id()?;
-    drain.run_id = Some(run_id.clone());
+    drain.run_id = Some(session::new_run_id()?);
     super::write_json(&root.join(FILE), &drain)?;
-    let snapshot = drain.snapshot.clone().unwrap_or_default();
-    match session::launch(
-        paths,
-        &drain.settings,
-        run_id,
-        &drain.current,
-        drain.sessions,
-        snapshot,
-    ) {
+    match session::launch(paths, &drain) {
         Ok(saved) => Ok(Some(saved)),
         Err(e) => {
             end(&root, drain, format!("stopped: launch failed: {e:#}"))?;
@@ -114,7 +111,7 @@ fn launch_next(paths: &Paths, mut drain: Drain, work: Vec<String>) -> Result<Opt
     }
 }
 
-/// Starts a drain for Run now, the schedule or the CLI. None when nothing is due.
+/// Starts a drain; None when nothing is due.
 pub fn start(paths: &Paths, settings: &Settings) -> Result<Option<Saved>> {
     ensure!(
         (1..=200).contains(&settings.batch),
@@ -140,6 +137,7 @@ pub fn start(paths: &Paths, settings: &Settings) -> Result<Option<Saved>> {
         handed: BTreeSet::new(),
         current: Vec::new(),
         run_id: None,
+        cores: Vec::new(),
         ended: None,
     };
     let work = due(paths, &usage::Sources::new(&paths.ledger), &drain.handed)?;
@@ -160,29 +158,65 @@ pub fn start(paths: &Paths, settings: &Settings) -> Result<Option<Saved>> {
 pub fn resume(paths: &Paths) -> Result<Option<Saved>> {
     let root = paths.root();
     let guard = session::lock(&root)?;
-    ensure!(guard.try_lock().is_ok(), "Lorekeeper is already starting");
-    let Some(drain) = load(&root)?.filter(Drain::active) else {
+    // Another process is stepping or stopping the drain; the next tick looks again.
+    if guard.try_lock().is_err() {
+        return Ok(None);
+    }
+    let Some(mut drain) = load(&root)?.filter(Drain::active) else {
         return Ok(None);
     };
-    let reported = drain
-        .run_id
-        .as_ref()
-        .is_some_and(|run| root.join("reports").join(format!("{run}.json")).exists());
-    if !reported {
-        let reason = format!("stopped: session {} filed no report", drain.sessions);
-        end(&root, drain, reason)?;
-        return Ok(None);
+    // Ending on any error keeps the app from retrying a broken step every tick.
+    match next(paths, &mut drain) {
+        Ok(Ok(work)) => launch_next(paths, drain, work),
+        Ok(Err(reason)) => end(&root, drain, reason).map(|()| None),
+        Err(e) => {
+            end(&root, drain, format!("stopped: {e:#}"))?;
+            Err(e)
+        }
     }
+}
+
+/// The next batch's work list, or why the drain ends.
+fn next(paths: &Paths, drain: &mut Drain) -> Result<std::result::Result<Vec<String>, String>> {
+    let Some(run) = drain.run_id.clone() else {
+        return Ok(Err(format!(
+            "stopped: session {} filed no report",
+            drain.sessions
+        )));
+    };
+    let report = paths.root().join("reports").join(format!("{run}.json"));
+    if !report.exists() {
+        return Ok(Err(format!(
+            "stopped: session {} filed no report",
+            drain.sessions
+        )));
+    }
+    absorb(drain, &std::fs::read(report)?)?;
     if drain.sessions >= drain.settings.max_sessions {
-        end(&root, drain, "reached its session cap".into())?;
-        return Ok(None);
+        return Ok(Err("reached its session cap".into()));
     }
     let work = due(paths, &usage::Sources::new(&paths.ledger), &drain.handed)?;
-    if work.is_empty() {
-        end(&root, drain, "finished: nothing left due".into())?;
-        return Ok(None);
+    Ok(if work.is_empty() {
+        Err("finished: nothing left due".into())
+    } else {
+        Ok(work)
+    })
+}
+
+/// Marks every path a session reported as handed, so cluster members it pulled in are not
+/// handed out again, and keeps the core entries it created. Read untyped to accept any action.
+fn absorb(drain: &mut Drain, report: &[u8]) -> Result<()> {
+    let saved: serde_json::Value = serde_json::from_slice(report)?;
+    for item in saved["report"]["items"].as_array().into_iter().flatten() {
+        let Some(path) = item["path"].as_str() else {
+            continue;
+        };
+        drain.handed.insert(path.to_owned());
+        if item["action"] == "core_create" && !drain.cores.iter().any(|c| c == path) {
+            drain.cores.push(path.to_owned());
+        }
     }
-    launch_next(paths, drain, work)
+    Ok(())
 }
 
 /// Lets the running session finish but starts no further one.
@@ -219,7 +253,7 @@ pub fn plan(paths: &Paths, batch: usize) -> Result<serde_json::Value> {
         .values()
         .filter(|t| !t.lorekeeper)
         .flat_map(|t| t.uses.keys())
-        .filter(|ident| resolver.resolve(ident).is_none())
+        .filter(|ident| resolver.resolve(ident).is_empty())
         .collect();
     let count = |f: fn(&index::Row) -> u32| rows.iter().filter(|r| f(r) > 0).count();
     let sum = |f: fn(&index::Row) -> u32| rows.iter().map(f).sum::<u32>();
@@ -261,6 +295,7 @@ mod tests {
             handed: handed.iter().map(|s| s.to_string()).collect(),
             current: Vec::new(),
             run_id: Some("00000000000000000007".into()),
+            cores: Vec::new(),
             ended: None,
         }
     }
@@ -282,7 +317,7 @@ mod tests {
             crate::schedule::Run::load_last(&root.join("runs.jsonl"))
                 .unwrap()
                 .summary,
-            "Lorekeeper drain finished: nothing left due after 2 sessions and 1 entries"
+            "Lorekeeper drain finished: nothing left due after 2 sessions and 1 entry"
         );
         stop(root).unwrap();
         assert_eq!(
@@ -316,13 +351,32 @@ mod tests {
         capped.settings.max_sessions = 20;
         super::super::write_json(&root.join(FILE), &capped).unwrap();
         std::fs::create_dir_all(root.join("reports")).unwrap();
-        std::fs::write(root.join("reports/00000000000000000007.json"), "{}").unwrap();
+        let report = serde_json::json!({"report": {"items": [
+            {"path": "repo/b.md", "action": "keep"},
+            {"path": "core/topic.md", "action": "core_create"},
+        ]}});
+        std::fs::write(
+            root.join("reports/00000000000000000007.json"),
+            report.to_string(),
+        )
+        .unwrap();
         assert!(resume(&p).unwrap().is_none());
+        let ended = load(&root).unwrap().unwrap();
+        assert_eq!(ended.ended.unwrap().reason, "reached its session cap");
         assert_eq!(
-            load(&root).unwrap().unwrap().ended.unwrap().reason,
-            "reached its session cap"
+            ended.handed.iter().collect::<Vec<_>>(),
+            ["core/topic.md", "repo/a.md", "repo/b.md"]
         );
+        assert_eq!(ended.cores, ["core/topic.md"]);
         assert!(resume(&p).unwrap().is_none(), "ended drains stay ended");
+
+        let mut broken = drain(1, &[]);
+        broken.run_id = Some("00000000000000000008".into());
+        super::super::write_json(&root.join(FILE), &broken).unwrap();
+        std::fs::write(root.join("reports/00000000000000000008.json"), "not json").unwrap();
+        assert!(resume(&p).is_err());
+        let ended = load(&root).unwrap().unwrap().ended.unwrap();
+        assert!(ended.reason.starts_with("stopped: "), "{}", ended.reason);
     }
 
     #[test]
@@ -330,7 +384,6 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let p = paths(dir.path());
         std::fs::create_dir_all(&p.ledger).unwrap();
-        // An empty Ledger and transcript roots that do not exist: nothing to read, nothing due.
         let sources = usage::Sources {
             claude: dir.path().join("claude"),
             codex: dir.path().join("codex"),

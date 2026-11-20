@@ -43,6 +43,10 @@ fn record(reviews: &mut Reviews, ledger: &Path, saved: &SavedReport) {
         return;
     }
     for item in &saved.report.items {
+        // The playbook files a failed action as a keep whose reason says so; it stays due.
+        if item.reason.trim_start().starts_with("failed ") {
+            continue;
+        }
         if reviews
             .get(&item.path)
             .is_some_and(|r| r.at_ms >= saved.at_ms)
@@ -167,6 +171,10 @@ mod tests {
             (20, "unverifiable")
         );
         assert!(recorded.mtime_ms > 0);
+        let mut failed = saved(30, false, &[("repo/a.md", Action::Keep)]);
+        failed.report.items[0].reason = "failed update: edit_note refused".into();
+        apply(&root, &ledger, &failed).unwrap();
+        assert_eq!(load(&root).unwrap()["repo/a.md"], recorded, "failed action");
         apply(
             &root,
             &ledger,

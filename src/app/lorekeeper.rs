@@ -18,7 +18,6 @@ pub struct AppLorekeeper {
     pub session: Session,
     pub reports: Watch,
     pub drain: Option<Drain>,
-    /// The drain's line for Settings, refreshed with it.
     pub progress: Option<String>,
     root: PathBuf,
     schedule: Schedule,
@@ -62,7 +61,11 @@ impl AppLorekeeper {
                 self.progress = drain.as_ref().map(Drain::progress);
                 self.drain = drain;
             }
-            Err(e) => self.session.error = Some(format!("Cannot read the drain: {e:#}")),
+            Err(e) => {
+                self.drain = None;
+                self.progress = None;
+                self.session.error = Some(format!("Cannot read the drain: {e:#}"));
+            }
         }
     }
 
@@ -385,6 +388,7 @@ mod tests {
             handed: Default::default(),
             current: Vec::new(),
             run_id: None,
+            cores: Vec::new(),
             ended: None,
         };
         let path = dir.path().join("lorekeeper").join(drain::FILE);

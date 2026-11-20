@@ -13,7 +13,7 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 pub const FILE: &str = "ledger-usage.json";
-/// The app rescans this often; every drain step also rescans first.
+/// Background rescan period.
 pub const INTERVAL: Duration = Duration::from_secs(600);
 const OPENS: [&str; 5] = [
     "read_note",
@@ -156,7 +156,7 @@ impl Usage {
 
     /// Per entry, as `resolve` maps identifiers to entry indexes below `n`. Sessions that wrote an
     /// entry are its filers, and none of their use of it counts.
-    pub fn tally(&self, n: usize, resolve: impl Fn(&str) -> Option<usize>) -> Vec<EntryUse> {
+    pub fn tally(&self, n: usize, resolve: impl Fn(&str) -> Vec<usize>) -> Vec<EntryUse> {
         let mut per: HashMap<(usize, &str), Use> = HashMap::new();
         for (path, transcript) in &self.files {
             if transcript.lorekeeper {
@@ -164,7 +164,7 @@ impl Usage {
             }
             let session = session_of(Path::new(path));
             for (ident, used) in &transcript.uses {
-                if let Some(i) = resolve(ident).filter(|i| *i < n) {
+                for i in resolve(ident).into_iter().filter(|i| *i < n) {
                     per.entry((i, session)).or_default().merge(used);
                 }
             }
@@ -201,7 +201,7 @@ pub fn refresh(root: &Path, sources: &Sources) -> Result<Usage> {
     Ok(usage)
 }
 
-/// Refreshes every [`INTERVAL`] on its own thread, starting with the first-run backfill.
+/// Refreshes every [`INTERVAL`] on its own thread, starting now.
 pub fn spawn(root: PathBuf, ledger: PathBuf) {
     let result = std::thread::Builder::new()
         .name("lorekeeper-usage".into())
@@ -270,7 +270,7 @@ struct Needles {
     codex_server: memmem::Finder<'static>,
 }
 
-/// Claude searches whose results never arrived; bounds the per-line pending checks.
+/// Most unanswered Claude searches kept; bounds the per-line result checks.
 const MAX_PENDING: usize = 16;
 
 struct Scan<'a> {
@@ -285,13 +285,14 @@ impl Scan<'_> {
         let meta = std::fs::metadata(path)?;
         let mut changed = false;
         if self.transcript.ino != meta.ino() || meta.len() < self.transcript.offset {
-            changed = *self.transcript != Transcript::default();
+            changed = true;
             *self.transcript = Transcript {
                 ino: meta.ino(),
                 ..Transcript::default()
             };
         }
-        if meta.len() == self.transcript.offset {
+        let start = self.transcript.offset;
+        if meta.len() == start {
             return Ok(changed);
         }
         let mut file = std::fs::File::open(path)?;
@@ -311,7 +312,7 @@ impl Scan<'_> {
                 Kind::Codex => self.codex(&line, first),
             }
         }
-        Ok(true)
+        Ok(changed || self.transcript.offset != start)
     }
 
     fn claude(&mut self, line: &[u8]) {
@@ -859,6 +860,8 @@ mod tests {
             keys.iter()
                 .position(|k| *k == ident)
                 .map(|i| usize::from(i == 3))
+                .into_iter()
+                .collect()
         });
         assert_eq!(
             got[0],
