@@ -49,8 +49,11 @@ resting colour:
 - `widgets::primary_button` and `widgets::orca_button` stay stock `egui::Button`s styled from
   the tokens: callers chain `.corner_radius` and pass them to `add_enabled`. Moving those callers
   to `kit::button` is bead `myr-u70g.10`.
-- `field`, `select` and `slider` draw a given value, as in the mockups, but don't edit it yet:
-  bead `myr-u70g.11`, before the chat and settings slices use them.
+- Inputs (bead `myr-u70g.11`): `kit::field` and `kit::text_area` edit a `&mut String` (builder:
+  `.width`, `.id`, `.mono`, `.password`; add with `ui.add` or `ui.add_enabled`), `kit::select`
+  picks from `&[(T, &str)]` in a popover, `kit::slider` drags or steps a number with ←/→. They
+  draw their own focus glow, so callers drop `widgets::focus_ring` for them. The mockups and the
+  sheet keep the drawn-only `field_display`, `select_display` and `slider_display`.
 
 ## Regenerate
 
