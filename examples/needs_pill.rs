@@ -7,7 +7,6 @@
 #[path = "support/headless.rs"]
 mod headless;
 
-use std::cell::Cell;
 use std::collections::BTreeSet;
 
 use eframe::egui;
@@ -21,7 +20,6 @@ use stronghold::{
     },
     control::server::now_ms,
     envoy::{
-        BridgeStatus, EnvoyStatus, SessionState,
         drafts::{Draft, DraftKind, ReplyTo, RequestLink},
         inbox::Inbox,
     },
@@ -259,61 +257,11 @@ fn summary(f: &Fixtures, snapshot: &ClanSnapshot) -> NeedsSummary {
     )
 }
 
-/// The app's top bar layout: the pill at the right end, the quick actions just before it,
-/// the other controls wrapping on the left.
-fn top_bar(ui: &mut egui::Ui, summary: &NeedsSummary, quick_width: &Cell<f32>) {
-    egui::Panel::top("top_bar")
-        .frame(egui::Frame::side_top_panel(ui.style()).inner_margin(egui::Margin::symmetric(10, 6)))
-        .show(ui, |ui| {
-            let bar = ui.max_rect();
-            let row = ui.spacing().interact_size.y;
-            let gap = ui.spacing().item_spacing.x;
-            let row_rect =
-                egui::Rect::from_min_max(bar.min, egui::pos2(bar.right(), bar.top() + row));
-            let (_, end) = ui::needs_pill::at_row_end(ui, row_rect, summary);
-            let x = ui::columns::quick_actions_x(bar.left(), end, quick_width.get(), None);
-            let left = egui::Rect::from_min_size(bar.min, egui::vec2(x - gap - bar.left(), row));
-            let right = egui::Rect::from_min_max(
-                egui::pos2(x, bar.top()),
-                egui::pos2(end, bar.top() + row),
-            );
-            ui.scope_builder(
-                egui::UiBuilder::new()
-                    .max_rect(left)
-                    .layout(egui::Layout::left_to_right(egui::Align::Center).with_main_wrap(true)),
-                |ui| {
-                    ui::widgets::app_title(ui);
-                    let _ = ui.selectable_label(false, "Files");
-                    ui.separator();
-                    let _ = ui.button("Fit");
-                    ui.weak("18 terminals");
-                    let _ = ui.button("Refresh");
-                    let _ = ui.button("Reports (3)");
-                    let _ = ui.button("Chronicle");
-                },
-            );
-            let quick = ui.scope_builder(
-                egui::UiBuilder::new()
-                    .max_rect(right)
-                    .layout(egui::Layout::left_to_right(egui::Align::Center)),
-                |ui| {
-                    ui.shrink_clip_rect(egui::Rect::everything_left_of(end));
-                    let status = EnvoyStatus {
-                        session: SessionState::Running,
-                        bridge: BridgeStatus::Ok,
-                        pending_drafts: 0,
-                        dry_run: false,
-                        stuck_events: 0,
-                        poll_stale: false,
-                        fact_finders: 0,
-                        gmail: stronghold::envoy::gmail::GmailHealth::Off,
-                    };
-                    ui::king::envoy_control(ui, status);
-                    ui::king::quick_actions(ui, None, "⌘J");
-                },
-            );
-            quick_width.set(quick.response.rect.width());
-        });
+/// The app's top bar, with the pill in its needs-you slot.
+fn top_bar(ui: &mut egui::Ui, summary: &NeedsSummary) {
+    ui::top_bar::panel().show(ui, |ui| {
+        ui::top_bar::top_bar(ui, &ui::top_bar::TopBar::default(), summary);
+    });
 }
 
 fn shoot(gpu: &headless::Gpu, out: &str, shot: &str, width: u32, dark: bool) {
@@ -338,11 +286,10 @@ fn shoot(gpu: &headless::Gpu, out: &str, shot: &str, width: u32, dark: bool) {
     }
     let inbox = Inbox::default();
     let asks = EnvoyAsks::default();
-    let quick_width = Cell::new(0.0);
     let size = [width, if width == 390 { 844 } else { 800 }];
     let mut capture = headless::Capture::new(gpu, &ctx, size);
     let mut draw = |ui: &mut egui::Ui| {
-        top_bar(ui, &summary, &quick_width);
+        top_bar(ui, &summary);
         egui::CentralPanel::default().show(ui, |ui| farm.show(ui, &snapshot, &mut clan_view));
         panel.show(
             ui.ctx(),

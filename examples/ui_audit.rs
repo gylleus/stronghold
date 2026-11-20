@@ -66,6 +66,7 @@ const VIEWS: &[(&str, View)] = &[
     ("graveyard", graveyard),
     ("file-viewer", file_viewer),
     ("sidebar", sidebar),
+    ("shell", shell),
 ];
 
 fn main() {
@@ -510,7 +511,7 @@ fn attention(shooter: &Shooter, dark: bool) {
     let asks = EnvoyAsks::default();
     shooter.still("attention", dark, [480, 740], 0.6, |ui| {
         egui::CentralPanel::default().show(ui, |ui| {
-            ui::agent_reports::rows(ui, &entries, &asks, &snapshot);
+            ui::agent_reports::rows_at(ui, &entries, &asks, &snapshot, now_ms(), true);
         });
     });
     let mut panel = ui::agent_reports::Panel::default();
@@ -527,6 +528,25 @@ fn attention(shooter: &Shooter, dark: bool) {
     capture.click("Reports (3)", &mut draw);
     capture.idle(0.6, &mut draw);
     shooter.save(&mut capture, "attention-window", dark);
+
+    // A done row's hover actions and its `···` menu.
+    let done: Vec<Entry> = entries
+        .iter()
+        .filter(|e| e.report.as_ref().is_some_and(|r| r.kind == "done"))
+        .cloned()
+        .collect();
+    let ctx = context(dark);
+    let mut capture = shooter.capture(&ctx, [480, 300]);
+    let mut draw = |ui: &mut egui::Ui| {
+        egui::CentralPanel::default().show(ui, |ui| {
+            ui::agent_reports::rows_at(ui, &done, &asks, &snapshot, now_ms(), true);
+        });
+    };
+    capture.idle(0.3, &mut draw);
+    capture.hover("Thora Gatewright", &mut draw);
+    capture.click(&ui::icons::DOTS.to_string(), &mut draw);
+    capture.idle(0.4, &mut draw);
+    shooter.save(&mut capture, "attention-done-menu", dark);
 }
 
 /// A dwarf's pane: one at a choice prompt (prompt card), one with plain agent output.
@@ -595,6 +615,21 @@ fn terminal(shooter: &Shooter, dark: bool) {
             "api-server",
         );
         n.last_output_ms = None;
+        n.status_summary = Some(stronghold::status_summary::Summary {
+            text: if prompting {
+                "Waiting for your answer on the sample color. Next: update the tax module."
+            } else {
+                "Rounding per order is in; running the tax tests. Next: open the PR."
+            }
+            .into(),
+            updated_at_ms: 100 - 2 * MINUTE,
+            source: "auto".into(),
+        });
+        // The output capture also shows the mission line above the status.
+        n.mission = (!prompting).then(|| Mission {
+            text: "Rounds tax per order instead of per line in the checkout API.".into(),
+            updated_at_ms: 100 - 40 * MINUTE,
+        });
         let mut view = TranscriptView::new("fixture.jsonl".into());
         view.loaded = true;
         view.transcript.items = items;
@@ -837,9 +872,12 @@ fn issues() -> Vec<stronghold::linear::Issue> {
     .collect()
 }
 
-/// The Settings window at General and two sections with other controls: Notifications
-/// (switches, slider, combo boxes) and Whip (drag values).
+/// The Settings window at every section, on fixtures for each section's states.
 fn settings(shooter: &Shooter, dark: bool) {
+    use stronghold::mcp_servers::{
+        ConfigPaths, EndpointView, Runtime, ServerView, Snapshot, Source, Status, Transport,
+    };
+    use stronghold::ui::settings::{ModelStatus, VoiceStatus, worktrees};
     let general = GeneralInfo {
         data_dir: "/tmp/ui-audit/data".into(),
         socket_path: "/tmp/ui-audit/data/control.sock".into(),
@@ -851,12 +889,117 @@ fn settings(shooter: &Shooter, dark: bool) {
     };
     let whip_status = Default::default();
     let sounds = ["Glass", "Ping", "Submarine"].map(String::from);
-    for (name, section) in [
-        ("settings-general", Section::General),
-        ("settings-notifications", Section::Notifications),
-        ("settings-whip", Section::Whip),
-    ] {
+    let voices = [
+        (0, "af_heart"),
+        (1, "bm_george"),
+        (2, "am_adam"),
+        (3, "ff_siwis"),
+    ]
+    .map(|(id, name)| stronghold::voice::tts::Voice {
+        id,
+        name: name.into(),
+    });
+    let cleanup = stronghold::worktrees::automatic::Run {
+        at_ms: now_ms() - 40 * MINUTE,
+        summary: "Auto-cleanup removed 2 merged worktrees (1.4 GB).".into(),
+    };
+    let endpoint = |source, transport, status: Status, tools, reason: Option<&str>| EndpointView {
+        canonical_url: None,
+        source,
+        transport,
+        status,
+        reason: reason.map(str::to_owned),
+        tools_count: tools,
+        last_checked_ms: Some(now_ms() - 12_000),
+        resource_metadata_hint: false,
+        detail: if transport == Transport::Http {
+            "https://tools.example.com/mcp".into()
+        } else {
+            "npx · 3 arguments hidden".into()
+        },
+        stderr_tail: String::new(),
+    };
+    let snapshot = Snapshot {
+        loading: false,
+        errors: vec![],
+        servers: vec![
+            ServerView {
+                name: "ledger".into(),
+                presence: vec![Source::Claude, Source::Codex],
+                differs: false,
+                endpoints: vec![
+                    endpoint(
+                        Source::Claude,
+                        Transport::Http,
+                        Status::Connected,
+                        Some(24),
+                        None,
+                    ),
+                    endpoint(
+                        Source::Codex,
+                        Transport::Http,
+                        Status::Connected,
+                        Some(24),
+                        None,
+                    ),
+                ],
+            },
+            ServerView {
+                name: "tracker".into(),
+                presence: vec![Source::Claude],
+                differs: false,
+                endpoints: vec![endpoint(
+                    Source::Claude,
+                    Transport::Http,
+                    Status::OAuthRequired,
+                    None,
+                    Some("HTTP 401"),
+                )],
+            },
+            ServerView {
+                name: "local-db".into(),
+                presence: vec![Source::Claude, Source::Codex],
+                differs: true,
+                endpoints: vec![
+                    endpoint(
+                        Source::Claude,
+                        Transport::Stdio,
+                        Status::Failed,
+                        None,
+                        Some("connection refused"),
+                    ),
+                    endpoint(
+                        Source::Codex,
+                        Transport::Stdio,
+                        Status::Connected,
+                        Some(7),
+                        None,
+                    ),
+                ],
+            },
+        ],
+    };
+    for section in Section::ALL {
+        let slug = section.title().to_lowercase().replace(' ', "-");
         let mut pane = SettingsPane::load(Some(Path::new(SHOWN).join("settings.json")));
+        // Reads no real MCP config and probes nothing; the snapshot below is what it shows.
+        pane.mcp_servers = Runtime::new(ConfigPaths {
+            claude: Path::new(SHOWN).join("no-claude.json"),
+            codex: Path::new(SHOWN).join("no-codex.toml"),
+        });
+        pane.lorekeeper_last = Some(stronghold::schedule::Run {
+            at_ms: now_ms() - 3 * 60 * MINUTE,
+            summary: "Tended 12 entries: 9 still true, 2 updated, 1 retired (dry run).".into(),
+        });
+        pane.inspector_status = "Last pass 4 min ago · 8 dwarves inspected".into();
+        pane.inspector_corrections = vec![
+            json!({"id": "c1", "agent": {"label": "Dvalin Copperkey"},
+                   "action": {"kind": "mark_done"}, "applied": true, "undone_at_ms": null,
+                   "mode": "live", "evidence": "Merged to main 20 min ago; the card still said in review."}),
+            json!({"id": "c2", "agent": {"label": "Tova Cinderhall"},
+                   "action": {"kind": "nudge_report"}, "applied": false, "undone_at_ms": null,
+                   "mode": "dry_run", "evidence": "Idle 2 h with an open PR and no report."}),
+        ];
         pane.open_section(section);
         let cx = PaneContext {
             whip_status: &whip_status,
@@ -867,16 +1010,27 @@ fn settings(shooter: &Shooter, dark: bool) {
                 env_model: None,
             },
             general: &general,
-            voice: Default::default(),
+            voice: VoiceStatus {
+                voices: &voices,
+                speech_model: ModelStatus::Installed("Loaded".into()),
+                voice_model: ModelStatus::Missing,
+                hotkey_error: None,
+            },
             notify: ui::settings::NotifyStatus {
                 native: true,
                 last_failure: None,
                 system_sounds: &sounds,
             },
-            cleanup: Default::default(),
+            cleanup: worktrees::Status {
+                last: Some(&cleanup),
+                running: false,
+                busy: false,
+            },
         };
-        shooter.still(name, dark, [760, 620], 0.8, |ui| {
+        shooter.still(&format!("settings-{slug}"), dark, [1000, 900], 0.8, |ui| {
             backdrop(ui);
+            pane.mcp_servers.tick();
+            pane.mcp_servers.snapshot = snapshot.clone();
             pane.show(ui.ctx(), &cx);
         });
     }
@@ -926,8 +1080,8 @@ fn file_viewer(shooter: &Shooter, dark: bool) {
     shooter.save(&mut capture, "file-viewer", dark);
 }
 
-/// The Clan sidebar pane as the app lays it out: reports, repos with runs and loose
-/// dwarves, the graveyard link, the whip log and the filters.
+/// The Clan sidebar pane as the app lays it out: what needs Karl, repos with runs and loose
+/// dwarves (one selected), the graveyard link and the whip log.
 fn sidebar(shooter: &Shooter, dark: bool) {
     let snapshot = clan();
     let entries = reports();
@@ -937,22 +1091,228 @@ fn sidebar(shooter: &Shooter, dark: bool) {
     let mut whip_log = ui::whip_log::WhipLog::default();
     let whip_status = Default::default();
     let now = now_ms();
-    shooter.still("sidebar", dark, [360, 900], 1.0, |ui| {
+    let none = BTreeSet::new();
+    let needs = stronghold::attention::needs::collect(
+        &stronghold::attention::needs::NeedsInputs {
+            drafts: &[],
+            hidden_drafts: &none,
+            requests: &[],
+            dismissed_requests: &none,
+            reports: &entries,
+            asks: &asks,
+            snapshot: &snapshot,
+            gates: Vec::new(),
+        },
+        now,
+    );
+    let selected = NodeId::terminal("flaky");
+    let mut draw = |ui: &mut egui::Ui| {
         egui::CentralPanel::default().show(ui, |ui| {
-            ui.strong("Reports & attention");
-            egui::ScrollArea::vertical()
-                .id_salt("agent_reports")
-                .max_height(260.0)
-                .show(ui, |ui| {
-                    ui::agent_reports::rows(ui, &entries, &asks, &snapshot);
-                });
             egui::Frame::side_top_panel(ui.style()).show(ui, |ui| {
-                ui::sidebar::sidebar_cached(ui, &snapshot, &mut cache, &mut filter, |ui| {
-                    let _ = ui.link("Graveyard (10)");
-                    whip_log.section(ui, &whip_status, &snapshot, now);
-                });
+                ui::sidebar::sidebar_selected(
+                    ui,
+                    &snapshot,
+                    &mut cache,
+                    &mut filter,
+                    Some(&selected),
+                    Some(&needs),
+                    |ui| {
+                        let _ = ui.link("Graveyard (10)");
+                        whip_log.section(ui, &whip_status, &snapshot, now);
+                    },
+                );
             });
         });
+    };
+    let ctx = context(dark);
+    let mut capture = shooter.capture(&ctx, [360, 900]);
+    capture.idle(1.0, &mut draw);
+    shooter.save(&mut capture, "sidebar", dark);
+    // The filters, behind the Repos header's funnel.
+    capture.click(&ui::icons::FUNNEL.to_string(), &mut draw);
+    capture.idle(0.4, &mut draw);
+    shooter.save(&mut capture, "sidebar-filters", dark);
+}
+
+// ---- The shell -----------------------------------------------------------------------------
+
+/// The whole window: the one-row top bar, the dock in its default arrangement drawn with the
+/// real tab style, and the status bar. Clan, Hold and King are the real panes on the clan above.
+fn shell(shooter: &Shooter, dark: bool) {
+    use stronghold::attention::needs::{Group, NeedsItem, NeedsKind, NeedsSummary, NeedsTarget};
+    use stronghold::ui::{
+        dock::{Pane, TabChrome},
+        status_bar::{StatusBar, WhipMode},
+        tokens::Tone,
+        top_bar::{Bell, Meter, TopBar},
+    };
+
+    struct Viewer<'a> {
+        farm: &'a mut FarmView,
+        clan: &'a mut ClanView,
+        snapshot: &'a ClanSnapshot,
+        needs: &'a NeedsSummary,
+        filter: &'a mut ui::sidebar::ClanFilter,
+        cache: &'a mut ui::sidebar::SidebarCache,
+        transcript: &'a Transcript,
+        chat: &'a mut ChatPanelState,
+        chrome: TabChrome,
+    }
+
+    impl egui_dock::TabViewer for Viewer<'_> {
+        type Tab = Pane;
+        fn id(&mut self, tab: &mut Pane) -> egui::Id {
+            egui::Id::new(("pane", *tab))
+        }
+        fn title(&mut self, tab: &mut Pane) -> egui::WidgetText {
+            match tab {
+                Pane::Sidebar => "Clan",
+                Pane::Farm => "Hold",
+                Pane::Conversation => "King",
+                Pane::Details => "Details",
+                Pane::Reviews => "Reviews",
+                Pane::Chronicle => "Chronicle",
+                Pane::Envoy => "Envoy",
+                _ => "Other",
+            }
+            .into()
+        }
+        fn ui(&mut self, ui: &mut egui::Ui, tab: &mut Pane) {
+            match tab {
+                Pane::Farm => {
+                    self.farm.show(ui, self.snapshot, self.clan);
+                }
+                Pane::Sidebar => {
+                    ui::sidebar::sidebar_selected(
+                        ui,
+                        self.snapshot,
+                        self.cache,
+                        self.filter,
+                        None,
+                        Some(self.needs),
+                        |_| {},
+                    );
+                }
+                Pane::Conversation => {
+                    chat_ui(
+                        ui,
+                        self.chat,
+                        ChatView {
+                            transcript: self.transcript,
+                            state: &SessionState::Ready,
+                            is_node: &|id: &NodeId| id.as_str() == "term:w-tax",
+                            auto_mode: false,
+                        },
+                    );
+                }
+                _ => {
+                    ui.weak("Select a node to see its details.");
+                }
+            }
+        }
+        fn on_tab_button(&mut self, tab: &mut Pane, response: &egui::Response) {
+            let closeable = self.is_closeable(tab);
+            self.chrome.on_tab(*tab, response, closeable);
+        }
+        fn is_closeable(&self, tab: &Pane) -> bool {
+            matches!(tab, Pane::Conversation | Pane::Reviews | Pane::Chronicle)
+        }
+        fn scroll_bars(&self, _: &Pane) -> [bool; 2] {
+            [false, false]
+        }
+    }
+
+    let snapshot = clan();
+    let entries = reports();
+    let mut farm = FarmView::new();
+    farm.set_reduce_motion(false);
+    farm.set_attention(&entries);
+    let mut clan_view = ClanView::new();
+    clan_view.sync(&snapshot);
+    let transcript = king_transcript();
+    let mut chat = ChatPanelState::default();
+    let mut filter = Default::default();
+    let mut cache = Default::default();
+    let mut dock = ui::dock::default_dock();
+    let need = |key: &str, kind, title: &str, who: &str| NeedsItem {
+        key: key.into(),
+        group: Group::Dwarf,
+        kind,
+        title: title.into(),
+        subtitle: who.into(),
+        since_ms: Some(now_ms() - 4 * MINUTE),
+        urgent: false,
+        target: NeedsTarget::Node(NodeId::terminal(key)),
+    };
+    let needs = NeedsSummary {
+        items: vec![
+            need(
+                "w-tax",
+                NeedsKind::Question,
+                "Tax rounding: line or order?",
+                "Dvalin Copperkey",
+            ),
+            need(
+                "w-ci",
+                NeedsKind::Blocked,
+                "Needs the CI logs bucket",
+                "Nori Testmarrow",
+            ),
+            need(
+                "w-docs",
+                NeedsKind::Todo,
+                "Log in to the docs host",
+                "Orrin Pageforge",
+            ),
+        ],
+        urgent: 0,
+    };
+    let meter = |name: &str, percent, severity| Meter {
+        name: name.into(),
+        percent,
+        severity,
+        hover: String::new(),
+    };
+    let bar = TopBar {
+        can_back: true,
+        meters: vec![
+            meter("Claude", 18.0, stronghold::quota::Severity::Normal),
+            meter("Codex", 85.0, stronghold::quota::Severity::Warn),
+        ],
+        bell: Bell {
+            unread: 2,
+            tone: Some(Tone::Warning),
+            ..Bell::default()
+        },
+        ..TopBar::default()
+    };
+    let status = StatusBar {
+        working: 6,
+        idle: 4,
+        updated: Some(("Updated 5s ago".into(), Tone::Neutral)),
+        worktrees: Some("55 worktrees · 101 GB".into()),
+        whip: WhipMode::DryRun,
+        health: Some((2, Tone::Warning)),
+        update: Some("1 merge not installed".into()),
+        ..StatusBar::default()
+    };
+    shooter.still("shell", dark, [1728, 1080], 1.2, |ui| {
+        ui::top_bar::panel().show(ui, |ui| ui::top_bar::top_bar(ui, &bar, &needs));
+        ui::status_bar::panel().show(ui, |ui| ui::status_bar::status_bar(ui, &status));
+        let style = ui::dock::style(ui);
+        let mut viewer = Viewer {
+            farm: &mut farm,
+            clan: &mut clan_view,
+            snapshot: &snapshot,
+            needs: &needs,
+            filter: &mut filter,
+            cache: &mut cache,
+            transcript: &transcript,
+            chat: &mut chat,
+            chrome: TabChrome::default(),
+        };
+        ui::dock::area(&mut dock, style.clone()).show_inside(ui, &mut viewer);
+        std::mem::take(&mut viewer.chrome).show(ui, &dock, &style);
     });
 }
 

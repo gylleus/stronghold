@@ -44,19 +44,6 @@ pub fn freshness(
     }
 }
 
-/// The top bar's age label: `None` while fresh.
-pub fn age_label(freshness: Freshness) -> Option<String> {
-    let age = |ms: i64| format!("updated {} ago", crate::ui::clan_view::format_age(ms));
-    match freshness {
-        Freshness::Fresh => None,
-        Freshness::Stale { age_ms } => Some(age(age_ms)),
-        Freshness::Failing {
-            age_ms: Some(ms), ..
-        } => Some(age(ms)),
-        Freshness::Failing { age_ms: None, .. } => Some("no data from Orca yet".into()),
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -93,22 +80,5 @@ mod tests {
         );
         assert!(freshness(None, 5, NOW, TWO_S).is_failing());
         assert!(!freshness(Some(NOW), FAILING_AFTER - 1, NOW, TWO_S).is_failing());
-    }
-
-    #[test]
-    fn age_label_shows_only_when_late() {
-        assert_eq!(age_label(Freshness::Fresh), None);
-        assert_eq!(
-            age_label(Freshness::Stale { age_ms: 12_000 }).as_deref(),
-            Some("updated 12s ago")
-        );
-        assert_eq!(
-            age_label(Freshness::Failing {
-                age_ms: None,
-                failures: 3
-            })
-            .as_deref(),
-            Some("no data from Orca yet")
-        );
     }
 }

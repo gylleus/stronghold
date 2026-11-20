@@ -22,9 +22,9 @@ fn summary(items: Vec<NeedsItem>) -> NeedsSummary {
     }
 }
 
-/// The zero-state galley: the check icon and its label as one text.
+/// The zero-state label; its check icon is drawn on its own.
 fn nothing() -> String {
-    format!("{}Nothing needs you", icons::CHECK)
+    "Nothing needs you".into()
 }
 
 fn three() -> NeedsSummary {
@@ -128,17 +128,71 @@ fn the_pill_reads_nothing_one_many_and_urgent() {
     }
 }
 
-#[test]
-fn the_urgent_pill_is_danger_and_the_waiting_pill_warning() {
+/// The pill's drawn background and its allocation, from one frame of `summary`.
+fn drawn(summary: &NeedsSummary) -> (Color32, Rect, tokens::Tokens) {
     let ctx = egui::Context::default();
+    let mut t = None;
     let mut output = ctx.run_ui(Default::default(), |ui| {
-        let dark = ui.visuals().dark_mode;
-        assert_eq!(colors(ui, 3, 0).0, severity_color(Severity::Warn, dark));
-        assert_eq!(colors(ui, 3, 1).0, severity_color(Severity::Urgent, dark));
-        assert_eq!(colors(ui, 3, 1).1, Color32::WHITE);
-        assert_eq!(colors(ui, 0, 0).1, ui.visuals().weak_text_color());
+        needs_pill(ui, summary);
+        t = Some(tokens::of(ui));
     });
     output.textures_delta.clear();
+    let rect = anchor(&ctx).expect("drawn");
+    let fill = crate::ui::test_util::shapes(&output)
+        .into_iter()
+        .find_map(|shape| match shape {
+            egui::Shape::Rect(r) if r.rect == rect => Some(r.fill),
+            _ => None,
+        })
+        .expect("the pill's background");
+    (fill, rect, t.unwrap())
+}
+
+#[test]
+fn the_urgent_pill_is_danger_and_the_waiting_pill_warning() {
+    let urgent = summary(vec![
+        item("a", Group::Envoy, NeedsKind::Stuck, true),
+        item("b", Group::Dwarf, NeedsKind::Todo, false),
+    ]);
+    // Solid while anything waits: the tone itself, not its tint.
+    let (fill, _, t) = drawn(&three());
+    assert_eq!(fill, t.tone(Tone::Warning));
+    assert_ne!(fill, t.tone_bg(Tone::Warning));
+    let (fill, _, t) = drawn(&urgent);
+    assert_eq!(fill, t.tone(Tone::Danger));
+    assert_eq!(drawn(&summary(vec![])).0, t.p.hover);
+    let ctx = egui::Context::default();
+    let mut output = ctx.run_ui(Default::default(), |ui| {
+        let t = tokens::of(ui);
+        assert_eq!(colors(ui, 3, 0).0, t.tone(Tone::Warning));
+        assert_eq!(colors(ui, 3, 1).0, t.tone(Tone::Danger));
+        assert_eq!(colors(ui, 3, 1).1, t.on_tone(Tone::Danger));
+        assert_eq!(colors(ui, 0, 0).1, t.p.text_tertiary);
+    });
+    output.textures_delta.clear();
+}
+
+/// The approve panel anchors to the pill's allocation: 26 pt high, the label plus 34 pt.
+#[test]
+fn the_pill_allocation_is_pinned() {
+    for (summary, label) in [
+        (summary(vec![]), "Nothing needs you"),
+        (three(), "3 need you"),
+    ] {
+        let (_, rect, _) = drawn(&summary);
+        let ctx = egui::Context::default();
+        let mut text_w = 0.0;
+        let mut output = ctx.run_ui(Default::default(), |ui| {
+            let font = tokens::ty::SMALL.weight(tokens::Weight::Semibold);
+            text_w = kit::galley(ui, label, font, Color32::WHITE).size().x;
+        });
+        output.textures_delta.clear();
+        assert_eq!(rect.height(), 26.0, "{label}");
+        assert!(
+            (rect.width() - (text_w + 34.0)).abs() < 0.01,
+            "{label}: {rect:?}"
+        );
+    }
 }
 
 #[test]

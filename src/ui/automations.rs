@@ -26,16 +26,6 @@ pub struct AutomationsPanel {
 }
 
 impl AutomationsPanel {
-    pub fn top_bar(&mut self, ui: &mut egui::Ui) {
-        if ui
-            .button("Automations")
-            .on_hover_text("Scheduled Orca agents and recent runs")
-            .clicked()
-        {
-            self.open = !self.open;
-        }
-    }
-
     pub fn tick(&mut self, ctx: &egui::Context, now_ms: i64) -> bool {
         let mut changed = false;
         if let Some(rx) = &self.pending {
