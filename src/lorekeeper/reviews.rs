@@ -33,7 +33,8 @@ fn mtime_ms(path: &Path) -> i64 {
 /// Records a LIVE report's items. A report already recorded keeps its mtimes, so applying it
 /// again cannot hide an edit made after the review.
 fn record(reviews: &mut Reviews, ledger: &Path, saved: &SavedReport) {
-    if saved.report.dry_run {
+    // A v1 Lorekeeper could neither fold nor archive, so its reviews hold nothing back.
+    if saved.report.dry_run || saved.version < 2 {
         return;
     }
     for item in &saved.report.items {
@@ -109,6 +110,7 @@ mod tests {
     fn saved(at_ms: i64, dry_run: bool, items: &[(&str, Action)]) -> SavedReport {
         let count = |want: &[Action]| items.iter().filter(|(_, a)| want.contains(a)).count() as u32;
         SavedReport {
+            version: crate::lorekeeper::report::VERSION,
             at_ms,
             run_id: at_ms.to_string(),
             terminal: "terminal".into(),
@@ -169,7 +171,7 @@ mod tests {
     }
 
     #[test]
-    fn sync_reads_every_live_report_and_skips_broken_ones() {
+    fn sync_reads_every_live_v2_report_and_skips_broken_and_v1_ones() {
         let dir = tempfile::tempdir().unwrap();
         let (root, ledger) = (dir.path().join("data"), dir.path().join("ledger"));
         let reports = root.join("reports");
@@ -189,6 +191,12 @@ mod tests {
             .unwrap();
         }
         std::fs::write(reports.join("50.json"), "broken").unwrap();
+        let mut v1 =
+            serde_json::to_value(saved(60, false, &[("repo/e.md", Action::Keep)])).unwrap();
+        v1.as_object_mut().unwrap().remove("version");
+        crate::lorekeeper::write_json(&reports.join("60.json"), &v1).unwrap();
+        let old = crate::lorekeeper::report::read(&reports.join("60.json")).unwrap();
+        assert_eq!(old.version, 1);
         sync(&root, &ledger).unwrap();
         let reviews = load(&root).unwrap();
         assert_eq!(
