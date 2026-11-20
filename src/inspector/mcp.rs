@@ -27,7 +27,7 @@ pub fn definitions() -> Vec<Value> {
     ]});
     let mut definitions = vec![
         json!({"name":"inspector_fix","description":"Record an evidenced Stronghold-local correction for a candidate in this pass. The server enforces the pass mode. No GitHub writes.","inputSchema":{"type":"object","additionalProperties":false,"properties":{"agent":{"type":"string"},"action":action,"evidence":{"type":"string","minLength":1,"maxLength":600}},"required":["agent","action","evidence"]}}),
-        json!({"name":"inspector_nudge","description":"Point out an observed mismatch and a forgotten reporting/readiness tool, never assign work. Server adds Stronghold inspector: and enforces dry-run, prompt exclusion and a two-hour per-dwarf limit.","inputSchema":{"type":"object","additionalProperties":false,"properties":{"agent":{"type":"string"},"text":{"type":"string","minLength":1,"maxLength":1200}},"required":["agent","text"]}}),
+        json!({"name":"inspector_nudge","description":"Point out a reporting/readiness mismatch. Missing queue PRs with unclear ownership or unknown state allow asking the dossier dwarf to check state/ownership, register its or its workers' PRs with mark_pr_ready, or find the owning dwarf/run and request registration or report whose PR it is (including non-dwarf PRs). This is visibility follow-up, never a work assignment. Bundle all PR URLs and reporting mismatches into one nudge per dwarf per pass. Server adds Stronghold inspector: and enforces dry-run, prompt exclusion and the shared two-hour per-dwarf limit. Report each refused PR nudge as skipped with the reason.","inputSchema":{"type":"object","additionalProperties":false,"properties":{"agent":{"type":"string"},"text":{"type":"string","minLength":1,"maxLength":1200}},"required":["agent","text"]}}),
         json!({"name":"inspector_report","description":"Finish this pass with summary only, then finish_session approval trivial. To report progress before reading a dossier, include its agent id; send agent:null after that dwarf to clear progress without finishing the pass.","inputSchema":{"type":"object","additionalProperties":false,"properties":{"summary":{"type":"string","minLength":1,"maxLength":2000},"agent":{"anyOf":[{"type":"string"},{"type":"null"}]}},"required":["summary"]}}),
     ];
     for definition in &mut definitions {
@@ -209,6 +209,8 @@ pub fn execute(
     };
     check_target(control, saved, agent, true)?;
     let path = root.join("nudges.json");
+    // All reporting nudges, including bundled orphan PRs, share this cooldown.
+    // Ownership/state follow-up is permitted text, not an inspector_fix action.
     let mut nudges: BTreeMap<String, i64> = match std::fs::read(&path) {
         Ok(bytes) => serde_json::from_slice(&bytes)?,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => BTreeMap::new(),
@@ -630,6 +632,101 @@ mod tests {
         assert!(!fake.calls.iter().any(|(name, _)| name == "send"));
         assert!(!dir.path().join("effects.jsonl").exists());
     }
+    #[test]
+    fn orphan_pr_playbook_requires_nudges_bundling_and_per_pr_outcomes() {
+        let playbook = include_str!("../../playbook/INSPECTOR-PLAYBOOK.md");
+        for required in [
+            "nudge the dwarf whose dossier mentions the PR",
+            "check whether these are open and yours",
+            "its own or its workers'",
+            "find the owning dwarf or run",
+            "not a dwarf PR",
+            "Bundle all PR URLs",
+            "fixed, nudged, or skipped with the reason",
+        ] {
+            assert!(playbook.contains(required), "Missing policy: {required}");
+        }
+        assert!(!playbook.contains("unknown, or ownership is unclear, do not"));
+        let definition = definitions()
+            .into_iter()
+            .find(|d| d["name"] == "inspector_nudge")
+            .unwrap();
+        let description = definition["description"].as_str().unwrap();
+        assert!(description.contains("ownership"));
+        assert!(description.contains("Bundle"));
+    }
+
+    #[test]
+    fn bundled_orphan_pr_nudge_accepts_reporting_requests_and_shares_cooldown() {
+        let urls = [
+            "https://github.com/example/foundation/pull/379",
+            "https://github.com/example/realtime/pull/2142",
+            "https://github.com/example/realtime/pull/2144",
+        ];
+        let text = format!(
+            "Your dossier mentions {}, missing from the review queue. Ownership or state is unclear: check whether these are open and yours. If yours or your workers', register with mark_pr_ready; otherwise find the owning dwarf or run and ask it to register, or report whose PR it is (or that it is not a dwarf PR).",
+            urls.join(", ")
+        );
+        for mode in [Mode::Live, Mode::DryRun] {
+            let dir = tempfile::tempdir().unwrap();
+            let (saved, origin, mut fake) = fixture(dir.path(), mode);
+            let args = json!({"agent":"a", "text":text});
+            fake.agent["agent"]["state"] = json!("needs_input");
+            assert!(
+                execute(
+                    &mut fake,
+                    dir.path(),
+                    &saved,
+                    &origin,
+                    "inspector_nudge",
+                    &args,
+                    99
+                )
+                .is_err()
+            );
+            assert!(!fake.calls.iter().any(|(m, _)| m == "send"));
+            assert!(!dir.path().join("effects.jsonl").exists());
+            fake.agent["agent"]["state"] = json!("idle");
+            let result = execute(
+                &mut fake,
+                dir.path(),
+                &saved,
+                &origin,
+                "inspector_nudge",
+                &args,
+                100,
+            )
+            .unwrap();
+            assert_eq!(result["applied"], mode == Mode::Live);
+            assert_eq!(result["text"], format!("{PREFIX} {text}"));
+            assert_eq!(
+                fake.calls.iter().filter(|(m, _)| m == "send").count(),
+                usize::from(mode == Mode::Live)
+            );
+            assert!(!fake.calls.iter().any(|(m, _)| m == "inspector_fix"));
+            let effects = std::fs::read_to_string(dir.path().join("effects.jsonl")).unwrap();
+            assert_eq!(effects.lines().count(), 1);
+            for url in urls {
+                assert!(effects.contains(url));
+            }
+            if mode == Mode::Live {
+                let error = execute(
+                    &mut fake,
+                    dir.path(),
+                    &saved,
+                    &origin,
+                    "inspector_nudge",
+                    &json!({"agent":"a", "text":"Missing report_to_karl"}),
+                    101,
+                )
+                .unwrap_err();
+                assert!(error.to_string().contains("two hours"));
+            } else {
+                assert!(!dir.path().join("nudges.json").exists());
+            }
+        }
+    }
+
     #[test]
     fn nudge_prefix_rate_limit_prompt_guards_and_live_notification() {
         let dir = tempfile::tempdir().unwrap();
