@@ -14,8 +14,9 @@ cargo run --example ui_audit -- OUT_DIR --scale 1 --only hold
 [`examples/ui_audit.rs`](../../../examples/ui_audit.rs) draws each view with the real pane code
 on synthetic data through the offscreen wgpu renderer in `examples/support/headless.rs`. It
 opens no window and doesn't start the app, pollers, Orca, the whip, Slack, or read the clan's
-data. The data dir and settings file point into a temp dir, and the user's name is fixed. Paths
-a pane displays live under `/tmp/stronghold-ui-audit/`, so they read the same everywhere. Sizes
+data. The data dir and settings file point into a temp dir, the user's name is fixed, and the
+hold's hour is pinned to noon (`STRONGHOLD_HOUR`) so its daylight doesn't follow the clock. Every
+path a pane displays is a fixed string (files it opens live in `/tmp/stronghold-ui-audit/`). Sizes
 below are in points; at `--scale 2` the PNG is twice that in pixels.
 
 Two runs give byte-identical PNGs except for `king-chat-*`, whose user bubble carries the

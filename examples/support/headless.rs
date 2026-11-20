@@ -132,7 +132,7 @@ impl<'a> Capture<'a> {
     ) -> Option<egui::Pos2> {
         let (device, queue) = (&self.gpu.device, &self.gpu.queue);
         self.time = input.time.unwrap_or(self.time);
-        // egui reads a missing value as 1.0, so unscaled captures are unchanged.
+        // A missing value means 1.0 to egui.
         input
             .viewports
             .entry(input.viewport_id)

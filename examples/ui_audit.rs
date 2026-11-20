@@ -3,9 +3,8 @@
 //!
 //! Each view is drawn by the real pane code on synthetic data, dark and light, and saved as
 //! `OUT_DIR/<view>[-<variant>]-<dark|light>.png` at `--scale` pixels per point (default 2).
-//! No window, app, poller or Orca call: the data dir and settings file point into a temp dir,
-//! the user's name is fixed, and what a pane reads from disk is written there first. Paths a
-//! pane displays live under [`SHOWN`] so they read the same on every machine.
+//! No window, app, poller or Orca call. Data dir, settings, user name and hour are pinned, and
+//! every displayed path is a fixed string, so reruns match.
 #[path = "support/headless.rs"]
 mod headless;
 
@@ -47,7 +46,7 @@ use stronghold::{
     },
 };
 
-/// Where the files whose paths a pane shows live (the settings file is never created).
+/// Fixed dir for files a pane opens by path; settings.json is never written.
 const SHOWN: &str = "/tmp/stronghold-ui-audit";
 const DAY: i64 = 86_400_000;
 const MINUTE: i64 = 60_000;
@@ -77,8 +76,15 @@ fn main() {
                 .unwrap_or_else(|| panic!("{name} needs a value"))
         })
     };
-    let out = args.first().filter(|a| !a.starts_with("--"));
-    let out = out.expect("usage: ui_audit OUT_DIR [--scale 2] [--only <view>]");
+    let usage = "usage: ui_audit OUT_DIR [--scale 2] [--only <view>]";
+    let out = args.first().filter(|a| !a.starts_with("--")).expect(usage);
+    // A typo such as `--scale=3` would otherwise render at the default.
+    for flag in args.iter().filter(|a| a.starts_with("--")) {
+        assert!(
+            ["--scale", "--only"].contains(&flag.as_str()),
+            "{flag}: {usage}"
+        );
+    }
     let scale = flag("--scale").map_or(2.0, |s| s.parse().expect("--scale is a number"));
     let only = flag("--only");
     if let Some(only) = only {
@@ -95,8 +101,10 @@ fn main() {
     unsafe {
         std::env::set_var("STRONGHOLD_DATA_DIR", data.path());
         std::env::set_var("STRONGHOLD_SETTINGS", data.path().join("settings.json"));
+        // The hold's daylight follows the clock.
+        std::env::set_var("STRONGHOLD_HOUR", "12");
     }
-    // The name the repo's tests use, instead of the machine account's.
+    // Fixed, so captures never show the machine account's name.
     stronghold::user::set(&stronghold::user::UserSettings {
         name: Some("Karl".into()),
     });
@@ -146,7 +154,6 @@ impl Shooter {
     }
 }
 
-/// The app theme, as the app installs it.
 fn context(dark: bool) -> egui::Context {
     let ctx = egui::Context::default();
     ui::theme::install(&ctx);
@@ -489,8 +496,7 @@ fn reply(t: &mut Transcript, text: &str) {
     }
 }
 
-/// The report cards, every one in view, and the Reports window as its top-bar button opens
-/// it.
+/// The report cards, then the Reports window opened from the top bar.
 fn attention(shooter: &Shooter, dark: bool) {
     let snapshot = clan();
     let entries = reports();
@@ -1053,8 +1059,7 @@ fn write_ghost(root: &Path, grave: &Grave) {
     std::fs::write(root.join("index.jsonl"), format!("{line}\n")).unwrap();
 }
 
-/// Orca, `gh` and `bd` as a summon sees them: no repos, nobody at work, PRs merged and beads
-/// closed.
+/// A summon's world where everything is settled.
 struct DemoEnv;
 
 impl Env for DemoEnv {

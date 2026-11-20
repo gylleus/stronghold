@@ -18,13 +18,13 @@ DIRS = ["src/ui", "src/app"]
 NUM = r"(-?\d+(?:\.\d+)?)(?:_?f32|_?u8)?"
 # One numeric color component: `0x4c`, `200`, `200u8`.
 LIT = r"(?:0x[0-9a-fA-F_]+|\d[\d_]*(?:_?u8)?)"
-# A call's first argument, allowing one level of parentheses: `rect`, `r.shrink(2.0)`.
-ARG = r"(?:[^,()]|\([^()]*\))+"
+# A call's first argument, allowing two levels of parentheses: `rect`, `r.shrink(2.0)`,
+# `Rect::from_center_size(at, vec2(px, px))`.
+ARG = r"(?:[^,()]|\((?:[^()]|\([^()]*\))*\))+"
 # Paths whose literals are pixel art (sprites, the hold), not UI chrome.
 ART = ("src/ui/dwarf/", "src/ui/farm/")
 
-# (column, pattern). A pattern's first group, when it has one, is the literal value counted
-# for the "most repeated" table.
+# (column, pattern); the first group that matched is the ranked value.
 KINDS = [
     (
         "corner radius",
@@ -34,7 +34,7 @@ KINDS = [
         ),
     ),
     ("Frame", re.compile(r"\bFrame::\w+")),
-    ("Stroke::new", re.compile(r"Stroke::new\(\s*" + NUM)),
+    ("Stroke::new", re.compile(r"Stroke::new\(\s*" + NUM + r"\s*,|Stroke::new\(")),
     ("Shadow", re.compile(r"\bShadow\b")),
     (
         "Color32 literal",
@@ -48,6 +48,13 @@ KINDS = [
         re.compile(r"(?:FontId::(?:proportional|monospace|new)\(|\.size\()\s*" + NUM + r"\s*[,)]"),
     ),
     ("add_space literal", re.compile(r"add_space\(\s*" + NUM + r"\s*\)")),
+    (
+        "margin",
+        re.compile(
+            r"Margin::(?:same|symmetric)\(\s*" + NUM + r"\s*[,)]|\.(?:inner|outer)_margin\(\s*"
+            + NUM + r"\s*\)|Margin::\w+"
+        ),
+    ),
     ("separator()", re.compile(r"\.separator\(\)")),
 ]
 
@@ -58,6 +65,7 @@ RANKED = {
     "Color32 literal": "color",
     "font size literal": "font size",
     "add_space literal": "add_space",
+    "margin": "margin",
 }
 
 
@@ -82,7 +90,7 @@ def strip_tests(text):
 
 
 def code(line):
-    """The line without a `//` comment (good enough: no styling call sits after a URL)."""
+    """The line without its `//` comment."""
     stripped = line.lstrip()
     if stripped.startswith("//"):
         return ""
@@ -106,16 +114,18 @@ def main():
             name = path.name
             if name == "tests.rs" or name.endswith("_tests.rs") or "/tests/" in str(path):
                 continue
+            rel = str(path.relative_to(ROOT))
             counts = collections.Counter()
             # Whole files, since rustfmt splits long calls across lines.
             text = "\n".join(code(line) for line in strip_tests(path.read_text()))
             for kind, pattern in KINDS:
                 for match in pattern.finditer(text):
                     counts[kind] += 1
-                    if kind in RANKED and (value := normalize(kind, match)):
-                        values[value] += 1
+                    if kind in RANKED and not rel.startswith(ART):
+                        if value := normalize(kind, match):
+                            values[value] += 1
             if counts:
-                per_file[str(path.relative_to(ROOT))] = counts
+                per_file[rel] = counts
 
     columns = [kind for kind, _ in KINDS]
     totals = collections.Counter()
@@ -139,6 +149,7 @@ def main():
         "- **font size literal**: `FontId::proportional/monospace/new(<number>)` and "
         "`.size(<number>)` (RichText).\n"
         "- **add_space literal**: `add_space(<number>)`.\n"
+        "- **margin**: `Margin::…` and `.inner_margin`/`.outer_margin(<number>)`.\n"
         "- **separator()**: `.separator()` calls.\n\n"
         "`src/ui/theme.rs` is where the shared look is meant to live; its literals are the\n"
         "palette, the rest are candidates for tokens. Files under `src/ui/dwarf/` and\n"
@@ -158,7 +169,8 @@ def main():
         w(f"| `{path}` | {sum(counts.values())} | {cells} |\n")
     cells = " | ".join(f"**{totals[c]}**" for c in columns)
     w(f"| **All** | **{sum(totals.values())}** | {cells} |\n\n")
-    w("## Most repeated literal values\n\n")
+    w("## Most repeated literal values in UI chrome\n\n")
+    w("Pixel-art paths are left out of this ranking and the next.\n\n")
     w("| Value | Times |\n|---|--:|\n")
     for value, times in values.most_common(10):
         w(f"| `{value}` | {times} |\n")
