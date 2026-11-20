@@ -348,3 +348,44 @@ fn rendered_source_position_survives_navigation() {
         .collect::<Vec<_>>();
     assert_eq!(visible, restored);
 }
+
+#[test]
+fn html_tab_activation_is_quiet_but_repeated_explicit_open_requests_browser() {
+    let temp = tempfile::tempdir().unwrap();
+    let path = temp.path().join("report.html");
+    std::fs::write(&path, "<h1>Report</h1>").unwrap();
+    let ctx = egui::Context::default();
+    let mut viewer = FileViewer::default();
+    viewer.open(&ctx, location(&path));
+    wait_for_read(&mut viewer.tabs[0].reader);
+    let mut requests = || {
+        let mut output = ctx.run_ui(Default::default(), |ui| viewer.show(ui));
+        output.textures_delta.clear();
+        output
+            .platform_output
+            .commands
+            .iter()
+            .filter(|c| matches!(c, egui::OutputCommand::OpenUrl(_)))
+            .count()
+    };
+    assert_eq!(requests(), 1);
+    assert_eq!(requests(), 0);
+    viewer.new_tab(&ctx);
+    viewer.activate(&ctx, 0);
+    wait_for_read(&mut viewer.tabs[0].reader);
+    assert!(!viewer.tabs[0].reader.browser_on_load);
+    viewer.open(&ctx, location(&path));
+    wait_for_read(&mut viewer.tabs[0].reader);
+    let mut output = ctx.run_ui(Default::default(), |ui| viewer.show(ui));
+    output.textures_delta.clear();
+    assert_eq!(
+        output
+            .platform_output
+            .commands
+            .iter()
+            .filter(|c| matches!(c, egui::OutputCommand::OpenUrl(_)))
+            .count(),
+        1
+    );
+    assert_eq!(viewer.tabs.len(), 2);
+}

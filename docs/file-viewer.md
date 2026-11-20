@@ -57,13 +57,21 @@ introducing a browser or a second Markdown implementation.
   **Fit image** preserves the aspect ratio; **Actual size** allows scrolling around
   large screenshots. Animated and multipage files show the first frame or page.
   SVG remains plain source text.
-- Other UTF-8 text, including HTML and source code: monospaced, numbered lines. A
+- HTML (`.html`, `.htm`, `.xhtml`, case insensitive): an explicit file open sends the
+  document to the default web browser, which handles its layout, CSS, and scripts.
+  Stronghold keeps a tab with **Open in browser** and an inert **Source** view. Reloads,
+  automatic refreshes, history navigation, and tab switches never relaunch the browser.
+  A `:line` link opens source directly. Missing and special files never launch a browser.
+  Oversized or non-UTF-8 HTML can still open in the browser; its source view explains
+  the display limit. The native egui UI has no HTML/CSS engine, so this fallback avoids
+  adding an embedded webview and keeps active HTML outside Stronghold.
+- Other UTF-8 text and source code: monospaced, numbered lines. A
   `:line` or `:line:column` suffix opens source view at the line (columns are ignored).
 - The last twelve files or folders are saved between launches. **Reload** rereads the current
   file. **Reveal in Finder** and **Open in default app** require an explicit click.
 - Relative Markdown links resolve beside the open document; agent Markdown links use
   the sending dwarf's worktree when available. HTTP(S) links open the default browser
-  only when clicked. No file content runs shell commands or renders HTML/scripts.
+  only when clicked. Stronghold never executes file content or renders HTML/scripts internally.
 - Reads and parsing happen off the UI thread. The reader accepts regular UTF-8 files
   up to 512 KiB and 10,000 lines, with Markdown nesting capped at 64. Missing, binary,
   oversized, and special files show a message. Images have separate limits of 20 MiB
@@ -80,8 +88,9 @@ remote file hosts and executable URL schemes stay inert.
 Detection follows the installed Orca helpers in
 `Orca.app/Contents/Resources/app.asar.unpacked/out/shared/`:
 `terminal-markdown-file-links.js`, `terminal-file-uri-link.js`, and
-`explicit-file-link-target.js`. Stronghold opens local targets in Files rather than
-launching an external application immediately.
+`explicit-file-link-target.js`. Stronghold opens local targets in Files; HTML documents also request the default browser
+on explicit open. The egui macOS browser backend selects the browser registered for HTTPS,
+even when the target is a local file URL, rather than the default HTML editor.
 
 ## Verification
 
@@ -95,6 +104,9 @@ cargo run --example file_viewer -- docs/assets/tests/file-viewer
 The example uses `examples/support/headless.rs`: an offscreen wgpu target with no
 window or browser. It renders the real reader with fixtures under `tests/fixtures/files`.
 
+- [HTML browser fallback, desktop](assets/tests/file-viewer/html-desktop.png)
+- [HTML browser fallback, narrow window](assets/tests/file-viewer/html-narrow.png)
+- [Inert HTML source](assets/tests/file-viewer/html-source.png)
 - [Tabs and folder sidebar, desktop](assets/tests/file-viewer/tabs-desktop.png)
 - [Tabs, narrow window](assets/tests/file-viewer/tabs-narrow.png)
 - [Image zoom](assets/tests/file-viewer/image-zoom.png)
