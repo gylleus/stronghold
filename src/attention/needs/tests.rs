@@ -1,9 +1,9 @@
 use super::*;
 use crate::{
-    agent_reports::{AskMeta, EnvoyAnswer, envoy::ask_report},
+    agent_reports::{AskMeta, EnvoyAnswer, envoy::ask_report, envoy::items::STUCK_KEY},
     envoy::{
         drafts::{ReplyTo, RequestLink},
-        requests::{Requester, Turn},
+        requests::Turn,
     },
     model::{Node, NodeState},
     review::mark::Origin,
@@ -138,46 +138,11 @@ fn stuck(at_ms: i64) -> Report {
 }
 
 fn request(id: &str) -> Request {
-    Request {
-        id: id.into(),
-        to: "Release review".into(),
-        requester: Some(
-            Requester::from_origin(Origin {
-                terminal_handle: Some("build".into()),
-                ..Default::default()
-            })
-            .unwrap(),
-        ),
-        binding_approved: true,
-        binding_sequence: 0,
-        binding_proposal: None,
-        turns: vec![],
-        thread: None,
-        status: Status::Sent,
-        settled: false,
-        adopted_ms: None,
-        reply_after_us: None,
-        orphan_kept: false,
-        close_requested: false,
-        deliveries: vec![],
-    }
+    request_attention::fixture(id)
 }
 
 fn turn(status: Status, draft_id: Option<&str>) -> Turn {
-    Turn {
-        id: 1,
-        ask: "Review abc012".into(),
-        karl_asked: None,
-        why: "Unblock the release".into(),
-        urgency: "normal".into(),
-        expect_reply: true,
-        created_ms: NOW - HOUR,
-        status,
-        draft_id: draft_id.map(Into::into),
-        forwarded: false,
-        dry_run: false,
-        error: None,
-    }
+    request_attention::fixture_turn(status, draft_id)
 }
 
 fn gate(id: &str) -> Gate {
@@ -431,6 +396,12 @@ fn dwarf_reports_need_a_live_node_and_run_failures_age_out() {
     let summary = w.summary();
     let failure = summary.items.iter().find(|i| i.key == failures[0]).unwrap();
     assert_eq!(failure.target, NeedsTarget::Node(NodeId::king()));
+    let gate = summary
+        .items
+        .iter()
+        .find(|i| i.kind == NeedsKind::Gate)
+        .unwrap();
+    assert_eq!(gate.target, NeedsTarget::Gate(NodeId::king()));
     assert!(failure.subtitle.starts_with("Run failures · "));
 }
 

@@ -3,7 +3,7 @@
 use std::collections::{BTreeSet, HashSet};
 
 use crate::{
-    agent_reports::{EnvoyAsks, EnvoyItemKind, Report, envoy::items::STUCK_KEY},
+    agent_reports::{EnvoyAsks, EnvoyItemKind, Report},
     attention::Entry,
     envoy::{
         drafts::{Draft, DraftKind, DraftStatus},
@@ -61,10 +61,8 @@ pub enum NeedsTarget {
     /// An Envoy ask or stuck delivery, by item key.
     EnvoyItem(String),
     Node(NodeId),
-    Gate {
-        run: String,
-        id: String,
-    },
+    /// A pending decision, shown in the details of this node (its run's coordinator, or the King).
+    Gate(NodeId),
     EnvoyPane,
 }
 
@@ -161,10 +159,7 @@ pub fn collect(inputs: &NeedsInputs, now_ms: i64) -> NeedsSummary {
                 .unwrap_or_else(|| gate.run_id.clone()),
             since_ms: None,
             urgent: false,
-            target: NeedsTarget::Gate {
-                run: gate.run_id.clone(),
-                id: gate.id.clone(),
-            },
+            target: NeedsTarget::Gate(run_owner(inputs.snapshot, &gate.run_id)),
         }
     }));
     items.sort_by(|a, b| {
@@ -192,14 +187,7 @@ pub fn failed_send_needs_karl(draft: &Draft, hidden: bool) -> bool {
 
 /// A request whose only reason is an unsent turn counts through that turn's draft.
 pub fn request_needs_karl(request: &Request, draft_ids: &HashSet<&str>) -> bool {
-    request_attention::needs_attention(request)
-        && (request_attention::needs_decision(request)
-            || request.turns.iter().any(|t| {
-                request_attention::unsent(t.status)
-                    && t.draft_id
-                        .as_deref()
-                        .is_none_or(|id| !draft_ids.contains(id))
-            }))
+    request_attention::needs_attention_except(request, |id| draft_ids.contains(id))
 }
 
 pub fn is_run_failure(report: &Report) -> bool {
@@ -215,7 +203,7 @@ pub fn report_needs_karl(report: &Report, node_live: bool, now_ms: i64) -> bool 
     if let Some(item) = &report.envoy {
         return item.kind != EnvoyItemKind::Ask || item.answer.is_none();
     }
-    matches!(report.kind.as_str(), "question" | "blocked" | "todo")
+    report.needs_input()
         && !(report.is_todo() && report.snoozed(now_ms))
         && if is_run_failure(report) {
             now_ms - report.at_ms < RUN_FAILURE_MAX_AGE_MS
@@ -308,7 +296,6 @@ fn request_item(request: &Request) -> NeedsItem {
 }
 
 fn report_item(report: &Report, inputs: &NeedsInputs, now_ms: i64) -> Option<NeedsItem> {
-    let key = format!("report:{}", report.id);
     if let Some(item) = &report.envoy {
         if item.kind == EnvoyItemKind::Draft || !report_needs_karl(report, false, now_ms) {
             return None;
@@ -329,18 +316,14 @@ fn report_item(report: &Report, inputs: &NeedsInputs, now_ms: i64) -> Option<Nee
             )
         };
         return Some(NeedsItem {
-            key,
+            key: format!("report:{}", report.id),
             group: Group::Envoy,
             kind,
             title: title(&report.summary_at(now_ms)),
             subtitle,
             since_ms: Some(report.at_ms),
             urgent: urgent || item.severity == Severity::Urgent,
-            target: NeedsTarget::EnvoyItem(if kind == NeedsKind::Stuck {
-                STUCK_KEY.into()
-            } else {
-                item.key.clone()
-            }),
+            target: NeedsTarget::EnvoyItem(item.key.clone()),
         });
     }
     let id = NodeId(report.node_id.clone());
@@ -354,29 +337,28 @@ fn report_item(report: &Report, inputs: &NeedsInputs, now_ms: i64) -> Option<Nee
         _ => NeedsKind::Question,
     };
     let envoy = node.is_some_and(|n| n.kind == NodeKind::Envoy);
-    let target = if let Some(run) = report.node_id.strip_prefix(super::failures::NODE_PREFIX) {
-        inputs
-            .snapshot
-            .run(run)
-            .and_then(|r| r.coordinator.clone())
-            .unwrap_or_else(NodeId::king)
-    } else {
-        id
-    };
+    let run = report.node_id.strip_prefix(super::failures::NODE_PREFIX);
     Some(NeedsItem {
-        key,
+        key: format!("report:{}", report.id),
         group: if envoy { Group::Envoy } else { Group::Dwarf },
         kind,
         title: title(&report.summary),
-        subtitle: if is_run_failure(report) {
-            format!("Run failures · {}", report.label)
-        } else {
-            report.label.clone()
+        subtitle: match run {
+            Some(_) => format!("Run failures · {}", report.label),
+            None => report.label.clone(),
         },
         since_ms: Some(report.at_ms),
         urgent: false,
-        target: NeedsTarget::Node(target),
+        target: NeedsTarget::Node(run.map_or(id, |run| run_owner(inputs.snapshot, run))),
     })
+}
+
+/// The node whose details show a run: its coordinator, or the King when it has none.
+fn run_owner(snapshot: &ClanSnapshot, run: &str) -> NodeId {
+    snapshot
+        .run(run)
+        .and_then(|r| r.coordinator.clone())
+        .unwrap_or_else(NodeId::king)
 }
 
 fn title(text: &str) -> String {

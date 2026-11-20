@@ -49,12 +49,15 @@ pub fn needs_pill(ui: &mut Ui, summary: &NeedsSummary) -> Option<NeedsTarget> {
     }
     memory.rect = Some(response.rect);
     let mut picked = None;
-    let toggle = response.clicked() && n > 1;
+    let mut toggle = false;
     if response.clicked() {
         match summary.items.as_slice() {
             [] => picked = Some(NeedsTarget::EnvoyPane),
             [only] => picked = Some(only.target.clone()),
-            _ => memory.selected = 0,
+            _ => {
+                memory.selected = 0;
+                toggle = true;
+            }
         }
     }
     if n == 0 {
@@ -79,6 +82,19 @@ pub fn needs_pill(ui: &mut Ui, summary: &NeedsSummary) -> Option<NeedsTarget> {
     picked
 }
 
+/// Draws the pill at the right end of `row`; returns the pick and the x where the rest of the
+/// row must end.
+pub fn at_row_end(ui: &mut Ui, row: Rect, summary: &NeedsSummary) -> (Option<NeedsTarget>, f32) {
+    let pill = ui.scope_builder(
+        egui::UiBuilder::new()
+            .max_rect(row)
+            .layout(Layout::right_to_left(egui::Align::Center)),
+        |ui| needs_pill(ui, summary),
+    );
+    let end = pill.response.rect.left() - ui.spacing().item_spacing.x;
+    (pill.inner, end)
+}
+
 /// Where the pill was last drawn, for panels that open under it.
 pub fn anchor(ctx: &egui::Context) -> Option<Rect> {
     ctx.data(|d| d.get_temp::<Memory>(pill_id()))
@@ -90,7 +106,7 @@ fn pulse_start(last: Option<usize>, n: usize, now: f64) -> Option<f64> {
     last.is_some_and(|last| n > last).then_some(now)
 }
 
-fn label(n: usize, urgent: usize) -> String {
+pub fn label(n: usize, urgent: usize) -> String {
     let need = if n == 1 { "needs" } else { "need" };
     match (n, urgent) {
         (0, _) => "Nothing needs you".to_owned(),
@@ -125,15 +141,22 @@ fn colors(ui: &Ui, n: usize, urgent: usize) -> (Color32, Color32, Color32) {
 
 fn paint_pill(ui: &mut Ui, n: usize, urgent: usize) -> egui::Response {
     let (fill, text, border) = colors(ui, n, urgent);
-    let galley = WidgetText::from(RichText::new(label(n, urgent)).strong().color(text))
-        .into_galley(
+    let style = egui::TextStyle::Button;
+    let content = if n == 0 {
+        WidgetText::from(icons::with_icon(
             ui,
-            Some(egui::TextWrapMode::Extend),
-            f32::INFINITY,
-            egui::TextStyle::Button,
-        );
+            icons::CHECK,
+            &label(n, urgent),
+            style.clone(),
+            Some(text),
+        ))
+    } else {
+        WidgetText::from(RichText::new(label(n, urgent)).strong().color(text))
+    };
+    let galley = content.into_galley(ui, Some(egui::TextWrapMode::Extend), f32::INFINITY, style);
+    let dot = if n == 0 { 0.0 } else { 14.0 };
     let size = egui::vec2(
-        galley.size().x + 36.0,
+        galley.size().x + dot + 22.0,
         ui.spacing().interact_size.y.max(galley.size().y + 6.0),
     );
     let (rect, _) = ui.allocate_exact_size(size, Sense::hover());
@@ -152,14 +175,13 @@ fn paint_pill(ui: &mut Ui, n: usize, urgent: usize) -> egui::Response {
             Stroke::new(1.0, border),
             StrokeKind::Inside,
         );
-        let lead = egui::pos2(rect.left() + 15.0, rect.center().y);
-        if n == 0 {
-            let font = egui::FontId::new(galley.size().y * 0.9, icons::family(ui.ctx()));
-            painter.text(lead, egui::Align2::CENTER_CENTER, icons::CHECK, font, text);
-        } else {
-            painter.circle_filled(lead, 4.0, text);
+        if n > 0 {
+            painter.circle_filled(egui::pos2(rect.left() + 15.0, rect.center().y), 4.0, text);
         }
-        let at = egui::pos2(rect.left() + 25.0, rect.center().y - galley.size().y / 2.0);
+        let at = egui::pos2(
+            rect.left() + 11.0 + dot,
+            rect.center().y - galley.size().y / 2.0,
+        );
         painter.galley(at, galley, text);
     }
     widgets::focus_ring(ui, &response);
@@ -282,7 +304,7 @@ fn row(ui: &mut Ui, item: &NeedsItem, selected: bool, now_ms: i64) -> egui::Resp
     )
 }
 
-fn kind_color(ui: &Ui, item: &NeedsItem) -> Color32 {
+pub(crate) fn kind_color(ui: &Ui, item: &NeedsItem) -> Color32 {
     let severity = if item.urgent
         || matches!(
             item.kind,

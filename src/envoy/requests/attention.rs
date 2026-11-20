@@ -9,15 +9,25 @@ pub fn needs_attention(request: &Request) -> bool {
             && (unsent(request.status) || request.turns.iter().any(|t| unsent(t.status))))
 }
 
+/// Like [`needs_attention`], but a drafted or failed turn whose draft is `queued` defers to it.
+pub fn needs_attention_except(request: &Request, queued: impl Fn(&str) -> bool) -> bool {
+    needs_decision(request)
+        || (open(request)
+            && request
+                .turns
+                .iter()
+                .any(|t| unsent(t.status) && t.draft_id.as_deref().is_none_or(|id| !queued(id))))
+}
+
 /// An open request with a routing proposal, no owning dwarf, or a reply delivered to the user.
-pub fn needs_decision(request: &Request) -> bool {
+fn needs_decision(request: &Request) -> bool {
     open(request)
         && (request.binding_proposal.is_some()
             || (request.bound_requester().is_none() && !request.orphan_kept)
             || request.deliveries.iter().any(|d| d.inbox))
 }
 
-pub(crate) fn unsent(status: Status) -> bool {
+fn unsent(status: Status) -> bool {
     matches!(status, Status::Drafted | Status::Failed)
 }
 
@@ -25,72 +35,59 @@ fn open(request: &Request) -> bool {
     !request.settled && !request.close_requested
 }
 
+/// An open request owned by a dwarf, with no turns yet.
+#[cfg(test)]
+pub(crate) fn fixture(id: &str) -> Request {
+    Request {
+        id: id.into(),
+        to: "Release review".into(),
+        requester: Some(
+            super::Requester::from_origin(crate::review::mark::Origin {
+                terminal_handle: Some("build".into()),
+                ..Default::default()
+            })
+            .unwrap(),
+        ),
+        binding_approved: true,
+        binding_sequence: 0,
+        binding_proposal: None,
+        turns: vec![],
+        thread: None,
+        status: Status::Sent,
+        settled: false,
+        adopted_ms: None,
+        reply_after_us: None,
+        orphan_kept: false,
+        close_requested: false,
+        deliveries: vec![],
+    }
+}
+
+#[cfg(test)]
+pub(crate) fn fixture_turn(status: Status, draft_id: Option<&str>) -> super::Turn {
+    super::Turn {
+        id: 1,
+        ask: "Review abc012".into(),
+        karl_asked: None,
+        why: "Unblock the release".into(),
+        urgency: "normal".into(),
+        expect_reply: true,
+        created_ms: 1,
+        status,
+        draft_id: draft_id.map(Into::into),
+        forwarded: false,
+        dry_run: false,
+        error: None,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::envoy::requests::{
-        BindingPreview, BindingProposal, Delivery, Requester, Thread, Turn,
-    };
-
-    fn request() -> Request {
-        Request {
-            id: "envoy-request-1".into(),
-            to: "Release review".into(),
-            requester: Some(
-                Requester::from_origin(crate::review::mark::Origin {
-                    terminal_handle: Some("build".into()),
-                    ..Default::default()
-                })
-                .unwrap(),
-            ),
-            binding_approved: true,
-            binding_sequence: 0,
-            binding_proposal: None,
-            turns: vec![],
-            thread: None,
-            status: Status::Sent,
-            settled: false,
-            adopted_ms: None,
-            reply_after_us: None,
-            orphan_kept: false,
-            close_requested: false,
-            deliveries: vec![],
-        }
-    }
-
-    fn turn(status: Status) -> Turn {
-        Turn {
-            id: 1,
-            ask: "Review abc012".into(),
-            karl_asked: None,
-            why: "Unblock the release".into(),
-            urgency: "normal".into(),
-            expect_reply: true,
-            created_ms: 1,
-            status,
-            draft_id: Some("envoy-draft-1".into()),
-            forwarded: false,
-            dry_run: false,
-            error: None,
-        }
-    }
-
-    /// The predicate as it read in the Envoy pane before it moved here.
-    fn previous(request: &Request) -> bool {
-        !request.settled
-            && !request.close_requested
-            && (request.binding_proposal.is_some()
-                || (request.bound_requester().is_none() && !request.orphan_kept)
-                || request.deliveries.iter().any(|d| d.inbox)
-                || matches!(request.status, Status::Drafted | Status::Failed)
-                || request
-                    .turns
-                    .iter()
-                    .any(|t| matches!(t.status, Status::Drafted | Status::Failed)))
-    }
+    use crate::envoy::requests::{BindingPreview, BindingProposal, Delivery, Thread};
 
     #[test]
-    fn every_reason_needs_an_open_request_as_before() {
+    fn every_reason_needs_an_open_request() {
         type Reason = (&'static str, fn(&mut Request));
         let reasons: [Reason; 7] = [
             ("nothing", |_| {}),
@@ -125,28 +122,29 @@ mod tests {
                 })
             }),
             ("drafted", |r| {
-                r.turns.push(turn(Status::Drafted));
+                r.turns.push(fixture_turn(Status::Drafted, Some("d1")));
                 r.status = Status::Drafted;
             }),
-            ("failed", |r| r.turns.push(turn(Status::Failed))),
+            ("failed", |r| {
+                r.turns.push(fixture_turn(Status::Failed, Some("d1")))
+            }),
         ];
         for (name, reason) in reasons {
             for (settled, close_requested) in [(false, false), (true, false), (false, true)] {
-                let mut r = request();
+                let mut r = fixture("envoy-request-1");
                 reason(&mut r);
                 r.settled = settled;
                 r.close_requested = close_requested;
                 let open = !settled && !close_requested;
+                let decision = open && matches!(name, "binding" | "unowned" | "adopted" | "inbox");
+                let case = format!("{name} {settled} {close_requested}");
+                assert_eq!(needs_attention(&r), open && name != "nothing", "{case}");
+                assert_eq!(needs_decision(&r), decision, "{case}");
+                assert_eq!(needs_attention_except(&r, |_| true), decision, "{case}");
                 assert_eq!(
+                    needs_attention_except(&r, |_| false),
                     needs_attention(&r),
-                    previous(&r),
-                    "{name} {settled} {close_requested}"
-                );
-                assert_eq!(needs_attention(&r), open && name != "nothing", "{name}");
-                assert_eq!(
-                    needs_decision(&r),
-                    open && matches!(name, "binding" | "unowned" | "adopted" | "inbox"),
-                    "{name} {settled} {close_requested}"
+                    "{case}"
                 );
             }
         }
@@ -154,7 +152,7 @@ mod tests {
 
     #[test]
     fn a_kept_orphan_no_longer_asks_for_an_owner() {
-        let mut r = request();
+        let mut r = fixture("envoy-request-1");
         r.requester = None;
         r.orphan_kept = true;
         assert!(!needs_decision(&r));

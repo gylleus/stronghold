@@ -818,13 +818,7 @@ impl StrongholdApp {
             return;
         }
         self.worktrees.handle_escape(ctx);
-        if self.needs.panel.is_open()
-            && !egui::Popup::is_any_open(ctx)
-            && ctx.memory(|m| m.top_modal_layer().is_none())
-            && ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape))
-        {
-            self.needs.panel.close();
-        }
+        self.needs.panel.handle_escape(ctx);
         for command in ui::keys::take_view_commands(ctx, self.whip_window.bindings()) {
             self.run_key_command(ctx, command);
         }
@@ -1085,16 +1079,11 @@ impl StrongholdApp {
         let bar = ui.max_rect();
         let row = ui.spacing().interact_size.y;
         let gap = ui.spacing().item_spacing.x;
-        let pill = ui.scope_builder(
-            egui::UiBuilder::new()
-                .max_rect(egui::Rect::from_min_max(
-                    bar.min,
-                    egui::pos2(bar.right(), bar.top() + row),
-                ))
-                .layout(egui::Layout::right_to_left(egui::Align::Center)),
-            |ui| self.needs_pill(ui),
-        );
-        let end = pill.response.rect.left() - gap;
+        let row_rect = egui::Rect::from_min_max(bar.min, egui::pos2(bar.right(), bar.top() + row));
+        let (picked, end) = ui::needs_pill::at_row_end(ui, row_rect, &self.needs.summary);
+        if let Some(target) = picked {
+            self.open_needs(target);
+        }
         let x = ui::columns::quick_actions_x(
             bar.left(),
             end,
@@ -1118,9 +1107,7 @@ impl StrongholdApp {
             egui::UiBuilder::new().max_rect(right).layout(row_layout),
             |ui| {
                 // A window too narrow for the row cuts it rather than covering the pill.
-                let mut clip = ui.clip_rect();
-                clip.max.x = clip.max.x.min(end);
-                ui.set_clip_rect(clip);
+                ui.shrink_clip_rect(egui::Rect::everything_left_of(end));
                 self.king_quick_actions(ui);
                 self.quota_chips(ui, now_ms);
             },

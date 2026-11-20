@@ -22,6 +22,11 @@ fn summary(items: Vec<NeedsItem>) -> NeedsSummary {
     }
 }
 
+/// The zero-state galley: the check icon and its label as one text.
+fn nothing() -> String {
+    format!("{}Nothing needs you", icons::CHECK)
+}
+
 /// Three items: two Envoy, one dwarf.
 fn three() -> NeedsSummary {
     summary(vec![
@@ -102,7 +107,7 @@ impl Harness {
 #[test]
 fn the_pill_reads_nothing_one_many_and_urgent() {
     for (summary, text) in [
-        (summary(vec![]), "Nothing needs you"),
+        (summary(vec![]), &nothing()[..]),
         (
             summary(vec![item("a", Group::Envoy, NeedsKind::Draft, false)]),
             "1 needs you",
@@ -140,7 +145,7 @@ fn the_urgent_pill_is_danger_and_the_waiting_pill_warning() {
 #[test]
 fn clicking_opens_the_pane_one_item_or_the_popover() {
     assert_eq!(
-        Harness::new(summary(vec![])).click("Nothing needs you"),
+        Harness::new(summary(vec![])).click(&nothing()),
         Some(NeedsTarget::EnvoyPane)
     );
     let one = item("only", Group::Dwarf, NeedsKind::Gate, false);

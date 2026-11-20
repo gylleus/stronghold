@@ -2,7 +2,7 @@
 
 use super::StrongholdApp;
 use crate::attention::needs::{self, NeedsInputs, NeedsKind, NeedsSummary, NeedsTarget};
-use crate::model::{ClanSnapshot, NodeId};
+use crate::model::ClanSnapshot;
 use crate::ui::needs_panel::NeedsPanel;
 use eframe::egui;
 
@@ -35,45 +35,30 @@ impl StrongholdApp {
         );
     }
 
-    pub(super) fn needs_pill(&mut self, ui: &mut egui::Ui) {
-        if let Some(target) = crate::ui::needs_pill::needs_pill(ui, &self.needs.summary) {
-            self.open_needs(target);
-        }
-    }
-
     pub(super) fn open_needs(&mut self, target: NeedsTarget) {
-        let in_place = self
-            .needs
-            .summary
-            .find(&target)
-            .filter(|item| {
-                matches!(
-                    item.kind,
-                    NeedsKind::Draft | NeedsKind::Ask | NeedsKind::Stuck
-                )
-            })
-            .map(|item| item.key.clone());
-        if let Some(key) = in_place {
-            self.needs.panel.open_at(&key);
-            return;
-        }
         match target {
-            NeedsTarget::EnvoyDraft(id) => self.open_envoy_draft(Some(id)),
-            NeedsTarget::EnvoyItem(key) => self.reports_panel.open_envoy_item(&key),
+            NeedsTarget::EnvoyDraft(ref id) => {
+                let pending = self
+                    .needs
+                    .summary
+                    .find(&target)
+                    .filter(|item| item.kind == NeedsKind::Draft)
+                    .map(|item| item.key.clone());
+                match pending {
+                    Some(key) => self.needs.panel.open_at(&key),
+                    None => self.open_envoy_draft(Some(id.clone())),
+                }
+            }
+            NeedsTarget::EnvoyItem(_) => {
+                if let Some(key) = self.needs.summary.find(&target).map(|i| i.key.clone()) {
+                    self.needs.panel.open_at(&key);
+                }
+            }
             NeedsTarget::Node(id) => {
                 self.select_and_focus(id);
                 self.bring_forward = Some(crate::ui::dock::Pane::Conversation);
             }
-            NeedsTarget::Gate { run, .. } => {
-                // The coordinator's details, or the King's, list the run's decisions.
-                let node = self
-                    .snapshot
-                    .as_ref()
-                    .and_then(|s| s.run(&run))
-                    .and_then(|r| r.coordinator.clone())
-                    .unwrap_or_else(NodeId::king);
-                self.select_and_focus(node);
-            }
+            NeedsTarget::Gate(owner) => self.select_and_focus(owner),
             NeedsTarget::EnvoyPane => self.envoy_core.open_request = true,
         }
     }

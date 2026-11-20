@@ -12,7 +12,7 @@ use crate::{
     model::ClanSnapshot,
     ui::{
         agent_reports::{self, EnvoyReview},
-        notifications::severity_color,
+        needs_pill::kind_color,
         widgets,
     },
 };
@@ -47,6 +47,17 @@ impl NeedsPanel {
 
     pub fn is_open(&self) -> bool {
         self.key.is_some()
+    }
+
+    /// A bare Esc closes the panel unless a popup or modal above it takes the key.
+    pub fn handle_escape(&mut self, ctx: &egui::Context) {
+        if self.is_open()
+            && !egui::Popup::is_any_open(ctx)
+            && ctx.memory(|m| m.top_modal_layer().is_none())
+            && ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape))
+        {
+            self.close();
+        }
     }
 
     /// Draws the panel under the pill; closes itself once no Envoy item is left.
@@ -227,16 +238,7 @@ fn body(
 
 fn summary_card(ui: &mut Ui, item: &NeedsItem, now: i64) {
     ui.horizontal(|ui| {
-        let severity = if matches!(item.kind, NeedsKind::FailedSend | NeedsKind::Blocked) {
-            crate::notify::Severity::Urgent
-        } else {
-            crate::notify::Severity::Warn
-        };
-        widgets::state_pill(
-            ui,
-            severity_color(severity, ui.visuals().dark_mode),
-            item.kind.label(),
-        );
+        widgets::state_pill(ui, kind_color(ui, item), item.kind.label());
         ui.strong(&item.title);
         if let Some(age) = item.age(now) {
             ui.weak(RichText::new(age).small());

@@ -268,16 +268,9 @@ fn top_bar(ui: &mut egui::Ui, summary: &NeedsSummary, quick_width: &Cell<f32>) {
             let bar = ui.max_rect();
             let row = ui.spacing().interact_size.y;
             let gap = ui.spacing().item_spacing.x;
-            let pill = ui.scope_builder(
-                egui::UiBuilder::new()
-                    .max_rect(egui::Rect::from_min_max(
-                        bar.min,
-                        egui::pos2(bar.right(), bar.top() + row),
-                    ))
-                    .layout(egui::Layout::right_to_left(egui::Align::Center)),
-                |ui| ui::needs_pill::needs_pill(ui, summary),
-            );
-            let end = pill.response.rect.left() - gap;
+            let row_rect =
+                egui::Rect::from_min_max(bar.min, egui::pos2(bar.right(), bar.top() + row));
+            let (_, end) = ui::needs_pill::at_row_end(ui, row_rect, summary);
             let x = ui::columns::quick_actions_x(bar.left(), end, quick_width.get(), None);
             let left = egui::Rect::from_min_size(bar.min, egui::vec2(x - gap - bar.left(), row));
             let right = egui::Rect::from_min_max(
@@ -304,9 +297,7 @@ fn top_bar(ui: &mut egui::Ui, summary: &NeedsSummary, quick_width: &Cell<f32>) {
                     .max_rect(right)
                     .layout(egui::Layout::left_to_right(egui::Align::Center)),
                 |ui| {
-                    let mut clip = ui.clip_rect();
-                    clip.max.x = clip.max.x.min(end);
-                    ui.set_clip_rect(clip);
+                    ui.shrink_clip_rect(egui::Rect::everything_left_of(end));
                     let status = EnvoyStatus {
                         session: SessionState::Running,
                         bridge: BridgeStatus::Ok,
@@ -369,10 +360,7 @@ fn shoot(gpu: &headless::Gpu, out: &str, shot: &str, width: u32, dark: bool) {
     };
     capture.idle(1.0, &mut draw);
     if shot == "popover" {
-        let label = match summary.urgent {
-            0 => format!("{} need you", summary.items.len()),
-            u => format!("{} need you · {u} urgent", summary.items.len()),
-        };
+        let label = ui::needs_pill::label(summary.items.len(), summary.urgent);
         capture.click(&label, &mut draw);
         capture.idle(0.5, &mut draw);
     }
