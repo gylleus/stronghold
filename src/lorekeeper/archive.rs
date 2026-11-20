@@ -144,7 +144,9 @@ fn open_manifest(root: &Path) -> Result<File> {
 
 /// Appends `line`, or moves `moved` back to `from` so the manifest still describes every copy.
 fn record(manifest: &mut File, line: &Line, moved: &Path, from: &Path) -> Result<()> {
-    let Err(e) = writeln!(manifest, "{}", serde_json::to_string(line)?) else {
+    // One write, so a failure cannot leave half a line that corrupts the next one.
+    let Err(e) = manifest.write_all(format!("{}\n", serde_json::to_string(line)?).as_bytes())
+    else {
         return Ok(());
     };
     Err(match std::fs::rename(moved, from) {
@@ -225,19 +227,22 @@ fn archive_one(
         (item.category == Category::Folded) == item.folded_into.is_some(),
         "Category folded needs folded_into; other categories take none"
     );
-    // The facts must already live in another core entry before their only copy leaves.
-    ensure!(
-        item.folded_into.as_deref().is_none_or(|core| {
-            entry_path(core) && core != item.path && super::report::core_entry(ledger, core)
-        }),
-        "folded_into must be another core entry in the Ledger"
-    );
     let kind = std::fs::symlink_metadata(ledger.join(&item.path))
         .with_context(|| format!("No Ledger entry at {}", item.path))?
         .file_type();
     ensure!(kind.is_file(), "Only regular files can be archived");
     let path = Path::new(&item.path);
     let source = crate::ledger::search::note_path(ledger, path)?;
+    // The facts must already live in another core entry before their only copy leaves.
+    ensure!(
+        item.folded_into.as_deref().is_none_or(|core| {
+            entry_path(core)
+                && crate::ledger::search::note_path(ledger, Path::new(core))
+                    .is_ok_and(|c| c != source)
+                && super::report::core_entry(ledger, core)
+        }),
+        "folded_into must be another core entry in the Ledger"
+    );
     let text = std::fs::read_to_string(&source).unwrap_or_default();
     let stem = path.file_stem().unwrap().to_string_lossy();
     let title = crate::ledger::frontmatter(&text, "title").unwrap_or_else(|| stem.to_string());
@@ -326,15 +331,13 @@ pub fn restore(ledger: &Path, root: &Path, path: &str, now_ms: i64) -> Result<Pa
         "Archived copy leaves the archive"
     );
     let mut manifest = open_manifest(&root)?;
-    std::fs::create_dir_all(target.parent().unwrap())?;
+    let parent = target.parent().unwrap();
+    let existing = parent.ancestors().find(|p| p.exists()).unwrap();
     ensure!(
-        target
-            .parent()
-            .unwrap()
-            .canonicalize()?
-            .starts_with(&ledger),
+        existing.canonicalize()?.starts_with(&ledger),
         "Path leaves the Ledger"
     );
+    std::fs::create_dir_all(parent)?;
     std::fs::rename(&source, &target)?;
     let restored = Line {
         at_ms: now_ms,
@@ -345,7 +348,9 @@ pub fn restore(ledger: &Path, root: &Path, path: &str, now_ms: i64) -> Result<Pa
         ..line
     };
     record(&mut manifest, &restored, &target, &source)?;
-    manifest.sync_data()?;
+    if let Err(e) = manifest.sync_data() {
+        log::warn!("Cannot sync the Ledger archive manifest: {e}");
+    }
     Ok(target)
 }
 
@@ -509,6 +514,12 @@ mod tests {
                     .iter()
                     .map(|t| folding_into(Some(t), Category::Folded)),
             )
+            .chain(
+                ["repo/core.md", "repo/./core.md", "repo//core.md"].map(|own| Item {
+                    folded_into: Some(own.into()),
+                    ..item("repo/core.md", Category::Folded)
+                }),
+            )
             .chain([
                 folding_into(None, Category::Folded),
                 folding_into(Some("repo/core.md"), Category::Superseded),
@@ -532,6 +543,10 @@ mod tests {
         assert!(outside.join("secret.md").exists());
         assert!(d.ledger.join("repo/link.md").exists());
         assert!(d.ledger.join("repo/notes.txt").exists());
+        assert!(
+            d.ledger.join("repo/core.md").exists(),
+            "a core never folds into itself"
+        );
         let too_many = vec![item("repo/good.md", Category::Unused); MAX_ITEMS + 1];
         assert!(archive(&d.ledger, &d.root, "7", too_many, NOW).is_err());
         assert!(archive(&d.ledger, &d.root, "7", vec![], NOW).is_err());
@@ -565,17 +580,17 @@ mod tests {
     }
 
     #[test]
-    fn restore_refuses_a_target_folder_outside_the_ledger() {
+    fn restore_refuses_a_target_folder_outside_the_ledger_before_creating_any() {
         let d = dirs();
         let outside = d._temp.path().join("outside");
         std::fs::create_dir_all(outside.join("escape")).unwrap();
-        write(&d.ledger, "escape/a.md", "a");
-        put(&d, "escape/a.md", Category::Unused, NOW);
-        std::fs::remove_dir(d.ledger.join("escape")).unwrap();
+        write(&d.ledger, "escape/sub/a.md", "a");
+        put(&d, "escape/sub/a.md", Category::Unused, NOW);
+        std::fs::remove_dir_all(d.ledger.join("escape")).unwrap();
         std::os::unix::fs::symlink(outside.join("escape"), d.ledger.join("escape")).unwrap();
-        let error = restore(&d.ledger, &d.root, "escape/a.md", NOW).unwrap_err();
+        let error = restore(&d.ledger, &d.root, "escape/sub/a.md", NOW).unwrap_err();
         assert!(error.to_string().contains("leaves the Ledger"), "{error}");
-        assert!(!outside.join("escape/a.md").exists());
+        assert!(!outside.join("escape/sub").exists());
     }
 
     #[test]
