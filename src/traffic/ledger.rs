@@ -17,9 +17,9 @@ use crate::orca::parse_timestamp_ms;
 /// The Ledger's MCP server name, which is also its traffic endpoint (see [`super::resolve`]).
 pub const SERVER: &str = "ledger";
 /// How Claude Code names the Ledger's tools: `mcp__ledger__search_notes`.
-const CLAUDE_PREFIX: &str = "mcp__ledger__";
+pub(crate) const CLAUDE_PREFIX: &str = "mcp__ledger__";
 /// Ledger tools that change entries; every other tool reads.
-const WRITES: [&str; 4] = ["write_note", "edit_note", "move_note", "delete_note"];
+pub(crate) const WRITES: [&str; 4] = ["write_note", "edit_note", "move_note", "delete_note"];
 
 /// The flight for `agent` (as [`super::resolve`] knows it) calling the Ledger's `tool`.
 pub fn message(agent: &str, tool: &str) -> AgentMessage {
@@ -42,6 +42,9 @@ pub struct Call {
     pub id: String,
     pub tool: String,
     pub at_ms: Option<i64>,
+    pub input: Value,
+    /// Codex records the result with the call; Claude records it on a later line.
+    pub result: Option<Value>,
 }
 
 /// The Ledger calls in one line of a Claude transcript (an assistant record's `tool_use` blocks)
@@ -52,9 +55,11 @@ pub fn calls_in_line(line: &str) -> Vec<Call> {
     if !claude && !codex {
         return Vec::new();
     }
-    let Ok(record) = serde_json::from_str::<Value>(line) else {
-        return Vec::new();
-    };
+    serde_json::from_str::<Value>(line).map_or_else(|_| Vec::new(), |r| calls_in_record(&r))
+}
+
+/// [`calls_in_line`] for a parsed record.
+pub fn calls_in_record(record: &Value) -> Vec<Call> {
     let at_ms = record["timestamp"].as_str().and_then(parse_timestamp_ms);
     let text = |v: &Value, key: &str| v[key].as_str().map(str::to_owned);
     if record["type"] == "assistant" {
@@ -68,6 +73,8 @@ pub fn calls_in_line(line: &str) -> Vec<Call> {
                     id: text(block, "id")?,
                     tool: claude_tool(block["name"].as_str()?)?.to_owned(),
                     at_ms,
+                    input: block["input"].clone(),
+                    result: None,
                 })
             })
             .collect();
@@ -78,7 +85,13 @@ pub fn calls_in_line(line: &str) -> Vec<Call> {
         && item["server"] == SERVER
         && let (Some(id), Some(tool)) = (text(item, "id"), text(item, "tool"))
     {
-        return vec![Call { id, tool, at_ms }];
+        return vec![Call {
+            id,
+            tool,
+            at_ms,
+            input: item["arguments"].clone(),
+            result: Some(item["result"].clone()),
+        }];
     }
     Vec::new()
 }
@@ -232,18 +245,20 @@ mod tests {
 
     #[test]
     fn finds_claude_tool_uses_and_codex_mcp_calls_of_the_ledger_only() {
-        let call = |id: &str, tool: &str| Call {
+        let call = |id: &str, tool: &str, result: Option<Value>| Call {
             id: id.into(),
             tool: tool.into(),
             at_ms: Some(at_ms()),
+            input: json!({"query": "export"}),
+            result,
         };
         assert_eq!(
             calls_in_line(&claude("toolu_1", "mcp__ledger__search_notes")),
-            vec![call("toolu_1", "search_notes")]
+            vec![call("toolu_1", "search_notes", None)]
         );
         assert_eq!(
             calls_in_line(&codex("exec-1", "ledger", "write_note")),
-            vec![call("exec-1", "write_note")]
+            vec![call("exec-1", "write_note", Some(Value::Null))]
         );
         // Other servers, plain tools, and the deferred-tool list that names the tools.
         assert!(calls_in_line(&claude("toolu_2", "mcp__stronghold__clan_status")).is_empty());

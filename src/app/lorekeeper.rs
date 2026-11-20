@@ -3,6 +3,7 @@
 use super::{StrongholdApp, now_ms, repaint_once};
 use crate::lorekeeper::{
     Settings,
+    drain::{self, Drain},
     report::{SavedReport, Watch},
     session::Session,
 };
@@ -16,6 +17,10 @@ pub const TARGET: &str = "lorekeeper:report:";
 pub struct AppLorekeeper {
     pub session: Session,
     pub reports: Watch,
+    pub drain: Option<Drain>,
+    /// The drain's line for Settings, refreshed with it.
+    pub progress: Option<String>,
+    root: PathBuf,
     schedule: Schedule,
     last: Option<Run>,
     log: PathBuf,
@@ -27,16 +32,45 @@ pub struct AppLorekeeper {
 impl AppLorekeeper {
     pub fn new(data: &Path) -> Self {
         let log = data.join("lorekeeper/runs.jsonl");
-        Self {
+        let root = data.join("lorekeeper");
+        let mut app = Self {
             session: Session::new(data),
-            reports: Watch::new(data.join("lorekeeper")),
+            reports: Watch::new(root.clone()),
+            drain: None,
+            progress: None,
+            root,
             schedule: Schedule::default(),
             last: Run::load_last(&log),
             log,
             schedule_path: data.join("lorekeeper/schedule.json"),
             started: Instant::now(),
             last_tick: Instant::now(),
+        };
+        app.reload();
+        app
+    }
+
+    /// A session runs or starts, or a drain waits to start its next one.
+    pub fn busy(&self) -> bool {
+        self.session.busy() || self.drain.as_ref().is_some_and(Drain::active)
+    }
+
+    fn reload(&mut self) {
+        self.session.reload();
+        match drain::load(&self.root) {
+            Ok(drain) => {
+                self.progress = drain.as_ref().map(Drain::progress);
+                self.drain = drain;
+            }
+            Err(e) => self.session.error = Some(format!("Cannot read the drain: {e:#}")),
         }
+    }
+
+    pub fn stop_drain(&mut self) {
+        if let Err(e) = drain::stop(&self.root) {
+            self.session.error = Some(e.to_string());
+        }
+        self.reload();
     }
 
     /// Persist the schedule separately from the run history: manual attempts and
@@ -54,7 +88,7 @@ impl AppLorekeeper {
             .as_ref()
             .map(|r| r.at_ms)
             .or_else(|| period.map(|p| now.saturating_sub(p)));
-        let claimed = schedule.claim(period, now, last, self.session.busy(), manual);
+        let claimed = schedule.claim(period, now, last, self.busy(), manual);
         if schedule != previous || !self.schedule_path.exists() {
             crate::lorekeeper::write_json(&self.schedule_path, &schedule)?;
         }
@@ -69,12 +103,9 @@ impl AppLorekeeper {
         now: i64,
         launch: impl FnOnce(&mut Session, &Settings) -> anyhow::Result<()>,
     ) -> anyhow::Result<bool> {
-        self.session.reload();
+        self.reload();
         if manual {
-            anyhow::ensure!(
-                !self.session.busy(),
-                "Lorekeeper is already tending the Ledger"
-            );
+            anyhow::ensure!(!self.busy(), "Lorekeeper is already tending the Ledger");
         }
         if !self.claim(settings, manual, now)? {
             return Ok(false);
@@ -104,7 +135,10 @@ impl AppLorekeeper {
         ctx: &egui::Context,
     ) -> anyhow::Result<bool> {
         self.run_with(settings, manual, now_ms(), |session, settings| {
-            session.start(settings, repaint_once(ctx))
+            let settings = settings.clone();
+            session.start(repaint_once(ctx), move |paths| {
+                drain::start(paths, &settings)
+            })
         })
     }
 
@@ -114,13 +148,19 @@ impl AppLorekeeper {
             return Vec::new();
         }
         self.last_tick = Instant::now();
-        self.session.reload();
+        self.reload();
         let reports = self.reports.poll();
         self.last = Run::load_last(&self.log);
-        if self.started.elapsed() >= Duration::from_secs(120)
-            && let Err(e) = self.run(settings, false, ctx)
-        {
-            self.session.error = Some(e.to_string());
+        if self.started.elapsed() >= Duration::from_secs(120) {
+            // The previous session is gone, so its drain moves on to the next batch.
+            let result = if !self.session.busy() && self.drain.as_ref().is_some_and(Drain::active) {
+                self.session.start(repaint_once(ctx), drain::resume)
+            } else {
+                self.run(settings, false, ctx).map(|_| ())
+            };
+            if let Err(e) = result {
+                self.session.error = Some(e.to_string());
+            }
         }
         reports
     }
@@ -177,6 +217,9 @@ impl StrongholdApp {
         {
             self.lorekeeper.session.error = Some(e.to_string());
         }
+        if std::mem::take(&mut self.whip_window.stop_lorekeeper_drain) {
+            self.lorekeeper.stop_drain();
+        }
         for report in self.lorekeeper.tick(self.whip_window.lorekeeper(), ctx) {
             let mut message = report.report.counts();
             if report.report.dry_run {
@@ -195,13 +238,16 @@ impl StrongholdApp {
                 .with_target(format!("{TARGET}{}", report.run_id)),
             );
         }
-        self.whip_window.lorekeeper_busy = self.lorekeeper.session.busy();
+        self.whip_window.lorekeeper_busy = self.lorekeeper.busy();
+        self.whip_window.lorekeeper_draining =
+            self.lorekeeper.drain.as_ref().is_some_and(Drain::active);
+        self.whip_window.lorekeeper_drain = self.lorekeeper.progress.clone();
         self.whip_window.lorekeeper_last = self.lorekeeper.last_result();
         self.whip_window.lorekeeper_error = self.lorekeeper.session.error.clone();
     }
 
     pub(super) fn ledger_modal(&mut self, ctx: &egui::Context, now: i64) {
-        let busy = self.lorekeeper.session.busy();
+        let busy = self.lorekeeper.busy();
         let error = self.lorekeeper.session.error.as_deref().or(self
             .lorekeeper
             .reports
@@ -322,6 +368,43 @@ mod tests {
                     .unwrap()
             );
         }
+    }
+
+    #[test]
+    fn an_active_drain_between_sessions_refuses_runs_and_holds_the_schedule() {
+        let dir = tempfile::tempdir().unwrap();
+        let settings = Settings {
+            enabled: true,
+            ..Settings::default()
+        };
+        let mut drain = Drain {
+            started_ms: 0,
+            settings: settings.clone(),
+            snapshot: None,
+            sessions: 1,
+            handed: Default::default(),
+            current: Vec::new(),
+            run_id: None,
+            ended: None,
+        };
+        let path = dir.path().join("lorekeeper").join(drain::FILE);
+        crate::lorekeeper::write_json(&path, &drain).unwrap();
+        let mut app = AppLorekeeper::new(dir.path());
+        assert!(app.busy());
+        assert!(app.progress.as_ref().unwrap().starts_with("Drain running"));
+        let error = app
+            .run_with(&settings, true, 10, |_, _| panic!("overlap"))
+            .unwrap_err();
+        assert!(error.to_string().contains("already tending"));
+        assert!(
+            !app.run_with(&settings, false, i64::MAX, |_, _| panic!("held"))
+                .unwrap()
+        );
+        app.stop_drain();
+        assert!(!app.busy());
+        assert!(app.progress.as_ref().unwrap().contains("stopped by you"));
+        drain.ended = app.drain.as_ref().unwrap().ended.clone();
+        assert_eq!(app.drain, Some(drain));
     }
 
     #[test]

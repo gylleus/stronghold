@@ -376,6 +376,12 @@ impl StrongholdApp {
             health: health::AppHealth::start(ctx),
             updates: ui::update::UpdatePill::new(ctx),
         };
+        if let Some(ledger) = crate::ledger::default_dir() {
+            crate::lorekeeper::usage::spawn(
+                crate::claude::hook::data_dir().join("lorekeeper"),
+                ledger,
+            );
+        }
         app.talk_startup();
         app.restore_state(cc.storage);
         app

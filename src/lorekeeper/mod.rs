@@ -1,12 +1,17 @@
-//! A bounded session that maintains the Ledger.
+//! Bounded sessions that maintain the Ledger, chained into drains.
 
+pub mod drain;
+pub mod index;
 pub mod lookup;
 pub mod mcp;
 pub mod report;
+pub mod reviews;
 pub mod session;
 pub mod snapshot;
+pub mod usage;
 
-pub const DEFAULT_BUDGET: usize = 40;
+pub const DEFAULT_BATCH: usize = 40;
+pub const DEFAULT_MAX_SESSIONS: usize = 20;
 
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
@@ -37,6 +42,10 @@ pub struct Settings {
     pub mode: Mode,
     pub enabled: bool,
     pub interval: Interval,
+    /// Entries per session.
+    pub batch: usize,
+    /// Sessions per drain at most.
+    pub max_sessions: usize,
 }
 
 impl Default for Settings {
@@ -48,6 +57,8 @@ impl Default for Settings {
             mode: Mode::DryRun,
             enabled: false,
             interval: Interval::Daily,
+            batch: DEFAULT_BATCH,
+            max_sessions: DEFAULT_MAX_SESSIONS,
         }
     }
 }
@@ -84,7 +95,7 @@ pub fn run_cli(args: &[String]) -> Option<anyhow::Result<()>> {
             .map(|p| crate::whip::Settings::load_from(&p).settings.lorekeeper)
             .unwrap_or_default();
         let mut mode = None;
-        let mut budget = DEFAULT_BUDGET;
+        let mut plan = false;
         let mut rest = args[1..].iter();
         while let Some(arg) = rest.next() {
             match arg.as_str() {
@@ -97,25 +108,35 @@ pub fn run_cli(args: &[String]) -> Option<anyhow::Result<()>> {
                     });
                 }
                 "--budget" => {
-                    budget = rest
+                    settings.batch = rest
                         .next()
                         .ok_or_else(|| anyhow::anyhow!("Missing budget"))?
                         .parse()?
                 }
+                "--plan" => plan = true,
                 _ => anyhow::bail!(
-                    "usage: stronghold lorekeeper [--dry-run|--live] [--budget 1..200]"
+                    "usage: stronghold lorekeeper [--dry-run|--live] [--budget 1..200] [--plan]"
                 ),
             }
         }
         if let Some(mode) = mode {
             settings.mode = mode;
         }
-        let saved = session::launch(&session::Paths::from_env()?, &settings, budget)?;
-        println!(
-            "Lorekeeper: {}\nSnapshot: {}",
-            saved.handle.as_deref().unwrap_or("starting"),
-            saved.snapshot.display()
-        );
+        let paths = session::Paths::from_env()?;
+        if plan {
+            println!(
+                "{}",
+                serde_json::to_string_pretty(&drain::plan(&paths, settings.batch)?)?
+            );
+        } else if let Some(saved) = drain::start(&paths, &settings)? {
+            println!(
+                "Lorekeeper: {}\nSnapshot: {}",
+                saved.handle.as_deref().unwrap_or("starting"),
+                saved.snapshot.display()
+            );
+        } else {
+            println!("Lorekeeper: nothing is due");
+        }
         Ok(())
     })
 }
@@ -131,8 +152,11 @@ mod tests {
         let settings: Settings = serde_json::from_value(legacy.clone()).unwrap();
         assert_eq!(settings.agent, "claude");
         let mut saved = serde_json::to_value(&settings).unwrap();
-        saved.as_object_mut().unwrap().remove("agent");
+        for added in ["agent", "batch", "max_sessions"] {
+            saved.as_object_mut().unwrap().remove(added);
+        }
         assert_eq!(saved, legacy);
+        assert_eq!((settings.batch, settings.max_sessions), (40, 20));
         for model in ["", "gpt-6-astra", "custom/id:v2"] {
             let codex = Settings {
                 agent: "codex".into(),

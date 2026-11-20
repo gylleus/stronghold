@@ -211,18 +211,22 @@ pub fn lorekeeper_system_prompt(playbook: &Playbook) -> Result<String> {
     )))
 }
 
-pub fn lorekeeper_launch_prompt(dry_run: bool, budget: usize) -> String {
+pub fn lorekeeper_launch_prompt(dry_run: bool, batch: &[String], session: usize) -> String {
     let mode = if dry_run {
         "DRY RUN: verify and report proposed actions; change nothing in the Ledger."
     } else {
         "LIVE: verify and apply the playbook's actions through the ledger MCP tools."
     };
     let today = jiff::Zoned::now().date();
+    let paths: String = batch.iter().map(|p| format!("\n- {p}")).collect();
     format!(
         "You are the Lorekeeper. Your standing rules are the Lorekeeper playbook in your \
-         system prompt; follow its loop. {mode} Budget: at most {budget} entries. \
-         Today: {today}. Finish with exactly one lorekeeper_report, then finish_session \
-         with approval trivial and the counts line as summary."
+         system prompt; follow its loop. {mode} This is session {session} of the drain. \
+         Call lorekeeper_index first for every entry's usage and due state and your batch \
+         in detail. Your batch, {} entries:{paths}\n\nToday: {today}. Finish with exactly \
+         one lorekeeper_report, then finish_session with approval trivial and the counts \
+         line as summary.",
+        batch.len()
     )
 }
 

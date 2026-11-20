@@ -12,6 +12,8 @@ use std::time::Duration;
 
 pub const HOME: &str = "lorekeeper-home";
 pub const RUN_ENV: &str = "STRONGHOLD_LOREKEEPER_RUN";
+/// Room for every `lorekeeper_index` row in one call, above the clients' default output caps.
+const OUTPUT_TOKENS: u32 = 50_000;
 const READ_TOOLS: &[&str] = &[
     "search_notes",
     "read_note",
@@ -90,7 +92,8 @@ pub fn load(root: &Path) -> Result<Option<Saved>> {
     }
 }
 
-fn lock(root: &Path) -> Result<File> {
+/// Serializes drain steps and launches across the app, the CLI and the MCP server.
+pub(super) fn lock(root: &Path) -> Result<File> {
     std::fs::create_dir_all(root)?;
     Ok(OpenOptions::new()
         .create(true)
@@ -123,6 +126,7 @@ fn allowed_tools(mode: Mode) -> Vec<String> {
         "Glob",
         "mcp__stronghold__lorekeeper_report",
         "mcp__stronghold__lorekeeper_lookup",
+        "mcp__stronghold__lorekeeper_index",
         "mcp__stronghold__finish_session",
     ]
     .map(str::to_owned)
@@ -169,7 +173,10 @@ pub fn command(
         "stronghold": {"command": executable, "args": ["mcp"], "env": env},
         "ledger": {"type":"http", "url": paths.endpoint},
     }});
-    let mut args = vec!["env".to_owned()];
+    let mut args = vec![
+        "env".to_owned(),
+        format!("MAX_MCP_OUTPUT_TOKENS={OUTPUT_TOKENS}"),
+    ];
     for (key, value) in env.as_object().unwrap() {
         args.push(shell_quote(&format!("{key}={}", value.as_str().unwrap())));
     }
@@ -214,7 +221,7 @@ fn plan(
     paths: &Paths,
     saved: &Saved,
     settings: &Settings,
-    budget: usize,
+    prompt: String,
     ledger_tools: &[String],
 ) -> Result<SpawnPlan> {
     let agent =
@@ -229,7 +236,7 @@ fn plan(
         } else {
             None
         },
-        prompt: crate::playbook::lorekeeper_launch_prompt(saved.mode == Mode::DryRun, budget),
+        prompt,
         label: Some("Lorekeeper".into()),
         linear_issue: None,
         resume: None,
@@ -279,6 +286,7 @@ pub fn codex_launch(
         prompt: prompt.into(),
         system_prompt: paths.data.join("lorekeeper-system-prompt.md"),
         read_dir: None,
+        tool_output_tokens: Some(OUTPUT_TOKENS),
         servers: serde_json::json!({
             "stronghold": stronghold(executable, serde_json::json!({
                 "STRONGHOLD_DATA_DIR": paths.data,
@@ -286,7 +294,7 @@ pub fn codex_launch(
                 "STRONGHOLD_LEDGER_DIR": paths.ledger,
                 "STRONGHOLD_LEDGER_MCP_URL": paths.endpoint,
                 (RUN_ENV): saved.run_id,
-            }), &["lorekeeper_report", "lorekeeper_lookup", "finish_session"]),
+            }), &["lorekeeper_report", "lorekeeper_lookup", "lorekeeper_index", "finish_session"]),
             "ledger": ledger(&paths.endpoint, &ledger_tools),
         }),
     }
@@ -304,17 +312,36 @@ fn in_home(t: &crate::orca::Terminal) -> bool {
             || preview.contains('›'))
 }
 
-pub fn launch(paths: &Paths, settings: &Settings, budget: usize) -> Result<Saved> {
-    ensure!((1..=200).contains(&budget), "Budget must be 1..200");
+pub(super) fn validate(settings: &Settings) -> Result<()> {
     let agent =
         Agent::parse(&settings.agent).context("Choose claude or codex for the Lorekeeper")?;
     ensure!(
         agent != Agent::Claude || !settings.model.trim().is_empty(),
         "Choose a Lorekeeper model"
     );
+    Ok(())
+}
+
+pub(super) fn new_run_id() -> Result<String> {
+    Ok(format!(
+        "{:020}",
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)?
+            .as_nanos()
+    ))
+}
+
+/// Launches one drain session. The caller holds [`lock`] and took the drain's snapshot.
+pub(super) fn launch(
+    paths: &Paths,
+    settings: &Settings,
+    run_id: String,
+    batch: &[String],
+    session: usize,
+    snapshot: PathBuf,
+) -> Result<Saved> {
+    validate(settings)?;
     let root = paths.root();
-    let guard = lock(&root)?;
-    guard.try_lock().context("Lorekeeper is already starting")?;
     let old = load(&root)?;
     let mut backend = OrcaBackend::default();
     let list: crate::orca::TerminalList = serde_json::from_value(backend.orca(
@@ -351,18 +378,8 @@ pub fn launch(paths: &Paths, settings: &Settings, budget: usize) -> Result<Saved
         );
     }
     std::fs::write(paths.data.join("lorekeeper-system-prompt.md"), prompt)?;
-    let snapshot = super::snapshot::create(
-        &paths.ledger,
-        &paths.agents.join("archive/ledger"),
-        &jiff::Timestamp::now().strftime("%Y%m%d-%H%M%S").to_string(),
-    )?;
     let mut saved = Saved {
-        run_id: format!(
-            "{:020}",
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)?
-                .as_nanos()
-        ),
+        run_id,
         handle: None,
         mode: settings.mode,
         snapshot,
@@ -373,7 +390,7 @@ pub fn launch(paths: &Paths, settings: &Settings, budget: usize) -> Result<Saved
         paths,
         &saved,
         settings,
-        budget,
+        crate::playbook::lorekeeper_launch_prompt(settings.mode == Mode::DryRun, batch, session),
         &tools,
     )?;
     super::write_json(&root.join("session.json"), &saved)?;
@@ -397,7 +414,7 @@ pub struct Session {
     pub saved: Option<Saved>,
     pub error: Option<String>,
     root: PathBuf,
-    receiver: Option<mpsc::Receiver<Result<Saved, String>>>,
+    receiver: Option<mpsc::Receiver<Result<Option<Saved>, String>>>,
 }
 
 impl Session {
@@ -431,16 +448,20 @@ impl Session {
         })
     }
 
-    pub fn start(&mut self, settings: &Settings, wake: crate::actions::Wake) -> Result<()> {
+    /// Runs a drain step (start or resume) off the UI thread; it launches at most one session.
+    pub fn start(
+        &mut self,
+        wake: crate::actions::Wake,
+        step: impl FnOnce(&Paths) -> Result<Option<Saved>> + Send + 'static,
+    ) -> Result<()> {
         ensure!(!self.busy(), "Lorekeeper is already tending the Ledger");
-        let settings = settings.clone();
         let (tx, rx) = mpsc::channel();
         let log = self.root.join("runs.jsonl");
         std::thread::Builder::new()
             .name("lorekeeper-start".into())
             .spawn(move || {
                 let result = Paths::from_env()
-                    .and_then(|p| launch(&p, &settings, super::DEFAULT_BUDGET))
+                    .and_then(|p| step(&p))
                     .map_err(|e| format!("{e:#}"));
                 if let Err(error) = &result {
                     let run = crate::schedule::Run {
@@ -464,7 +485,7 @@ impl Session {
                 Ok(result) => {
                     self.receiver = None;
                     match result {
-                        Ok(saved) => self.saved = Some(saved),
+                        Ok(saved) => self.saved = saved,
                         Err(e) => self.error = Some(e),
                     }
                 }
@@ -540,7 +561,7 @@ mod tests {
         assert!(session.saved.is_none());
         assert!(session.busy());
         let error = session
-            .start(&Settings::default(), Box::new(|| {}))
+            .start(Box::new(|| {}), |_| panic!("refused"))
             .unwrap_err();
         assert!(error.to_string().contains("already tending"));
         assert!(session.busy());
@@ -567,8 +588,14 @@ mod tests {
             assert_eq!(launch.servers.as_object().unwrap().len(), 2);
             assert_eq!(
                 launch.servers["stronghold"]["enabled_tools"],
-                serde_json::json!(["lorekeeper_report", "lorekeeper_lookup", "finish_session"])
+                serde_json::json!([
+                    "lorekeeper_report",
+                    "lorekeeper_lookup",
+                    "lorekeeper_index",
+                    "finish_session"
+                ])
             );
+            assert_eq!(launch.tool_output_tokens, Some(OUTPUT_TOKENS));
             let tools = launch.servers["ledger"]["enabled_tools"]
                 .as_array()
                 .unwrap();
@@ -595,6 +622,10 @@ mod tests {
             assert!(args.windows(2).any(|a| a == ["--sandbox", "read-only"]));
             assert!(!args.iter().any(|a| a.contains("bypass") || a == "-m"));
             assert!(args.windows(2).any(|a| a == ["-a", "never"]));
+            assert!(
+                args.windows(2)
+                    .any(|a| a == ["-c", &format!("tool_output_token_limit={OUTPUT_TOKENS}")])
+            );
         }
     }
 
@@ -662,6 +693,8 @@ mod tests {
                 );
             }
             assert!(cmd.contains(RUN_ENV));
+            assert!(cmd.starts_with(&format!("env MAX_MCP_OUTPUT_TOKENS={OUTPUT_TOKENS} ")));
+            assert!(allowed.contains("mcp__stronghold__lorekeeper_index"));
             assert!(!cmd.contains("\"RUN_ENV\""));
             assert!(cmd.contains("--add-dir /home/user/repo"));
             assert!(cmd.contains("STRONGHOLD_DATA_DIR"));

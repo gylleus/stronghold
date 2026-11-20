@@ -63,7 +63,8 @@ pub fn scan(dir: &Path) -> Shelf {
     Shelf { count, newest }
 }
 
-fn collect(dir: &Path, out: &mut Vec<(PathBuf, i64)>) {
+/// Every `.md` file below `dir` with its mtime in ms; hidden files, folders and symlinks skipped.
+pub(crate) fn collect(dir: &Path, out: &mut Vec<(PathBuf, i64)>) {
     let Ok(items) = std::fs::read_dir(dir) else {
         return;
     };
@@ -109,17 +110,35 @@ fn entry(dir: &Path, path: &Path, modified_ms: i64) -> Entry {
     }
 }
 
-/// A top-level `key: value` of the YAML frontmatter `text` starts with, quotes stripped.
-fn frontmatter(text: &str, key: &str) -> Option<String> {
+/// A top-level scalar `key: value` of the YAML frontmatter `text` starts with. A value folded
+/// onto indented lines is joined with spaces, and its quotes are removed.
+pub(crate) fn frontmatter(text: &str, key: &str) -> Option<String> {
     let mut lines = text.lines();
     if lines.next()?.trim() != "---" {
         return None;
     }
-    lines.take_while(|l| l.trim() != "---").find_map(|line| {
-        let value = line.strip_prefix(key)?.strip_prefix(':')?.trim();
-        let value = value.trim_matches(['"', '\'']);
-        (!value.is_empty()).then(|| value.to_owned())
-    })
+    let mut lines = lines.take_while(|l| l.trim() != "---").peekable();
+    while let Some(line) = lines.next() {
+        let Some(first) = line.strip_prefix(key).and_then(|l| l.strip_prefix(':')) else {
+            continue;
+        };
+        let mut value = first.trim().to_owned();
+        while let Some(more) = lines.next_if(|l| l.starts_with([' ', '\t'])) {
+            value.push(' ');
+            value.push_str(more.trim());
+        }
+        let value = value.trim();
+        let value = if let Some(inner) = value.strip_prefix('\'').and_then(|v| v.strip_suffix('\''))
+        {
+            inner.replace("''", "'")
+        } else if let Some(inner) = value.strip_prefix('"').and_then(|v| v.strip_suffix('"')) {
+            inner.replace("\\\"", "\"").replace("\\\\", "\\")
+        } else {
+            value.to_owned()
+        };
+        return (!value.is_empty()).then_some(value);
+    }
+    None
 }
 
 /// The chamber's hover text: the count and the newest entries.

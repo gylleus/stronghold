@@ -42,6 +42,8 @@ ureq = { version = "3", default-features = false, features = ["json"] }
 toml = "0.8"
 tempfile = "3"
 libc = "0.2"
+# Byte-level prefilter for the multi-gigabyte transcript backfill; already in the tree.
+memchr = "2"
 
 pulldown-cmark = { version = "0.13", default-features = false }
 
