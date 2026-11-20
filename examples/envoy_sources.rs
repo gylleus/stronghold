@@ -1,5 +1,5 @@
-//! Settings → Envoy → Sources rendered offscreen. `--shot <png>` (plus `-write-off` and
-//! `-gmail-hover` shots), optionally `--light`, `--narrow`.
+//! Settings → Envoy → Sources rendered offscreen. `--shot <png>` (plus `-write-off`,
+//! `-gmail-hover` and, signed in to Gmail, `-gmail-on` shots), optionally `--light`, `--narrow`.
 #[path = "support/headless.rs"]
 mod headless;
 use eframe::egui;
@@ -19,13 +19,18 @@ fn main() {
     } else {
         egui::Theme::Dark
     });
-    let mut settings = EnvoySettings::default();
+    let settings = std::cell::RefCell::new(EnvoySettings::default());
+    let connected = std::cell::Cell::new(false);
     let mut draw = |ui: &mut egui::Ui| {
         egui::CentralPanel::default().show(ui, |ui| {
             ui.heading("Settings → Envoy");
             ui.separator();
             ui.strong("Sources");
-            stronghold::ui::settings::envoy::source_rows(ui, &mut settings);
+            stronghold::ui::settings::envoy::source_rows(
+                ui,
+                &mut settings.borrow_mut(),
+                connected.get(),
+            );
         });
     };
     let gpu = headless::Gpu::new();
@@ -46,9 +51,21 @@ fn main() {
     capture.hover("Enabled", &mut draw);
     capture.idle(1.5, &mut draw);
     capture.shot(&path.replace(".png", "-gmail-hover.png"));
-    assert!(!settings.sources.slack.write, "the Slack box toggles write");
     assert!(
-        !settings.sources.gmail.enabled,
+        !settings.borrow().sources.slack.write,
+        "the Slack box toggles write"
+    );
+    assert!(
+        !settings.borrow().sources.gmail.enabled,
         "the disabled Enabled box ignores the click"
+    );
+    connected.set(true);
+    capture.click("Enabled", &mut draw);
+    capture.hover("Gmail", &mut draw);
+    capture.idle(0.3, &mut draw);
+    capture.shot(&path.replace(".png", "-gmail-on.png"));
+    assert!(
+        settings.borrow().sources.gmail.enabled,
+        "signed in, the Enabled box turns Gmail on"
     );
 }

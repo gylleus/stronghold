@@ -511,6 +511,7 @@ fn receipt_event(ts: &str) -> InboundEvent {
         text: "Fixture message".into(),
         kind: crate::envoy::channel::EventKind::AgentComms,
         permalink: None,
+        email: None,
     }
 }
 
@@ -1446,6 +1447,7 @@ fn events_waiting_too_long_turn_the_status_stuck_and_warn_once_per_half_hour() {
         stuck_events: 0,
         poll_stale: false,
         fact_finders: 0,
+        gmail: crate::envoy::gmail::GmailHealth::Off,
     };
     core.pending_since_ms = Some(now - STUCK_AFTER_MS);
     core.apply_status(&mut status);
@@ -1504,6 +1506,7 @@ fn a_silent_poll_loop_turns_the_status_stale_until_the_next_result() {
         stuck_events: 0,
         poll_stale: false,
         fact_finders: 0,
+        gmail: crate::envoy::gmail::GmailHealth::Off,
     };
     core.last_polled_ms = Some(now - POLL_STALE_MS);
     core.apply_status(&mut status);
@@ -1766,6 +1769,7 @@ fn envoy_asks_karl_then_delivers_a_new_event_before_the_answer() {
             stuck_events: 0,
             poll_stale: false,
             fact_finders: 0,
+            gmail: crate::envoy::gmail::GmailHealth::Off,
         },
     );
     let mut asks = Asks::new();
@@ -1936,6 +1940,7 @@ fn envoy_asks_karl_then_delivers_a_new_event_before_the_answer() {
             stuck_events: 0,
             poll_stale: false,
             fact_finders: 0,
+            gmail: crate::envoy::gmail::GmailHealth::Off,
         },
     );
     assert_eq!(
@@ -2644,6 +2649,7 @@ fn classified_reply(
         text: "What is the PR status?".into(),
         kind: crate::envoy::channel::EventKind::AgentComms,
         permalink: None,
+        email: None,
     };
     core.inbox.insert(event.clone());
     let mut args = json!({"in_reply_to":{"conversation":conversation,"ts":event.ts},"text":text,"rationale":"Source: fixture PR #123"});

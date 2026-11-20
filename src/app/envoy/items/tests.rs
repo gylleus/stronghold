@@ -640,6 +640,7 @@ mod ask_expiry {
             text: "Still on it".into(),
             kind: crate::envoy::channel::EventKind::ThreadReply,
             permalink: None,
+            email: None,
         };
         let mut inbox = core.inbox().clone();
         inbox.insert(reply.clone());

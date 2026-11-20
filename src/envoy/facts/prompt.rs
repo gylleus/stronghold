@@ -245,6 +245,7 @@ mod tests {
             text: text.into(),
             kind: EventKind::ThreadReply,
             permalink: None,
+            email: None,
         };
         let job = crate::envoy::facts::test_job("ff-1-1");
         let thread = [
