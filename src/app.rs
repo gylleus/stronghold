@@ -22,6 +22,7 @@ mod inspector;
 mod lifecycle;
 mod linear;
 mod lorekeeper;
+mod needs;
 mod notifications;
 mod palette;
 mod pane_windows;
@@ -215,6 +216,7 @@ pub struct StrongholdApp {
     envoy_session: crate::envoy::session::Session,
     pub envoy_core: envoy::AppEnvoy,
     envoy_panel: ui::envoy::DraftsPanel,
+    needs: needs::AppNeeds,
     graveyard_panel: ui::graveyard::GraveyardModal,
     recovery_panel: ui::recovery::RecoveryPanel,
     ledger_panel: ui::ledger::LedgerModal,
@@ -365,6 +367,7 @@ impl StrongholdApp {
             review_open_requested: false,
             envoy_core: envoy::AppEnvoy::start(ctx),
             envoy_panel: ui::envoy::DraftsPanel::default(),
+            needs: needs::AppNeeds::default(),
             ledger_panel: ui::ledger::LedgerModal::default(),
             graveyard_panel: ui::graveyard::GraveyardModal::new(
                 crate::graveyard::default_root(),
@@ -603,7 +606,7 @@ impl StrongholdApp {
             .selected_node()
             .is_some_and(|node| node.kind == NodeKind::Envoy)
         {
-            self.envoy_drafts_button(ui);
+            self.envoy_pane_button(ui);
         }
         if self.king_selected() {
             self.king_details(ui, now_ms);
@@ -815,6 +818,13 @@ impl StrongholdApp {
             return;
         }
         self.worktrees.handle_escape(ctx);
+        if self.needs.panel.is_open()
+            && !egui::Popup::is_any_open(ctx)
+            && ctx.memory(|m| m.top_modal_layer().is_none())
+            && ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape))
+        {
+            self.needs.panel.close();
+        }
         self.focus_selected_input_shortcut(ctx);
         for command in ui::keys::take_commands_with_walk(
             ctx,
@@ -1063,23 +1073,31 @@ impl StrongholdApp {
         }
     }
 
-    /// The top bar: the app's controls, and the King and Status report buttons and plan
-    /// quotas at the right, above the conversation column.
+    /// The top bar: the app's controls, the King and Status report buttons and plan quotas
+    /// above the conversation column, and the needs-you pill at the right end.
     fn top_bar(&mut self, ui: &mut egui::Ui, now_ms: i64) {
         let bar = ui.max_rect();
         let row = ui.spacing().interact_size.y;
+        let gap = ui.spacing().item_spacing.x;
+        let pill = ui.scope_builder(
+            egui::UiBuilder::new()
+                .max_rect(egui::Rect::from_min_max(
+                    bar.min,
+                    egui::pos2(bar.right(), bar.top() + row),
+                ))
+                .layout(egui::Layout::right_to_left(egui::Align::Center)),
+            |ui| self.needs_pill(ui),
+        );
+        let end = pill.response.rect.left() - gap;
         let x = ui::columns::quick_actions_x(
             bar.left(),
-            bar.right(),
+            end,
             self.quick_actions_width,
             ui::dock::quick_actions_anchor(self.conversation_left, bar),
         );
-        let gap = ui.spacing().item_spacing.x;
         let left = egui::Rect::from_min_size(bar.min, egui::vec2(x - gap - bar.left(), row));
-        let right = egui::Rect::from_min_max(
-            egui::pos2(x, bar.top()),
-            egui::pos2(bar.right(), bar.top() + row),
-        );
+        let right =
+            egui::Rect::from_min_max(egui::pos2(x, bar.top()), egui::pos2(end, bar.top() + row));
         // Wraps onto a second line rather than clipping on narrow windows.
         let wrapped = egui::Layout::left_to_right(egui::Align::Center).with_main_wrap(true);
         ui.scope_builder(
@@ -1093,6 +1111,10 @@ impl StrongholdApp {
         let quick = ui.scope_builder(
             egui::UiBuilder::new().max_rect(right).layout(row_layout),
             |ui| {
+                // A window too narrow for the row cuts it rather than covering the pill.
+                let mut clip = ui.clip_rect();
+                clip.max.x = clip.max.x.min(end);
+                ui.set_clip_rect(clip);
                 self.king_quick_actions(ui);
                 self.quota_chips(ui, now_ms);
             },
@@ -1642,6 +1664,7 @@ impl eframe::App for StrongholdApp {
             self.notify_gates();
             self.spawn_select_pending();
         }
+        self.refresh_needs(now_ms());
         self.poll_notifications(ctx);
         for message in self.claude.terminal_sends() {
             self.traffic.push(message);
@@ -1839,6 +1862,7 @@ impl eframe::App for StrongholdApp {
             }),
         );
         self.report_actions(ui.ctx(), report_response);
+        self.needs_panel(ui.ctx());
         let terminals = self
             .data
             .as_ref()
