@@ -832,6 +832,17 @@ fn lorekeeper_run_now_uses_saved_preferences_with_schedule_off_and_shows_status(
         drawn(&mut pane, &context, &[&labels[0], &labels[1]]),
         labels
     );
+    assert_eq!(
+        drawn(&mut pane, &context, &["Stop drain"]),
+        Vec::<String>::new(),
+        "no drain"
+    );
+    let progress = "Drain running (dry run): 2 of at most 20 sessions, 80 entries handed out.";
+    pane.lorekeeper_drain = Some(progress.into());
+    pane.lorekeeper_draining = true;
+    assert_eq!(drawn(&mut pane, &context, &[progress]), [progress]);
+    click_label("Stop drain", |ui| pane.show(ui.ctx(), &context));
+    assert!(std::mem::take(&mut pane.stop_lorekeeper_drain));
     pane.lorekeeper_busy = true;
     click_label("Run now", |ui| pane.show(ui.ctx(), &context));
     assert!(!pane.run_lorekeeper);

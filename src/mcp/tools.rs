@@ -562,7 +562,7 @@ pub fn definitions() -> Vec<Value> {
     tools.push(tool(
         "run_lorekeeper",
         "Run Lorekeeper now",
-        "Start one Lorekeeper run using the saved model and mode, even when its schedule is off. Confirm with {user} first unless the King is in auto mode. Optional dry_run overrides the mode for this run only (false means live). Live runs retain the pre-run snapshot; concurrent runs are refused. The next scheduled deadline is unchanged. Requires the running Stronghold app; returns starting, not a completed report. See Settings → Lorekeeper for the last time and result.",
+        "Start one Lorekeeper drain with the saved settings, even when its schedule is off. Confirm with {user} first unless the King is in auto mode. Optional dry_run overrides the mode for this drain only (false means live). One snapshot is taken first; concurrent drains are refused. The next scheduled deadline is unchanged. Requires the running Stronghold app; returns starting, not a completed report. Progress and the last result are in Settings → Lorekeeper.",
         object(json!({"dry_run":{"type":"boolean"}}), &[]),
         ACTS,
     ));
