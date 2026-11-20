@@ -766,6 +766,7 @@ mod lorekeeper_tests {
         };
         for dry_run in [false, true] {
             let saved = SavedReport {
+                version: crate::lorekeeper::report::VERSION,
                 at_ms: 0,
                 run_id: "1".into(),
                 terminal: "t".into(),

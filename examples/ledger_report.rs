@@ -106,6 +106,7 @@ fn main() {
         std::env::set_var("STRONGHOLD_LEDGER_DIR", &ledger);
     }
     let saved = SavedReport {
+        version: stronghold::lorekeeper::report::VERSION,
         at_ms: NOW - 2 * 3_600_000,
         run_id: "01795000000000000000".into(),
         terminal: "term_lorekeeper".into(),
