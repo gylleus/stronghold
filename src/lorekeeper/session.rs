@@ -128,6 +128,7 @@ fn allowed_tools(mode: Mode) -> Vec<String> {
     allowed.extend(READ_TOOLS.iter().map(|n| format!("mcp__ledger__{n}")));
     if mode == Mode::Live {
         allowed.extend(WRITE_TOOLS.iter().map(|n| format!("mcp__ledger__{n}")));
+        allowed.push("mcp__stronghold__lorekeeper_archive".into());
     }
     allowed
 }
@@ -269,10 +270,13 @@ pub fn codex_launch(
     executable: &Path,
 ) -> crate::spawn::restricted_codex::Launch {
     use crate::spawn::restricted_codex::{Launch, ledger, stronghold};
-    let mut ledger_tools = READ_TOOLS.to_vec();
-    if saved.mode == Mode::Live {
-        ledger_tools.extend(WRITE_TOOLS);
-    }
+    let allowed = allowed_tools(saved.mode);
+    let server_tools = |prefix: &str| -> Vec<&str> {
+        allowed
+            .iter()
+            .filter_map(|t| t.strip_prefix(prefix))
+            .collect()
+    };
     Launch {
         data: paths.data.clone(),
         model: model.into(),
@@ -288,8 +292,8 @@ pub fn codex_launch(
                 "STRONGHOLD_LEDGER_DIR": paths.ledger,
                 "STRONGHOLD_LEDGER_MCP_URL": paths.endpoint,
                 (RUN_ENV): saved.run_id,
-            }), &["lorekeeper_report", "lorekeeper_lookup", "lorekeeper_index", "finish_session"]),
-            "ledger": ledger(&paths.endpoint, &ledger_tools),
+            }), &server_tools("mcp__stronghold__")),
+            "ledger": ledger(&paths.endpoint, &server_tools("mcp__ledger__")),
         }),
     }
 }
@@ -598,14 +602,18 @@ mod tests {
                 Path::new("/bin/stronghold"),
             );
             assert_eq!(launch.servers.as_object().unwrap().len(), 2);
+            let mut tools = vec![
+                "lorekeeper_report",
+                "lorekeeper_lookup",
+                "lorekeeper_index",
+                "finish_session",
+            ];
+            if mode == Mode::Live {
+                tools.push("lorekeeper_archive");
+            }
             assert_eq!(
                 launch.servers["stronghold"]["enabled_tools"],
-                serde_json::json!([
-                    "lorekeeper_report",
-                    "lorekeeper_lookup",
-                    "lorekeeper_index",
-                    "finish_session"
-                ])
+                serde_json::json!(tools)
             );
             assert_eq!(launch.tool_output_tokens, Some(OUTPUT_TOKENS));
             let tools = launch.servers["ledger"]["enabled_tools"]
@@ -704,6 +712,15 @@ mod tests {
                     !(read || write)
                 );
             }
+            let archive = "mcp__stronghold__lorekeeper_archive";
+            assert_eq!(
+                allowed.split_whitespace().any(|s| s == archive),
+                mode == Mode::Live
+            );
+            assert_eq!(
+                denied.split_whitespace().any(|s| s == archive),
+                mode == Mode::DryRun
+            );
             assert!(cmd.contains(RUN_ENV));
             assert!(cmd.starts_with(&format!("env MAX_MCP_OUTPUT_TOKENS={OUTPUT_TOKENS} ")));
             assert!(allowed.contains("mcp__stronghold__lorekeeper_index"));

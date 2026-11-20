@@ -1,5 +1,6 @@
 //! Bounded sessions that maintain the Ledger, chained into drains.
 
+pub mod archive;
 pub mod drain;
 pub mod index;
 pub mod lookup;
