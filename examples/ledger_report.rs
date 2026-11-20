@@ -1,7 +1,7 @@
-//! Renders the Ledger modal headless with a LIVE v2 Lorekeeper report open:
+//! Renders the Ledger modal headless with a LIVE Lorekeeper report open:
 //! `cargo run --example ledger_report -- OUT_DIR`.
 //!
-//! The Ledger, the agents dir and the report are synthetic and live in a temp dir.
+//! The Ledger and agents dir are temp dirs; the report is synthetic.
 #[path = "support/headless.rs"]
 mod headless;
 
@@ -111,7 +111,7 @@ fn main() {
             modified_ms: NOW - 3_600_000,
         });
     }
-    // SAFETY: set before the modal starts its worker thread.
+    // SAFETY: set before any thread starts.
     unsafe {
         std::env::set_var("STRONGHOLD_AGENTS_DIR", &agents);
         std::env::set_var("STRONGHOLD_LEDGER_DIR", &ledger);

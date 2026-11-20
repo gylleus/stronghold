@@ -82,12 +82,10 @@ pub fn manifest(root: &Path) -> PathBuf {
     root.join("manifest.jsonl")
 }
 
-/// A relative `.md` path with no `..`.
 fn entry_path(path: &str) -> bool {
     relative_path(path) && Path::new(path).extension().is_some_and(|e| e == "md")
 }
 
-/// Canonical roots; the archive may not sit inside the Ledger or contain it.
 fn roots(ledger: &Path, root: &Path) -> Result<(PathBuf, PathBuf)> {
     let ledger = ledger
         .canonicalize()
@@ -101,7 +99,7 @@ fn roots(ledger: &Path, root: &Path) -> Result<(PathBuf, PathBuf)> {
     Ok((ledger, root))
 }
 
-/// Serialises archiving, purging and restoring across the MCP, app and CLI processes.
+/// Serialises archive, purge and restore across processes.
 fn lock(root: &Path) -> Result<File> {
     let file = OpenOptions::new()
         .create(true)
@@ -116,8 +114,8 @@ fn append(root: &Path, line: &Line) -> Result<()> {
     crate::inspector::report::append(&manifest(root), line)
 }
 
-/// Manifest lines still describing their file: the last line per `archived_to`, minus
-/// restores. Unreadable lines are skipped, which keeps their files.
+/// Manifest lines still describing their file: the last line per `archived_to`, minus restores
+/// and paths that leave the root. Unreadable lines are skipped, which keeps their files.
 fn current(root: &Path) -> Result<Vec<Line>> {
     let text = match std::fs::read_to_string(manifest(root)) {
         Ok(text) => text,
@@ -188,12 +186,15 @@ fn archive_one(
         "Reason must contain 1..4000 characters"
     );
     ensure!(
-        item.category != Category::Folded || item.folded_into.is_some(),
-        "Category folded needs folded_into"
+        (item.category == Category::Folded) == item.folded_into.is_some(),
+        "Category folded needs folded_into; other categories take none"
     );
+    // The facts must already live in another core entry before their only copy leaves.
     ensure!(
-        item.folded_into.as_deref().is_none_or(entry_path),
-        "folded_into must be a relative .md path inside the Ledger"
+        item.folded_into.as_deref().is_none_or(|core| {
+            entry_path(core) && core != item.path && super::report::core_entry(ledger, core)
+        }),
+        "folded_into must be another core entry in the Ledger"
     );
     let kind = std::fs::symlink_metadata(ledger.join(&item.path))
         .with_context(|| format!("No Ledger entry at {}", item.path))?
@@ -237,7 +238,7 @@ fn archive_one(
     Ok(archived_to)
 }
 
-/// Deletes archived copies older than 90 days; their manifest lines stay.
+/// Deletes archived copies past [`RETENTION_MS`]; their manifest lines stay.
 pub fn purge(root: &Path, now_ms: i64) -> Result<usize> {
     if !root.is_dir() {
         return Ok(0);
@@ -294,19 +295,36 @@ pub fn restore(ledger: &Path, root: &Path, path: &str, now_ms: i64) -> Result<Pa
         .rev()
         .find(|l| l.path == path && root.join(&l.archived_to).is_file())
         .with_context(|| format!("No archived copy of {path}"))?;
+    let source = root.join(&line.archived_to).canonicalize()?;
+    ensure!(
+        source.starts_with(&root),
+        "Archived copy leaves the archive"
+    );
     std::fs::create_dir_all(target.parent().unwrap())?;
-    std::fs::rename(root.join(&line.archived_to), &target)?;
-    append(
-        &root,
-        &Line {
-            at_ms: now_ms,
-            run_id: None,
-            category: RESTORED.into(),
-            reason: "stronghold ledger restore".into(),
-            folded_into: None,
-            ..line
-        },
-    )?;
+    ensure!(
+        target
+            .parent()
+            .unwrap()
+            .canonicalize()?
+            .starts_with(&ledger),
+        "Path leaves the Ledger"
+    );
+    std::fs::rename(&source, &target)?;
+    let restored = Line {
+        at_ms: now_ms,
+        run_id: None,
+        category: RESTORED.into(),
+        reason: "stronghold ledger restore".into(),
+        folded_into: None,
+        ..line
+    };
+    if let Err(e) = append(&root, &restored) {
+        // Without its line the manifest would still offer this slot as an archived copy.
+        return Err(match std::fs::rename(&target, &source) {
+            Ok(()) => e,
+            Err(back) => e.context(format!("and it stays at {}: {back}", target.display())),
+        });
+    }
     Ok(target)
 }
 
@@ -350,6 +368,7 @@ mod tests {
         let temp = tempfile::tempdir().unwrap();
         let ledger = temp.path().join("agents/ledger");
         std::fs::create_dir_all(ledger.join("repo")).unwrap();
+        std::fs::write(ledger.join("repo/core.md"), "---\ntype: core\n---\n").unwrap();
         Dirs {
             ledger,
             root: root(&temp.path().join("agents")),
@@ -463,9 +482,26 @@ mod tests {
         folded.folded_into = None;
         let mut blank = item("repo/good.md", Category::Closed);
         blank.reason = " ".into();
-        let mut bad_target = item("repo/good.md", Category::Folded);
-        bad_target.folded_into = Some("../core.md".into());
-        let refused = [
+        let bad_targets = [
+            "../core.md",
+            "repo/good.md",
+            "repo/notes.txt",
+            "repo/missing.md",
+        ]
+        .map(|target| Item {
+            folded_into: Some(target.into()),
+            ..item("repo/good.md", Category::Folded)
+        });
+        write(&d.ledger, "repo/loose.md", "---\ntype: finding\n---\n");
+        let loose_target = Item {
+            folded_into: Some("repo/loose.md".into()),
+            ..item("repo/good.md", Category::Folded)
+        };
+        let unfolded_target = Item {
+            folded_into: Some("repo/core.md".into()),
+            ..item("repo/good.md", Category::Superseded)
+        };
+        let mut refused = vec![
             item("../outside/secret.md", Category::Unused),
             item("/etc/hosts.md", Category::Unused),
             item("repo/notes.txt", Category::Unused),
@@ -475,9 +511,11 @@ mod tests {
             item("repo/missing.md", Category::Unused),
             folded,
             blank,
-            bad_target,
+            loose_target,
+            unfolded_target,
         ];
-        let mut items = refused.to_vec();
+        refused.extend(bad_targets);
+        let mut items = refused.clone();
         items.push(item("repo/good.md", Category::Transient));
         let out = archive(&d.ledger, &d.root, "7", items, NOW).unwrap();
         for result in &out[..refused.len()] {
@@ -530,6 +568,55 @@ mod tests {
             std::fs::read_to_string(d.ledger.join("repo/a.md")).unwrap(),
             "a"
         );
+    }
+
+    #[test]
+    fn a_failed_manifest_write_leaves_the_restored_copy_in_the_archive() {
+        let d = dirs();
+        write(&d.ledger, "repo/a.md", "a");
+        let out = archive(
+            &d.ledger,
+            &d.root,
+            "7",
+            vec![item("repo/a.md", Category::Unused)],
+            NOW,
+        )
+        .unwrap();
+        let slot = d.root.join(out[0].archived_to.as_ref().unwrap());
+        std::fs::set_permissions(
+            &manifest(&d.root),
+            std::os::unix::fs::PermissionsExt::from_mode(0o444),
+        )
+        .unwrap();
+        assert!(restore(&d.ledger, &d.root, "repo/a.md", NOW).is_err());
+        assert!(slot.exists() && !d.ledger.join("repo/a.md").exists());
+        std::fs::set_permissions(
+            &manifest(&d.root),
+            std::os::unix::fs::PermissionsExt::from_mode(0o644),
+        )
+        .unwrap();
+        restore(&d.ledger, &d.root, "repo/a.md", NOW).unwrap();
+    }
+
+    #[test]
+    fn restore_refuses_a_target_folder_outside_the_ledger() {
+        let d = dirs();
+        let outside = d._temp.path().join("outside");
+        std::fs::create_dir_all(outside.join("escape")).unwrap();
+        write(&d.ledger, "escape/a.md", "a");
+        archive(
+            &d.ledger,
+            &d.root,
+            "7",
+            vec![item("escape/a.md", Category::Unused)],
+            NOW,
+        )
+        .unwrap();
+        std::fs::remove_dir(d.ledger.join("escape")).unwrap();
+        std::os::unix::fs::symlink(outside.join("escape"), d.ledger.join("escape")).unwrap();
+        let error = restore(&d.ledger, &d.root, "escape/a.md", NOW).unwrap_err();
+        assert!(error.to_string().contains("leaves the Ledger"), "{error}");
+        assert!(!outside.join("escape/a.md").exists());
     }
 
     #[test]

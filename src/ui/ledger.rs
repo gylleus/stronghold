@@ -201,6 +201,16 @@ impl LedgerModal {
                     &format!("Snapshot: {}", saved.snapshot.display()),
                     false,
                 );
+                crate::ui::file_links::text(
+                    ui,
+                    &format!(
+                        "Report: {}",
+                        crate::claude::hook::data_dir()
+                            .join(format!("lorekeeper/reports/{}.json", saved.run_id))
+                            .display()
+                    ),
+                    false,
+                );
                 let report = &saved.report;
                 // Dry-run folds and archives are proposals: nothing reached the manifest.
                 if !report.dry_run
@@ -808,6 +818,11 @@ mod lorekeeper_tests {
                 texts
                     .iter()
                     .any(|t| t.contains("1 folded into 0 new core · 1 archived"))
+            );
+            assert!(
+                texts
+                    .iter()
+                    .any(|t| t.starts_with("Report: ") && t.ends_with("lorekeeper/reports/1.json"))
             );
             assert_eq!(
                 texts.iter().any(|t| t.starts_with("Archive manifest: ")

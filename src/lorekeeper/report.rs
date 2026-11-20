@@ -8,7 +8,7 @@ use std::path::{Component, Path, PathBuf};
 
 const MAX_ENTRIES: usize = 400;
 const MAX_DRAFT_CHARS: usize = 12_000;
-/// 400 items of 4,000-character reasons plus drafts outgrow the v1 cap of 2 MB.
+/// Fits 400 full-length reasons; also the read cap, so `persist` refuses anything larger.
 const MAX_BYTES: usize = 8_000_000;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -42,7 +42,7 @@ impl Action {
         }
     }
 
-    /// Its position in [`Report::counts_by_action`]; unverifiable counts as kept.
+    /// Its index in [`Report::counts_by_action`].
     fn slot(self) -> usize {
         match self {
             Self::Keep | Self::Unverifiable => 0,
@@ -67,7 +67,7 @@ pub struct Item {
     pub target: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub category: Option<Category>,
-    /// The full proposed markdown of a core entry.
+    /// The entry's full proposed markdown.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub draft: Option<String>,
 }
@@ -101,7 +101,6 @@ pub(crate) fn relative_path(path: &str) -> bool {
             .all(|c| matches!(c, Component::Normal(_)))
 }
 
-/// Whether the Ledger file at `path` has frontmatter `type: core`.
 pub fn core_entry(ledger: &Path, path: &str) -> bool {
     std::fs::read_to_string(ledger.join(path))
         .is_ok_and(|text| crate::ledger::frontmatter(&text, "type").as_deref() == Some("core"))
@@ -122,8 +121,8 @@ impl Report {
         ]
     }
 
-    /// Rules every stored report meets, v1 reports with omitted keeps included. Returns how
-    /// many items each count has.
+    /// Rules every stored report meets, including ones that omit keep items. Returns the item
+    /// count per slot.
     fn check(&self) -> Result<[u32; 9]> {
         ensure!(
             self.items.len() <= MAX_ENTRIES && self.checked as usize <= MAX_ENTRIES,
@@ -159,8 +158,7 @@ impl Report {
         Ok(actual)
     }
 
-    /// The v2 rules for a newly filed report. `is_core` tells whether a Ledger path is a core
-    /// entry.
+    /// Rules for a newly filed report, on top of [`Self::check`].
     pub fn validate(&self, is_core: impl Fn(&str) -> bool) -> Result<()> {
         let actual = self.check()?;
         ensure!(
@@ -429,7 +427,7 @@ mod tests {
         }
     }
 
-    fn v2() -> Report {
+    fn folding() -> Report {
         let fold = Item {
             target: Some("repo/core.md".into()),
             ..item("repo/fold.md", Action::Fold)
@@ -479,8 +477,8 @@ mod tests {
     }
 
     #[test]
-    fn v2_counts_fold_and_archive_as_checked_and_core_create_as_output() {
-        let valid = v2();
+    fn fold_and_archive_count_as_checked_and_core_create_as_output() {
+        let valid = folding();
         valid.validate(|_| false).unwrap();
         assert!(
             valid
@@ -503,25 +501,28 @@ mod tests {
     }
 
     #[test]
-    fn every_checked_entry_needs_an_item_but_v1_reports_on_disk_still_load() {
+    fn every_checked_entry_needs_an_item_but_stored_reports_without_keeps_still_load() {
         let mut bad = report();
         bad.items.retain(|i| i.action != Action::Keep);
         rejects(&bad, false, "every checked entry");
         let dir = tempfile::tempdir().unwrap();
-        let v1 = serde_json::json!({
+        let old = serde_json::json!({
             "at_ms": 1, "run_id": "1", "terminal": "t", "snapshot": "/s",
             "report": {"checked": 2, "kept": 2, "updated": 0, "superseded": 0, "merged": 0,
                 "deleted": 0, "flagged": 0, "dry_run": false, "items": [{"path": "repo/a.md",
                 "action": "unverifiable", "reason": "No evidence", "target": null}]}
         });
         let path = dir.path().join("1.json");
-        std::fs::write(&path, v1.to_string()).unwrap();
+        std::fs::write(&path, old.to_string()).unwrap();
         let loaded = read(&path).unwrap().report;
         assert_eq!(
             (loaded.folded, loaded.archived, loaded.cores_created),
             (0, 0, 0)
         );
-        assert!(loaded.validate(|_| false).is_err(), "v2 filings list keeps");
+        assert!(
+            loaded.validate(|_| false).is_err(),
+            "new filings list keeps"
+        );
     }
 
     #[test]
@@ -539,7 +540,7 @@ mod tests {
 
     #[test]
     fn archive_needs_a_non_folded_category_and_fold_a_target() {
-        let valid = v2();
+        let valid = folding();
         let mut bad = valid.clone();
         bad.items[2].category = None;
         rejects(&bad, false, "need a category");
@@ -556,7 +557,7 @@ mod tests {
 
     #[test]
     fn dry_run_core_creates_and_core_updates_carry_a_draft_of_at_most_12000_chars() {
-        let mut dry = v2();
+        let mut dry = folding();
         dry.dry_run = true;
         dry.validate(|_| false).unwrap();
         let mut bad = dry.clone();
@@ -588,7 +589,7 @@ mod tests {
         let ledger = dir.path().join("ledger");
         std::fs::create_dir_all(ledger.join("repo")).unwrap();
         std::fs::write(ledger.join("repo/keep.md"), "---\ntype: core\n---\n").unwrap();
-        let mut update = v2();
+        let mut update = folding();
         update.dry_run = true;
         update.items[0].action = Action::Update;
         (update.kept, update.updated) = (0, 1);
