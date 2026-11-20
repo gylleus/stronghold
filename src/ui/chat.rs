@@ -159,7 +159,7 @@ pub fn chat_ui(ui: &mut Ui, state: &mut ChatPanelState, view: ChatView<'_>) -> V
             crate::ui::art::Portrait::King,
             96.0,
             "Ask the King",
-            "Ask him about the clan, or press Status report above.",
+            "Ask him about the clan, or run Status report from the palette.",
         );
     } else {
         ui.add_space(space::MD);
@@ -446,13 +446,27 @@ fn note(ui: &mut Ui, spinner: bool, text: &str) {
 
 /// A conversation read from disk into the rest of `ui`: a spinner until its first chunk, a
 /// note when it is empty, else the message list (with a "working…" row while `running`).
-/// Returns a node whose link was clicked.
+/// Node references show their ids; returns a node whose link was clicked.
 pub fn transcript_conversation(
     ui: &mut Ui,
     id_salt: impl std::hash::Hash + std::fmt::Debug,
     view: Option<&mut TranscriptView>,
     running: bool,
     is_node: &dyn Fn(&NodeId) -> bool,
+    base: Option<&Path>,
+) -> Option<NodeId> {
+    let names = markdown::names_from(is_node);
+    transcript_conversation_with_names(ui, id_salt, view, running, &names, base)
+}
+
+/// [`transcript_conversation`], node references shown by the name `names` gives them (see
+/// [`node_names`]).
+pub fn transcript_conversation_with_names(
+    ui: &mut Ui,
+    id_salt: impl std::hash::Hash + std::fmt::Debug,
+    view: Option<&mut TranscriptView>,
+    running: bool,
+    names: &dyn Fn(&NodeId) -> Option<String>,
     base: Option<&Path>,
 ) -> Option<NodeId> {
     let Some(view) = view.filter(|v| v.loaded) else {
@@ -463,9 +477,8 @@ pub fn transcript_conversation(
         note(ui, false, "No messages yet.");
         return None;
     }
-    let names = markdown::names_from(is_node);
     let cx = Cx {
-        names: &names,
+        names,
         base,
         voice: Voice::agent(view.speaker.as_deref()),
     };
@@ -1813,5 +1826,28 @@ mod tests {
             click(&[&glyph(icons::DOTS), "Compact conversation"], false),
             [ChatAction::Compact]
         );
+    }
+
+    #[test]
+    fn transcripts_show_the_names_they_are_given() {
+        let mut view = TranscriptView::new("fixture.jsonl".into());
+        view.loaded = true;
+        view.transcript.items.push(ChatItem::Assistant {
+            text: "`term:w-tax` waits".into(),
+            streaming: false,
+        });
+        let names =
+            |id: &NodeId| (id.as_str() == "term:w-tax").then(|| "Dvalin Copperkey".to_owned());
+        let ctx = egui::Context::default();
+        let mut texts = Vec::new();
+        for _ in 0..2 {
+            let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
+                transcript_conversation_with_names(ui, "t", Some(&mut view), false, &names, None);
+            });
+            output.textures_delta.clear();
+            texts = crate::ui::test_util::texts(&output);
+        }
+        assert!(texts.iter().any(|t| t == "Dvalin Copperkey"), "{texts:?}");
+        assert!(!texts.iter().any(|t| t.contains("term:w-tax")), "{texts:?}");
     }
 }

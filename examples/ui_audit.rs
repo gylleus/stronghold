@@ -1200,8 +1200,11 @@ fn shell(shooter: &Shooter, dark: bool) {
                         ChatView {
                             transcript: self.transcript,
                             state: &SessionState::Ready,
-                            is_node: &|id: &NodeId| id.as_str() == "term:w-tax",
+                            node_name: &|id: &NodeId| {
+                                (id.as_str() == "term:w-tax").then(|| "Dvalin Copperkey".into())
+                            },
                             auto_mode: false,
+                            speak_replies: false,
                         },
                     );
                 }

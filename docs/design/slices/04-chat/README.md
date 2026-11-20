@@ -10,12 +10,14 @@ chrome (header, tabs, input, prompt card) belongs to the dwarf-pane slice.
 
 Every image is the real pane code on the harness's synthetic data
 (`cargo run --example ui_audit -- docs/design/slices/04-chat --only <view>`), Forge unless named.
-"Before" is `main` at ddf09035 (slices 1, 2 and the kit inputs), captured into `before/`.
+"Before" is `main` at ddf09035 (slices 1, 2 and the kit inputs), captured into `before/`;
+"after" is this branch merged with `main` at 376b8122 (the shell slice).
 
 | View | Dark | Light |
 |---|---|---|
 | King chat | [before](before/king-chat-dark.png) · [after](king-chat-dark.png) | [before](before/king-chat-light.png) · [after](king-chat-light.png) |
 | King chat, whole conversation | [after](king-chat-full-dark.png) | [after](king-chat-full-light.png) |
+| King chat in the shell | [after](shell-dark.png) | [after](shell-light.png) |
 | King chat, Graphite | [after](king-chat-graphite-dark.png) | [after](king-chat-graphite-light.png) |
 | Dwarf pane, output | [before](before/terminal-output-dark.png) · [after](terminal-output-dark.png) | [before](before/terminal-output-light.png) · [after](terminal-output-light.png) |
 | Dwarf pane, prompt card | [before](before/terminal-prompt-dark.png) · [after](terminal-prompt-dark.png) | [before](before/terminal-prompt-light.png) · [after](terminal-prompt-light.png) |
@@ -100,18 +102,29 @@ font). Existing looks and defaults are unchanged; a test covers both.
 - **The node id stays in the permission well**, with the dwarf's name under it: what is approved
   must be exact.
 - **Cost reads "this chat"**, not "today": the pane only knows the cost of its own turns.
+- **Docked, the pane keeps its own header.** The shell mockup drops it and puts the state pill,
+  New chat and `···` in the dock's tab strip. That strip is `src/app/panes.rs` (the shell
+  slice), which offers only its own pane menu today, so the header stays until the strip
+  carries those controls. The pane then has two `···` menus (the dock's: Status report,
+  Automations, Chronicle; the header's: Compact, Stop), which the sweep can fold into one.
 
 ## For other slices and the sweep
 
-- **Dwarf pane** (terminal slice): `transcript_conversation` keeps its signature, so its Chat tab
-  shows handles as accent links and "Agent" as the speaker. To show names, set
-  `view.speaker = Some(node.label.clone())` before calling it, and pass names the way the King
-  chat does (`app.rs:579` builds `is_node`; a names-aware variant needs `app.rs`).
+- **Dwarf pane** (terminal slice): `transcript_conversation` keeps its signature (ids as
+  accent links, "Agent" as the speaker). For names, call
+  `chat::transcript_conversation_with_names(ui, id_salt, view, running, &chat::node_names(snapshot), base)`
+  (`node_names(snapshot: Option<&ClanSnapshot>) -> impl Fn(&NodeId) -> Option<String>`), and set
+  `view.speaker = Some(node.label.clone())` for the speaker line. The snapshot is in
+  `app.rs:579`, where the dwarf pane's `is_node` is built.
 - **Reports** can show names with `chat::markdown_with_names(ui, text, &chat::node_names(..), base)`.
 - **Markdown elsewhere** reads 13 pt (the panes' Body); reading panes such as the file viewer
   can set Body to `ty::BODY` as the chat does. H1 there is now 19 pt (was 22).
 - Edits outside the owned files, all forced by the `ChatView` change: one line each in
   `src/app/input_focus/tests.rs`, `examples/chat_history.rs`, `examples/chat_theme_poc.rs`
-  (also its exhaustive `ChatAction` match).
+  (also its exhaustive `ChatAction` match), and the shell capture's `ChatView` in
+  `examples/ui_audit.rs`.
+- The mic (dictation), ⌘ (palette) and Speak replies are wired here, so the sweep needn't.
+  A dictation already recording keeps its destination when the mic is clicked; the palette's
+  Dictate still clears it (`start_dictation` in `src/app/dictation.rs`).
 - A rare scroll reset remains: if a turn's second tool call and its end arrive in the same poll,
   the row count drops by one and the list re-follows the bottom.
