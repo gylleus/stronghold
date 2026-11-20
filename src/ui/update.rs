@@ -1,4 +1,4 @@
-//! The update pill is independent of the review badge and exposes no control/MCP action.
+//! The status bar's update item and its menu; no control/MCP action.
 use crate::update::{self, Event, Snapshot, Worker};
 use eframe::egui;
 
@@ -8,32 +8,18 @@ pub enum Action {
     Install,
 }
 
-pub fn pill(
-    ui: &mut egui::Ui,
-    state: &Snapshot,
-    installing: bool,
-    log: &str,
-    error: Option<&str>,
-) -> Option<Action> {
-    let label = if installing {
+/// The status bar item's text, `None` when the build is current.
+pub fn label(state: &Snapshot, installing: bool, error: Option<&str>) -> Option<String> {
+    if installing {
         Some("Installing update…".into())
     } else if error.is_some() {
         Some("Update failed · Details".into())
     } else {
         state.label()
-    }?;
-    let mut action = None;
-    ui.menu_button(
-        egui::RichText::new(label).color(ui.visuals().warn_fg_color),
-        |ui| {
-            ui.set_max_width(480.0);
-            details(ui, state, installing, log, error, &mut action);
-        },
-    );
-    action
+    }
 }
 
-/// Shared by the popover and the scratch screenshot example.
+/// Shared by the menu and the scratch screenshot example.
 pub fn details(
     ui: &mut egui::Ui,
     state: &Snapshot,
@@ -165,14 +151,23 @@ impl UpdatePill {
             ctx.send_viewport_cmd(egui::ViewportCommand::Close);
         }
     }
-    pub fn show(&mut self, ui: &mut egui::Ui) {
-        match pill(
+    pub fn label(&self) -> Option<String> {
+        label(&self.snapshot, self.installing, self.error.as_deref())
+    }
+
+    /// The status bar item's menu: build details, Restart, Install & restart.
+    pub fn menu(&mut self, ui: &mut egui::Ui) {
+        ui.set_max_width(480.0);
+        let mut action = None;
+        details(
             ui,
             &self.snapshot,
             self.installing,
             &self.log,
             self.error.as_deref(),
-        ) {
+            &mut action,
+        );
+        match action {
             Some(Action::Restart) => self.restart(ui.ctx()),
             Some(Action::Install) => {
                 if let Some(repo) = self.snapshot.main_checkout.clone()
