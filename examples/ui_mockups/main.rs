@@ -1,17 +1,16 @@
 //! Design-pass mockups, rendered headless with egui itself so they show what egui can do:
 //! `cargo run --example ui_mockups -- OUT_DIR [--only <view>] [--scale 2] [--boards AUDIT_DIR]`.
 //!
-//! Each view is drawn from the proposed tokens (`tokens.rs`) and components (`kit.rs`) in both
-//! directions (Graphite, Forge) and both themes. All data is synthetic. No window opens.
+//! Each view is drawn from the app's tokens and component kit (`stronghold::ui::{tokens, kit}`)
+//! in both palettes (Graphite, Forge) and both themes. All data is synthetic. No window opens.
 
 mod boards;
 mod capture;
-mod kit;
-mod tokens;
 mod views;
 
 use eframe::egui;
-use tokens::{Direction, Tokens};
+use stronghold::ui::theme;
+use stronghold::ui::tokens::{self, Direction, Tokens};
 
 fn main() {
     let args: Vec<String> = std::env::args().collect();
@@ -43,8 +42,7 @@ fn main() {
         for &direction in &directions {
             for &dark in &themes {
                 let t = Tokens::new(direction, dark);
-                let ctx = egui::Context::default();
-                tokens::install(&ctx, &t);
+                let ctx = context(t);
                 let mut state = views::State::new(&t);
                 let path = format!(
                     "{out}/{}-{}-{}.png",
@@ -53,6 +51,8 @@ fn main() {
                     if dark { "dark" } else { "light" }
                 );
                 gpu.capture(&ctx, view.size, scale, 6, &path, |ui| {
+                    // The views paint with `t`, the kit with the context's tokens.
+                    debug_assert_eq!(tokens::of(ui), t);
                     (view.draw)(ui, &t, &mut state)
                 });
                 println!("{path}");
@@ -62,4 +62,17 @@ fn main() {
     if let Some(audit) = arg("--boards") {
         boards::render(&gpu, &audit, &out);
     }
+}
+
+/// A context with the app's theme in `t`'s palette and theme.
+fn context(t: Tokens) -> egui::Context {
+    let ctx = egui::Context::default();
+    theme::install(&ctx);
+    theme::set_direction(&ctx, t.direction);
+    ctx.set_theme(if t.dark {
+        egui::Theme::Dark
+    } else {
+        egui::Theme::Light
+    });
+    ctx
 }

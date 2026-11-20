@@ -1,10 +1,11 @@
 //! The King's chat pane.
 
-use super::super::kit::{self, Face, Kind, Span, icon};
-use super::super::tokens::{Tokens, Tone, Weight, radius, space, ty};
 use super::State;
 use super::common::{self, Tool};
 use eframe::egui::{self, Align, CornerRadius, Layout, Margin, Rect, Ui, vec2};
+use stronghold::ui::icons;
+use stronghold::ui::kit::{self, Face, Kind, Span};
+use stronghold::ui::tokens::{Tokens, Tone, Weight, radius, space, ty};
 
 pub fn draw(ui: &mut Ui, t: &Tokens, _: &mut State) {
     let rect = super::screen(ui, t.p.panel);
@@ -20,18 +21,18 @@ pub fn pane(ui: &mut Ui, t: &Tokens, rect: Rect, header: bool) {
             t,
             head,
             |ui| {
-                kit::avatar(ui, t, Face::Icon(icon::CROWN), Tone::Warning, 30.0);
+                kit::avatar(ui, Face::Icon(icons::CROWN), Tone::Warning, 30.0);
                 common::title_block(ui, t, "King", Some("Opus 5.5 · speaks for the clan"));
-                kit::pill(ui, t, Tone::Success, true, "ready");
+                kit::pill(ui, Tone::Success, true, "ready");
             },
             |ui| {
-                kit::icon_button(icon::DOTS).show(ui, t);
+                kit::icon_button(icons::DOTS).show(ui);
                 kit::button(Kind::Secondary, "New chat")
-                    .icon(icon::PLUS)
+                    .icon(icons::PLUS)
                     .small()
-                    .show(ui, t);
+                    .show(ui);
                 ui.add_space(space::XS);
-                kit::toggle(ui, t, false);
+                kit::toggle(ui, false);
                 kit::text_line(
                     ui,
                     "Auto",
@@ -74,14 +75,14 @@ fn transcript(ui: &mut Ui, t: &Tokens) {
         "2 tool calls",
         &[
             Tool {
-                glyph: icon::TERMINAL,
+                glyph: icons::TERMINAL_WINDOW,
                 name: "clan_status",
                 summary: "14 dwarves · 2 need input",
                 ok: true,
                 expanded: None,
             },
             Tool {
-                glyph: icon::USER,
+                glyph: icons::USER,
                 name: "get_agent",
                 summary: "term:w-tax",
                 ok: true,
@@ -94,7 +95,7 @@ fn transcript(ui: &mut Ui, t: &Tokens) {
     common::speaker(
         ui,
         t,
-        Face::Icon(icon::CROWN),
+        Face::Icon(icons::CROWN),
         Tone::Warning,
         "King",
         "16:09",
@@ -102,7 +103,6 @@ fn transcript(ui: &mut Ui, t: &Tokens) {
     common::indented(ui, |ui| {
         kit::rich(
             ui,
-            t,
             ty::BODY,
             &[
                 Span::T("Six dwarves are working and "),
@@ -138,7 +138,6 @@ fn transcript(ui: &mut Ui, t: &Tokens) {
         ui.add_space(space::XS);
         kit::rich(
             ui,
-            t,
             ty::BODY,
             &[
                 Span::T("One dwarf is stalled in "),
@@ -157,14 +156,14 @@ fn transcript(ui: &mut Ui, t: &Tokens) {
 
 fn permission(ui: &mut Ui, t: &Tokens) {
     common::indented(ui, |ui| {
-        kit::card_frame(t)
+        kit::card_frame(ui.ctx())
             .inner_margin(Margin::same(14))
             .show(ui, |ui| {
                 ui.set_width(ui.available_width());
                 ui.spacing_mut().item_spacing.y = space::MD + 2.0;
                 ui.horizontal(|ui| {
                     ui.spacing_mut().item_spacing.x = space::MD;
-                    kit::icon_text(ui, icon::SHIELD, 17.0, t.tone(Tone::Warning));
+                    kit::icon_text(ui, icons::SHIELD, 17.0, t.tone(Tone::Warning));
                     kit::text_line(ui, "Allow send_to_agent?", ty::LABEL, t.p.text);
                 });
                 kit::text(
@@ -203,7 +202,7 @@ fn permission(ui: &mut Ui, t: &Tokens) {
                         }
                         ui.horizontal(|ui| {
                             ui.spacing_mut().item_spacing.x = space::XS;
-                            kit::icon_text(ui, icon::CARET_RIGHT, 12.0, t.p.text_tertiary);
+                            kit::icon_text(ui, icons::CARET_RIGHT, 12.0, t.p.text_tertiary);
                             kit::text_line(
                                 ui,
                                 "Full input",
@@ -214,9 +213,9 @@ fn permission(ui: &mut Ui, t: &Tokens) {
                     });
                 ui.horizontal(|ui| {
                     ui.spacing_mut().item_spacing.x = space::SM;
-                    kit::button(Kind::Primary, "Approve").kbd("⏎").show(ui, t);
-                    kit::button(Kind::Secondary, "Always allow in this chat").show(ui, t);
-                    kit::button(Kind::Ghost, "Deny").show(ui, t);
+                    kit::button(Kind::Primary, "Approve").kbd("⏎").show(ui);
+                    kit::button(Kind::Secondary, "Always allow in this chat").show(ui);
+                    kit::button(Kind::Ghost, "Deny").show(ui);
                 });
             });
     });

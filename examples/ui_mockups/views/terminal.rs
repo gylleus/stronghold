@@ -1,11 +1,12 @@
 //! A dwarf's pane: identity header, status line, Chat/Screen tabs, transcript, and the prompt
 //! card asking Karl a question.
 
-use super::super::kit::{self, Face, Kind, Span, icon};
-use super::super::tokens::{Tokens, Tone, Weight, mix, radius, space, ty};
 use super::State;
 use super::common::{self, Tool};
 use eframe::egui::{Align, CornerRadius, Layout, Rect, Sense, Stroke, StrokeKind, Ui, pos2, vec2};
+use stronghold::ui::icons;
+use stronghold::ui::kit::{self, Face, Kind, Span};
+use stronghold::ui::tokens::{Tokens, Tone, Weight, mix, radius, space, ty};
 
 pub fn draw(ui: &mut Ui, t: &Tokens, _: &mut State) {
     let rect = super::screen(ui, t.p.panel);
@@ -15,7 +16,7 @@ pub fn draw(ui: &mut Ui, t: &Tokens, _: &mut State) {
         t,
         head,
         |ui| {
-            kit::avatar(ui, t, Face::Initials("DC"), Tone::Info, 32.0);
+            kit::avatar(ui, Face::Initials("DC"), Tone::Info, 32.0);
             common::title_block(
                 ui,
                 t,
@@ -24,13 +25,13 @@ pub fn draw(ui: &mut Ui, t: &Tokens, _: &mut State) {
             );
         },
         |ui| {
-            kit::icon_button(icon::X).show(ui, t);
-            kit::icon_button(icon::DOTS).show(ui, t);
+            kit::icon_button(icons::X).show(ui);
+            kit::icon_button(icons::DOTS).show(ui);
             kit::button(Kind::Secondary, "Open in Orca")
-                .icon(icon::OPEN_OUT)
+                .icon(icons::ARROW_SQUARE_OUT)
                 .small()
-                .show(ui, t);
-            kit::pill(ui, t, Tone::Warning, true, "needs input");
+                .show(ui);
+            kit::pill(ui, Tone::Warning, true, "needs input");
         },
     );
     let (status, rest) = common::split_top(rest, 64.0);
@@ -41,7 +42,7 @@ pub fn draw(ui: &mut Ui, t: &Tokens, _: &mut State) {
         tabs.shrink2(vec2(space::XL, 0.0)),
         Layout::left_to_right(Align::Max),
     );
-    kit::tabs(&mut tb, t, &[("Chat", None), ("Screen", None)], 0);
+    kit::tabs(&mut tb, &[("Chat", None), ("Screen", None)], 0);
     common::hline(ui, t, tabs, tabs.bottom());
 
     let (body, foot) = common::split_bottom(rest, 92.0);
@@ -71,7 +72,7 @@ fn status_line(ui: &mut Ui, t: &Tokens, rect: Rect) {
     a.spacing_mut().interact_size.y = 16.0;
     a.horizontal(|ui| {
         ui.spacing_mut().item_spacing.x = space::SM;
-        kit::icon_text(ui, icon::SPARKLE, 13.0, t.p.accent_text);
+        kit::icon_text(ui, icons::SPARKLE, 13.0, t.p.accent_text);
         kit::text_line(
             ui,
             "Status",
@@ -103,7 +104,7 @@ fn transcript(ui: &mut Ui, t: &Tokens) {
             ui,
             t,
             &Tool {
-                glyph: icon::FILE_TEXT,
+                glyph: icons::FILE_TEXT,
                 name: "Read",
                 summary: "src/tax/rounding.rs",
                 ok: true,
@@ -112,7 +113,6 @@ fn transcript(ui: &mut Ui, t: &Tokens) {
         );
         kit::rich(
             ui,
-            t,
             ty::BODY,
             &[Span::T(
                 "I have a question before continuing. The full prompt is below.",
@@ -141,7 +141,7 @@ fn prompt_card(ui: &mut Ui, t: &Tokens, rect: Rect) {
     c.spacing_mut().item_spacing.y = space::MD;
     c.horizontal(|ui| {
         ui.spacing_mut().item_spacing.x = space::MD;
-        kit::icon_text(ui, icon::QUESTION, 17.0, t.tone(Tone::Warning));
+        kit::icon_text(ui, icons::QUESTION, 17.0, t.tone(Tone::Warning));
         kit::text_line(
             ui,
             "Dvalin is asking",
@@ -179,15 +179,13 @@ fn prompt_card(ui: &mut Ui, t: &Tokens, rect: Rect) {
     c.add_space(space::XS);
     c.horizontal(|ui| {
         ui.spacing_mut().item_spacing.x = space::SM;
-        kit::button(Kind::Primary, "Send answer")
-            .kbd("⏎")
-            .show(ui, t);
+        kit::button(Kind::Primary, "Send answer").kbd("⏎").show(ui);
         kit::button(Kind::Secondary, "Chat about this")
-            .icon(icon::CHAT)
-            .show(ui, t);
+            .icon(icons::CHAT)
+            .show(ui);
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-            kit::button(Kind::Ghost, "Open Screen").small().show(ui, t);
-            kit::button(Kind::Ghost, "Cancel").small().show(ui, t);
+            kit::button(Kind::Ghost, "Open Screen").small().show(ui);
+            kit::button(Kind::Ghost, "Cancel").small().show(ui);
         });
     });
 }
@@ -279,7 +277,7 @@ fn reply(ui: &mut Ui, t: &Tokens, rect: Rect) {
         Layout::left_to_right(Align::Center),
     );
     f.spacing_mut().item_spacing.x = space::SM;
-    kit::icon_text(&mut f, icon::LOCK, 14.0, t.p.text_disabled);
+    kit::icon_text(&mut f, icons::LOCK, 14.0, t.p.text_disabled);
     kit::text_line(
         &mut f,
         "Answer the prompt above before sending a message",
@@ -293,12 +291,12 @@ fn reply(ui: &mut Ui, t: &Tokens, rect: Rect) {
     let mut k = common::area(ui, keys, Layout::left_to_right(Align::Center));
     k.spacing_mut().item_spacing.x = 2.0;
     kit::button(Kind::Ghost, "Keys…")
-        .icon(icon::KEYBOARD)
+        .icon(icons::KEYBOARD)
         .small()
-        .show(&mut k, t);
+        .show(&mut k);
     let mut kr = common::area(ui, keys, Layout::right_to_left(Align::Center));
     kit::button(Kind::Danger, "Interrupt")
-        .icon(icon::STOP)
+        .icon(icons::STOP)
         .small()
-        .show(&mut kr, t);
+        .show(&mut kr);
 }

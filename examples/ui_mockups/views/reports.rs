@@ -1,10 +1,11 @@
 //! Reports & attention: what the clan needs from Karl, then what it finished.
 
-use super::super::kit::{self, Face, Kind, Row, icon};
-use super::super::tokens::{Tokens, Tone, Weight, radius, space, ty};
 use super::State;
 use super::common;
 use eframe::egui::{self, Align, CornerRadius, Layout, Margin, Rect, Ui, vec2};
+use stronghold::ui::icons;
+use stronghold::ui::kit::{self, Face, Kind, Row};
+use stronghold::ui::tokens::{Tokens, Tone, Weight, radius, space, ty};
 
 pub fn draw(ui: &mut Ui, t: &Tokens, _: &mut State) {
     let rect = super::screen(ui, t.p.panel);
@@ -19,11 +20,11 @@ pub fn pane(ui: &mut Ui, t: &Tokens, rect: Rect) {
         head,
         |ui| {
             kit::text_line(ui, "Reports", ty::TITLE, t.p.text);
-            kit::count_badge(ui, t, Tone::Neutral, "4");
+            kit::count_badge(ui, Tone::Neutral, "4");
         },
         |ui| {
-            kit::icon_button(icon::DOTS).show(ui, t);
-            kit::segmented(ui, t, &["Priority", "Newest", "Oldest"], 0);
+            kit::icon_button(icons::DOTS).show(ui);
+            kit::segmented(ui, &["Priority", "Newest", "Oldest"], 0);
         },
     );
     let (tabs, body) = common::split_top(rest, 40.0);
@@ -34,7 +35,6 @@ pub fn pane(ui: &mut Ui, t: &Tokens, rect: Rect) {
     );
     kit::tabs(
         &mut tb,
-        t,
         &[
             ("All", Some("4")),
             ("Needs you", Some("3")),
@@ -53,19 +53,19 @@ pub fn pane(ui: &mut Ui, t: &Tokens, rect: Rect) {
     b.add_space(space::LG);
     let ui = &mut b;
 
-    kit::section_header(ui, t, "For you to do", Some("1"), |_| {});
+    kit::section_header(ui, "For you to do", Some("1"), |_| {});
     todo_card(ui, t);
     ui.add_space(space::MD);
-    kit::section_header(ui, t, "Questions and blockers", Some("2"), |ui| {
+    kit::section_header(ui, "Questions and blockers", Some("2"), |ui| {
         kit::button(Kind::Ghost, "Acknowledge older than 24 h")
             .small()
-            .show(ui, t);
+            .show(ui);
     });
     report_card(
         ui,
         t,
         Tone::Warning,
-        icon::QUESTION,
+        icons::QUESTION,
         "Tax rounding: per line or per order?",
         "The old API rounds per line; the spec says per order.",
         "Dvalin Copperkey · demo-app · 4m",
@@ -75,20 +75,19 @@ pub fn pane(ui: &mut Ui, t: &Tokens, rect: Rect) {
         ui,
         t,
         Tone::Danger,
-        icon::WARNING_CIRCLE,
+        icons::WARNING_CIRCLE,
         "Blocked: needs the CI logs bucket",
         "The checkout e2e suite times out on CI only; I need the CI logs bucket to dig further.",
         "Nori Testmarrow · demo-app · 11m",
         &["Open dwarf", "Acknowledge"],
     );
     ui.add_space(space::MD);
-    kit::section_header(ui, t, "Done", Some("1"), |ui| {
-        kit::button(Kind::Ghost, "Wrap up all").small().show(ui, t);
+    kit::section_header(ui, "Done", Some("1"), |ui| {
+        kit::button(Kind::Ghost, "Wrap up all").small().show(ui);
     });
     ui.spacing_mut().item_spacing.y = 0.0;
     kit::row(
         ui,
-        t,
         Row {
             title: "Login fix merged: the session cookie was set twice",
             subtitle: Some("Thora Gatewright · demo-app#42 · 48m"),
@@ -97,24 +96,24 @@ pub fn pane(ui: &mut Ui, t: &Tokens, rect: Rect) {
             height: 48.0,
         },
         |ui| {
-            kit::icon_text(ui, icon::CHECK_CIRCLE, 18.0, t.p.success);
+            kit::icon_text(ui, icons::CHECK_CIRCLE, 18.0, t.p.success);
         },
         |ui| {
-            kit::icon_button(icon::DOTS).small().show(ui, t);
-            kit::button(Kind::Secondary, "Wrap up").small().show(ui, t);
+            kit::icon_button(icons::DOTS).small().show(ui);
+            kit::button(Kind::Secondary, "Wrap up").small().show(ui);
         },
     );
 }
 
 fn todo_card(ui: &mut Ui, t: &Tokens) {
-    kit::card_frame(t).show(ui, |ui| {
+    kit::card_frame(ui.ctx()).show(ui, |ui| {
         ui.set_width(ui.available_width());
         ui.spacing_mut().item_spacing.y = space::MD + 2.0;
         card_head(
             ui,
             t,
             Tone::Accent,
-            icon::KEY,
+            icons::KEY,
             "Log in to the docs host so I can preview the guide",
             "Orrin Pageforge · docs-site · 25m",
         );
@@ -130,28 +129,28 @@ fn todo_card(ui: &mut Ui, t: &Tokens) {
             .show(ui, |ui| {
                 ui.set_width(ui.available_width());
                 ui.horizontal(|ui| {
-                    kit::text_line(ui, "$", super::super::tokens::ty::MONO, t.p.text_tertiary);
+                    kit::text_line(ui, "$", stronghold::ui::tokens::ty::MONO, t.p.text_tertiary);
                     kit::text_line(
                         ui,
                         "docs-cli login --profile demo",
-                        super::super::tokens::ty::MONO,
+                        stronghold::ui::tokens::ty::MONO,
                         t.p.text,
                     );
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        kit::icon_button(icon::COPY).small().show(ui, t);
+                        kit::icon_button(icons::COPY).small().show(ui);
                     });
                 });
             });
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = space::SM;
-            kit::button(Kind::Primary, "Done").small().show(ui, t);
+            kit::button(Kind::Primary, "Done").small().show(ui);
             kit::button(Kind::Secondary, "Run in terminal")
-                .icon(icon::TERMINAL)
+                .icon(icons::TERMINAL_WINDOW)
                 .small()
-                .show(ui, t);
-            kit::button(Kind::Ghost, "Snooze 1 h").small().show(ui, t);
+                .show(ui);
+            kit::button(Kind::Ghost, "Snooze 1 h").small().show(ui);
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                kit::icon_button(icon::DOTS).small().show(ui, t);
+                kit::icon_button(icons::DOTS).small().show(ui);
             });
         });
     });
@@ -160,7 +159,7 @@ fn todo_card(ui: &mut Ui, t: &Tokens) {
 fn card_head(ui: &mut Ui, t: &Tokens, tone: Tone, glyph: char, title: &str, meta: &str) {
     ui.horizontal_top(|ui| {
         ui.spacing_mut().item_spacing.x = space::LG;
-        kit::avatar(ui, t, Face::Icon(glyph), tone, 30.0);
+        kit::avatar(ui, Face::Icon(glyph), tone, 30.0);
         ui.vertical(|ui| {
             ui.spacing_mut().item_spacing.y = 1.0;
             kit::text(ui, title, ty::LABEL.weight(Weight::Semibold), t.p.text);
@@ -180,7 +179,7 @@ fn report_card(
     meta: &str,
     actions: &[&str],
 ) {
-    kit::card_frame(t).show(ui, |ui| {
+    kit::card_frame(ui.ctx()).show(ui, |ui| {
         ui.set_width(ui.available_width());
         ui.spacing_mut().item_spacing.y = space::MD + 2.0;
         card_head(ui, t, tone, glyph, title, meta);
@@ -193,7 +192,7 @@ fn report_card(
                     ui.spacing_mut().item_spacing.x = space::SM;
                     for (i, a) in actions.iter().enumerate() {
                         let kind = if i == 0 { Kind::Secondary } else { Kind::Ghost };
-                        kit::button(kind, a).small().show(ui, t);
+                        kit::button(kind, a).small().show(ui);
                     }
                 });
             });
