@@ -68,6 +68,7 @@ const VIEWS: &[(&str, View)] = &[
     ("sidebar", sidebar),
     ("shell", shell),
     ("top-bar", top_bar),
+    ("status-bar", status_bar),
 ];
 
 fn main() {
@@ -1201,6 +1202,54 @@ fn shell_bar() -> ui::top_bar::TopBar {
     }
 }
 
+/// A warning-toned update and health, as the shell shows them.
+fn shell_status() -> ui::status_bar::StatusBar {
+    use stronghold::ui::{
+        status_bar::{StatusBar, WhipMode},
+        tokens::Tone,
+    };
+    StatusBar {
+        working: 6,
+        idle: 4,
+        updated: Some(("Updated 5s ago".into(), Tone::Neutral)),
+        worktrees: Some("55 worktrees · 101 GB".into()),
+        whip: WhipMode::DryRun,
+        health: Some((2, Tone::Warning)),
+        update: Some("1 merge not installed".into()),
+        ..StatusBar::default()
+    }
+}
+
+/// The status bar alone at the widths it folds through, with reviews and closes too, and at
+/// 390 with its `···` menu open.
+fn status_bar(shooter: &Shooter, dark: bool) {
+    let status = ui::status_bar::StatusBar {
+        review: Some((2, 1)),
+        closed: Some((3, false)),
+        ..shell_status()
+    };
+    let mut draw = |ui: &mut egui::Ui| {
+        backdrop(ui);
+        ui::status_bar::panel().show(ui, |ui| {
+            ui::status_bar::status_bar(ui, &status, &mut |ui, menu| {
+                ui.label(format!("{menu:?}…"));
+            });
+        });
+    };
+    for width in [390, 640, 900, 1440] {
+        let ctx = context(dark);
+        let height = if width == 390 { 260 } else { 60 };
+        let mut capture = shooter.capture(&ctx, [width, height]);
+        capture.idle(0.3, &mut draw);
+        shooter.save(&mut capture, &format!("status-bar-{width}"), dark);
+        if width == 390 {
+            capture.click(&ui::icons::DOTS.to_string(), &mut draw);
+            capture.idle(0.3, &mut draw);
+            shooter.save(&mut capture, "status-bar-390-menu", dark);
+        }
+    }
+}
+
 /// The top bar alone at the widths it folds through, and at 390 with its `···` menu open.
 fn top_bar(shooter: &Shooter, dark: bool) {
     let needs = shell_needs();
@@ -1225,11 +1274,7 @@ fn top_bar(shooter: &Shooter, dark: bool) {
 
 fn shell(shooter: &Shooter, dark: bool) {
     use stronghold::attention::needs::NeedsSummary;
-    use stronghold::ui::{
-        dock::{Pane, TabChrome},
-        status_bar::{StatusBar, WhipMode},
-        tokens::Tone,
-    };
+    use stronghold::ui::dock::{Pane, TabChrome};
 
     struct Viewer<'a> {
         farm: &'a mut FarmView,
@@ -1329,19 +1374,12 @@ fn shell(shooter: &Shooter, dark: bool) {
     let mut dock = ui::dock::default_dock();
     let needs = shell_needs();
     let bar = shell_bar();
-    let status = StatusBar {
-        working: 6,
-        idle: 4,
-        updated: Some(("Updated 5s ago".into(), Tone::Neutral)),
-        worktrees: Some("55 worktrees · 101 GB".into()),
-        whip: WhipMode::DryRun,
-        health: Some((2, Tone::Warning)),
-        update: Some("1 merge not installed".into()),
-        ..StatusBar::default()
-    };
+    let status = shell_status();
     shooter.still("shell", dark, [1728, 1080], 1.2, |ui| {
         ui::top_bar::panel().show(ui, |ui| ui::top_bar::top_bar(ui, &bar, &needs));
-        ui::status_bar::panel().show(ui, |ui| ui::status_bar::status_bar(ui, &status));
+        ui::status_bar::panel().show(ui, |ui| {
+            ui::status_bar::status_bar(ui, &status, &mut |_, _| {});
+        });
         let style = ui::dock::style(ui);
         let mut viewer = Viewer {
             farm: &mut farm,
