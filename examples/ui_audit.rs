@@ -66,6 +66,8 @@ const VIEWS: &[(&str, View)] = &[
     ("graveyard", graveyard),
     ("file-viewer", file_viewer),
     ("sidebar", sidebar),
+    ("dialogs", dialogs),
+    ("panels", panels),
     ("treasury", treasury),
     ("worktrees", worktrees),
     ("worktree-card", worktree_card),
@@ -1555,6 +1557,239 @@ impl Env for DemoEnv {
     fn now_ms(&self) -> i64 {
         now_ms()
     }
+}
+
+/// The dialogs and windows: spawn, close, keyboard shortcuts, automations and wrap-up.
+fn dialogs(shooter: &Shooter, dark: bool) {
+    use stronghold::orca::automations::{
+        AutomationSnapshot, parse_automations_list, parse_automations_runs,
+    };
+    use stronghold::spawn::{Catalog, ModeName};
+    use stronghold::ui::spawn::{SpawnClan, SpawnDialog};
+    let snapshot = clan();
+    let terminals: Vec<stronghold::orca::Terminal> = snapshot
+        .nodes
+        .iter()
+        .filter_map(|n| {
+            Some(stronghold::orca::Terminal {
+                handle: n.terminal_handle.clone()?,
+                title: Some(n.label.clone()),
+                connected: true,
+                worktree_id: Some("wt".into()),
+                tab_id: Some(format!("tab-{}", n.label)),
+                ..Default::default()
+            })
+        })
+        .collect();
+
+    let mut spawn = SpawnDialog::default();
+    spawn.open(None);
+    spawn.set_catalog(Catalog {
+        repos: vec![stronghold::orca::spawn::Repo {
+            id: "api-server".into(),
+            path: "/tmp/ui-audit/api-server".into(),
+            ..Default::default()
+        }],
+        worktrees: vec![],
+    });
+    spawn.form.mode = ModeName::NewWorktree;
+    spawn.form.repo_id = Some("api-server".into());
+    spawn.form.name = "checkout-tax".into();
+    spawn.form.prompt = "Round tax per order in the checkout API; keep the line totals.".into();
+    let dwarves = stronghold::spawn::DwarfSettings::default();
+    shooter.still("dialog-spawn", dark, [1000, 860], 0.8, |ui| {
+        backdrop(ui);
+        spawn.show(ui.ctx(), &SpawnClan::default(), &dwarves);
+    });
+
+    let mut close = ui::close::CloseDialog::default();
+    let target = snapshot
+        .nodes
+        .iter()
+        .find(|n| n.kind == NodeKind::Worker)
+        .map(|n| n.id.clone())
+        .expect("a worker");
+    close.request(ui::close::CloseRequest::Nodes(vec![target]));
+    let hidden = BTreeSet::new();
+    shooter.still("dialog-close", dark, [900, 700], 0.6, |ui| {
+        backdrop(ui);
+        close.show(ui.ctx(), Some(&snapshot), &terminals, &hidden, None);
+    });
+
+    let bindings = ui::keys::bindings::Bindings::default();
+    shooter.still("dialog-keyboard", dark, [900, 760], 0.6, |ui| {
+        backdrop(ui);
+        let mut open = true;
+        ui::keys::help_window(ui.ctx(), &mut open, &bindings, "shift+super+KeyE");
+    });
+
+    let mut automations = ui::automations::AutomationsPanel::default();
+    automations.open = true;
+    automations.snapshot = AutomationSnapshot {
+        list: parse_automations_list(include_bytes!(
+            "../tests/fixtures/orca/automations_list.json"
+        ))
+        .unwrap(),
+        runs: parse_automations_runs(include_bytes!(
+            "../tests/fixtures/orca/automations_runs.json"
+        ))
+        .unwrap(),
+    };
+    automations.snapshot.list.automations[0].name = "Daily repository review".into();
+    shooter.still("dialog-automations", dark, [900, 700], 0.6, |ui| {
+        backdrop(ui);
+        automations.show(ui.ctx(), &terminals);
+    });
+
+    use stronghold::wrap_up::{Plan, Row, Step};
+    let row = |label: &str, step: Step, warnings: &[&str], refused: Option<&str>| Row {
+        node_id: NodeId::terminal(label),
+        report_id: format!("r-{label}"),
+        label: label.into(),
+        step,
+        warnings: warnings.iter().map(|w| (*w).to_owned()).collect(),
+        refused: refused.map(str::to_owned),
+        cleanup: (refused.is_none()).then(|| format!("/tmp/ui-audit/{label}")),
+        cleanup_note: "Merged into main; the cleanup planner approves removing it.".into(),
+    };
+    let plan = Plan {
+        rows: vec![
+            row("Dvalin Copperkey", Step::Tell("w-tax".into()), &[], None),
+            row(
+                "Old terminal",
+                Step::Close("w-old".into()),
+                &["Uncommitted work: M src/menu.rs"],
+                None,
+            ),
+            row(
+                "Brokk Ironvein",
+                Step::None,
+                &[],
+                Some("an open PR is waiting for review"),
+            ),
+        ],
+    };
+    shooter.still("dialog-wrap-up", dark, [900, 760], 0.6, |ui| {
+        backdrop(ui);
+        egui::Window::new("Wrap up")
+            .title_bar(false)
+            .frame(ui::kit::window_frame(ui.ctx()))
+            .collapsible(false)
+            .default_width(620.0)
+            .show(ui.ctx(), |ui| {
+                ui.spacing_mut().item_spacing.y = 0.0;
+                ui::kit::dialog_header(ui, "Wrap up", None);
+                ui::wrap_up::plan(ui, &plan)
+            });
+    });
+}
+
+/// The smaller panels and menus: broadcast, decisions, Linear issues, health and update.
+fn panels(shooter: &Shooter, dark: bool) {
+    use stronghold::clan::ClanData;
+    use stronghold::health::{Check, HealthReport, Level};
+    let snapshot = clan();
+    let gate = stronghold::orca::gates::parse_gate_list(include_bytes!(
+        "../tests/fixtures/orca/gate_list.json"
+    ))
+    .expect("gate fixture")
+    .remove(0);
+    let mut data = ClanData::default();
+    data.runs.push(stronghold::orca::Run {
+        id: gate.run_id.clone(),
+        coordinator_handle: Some("coord".into()),
+        ..Default::default()
+    });
+    data.terminals.push(stronghold::orca::Terminal {
+        handle: "coord".into(),
+        connected: true,
+        ..Default::default()
+    });
+    data.gates.insert(gate.run_id.clone(), vec![gate]);
+    let cache = stronghold::linear::Cache {
+        fetched_at_ms: Some(now_ms() - 3 * MINUTE),
+        issues: issues(),
+    };
+    let report = HealthReport {
+        level: Level::Warn,
+        checked_at_ms: Some(now_ms() - 2 * MINUTE),
+        window_commit: "4f2c9e1".into(),
+        checks: [
+            ("Orca CLI", Level::Ok, "orca 1.4.2 on PATH", None),
+            (
+                "GitHub CLI",
+                Level::Warn,
+                "token expires in 3 days",
+                Some("run gh auth refresh"),
+            ),
+            ("Whip", Level::Off, "off in Settings", None),
+        ]
+        .into_iter()
+        .map(|(name, level, detail, fix)| Check {
+            key: name.to_lowercase(),
+            name: name.into(),
+            level,
+            detail: detail.into(),
+            fix: fix.map(Into::into),
+        })
+        .collect(),
+    };
+    let update = stronghold::update::Snapshot {
+        installed_binary: "/Applications/Stronghold.app/Contents/MacOS/stronghold".into(),
+        installed_commit: Some("4f2c9e1".into()),
+        main_checkout: Some("/tmp/ui-audit/stronghold".into()),
+        merges: vec![
+            "Merge design slice 3: one-row top bar".into(),
+            "Merge Settings on the kit".into(),
+        ],
+        commits_behind: 2,
+        ..Default::default()
+    };
+    let mut composer = ui::broadcast::BroadcastComposer::new();
+    let mut gates = ui::gates::GatePanel::default();
+    let mut linear = ui::linear::LinearPane::default();
+    linear.select("DEMO-97".into());
+    shooter.still("panels", dark, [1440, 1000], 0.6, |ui| {
+        let t = ui::tokens::of(ui);
+        egui::Frame::new()
+            .fill(t.p.canvas)
+            .inner_margin(16)
+            .show(ui, |ui| {
+                ui.set_min_size(ui.available_size());
+                ui.columns(3, |cols| {
+                    let pane = |ui: &mut egui::Ui, f: &mut dyn FnMut(&mut egui::Ui)| {
+                        egui::Frame::new()
+                            .fill(t.p.panel)
+                            .stroke(egui::Stroke::new(1.0, t.p.border_subtle))
+                            .corner_radius(ui::tokens::radius::LG)
+                            .inner_margin(16)
+                            .show(ui, |ui| {
+                                ui.set_width(ui.available_width());
+                                f(ui);
+                            });
+                        ui.add_space(12.0);
+                    };
+                    pane(&mut cols[0], &mut |ui| {
+                        composer.ui(ui, Some(&snapshot), || unreachable!("never sends"));
+                    });
+                    pane(&mut cols[0], &mut |ui| {
+                        gates.show(ui, &data, None);
+                    });
+                    pane(&mut cols[1], &mut |ui| {
+                        ui.set_max_height(900.0);
+                        linear.show(ui, &cache, None, now_ms());
+                    });
+                    ui::kit::popover_frame(cols[2].ctx()).show(&mut cols[2], |ui| {
+                        ui::health::menu(ui, &report, now_ms());
+                    });
+                    cols[2].add_space(12.0);
+                    ui::kit::popover_frame(cols[2].ctx()).show(&mut cols[2], |ui| {
+                        let mut action = None;
+                        ui::update::details(ui, &update, false, "", None, &mut action);
+                    });
+                });
+            });
+    });
 }
 
 // ---- The treasury -------------------------------------------------------------------------

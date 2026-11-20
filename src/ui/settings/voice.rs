@@ -182,32 +182,28 @@ pub fn ordered_voices(voices: &[Voice]) -> Vec<&Voice> {
     english
 }
 
-/// A combo box: the list is long, and `kit::select` doesn't scroll.
 fn voice_picker(ui: &mut egui::Ui, name: &mut String, voices: &[Voice]) {
-    let selected = voices
-        .iter()
-        .find(|v| v.name == *name)
-        .map_or_else(|| name.clone(), Voice::label);
-    egui::ComboBox::from_id_salt("voice_voice")
-        .selected_text(selected)
-        .width(260.0)
-        .height(360.0)
-        .show_ui(ui, |ui| {
-            let mut english = true;
-            for voice in ordered_voices(voices) {
-                if english && !voice.is_english() {
-                    english = false;
-                    ui.separator();
-                    ui.weak("Other languages (read English text with an accent)");
-                }
-                if ui
-                    .selectable_label(voice.name == *name, voice.label())
-                    .clicked()
-                {
-                    name.clone_from(&voice.name);
-                }
-            }
-        });
+    let (mut english, mut other) = (Vec::new(), Vec::new());
+    for voice in ordered_voices(voices) {
+        let option = (voice.name.clone(), voice.label());
+        if voice.is_english() {
+            english.push(option);
+        } else {
+            other.push(option);
+        }
+    }
+    // A voice the model doesn't list (set in the file) stays shown.
+    if !english.iter().chain(&other).any(|(value, _)| value == name) {
+        english.insert(0, (name.clone(), name.clone()));
+    }
+    let groups = [
+        ("", english.as_slice()),
+        (
+            "Other languages (read English text with an accent)",
+            other.as_slice(),
+        ),
+    ];
+    kit::select_groups(ui, "voice_voice", 260.0, name, &groups, "");
 }
 
 fn model_row(
