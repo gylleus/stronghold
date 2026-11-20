@@ -41,6 +41,7 @@ pub(crate) const SUMMON_BUDGET: Duration =
 
 /// Read methods, in the order `ping` lists them.
 pub const READ_METHODS: &[&str] = &[
+    "mcp_status",
     "ping",
     "status",
     "agents",

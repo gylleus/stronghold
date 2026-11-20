@@ -33,6 +33,7 @@ pub mod links;
 pub mod logfile;
 pub mod login_path;
 pub mod mcp;
+pub mod mcp_servers;
 pub mod model;
 pub mod notify;
 pub mod orca;
