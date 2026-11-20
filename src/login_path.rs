@@ -11,6 +11,7 @@ use std::sync::OnceLock;
 use std::time::{Duration, Instant};
 
 const TIMEOUT: Duration = Duration::from_secs(5);
+const CLEANUP_TIMEOUT: Duration = Duration::from_millis(200);
 const MAX_OUTPUT: usize = 64 * 1024;
 const BEGIN: &[u8] = b"\0STRONGHOLD_PATH_BEGIN\0";
 const END: &[u8] = b"\0STRONGHOLD_PATH_END\0";
@@ -70,14 +71,22 @@ struct Probe(Child);
 
 impl Drop for Probe {
     fn drop(&mut self) {
-        // Keep the leader unreaped until the group is killed, so its id cannot be reused.
-        unsafe { libc::killpg(self.0.id() as i32, libc::SIGKILL) };
+        // A concurrent fork can miss one group signal. Keep the leader unreaped while
+        // retrying, so the group id cannot be reused for an unrelated process.
+        let deadline = Instant::now() + CLEANUP_TIMEOUT;
+        while unsafe { libc::killpg(self.0.id() as i32, libc::SIGKILL) } == 0 {
+            let remaining = deadline.saturating_duration_since(Instant::now());
+            if remaining.is_zero() {
+                break;
+            }
+            std::thread::sleep(remaining.min(Duration::from_millis(5)));
+        }
         let _ = self.0.wait();
     }
 }
 
 fn capture(command: &mut Command, timeout: Duration) -> Option<OsString> {
-    let deadline = Instant::now() + timeout;
+    let deadline = Instant::now() + timeout.saturating_sub(CLEANUP_TIMEOUT);
     command
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
@@ -185,6 +194,23 @@ mod tests {
         let mut command = Command::new("/bin/sh");
         command.env_clear().args(["-c", text]);
         command
+    }
+
+    fn assert_group_gone(pid: i32) {
+        // Reparented descendants can remain visible briefly after SIGKILL and leader reaping.
+        let deadline = Instant::now() + Duration::from_secs(2);
+        loop {
+            if unsafe { libc::killpg(pid, 0) } == -1
+                && io::Error::last_os_error().raw_os_error() == Some(libc::ESRCH)
+            {
+                return;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "process group {pid} did not disappear"
+            );
+            std::thread::sleep(Duration::from_millis(10));
+        }
     }
 
     #[test]
@@ -307,14 +333,14 @@ mod tests {
         let mut command = script("echo $$ > \"$PID_FILE\"; /bin/sleep 30 & exit 0");
         command.env("PID_FILE", &pid_file);
         let start = Instant::now();
-        assert_eq!(capture(&mut command, Duration::from_millis(200)), None);
+        assert_eq!(capture(&mut command, Duration::from_secs(1)), None);
         assert!(start.elapsed() < Duration::from_secs(2));
         let pid: i32 = std::fs::read_to_string(&pid_file)
             .unwrap()
             .trim()
             .parse()
             .unwrap();
-        assert_eq!(unsafe { libc::killpg(pid, 0) }, -1);
+        assert_group_gone(pid);
 
         let mut command = script(&format!(
             "echo $$ > \"$PID_FILE\"; {PRINT_PATH}; /bin/sleep 30"
@@ -329,7 +355,7 @@ mod tests {
             .trim()
             .parse()
             .unwrap();
-        assert_eq!(unsafe { libc::killpg(pid, 0) }, -1);
+        assert_group_gone(pid);
     }
 
     #[test]
@@ -352,7 +378,7 @@ mod tests {
         assert_eq!(unsafe { libc::getsid(pid) }, pid);
         assert_eq!(unsafe { libc::getpgid(pid) }, pid);
         assert_eq!(worker.join().unwrap(), None);
-        assert_eq!(unsafe { libc::killpg(pid, 0) }, -1);
+        assert_group_gone(pid);
     }
 
     #[test]
