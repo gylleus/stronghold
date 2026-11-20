@@ -2614,3 +2614,99 @@ fn deleting_a_request_cancels_its_scheduled_asks_record() {
         c.auto_replies()[0].status == crate::envoy::auto_reply::Status::Cancelled
     });
 }
+
+#[test]
+fn slack_write_off_refuses_dwarf_routes_and_holds_scheduled_asks() {
+    use crate::envoy::settings::{AGENT_COMMS, Source};
+    // The ruling, the dwarf-ask path, and a "*" auto policy, each with one ask scheduled.
+    let scheduled = |variant: u8| {
+        let dir = tempfile::tempdir().unwrap();
+        let (mut core, fake) = ruling_core(dir.path());
+        let mut on = core.settings.clone();
+        if variant > 0 {
+            on.ruling = false;
+        }
+        if variant == 2 {
+            on.auto_agent_facts = false;
+            on.policies = vec![Policy {
+                destination: "*".into(),
+                mode: ApprovalMode::Auto { veto_secs: 0 },
+            }];
+        }
+        core.configure(on.clone()).unwrap();
+        let id = submit(
+            &mut core,
+            "#12 merged at 09:00 UTC; can you rerun the e2e suite?",
+        );
+        let draft = route_internal(&mut core, &id, AGENT_COMMS);
+        assert!(draft.auto_at_ms.is_some(), "{variant}: {:?}", draft.hold);
+        (dir, core, fake, on, draft)
+    };
+    for variant in 0..3 {
+        // An ask that comes due after write went off is refused at its due-time re-check.
+        let (_dir, mut core, fake, _, draft) = scheduled(variant);
+        core.settings.sources.slack.write = false;
+        core.auto_approve(draft.auto_at_ms.unwrap()).unwrap();
+        drain(&mut core, |c| c.drafts()[0].auto_at_ms.is_none());
+        assert_eq!(core.drafts()[0].status, DraftStatus::Pending, "{variant}");
+        if variant == 0 {
+            assert_eq!(
+                core.drafts()[0].hold.as_deref(),
+                Some(Source::Slack.held()),
+                "the ruling's hold names the cause"
+            );
+        }
+        assert!(fake.sent.lock().unwrap().is_empty(), "{variant}");
+
+        // Turning write off holds a scheduled ask, and new routes are refused.
+        let (_dir, mut core, fake, on, _) = scheduled(variant);
+        assert_eq!(
+            core.check_route(&json!({"conversation":AGENT_COMMS})),
+            Ok(())
+        );
+        assert_eq!(
+            core.check_route(&json!({"conversation":"gmail_18c0ffee"})),
+            Err(Source::Gmail.refusal()),
+            "Gmail never writes"
+        );
+        let mut off = on.clone();
+        off.sources.slack.write = false;
+        core.configure(off).unwrap();
+        let held = core.drafts()[0].clone();
+        assert_eq!(held.status, DraftStatus::Pending, "{variant}");
+        assert!(held.auto_at_ms.is_none() && !held.automatic, "{variant}");
+        assert_eq!(
+            held.hold.as_deref(),
+            Some(Source::Slack.held()),
+            "{variant}"
+        );
+        core.auto_approve(i64::MAX).unwrap();
+        let second = submit(&mut core, "Is the e2e suite green on main?");
+        for conversation in [AGENT_COMMS, "gmail_18c0ffee"] {
+            let args = json!({"id":second,"conversation":conversation,"destination_kind":"agent","rationale":"Routine","content_kind":"factual"});
+            assert_eq!(
+                core.check_route(&args),
+                Err(Source::of_conversation(conversation).refusal()),
+                "{variant}: refused before the Slack lookup"
+            );
+            assert_eq!(
+                route_command(&mut core, &command("envoy", "envoy_route", args)),
+                Err(Source::of_conversation(conversation).refusal()),
+                "{variant}"
+            );
+        }
+        assert_eq!(core.drafts().len(), 1, "{variant}");
+        let turn = &core
+            .requests()
+            .iter()
+            .find(|r| r.id == second)
+            .unwrap()
+            .turns[0];
+        assert_eq!(
+            turn.status,
+            crate::envoy::requests::Status::Queued,
+            "{variant}"
+        );
+        assert!(fake.sent.lock().unwrap().is_empty(), "{variant}");
+    }
+}
