@@ -185,13 +185,11 @@ pub(super) fn show(ui: &mut egui::Ui, card: Card<'_>) {
     }
 }
 
-/// A card with a warning-tinted border, lifted off the conversation.
+/// A kit card with a warning-tinted border.
 fn card_frame(ui: &egui::Ui) -> egui::Frame {
     let t = tokens::of(ui);
     let border = mix(t.p.border, t.p.warning, if t.dark { 0.35 } else { 0.45 });
-    kit::card_frame(ui.ctx())
-        .stroke(egui::Stroke::new(1.0, border))
-        .shadow(t.popover_shadow())
+    kit::card_frame(ui.ctx()).stroke(egui::Stroke::new(1.0, border))
 }
 
 fn head(ui: &mut egui::Ui, name: &str, prompt: &PendingPrompt) {
@@ -376,24 +374,22 @@ enum Chip {
     Check(bool),
 }
 
-/// A full-width option row: the chip, then `add`'s content. Clickable rows draw their labels
-/// unselectable, so a click anywhere but a path link lands on the row.
+/// A full-width option row: the chip, then `add`'s content. Its labels are unselectable, so
+/// a click anywhere but a path link lands on the row.
 fn option_frame(
     ui: &mut egui::Ui,
     option: &PromptOption,
     chip: Chip,
-    sense: egui::Sense,
-    focused: bool,
     add: impl FnOnce(&mut egui::Ui),
 ) -> egui::Response {
     let t = tokens::of(ui);
     let bg = ui.painter().add(egui::Shape::Noop);
     let row = ui
-        .scope_builder(egui::UiBuilder::new().sense(sense), |ui| {
+        .scope_builder(egui::UiBuilder::new().sense(egui::Sense::click()), |ui| {
             ui.style_mut().interaction.selectable_labels = false;
             egui::Frame::new()
                 .inner_margin(egui::Margin {
-                    left: 44,
+                    left: CHIP_COLUMN as i8,
                     right: 12,
                     top: 8,
                     bottom: 8,
@@ -406,7 +402,7 @@ fn option_frame(
         })
         .response;
     let checked = matches!(chip, Chip::Check(true));
-    let hovered = ui.is_enabled() && sense.senses_click() && row.contains_pointer();
+    let hovered = ui.is_enabled() && row.contains_pointer();
     let (fill, stroke) = if checked {
         (t.tone_bg(Tone::Accent), mix(t.p.border, t.p.accent, 0.7))
     } else if hovered {
@@ -425,7 +421,23 @@ fn option_frame(
             egui::StrokeKind::Inside,
         ),
     );
-    let center = egui::pos2(rect.left() + 22.0, rect.center().y);
+    paint_chip(
+        ui,
+        egui::pos2(rect.left() + CHIP_COLUMN / 2.0, rect.center().y),
+        chip,
+        option,
+    );
+    if row.has_focus() {
+        kit::focus_ring(ui, rect, radius::MD);
+    }
+    row
+}
+
+/// Width of the chip column on the left of every option.
+const CHIP_COLUMN: f32 = 44.0;
+
+fn paint_chip(ui: &egui::Ui, center: egui::Pos2, chip: Chip, option: &PromptOption) {
+    let t = tokens::of(ui);
     let painter = ui.painter();
     match chip {
         Chip::Number => {
@@ -461,10 +473,6 @@ fn option_frame(
             }
         }
     }
-    if focused || row.has_focus() {
-        kit::focus_ring(ui, rect, radius::MD);
-    }
-    row
 }
 
 /// An answer row: title, description and preview; a click answers or toggles it.
@@ -476,7 +484,7 @@ fn option_row(
 ) -> egui::Response {
     let t = tokens::of(ui);
     ui.add_enabled_ui(enabled, |ui| {
-        option_frame(ui, option, chip, egui::Sense::click(), false, |ui| {
+        option_frame(ui, option, chip, |ui| {
             kit::text(ui, &option.label, ty::LABEL, t.p.text);
             if !option.description.is_empty() {
                 linked_text(ui, &option.description, ty::SMALL, t.p.text_secondary);
@@ -498,8 +506,8 @@ fn linked_text(ui: &mut egui::Ui, text: &str, font: tokens::Font, color: egui::C
     crate::ui::file_links::overlay(ui, &galley, response.rect.min, response.id);
 }
 
-/// The free-text row: title, an inline field and the description. Returns whether Enter was
-/// pressed in the field.
+/// The free-text option: chip and title, a field, the description. Not boxed like the other
+/// rows: the field is its own frame. Returns whether Enter was pressed in the field.
 fn free_text_row(
     ui: &mut egui::Ui,
     option: &PromptOption,
@@ -508,34 +516,28 @@ fn free_text_row(
 ) -> bool {
     let t = tokens::of(ui);
     let id = ui.make_persistent_id("answer");
-    let focused = ui.memory(|m| m.has_focus(id));
     let mut submitted = false;
-    option_frame(
-        ui,
-        option,
-        Chip::Number,
-        egui::Sense::hover(),
-        focused,
-        |ui| {
-            kit::text(ui, &option.label, ty::LABEL, t.p.text);
-            let hint = egui::RichText::new("Your answer").color(t.p.text_tertiary);
-            let field = ui.add_enabled(
-                enabled,
-                egui::TextEdit::singleline(text)
-                    .id(id)
-                    .hint_text(hint)
-                    .font(ty::UI.resolve(ui.ctx()))
-                    .frame(egui::Frame::NONE)
-                    .margin(egui::Margin::ZERO)
-                    .desired_width(f32::INFINITY),
-            );
+    let block = egui::Frame::new()
+        .inner_margin(egui::Margin {
+            left: CHIP_COLUMN as i8,
+            top: space::XS as i8,
+            ..Default::default()
+        })
+        .show(ui, |ui| {
+            ui.spacing_mut().item_spacing.y = space::XS;
+            let title = kit::text(ui, &option.label, ty::LABEL, t.p.text).rect;
+            let field = ui.add_enabled(enabled, kit::field(text, "Your answer").id(id));
             submitted = field.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
             if !option.description.is_empty() {
-                ui.add_space(space::XS);
                 linked_text(ui, &option.description, ty::SMALL, t.p.text_tertiary);
             }
-        },
+            title
+        });
+    let center = egui::pos2(
+        block.response.rect.left() + CHIP_COLUMN / 2.0,
+        block.inner.center().y,
     );
+    paint_chip(ui, center, Chip::Number, option);
     submitted
 }
 
@@ -551,7 +553,7 @@ fn note(
     let mut open = ui.data(|d| d.get_temp::<bool>(open_id)).unwrap_or(false);
     let mut answer = None;
     ui.horizontal(|ui| {
-        ui.add_space(36.0);
+        ui.add_space(CHIP_COLUMN - space::MD);
         let toggle = kit::button(kit::Kind::Ghost, "Add a note")
             .icon(if open {
                 icons::CARET_DOWN
@@ -566,14 +568,11 @@ fn note(
     });
     if open {
         ui.horizontal(|ui| {
-            ui.add_space(44.0);
+            ui.add_space(CHIP_COLUMN);
             ui.add_enabled_ui(enabled, |ui| {
                 ui.vertical(|ui| {
-                    ui.add(
-                        egui::TextEdit::singleline(text)
-                            .hint_text("Your answer")
-                            .desired_width(f32::INFINITY),
-                    );
+                    ui.spacing_mut().item_spacing.y = space::XS;
+                    ui.add(kit::field(text, "Your answer"));
                     let send = kit::button(kit::Kind::Secondary, "Send with note").small();
                     if ui.add_enabled(!text.trim().is_empty(), send).clicked() {
                         answer = Some(text_answer(prompt, option, text));

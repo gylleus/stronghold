@@ -33,6 +33,8 @@ pub const INTERRUPT_CONFIRM_MS: i64 = 2_000;
 const OK_STATUS_MS: i64 = 4_000;
 /// Height of one status line under the composer.
 const STATUS_ROW_HEIGHT: f32 = 16.0;
+/// The reply box grows to this many lines, then scrolls.
+const COMPOSER_MAX_ROWS: usize = 6;
 
 /// What the user did in the panel this frame.
 #[derive(Debug, Clone, Default, PartialEq)]
@@ -1618,63 +1620,33 @@ fn input_area(
     status_line(ui, state.status(handle), now_ms);
 }
 
-/// The reply box: the reason and a lock while replies are blocked, the focus shortcut as a
+/// The reply box: a lock and the reason while replies are blocked, the focus shortcut as a
 /// kbd chip otherwise. It stays editable either way, so a draft survives a prompt.
 fn composer_field(ui: &mut egui::Ui, id: egui::Id, draft: &mut String, blocked: Option<&str>) {
-    let t = tokens::of(ui);
     let focus_hint = ui.ctx().format_shortcut(&FOCUS_SHORTCUT);
-    let font = ty::UI.resolve(ui.ctx());
-    let format = |font_id, color| egui::TextFormat {
-        font_id,
-        color,
-        ..Default::default()
+    // The text faces fall back to the icon font, so the lock draws inline.
+    let placeholder = match blocked {
+        Some(reason) => format!("{}  {reason}", icons::LOCK),
+        None => "Reply, ! command or /command…".to_owned(),
     };
-    let mut hint = egui::text::LayoutJob::default();
-    match blocked {
-        Some(reason) => {
-            let lock = egui::FontId::new(14.0, icons::regular_family(ui.ctx()));
-            hint.append(
-                &icons::LOCK.to_string(),
-                0.0,
-                format(lock, t.p.text_disabled),
-            );
-            hint.append(reason, space::SM, format(font.clone(), t.p.text_tertiary));
-        }
-        None => hint.append(
-            "Reply, ! command or /command…",
-            0.0,
-            format(font.clone(), t.p.text_tertiary),
-        ),
-    }
-    let chip = kit::galley(ui, &focus_hint, ty::MONO_SMALL, t.p.text_tertiary);
-    let chip_size = egui::vec2(chip.size().x + 10.0, 18.0);
+    let empty = draft.is_empty();
     let response = ui
-        .add(
-            egui::TextEdit::multiline(draft)
-                .id(id)
-                .hint_text(hint)
-                .font(font)
-                .desired_rows(1)
-                .desired_width(f32::INFINITY)
-                .margin(egui::Margin {
-                    left: 10,
-                    right: (chip_size.x + 18.0) as i8,
-                    top: 8,
-                    bottom: 8,
-                }),
-        )
+        .add(kit::text_area(draft, &placeholder, 1..=COMPOSER_MAX_ROWS).id(id))
         .on_hover_text(format!(
             "{focus_hint}: focus at the end of your draft. Enter sends; Shift+Enter adds a line."
         ));
-    if response.has_focus() {
-        kit::focus_ring(ui, response.rect, radius::MD);
-    } else if blocked.is_none() {
+    // Only over the placeholder: typed text would run under it.
+    if empty && blocked.is_none() && !response.has_focus() {
+        let t = tokens::of(ui);
+        let chip = kit::galley(ui, &focus_hint, ty::MONO_SMALL, t.p.text_tertiary);
+        let size = egui::vec2(chip.size().x + 10.0, 18.0);
+        let at = egui::pos2(
+            response.rect.right() - space::MD - size.x,
+            response.rect.center().y - size.y / 2.0,
+        );
         // A child Ui: drawing over the field must not move the parent's cursor.
-        let at = response.rect.right_top() + egui::vec2(-10.0 - chip_size.x, 9.0);
         kit::kbd(
-            &mut ui.new_child(
-                egui::UiBuilder::new().max_rect(egui::Rect::from_min_size(at, chip_size)),
-            ),
+            &mut ui.new_child(egui::UiBuilder::new().max_rect(egui::Rect::from_min_size(at, size))),
             &focus_hint,
         );
     }
@@ -3513,7 +3485,7 @@ mod tests {
                 );
             });
             let texts = crate::ui::test_util::texts(&output);
-            let hint = format!("{}{reason}", icons::LOCK);
+            let hint = format!("{}  {reason}", icons::LOCK);
             assert_eq!(texts.contains(&hint), draft.is_empty(), "{texts:?}");
             assert_eq!(
                 texts.iter().any(|t| t == reason),
