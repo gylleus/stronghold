@@ -97,8 +97,8 @@ fields reuses the stored client.
   carries a fresh `login_id` per login.
 - **Header helper.** The helper never serves a static login: `stronghold mcp-headers`
   exits 1 ("Login not served to the header helper"), and an MCP row pointed at it
-  shows "Keychain unavailable". The token is used only in-process, by the read-only Gmail client.
-  The same local user can still read the Keychain item with `security`.
+  shows "Keychain unavailable". The token is used only in-process, by the read-only
+  Gmail client. The same local user can still read the Keychain item with `security`.
 - **Memory cache.** The app keeps one in-memory cache per static login.
   - The metadata file is re-read on every request, so a logout or reconnect ends the
     cached login at once. A changed `login_id` means a reconnect.

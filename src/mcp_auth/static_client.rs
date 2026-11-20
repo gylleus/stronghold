@@ -106,7 +106,7 @@ type Registry = Mutex<HashMap<(PathBuf, String), Arc<Mutex<TokenCache>>>>;
 impl TokenCache {
     /// One cache per login per process, so a rotated refresh token has one owner.
     pub fn shared(service: &Service, provider: &StaticProvider) -> Arc<Mutex<TokenCache>> {
-        // Keyed by the root as configured; the app always passes the one production root.
+        // Keyed by the root path as given, not canonicalized.
         static REGISTRY: OnceLock<Registry> = OnceLock::new();
         let mut caches = REGISTRY
             .get_or_init(Default::default)

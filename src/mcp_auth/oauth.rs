@@ -26,7 +26,7 @@ struct Token {
     token_type: String,
     refresh_token: Option<String>,
     expires_in: Option<u64>,
-    // Lenient, so a DCR server's non-string `scope` parses as it did before.
+    // Lenient: a DCR server may send a non-string `scope`, which must still parse.
     scope: Option<serde_json::Value>,
 }
 fn token(
@@ -313,7 +313,6 @@ fn loopback_in_tests(_endpoint: &str) {
         "tests must stay on loopback"
     );
 }
-// The one-shot callback listener and its redirect, `suffix` being the path after the port.
 fn loopback(suffix: &str) -> Result<(TcpListener, String)> {
     let listener =
         TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0)).map_err(|_| Error::Callback)?;
