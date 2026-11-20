@@ -6,13 +6,22 @@ accepts a pasted path. The reader fills the main window below the toolbar; **Bac
 Hold** restores the existing dock arrangement. **Pop out** uses Stronghold's existing
 native pane windows, including their Dock back button and saved geometry.
 
+Press **⌘⇧H** (Command–Shift–H) for Hold and **⌘⇧F** (Command–Shift–F) for Files.
+These shortcuts work while typing and from popped-out panes; they raise the relevant
+window when needed. Both appear in keyboard help and the command palette and can be
+changed in Settings → Keyboard.
+
 This full-width reading view avoids adding another narrow column to the Hold. It
 reuses the chat CommonMark renderer and the native pane-window lifecycle rather than
 introducing a browser or a second Markdown implementation.
 
 - Markdown (`.md`, `.markdown`, `.mdx`, case insensitive): headings, lists, blockquotes,
   tables, emphasis, links, and monospaced code blocks. Images appear as labeled links;
-  they are not fetched automatically.
+  local image links open the image preview when clicked. Images are not fetched automatically.
+- PNG, JPEG, GIF, WebP, BMP, TIFF, and ICO: native image previews, detected by content.
+  **Fit image** preserves the aspect ratio; **Actual size** allows scrolling around
+  large screenshots. Animated and multipage files show the first frame or page.
+  SVG remains plain source text.
 - Other UTF-8 text, including HTML and source code: monospaced, numbered lines. A
   `:line` or `:line:column` suffix opens source view at the line (columns are ignored).
 - The last twelve files are saved between launches. **Reload** rereads the current
@@ -22,7 +31,9 @@ introducing a browser or a second Markdown implementation.
   only when clicked. No file content runs shell commands or renders HTML/scripts.
 - Reads and parsing happen off the UI thread. The reader accepts regular UTF-8 files
   up to 512 KiB and 10,000 lines, with Markdown nesting capped at 64. Missing, binary,
-  oversized, and special files show a message. Source rows are virtualized, Markdown
+  oversized, and special files show a message. Images have separate limits of 20 MiB
+  encoded, 16 megapixels, and 8192 pixels per side (or the renderer’s lower texture
+  limit). Malformed images show a decoding error. Source rows are virtualized, Markdown
   is parsed once per load, and stale reads cannot replace a newer navigation.
 
 Paths with spaces should be quoted, backticked, percent encoded in a `file://` URL,
@@ -51,6 +62,9 @@ window or browser. It renders the real reader with fixtures under `tests/fixture
 
 - [Rendered report, desktop](assets/tests/file-viewer/report-desktop.png)
 - [Rendered report, narrow window](assets/tests/file-viewer/report-narrow.png)
+- [Image preview, desktop](assets/tests/file-viewer/image-desktop.png)
+- [Image preview, narrow window](assets/tests/file-viewer/image-narrow.png)
+- [Actual-size image with scrolling](assets/tests/file-viewer/image-actual-size.png)
 - [Source and line link](assets/tests/file-viewer/source.png)
 - [Missing file](assets/tests/file-viewer/missing.png)
 
