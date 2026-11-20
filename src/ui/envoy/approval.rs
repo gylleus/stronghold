@@ -2,11 +2,10 @@
 
 use eframe::egui::Color32;
 
-use crate::envoy::settings::Source;
-
 use crate::envoy::channel::InboundEvent;
 use crate::envoy::drafts::{Draft, DraftKind};
 use crate::envoy::inbox::Inbox;
+use crate::envoy::settings::Source;
 
 /// Badge text and tone for a message source.
 pub fn source_badge(channel_kind: &str, dark: bool) -> (&'static str, Color32) {
@@ -60,20 +59,24 @@ pub fn recipient_lines(draft: &Draft, inbox: &Inbox) -> Vec<(String, String)> {
 }
 
 /// From and Subject of an email event; nothing for other events.
-pub(crate) fn email_lines(event: &InboundEvent) -> Vec<(String, String)> {
+fn email_lines(event: &InboundEvent) -> Vec<(String, String)> {
     let Some(email) = &event.email else {
         return Vec::new();
     };
-    let name = event.user_name.trim();
-    let from = if name.is_empty() || name == email.from {
-        email.from.clone()
-    } else {
-        format!("{name} <{}>", email.from)
-    };
     vec![
-        ("From".to_owned(), from),
+        ("From".to_owned(), sender(&event.user_name, &email.from)),
         ("Subject".to_owned(), email.subject.clone()),
     ]
+}
+
+/// "Name <address>", or the bare address when there is no other name.
+pub(super) fn sender(name: &str, address: &str) -> String {
+    let name = name.trim();
+    if name.is_empty() || name == address {
+        address.to_owned()
+    } else {
+        format!("{name} <{address}>")
+    }
 }
 
 /// The card title, e.g. "Reply to Avery" or "Message to #agent-comms".
@@ -128,35 +131,28 @@ pub(super) fn anchor<'a>(draft: &Draft, inbox: &'a Inbox) -> Option<&'a InboundE
 pub(super) fn channel_kind<'a>(draft: &Draft, anchor: Option<&'a InboundEvent>) -> &'a str {
     // Drafts store no channel kind; a Slack conversation id implies Slack, a proposal's link its
     // source.
-    match anchor {
-        Some(event) => &event.channel_kind,
-        None if draft
-            .destination()
-            .is_some_and(|c| crate::envoy::slack::validate_conversation(c).is_ok()) =>
-        {
-            "slack"
-        }
-        None if draft.destination().is_none() => link_kind(draft.slack_link.as_deref()),
-        None => "",
+    match (anchor, draft.destination()) {
+        (Some(event), _) => &event.channel_kind,
+        (None, None) => link_kind(draft.slack_link.as_deref()),
+        (None, Some(c)) if crate::envoy::slack::validate_conversation(c).is_ok() => "slack",
+        (None, Some(_)) => "",
     }
 }
 
 /// The source a message link points into; "" for anything else.
 pub(super) fn link_kind(link: Option<&str>) -> &'static str {
-    let Some(link) = link else {
-        return "";
-    };
-    let slack = || {
-        url::Url::parse(link).is_ok_and(|u| {
-            u.scheme() == "https" && u.host_str().is_some_and(|h| h.ends_with(".slack.com"))
-        })
-    };
-    if Source::of_reference(link) == Source::Gmail {
-        "gmail"
-    } else if slack() {
-        "slack"
-    } else {
-        ""
+    match link {
+        Some(link) if Source::of_reference(link) == Source::Gmail => "gmail",
+        Some(link) if crate::envoy::requests::Thread::from_link(link).is_ok() => "slack",
+        _ => "",
+    }
+}
+
+/// The source a conversation id belongs to.
+pub(super) fn conversation_kind(conversation: &str) -> &'static str {
+    match Source::of_conversation(conversation) {
+        Source::Slack => "slack",
+        Source::Gmail => "gmail",
     }
 }
 
@@ -462,17 +458,16 @@ mod tests {
         assert_eq!(channel_kind(&slack, None), "slack");
         assert!(recipient_lines(&slack, &gone).is_empty());
         assert_eq!(channel_kind(&ledger(), None), "slack");
-        for (link, kind) in [
-            (
-                Some("https://example.slack.com.example.org/archives/C1/p1"),
-                "",
-            ),
-            (Some("http://example.slack.com/archives/C1/p1"), ""),
-            (Some("request envoy-request-7"), ""),
-            (None, ""),
+        for link in [
+            Some("https://example.slack.com.example.org/archives/C1/p1790000000000001"),
+            Some("http://example.slack.com/archives/C1/p1790000000000001"),
+            Some("request envoy-request-7"),
+            None,
         ] {
-            assert_eq!(link_kind(link), kind, "{link:?}");
+            assert_eq!(link_kind(link), "", "{link:?}");
         }
+        assert_eq!(conversation_kind("gmail_18c0ffee"), "gmail");
+        assert_eq!(conversation_kind("C123"), "slack");
     }
 
     #[test]

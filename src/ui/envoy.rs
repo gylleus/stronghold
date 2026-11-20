@@ -174,8 +174,8 @@ impl DraftsPanel {
                                 ui.label(format!("{relevance} · {}", record.verdict));
                                 ui.weak(&record.reason);
                             });
-                            let link = record.permalink.as_deref();
-                            source_link(ui, approval::link_kind(link), link);
+                            let kind = approval::conversation_kind(&record.conversation);
+                            source_link(ui, kind, record.permalink.as_deref());
                             ui.separator();
                         }
                         if shown == 0 {
@@ -832,8 +832,8 @@ impl DraftsPanel {
                             ));
                             ui.label(&proposal.preview.first_line);
                             ui.weak(format!("Terminal: {}", proposal.requester.handle()));
-                            let link = Some(proposal.preview.slack_link.as_str());
-                            source_link(ui, approval::link_kind(link), link);
+                            let kind = approval::conversation_kind(&thread.conversation);
+                            source_link(ui, kind, Some(&proposal.preview.slack_link));
                             ui.label(format!("Envoy reason: {}", proposal.reason));
                         }
                         if request.bound_requester().is_none() && !request.orphan_kept {
@@ -1062,16 +1062,20 @@ fn field(ui: &mut Ui, label: &str, value: impl FnOnce(&mut Ui)) {
     });
 }
 
+fn recipient_fields(ui: &mut Ui, draft: &Draft, inbox: &Inbox) {
+    for (label, value) in approval::recipient_lines(draft, inbox) {
+        field(ui, &label, |ui| {
+            ui.add(egui::Label::new(value).wrap());
+        });
+    }
+}
+
 fn context(ui: &mut Ui, card: &Card, inbox: &Inbox) {
     let (draft, anchor) = (card.draft, card.anchor);
     widgets::section_label(ui, "What this is about");
     if draft.kind == DraftKind::TaskProposal {
         // Outside the task box: the King gets only the boxed text.
-        for (label, value) in approval::recipient_lines(draft, inbox) {
-            field(ui, &label, |ui| {
-                ui.add(egui::Label::new(value).wrap());
-            });
-        }
+        recipient_fields(ui, draft, inbox);
     }
     let link = draft.request.as_ref();
     if let Some(link) = link.filter(|l| !l.agent) {
@@ -1265,11 +1269,7 @@ fn message_box(ui: &mut Ui, card: &Card, inbox: &Inbox, text: &mut String, editi
                 }
             });
             if draft.kind != DraftKind::TaskProposal {
-                for (label, value) in approval::recipient_lines(draft, inbox) {
-                    field(ui, &label, |ui| {
-                        ui.add(egui::Label::new(value).wrap());
-                    });
-                }
+                recipient_fields(ui, draft, inbox);
             }
             ui.add_space(4.0);
             if let Some(proposal) = &draft.ledger {
@@ -1875,8 +1875,8 @@ fn deliberate_click(response: &egui::Response) -> bool {
 }
 
 fn destination(ui: &mut Ui, draft: &Draft, inbox: &Inbox) {
-    let anchor = approval::anchor(draft, inbox);
-    let kind = approval::channel_kind(draft, anchor);
+    // Decided cards redraw every frame; only a reply looks up its event.
+    let kind = approval::channel_kind(draft, None);
     if draft.kind == DraftKind::LedgerProposal {
         ui.strong("Ledger proposal");
         source_link(ui, kind, draft.slack_link.as_deref());
@@ -1902,14 +1902,14 @@ fn destination(ui: &mut Ui, draft: &Draft, inbox: &Inbox) {
                 .as_ref()
                 .map_or_else(|| "Channel message".into(), |ts| format!("Thread {ts}")),
         );
-        if let Some(event) = anchor {
+        if let Some(event) = approval::anchor(draft, inbox) {
             ui.label(format!(
                 "{} ({}): {}",
                 event.user_name, event.user, event.text
             ));
             source_link(
                 ui,
-                kind,
+                &event.channel_kind,
                 event.permalink.as_deref().or(draft.slack_link.as_deref()),
             );
         } else {

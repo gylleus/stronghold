@@ -364,10 +364,8 @@ impl AppEnvoy {
             .get(event_id)
             .cloned()
             .ok_or("Unknown retained event")?;
-        if event.channel_kind == "gmail"
-            || crate::envoy::settings::Source::of_conversation(&event.conversation)
-                == crate::envoy::settings::Source::Gmail
-        {
+        use crate::envoy::settings::Source;
+        if Source::of_conversation(&event.conversation) == Source::Gmail {
             return Err(crate::envoy::relay::email_refusal());
         }
         let request = self.requests_mut()?.get(id)?;

@@ -74,6 +74,19 @@ fn proposal(result: Result<Value, String>) -> Draft {
     serde_json::from_value(result.unwrap()["draft"].clone()).unwrap()
 }
 
+fn propose(core: &mut AppEnvoy, args: Value) -> Result<Value, String> {
+    call(core, "envoy", "envoy_propose_task", task(args))
+}
+
+/// A dwarf's request id.
+fn reach_out(core: &mut AppEnvoy, ask: &str) -> String {
+    let args = json!({"to":"Avery agent","ask":ask,"why":"Fixture"});
+    call(core, "dwarf", "reach_out", args).unwrap()["request_id"]
+        .as_str()
+        .unwrap()
+        .into()
+}
+
 fn relay(summary: &str, slack_link: &str, why: &str) -> RelayRequest {
     RelayRequest {
         content_kind: crate::envoy::content::ContentKind::Factual,
@@ -106,11 +119,9 @@ fn task_from_email_event_links_the_mail_itself_and_labels_it_email() {
     let event = email();
     core.inbox.insert(event.clone());
     // A blank slack_link counts as absent.
-    let draft = proposal(call(
+    let draft = proposal(propose(
         &mut core,
-        "envoy",
-        "envoy_propose_task",
-        task(json!({"event":event.id(),"slack_link":" "})),
+        json!({"event":event.id(),"slack_link":" "}),
     ));
     assert_eq!(draft.kind, DraftKind::TaskProposal);
     assert_eq!(draft.slack_link, event.permalink);
@@ -131,12 +142,7 @@ fn task_refuses_a_gmail_slack_link_both_sources_and_neither() {
     core.inbox.insert(event.clone());
     for link in email_refs() {
         assert_eq!(
-            call(
-                &mut core,
-                "envoy",
-                "envoy_propose_task",
-                task(json!({ "slack_link": link }))
-            ),
+            propose(&mut core, json!({ "slack_link": link })),
             Err("slack_link must be a Slack link; use event for email".into()),
             "{link}"
         );
@@ -147,7 +153,7 @@ fn task_refuses_a_gmail_slack_link_both_sources_and_neither() {
         json!({"slack_link":"","event":""}),
     ] {
         assert_eq!(
-            call(&mut core, "envoy", "envoy_propose_task", task(args.clone())),
+            propose(&mut core, args.clone()),
             Err("Pass exactly one of slack_link or event".into()),
             "{args}"
         );
@@ -160,23 +166,13 @@ fn task_from_an_unknown_or_linkless_event_is_refused() {
     let dir = tempfile::tempdir().unwrap();
     let mut core = core(&dir);
     assert_eq!(
-        call(
-            &mut core,
-            "envoy",
-            "envoy_propose_task",
-            task(json!({"event":email().id()}))
-        ),
+        propose(&mut core, json!({"event":email().id()})),
         Err("Unknown retained event".into())
     );
     let linkless = slack(None);
     core.inbox.insert(linkless.clone());
     assert_eq!(
-        call(
-            &mut core,
-            "envoy",
-            "envoy_propose_task",
-            task(json!({"event":linkless.id()}))
-        ),
+        propose(&mut core, json!({"event":linkless.id()})),
         Err("Event has no link; pass slack_link".into())
     );
     assert!(core.drafts().is_empty());
@@ -218,18 +214,19 @@ fn ledger_refuses_email_sources_on_propose_edit_and_revise() {
 fn relay_refuses_email_sources_before_spending_budget() {
     let dir = tempfile::tempdir().unwrap();
     let mut core = core(&dir);
-    let [url, conversation, id] = email_refs();
-    for request in [
-        relay("The Q4 export fails on row 12", &url, "Their export"),
+    let refs = email_refs();
+    let in_text = [
+        relay(&format!("Avery wrote in {}", refs[0]), SLACK_LINK, "Export"),
         relay(
-            "The Q4 export fails on row 12",
-            &conversation,
-            "Their export",
+            "The Q4 export fails",
+            SLACK_LINK,
+            &format!("From {}", refs[2]),
         ),
-        relay("The Q4 export fails on row 12", &id, "Their export"),
-        relay(&format!("Avery wrote in {url}"), SLACK_LINK, "Their export"),
-        relay("The Q4 export fails", SLACK_LINK, &format!("From {id}")),
-    ] {
+    ];
+    let as_link = refs
+        .iter()
+        .map(|r| relay("The Q4 export fails", r, "Export"));
+    for request in as_link.chain(in_text) {
         assert_eq!(
             core.reserve_relay(request.clone()).map(|r| r.id),
             Err(email_refusal()),
@@ -248,16 +245,7 @@ fn relay_refuses_email_sources_before_spending_budget() {
 fn email_events_cannot_be_linked_as_request_replies() {
     let dir = tempfile::tempdir().unwrap();
     let mut core = core(&dir);
-    let request = call(
-        &mut core,
-        "dwarf",
-        "reach_out",
-        json!({"to":"Avery agent","ask":"Is the Q4 export fixed?","why":"Fixture"}),
-    )
-    .unwrap()["request_id"]
-        .as_str()
-        .unwrap()
-        .to_owned();
+    let request = reach_out(&mut core, "Is the Q4 export fixed?");
     let event = email();
     core.inbox.insert(event.clone());
     assert_eq!(
@@ -277,12 +265,7 @@ fn email_events_cannot_be_linked_as_request_replies() {
 fn slack_sources_pass_task_ledger_relay_and_link_reply() {
     let dir = tempfile::tempdir().unwrap();
     let mut core = core(&dir);
-    let by_link = proposal(call(
-        &mut core,
-        "envoy",
-        "envoy_propose_task",
-        task(json!({ "slack_link": SLACK_LINK })),
-    ));
+    let by_link = proposal(propose(&mut core, json!({ "slack_link": SLACK_LINK })));
     assert!(
         by_link
             .king_request()
@@ -291,11 +274,9 @@ fn slack_sources_pass_task_ledger_relay_and_link_reply() {
     assert_eq!(by_link.event, None);
     let event = slack(Some(SLACK_LINK));
     core.inbox.insert(event.clone());
-    let by_event = proposal(call(
+    let by_event = proposal(propose(
         &mut core,
-        "envoy",
-        "envoy_propose_task",
-        task(json!({"summary":"Rerun the e2e suite","event":event.id()})),
+        json!({"summary":"Rerun the e2e suite","event":event.id()}),
     ));
     assert_eq!(by_event.slack_link.as_deref(), Some(SLACK_LINK));
     assert!(by_event.king_request().contains("\nSlack: "));
@@ -316,16 +297,7 @@ fn slack_sources_pass_task_ledger_relay_and_link_reply() {
     );
     other.to = "other".into();
     assert!(core.reserve_relay(other).is_ok());
-    let request = call(
-        &mut core,
-        "dwarf",
-        "reach_out",
-        json!({"to":"Robin agent","ask":"Did the e2e suite pass?","why":"Fixture"}),
-    )
-    .unwrap()["request_id"]
-        .as_str()
-        .unwrap()
-        .to_owned();
+    let request = reach_out(&mut core, "Did the e2e suite pass?");
     call(
         &mut core,
         "envoy",

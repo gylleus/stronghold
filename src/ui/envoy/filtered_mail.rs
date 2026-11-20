@@ -2,7 +2,7 @@
 
 use eframe::egui::{self, Ui};
 
-use super::{DraftAction, DraftsPanel, approval, deliberate_click, local_time, web_link};
+use super::{DraftAction, DraftsPanel, approval, deliberate_click, timestamps, web_link};
 use crate::envoy::gmail::FilteredMail;
 use crate::envoy::inbox::Inbox;
 
@@ -51,12 +51,8 @@ impl DraftsPanel {
 
 fn row(ui: &mut Ui, mail: &FilteredMail, account: &str, ready: bool) -> Option<DraftAction> {
     let mut action = None;
-    ui.horizontal_wrapped(|ui| {
-        ui.strong(sender(mail));
-        if let Some(time) = local_time(mail.at_ms) {
-            ui.label(egui::RichText::new(time).small().weak());
-        }
-    });
+    let sender = approval::sender(&mail.from_name, &mail.from);
+    timestamps::header(ui, sender, Some(mail.at_ms), None);
     let subject = mail.subject.trim();
     ui.add(
         egui::Label::new(if subject.is_empty() {
@@ -88,20 +84,12 @@ fn row(ui: &mut Ui, mail: &FilteredMail, account: &str, ready: bool) -> Option<D
     action
 }
 
-/// "Name <address>", or the bare address when there is no other name.
-fn sender(mail: &FilteredMail) -> String {
-    let name = mail.from_name.trim();
-    if name.is_empty() || name == mail.from {
-        mail.from.clone()
-    } else {
-        format!("{name} <{}>", mail.from)
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::ui::test_util::{after_clicks, click_labels, texts};
+
+    const HEADER: &str = "Filtered email (2)";
 
     fn mail(id: &str, from: &str, name: &str, subject: &str, reason: &str) -> FilteredMail {
         FilteredMail {
@@ -123,7 +111,7 @@ mod tests {
                 "a1",
                 "news@example.org",
                 "Example News",
-                "Weekly digest",
+                "Digest",
                 "mailing list",
             ),
             mail(
@@ -137,43 +125,36 @@ mod tests {
         inbox
     }
 
-    fn draw(panel: &DraftsPanel, inbox: &Inbox) -> impl FnMut(&mut Ui) -> Option<DraftAction> {
-        move |ui| panel.filtered_mail(ui, inbox, None)
+    /// The texts the list draws after clicking `clicks`.
+    fn shown(
+        panel: &DraftsPanel,
+        inbox: &Inbox,
+        clicks: &[&str],
+        expand: Option<bool>,
+    ) -> Vec<String> {
+        texts(&after_clicks(clicks, |ui| {
+            panel.filtered_mail(ui, inbox, expand);
+        }))
     }
 
     #[test]
     fn list_starts_collapsed_and_is_absent_without_filtered_mail() {
         let panel = DraftsPanel::default();
-        let inbox = inbox();
-        let closed = texts(&after_clicks(&[], |ui| {
-            panel.filtered_mail(ui, &inbox, None);
-        }));
-        assert!(
-            closed.iter().any(|t| t == "Filtered email (2)"),
-            "{closed:?}"
-        );
-        assert!(!closed.iter().any(|t| t == "Weekly digest"), "{closed:?}");
-        let empty = texts(&after_clicks(&[], |ui| {
-            panel.filtered_mail(ui, &Inbox::default(), None);
-        }));
-        assert!(
-            !empty.iter().any(|t| t.starts_with("Filtered email")),
-            "{empty:?}"
-        );
+        let closed = shown(&panel, &inbox(), &[], None);
+        assert!(closed.iter().any(|t| t == HEADER), "{closed:?}");
+        assert!(!closed.iter().any(|t| t == "Digest"), "{closed:?}");
+        let empty = shown(&panel, &Inbox::default(), &[], None);
+        assert!(empty.is_empty(), "{empty:?}");
     }
 
     #[test]
     fn open_rows_show_sender_subject_reason_and_a_gmail_link_newest_first() {
-        let panel = DraftsPanel::default();
-        let inbox = inbox();
-        let open = texts(&after_clicks(&["Filtered email (2)"], |ui| {
-            panel.filtered_mail(ui, &inbox, None);
-        }));
+        let open = shown(&DraftsPanel::default(), &inbox(), &[HEADER], None);
         let at = |text: &str| open.iter().position(|t| t == text);
         for text in [
             "Example News <news@example.org>",
             "avery@example.org",
-            "Weekly digest",
+            "Digest",
             "Invoice 1042",
             "Filtered: mailing list",
             "Filtered: Promotions tab",
@@ -181,57 +162,37 @@ mod tests {
         ] {
             assert!(at(text).is_some(), "{text} missing from {open:?}");
         }
-        assert!(at("Invoice 1042") < at("Weekly digest"), "newest first");
+        assert!(at("Invoice 1042") < at("Digest"), "newest first");
     }
 
     #[test]
     fn row_buttons_show_the_message_or_allow_its_sender() {
-        let panel = DraftsPanel::default();
-        let inbox = inbox();
-        let shown = click_labels(
-            &["Filtered email (2)", "Show to Envoy"],
-            draw(&panel, &inbox),
-        );
-        assert_eq!(shown, Some(DraftAction::ShowFiltered("b2".into())));
-        let allowed = click_labels(
-            &["Filtered email (2)", "Always allow sender"],
-            draw(&panel, &inbox),
+        let (panel, inbox) = (DraftsPanel::default(), inbox());
+        let click = |button| {
+            click_labels(&[HEADER, button], |ui| {
+                panel.filtered_mail(ui, &inbox, None)
+            })
+        };
+        assert_eq!(
+            click("Show to Envoy"),
+            Some(DraftAction::ShowFiltered("b2".into()))
         );
         assert_eq!(
-            allowed,
+            click("Always allow sender"),
             Some(DraftAction::AllowSender("avery@example.org".into()))
         );
     }
 
     #[test]
-    fn a_show_error_stays_in_the_pane_under_the_list() {
-        let mut panel = DraftsPanel::default();
-        let inbox = inbox();
-        panel.result(
-            "filtered",
-            Err("Gmail is off or the Envoy isn't running".into()),
-        );
+    fn expand_all_opens_the_list_with_a_show_error_the_pane_kept() {
+        let (mut panel, inbox) = (DraftsPanel::default(), inbox());
+        let error = "Gmail is off or the Envoy isn't running";
+        panel.result("filtered", Err(error.into()));
         after_clicks(&[], |ui| {
             panel.show(ui, &[], &inbox, false, None);
         });
-        assert!(panel.errors.contains_key("filtered"), "the pane keeps it");
-        let open = texts(&after_clicks(&[], |ui| {
-            panel.filtered_mail(ui, &inbox, Some(true));
-        }));
-        assert!(
-            open.iter()
-                .any(|t| t == "Gmail is off or the Envoy isn't running"),
-            "{open:?}"
-        );
-    }
-
-    #[test]
-    fn expand_all_opens_the_list() {
-        let panel = DraftsPanel::default();
-        let inbox = inbox();
-        let open = texts(&after_clicks(&[], |ui| {
-            panel.filtered_mail(ui, &inbox, Some(true));
-        }));
-        assert!(open.iter().any(|t| t == "Weekly digest"), "{open:?}");
+        let open = shown(&panel, &inbox, &[], Some(true));
+        assert!(open.iter().any(|t| t == error), "{open:?}");
+        assert!(open.iter().any(|t| t == "Digest"), "{open:?}");
     }
 }
