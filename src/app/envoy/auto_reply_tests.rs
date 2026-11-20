@@ -2004,8 +2004,12 @@ fn slack_write_off_holds_scheduled_and_queued_replies_until_write_returns() {
                 r.core.auto_approve(due).unwrap();
             }
             assert_eq!(r.core.drafts()[0].status, DraftStatus::Approved);
-            let off = slack_write(&r.core.settings, false);
-            r.core.configure(off).unwrap();
+            let on = r.core.settings.clone();
+            r.core.configure(slack_write(&on, false)).unwrap();
+            if manual {
+                // Write is back before the worker answers; the manual send still needs a click.
+                r.core.configure(on).unwrap();
+            }
             release.send(()).unwrap();
             r.settle(|c| c.drafts()[0].status == DraftStatus::Pending);
             let held = &r.core.drafts()[0];

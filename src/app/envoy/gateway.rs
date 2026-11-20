@@ -60,8 +60,7 @@ impl AppEnvoy {
         }
     }
 
-    /// Refuses a route to a read-only source before the Slack lookup, which would refuse a
-    /// Gmail id for the wrong reason.
+    /// Refuses a route to a read-only source.
     pub(super) fn check_route(&self, args: &Value) -> Result<(), String> {
         args["conversation"]
             .as_str()

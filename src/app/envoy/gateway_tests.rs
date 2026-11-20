@@ -2618,8 +2618,8 @@ fn deleting_a_request_cancels_its_scheduled_asks_record() {
 #[test]
 fn slack_write_off_refuses_dwarf_routes_and_holds_scheduled_asks() {
     use crate::envoy::settings::{AGENT_COMMS, Source};
-    // The ruling, the dwarf-ask path, and a "*" auto policy.
-    for variant in 0..3 {
+    // The ruling, the dwarf-ask path, and a "*" auto policy, each with one ask scheduled.
+    let scheduled = |variant: u8| {
         let dir = tempfile::tempdir().unwrap();
         let (mut core, fake) = ruling_core(dir.path());
         let mut on = core.settings.clone();
@@ -2634,28 +2634,19 @@ fn slack_write_off_refuses_dwarf_routes_and_holds_scheduled_asks() {
             }];
         }
         core.configure(on.clone()).unwrap();
-        let first = submit(
+        let id = submit(
             &mut core,
             "#12 merged at 09:00 UTC; can you rerun the e2e suite?",
         );
-        let scheduled = route_internal(&mut core, &first, AGENT_COMMS);
-        assert!(
-            scheduled.auto_at_ms.is_some(),
-            "{variant}: {:?}",
-            scheduled.hold
-        );
-        assert_eq!(
-            core.check_route(&json!({"conversation":AGENT_COMMS})),
-            Ok(())
-        );
-        assert_eq!(
-            core.check_route(&json!({"conversation":"gmail_18c0ffee"})),
-            Err(Source::Gmail.refusal()),
-            "Gmail never writes"
-        );
+        let draft = route_internal(&mut core, &id, AGENT_COMMS);
+        assert!(draft.auto_at_ms.is_some(), "{variant}: {:?}", draft.hold);
+        (dir, core, fake, on, draft)
+    };
+    for variant in 0..3 {
         // An ask that comes due after write went off is refused at its due-time re-check.
+        let (_dir, mut core, fake, _, draft) = scheduled(variant);
         core.settings.sources.slack.write = false;
-        core.auto_approve(scheduled.auto_at_ms.unwrap()).unwrap();
+        core.auto_approve(draft.auto_at_ms.unwrap()).unwrap();
         drain(&mut core, |c| c.drafts()[0].auto_at_ms.is_none());
         assert_eq!(core.drafts()[0].status, DraftStatus::Pending, "{variant}");
         if variant == 0 {
@@ -2665,7 +2656,19 @@ fn slack_write_off_refuses_dwarf_routes_and_holds_scheduled_asks() {
                 "the ruling's hold names the cause"
             );
         }
-        core.settings.sources.slack.write = true;
+        assert!(fake.sent.lock().unwrap().is_empty(), "{variant}");
+
+        // Turning write off holds a scheduled ask, and new routes are refused.
+        let (_dir, mut core, fake, on, _) = scheduled(variant);
+        assert_eq!(
+            core.check_route(&json!({"conversation":AGENT_COMMS})),
+            Ok(())
+        );
+        assert_eq!(
+            core.check_route(&json!({"conversation":"gmail_18c0ffee"})),
+            Err(Source::Gmail.refusal()),
+            "Gmail never writes"
+        );
         let mut off = on.clone();
         off.sources.slack.write = false;
         core.configure(off).unwrap();
@@ -2678,8 +2681,6 @@ fn slack_write_off_refuses_dwarf_routes_and_holds_scheduled_asks() {
             "{variant}"
         );
         core.auto_approve(i64::MAX).unwrap();
-
-        // A new ask is still accepted, but routing it anywhere is refused.
         let second = submit(&mut core, "Is the e2e suite green on main?");
         for conversation in [AGENT_COMMS, "gmail_18c0ffee"] {
             let args = json!({"id":second,"conversation":conversation,"destination_kind":"agent","rationale":"Routine","content_kind":"factual"});

@@ -1822,6 +1822,7 @@ impl StrongholdApp {
             return Ok(());
         }
         if command.method == "envoy_route" {
+            // Before the Slack lookup, which would refuse a Gmail id for the wrong reason.
             if let Err(error) = self.envoy_core.check_route(&command.args) {
                 reply.send(Err(ControlError::invalid_params(error)));
                 return Ok(());
