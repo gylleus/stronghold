@@ -1152,8 +1152,7 @@ fn shell(shooter: &Shooter, dark: bool) {
         farm: &'a mut FarmView,
         clan: &'a mut ClanView,
         snapshot: &'a ClanSnapshot,
-        entries: &'a [Entry],
-        asks: &'a EnvoyAsks,
+        needs: &'a NeedsSummary,
         filter: &'a mut ui::sidebar::ClanFilter,
         cache: &'a mut ui::sidebar::SidebarCache,
         transcript: &'a Transcript,
@@ -1185,13 +1184,15 @@ fn shell(shooter: &Shooter, dark: bool) {
                     self.farm.show(ui, self.snapshot, self.clan);
                 }
                 Pane::Sidebar => {
-                    egui::ScrollArea::vertical()
-                        .id_salt("agent_reports")
-                        .max_height(260.0)
-                        .show(ui, |ui| {
-                            ui::agent_reports::rows(ui, self.entries, self.asks, self.snapshot);
-                        });
-                    ui::sidebar::sidebar_cached(ui, self.snapshot, self.cache, self.filter, |_| {});
+                    ui::sidebar::sidebar_selected(
+                        ui,
+                        self.snapshot,
+                        self.cache,
+                        self.filter,
+                        None,
+                        Some(self.needs),
+                        |_| {},
+                    );
                 }
                 Pane::Conversation => {
                     chat_ui(
@@ -1224,7 +1225,6 @@ fn shell(shooter: &Shooter, dark: bool) {
 
     let snapshot = clan();
     let entries = reports();
-    let asks = EnvoyAsks::default();
     let mut farm = FarmView::new();
     farm.set_reduce_motion(false);
     farm.set_attention(&entries);
@@ -1305,8 +1305,7 @@ fn shell(shooter: &Shooter, dark: bool) {
             farm: &mut farm,
             clan: &mut clan_view,
             snapshot: &snapshot,
-            entries: &entries,
-            asks: &asks,
+            needs: &needs,
             filter: &mut filter,
             cache: &mut cache,
             transcript: &transcript,

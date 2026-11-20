@@ -101,7 +101,7 @@ fn pane_actions(pane: Pane, king_chat: bool) -> &'static [ActionId] {
     use ActionId::*;
     match pane {
         Pane::Farm => &[FitFarm, ToggleRestingArea, Refresh],
-        Pane::Sidebar => &[NewSession, ClearFilters, OpenGraveyard],
+        Pane::Sidebar => &[NewSession, ClearFilters, OpenReports, OpenGraveyard],
         Pane::Conversation if king_chat => &[StatusReport, Automations, OpenChronicle],
         Pane::Conversation => &[OpenInOrca, CloseSelected],
         Pane::Envoy => &[ToggleEnvoy],

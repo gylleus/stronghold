@@ -105,6 +105,7 @@ impl StrongholdApp {
             Dispatch::OpenChronicle => self.panes.open_chronicle(),
             Dispatch::ToggleEnvoy => self.toggle_envoy(ctx),
             Dispatch::OpenEnvoy => self.envoy_core.open_request = true,
+            Dispatch::OpenReports => self.reports_panel.open(),
         }
     }
 

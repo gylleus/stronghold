@@ -60,6 +60,7 @@ pub enum ActionId {
     OpenChronicle,
     ToggleEnvoy,
     OpenEnvoy,
+    OpenReports,
 }
 
 /// An action's fixed description.
@@ -443,6 +444,13 @@ pub const ACTIONS: &[Action] = &[
         "envoy drafts inbox requests messages slack",
         None,
     ),
+    action(
+        ActionId::OpenReports,
+        "open_reports",
+        "Open Reports",
+        "reports to-dos todo for karl questions blockers closed sessions",
+        None,
+    ),
 ];
 
 impl ActionId {
@@ -655,6 +663,8 @@ pub enum Dispatch {
     /// Start the Envoy's session, or close it.
     ToggleEnvoy,
     OpenEnvoy,
+    /// Open the Reports window.
+    OpenReports,
 }
 
 pub fn dispatch(id: ActionId) -> Dispatch {
@@ -710,6 +720,7 @@ pub fn dispatch(id: ActionId) -> Dispatch {
         A::OpenChronicle => Dispatch::OpenChronicle,
         A::ToggleEnvoy => Dispatch::ToggleEnvoy,
         A::OpenEnvoy => Dispatch::OpenEnvoy,
+        A::OpenReports => Dispatch::OpenReports,
     }
 }
 
@@ -886,6 +897,7 @@ mod tests {
             (A::OpenChronicle, Dispatch::OpenChronicle),
             (A::ToggleEnvoy, Dispatch::ToggleEnvoy),
             (A::OpenEnvoy, Dispatch::OpenEnvoy),
+            (A::OpenReports, Dispatch::OpenReports),
         ];
         assert_eq!(cases.len(), ACTIONS.len(), "every action is covered");
         for (id, expected) in cases {

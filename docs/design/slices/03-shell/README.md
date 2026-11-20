@@ -51,8 +51,8 @@ and King pane contents belong to other slices and appear as they are on `main` t
     closeable tab (egui_dock's own close buttons stay off, so tabs space evenly), and a
     `···` icon button in room kept at the tab bar's right end.
   - The `···` button opens the front pane's menu: Hold:
-    Fit hold, Toggle resting area, Refresh. Clan: New dwarf…, Clear filters, Open
-    Graveyard. King: Status report, Orca automations, Open Chronicle. A dwarf's
+    Fit hold, Toggle resting area, Refresh. Clan: New dwarf…, Clear filters, Open Reports,
+    Open Graveyard. King: Status report, Orca automations, Open Chronicle. A dwarf's
     conversation: Open in Orca, Close. Envoy: Start / Stop Envoy. Every pane: Pop out to
     window, Reset panes. Right-click keeps Pop out and gains Close; middle-click closes.
 - **The Envoy tab sits beside the Clan.** It is in the default layout, and saved layouts
@@ -85,7 +85,7 @@ and King pane contents belong to other slices and appear as they are on `main` t
 | ⚙ | Top bar gear; palette "Settings" (⌘,) |
 | Whip… + OFF/DRY RUN/LIVE | Top bar lightning (whip settings); mode in the status bar |
 | Bell + count | Top bar bell with a count badge |
-| For Karl to do (N), Reports (N) | Needs-you pill and its panel; sidebar Reports list. Palette "Open Reports" follows Gisli Tallyroll's `Panel::open()` (see below) |
+| For Karl to do (N), Reports (N) | Needs-you pill and its panel; the sidebar's Needs you section and its "All reports"; Clan `···` menu and new palette "Open Reports" (the Reports window) |
 | Envoy inbox (N) | Needs-you pill (its popover ends with "Open Envoy pane"); Envoy tab; new palette "Open Envoy pane" |
 | Start Envoy · stopped · dry run (+ error) | Envoy tab header; new palette "Start Envoy" / "Stop Envoy" |
 | King | Top bar right: opens his chat, or hides it when shown (⌘J) |
