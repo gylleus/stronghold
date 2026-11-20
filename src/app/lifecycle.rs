@@ -234,7 +234,7 @@ impl StrongholdApp {
         if !forced.is_empty() {
             message.push_str(&format!("\nLeft despite: {}", forced.join("; ")));
         }
-        // The report notification covers a clean Lorekeeper finish.
+        // The drain notice covers a clean Lorekeeper finish.
         let reported = lorekeeper_reported(
             self.lorekeeper.session.saved.as_ref(),
             node.terminal_handle.as_deref(),

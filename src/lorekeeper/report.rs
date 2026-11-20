@@ -217,6 +217,24 @@ impl Report {
         Ok(())
     }
 
+    /// Every count summed over `reports`, without items.
+    pub fn total<'a>(reports: impl IntoIterator<Item = &'a Report>) -> Self {
+        reports.into_iter().fold(Self::default(), |t, r| Self {
+            checked: t.checked + r.checked,
+            kept: t.kept + r.kept,
+            updated: t.updated + r.updated,
+            superseded: t.superseded + r.superseded,
+            merged: t.merged + r.merged,
+            deleted: t.deleted + r.deleted,
+            flagged: t.flagged + r.flagged,
+            folded: t.folded + r.folded,
+            archived: t.archived + r.archived,
+            cores_created: t.cores_created + r.cores_created,
+            dry_run: r.dry_run,
+            items: Vec::new(),
+        })
+    }
+
     pub fn counts(&self) -> String {
         format!(
             "{} checked · {} kept · {} updated · {} superseded · {} merged · {} deleted · {} flagged · {} folded into {} new core · {} archived",
@@ -510,6 +528,18 @@ mod tests {
             bad.checked = bad.kept + bad.folded + bad.archived;
             rejects(&bad, false, "do not match counts");
         }
+    }
+
+    #[test]
+    fn total_sums_every_count_and_drops_items() {
+        let (one, two) = (report(), folding());
+        let total = Report::total([&one, &two]);
+        assert_eq!(
+            total.counts(),
+            "6 checked · 3 kept · 0 updated · 0 superseded · 0 merged · 0 deleted · 1 flagged · 1 folded into 1 new core · 1 archived"
+        );
+        assert!(total.items.is_empty());
+        assert_eq!(Report::total([]), Report::default());
     }
 
     #[test]

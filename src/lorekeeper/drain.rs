@@ -23,6 +23,8 @@ pub struct Drain {
     /// The latest session's batch and run id, saved before it launches.
     pub current: Vec<String>,
     pub run_id: Option<String>,
+    /// Every session's run id, oldest first.
+    pub runs: Vec<String>,
     /// Core entries earlier sessions created; a DRY RUN's exist only as proposals.
     pub cores: Vec<String>,
     pub ended: Option<Ended>,
@@ -101,6 +103,7 @@ fn launch_next(paths: &Paths, mut drain: Drain, work: Vec<String>) -> Result<Opt
     drain.current = work.into_iter().take(drain.settings.batch).collect();
     drain.handed.extend(drain.current.iter().cloned());
     drain.run_id = Some(session::new_run_id()?);
+    drain.runs.extend(drain.run_id.clone());
     super::write_json(&root.join(FILE), &drain)?;
     match session::launch(paths, &drain) {
         Ok(saved) => Ok(Some(saved)),

@@ -126,11 +126,7 @@ fn roots(ledger: &Path, root: &Path) -> Result<(PathBuf, PathBuf)> {
 
 /// Serialises archive, purge and restore across processes.
 fn lock(root: &Path) -> Result<File> {
-    let file = OpenOptions::new()
-        .create(true)
-        .truncate(false)
-        .write(true)
-        .open(root.join(".lock"))?;
+    let file = super::lock_file(root, ".lock")?;
     file.lock()?;
     Ok(file)
 }
