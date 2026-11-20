@@ -91,6 +91,8 @@ pub struct Capture<'a> {
     renderer: egui_wgpu::Renderer,
     jobs: Vec<egui::ClippedPrimitive>,
     time: f64,
+    /// Physical pixels per point; 1 unless set with [`Capture::with_scale`].
+    scale: f32,
 }
 
 impl<'a> Capture<'a> {
@@ -107,7 +109,14 @@ impl<'a> Capture<'a> {
             renderer,
             jobs: Vec::new(),
             time: 0.0,
+            scale: 1.0,
         }
+    }
+
+    /// Renders at `scale` pixels per point (2 for Retina); `size` stays in points.
+    pub fn with_scale(mut self, scale: f32) -> Self {
+        self.scale = scale;
+        self
     }
 
     pub fn frame(&mut self, input: egui::RawInput, draw: impl FnMut(&mut egui::Ui)) {
@@ -117,12 +126,18 @@ impl<'a> Capture<'a> {
     /// Draws one frame; returns where `find` is drawn.
     fn frame_finding(
         &mut self,
-        input: egui::RawInput,
+        mut input: egui::RawInput,
         draw: impl FnMut(&mut egui::Ui),
         find: Option<&str>,
     ) -> Option<egui::Pos2> {
         let (device, queue) = (&self.gpu.device, &self.gpu.queue);
         self.time = input.time.unwrap_or(self.time);
+        // A missing value means 1.0 to egui.
+        input
+            .viewports
+            .entry(input.viewport_id)
+            .or_default()
+            .native_pixels_per_point = Some(self.scale);
         let mut output = self.ctx.run_ui(input, draw);
         for (id, delta) in &output.textures_delta.set {
             for patch in delta {
@@ -202,10 +217,12 @@ impl<'a> Capture<'a> {
         input(self.size, self.time + 0.1, events)
     }
 
-    /// Saves the last frame as a PNG at `path`.
+    /// Saves the last frame as a PNG at `path`, `size` × the scale in pixels.
     pub fn save(&mut self, path: &str) {
-        let (device, queue, size, jobs) =
-            (&self.gpu.device, &self.gpu.queue, self.size, &self.jobs);
+        let (device, queue, jobs) = (&self.gpu.device, &self.gpu.queue, &self.jobs);
+        let size = self
+            .size
+            .map(|points| (points as f32 * self.scale).round() as u32);
         let format = wgpu::TextureFormat::Rgba8Unorm;
         let extent = wgpu::Extent3d {
             width: size[0],
@@ -225,7 +242,7 @@ impl<'a> Capture<'a> {
         let view = texture.create_view(&Default::default());
         let screen = egui_wgpu::ScreenDescriptor {
             size_in_pixels: size,
-            pixels_per_point: 1.0,
+            pixels_per_point: self.scale,
         };
         let mut encoder = device.create_command_encoder(&Default::default());
         let commands = self
