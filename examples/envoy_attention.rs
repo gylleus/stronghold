@@ -1,7 +1,7 @@
 //! Headless captures of the Envoy approval cards from fixtures; no window or app services:
 //! `cargo run --example envoy_attention -- OUT_DIR [--open-history] [--side-by-side]`.
-//! The `tab-*` scenes fill all three tabs: drafts, requests, automatic sends and triage.
 //! `--side-by-side` adds an `attention_card` beside the pane; a debug build paints id clashes.
+//! The `tab-*` scenes fill every tab from drafts, requests, automatic sends and triage records.
 
 #[path = "support/headless.rs"]
 mod headless;
@@ -187,27 +187,29 @@ fn drafts(scene: &str, now: i64) -> Vec<Draft> {
     drafts
 }
 
-/// One capture: the fixtures the pane gets and the label clicked before the shot.
+/// A scene: the fixtures the pane gets and the label clicked before each shot.
 #[derive(Default)]
 struct Scene {
     drafts: Vec<Draft>,
     requests: Vec<Request>,
     sends: Vec<auto_reply::Record>,
     triage: Vec<triage::Record>,
-    click: Option<&'static str>,
+    click: Option<String>,
 }
 
 fn scene(name: &str, now: i64) -> Scene {
     match name {
-        "tab-needs-you" | "tab-needs-you-empty" | "tab-waiting" | "tab-history" => tabs(name, now),
+        "tab-needs-you" | "tab-needs-you-empty" | "tab-waiting" | "tab-history" | "tab-menu" => {
+            tabs(name, now)
+        }
         "decided" => Scene {
             drafts: drafts("decided", now),
-            click: Some("History"),
+            click: Some("History".into()),
             ..Scene::default()
         },
         "history" => Scene {
             drafts: drafts("inbox", now),
-            click: Some("In this thread · 4 other messages"),
+            click: Some("In this thread · 4 other messages".into()),
             ..Scene::default()
         },
         other => Scene {
@@ -264,8 +266,9 @@ fn tabs(name: &str, now: i64) -> Scene {
         ],
         triage: vec![triage_record(now - 3 * HOUR)],
         click: match name {
-            "tab-waiting" => Some("Waiting"),
-            "tab-history" => Some("History"),
+            "tab-waiting" => Some("Waiting".into()),
+            "tab-history" => Some("History".into()),
+            "tab-menu" => Some(stronghold::ui::icons::DOTS.to_string()),
             _ => None,
         },
     }
@@ -386,6 +389,7 @@ fn main() {
         "tab-needs-you-empty",
         "tab-waiting",
         "tab-history",
+        "tab-menu",
     ];
     if flag("--open-history") {
         scenes.push("history");
@@ -414,7 +418,7 @@ fn main() {
                     });
                 };
                 warm_up(&mut capture, size, &mut draw);
-                if let Some(label) = scene.click {
+                if let Some(label) = &scene.click {
                     capture.click(label, &mut draw);
                 }
                 // Past the 600 ms cooldown a tab click arms, so buttons draw enabled.

@@ -98,7 +98,7 @@ impl Tab {
 struct View<'a> {
     drafts: &'a [Draft],
     inbox: &'a Inbox,
-    /// The panel's requests and automatic sends, lent for the frame so cards can borrow the panel.
+    /// The panel's requests and automatic sends, taken for the frame so cards can borrow it mutably.
     requests: &'a [Request],
     records: &'a [auto_reply::Record],
     items: &'a PanelItems,
@@ -246,7 +246,7 @@ impl DraftsPanel {
 
     /// A request whose only reason is an unsent turn with a draft leaves Needs you to that draft.
     fn request_tab(&self, request: &Request, draft_ids: &HashSet<&str>) -> Tab {
-        let live = request_inbox(request, &self.dismissed_requests);
+        let live = request_live(request, &self.dismissed_requests);
         if (!self.dismissed_requests.contains(&request.id)
             && needs::request_needs_karl(request, draft_ids))
             || (live && self.errors.contains_key(&request.id))
@@ -1757,7 +1757,7 @@ fn request_actions(
                 && !request.orphan_kept
                 && ui
                     .button("Keep watching")
-                    .on_hover_text("Keep this thread in the Envoy inbox without assigning a dwarf")
+                    .on_hover_text("Keep this thread on Waiting without assigning a dwarf")
                     .clicked()
             {
                 action = Some(DraftAction::Keep(request.id.clone()));
@@ -1911,7 +1911,7 @@ fn approval(ui: &mut Ui, draft: &Draft) {
     }
 }
 
-fn request_inbox(request: &crate::envoy::requests::Request, dismissed: &BTreeSet<String>) -> bool {
+fn request_live(request: &crate::envoy::requests::Request, dismissed: &BTreeSet<String>) -> bool {
     use crate::envoy::requests::Status;
     !request.settled
         && !dismissed.contains(&request.id)
@@ -1974,17 +1974,13 @@ fn recent_messages(
                         }
                         if ui
                             .button("Hide")
-                            .on_hover_text("Hide this item from the inbox")
+                            .on_hover_text("Hide this message")
                             .clicked()
                         {
                             action = Some(DraftAction::DismissEvent(event.id()));
                         }
                         ui.add_space(12.0);
-                        if delete_button(
-                            ui,
-                            ready,
-                            "Permanently delete this message from the Envoy inbox",
-                        ) {
+                        if delete_button(ui, ready, "Permanently delete this message") {
                             action = Some(DraftAction::DeleteEvent(event.id()));
                         }
                     })
@@ -2972,7 +2968,7 @@ mod tests {
                     .ctx
                     .memory(|m| m.focused())
                     .and_then(|id| h.ctx.read_response(id));
-                // The popup itself takes focus too; a row is one row high.
+                // The popup takes focus too; only a row is at most `height::MD` tall.
                 if focused
                     .zip(text_center(&output, label))
                     .is_some_and(|(row, at)| {
@@ -2996,7 +2992,7 @@ mod tests {
     }
 
     #[test]
-    fn menu_actions_emit_the_same_draft_actions() {
+    fn menu_actions_emit_draft_actions_and_arm_the_cooldown() {
         let mut h = Harness::new(vec![reply()]);
         h.panel.set_auto_replies(&[], true);
         assert_eq!(h.menu("Pick up open threads"), Some(DraftAction::Adopt));
@@ -3067,8 +3063,8 @@ mod tests {
             }
         }
 
-        /// Frames 0.35 s apart: the frame `click` finds its target in is past a 600 ms cooldown
-        /// the previous click armed, so the target is enabled when pressed.
+        /// Frames 0.35 s apart, so `click`'s second frame is past the 600 ms cooldown the
+        /// previous click armed.
         fn frame(&mut self, events: Vec<egui::Event>) -> (egui::FullOutput, Option<DraftAction>) {
             self.frame_at(self.time + 0.35, events)
         }

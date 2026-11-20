@@ -1,4 +1,5 @@
-//! Synthetic Envoy panel: `cargo run --example envoy_panel -- [--outbox] [--highlight] [--shot path.png]`.
+//! Synthetic Envoy panel: `cargo run --example envoy_panel -- [--outbox] [--highlight] [--shot path.png]`;
+//! `--outbox` fills History with decided drafts.
 //! Headless inbox captures: `cargo run --example envoy_panel -- --headless DIR [--collapse-all] [--held]`.
 //! Decisions only change these in-memory fixtures; no app services or delivery are started.
 
