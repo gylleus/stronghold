@@ -948,7 +948,7 @@ impl FarmView {
         let grave_hovered = pointer
             .filter(|_| hovered.is_none())
             .and_then(|p| self.yard.hit(&scene, p));
-        self.yard.paint(&painter, &scene, grave_hovered);
+        self.yard.paint(&painter, sprites, &scene, grave_hovered);
         let mut captions = if self.hide_plain_terminals {
             Vec::new()
         } else {

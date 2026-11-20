@@ -3,6 +3,8 @@
 //! dies floats up to it as a ghost and its stone rises; a dwarf summoned back climbs out of its
 //! grave.
 
+pub mod art;
+
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
@@ -11,8 +13,9 @@ use eframe::egui::{Align2, Color32, FontId, Painter, Pos2, Rect, Shape, Stroke, 
 use super::death::Body;
 use super::layout::{CELL, Scene, Spot};
 use super::motion;
+use super::sprites::Sprites;
 use super::surface::{GRAVEYARD_H, GRAVEYARD_W};
-use super::world::{GOLD, INK, IRON, LIGHT, PARCHMENT, STONE_DARK, WOOD, WOOD_DARK};
+use super::world::{INK, PARCHMENT, Prop, STONE_DARK, WOOD, WOOD_DARK};
 use crate::graveyard::EulogyState;
 use crate::graveyard::watch::{Grave, Plot};
 use crate::model::{ClanSnapshot, Node, NodeId, NodeKind};
@@ -41,15 +44,11 @@ const PITCH: f32 = (GRAVEYARD_W - 10.0) / SLOTS as f32;
 /// The tallest stone, its lantern included, in texels.
 const STONE_TOP: f32 = 22.0;
 
-const GRANITE: Color32 = Color32::from_rgb(0xb4, 0xb6, 0xae);
-const GRANITE_LIGHT: Color32 = Color32::from_rgb(0xd2, 0xd3, 0xcb);
-const EARTH: Color32 = Color32::from_rgb(0x5c, 0x43, 0x30);
-const EARTH_LIGHT: Color32 = Color32::from_rgb(0x7a, 0x5a, 0x3e);
 const GHOST: Color32 = Color32::from_rgb(0xe4, 0xf2, 0xf4);
 const GHOST_EDGE: Color32 = Color32::from_rgb(0x8f, 0xaa, 0xb2);
 
 /// A stone's shape, picked by its dwarf's seed.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Form {
     Slab,
     Cross,
@@ -638,12 +637,21 @@ impl Yard {
     }
 
     /// The fence, the sign and the stones.
-    pub(super) fn paint(&self, painter: &Painter, scene: &Scene, hovered: Option<Hit>) {
+    pub(super) fn paint(
+        &self,
+        painter: &Painter,
+        sprites: &Sprites,
+        scene: &Scene,
+        hovered: Option<Hit>,
+    ) {
         let Some(plot) = scene.graveyard else {
             return;
         };
         let px = plot_px(plot);
-        fence(painter, plot, px);
+        sprites
+            .world
+            .borrow_mut()
+            .paint(painter, Prop::Graveyard, plot, px, 0, 1.0);
         sign(painter, plot, px, self.resting);
         let ground = Rect::everything_above(plot.bottom());
         let buried = super::zoom::clipped(painter, scene.rect, ground);
@@ -652,9 +660,41 @@ impl Yard {
             let height = stone.form.height(stone.seed());
             let sunk = foot + vec2(0.0, (1.0 - stone.up) * (height + 1.0) * px);
             let lit = hovered == Some(Hit::Stone(slot));
-            paint_stone(&buried, stone, sunk, height, px, lit);
+            let look = art::StoneArt {
+                form: stone.form,
+                variation: (stone.seed() % 3) as u8,
+                cracked: stone.cracked,
+                quill: stone.quill,
+                lantern: stone.lantern,
+                lit,
+                more: matches!(stone.mark, Mark::More(_)),
+            };
+            sprites.world.borrow_mut().paint(
+                &buried,
+                Prop::Gravestone(look),
+                Rect::from_min_size(sunk - vec2(6.0, 23.0) * px, vec2(12.0, 24.0) * px),
+                px,
+                0,
+                1.0,
+            );
+            if let Mark::More(n) = stone.mark {
+                buried.text(
+                    sunk - vec2(0.0, height / 2.0) * px,
+                    Align2::CENTER_CENTER,
+                    format!("+{n}"),
+                    FontId::monospace(3.5 * px + 1.5),
+                    STONE_DARK,
+                );
+            }
             if stone.fresh {
-                mound(painter, foot, px, stone.up);
+                sprites.world.borrow_mut().paint(
+                    painter,
+                    Prop::GraveMound,
+                    Rect::from_min_size(foot - vec2(6.0, 3.0) * px, vec2(12.0, 5.0) * px),
+                    px,
+                    0,
+                    stone.up,
+                );
             }
         }
     }
@@ -784,40 +824,13 @@ pub fn ghost(center: Pos2, size: f32, now_s: f64, facing_right: bool, alpha: f32
     out
 }
 
-fn fence(painter: &Painter, plot: Rect, px: f32) {
-    let at = |x: f32, y: f32| pos2(plot.left() + x * px, plot.bottom() + y * px);
-    let post = |x: f32| {
-        Shape::convex_polygon(
-            vec![
-                at(x, 0.0),
-                at(x, -9.0),
-                at(x + 1.0, -10.5),
-                at(x + 2.0, -9.0),
-                at(x + 2.0, 0.0),
-            ],
-            WOOD,
-            Stroke::new(0.5 * px, WOOD_DARK),
-        )
-    };
-    for y in [-7.5, -3.5] {
-        painter.rect_filled(
-            Rect::from_min_max(at(1.0, y), at(GRAVEYARD_W - 1.0, y + 1.3)),
-            0.0,
-            WOOD_DARK,
-        );
-    }
-    for x in [0.0, 16.0, 32.0, 48.0, 64.0, 80.0, GRAVEYARD_W - 2.0] {
-        painter.add(post(x));
-    }
-}
-
 fn sign(painter: &Painter, plot: Rect, px: f32, count: usize) {
     let text = if count == 0 {
         "GRAVEYARD".to_owned()
     } else {
         format!("GRAVEYARD · {count}")
     };
-    let galley = painter.layout_no_wrap(text, FontId::monospace(4.0 * px + 2.0), PARCHMENT);
+    let galley = painter.layout_no_wrap(text, FontId::monospace(3.0 * px + 1.0), PARCHMENT);
     let board = Rect::from_min_size(
         plot.left_top() + vec2(1.0, 0.0) * px,
         galley.size() + vec2(4.0, 2.0) * px,
@@ -840,161 +853,6 @@ fn sign(painter: &Painter, plot: Rect, px: f32, count: usize) {
         eframe::egui::StrokeKind::Inside,
     );
     painter.galley(board.min + vec2(2.0, 1.0) * px, galley, PARCHMENT);
-}
-
-/// One stone with its marks, standing on `foot`.
-fn paint_stone(painter: &Painter, stone: &Stone, foot: Pos2, height: f32, px: f32, lit: bool) {
-    let at = |x: f32, y: f32| foot + vec2(x, y) * px;
-    let h = height;
-    let edge = Stroke::new(
-        if lit { 1.2 * px } else { 0.6 * px },
-        if lit { LIGHT } else { STONE_DARK },
-    );
-    match stone.form {
-        Form::Slab => {
-            painter.add(Shape::convex_polygon(
-                vec![
-                    at(-4.0, 0.0),
-                    at(-4.0, -h + 3.0),
-                    at(-3.2, -h + 1.2),
-                    at(-1.6, -h + 0.2),
-                    at(1.6, -h + 0.2),
-                    at(3.2, -h + 1.2),
-                    at(4.0, -h + 3.0),
-                    at(4.0, 0.0),
-                ],
-                GRANITE,
-                edge,
-            ));
-            if !matches!(stone.mark, Mark::More(_)) {
-                for y in [-h + 5.0, -h + 7.0] {
-                    painter
-                        .line_segment([at(-2.0, y), at(2.0, y)], Stroke::new(0.5 * px, STONE_DARK));
-                }
-            }
-        }
-        Form::Cross => {
-            let upright = Rect::from_min_max(at(-1.6, -h), at(1.6, 0.0));
-            let arms = Rect::from_min_max(at(-4.2, -h + 3.0), at(4.2, -h + 6.2));
-            for r in [upright, arms] {
-                painter.rect_filled(r.expand(edge.width), 0.0, edge.color);
-            }
-            for r in [upright, arms] {
-                painter.rect_filled(r, 0.0, GRANITE);
-            }
-            painter.rect_filled(
-                Rect::from_min_max(at(-1.6, -h), at(-0.8, 0.0)),
-                0.0,
-                GRANITE_LIGHT,
-            );
-        }
-        Form::Rune => {
-            painter.add(Shape::convex_polygon(
-                vec![
-                    at(-3.8, 0.0),
-                    at(-4.4, -h + 4.0),
-                    at(-2.0, -h),
-                    at(1.6, -h + 0.8),
-                    at(4.0, -h + 5.0),
-                    at(3.6, 0.0),
-                ],
-                GRANITE,
-                edge,
-            ));
-            let rune = Stroke::new(0.7 * px, STONE_DARK);
-            painter.line_segment([at(-0.5, -h + 3.0), at(-0.5, -h + 10.0)], rune);
-            painter.line_segment([at(-0.5, -h + 3.5), at(1.5, -h + 5.5)], rune);
-            painter.line_segment([at(1.5, -h + 5.5), at(-0.5, -h + 7.0)], rune);
-        }
-    }
-    if let Mark::More(n) = stone.mark {
-        painter.text(
-            at(0.0, -h / 2.0 + 0.5),
-            Align2::CENTER_CENTER,
-            format!("+{n}"),
-            FontId::monospace(3.5 * px + 1.5),
-            STONE_DARK,
-        );
-    }
-    if stone.cracked {
-        // A split down the face: a dark line with a pale broken edge beside it.
-        let points = [
-            (1.2, -h),
-            (0.0, -h + 3.0),
-            (1.6, -h + 5.5),
-            (0.2, -h + 8.0),
-            (1.2, -h + 10.5),
-        ];
-        for (dx, stroke) in [
-            (0.7, Stroke::new(0.5 * px, GRANITE_LIGHT)),
-            (0.0, Stroke::new(0.8 * px, INK)),
-        ] {
-            for pair in points.windows(2) {
-                painter.line_segment(
-                    [at(pair[0].0 + dx, pair[0].1), at(pair[1].0 + dx, pair[1].1)],
-                    stroke,
-                );
-            }
-        }
-    }
-    if stone.quill {
-        // A faint quill leaning on the stone: the eulogy is being written.
-        let tip = at(3.4, -h - 2.5);
-        let nib = at(1.2, -h + 6.0);
-        let side = vec2(1.0, 0.25) * px;
-        painter.add(Shape::convex_polygon(
-            vec![
-                tip,
-                tip.lerp(nib, 0.45) + side,
-                nib,
-                tip.lerp(nib, 0.45) - side,
-            ],
-            PARCHMENT.gamma_multiply(0.75),
-            Stroke::NONE,
-        ));
-        painter.line_segment([tip, nib], Stroke::new(0.4 * px, INK.gamma_multiply(0.6)));
-    }
-    if stone.lantern {
-        let hook = at(3.0, -h + 1.0);
-        painter.circle_filled(
-            hook + vec2(0.0, -2.0) * px,
-            4.5 * px,
-            LIGHT.gamma_multiply(0.22),
-        );
-        painter.line_segment(
-            [hook, hook + vec2(0.0, -1.0) * px],
-            Stroke::new(0.5 * px, IRON),
-        );
-        let body = Rect::from_center_size(hook + vec2(0.0, -2.6) * px, vec2(2.4, 3.2) * px);
-        painter.rect_filled(body, 0.4 * px, GOLD);
-        painter.rect_stroke(
-            body,
-            0.4 * px,
-            Stroke::new(0.4 * px, IRON),
-            eframe::egui::StrokeKind::Outside,
-        );
-    }
-}
-
-/// Turned earth in front of a fresh grave, heaped as its stone rises.
-fn mound(painter: &Painter, foot: Pos2, px: f32, up: f32) {
-    let h = 1.0 + 2.0 * up;
-    let at = |x: f32, y: f32| foot + vec2(x, y) * px;
-    painter.add(Shape::convex_polygon(
-        vec![
-            at(-5.0, 1.0),
-            at(-3.5, -h * 0.7),
-            at(0.0, -h),
-            at(3.5, -h * 0.7),
-            at(5.0, 1.0),
-        ],
-        EARTH,
-        Stroke::NONE,
-    ));
-    painter.line_segment(
-        [at(-2.5, -h * 0.75), at(1.0, -h * 0.9)],
-        Stroke::new(0.5 * px, EARTH_LIGHT),
-    );
 }
 
 #[cfg(test)]
