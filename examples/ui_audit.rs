@@ -1241,6 +1241,7 @@ fn shell(shooter: &Shooter, dark: bool) {
         transcript: &'a Transcript,
         chat: &'a mut ChatPanelState,
         chrome: TabChrome,
+        tab_rects: Vec<(Pane, egui::Rect)>,
     }
 
     impl egui_dock::TabViewer for Viewer<'_> {
@@ -1300,6 +1301,7 @@ fn shell(shooter: &Shooter, dark: bool) {
         fn on_tab_button(&mut self, tab: &mut Pane, response: &egui::Response) {
             let closeable = self.is_closeable(tab);
             self.chrome.on_tab(*tab, response, closeable);
+            self.tab_rects.push((*tab, response.rect));
         }
         fn is_closeable(&self, tab: &Pane) -> bool {
             matches!(tab, Pane::Conversation | Pane::Reviews | Pane::Chronicle)
@@ -1317,7 +1319,11 @@ fn shell(shooter: &Shooter, dark: bool) {
     let mut clan_view = ClanView::new();
     clan_view.sync(&snapshot);
     let transcript = king_transcript();
-    let mut chat = ChatPanelState::default();
+    // Docked: the King's tab strip carries its state, New chat and menu, as the app does.
+    let mut chat = ChatPanelState {
+        docked: true,
+        ..ChatPanelState::default()
+    };
     let mut filter = Default::default();
     let mut cache = Default::default();
     let mut dock = ui::dock::default_dock();
@@ -1347,9 +1353,33 @@ fn shell(shooter: &Shooter, dark: bool) {
             transcript: &transcript,
             chat: &mut chat,
             chrome: TabChrome::default(),
+            tab_rects: Vec::new(),
         };
         ui::dock::area(&mut dock, style.clone()).show_inside(ui, &mut viewer);
-        std::mem::take(&mut viewer.chrome).show(ui, &dock, &style);
+        let chrome = std::mem::take(&mut viewer.chrome).show(ui, &dock, &style);
+        let king = dock
+            .iter_leaves()
+            .find(|(_, leaf)| leaf.tabs.contains(&Pane::Conversation))
+            .map(|(_, leaf)| leaf.tabs.clone())
+            .unwrap_or_default();
+        for (pane, button) in &chrome.menus {
+            if *pane == Pane::Conversation {
+                let Some(tabs_right) = viewer
+                    .tab_rects
+                    .iter()
+                    .filter(|(tab, _)| king.contains(tab))
+                    .map(|(_, rect)| rect.right())
+                    .reduce(f32::max)
+                else {
+                    continue;
+                };
+                let area = egui::Rect::from_min_max(
+                    egui::pos2(tabs_right + 12.0, button.rect.top()),
+                    egui::pos2(button.rect.left() - 4.0, button.rect.bottom()),
+                );
+                ui::chat::king_strip(ui, area, &SessionState::Ready, false, Some("claude-demo"));
+            }
+        }
     });
 }
 

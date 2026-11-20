@@ -33,6 +33,9 @@ pub struct ChatPanelState {
     pub focus_input: bool,
     /// Scroll position and row heights of the message list.
     pub list: MessageList,
+    /// In a dock tab strip that carries the header's controls ([`king_strip`],
+    /// [`king_menu`]), so the pane draws no header row.
+    pub docked: bool,
 }
 
 /// A conversation read from a session transcript on disk (an agent's or a subagent's), with
@@ -147,7 +150,7 @@ pub fn input_id() -> egui::Id {
 /// Draws the pane into the rest of `ui`.
 pub fn chat_ui(ui: &mut Ui, state: &mut ChatPanelState, view: ChatView<'_>) -> Vec<ChatAction> {
     let mut actions = Vec::new();
-    header::header(ui, &view, &mut actions);
+    header::header(ui, &view, state.docked, &mut actions);
     egui::Panel::bottom("king_chat_input_panel")
         // The panel clips at its edges; the margin leaves the focus ring room.
         .frame(egui::Frame::NONE.inner_margin(Margin::symmetric(space::XS as i8, 0)))
@@ -189,8 +192,8 @@ pub fn chat_ui(ui: &mut Ui, state: &mut ChatPanelState, view: ChatView<'_>) -> V
 }
 
 /// Whether Compact can be sent now: the session is ready and no turn runs.
-fn can_compact(view: &ChatView<'_>) -> bool {
-    *view.state == SessionState::Ready && !view.transcript.running
+fn can_compact(state: &SessionState, running: bool) -> bool {
+    *state == SessionState::Ready && !running
 }
 
 /// Who speaks the agent's side of a conversation.
@@ -820,6 +823,7 @@ fn bubble_text(ui: &mut Ui, text: &str) {
 
 mod composer;
 mod header;
+pub use header::{king_menu, king_strip};
 mod markdown;
 mod permission;
 mod shell_suggestions;
@@ -1849,5 +1853,91 @@ mod tests {
         }
         assert!(texts.iter().any(|t| t == "Dvalin Copperkey"), "{texts:?}");
         assert!(!texts.iter().any(|t| t.contains("term:w-tax")), "{texts:?}");
+    }
+
+    /// Docked, the pane drops its header row; the strip and the menu carry its controls.
+    #[test]
+    fn docked_the_tab_strip_and_menu_carry_the_header() {
+        let texts = |docked: bool| {
+            let ctx = egui::Context::default();
+            let mut state = ChatPanelState {
+                docked,
+                ..ChatPanelState::default()
+            };
+            let transcript = Transcript::default();
+            let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
+                chat_ui(
+                    ui,
+                    &mut state,
+                    ChatView {
+                        transcript: &transcript,
+                        state: &SessionState::Ready,
+                        node_name: &any_name,
+                        auto_mode: false,
+                        speak_replies: false,
+                    },
+                );
+            });
+            output.textures_delta.clear();
+            crate::ui::test_util::texts(&output)
+        };
+        assert!(texts(false).iter().any(|t| t == "New chat"));
+        let docked = texts(true);
+        assert!(
+            !docked.iter().any(|t| t == "New chat" || t == "King"),
+            "{docked:?}"
+        );
+
+        let strip = |width: f32| {
+            let area = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(width, 24.0));
+            move |ui: &mut Ui| king_strip(ui, area, &SessionState::Ready, false, None)
+        };
+        let plus = icons::PLUS.to_string();
+        assert_eq!(
+            crate::ui::test_util::click_label(&plus, strip(300.0)),
+            Some(ChatAction::NewChat)
+        );
+        let ctx = egui::Context::default();
+        let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
+            assert_eq!(strip(20.0)(ui), None);
+        });
+        output.textures_delta.clear();
+        assert!(
+            crate::ui::test_util::texts(&output).is_empty(),
+            "nothing when it doesn't fit"
+        );
+        let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
+            strip(70.0)(ui);
+        });
+        output.textures_delta.clear();
+        let narrow = crate::ui::test_util::texts(&output);
+        assert!(
+            narrow.iter().any(|t| t == "ready") && !narrow.contains(&plus),
+            "the + goes first: {narrow:?}"
+        );
+
+        let menu = |docked: bool| {
+            move |ui: &mut Ui| king_menu(ui, &SessionState::Ready, false, false, docked)
+        };
+        for (label, action) in [
+            ("New chat", ChatAction::NewChat),
+            ("Compact conversation", ChatAction::Compact),
+            ("Auto mode", ChatAction::SetAutoMode(true)),
+        ] {
+            assert_eq!(
+                crate::ui::test_util::click_label(label, menu(true)),
+                Some(action)
+            );
+        }
+        let ctx = egui::Context::default();
+        let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
+            menu(false)(ui);
+        });
+        output.textures_delta.clear();
+        let undocked = crate::ui::test_util::texts(&output);
+        assert!(
+            !undocked.iter().any(|t| t == "New chat" || t == "Auto mode"),
+            "the header has its own: {undocked:?}"
+        );
     }
 }

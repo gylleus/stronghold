@@ -7,6 +7,7 @@ use super::StrongholdApp;
 use crate::ui;
 use crate::ui::commands::{self, ActionContext, ActionId};
 use crate::ui::dock::{Pane, TabChrome};
+use crate::ui::tokens::space;
 
 /// Draws the panes for one frame.
 struct Panes<'a> {
@@ -15,6 +16,8 @@ struct Panes<'a> {
     can_remove: bool,
     pop_request: &'a mut Option<Pane>,
     chrome: &'a mut TabChrome,
+    /// Each tab's rect, to find the room left in a strip.
+    tab_rects: &'a mut Vec<(Pane, egui::Rect)>,
 }
 
 /// What a pane's `···` menu picked.
@@ -41,6 +44,7 @@ impl TabViewer for Panes<'_> {
     fn on_tab_button(&mut self, tab: &mut Pane, response: &egui::Response) {
         let closeable = self.is_closeable(tab);
         self.chrome.on_tab(*tab, response, closeable);
+        self.tab_rects.push((*tab, response.rect));
     }
 
     fn context_menu(&mut self, ui: &mut egui::Ui, tab: &mut Pane, _path: egui_dock::NodePath) {
@@ -205,6 +209,18 @@ impl StrongholdApp {
         let can_remove = dock.docked_count() > 1;
         let mut pop_request = None;
         let mut chrome = TabChrome::default();
+        let mut tab_rects = Vec::new();
+        // In the main dock with its tab strip, the King's state, New chat and menu sit there.
+        let king_tabs = dock
+            .dock()
+            .iter_leaves()
+            .find(|(path, leaf)| {
+                path.surface.is_main()
+                    && !leaf.tab_bar_hidden
+                    && leaf.tabs.contains(&Pane::Conversation)
+            })
+            .map(|(_, leaf)| leaf.tabs.clone());
+        self.chat.set_docked(king_tabs.is_some());
         ui::dock::area(dock.dock_mut(), style.clone()).show_inside(
             ui,
             &mut Panes {
@@ -213,14 +229,42 @@ impl StrongholdApp {
                 can_remove,
                 pop_request: &mut pop_request,
                 chrome: &mut chrome,
+                tab_rects: &mut tab_rects,
             },
         );
         let chrome = chrome.show(ui, dock.dock(), &style);
         let mut menu_pick = None;
         for (pane, button) in &chrome.menus {
             let can_pop = can_remove && *pane != Pane::Ledger;
+            // The selection may have changed while the dock drew.
+            let king = king_tabs
+                .as_deref()
+                .filter(|_| *pane == Pane::Conversation && self.shows_chat());
+            // A leaf too small to draw records no tabs; it gets no strip.
+            if let Some(tabs_right) = king.and_then(|tabs| {
+                tab_rects
+                    .iter()
+                    .filter(|(tab, _)| tabs.contains(tab))
+                    .map(|(_, rect)| rect.right())
+                    .reduce(f32::max)
+            }) {
+                let area = egui::Rect::from_min_max(
+                    egui::pos2(tabs_right + space::LG, button.rect.top()),
+                    egui::pos2(button.rect.left() - space::XS, button.rect.bottom()),
+                );
+                self.chat.strip(ui, area);
+            }
+            let king = king.is_some();
             if let Some(pick) = egui::Popup::menu(button)
-                .show(|ui| self.pane_menu(ui, *pane, can_pop))
+                .show(|ui| {
+                    if king && self.chat.menu(ui) {
+                        return None;
+                    }
+                    if king {
+                        ui.separator();
+                    }
+                    self.pane_menu(ui, *pane, can_pop)
+                })
                 .and_then(|menu| menu.inner)
             {
                 match pick {
@@ -266,6 +310,7 @@ impl StrongholdApp {
             dock.pop_out(pane);
         }
         self.panes = dock;
+        self.chat.set_docked(false);
         self.apply_panel_layout();
         if let Some(id) = menu_pick {
             self.run_palette_action(ui.ctx(), id);
