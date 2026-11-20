@@ -38,6 +38,43 @@ pub const SIREN: char = '\u{e9b8}';
 pub const ARROW_SQUARE_OUT: char = '\u{e5de}';
 pub const SPEAKER_HIGH: char = '\u{e44a}';
 
+// The component kit's glyphs, drawn in the regular weight.
+pub const GEAR: char = '\u{e272}';
+pub const SEARCH: char = '\u{e30c}';
+pub const BELL_SIMPLE: char = '\u{e0d0}';
+pub const MEGAPHONE: char = '\u{e642}';
+pub const LIGHTNING: char = '\u{e2de}';
+pub const CHAT: char = '\u{e16c}';
+pub const CARET_DOWN: char = '\u{e136}';
+pub const CARET_RIGHT: char = '\u{e13a}';
+pub const DOTS: char = '\u{e1fe}';
+pub const PLUS: char = '\u{e3d4}';
+pub const SIDEBAR: char = '\u{ec24}';
+pub const FOLDER: char = '\u{e25a}';
+pub const ARROW_UP: char = '\u{e08e}';
+pub const SEND: char = '\u{e398}';
+pub const MIC: char = '\u{e326}';
+pub const COPY: char = '\u{e1ca}';
+pub const SPARKLE: char = '\u{e6a2}';
+pub const WARNING_CIRCLE: char = '\u{e4e2}';
+pub const QUESTION: char = '\u{e3e8}';
+pub const FUNNEL: char = '\u{e266}';
+pub const COMMAND: char = '\u{e1c4}';
+pub const KEYBOARD: char = '\u{e2d8}';
+pub const PALETTE: char = '\u{e6c8}';
+pub const ENVELOPE_SIMPLE: char = '\u{e218}';
+pub const CHECK_CIRCLE: char = '\u{e184}';
+pub const STOP: char = '\u{e46c}';
+pub const SHIELD: char = '\u{e40c}';
+pub const KEY: char = '\u{e2d6}';
+pub const USER: char = '\u{e4c4}';
+pub const FILE_TEXT: char = '\u{e23a}';
+pub const TRASH: char = '\u{e4a6}';
+pub const LOCK: char = '\u{e308}';
+pub const PLUG: char = '\u{e946}';
+pub const SCROLL: char = '\u{eb7a}';
+pub const WAVE: char = '\u{e580}';
+
 fn icon_family() -> FontFamily {
     FontFamily::Name(FAMILY_NAME.into())
 }
@@ -161,6 +198,44 @@ mod tests {
     use super::*;
     use crate::ui::clan_view::ALL_STATES;
 
+    const KIT_GLYPHS: &[char] = &[
+        GEAR,
+        SEARCH,
+        BELL_SIMPLE,
+        MEGAPHONE,
+        LIGHTNING,
+        CHAT,
+        CARET_DOWN,
+        CARET_RIGHT,
+        DOTS,
+        PLUS,
+        SIDEBAR,
+        FOLDER,
+        ARROW_UP,
+        SEND,
+        MIC,
+        COPY,
+        SPARKLE,
+        WARNING_CIRCLE,
+        QUESTION,
+        FUNNEL,
+        COMMAND,
+        KEYBOARD,
+        PALETTE,
+        ENVELOPE_SIMPLE,
+        CHECK_CIRCLE,
+        STOP,
+        SHIELD,
+        KEY,
+        USER,
+        FILE_TEXT,
+        TRASH,
+        LOCK,
+        PLUG,
+        SCROLL,
+        WAVE,
+    ];
+
     const ALL_KINDS: [NodeKind; 6] = [
         NodeKind::King,
         NodeKind::Coordinator,
@@ -196,6 +271,15 @@ mod tests {
                         icon as u32
                     );
                 }
+            }
+        });
+        ctx.fonts_mut(|f| {
+            for &icon in KIT_GLYPHS {
+                assert!(
+                    f.has_glyph(&FontId::new(14.0, regular_icon_family()), icon),
+                    "U+{:04X}",
+                    icon as u32
+                );
             }
         });
         assert_eq!(regular_family(&ctx), regular_icon_family());

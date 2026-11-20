@@ -1,14 +1,15 @@
 //! The whole window: one-row top bar, Clan sidebar, the real hold, the King docked right and
 //! a quiet status bar. The hold is the real `FarmView` on a synthetic clan.
 
-use super::super::kit::{self, Face, Kind, Row, icon};
-use super::super::tokens::{Tokens, Tone, Weight, height, radius, space, ty};
 use super::State;
 use super::common;
 use eframe::egui::{self, Align, CornerRadius, Layout, Rect, Stroke, StrokeKind, Ui, pos2, vec2};
 use stronghold::model::{ClanSnapshot, Node, NodeId, NodeKind, NodeState};
 use stronghold::ui::clan_view::ClanView;
 use stronghold::ui::farm::FarmView;
+use stronghold::ui::icons;
+use stronghold::ui::kit::{self, Face, Kind, Row};
+use stronghold::ui::tokens::{Tokens, Tone, Weight, height, radius, space, ty};
 
 pub struct Hold {
     snapshot: ClanSnapshot,
@@ -120,10 +121,10 @@ pub fn draw(ui: &mut Ui, t: &Tokens, state: &mut State) {
         tabs,
         &[("King", true), ("Details", false), ("Chronicle", false)],
         |ui| {
-            kit::pill(ui, t, Tone::Success, true, "ready");
+            kit::pill(ui, Tone::Success, true, "ready");
             ui.add_space(space::XS);
-            kit::icon_button(icon::PLUS).small().show(ui, t);
-            kit::icon_button(icon::DOTS).small().show(ui, t);
+            kit::icon_button(icons::PLUS).small().show(ui);
+            kit::icon_button(icons::DOTS).small().show(ui);
         },
     );
     super::chat::pane(ui, t, king, false);
@@ -135,7 +136,7 @@ fn top_bar(ui: &mut Ui, t: &Tokens, rect: Rect) {
     let inner = rect.shrink2(vec2(space::LG + 2.0, 0.0));
     let mut l = common::area(ui, inner, Layout::left_to_right(Align::Center));
     l.spacing_mut().item_spacing.x = space::SM;
-    kit::avatar(&mut l, t, Face::Icon(icon::CROWN), Tone::Warning, 26.0);
+    kit::avatar(&mut l, Face::Icon(icons::CROWN), Tone::Warning, 26.0);
     kit::text_line(
         &mut l,
         "Stronghold",
@@ -143,8 +144,8 @@ fn top_bar(ui: &mut Ui, t: &Tokens, rect: Rect) {
         t.p.text,
     );
     l.add_space(space::MD);
-    kit::icon_button(icon::ARROW_LEFT).small().show(&mut l, t);
-    kit::icon_button(icon::ARROW_RIGHT).small().show(&mut l, t);
+    kit::icon_button(icons::ARROW_LEFT).small().show(&mut l);
+    kit::icon_button(icons::ARROW_RIGHT).small().show(&mut l);
 
     let search = Rect::from_center_size(
         pos2(rect.center().x - 40.0, rect.center().y),
@@ -152,24 +153,24 @@ fn top_bar(ui: &mut Ui, t: &Tokens, rect: Rect) {
     );
     search_box(ui, t, search);
 
-    common::align_right(ui, inner, |r| {
+    kit::align_right(ui, inner, |r| {
         r.spacing_mut().item_spacing.x = space::XS;
-        kit::needs_pill(r, t, 3, 0);
+        kit::needs_pill(r, 3, 0);
         r.add_space(space::LG);
         common::meter(r, t, "Claude", 0.18, Tone::Accent);
         r.add_space(space::MD);
         common::meter(r, t, "Codex", 0.85, Tone::Warning);
         r.add_space(space::MD);
-        kit::icon_button(icon::MEGAPHONE).show(r, t);
-        kit::icon_button(icon::LIGHTNING).show(r, t);
-        let bell = kit::icon_button(icon::BELL).show(r, t);
-        kit::badge_on(r, t, bell.rect, Tone::Danger, Some("2"));
-        kit::icon_button(icon::GEAR).show(r, t);
+        kit::icon_button(icons::MEGAPHONE).show(r);
+        kit::icon_button(icons::LIGHTNING).show(r);
+        let bell = kit::icon_button(icons::BELL_SIMPLE).show(r);
+        kit::badge_on(r, bell.rect, Tone::Danger, Some("2"));
+        kit::icon_button(icons::GEAR).show(r);
         r.add_space(space::XS);
         kit::button(Kind::Secondary, "King")
-            .icon(icon::CROWN)
+            .icon(icons::CROWN)
             .small()
-            .show(r, t);
+            .show(r);
     });
 }
 
@@ -188,7 +189,7 @@ fn search_box(ui: &mut Ui, t: &Tokens, rect: Rect) {
         Layout::left_to_right(Align::Center),
     );
     a.spacing_mut().item_spacing.x = space::MD;
-    kit::icon_text(&mut a, icon::SEARCH, 15.0, t.p.text_tertiary);
+    kit::icon_text(&mut a, icons::SEARCH, 15.0, t.p.text_tertiary);
     kit::text_line(
         &mut a,
         "Search dwarves, files and commands",
@@ -200,12 +201,12 @@ fn search_box(ui: &mut Ui, t: &Tokens, rect: Rect) {
         rect.shrink2(vec2(6.0, 0.0)),
         Layout::right_to_left(Align::Center),
     );
-    kit::kbd(&mut k, t, "⌘K");
+    kit::kbd(&mut k, "⌘K");
 }
 
 fn dock_tabs(ui: &mut Ui, t: &Tokens, rect: Rect, tabs: &[(&str, bool)]) {
     dock_tabs_with(ui, t, rect, tabs, |ui| {
-        kit::icon_button(icon::DOTS).small().show(ui, t);
+        kit::icon_button(icons::DOTS).small().show(ui);
     });
 }
 
@@ -224,8 +225,8 @@ fn dock_tabs_with(
     );
     let items: Vec<_> = tabs.iter().map(|(s, _)| (*s, None)).collect();
     let selected = tabs.iter().position(|(_, on)| *on).unwrap_or(0);
-    kit::tabs(&mut a, t, &items, selected);
-    common::align_right(ui, rect.shrink2(vec2(space::MD, 0.0)), |ui| {
+    kit::tabs(&mut a, &items, selected);
+    kit::align_right(ui, rect.shrink2(vec2(space::MD, 0.0)), |ui| {
         ui.spacing_mut().item_spacing.x = space::XS;
         trailing(ui)
     });
@@ -244,25 +245,25 @@ fn sidebar(ui: &mut Ui, t: &Tokens, rect: Rect) {
     s.add_space(space::LG);
     let ui = &mut s;
     pad(ui, |ui| {
-        kit::section_header(ui, t, "Needs you", Some("3"), |ui| {
-            kit::button(Kind::Ghost, "All reports").small().show(ui, t);
+        kit::section_header(ui, "Needs you", Some("3"), |ui| {
+            kit::button(Kind::Ghost, "All reports").small().show(ui);
         })
     });
     for (glyph, tone, title, sub) in [
         (
-            icon::KEY,
+            icons::KEY,
             Tone::Accent,
             "Log in to the docs host",
             "Orrin Pageforge · 25m",
         ),
         (
-            icon::QUESTION,
+            icons::QUESTION,
             Tone::Warning,
             "Tax rounding: line or order?",
             "Dvalin Copperkey · 4m",
         ),
         (
-            icon::WARNING_CIRCLE,
+            icons::WARNING_CIRCLE,
             Tone::Danger,
             "Needs the CI logs bucket",
             "Nori Testmarrow · 11m",
@@ -270,7 +271,6 @@ fn sidebar(ui: &mut Ui, t: &Tokens, rect: Rect) {
     ] {
         kit::row(
             ui,
-            t,
             Row {
                 title,
                 subtitle: Some(sub),
@@ -279,15 +279,15 @@ fn sidebar(ui: &mut Ui, t: &Tokens, rect: Rect) {
                 height: 42.0,
             },
             |ui| {
-                kit::avatar(ui, t, Face::Icon(glyph), tone, 24.0);
+                kit::avatar(ui, Face::Icon(glyph), tone, 24.0);
             },
             |_| {},
         );
     }
     ui.add_space(space::XL);
     pad(ui, |ui| {
-        kit::section_header(ui, t, "Repos", Some("4"), |ui| {
-            kit::icon_button(icon::FUNNEL).small().show(ui, t);
+        kit::section_header(ui, "Repos", Some("4"), |ui| {
+            kit::icon_button(icons::FUNNEL).small().show(ui);
         })
     });
     repo(
@@ -337,7 +337,6 @@ fn repo(
 ) {
     kit::row(
         ui,
-        t,
         Row {
             title: name,
             subtitle: None,
@@ -350,14 +349,14 @@ fn repo(
             kit::icon_text(
                 ui,
                 if open {
-                    icon::CARET_DOWN
+                    icons::CARET_DOWN
                 } else {
-                    icon::CARET_RIGHT
+                    icons::CARET_RIGHT
                 },
                 12.0,
                 t.p.text_tertiary,
             );
-            kit::icon_text(ui, icon::FOLDER, 16.0, t.p.text_secondary);
+            kit::icon_text(ui, icons::FOLDER, 16.0, t.p.text_secondary);
         },
         |ui| {
             kit::text_line(ui, count, ty::SMALL, t.p.text_tertiary);
@@ -369,7 +368,6 @@ fn repo(
             ui.vertical(|ui| {
                 kit::row(
                     ui,
-                    t,
                     Row {
                         title,
                         subtitle: None,
@@ -379,10 +377,10 @@ fn repo(
                     },
                     |ui| {
                         if *tone == Tone::Info {
-                            kit::live_dot(ui, t, *tone);
+                            kit::live_dot(ui, *tone);
                         } else {
                             ui.add_space(1.0);
-                            kit::dot(ui, t, *tone);
+                            kit::dot(ui, *tone);
                         }
                     },
                     |ui| {
@@ -401,9 +399,9 @@ fn status_bar(ui: &mut Ui, t: &Tokens, rect: Rect) {
     let mut l = common::area(ui, inner, Layout::left_to_right(Align::Center));
     l.spacing_mut().item_spacing.x = space::LG;
     l.spacing_mut().item_spacing.x = space::SM;
-    kit::live_dot(&mut l, t, Tone::Info);
+    kit::live_dot(&mut l, Tone::Info);
     kit::text_line(&mut l, "6 working", ty::SMALL, t.p.text_secondary);
-    kit::dot(&mut l, t, Tone::Neutral);
+    kit::dot(&mut l, Tone::Neutral);
     kit::text_line(&mut l, "4 idle", ty::SMALL, t.p.text_secondary);
     l.add_space(space::LG);
     for s in ["Updated 5 s ago", "55 worktrees · 101 GB", "Whip: dry run"] {
@@ -418,7 +416,7 @@ fn status_bar(ui: &mut Ui, t: &Tokens, rect: Rect) {
         ty::SMALL,
         t.tone_text(Tone::Warning),
     );
-    kit::dot(&mut r, t, Tone::Warning);
+    kit::dot(&mut r, Tone::Warning);
     r.add_space(space::MD);
     kit::text_line(&mut r, "2 issues", ty::SMALL, t.p.text_tertiary);
     let _ = egui::Id::NULL;

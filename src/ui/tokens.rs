@@ -223,7 +223,9 @@ impl Font {
     /// fonts (headless tests that skip `theme::install`), where a missing family panics.
     pub fn resolve(self, ctx: &egui::Context) -> FontId {
         let id = self.id();
-        if has_family(ctx, &id.family) {
+        // Regular weights are egui's own families, which every context has.
+        let builtin = matches!(id.family, FontFamily::Proportional | FontFamily::Monospace);
+        if builtin || has_family(ctx, &id.family) {
             id
         } else if self.mono {
             FontId::monospace(self.size)
@@ -234,6 +236,10 @@ impl Font {
 
     pub const fn weight(self, weight: Weight) -> Self {
         Font { weight, ..self }
+    }
+
+    pub const fn size(self, size: f32) -> Self {
+        Font { size, ..self }
     }
 }
 
