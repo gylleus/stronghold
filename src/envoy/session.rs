@@ -527,6 +527,7 @@ impl Session {
             stuck_events: 0,
             poll_stale: false,
             fact_finders: 0,
+            gmail: crate::envoy::gmail::GmailHealth::Off,
         }
     }
 

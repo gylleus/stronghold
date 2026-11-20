@@ -479,6 +479,7 @@ mod envoy_tests {
             stuck_events: 0,
             poll_stale: false,
             fact_finders: 0,
+            gmail: crate::envoy::gmail::GmailHealth::Off,
         };
         assert_eq!(
             crate::ui::test_util::click_label("Start Envoy", |ui| envoy_control(ui, status)),

@@ -1107,6 +1107,7 @@ fn envoy_overlay_uses_handle_not_title_and_keeps_king_edge() {
         stuck_events: 0,
         poll_stale: false,
         fact_finders: 0,
+        gmail: crate::envoy::gmail::GmailHealth::Off,
     };
     snapshot.mark_envoy(Some(LOOSE), status);
     let envoy = snapshot
@@ -1147,6 +1148,7 @@ fn idle_envoy_has_no_automatic_or_manual_whip() {
             stuck_events: 0,
             poll_stale: false,
             fact_finders: 0,
+            gmail: crate::envoy::gmail::GmailHealth::Off,
         },
     );
     let plans = crate::whip::plan_manual_whip(&[NodeId::terminal("envoy")], &data, &snapshot, NOW);
@@ -1418,6 +1420,7 @@ fn special_roles_override_plain_process_evidence() {
             stuck_events: 0,
             poll_stale: false,
             fact_finders: 0,
+            gmail: crate::envoy::gmail::GmailHealth::Off,
         },
     );
     assert!(snapshot.objects.is_empty());
