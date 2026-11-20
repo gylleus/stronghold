@@ -5,11 +5,13 @@
 
 use std::collections::VecDeque;
 
-use eframe::egui::{self, Color32, RichText, Sense, Ui};
+use eframe::egui::{self, Sense, Ui, vec2};
 use jiff::tz::TimeZone;
 
 use crate::model::{ClanSnapshot, NodeId};
 use crate::ui::clan_view::format_age;
+use crate::ui::kit;
+use crate::ui::tokens::{self, Tone, radius, space, ty};
 use crate::whip::{WhipLogItem, WhipStatus};
 
 /// Most entries kept in the app.
@@ -42,31 +44,14 @@ impl Badge {
         }
     }
 
-    fn color(self, dark_mode: bool) -> Color32 {
-        let (dark, light) = match self {
-            Self::Nudge => (
-                Color32::from_rgb(90, 150, 230),
-                Color32::from_rgb(30, 90, 180),
-            ),
-            Self::Escalate => (
-                Color32::from_rgb(235, 90, 80),
-                Color32::from_rgb(190, 40, 30),
-            ),
-            Self::NeedsInput => (
-                Color32::from_rgb(235, 180, 60),
-                Color32::from_rgb(170, 110, 0),
-            ),
-            Self::Manual => (
-                Color32::from_rgb(170, 120, 230),
-                Color32::from_rgb(110, 60, 170),
-            ),
-            Self::DryRun => (Color32::GRAY, Color32::DARK_GRAY),
-            Self::Failed => (
-                Color32::from_rgb(235, 90, 80),
-                Color32::from_rgb(190, 40, 30),
-            ),
-        };
-        if dark_mode { dark } else { light }
+    fn tone(self) -> Tone {
+        match self {
+            Self::Nudge => Tone::Info,
+            Self::Escalate | Self::Failed => Tone::Danger,
+            Self::NeedsInput => Tone::Warning,
+            Self::Manual => Tone::Accent,
+            Self::DryRun => Tone::Neutral,
+        }
     }
 }
 
@@ -290,7 +275,8 @@ impl WhipLog {
         snapshot: &ClanSnapshot,
         now_ms: i64,
     ) -> Option<NodeId> {
-        egui::CollapsingHeader::new(format!("Whip ({})", self.entries.len()))
+        let title = format!("Whip ({})", self.entries.len());
+        crate::ui::widgets::fold(ui, &title)
             .id_salt("whip_log")
             .default_open(true)
             .show(ui, |ui| self.contents(ui, status, snapshot, now_ms))
@@ -320,19 +306,24 @@ impl WhipLog {
         snapshot: &ClanSnapshot,
         now_ms: i64,
     ) -> Option<NodeId> {
-        let status_text = RichText::new(status_line(status, now_ms)).small();
-        let status_text = if status.enabled {
-            status_text
+        let t = tokens::of(ui);
+        let status_color = if status.enabled {
+            t.p.text_secondary
         } else {
-            status_text.weak()
+            t.p.text_tertiary
         };
-        ui.add(egui::Label::new(status_text).truncate());
+        kit::text_line(ui, &status_line(status, now_ms), ty::SMALL, status_color);
+        // Chips wrap in a narrow sidebar, where a segmented control would widen it.
         ui.horizontal_wrapped(|ui| {
+            ui.spacing_mut().item_spacing = vec2(space::XS, space::XS);
             for (filter, count) in LogFilter::ALL.into_iter().zip(self.counts) {
+                let kind = if self.filter == filter {
+                    kit::Kind::Secondary
+                } else {
+                    kit::Kind::Ghost
+                };
                 let text = format!("{} {count}", filter.label());
-                if ui.selectable_label(self.filter == filter, text).clicked()
-                    && self.filter != filter
-                {
+                if kit::button(kind, &text).small().show(ui).clicked() && self.filter != filter {
                     self.filter = filter;
                     self.rows = None;
                 }
@@ -341,7 +332,7 @@ impl WhipLog {
         let estimate = self.row_height;
         let rows = self.rows(snapshot);
         if rows.is_empty() {
-            ui.weak("No actions yet");
+            kit::text_line(ui, "No actions yet", ty::SMALL, t.p.text_tertiary);
             return None;
         }
         let mut clicked = None;
@@ -375,37 +366,45 @@ impl WhipLog {
     }
 }
 
-/// A row's height before one has been drawn: a line of labels and a line of small text in a
-/// group frame.
+/// Padding inside a log row.
+const ROW_PAD: egui::Vec2 = vec2(space::MD, space::SM);
+/// [`kit::pill`]'s height.
+const PILL_HEIGHT: f32 = 20.0;
+
+/// A row's height before one has been drawn: a line of pills and a line of small text, padded.
 fn estimated_row_height(ui: &Ui) -> f32 {
-    let frame = egui::Frame::group(ui.style());
-    ui.spacing().interact_size.y
+    ROW_PAD.y * 2.0
+        + PILL_HEIGHT
         + ui.spacing().item_spacing.y
-        + ui.text_style_height(&egui::TextStyle::Small)
-        + frame.total_margin().sum().y
+        + ty::SMALL.line_height.unwrap_or(16.0)
 }
 
 /// One entry; the response is clickable when the entry links to a node.
 fn entry_row(ui: &mut Ui, row: &RowView) -> egui::Response {
-    let dark = ui.visuals().dark_mode;
-    let frame = egui::Frame::group(ui.style()).show(ui, |ui| {
-        ui.set_width(ui.available_width());
-        ui.horizontal(|ui| {
-            ui.label(RichText::new(&row.clock).small().weak());
-            for badge in &row.badges {
-                ui.label(
-                    RichText::new(badge.label())
-                        .small()
-                        .strong()
-                        .color(Color32::WHITE)
-                        .background_color(badge.color(dark)),
-                );
-            }
-            ui.add(egui::Label::new(RichText::new(&row.target).strong()).truncate());
+    let t = tokens::of(ui);
+    let background = ui.painter().add(egui::Shape::Noop);
+    let frame = egui::Frame::new()
+        .inner_margin(egui::Margin::symmetric(ROW_PAD.x as i8, ROW_PAD.y as i8))
+        .show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = space::SM;
+                kit::text_line(ui, &row.clock, ty::SMALL, t.p.text_tertiary);
+                for badge in &row.badges {
+                    kit::pill(ui, badge.tone(), false, badge.label());
+                }
+                kit::text_line(ui, &row.target, ty::LABEL, t.p.text);
+            });
+            kit::text_line(ui, &row.reason, ty::SMALL, t.p.text_secondary);
         });
-        ui.add(egui::Label::new(RichText::new(&row.reason).small()).truncate());
-    });
-    let response = frame.response.interact(Sense::click()).on_hover_ui(|ui| {
+    let response = frame.response.interact(Sense::click());
+    if response.hovered() {
+        ui.painter().set(
+            background,
+            egui::epaint::RectShape::filled(response.rect, radius::SM, t.p.hover),
+        );
+    }
+    let response = response.on_hover_ui(|ui| {
         ui.label(&row.hover);
     });
     if row.link.is_some() {

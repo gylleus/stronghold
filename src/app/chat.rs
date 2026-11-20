@@ -7,7 +7,9 @@ use crate::chat::settings::{KingSettings, resolve_model_from_env};
 use crate::chat::{ChatConfig, ChatSession, STATUS_REPORT_PROMPT};
 use crate::model::{ClanSnapshot, NodeId};
 use crate::traffic::{AgentMessage, MessageKind, Traffic};
-use crate::ui::chat::{ChatAction, ChatPanelState, ChatView, chat_ui, node_names};
+use crate::ui::chat::{
+    ChatAction, ChatPanelState, ChatView, chat_ui, king_menu, king_strip, node_names,
+};
 
 /// The user writing (or speaking) to the King in the chat.
 pub(super) fn user_to_king() -> AgentMessage {
@@ -76,27 +78,63 @@ impl AppChat {
                         traffic.push(user_to_king());
                     }
                 }
-                ChatAction::Interrupt => self.session.interrupt(),
-                ChatAction::Decide {
-                    request_id,
-                    decision,
-                } => self.session.decide(&request_id, decision),
-                ChatAction::NewChat => self.session.new_chat(),
-                ChatAction::Compact => {
-                    self.session.compact();
-                }
-                ChatAction::Retry => self.session.retry(),
                 ChatAction::SelectNode(id) => select = Some(id),
-                ChatAction::SetAutoMode(on) => self.session.set_auto_mode(on),
-                ChatAction::Dictate => self.requests.push(Request::Dictate),
-                ChatAction::OpenPalette => self.requests.push(Request::OpenPalette),
-                ChatAction::ToggleSpeakReplies => self.requests.push(Request::ToggleSpeakReplies),
+                action => self.run(action),
             }
         }
         if !self.requests.is_empty() {
             ui.ctx().request_repaint();
         }
         select
+    }
+
+    /// Runs a session action from the pane or from the dock's King strip and menu. Sending,
+    /// reviewing a command and selecting a node are the pane's own, in [`AppChat::ui`].
+    fn run(&mut self, action: ChatAction) {
+        match action {
+            ChatAction::Interrupt => self.session.interrupt(),
+            ChatAction::Decide {
+                request_id,
+                decision,
+            } => self.session.decide(&request_id, decision),
+            ChatAction::NewChat => self.session.new_chat(),
+            ChatAction::Compact => {
+                self.session.compact();
+            }
+            ChatAction::Retry => self.session.retry(),
+            ChatAction::SetAutoMode(on) => self.session.set_auto_mode(on),
+            ChatAction::Dictate => self.requests.push(Request::Dictate),
+            ChatAction::OpenPalette => self.requests.push(Request::OpenPalette),
+            ChatAction::ToggleSpeakReplies => self.requests.push(Request::ToggleSpeakReplies),
+            ChatAction::ReviewCommand(_) | ChatAction::Send(_) | ChatAction::SelectNode(_) => {}
+        }
+    }
+
+    /// Whether a dock tab strip carries the header's controls this frame.
+    pub(super) fn set_docked(&mut self, docked: bool) {
+        self.panel.docked = docked;
+    }
+
+    /// The King's state pill and New chat in `area` of the dock's tab strip.
+    pub(super) fn strip(&mut self, ui: &mut egui::Ui, area: egui::Rect) {
+        let transcript = &self.session.transcript;
+        if let Some(action) = king_strip(
+            ui,
+            area,
+            &self.session.state,
+            transcript.running,
+            transcript.model.as_deref(),
+        ) {
+            self.run(action);
+        }
+    }
+
+    /// The King's items in the dock's `···` menu; true when one was picked.
+    pub(super) fn menu(&mut self, ui: &mut egui::Ui) -> bool {
+        let running = self.session.transcript.running;
+        let auto_mode = self.session.auto_mode();
+        let picked = king_menu(ui, &self.session.state, running, auto_mode, true);
+        picked.map(|action| self.run(action)).is_some()
     }
 }
 

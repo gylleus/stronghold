@@ -139,7 +139,7 @@ fn every_stage_can_close_and_reopen_while_the_workspace_stays_usable() {
         let mut h = Harness::new(stage);
         h.click("Keep working");
         assert_eq!(h.workspace_clicks, 1);
-        h.click("Close");
+        h.click(&icons::X.to_string());
         assert!(!h.panel.open);
         assert!(h.panel.stage.is_some());
         h.reopen(menu);
@@ -171,7 +171,7 @@ fn review_selection_survives_dismissal_and_approval_stays_in_the_viewport() {
 fn evaluation_finishes_hidden_and_still_requires_review() {
     let (tx, rx) = crossbeam_channel::bounded(1);
     let mut h = Harness::new(Stage::Evaluating(rx));
-    h.click("Close");
+    h.click(&icons::X.to_string());
     tx.send(Ok(plan())).unwrap();
     assert!(!h.panel.poll_stage());
     assert!(!h.panel.open);
@@ -202,7 +202,7 @@ fn hidden_removal_keeps_progress_and_completion_without_reopening() {
     assert!(!h.panel.poll_stage());
     assert_eq!(h.panel.progress(), Some((1, 1)));
     h.reopen("0 worktrees · clearing 1/1");
-    h.click("Close");
+    h.click(&icons::X.to_string());
     tx.send(ExecMsg::Done(Ok(vec![removal.clone()]))).unwrap();
     assert!(h.panel.poll_stage(), "completion requests a clan refresh");
     assert!(!h.panel.open);
@@ -227,7 +227,7 @@ fn archive_action_requires_a_separate_confirmation() {
         plan,
         chosen: BTreeSet::new(),
     });
-    h.click("Keep (1)");
+    h.click("KEEP");
     h.click("Archive & remove");
     assert!(
         matches!(&h.panel.stage, Some(Stage::ArchiveConfirm { id, .. }) if id == "repo::branch")
@@ -323,7 +323,7 @@ fn the_review_notes_only_the_souls_a_removal_buries() {
         plan: plan(),
         chosen: BTreeSet::from(["repo::branch".into()]),
     });
-    let note = "· 2 souls will be buried";
+    let note = "2 souls will be buried";
     assert!(text_center(&h.frame(vec![]), note).is_none());
     let (tx, rx) = crossbeam_channel::bounded(1);
     tx.send(HashMap::from([("repo::branch".to_owned(), 2)]))
@@ -331,4 +331,72 @@ fn the_review_notes_only_the_souls_a_removal_buries() {
     h.panel.souls_rx = Some(rx);
     h.panel.poll_stage();
     assert!(text_center(&h.frame(vec![]), note).is_some());
+}
+
+/// The stages the review can't reach in a capture: their text, each outcome as an icon line.
+#[test]
+fn every_stage_reads_as_text_with_its_actions() {
+    let removal = |outcome| Removal {
+        id: "repo::branch".into(),
+        repo: "repo".into(),
+        name: "branch".into(),
+        path: "/wt/branch".into(),
+        branch: None,
+        bytes: Some(1024),
+        reason: "merged".into(),
+        notes_saved_to: None,
+        archive_path: None,
+        outcome,
+        at_ms: 0,
+    };
+    let (running, _tx) = running();
+    for (stage, texts) in [
+        (
+            Stage::Failed("offline".into()),
+            vec![
+                "Couldn't evaluate: offline",
+                "Nothing was removed.",
+                "Try again",
+                "Close",
+            ],
+        ),
+        (running, vec!["Clearing worktrees… 0/1"]),
+        (
+            Stage::Finished {
+                removals: vec![
+                    removal(Outcome::Removed),
+                    removal(Outcome::Skipped {
+                        reasons: vec!["a new commit".into()],
+                    }),
+                    removal(Outcome::Failed {
+                        error: "busy".into(),
+                    }),
+                ],
+                error: None,
+            },
+            vec![
+                "repo/branch 1.0 KB",
+                "kept repo/branch: a new commit",
+                "repo/branch: busy",
+                "Check again",
+            ],
+        ),
+        (
+            Stage::ArchiveConfirm {
+                plan: plan(),
+                id: "repo::branch".into(),
+            },
+            vec![
+                "Archive & remove repo/branch?",
+                "Confirm archive & remove",
+                "Cancel",
+            ],
+        ),
+    ] {
+        let mut h = Harness::new(stage);
+        let output = h.frame(vec![]);
+        for text in texts {
+            assert!(text_center(&output, text).is_some(), "{text}");
+        }
+    }
 }

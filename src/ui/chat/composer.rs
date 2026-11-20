@@ -21,7 +21,8 @@ pub(super) fn bottom(
         .context_gauge()
         .filter(ContextGauge::offers_actions)
     {
-        context_offer(ui, &gauge, can_compact(view), actions);
+        let can_compact = can_compact(view.state, view.transcript.running);
+        context_offer(ui, &gauge, can_compact, actions);
         ui.add_space(space::MD);
     }
     let ready = *view.state == SessionState::Ready;

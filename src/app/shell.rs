@@ -12,7 +12,7 @@ use crate::ui::{
     commands::ActionId,
     dock::Pane,
     keys::KeyCommand,
-    status_bar::{StatusBar, StatusClick, WhipMode},
+    status_bar::{StatusBar, StatusClick, StatusMenu, WhipMode},
     tokens::Tone,
     top_bar::{Bell, Hints, TopBar, TopBarAction},
 };
@@ -108,22 +108,21 @@ impl StrongholdApp {
     /// The status bar, with each item's menu.
     pub(super) fn status_bar(&mut self, ui: &mut egui::Ui, now_ms: i64) {
         let bar = self.status_bar_model(now_ms);
-        let out = ui::status_bar::status_bar(ui, &bar);
-        match out.clicked {
+        let clicked = ui::status_bar::status_bar(ui, &bar, &mut |ui, menu| match menu {
+            StatusMenu::Worktrees => {
+                if let Some(data) = &self.data {
+                    self.worktrees.menu(ui, &data.worktrees);
+                }
+            }
+            StatusMenu::Health => self.health_menu(ui, now_ms),
+            StatusMenu::Update => self.updates.menu(ui),
+            StatusMenu::Closed => self.close.log_menu(ui, now_ms),
+        });
+        match clicked {
             Some(StatusClick::Refresh) => self.poller.send(PollerCommand::RefreshNow),
             Some(StatusClick::Whip) => self.run_palette_action(ui.ctx(), ActionId::WhipSettings),
             Some(StatusClick::Reviews) => self.open_review_queue(),
             None => {}
-        }
-        if let (Some(anchor), Some(data)) = (&out.worktrees, &self.data) {
-            egui::Popup::menu(anchor).show(|ui| self.worktrees.menu(ui, &data.worktrees));
-        }
-        egui::Popup::menu(&out.health).show(|ui| self.health_menu(ui, now_ms));
-        if let Some(anchor) = &out.update {
-            egui::Popup::menu(anchor).show(|ui| self.updates.menu(ui));
-        }
-        if let Some(anchor) = &out.closed {
-            egui::Popup::menu(anchor).show(|ui| self.close.log_menu(ui, now_ms));
         }
     }
 

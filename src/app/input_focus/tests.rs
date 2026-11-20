@@ -224,7 +224,7 @@ impl Harness {
                     sampled_pending: None,
                     prompt_transcript: None,
                     conversation: None,
-                    is_node: &|_| false,
+                    names: &|_| None,
                     review_rows: &[],
                 },
                 0,
