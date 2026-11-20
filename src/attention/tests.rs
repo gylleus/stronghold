@@ -604,6 +604,7 @@ fn expired_asks_list_oldest_expiry_first_whatever_the_stored_order() {
 
 const DAY: i64 = crate::wrap_up::DAY_MS;
 const MINUTE: i64 = 60_000;
+const HOUR_MS: i64 = 60 * MINUTE;
 
 /// A clean, fresh terminal poll at `now` listing `live` handles.
 fn fresh_poll(live: &[&str], now: i64) -> ClanData {
@@ -732,7 +733,19 @@ fn archived_reports_are_acknowledged_after_the_retention() {
     let dir = tempfile::tempdir().unwrap();
     let start = crate::whip::rules::failures::ATTENTION_AFTER_MS + 1000;
     let now = start + 33 * DAY;
-    let poll = |live: &[&str], t: i64| with_failed_runs(fresh_poll(live, t), &["old", "young"]);
+    let last = now + 17 * MINUTE;
+    // "busy" is listed as a plain terminal, so the snapshot has no node for it.
+    let poll = |live: &[&str], t: i64| {
+        let mut data = with_failed_runs(fresh_poll(live, t), &["old", "young"]);
+        data.terminals.push(Terminal {
+            handle: "busy".into(),
+            connected: true,
+            ..Default::default()
+        });
+        data.plain_commands
+            .insert("busy".into(), "npm run dev".into());
+        data
+    };
     let mut q = AttentionQueue::load(dir.path().join(FILE));
     // Run failures come from the real path, 20 minutes apart.
     refresh(
@@ -740,9 +753,18 @@ fn archived_reports_are_acknowledged_after_the_retention() {
         &with_failed_runs(fresh_poll(&["alive"], start), &["old"]),
     );
     refresh(&mut q, &poll(&["alive"], start + 20 * MINUTE));
-    save_report(dir.path(), "gone-old", "question", now - 30 * DAY);
-    save_report(dir.path(), "gone-young", "question", now - 29 * DAY);
-    save_report(dir.path(), "alive", "done", now - 40 * DAY);
+    for (handle, kind, at) in [
+        ("gone-old", "question", now - 30 * DAY),
+        ("gone-young", "question", now - 29 * DAY),
+        ("alive", "done", now - 40 * DAY),
+        // Exactly 30 days, and a millisecond short, at the poll that acknowledges.
+        ("edge-in", "question", last - 30 * DAY),
+        ("edge-out", "question", last - 30 * DAY + 1),
+        ("ancient", "question", now - 40 * DAY),
+        ("busy", "question", now - 40 * DAY),
+    ] {
+        save_report(dir.path(), handle, kind, at);
+    }
     q.reload_reports().unwrap();
     let nodes = [
         "term:gone-old",
@@ -750,26 +772,42 @@ fn archived_reports_are_acknowledged_after_the_retention() {
         "term:alive",
         "run-failures:old",
         "run-failures:young",
+        "term:edge-in",
+        "term:edge-out",
+        "term:ancient",
+        "term:busy",
     ];
-    assert_eq!(pending(dir.path(), &nodes), [true; 5]);
+    assert_eq!(pending(dir.path(), &nodes), [true; 9]);
 
-    // Lists that prove nothing: truncated, failing, stale, or with no live agent.
-    let mut truncated = poll(&["alive"], now);
+    // A list that proves nothing never acknowledges, even 11 minutes after a fresh one.
+    let mut truncated = poll(&["alive"], 0);
     truncated.terminals_truncated = true;
-    let mut failing = poll(&["alive"], now);
+    let mut failing = poll(&["alive"], 0);
     failing.failed_polls = 1;
-    let mut stale = poll(&["alive"], now);
-    stale.fresh_at_ms = Some(now - 2 * MINUTE);
-    for data in [truncated, failing, stale, poll(&[], now)] {
-        refresh(&mut q, &data);
+    let mut stale = poll(&["alive"], 0);
+    stale.fresh_at_ms = Some(-2 * MINUTE);
+    let mut t = now - 3 * HOUR_MS;
+    for untrusted in [truncated, failing, stale, poll(&[], 0)] {
+        refresh(&mut q, &poll(&["alive"], t));
+        let at = t + 11 * MINUTE;
+        let fresh_at = untrusted.fresh_at_ms.map(|f| f + at);
+        refresh(
+            &mut q,
+            &ClanData {
+                polled_at_ms: at,
+                terminals_polled_at_ms: Some(at),
+                fresh_at_ms: fresh_at,
+                ..untrusted
+            },
+        );
+        t += 30 * MINUTE;
     }
-    assert_eq!(
-        pending(dir.path(), &nodes),
-        [true, true, true, false, true],
-        "only the age rule acts without a list that proves absence"
-    );
+    assert_eq!(pending(dir.path(), &nodes), [true; 9]);
 
+    refresh(&mut q, &poll(&["alive"], now - 1));
+    assert!(pending(dir.path(), &nodes)[3], "33 days less a millisecond");
     refresh(&mut q, &poll(&["alive"], now));
+    assert!(!pending(dir.path(), &nodes)[3], "33 days");
     refresh(&mut q, &poll(&["alive"], now + 5 * MINUTE));
     assert!(pending(dir.path(), &nodes)[0], "one poll can be partial");
     // Seen live again: the settle restarts.
@@ -777,11 +815,11 @@ fn archived_reports_are_acknowledged_after_the_retention() {
     refresh(&mut q, &poll(&["alive"], now + 7 * MINUTE));
     refresh(&mut q, &poll(&["alive"], now + 16 * MINUTE));
     assert!(pending(dir.path(), &nodes)[0]);
-    refresh(&mut q, &poll(&["alive"], now + 17 * MINUTE));
+    refresh(&mut q, &poll(&["alive"], last));
     assert_eq!(
         pending(dir.path(), &nodes),
-        [false, true, true, false, true],
-        "a live dwarf's done report and younger reports stay"
+        [false, true, true, false, true, false, true, false, true],
+        "a live dwarf's done report, a listed terminal's report and younger ones stay"
     );
     let history = crate::history::History::new(dir.path()).read().unwrap();
     assert!(
@@ -790,4 +828,26 @@ fn archived_reports_are_acknowledged_after_the_retention() {
             .iter()
             .any(|e| e.kind == crate::history::Kind::Acknowledged)
     );
+}
+
+#[test]
+fn dismissing_an_archived_report_acknowledges_only_that_report() {
+    let dir = tempfile::tempdir().unwrap();
+    save_report(dir.path(), "gone", "question", 0);
+    save_report(dir.path(), "other", "question", 0);
+    let mut q = AttentionQueue::load(dir.path().join(FILE));
+    let id = q
+        .ordered_entries()
+        .iter()
+        .filter_map(|e| e.report.as_ref())
+        .find(|r| r.node_id == "term:gone")
+        .unwrap()
+        .id
+        .clone();
+    q.dismiss_archived(&id).unwrap();
+    assert_eq!(
+        pending(dir.path(), &["term:gone", "term:other"]),
+        [false, true]
+    );
+    assert!(q.ordered_entries().iter().all(|e| e.node_id != "term:gone"));
 }

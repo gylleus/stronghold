@@ -149,7 +149,7 @@ room membership. Slot rows are ordered by slot then enqueue time, with `slot`, o
 first within each group. Rows also include `kind`, `summary`, `url`, `agent_label`, and
 `age_ms`; their `slot: 0` does not grant Audience membership. Reporting does not replace a
 manual slot: the same dwarf can appear in both sections. Empty sections are `[]`.
-`archived` holds the reports that left `reports` by themselves, each with `archive_reason`.
+`archived` holds archived reports, each with `archive_reason`.
 A report from a parked dwarf carries `parked: true`.
 This read works before the first poll. Queue edits publish on the next app update without
 waiting for Orca. There is no queue mutation method.

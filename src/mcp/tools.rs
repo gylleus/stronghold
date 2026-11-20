@@ -206,7 +206,7 @@ pub fn definitions() -> Vec<Value> {
              entries; reports never assign Audience membership. Reports include summaries and links, \
              with questions/blockers first, then done. Envoy items expose item_id, kind, thread, severity, queued answer, draft ids/destinations/first lines and stuck fixes; urgent items sort first. \
              Every report shows its age, recent activity and any deadline. Envoy asks that expired (deadline passed, idle, \
-             superseded) leave the queue; they are counted, and listed with include_expired. Archived reports (closed dwarf; run failures, the Envoy's own reports and done reports 3+ days old) also leave the queue; they are counted and listed with include_archived. Works from saved data while Stronghold is down.",
+             superseded) leave the queue; they are counted, and listed with include_expired. Archived reports (closed dwarves'; run failures, the Envoy's own reports and done reports 3+ days old) also leave the queue; they are counted, and listed with include_archived. Works from saved data while Stronghold is down.",
             object(
                 json!({
                     "sort": {"type": "string", "enum": ["priority", "newest", "oldest"], "default": "priority",
@@ -837,10 +837,16 @@ fn attention_output(
     };
     match options.sort {
         Sort::Priority => {}
-        Sort::Newest => sections
-            .reports
-            .sort_by_key(|e| std::cmp::Reverse(last_activity(e))),
-        Sort::Oldest => sections.reports.sort_by_key(last_activity),
+        Sort::Newest => {
+            for list in [&mut sections.reports, &mut sections.archived] {
+                list.sort_by_key(|e| std::cmp::Reverse(last_activity(e)));
+            }
+        }
+        Sort::Oldest => {
+            for list in [&mut sections.reports, &mut sections.archived] {
+                list.sort_by_key(last_activity);
+            }
+        }
     }
     let mut lines = vec![if fallback {
         "Attention queue (saved; Stronghold isn't running, membership may be stale):".to_owned()

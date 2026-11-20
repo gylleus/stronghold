@@ -68,7 +68,7 @@ pub struct StatusView {
 pub struct AttentionQueueView {
     pub slots: Vec<AttentionEntryView>,
     pub reports: Vec<AttentionEntryView>,
-    /// Reports that left the list by themselves; restorable from the Reports window.
+    /// Archived reports, each with `archive_reason`.
     #[serde(default)]
     pub archived: Vec<AttentionEntryView>,
     /// Envoy asks that closed without an answer, oldest first.

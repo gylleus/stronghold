@@ -109,23 +109,25 @@ orders reports by last activity instead. `expired_count` counts expired Envoy as
 `Expired Envoy asks: n (Reports → Expired)`); `include_expired: true` lists them as `expired`
 (see [Envoy ask lifecycle](envoy-gateway.md#envoy-ask-lifecycle)).
 
-Reports leave `reports` by themselves when archived. That covers a closed dwarf's report,
-and a run failure, the Envoy's own report or a done report 3 or more days old.
-`archived_count` counts them (text: `Archived reports: n (Reports → Archived)`), and
-`include_archived: true` lists them as `archived`, each with `archive_reason` (`closed`,
-`run_failure`, `envoy_report` or `done`). The user restores them in Reports → Archived.
-
-Retention: the app acknowledges closed dwarves' and run failures' archived reports after
-30 days. It counts from archiving, or from the report for a closed dwarf. It never
-acknowledges a live dwarf's done report. When the saved-data read's Orca poll fails, no
-dwarf reads as closed, and only the age rules apply. A report from a parked dwarf stays
-listed with `parked: true`.
 Their legacy `slot: 0` is not an Audience assignment. A dwarf with both a report and a
 manual slot appears in both sections; the report never replaces its slot. Empty sections
 are `[]`. Reports remain available until acknowledged, replaced or cleared by their
 lifecycle, but do not move dwarves into the Audience room or override PR review placement.
 Reads work before the first Orca poll and from saved files while the app is down. A newer
 MCP process also separates an older window's combined entries into these sections.
+
+Archived reports leave `reports`: a closed dwarf's, and run failures, the Envoy's own
+reports and done reports 3+ days old. `archived_count` counts them (text: `Archived
+reports: n (Reports → Archived)`), and `include_archived: true` lists them as `archived`,
+each with `archive_reason` (`closed`, `run_failure`, `envoy_report` or `done`). The user
+restores them in Reports → Archived. When the saved-data read's Orca poll fails, no dwarf
+reads as closed, and only the age rules apply; that read also can't tell the Envoy's session
+or a reporter's plain terminal, so those reports may differ until the app runs. A parked dwarf's report stays in `reports`
+with `parked: true`.
+
+Retention: after 30 days the app acknowledges archived run failures (counted from
+archiving) and closed dwarves' reports (counted from the report); never a live dwarf's done
+report.
 The King reads this tool when the user asks for status; it does not relay results unasked.
 
 The Automations button in the top bar (also in the command palette) shows schedules, targets,
@@ -191,11 +193,12 @@ or unknown work is shown before any close. Merged worktree paths queue in
 remove them, after another safety check. Wrap-up uses `git worktree remove` to keep branches;
 Orca's ordinary removal also attempts branch deletion. Park uses the usual parking path.
 
-The Reports window's FYI header offers **Wrap up all (n)**, and its ··· menu **Acknowledge
-older than 24 h** (done reports only). Done reports fold under **FYI**; questions and blockers stay above them.
-Archived reports wait under **Archived** with Restore and Dismiss, and an old done report
-from a live dwarf also offers Wrap up. A green ↗ badge in the hold means **Ready to wrap**: idle with a done report and
-fresh evidence of a clean worktree that is merged, or pushed with no open PR.
+In the Reports window, done reports under 3 days fold under **FYI**, whose header offers
+**Wrap up all (n)**; the window's ··· menu offers **Acknowledge older than 24 h** (done
+reports only). Archived reports wait under **Archived** with Restore and Dismiss; an old
+done report from a live dwarf also offers Wrap up. A green ↗ badge in the hold means **Ready
+to wrap**: idle with a done report and fresh evidence of a clean worktree that is merged, or
+pushed with no open PR.
 
 Credential, permission and setup steps use `report_to_karl` with `kind: todo` and `action`,
 including passkeys in another app. The report supplies the notification; wait for Done without

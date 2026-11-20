@@ -7,8 +7,8 @@ use serde::{Deserialize, Serialize};
 use super::needs::{ArchiveReason, Reporter, archive_reason};
 use crate::agent_reports::Report;
 
-/// Beside the report store; `agent-reports.json` can't hold it because older `stronghold
-/// mcp` processes rewrite that file without unknown fields.
+/// Not in `agent-reports.json`: older `stronghold mcp` processes rewrite it and drop unknown
+/// fields.
 pub const FILE: &str = "report-restores.json";
 
 /// Report id → when the user restored it.
@@ -42,8 +42,11 @@ impl Restores {
         now: i64,
         pending: impl Fn(&str) -> bool,
     ) -> io::Result<()> {
-        self.0.retain(|id, _| pending(id));
-        self.0.insert(id.to_owned(), now);
-        crate::envoy::inbox::save(path, self)
+        let mut next = self.clone();
+        next.0.retain(|id, _| pending(id));
+        next.0.insert(id.to_owned(), now);
+        crate::envoy::inbox::save(path, &next)?;
+        *self = next;
+        Ok(())
     }
 }

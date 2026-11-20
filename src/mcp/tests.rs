@@ -4079,7 +4079,7 @@ fn mcp_status_requires_app_and_does_not_fallback_or_leak_connection_fields() {
 }
 
 /// Saves a live coordinator's question, a closed dwarf's question and a 4-day-old run
-/// failure, and loads them as the app does; returns the store's directory.
+/// failure, and loads them as the app does; returns the store's directory and the queue.
 fn archive_fixture() -> (tempfile::TempDir, crate::attention::AttentionQueue) {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join(crate::attention::FILE);
@@ -4192,9 +4192,31 @@ fn saved_data_without_liveness_archives_by_age_only() {
 
 #[test]
 fn the_view_and_the_window_agree_on_what_is_archived() {
-    let (_dir, queue) = archive_fixture();
-    let snapshot = ClanSnapshot::build(&clan(), NOW);
+    let (dir, mut queue) = archive_fixture();
+    // CODEX stands in for the Envoy, with a 4-day-old report of its own.
+    let envoy = format!("term:{CODEX}");
+    let report = crate::agent_reports::Report::new(
+        &json!({"kind": "blocked", "summary": "A relay expired"}),
+        crate::review::mark::Origin {
+            terminal_handle: Some(CODEX.into()),
+            ..Default::default()
+        },
+        NOW - 4 * crate::wrap_up::DAY_MS,
+    )
+    .unwrap();
+    crate::agent_reports::Store::open(&dir.path().join(crate::agent_reports::FILE))
+        .unwrap()
+        .accept(report)
+        .unwrap();
+    queue.reload_reports().unwrap();
+    let mut snapshot = ClanSnapshot::build(&clan(), NOW);
+    for node in snapshot.nodes.iter_mut().filter(|n| n.id.as_str() == envoy) {
+        node.kind = crate::model::NodeKind::Envoy;
+    }
     let mut view = status_view();
+    for agent in view.agents.iter_mut().filter(|a| a.id == envoy) {
+        agent.kind = "envoy".into();
+    }
     view.set_attention_queue(&queue);
     let window: BTreeSet<_> = queue
         .ordered_entries()
@@ -4212,6 +4234,13 @@ fn the_view_and_the_window_agree_on_what_is_archived() {
         .iter()
         .map(|e| e.report.as_ref().unwrap().item_id.clone().unwrap())
         .collect();
-    assert_eq!(window.len(), 2);
+    assert_eq!(window.len(), 3);
     assert_eq!(window, mcp);
+    assert!(
+        view.attention_queue
+            .archived
+            .iter()
+            .any(|e| e.report.as_ref().unwrap().archive_reason
+                == Some(crate::attention::needs::ArchiveReason::EnvoyReport))
+    );
 }

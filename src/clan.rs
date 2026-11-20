@@ -90,7 +90,7 @@ pub fn chosen_worktree_names(worktrees: &[Worktree]) -> BTreeMap<String, String>
         .collect()
 }
 
-/// How fresh the terminal list must be for a missing terminal to count as closed.
+/// How fresh the terminal list must be to prove absence.
 const FRESH_MS: i64 = 60_000;
 
 impl ClanData {

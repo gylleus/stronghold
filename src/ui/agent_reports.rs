@@ -52,9 +52,7 @@ pub struct Response {
     pub envoy_fix: Option<crate::envoy::EnvoyFix>,
     pub restore_expired: Option<(String, String)>,
     pub dismiss_expired: Option<(String, String)>,
-    /// An archived report's id.
     pub restore_archived: Option<String>,
-    /// An archived report's id; only that report is acknowledged.
     pub dismiss_archived: Option<String>,
 }
 
@@ -189,8 +187,8 @@ impl Panel {
         let any_old = entries
             .iter()
             .any(|e| crate::wrap_up::old_done(e, clock.now));
-        // Folds holding the focused card open, so every report is drawn when focused.
-        let focus_listed = holds_key(self.focus.as_deref(), entries);
+        // Every fold opens on its focused card, so all entries can be drawn.
+        let focus_drawn = holds_key(self.focus.as_deref(), entries);
         let scroll = Cell::new(self.scroll_to_item);
         let focus = self.focus.as_deref().map(|key| Focus {
             key,
@@ -271,7 +269,7 @@ impl Panel {
         }
         // A window's first pass only measures it, so the flag outlives that pass.
         if shown.is_some() {
-            self.scroll_to_item = scroll.get() && focus_listed;
+            self.scroll_to_item = scroll.get() && focus_drawn;
         }
         response
     }
@@ -283,7 +281,6 @@ struct Groups {
     listed: Vec<Entry>,
     /// Done reports the user hasn't restored.
     fyi: Vec<Entry>,
-    /// Reports that left the list by themselves, with why.
     archived: Vec<(Entry, ArchiveReason)>,
 }
 
@@ -611,7 +608,8 @@ fn fold_header(
         icons::CARET_RIGHT
     };
     // Claimed first, so the trailing buttons drawn over it keep their own clicks.
-    let (rect, toggle) = ui.allocate_exact_size(vec2(ui.available_width(), 24.0), Sense::click());
+    let (rect, toggle) =
+        ui.allocate_exact_size(vec2(ui.available_width(), height::SM), Sense::click());
     let mut header = ui.new_child(
         egui::UiBuilder::new()
             .max_rect(rect)
@@ -629,6 +627,12 @@ fn fold_header(
     }
     state.store(ui.ctx());
     state.is_open()
+}
+
+/// The focused card's key until it is scrolled to; a fold opens for it once, then the user
+/// can close it.
+fn pending<'a>(focus: Option<Focus<'a>>) -> Option<&'a str> {
+    focus.filter(|f| f.scroll.get()).map(|f| f.key)
 }
 
 /// Whether the card with `key` is one of `entries`.
@@ -668,7 +672,7 @@ fn rows_inner(
             }
             if !snoozed.is_empty() {
                 let id = ui.make_persistent_id("snoozed_todos");
-                let reveal = holds_key(focus.map(|f| f.key), snoozed.iter().copied());
+                let reveal = holds_key(pending(focus), snoozed.iter().copied());
                 if fold_header(ui, id, "Snoozed", snoozed.len(), reveal, |_| {}) {
                     for entry in snoozed {
                         todo_card(ui, entry, snapshot, clock, &mut response, focus);
@@ -698,7 +702,7 @@ fn rows_inner(
         if !fyi.is_empty() {
             ui.add_space(space::XS);
             let id = ui.make_persistent_id("fyi");
-            let reveal = holds_key(focus.map(|f| f.key), fyi);
+            let reveal = holds_key(pending(focus), fyi);
             let open = fold_header(ui, id, "FYI", fyi.len(), reveal, |ui| {
                 if kit::button(Kind::Ghost, &format!("Wrap up all ({})", fyi.len()))
                     .small()
@@ -730,7 +734,7 @@ fn rows_inner(
     response
 }
 
-/// Reports that left the list by themselves, with why and Restore / Dismiss.
+/// The Archived fold: reason, Restore, Dismiss, Wrap up.
 fn archived_section(
     ui: &mut Ui,
     archived: &[(Entry, ArchiveReason)],
@@ -745,7 +749,7 @@ fn archived_section(
     ui.add_space(space::LG);
     // A fixed id: the count changes as rows are restored or dismissed.
     let id = ui.make_persistent_id("archived");
-    let reveal = holds_key(focus.map(|f| f.key), archived.iter().map(|(e, _)| e));
+    let reveal = holds_key(pending(focus), archived.iter().map(|(e, _)| e));
     if fold_header(ui, id, "Archived", archived.len(), reveal, |_| {}) {
         for (entry, reason) in archived {
             archived_row(ui, entry, *reason, snapshot, clock, focus, response);
@@ -2085,7 +2089,7 @@ mod tests {
         );
         let all = click_labels(&["Wrap up all (1)"], &mut show);
         assert_eq!(all.wrap, [NodeId::terminal("recent")]);
-        // Closed sessions archive themselves; the bulk dismissal is gone.
+        // No bulk dismissal: closed sessions archive themselves.
         let menu = after_clicks(&[&more()], |ui| {
             show(ui);
         });
@@ -2345,7 +2349,7 @@ mod tests {
             ["Old question", "Recent done", "Busy ask?"]
         );
 
-        // Done reports fold under FYI, so the window's order shows between two questions.
+        // Done reports fold under FYI, so the sort is checked on two questions.
         let entries = &[
             entries[0].clone(),
             report_entry(
@@ -2742,7 +2746,8 @@ mod tests {
         assert!(text_center(&cards, "Wrap up").is_some());
         assert_eq!(clashes(&cards), Vec::<String>::new());
         let mut panel = open_panel();
-        // The window draws at the real time, so every report but the live question archives.
+        // The window draws at the real time, so every plain report but the live question
+        // archives.
         let snapshot = clan(&["Q", "D2"]);
         let window = after_clicks(&["ARCHIVED"], |ui| {
             panel.show(

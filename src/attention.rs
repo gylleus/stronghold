@@ -62,7 +62,8 @@ pub struct AttentionQueue {
     asks: crate::agent_reports::EnvoyAsks,
     ordered: Vec<Entry>,
     restores: restores::Restores,
-    /// Why `restores` couldn't be read; Restore and retention stay off so it isn't lost.
+    /// Why `restores` couldn't be read; Restore and retention stay off so earlier restores
+    /// aren't lost.
     restores_error: Option<String>,
     /// Report id → the first fresh poll that read it Closed; in memory only, so a relaunch
     /// restarts the settle.
@@ -388,9 +389,8 @@ impl AttentionQueue {
         Ok(())
     }
 
-    /// Acknowledges archived reports kept long enough that no live session needs: closed
-    /// dwarves' and run failures'. It can't be undone, so a dwarf counts as closed only on a
-    /// list that proves absence.
+    /// Acknowledges closed dwarves' and run failures' archived reports past retention.
+    /// Irreversible, so a dwarf counts as closed only on a list that proves absence.
     fn retire(
         &mut self,
         reports: &mut [crate::agent_reports::Report],
@@ -409,18 +409,26 @@ impl AttentionQueue {
         let mut changed = false;
         for report in reports.iter_mut().filter(|r| !r.acknowledged) {
             let reporter = Reporter::of(snapshot, &report.node_id);
+            // The list itself: a listed plain terminal joins the snapshot only later.
+            let listed = report
+                .origin
+                .terminal_handle
+                .as_deref()
+                .or_else(|| report.node_id.strip_prefix("term:"))
+                .is_some_and(|h| data.terminals.iter().any(|t| t.handle == h));
             let age = now - report.at_ms;
             let due = match (self.restores.archive_reason(report, reporter, now), polled) {
                 (Some(ArchiveReason::RunFailure), _) => {
                     age >= RUN_FAILURE_MAX_AGE_MS + ARCHIVED_KEPT_MS
                 }
-                (Some(ArchiveReason::Closed), Some(polled)) => {
+                (Some(ArchiveReason::Closed), Some(polled)) if !listed => {
                     // One fresh poll can be partial while Orca restores tabs after a relaunch.
                     let since = *self.closed_since.entry(report.id.clone()).or_insert(polled);
                     closed.insert(report.id.clone());
                     age >= ARCHIVED_KEPT_MS && polled - since >= CLOSED_SETTLE_MS
                 }
                 // A live dwarf's done report keeps the whip off it and keeps it wrappable.
+                (Some(ArchiveReason::Done), _) => false,
                 _ => false,
             };
             if due {
@@ -430,6 +438,9 @@ impl AttentionQueue {
         }
         if polled.is_some() {
             self.closed_since.retain(|id, _| closed.contains(id));
+        } else {
+            // An outage then a partial list must not count as a settled absence.
+            self.closed_since.clear();
         }
         changed
     }
