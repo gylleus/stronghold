@@ -152,8 +152,8 @@ pub fn start(paths: &Paths, settings: &Settings) -> Result<Option<Saved>> {
 pub fn resume(paths: &Paths) -> Result<Option<Saved>> {
     let root = paths.root();
     let guard = session::lock(&root)?;
-    // Another process is stepping or stopping the drain; the next tick looks again.
-    if guard.try_lock().is_err() {
+    // Another process is stepping the drain, or already launched its next session.
+    if guard.try_lock().is_err() || session::load(&root)?.is_some() {
         return Ok(None);
     }
     let Some(mut drain) = load(&root)?.filter(Drain::active) else {
@@ -209,7 +209,16 @@ pub fn step(paths: &Paths) -> Result<String> {
     if session::settle(paths)? {
         return Ok("not ready".into());
     }
-    stepped(paths, resume(paths)?)
+    match resume(paths) {
+        Ok(launched) => stepped(paths, launched),
+        // A failed step ends the drain; scripts see that rather than a bare error.
+        Err(e) => match load(&paths.root())? {
+            Some(Drain {
+                ended: Some(ended), ..
+            }) => Ok(format!("drain ended: {}", ended.reason)),
+            _ => Err(e),
+        },
+    }
 }
 
 fn stepped(paths: &Paths, launched: Option<Saved>) -> Result<String> {
@@ -384,6 +393,15 @@ mod tests {
         guard.lock().unwrap();
         assert_eq!(step(), "not ready", "another process holds the lock");
         guard.unlock().unwrap();
+        super::super::write_json(
+            &root.join("session.json"),
+            &serde_json::json!({
+                "run_id": "2", "handle": null, "mode": "dry_run", "snapshot": "/s", "started_ms": 2
+            }),
+        )
+        .unwrap();
+        assert_eq!(step(), "not ready", "the next session was already launched");
+        std::fs::remove_file(root.join("session.json")).unwrap();
         assert_eq!(step(), "drain ended: stopped: session 1 filed no report");
         let saved = Saved {
             run_id: "1".into(),

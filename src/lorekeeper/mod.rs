@@ -119,6 +119,7 @@ pub fn run_cli(args: &[String]) -> Option<anyhow::Result<()>> {
         let mut mode = None;
         let mut plan = false;
         let mut resume = false;
+        let mut budget = false;
         let mut rest = args[1..].iter();
         while let Some(arg) = rest.next() {
             match arg.as_str() {
@@ -131,6 +132,7 @@ pub fn run_cli(args: &[String]) -> Option<anyhow::Result<()>> {
                     });
                 }
                 "--budget" => {
+                    budget = true;
                     settings.batch = rest
                         .next()
                         .ok_or_else(|| anyhow::anyhow!("Missing budget"))?
@@ -143,11 +145,15 @@ pub fn run_cli(args: &[String]) -> Option<anyhow::Result<()>> {
                 ),
             }
         }
+        anyhow::ensure!(!(plan && resume), "Choose only one of --plan and --resume");
+        anyhow::ensure!(
+            !resume || (mode.is_none() && !budget),
+            "--resume continues the drain with its own settings"
+        );
         if let Some(mode) = mode {
             settings.mode = mode;
         }
         let paths = session::Paths::from_env()?;
-        anyhow::ensure!(!(plan && resume), "Choose only one of --plan and --resume");
         if resume {
             println!("{}", drain::step(&paths)?);
         } else if plan {
