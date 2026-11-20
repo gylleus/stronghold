@@ -1,7 +1,15 @@
 # Stronghold design pass: proposal
 
-Status: **waiting on Karl's approval. No product code has changed.** Bead `myr-u70g`, run
+Status: **approved by Karl on 2026-11-20; Phase 2 under way.** Bead `myr-u70g`, run
 `run_45aaf5c48e1e`. Coordinator: Master Burnish. Audit: Rurik Glassmere (`audit/`).
+
+**Karl's decisions (2026-11-20):**
+1. **Forge** is the default palette, and the palette stays **configurable**: Graphite ships
+   too, switchable in Settings.
+2. Bundle Inter, JetBrains Mono and Phosphor Regular: yes.
+3. One-row top bar with the mapping below: yes.
+4. Dwarf names instead of handles in chat and reports: yes.
+5. UI text 13 pt and reading text 14 pt: yes.
 
 Every image here is rendered by egui itself, headless, from the proposed tokens and components
 (`examples/ui_mockups/`). Nothing is a Figma picture, so everything shown is something egui
@@ -49,7 +57,7 @@ by view. It stays on egui and needs no framework change.
 Full-size mockups (2×, Retina): `mockups/<view>-<graphite|forge>-<dark|light>.png`, and the
 component sheets `mockups/components-*.png`.
 
-## Decisions for Karl
+## Decisions put to Karl (answered above)
 
 1. **Direction: Graphite or Forge?** *Recommendation: Forge.* Its warm stone and gold sit
    naturally with the hold's pixel art (torches, timber, the crown), so the chrome and the
@@ -224,5 +232,5 @@ cargo run --example ui_audit -- docs/design/audit            # today
 cargo run --example ui_mockups -- /tmp/mockups --boards docs/design/audit
 ```
 
-Committed PNGs are 256-colour quantized to keep the repo small; the examples write full
-depth.
+Committed PNGs are 256-colour quantized to keep the repo small (`quantize.py`); the examples
+write full depth. Phase 2 slices put their after-shots in `slices/<nn>-<name>/`.
