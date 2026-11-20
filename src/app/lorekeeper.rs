@@ -21,6 +21,8 @@ pub struct AppLorekeeper {
     pub reports: Watch,
     pub drain: Option<Drain>,
     noticed: Option<i64>,
+    /// A drain notice found by a run between ticks, raised at the next tick.
+    pending: Option<(String, String)>,
     root: PathBuf,
     schedule: Schedule,
     last: Option<Run>,
@@ -39,6 +41,7 @@ impl AppLorekeeper {
             reports: Watch::new(root.clone()),
             drain: None,
             noticed: crate::lorekeeper::read_json(&root.join(NOTICED)).unwrap_or_default(),
+            pending: None,
             root,
             schedule: Schedule::default(),
             last: Run::load_last(&log),
@@ -109,6 +112,10 @@ impl AppLorekeeper {
         launch: impl FnOnce(&mut Session, &Settings) -> anyhow::Result<()>,
     ) -> anyhow::Result<bool> {
         self.reload();
+        // A new drain replaces the ended one, so take its notice first.
+        if let Some(notice) = self.drain_notice() {
+            self.pending = Some(notice);
+        }
         if manual {
             anyhow::ensure!(!self.busy(), "Lorekeeper is already tending the Ledger");
         }
@@ -156,7 +163,7 @@ impl AppLorekeeper {
         self.last_tick = Instant::now();
         self.reload();
         self.reports.poll();
-        let notice = self.drain_notice();
+        let notice = self.pending.take().or_else(|| self.drain_notice());
         self.last = Run::load_last(&self.log);
         if self.started.elapsed() >= Duration::from_secs(120) {
             // The previous session is gone, so its drain moves on to the next batch.
@@ -559,6 +566,27 @@ mod tests {
         assert!(
             message.contains(" · 1 session, stopped by you"),
             "{message}"
+        );
+        let manual = Drain {
+            started_ms: 9,
+            ..one
+        };
+        crate::lorekeeper::write_json(&path, &manual).unwrap();
+        let next = Drain {
+            started_ms: 10,
+            ..Drain::default()
+        };
+        let starts_next =
+            |_: &mut Session, _: &Settings| crate::lorekeeper::write_json(&path, &next);
+        assert!(
+            app.run_with(&Settings::default(), true, 10, starts_next)
+                .unwrap()
+        );
+        app.last_tick = Instant::now() - Duration::from_secs(3);
+        let ctx = egui::Context::default();
+        assert!(
+            app.tick(&Settings::default(), &ctx).is_some(),
+            "a run between ticks"
         );
     }
 
