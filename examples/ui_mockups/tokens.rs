@@ -340,6 +340,17 @@ impl Tokens {
         }
     }
 
+    /// Text on a solid tone fill: near-black on light tones, white on dark ones.
+    pub fn on_tone(&self, tone: Tone) -> Color32 {
+        let c = self.tone(tone);
+        let luma = 0.2126 * c.r() as f32 + 0.7152 * c.g() as f32 + 0.0722 * c.b() as f32;
+        if luma > 150.0 {
+            mix(c, Color32::BLACK, 0.85)
+        } else {
+            Color32::WHITE
+        }
+    }
+
     pub fn hairline(&self) -> Stroke {
         Stroke::new(1.0, self.p.border_subtle)
     }

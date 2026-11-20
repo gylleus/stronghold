@@ -5,9 +5,7 @@ use super::super::kit::{self, Face, Kind, Row, icon};
 use super::super::tokens::{Tokens, Tone, Weight, height, radius, space, ty};
 use super::State;
 use super::common;
-use eframe::egui::{
-    self, Align, CornerRadius, Layout, Rect, Sense, Stroke, StrokeKind, Ui, pos2, vec2,
-};
+use eframe::egui::{self, Align, CornerRadius, Layout, Rect, Stroke, StrokeKind, Ui, pos2, vec2};
 use stronghold::model::{ClanSnapshot, Node, NodeId, NodeKind, NodeState};
 use stronghold::ui::clan_view::ClanView;
 use stronghold::ui::farm::FarmView;
@@ -156,7 +154,7 @@ fn top_bar(ui: &mut Ui, t: &Tokens, rect: Rect) {
 
     common::align_right(ui, inner, |r| {
         r.spacing_mut().item_spacing.x = space::XS;
-        needs_you(r, t, 3);
+        kit::needs_pill(r, t, 3, 0);
         r.add_space(space::LG);
         common::meter(r, t, "Claude", 0.18, Tone::Accent);
         r.add_space(space::MD);
@@ -173,37 +171,6 @@ fn top_bar(ui: &mut Ui, t: &Tokens, rect: Rect) {
             .small()
             .show(r, t);
     });
-}
-
-/// The always-visible "needs you" pill (Orrin Beaconhall's slot).
-fn needs_you(ui: &mut Ui, t: &Tokens, n: usize) {
-    let g = kit::galley(
-        ui,
-        &format!("{n} need you"),
-        ty::SMALL.weight(Weight::Semibold),
-        t.tone_text(Tone::Warning),
-    );
-    let (rect, _) = ui.allocate_exact_size(vec2(g.size().x + 34.0, 26.0), Sense::click());
-    let painter = ui.painter();
-    painter.rect(
-        rect,
-        CornerRadius::same(radius::PILL),
-        t.tone_bg(Tone::Warning),
-        Stroke::new(1.0, t.tone(Tone::Warning).gamma_multiply(0.35)),
-        StrokeKind::Inside,
-    );
-    kit::paint_icon(
-        ui,
-        pos2(rect.left() + 14.0, rect.center().y),
-        icon::WAVE,
-        14.0,
-        t.tone(Tone::Warning),
-    );
-    painter.galley(
-        pos2(rect.left() + 25.0, rect.center().y - g.size().y / 2.0),
-        g,
-        t.p.text,
-    );
 }
 
 fn search_box(ui: &mut Ui, t: &Tokens, rect: Rect) {

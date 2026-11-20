@@ -212,6 +212,11 @@ fn badges(ui: &mut Ui, t: &Tokens) {
             kit::pill(ui, t, Tone::Success, true, "done");
             kit::pill(ui, t, Tone::Neutral, true, "idle");
         });
+        ui.horizontal_wrapped(|ui| {
+            kit::needs_pill(ui, t, 3, 0);
+            kit::needs_pill(ui, t, 4, 1);
+            kit::needs_pill(ui, t, 0, 0);
+        });
         ui.horizontal(|ui| {
             kit::pill(ui, t, Tone::Accent, false, "Coordinator");
             kit::count_badge(ui, t, Tone::Accent, "12");

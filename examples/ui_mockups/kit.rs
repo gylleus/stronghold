@@ -465,6 +465,53 @@ pub fn pill(ui: &mut Ui, t: &Tokens, tone: Tone, dot: bool, s: &str) -> Response
     response
 }
 
+/// The always-visible "needs you" indicator (Orrin Beaconhall's Envoy work owns the rule
+/// behind it). Solid tone when something waits, so it never gets lost among other chips;
+/// Danger when anything is urgent; a muted pill in the same slot when nothing waits.
+pub fn needs_pill(ui: &mut Ui, t: &Tokens, n: usize, urgent: usize) -> Response {
+    let (tone, glyph, label) = match (n, urgent) {
+        (0, _) => (Tone::Neutral, icon::CHECK, "Nothing needs you".to_owned()),
+        (n, 0) => (Tone::Warning, icon::WAVE, format!("{n} need you")),
+        (n, u) => (
+            Tone::Danger,
+            icon::WAVE,
+            format!("{n} need you · {u} urgent"),
+        ),
+    };
+    let (fill, border, fg) = if n == 0 {
+        (t.p.hover, t.p.border, t.p.text_tertiary)
+    } else {
+        (
+            t.tone(tone),
+            mix(t.tone(tone), Color32::BLACK, 0.18),
+            t.on_tone(tone),
+        )
+    };
+    let g = galley(ui, &label, ty::SMALL.weight(Weight::Semibold), fg);
+    let (rect, response) = ui.allocate_exact_size(vec2(g.size().x + 34.0, 26.0), Sense::click());
+    let painter = ui.painter();
+    painter.rect(
+        rect,
+        CornerRadius::same(radius::PILL),
+        fill,
+        Stroke::new(1.0, border),
+        StrokeKind::Inside,
+    );
+    paint_icon(
+        ui,
+        pos2(rect.left() + 14.0, rect.center().y),
+        glyph,
+        14.0,
+        fg,
+    );
+    painter.galley(
+        pos2(rect.left() + 25.0, rect.center().y - g.size().y / 2.0),
+        g,
+        fg,
+    );
+    response
+}
+
 pub fn count_badge(ui: &mut Ui, t: &Tokens, tone: Tone, n: &str) -> Response {
     let g = galley(
         ui,

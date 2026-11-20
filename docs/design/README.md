@@ -150,6 +150,7 @@ slightly heavier than egui's default and closer to macOS text on white.
 | `row` (leading, title, subtitle, trailing; hover/selected) | selectable labels, report cards' header lines, sidebar rows |
 | `tabs` (underline) and `segmented` | accent-filled selectable values, `egui_dock`'s stock tabs |
 | `toggle`, `checkbox`, `radio`, `field`, `select`, `slider` | stock checkboxes, `DragValue`s, combo boxes |
+| `needs_pill` (solid Warning, Danger when anything is urgent, muted "Nothing needs you" at zero; the slot never moves) | the top bar's Reports / For Karl to do counts. Agreed with Orrin Beaconhall, whose `src/ui/needs_pill.rs` restyles onto it |
 | `kbd`, `avatar`, `dot`/`live_dot`, `callout`, `code_block`, `rich` (inline code, links) | assorted |
 
 The component sheets (`mockups/components-*.png`) show every one in each state.
@@ -173,12 +174,12 @@ Today: four wrapping rows of buttons. Proposed: one 48 pt row, plus a 26 pt stat
 |---|---|
 | Stronghold title, ← → | left of the top bar (unchanged) |
 | Fit, 18 terminals, 55 worktrees · 101 GB, updated 5s ago, Refresh | status bar (Refresh and Fit also in the palette) |
-| Start Envoy / stopped · dry run, Envoy inbox (0) | sidebar's **Envoy** tab and the palette. **Orrin Beaconhall's Envoy work owns these.** |
+| Start Envoy / stopped · dry run | the sidebar's **Envoy** tab and the palette (agreed with Orrin Beaconhall, who owns the Envoy UX) |
 | King | top-right toggle button |
 | Status report, Automations, Chronicle | palette (⌘K) and the King pane's tab strip |
 | Claude/Codex quota labels | two compact meters in the top bar; warning tone over 80% |
 | Broadcast…, ⚙, Whip… OFF, alarm count | icon buttons (megaphone, lightning, bell with badge, gear) |
-| For Karl to do (0), Reports (1) | the always-visible **needs you** pill (Orrin's indicator) and the sidebar's *Needs you* section |
+| For Karl to do (0), Reports (1), Envoy inbox (0) | the always-visible **needs you** pill (Orrin's indicator; its popover lists the items and ends with *Open Envoy pane*) and the sidebar's *Needs you* section. Both read one rule, Orrin's `src/attention/needs.rs`, so they always agree |
 | 2 issues, 1 merge not installed | status bar, right |
 
 ## What egui can't do (and what we do instead)
