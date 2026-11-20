@@ -1,7 +1,9 @@
 # Envoy email (Gmail): design
 
-Status: **approved by Karl 2026-11-20, with one change: the Envoy reads email but never writes
-it** (epic `myr-zobu`). Coordinator: Sir Postmark.
+Status: **built and merged into local main on 2026-11-20** (epic `myr-zobu`; slices S1–S4 at
+b06dfd1c, 6533fbcc, aaa606a6 and 2ffdf9f5). Karl approved the design with one change: the Envoy
+reads email but never writes it. The live check waits on Karl's first Gmail Connect. Coordinator:
+Sir Postmark.
 
 Goal: the Envoy treats Karl's Gmail as a second source next to Slack. It can
 
