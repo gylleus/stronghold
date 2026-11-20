@@ -54,7 +54,7 @@ impl ThreadNotes {
         text: &str,
         now: i64,
     ) -> Result<Option<ThreadNote>, String> {
-        super::slack::validate_conversation(conversation)?;
+        super::channel::valid_conversation(conversation)?;
         if let Some(ts) = thread_ts {
             super::slack::validate_ts(ts)?;
         }
@@ -146,6 +146,7 @@ mod tests {
             text: "hi".into(),
             kind: EventKind::AgentComms,
             permalink: None,
+            email: None,
         }
     }
 
@@ -207,6 +208,24 @@ mod tests {
                 .set("C1", None, &"x".repeat(MAX_NOTE_CHARS), 1)
                 .is_ok()
         );
+    }
+
+    #[test]
+    fn mail_threads_take_notes_and_other_shapes_do_not() {
+        let mut notes = ThreadNotes::default();
+        assert!(
+            notes
+                .set(
+                    "gmail_18c0a0",
+                    Some("1791300000.100000"),
+                    "Avery wants the Q3 numbers",
+                    1
+                )
+                .is_ok()
+        );
+        for bad in ["gmail_", "gmail_18C0A0", "gmail_../x", "gmail_18c0a0:1.0"] {
+            assert!(notes.set(bad, None, "x", 1).is_err(), "{bad}");
+        }
     }
 
     #[test]
